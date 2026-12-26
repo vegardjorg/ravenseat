@@ -26,7 +26,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { a, BASE, byName, CLI, CONFIG, die, editLogged, git, GIT_ROOT, positional, read, require, undoHint, val } from './context.mjs';
+import { a, BASE, byName, CLI, CONFIG, die, editLogged, FOLDER, git, GIT_ROOT, positional, read, require, undoHint, val } from './context.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
 import { scratchpadFor, trackReport } from './tracks.mjs';
 
@@ -224,17 +224,27 @@ export function lintProblem({ items, files, exists = (rel) => fs.existsSync(path
   return `${items.map((x) => x.id).join(',')}: eslint could not check ${code.join(', ')}: ${why}`;
 }
 
-/** One precheck command through a shell in the repo, its whole tree ended at the time limit (lib/treeRun.js). */
-const runShell = (command, { timeoutMs }) => require('./lib/treeRun.js').runBounded(command, { cwd: GIT_ROOT, timeoutMs });
+/** The last line of a stop where a WIRE line is at fault. */
+const FIX_LINE = 'Fix the line, apply by hand and close with --commit.';
+
+/**
+ * One precheck command through a shell in the repo, its whole tree ended at the time limit (lib/treeRun.js). It reads
+ * text a track wrote, so it gets the scrubbed environment of track code, as the gates do (lib/gateEnv.js).
+ */
+export function runPrecheck(command, { timeoutMs, env = process.env, spawn }) {
+  const scrubbed = require('./lib/gateEnv.js').trackCodeSpawn(env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: CONFIG.root, spawn });
+  return require('./lib/treeRun.js').runBounded(command, { cwd: GIT_ROOT, timeoutMs, spawn: scrubbed });
+}
 
 /**
  * FR-130: the project's own gates.precheck entries (a list in queue.config.json) on the files a wiring apply just wrote,
  * before the commit, in order, up to the first one that is not green. Null when all are green or skipped, or the
- * project has none of its own; else the text to print. A check that ran out of time or could not run is a problem too (fail closed, as lintProblem).
+ * project has none of its own; else the text to print, with what to do as its last line. A check that ran out of time or
+ * could not run is a problem too (fail closed, as lintProblem), but no WIRE line is at fault then.
  * @param {{ items: { id: string }[], files: string[], gates?: object, run?: (command: string, o: { timeoutMs: number }) => object, now?: () => number }} x
  * @returns {string|null}
  */
-export function precheckProblem({ items, files, gates = CONFIG.gates, run = runShell, now = Date.now }) {
+export function precheckProblem({ items, files, gates = CONFIG.gates, run = runPrecheck, now = Date.now }) {
   if (!Array.isArray(gates?.precheck)) return null;
   const PC = require('./lib/gatePrecheck.js');
   const ids = items.map((x) => x.id).join(',');
@@ -244,10 +254,10 @@ export function precheckProblem({ items, files, gates = CONFIG.gates, run = runS
       const left = until - now();
       const r = left > 0 ? run(command, { timeoutMs: left }) : { timedOut: true };
       const head = `${ids}: precheck "${check.name}"`;
-      if (r.timedOut) return `${head} did not finish within ${check.budgetSec} s`;
-      if (r.error) return `${head} could not run: ${r.error.message}`;
+      if (r.timedOut) return `${head} did not finish within ${check.budgetSec} s.\nRun --apply again, or raise budgetSec of this check in gates.precheck.`;
+      if (r.error) return `${head} could not run: ${r.error.message}\nSettle what stops the check, then run --apply again.`;
       if (r.status !== 0)
-        return [`${head} is red (exit ${r.status ?? '?'}):`, ...PC.errorLines(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, GIT_ROOT).map((l) => `  ${l}`)].join('\n');
+        return [`${head} is red (exit ${r.status ?? '?'}):`, ...PC.errorLines(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, GIT_ROOT).map((l) => `  ${l}`), FIX_LINE].join('\n');
     }
   }
   return null;
@@ -302,18 +312,20 @@ function apply(id, itemIds) {
   const message = require('./lib/commitSign.js').withTrailers(WA.commitMessage(id, plan.applied), CONFIG);
   const applied = items.filter((x) => plan.applied.includes(x.id));
   let failed = 'lint is not clean';
-  const precheck = () => {
+  const check = () => {
+    const lint = lintProblem({ items: applied, files });
+    if (lint) return `${lint}\n${FIX_LINE}`;
     failed = 'the precheck is not green';
     return precheckProblem({ items: applied, files });
   };
   const r = writeOrRestore(plan.files, {
     write: (file, text) => fs.writeFileSync(path.join(GIT_ROOT, file), text),
-    check: () => lintProblem({ items: applied, files }) ?? precheck(),
+    check,
     commit: () => gitOrThrow(['commit', '-q', '-m', message, '--', ...files]),
   });
   if (r) {
     const back = r.notRestored.length ? `put these back by hand: ${r.notRestored.join(', ')}` : 'the files are back as they were';
-    if (r.lint) die(`Nothing committed: ${failed} with the wiring in; ${back}.\n${r.error.message}\nFix the line, apply by hand and close with --commit.`);
+    if (r.lint) die(`Nothing committed: ${failed} with the wiring in; ${back}.\n${r.error.message}`);
     die(`The wiring commit failed; ${back}.\n${String(r.error?.stderr ?? r.error?.message ?? r.error).trim()}`);
   }
   const sha = gitOrThrow(['rev-parse', 'HEAD']);

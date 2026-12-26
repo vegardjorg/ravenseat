@@ -144,7 +144,7 @@ describe("the project's own precheck before the wiring commit (cli/wiring.mjs pr
     const { precheckProblem } = await load();
     const ran: string[] = [];
     const said = precheckProblem({ items, files, gates, run: (c: string) => (ran.push(c), { status: 1, stdout: 'src/a.mjs:3 error: raw rename\n', stderr: '' }) });
-    expect(said).toBe('W1,W2: precheck "guards" is red (exit 1):\n  src/a.mjs:3 error: raw rename');
+    expect(said).toBe('W1,W2: precheck "guards" is red (exit 1):\n  src/a.mjs:3 error: raw rename\nFix the line, apply by hand and close with --commit.');
     expect(ran).toHaveLength(1);
   });
 
@@ -153,6 +153,25 @@ describe("the project's own precheck before the wiring commit (cli/wiring.mjs pr
     expect(precheckProblem({ items, files, gates, run: () => ({ status: null, timedOut: true }) })).toMatch(/precheck "guards" did not finish within 120 s/);
     expect(precheckProblem({ items, files, gates, run: () => ({ status: null, stdout: '', stderr: '', error: new Error('spawn ENOENT') }) })).toMatch(/precheck "guards" could not run: spawn ENOENT/);
     expect(precheckProblem({ items, files, gates, run: () => ({ status: 0, stdout: '', error: new Error('output lost') }) })).toMatch(/could not run: output lost/);
+  });
+
+  it('a check that gave no result blames no line: run it again, or raise budgetSec after a time-out', async () => {
+    const { precheckProblem } = await load();
+    const late = precheckProblem({ items, files, gates, run: () => ({ status: null, timedOut: true }) });
+    expect(late).toMatch(/run --apply again, or raise budgetSec/i);
+    const dead = precheckProblem({ items, files, gates, run: () => ({ status: null, error: new Error('spawn ENOENT') }) });
+    expect(dead).toMatch(/run --apply again/i);
+    for (const said of [late, dead]) expect(said).not.toContain('Fix the line');
+  });
+
+  it('the commands run with the scrubbed environment of track code: no token, no path to the evidence store', async () => {
+    const { runPrecheck } = await load();
+    const { FOLDER } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+    const GE = await import('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    let seen: Record<string, string> = {};
+    const spawn = (_file: string, _args: string[], o: { env: Record<string, string> }) => ((seen = o.env), { status: 0, stdout: '', stderr: '', output: [] });
+    runPrecheck('check a', { timeoutMs: 1000, spawn, env: { GITHUB_TOKEN: 'fake-token', STORE: GE.default.storeFile(FOLDER), KEEP_ME: 'yes' } });
+    expect(seen).toEqual({ KEEP_ME: 'yes', FORCE_COLOR: '0' });
   });
 
   it('no own entries (unset, null or an empty list): nothing runs', async () => {
