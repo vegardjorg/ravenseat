@@ -2701,6 +2701,32 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
     expect((await ask(r, `git push --force origin ${r.proven}:refs/heads/main`)).decision).toBe('deny');
     expect((await ask(r, `git push origin +${r.proven}:refs/heads/main`)).decision).toBe('deny');
   });
+  it('fix round 1: a push by sha counts only alone on its line, since an earlier command can make a ref named like the sha', async () => {
+    const r = one();
+    const push = line(r.proven);
+    const first = [`git tag ${r.proven} ${r.side}`, `git branch ${r.proven} ${r.side}`, 'node make-ref.mjs', 'git status'];
+    const lines = [
+      ...first.flatMap((c) => [`${c} && ${push}`, `${c}; ${push}`, `${c}\n${push}`]),
+      `git tag ${r.proven} ${r.side} & ${push}`,
+      `${push} && git status`,
+      `${push} | tail -5`,
+      `(${push})`,
+      `bash -c '${push}'`,
+      `git -C . push origin ${r.proven}:refs/heads/main`,
+      `git -c push.followTags=true push origin ${r.proven}:refs/heads/main`,
+      `X=1 ${push}`,
+      `git push -q origin ${r.proven}:refs/heads/main`,
+    ];
+    for (const c of lines) await held(r, c, /alone on its line/);
+    for (const c of [push, `${push} 2>&1`, `git push origin ${r.proven}:main`]) expect((await ask(r, c)).decision, c).toBeNull();
+  });
+  it('fix round 1: the held text says how a commit on the local base goes out', async () => {
+    const r = one();
+    const a = await ask(r, line(r.proven.slice(0, 12)));
+    expect(a).toMatchObject({ decision: 'ask', rule: 'push-verdict' });
+    expect(a.reason).toContain('a commit on the local main goes by its full 40-character sha, in a push alone on its line, when it has a green proof');
+    expect(a.reason).not.toContain('reads main only');
+  });
   it('in no written form is the sha read more loosely than main itself', async () => {
     const r = one();
     const forms = [

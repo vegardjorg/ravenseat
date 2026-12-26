@@ -2236,7 +2236,8 @@ function assess(command, context = {}) {
   // base target's refspec source) and the first command before the push that moves a ref (M2: movesRef); either one
   // that is not the base's own tip as it is now gives no verdict.
   // PUSH-PROVEN-SHA-1: `sent` also goes to the push questions below, so each reads the commit that goes out when the hook
-  // accepts the source as one on the base (hook-push-guard.mjs baseCommit). remotes: the remote each base target names.
+  // accepts the source as one on the base (hook-push-guard.mjs baseCommit). alone: the push's remote and source when it is
+  // all the line holds (lib/pushBatch.js pushAlone), else null: an earlier command can change what a sha names to git.
   const sent = () => {
     // Fix round 2: a source is the base by name only (git push resolves a name its own way, refs/heads and refs/tags
     // first, so a rev-parse of it can name another ref), and an agent pushes the base alone or after reads only.
@@ -2245,7 +2246,7 @@ function assess(command, context = {}) {
     return {
       sources: [...baseSources],
       otherSource: [...baseSources].find((s) => !isBase(s)) ?? null,
-      remotes: [...new Set(baseSpecs.map((s) => s.remote))],
+      alone: require('./pushBatch.js').pushAlone(command),
     };
   };
   if (basePush && noDeny() && typeof context.pushVerdict === 'function') {

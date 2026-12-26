@@ -300,15 +300,16 @@ const isOn = (cwd, sha, ref, readGit = git) => readGit(cwd, ['merge-base', '--is
 
 /**
  * PUSH-PROVEN-SHA-1 (FR-223): the commit a push of the base sends when that is not the base by name: a full commit sha on
- * the local base, the one source of the line, to the configured remote. Else null, and the push is judged as before. A
- * merge can move the base past the commit whose CI proof ran; push-check can judge that commit (`--to <sha>`), and so can
- * the guard. Only 40 lower-case hex: git push resolves any other name its own way, and it sends a ref named like the sha
- * before the commit, so such a ref gives null too. `sent`: lib/pushGuard.js assess.
+ * the local base, to the configured remote, in a push that is all the line holds. Else null, and the push is judged as
+ * before. A merge can move the base past the commit whose CI proof ran; push-check can judge that commit (`--to <sha>`),
+ * and so can the guard. Only 40 lower-case hex: git push resolves any other name its own way, and it sends a ref named like
+ * the sha before the commit, so such a ref gives null too. That is read before the line runs, so nothing else may run in
+ * it (fix round 1: `git tag <sha> <other> && git push …` made the ref after the read). `sent`: lib/pushGuard.js assess.
  */
 function baseCommit(cwd, k, sent, readGit = git) {
   const src = sent?.otherSource;
   if (typeof src !== 'string' || !/^[0-9a-f]{40}$/.test(src)) return null;
-  if (sent.sources?.length !== 1 || sent.remotes?.length !== 1 || sent.remotes[0] !== (k.remote || 'origin')) return null;
+  if (sent.alone?.src !== src || sent.alone.remote !== (k.remote || 'origin')) return null;
   if (readGit(cwd, ['for-each-ref', '--format=%(refname)', ...['', 'heads/', 'tags/', 'remotes/'].map((x) => `refs/${x}${src}`)]) !== '') return null;
   if (readGit(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]) !== src) return null;
   return isOn(cwd, src, `refs/heads/${k.baseBranch}`, readGit) ? src : null;
@@ -399,7 +400,7 @@ export function pushVerdict(cwd, k, info = {}, main = true, seams = {}) {
   if (info.runsFirst)
     return none(`\`${info.runsFirst}\` runs earlier in the same line, and an agent pushes ${base} only alone or after read-only commands`);
   if (info.otherSource && !sha)
-    return none(`the push sends ${info.otherSource}, not ${base} itself, and push-check reads ${base} only`);
+    return none(`the push sends ${info.otherSource}, not ${base} itself; ${main ? `a commit on the local ${base} goes by its full 40-character sha, in a push alone on its line, when it has a green proof` : `an agent pushes ${base} by name only`}`);
   const s = tipState(cwd, k, sha, seams);
   if (s.first && sha) return none(`there is no ${k.remote}/${base} tracking ref to compare with`);
   if (s.first) return main ? null : none(`there is no ${k.remote}/${base} tracking ref to compare with, and an agent never makes a first push`);

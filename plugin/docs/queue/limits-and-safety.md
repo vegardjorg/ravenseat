@@ -468,7 +468,9 @@ A merge can move `main` past the commit CI ran on. That commit can still go out:
 `ravenseat push-check --to <sha>` does. The commit must be on the local `main`, be ahead of the remote one with a
 fast-forward, and have a green proof of its own (CI, or a green full or delta run on it), also in a project where a missing
 proof does not hold the tip. Your push word, the secret scan and the check for private files are the same, and they read
-that commit; it needs the word "push", a plain yes to a question does not count here. A short sha, a branch or tag name, another remote or a commit that is not on `main` is held as before.
+that commit; it needs the word "push", a plain yes to a question does not count here. The push must be alone on its line,
+with no option and no other command before or after it (`2>&1` may follow), since an earlier command could make a ref
+named like the sha, and git would send that ref. A short sha, a branch or tag name, another remote or a commit that is not on `main` is held as before.
 With no `gates.full` set up there is no proof to read, so such a push is held.
 
 The ordinary commands never ask: `merge` without an override, `receive`, `settings set` without `--i-understand`,
