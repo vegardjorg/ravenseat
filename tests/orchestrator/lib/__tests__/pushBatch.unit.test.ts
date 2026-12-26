@@ -43,17 +43,28 @@ describe('fullGateText with failing test files (rf1)', () => {
 
 describe('the setup', () => {
   it('defaults: mode owner, minTasks 10, warnTasks 50, no age rule', async () => {
-    expect(PB.pushSetup({})).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50 });
+    expect(PB.pushSetup({})).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50, localGate: false });
     // SETTINGS-CUT-B: warnTasks is fixed at 50 and maxAgeHours is gone; leftover values change nothing.
     expect(PB.pushSetup({ push: { mode: 'threshold', minTasks: 0, warnTasks: 5, maxAgeHours: 24 } })).toEqual({
       mode: 'threshold',
       minTasks: 0,
       warnTasks: 50,
+      localGate: false,
     });
+  });
+  // PUSH-HOLDS-CUT-2: an old config with the retired switches loads, reports no problem and weakens nothing.
+  it('push.ownerAsk, push.verdictAsk and push.fullGateAsk are retired: false in an old config is no problem and changes nothing', () => {
+    const old = { ownerAsk: false, verdictAsk: false, fullGateAsk: false };
+    expect(PB.setupProblems({ ...old, ownerAsk: 'yes' })).toEqual([]);
+    for (const mode of ['owner', 'threshold', 'per-merge']) expect(PB.pushSetup({ push: { mode, ...old } }), mode).toEqual(PB.pushSetup({ push: { mode } }));
+    const batch = fake(3);
+    expect(PB.ownerQuestion({ cfg: { push: old }, batch, base: 'main' })).toBe(PB.ownerQuestion({ cfg: {}, batch, base: 'main' }));
+    expect(PB.ownerQuestion({ cfg: { push: old }, batch, base: 'main' })).toMatch(/^push\.mode is owner: main at m0 goes to the remote only on your word/);
+    expect(PB.ownerQuestion({ cfg: { push: { mode: 'threshold' } }, batch, base: 'main' })).toBeNull();
   });
   it('invalid values fall back to the defaults, and setupProblems names them', async () => {
     const bad = { mode: 'auto', minTasks: -1, warnTasks: 2.5, maxAgeHours: 0 };
-    expect(PB.pushSetup({ push: bad })).toEqual(PB.DEFAULTS);
+    expect(PB.pushSetup({ push: bad })).toEqual({ ...PB.DEFAULTS, localGate: false });
     expect(PB.setupProblems(bad)).toHaveLength(2);
     expect(PB.setupProblems({ mode: 'owner', minTasks: 0, maxAgeHours: null })).toEqual([]);
     expect(PB.setupProblems(undefined)).toEqual([]);
@@ -111,7 +122,19 @@ function fake(n: number, { extra = 0, oldestAt = '2026-09-01T10:00:00.000Z' } = 
 describe('nextStep (#68)', () => {
   const tip = 'c'.repeat(40);
   const batch = { taskCount: 1, firstParent: 1, tip } as never;
+  // A pre-push run is required here, so a missing full gate blocks (PUSH-HOLDS-CUT-2).
+  const SETUP = PB.pushSetup({ push: { prepush: 'npm run prepush' } });
   const v = (x: object) => PB.batchVerdict({ batch, setup: SETUP, ...x });
+  it('PUSH-HOLDS-CUT-2: a missing full gate that blocks nothing gives no gate step and no proof push, only the real blocks', () => {
+    for (const mode of ['owner', 'threshold', 'per-merge']) {
+      const setup = PB.pushSetup({ push: { mode } });
+      const step = (x: object) => PB.nextStep({ verdict: PB.batchVerdict({ batch, setup, fullGate: 'missing', ...x }), batch, setup, fullGate: 'missing', pushWord: true, ...x } as never);
+      for (const ciProof of [false, true]) {
+        expect(String(step({ ciProof })), mode).not.toMatch(/gates --|batch\//);
+        expect(step({ ciProof, health: 'red' }), mode).toBe('Next: clear the 1 block(s) the verdict names (it says how for each), then ravenseat push-check again.');
+      }
+    }
+  });
   it('BLOCKED only by a missing full gate: the command that runs it, then push-check again', async () => {
     expect(PB.nextStep({ verdict: v({ fullGate: 'missing' }), batch, setup: SETUP, fullGate: 'missing' })).toBe(
       'Next: ravenseat gates --full in the main checkout (runs the full gate on the tip, pushes nothing), then ravenseat push-check again.',
@@ -152,11 +175,6 @@ describe('nextStep (#68)', () => {
     const r = PB.batchVerdict({ batch, setup: SETUP, fullGate: 'missing', ciProof: true }).reason;
     expect(r).toContain("the CI proof is a batch/ branch run, only on the owner's push word; no local full run needed");
     expect(r).not.toContain('gates --full');
-    // The push guard's question says the same one step as push-check (ciProof threaded into guardQuestion).
-    const q = PB.guardQuestion({ batch, setup: SETUP, fullGate: 'missing', ciProof: true } as never);
-    expect(q).toContain("the CI proof is a batch/ branch run, only on the owner's push word; no local full run needed");
-    expect(q).not.toContain('gates --full');
-    expect(PB.guardQuestion({ batch, setup: SETUP, fullGate: 'missing' } as never)).toContain('run ravenseat gates --full');
     expect(PB.ciProofOn({ push: { ciProof: true, ciProofWorkflows: ['CI'] } })).toBe(true);
     expect(PB.ciProofOn({ push: { ciProof: true, ciProofWorkflows: [] } })).toBe(false);
     expect(PB.ciProofOn({})).toBe(false);
@@ -170,6 +188,11 @@ describe('nextStep (#68)', () => {
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toBe(
       'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.',
     );
+    // With no required pre-push run a missing full gate blocks nothing, so neither line speaks of a gate proof.
+    for (const mode of ['owner', 'threshold']) {
+      const free = PB.pushSetup({ push: { mode } });
+      expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: free }), batch, setup: free, pushWord: true }), mode).toMatch(/push now(?: \(the push guard asks once\))?\.$/);
+    }
   });
 });
 
@@ -287,9 +310,9 @@ describe('the verdict', () => {
     expect(PB.batchVerdict({ batch: fake(80), setup: { ...SETUP, warnTasks: 0 }, now }).verdict).toBe('READY');
   });
   it('LARGE never comes below minTasks, so the push guard still asks (security review r2 M1)', async () => {
-    const high = PB.pushSetup({ push: { minTasks: 100 } });
+    const high = PB.pushSetup({ push: { mode: 'threshold', minTasks: 100 } });
     expect(PB.batchVerdict({ batch: fake(60), setup: high, now }).verdict).toBe('NOT_YET');
-    expect(PB.guardQuestion({ batch: fake(60), setup: high, fullGateAsk: false, now })).toMatch(/^60 of 100/);
+    expect(PB.guardQuestion({ batch: fake(60), setup: high, now })).toMatch(/^60 of 100/);
     expect(PB.batchVerdict({ batch: fake(100), setup: high, now }).verdict).toBe('LARGE');
   });
   it('minTasks 0: any batch with something on it is READY, also without merged tasks', async () => {
@@ -303,8 +326,9 @@ describe('the verdict', () => {
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, blocked: ['1 external commit(s)'], now }).verdict).toBe('BLOCKED');
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, health: 'unknown', now }).verdict).toBe('READY');
   });
-  it('BLOCKED without a green full gate on the tip when it is required (fullGate), never when it is off', async () => {
-    expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', now })).toMatchObject({
+  it('BLOCKED on a red full gate; a missing one blocks only when a pre-push run is required (PUSH-HOLDS-CUT-2)', async () => {
+    expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', now }).verdict).toBe('READY');
+    expect(PB.batchVerdict({ batch: fake(12), setup: PB.pushSetup({ push: { prepush: 'npm t' } }), fullGate: 'missing', now })).toMatchObject({
       verdict: 'BLOCKED',
       reason: 'no green full gate recorded on m0 (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes)',
     });
@@ -322,14 +346,15 @@ describe('the verdict', () => {
     expect(PB.setupProblems({ mode: 'per-merge' })).toEqual([]);
     expect(PB.setupProblems({ mode: 'auto' })).toEqual(['push.mode is "auto", expected owner, threshold or per-merge']);
     expect(PB.pushSetup({}).mode).toBe('owner');
-    expect(PB.pushSetup({ push: { mode: 'owner', prepush: 'npm t' } })).toEqual({ mode: 'owner', minTasks: 10, warnTasks: 50 });
-    expect(PB.pushSetup({ push: { mode: 'threshold', prepush: 'npm t' } })).toEqual({ mode: 'threshold', minTasks: 10, warnTasks: 50 });
-    // owner and threshold: a missing full gate still blocks, and minTasks still holds.
-    for (const mode of ['owner', 'threshold']) {
-      const s = PB.pushSetup({ push: { mode } });
+    // PUSH-HOLDS-CUT-2: the same rule in every mode: a missing full gate blocks only with a required pre-push run.
+    for (const mode of ['owner', 'threshold', 'per-merge']) {
+      const s = PB.pushSetup({ push: { mode, prepush: 'npm t' } });
+      expect(s, mode).toEqual({ mode, minTasks: 10, warnTasks: 50, localGate: true });
       expect(PB.batchVerdict({ batch: fake(12), setup: s, fullGate: 'missing', now }).verdict, mode).toBe('BLOCKED');
-      expect(PB.batchVerdict({ batch: fake(4), setup: s, now }).verdict, mode).toBe('NOT_YET');
+      expect(PB.batchVerdict({ batch: fake(12), setup: PB.pushSetup({ push: { mode, prepush: 'npm t', prepushRequired: false } }), fullGate: 'missing', now }).verdict, mode).toBe('READY');
     }
+    // owner and threshold: the batch size still shows as NOT YET.
+    for (const mode of ['owner', 'threshold']) expect(PB.batchVerdict({ batch: fake(4), setup: PB.pushSetup({ push: { mode } }), now }).verdict, mode).toBe('NOT_YET');
   });
   it('PPM-1: per-merge needs no local full gate (remote CI runs it) unless a pre-push run is required; red still blocks', () => {
     const pm = PB.pushSetup({ push: { mode: 'per-merge' } });
@@ -359,72 +384,44 @@ describe('the verdict', () => {
 
 describe('the guard question', () => {
   const now = Date.parse('2026-09-01T12:00:00Z');
-  it('asks below minTasks and on a red base, not at the threshold', async () => {
-    expect(PB.guardQuestion({ batch: fake(4), setup: SETUP, now })).toMatch(/^4 of 10 merged tasks since the last push .*push anyway\?$/);
-    expect(PB.guardQuestion({ batch: fake(10), setup: SETUP, now })).toBeNull();
-    expect(PB.guardQuestion({ batch: fake(60), setup: SETUP, now })).toBeNull();
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, health: 'red', now })).toBe('base is red at m0; push anyway?');
-    expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, now })).toBeNull();
+  const THRESHOLD = PB.pushSetup({ push: { mode: 'threshold' } });
+  it('mode threshold asks below minTasks, not at it', async () => {
+    expect(PB.guardQuestion({ batch: fake(4), setup: THRESHOLD, now })).toMatch(/^4 of 10 merged tasks since the last push .*push anyway\?$/);
+    expect(PB.guardQuestion({ batch: fake(10), setup: THRESHOLD, now })).toBeNull();
+    expect(PB.guardQuestion({ batch: fake(60), setup: THRESHOLD, now })).toBeNull();
+    expect(PB.guardQuestion({ batch: fake(0), setup: THRESHOLD, now })).toBeNull();
+    expect(PB.guardQuestion({ batch: null, setup: THRESHOLD, now })).toBeNull();
   });
-  it('asks without a green full gate on the tip, also above the threshold and with minTasks 0', async () => {
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', now })).toMatch(/^no green full gate recorded on m0 .*push anyway\?$/);
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', ciProof: true, now })).toMatch(/the CI proof is a batch\/ branch run, only on the owner's push word; no local full run needed\); push anyway\?$/);
-    expect(PB.guardQuestion({ batch: fake(1), setup: { ...SETUP, minTasks: 0 }, fullGate: 'red', now })).toMatch(/^the full gate is red at m0/);
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', now })).toBeNull();
-    expect(PB.guardQuestion({ batch: fake(0), setup: SETUP, fullGate: 'missing', now })).toBeNull();
+  // PUSH-HOLDS-CUT-2: owner mode has the owner's word and per-merge has no batch size, so the count asks in neither.
+  it('modes owner and per-merge never ask about the count; owner mode still asks for the word', () => {
+    for (const mode of ['owner', 'per-merge']) expect(PB.guardQuestion({ batch: fake(4), setup: PB.pushSetup({ push: { mode } }), now }), mode).toBeNull();
+    expect(PB.ownerQuestion({ cfg: {}, batch: fake(4), base: 'main' })).toMatch(/only on your word/);
   });
   it('DP-1: a question asked anyway names what a delta proof proved', async () => {
     const proofText = 'full GREEN at aaaaaaa, only tests/docs since (delta GREEN at bbbbbbb, 3 tests)';
-    const q = PB.guardQuestion({ batch: fake(1), setup: SETUP, fullGate: 'green', proofText, now });
+    const q = PB.guardQuestion({ batch: fake(1), setup: THRESHOLD, proofText, now });
     expect(q).toContain(`; ${proofText}; push anyway?`);
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'green', proofText, now })).toBeNull();
+    expect(PB.guardQuestion({ batch: fake(12), setup: THRESHOLD, proofText, now })).toBeNull();
   });
-  it('dp1 r1 #9: when only the delta run is missing, BLOCKED and the question say gates --delta, not gates --full', async () => {
+  it('dp1 r1 #9: when only the delta run is missing, BLOCKED says gates --delta, not gates --full', async () => {
+    const setup = PB.pushSetup({ push: { prepush: 'npm t' } });
     const deltaBase = 'a'.repeat(40);
-    const b = PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', deltaBase, now });
+    const b = PB.batchVerdict({ batch: fake(12), setup, fullGate: 'missing', deltaBase, now });
     expect(b.verdict).toBe('BLOCKED');
     expect(b.reason).toMatch(/only tests and docs changed since the full run on aaaaaaa: run ravenseat gates --delta in the main checkout/);
     expect(b.reason).not.toMatch(/gates --full/);
-    expect(PB.guardQuestion({ batch: fake(1), setup: SETUP, fullGate: 'missing', deltaBase, now })).toMatch(/gates --delta.*; push anyway\?$/);
-    expect(PB.boardBatch({ batch: fake(12), setup: SETUP, fullGate: 'missing', deltaBase, now })?.text).toMatch(/gates --delta/);
+    expect(PB.boardBatch({ batch: fake(12), setup, fullGate: 'missing', deltaBase, now })?.text).toMatch(/gates --delta/);
     // Without a delta base: the full run, as before.
-    expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', now }).reason).toMatch(/gates --full/);
+    expect(PB.batchVerdict({ batch: fake(12), setup, fullGate: 'missing', now }).reason).toMatch(/gates --full/);
   });
-  it('push.fullGateAsk false (off switch, owner request 02.12) drops the full gate question; on by default', async () => {
-    expect(PB.fullGateAskOn({})).toBe(true);
-    expect(PB.fullGateAskOn({ push: { fullGateAsk: false } })).toBe(false);
-    expect(PB.fullGateAskOn({ push: { fullGateAsk: 'no' } })).toBe(true); // malformed reads as on, never weaker
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', fullGateAsk: true, now })).toMatch(/^no green full gate/);
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'missing', fullGateAsk: false, now })).toBeNull();
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, fullGate: 'red', fullGateAsk: false, now })).toBeNull();
-    // The red base and the count question stay.
-    expect(PB.guardQuestion({ batch: fake(12), setup: SETUP, health: 'red', fullGateAsk: false, now })).toMatch(/^base is red/);
-    expect(PB.guardQuestion({ batch: fake(4), setup: SETUP, fullGate: 'missing', fullGateAsk: false, now })).toMatch(/^4 of 10/);
-  });
-  // PUSH-HOLDS-CUT-1 (S7): the hand push in per-merge follows the background push, which needs no local full gate.
-  it('per-merge: a missing full gate asks nothing, unless a pre-push run is required; owner and threshold still ask', () => {
-    const perMerge = PB.pushSetup({ push: { mode: 'per-merge' } });
-    for (const deltaBase of [null, 'a'.repeat(40)]) expect(PB.guardQuestion({ batch: fake(1), setup: perMerge, fullGate: 'missing', deltaBase, now })).toBeNull();
-    const local = PB.pushSetup({ push: { mode: 'per-merge', prepush: 'npm run prepush' } });
-    expect(PB.guardQuestion({ batch: fake(1), setup: local, fullGate: 'missing', now })).toMatch(/^no green full gate recorded on m0 .*push anyway\?$/);
-    for (const mode of ['owner', 'threshold'])
-      expect(PB.guardQuestion({ batch: fake(12), setup: PB.pushSetup({ push: { mode } }), fullGate: 'missing', now }), mode).toMatch(/^no green full gate recorded on m0/);
-  });
-  it('red never passes silently: a red base and a red full gate ask and are BLOCKED in every mode', () => {
+  it('a red base and a red full gate are BLOCKED in every mode, also with a retired switch off in the config', () => {
     for (const mode of ['owner', 'threshold', 'per-merge']) {
-      const setup = PB.pushSetup({ push: { mode, minTasks: 0 } });
-      expect(PB.guardQuestion({ batch: fake(12), setup, fullGate: 'red', now }), mode).toMatch(/^the full gate is red at m0 .*push anyway\?$/);
-      expect(PB.batchVerdict({ batch: fake(12), setup, fullGate: 'red', now }).verdict, mode).toBe('BLOCKED');
+      const setup = PB.pushSetup({ push: { mode, minTasks: 0, fullGateAsk: false, verdictAsk: false } });
+      const verdict = (x: object) => PB.batchVerdict({ batch: fake(12), setup, now, ...x });
+      expect(verdict({ fullGate: 'red' }), mode).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringMatching(/^the full gate is red at m0/) });
       // A red base with the gate missing: the skip for the missing gate never hides it.
-      expect(PB.guardQuestion({ batch: fake(12), setup, health: 'red', fullGate: 'missing', now }), mode).toBe('base is red at m0; push anyway?');
-      expect(PB.batchVerdict({ batch: fake(12), setup, health: 'red', fullGate: 'missing', now }).verdict, mode).toBe('BLOCKED');
+      expect(verdict({ health: 'red', fullGate: 'missing' }), mode).toEqual({ verdict: 'BLOCKED', reason: 'base is red at m0' });
     }
-  });
-  it('per-merge: a check record nobody can read could hide a red one, so the missing gate still asks', () => {
-    const setup = PB.pushSetup({ push: { mode: 'per-merge' } });
-    expect(PB.guardQuestion({ batch: fake(1), setup, fullGate: 'missing', stateUnread: 'gate-evidence.json', now })).toMatch(
-      /^gate-evidence\.json could not be read, so a red check may be hidden; no green full gate recorded on m0 .*push anyway\?$/,
-    );
   });
   it('unreadState names the first broken check record; a record that is not there is fine', () => {
     const missing = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -483,8 +480,9 @@ describe('the guard question', () => {
       const [US, RS] = [0x1f, 0x1e].map((n) => String.fromCharCode(n));
       process.env.QUEUE_CONFIG = path.join(folder, 'queue.config.json');
       fs.writeFileSync(process.env.QUEUE_CONFIG, JSON.stringify({ push: { mode: 'per-merge' }, gates: { quick: ['npm run lint'] } }));
+      const line = [[tip, 'p q', '1', "Merge branch 'queue/A-1' into main", '']];
       const gitReader = (args: string[]) => {
-        if (args[0] === 'log') return args.includes('--name-only') ? '' : `${RS}${[tip, 'p q', '1', "Merge branch 'queue/A-1' into main", ''].join(US)}`;
+        if (args[0] === 'log') return line.map((c) => `${RS}${c.join(US)}`).join('\n');
         return args[0] === 'rev-list' ? (args.includes('--count') ? '0' : tip) : null;
       };
       const board = tracksData({
@@ -494,6 +492,13 @@ describe('the guard question', () => {
       const entry = GE.entry({ kind: 'quick', sha: tip, clean: true, exit: 1, gates: ['npm run lint'], failed: ['npm run lint'] });
       fs.writeFileSync(GE.storeFile(folder), JSON.stringify({ version: 1, entries: [entry] }));
       expect(board.pushBatchNow()).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('the quick gate run on bbbbbbb is red') });
+      // PL-FINDING-480: an own commit holds a per-merge push only until a merge on top of it passed its gate, as push-check
+      // and the background push read it (lib/autoPush.js heldExternal).
+      fs.rmSync(GE.storeFile(folder));
+      line.push(['p', 'o', '1', 'fix by hand', '']);
+      expect(board.pushBatchNow()).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('1 commit not from the queue') });
+      fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: { tip, status: 'green' }, history: [] }));
+      expect(board.pushBatchNow()).toMatchObject({ verdict: 'READY' });
     } finally {
       if (saved === undefined) delete process.env.QUEUE_CONFIG;
       else process.env.QUEUE_CONFIG = saved;
@@ -501,13 +506,14 @@ describe('the guard question', () => {
     }
   });
   // PUSH-RED-1: the board's own verdict (queue-board/data/tracks.mjs) holds on what holds push-check and the worker.
-  it('per-merge: the board says BLOCKED on a known red signal and on an unreadable record, and READY when no check ever ran', () => {
+  // PUSH-HOLDS-CUT-2: in every mode, since a missing full gate blocks in none of them.
+  it.each(['owner', 'threshold', 'per-merge'])('mode %s: BLOCKED on a known red signal and on an unreadable record, and READY when no check ever ran', (mode) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'push-red-'));
     try {
       const tip = 'b'.repeat(40);
       const batch = { taskCount: 1, firstParent: 1, commits: 1, tip, tasks: ['A'], oldestAt: null };
       const missing = { verdict: 'missing', proof: null };
-      const board = (proof: object = missing, mode = 'per-merge') => pushVerdict({ batch, cfg: { push: { mode } }, folder, queue: null, proof } as never) as { verdict: string; reason: string };
+      const board = (proof: object = missing) => pushVerdict({ batch, cfg: { push: { mode, minTasks: 0 } }, folder, queue: null, proof } as never) as { verdict: string; reason: string };
       const put = (name: string, value: unknown) => fs.writeFileSync(path.join(folder, name), typeof value === 'string' ? value : JSON.stringify(value));
       expect(board().verdict).toBe('READY');
       expect(board({ verdict: 'off', proof: null }).verdict).toBe('READY');
@@ -519,8 +525,6 @@ describe('the guard question', () => {
         );
       }
       expect(board({ ...missing, unread: 'the gate evidence' })).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('the gate evidence could not be read') });
-      // The other modes push on the owner's word or the batch size: unchanged.
-      expect(board({ verdict: 'off', redSignals: ['x is red'] }, 'threshold').verdict).not.toBe('BLOCKED');
       const files: [string, unknown, string][] = [
         ['gate-evidence.json', '{ broken', 'gate-evidence.json could not be read'],
         ['base-health.json', '{ broken', 'base-health.json could not be read'],
@@ -530,6 +534,11 @@ describe('the guard question', () => {
         put(name, value);
         for (const proof of [missing, { verdict: 'green', proof: 'full' }]) {
           const v = board(proof);
+          // A proven tip has its own green run: an older red base check at another commit holds only the background push.
+          if (typeof value !== 'string' && proof !== missing && mode !== 'per-merge') {
+            expect(v.verdict, words).toBe('READY');
+            continue;
+          }
           expect(v.verdict, words).toBe('BLOCKED');
           expect(v.reason).toContain(words);
         }
@@ -540,10 +549,8 @@ describe('the guard question', () => {
       fs.rmSync(folder, { recursive: true, force: true });
     }
   });
-  it('minTasks 0 turns the count question off but keeps the red-base one', async () => {
-    const zero = { ...SETUP, minTasks: 0 };
-    expect(PB.guardQuestion({ batch: fake(1), setup: zero, now })).toBeNull();
-    expect(PB.guardQuestion({ batch: fake(1), setup: zero, health: 'red', now })).toMatch(/^base is red/);
+  it('minTasks 0 turns the count question off', async () => {
+    expect(PB.guardQuestion({ batch: fake(1), setup: { ...THRESHOLD, minTasks: 0 }, now })).toBeNull();
   });
   it('assess: ask only for a plain push of baseBranch by the main session, never deny, stricter findings win', async () => {
     const ctx = { baseBranch: 'main', migrations: {}, batchQuestion: () => '4 of 10 merged tasks since the last push; push anyway?' };

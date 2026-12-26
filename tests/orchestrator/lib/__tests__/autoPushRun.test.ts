@@ -409,6 +409,10 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
       undo();
       expect(stop(), `${name}, gone`).toBeNull();
     }
+    // PUSH-HOLDS-CUT-2: a red run on a commit the remote base has already is not in this push, so it holds nothing.
+    const old = store(entry('full', before, 1), entry('quick', before, 1));
+    expect(stop()).toBeNull();
+    old();
     // No full gate set up: the red quick run on the tip is red all the same.
     const undo = store(entry('quick', tip, 1));
     expect(stop(p.cfg)?.text).toContain(`the quick gate run on ${at(tip)} is red`);
@@ -425,7 +429,7 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
   }, 60_000);
 
   it('PPM-2 r1 M1: a red pre-push run (push.ciProof with push.prepush) sends nothing, as push-check refuses it', () => {
-    const p = setup({ mode: 'per-merge', ciProof: true, prepush: 'npm run lint', fullGateAsk: false });
+    const p = setup({ mode: 'per-merge', ciProof: true, prepush: 'npm run lint' });
     const before = p.remoteHead();
     const tip = p.commit();
     fs.writeFileSync(path.join(p.folder, 'prepush-evidence.json'), JSON.stringify({ v: 1, sha: tip, ok: false, exit: 1, command: 'npm run lint', startedAt: new Date().toISOString(), sec: 3 }));

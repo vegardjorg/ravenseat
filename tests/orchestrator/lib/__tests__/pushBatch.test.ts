@@ -78,10 +78,11 @@ function makeRepo() {
     const d = new Date(START + n * 60_000).toISOString();
     return { GIT_AUTHOR_DATE: d, GIT_COMMITTER_DATE: d };
   };
-  const commit = (file: string, message: string) => {
+  /** A commit the queue made itself (its trailer), or one from outside the queue with `trailer` ''. */
+  const commit = (file: string, message: string, trailer = 'Queue: orchestrator') => {
     fs.writeFileSync(path.join(dir, file), `${file} ${n}\n`);
     g(['add', '--', file]);
-    g(['commit', '-q', '-m', message], time());
+    g(['commit', '-q', '-m', message, ...(trailer ? ['-m', trailer] : [])], time());
     return g(['rev-parse', 'HEAD']);
   };
   /** A queue merge the way merge-track.mjs makes it: queue/<id> with `commits` commits, `merge --no-ff --no-edit`. */
@@ -127,14 +128,17 @@ describe('counting against a temporary repo', { concurrent: true, timeout: 240_0
   }, 240_000);
 });
 
-/** A queue project on a temporary repo: config, data folder (optionally base-health.json), env for the scripts. */
+/**
+ * A queue project on a temporary repo: config, data folder (optionally base-health.json), env for the scripts. Push mode
+ * threshold unless `push` names another: owner mode asks for the owner's word on every push of the base.
+ */
 function project(push: object, { red = false, extra = {} as Record<string, unknown> } = {}) {
   const r = makeRepo();
   const data = path.join(r.root, 'data');
   fs.mkdirSync(data);
   seedQueue(data, { projects: {} });
   const configFile = path.join(r.dir, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, ownerAsk: false, ...push }, ...extra }));
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { controlsWarning: false, mode: 'threshold', ...push }, ...extra }));
   const env = {
     ...process.env,
     QUEUE_ROOT: r.dir,
@@ -196,7 +200,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
   }, 240_000);
   // PUSH-CHAT-1: the owner's own "push" in the chat stands in for the owner-mode question, and only for it.
   it('push.chatWord: the owner\'s chat "push" skips the owner question with one line; a forced push, another branch, a newer owner line or off still ask or deny', async () => {
-    const p = project({ minTasks: 0, ownerAsk: true });
+    const p = project({ minTasks: 0, mode: 'owner' });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
     const ownerRow = (text: string) =>
@@ -221,7 +225,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     // No transcript: the owner question as before.
     expect((await p.hook('git push origin main'))?.permissionDecisionReason).toMatch(/push\.mode is owner: .*Your chat "push" did not count: no chat transcript/);
     // Fix round 7: a newer owner line without push after it: asked.
-    const q = project({ minTasks: 0, ownerAsk: true });
+    const q = project({ minTasks: 0, mode: 'owner' });
     q.queueMerge('A-1');
     fs.writeFileSync(transcript, `${ownerRow('push')}\n${ownerRow('wait')}\n`);
     expect((await q.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/did not count: a newer message of yours came after it/);
@@ -229,14 +233,14 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     fs.writeFileSync(transcript, `${ownerRow('push')}\n${ownerRow('stop, I saw pulse-check --until 18:00 run')}\n`);
     expect((await q.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/did not count: a newer message of yours came after it/);
     // push.chatWord off: every push asks again.
-    const off = project({ minTasks: 0, ownerAsk: true, chatWord: false });
+    const off = project({ minTasks: 0, mode: 'owner', chatWord: false });
     off.queueMerge('A-1');
     fs.writeFileSync(transcript, `${ownerRow('push')}\n`);
-    expect((await off.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/^push-guard: push\.mode is owner: .*\(push\.ownerAsk\)\.$/);
+    expect((await off.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/^push-guard: push\.mode is owner: .*\(push\.mode\)\.$/);
   }, 240_000);
   // PUSH-WORD-HOLD-1, the whole hook with dialogs off (what a session sees); its cases are in pushWordHold.test.ts.
   it('a status question after the word: the held line gives the reading, the push with it goes on, and a held secret check takes the owner\'s yes for that commit only', async () => {
-    const p = project({ minTasks: 0, ownerAsk: true });
+    const p = project({ minTasks: 0, mode: 'owner' });
     p.env.CQ_TEST_DIALOG = 'off';
     p.env.QUEUE_SECRET_SCANNER = 'builtin';
     p.queueMerge('A-1');
@@ -283,7 +287,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect((await hook(yes))?.permissionDecision).toBe('deny');
   }, 240_000);
   it('push.chatWord fix round 1 M2: with another push question still asking, the word is not marked used', async () => {
-    const p = project({ minTasks: 0, ownerAsk: true }, { red: true });
+    const p = project({ minTasks: 0, mode: 'owner' }, { red: true });
     p.queueMerge('A-1');
     p.markHealth();
     const transcript = path.join(p.root, 'session.jsonl');
@@ -302,7 +306,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(fs.existsSync(path.join(p.data, 'owner-said-spent'))).toBe(false);
   }, 240_000);
   it('push.chatWord fix round 2 L1 (HOOK-CHATWORD-1): a use whose read hint cannot be saved goes on with one printed line', async () => {
-    const p = project({ minTasks: 0, ownerAsk: true });
+    const p = project({ minTasks: 0, mode: 'owner' });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
     const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
@@ -323,8 +327,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(fs.readdirSync(path.join(p.data, 'owner-said-spent'))).toContain('ledger');
   }, 240_000);
   // PUSH-FRICTION-1 fix round 1 (tests M2): the real batch question (no stub), with a batch under push.minTasks.
-  it('PUSH-FRICTION-1 (P0-1): a chat push in owner mode under push.minTasks asks no count question; without the word the count asks', async () => {
-    const p = project({ minTasks: 10, ownerAsk: true });
+  it('PUSH-FRICTION-1 (P0-1): a chat push in owner mode under push.minTasks asks no count question; threshold mode asks about the count', async () => {
+    const p = project({ minTasks: 10, mode: 'owner' });
     p.queueMerge('A-1');
     p.queueMerge('A-2');
     p.queueMerge('A-3');
@@ -335,7 +339,11 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(h?.permissionDecision).toBeUndefined();
     expect(h?.permissionDecisionReason ?? '').not.toMatch(/merged tasks/);
     expect(h?.additionalContext).toMatch(/^I pushed on your chat word "push"/);
-    // The same batch without the owner mode question: the count still asks.
+    // Without the word the owner question asks alone, with no count question beside it (PUSH-HOLDS-CUT-2).
+    const alone = (await p.hook('git push origin main'))?.permissionDecisionReason;
+    expect(alone).toMatch(/^push-guard: push\.mode is owner/);
+    expect(alone).not.toMatch(/of 10 merged tasks/);
+    // The same batch in threshold mode: the count asks.
     const q = project({ minTasks: 10 });
     q.queueMerge('A-1');
     q.queueMerge('A-2');
@@ -345,7 +353,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
   // PUSH-FRICTION-1 fix round 1 (tests M1): the hook's own wiring (foldedDenies into decideShell), not a ctx stub. The
   // owner's "push" has no answer yet, so the owner-first check refuses the push; the word stays unused for the retry.
   it('PUSH-FRICTION-1 (P0-2): a chat push the owner-first check refuses does not spend the word; the answered retry uses it', async () => {
-    const p = project({ minTasks: 0, ownerAsk: true });
+    const p = project({ minTasks: 0, mode: 'owner' });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
     const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
@@ -366,7 +374,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push' });
   }, 240_000);
   it('push.chatWord fix round 6 (tests M1): a green ciWatch row in the time log on the pushed tip spends the word; the next push asks', async () => {
-    const p = project({ minTasks: 0, ownerAsk: true });
+    const p = project({ minTasks: 0, mode: 'owner' });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
     const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
@@ -390,15 +398,23 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(h.permissionDecisionReason).toBe(
       `push-guard: push-check says BLOCKED for main at ${at}: base is red at ${at}. Run \`ravenseat push-check\` to see it; a push stays the owner's word. Say yes only if you mean to push past it.`,
     );
-    // push.verdictAsk false: the batch question as before.
-    const off = project({ minTasks: 0, verdictAsk: false }, { red: true });
-    off.queueMerge('A-1');
-    off.markHealth();
-    expect((await off.hook('git push origin main')).permissionDecisionReason).toBe(`push-guard: base is red at ${off.g(['rev-parse', 'main']).slice(0, 7)}; push anyway?`);
+    // PUSH-HOLDS-CUT-2: an old config that turned the retired questions off changes nothing, in owner mode too.
+    for (const mode of ['owner', 'threshold']) {
+      const old = project({ mode, minTasks: 0, ownerAsk: false, fullGateAsk: false, verdictAsk: false }, { red: true });
+      old.queueMerge('A-1');
+      old.markHealth();
+      const held = await old.hook('git push origin main');
+      expect(held?.permissionDecision, mode).toBe('ask');
+      expect(held?.permissionDecisionReason, mode).toContain(`push-check says BLOCKED for main at ${old.g(['rev-parse', 'main']).slice(0, 7)}: base is red at`);
+    }
   }, 240_000);
-  it('asks when the tip has no green full gate from ravenseat; a forged time log row or another sha does not count', async () => {
+  it('a required pre-push run: asks when the tip has no green full gate from ravenseat; a forged time log row or another sha does not count', async () => {
     const FULL = 'node -e "process.exit(0)"';
-    const p = project({ minTasks: 1 }, { extra: { gates: { full: [FULL] } } });
+    // PUSH-HOLDS-CUT-2: without push.prepush a full gate that never ran asks nothing.
+    const free = project({ minTasks: 1 }, { extra: { gates: { full: [FULL] } } });
+    free.queueMerge('A-1');
+    expect(await free.hook('git push origin main')).toBeNull();
+    const p = project({ minTasks: 1, prepush: 'npm t' },{ extra: { gates: { full: [FULL] } } });
     p.queueMerge('A-1');
     const tip = p.g(['rev-parse', 'main']);
     const ask = async () => (await p.hook('git push origin main'));
@@ -465,7 +481,13 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const next = p.g(['rev-parse', 'main']);
     fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), gates: {} }));
     fs.writeFileSync(store, JSON.stringify({ version: 1, entries: [{ sha: next, kind: 'quick', writer: 'orchestrator', ok: false, exit: 1, clean: true, gates: [] }] }));
-    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the quick gate run on ${next.slice(0, 7)} is red; push anyway?`);
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the quick gate run on ${next.slice(0, 7)} is red (cleared by`);
+    // PUSH-HOLDS-CUT-2: with a quick gate to clear it, it still asks with a commit on top.
+    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), gates: { quick: ['node -v'] } }));
+    fs.writeFileSync(path.join(p.dir, 'm.txt'), 'm\n');
+    p.g(['add', '--', 'm.txt']);
+    p.g(['commit', '-q', '-m', 'add m.txt', '-m', 'Queue: orchestrator']);
+    expect((await p.hook('git push origin main'))?.permissionDecisionReason).toContain(`the quick gate run at ${next.slice(0, 7)}, 1 commit(s) before the tip, is red`);
     fs.writeFileSync(p.env.QUEUE_CONFIG, config);
     fs.rmSync(store);
     // A key in the next commit: held by the secret scan alone.
@@ -476,6 +498,16 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(secret?.permissionDecision).toBe('ask');
     expect(secret?.permissionDecisionReason).toContain('k.txt:1');
     expect(secret?.permissionDecisionReason).not.toContain('full gate');
+    // PL-FINDING-480: an own commit holds only until a merge on top of it passed its gate, with push-check's words.
+    const own = project({ mode: 'per-merge' });
+    own.commit('own.txt', 'fix by hand', '');
+    const merged = own.queueMerge('A-1');
+    const held = (await own.hook('git push origin main'))?.permissionDecisionReason;
+    expect(held).toContain('1 commit not from the queue');
+    expect((await own.pushCheck()).out).toContain('BLOCKED (1 commit not from the queue');
+    fs.writeFileSync(path.join(own.data, 'base-health.json'), JSON.stringify({ current: { tip: merged, status: 'green' }, history: [] }));
+    expect(await own.hook('git push origin main')).toBeNull();
+    expect((await own.pushCheck()).out).toContain('Verdict: READY');
   }, 240_000);
   it('denies a queue agent a command that could forge gate evidence; the orchestrator and plain gate runs are free', async () => {
     const p = project({ minTasks: 1 });
@@ -504,7 +536,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect((await p.hook('git push origin main', { permission_mode: 'dontAsk' }))?.permissionDecision).toBe('deny');
     expect((await p.hook('git push origin main', { agent_type: 'general-purpose', agent_id: 'a1' }))?.permissionDecision).toBe('deny');
     // Merged in: READY, no question.
-    p.g(['merge', '-q', '--no-edit', 'origin/main']);
+    p.g(['merge', '-q', '-m', 'merge origin/main', '-m', 'Queue: orchestrator', 'origin/main']);
     expect((await p.hook('git push origin main'))).toBeNull();
   }, 240_000);
   it('pcv fix round 1: another source, a ref moved earlier in the line, or an agent without the tracking ref get no verdict', async () => {
@@ -574,7 +606,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
   // PUSH-WORD-ONLY-1: the main session's CI proof push to a batch/ branch is a push: without the owner's "push" one deny
   // line (never a dialog); with the word it goes on and the use is recorded as the chat word's.
   it('PUSH-WORD-ONLY-1: a batch/ proof push without the owner\'s word is one deny line; with the word it goes on', async () => {
-    const p = project({ minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'] });
+    const p = project({ mode: 'owner', minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'] });
     p.queueMerge('A-1');
     const tip = p.g(['rev-parse', 'main']);
     const proof = `git push origin ${tip}:refs/heads/batch/x`;
@@ -605,14 +637,14 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(plain?.permissionDecision).toBe('ask');
     expect(plain?.permissionDecisionReason).not.toMatch(/only the owner's "push" starts one/);
     // main and batch/ in one line without the word: the batch/ part denies the whole line.
-    const p = project({ minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'] });
+    const p = project({ mode: 'owner', minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'] });
     p.queueMerge('A-1');
     const tip = p.g(['rev-parse', 'main']);
     const mixed = await p.hook(`git push origin main ${tip}:refs/heads/batch/x`);
     expect(mixed?.permissionDecision).toBe('deny');
     expect(mixed?.permissionDecisionReason).toMatch(/only the owner's "push" starts one/);
     // push.allowBranches covers batch/*: the owner's own allowance, so no word check on it.
-    const allowed = project({ minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'], allowBranches: ['batch/*'] });
+    const allowed = project({ mode: 'owner', minTasks: 0, ciProof: true, ciProofWorkflows: ['CI'], allowBranches: ['batch/*'] });
     allowed.queueMerge('A-1');
     const allowedTip = allowed.g(['rev-parse', 'main']);
     expect((await allowed.hook(`git push origin ${allowedTip}:refs/heads/batch/x`))?.permissionDecisionReason ?? '').not.toMatch(/only the owner's "push" starts one/);
@@ -680,7 +712,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
   // FEEDBACK #68: BLOCKED only by a missing full gate names the one command that runs it (and pushes nothing); NOT YET
   // only by the batch size says the owner's word overrides it. Always on since SETTINGS-CUT-B (push.nextStep is retired).
   it('#68: the Next line after BLOCKED (missing full gate) and NOT YET (batch size), and in --json', async () => {
-    const p = project({ minTasks: 2 }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
+    const p = project({ mode: 'owner', minTasks: 2, prepush: 'npm t' }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
     let c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
@@ -696,8 +728,8 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
       'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 2): push now; the full gate proof above still applies.',
     );
   }, 240_000);
-  it('BLOCKED without a green full gate from ravenseat on the tip, READY after ravenseat gates --full in the main checkout', async () => {
-    const p = project({ mode: 'threshold', minTasks: 1 }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
+  it('a required pre-push run: BLOCKED without a green full gate from ravenseat on the tip, READY after ravenseat gates --full in the main checkout', async () => {
+    const p = project({ mode: 'threshold', minTasks: 1, prepush: 'npm t' }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
     let c = (await p.pushCheck());
     expect(c.out).toContain('full gate not run on this tip');
@@ -714,7 +746,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(JSON.parse((await p.pushCheck('--json')).out).batch.full_gate).toBe('green');
   }, 240_000);
   it('PUSH-PROOF-CMD-1: with the CI proof on and no proof, one ready push command to the next free batch/ name on the remote; push-check never pushes, and --push is refused', async () => {
-    const p = project({ minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
+    const p = project({ mode: 'owner', minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm t' }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
     const tip = p.g(['rev-parse', 'main']);
     // gh stand-in: no CI runs at all, so the tip has no proof (never the real gh).
@@ -732,6 +764,19 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(quiet.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(quiet.out).not.toMatch(/git push|Next: push/);
     expect(JSON.parse((await p.pushCheck('--json')).out).batch.proof_push).toBeUndefined();
+    expect(quiet.out).toContain('CI proof branch: the next free name is');
+    // PUSH-HOLDS-CUT-2: with no pre-push run set up the missing full gate blocks nothing, so a push blocked by the base
+    // gets no line about a proof.
+    const config = fs.readFileSync(p.env.QUEUE_CONFIG, 'utf8');
+    const { prepush: _prepush, ...push } = JSON.parse(config).push;
+    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), push }));
+    const health = path.join(p.data, 'base-health.json');
+    fs.writeFileSync(health, JSON.stringify({ current: { tip, status: 'red' }, history: [] }));
+    const base = await p.pushCheck();
+    expect(base.out).toContain('Verdict: BLOCKED (base is red at');
+    expect(base.out).not.toContain('CI proof branch');
+    fs.rmSync(health);
+    fs.writeFileSync(p.env.QUEUE_CONFIG, config);
     ownerWord(p);
     const c = await p.pushCheck();
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
@@ -810,10 +855,10 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
   ].join('\n') + '\n';
   /** A project whose quick gate is RUN_TESTS (or QUICK) and whose full gate is green; A = the full-green tip. */
   async function deltaProject(quick = 'node run-tests.mjs') {
-    const p = project({ minTasks: 1 }, { extra: { gates: { quick: [quick], full: ['node -e "process.exit(0)"'] } } });
+    const p = project({ minTasks: 1, prepush: 'npm t' }, { extra: { gates: { quick: [quick], full: ['node -e "process.exit(0)"'] } } });
     fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), RUN_TESTS);
     p.g(['add', '--', 'run-tests.mjs']);
-    p.g(['commit', '-q', '-m', 'the test runner']);
+    p.g(['commit', '-q', '-m', 'the test runner', '-m', 'Queue: orchestrator']);
     p.queueMerge('A-1');
     expect((await p.gates(['--full'])).status).toBe(0);
     fs.mkdirSync(path.join(p.dir, 'src', '__tests__', 'fixtures'), { recursive: true });
@@ -898,7 +943,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
   }, 240_000);
   it('dp1 r1 #8: a red full run records its failing test files; a delta that changed exactly those proves the tip', async () => {
     const redProject = async () => {
-      const p = project({ minTasks: 1 }, { extra: { gates: { quick: ['node run-tests.mjs'], full: ['npm test'] } } });
+      const p = project({ minTasks: 1, prepush: 'npm t' }, { extra: { gates: { quick: ['node run-tests.mjs'], full: ['npm test'] } } });
       fs.writeFileSync(path.join(p.dir, 'run-tests.mjs'), RUN_TESTS);
       // dp1 r2 #2: failing files are recorded only for a plain vitest run, here `npm test` -> `vitest run`, with a stand-in
       // vitest in node_modules/.bin (ignored by git) that runs full.mjs.
@@ -1017,22 +1062,22 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect((await count.pushCheck()).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
   }, 240_000);
   it('BLOCKED on a red base and on external commits; owner mode keeps the owner rule', async () => {
-    const p = project({ minTasks: 1 }, { red: true });
+    const p = project({ mode: 'owner', minTasks: 1 }, { red: true });
     p.queueMerge('A-1');
     p.markHealth();
     let c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (base is red at');
     expect(c.out).toContain('Push only when the owner has said "push".');
-    const q = project({ minTasks: 1 });
+    const q = project({ mode: 'owner', minTasks: 1 });
     q.queueMerge('A-1');
-    q.commit('x.txt', 'docs: from another session');
+    q.commit('x.txt', 'docs: from another session', '');
     c = (await q.pushCheck());
     expect(c.code).toBe(0);
     expect(c.out).toContain('1 commit(s) outside the queue go along with the next push');
     expect(c.out).not.toContain('BLOCKED');
     const t = project({ minTasks: 1, mode: 'threshold' });
     t.queueMerge('A-1');
-    t.commit('x.txt', 'docs: from another session');
+    t.commit('x.txt', 'docs: from another session', '');
     c = (await t.pushCheck());
     expect(c.code).toBe(2);
     expect(c.out).toContain('Verdict: BLOCKED (1 external commit(s): ask the owner first).');
@@ -1042,7 +1087,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
 // IN-20 FL-4: after a merge and in the pulse, one quiet line on what is held, once per new base tip, never a question.
 describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000 }, () => {
   it('orchestrator pulse prints it once per new tip, never as a question', async () => {
-    const p = project({ minTasks: 5 });
+    const p = project({ mode: 'owner', minTasks: 5 });
     const pulse = async () =>
       (await spawnAsync(process.execPath, [path.join(ORCH, 'queue.mjs'), 'orchestrator', 'pulse', '--session', 't'], {
         env: { ...p.env, DISABLE_UPDATES: '1' }, cwd: p.dir,
@@ -1067,7 +1112,7 @@ describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000
  */
 function ciProject() {
   const p = project(
-    { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'] },
+    { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm t' },
     { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: true, queueRules: false } } },
   );
   p.queueMerge('A-1');

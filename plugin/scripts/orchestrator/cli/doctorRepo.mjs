@@ -19,7 +19,7 @@
 //   permission-hook  INFO when a settings file (the same four as hooks-off, each named with its scope: project local,
 //             project, user, managed; DH-1) has a PermissionRequest hook
 //             whose matcher takes Bash, PowerShell, Write or Edit (none, "*" or a pattern that matches one): such a hook
-//             can answer the guards' approval questions (approvals.ask, push.ownerAsk) without you. Only named, never
+//             can answer the guards' approval questions (approvals.ask, push.mode owner) without you. Only named, never
 //             changed: the hook may be yours on purpose (lib/approvalAsk.js permissionHookFindings).
 //   permissions  PERM-8: OK when Ravenseat's managed rules in .claude/settings.local.json match the Permission prompts
 //             switches; INFO before setup --settings wrote them; WARN per rule removed or changed by hand, or still there
@@ -209,7 +209,7 @@ export function checkPermissionHooks({ root = MAIN_TREE, files = settingsFileEnt
   return [
     info(
       'permission-hook',
-      `a PermissionRequest hook in ${found.join(', ')} can answer the guards' approval questions (approvals.ask, push.ownerAsk) without you`,
+      `a PermissionRequest hook in ${found.join(', ')} can answer the guards' approval questions (approvals.ask, push.mode owner) without you`,
       'if it is not yours on purpose, narrow its matcher or remove it; nothing was changed',
     ),
   ];

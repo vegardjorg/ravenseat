@@ -200,8 +200,7 @@ A hook may do more when you say so in its own entry, with `may`:
   decision log, the board and the statistics. It is never recorded as you and never counts as an owner intervention, except a message from your paired chat user (`owner-answer`).
 - A `before.merge` hook with `approve` or `grant-files` runs once more before the merge checks, so its approval or
   grant counts before the holds and the merge guard read the task. Its `block` is still read in the normal run.
-- In push mode `owner` the push guard asks before every push, so the power `push` is refused there. With
-  `push.ownerAsk: false` it does not ask, and the push is judged by the other rules only.
+- In push mode `owner` the push guard asks before every push, so the power `push` is refused there.
 - `ravenseat doctor` lists every hook with a `may` list and its powers.
 
 The risk: a hook that approves from agent-written text turns that text into approvals. Give `may` only to a hook whose

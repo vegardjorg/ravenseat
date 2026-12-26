@@ -288,7 +288,7 @@ const ROWS = Object.freeze([
     '--i-understand or --by owner, accepts the git surface, an owner row or a helper, calls the board\'s API or writes a ' +
     'control file directly; in dontAsk and bypassPermissions it is denied instead (run the command yourself in your ' +
     'terminal). Either way the queue\'s agents are denied all of these, the main session\'s own GitHub writes (gh, and ' +
-    'the --post of issues report, pr and release-notes) ask, and an owner-mode push asks (push.ownerAsk). Off, your ' +
+    'the --post of issues report, pr and release-notes) ask, and an owner-mode push asks. Off, your ' +
     'yes in the chat is your word: add --owner-said "<your chat line>" to a --by owner command and the change log ' +
     'keeps the line that confirmed it, for troubleshooting later; without it nothing is refused.', {
       weakens: offWeakens,

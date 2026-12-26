@@ -59,15 +59,11 @@ const REQUIRES = Object.freeze({
   'learning.recipeMinAccepted': ['learning.recipeDamping'],
   // lib/agentGuard.js: with enabled false the other types are not guarded, so there is nothing to leave out.
   'agentGuard.except': ['agentGuard.enabled'],
-  // lib/pushBatch.js ownerAskOn: only in push mode owner.
-  'push.ownerAsk': ['push.mode=owner'],
   // cli/ciWatch.mjs: with push.ciWatch off nothing is watched.
   'push.ciWatchIntervalSec': ['push.ciWatch=github'],
   'push.ciWatchTimeoutMin': ['push.ciWatch=github'],
   // lib/ciWatch.js ciProofSetup, read by lib/gateEvidence.js ciProof: with push.ciProof off no workflow is asked about.
   'push.ciProofWorkflows': ['push.ciProof'],
-  // lib/prepushEvidence.js verdict: with push.ciProof off the local full gate is the proof and no pre-push record is read.
-  'push.prepushRequired': ['push.ciProof'],
   // lib/logic/merge.js migrFiles and lib/logic/select.js migrTens: no folder, no migration files and no blocks.
   'migrations.filePattern': ['migrations.folder'],
   'migrations.blockSize': ['migrations.folder'],

@@ -76,10 +76,14 @@ describe('verdict with the push proof (CIPROOF-PREPUSH-1: one proof per tip)', (
   it('a missing or red full/CI proof: the pre-push run never blocks beside it (that proof is the next step)', () => {
     for (const verdict of ['missing', 'red']) expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: { verdict, proof: null } })).toMatchObject({ state: 'after-proof', blocked: false });
   });
-  it('push.fullGateAsk off: a missing or red proof stops nothing, so the record still decides (no unproven push)', () => {
-    const off = { push: { ...cfg.push, fullGateAsk: false } };
-    for (const verdict of ['missing', 'red']) expect(PE.verdict({ cfg: off, evidence: null, sha: TIP, proof: { verdict, proof: null } })).toMatchObject({ state: 'missing', blocked: true });
-    expect(PE.verdict({ cfg: off, evidence: null, sha: TIP, proof: { verdict: 'green', proof: 'ci' } })).toMatchObject({ state: 'covered', blocked: false });
+  // PUSH-HOLDS-CUT-2: push.fullGateAsk is retired. The proof itself blocks when it is missing (a required pre-push run) or
+  // red (always), so the record defers to it there, and only there (the pushBatch tests hold the block itself).
+  it('a retired push.fullGateAsk changes nothing; with prepushRequired off only a red proof is the next step', () => {
+    const old = { push: { ...cfg.push, fullGateAsk: false } };
+    for (const verdict of ['missing', 'red']) expect(PE.verdict({ cfg: old, evidence: null, sha: TIP, proof: { verdict, proof: null } })).toMatchObject({ state: 'after-proof', blocked: false });
+    const free = { push: { ...cfg.push, prepushRequired: false } };
+    expect(PE.verdict({ cfg: free, evidence: null, sha: TIP, proof: { verdict: 'missing', proof: null } })).toMatchObject({ state: 'not-required', blocked: false });
+    expect(PE.verdict({ cfg: free, evidence: null, sha: TIP, proof: { verdict: 'red', proof: null } })).toMatchObject({ state: 'after-proof', blocked: false });
   });
   it('gates off keeps the old rule, and without a proof the record decides as before', () => {
     expect(PE.verdict({ cfg, evidence: null, sha: TIP, proof: { verdict: 'off', proof: null } })).toMatchObject({ state: 'missing', blocked: true });

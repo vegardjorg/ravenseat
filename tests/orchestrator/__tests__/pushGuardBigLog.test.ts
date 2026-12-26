@@ -218,7 +218,7 @@ it('push guard: a yes to the tag question passes once; a yes about main passes w
   g(['commit', '-q', '--allow-empty', '-m', 'next'], { GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) - 3600} +0000` });
   seedQueue(data, { projects: {} });
   const configFile = path.join(root, 'queue.config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', secretScan: { enabled: false }, gates: { full: [] }, push: { controlsWarning: false, minTasks: 0, fullGateAsk: false, verdictAsk: false } }));
+  fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', secretScan: { enabled: false }, gates: { full: [] }, push: { controlsWarning: false, minTasks: 0 } }));
   const transcript = path.join(root, 'session.jsonl');
   const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
   let n = 0;

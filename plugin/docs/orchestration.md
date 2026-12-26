@@ -944,8 +944,9 @@ checkout or with ravenseat's own `--evidence` run:
   `ran`, and `evidence_at` when an earlier green entry for that exact tip was reused). Red: the blocker `gate-red` and
   a fix round, as for a red done command. `ravenseat merge` refuses while that result stands (`--force-red-gate` on the
   owner's word, logged as `gate-red-overridden`); commits after a red result need a new `ravenseat receive`.
-- A batch push needs `ravenseat gates --full` run in the main checkout, on exactly the base tip, with no uncommitted tracked
-  changes: `ravenseat push-check` says `BLOCKED` while `gates.full` is set up and that entry is missing or red.
+- The proof of a batch push is `ravenseat gates --full` run in the main checkout, on exactly the base tip, with no
+  uncommitted tracked changes. While `gates.full` is set up, `ravenseat push-check` says `BLOCKED` when that entry is red,
+  and also when it is missing if a pre-push run is required (`push.prepush` set, `push.prepushRequired` on).
 - A red full run reruns only its failing test files (rf1, `gates.flakyRerunFiles`, on by default), once, on the same
   commit, in the same run: never the whole suite again for a few red tests. Green then is green with `flaky_files` = the
   files; push-check accepts it and prints a `FLAKY` line naming them, and the run files a finding per file. Red again
@@ -1325,8 +1326,9 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   GREEN|RED|not checked at <sha>` and one verdict line (`--json` has it under `batch`):
   - `READY`: at least `push.minTasks` merged tasks;
   - `NOT YET (n of minTasks)`: below the threshold;
-  - `BLOCKED`: the base is red at the tip (the [base gate](#the-base-gate-a-red-base-stops-the-merges)), the remote has
-    commits the base branch does not, or (mode `threshold`) there are commits outside the queue;
+  - `BLOCKED`: the base is red at the tip (the [base gate](#the-base-gate-a-red-base-stops-the-merges)), the full gate
+    or another run or CI run is red, a check record cannot be read, a required pre-push run is missing, the remote has
+    commits the base branch does not, or (not in mode `owner`) there are commits outside the queue;
   - `LARGE`: at least 50 merged tasks (fixed): push recommended (a large batch makes a red CI harder to bisect).
     A warning, never a block;
   - `NOTHING`: nothing to push.
@@ -1339,12 +1341,11 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   queue's own code pushes in the background after each green merge; the orchestrator neither pushes, asks nor waits for
   a word. What holds a push there, and when to choose each mode:
   [The three push modes](queue/configuration.md#the-three-push-modes).
-- **The push guard's reminder.** A plain `git push` of the base branch by the orchestrator below `push.minTasks`, or
-  with the base red at the tip, gets Claude Code's confirmation dialog: `4 of 10 merged tasks since the last push ...;
-  push anyway?` or `base is red at <sha7>; push anyway?`. This applies in the modes `owner` and `threshold` (in owner mode the owner is the
-  one pushing, and a reminder is cheap). It never denies: the owner can always push. `minTasks: 0` turns the count
-  question off; the red-base question stays. Tracks never push, and nothing changes for them. The guard costs one
-  `git log` and only for a push of the base branch; any error lets the push through.
+- **The push guard.** It reads the same verdict before a plain `git push` of the base branch by the orchestrator, and
+  holds the push in every mode when that says `BLOCKED` or cannot be read; no setting turns that off. In mode `owner` the
+  push also needs the owner's word. In mode `threshold` a push below `push.minTasks` asks first: `4 of 10 merged tasks
+  since the last push ...; push anyway?`; `minTasks: 0` turns that question off. The other modes never ask about the
+  count. Tracks never push, and nothing changes for them.
 - **Where it shows.** push-check, and the board's status line next to the base health (`Push: 4 of 10 tasks, NOT YET`).
 - **After the push (optional, off by default).** With `issues.onPush` on, push-check prints the hint to run
   `ravenseat issues report` (a preview) and then `--post`, which comments on or closes the linked issues. With
@@ -1358,7 +1359,7 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
 | Key | Default | Meaning |
 |---|---|---|
 | `push.mode` | `"owner"` | `"owner"`: push only on the owner's word. `"threshold"`: the orchestrator may push on `READY` or `LARGE`. `"per-merge"`: the queue pushes after each merge |
-| `push.minTasks` | `10` | Merged tasks for `READY`; below it the guard asks. `0` = no lower limit |
+| `push.minTasks` | `10` | Merged tasks for `READY`; below it the guard asks in mode `threshold`. `0` = no lower limit |
 | `push.ciWatch` | `"off"` | `"github"`: the optional CI watch after a batch push (`ravenseat push-check --watch-ci <sha>`, needs `gh`) |
 | `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `60`, `90` | The CI watch's poll interval and its cap (exit 10 after it) |
 | `push.pr` | `"off"` | `"draft"`: `ravenseat pr` opens one draft pull request per batch from `ravenseat/batch-<date>` |
@@ -1554,7 +1555,7 @@ Windows, so there are four layers:
   its Write and Edit of a control file (the plugin's own source in the project is left out, so working on Ravenseat
   itself does not ask every edit). The dialog names the task, the flags and the branch tip, never a flag value. In
   `dontAsk` and `bypassPermissions`, where no one sees a dialog, the answer is deny with a line saying the owner can
-  run the command in their own terminal. With `push.mode` `owner` and `push.ownerAsk` (on) every plain push of the
+  run the command in their own terminal. With `push.mode` `owner` every plain push of the
   base branch from the main session asks too, with the tip and the merged tasks; a batch that is known to be empty
   does not, and threshold mode is unchanged. Each answer is a `guard-ask` or `guard-deny` row. A plain `merge`,
   `receive` or `settings set` does not ask (`lib/approvalAsk.js`). `ravenseat doctor` gives an INFO for a

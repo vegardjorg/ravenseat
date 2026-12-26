@@ -90,9 +90,11 @@ function externalText(n, why = null) {
  * with their source (lib/queueGit.js classify), so all after a commit in the list are below it. `health`: the state of
  * base-health.json, where a merge records its gate; only the newest result of a commit counts. A green on any other commit
  * (a recheck or a CI green on the own commit) is no merge's, and an unreadable state has no green: both hold.
- * @returns {{ held: number, why: 'on-top'|'no-green'|null }} why: is a queue merge on top of the newest held one?
+ * With `cfg`: the base gate off means no merge leaves a result, and `why` says that. The background push, push-check, the
+ * push guard and the board all read this (PL-FINDING-480).
+ * @returns {{ held: number, why: 'on-top'|'no-green'|'gate-off'|null }} why: is a queue merge on top of the newest held one?
  */
-function heldExternal(commits, health) {
+function heldExternal(commits, health, cfg = null) {
   const status = new Map();
   const history = Array.isArray(health?.history) ? health.history : [];
   for (const e of [health?.current, ...[...history].reverse()])
@@ -101,6 +103,7 @@ function heldExternal(commits, health) {
   const above = gated < 0 ? commits : commits.slice(0, gated);
   const held = above.filter((c) => c.source === 'external').length;
   if (!held) return { held, why: null };
+  if (cfg && !require('./baseHealth.js').baseGateSetup(cfg).enabled) return { held, why: 'gate-off' };
   const newest = above.findIndex((c) => c.source === 'external');
   return { held, why: above.slice(0, newest).some((c) => c.source === 'queue') ? 'no-green' : 'on-top' };
 }

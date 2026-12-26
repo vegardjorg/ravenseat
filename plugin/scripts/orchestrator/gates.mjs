@@ -1818,6 +1818,10 @@ if (mode === 'full') {
  */
 let budgetRows = null;
 let commandPick = null;
+// PUSH-HOLDS-CUT-2: did a command run only the tests its base can reach? Told by {base}, the variable in its text or its
+// own pick line (narrowedRun). Then a --quick run records the base, and does not clear a red run on a commit that base
+// already holds. A red run records it always: a rerun with the same base clears it.
+let narrowed = false;
 function budgetLogFile() {
   return path.join(require('./lib/queueConfig.js').dataFolder(), GBUD.BUDGET_LOG);
 }
@@ -2057,6 +2061,7 @@ async function gateStep(command) {
   if (rowOut) addFilesToRunRow(rowOut, green || notRun ? null : shownByCommand.get(command), t0);
   // Green, but did any test run (lib/zeroTests.js, GS-1)? Only the tail of this command's own output is read.
   if (green) noteZeroTests(command, r.out);
+  narrowed ||= require('./lib/gateEvidence.js').narrowedRun({ command, out: r.out, filled: filledGates.has(command) });
 }
 const TF = require('./lib/trackFlaky.js');
 for (const command of gates) await gateStep(command);
@@ -2333,7 +2338,9 @@ const recorded = overloadOnly() && !surfaceChange ? closeOverloaded() : recordEv
   failingFiles: mode === 'full' ? (fileRerunRed ?? failingFilesOfRun()) : null,
   deltaFields: DELTA
     ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs], ranFiles: ranFilesOfRun() }
-    : null,
+    : mode === 'quick' && (narrowed || failedCount)
+      ? { base: gateCommandEnv().QUEUE_GATE_BASE }
+      : null,
 });
 // LH-T2b: the evidence is recorded, so the lock goes back now, before the flaky findings and the clean copy's removal.
 releaseEvidenceLock();

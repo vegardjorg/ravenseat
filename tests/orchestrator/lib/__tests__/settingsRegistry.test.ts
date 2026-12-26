@@ -401,7 +401,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
     expect(req('learning.dbProbes')).toEqual(['inspection.mode', 'learning.repeats']);
     expect(req('learning.recipeDamping')).toEqual(['inspection.mode', 'learning.repeats']);
     expect(req('learning.recipeMinProposals')).toEqual(['learning.recipeDamping']);
-    expect(req('push.ownerAsk')).toEqual(['push.mode=owner']);
     expect(req('features.plans.legal')).toEqual(['features.plans']);
     // Read in the code and left out on purpose: the strict mode stops every fix without red on base (doctor warns),
     // the night window also splits the usage in Statistics, the catalog index reads ignoreNames, and
@@ -431,10 +430,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['learning.recipeMinProposalsDb', ['learning.recipeDamping', 'learning.dbProbes']],
       ['learning.recipeMinAccepted', ['learning.recipeDamping']],
       ['agentGuard.except', ['agentGuard.enabled']],
-      ['push.ownerAsk', ['push.mode=owner']],
       ...one('push.ciWatch=github', 'push.ciWatchIntervalSec', 'push.ciWatchTimeoutMin'),
       ['push.ciProofWorkflows', ['push.ciProof']],
-      ['push.prepushRequired', ['push.ciProof']],
       ...one('migrations.folder', 'migrations.filePattern', 'migrations.blockSize', 'migrations.pushTimeoutSec'),
       ...one('proposals.autoAccept.enabled', 'proposals.autoAccept.classes', 'proposals.autoAccept.maxEstimateMin', 'proposals.autoAccept.maxValue'),
       ...one('scopeNotes.driftGap', 'scopeNotes.driftGapFiles', 'scopeNotes.driftGapShare'),
@@ -450,10 +447,12 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
     // SETTINGS-CUT-B2: 72 -> 70, the two retired decisionSignals thresholds; the rest: 70 -> 68 (scopeNotes.folderDepth,
-    // catalog.gateAfter).
-    expect(pinned).toHaveLength(68);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(68);
+    // catalog.gateAfter). PUSH-HOLDS-CUT-2: 68 -> 66 (push.ownerAsk retired; push.prepushRequired also decides about the
+    // full gate, with push.ciProof off too).
+    expect(pinned).toHaveLength(66);
+    expect(new Set(pinned.map(([k]) => k)).size).toBe(66);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
+    expect(R.REQUIRES['push.prepushRequired']).toBeUndefined();
   });
 });
 
@@ -474,7 +473,6 @@ describe('the weakening rows from the design', () => {
     ['controlFiles.guard', false],
     ['controlFiles.fingerprint', false],
     ['guardLog.enabled', false],
-    ['push.ownerAsk', false],
     ['gates.fromKnownBugs', 'auto'],
     ['gateEvidence.mode', 'external'],
     ['gateEvidence.mode', 'off'],
@@ -969,7 +967,8 @@ const PUBLIC_MAX = 48; // +2 ISSUES-POLL-1 (owner 18.12, "a setting, open and re
 // CI-PROOF-CADENCE-1-SETTING (owner yes 22.12, "Raise to 409"; mission mark om-8f664397fb32): +1 for push.proofNoteCommits.
 // ADV-REVIEW-1 (owner chat 23.12; mission mark om-ab8f7d9129b2, which names the three keys): +3 adversarialReview.enabled,
 // .everyCommits and .agents.
-const ROWS_MAX = 414; // +1 owner 25.12, relayed by the orchestrator: clients.hostSetup (HOST-SETUP-OFF-1) // +1 features.plugins, owner yes in chat 23.12 (PLUGIN-TAB-1, om-0b79ca1512f7) // +1 owner 22.12: board.key (BOARD-KEY-1, om-af09b7a86024) // +4 CLIENT-LAUNCH-WIRE-1 (orchestrator fix round 1, owner answer relayed 19.12): clients.codex|antigravity.autoLaunch and .launch // +1 owner 18.12 via orchestrator fix round (AUDIT-1812D-SMALL-1): qa.auto // +4 owner 18.12: readGuard.trim, .trimLines, .trimPatterns, sessionLog.warnMb (READ-TRIM-SETTINGS-1) // +1 owner 18.12 ("Som anbefalt"): mission.outline (CTX-SYMBOL-MAP-1-SETTING) // +2 ISSUES-POLL-1 (owner 18.12): issues.poll.enabled and .interval, public on the board // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
+// PUSH-HOLDS-CUT-2: 414 -> 411 (push.ownerAsk, push.fullGateAsk and push.verdictAsk retired).
+const ROWS_MAX = 411; // +1 owner 25.12, relayed by the orchestrator: clients.hostSetup (HOST-SETUP-OFF-1) // +1 features.plugins, owner yes in chat 23.12 (PLUGIN-TAB-1, om-0b79ca1512f7) // +1 owner 22.12: board.key (BOARD-KEY-1, om-af09b7a86024) // +4 CLIENT-LAUNCH-WIRE-1 (orchestrator fix round 1, owner answer relayed 19.12): clients.codex|antigravity.autoLaunch and .launch // +1 owner 18.12 via orchestrator fix round (AUDIT-1812D-SMALL-1): qa.auto // +4 owner 18.12: readGuard.trim, .trimLines, .trimPatterns, sessionLog.warnMb (READ-TRIM-SETTINGS-1) // +1 owner 18.12 ("Som anbefalt"): mission.outline (CTX-SYMBOL-MAP-1-SETTING) // +2 ISSUES-POLL-1 (owner 18.12): issues.poll.enabled and .interval, public on the board // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -986,8 +985,9 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
   it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
     expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    // 95: costGuard.mode joined (B7-SETTINGS-PRUNE-PERMS, the cost guard retired in GUARD-RETIRE-B5b).
-    expect(retired.length).toBe(95);
+    // 95: costGuard.mode joined (B7-SETTINGS-PRUNE-PERMS, the cost guard retired in GUARD-RETIRE-B5b). 98: push.ownerAsk,
+    // push.fullGateAsk and push.verdictAsk (PUSH-HOLDS-CUT-2).
+    expect(retired.length).toBe(98);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>

@@ -15,7 +15,8 @@ import path from 'node:path';
 
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 
-const SETUP = PB.pushSetup({ push: { minTasks: 10 } });
+// A pre-push run is required here, so a missing full gate blocks and has a next step (PUSH-HOLDS-CUT-2).
+const SETUP = PB.pushSetup({ push: { minTasks: 10, prepush: 'npm t' } });
 const batch = { taskCount: 1, commits: 3, firstParent: 1, tip: 'a'.repeat(40), tasks: ['A-1'], oldestAt: null } as never;
 const tip = 'c'.repeat(40);
 const now = Date.parse('2026-12-17T09:00:00Z');

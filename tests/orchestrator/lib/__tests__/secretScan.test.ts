@@ -106,7 +106,8 @@ function repo(files: Record<string, string>, { push = true } = {}) {
     fs.writeFileSync(path.join(work, f), text);
   }
   g(work, 'add', '.');
-  g(work, 'commit', '-q', '-m', 'more');
+  // The orchestrator's own commit: one without the trailer is external, and the hook asks about that too.
+  g(work, 'commit', '-q', '-m', 'more', '-m', 'Queue: orchestrator');
   return { work, remote, g };
 }
 
@@ -480,8 +481,9 @@ describe('hook-push-guard.mjs: secret check and deploy commands', () => {
   /** Runs the hook in `cwd` with a config; returns { decision, reason } or null. */
   const run = (cwd: string, config: object, payload: object) => {
     const configFile = path.join(cwd, '..', 'queue.config.json');
-    // The controls and owner-mode questions have their own tests (controlsFlow, redteam/approvalAsk).
-    fs.writeFileSync(configFile, JSON.stringify({ ...config, push: { controlsWarning: false, ownerAsk: false, ...(config as { push?: object }).push } }));
+    // The controls and owner-mode questions have their own tests (controlsFlow, redteam/approvalAsk). Mode threshold with
+    // minTasks 0 has no question of its own, so what asks here is the secret or the deploy command.
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, push: { controlsWarning: false, mode: 'threshold', ...(config as { push?: object }).push } }));
     const folder = path.join(cwd, '..', 'q');
     fs.mkdirSync(folder, { recursive: true });
     const env = { ...process.env, QUEUE_ROOT: cwd, QUEUE_CONFIG: configFile, QUEUE_FOLDER: folder, QUEUE_SECRET_SCANNER: 'builtin' };

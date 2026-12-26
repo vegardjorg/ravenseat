@@ -527,13 +527,13 @@ describe('requires: the row that has no effect now (M3)', () => {
     expect(plain.inactive).toBe(false);
   });
 
-  it('a value: push.ownerAsk only in owner mode, the CI watch numbers only with ciWatch github', () => {
-    expect(rowOf(view(), 'push.ownerAsk').inactive).toBe(false);
-    const threshold = rowOf(view({ own: { push: { mode: 'threshold' } } }), 'push.ownerAsk');
-    expect(threshold.requires[0]).toMatchObject({ key: 'push.mode', want: 'owner', met: false });
-    expect(threshold.inactive).toBe(true);
-    expect(rowOf(view(), 'push.ciWatchIntervalSec').inactive).toBe(true);
-    expect(rowOf(view({ own: { push: { ciWatch: 'github' } } }), 'push.ciWatchIntervalSec').inactive).toBe(false);
+  it('a value: the CI watch numbers only with ciWatch github', () => {
+    const off = rowOf(view(), 'push.ciWatchIntervalSec');
+    expect(off.requires[0]).toMatchObject({ key: 'push.ciWatch', want: 'github', met: false });
+    expect(off.inactive).toBe(true);
+    const on = rowOf(view({ own: { push: { ciWatch: 'github' } } }), 'push.ciWatchIntervalSec');
+    expect(on.requires[0].met).toBe(true);
+    expect(on.inactive).toBe(false);
   });
 
   it('through a chain: the inspection queue off leaves the recipe numbers without effect, and names the row that is off', () => {
@@ -548,9 +548,9 @@ describe('requires: the row that has no effect now (M3)', () => {
     const text = SV.cliLines(view(), { cli: 'ravenseat', all: true }).join('\n');
     expect(text).toMatch(/push\.ciProofWorkflows .*\[needs push\.ciProof\] \[no effect now: push\.ciProof is off\]/);
     expect(text).toMatch(/push\.ciWatchTimeoutMin .*\[needs push\.ciWatch=github\] \[no effect now: push\.ciWatch is off\]/);
-    expect(text).toMatch(/push\.ownerAsk .*\[needs push\.mode=owner\](?! \[no effect)/);
-    const on = SV.cliLines(view({ own: { push: { ciProof: true } } }), { cli: 'ravenseat', all: true }).join('\n');
+    const on = SV.cliLines(view({ own: { push: { ciProof: true, ciWatch: 'github' } } }), { cli: 'ravenseat', all: true }).join('\n');
     expect(on).toMatch(/push\.ciProofWorkflows .*\[needs push\.ciProof\]$/m);
+    expect(on).toMatch(/push\.ciWatchTimeoutMin .*\[needs push\.ciWatch=github\](?! \[no effect)/);
   });
 });
 

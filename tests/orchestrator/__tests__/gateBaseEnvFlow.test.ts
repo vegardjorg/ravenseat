@@ -14,6 +14,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 const GATES = path.join(path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator'), 'gates.mjs');
+const GE = require('../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 
 const temporary: string[] = [];
@@ -67,7 +68,9 @@ function project(gates?: (seen: string) => Record<string, unknown>) {
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}`, base: fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : null };
   };
   const run = (...extra: string[]) => runAs('--quick', ...extra);
-  return { g, run, runAs, repo };
+  /** The newest gate evidence entry: a quick run narrowed to its base names it (PUSH-HOLDS-CUT-2). */
+  const evidence = () => GE.readStore(GE.storeFile(data)).entries.at(-1);
+  return { g, run, runAs, repo, evidence };
 }
 
 describe('QUEUE_GATE_BASE for the gate commands', () => {
@@ -85,6 +88,9 @@ describe('QUEUE_GATE_BASE for the gate commands', () => {
     r = p.run();
     expect(r.code, r.all).toBe(0);
     expect(r.base).toBe(fork);
+    // Nothing says that this command narrowed its run, so the evidence names no base.
+    expect(p.evidence()).toMatchObject({ kind: 'quick', ok: true });
+    expect(p.evidence()).not.toHaveProperty('base');
   });
 
   it('--track-base (the merge step after the merge) wins over the fork point', () => {
@@ -114,10 +120,12 @@ describe('base1: the {base} placeholder in a gate command', () => {
     expect(r.code, r.all).toBe(0);
     expect(r.base).toBe('--passWithNoTests');
     expect(r.all).toContain('{base}: this run has no base commit to diff against, so `node args.cjs');
+    expect(p.evidence()).not.toHaveProperty('base');
     const fork = ownCommit(p);
     r = p.run();
     expect(r.code, r.all).toBe(0);
     expect(r.base).toBe(`--changed ${fork} --passWithNoTests`);
+    expect(p.evidence()).toMatchObject({ kind: 'quick', ok: true, base: fork });
     // The result line keeps the configured text.
     expect(r.all).toContain('--changed {base} --passWithNoTests');
   });

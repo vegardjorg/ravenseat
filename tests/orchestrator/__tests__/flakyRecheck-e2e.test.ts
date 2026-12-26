@@ -11,7 +11,9 @@
 // Never the main repo or the real queue.
 // =============================================================
 import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnvNoGit, runNode } from './helpers/runNode';
@@ -23,6 +25,7 @@ registerTempCleanup();
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const QUEUE = path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs');
 const GE_LIB = path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'gateEvidence.js');
+const GE = createRequire(__filename)(GE_LIB);
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 
 // Both gate commands are green on the base (no lib/A.ts there) and log a call only on the merged tree (the track adds it).
@@ -165,12 +168,18 @@ function project({ tamper = false } = {}) {
   const stepsRun = () => (fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8').split('\n').filter(Boolean) : []);
   const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Array<Record<string, unknown>> };
   const health = () => JSON.parse(fs.readFileSync(path.join(folder, 'base-health.json'), 'utf8')) as { current: Record<string, unknown> };
-  return { folder, repo, run, callsRun, stepsRun, queue, health };
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env }).trim();
+  return { folder, repo, run, callsRun, stepsRun, queue, health, git };
 }
 
 describe('flakyRecheck after a red post-merge quick gate (FLAKY-RECHECK-TEST-1)', () => {
   it('red once, green on the rerun: only the failed command reruns, in a gate slot, with a FLAKY line, and the merge goes on', () => {
     const p = project();
+    // The base moved after the track started, so the red run's base (the fork point) is older than the newest green base.
+    const fork = p.git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(p.repo, 'other.txt'), 'x\n');
+    p.git('add', 'other.txt');
+    p.git('commit', '-q', '-m', 'other');
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.timedOut).toBe(false);
     expect(m.code, m.out + m.error).toBe(0);
@@ -188,7 +197,12 @@ describe('flakyRecheck after a red post-merge quick gate (FLAKY-RECHECK-TEST-1)'
     expect(holder).toMatchObject({ kind: 'base', track: 'base check after A' });
     expect(JSON.parse(String(flaky[1].mark)).pids).toContain(holder?.pid);
     // The base is green with `flaky`, and A is done.
-    expect(p.health().current).toMatchObject({ status: 'green', flaky: [FLAKY] });
+    // PUSH-HOLDS-CUT-2: it names the base the rerun had, the red run's own, so that red run holds no push.
+    expect(p.health().current).toMatchObject({ status: 'green', flaky: [FLAKY], gate_base: fork });
+    const tip = p.git('rev-parse', 'HEAD');
+    const red = GE.readStore(GE.storeFile(p.folder)).entries.filter((e: { sha: string }) => e.sha === tip);
+    expect(red).toMatchObject([{ kind: 'quick', ok: false, base: fork }]);
+    expect(GE.pushProof({ folder: p.folder, sha: tip, cfg: { gates: { quick: [STABLE, FLAKY] } } }).redSignals).toBeUndefined();
     expect(p.queue().tasks.find((t) => t.id === 'A')?.status).toBe('done');
   }, 240_000);
 

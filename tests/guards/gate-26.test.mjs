@@ -68,5 +68,4 @@ test('push-check and the push guard hand the same pushProof to the pre-push verd
   assert.match(hg, /prepushEvidence\.js'\)\.blockedTexts\(\{[^}]*\bproof\b[^}]*\}\)/, 'the push guard passes proof to prepushEvidence.blockedTexts');
   for (const [name, src] of [['push-check.mjs', pc], ['hook-push-guard.mjs', hg]])
     assert.match(src, /batchVerdict\(\{[^}]*ciProof:/, `${name} gives batchVerdict the CI proof setting`);
-  assert.match(hg, /guardQuestion\(\{[^}]*ciProof:/, 'hook-push-guard.mjs gives guardQuestion the CI proof setting');
 });

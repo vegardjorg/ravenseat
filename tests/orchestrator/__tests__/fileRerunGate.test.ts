@@ -108,7 +108,7 @@ function project(tests: Record<string, string>, gates: Record<string, unknown> =
       baseBranch: 'main',
       remote: 'origin',
       branchPrefix: 'queue/',
-      push: { controlsWarning: false, ownerAsk: false, minTasks: 1 },
+      push: { controlsWarning: false, mode: 'threshold', minTasks: 1 },
       gates: { full: ['vitest run'], ...gates },
     }),
   );
