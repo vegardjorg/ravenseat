@@ -354,7 +354,7 @@ export function syncBase({ root, base, remote, run = runScript, git = gitIn }) {
  * The quick gate on the base after a sync. It runs in a clean copy of the commit (`gates --quick --clean`), without the
  * merge lock, so merges go on meanwhile; the copy's own line says which commit it checked, and another one than `head`
  * is `moved`. Not green there: `ravenseat base --recheck`, the check the merges use, decides in the main checkout when it
- * runs the same commands. It holds the merge lock, records the verdict and adds the fix task on red; only a green verdict
+ * runs the same commands. It holds the merge lock, so other merges wait while it runs, records the verdict and adds the fix task on red; only a green verdict
  * it gave now on exactly this tip is ok (a gate that timed out, or an older verdict, proves nothing). A base gate with
  * other commands says nothing about the quick gates: it runs after a green copy, as after a merge, and with a red one, or
  * with baseGate off, the copy's red stands. With no gate set up there is none to run, as for a merge. `reason`: the block
@@ -362,7 +362,8 @@ export function syncBase({ root, base, remote, run = runScript, git = gitIn }) {
  * A quick gate that picks its tests by the diff never starts from a green in the base health: that can be the sync itself
  * or a later merge, and the tests the sync broke are then not picked. It starts from `since`, the last tip pushed before
  * the sync, or runs them all. The recheck picks its own base from the health, so with the quick commands its green counts
- * only when `clear(tip)` says that base has no ungated sync in it.
+ * only when `clear(tip)` says that base has no ungated sync in it. Else the block stays (fail closed), also at later tries,
+ * until the copy is green: the fix task, or the file it misses named in gates.clean.include, ends it.
  * @returns {{ ok: boolean, moved?: boolean, reason?: string, error?: string }}
  */
 export function gateBase({ root, folder, cfg, base, head, since = null, clear = () => false, run = runScript, git = gitIn }) {

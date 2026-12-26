@@ -455,6 +455,33 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       expect(g.seen).toEqual(['push']);
     });
 
+    it('acceptance 3: a red copy and a green recheck: it goes out only when the recheck started from a tip with no ungated sync in it', () => {
+      const M = 'f'.repeat(40);
+      const CLEAN = 'c'.repeat(40);
+      const ok = (out: string) => ({ ok: true, status: 0, out, err: '', timedOut: false });
+      // The real clear() of pushRound, asked about `from`, the tip the recheck picked its tests from (gate_base).
+      for (const [from, last, pushes] of [[SYNCED, { status: 'blocked', reason: 'sync-gate' }, []], [CLEAN, { status: 'ok', sha: M }, ['push']]] as [string, object, string[]][]) {
+        const { folder, go } = rounds({ ...CFG, gates: { quick: ['npm test'] } });
+        const g = movedGit({ behind: false });
+        const git = (root: string, args: string[]) => {
+          if (args[0] === 'symbolic-ref') return ok('refs/heads/main');
+          if (args[0] === 'rev-parse' && /^(HEAD|refs\/heads\/main)\^/.test(args[3])) return ok(M);
+          if (args[0] === 'log' && args[1] === '--first-parent') return ok(args[3].endsWith(`..${CLEAN}`) ? `${HEAD} ${REMOTE}\tMerge branch 'queue/T-1'` : SYNC_LINE);
+          return g.git(root, args);
+        };
+        const ran: string[] = [];
+        const runIt = (_root: string, script: string) => {
+          ran.push(script);
+          if (script === 'gates.mjs') return { status: 1, out: `CLEAN COPY: ${M.slice(0, 12)} in /copy\n`, err: '' };
+          fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: { tip: M, status: 'green', gate_base: from }, history: [] }));
+          return { status: 0, out: '', err: '' };
+        };
+        expect(go({ git, gate: (x: object) => gateBase({ ...x, run: runIt, git } as Parameters<typeof gateBase>[0]), addGate: () => ({ id: 'T' }) }), from).toMatchObject(last);
+        expect(ran).toEqual(['gates.mjs', 'queue.mjs']);
+        expect(g.seen).toEqual(pushes);
+      }
+    });
+
     it('acceptance 3: a merge on a sync the base health calls green: the quick gate starts from the last pushed tip, else from none', () => {
       const S = SYNCED;
       const M = 'f'.repeat(40);
