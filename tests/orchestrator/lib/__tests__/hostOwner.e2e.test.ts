@@ -6,6 +6,7 @@
 // that started it is closed. So the answers are the same when the suite runs under Codex or Antigravity.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -85,6 +86,7 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
   it('setup.mjs and merge-track.mjs refuse the same way, and the board does not start', () => {
     const cases: [string, string[], RegExp][] = [
       ['setup.mjs', ['--preset', 'solo', '--i-understand', '--by', 'owner', '--target', root], /^Refused: "setup --i-understand" .* runs under/],
+      ['setup.mjs', ['--client', 'codex', '--undo', 'x', '--apply'], /^Refused: "setup --undo --apply" .* runs under/],
       ['merge-track.mjs', ['queue/EX-1', '--allow-guard'], /^Refused: "merge-track --allow-guard" .* runs under/],
       ['queue-board.mjs', ['--no-open', '--port', '1'], /^The board was not started: this command runs under/],
     ];
@@ -96,6 +98,41 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
         expect(r.stdout).toBe('');
       }
     expect(fs.existsSync(path.join(folder, 'board.key'))).toBe(false);
+  });
+
+  it('setup --target asks about the host the target project has recorded', () => {
+    const target = path.join(root, 'other');
+    const data = path.join(target, 'data');
+    fs.mkdirSync(data, { recursive: true });
+    fs.writeFileSync(path.join(target, 'queue.config.json'), '{ "dataFolder": "data" }\n');
+    fs.writeFileSync(path.join(data, 'orchestrator.json'), JSON.stringify({ host: 'codex' }));
+    const args = ['--update', '--target', target];
+    const env = { QUEUE_FOLDER: '', QUEUE_CONFIG: '', QUEUE_ROOT: '' };
+    const drop = Object.fromEntries(Object.entries(envOf(UNCLEAR)).filter(([k]) => !(k in env)));
+    const r = runNode(path.join(SCRIPTS, 'setup.mjs'), args, { cwd: root, env: drop });
+    expect(r.code, r.out).toBe(1);
+    expect(r.stderr).toMatch(/^Refused: "setup --update" .*the recorded host is "codex"/);
+  });
+
+  it('scripts/install.mjs refuses under Codex and writes nothing, and still installs from the owner\'s terminal', () => {
+    const target = path.join(root, 'vendored');
+    fs.mkdirSync(target);
+    const install = (above: string) => run(path.join('..', '..', '..', 'scripts', 'install.mjs'), [target, '--overwrite'], above);
+    const r = install(UNDER_CODEX);
+    expect(r.code, r.out).toBe(1);
+    expect(r.stderr).toMatch(/^Refused: "setup --settings --overwrite" .* runs under/);
+    expect(fs.readdirSync(target)).toEqual([]);
+    const ok = install('pwsh.exe,WindowsTerminal.exe');
+    expect(ok.code, ok.out).toBe(0);
+    expect(fs.existsSync(path.join(target, '.claude', 'settings.json'))).toBe(true);
+  });
+
+  it.runIf(process.platform === 'win32')('the Windows query takes each program of a chain that is a loop once', () => {
+    const { windowsScript } = load(path.join(SCRIPTS, 'lib', 'hostProcess.js'));
+    // A made process table in place of the machine's: 11, 12, 13 and back to 11.
+    const rows = [[11, 12], [12, 13], [13, 11]].map(([pid, ppid]) => `[pscustomobject]@{ ProcessId = ${pid}; ParentProcessId = ${ppid}; Name = 'p${pid}.exe' }`);
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `function Get-CimInstance { ${rows.join('; ')} }; ${windowsScript(11)}`], { encoding: 'utf8', windowsHide: true, env: envOf(UNCLEAR) });
+    expect(JSON.parse(r.stdout).map((p: { pid: number }) => p.pid), r.stderr).toEqual([11, 12, 13]);
   });
 
   it('with Claude Code recorded, queue.mjs, merge-track.mjs and setup.mjs answer as before the check, also on an unclear chain', () => {

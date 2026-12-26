@@ -469,7 +469,14 @@ const ROWS = Object.freeze([
     'Optional argv list (string[], no shell string) for Codex tasks only, used instead of tracks.launch when clients.codex.autoLaunch is on. Empty/null = tracks.launch.', { edit: 'file' }),
   row('clients.antigravity.launch', 'load', 'list', 'Antigravity task launcher command',
     'Optional argv list (string[], no shell string) for Antigravity tasks only, used instead of tracks.launch when clients.antigravity.autoLaunch is on. Empty/null = tracks.launch.', { edit: 'file' }),
-  row('clients.hostSetup', 'load', 'onoff', 'Set up Codex or Antigravity as the orchestrator', 'Off (default): not finished or tried in a real run yet, so ravenseat setup --client codex or antigravity shows its plan and --apply writes nothing. On: --apply sets it up. An --undo always works, and tasks for these clients are not affected.'),
+  row('clients.hostSetup', 'load', 'onoff', 'Set up Codex or Antigravity as the orchestrator', 'Off (default): not finished or tried in a real run yet, so ravenseat setup --client codex or antigravity shows its plan and --apply writes nothing. On: --apply sets it up. An --undo always works, and tasks for these clients are not affected.', {
+    // HOST-UNDO-1: on is a weakened guard (onWeakens), as for tracks.autoMerge below: the open holes in what these clients'
+    // hooks can see are written down in lib/clients/antigravity/policyAntigravity.js.
+    weakens: onWeakens,
+    protects: 'A Codex or Antigravity session running the queue with hooks that see less than those of Claude Code.',
+    whyNot: 'Neither client has run the queue for real yet, and its hooks have known gaps.',
+    changes: 'ravenseat setup --client codex or antigravity --apply installs the client\'s hooks, so it can be the orchestrator. Doctor will report it.',
+  }),
   // AM-1 (owner decision 08.12): the user's plain on/off for the refusal of `run --once --auto-merge` while tracks.launch
   // is on or a plugin is picked for it (cli/runOnce.mjs autoMergeRefusal), and since PLUGIN-DECIDE-2 (owner decision
   // 23.12) for the hold of every task a launcher started in the pulse's automatic merges too (lib/trackLauncher.js

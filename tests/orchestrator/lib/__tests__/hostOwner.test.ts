@@ -66,6 +66,15 @@ const OWNER_CALLS = [
   'pr --post',
   'settings set permissions.queueWork on',
   'setup --preset solo --i-understand --by owner',
+  // A session's own setup (HOST-UNDO-1).
+  'setup --client codex --apply',
+  'setup --client antigravity --undo 2026-12-26 --apply',
+  'setup --settings',
+  'setup --settings local --adopt-permissions',
+  'setup --claude-md',
+  'setup --overwrite --target ../x',
+  'setup --update',
+  'setup --upgrade',
 ].map(line);
 
 /** The powers and pairings, which carry no owner value. */
@@ -294,7 +303,7 @@ describe('another client is the recorded host', () => {
     const list = () => {
       throw new Error('the process list was read');
     };
-    for (const text of ['show', 'add --json {}', 'merge A-1', 'approve A-1 --by orchestrator', 'plugins list', 'plugins add ./x --yes', 'setup --dry', 'settings gates'])
+    for (const text of ['show', 'add --json {}', 'merge A-1', 'approve A-1 --by orchestrator', 'plugins list', 'plugins add ./x --yes', 'setup --dry', 'setup', 'setup --record', 'setup --client codex', 'setup --client codex --undo x', 'setup --client codex --undo x --apply --dry', 'setup --update --dry', 'settings gates'])
       expect(HO.check(line(text), { list, host: 'codex' }), text).toBeNull();
     for (const c of [...STRONGER, ...ROUTINE_CALLS, ...NEAR]) expect(HO.check(c, { list, host: 'codex' }), words(c)).toBeNull();
   });
@@ -323,6 +332,45 @@ describe('no host is recorded, as after "orchestrator stop"', () => {
 
   it('no marker: nothing changes', () => {
     for (const list of [CLAUDE, BUILDER, TERMINAL, CUT, CLICK, [], null]) for (const c of ALL) expect(after(c, list, () => null), words(c)).toBeNull();
+  });
+});
+
+describe('setup, which can name another project with --target (HOST-UNDO-1)', () => {
+  const UNDO = ['--client', 'codex', '--undo', 'x', '--apply'];
+  /** checkSetup with a counted process list; host is asked per project, so each project gets its own data folder here. */
+  const setup = (list: Row[] | null, hosts: { here?: string; target?: string }, args = UNDO) => {
+    const at = (name: string, host?: string) => {
+      const folder = path.join(TMP, name);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'orchestrator.json'), JSON.stringify(host ? { host } : {}));
+      return folder;
+    };
+    let reads = 0;
+    const read = () => {
+      reads++;
+      return list;
+    };
+    const target = hosts.target === undefined ? null : { folder: at('target', hosts.target), cwd: TMP };
+    const text = HO.checkSetup(args, target, { list: read, folder: at('here', hosts.here), last: () => null, board: () => null, pid: 100 });
+    return { text, reads };
+  };
+
+  it('under Codex or Antigravity an undo is refused, and the words name it', () => {
+    for (const list of [CODEX, AGY]) expect(setup(list, {}).text).toMatch(/^Refused: "setup --undo --apply" is the owner's to say, and this command runs under/);
+  });
+
+  it('the host recorded in either project refuses an unclear chain, and one process list serves both', () => {
+    expect(setup(CUT, { here: 'claude', target: 'codex' })).toMatchObject({ text: expect.stringContaining('the recorded host is "codex"'), reads: 1 });
+    expect(setup(null, { here: 'codex', target: 'claude' })).toMatchObject({ text: expect.stringContaining('the recorded host is "codex"'), reads: 1 });
+    expect(setup(null, { here: 'claude', target: 'claude' })).toEqual({ text: null, reads: 1 });
+  });
+
+  it('the owner\'s own terminal still runs it, whatever either project has recorded', () => {
+    for (const hosts of [{ here: 'codex' }, { here: 'antigravity', target: 'codex' }]) expect(setup(TERMINAL, hosts).text).toBeNull();
+  });
+
+  it('a setup that only shows or adds missing files reads no process list', () => {
+    for (const args of [[], ['--dry', '--update'], ['--client', 'codex', '--undo', 'x']]) expect(setup(CODEX, { target: 'codex' }, args)).toEqual({ text: null, reads: 0 });
   });
 });
 

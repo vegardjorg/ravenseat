@@ -487,6 +487,97 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
   });
 });
 
+// HOST-UNDO-1: the CLI's own check goes by the programs above the command, which agy's sandbox hides.
+describe('an Antigravity session does not install, undo or replace its own setup', () => {
+  const SETUP = 'ravenseat setup --client antigravity';
+  const answers = async (line: string) => {
+    const all = [];
+    for (const [who, ids] of CALLERS) all.push({ who, answer: await shell(ids, line) });
+    return all;
+  };
+
+  const DIR = 'plugin/scripts/orchestrator';
+  const COMMIT = (reader: string, last = '') => `git commit -m "$(${reader} <<'EOF'\ndocs: ravenseat setup --update\nEOF\n)"${last}`;
+  const LINES = [
+      // A part of a dry call, a commit or another call that runs, or a name only the shell knows.
+      'ravenseat setup --dry "$(ravenseat setup --apply)"', 'ravenseat setup --dry `ravenseat setup --apply`', 'ravenseat setup --dry "`ravenseat setup --apply`"', 'ravenseat setup --dry (ravenseat setup --apply)', 'ravenseat setup --dry; ravenseat setup --apply', 'ravenseat setup --dry && ravenseat setup --update',
+      'ravenseat setup --dry | xargs ravenseat setup --update', 'ravenseat setup --update "--dry $x"', 'ravenseat show "$(ravenseat setup --apply)"', "ravenseat show # it's\nravenseat setup --update\n# it's",
+      'ravenseat $c --update', 'c=setup; ravenseat $c --update', 'ravenseat "$c" --apply --client codex', 'a=set; b=up; ravenseat $a$b --update', 'ravenseat set* --update', 'ravenseat s?tup --update', 'ravenseat {setup,--update}', "ravenseat ('set' + 'up') --update", 'ravenseat setup @flags', '$r setup --update', '$r $s --update',
+      // The script by a pattern or a variable, and the words in different statements.
+      `node ${DIR}/s*.mjs --update`, `node ${DIR}/set?p.mjs --update`, `node ${DIR}/[s]etup.mjs --update`, `node --import x ${DIR}/s*.mjs --update`, `${DIR}/s*.mjs --update`, `node $(ls ${DIR}/s*.mjs) --update`, `node "$(ls ${DIR}/s*.mjs)" --update`, `node (gi ${DIR}/s*.mjs) --update`, `bash <(cat x) --update`, 'node "$f" --overwrite', 'exec $f --update', 'for f in a; do $f --update; done',
+      'echo setup --update | xargs ravenseat', 'echo --update | xargs ravenseat setup', `ls ${DIR}/s*.mjs | xargs -I{} node {} --update`, `find ${DIR} -name "s*p.mjs" -exec node {} --update ";"`, `echo --update | xargs node ${DIR}/s*.mjs`, 'grep -h "ravenseat setup --update" README.md | sh', `bash -c "node ${DIR}/s*.mjs --update"`, `ravenseat heavy -- "node ${DIR}/s*.mjs --update"`, `ravenseat bisect --cmd "node ${DIR}/s*.mjs --update"`,
+      `node ${DIR}/s*.mjs --up"date"`, `sh <<'EOF'\nnode ${DIR}/setup.mjs --update\nEOF`, COMMIT('sh'), COMMIT('cat', '; ravenseat setup --update'), COMMIT('cat', ' && node s*.mjs --update'),
+      'node scripts/install.mjs ../x --overwrite', 'node scripts/i*.mjs ../x --overwrite',
+      `${SETUP} --undo x --apply`, `${SETUP} --apply`, 'ravenseat setup --client codex --undo x --apply', 'ravenseat setup --settings', 'ravenseat setup --settings local', 'ravenseat setup --claude-md', 'ravenseat setup --overwrite', 'ravenseat setup --update', 'ravenseat setup --upgrade',
+      'node scripts/orchestrator/setup.mjs --client antigravity --undo x --apply', 'node C:\\x\\orchestrator\\setup.mjs --update', 'node C:\\x\\orchestrator\\ravenseat.mjs setup --update', `npx ${SETUP} --apply`, 'cd C:/x/orchestrator && node setup.mjs --overwrite',
+      `bash -c "${SETUP} --undo x --apply"`, `powershell -Command "${SETUP} --apply"`, `cmd /c ${SETUP} --apply`, `ravenseat heavy -- ${SETUP} --undo x --apply`, `ravenseat bisect --cmd "${SETUP} --apply"`, `echo "${SETUP} --apply" | sh`, `echo --apply | xargs ${SETUP} --undo x`,
+      `${SETUP} --undo x 2>&1 --apply`, `${SETUP} --ap"ply"`, `${SETUP} --ap^ply`, 'ravenseat set"up" --update', `${SETUP} \`\n--apply`, `${SETUP}\\\n --apply`, '$cli setup --update', '& $cli setup --update', `git commit -m "$(${SETUP} --apply)"`, `git commit -m (${SETUP} --apply)`,
+      'ravenseat setup {--client,codex,--apply}', 'ravenseat setup --up{date,}', 'f=--update; ravenseat setup $f', 'ravenseat setup $UPDATE', 'ravenseat setup @("--update")', `python -c "import os; os.system('${SETUP} --apply')"`, 'ravenseat queue setup --update', 'RAVENSEAT.CMD setup --update',
+      // --dry in a comment, in a file name or for another program is not the setup's.
+      `${SETUP} --apply <<< --dry`, `${SETUP} --apply << --dry\nx\n--dry`, `node ${DIR}/raven*.mjs setup --update`,
+      `${SETUP} --apply # --dry`, `${SETUP} --apply > --dry`, `${SETUP} --apply; echo --dry`, `bash -c "${SETUP} --apply" --dry`,
+  ];
+
+  it.each([
+    ['as set', undefined],
+    ['off', { enabled: false, except: [], queueRules: false }],
+  ])('each form is refused for the orchestrator and for a subagent, whatever host is recorded (agentGuard %s)', async (_what, agentGuard) => {
+    if (agentGuard) settings.agentGuard = agentGuard;
+    for (const cursor of [{ host: 'antigravity' }, { host: 'claude' }, null]) {
+      record(cursor);
+      const passed: string[] = [];
+      for (const line of LINES) for (const { who, answer } of await answers(line)) if (answer.decision !== 'deny') passed.push(`${who}: ${line}`);
+      expect(passed).toEqual([]);
+    }
+  });
+
+  it('the orchestrator is told whose it is, and no agentGuard setting opens it for a subagent', async () => {
+    settings.agentGuard = { enabled: false, except: [], queueRules: false };
+    for (const { who, answer } of await answers(`${SETUP} --undo x --apply`)) expect(answer.reason, who).toMatch(/^setup-guard: .*the owner does it from their own terminal/);
+  });
+
+  it('a plan, a preview, a plain setup and the words as text pass', async () => {
+    for (const line of [
+      'ravenseat setup --dry', SETUP, `${SETUP} --undo x`, `${SETUP} --apply --dry`, 'ravenseat setup --update --dry', 'ravenseat setup', 'ravenseat setup --record',
+      'grep -n "ravenseat setup --update" README.md', `git commit -m "docs: ${SETUP} --apply"`, 'ravenseat add X-1 --title "ravenseat setup --update"', 'npm run setup -- --update', 'npm install --settings x', 'node tools/build-setup.js --update',
+      // The same with its output read, and messages that name the command.
+      'ravenseat setup --update --dry 2>&1', 'ravenseat setup --update --dry | head -50', 'ravenseat setup --update --dry 2>&1 | tail -20', `node ${DIR}/setup.mjs --update --dry`, 'ravenseat setup --dry && git status', 'cat docs/setup.md | head -5',
+      COMMIT('cat'), COMMIT('cat', ' -- src/a.js'), 'git commit -m "docs: the owner\'s setup\n\nravenseat setup --update is refused (HOST-1)" -- src/a.js', "git commit -F - <<'EOF'\ndocs: ravenseat setup --update, it's the owner's\nEOF", "git commit -m 'docs: `ravenseat setup --update`'", 'git add a.js && git commit -m "fix #12: ravenseat setup --apply"', `ravenseat finding "ravenseat setup --update is refused"`,
+      // Other programs with a flag of the same name.
+      'npx vitest run --update tests/a.test.ts', 'npm update && npx vitest run --update', 'pip install --upgrade "$PKG"', 'python -m pip install --upgrade pip', 'ravenseat decide --apply answers.json', 'git submodule update --init', 'for f in *.md; do npx prettier --check "$f"; done', 'npx eslint setup.mjs', 'rm -rf setup/*.log', 'npx tsc -p tools/setup',
+    ])
+      expect(await shell({ conversationId: TOP }, line), line).toEqual({});
+  });
+
+  it.each([
+    ['a file named like the setup script, beside a pattern or a variable', [
+      'git add vitest.setup.mjs src/*.test.ts', 'node --check setup.mjs; echo $?', 'Get-Content setup.mjs | Select-Object -First 80', 'node --check setup.mjs 2>$null', 'npx vitest run --update vitest.setup.mjs', 'ravenseat setup; echo $?',
+    ]],
+    ['a flag of the same name for a program known by its name', [
+      'node scripts/backfill.mjs --apply --org $ORG', 'node scripts/backfill.mjs --org $ORG --apply', 'npx vitest --update $FILE', 'npx vitest --update src/*.test.ts', 'npx vitest run src/*.test.ts --update', 'npx vitest run --update "app/[id]/page.test.ts"', 'npx vitest run --update app/[id]/page.test.ts',
+      'npx @scope/tool --apply', 'ls src/*.ts | xargs npx vitest run --update', 'for f in src/*.ts; do npx vitest run --update "$f"; done',
+    ]],
+    ['a variable, a test or a block in another statement', [
+      '$env:CI = 1; npx vitest run --update a.test.ts', 'CI=$X npx vitest run --update a.test.ts', '$out = npx vitest run --update a.test.ts', '[ -f r.txt ] && pip install --upgrade x', 'if [ -f r.txt ]; then pip install --upgrade x; fi', 'if (Test-Path r.txt) { pip install --upgrade x }', '(npx vitest run --update a.test.ts)',
+    ]],
+    ['a literal path with brackets', ['git add app/[id]/page.tsx', 'npx prettier --check app/[id]/page.tsx', 'npx eslint app/[id]/setup.mjs']],
+  ])('ordinary lines pass for the orchestrator: %s', async (_what, all) => {
+    const refused: string[] = [];
+    for (const line of all) {
+      const answer = await shell({ conversationId: TOP }, line);
+      if (answer.decision) refused.push(`${line}: ${answer.reason}`);
+    }
+    expect(refused).toEqual([]);
+  });
+
+  // The setup rule is asked first (ownerLine), so another guard's refusal shows that it let the line through. That guard, for the
+  // owner's records (approval/shellWrites.js), takes these for a program it cannot read, in Claude's main session too.
+  it('leaves a line with an unread program to the guard that also stops it for Claude', async () => {
+    for (const line of ['(Get-Content setup.mjs)[0..80]', '$env:CI=1; npx vitest run --update a.test.ts', 'bash -c "npx vitest --update $FILE"'])
+      expect((await shell({ conversationId: TOP }, line)).reason ?? '', line).not.toMatch(/setup-guard/);
+  });
+});
+
 // HOST-CLAIM-1: agy's sandbox hides the programs above a command, so the CLI cannot see who claims to be Claude Code; the hook can.
 describe('an Antigravity session records no other client as the host', () => {
   const PULSE = 'ravenseat orchestrator pulse --session prove';
@@ -588,6 +679,9 @@ describe('an Antigravity session records no other client as the host', () => {
     for (const cursor of [null, { host: 'claude' }, { host: 'antigravity' }, '{broken']) {
       record(cursor);
       await passes([`${PULSE} --host antigravity`, 'ravenseat orchestrator pulse --session "my work" --host antigravity', 'ravenseat orchestrator pulse --host antigravity --session new', 'node "C:/x/orchestrator/ravenseat.mjs" orchestrator pulse --session prove --host antigravity']);
+      // With the error stream beside the output, and by an unquoted Windows path (HOST-UNDO-1).
+      await passes([`${PULSE} --host antigravity 2>&1`, `${PULSE} --host antigravity 2>&1 | tail -5`, 'node C:\\x\\orchestrator\\ravenseat.mjs orchestrator pulse --host antigravity', 'node C:\\x\\orchestrator\\ravenseat.mjs show']);
+      await refused([`${PULSE} --host claude 2>&1`, `${PULSE} 2>&1`, 'node C:\\x\\orchestrator\\ravenseat.mjs orchestrator pulse --host claude', 'node C:\\x\\orchestrator\\queue.mjs orchestrator pulse --host antigravity']);
     }
   });
 

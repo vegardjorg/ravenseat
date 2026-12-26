@@ -1473,7 +1473,8 @@ export const presetExit = (out) => (out?.failed ? 1 : 0);
 /**
  * `setup --client codex|antigravity`: the client's own setup, a dry run unless --apply (CODEX-HOST-SETUP-1: Codex gets
  * its hook file in the user's Codex folder). While clients.hostSetup is off an --apply writes nothing (exit 1) and a dry
- * run ends with why; an undo always runs (lib/clientPresence.js hostSetupHold). Returns the exit code.
+ * run ends with why; the setting never stops an undo (lib/clientPresence.js hostSetupHold). An --apply is the owner's: the
+ * command line asks lib/approval/hostOwner.js first. Returns the exit code.
  */
 export function clientSetup({ args, config, out = console.log, err = console.error, ...o }) {
   const hold = require('./lib/clientPresence.js').hostSetupHold(args, config);
@@ -1487,6 +1488,17 @@ export function clientSetup({ args, config, out = console.log, err = console.err
   return code;
 }
 
+/**
+ * The project `--target` names, as the owner check asks about its recorded host ({ folder, cwd }), or null without one. A
+ * --target with no folder is a usage error further on.
+ */
+export function ownerTarget(args) {
+  const dir = args.includes('--target') ? args[args.indexOf('--target') + 1] : null;
+  if (!dir || dir.startsWith('--')) return null;
+  const cwd = path.resolve(dir);
+  return { cwd, folder: path.dirname(setupRecordFile(cwd)) };
+}
+
 // ---- command line (not when imported by install.mjs) ----
 const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
 const isMain =
@@ -1494,8 +1506,9 @@ const isMain =
 if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
-  // HOST-OWNER-1: an owner confirm from under Codex or Antigravity is refused, as in queue.mjs (setup does not run there).
-  const refused = require('./lib/approval/hostOwner.js').check({ name: 'setup', args });
+  // HOST-OWNER-1: an owner confirm, or a change of a session's own setup, from under Codex or Antigravity is refused, as in
+  // queue.mjs (setup does not run there).
+  const refused = require('./lib/approval/hostOwner.js').checkSetup(args, ownerTarget(args));
   if (refused) {
     console.error(refused);
     process.exit(1);
