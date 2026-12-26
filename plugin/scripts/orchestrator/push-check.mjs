@@ -230,13 +230,8 @@ const SECRET = plan.total && K.secretScan?.enabled !== false ? secretScanNow() :
 
 /** The scan (lib/secretScan.js scanPush, as hook-push-guard.mjs runs it) as push-check shows it; a scan that throws is unfinished. */
 function secretScanNow() {
-  let result;
-  try {
-    result = require('./lib/secretScan.js').scanPush({ cwd: process.env.QUEUE_GIT ?? K.root, remote: K.remote, branch: K.baseBranch, source: toSha, setup: K.secretScan });
-  } catch {
-    result = { hits: [], scanner: 'none', incomplete: 'the scan failed' }; // error-ignored: shown as an unfinished check, never as clean
-  }
-  return PB.secretScanReport(result, toSha, { range: `${K.remote}/${K.baseBranch}..${String(toSha).slice(0, 8)}` });
+  const scan = () => require('./lib/secretScan.js').scanPush({ cwd: process.env.QUEUE_GIT ?? K.root, remote: K.remote, branch: K.baseBranch, source: toSha, setup: K.secretScan });
+  return PB.secretScanOf(scan, toSha, { range: `${K.remote}/${K.baseBranch}..${String(toSha).slice(0, 8)}` });
 }
 
 /**

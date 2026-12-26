@@ -1223,11 +1223,13 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       expect(r.line).not.toMatch(/secret [0-9a-f]{12}/);
       expect(PB.secretScanReport(null, TIP1)).toEqual({ line: null, json: null });
     });
-    it('push-check prints the line after its verdict and the JSON key (the caller calls the new code)', () => {
-      const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/push-check.mjs'), 'utf8');
-      expect(src).toMatch(/Verdict: \$\{PB\.verdictWord\(verdict\.verdict\)\} \(\$\{verdict\.reason\}\)\.`,\n\s+\.\.\.\(SECRET\.line \? \[SECRET\.line\] : \[\]\),/);
-      expect(src).toContain('PB.secretScanReport(result, toSha, { range: ');
-      expect(src).toContain("require('./lib/secretScan.js').scanPush(");
+    // r2 (review M1): push-check's scan step with the scanner passed in; the process run is in pushCheckSecret.test.ts.
+    it('secretScanOf: a scan that throws is an unfinished check, never clean; a result is reported as it is', () => {
+      const thrown = PB.secretScanOf(() => { throw new Error('fake-boom'); }, TIP1, { range: 'origin/main..aaaaaaaa' });
+      expect(thrown.json).toEqual({ scanner: 'none', hits: [], incomplete: 'the scan failed', code: SS.holdCode({ hits: [], incomplete: 'the scan failed' }, TIP1) });
+      expect(thrown.line).toContain('on an unfinished check: the check did not finish: the scan failed.');
+      expect(thrown.line).not.toContain('nothing found');
+      expect(PB.secretScanOf(() => FAKES, TIP1, { range: 'origin/main..aaaaaaaa' })).toEqual(PB.secretScanReport(FAKES, TIP1, { range: 'origin/main..aaaaaaaa' }));
     });
   });
 
@@ -1380,6 +1382,56 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       expect(TR.isReplEvent(`${event(100)} stop ${event(99)}`)).toBe(false);
       expect(TR.isReplEvent(event(100))).toBe(true);
       expect(TR.isReplEvent('<event kind="other">x</event>')).toBe(false);
+    });
+    // r2 (review security L1): only the exact frame Claude Code writes is dropped.
+    it.each([
+      ['an eval frame', `<event kind="repl-eval" at="${s(9)}" eval="1" ms="233" status="settled"></event>`, true],
+      ['a status frame with its text', `<event kind="repl-status" at="${s(9)}" pending="1">no output yet, 1 eval pending: #2 running for 0s. Poll again to keep waiting.</event>`, true],
+      ['no at time', '<event kind="repl-eval" eval="1"></event>', false],
+      ['an at that is no time', '<event kind="repl-eval" at="stop"></event>', false],
+      ['a tag in the body', `<event kind="repl-status" at="${s(9)}">stop <b>now</b></event>`, false],
+      ['another event kind', `<event kind="push" at="${s(9)}"></event>`, false],
+      ['an attribute with an odd name', `<event kind="repl-eval" at="${s(9)}" on-click="x"></event>`, false],
+    ])('isReplEvent: %s -> %s', (_name, text, whole) => {
+      expect(TR.isReplEvent(text)).toBe(whole);
+    });
+    it('r2 (review security L2): a scheduled prompt beside a REPL frame is Claude Code\'s own row; with owner words beside the frame it is not', () => {
+      const prompt = 'fake-loop check the queue';
+      expect(TR.isScheduledText([{ type: 'text', text: prompt }, { type: 'text', text: event(9) }], new Set([prompt]))).toBe(true);
+      expect(TR.isScheduledText([{ type: 'text', text: prompt }, { type: 'text', text: `${event(9)} stop` }], new Set([prompt]))).toBe(false);
+    });
+    it('r2 (review tests L2): an empty block list, or one with a block that is not text, is matched by no entry text: fail closed', () => {
+      const raw = (prompt: unknown, sec: number) =>
+        JSON.stringify({ type: 'attachment', isSidechain: false, uuid: `rw-${++n}`, timestamp: s(sec), attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' }, timestamp: s(sec), humanTurn: true } });
+      // An empty list says nothing: the owner's queued "stop" still waits.
+      expect(scanOf(...word, q('enqueue', 100, 'stop'), raw([], 99))).toMatchObject({ newer: true, waiting: true });
+      // An image block beside the text: the text is still the owner's newer line.
+      const mixed = scanOf(...word, q('enqueue', 100, 'stop'), q('remove', 99, 'stop'), raw([{ type: 'image', source: {} }, { type: 'text', text: 'stop' }], 99));
+      expect(mixed.newer).toBe(true);
+    });
+  });
+
+  // r2 (review tests L1): pushReadingWay with more than one held code.
+  describe('r2: the reading with more than one held code', () => {
+    const C1 = 'secret 111111111111';
+    const C2 = 'secret 222222222222';
+    it('two held checks: one slot, both codes in the prose, each once', () => {
+      const way = PB.pushReadingWay({ secrets: [{ code: C1, found: 'a.ts:1 (jwt)', named: null, answered: false }, { code: C2, found: 'b.ts:2 (jwt)', named: null, answered: false }], word: `${C1} / ok` });
+      expect(way).toContain(`Write a code (${C1}, ${C2}) in place of ${SLOT}`);
+      const reading = /# reading: (.*)$/.exec(way ?? '')?.[1] ?? '';
+      expect(reading.split(' / ').filter((x: string) => x === SLOT)).toHaveLength(1);
+      expect(reading).not.toContain(C1);
+      expect(reading).not.toContain(C2);
+      expect(way?.split(`${C1}:`)).toHaveLength(2);
+    });
+    it('the first hold\'s code the push already named stays when a second hold comes; only the new one gets the slot', () => {
+      const way = PB.pushReadingWay({ said: `${C1} / false alarm`, secrets: [{ code: C2, found: 'b.ts:2 (jwt)', named: 'false alarm', answered: true }] });
+      const reading = /# reading: (.*)$/.exec(way ?? '')?.[1] ?? '';
+      expect(reading.split(' / ')).toEqual([C1, SLOT, 'false alarm']);
+      expect(way).toContain(`Write the code (${C2}) in place of ${SLOT}`);
+      // A held code the push already named gets no slot.
+      const named = /# reading: (.*)$/.exec(PB.pushReadingWay({ said: `${C2} / false alarm`, secrets: [{ code: C2, found: 'b.ts:2 (jwt)', named: 'false alarm', answered: true }] }) ?? '')?.[1];
+      expect(named?.split(' / ')).toEqual([C2, 'false alarm']);
     });
   });
 });

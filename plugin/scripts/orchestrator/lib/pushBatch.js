@@ -1028,7 +1028,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       // when it came in, which says nothing about when it was typed.
       // PUSH-HOLD-FLOW-1 r1: Claude Code 2.1.352 writes the prompt as a list of text blocks; its text is the queue entry's.
       const raw = e.attachment.prompt;
-      const prompt = typeof raw === 'string' ? raw : Array.isArray(raw) && raw.every((c) => c?.type === 'text' && typeof c.text === 'string') ? raw.map((c) => c.text).join('\n') : undefined;
+      const prompt = typeof raw === 'string' ? raw : Array.isArray(raw) && raw.length > 0 && raw.every((c) => c?.type === 'text' && typeof c.text === 'string') ? raw.map((c) => c.text).join('\n') : undefined;
       const dequeued = taken.length > 0;
       const own = takeQueued(dequeued ? taken : queued, prompt, isSystem);
       const queuedAt = Date.parse(e.attachment.timestamp ?? ''); // node-safety-ok: both uses below check it with Number.isFinite
@@ -1528,8 +1528,26 @@ function secretScanReport(result, tip = null, { range = null } = {}) {
   return { line, json: { scanner, hits, incomplete, code } };
 }
 
+/**
+ * r2 (review M1): push-check's scan step, the scanner passed in: `scan()` (push-check: lib/secretScan.js scanPush) and its
+ * report. A scan that throws is an unfinished check, never a clean one.
+ * @param {() => object} scan
+ * @param {string|null} tip
+ * @param {{ range?: string|null }} [opts]
+ */
+function secretScanOf(scan, tip, opts = {}) {
+  let result;
+  try {
+    result = scan();
+  } catch {
+    result = { hits: [], scanner: 'none', incomplete: 'the scan failed' }; // error-ignored: shown as an unfinished check, never as clean
+  }
+  return secretScanReport(result, tip, opts);
+}
+
 module.exports = {
   secretScanReport,
+  secretScanOf,
   wordNeeded,
   proofWordCheck,
   proofWordDenyText,
