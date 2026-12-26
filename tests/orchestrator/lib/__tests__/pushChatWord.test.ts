@@ -1223,7 +1223,7 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
       expect(r.line).not.toMatch(/secret [0-9a-f]{12}/);
       expect(PB.secretScanReport(null, TIP1)).toEqual({ line: null, json: null });
     });
-    // r2 (review M1): push-check's scan step with the scanner passed in; the process run is in pushCheckSecret.test.ts.
+    // r2 (review M1): push-check's scan step with the scanner passed in; the process run is in pushBatch.test.ts ('push-check: the secret scan line').
     it('secretScanOf: a scan that throws is an unfinished check, never clean; a result is reported as it is', () => {
       const thrown = PB.secretScanOf(() => { throw new Error('fake-boom'); }, TIP1, { range: 'origin/main..aaaaaaaa' });
       expect(thrown.json).toEqual({ scanner: 'none', hits: [], incomplete: 'the scan failed', code: SS.holdCode({ hits: [], incomplete: 'the scan failed' }, TIP1) });
