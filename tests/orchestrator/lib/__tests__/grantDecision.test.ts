@@ -843,6 +843,9 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     ['the git hook config', '.pre-commit-config.yaml'],
     ['an agent in .claude/', '.claude/agents/x.md'],
     ['a script in .husky/', '.husky/pre.sh'],
+    ['a test config in .claude/', '.claude/jest.config.js'],
+    ['a lint config in the CI folder', '.github/eslint.config.mjs'],
+    ['a type config in the migration folder', 'supabase/migrations/tsconfig.json'],
   ])('acceptance 3: %s asks when the mission does not name it', (_label, p) => {
     const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
     expect(GD.grantDecision(A(), p, wide).decision).toBe('ask');
@@ -862,6 +865,7 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
   describe.each([
     `${O}/lib/pushGuard.js`, `${O}/lib/pushGuardFallback.js`, `${O}/hook-push-guard.mjs`, `${O}/lib/approval/ownerLine.js`, `${O}/lib/approval/spend.js`, `${O}/lib/approvalAsk.js`,
     `${O}/lib/grantDecision.js`, `${O}/lib/autoAgreed.js`, `${O}/lib/ownedFilesAdd.js`, `${O}/lib/settings/keywords.json`,
+    `${O}/review-packs/packs.json`, `${O}/failure-rules.json`,
     'vitest.config.mjs', 'vitest.workspace.json', 'jest.config.js', 'playwright.config.ts', 'cypress.config.ts', 'karma.conf.js', '.mocharc.yml', 'eslint.config.mjs', '.eslintrc.json',
     'biome.json', 'tsconfig.json', 'apps/web/tsconfig.build.json', 'pytest.ini', 'mypy.ini', 'conftest.py', '.coveragerc', '.flake8', '.golangci.yml', 'phpunit.xml', '.rspec',
   ])('GRANT-ASK-LESS-1: %s', (p) => {
@@ -878,6 +882,13 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     ] as [string, Task, Record<string, unknown>][])('is asked for %s', (_label, extra, more) => {
       expect(GD.grantDecision(A(extra), p, { ...ctx, ...more }).decision).toBe('ask');
     });
+  });
+
+  it('GRANT-ASK-LESS-1: a data file that is named, or next to an owned file, is a review-grant too, never a plain one', () => {
+    const p = `${O}/review-packs/packs.json`;
+    const near = { owned_files: [`${O}/review-packs/near.js`] };
+    for (const t of [A({ mission: `Change ${p}.` }), A(near)]) expect(GD.grantDecision(t, p, ctx)).toMatchObject({ decision: 'grant', rule: 'review-grant' });
+    expect(GD.grantDecision(A({ ...near, mission: 'Fix the board. Do not touch packs.json.' }), p, ctx)).toMatchObject({ decision: 'ask', reason: expect.stringMatching(/^a data file/) });
   });
 
   const GUARD = `${O}/hook-write-guard.mjs`;

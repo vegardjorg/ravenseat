@@ -1197,8 +1197,10 @@ function grantDecision(task, path, ctx = {}) {
       return reviewed(`${never}, ${NAMED}`);
     return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
-  if (why) return granted({ decision: GRANT, reason: why, rule: 'plausible' });
-  if (!te && review()) return reviewed('a protected file the task does not name, test or sit next to');
+  // GRANT-ASK-LESS-1: a data file in the code folder is never a plain plausible grant, so a ban holds and a reviewer sees it.
+  if (why && !isCodeData(s)) return granted({ decision: GRANT, reason: why, rule: 'plausible' });
+  if (!te && review()) return reviewed(why ? `a data file in the code folder (${why})` : 'a protected file the task does not name, test or sit next to');
+  if (why) return { decision: ASK, reason: "a data file in the code folder that the mission forbids, or whose mission or link cannot be read: it needs the owner's yes", rule: 'not-plausible' };
   return { decision: ASK, reason: "a protected path the task does not name, test or sit next to: it needs the owner's yes", rule: 'not-plausible' };
 }
 
