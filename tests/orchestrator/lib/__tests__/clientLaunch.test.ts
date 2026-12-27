@@ -561,6 +561,21 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       expect(CLN.takePrepared(t, 'a1', { now: '2026-12-27T10:21:00.000Z' })).toEqual({ said: `T1 a1 was started before (${at}). Nothing new was started.` });
     });
 
+    it('a slow command says again that it is starting, right before the launch; one whose attempt was given up starts nothing', () => {
+      const t = task();
+      CLN.takePrepared(t, 'a1', { now: at });
+      const later = '2026-12-27T10:00:50.000Z';
+      expect(CLN.keepTaken(t, 'a1', { now: later })).toBe(true);
+      expect(t.attempts[0].prepared).toEqual({ at, taken: later });
+      // resume or fill gave the attempt up meanwhile and reserved a new one.
+      t.attempts = [{ ...t.attempts[0], state: 'ended', outcome: 'launch-failed' }, { id: 'a2', state: 'reserved', round: 0, reserved: later }];
+      const before = structuredClone(t);
+      expect(CLN.keepTaken(t, 'a1', { now: later })).toBe(false);
+      // Its failed launch does not touch the task, which is the new attempt's.
+      CLN.applyLaunchFailed(t, { attemptId: 'a1', now: later, rollback: true, ran: false });
+      expect(t).toEqual(before);
+    });
+
     it('one that was printed and never started is named by the pulse, with no start row to go by; one that runs is not', () => {
       const named = (t: object, now: string) => MON.reservedWithoutAgent({ tasks: [{ branch: 'queue/T1', ...t }] }, { now: Date.parse(now) });
       const t = task();

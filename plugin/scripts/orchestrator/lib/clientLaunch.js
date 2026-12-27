@@ -123,7 +123,7 @@ function buildsHere(cfg, id, host, clients) {
 function runnerCfg(cfg, builder) {
   const t = cfg?.tracks ?? {};
   const envPass = [...(Array.isArray(t.launchEnvPass) ? t.launchEnvPass : []), ...(builder.envPass ?? [])];
-  return { ...(cfg ?? {}), tracks: { ...t, launch: [process.execPath, require('./clientRunner.js').RUNNER], launchTimeoutSec: 60, launchRoles: ['track'], launchEnvPass: envPass } };
+  return { ...(cfg ?? {}), tracks: { ...t, launch: [process.execPath, require('./clientRunner.js').RUNNER], launchTimeoutSec: require('./trackLauncher.js').DEFAULT_TIMEOUT_SEC, launchRoles: ['track'], launchEnvPass: envPass } };
 }
 
 /**
@@ -234,7 +234,8 @@ function runsInCommand(cfg, clients, hostId) {
  * The attempts with this descriptor's run prepared: its command is printed and nothing runs yet, so it stays `reserved`.
  * logic/monitor.js reservedWithoutAgent names one that is never started. Prepared again (fill --only-rounds) before its
  * command was run, it gets the new descriptor. One a command has taken stays taken, also while it is still `reserved`: a
- * second command would start a second builder. When nothing came of it, resume makes the round again, as a new attempt.
+ * second command would start a second builder. When nothing came of it within the launch limit, resume (a round) or fill (a
+ * first start) ends it and reserves a new attempt (logic/attempt.js reserve).
  * @param {object[]} attempts
  * @param {{ d: object, now: string, reason: string, rollback: boolean }} o d: the mission descriptor, with its attempt_id
  */
@@ -259,6 +260,18 @@ function takePrepared(t, attemptId, { now }) {
   const { d, reason, rollback } = x.prepared;
   x.prepared = { at: x.prepared.at, taken: now };
   return { prepared: { d, reason, rollback } };
+}
+
+/**
+ * Right before its launch the command takes the attempt again (under the queue lock), so the launch limit counts from here and
+ * not from before the worktree was made. False: resume or fill gave the attempt up meanwhile, and nothing may start.
+ * @param {object} t the queue task (changed in place)
+ */
+function keepTaken(t, attemptId, { now }) {
+  const x = (t.attempts ?? []).find((y) => y.id === attemptId);
+  if (x?.state !== 'reserved' || !x.prepared?.taken) return false;
+  x.prepared.taken = now;
+  return true;
 }
 
 /** What the host does with the commands below it (fill, resume, receive, triage), in the words of merge's own reminder. */
@@ -301,7 +314,10 @@ function releaseHeld(held, edit, { now = new Date().toISOString(), log = console
  * @returns {object} the task
  */
 function applyLaunchFailed(t, { attemptId = null, now, rollback = true, ran = false } = {}) {
-  t.attempts = require('./logic/attempt.js').markLaunchFailed(t.attempts, { attemptId, now });
+  const AT = require('./logic/attempt.js');
+  const x = attemptId ? (t.attempts ?? []).find((y) => y.id === attemptId) : null;
+  if (x?.state === 'ended' && AT.current(t) !== x) return t; // given up (reserve): the task is a newer attempt's
+  t.attempts = AT.markLaunchFailed(t.attempts, { attemptId, now });
   if (ran) require('./trackLauncher.js').markStarted(t, { now, mode: 'local' });
   if (rollback && t.status === 'running') {
     t.status = 'waiting';
@@ -441,6 +457,7 @@ module.exports = {
   plan,
   markPrepared,
   takePrepared,
+  keepTaken,
   IN_COMMANDS,
   commandLines,
   releaseHeld,

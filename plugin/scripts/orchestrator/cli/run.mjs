@@ -245,8 +245,10 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       edit((queue) => {
         const t = queue.tasks.find((x) => x.id === d.task_id);
         if (!t) return null;
+        const now = new Date().toISOString();
+        if (stays && !CLN.keepTaken(t, d.attempt_id, { now })) throw new Error(`attempt ${d.attempt_id} was given up while this command prepared it`);
         marked = { was: t.launcher_started };
-        return TL.markStarted(t, { now: new Date().toISOString(), mode: 'local' });
+        return TL.markStarted(t, { now, mode: 'local' });
       });
       res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: own });
     } catch (e) {

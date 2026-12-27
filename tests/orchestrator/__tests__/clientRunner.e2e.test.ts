@@ -672,6 +672,69 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
     expect([t2.status, t2.attempts.map((x) => [x.state, x.outcome])], refused.out).toEqual(['waiting', [['ended', 'launch-failed']]]);
   }, 240_000);
 
+  /** Takes the attempt as `start --run` does, `sec` seconds ago, by a command that was gone before it launched anything. */
+  function takenAgo(h: ReturnType<typeof hostedBy>, attempt: string, sec: number) {
+    const file = path.join(h.dir, 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const x = queue.tasks[0].attempts.find((y: { id: string }) => y.id === attempt);
+    const now = new Date(Date.now() - sec * 1000).toISOString();
+    if (x.prepared.taken) x.prepared.taken = now;
+    else expect(CLN.takePrepared(queue.tasks[0], attempt, { now })).toHaveProperty('prepared');
+    fs.writeFileSync(file, JSON.stringify(queue, null, 2));
+  }
+  const attemptsOf = (h: ReturnType<typeof hostedBy>) => h.tasks()[0].attempts.map((x) => [x.id, x.state, x.outcome]);
+
+  // e2e-ok: the advised way out, with the real fill: only the command itself shows that it reserves and prints a new attempt.
+  it('AGY-FOREGROUND-1: a first start whose command died before the launch: fill gives a new attempt after the launch limit, not before', async () => {
+    const h = hostedBy('antigravity', { T1: 'K' });
+    const [first] = commandsIn((await h.fill()).out);
+    const again = () => h.cli('fill', '--ids', 'T1', '--over-load', '--scratchpad', h.scratch);
+    takenAgo(h, 'a1', 5);
+    const early = await again();
+    expect(commandsIn(early.out), early.out).toEqual([first]);
+    expect((await h.cli(...first)).out).toMatch(/^T1 a1 was started before .*Nothing new was started\./);
+    expect(attemptsOf(h)).toEqual([['a1', 'reserved', undefined]]);
+
+    takenAgo(h, 'a1', 90);
+    expect((await h.cli('set', 'T1', 'waiting')).code).toBe(0);
+    const late = await again();
+    expect(late.code, late.out).toBe(0);
+    expect(commandsIn(late.out), late.out).toEqual([['start', 'T1', '--run', 'a2']]);
+    expect(attemptsOf(h)).toEqual([['a1', 'ended', 'launch-failed'], ['a2', 'reserved', undefined]]);
+    expect((await h.cli(...first)).out).toMatch(/^T1 a1 has ended \(launch-failed\)\. Nothing new was started\./);
+    const ran = await h.cli('start', 'T1', '--run', 'a2');
+    expect(ran.out).toMatch(/^BUILDER DONE T1: /m);
+    expect(ran.code).toBe(0);
+  }, 240_000);
+
+  // e2e-ok: the same for a round, with the real resume.
+  it('AGY-FOREGROUND-1: a round whose command died before the launch: resume gives the same round a new attempt after the launch limit, not before', async () => {
+    const h = hostedBy('antigravity', { T1: 'K' });
+    await h.fill();
+    execFileSync('git', ['-C', h.repo, 'branch', 'queue/T1'], { env: cleanGitEnv(), windowsHide: true });
+    const resume = () => h.cli('resume', 'T1', '--reason', 'context', '--scratchpad', h.scratch);
+    // The first start's command is still starting its builder: no round beside it.
+    takenAgo(h, 'a1', 5);
+    const refused = await resume();
+    expect(refused.code, refused.out).not.toBe(0);
+    expect(refused.out).toMatch(/T1: the command of attempt a1 was run at .* and is starting its builder/);
+    expect(attemptsOf(h)).toEqual([['a1', 'reserved', undefined]]);
+
+    takenAgo(h, 'a1', 90);
+    const round = await resume();
+    expect(commandsIn(round.out), round.out).toEqual([['start', 'T1', '--run', 'a2']]);
+    takenAgo(h, 'a2', 5);
+    expect(commandsIn((await resume()).out)).toEqual([['start', 'T1', '--run', 'a2']]);
+    expect((await h.cli('start', 'T1', '--run', 'a2')).out).toMatch(/^T1 a2 was started before /);
+    takenAgo(h, 'a2', 90);
+    const late = await resume();
+    expect(late.code, late.out).toBe(0);
+    expect(commandsIn(late.out), late.out).toEqual([['start', 'T1', '--run', 'a3']]);
+    expect(attemptsOf(h)).toEqual([['a1', 'ended', 'launch-failed'], ['a2', 'ended', 'launch-failed'], ['a3', 'reserved', undefined]]);
+    expect(h.tasks()[0].attempts.map((x) => (x as unknown as { round: number }).round)).toEqual([0, 2, 2]);
+    expect((await h.cli('start', 'T1', '--run', 'a3')).out).toMatch(/^BUILDER DONE T1: /m);
+  }, 240_000);
+
   /**
    * A launched run whose client waits for release(). The project's own config turns the automatic steps on and names a data
    * folder outside the project: the runner has no QUEUE_ variable, so that file is its only way to the queue.
