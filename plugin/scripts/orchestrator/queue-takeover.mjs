@@ -122,9 +122,14 @@ if (environmentFile) {
 const allowedEnvironment = Array.isArray(K.migrations?.allowedEnvironment) ? K.migrations.allowedEnvironment : [];
 
 // ---- 3. Active tasks ----
-// SCRATCH-OUT-TEMP: a task in the default scratchpad has its result in the temp work root until it is copied.
+// The queue's command modules stop the process on a config that cannot be read: not loaded then.
+const tracks = !K.configError && tasks.some((o) => ['running', 'review'].includes(o.status)) ? await import('./cli/tracks.mjs') : null;
+// TAKEOVER-ATTEMPT-1: the lookup of `ravenseat deliveries` (cli/tracks.mjs trackReport), so a report in an attempt's own
+// folder (T1/a2/) counts here too. With a config that cannot be read: its core, without the copy kept in the data folder.
 const reportOf = (o) =>
-  L.findTrackReport(o.id, require('./lib/scratchRoots.js').withWorkRoot([process.env.QUEUE_SCRATCHPAD, o.scratchpad], { folder: QUEUE_FOLDER, gitRoot: GIT_ROOT })).report;
+  tracks
+    ? tracks.trackReport(o).report
+    : L.findTrackReport(o.id, require('./lib/scratchRoots.js').withWorkRoot([process.env.QUEUE_SCRATCHPAD, o.scratchpad], { folder: QUEUE_FOLDER, gitRoot: GIT_ROOT }), undefined, undefined, o.attempts?.at(-1)).report;
 const wt = worktreePerBranch();
 // The tracks no agent works on: the same rule as ravenseat show.
 const noAgent = new Map(
@@ -164,7 +169,6 @@ const { containsCommit } = mergeRules
   : { containsCommit: (sha, ref) => git(['merge-base', '--is-ancestor', sha, ref]) != null };
 // A task held back from merge gets the hold's reason, as in the pulse.
 const { heldCutOff } = mergeRules ? await import('./cli/pulseCheck.mjs') : { heldCutOff: (_queue, _task, cut) => cut };
-const reviewFilesOf = !K.configError && tasks.some((o) => CO.awaitsReview(o)) ? await import('./cli/tracks.mjs') : null;
 const mergeHolder = mergeStates.size ? ML.heldBy(QUEUE_FOLDER) : null;
 let timeRows = null;
 const logRows = () => {
@@ -184,8 +188,8 @@ function reviewOf(o, tip) {
     const reports = CO.readReports(o, {
       rows: logRows(),
       find: findTranscript,
-      files: reviewFilesOf?.reviewFiles(o) ?? [],
-      clients: reviewFilesOf?.fileReportClients() ?? [],
+      files: tracks?.reviewFiles(o) ?? [],
+      clients: tracks?.fileReportClients() ?? [],
     });
     return CO.missingReviewers(o, { reports, rows: logRows(), tipOf: () => tip, exists: fs.existsSync, now: NOW, cli: CLI_WORD });
   } catch (e) {
@@ -206,7 +210,7 @@ const activeOnes = tasks
       : null;
     const startedMs = o.started ? NOW - Date.parse(o.started) : null;
     // Adoption: the safe signal first (track-result.md with the RESULT line on top, newer than the start and the last receive,
-    // in the task's or the QUEUE_SCRATCHPAD scratchpad); the heuristic (a live run, commits, clean worktree) is the fallback.
+    // where the current attempt names it, else in the task's or the QUEUE_SCRATCHPAD scratchpad); the heuristic (a live run, commits, clean worktree) is the fallback.
     // A builder of our own runner that is gone left no delivery, as in cli/tracks.mjs findDeliveries: its GONE line says resume.
     const reported = L.assessDelivery(o, reportOf(o));
     const delivery = reported && require('./lib/clientRunner.js').endedWithoutDelivery(o) ? null : reported;
