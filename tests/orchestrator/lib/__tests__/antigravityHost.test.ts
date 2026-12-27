@@ -310,6 +310,30 @@ describe("AGY-OWNER-APP-1: the owner's yes in the conversation's own transcript"
     for (const last of [AG.system('yes'), AG.says('yes', { source: 'USER_IMPLICIT' }), '{"type":']) await refused(JSON.stringify(last), approve, AG.writeTranscript(home, [rows()[0], last]));
   });
 
+  it('CLIENT-GH-POST-1: opens the GitHub post the question names, once, and never for a subagent or a line that hides it', async () => {
+    const P = ['--po', 'st'].join('');
+    const post = `ravenseat pr ${P}`;
+    const file = AG.writeTranscript(home, rows(`May I run \`${post}\`?`));
+    const refused = async (what: string, ...args: Parameters<typeof ask>) => {
+      const { decision, reason } = await ask(...args);
+      expect(decision, what).toBe('deny');
+      return String(reason);
+    };
+    await refused('a subagent', post, file, { ids: { conversationId: AG.CONV, rootConversationId: AG.OTHER } });
+    for (const env of [{ RAVENSEAT_TASK_ID: 'B-1' }, { RAVENSEAT_HELPER_RUN: '1' }]) await refused(JSON.stringify(env), post, file, { host: hostWith({}, { env }) });
+    expect(await refused('no transcript', post, null)).toMatch(/a yes in chat does not open it/);
+    expect(await refused('no yes', post, AG.writeTranscript(home, rows(`May I run \`${post}\`?`).slice(0, 1), { app: AG.CLI }))).toMatch(/own yes in this chat opens it.*whole command/);
+    await refused('a yes to something else', post, AG.writeTranscript(home, rows(), { app: AG.CLI }));
+    for (const line of [`${post}; ls`, `ls && ${post}`, `bash -c "${post}; ls"`, `QUEUE_FOLDER=x ${post}`, `${post} | cat`, `echo $(${post})`, `& ${post}; ls`, `cat <<< x; ${post}`, `ravenseat pr ${P} --name b`, `ravenseat pr ${P} $x`]) await refused(line, line, file);
+    settings.approvals = { ask: true };
+    expect(await refused('approvals.ask on', post, file)).toMatch(/a yes in chat does not open it/);
+    settings.approvals = {};
+    // Refused after all (out of time), so the yes is given back; then it opens one post.
+    await refused('out of time', post, file, { host: hostWith({}, { elapsed: () => BUDGET_MS }) });
+    expect(await ask(post, file)).toEqual({});
+    await refused('a second post', post, file);
+  });
+
   // The transcript shows who said yes, so no file tool writes it, for any role; the paths are only named, never made.
   it('no file tool writes in the folder of a transcript, for any role; the rest of the brain folder is as before', async () => {
     const env = { RAVENSEAT_HELPER_RUN: '1' };

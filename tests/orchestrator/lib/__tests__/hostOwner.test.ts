@@ -337,13 +337,123 @@ describe("AGY-OWNER-APP-1: the owner's yes in the Antigravity chat, read by the 
   });
 });
 
+describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Codex or Antigravity leads", () => {
+  // Built at run time: no file holds the split form itself.
+  const P = ['--po', 'st'].join('');
+  const SPLIT = 'a=--po; ravenseat pr ${a}st';
+  const post = `pr ${P}`;
+  const QUESTION = `May I run \`ravenseat ${post}\`?`;
+  const node = 'node.exe';
+  let n = 0;
+  type Opts = { asked?: string; said?: string; hook?: boolean; list?: Row[] | null; env?: object; config?: object; ran?: string; source?: unknown };
+  /** One session of each client: the data folder and the file of its chat. */
+  const SESSIONS = {
+    codex: {
+      shell: 'codex.exe',
+      env: { CODEX_THREAD_ID: THREAD } as object,
+      write: (home: string, o: Opts, command: string) =>
+        writeSession(home, [asks(o.asked ?? QUESTION), ...(o.said === '' ? [] : says(o.said ?? 'yes')), runs(o.ran ?? `ravenseat ${command}`)], { source: o.source }),
+    },
+    antigravity: {
+      shell: 'agy.exe',
+      env: { ANTIGRAVITY_CONVERSATION_ID: AG.CONV, ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.CONV } as object,
+      write: (home: string, o: Opts, command: string) =>
+        AG.writeTranscript(home, [AG.asks(o.asked ?? QUESTION), ...(o.said === '' ? [] : [AG.says(o.said ?? 'yes')]), AG.runs(o.ran ?? `ravenseat ${command}`)]),
+    },
+  };
+  type Client = keyof typeof SESSIONS;
+  /** The line the client ran, as the shell right below it shows it. */
+  const under = (client: Client, line: string, ...between: (string | [string, string])[]) =>
+    chain(...between, ['powershell.exe', `powershell.exe -NoProfile -Command "${line}"`], SESSIONS[client].shell, 'WindowsTerminal.exe');
+  const session = (client: Client, command = post, o: Opts = {}) => {
+    const dir = path.join(TMP, `post-${(n += 1)}`);
+    const [home, folder] = [path.join(dir, 'home'), path.join(dir, 'data')];
+    fs.mkdirSync(folder, { recursive: true });
+    const transcript = SESSIONS[client].write(home, o, command);
+    const config = o.config ?? {};
+    const hook = () => HO.saidYes(`ravenseat ${command}`, { transcript, folder, config, use: true });
+    if (o.hook !== false) hook();
+    const list = o.list === undefined ? under(client, `ravenseat ${command}`) : o.list;
+    const at = { list: () => list, host: client, board: () => null, pid: 100, folder, env: { ...SESSIONS[client].env, ...o.env }, home, cwd: TMP, argv: command.split(' ') };
+    const c = { ...line(command), config };
+    return { hook, check: () => HO.check(c, at) as string | null, last: () => HO.postRefusal(list, c, at) as string | null | undefined };
+  };
+  const CLIENTS = Object.keys(SESSIONS) as Client[];
+
+  it.each(CLIENTS)('%s: the yes opens the post named in the question, once', (client) => {
+    const asked = [(c: string) => `Shall I post it with \`ravenseat ${c}\`?`, (c: string) => `Skal jeg poste dette med ravenseat ${c}?`, (c: string) => `Shall I run \`${c}\` now?`];
+    for (const [i, command] of [post, `issues report ${P}`, `release-notes --github --tag v2 ${P}`].entries()) {
+      const s = session(client, command, { asked: asked[i](command), hook: false });
+      expect(s.hook(), command).toBe(true);
+      expect(s.check(), command).toBeNull();
+      expect(s.last(), command).toBeNull();
+      // The hook gives the yes no second time, and a call that got past the hook finds it used.
+      expect(s.hook(), command).toBe(false);
+      expect(s.check(), command).toMatch(new RegExp(`runs under "${client}"`));
+      expect(s.last(), command).toMatch(/yes/);
+    }
+  });
+
+  it.each(CLIENTS)('%s: no yes, a yes to something else, or one that no hook has checked opens nothing', (client) => {
+    const none: Record<string, [Opts, string?]> = {
+      'no answer': [{ said: '' }],
+      'a no': [{ said: 'no' }],
+      'a yes to other work': [{ asked: 'May I tidy the docs?' }],
+      'a yes to another kind of post': [{ asked: `May I run \`ravenseat issues report ${P}\`?` }],
+      'a yes to a post with another name': [{ asked: `May I run \`ravenseat pr --name b ${P}\`?` }],
+      'a yes to other work, with the command beside the question': [{ asked: `\`ravenseat ${post}\` comes later. May I tidy the docs?` }],
+      'a yes to a question that says not to': [{ asked: `May I go on and not run \`ravenseat ${post}\`?` }],
+      'a yes to the post without its name': [{}, `pr --name b ${P}`],
+      'hooks not installed': [{ hook: false }],
+      'approvals.ask on': [{ config: { approvals: { ask: true } } }],
+      'a run Ravenseat started': [{ env: client === 'codex' ? { CODEX_THREAD_ID: undefined } : { RAVENSEAT_TASK_ID: 'B-1' } }],
+      ...(client === 'codex' ? { 'a subagent': [{ source: { subagent: 'worker' } }], 'codex exec': [{ source: 'exec' }] } : { 'a subagent': [{ env: { ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.OTHER } }] }),
+    };
+    for (const [what, [o, command]] of Object.entries(none)) {
+      const s = session(client, command, o);
+      expect(s.check(), what).toMatch(/runs under .*your own terminal/);
+      expect(s.last(), what).toMatch(/yes/);
+    }
+  });
+
+  it.each(CLIENTS)('%s: the line it ran must hold the word itself, and be there to read', (client) => {
+    const other = client === 'codex' ? 'agy.exe' : 'codex.exe';
+    const hidden: Record<string, [Row[], RegExp]> = {
+      'built from a variable': [under(client, SPLIT), /one literal word/],
+      'a longer word': [under(client, `ravenseat pr ${P}s`), /one literal word/],
+      'built in the line, whole in a shell below it': [under(client, SPLIT, ['bash.exe', `bash -c "ravenseat ${post}"`]), /one literal word/],
+      'a script file': [under(client, './x.ps1'), /one literal word/],
+      'no shell below the client': [chain(SESSIONS[client].shell, 'WindowsTerminal.exe'), /could not be read/],
+      'a builder of the same client': [chain(['bash.exe', `bash -c "ravenseat ${post}"`], SESSIONS[client].shell, [node, 'node client-runner.mjs'], ['bash.exe', 'bash -c "ravenseat fill"'], SESSIONS[client].shell), /one literal word/],
+      'a Claude Code builder': [chain(['bash.exe', `bash -c "ravenseat ${post}"`], 'claude.exe', [node, 'node client-runner.mjs'], SESSIONS[client].shell), /another client/],
+      'under another client': [chain(['bash.exe', `bash -c "ravenseat ${post}"`], SESSIONS[client].shell, ['bash.exe', `bash -c "x ${P}"`], other), /another client/],
+    };
+    for (const [what, [list, why]] of Object.entries(hidden)) expect(session(client, post, { list }).last(), what).toMatch(why);
+  });
+
+  it("reads past the client's own programs, and leaves every other chain to the check for Claude Code", () => {
+    const npm = chain(['pwsh.exe', `pwsh -Command "ravenseat ${post}"`], 'codex-command-runner.exe', 'codex.exe', [node, 'node C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js'], 'cmd.exe', 'WindowsTerminal.exe');
+    expect(session('codex', post, { list: npm }).last()).toBeNull();
+    // Hidden by a sandbox, not readable, or with no such client: not judged here, so cli/ghWrite.mjs refuses what it cannot see.
+    for (const list of [null, [], CLAUDE, TERMINAL, CUT]) expect(session('codex', post, { list }).last()).toBeUndefined();
+  });
+
+  it('the refusal says how to ask, and that the hooks must be there', () => {
+    const held = session('codex', post, { said: '' }).check();
+    expect(held).toMatch(/In a Codex chat .* whole command in the question/);
+    expect(held).toMatch(/hooks/);
+    expect(session('codex', post, { config: { approvals: { ask: true } } }).check()).not.toMatch(/Codex chat/);
+  });
+});
+
 describe('under Codex or Antigravity', () => {
   for (const [client, list] of [['codex', CODEX], ['antigravity', AGY]] as const) {
     it(`${client}: every form of owner call is refused, also with Claude Code recorded as the host`, () => {
       for (const c of OWNER_CALLS) {
         const text = ask(c, list);
         expect(text, words(c)).toContain(`runs under "${client}"`);
-        expect(text).toMatch(/on the board or in your own terminal/);
+        // The board has no button for a GitHub post.
+        expect(text).toMatch(c.args.includes('--post') ? /The owner does it in your own terminal/ : /on the board or in your own terminal/);
       }
     });
 

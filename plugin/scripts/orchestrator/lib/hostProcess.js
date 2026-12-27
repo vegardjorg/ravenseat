@@ -3,7 +3,7 @@
 //
 // Why: --host, RAVENSEAT_HOST and a new session name are the caller's own words, so a Codex or Antigravity session could
 // record itself as Claude Code. The programs above the command are not the caller's words. lib/clients/index.js cursorHost
-// refuses a claim that does not fit them; cli/ghWrite.mjs reads the shell line Claude Code ran from the same list.
+// refuses a claim that does not fit them; cli/ghWrite.mjs reads the shell line the client ran from the same list.
 //
 //   readProcesses()          the process list, or null when it cannot be read (one query, about a second on Windows)
 //   chainAbove(list, pid)    the rows from pid up to the root
@@ -16,7 +16,8 @@
 // server is one such (it is started apart from the terminal that shows it). A sandbox that hides the programs above
 // it, or blocks ps, also makes the chain unclear, so a claim from inside it is accepted here while Claude Code is recorded, or
 // no host is and no marker of another client is left. Antigravity's does: in agy 1.6.2 on Windows the list held not even the
-// command's own parent; Codex's may. No hook refuses such a claim by its text, since that stopped ordinary lines (SELF-ACCESS-1).
+// command's own parent, and an `agy -p` run of 1.6.4 without full access gave an empty one too (27.12.2026);
+// Codex's may. No hook refuses such a claim by its text, since that stopped ordinary lines (SELF-ACCESS-1).
 // While that client is the recorded host the CLI refuses the claim itself (lib/clients/index.js cursorHost). An empty chain alone is no proof of a sandbox: a parent that has exited, a detached run and
 // `docker exec` give one too. Antigravity is matched as agy only: a shell under a desktop app of its own with another program
 // name reads as the owner's terminal.
@@ -186,4 +187,4 @@ function programsAbove(list, { pid = process.ppid } = {}) {
   };
 }
 
-module.exports = { PROGRAMS, readProcesses, windowsScript, parsePs, chainAbove, clientOfProcess, programLines, programsAbove };
+module.exports = { PROGRAMS, readProcesses, windowsScript, parsePs, chainAbove, realChain, clientOfProcess, programLines, programsAbove };

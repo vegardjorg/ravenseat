@@ -21,6 +21,9 @@ import path from 'node:path';
 import { done, setup } from './ghWriteFixture';
 import * as GE from '../../../plugin/scripts/orchestrator/lib/gateEvidence';
 import * as SHIP from '../../../plugin/scripts/orchestrator/lib/shipState';
+import * as HO from '../../../plugin/scripts/orchestrator/lib/approval/hostOwner';
+import * as AG from '../lib/__tests__/antigravitySessionRows';
+import * as CX from '../lib/__tests__/codexSessionRows';
 
 describe('GH-3: issues report after a push', () => {
   it('is off by default: one line, no gh call', () => {
@@ -473,6 +476,79 @@ describe('GH-POST-SPLIT-1: --post must be literal in the command line Claude Cod
     const off = withTree(null, { claudeCode: null, config: { approvals: { postOutsideClaude: 'yes' } } });
     expect(off.rs(['issues', 'report', P]).code).toBe(1);
     expect(off.writes()).toEqual([]);
+  });
+});
+
+// The rules are in lib/__tests__/hostOwner.test.ts (postRefusal) and the hooks' own files: here, that the real command follows them.
+describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the owner's yes in its chat", () => {
+  const P = '--po' + 'st';
+  const command = ['issues', 'report', P];
+  const text = `raven${'seat'} ${command.join(' ')}`;
+  const QUESTION = `May I run \`${text}\`?`;
+  const slash = (f: string) => f.split(path.sep).join('/');
+  const CLIENTS = {
+    codex: {
+      program: 'codex.exe',
+      env: { CODEX_THREAD_ID: CX.THREAD },
+      chat: (home: string, said: string) => CX.writeSession(home, [CX.asks(QUESTION), ...CX.says(said), CX.runs(text)]),
+    },
+    antigravity: {
+      program: 'agy.exe',
+      env: { ANTIGRAVITY_CONVERSATION_ID: AG.CONV, ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.CONV },
+      chat: (home: string, said: string) => AG.writeTranscript(home, [AG.asks(QUESTION), AG.says(said), AG.runs(text)]),
+    },
+  };
+  /** A project with one issue to report, in a session of the client: `post` runs the command below a shell with that line. */
+  const project = (client: keyof typeof CLIENTS, said = 'yes', { hook = true } = {}) => {
+    const { program, env, chat } = CLIENTS[client];
+    const p = setup({ issues: { onPush: 'comment' } });
+    const sha = p.merge('A-1');
+    p.pushed();
+    p.writeQueue([done('A-1', sha, { issue: { repo: 'acme/tool', number: 12 } })]);
+    expect(p.rs(['issues', 'report']).code).toBe(0);
+    const home = path.join(p.folder, 'home');
+    const transcript = chat(home, said);
+    // What the client's hook does before the call runs.
+    if (hook) HO.saidYes(text, { transcript, folder: p.folder, use: true });
+    const own = path.join(p.folder, 'home.cjs');
+    fs.writeFileSync(own, `const os = require('node:os'); const info = os.userInfo; os.userInfo = (...a) => ({ ...info(...a), homedir: ${JSON.stringify(home)} });\n`);
+    const file = path.join(p.folder, 'processes.json');
+    const post = (ran: string, list = true) => {
+      const rows = [
+        { pid: process.pid, ppid: 4242, name: 'powershell.exe', cmd: `powershell.exe -NoProfile -Command "${ran}"` },
+        { pid: 4242, ppid: 4243, name: program, cmd: program },
+        { pid: 4243, ppid: 1, name: 'WindowsTerminal.exe', cmd: 'wt' },
+      ];
+      fs.writeFileSync(file, list ? JSON.stringify(rows) : 'not a list');
+      const more = { ...env, QUEUE_POST_PROCESSES: file, TEST_PROGRAMS_ABOVE: `powershell.exe,${program},WindowsTerminal.exe`, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require "${slash(own)}"`.trim() };
+      return p.rs(command, { more });
+    };
+    return { ...p, post };
+  };
+
+  it.each(['codex', 'antigravity'] as const)('%s: the post goes out once; a word built in the line, and a list nobody can read, post nothing', (client) => {
+    const p = project(client);
+    for (const [r, why] of [[p.post('a=--po; x ${a}st'), /one literal word/], [p.post(text, false), /process tree could not be read/]] as const) {
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(why);
+      expect(r.out).toMatch(/own terminal.*Nothing posted/s);
+      expect(p.writes()).toEqual([]);
+    }
+    const r = p.post(text);
+    expect(r.code, r.out).toBe(0);
+    expect(p.writes().length).toBe(1);
+    const again = p.post(text);
+    expect(again.code, again.out).toBe(1);
+    expect(p.writes().length).toBe(1);
+  });
+
+  it('without the yes, or with one no hook has checked, nothing is posted', () => {
+    for (const p of [project('codex', 'no'), project('antigravity', 'yes', { hook: false })]) {
+      const r = p.post(text);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/is the owner's to say.*own terminal/s);
+      expect(p.writes()).toEqual([]);
+    }
   });
 });
 

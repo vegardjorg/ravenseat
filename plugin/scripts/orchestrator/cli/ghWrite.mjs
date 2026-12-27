@@ -32,8 +32,11 @@
 // whether the repo is public, whatever approvals.ask says (ASK-OFF). The guard sees only the shell line, so without a
 // TTY this command reads that line from the process tree and refuses a --post it does not hold literally
 // (GH-POST-SPLIT-1, postLineRefusal: `a=--po; ravenseat pr ${a}st` got no dialog). In dontAsk and bypassPermissions
-// the guard denies instead. Queue agents are denied all of these by the push guard (they may run only the read-only
-// queue commands), and the command refuses on a queue branch or in a linked worktree.
+// the guard denies instead. In a session Codex or Antigravity leads, the owner's yes in its chat to a question with the
+// whole command in it is what counts, checked by that client's hook first and once per post (CLIENT-GH-POST-1,
+// lib/approval/hostOwner.js); a post whose line or client cannot be seen is refused there too. Queue agents are denied all
+// of these by the push guard (they may run only the read-only queue commands), and the command refuses on a queue branch or
+// in a linked worktree.
 //
 // Exit codes: 0 done (or nothing to do), 1 an error, a block or a failed post, 2 usage. QUEUE_GH replaces gh in the
 // tests (cli/ghRun.mjs). Used by: queue.mjs (dispatch), cli/issues.mjs (issues report). Tested in
@@ -125,9 +128,19 @@ function allTasks() {
 
 /**
  * The owner's yes for --post. A terminal asks y/N here; from Claude Code the approval dialog has asked before the
- * command ran (approvals.ask), so with it off nothing can ask and --post refuses.
+ * command ran (approvals.ask), so with it off nothing can ask and --post refuses. Under Codex or Antigravity the yes is
+ * the one in the session's chat (lib/approval/hostOwner.js postRefusal), also when the client gives the command a terminal,
+ * since the session itself could type the y there.
  */
 async function confirmed(label, summary) {
+  const list = skipsPostCheck() ? null : processTree();
+  const held = require('./lib/approval/hostOwner.js').postRefusal(list, { name: a[0], args: a.slice(1), config: CONFIG }, { folder: FOLDER });
+  if (held === null) return true;
+  if (held)
+    die(
+      `${label}: ${held}. Show the owner the preview, ask one question with the whole command in it, and after a plain yes run ` +
+        'that command alone on its line, or the owner runs it in their own terminal (it asks y/N there). Nothing posted.',
+    );
   if (process.stdin.isTTY) {
     const rl = (await import('node:readline/promises')).createInterface({ input: process.stdin, output: process.stdout });
     try {
@@ -142,7 +155,7 @@ async function confirmed(label, summary) {
       `${label}: --post needs your yes, and approvals.ask is off, so the approval dialog cannot ask. Run it in your own ` +
         'terminal (it asks y/N there), or turn approvals.ask on. Nothing posted.',
     );
-  const why = postLineRefusal();
+  const why = postLineRefusal(list);
   if (why)
     die(
       `${label}: ${why}, so the approval dialog did not ask for this post. Write --post as one literal word in a ` +
@@ -163,6 +176,9 @@ async function confirmed(label, summary) {
 const { exe: CLAUDE_PROCESS, script: CLAUDE_CLI } = HP.PROGRAMS.claude;
 const LITERAL_POST = /--post\b/i;
 
+/** The gh test module without a list of its own: that module does the post, never gh. */
+const skipsPostCheck = () => Boolean(process.env.QUEUE_GH && !process.env.QUEUE_POST_PROCESSES);
+
 /** The process list for the walk, or null when it cannot be read. */
 function processTree() {
   if (process.env.QUEUE_GH && process.env.QUEUE_POST_PROCESSES) {
@@ -182,10 +198,9 @@ function processTree() {
  * in with approvals.postOutsideClaude true in queue.config.json (a control file the push guard protects; for scripts
  * and CI that post with no terminal and no Claude Code).
  */
-function postLineRefusal() {
-  if (process.env.QUEUE_GH && !process.env.QUEUE_POST_PROCESSES) return null;
+function postLineRefusal(list) {
+  if (skipsPostCheck()) return null;
   const optIn = CONFIG?.approvals?.postOutsideClaude === true;
-  const list = processTree();
   if (!Array.isArray(list)) return optIn ? null : 'the process tree could not be read to see the command line Claude Code ran';
   const isClaude = (p) => CLAUDE_PROCESS.test(path.basename(String(p.name ?? '').replace(/\\/g, '/'))) || CLAUDE_CLI.test(String(p.cmd ?? ''));
   // The chain from the parent up to the root. The OUTERMOST Claude Code process counts: a line can start a copy of a
@@ -198,7 +213,7 @@ function postLineRefusal() {
   if (top < 0)
     return optIn
       ? null
-      : 'no Claude Code process was found above this command (and approvals.postOutsideClaude is not on), so the line it ran cannot be read';
+      : 'no Claude Code process was found above this command, nor Codex or Antigravity (a sandbox can hide them; and approvals.postOutsideClaude is not on), so the line it ran cannot be read';
   const child = top > 0 ? chain[top - 1] : null;
   if (!child) return 'the command line Claude Code ran could not be read';
   if (/CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT/.test(String(child.cmd ?? ''))) return 'the PowerShell tool hands its line over out of sight, so the line cannot be read';
