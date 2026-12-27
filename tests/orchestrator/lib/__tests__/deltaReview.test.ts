@@ -111,6 +111,48 @@ describe('deltaScope after a stale review', () => {
     }
   });
 
+  // Fix round 1 (M1): the fix of a closed HIGH is often the commit after the review, so the reviewer is told to check it.
+  it('the HIGHs of the reviewed round closed as fixed go in the delta, the package section and the reviewer line; no others', () => {
+    const it1 = (key: string, over: object = {}) => ({
+      key,
+      severity: 'H',
+      mark: 'fix-round',
+      file: 'src/a.ts',
+      line: 3,
+      text: `text of ${key}`,
+      reviewer: key.split('#')[0],
+      round: Number(key.split('#')[1].split(':')[0]),
+      status: 'closed',
+      disposition: { kind: 'fixed', ref: 'ddd444' },
+      ...over,
+    });
+    const review_items = [
+      it1('reviewer#1:H1'),
+      it1('reviewer#1:H2', { disposition: { kind: 'rejected', ref: 'wont-fix' } }),
+      it1('reviewer#1:H3', { disposition: { kind: 'task', ref: 'T-9' } }),
+      it1('reviewer#1:M1', { severity: 'M' }),
+      it1('reviewer#0:H1'),
+      it1('reviewer#0:H4', { also: ['reviewer#1:H4'] }),
+    ];
+    const d = DR.deltaScope({ ...base, o: { ...noFix, review_items }, reviewed: true }).delta;
+    expect(d.fixed.map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1', 'reviewer#0:H4']);
+    const section = DR.packageSection(d).join('\n');
+    expect(section).toMatch(/closed as fixed: verify each is fixed/);
+    expect(section).toContain('reviewer#1:H1 H fix-round src/a.ts:3: text of reviewer#1:H1');
+    const line = DR.reviewerLine(d);
+    expect(line).toMatch(/closed as fixed: verify each is fixed.*reviewer#1:H1 \(src\/a\.ts:3\), reviewer#0:H4 \(src\/a\.ts:3\)/);
+    // The finding's text is data: it stays in the package, never in the prompt.
+    expect(line).not.toContain('text of');
+    for (const text of [section, line]) expect(text).not.toMatch(/:H2|:H3|:M1|#0:H1/);
+    // The real reviewer prompt carries the line.
+    const task = { id: 'A', class: 'K', title: 'T', branch: 'queue/A' };
+    expect(L.reviewerPrompt({ o: task, type: 'reviewer', folder: 'scratch/rev-A', delta: d })).toContain(line);
+    // Nothing closed as fixed: no field and the text as before.
+    const none = DR.deltaScope({ ...base, o: { ...noFix, review_items: review_items.slice(1, 5) }, reviewed: true }).delta;
+    expect(none.fixed).toBeUndefined();
+    expect(DR.packageSection(none).join('\n') + DR.reviewerLine(none)).not.toMatch(/verify each/);
+  });
+
   it('the reports are read only when they decide: a fix round, a rewritten history or the same tip never ask', () => {
     let asked = 0;
     const reviewed = () => {
