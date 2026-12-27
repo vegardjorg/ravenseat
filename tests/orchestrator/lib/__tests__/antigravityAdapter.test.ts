@@ -406,6 +406,76 @@ describe('antigravity stream-json reducer', () => {
   });
 });
 
+// Short lines from a real run of agy 1.6.4 (27 Dec 2026): two tools were denied, and it still said SUCCESS and exited 0.
+describe('antigravity events of a run that is followed live', () => {
+  const INIT = { event: 'init', conversation_id: 'c-1', init: { model: 'm', cwd, tools: ['run_command'], permission_mode: 'request-review' } };
+  const STEP = {
+    event: 'step_update',
+    step_update: {
+      conversation_id: 'c-1', step_index: 3, state: 'DONE', step_type: 'agent_response',
+      usage: { input_tokens: 2622, output_tokens: 349, thinking_tokens: 210, cache_read_tokens: 11370, total_tokens: 2971 },
+    },
+  };
+  const TOOL = { event: 'step_update', step_update: { conversation_id: 'c-1', step_index: 4, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command' } };
+  const DENIED = {
+    event: 'result',
+    result: {
+      conversation_id: 'c-1', status: 'SUCCESS', response: '', num_turns: 1,
+      usage: { input_tokens: 16410, output_tokens: 530, thinking_tokens: 272, cache_read_tokens: 11370, total_tokens: 16940 },
+      denied_actions: [{ action: 'command', display_name: 'Bash' }],
+    },
+  };
+  const result = (over: object) => ({ event: 'result', result: { ...DENIED.result, response: 'RESULT status=DONE', denied_actions: [], ...over } });
+  const read = (...list: object[]) => {
+    const one = {};
+    return list.map((e) => events.readEvent(e, one)).at(-1);
+  };
+  const whole = (last: object) => [INIT, STEP, last].reduce((s, ev) => events.reduce(s, events.parse(JSON.stringify(ev))), events.initial('a1'));
+
+  it('a result with denied actions is never completed, also with SUCCESS and exit 0', () => {
+    for (const response of ['', 'RESULT status=DONE']) {
+      const state = whole({ event: 'result', result: { ...DENIED.result, response } });
+      expect(state.state).toBe('blocked');
+      expect(events.finish(state, { exitCode: 0 })).toMatchObject({ state: 'blocked', error: 'Denied in headless mode: command (Bash)' });
+    }
+    expect(whole(result({ denied_actions: { action: 'command' } })).state).toBe('blocked');
+    for (const denied_actions of [[], null, undefined]) expect(whole(result({ denied_actions })).state).toBe('completed');
+  });
+
+  it('readEvent: a denied tool ends the run without success and says which one', () => {
+    expect(read(INIT, STEP, TOOL, DENIED)).toMatchObject({
+      finished: true, success: false, failure: 'denied-tool', error: 'Denied in headless mode: command (Bash)', session: 'c-1',
+      usage: { input: 27780, output: 530, cached: 11370 },
+    });
+  });
+
+  it('readEvent: a clean run gives its session, its work and its last message, and no text in the log', () => {
+    expect(read(INIT)).toEqual({ log: { kind: 'init' }, session: 'c-1' });
+    expect(read(INIT, TOOL)).toEqual({ log: { kind: 'step_update', item: 'run_command' }, work: true });
+    expect(read(INIT, STEP, result({}))).toEqual({
+      log: { kind: 'result' }, finished: true, success: true, session: 'c-1', text: 'RESULT status=DONE', failure: null,
+      usage: { input: 27780, output: 530, cached: 11370 },
+    });
+  });
+
+  it('readEvent: not signed in, no quota left and an empty answer are named, never a success', () => {
+    const cases: [object, string][] = [
+      [result({ status: 'ERROR', error: 'UNAUTHENTICATED: you are not signed in' }), 'not-signed-in'],
+      [result({ status: 'ERROR', error: { message: 'RESOURCE_EXHAUSTED: quota exceeded' } }), 'quota'],
+      [result({ status: 'ERROR', error: 'something else' }), 'error'],
+      [result({ response: ' ' }), 'no-final-message'],
+    ];
+    for (const [last, failure] of cases) expect(read(INIT, last), failure).toMatchObject({ finished: true, success: false, failure, log: { failure } });
+    const bare = read(INIT, { event: 'error', error: { message: 'not logged in' } });
+    expect(bare).toEqual({ log: { kind: 'error', failure: 'not-signed-in' }, error: 'not logged in' });
+  });
+
+  it('readEvent: an event that does not fit is logged as refused and ends nothing', () => {
+    for (const odd of [result({}), { nothing: 1 }, null]) expect(read(odd as object)).toEqual({ log: { kind: expect.any(String), refused: true } });
+    expect(read(INIT, result({}), TOOL)).toEqual({ log: { kind: 'step_update', item: 'run_command', refused: true } });
+  });
+});
+
 describe('antigravity work kinds and tool paths', () => {
   it('callKind classifies bookkeeping, waits, reads and work', () => {
     expect(work.callKind({ name: 'update_steps', args: { Steps: ['Testing'] } })).toEqual({ kind: 'bookkeeping' });

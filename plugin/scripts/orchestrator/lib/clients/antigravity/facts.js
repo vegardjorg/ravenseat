@@ -118,6 +118,15 @@ const CLI_FLAGS = Object.freeze({
  */
 const CLI_FLAGS_NOT_USED = Object.freeze(['--print-timeout', '--dangerously-skip-permissions']);
 
+/**
+ * What a failed run's own words say, in the order they are tried: the reason, and the texts that mean it. Not seen in a
+ * run: no agy that was signed out or had no quota left is recorded, so these are the words Google's services use for it.
+ */
+const FAILURES = Object.freeze([
+  ['not-signed-in', /\b401\b|unauthenticated|unauthorized|not (?:logged|signed) in|(?:log|sign) in again/i],
+  ['quota', /resource_exhausted|quota|usage limit|\b429\b/i],
+]);
+
 /** The plugin folder layout. A native plugin has hooks.json at the plugin root; a rule file is capped at 24 KB. */
 const PLUGIN_LAYOUT = Object.freeze({
   manifest: 'plugin.json',
@@ -129,4 +138,4 @@ const PLUGIN_LAYOUT = Object.freeze({
   maxRuleBytes: 24000,
 });
 
-module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, PLUGIN_LAYOUT };
+module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, FAILURES, PLUGIN_LAYOUT };

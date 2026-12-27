@@ -109,7 +109,10 @@ describe('Antigravity parseUsage on counts that are no counts', () => {
     expect(() => AGE.parseUsage({})).toThrow('Invalid token count for input');
     expect(() => AGE.parseUsage({ input_tokens: 5 })).toThrow('Invalid token count for output');
     expect(AGE.parseUsage({ input_tokens: 5, output_tokens: 1 })).toEqual({ input: 5, output: 1, cached: 0 });
-    expect(AGE.parseUsage({ input_tokens: 5, output_tokens: 1, cache_read_tokens: 9 })).toEqual({ input: 5, output: 1, cached: null });
+    // agy counts what it read from its cache beside input_tokens, so the whole input is the two together.
+    expect(AGE.parseUsage({ input_tokens: 5, output_tokens: 1, cache_read_tokens: 9 })).toEqual({ input: 14, output: 1, cached: 9 });
+    expect(AGE.parseUsage({ input_tokens: 9, output_tokens: 1, cache_read_tokens: 5 })).toEqual({ input: 14, output: 1, cached: 5 });
+    expect(() => AGE.parseUsage({ input_tokens: 5, output_tokens: 1, cache_read_tokens: -1 })).toThrow('Invalid token count for cached');
   });
 });
 
@@ -495,7 +498,7 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
     expect(r).toMatchObject({ state: 'completed', bad: 0, lines: 4, denials: [], failure: null, usage: { input: 15237, output: 108, cached: 0 } });
     const more = structuredClone(AG_REAL) as { result?: { usage: Row } }[];
     more[3].result!.usage.cache_read_tokens = 20000;
-    expect(AG.readOutput(jsonl(more)).usage).toEqual({ input: 15237, output: 108, cached: null });
+    expect(AG.readOutput(jsonl(more)).usage).toEqual({ input: 35237, output: 108, cached: 20000 });
   });
 
   it('the adapters in the registry expose readOutput; the Claude adapter does not', () => {
