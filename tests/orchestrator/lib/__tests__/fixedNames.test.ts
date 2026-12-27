@@ -70,6 +70,12 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
     expect(await closes(joined, `${also.replace('L1', 'L3')}\nFIXED: L1 (demo.js:90)`)).toEqual(listed);
   });
 
+  it('a flag in the note clears a short name as a place does, in a green review only (CDX-FIXED-CLOSE-1)', async () => {
+    const o = task(item(D('M1')));
+    expect(await closes(o, `${GREEN}\nFIXED: M1 (--reading)`)).toEqual({ closed: [D('M1')], left: [] });
+    expect((await closes(o, `FINDINGS H=0 M=1 L=0\nFIXED: M1 (--reading)`)).closed).toEqual([]);
+  });
+
   it('a place with any other word beside it closes nothing, whatever the word', async () => {
     for (const note of ['(demo.js:90, I assume)', '(demo.js:90 supposedly)', '(demo.js:90 to be confirmed)'])
       expect((await closes(task(item(D('L1'))), `${GREEN}\nFIXED: L1 ${note}`)).closed, note).toEqual([]);

@@ -361,6 +361,22 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
     expect(DR.previousFindingsText({ recorded: true, readable: true, items })).toEqual({ state: 'copied', text: null });
   });
 
+  it('CDX-FIXED-CLOSE-1: an open H or M that could not be parsed is listed with its key, with and without a findings file', () => {
+    const unread = { key: 'reviewer#1:X1', severity: 'M', mark: null, file: null, line: null, text: 'M1 M the check is gone', status: 'open', invalid: 'no " @ " after the class' };
+    const line = '- reviewer#1:X1 M (not parsed: no " @ " after the class): M1 M the check is gone';
+    // The only open item and no findings file: never "no findings".
+    const none = DR.previousFindingsText({ recorded: false, readable: false, items: [unread] });
+    expect(none.state).toBe('unavailable');
+    expect(none.text).toContain(DR.NO_FILE_OPEN_LINE);
+    expect(none.text).toContain(line);
+    // A findings file without its key gets it appended; one that has the key does not.
+    const read = (content: string, item: object = unread) => DR.previousFindingsText({ recorded: true, readable: true, items: [item], content });
+    expect(read('# Findings\n- the check is gone\n').append).toContain(line);
+    expect(read('- reviewer#1:X1 the check is gone')).toEqual({ state: 'copied', text: null });
+    // A LOW stays out, as a parsed one does.
+    expect(read('# Findings\n', { ...unread, severity: 'L' })).toEqual({ state: 'copied', text: null });
+  });
+
   it('AUD-B6-1: a key is named only as a whole key: gap#5:H10 or xgap#5:H1 does not name gap#5:H1', () => {
     const items = [{ key: 'gap#5:H1', severity: 'H', mark: 'fix-round', file: 'a.js', line: 1, text: 't', status: 'open' }];
     // A hyphen before the key is part of a longer reviewer name (reviewer-tests#1:M1 never names tests#1:M1).
