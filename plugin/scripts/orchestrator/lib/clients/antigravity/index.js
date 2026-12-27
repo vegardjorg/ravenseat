@@ -516,6 +516,7 @@ function forExecution(execution) {
     readiness: READINESS,
     forExecution,
     readOutput,
+    quota: (o) => require('./quota.js').read(o),
     reviewReady,
   };
 

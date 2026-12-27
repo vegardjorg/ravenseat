@@ -227,7 +227,21 @@ export function cmdCapacity() {
   // With the archived tasks: the cost model and the track hours read done work, which moves to queue-archive.json.
   const p = CH.forecast({ queue: require('./lib/queueArchive.js').withArchive(read(), FOLDER), events, now, observed: CH.readObserved(FOLDER) });
   if (a.includes('--json')) console.log(JSON.stringify(p, null, 2));
-  else console.log(CH.lines(p).join('\n'));
+  else {
+    console.log(CH.lines(p).join('\n'));
+    // Last, since Antigravity's own command takes some seconds. Always at the real time: a reading is about now.
+    return printClientQuota();
+  }
+}
+
+/** CLIENT-QUOTA-1: one line per client on this machine (lib/clientQuota.js). It only adds lines, so it never fails the command. */
+async function printClientQuota() {
+  try {
+    const lines = await require('./lib/clientQuota.js').quotaLines({ folder: FOLDER });
+    console.log(['', 'Quota per client on this machine:', ...lines.map((l) => `  ${l}`)].join('\n'));
+  } catch (e) {
+    console.log(`The quota per client could not be read (${e?.code ?? e?.name ?? 'error'}).`);
+  }
 }
 
 /** `ravenseat cost` (the usage is at the top of queue.mjs). */
