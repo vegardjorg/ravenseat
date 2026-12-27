@@ -309,7 +309,43 @@ describe('acceptance 4: the private key', () => {
     w.down = true;
     results.push(await w.run(link, 'check'), await removeLink(link, { start: w.start }));
     expect(JSON.stringify([results, w.calls])).not.toContain(PRIVATE);
-    expect(filesIn(path.dirname(w.dir))).toEqual(['.gitignore']);
+    expect(filesIn(path.dirname(w.dir))).toEqual(['.gitignore', '.main-id']);
+  });
+});
+
+describe('the id of this computer', () => {
+  it('two computers with the same host name and home path have two, and removal on one leaves the line of the other', async () => {
+    const w = setup();
+    const first = await w.link();
+    fs.renameSync(w.home, `${w.home} first`); // the same path is now the home folder of a new computer
+    temps.push(`${w.home} first`);
+    const second = await w.link();
+    expect(second.dir).toBe(first.dir);
+    expect(second.main).not.toBe(first.main);
+    fs.writeFileSync(w.keys, `${first.line}\n${second.line}\n`);
+    w.reply = w.node;
+    expect(await removeLink(second, { start: w.start })).toEqual({ ok: true });
+    expect(fs.readFileSync(w.keys, 'utf8')).toBe(`${first.line}\n`);
+  });
+
+  it('is made once: another machine, and the same one removed and added again, get the same', async () => {
+    const w = setup();
+    const { main } = await w.link();
+    expect(main).toMatch(/^[a-z0-9][a-z0-9-]*-[0-9a-f]{16}$/);
+    const other = await writeLink({ name: 'other', target: TARGET, fingerprint: APPROVED }, w.deps);
+    expect(other.link.main).toBe(main);
+    await removeLink(readLink('mac-mini', w.deps), { start: w.start });
+    expect((await w.link()).main).toBe(main);
+  });
+
+  it.each(['', 'pc-12', 'a;b\n'])('a file that is not as we wrote it (%j) is made again, and a stored link keeps its own', async (text) => {
+    const w = setup();
+    const { main } = await w.link();
+    fs.writeFileSync(path.join(w.dir, '..', '.main-id'), text);
+    const { link } = await writeLink({ name: 'other', target: TARGET, fingerprint: APPROVED }, w.deps);
+    expect(link.main).toMatch(/-[0-9a-f]{16}$/);
+    expect(link.main).not.toBe(main);
+    expect(readLink('mac-mini', w.deps)!.main).toBe(main);
   });
 });
 
@@ -426,6 +462,23 @@ describe('a call and its answer', () => {
     const link = await w.link();
     w.reply = () => reply;
     expect(await w.run(link, 'state', RUN)).toMatchObject(result);
+  });
+
+  it('text in an answer cannot steer a terminal: only newline and tab are left of the control characters', async () => {
+    const w = setup();
+    const link = await w.link();
+    const bad = '\u001b]52;c;eA==\u0007a\u009b2J\r\b\0\u007f\n\tb';
+    const good = ']52;c;eA==a2J\n\tb';
+    const reply = (ok: boolean) => ({ out: `RVS1 ${JSON.stringify({ ok, code: bad, why: bad, list: [bad, 1, null, { [bad]: bad }] })}\n`, code: ok ? 0 : 1 });
+    const seen: Any[] = [];
+    for (const ok of [true, false]) {
+      w.reply = () => reply(ok);
+      expect(await w.run(link, 'state', RUN, {}, { onAnswer: (a: Any) => seen.push(a) })).toEqual({ ok, code: good, why: good, list: [good, 1, null, { [good]: good }] });
+    }
+    expect(seen.map((a) => a.why)).toEqual([good, good]);
+    const r = await removeLink(link, { start: w.start });
+    expect(r).toMatchObject({ ok: false, code: good });
+    expect(r.why).toMatch(/^[^\p{Cc}]*\n\tb The key on this computer is deleted/u);
   });
 
   it('ends a call that takes too long, is stopped, or whose answer cannot be used here', async () => {

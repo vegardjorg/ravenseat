@@ -15,7 +15,11 @@
 // no-answer, bad-answer, stopped, and those of worker.mjs.
 //
 // ONE FOLDER PER MACHINE, ~/.ravenseat/machines/<name>/: config, known_hosts, key, key.pub and machine.json, which is
-// written last: a folder without it is half made and counts as none. In the user's home, never in the project.
+// written last: a folder without it is half made and counts as none. In the user's home, never in the project. Beside them
+// .main-id, the random id of this computer.
+//
+// WHAT AN ANSWER CAN HOLD: each text in it is without control characters, but for newline and tab, so it can be printed.
+// The `data` of read is base64: what is in it must be made safe by the one that prints it.
 //
 // WHAT REACHES A SHELL: here none is started. The command line of ssh has a fixed alias, and host and user are only in our
 // config. Over there it is fixed text with a verb from VERBS, our id and a run id, each checked right before. All else
@@ -25,7 +29,7 @@
 // system's own list of known hosts is not read. The way on after a changed key is to remove the machine and add it again.
 // =============================================================
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { isIPv6 } from 'node:net';
 import os from 'node:os';
@@ -144,10 +148,19 @@ function configText({ user, host, knownHosts, key = null }) {
   return [`Host ${ALIAS}`, ...options.map(([k, v]) => `  ${k} ${v}`), ''].join('\n');
 }
 
-/** Names this computer and account on the other machine: its host name, and a mark for two with the same one. */
+/**
+ * Names this computer and account on the other machine: its host name, for people, and a random part, since two can have the
+ * same names. Made once and kept beside the machines (no machine name starts with a dot). Each link stores the one it was
+ * made with, so a new id, when the file is gone or damaged, only counts for machines that are added later.
+ */
 function mainId(home) {
+  const file = dirOf(home, '.main-id');
+  const kept = fs.existsSync(file) ? /^([a-z0-9][a-z0-9-]{0,23}-[0-9a-f]{16})\n$/.exec(fs.readFileSync(file, 'utf8'))?.[1] : null;
+  if (kept) return kept;
   const pc = os.hostname().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 24) || 'main';
-  return `${pc}-${createHash('sha256').update(`${os.hostname()}\n${home}`).digest('hex').slice(0, 8)}`;
+  const id = `${pc}-${randomBytes(8).toString('hex')}`;
+  fs.writeFileSync(file, `${id}\n`, { mode: 0o600 });
+  return id;
 }
 
 const commentOf = (link) => `ravenseat:${link.main}:${link.name}`;
@@ -220,8 +233,18 @@ function call(program, args, { start, cwd, input = '', limitMs = 0, signal, onLi
 const notStarted = (program, { error }) =>
   error.code === 'ENOENT' ? no('no-program', `${program} is not installed on this computer, or it is not on the PATH.`) : no('no-program', `${program} could not be started: ${error.message}`);
 
-/** What ssh or the other machine said, without what could steer a terminal. */
-const plain = (text) => (text ?? '').replace(/[^\P{Cc}\n]/gu, '').trim().slice(-2000);
+/** Text from the other machine without what could steer a terminal: of the control characters only newline and tab stay. */
+const safe = (text) => text.replace(/[^\P{Cc}\n\t]/gu, '');
+
+/** An answer with each text in it, names too, made safe. */
+function safeAnswer(value) {
+  if (typeof value === 'string') return safe(value);
+  if (Array.isArray(value)) return value.map(safeAnswer);
+  return isMap(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [safe(k), safeAnswer(v)])) : value;
+}
+
+/** What ssh or the other machine said. */
+const plain = (text) => safe(text ?? '').trim().slice(-2000);
 const lastLine = (text) => plain(text).split('\n').at(-1);
 
 const OTHER_KEY = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i;
@@ -265,7 +288,6 @@ async function readHostKey({ user, host }, start) {
 /** Makes the folder with a new key. All of it, or nothing. */
 async function makeLink({ name, user, host, hostKey, home, start }) {
   const dir = dirOf(home, name);
-  const link = { name, main: mainId(home), dir };
   const key = path.join(dir, 'key');
   const knownHosts = path.join(dir, 'known_hosts');
   const config = configText({ user, host, knownHosts, key });
@@ -273,6 +295,7 @@ async function makeLink({ name, user, host, hostKey, home, start }) {
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dir, '..', '.gitignore'), '*\n'); // some keep their home folder in git
+    const link = { name, main: mainId(home), dir };
     fs.writeFileSync(knownHosts, `${ALIAS} ${hostKey.type} ${hostKey.blob}\n`, { mode: 0o600 });
     fs.writeFileSync(configOf(link), config, { mode: 0o600 });
     const r = await call('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', commentOf(link), '-f', key], { start, cwd: dir, limitMs: CONTACT_MS });
@@ -386,7 +409,7 @@ async function talk(link, command, input, { start = spawn, signal, onAnswer = ()
     if (at >= 0 || !line.startsWith('RVS1 ')) return; // the start files of a shell can print too
     let answer = null;
     try {
-      answer = JSON.parse(line.slice(5));
+      answer = safeAnswer(JSON.parse(line.slice(5))); // JSON can write an escape code in plain letters
     } catch {
       // error-ignored: it stays null, and the call fails below
     }
