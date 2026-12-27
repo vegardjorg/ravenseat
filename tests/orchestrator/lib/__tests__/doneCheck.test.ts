@@ -1665,6 +1665,17 @@ describe('who speaks in a fix round (FRIC-RESUME-1)', () => {
       for (const o of [{}, { owned_files: [] }, { owned_files: ['plans/a.md', 'notes/b.txt'] }]) expect(cap(o).allowed).toBe(true);
     });
 
+    it('a LOW architecture finding beside it does not stop the round, and a LOW design finding needs no text-only task (ERR-ROUTE-LOW-1)', () => {
+      const causesFor = (o: object, commits: number, items: object[]) => D.textOnlyCauses({ id: 'A', class: 'U', ...o }, { resolved: [] }, {}, items.map((x) => ({ source: 'finding', ...x })), commits, []);
+      const routeOf = (causes: object[]) => (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Cap)({ id: 'A', resumed: [] }, { resolved: [] }, {}, { causes }).allowed;
+      const arch = (severity?: string) => ({ ...finding('architecture', 'Moves a boundary.'), severity });
+      const design = { ...tagged, severity: 'M' };
+      expect(routeOf(causesFor({}, 0, [design, arch('L')]))).toBe(true);
+      for (const severity of ['M', 'H', undefined]) expect(routeOf(causesFor({}, 0, [design, arch(severity)])), String(severity)).toBe(false);
+      expect(routeOf(causesFor({}, 1, [{ ...tagged, severity: 'L' }]))).toBe(true);
+      expect(routeOf(causesFor({}, 1, [design]))).toBe(false);
+    });
+
     it('asks as today: another class, a code or guard file, an unknown owned path, commits or an unknown count', () => {
       expect(cap({ class: 'K' }).allowed).toBe(false);
       for (const f of ['lib/a.js', 'plans', 'plans/*', 'CLAUDE.md']) expect(cap({ owned_files: [f] }, { cfg: { protectedPaths: ['CLAUDE.md'] } }).allowed, f).toBe(false);
