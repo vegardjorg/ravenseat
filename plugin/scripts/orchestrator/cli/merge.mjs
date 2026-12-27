@@ -42,7 +42,7 @@ import {
 } from './context.mjs';
 import { logTime, readTimeLog, reviewerFindingsLines, scratchpadFor, trackReport } from './tracks.mjs';
 import { BASE_SETUP, guardBeforeMerge, readHealth, recordVerdict, redLines } from './baseHealth.mjs';
-import { registerReviewItems, reviewReports } from './reviewItem.mjs';
+import { registerReviewItems, registerRunning, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
@@ -1151,6 +1151,7 @@ function stoppedNow(landed, { resumed = false } = {}) {
     if (!o) continue;
     reports.set(c.id, reviewReports(o));
     registerReviewItems(c.id, reports.get(c.id));
+    if (!reviewGateStop(o, { tip: c.tip, reports: reports.get(c.id) })) registerRunning(c.id, reports.get(c.id));
   }
   const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
   const { tasks, resolved } = read();

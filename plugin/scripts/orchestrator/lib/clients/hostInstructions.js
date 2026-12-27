@@ -36,8 +36,8 @@ const HOST_NOTE = Object.freeze({
   antigravity:
     '> **In Antigravity:** this text was written for Claude Code, and `rules/AGENTS.md` wins where the two differ. ' +
     'Bash is `run_command`, and `WaitMsBeforeAsync` belongs to `run_command` only. ' +
-    'A yes in this chat may start the loop, but never counts as an answer, an approval or a push. Where the text below acts on ' +
-    'such a yes, give the owner the command to run in their own terminal, and never add `--by owner` yourself; a registered ' +
+    'The owner\'s own yes in this chat opens the one step it answers, never a push; without such a yes, never add `--by owner`. ' +
+    'When it is not recognised, and for a push, give the owner the command to run in their own terminal; a registered ' +
     'question can also be answered on the board. The owner starts the board, never you. ' +
     'A Ravenseat docs file it points to may still use Claude\'s tool names.',
 });

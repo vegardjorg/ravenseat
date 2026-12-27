@@ -1051,11 +1051,16 @@ export async function cmdFill() {
 /**
  * fill's last lines: the agents to start. A host that cannot run the triage helpers as its own agents gets them started by
  * Ravenseat, as `triage <id> --prompt` does (HOST-REV-2, lib/reviewerStart.js); a Claude Code host gets the lines it always did.
+ * A helper sent to another client that comes back to the host is one of its starts here, so it counts towards `size`.
  * @param {{ size?: number, hostAdapter?: object|null, deps?: object }} [o] deps: triageLines' own, for tests
  */
 export function fillStartLines(descriptors, helpers, { size = STAGGER_SIZE, hostAdapter = null, deps = {} } = {}) {
-  const started = require('./lib/reviewerStart.js').triageLines(helpers, { root: MAIN_TREE, cfg: CONFIG, cli: CLI }, deps);
-  return [...(started ?? []), ...staggeredStartLines(descriptors, started ? [] : helpers, size, { hostAdapter })];
+  let own = { helpers: [], hostAdapter };
+  // triageLines writes the block of the host's own agents with sameTurnLines: take them here instead, for the one block below.
+  const clients = { ...(deps.clients ?? CL), sameTurnLines: (_tracks, list, o) => ((own = { helpers: list, hostAdapter: o.hostAdapter }), []) };
+  const started = require('./lib/reviewerStart.js').triageLines(helpers, { root: MAIN_TREE, cfg: CONFIG, cli: CLI }, { ...deps, clients });
+  if (!started) own = { helpers, hostAdapter };
+  return [...(started ?? []), ...staggeredStartLines(descriptors, own.helpers, size, { hostAdapter: own.hostAdapter })];
 }
 
 /** FILL-CONT: at most this many agent starts per turn; more are printed as groups (staggeredStartLines). */

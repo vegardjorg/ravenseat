@@ -410,7 +410,7 @@ export function noteGivenReview(o, sha) {
  */
 export function registerBeforeReceive(o) {
   if (!o.review_package) return {}; // no reviewer has been asked yet
-  registerQuietly(o);
+  registerQuietly(o, { last: true }); // REVIEW-COUNT-1: also a first answer whose second run still goes, which ends with the folder
   const { review_items, review_rounds } = read().tasks.find((x) => x.id === o.id) ?? {};
   return { ...(review_items ? { review_items } : {}), ...(review_rounds ? { review_rounds } : {}) };
 }
@@ -446,9 +446,9 @@ export function itemsAfterReview(o, reports, named) {
 /**
  * Records every finding in the reports as an item on the task (a key already there is left alone). Returns the items
  * added. Passive: the done step is where open items are named; only a HIGH that does not count as one is named here, on
- * every call while it is open (RI.strayLine; on stderr, so `review-item --json` stays JSON).
+ * every call while it is open (RI.strayLine; on stderr, so `review-item --json` stays JSON). `last`: RI.reportItems.
  */
-export function registerReviewItems(id, reports) {
+export function registerReviewItems(id, reports, { last = false } = {}) {
   // Also with no report yet: a fix round that starts while the reviewer runs is where the review would be forgotten.
   noteReview(id);
   const withReport = (reports ?? []).filter((r) => r.report);
@@ -463,7 +463,7 @@ export function registerReviewItems(id, reports) {
     const now = new Date().toISOString();
     // REVIEW-SHA-1: a bound report's own round and commit, so a late reviewer of an earlier round keeps its round.
     // REVIEW-GATE-GRANT-1: a HIGH of a report that belongs to no review of the task goes on as a MEDIUM (reportItems).
-    const items = withReport.flatMap((r) => RI.reportItems(o, r));
+    const items = withReport.flatMap((r) => RI.reportItems(o, r, { last }));
     const m = RI.mergeItems(o.review_items, items, { now });
     // Saved when anything changed, also when a finding only joined an existing item as `also` (that was lost; audit 11.12).
     if (m.added.length || JSON.stringify(m.items) !== JSON.stringify(o.review_items ?? [])) o.review_items = m.items;
@@ -494,6 +494,17 @@ export function registerReviewItems(id, reports) {
 }
 
 /**
+ * REVIEW-COUNT-1: past its review gate, a merge or set done records the findings of a first answer whose second run still
+ * goes. A step that gate stops leaves them for the next read. A merge does it before it lands, not first in its own set
+ * done: the open-items stop reads the items, and must stop the merge before it lands, not at done with the merge in. So
+ * when a later check stops that merge, the items stay on the task beside those of the second answer.
+ */
+export function registerRunning(id, reports) {
+  const running = (reports ?? []).filter((r) => r.running);
+  if (running.length) registerReviewItems(id, running, { last: true });
+}
+
+/**
  * The reviewers' own door and blast radius lines (lib/mergeDanger.js reviewerCalls, MS-1) on the task's merge_danger,
  * so Decisions and the PR body show a disagreement next to the track's call. Shown, never resolved: the track's values
  * stay. Only on a delivery receive gave a record. Never stops the caller: it is display, a warning line at most.
@@ -521,10 +532,10 @@ export function registerReviewerDanger(o) {
 }
 
 /** Registration that never stops the caller (resume, the resume path of merge): a warning line at most. */
-export function registerQuietly(o) {
+export function registerQuietly(o, { last = false } = {}) {
   registerReviewerDanger(o);
   try {
-    return registerReviewItems(o.id, reviewReports(o));
+    return registerReviewItems(o.id, reviewReports(o), { last });
   } catch (e) {
     console.error(
       `WARNING: the review findings of ${o.id} could not be recorded as items (${e?.message ?? e}); ${CLI} merge records them again.`,

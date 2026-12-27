@@ -1151,11 +1151,18 @@ export function fileReportClients(registry = null) {
  * The file reports in the task's review folder: { name, type, client, text, time } per review-<type>-<client>.md
  * (lib/reviewItems.js fileReportName), time the file's last write. Plain files only (a link is not followed), at most
  * FILE_REPORT_MAX_BYTES each. Never throws: a file that cannot be read is no report.
+ * REVIEW-COUNT-1: `running: true` on a first answer whose reviewer is still writing it again (lib/reviewerStart.js
+ * runningReports). Asked before the files are read, so an answer read as final is never the first one.
  */
-export function reviewFiles(o) {
+export function reviewFiles(o, { clients = fileReportClients() } = {}) {
   const dir = reviewFolderOf(o);
   if (!dir) return [];
-  const clients = fileReportClients();
+  let running = new Set();
+  try {
+    running = require('./lib/reviewerStart.js').runningReports(dir);
+  } catch {
+    /* error-ignored: the state of the reviewers cannot be read, so every report is read as final */
+  }
   let names = [];
   try {
     names = fs.readdirSync(dir);
@@ -1170,7 +1177,7 @@ export function reviewFiles(o) {
     try {
       const st = fs.lstatSync(file);
       if (!st.isFile() || st.size > FILE_REPORT_MAX_BYTES) continue;
-      out.push({ name, ...n, text: fs.readFileSync(file, 'utf8'), time: st.mtime.toISOString() });
+      out.push({ name, ...n, text: fs.readFileSync(file, 'utf8'), time: st.mtime.toISOString(), ...(running.has(name) ? { running: true } : {}) });
     } catch {
       /* gone or unreadable since the listing: no report */
     }
@@ -1180,7 +1187,7 @@ export function reviewFiles(o) {
 /** The known reviewers' answers in file reports, { type, text } each, as the transcript readers above take them. */
 function fileAnswers(o) {
   return reviewFiles(o)
-    .filter((f) => L.REVIEWER_TYPES.includes(f.type))
+    .filter((f) => !f.running && L.REVIEWER_TYPES.includes(f.type))
     .map((f) => ({ type: f.type, text: f.text }));
 }
 /**
