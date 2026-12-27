@@ -1,1 +1,1 @@
-Fixed: commits an agent on another machine makes outside the task's branch are named when the task ends, and stay there until you throw them away.
+Fixed: work an agent on another machine leaves outside the task's branch is named in the task's report, and the run stays there until you throw it away. A branch or stash the agent made stays in the project's repo there until you remove the machine.

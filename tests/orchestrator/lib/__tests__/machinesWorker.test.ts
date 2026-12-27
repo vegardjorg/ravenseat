@@ -326,6 +326,15 @@ describe('the end of a run', () => {
     expect(await m.ended('T-3-a1')).toMatchObject({ reason: 'done', problem: "commits that are not on the task's branch: side (2)" });
   }, TEST_MS);
 
+  it('work left in git stash is named as a problem; a stash from before the start is not', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'write=half.txt', 'git=stash push -q -u', 'exit=0'));
+    expect(await m.ended('T-1-a1')).toMatchObject({ reason: 'done', uncommitted: false, problem: "commits that are not on the task's branch: git stash" });
+    await m.one('start', 'T-2-a1', { ...m.input('commit', 'exit=0'), branch: 'queue/T-2' });
+    expect((await m.ended('T-2-a1')).problem).toBeUndefined();
+  }, TEST_MS);
+
   it('the machine restarted: no process and no end is ended, crashed, with the work saved', async () => {
     const m = machine();
     await m.ready();

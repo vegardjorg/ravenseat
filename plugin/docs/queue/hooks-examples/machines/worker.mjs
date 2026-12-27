@@ -218,13 +218,14 @@ function lookAt(dir) {
   return now ? { kind: 'run', state: now } : { kind: alive ? 'starting' : 'half' };
 }
 
-/** All branches of a repo, each as `<commit> <ref>`. */
-const refsOf = (ctx, cwd, author) => mustGit(ctx, cwd, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], author).split('\n').filter(Boolean);
+/** All branches of a repo and its newest stash, each as `<commit> <ref>`. */
+const refsOf = (ctx, cwd, author) => mustGit(ctx, cwd, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/stash'], author).split('\n').filter(Boolean);
 
 /**
- * Names the commits of this run that its branch does not have, since `clean` would delete them unsaid: where a HEAD without
- * a branch is, and on a branch that is new or has moved since the start. Null when there are none. The repo is shared, so a
- * new branch made by another run at the same time is named too: rather once too often than not at all.
+ * Names the commits of this run that its branch does not have, since they do not come home: where a HEAD without a branch is
+ * (`clean` deletes those), and on a branch or in a stash that is new or has moved since the start (those stay in the repo).
+ * Null when there are none. The repo is shared, so a new branch or stash made by another run at the same time is named too:
+ * rather once too often than not at all.
  */
 function strayWork(ctx, dir, tree, { branch, refs = [], author }) {
   const others = fs
@@ -235,10 +236,10 @@ function strayWork(ctx, dir, tree, { branch, refs = [], author }) {
     .filter((line) => !refs.includes(line))
     .map((line) => line.split(' '))
     .filter(([, ref]) => ref !== `refs/heads/${branch}` && !others.includes(ref))
-    .map(([sha, ref]) => [sha, ref.slice('refs/heads/'.length)]);
+    .map(([sha, ref]) => [sha, ref === 'refs/stash' ? 'git stash' : ref.slice('refs/heads/'.length)]);
   if (!ctx.git(tree, ['symbolic-ref', '--quiet', 'HEAD']).out) places.push(['HEAD', 'no branch']);
   const found = places.map(([sha, name]) => [name, mustGit(ctx, tree, ['rev-list', '--count', sha, '--not', `refs/heads/${branch}`], author)]).filter(([, count]) => count !== '0');
-  return found.length ? `commits that are not on the task's branch: ${found.map(([name, count]) => `${name} (${count})`).join(', ')}` : null;
+  return found.length ? `commits that are not on the task's branch: ${found.map(([name, count]) => (name === 'git stash' ? name : `${name} (${count})`)).join(', ')}` : null;
 }
 
 /** Writes the end of a run. Work that is not committed is saved as one commit, except after a clean run. */

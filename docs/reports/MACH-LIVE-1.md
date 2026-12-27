@@ -15,7 +15,7 @@ Four faults were seen. One is fixed here, three are findings:
 
 | Fault | What happens | State |
 |---|---|---|
-| Commits outside the task's branch | A clean run was removed there with those commits, and nothing said so | Fixed in `worker.mjs`, with a test and a new live try |
+| Commits outside the task's branch | A clean run was removed there, and nothing named those commits. Without a branch they were lost with the run. A branch the client had made stayed in the project's shared repo there | Fixed: they are named and the run stays, with a test and a new live try. After that try, the saved report names them too and work in `git stash` counts (`launch.mjs`, `worker.mjs`): in tests only |
 | Full disk | A run whose client has ended is shown as running until there is space, and nothing here names the disk | PL-FINDING-543 |
 | A process in its own session | One that the client starts that way lives on after `stop` | PL-FINDING-544 |
 | `remove` after `run.json` was deleted | It points at `sync`, which finds nothing, for as long as the old client runs | PL-FINDING-545 |
@@ -23,7 +23,7 @@ Four faults were seen. One is fixed here, three are findings:
 ## How it was run
 
 - **The main round had no network.** `docker inspect -f {{.HostConfig.NetworkMode}} dd3d161fd9db` said `none`, with no mount and no port. The
-  container for the full disk said `none` too. Only the image build and the step with a port had a route out.
+  container for the full disk said `none` too (seen by hand, output not saved). Only the image build and the step with a port had a route out.
 - **SSH went through a `ProxyCommand` line in the generated config:** `docker exec -i <id> //usr/sbin/sshd -i -E //var/log/sshd.log`. It
   worked. The double slash keeps Git Bash from changing the path.
 - **The commands are the plugin's own entry,** `node index.mjs <command>`, with a temporary home, project and queue. Two parts were not that:
@@ -54,9 +54,9 @@ Four faults were seen. One is fixed here, three are findings:
 | Restart in mid-run | `docker restart -t 0 <id>` | `crashed`. The commit and the half-done file (as a WIP commit) came home | tried, ok |
 | New host key | see below | `not-home`, "The identity of box has changed". No command got in | tried, ok |
 | Branch not built on the sent commit | launch T-7 | `refused-work`. The branch here did not move; the work is kept as `refs/ravenseat/machines/T-7-a1` and there | tried, ok |
-| Commits on no branch, or another one | launch S-1 and S-2, before the fix | `done`, and the run was removed there. The commits were not named | tried, **fault** |
-| The same after the fix | launch R-1 and R-2 | `done`, "commits that are not on the task's branch: no branch (1)" and "side-R (1)". The run stays until `--discard` | tried, ok |
-| Full disk in mid-run | a 24 MB tmpfs, launch D-1 | The client saw `ENOSPC` and ended. `machines sync` said "running 88 s ... last contact 1 s ago"; `state` and `stop` there said `ENOSPC`. After the file was deleted: `crashed`, its commit came home | tried, **fault** |
+| Commits on no branch, or another one | launch S-1 and S-2, before the fix | `done`, and the run was removed there. The commits were not named. S-2's branch `side` was still in the shared repo there | tried, **fault** |
+| The same after the fix | launch R-1 and R-2 | `done`, "commits that are not on the task's branch: no branch (1)" and "side-R (1)" in the run's state here, not yet in the saved report. The run stays until `--discard`. The branch `side-R` was still in the shared repo after that; `machines remove` deletes the repo | tried, ok |
+| Full disk in mid-run | a 24 MB tmpfs, launch D-1 | The client saw `ENOSPC` and ended. `machines sync` said "running 88 s ... last contact 1 s ago"; `state` and `stop` there said `ENOSPC` (seen by hand, output not saved). After the file was deleted: `crashed`, its commit came home | tried, **fault** |
 | Full disk before the start | launch D-4 | `failed-start`, "git init failed: ... failed to write new configuration file". Nothing left there, and the next start worked | tried, ok |
 | Two tasks to one machine | launch T-9 while T-8 ran | Exit 1. "box still has T-8-a1. Next: ravenseat machines sync". After T-8 it was sent and came home | tried, ok |
 | A local task beside it | a commit in the worktree of L-1 while T-8 ran | Both ended well. The merge hold stops T-8 and not L-1. L-1 was a plain process, not an agent | tried, ok |

@@ -576,6 +576,18 @@ describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
     expect(fs.readFileSync(w.report, 'utf8')).toBe(`Note: files that were not committed are left on box1 (to throw them away: ${DISCARD})\n\nOnly words.`);
   });
 
+  it('the saved report names commits that are not on the task\'s branch, and says that the run is left', async () => {
+    const w = world(['commit made.txt', 'detach', 'commit away.txt', 'report', 'success']);
+    await w.launch();
+    expect(await w.finished()).toMatchObject({ outcome: 'done', commits: 1 });
+    await w.free();
+    const left = `commits that are not on the task's branch: no branch (1); the run is left on box1 (to throw it away: ${DISCARD})`;
+    const [result, ...rest] = DONE.split('\n');
+    expect(fs.readFileSync(w.report, 'utf8')).toBe([result, '', `Note: ${left}`, ...rest].join('\n'));
+    expect(readJson(w.remote)?.why).toBe(left);
+    expect(fs.existsSync(runThere(w))).toBe(true);
+  });
+
   it('files that were not committed stay on the worker when the attempt was closed here', async () => {
     const w = world(['write left.txt', 'wait go', 'success'], { look: REAL_LOOK });
     await w.launch();
