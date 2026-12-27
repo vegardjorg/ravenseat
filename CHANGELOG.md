@@ -13,6 +13,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A `clients.codex.autoLaunch` you already saved as on now starts Codex tasks of every class with full access to your machine, not only read-only class U tasks; turn it off if you do not want that.
 - A gap that both a track and its reviewer report gives you one question at a time: the track's own question comes first, without a second ANSWER card, and the question about the finding is registered at once and shown when you have answered the first.
 - With Codex as the orchestrator, git's own check lets an ordinary push through with one line of information when the Codex chat cannot be read and the base is not red, never one that overwrites or deletes something, and the Codex setup and docs say how your yes is recognised.
+- After an owner answer, `ravenseat wait` names the answered questions and `ravenseat resolutions <id>` prints only those; `resolutions --unlogged` prints the newest 10 in short form, `--all` every one.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -34,6 +35,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A HIGH closed as fixed stops the merge again when a review of a newer commit still finds it, also when no fix round came between.
 - Doctor, pulse-check and the Checks tab no longer print a stop command for another program that now has the pid of an old Ravenseat run; when the program cannot be read, the line says so.
 - A reviewer that Ravenseat starts itself and that answers in a form the queue cannot read is asked once more, its first answer stays the report unless the second is in the right form with no findings lost, and Codex reviewers now answer in a fixed form.
+- `ravenseat question <id>` (also with `--json`) shows the question with its answer and changes nothing; before, it saved the queue and answered "Question set".
+- `ravenseat edit <id> --json '<text>'` is no longer held as a write to the owner records when the text has an apostrophe in it.
+- A yes you type in the Codex terminal is now recognised as yours, as in the Codex desktop app
+- A finding closes by itself when its own reviewer names its whole key as fixed in a later complete review, also when the finding could not be parsed or the key has a flag in brackets after it (FIXED: reviewer#1:M1 (leading --owner-said)).
+- A held write to the owner records or a control file now names a way that works; before, it said to repeat the call with `--owner-said`, which was refused again.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

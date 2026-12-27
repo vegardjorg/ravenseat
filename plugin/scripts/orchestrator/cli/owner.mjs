@@ -485,7 +485,15 @@ function keepAnswers(sp, { keep, answered }) {
   }
 }
 
-/** `ravenseat resolutions` (the usage is at the top of queue.mjs). */
+/** `resolutions --unlogged` without ids: at most this many answers (the newest), each text cut to this many characters. */
+const NEWEST = 10;
+const SHORT_TEXT = 160;
+
+/**
+ * `ravenseat resolutions` (the usage is in usage/resolutions.txt). With ids: only those answers, in full. --unlogged
+ * without ids: the newest ones in short form, since the whole list was about 150 kB after two weeks (FR-241); --all, and
+ * --json as before, print every row in full.
+ */
 export function cmdResolutions() {
   helpExit('resolutions');
   if (a.includes('--mark-logged')) {
@@ -500,12 +508,21 @@ export function cmdResolutions() {
     const queue = read();
     const onlyUnlogged = a.includes('--unlogged');
     Object.assign(queue, require('./lib/queueArchive.js').withArchivedQuestions(queue, FOLDER));
-    const rows = onlyUnlogged
+    const ids = [...new Set(positional(1))];
+    const found = onlyUnlogged && !ids.length
       ? L.unlogged(queue)
       : Object.entries(queue.resolutions ?? {})
           .map(([sp, x]) => ({ sp, ...x }))
+          .filter((x) => !ids.length || ids.includes(x.sp))
           .sort((x, y) => String(x.time).localeCompare(String(y.time)));
-    if (!rows.length)
+    const short = onlyUnlogged && !ids.length && !a.includes('--all') && !a.includes('--json');
+    const rows = short ? found.slice(-NEWEST) : found;
+    const text = (s) => (short ? cut(String(s).replace(/\s+/g, ' '), SHORT_TEXT) : s);
+    for (const id of ids.filter((x) => !found.some((r) => r.sp === x))) {
+      console.error(`${id}: no answer with this id in the queue (${CLI} question ${id} also looks in the archive)`);
+      process.exitCode = 1;
+    }
+    if (!rows.length && !ids.length)
       console.log(
         onlyUnlogged ? 'No unlogged resolutions.' : 'No resolutions with a timestamp yet.',
       );
@@ -513,15 +530,18 @@ export function cmdResolutions() {
       const q = queue.question?.[r.sp];
       const badge = r.answer == null ? 'without answer' : r.logged ? 'logged' : 'NOT LOGGED';
       console.log(`${r.sp}  ${r.time ?? '?'}  by ${r.by ?? '?'}  [${badge}]`);
-      if (q?.text) console.log(`  ${q.type ?? 'question'}: ${q.text}`);
-      for (const line of QACT.choiceActionLines(q, L.choiceLines(q))) console.log(`    ${line}`);
-      if (r.answer != null) console.log(`  answer: ${r.answer}`);
-      if (q?.source) console.log(`  source: ${q.source}`);
+      if (q?.text) console.log(`  ${q.type ?? 'question'}: ${text(q.text)}`);
+      if (!short) for (const line of QACT.choiceActionLines(q, L.choiceLines(q))) console.log(`    ${line}`);
+      if (r.answer != null) console.log(`  answer: ${text(r.answer)}`);
+      if (q?.source && !short) console.log(`  source: ${q.source}`);
     }
-    if (onlyUnlogged && rows.length)
+    if (short && rows.length) console.log(`Short form. One answer in full: ${CLI} resolutions <id>`);
+    if (found.length > rows.length) console.log(`${found.length - rows.length} older not shown: ${CLI} resolutions --unlogged --all`);
+    const toMark = rows.filter((r) => r.answer != null && r.logged !== true);
+    if ((onlyUnlogged || ids.length) && toMark.length)
       console.log(
         `\nEnter the answers in the decision log (and the plan the question is in), commit with --trailer "Queue: orchestrator", ` +
-          `then: ravenseat resolutions --mark-logged ${rows.map((r) => r.sp).join(' ')}`,
+          `then: ravenseat resolutions --mark-logged ${toMark.map((r) => r.sp).join(' ')}`,
       );
   }
 }
@@ -536,7 +556,8 @@ export function cmdQuestion() {
   const fields = ['--text', '--type', '--recommendation', '--context', '--source', '--choice', '--no-choices', '--action', ...card.map((c) => c[0])].some((f) =>
     a.includes(f),
   );
-  if (file || id || fields) {
+  if (id && !file && !fields) return showQuestion(id);
+  if (file || fields) {
     if (!file && !id)
       die(
         'question <id> --text "..." --category <key> --context "..." --if-yes "..." --if-no "..." --recommendation "..." ' +
@@ -605,34 +626,58 @@ export function cmdQuestion() {
     const queue = read();
     const rows = L.questionOverview(queue);
     if (!rows.length) console.log('No owner questions in the queue.');
-    for (const r of rows) {
-      const waitingText = `${r.tasks.length} ${r.tasks.length === 1 ? 'task waiting' : 'tasks waiting'}`;
-      // A checkpoint whose stage is not done (PG-4) is not shown to the owner yet.
-      const status = r.resolved
-        ? 'resolved'
-        : r.asks_first.length
-          ? `open, shown when ${r.asks_first.join(', ')} ${r.asks_first.length === 1 ? 'is' : 'are'} answered; ${waitingText}`
-          : r.hidden
-            ? `checkpoint, opens when ${r.opens_after.join(', ')} ${r.opens_after.length === 1 ? 'is' : 'are'} done; ${waitingText}`
-            : `open, ${waitingText}`;
-      console.log(cut(`${r.sp}  [${r.type}; ${status}]`, WIDTH));
-      console.log(
-        `  ${cut(r.text ?? '(missing text: ravenseat question <id> --text "...")', WIDTH - 2)}`,
-      );
-      for (const line of QACT.choiceActionLines(queue.question?.[r.sp], L.choiceLines(r))) console.log(`    ${cut(line, WIDTH - 4)}`);
-      // AUTO-PARK-3: a FILE GRANT card names its files, why and the recommendation in one line (no dialog here).
-      const grant = r.resolved ? null : QACT.grantInfoLine(queue.question?.[r.sp]);
-      if (grant) console.log(`  ${cut(grant, WIDTH - 2)}`);
-      if (r.category !== 'uncategorized') console.log(`  category: ${r.category}`);
-      if (r.recommendation) console.log(`  ${cut(`recommendation: ${r.recommendation}`, WIDTH - 2)}`);
-      else if (r.type === 'question' && !r.resolved) console.log(`  ${cut(`no recommendation: ${r.no_recommendation_reason ?? 'none was given, so this needs your call'}`, WIDTH - 2)}`);
-      if (r.context) console.log(`  ${cut(`context: ${r.context}`, WIDTH - 2)}`);
-      if (r.if_yes) console.log(`  ${cut(`if you follow the recommendation: ${r.if_yes}`, WIDTH - 2)}`);
-      if (r.if_no) console.log(`  ${cut(`if you choose something else: ${r.if_no}`, WIDTH - 2)}`);
-      if (r.choices.length && !r.resolved)
-        console.log(`  answer: ravenseat resolve ${r.sp} --choice <1-${r.choices.length}> [--answer "note"]`);
-    }
+    for (const r of rows) printQuestionRow(r, queue.question?.[r.sp]);
   }
+}
+
+/**
+ * CLI-QUESTION-READ-1 (FR-237): `ravenseat question <id> [--json]`: the stored question with its answer, from the queue or
+ * its archive. It only reads. A word that is no field stops it, so a mistyped flag is never taken for a lookup.
+ * The second argument is for tests.
+ */
+export function showQuestion(id, { words = a.slice(1), queue = read, folder = FOLDER, say = (t) => console.log(t), stop = die } = {}) {
+  const rest = words.filter((x) => x !== id && x !== '--json');
+  if (rest.length) return stop(`Nothing changed: ${rest.map((x) => JSON.stringify(x)).join(', ')} is no field of a question (${CLI} help question). ${CLI} question ${id} alone shows it.`);
+  const ARCH = require('./lib/queueArchive.js');
+  const found = require('./lib/logic/questions.js').lookupQuestion(ARCH.withArchivedQuestions(queue(), folder), id);
+  if (!found) {
+    const { state, error } = ARCH.load(folder);
+    return stop(`Unknown question ${id}${state === 'broken' ? ` in queue.json, and the archive cannot be read: ${error}` : ''}`);
+  }
+  const { row, stored, resolution } = found;
+  if (words.includes('--json')) return say(JSON.stringify({ id, ...stored, resolved: row.resolved, resolution, tasks: row.tasks }, null, 2));
+  printQuestionRow(row, stored, say);
+  if (stored?.source) say(`  source: ${stored.source}`);
+  if (stored?.track) say(`  asked by track: ${stored.track}`);
+  if (stored?.added_at) say(`  added: ${stored.added_at}`);
+  if (row.resolved) say(`  answer: ${resolution?.answer ?? '(none stored)'} (by ${resolution?.by ?? '?'}, ${resolution?.time ?? '?'})`);
+}
+
+/** One question of `ravenseat question` as text: `r` its row (L.questionOverview), `q` the stored question. */
+function printQuestionRow(r, q, say = (t) => console.log(t)) {
+  const waitingText = `${r.tasks.length} ${r.tasks.length === 1 ? 'task waiting' : 'tasks waiting'}`;
+  // A checkpoint whose stage is not done (PG-4) is not shown to the owner yet.
+  const status = r.resolved
+    ? 'resolved'
+    : r.asks_first.length
+      ? `open, shown when ${r.asks_first.join(', ')} ${r.asks_first.length === 1 ? 'is' : 'are'} answered; ${waitingText}`
+      : r.hidden
+        ? `checkpoint, opens when ${r.opens_after.join(', ')} ${r.opens_after.length === 1 ? 'is' : 'are'} done; ${waitingText}`
+        : `open, ${waitingText}`;
+  say(cut(`${r.sp}  [${r.type}; ${status}]`, WIDTH));
+  say(`  ${cut(r.text ?? '(missing text: ravenseat question <id> --text "...")', WIDTH - 2)}`);
+  for (const line of QACT.choiceActionLines(q, L.choiceLines(r))) say(`    ${cut(line, WIDTH - 4)}`);
+  // AUTO-PARK-3: a FILE GRANT card names its files, why and the recommendation in one line (no dialog here).
+  const grant = r.resolved ? null : QACT.grantInfoLine(q);
+  if (grant) say(`  ${cut(grant, WIDTH - 2)}`);
+  if (r.category !== 'uncategorized') say(`  category: ${r.category}`);
+  if (r.recommendation) say(`  ${cut(`recommendation: ${r.recommendation}`, WIDTH - 2)}`);
+  else if (r.type === 'question' && !r.resolved) say(`  ${cut(`no recommendation: ${r.no_recommendation_reason ?? 'none was given, so this needs your call'}`, WIDTH - 2)}`);
+  if (r.context) say(`  ${cut(`context: ${r.context}`, WIDTH - 2)}`);
+  if (r.if_yes) say(`  ${cut(`if you follow the recommendation: ${r.if_yes}`, WIDTH - 2)}`);
+  if (r.if_no) say(`  ${cut(`if you choose something else: ${r.if_no}`, WIDTH - 2)}`);
+  if (r.choices.length && !r.resolved)
+    say(`  answer: ravenseat resolve ${r.sp} --choice <1-${r.choices.length}> [--answer "note"]`);
 }
 
 /**

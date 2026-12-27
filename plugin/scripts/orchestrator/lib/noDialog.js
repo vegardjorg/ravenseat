@@ -106,7 +106,12 @@ function questionFor(rule) {
   if (/^gh-|github/.test(r))
     return 'may I post this to GitHub?; record the answer with the owner running the command in their own terminal (on a chat line only the release of a tag that is on the remote can go out, never another GitHub write)';
   if (PUSH_FAMILY.test(r)) return null; // PUSH-WORD-ONLY-1: never a push question (held writes pushTail)
-  if (/record-write|control-file/.test(r)) return `may I write this file?; ${OWNER_SAID}, or the owner makes the write`;
+  // HELD-TEXT-RECORD-1: no guard reads --owner-said for these two, so the same call is held again after the owner's yes.
+  if (/record-write/.test(r))
+    return 'will you write this file yourself?; a yes in the chat does not open it, so the owner makes the write in their own terminal. A line that ' +
+      'is not meant to write the owner records needs no question: rewrite it in a plain form (the text in a file, one command per call)';
+  if (/control-file/.test(r))
+    return 'may I write this file?; a yes in the chat does not open it, so show the owner the exact change and they make it in an editor or in their own terminal';
   return `may I run this held step?; ${OWNER_SAID}, or the owner runs it in their own terminal`;
 }
 

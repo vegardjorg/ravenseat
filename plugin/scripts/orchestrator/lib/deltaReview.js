@@ -172,7 +172,9 @@ function previousFindingsText({ recorded, readable, items, content } = {}) {
   const open = Array.isArray(items) ? items : [];
   const { itemLine } = require('./reviewItems.js');
   // AUD-B6-1 (audit 1.2A): the open H and M items are what a green delta review closes, so the package must show them.
-  const closable = open.filter((x) => x && ['H', 'M'].includes(x.severity) && !x.invalid);
+  // CDX-FIXED-CLOSE-1: also one that could not be parsed: the queue gave it its key (X1), and only its reviewer naming that
+  // key as fixed closes it.
+  const closable = open.filter((x) => x && ['H', 'M'].includes(x.severity));
   if (!recorded) {
     if (!closable.length) return { state: 'none', text: NO_FINDINGS_LINE };
     // No findings file (a gate-red round, or a fix round without one), but open H/M items: never "no findings".

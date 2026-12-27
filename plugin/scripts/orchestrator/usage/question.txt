@@ -1,4 +1,6 @@
 node scripts/orchestrator/queue.mjs question                      (the owner questions: text, type, open or resolved)
+node scripts/orchestrator/queue.mjs question <id> [--json]        (shows that one with its answer and writes nothing; also
+                                                               an archived one. An unknown id: exit 1)
 
 node scripts/orchestrator/queue.mjs question <id> --text "..." [--type question|condition|lawyer|owner-task]
      [--recommendation "..."] [--context "..."] [--source "..."]      (sets one; fields not given are kept; --context

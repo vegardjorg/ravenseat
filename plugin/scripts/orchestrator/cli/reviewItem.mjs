@@ -135,16 +135,20 @@ const FIXED_NAME = `(?:${KEY}|[HML]\\d+)(?:\\s*\\((?:[^()]|\\([^()]*\\))*\\))?`;
 const EACH_NAME = new RegExp(FIXED_NAME, 'gi');
 const NAMES_LINE = new RegExp(`^(?:[-*]\\s+)?FIXED:\\s*(${FIXED_NAME}(?:(?:\\s*[.,;]\\s*|\\s+and\\s+)${FIXED_NAME})*)\\.?$`, 'i');
 /**
- * A clear note: empty, or places only (`demo.js:90`, `demo.js line 90`, several with a comma or "and"). A closed rule, not
- * a list of doubting words: any other word can be a doubt ("I assume"), so it leaves the item open.
+ * A clear note: empty, or only places (`demo.js:90`, `demo.js line 90`) and flags (`--owner-said`, `leading --owner-said or
+ * --reading`), several with a comma or "and". A closed rule, not a list of doubting words: any other word can be a doubt
+ * ("I assume"), so it leaves the item open.
  */
 const PLACE = '[\\w@./\\\\-]+\\.[a-z][a-z0-9]*(?::|\\s+line\\s+)\\d+';
-const CLEAR_NOTE = new RegExp(`^\\(\\s*(?:${PLACE}(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)${PLACE})*)?\\s*\\)$`, 'i');
+const FLAG = '(?:(?:leading|trailing)\\s+)?--[a-z][a-z0-9]*(?:-[a-z0-9]+)*';
+const NOTED = `(?:${PLACE}|${FLAG}(?:\\s+or\\s+${FLAG})*)`;
+const CLEAR_NOTE = new RegExp(`^\\(\\s*(?:${NOTED}(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)${NOTED})*)?\\s*\\)$`, 'i');
 
 /**
  * FRIC-FIXED-1 (FR-192): the names on FIXED lines in the form reviewers write by themselves, `FIXED: M1 (a.js:3). L1
- * (b.js:9).`, which fixedKeys does not read. `clear` is false when a note holds more than places (CLEAR_NOTE); a name written twice is clear only when both are. A line with anything else on it names nothing. What a
- * name means is decided by withShortNames. Pure.
+ * (b.js:9).`, which fixedKeys does not read. `clear` is false when a note holds more than places and flags (CLEAR_NOTE); a name written
+ * twice is clear only when both are. A line with anything else on it names nothing. What a name means is decided by
+ * withShortNames and, for a whole key of the reviewer's own, ownFixedKeys. Pure.
  * @param {string|null|undefined} answer @returns {{ name: string, clear: boolean }[]} lower case
  */
 export function fixedNames(answer) {
@@ -164,14 +168,35 @@ export function fixedNames(answer) {
 }
 
 /**
+ * Can this name on a FIXED line of a `type` reviewer mean the item with this key (both lower case)? A short name means only
+ * the reviewer's own; another client's or a repeated run's L1 has a prefix in its code (codex-L1) and counts too. Pure.
+ */
+function canMean(type, name, key) {
+  if (name.includes('#')) return key === name;
+  const code = key.slice(key.indexOf(':') + 1);
+  return key.startsWith(`${type.toLowerCase()}#`) && (code === name || code.endsWith(`-${name}`));
+}
+
+/**
+ * CDX-FIXED-CLOSE-1: does this report say that the item with these keys (lower case) is fixed, by a whole key, bare or with a
+ * clear note? A name with an unclear note that can mean the item is a doubt, and then it does not. Pure.
+ */
+function saysFixed(r, keys) {
+  const names = r.report?.names ?? [];
+  if (names.some((n) => !n.clear && keys.some((k) => canMean(r.type, n.name, k)))) return false;
+  return keys.some((k) => (r.report?.fixed ?? []).includes(k) || names.some((n) => n.clear && n.name === k));
+}
+
+/**
  * FRIC-FIXED-1: the reports with the names of fixedNames that mean exactly one item, an open one, put in `report.fixed`
  * as its key, for namedDeltaCloses, whose rules all stand (the recorded review, a later round, green). Such a name speaks
  * only for the reviewer's own type. Fail closed: a name that is unclear, can mean two items of any round, open or closed
  * (the reviewer may mean the newer L1 that is closed, not the older open one), is also a finding of that
- * report, or means an item another reviewer shares or that came after the review began stays open and is in `left`,
- * with why; a name that means no open item says nothing. Call it with the report's own findings already on the task. Pure.
+ * report, or means an item another reviewer shares or (a short name) one that came after the review began stays open and is
+ * in `left`, with why and the open items (`keys`); a name that means no open item says nothing. Call it with the report's
+ * own findings already on the task. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer
- * @returns {{ reports: object[], left: { type: string, name: string, why: string }[] }}
+ * @returns {{ reports: object[], left: { type: string, name: string, why: string, keys: string[] }[] }}
  */
 export function withShortNames(o, reports) {
   const left = [];
@@ -185,9 +210,8 @@ export function withShortNames(o, reports) {
     const asked = r.report.names.map(({ name, clear }) => {
       const whole = name.includes('#');
       const isIt = (k) => (whole ? k === name : own(k) && codeOf(k) === name);
-      // Another client's or a repeated run's L1 has a prefix in its code (codex-L1): it only makes the short name unclear.
-      const near = (k) => isIt(k) || (!whole && own(k) && codeOf(k).endsWith(`-${name}`));
-      return { name, clear, whole, isIt, hits: (o.review_items ?? []).filter((x) => keysOf(x).some(near)) };
+      // A code with a prefix (codex-L1) only makes the short name unclear.
+      return { name, clear, whole, isIt, hits: (o.review_items ?? []).filter((x) => keysOf(x).some((k) => canMean(type, name, k))) };
     });
     // Every key a doubt can mean, collected first: the order and the spelling (short or whole) of the names do not matter.
     const doubted = new Set(asked.filter((n) => !n.clear).flatMap((n) => n.hits.flatMap(keysOf)));
@@ -201,7 +225,7 @@ export function withShortNames(o, reports) {
         hits.length > 1
           ? `it can mean ${hits.map((y) => `${y.key}${y.status === 'open' ? '' : ' (closed)'}`).join(' or ')}`
           : !clear
-            ? 'its note holds more than places (file:line)'
+            ? 'its note holds more than places (file:line) and flags (--name)'
             : (!whole && (r.report.items ?? []).some((f) => String(f.code).toLowerCase() === name)) ||
                 keysOf(x).some((k) => Number(/#(\d+):/.exec(k)?.[1]) >= r.bound.round) // a finding of this round joined it
               ? 'the same report lists it as a finding'
@@ -209,7 +233,7 @@ export function withShortNames(o, reports) {
                 ? `${x.key} is another reviewer's finding too`
                 : !keysOf(x).some(isIt)
                   ? `${x.key} is not that name`
-                  : x.late
+                  : x.late && !whole
                     ? `${x.key} came after that review began`
                     : null;
       if (why) notFixed.push({ name, why, hits });
@@ -217,7 +241,7 @@ export function withShortNames(o, reports) {
     }
     // A line only for a name with an open item that no other name says is fixed.
     const open = (y) => y.status === 'open' && !keysOf(y).some((k) => fixed.has(k));
-    for (const { name, why, hits } of notFixed) if (hits.some(open)) left.push({ type: r.type, name, why });
+    for (const { name, why, hits } of notFixed) if (hits.some(open)) left.push({ type: r.type, name, why, keys: hits.filter(open).map((y) => y.key) });
     named.set(r, { ...r, report: { ...r.report, fixed: [...fixed] } });
   }
   return { reports: (reports ?? []).map((r) => named.get(r) ?? r), left };
@@ -284,7 +308,8 @@ export function closingReports(o, reports) {
  * `report.fixed`), also when that report has other findings, so it is not green. closeByDelta closes them, and
  * lib/doneCheck.js fixCap does not ask the owner again about one that is answered. Fail closed: only the recorded review of a later round (recordedReports), read with all three counts; each
  * client's newest report there, of every reviewer that raised the item, must name it, by any key it has (`also` too):
- * reviewers name the first key of a joined finding, so asking for every key left a verified fix open. Pure.
+ * reviewers name the first key of a joined finding, so asking for every key left a verified fix open. CDX-FIXED-CLOSE-1: also
+ * an item that could not be read (`invalid`): its own reviewer knows what it was; no other reviewer's line closes it. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer @returns {string[]} the item keys
  */
 export function ownFixedKeys(o, reports) {
@@ -294,10 +319,10 @@ export function ownFixedKeys(o, reports) {
     return keys.every((key) => {
       const [, type, round] = /^([^#]+)#(\d+):[^#]+$/.exec(key) ?? [];
       const own = byType.get(type);
-      return !!own && Number(round) < own.pick.bound.round && own.all.every((r) => !r.incomplete && keys.some((k) => (r.report?.fixed ?? []).includes(k)));
+      return !!own && Number(round) < own.pick.bound.round && own.all.every((r) => !r.incomplete && saysFixed(r, keys));
     });
   };
-  return RI.openItems(o).filter((x) => !x.invalid && fixed(x)).map((x) => x.key);
+  return RI.openItems(o).filter(fixed).map((x) => x.key);
 }
 
 /** ownFixedKeys for `resume --reason fix`, with the reports read now. A failed read names nothing, so the owner is asked as before. */
@@ -402,7 +427,8 @@ export function closeByDelta(o, withReport, named, now) {
   const byName = closeAll(namedDeltaCloses(o, reports));
   const { sha, round } = RI.gateOf(o);
   const own = closeAll(ownFixedKeys(o, reports).map((key) => ({ key, ref: sha, note: `named fixed by its own reviewer (round ${round})` })));
-  return { closed: [...green, ...byName, ...own].filter(Boolean).map((x) => ({ ...x })), left };
+  const open = new Set(RI.openItems(o).map((x) => x.key));
+  return { closed: [...green, ...byName, ...own].filter(Boolean).map((x) => ({ ...x })), left: left.filter((n) => n.keys.some((k) => open.has(k))) };
 }
 
 /**

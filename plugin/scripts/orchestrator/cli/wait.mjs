@@ -5,7 +5,7 @@
 //        blocks until an owner action (lib/ownerWait.js: resolve, approve, qa ok/fail, add, and the logged edits by
 //        owner or theBoard) appears after the start point, waits --debounce seconds (default 30) for more, then prints
 //        one line "OWNER ACTED: resolve Q12, Q14; approve T-40" (ids only, never the answer text) and the hint
-//        "run: ravenseat resolutions --unlogged", exit 0. After --timeout hours (default 8) without an action:
+//        "run: ravenseat resolutions --unlogged Q12 Q14" (the answered questions), exit 0. After --timeout hours (default 8) without an action:
 //        "TIMEOUT, nothing changed", exit 0 (FB-1 #69: it was exit 10, and Claude Code woke the session as if the command
 //        had failed; a timeout is a normal end, so it is now exit 0 like ALREADY WAITING, and no setting is needed).
 //        A chat answer in the session does not wake it: only a logged owner action in the queue does.
@@ -396,6 +396,16 @@ function removeOwn(file) {
   }
 }
 
+/**
+ * The questions the owner just answered, as words for the run line (" Q12 Q14"), so only the new answers are printed.
+ * Empty when none was answered, or when an id needs shell quoting (an id may hold spaces or signs): the plain
+ * --unlogged then prints the newest ones. Pure.
+ */
+export function answeredIds(actions) {
+  const ids = actions.filter((x) => x.action === 'resolve').map((x) => x.id);
+  return ids.every((id) => /^[\w@./:+=-]+$/.test(id)) ? ids.map((id) => ` ${id}`).join('') : '';
+}
+
 /** `ravenseat wait` (the usage is at the top of queue.mjs). */
 export async function cmdWait() {
   // One round of the automatic steps and out: no lock, no heartbeat, no waiting (runWakeStep starts it).
@@ -495,7 +505,7 @@ export async function cmdWait() {
     const acts = W.ownerActions(now, base);
     const all = acts.length ? acts : first;
     console.log(W.actedLine(all));
-    console.log(`run: ${CLI} resolutions --unlogged`);
+    console.log(`run: ${CLI} resolutions --unlogged${answeredIds(all)}`);
     for (const x of all.filter((y) => y.action === 'answer'))
       console.log(`${x.id}: the owner answered and the round is ready, but no agent runs. Run ${CLI} resume ${x.id} --reason context and start the agent line it prints.`);
     process.exit(0);

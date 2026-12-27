@@ -7,6 +7,7 @@
 // `ravenseat question` command (audit gap 1, receiveChecks.unregisteredQuestions); off, the card is marked as before.
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
+import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -61,6 +62,30 @@ describe('registeredQuestions', () => {
   });
 });
 
+// CLI-QUESTION-READ-1 (reviewer-challenger#3:L1 and L2 on ASK-ONCE-1).
+describe('askedInReport: what the report asks beside the registered questions', () => {
+  const q = (added_at: string) => ({ type: 'question', text: 'Which one?', track: 'A', added_at });
+  const task = { id: 'A', started: '2026-01-01T00:00:00.000Z' };
+  const OLD = { 'Q-OLD': q('2025-12-01T00:00:00.000Z') };
+  const BOTH = { ...OLD, 'Q-NEW': q('2026-01-01T01:00:00.000Z') };
+  const LONG = `- Q-OLD: still open. ${'More about it. '.repeat(120)}`;
+  it.each([
+    ['new free text without a question mark', OLD, 1, '- Q-OLD (still open)\n- Tell me which format to use', 1],
+    ['new free text that names an unknown id', OLD, 1, '- Q-OLD (still open)\n- Q-GONE: the format', 1],
+    ['its question mark is past the cut', OLD, 1, `- Q-OLD (still open)\n- ${'About the format. '.repeat(100)}Which one?`, 1],
+    ['the whole item is past the cut', OLD, 1, `${LONG}\n- Which format?`, 1],
+    ['paragraphs without list marks', OLD, 1, 'Q-OLD: still open.\n\nTell me which format to use.', 1],
+    ["this round's own question without punctuation after its id", BOTH, 2, '- Q-NEW Which format?\n- Q-OLD: An older one?', 0],
+    ['only registered questions, one long', BOTH, 2, `${LONG}\n- Q-NEW: Which format?`, 0],
+    ['an intro, the options of a question and a closing line are no items', OLD, 1, 'Still open:\n- Q-OLD: which format?\n  - CSV\n  - JSON\n\n  CSV is smaller.\n\nThe rest is built.', 0],
+    ['"none" beside it is no item', OLD, 1, '- Q-OLD (still open)\n- None.', 0],
+  ])('%s', async (_name, question, count, list, unfilled) => {
+    const { askedInReport } = await import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+    const asked = L.trackQuestion({ result: { ownerQuestions: count }, reportText: `## Owner questions\n\n${list}\n\n## Next\n- Other?\n` });
+    expect(askedInReport({ question, resolved: [] }, task, asked)).toMatchObject({ unfilled, registered: Object.keys(question).sort() });
+  });
+});
+
 // ---- receive: the NOTE line and the marked card ------------------------------------------------------------------
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
@@ -68,6 +93,48 @@ const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.i
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
+});
+
+// CLI-QUESTION-READ-1 (FR-237): the real command; its output and refusals in detail are in questionShow.test.ts.
+describe('queue.mjs question <id>', () => {
+  const Q1 = { type: 'question', text: 'Which format?', category: 'product', context: 'The export needs one.', choices: ['CSV', 'JSON'], recommendation: 'CSV', if_yes: 'CSV.', if_no: 'JSON.' };
+  const ANSWER = { time: '2026-12-27T06:00:00.000Z', answer: 'CSV', by: 'owner' };
+  const setup = () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-qread-'));
+    temporary.push(folder);
+    seedQueue(folder, { tasks: [], extra: { question: { 'Q-1': Q1, 'Q-2': Q1 }, resolved: ['Q-1'], resolutions: { 'Q-1': ANSWER } } });
+    const file = path.join(folder, 'queue.json');
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'question', ...args], {
+        encoding: 'utf8', windowsHide: true, env: cleanGitEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }),
+      });
+    return { file, run, text: () => fs.readFileSync(file, 'utf8') };
+  };
+
+  it('with only an id, with or without --json, prints the question with its answer and leaves queue.json unchanged', () => {
+    const { file, run, text } = setup();
+    const before = text();
+    const plain = run('Q-1');
+    expect(text()).toBe(before);
+    expect(plain.stdout).toContain('answer: CSV (by owner, ');
+    const json = run('Q-1', '--json');
+    expect(text()).toBe(before);
+    expect(JSON.parse(json.stdout)).toMatchObject({ id: 'Q-1', ...Q1, resolution: ANSWER });
+    expect(run('Q-GONE')).toMatchObject({ status: 1, stdout: '', stderr: 'Unknown question Q-GONE\n' });
+    expect(text()).toBe(before);
+    fs.writeFileSync(file, '{ broken');
+    const broken = run('Q-1');
+    expect(broken.status).toBe(1);
+    expect(broken.stderr).toContain('queue.json does not parse');
+  });
+
+  it('with a field it writes as before, also beside --json', () => {
+    const { run, text } = setup();
+    const r = run('Q-2', '--text', 'Which formats?', '--json');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Question set (1): Q-2');
+    expect(JSON.parse(text()).question['Q-2']).toMatchObject({ ...Q1, text: 'Which formats?' });
+  });
 });
 
 describe('queue.mjs receive with owner questions', () => {

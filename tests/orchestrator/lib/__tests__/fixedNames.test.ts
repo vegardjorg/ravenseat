@@ -70,6 +70,12 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
     expect(await closes(joined, `${also.replace('L1', 'L3')}\nFIXED: L1 (demo.js:90)`)).toEqual(listed);
   });
 
+  it('a flag in the note clears a short name as a place does, in a green review only (CDX-FIXED-CLOSE-1)', async () => {
+    const o = task(item(D('M1')));
+    expect(await closes(o, `${GREEN}\nFIXED: M1 (--reading)`)).toEqual({ closed: [D('M1')], left: [] });
+    expect((await closes(o, `FINDINGS H=0 M=1 L=0\nFIXED: M1 (--reading)`)).closed).toEqual([]);
+  });
+
   it('a place with any other word beside it closes nothing, whatever the word', async () => {
     for (const note of ['(demo.js:90, I assume)', '(demo.js:90 supposedly)', '(demo.js:90 to be confirmed)'])
       expect((await closes(task(item(D('L1'))), `${GREEN}\nFIXED: L1 ${note}`)).closed, note).toEqual([]);
@@ -77,7 +83,7 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
 
   it('an unclear note, a vague line or an unknown name closes nothing', async () => {
     const o = task(item(D('L1')));
-    const unclear = ['l1: its note holds more than places (file:line)'];
+    const unclear = ['l1: its note holds more than places (file:line) and flags (--name)'];
     // Any prose, also words no list of doubts would have.
     for (const note of ['(partly)', '(demo.js:90, but the label is still there)', '(demo.js:90, I assume)', '(demo.js:90 supposedly)', '(demo.js:90 to be confirmed)', '(demo.js:90, the row has three controls now)', '(looks fine)', '(demo.js)', '(demo.js:90 demo.js:91)'])
       expect(await closes(o, `${GREEN}\nFIXED: L1 ${note}`), note).toEqual({ closed: [], left: unclear });
@@ -88,7 +94,7 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
 
   it('a key named once as fixed and once with a doubt stays open, as the printed line says; a clear note beside it changes nothing', async () => {
     const { fixedKeys } = await cli();
-    const why = 'its note holds more than places (file:line)';
+    const why = 'its note holds more than places (file:line) and flags (--name)';
     const key = D('L1');
     const exact = `${GREEN}\nFIXED: ${key}`;
     expect(await closes(task(item(key)), `${exact}\nFIXED: ${key} (partly)`)).toEqual({ closed: [], left: [`${key.toLowerCase()}: ${why}`] });
@@ -102,7 +108,7 @@ describe('short names on a FIXED line (FRIC-FIXED-1)', () => {
   });
 
   it('a doubt in one spelling and a clear name in the other leave the item open, in both orders, with the one line of the doubt', async () => {
-    const why = 'its note holds more than places (file:line)';
+    const why = 'its note holds more than places (file:line) and flags (--name)';
     const key = D('L1');
     const o = task(item(key), item(D('L2')));
     const pairs = [['L1 (partly)', `${key} (a.js:3)`, 'l1'], [`${key} (partly)`, 'L1 (a.js:3)', key.toLowerCase()]];
