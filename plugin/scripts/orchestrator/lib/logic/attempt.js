@@ -344,6 +344,9 @@ function branchHolders(list, branch) {
  *      file (`heartbeat`): the beat is counted in the quiet clock, so quiet then means the beat went stale.
  * A dead pid alone is not enough: a launcher may hand back a wrapper's pid that exits at once while the agent runs on,
  * so the quiet time applies to the launched sign too.
+ * BUILDER-CRASH-1: a builder of our own runner (`run`, lib/clientRunner.js builderRuns) needs no quiet time: its pid is the
+ * runner's own, it beats every 30 s and it writes a finish file. With a reason to be gone (`run.why`, goneReason) it is gone
+ * now (`builder-ended`), and while its beat is fresh it is never gone, whatever the other signs say.
  * No transcript and no launch sign, quiet off (0) or only one of the two: null, so nothing is said. Read only: never ends
  * anything. Pure: the caller reads the pid and the heartbeat file (lib/trackActivity.js goneAttempts).
  * Friction: none. A line in the pulse check and the takeover (0 tokens, never a stop), so on with no setting; it uses
@@ -352,22 +355,23 @@ function branchHolders(list, branch) {
  *   ended?: Iterable<string|{ session_id: string, client?: string|null }>,
  *   cursor?: { session_id?: string, session_id_time?: number, host?: string }|null, now: number, quietMin: number,
  *   launch?: { pid?: number|null, pidDead?: boolean, heartbeat?: boolean, beatMs?: number|null, atMs?: number|null,
- *     outMs?: number|null, delivered?: boolean }|null }} x
- * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session'|'launched-dead',
- *   by?: 'pid'|'heartbeat', pid?: number }}
+ *     outMs?: number|null, delivered?: boolean }|null, run?: { fresh: boolean, why: string|null }|null }} x
+ * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session'|'launched-dead'|'builder-ended',
+ *   by?: 'pid'|'heartbeat', pid?: number, why?: string }}
  */
-function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor = null, now, quietMin, launch = null }) {
-  if (attempt?.state !== 'running' || !(quietMin > 0)) return null;
+function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor = null, now, quietMin, launch = null, run = null }) {
+  if (attempt?.state !== 'running' || !(quietMin > 0) || run?.fresh) return null;
   const session = transcript?.session ?? null;
   // CLIENT-EVENTS-1: a launched run that wrote its report after the launch has delivered (receive is next), so a dead
   // pid there is the run's normal end, not a gone agent.
   const launchSign = launch?.delivered ? null : launch?.pidDead ? 'pid' : launch?.heartbeat ? 'heartbeat' : null;
-  if (!session && !launchSign) return null;
+  if (!session && !launchSign && !run?.why) return null;
   // The output file's mtime (outMs) is a sign of life too: a run that still writes its event stream is not quiet.
   const times = [session ? transcript.mtimeMs : null, lastRowMs, launch?.beatMs, launch?.atMs, launch?.outMs]
     .filter((t) => t != null)
     .map(Number)
     .filter(Number.isFinite);
+  if (run?.why) return { agent: attempt.session_id ?? null, quietMs: times.length ? Math.max(0, now - Math.max(...times)) : 0, sign: 'builder-ended', why: run.why };
   if (!times.length) return null;
   const last = Math.max(...times);
   if (now - last < quietMin * 60_000) return null;
@@ -393,6 +397,7 @@ function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor =
 function goneWhy(x) {
   if (x?.sign === 'session-ended') return 'its session ended';
   if (x?.sign === 'new-session') return 'a new session took over the queue';
+  if (x?.sign === 'builder-ended') return x.why;
   if (x?.sign === 'launched-dead')
     return x.by === 'heartbeat' ? 'its launcher heartbeat went stale' : `its launched process${x.pid ? ` (pid ${x.pid})` : ''} has exited`;
   return 'it shows no sign of life';
@@ -400,11 +405,12 @@ function goneWhy(x) {
 
 /** The one line for a gone agent, with the command that recovers the track (`ravenseat` is the command word). */
 function goneLine(taskId, x, ravenseat, ageText) {
+  const next = `Next: ${ravenseat} resume ${taskId} --reason context (ends the attempt and saves uncommitted work as one WIP commit)`;
+  if (x.sign === 'builder-ended') return `GONE ${taskId}: attempt ${x.attempt}'s builder has ended: ${goneWhy(x)}. ${next}`;
   const cause = x.sign === 'launched-dead' ? 'the launched track stopped' : 'the app closed or restarted';
   return (
     `GONE ${taskId}: attempt ${x.attempt}'s agent${x.agent ? ` ${x.agent}` : ''} has written nothing for ${ageText(x.quietMs)} ` +
-    `and ${goneWhy(x)} (${cause}). Next: ${ravenseat} resume ${taskId} --reason context ` +
-    '(ends the attempt and saves uncommitted work as one WIP commit)'
+    `and ${goneWhy(x)} (${cause}). ${next}`
   );
 }
 

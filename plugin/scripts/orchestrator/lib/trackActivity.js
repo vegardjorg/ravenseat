@@ -413,6 +413,23 @@ function outputSign(file, sizeOf = null) {
 }
 
 /**
+ * BUILDER-CRASH-1: the `run` input of goneAgent for an attempt our own runner has: is its beat fresh, and why is it gone
+ * (`why`, null: it is not). The rule is `ravenseat wait`'s (lib/clientRunner.js builderRuns). Null for every other attempt,
+ * and when it cannot be judged: then the quiet time counts, as for a launcher of the user's own. The task's class and
+ * delivery go in: a report-only task's report is its delivery, also without a commit.
+ */
+function builderRun(o, attempt, { now, alive, sleeps }) {
+  try {
+    const CR = require('./clientRunner.js');
+    const task = { id: o.id, class: o.class, delivery: o.delivery, attempts: [attempt] };
+    const [run] = CR.builderRuns({ tasks: [task] }, { now, ...(alive ? { isAlive: alive } : {}), ...(sleeps ? { sleeps } : {}) });
+    return run ? { fresh: run.fresh === true, why: CR.goneReason(run) } : null;
+  } catch {
+    return null; // error-ignored: the quiet time still finds it
+  }
+}
+
+/**
  * The running attempts whose agent is gone (IN-16, lib/logic/attempt.js goneAgent): per task in running or review, the
  * current attempt after the rows, its agent's transcript (mtime and session), the agent's newest row, the sessions with a
  * SessionEnd row and the orchestrator cursor. An attempt started by tracks.launch (GONE-LAUNCHED: markLaunched stored
@@ -426,7 +443,8 @@ function outputSign(file, sizeOf = null) {
  * @param {{ tasks: object[], rows: object[], cursor?: object|null,
  *   find: (agentId: string, attempt: object, tr: object) => string|null, sessionOf?: (p: string, tr: object) => string|null,
  *   transcriptsOf?: (attempt: object) => object|null, now?: number, quietMin: number,
- *   alive?: (holder: { pid: number, started: unknown }) => boolean, readBeat?: (file: string) => number|null }} x
+ *   alive?: (holder: { pid: number, started: unknown }) => boolean, readBeat?: (file: string) => number|null,
+ *   sleeps?: (() => object[])|null }} x sleeps: the machine's proven sleep, for tests (builderRuns reads the real one)
  * @returns {{ id: string, attempt: string, agent: string|null, quietMs: number, sign: string, by?: string, pid?: number }[]}
  */
 function goneAttempts(x) {
@@ -451,6 +469,7 @@ function goneReading({
   quietMin,
   alive = null,
   readBeat = heartbeatMs,
+  sleeps = null,
 }) {
   const AT = require('./logic/attempt.js');
   const unknown = [];
@@ -485,7 +504,8 @@ function goneReading({
           .filter((r) => r?.agent_id === x.session_id && (own == null || AT.clientIdOf(r) === own))
           .reduce((m, r) => Math.max(m, Date.parse(r.time ?? '') || -Infinity), -Infinity)
       : null;
-    const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch });
+    const run = launch ? builderRun(o, x, { now, alive, sleeps }) : null;
+    const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch, run });
     if (gone) out.push({ id: o.id, attempt: x.id, ...gone });
     else if (!tr) unknown.push({ id: o.id, attempt: x.id, agent: x.session_id ?? null, client: x.client ?? null, why: 'no-transcript' });
   }

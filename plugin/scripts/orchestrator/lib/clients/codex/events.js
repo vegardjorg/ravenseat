@@ -129,7 +129,7 @@ function finish(state, { exitCode, signal = null }) {
   return hasMessage(state) ? state : { ...state, state: 'failed', error: NO_MESSAGE };
 }
 
-/** What a failure text means, as a fixed word (./facts.js FAILURES); the text itself is never passed on. */
+/** What a failure text means, as a fixed word (./facts.js FAILURES): the only thing the log says of it. */
 function failureOf(texts) {
   const text = texts.filter((t) => typeof t === 'string').join('\n');
   return FAILURES.find(([, re]) => re.test(text))?.[0] ?? 'error';
@@ -142,6 +142,7 @@ const RUNS = new WeakMap();
  * SELF-CODEX-1: one event of a run as lib/clientRunner.js (a builder) and lib/reviewerStart.js (a helper) read it: `log` for
  * the events file (kinds and fixed words, never text), `work`, `session`, and at the end of the turn `finished`,
  * `success`, `usage`, `text` (the final message) and `failure` (null, not-signed-in, quota, no-final-message or error).
+ * `error` is the message of an `error` or turn.failed event as Codex wrote it, so it can hold anything: the runner redacts it.
  * Success needs turn.completed and a final message; the process's exit code is the caller's to judge. An event that does
  * not fit is logged as refused and changes nothing, so it can never finish a run. The stream names no agent, tool list or
  * sandbox, so nothing is claimed about them (./index.js `proves`).
@@ -159,7 +160,9 @@ function readEvent(raw, run) {
   }
   RUNS.set(run, state);
   const said = [raw.error?.message, raw.message];
-  if (raw.type === 'error') return { log: { ...log, failure: failureOf(said) } }; // no end: Codex may go on
+  const words = ['error', 'turn.failed'].includes(raw.type) ? said.find((t) => typeof t === 'string' && t.trim()) : null;
+  const error = words ? { error: words } : {};
+  if (raw.type === 'error') return { log: { ...log, failure: failureOf(said) }, ...error }; // no end: Codex may go on
   if (raw.type === 'thread.started') return { log, session: state.session };
   if (raw.type !== 'turn.completed' && raw.type !== 'turn.failed') return { log, ...(raw.type.startsWith('item.') ? { work: true } : {}) };
   const failure = state.state === 'failed' ? failureOf([...said, state.error]) : hasMessage(state) ? null : 'no-final-message';
@@ -171,6 +174,7 @@ function readEvent(raw, run) {
     usage: state.usage,
     text: state.message,
     failure,
+    ...error,
   };
 }
 
