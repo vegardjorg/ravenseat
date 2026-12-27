@@ -10,6 +10,7 @@
 //                                   session, started by launch below; not for people. On a host that ends a run with
 //                                   its command (AGY-WAIT-REST-1) launch starts nothing, and the command that asked for
 //                                   the review and every pulse name this one for the orchestrator (runLines)
+//   xreviewRun(id, 'check')         the same for the helper that checks the findings, on such a host (XREVIEW-AGY-AUTO-1)
 //
 // An agent outside the session is started without a shell, with an argument list, a time limit and an environment that
 // is an allowlist (lib/outsideEnv.js), so no token of this session reaches it.
@@ -39,8 +40,14 @@ const TAIL = 4_000;
 /** AGY-WAIT-REST-1: does the host end what a command started when the command ends (lib/waitMode.js)? Then launch starts nothing. */
 const endsHere = () => require('./lib/waitMode.js').endsWithCommand(FOLDER);
 
-/** On such a host: one line with its command for each agent of the running review that nothing runs yet. Else []. */
+/** The lines with a command the session must run: agentLines, and one for a check of the findings that is only prepared. */
 function runLines() {
+  const id = require('./lib/advVerify.js').toRun(deps(), AR().readState(FOLDER).result);
+  return [...agentLines(), ...(id ? [`XREVIEW RUN ${id} check: nothing checks its findings yet. Next, as a background command: ${CLI} xreview run ${id} check`] : [])];
+}
+
+/** On such a host: one line with its command for each agent of the running review that nothing runs yet. Else []. */
+function agentLines() {
   if (!endsHere()) return [];
   const { running } = AR().readState(FOLDER);
   if (running?.status !== 'running') return [];
@@ -52,12 +59,12 @@ function runLines() {
 const dropped = (reason) => ({ state: 'missing', unsent: true, reason });
 
 /**
- * Before the agents nothing runs yet are looked at (a tick) or named (runLines). The time each has to start counts from the last
+ * Before the agents nothing runs yet are looked at (a tick) or named (agentLines). The time each has to start counts from the last
  * pulse, which names its command again: the orchestrator may be in a receive that takes longer than lib/advReview.js
  * PREPARE_MIN. Once its command is not to be run any more (lib/advReview.js notRun), it is missing.
  */
 function keepUnrun() {
-  if (!runLines().length) return;
+  if (!agentLines().length) return;
   AR().update(FOLDER, (s) => {
     const now = Date.now();
     for (const [name, a] of Object.entries(s.running?.agents ?? {}).filter(([, x]) => AR().unrun(x))) {
@@ -211,7 +218,7 @@ export function advReviewBegin(ask) {
     const r = AR().begin(deps(), ask);
     if (!['started', 'waiting', 'sent'].includes(r.state) || !endsHere()) return r;
     const runs = runLines();
-    if (r.state === 'sent' && !runs.length) return r; // sent before: it is over, or a command runs it now
+    if (r.state === 'sent' && !agentLines().length) return r; // sent before: it is over, or a command runs it now
     const push = ask?.kind === 'push';
     return { ...r, ...(push ? { state: 'named' } : {}), line: [r.line, ...(push ? ['push-check does not wait for it: its list comes in a pulse.'] : []), ...runs].join(' ') };
   } catch (e) {
@@ -322,6 +329,12 @@ async function joinRun(id, agent) {
 export async function xreviewRun(id, agent) {
   refuseInTrack('run');
   if (!id || !agent) die(`${CLI} xreview run is started by the review itself; use ${CLI} xreview now.`);
+  if (agent === 'check') {
+    const done = await require('./lib/advVerify.js').runCheck(deps(), id).catch((e) => die(`Not run: ${String(e?.message ?? e).split('\n')[0]}.`));
+    console.log(done.line);
+    console.log(`Next: ${CLI} pulse-check (it reads the answer and gives the checked list).`);
+    return;
+  }
   let off = null;
   AR().update(FOLDER, (s) => {
     const a = s.running?.id === id ? s.running.agents[agent] : null;

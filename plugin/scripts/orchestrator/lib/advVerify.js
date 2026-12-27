@@ -9,7 +9,8 @@
 // the check is over. No other review ends or starts meanwhile, so a result is never lost under its check.
 //   due       step() writes the assignment and has the helper started (lib/reviewerStart.js startCheck)
 //   agent     the leader starts it as its own agent, from a start line (startLine, told); its answer is read as a reviewer's
-//   run       Ravenseat started it on another client; its answer is a file (checkRun)
+//   run       Ravenseat started it on another client; its answer is a file (checkRun). On a host that ends a run with its
+//             command (XREVIEW-AGY-AUTO-1) it is only prepared: each pulse names the command that runs it (toRun, runCheck)
 //   judging   the answer is in: each finding gets its verdict in the finding log and, when confirmed, its task. At most
 //             PER_TICK a tick, and each is marked when it is done, so a pulse that dies goes on where it was
 //   done      the owner's list is written, and its line takes the place of the leader's
@@ -193,6 +194,9 @@ function begin(d, { id, check }) {
       onHost: check.onHost === true,
       otherModel: (client) => otherModel(client, { finders: check.finders, root: d.root }),
     });
+    // The host ends a run with its command: startCheck started nothing, but it left the run ready for a command.
+    const ready = r.why ? d.checkRun(prompt) : null;
+    if (ready?.state === 'prepared') r = { client: ready.client, notes: [] };
   } catch (e) {
     r = { why: `it could not be started: ${firstLine(e)}` };
   }
@@ -202,6 +206,20 @@ function begin(d, { id, check }) {
   }
   change(d, id, (c) => Object.assign(c, { state: r.line ? 'agent' : 'run', client: r.client, start: r.line ?? null, pid: null, at }));
   return listOf(r.notes);
+}
+
+/** The review whose check is prepared and waits for the command that runs it (runCheck), or null. */
+const toRun = (d, result) => (result?.check?.state === 'run' && d.checkRun(promptOf(d, result.id))?.state === 'prepared' ? result.id : null);
+
+/**
+ * `ravenseat xreview run <id> check`: runs a prepared check to its end; a pulse then reads its answer. `runPrepared`:
+ * lib/reviewerStart.js. Throws, with nothing started, when the findings of this review do not wait for a run.
+ * @returns {Promise<{ ok: boolean, line: string }>}
+ */
+async function runCheck(d, id, { runPrepared = require('./reviewerStart.js').runPrepared } = {}) {
+  const { result } = AR().readState(d.folder);
+  if (result?.id !== id || result.check?.state !== 'run') throw new Error(`the findings of ${id} do not wait for a check`);
+  return runPrepared(promptOf(d, id), { id, kind: 'findings', cfg: d.config });
 }
 
 /** The line that has the leader start its agent, or null: none to start, or it was shown already. */
@@ -611,6 +629,11 @@ function stepOf(d, result) {
   if (check.state === 'run') {
     const r = d.checkRun(promptOf(d, id));
     if (r?.state === 'live') return [];
+    if (r?.state === 'prepared') {
+      const late = AR().notRun(d.config, { by: 'command', at: check.at }, check.client, now); // only its time limit counts here
+      if (late) giveUp(d, id, late);
+      return [];
+    }
     if (r?.client) change(d, id, (c) => (c.client === r.client ? false : Object.assign(c, { client: r.client })));
     if (r?.text != null) take(d, result, r.text);
     else if (r?.hostTakesOver && !check.onHost) {
@@ -622,4 +645,4 @@ function stepOf(d, result) {
   return [];
 }
 
-module.exports = { isOpen, checkOf, checkIn, otherModel, startLine, claimStart, told, readAnswer, namesProtected, storeVerdict, step };
+module.exports = { isOpen, checkOf, checkIn, otherModel, toRun, runCheck, startLine, claimStart, told, readAnswer, namesProtected, storeVerdict, step };

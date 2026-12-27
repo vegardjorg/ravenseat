@@ -298,7 +298,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
 - **The check.** Such answers mix real errors with small mistakes, so one more read-only helper gets the list and tries to
   disprove every finding in the code. It runs on `findings` in [`clientRoutes`](configuration.md) (the row Check of
   findings on the Routing tab), else on the client that leads the queue: the orchestrator then starts it from an
-  `XREVIEW CHECK` line. When that client wrote findings with its usual model, another of its models checks them; Codex has
+  `XREVIEW CHECK` line. When Antigravity leads, each pulse gives the command that runs it as an `XREVIEW RUN` line instead; when it is
+  not run within 3 hours, the list comes unchecked with that reason. When that client wrote findings with its usual model, another of its models checks them; Codex has
   no list of models here, so it uses its usual one.
 - **The verdicts.** For each finding the helper says confirmed, exaggerated (real, but rare or harmless), false or known, its
   own severity and a file and line as evidence. A place that is not in the last commit reviewed does not count. The verdicts are
