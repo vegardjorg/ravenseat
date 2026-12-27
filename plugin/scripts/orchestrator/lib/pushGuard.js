@@ -1584,7 +1584,7 @@ const scriptShaped = () =>
  * fr678 fix round 2: the segments of a line, split on ; & | and newlines outside quotes (not on brackets, as
  * lib/shellCommands.js segments does), each as written (raw) and with its quoted text taken out (bare): single-quoted
  * text whole, double-quoted text except `$` and a backtick, which both shells expand there. `escapes`: a backslash in
- * double quotes escapes the next character (bash) or not (PowerShell, where `"x\"` ends the string); 'bash': outside quotes too.
+ * double quotes escapes the next character (bash) or not (PowerShell, where `"x\"` ends the string).
  */
 function plainSegments(command, escapes) {
   const s = String(command ?? '');
@@ -1607,8 +1607,7 @@ function plainSegments(command, escapes) {
       if (escapes && ch === '\\' && i + 1 < s.length) raw += s[++i];
       else if (ch === '"') quote = null;
       else if (ch === '$' || ch === '`') bare += ch;
-    } else if (escapes === 'bash' && ch === '\\' && i + 1 < s.length) raw += ch + s[++i];
-    else if (ch === "'" || ch === '"') {
+    } else if (ch === "'" || ch === '"') {
       quote = ch;
       raw += ch;
     } else if (/[;&|\n]/.test(ch)) cut();
@@ -1629,15 +1628,13 @@ function plainSegments(command, escapes) {
  * (in double quotes only `$` and a backtick) is denied, read both with and without backslash escapes. A heredoc body
  * that goes into a plain file is no call (withoutReaderHeredocs). Friction: `$VAR` and `(…)` in a queue call's own
  * words outside single quotes; other segments of the line are not looked at. No setting: it only closes a bypass.
- * bash (GUARD-APOSTROPHE-1): a plain line of the Bash tool (SC.plainBash: no comment, no heredoc) is read as bash alone.
  */
-function queueCallUnread(command, bash = false) {
+function queueCallUnread(command) {
   const view = withoutReaderHeredocs(command);
-  const bashOnly = bash && SC.plainBash(command);
   // gh1: also without the comments (SC.withoutComments), so an apostrophe in a comment does not quote the call away.
-  const views = !bashOnly && view.includes('#') ? [view, SC.withoutComments(view, 'posix'), SC.withoutComments(view, 'ps')] : [view];
+  const views = view.includes('#') ? [view, SC.withoutComments(view, 'posix'), SC.withoutComments(view, 'ps')] : [view];
   for (const v of views)
-    for (const escapes of bashOnly ? ['bash'] : [true, false])
+    for (const escapes of [true, false])
       for (const seg of plainSegments(v, escapes)) {
         if (!QUEUE_SHAPED.test(seg.raw) && !scriptShaped().test(seg.raw)) continue;
         const hit = /--%|\$\(|@\(|[()$`{}]/.exec(seg.bare);
@@ -1727,9 +1724,8 @@ function lostCalls(command, read, start, keyOf) {
       piece += parts[n + 1] + parts[n + 2];
       n += 2;
     }
-    // Read as bash alone (GUARD-APOSTROPHE-1), the calls have bash's words, so the piece gets them too.
-    const bashOnly = Array.isArray(read.kinds) && read.kinds.every((k) => k === 'posix' || k === 'both');
-    const t = SC.stripRedirects(SC.tokens(SC.withoutComments(piece.trim(), 'posix'), bashOnly));
+    // read.bashOnly (GUARD-APOSTROPHE-1): the call has bash's words, so the piece gets them too.
+    const t = SC.stripRedirects(SC.tokens(SC.withoutComments(piece.trim(), 'posix'), read.bashOnly));
     const i0 = SC.firstWordIndex(t);
     // `node --check` / `node -c` only parses the script (shellCommands queueCall gives null for it): no lost call.
     if (SC.commandWord(t[i0]) === 'node' && t.slice(i0 + 1).some((x, k, a) => (x === '--check' || x === '-c') && a.slice(0, k).every((y) => y.startsWith('-'))))
@@ -1816,7 +1812,7 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *   mainSession?: boolean          the call came from the main session (no agent_id); default: no agentType,
  *   tool?: string                  the hook's tool_name (Bash, PowerShell, Monitor); 'PowerShell' reads expression
  *                                  statements as PowerShell does, for the main session only (pg2 R2); 'Bash' reads a
- *                                  plain bash line as bash alone (bashTool); any other keeps every reading,
+ *                                  lone queue CLI or git commit call as bash alone (bashTool); any other keeps every reading,
  *   approvals?: { ask, boardPort?, tipOf? }  approvals.ask on: the main session's overrides ask (lib/approvalAsk.js
  *                                  overrideFinding; tipOf gives the short tip of a track branch for the reason),
  *   ownerPushQuestion?: () => string|null  push mode "owner": the question every plain push of baseBranch by the main
@@ -1882,7 +1878,8 @@ function assess(command, context = {}) {
   // A queue agent's `ravenseat add` is judged by the branch where it runs: a line that moves or repoints it first is not that branch.
   let moved = /\bQUEUE_[A-Z_]+\s*=/.test(command);
   if (guarded && read.commands.some((c) => SC.queueCall(c.t, c.i0))) {
-    const hidden = queueCallUnread(command, readOpts.bash);
+    // GUARD-APOSTROPHE-1: one bash call with no bracket, `$` or backtick outside quotes has nothing PowerShell could hide.
+    const hidden = read.bashOnly ? null : queueCallUnread(command);
     if (hidden)
       findings.push({
         decision: 'deny', rule: 'queue-command',

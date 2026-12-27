@@ -2941,7 +2941,7 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
 
 // GUARD-APOSTROPHE-1 (FR-233): the Bash tool's line was also read as PowerShell reads it, where a quote ends at `'\''`, so the
 // words after it became commands ('. The' ran the script The) and the word push in them held the line.
-describe('GUARD-APOSTROPHE-1: a plain line of the Bash tool is read as bash alone', () => {
+describe('GUARD-APOSTROPHE-1: a lone queue CLI or git commit call of the Bash tool is read as bash alone', () => {
   const P = ['git', 'push'].join(' ');
   const FORCED = `${P} --force origin main`;
   const MAIN = { mainSession: true, branch: 'main', approvals: { ask: true, boardPort: 2000 }, ownerPushQuestion: () => 'the owner says when' };
@@ -2957,7 +2957,12 @@ describe('GUARD-APOSTROPHE-1: a plain line of the Bash tool is read as bash alon
   it('a ravenseat command with an escaped apostrophe and the word push in its quoted text is not held', () => {
     expect(rule(`ravenseat resume X --answer ${TEXT}`, { ...MAIN, tool: 'Bash' })).toBeNull();
     expect(rule(`ravenseat resume X --answer 'It'\\''s agreed; ${FORCED} comes later'`, { ...MAIN, tool: 'Bash' })).toBeNull();
-    expect(rule(`ravenseat question T-1 --text ${NOTE} 2>&1`, { ...TRACK, tool: 'Bash' })).toBeNull();
+    expect(rule(`ravenseat question T-1 --text ${NOTE}`, { ...TRACK, tool: 'Bash' })).toBeNull();
+  });
+  it('a git commit message with an escaped apostrophe and the word push is not held', () => {
+    const c = `git commit -m ${NOTE} -- a.txt`;
+    expect(rule(c, MAIN)).toBe('ask unread-push');
+    expect(rule(c, { ...MAIN, tool: 'Bash' })).toBeNull();
   });
   it('with no tool, an unknown one, PowerShell or Monitor the same line keeps both readings', () => {
     for (const tool of [undefined, null, 'Shell', 'bash', 'PowerShell', 'Monitor']) {
@@ -2976,7 +2981,7 @@ describe('GUARD-APOSTROPHE-1: a plain line of the Bash tool is read as bash alon
   });
   it('a real push after or before the quoted text is held', () => {
     for (const join of ['; ', ' && ', ' | ', ' & ', '\n'])
-      for (const c of [`ravenseat resume X --answer ${TEXT}${join}${FORCED}`, `${FORCED}${join}ravenseat resume X --answer ${TEXT}`, `echo \\"${join}${FORCED}${join}echo \\"`]) {
+      for (const c of [`ravenseat resume X --answer ${TEXT}${join}${FORCED}`, `git commit -m ${TEXT}${join}${FORCED}`, `${FORCED}${join}ravenseat resume X --answer ${TEXT}`, `echo \\"${join}${FORCED}${join}echo \\"`]) {
         expect(rule(c, { ...MAIN, tool: 'Bash' }), c).toBe('deny force-push');
         expect(rule(c, { ...TRACK, tool: 'Bash' }), c).toMatch(/^deny /);
       }
@@ -2988,8 +2993,22 @@ describe('GUARD-APOSTROPHE-1: a plain line of the Bash tool is read as bash alon
       for (const text of [`"${FORCED}"`, `'echo '\\''it is'\\''; ${FORCED}'`,`"echo \\"x\\"; ${FORCED}"`, `'echo "x\\"; ${FORCED}; echo "y"'`])
         for (const context of [MAIN, TRACK]) expect(rule(`echo ${TEXT}; ${shell} ${text}`, { ...context, tool: 'Bash' }), `${shell} ${text}`).toMatch(/^deny /);
   });
-  it('a line that is not plain bash keeps every reading, so a push only the PowerShell reading finds is held', () => {
+  it('every other line keeps every reading, so a push only the PowerShell reading finds is held', () => {
+    const later = `'echo it'\\''s; ${FORCED}; echo '\\'''`; // text a program runs later; bash hands it over as one word
     const lines = [
+      // The review's lines: quoted text that reads as a redirection, `"$@"` that leaves no word, and text run later.
+      `X=\\' >'>' ${FORCED}`,
+      `${P} origin main -o \\' >'>' --force`,
+      `${P} origin main -o \\' -o "$@" '-o' --force`,
+      `trap ${later} EXIT`,
+      `alias p=${later}`,
+      `su me -c ${later}`,
+      `flock f -c ${later}`,
+      `ravenseat heavy -- su me -c ${later}`,
+      `git -c alias.commit=x commit -m ${later}`,
+      `A=1 git commit -m ${later}`,
+      `ravenseat resume X --answer ${later} "$@"`,
+      `ravenseat resume X --answer ${later} '>'`,
       `echo "\\"" "$(${FORCED})"`,
       `X='\\'; {git,push,--force,origin,main}; echo '\\'`,
       `${P} origin main -o \\> --force`,

@@ -817,7 +817,7 @@ function liftSubstitutions(s, escapes = false) {
  * opts.powershell (pg2 R2): the line comes from the PowerShell tool, so a statement that starts with a variable is an
  * expression (psExpression), not a call. The caller sets it for the main session only.
  * opts.bash (GUARD-APOSTROPHE-1): the line comes from the Bash tool, so the readings only PowerShell or cmd can have are
- * left out when the line is plain bash (plainBash). Never for a text inside it (`pwsh -c`, `bash -c`, eval, `$( )`).
+ * left out when the whole line is one queue CLI or `git commit` call (oneBashCall; the answer then has bashOnly: true).
  * @param {string} command @param {number} [depth] @param {{ powershell?: boolean, bash?: boolean }} [opts]
  */
 function commandList(command, depth = 0, opts = {}) {
@@ -840,20 +840,16 @@ const LIST_MEMO = new Map();
 const LIST_MEMO_MAX = 32;
 
 /**
- * GUARD-APOSTROPHE-1: is the line made only of parts the POSIX reading takes apart exactly as bash does? Words, quoted
- * text (`$name` in double quotes), separators, redirections and a backslash before a quote, a backslash, a space, `$`, a
- * backtick or `!`. Anything else outside single quotes (`$( )`, a backtick, `${`, a bare `$name`, which can leave no word,
- * brackets, braces, `#`, a Windows path), a heredoc, a carriage return, a typographic quote, eval, an open quote, or a
- * quoted word the reading would drop as a redirection (`-o '>' --force`): false, and commandList keeps every reading. In `echo "\"" "$(git push)"` only the PowerShell reading finds the push.
+ * GUARD-APOSTROPHE-1: is the whole line ONE command to bash, a queue CLI call or `git commit`, that starts with that word
+ * and has no `$`, backtick, `<`, `>` or line break anywhere, quoted or not? Only then is the PowerShell reading left out.
+ * An allow rule on purpose: the POSIX reading is not exact elsewhere (a quoted `>`, `"$@"`), and another program may run
+ * its text later (trap, alias, su, flock). A call that runs a command of its own (`ravenseat heavy -- …`) is two commands.
+ * Outside quotes only plain words and `\'` or `\"`: no separator, bracket, brace, `%` (`--%`), `#` or other backslash.
  */
-const PLAIN_BASH = /^(?:'[^']*'|"(?:[^"\\$`]|\\[^\n]|\$(?![({[]))*"|\\['"\\ $`!]|(?<=[ \t])\\\n|[^'"\\$`(){}#])*$/;
-const REDIRECT_START = /^(?:\d*|&|\*)[<>]/;
-function plainBash(command) {
-  const s = String(command || '');
-  if (/[\r\u2018-\u201e]|<<|\beval\b/.test(s) || !PLAIN_BASH.test(s)) return false;
-  const words = s.match(/(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|\S)+/g) || [];
-  return !words.some((w) => !REDIRECT_START.test(w) && REDIRECT_START.test(tokens(w, true)[0]));
-}
+const ONE_BASH_CALL = new RegExp(
+  String.raw`^[ \t]*(?:${CLI_NAMES.join('|')}|git[ \t]+commit)(?=[ \t]|$)(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\['"]|[^'"\\;&|(){}%#])*$`,
+);
+const oneBashCall = (s) => !/[$`<>\r\n]/.test(s) && ONE_BASH_CALL.test(s) && innerCommand(tokens(s, true), 0, false) == null;
 
 /** commandList's reading itself (see there). */
 function readLine(command, depth, opts) {
@@ -869,8 +865,8 @@ function readLine(command, depth, opts) {
   const plainKind = (x) => (/\\/.test(x) ? (x.includes('`') ? 'none' : 'ps') : x.includes('`') ? 'posix' : 'both');
   const kinds = [];
   const readings = [];
-  // A plain bash line always has a reading of its own: the first one without a backslash ('both', 'posix'), else the POSIX one.
-  const bashOnly = Boolean(opts.bash) && plainBash(s);
+  // Such a line always keeps a reading: the first one without a backslash ('both'), else the POSIX one.
+  const bashOnly = Boolean(opts.bash) && oneBashCall(s);
   const add = (reading, kind) => {
     if (bashOnly && kind !== 'posix' && kind !== 'both') return;
     readings.push(reading);
@@ -914,6 +910,7 @@ function readLine(command, depth, opts) {
     readings: readings.map((r) => r.all),
     kinds,
     all: readings.flatMap((r) => r.all),
+    ...(bashOnly ? { bashOnly } : {}),
   };
 }
 
@@ -1655,7 +1652,6 @@ module.exports = {
   isBuiltWord,
   ENCODED_FLAG,
   commandList,
-  plainBash,
   withoutComments,
   withoutHeredocBodies,
   HEREDOC_UNPAIRED,

@@ -474,10 +474,10 @@ describe('gh1 follow-up: commandList lists a command once, not once per reading'
 });
 
 describe('GUARD-APOSTROPHE-1: commandList opts.bash', () => {
-  const LINE = `say 'it'\\''s. The end'; ls`;
+  const LINE = `ravenseat say 'it'\\''s. The end'`;
   const words = (c: string, opts = {}) => SC.commandList(c, 0, opts).commands.map((x: { word: string }) => x.word);
-  it('a plain bash line has only the readings bash can have, in either order of the calls (the memo keeps them apart)', () => {
-    expect(words(LINE, { bash: true })).toEqual(['say', 'ls']);
+  it('a lone queue CLI call has only the reading bash can have, in either order of the calls (the memo keeps them apart)', () => {
+    expect(words(LINE, { bash: true })).toEqual(['ravenseat']);
     expect(SC.commandList(LINE).kinds).toEqual(['ps', 'posix']);
     expect(SC.commandList(LINE, 0, { bash: true }).kinds).toEqual(['posix']);
     expect(SC.commandList(LINE).kinds).toEqual(['ps', 'posix']);
@@ -488,10 +488,16 @@ describe('GUARD-APOSTROPHE-1: commandList opts.bash', () => {
     for (const shell of ['pwsh -c', 'powershell -Command', 'bash -c', 'eval', 'ravenseat heavy --'])
       for (const text of [inner, other]) expect(words(`${shell} '${text}'`, { bash: true }), `${shell} ${text}`).toContain('ls');
   });
-  it('plainBash is false for every part the POSIX reading may take apart in another way than bash', () => {
-    for (const c of [LINE, 'a "b $x \\$(c) \\`d\\`" 2>&1 > f', "a \\\n  'b (c) {d,e} # `f`'", '']) expect(SC.plainBash(c), c).toBe(true);
-    for (const c of ['a $(b)', 'a "$(b)"', 'a `b`', 'a "${b}"', "a $'b'", 'a {b,c}', '(a)', 'a # b', 'a <<E\nE', "a '<<'", 'a\r\nb', "a 'b", 'a "b', 'a \\', 'a \\> b', "a '>' b", 'a "2>"x b', 'C:\\x', 'a “b”', 'a $b', "eval 'a'", 'a\\\nb', 'a "b\\\nc"'])
-      expect(SC.plainBash(c), JSON.stringify(c)).toBe(false);
+  it('bashOnly is set for one queue CLI or git commit call alone, without $, a backtick, < or > or a line break', () => {
+    const bashOnly = (c: string) => SC.commandList(c, 0, { bash: true }).bashOnly;
+    for (const c of [LINE, `git commit -m 'a; b (c) {d,e} | f && g' "say \\"x\\"" \\"y -- a.txt`, 'ravenseat']) {
+      expect(bashOnly(c), c).toBe(true);
+      expect(SC.commandList(c).bashOnly, c).toBeUndefined();
+    }
+    for (const end of ['; ls', ' && ls', ' || ls', ' | ls', ' &', ' (a)', ' {a,b}', ' $x', ` '$x'`, ` '\`'`, ' > f', ` '>'`, ` '<'`, '\nls', ` 'a\nb'`, '\r', ' \\\n b', ' --%', ' # x', ' a\\ b', ` 'x`, ' "x', ' "x\\"'])
+      for (const c of [LINE, `git commit -m 'x'`]) expect(bashOnly(c + end), JSON.stringify(c + end)).toBeUndefined();
+    for (const c of ['', 'say x', 'A=1 ravenseat x', 'env ravenseat x', '(ravenseat x)', 'git -C a commit', 'git log', './ravenseat x', 'ravenseat heavy -- ls'])
+      expect(bashOnly(c), c).toBeUndefined();
   });
 });
 
