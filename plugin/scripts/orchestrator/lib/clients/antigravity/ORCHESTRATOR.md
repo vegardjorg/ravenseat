@@ -39,7 +39,10 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 2. As a safety net, also set a check with `schedule` that runs `ravenseat pulse-check`: `wait` can see a delivery some
    minutes late.
 3. Never poll in a loop and never `sleep` in a shell. When you wake, run `ravenseat pulse-check` and do what it lists.
-4. A long command that prints `RUNNING` goes on by itself: run the `Next:` command it names.
+4. `receive`, `merge` and `gates` stay in their command until the run is over, and end with its result; no `RUNNING`
+   line comes here. Antigravity moves a long one to the background, and its end wakes this conversation. Never stop such
+   a command: its run ends with it. After one that was cut off, run the same command again.
+5. The pulse starts no receive, merge or gate run of its own here. It prints the command: run it yourself.
 
 ## Receive
 

@@ -40,6 +40,23 @@ const RH = require('./lib/logic/reviewHold.js');
 const HW = require('./lib/hideWindows.cjs');
 const LB = require('./lib/logic/base.js');
 
+/**
+ * AGY-WAIT-FOREGROUND-1: why the steps in this file start nothing detached, or null. On a host that ends a run with its
+ * command (lib/waitMode.js endsWithCommand) the run would die with the pulse, so each step names the command to run instead.
+ */
+function notDetached() {
+  const W = require('./lib/waitMode.js');
+  return W.endsWithCommand(FOLDER) ? W.NOT_DETACHED : null;
+}
+/**
+ * The same for a start the stuck sweep asks for: thrown, so its STUCK item says why and names the command. `notStarted`
+ * tells the sweep that nothing was tried (lib/stuckSweep.js act), so the next pulse names the command again.
+ */
+function refuseDetached() {
+  const why = notDetached();
+  if (why) throw Object.assign(new Error(`${why}, so nothing was started`), { notStarted: true });
+}
+
 /** `--hold <id> --reason` / `--unhold <id>`: sets or clears the task's hold under the queue lock; the line to print. */
 export function setHold(args) {
   const id = args.hold ?? args.unhold;
@@ -219,6 +236,7 @@ export function sweepDeps() {
   const env = HW.hiddenWindowsEnv({ ...process.env, QUEUE_STUCK_PIGGYBACK: 'off' });
   return {
     startRun(command, args) {
+      refuseDetached();
       const head = spawnSync('git', ['-C', MAIN_TREE, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
       const sha = head.status === 0 ? String(head.stdout).trim() : null;
       // HF2-PULSE (B2a): the track tips read once, as the manual path (lib/waitMode.js main) reads them, for the key and
@@ -246,6 +264,7 @@ export function sweepDeps() {
       return { id: run.id };
     },
     spawn(args) {
+      refuseDetached();
       const folder = W.runsFolder(FOLDER);
       fs.mkdirSync(folder, { recursive: true });
       const log = fs.openSync(path.join(folder, `stuck-${args[0]}-${Date.now()}.log`), 'a');
@@ -796,6 +815,13 @@ export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
   // PL-FINDING-211 (SPLIT-PULSE-2 security L1): the batch path reached this with no track check; asked here, so every
   // caller (the batch and autoOneStep) writes no memory and starts no run from a track worktree.
   if (fromTrackWorktree()) return { ...none, quiet: ['(auto batch: pulse-check runs in a track worktree; nothing is started from there)'] };
+  // No memory is written either: the item stands until the merge is done. `active` drops the MERGE BATCH item for the same merge.
+  // Several: the plan first, as the run itself does (autoRunSteps). It says one batch or one at a time, and names the merges.
+  const why = notDetached();
+  if (why) {
+    const merge = extra.one ? `merge ${ids[0]} --without-fill` : `merge --batch --plan ${ids.join(' ')}`;
+    return { ...none, active: true, items: [`${extra.one ? 'AUTO MERGE' : 'AUTO BATCH'} ${ids.join(' ')}: ready, but ${why}, so the pulse started nothing. Next: ${CLI} ${merge}`] };
+  }
   const before = BM.readAutoMemory(FOLDER) ?? {};
   if (!BM.startMemory(FOLDER, { key, at: new Date(now).toISOString(), ids, ...extra }))
     return { ...none, lines: [`(auto batch: its memory could not be written and read back in ${FOLDER}, so nothing was started)`] };
@@ -849,7 +875,7 @@ export function autoOneStep({ facts, lock, memory, base, now, slots, batch = 'be
   if (r.started) {
     note('merge', { task: o.id, head: o.tip, kind: 'merge', outcome: 'started' });
     r.merging = new Set([o.id]);
-  }
+  } else if (r.items.length) r.merging = new Set([o.id]); // its item names the merge, so no READY TO MERGE item beside it
   return r;
 }
 
@@ -1101,6 +1127,12 @@ export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', n
         }
         if (act.reason === AU.RECEIVE_DONE) hide.add(act.taskId); // nothing left to receive, by hand either
         if (act.kind !== 'receive') continue; // skip: never automatic, the RECEIVE line stays as today
+        const why = notDetached();
+        if (why) {
+          // The key is not written: nothing was tried, and the RECEIVE line names the one command until it is received.
+          note('receive', { task: act.taskId, head: act.headSha, kind: 'skip', reason: `${why}; run the command on its RECEIVE line` });
+          continue;
+        }
         // The key goes to the state before the start (AU.attemptOnce): one attempt, a failed start is not tried again.
         let run = null;
         const res = AU.attemptOnce(
