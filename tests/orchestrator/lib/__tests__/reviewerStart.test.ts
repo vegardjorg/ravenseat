@@ -265,7 +265,7 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
   it.each([
     ['no FINDINGS line', 'No findings.'],
     ['a FINDING line in a form of its own', 'FINDINGS H=0 M=0 L=1\nFINDING low src/a.js'],
-    ['counts without a FINDING line', 'FINDINGS H=1 M=0 L=0\nThe check is missing.'],
+    ['counts without a FINDING line', 'FINDINGS H=0 M=1 L=0\nThe check is missing.'],
     ['a missing count', 'FINDINGS H=0 M=0'],
   ])('acceptance 2: %s: the second run gets the contract and the earlier answer, and its answer is the one saved', async (_name, wrong) => {
     const { folder, started } = await start(['reviewer']);
@@ -277,8 +277,90 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
     expect(state).toMatchObject({ outcome: 'done', asked_again: expect.any(String), first_run: { cost_usd: 0.5, session_id: 's-1' } });
     expect(fs.readFileSync(path.join(folder, 'review-reviewer-claude.md'), 'utf8')).toBe(`${FIXED_FORM}\n\n${BINDING}\n`);
-    expect(names(folder)).toEqual(['review-reviewer-claude.md']);
+    // The first answer stays to compare with, and the wait line names it.
+    const kept = path.join(folder, 'reviewer-reviewer.answer.md');
+    expect(names(folder)).toEqual(['review-reviewer-claude.md', 'reviewer-reviewer.answer.md']);
+    expect(fs.readFileSync(kept, 'utf8')).toBe(`${wrong}\n`);
+    expect(wait(folder)).toBe(
+      `REVIEWER DONE T1 reviewer: it answered. Next: read ${path.join(folder, 'review-reviewer-claude.md')} (no other reviewers of T1 still running); its first answer was in the wrong form, compare it: ${kept}`,
+    );
     expect((await gate(folder, ['reviewer'])).result.missing).toEqual([]);
+  });
+
+  const H_LINE = 'FINDING H1 H fix-round access-control @ src/a.js:3 | No check; add one.';
+  const M_LINE = 'FINDING M1 M fix-round contract-drift @ src/a.js:3 | It drops the error; return it.';
+  const report = (folder: string) => path.join(folder, 'review-reviewer-claude.md');
+  /** The HIGH of an answer that does not count still stops the merge, also with the default settings (a missing review only warns). */
+  async function stops(folder: string, H = 1) {
+    const g = await gate(folder, ['reviewer']);
+    expect(g.result.high).toEqual([{ type: 'reviewer', H }]);
+    expect(await g.stop({})).toMatch(/^the review gate is not met/);
+    expect(g.reports[0].bound).toEqual({ sha: SHA, round: 1 });
+    expect(wait(folder)).toContain(`Next: read ${report(folder)}: it holds a HIGH of an answer that does not count, which stops the merge (`);
+  }
+
+  const HIGHS: [string, string][] = [
+    ['counts without a FINDING line', 'FINDINGS H=1 M=0 L=0\nThe check is missing.'],
+    ['a HIGH line and a wrong L count', `FINDINGS H=1 M=0 L=2\n${H_LINE}`],
+    ['a HIGH line without a FINDINGS line', H_LINE],
+    ['a HIGH in the counts that no line has', `FINDINGS H=1 M=1 L=0\n${M_LINE}`],
+  ];
+  const SECONDS: [string, Script, string][] = [
+    ['is still wrong', says('No findings.'), 'wrong-form'],
+    ['does not start', { events: [], error: true }, 'failed-start'],
+    ['crashes', { ...says(FIXED_FORM), code: 3 }, 'crashed'],
+    ['drops it', says('FINDINGS H=0 M=0 L=0'), 'fewer-findings'],
+    ['lowers it', says(FIXED_FORM), 'fewer-findings'],
+  ];
+  it.each(HIGHS.flatMap(([a, first]) => SECONDS.map(([b, second, outcome]) => [a, b, first, second, outcome] as const)))(
+    'a HIGH in a first answer with %s stops the merge when the second run %s',
+    async (_a, _b, first, second, outcome) => {
+      const { folder, started } = await start(['reviewer']);
+      const { state } = await play(started[0], [says(first), second]);
+      expect(state.outcome).toBe(outcome);
+      expect(fs.readFileSync(report(folder), 'utf8')).toContain(first);
+      expect(fs.readFileSync(path.join(folder, 'reviewer-reviewer.answer.md'), 'utf8')).toContain(first);
+      await stops(folder);
+    },
+  );
+
+  it('a HIGH stops the merge from the first answer on, so a runner that dies in the second run hides nothing', async () => {
+    const { folder, started } = await start(['reviewer']);
+    let during = '';
+    await play(started[0], [says(HIGHS[1][1]), { ...says(`FINDINGS H=1 M=0 L=0\n${H_LINE}`), during: () => (during = fs.readFileSync(report(folder), 'utf8')) }]);
+    expect(during).toBe(`${HIGHS[1][1]}\n\n${BINDING}\n`);
+    expect(fs.readFileSync(report(folder), 'utf8')).toBe(`FINDINGS H=1 M=0 L=0\n${H_LINE}\n\n${BINDING}\n`);
+  });
+
+  it('a HIGH that only the second answer has stops the merge, although that answer is in the wrong form or has fewer findings', async () => {
+    for (const [first, second, outcome] of [
+      ['No findings.', HIGHS[1][1], 'wrong-form'],
+      ['FINDINGS H=0 M=3 L=0', `FINDINGS H=1 M=0 L=0\n${H_LINE}`, 'fewer-findings'],
+    ]) {
+      const { folder, started } = await start(['reviewer']);
+      expect((await play(started[0], [says(first), says(second)])).state.outcome).toBe(outcome);
+      expect(fs.readFileSync(report(folder), 'utf8')).toContain(second);
+      await stops(folder);
+    }
+  });
+
+  it('a second answer with fewer MEDIUM is not done, and both answers are kept', async () => {
+    const { folder, started } = await start(['reviewer']);
+    const { state } = await play(started[0], [says('FINDINGS H=0 M=2 L=0'), says(FIXED_FORM)]);
+    expect(state.outcome).toBe('fewer-findings');
+    expect(names(folder)).toEqual(['reviewer-reviewer.answer.md']);
+    const kept = fs.readFileSync(path.join(folder, 'reviewer-reviewer.answer.md'), 'utf8');
+    expect(kept).toContain('FINDINGS H=0 M=2 L=0');
+    expect(kept).toContain(FIXED_FORM);
+    expect(wait(folder)).toContain(`REVIEWER NOT DONE T1 reviewer: ${RS.OUTCOMES['fewer-findings']}. Next: its review is missing (`);
+    expect((await gate(folder, ['reviewer'])).result.missing).toEqual(['reviewer']);
+  });
+
+  it('a second answer that raises a MEDIUM to a HIGH has lost nothing', async () => {
+    const { folder, started } = await start(['reviewer']);
+    const { state } = await play(started[0], [says('FINDINGS H=0 M=1 L=0'), says(`FINDINGS H=1 M=0 L=0\n${H_LINE}`)]);
+    expect(state.outcome).toBe('done');
+    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: [], high: [{ H: 1 }] });
   });
 
   it('acceptance 3: a second answer that is still wrong is not done, wait says so, and the answer is kept to read', async () => {
@@ -288,7 +370,7 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     expect(state.outcome).toBe('wrong-form');
     expect(names(folder)).toEqual(['reviewer-reviewer.answer.md']);
     const kept = path.join(folder, 'reviewer-reviewer.answer.md');
-    expect(fs.readFileSync(kept, 'utf8')).toBe('Still no findings.\n');
+    expect(fs.readFileSync(kept, 'utf8')).toBe('No findings.\n\n--- The second answer ---\n\nStill no findings.\n');
     expect(wait(folder)).toBe(
       `REVIEWER NOT DONE T1 reviewer: it was asked twice, and its answer is still in the wrong form. Next: its review is missing (the answer that does not count: ${kept}); ravenseat receive T1 starts them all again`,
     );

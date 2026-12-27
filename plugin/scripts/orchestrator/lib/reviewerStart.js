@@ -12,15 +12,18 @@
 //   <name>.state.json  { run, pid, outcome, detail ... }: `running`, then how it ended. For reading, never evidence
 //   the report         a reviewer: review-<type>-<client>.md, the file cli/tracks.mjs reviewReportsFor reads, with the review
 //                      binding of its prompt added; triage: <name>.answer.md
-//   <name>.answer.md   of a reviewer: its last answer in the wrong form. For reading, no report
+//   <name>.answer.md   of a reviewer: its first answer when that was in the wrong form, and its second when that does not
+//                      count either. For reading, no report
 //
 // CDX-REVIEW-FORM-1: a review answer the queue cannot read whole (formProblem) is asked for once more, in a second read-only
-// run with the finding contract and the earlier answer. Still wrong: `wrong-form`, and no report.
+// run with the finding contract and the earlier answer. Still wrong: `wrong-form`. Fewer HIGH or MEDIUM than the first
+// (lostFindings): `fewer-findings`. Neither counts as a review, but an answer that claims a HIGH is saved as the report
+// all the same, before the second run (saveHigh): a missing review may only warn at the merge, and a HIGH must stop it.
 //
-// It fails closed: the report is written only after a clean exit, a success event, a session that gave the proofs its client
-// can give (`helper.proves`: agent = it runs as this agent, readOnly = it has reading tools only; a client that names none
-// must give both), and an answer that is not empty. In every other case there is no report, so the review is missing. Whether the report counts (FINDINGS line, binding) is
-// for lib/reviewItems.js to say.
+// It fails closed: every report, also one saved for its HIGH, comes from a run with a clean exit, a success event, a session
+// that gave the proofs its client can give (`helper.proves`: agent = it runs as this agent, readOnly = it has reading tools
+// only; a client that names none must give both), and an answer that is not empty. In every other case there is no report,
+// so the review is missing. Whether the report counts (FINDINGS line, binding) is for lib/reviewItems.js to say.
 //
 // Known limits: these runs have no shell, so a reviewer cannot ask git; the package has the diff and the files. A builder
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
@@ -58,6 +61,7 @@ const OUTCOMES = Object.freeze({
   'client-error': 'the client did not say that it succeeded (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   'no-report': 'its answer was empty',
   'wrong-form': 'it was asked twice, and its answer is still in the wrong form',
+  'fewer-findings': 'it was asked again for the right form, and its second answer has fewer HIGH or MEDIUM findings than its first',
   'runner-error': 'the runner itself failed',
   'runner-gone': 'its runner ended without saying how', // helperRuns only: no state file holds it
 });
@@ -232,7 +236,8 @@ function helperRun(id, kind, prompt, { now, isAlive }) {
   const report = kind === 'triage' ? besides(prompt, 'answer.md') : path.join(path.dirname(prompt), `review-${role}-${client}.md`);
   const run = {
     id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true },
-    kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answer that does not count
+    kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answers that do not count
+    high: kind === 'review' && mine?.high_saved === true, // its report is such an answer, saved for its HIGH
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) return { ...run, state: 'ended', outcome: mine.outcome };
   // It says that it runs, or nothing yet. Past the longest run, a live pid is another program's.
@@ -285,13 +290,16 @@ function helperItems(runs, { cli, scratch = null }) {
     .map((r) => {
       const done = r.outcome === 'done';
       const others = runs.filter((x) => x.kind === 'review' && x.id === r.id && x.state === 'live').length;
+      const lacks = r.high
+        ? `read ${r.report}: it holds a HIGH of an answer that does not count, which stops the merge (all it answered: ${r.kept})`
+        : `its review is missing${r.kept ? ` (the answer that does not count: ${r.kept})` : ''}`;
       const next = {
         review: done
-          ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)`
-          : `its review is missing${r.kept ? ` (the answer that does not count: ${r.kept})` : ''}; ${others ? `when the ${others} still running ${others === 1 ? 'has' : 'have'} ended, ` : ''}${cli} receive ${r.id}${at} starts them all again`,
+          ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)${r.kept ? `; its first answer was in the wrong form, compare it: ${r.kept}` : ''}`
+          : `${lacks}; ${others ? `when the ${others} still running ${others === 1 ? 'has' : 'have'} ended, ` : ''}${cli} receive ${r.id}${at} starts them all again`,
         triage: done ? `read ${r.report}, then ${cli} triage ${r.id} ${recordFlags(r.asks)}` : `${cli} triage ${r.id} --prompt${at}`,
       }[r.kind];
-      const second = r.kept && !done && r.outcome !== 'wrong-form' ? ', in the second run (its first answer was in the wrong form)' : '';
+      const second = r.kept && !done && !['wrong-form', 'fewer-findings'].includes(r.outcome) ? ', in the second run (its first answer was in the wrong form)' : '';
       return {
         id: r.id,
         key: `helper ${r.id} ${r.role} ${r.run}`,
@@ -321,12 +329,39 @@ function formProblem(text) {
   return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
 }
 
+/**
+ * The HIGH and MEDIUM findings an answer claims: of its FINDINGS line and its FINDING lines, the higher number each.
+ * `unseen`: how many HIGH the merge gate would not see, since it takes the lines when there are any.
+ */
+function claimed(text) {
+  const { reportFindings } = require('./logic/results.js');
+  const r = reportFindings(text);
+  const said = r?.line ? reportFindings(r.line)?.counts : null;
+  const most = (k) => Math.max(r?.counts[k] ?? 0, said?.[k] ?? 0);
+  return { H: most('H'), M: most('M'), unseen: most('H') - (r?.counts.H ?? 0) };
+}
+
+/** Did the second answer drop or lower a HIGH or MEDIUM of the first? One raised to HIGH is not lost. */
+function lostFindings(first, second) {
+  const [a, b] = [claimed(first), claimed(second)];
+  return b.H < a.H || b.H + b.M < a.H + a.M;
+}
+
+/** The answer with one HIGH line more when its FINDINGS line counts a HIGH that no FINDING line has. */
+function withHigh(text) {
+  const { unseen } = claimed(text);
+  if (!unseen) return text;
+  let n = 1;
+  while (new RegExp(`\\bH${n}\\b`).test(text)) n += 1;
+  return `${text.trim()}\nFINDING H${n} H fix-round other @ - | Added by Ravenseat: the FINDINGS line counts ${unseen} HIGH more than the FINDING lines show; read the answer.`;
+}
+
 /** The prompt of the second run: the answer again in the right form, not a new review. */
 function againInput(p, answer, problem, note) {
   const { classes } = require('./failureClasses.js').classesFor(p.root);
   return [
     `You are ${p.role}. You answered the review task in ${p.prompt_file}, and the queue cannot read your answer: ${problem}.`,
-    'Write the whole answer once more in the form below. Keep every finding with its severity and place, each verdict on a criterion and each key you named as fixed.',
+    'Write the whole answer once more in the form below. Keep every finding with its severity and place, each verdict on a criterion and each key you named as fixed. An answer with fewer H or M findings than the earlier one does not count.',
     'Do not review again: read the task or a file only for what the form needs and the answer lacks.',
     '',
     ...require('./findingLine.js').contractLines(classes),
@@ -416,7 +451,8 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
 
 /**
  * Runs one helper to its end, and writes its report when it is done. A review answer in the wrong form is asked for once
- * more, in a run of its own within the same time limit (CDX-REVIEW-FORM-1). Never throws for what the client does.
+ * more, in a run of its own within the same time limit, and a HIGH in it is saved at once (CDX-REVIEW-FORM-1).
+ * Never throws for what the client does.
  * @param {string} runFile
  * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function }} [o] tests
  * @returns {Promise<object>} the state record
@@ -432,8 +468,21 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     if (isMine()) writeObject(p.state_file, record);
   };
   const { writeText } = require('./store/fileBackend.js');
-  const kept = besides(p.prompt_file, 'answer.md'); // of a review: an answer that does not count, for reading
-  const keep = (text) => isMine() && writeText(kept, `${text.trim()}\n`, { mkdir: false });
+  /** Keeps the first answer in the wrong form, and the second when it does not count, for reading. */
+  const keep = (...answers) => isMine() && writeText(besides(p.prompt_file, 'answer.md'), `${answers.map((x) => x.trim()).join('\n\n--- The second answer ---\n\n')}\n`, { mkdir: false });
+  /** Writes the report; false when a newer run took the place of this one. */
+  const writeReport = (answer) => {
+    if (!isMine()) return false;
+    // The binding is added here: it is the one of the prompt this run got. bindingOf takes none when two disagree, so one
+    // the answer quotes (of an older report, say) is written in a form it does not read.
+    const text = p.binding ? answer.replace(/\bReview binding: (?=commit )/g, 'Review binding (quoted): ') : answer;
+    writeText(p.report_file, `${text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
+    return true;
+  };
+  /** An answer that does not count is still the report when it claims a HIGH: a merge may pass a missing review on a warning. */
+  const saveHigh = (answer) => {
+    if (claimed(answer).H > 0 && writeReport(withHigh(answer))) record.high_saved = true;
+  };
   const stop = { asked: false, now: () => {} };
   onStop(() => {
     stop.asked = true;
@@ -449,28 +498,31 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     try {
       const problem = p.review ? formProblem(run.text) : null;
       if (problem) {
-        keep(run.text);
+        const first = run.text;
+        keep(first);
+        saveHigh(first); // before the second run, so that nothing which happens to it hides the HIGH
         const { session_id, cost_usd, usage } = record;
         for (const k of ['session_id', 'cost_usd', 'usage']) delete record[k];
         save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage } });
-        run = await once({ ...p, input: againInput(p, run.text, problem, adapter.helper.note ?? NOTE) });
+        run = await once({ ...p, input: againInput(p, first, problem, adapter.helper.note ?? NOTE) });
         outcome = verdict(run);
-        if (outcome === 'done' && formProblem(run.text)) {
-          outcome = 'wrong-form';
-          keep(run.text);
+        if (outcome === 'done') {
+          const fewer = lostFindings(first, run.text);
+          if (formProblem(run.text)) outcome = 'wrong-form';
+          else if (fewer) outcome = 'fewer-findings';
+          if (outcome !== 'done') {
+            keep(first, run.text);
+            // The first answer stays the report when the second lost some of it.
+            if (!fewer || !record.high_saved) saveHigh(run.text);
+          }
         }
       }
       if (outcome === 'done') {
-        // The binding is added here: it is the one of the prompt this run got. bindingOf takes none when two disagree, so one
-        // the answer quotes (of an older report, say) is written in a form it does not read.
-        const text = p.binding ? run.text.replace(/\bReview binding: (?=commit )/g, 'Review binding (quoted): ') : run.text;
-        if (isMine()) {
-          writeText(p.report_file, `${text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
-          if (problem) fs.rmSync(kept, { force: true });
-        } else outcome = 'replaced';
+        if (writeReport(run.text)) delete record.high_saved;
+        else outcome = 'replaced';
       }
     } catch {
-      outcome = 'runner-error'; // error-ignored: said as the outcome; there is no report
+      outcome = 'runner-error'; // error-ignored: said as the outcome; the only report there can be is one saveHigh wrote
     }
   }
   save({ outcome, exit_code: run.code, finished_at: new Date().toISOString() });
