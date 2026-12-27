@@ -649,13 +649,16 @@ const foundAgain = (x, p) => Boolean(x.sha && p.sha && p.newerThan?.(x.sha));
 /**
  * A newer review found `x` again: closed as fixed it opens again, and an open item takes that review's commit, so the same
  * report read once more changes nothing. Closed by a judgement (rejected, placed), it stays as it is.
+ * A repeat may come late, from a review before the one that last found `x`: the commit never moves back, or that newer
+ * report, read once more, would open the item again.
  */
 function stillThere(x, p, now) {
   if (x.status !== 'open' && x.disposition?.kind === 'fixed') {
     reopen(x, p, now);
     if (p.late) x.late = now ?? true;
   }
-  if (x.status === 'open') reviewedAgain(x, p);
+  const keep = x.sha && p.newerThan && !p.newerThan(x.sha);
+  if (x.status === 'open') reviewedAgain(x, keep ? { sha: x.sha } : p);
 }
 
 /** The open items of a task. */

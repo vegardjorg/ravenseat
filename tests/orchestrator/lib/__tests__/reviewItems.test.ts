@@ -936,6 +936,24 @@ describe('the review binding: tip, commit and round', () => {
       expect(high(closed, B, [onA, r2])).toEqual([]);
     });
 
+    it('acceptance 3, a late report of round 2 after round 3 found it: the item keeps the commit of round 3, so neither report opens it again', () => {
+      const r2 = review(B, 35, { bound: { sha: B, round: 2 } });
+      const r3 = review(C, 32, { bound: { sha: C, round: 3 } });
+      const fixes = (...min: number[]) => ({ resumed: min.map((m) => ({ reason: 'fix', time: at(T1, m) })) });
+      const o = receive({ ...receive({ ...atA(), ...fixes(5) }, B, 10), ...fixes(5, 15) }, C, 30);
+      expect(R.gateOf(o).round).toBe(3);
+      const third = register(o, [onA, r3]);
+      const late = register(third, [onA, r3, r2]);
+      expect(late.review_items).toMatchObject([{ status: 'open', sha: C, also: ['reviewer#3:H1', 'reviewer#2:H1'] }]);
+      expect(register(o, [r2, r3]).review_items).toMatchObject([{ status: 'open', sha: C }]);
+      const closed = close(late, { kind: 'fixed', ref: 'd'.repeat(40) });
+      for (const reports of [[onA, r2, r3], [r3, r2, onA], [r2], [r3]]) expect(register(closed, reports).review_items).toEqual(closed.review_items);
+      expect(high(closed, C, [r3, r2])).toEqual([]);
+      // Closed before the late report came: it opens once (a repeat of a later round, as before), never a second time.
+      const once = close(register(close(third), [r2]));
+      expect(register(once, [onA, r2, r3]).review_items).toEqual(once.review_items);
+    });
+
     it('a review of an earlier commit that ends after the next receive opens it too, and a green later review does not close it unseen', () => {
       const o = receive(receive(close(atA()), B, 10), C, 20);
       expect(register(o, [review(B, 25)]).review_items).toMatchObject([{ status: 'open', sha: B }]);
