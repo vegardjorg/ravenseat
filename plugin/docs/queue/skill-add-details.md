@@ -47,6 +47,10 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
      the rest as a plan entry to queue later.
    - **Build it all now:** add as usual, every task with `"shaped": "skipped"`. Never argue; this is a fine answer.
    The question never stops work.
+   **One large new feature the count did not catch** ("No question", no plan entry): before you make tasks, offer once,
+   in one sentence, a short assessment with the headings of the plugin's `docs/decision-note.md`. "No, add it" is enough
+   to skip it: add as usual and do not offer again. Never offer it for small or clear work, or when the question above
+   was asked.
 1. **Split into tracks of the right size per class** (fixed overhead is a large share of a small track):
    - **K** (client/UI/ordinary code), weight 1.0: **90-120 min of content**. No K under about 30 min alone; pack it
      with related K work in the same project/feature. Split only if the track would pass about 250k context.

@@ -262,6 +262,18 @@ describe('parseValue and needsConfirm', () => {
     expect(SV.parseValue(row('baseBranch'), 'dev').error).toMatch(/read only/);
   });
 
+  it('push.allowBranches takes the batch branch pattern alone and adds it to the list now; all else is by hand', () => {
+    const set = (v: string, now?: unknown) => SV.parseValue(row('push.allowBranches'), v, { now });
+    expect(set('ravenseat/batch-*', ['feat/*', 'a,b'])).toEqual({ value: ['feat/*', 'a,b', 'ravenseat/batch-*'] });
+    expect(set('ravenseat/batch-*', ['ravenseat/batch-*', 'x'])).toEqual({ value: ['ravenseat/batch-*', 'x'] });
+    for (const none of [[], null]) expect(set('ravenseat/batch-*', none)).toEqual({ value: ['ravenseat/batch-*'] });
+    const wider = ['*', '**', '*a*', '*/*', 'ravenseat/*', 'ravenseat/batch-**', 'ravenseat/batch-*,feat/*', '["ravenseat/batch-*"]', 'RAVENSEAT/batch-*', 'feat/*', 'main', 'none', ''];
+    for (const bad of wider) expect(set(bad, ['feat/*']).error, bad).toMatch(/push\.allowBranches takes only ravenseat\/batch-\*.*by hand in queue\.config\.json/);
+    // A list now that cannot be read, or that the caller did not give, is never written over.
+    for (const now of [undefined, 'feat/*', ['feat/*', 7], [' '], { a: 1 }]) expect(set('ravenseat/batch-*', now).error, JSON.stringify(now)).toMatch(/correct it by hand in queue\.config\.json/);
+    expect(SV.detailLines('push.allowBranches', { config: configFor({}) }).join('\n')).toContain('Change it: ravenseat settings set push.allowBranches <value>');
+  });
+
   it('a weaker value needs the confirmation; a stronger or the same value never does', () => {
     const r = row('gitSurface');
     expect(SV.needsConfirm(r, 'warn', { now: 'stop', standard: 'stop' })).toBe(true);

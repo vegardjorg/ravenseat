@@ -66,7 +66,10 @@ skip `areas`, and in step 3 run `ravenseat init --lite` with the lite smoke test
 below. The user can switch later with `ravenseat mode full` or `ravenseat mode lite`.
 
 Fill in, asking the user where you are not sure:
-- `projectName`: a short name. `baseBranch`: the integration branch tracks branch from and merge into; `ravenseat setup` has set it to the current branch, so check it.
+- `projectName`: a short name. `baseBranch`: `ravenseat setup` has set it to the current branch, so check it. Only when you are not sure, ask: "Which branch should finished work be merged into?"
+  (technical name: `baseBranch`, the one branch tracks start from and merge into).
+- One commit per task or a merge commit: do not ask. When the user brings it up, say what happens first ("each task
+  becomes one commit on the base"), then the name: `merge.strategy` `squash`.
 - `gates.quick` and `gates.full`: the project's real check commands (type check, lint, tests). `ravenseat setup` has set what it could read from the project. Check them: read `package.json`
   scripts (or the equivalent for the stack) and propose them; empty lists are allowed (gates then pass trivially, and the
   push guard, `ravenseat receive` and `ravenseat merge` say that no checks ran).
@@ -82,11 +85,11 @@ Keys starting with `_` or `$` are comments.
 Run `ravenseat doctor` and read its baseline lines (`secrets`, `gates`, `ci`, `lockfile`, `prod`, `largefile`). Tell the
 user in plain words what it found (a FAIL under `secrets` first: a key in git must be changed, not only removed). Then
 ASK one question, and write only what the user says yes to:
-- "Which branch goes live (production)?" Write it as `productionBranch` (leave `null` if they do not know). If it is
+- "Which branch do your users get (production)?" Technical name: `productionBranch` (leave `null` if they do not know). If it is
   the same as `baseBranch`, say once that every batch push then goes straight to production; their call.
-- Only when doctor says `no CI config found` and the project is on GitHub: "Want a small GitHub Actions workflow that
-  runs your `gates.quick` on every push and pull request? (`.github/workflows/ravenseat-gates.yml`; you add your runtime setup
-  step, for example setup-node and npm ci.)" On yes, run `ravenseat setup --ci`. It never overwrites an existing workflow. It
+- Only when doctor says `no CI config found` and the project is on GitHub: "Should GitHub run your checks by itself each
+  time something is pushed?" Then the technical line: "a GitHub Actions workflow, `.github/workflows/ravenseat-gates.yml`,
+  runs `gates.quick` on every push and pull request; you add your runtime setup step, for example setup-node and npm ci." On yes, run `ravenseat setup --ci`. It never overwrites an existing workflow. It
   also writes `ravenseat-full.yml` (`gates.full` on `batch/` branches, for the CI proof); `push.ciProof` stays off until the user turns it on. For
   other hosts, point to the README section "Safety baseline" instead of writing anything.
 - When checks are missing, say that `/ravenseat:kickstart` takes them one step at a time, whenever the user wants. Do not run it
@@ -97,7 +100,8 @@ ASK one question, and write only what the user says yes to:
 ### How you push (asked once, with step 1)
 
 A new project's `ravenseat setup --dry` prints a `PUSH:` block: three choices, a suggestion when this clone's push history
-gives one, and the command. ASK it in the same message as step 1's question, in the user's words. Without a `Suggested:`
+gives one, and the command. ASK it in the same message as step 1's question, in the user's words: what happens first
+("Should finished work go to GitHub by itself?"), the technical name (`push.mode …`) on the next line. Without a `Suggested:`
 line, give no suggestion of your own. No answer, or "only when I say push": write nothing (`owner`). For the other two, run
 the printed command after step 2 with the user's own line, word for word; never write that line for them (it is
 recorded, and no hook compares it with the chat). The command turns `push.ciWatch` on with `per-merge` when the project has GitHub Actions. A base that needs pull requests: keep `owner`. A
@@ -169,7 +173,7 @@ and a quick gate takes minutes to an hour, so one slot keeps about 3 tracks movi
 
 ### Solo, team or unattended (one question)
 
-ASK one question with three answers and run `ravenseat setup --preset <name> --dry` first to show key, old and new value: **solo** (recommended for one developer at the keyboard: the defaults, writes nothing), **team** (`push.ciWatch github`, `push.pr draft`; prints `setup --ci` and `share on` as next commands, never runs them) or **unattended** (`approvals.mode night`, `limits.dailyBudget 20`; prints the `settings advise` and `notify.command` hints). On a yes run it without `--dry`; it writes existing settings through `settings set` only, and a value that weakens a guard is skipped with one line unless the user adds `--i-understand --by owner`. No answer: no change.
+ASK one question with three answers and run `ravenseat setup --preset <name> --dry` first to show key, old and new value: **solo** (recommended for one developer at the keyboard: the defaults, writes nothing), **team** (`push.ciWatch github`, `push.pr draft`, and `ravenseat/batch-*` added to `push.allowBranches`, whose other entries stay; prints `setup --ci` and `share on` as next commands, never runs them) or **unattended** (`approvals.mode night`, `limits.dailyBudget 20`; prints the `settings advise` and `notify.command` hints). On a yes run it without `--dry`; it writes existing settings through `settings set` only, and a value that weakens a guard is skipped with one line unless the user adds `--i-understand --by owner`. No answer: no change.
 
 ### What the project has, and what to add (one question)
 

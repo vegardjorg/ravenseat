@@ -334,9 +334,9 @@ function setSetting() {
     return;
   }
 
-  const p = SV().parseValue(row, raw);
-  if ('error' in p) die(p.error);
   const now = SV().valueOf(row, { config: CONFIG, queue: {} });
+  const p = SV().parseValue(row, raw, { now });
+  if ('error' in p) die(p.error);
   // PUSH-AUTO-SETUP-1: push.mode towards automatic needs the owner's line on this very call (never one a parent call left
   // in the environment). It confirms the weakening too, so the owner is asked once.
   const said = row.key === 'push.mode' ? require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said : null;

@@ -225,7 +225,7 @@ function parseClassValue(row, route, s) {
   return MR.MODEL_PATTERN.test(s) ? { value: s } : { error: `${row.key} takes ${classModelValues()}.` };
 }
 
-/** The two lists `settings set` takes (ADV-REVIEW-2, ADV-TRIGGERS-1). Every other list is edited in its file. */
+/** The three lists `settings set` takes (ADV-REVIEW-2, ADV-TRIGGERS-1, FLOW-FIX-1). Every other list is edited in its file. */
 const REVIEW_STARTS_KEY = 'adversarialReview.starts';
 const reviewStartValues = () => `any of ${require('./advReview.js').STARTS.join(', ')}, with a comma between them, or none`;
 
@@ -248,6 +248,27 @@ function parseReviewAgents(s) {
   return ok ? { value: names } : { error: `${REVIEW_AGENTS_KEY} takes ${reviewAgentValues()}.` };
 }
 
+const ALLOW_BRANCHES_KEY = 'push.allowBranches';
+/** The branches `ravenseat pr` pushes (lib/ghOutbound.js batchBranch): the one pattern a command may add to the list. */
+const BATCH_BRANCHES = 'ravenseat/batch-*';
+const ALLOW_BRANCHES_VALUES = `only ${BATCH_BRANCHES}, which is added to the list; write any other branch, or take one out, by hand in queue.config.json ("push": { "allowBranches": ["feat/*"] })`;
+
+/**
+ * Parses it (FLOW-FIX-1): the value is the batch pattern alone, and the result is the list now with it added, so no
+ * command can let another branch out or drop an entry. Every branch more is one the push guard no longer asks about,
+ * so that is the owner's own edit in the file. Without a readable list now (`now` not given counts too) it is refused.
+ */
+function parseAllowBranches(s, now) {
+  if (s !== BATCH_BRANCHES) return { error: `${ALLOW_BRANCHES_KEY} takes ${ALLOW_BRANCHES_VALUES}.` };
+  const list = now === null ? [] : now;
+  if (!Array.isArray(list) || !list.every((n) => typeof n === 'string' && n.trim()))
+    return { error: `${ALLOW_BRANCHES_KEY} is not a list of branch names now: correct it by hand in queue.config.json and add ${BATCH_BRANCHES}.` };
+  return { value: list.includes(s) ? list : [...list, s] };
+}
+
+/** The lists `settings set` takes, so `settings <key>` shows that command. */
+const SETTABLE_LISTS = Object.freeze([REVIEW_AGENTS_KEY, REVIEW_STARTS_KEY, ALLOW_BRANCHES_KEY]);
+
 /**
  * The value as parseValue takes it (CMD-HINTS-1): a choice row whose choices are true and false (baseGate.enabled:
  * auto, on, off) also takes true, yes, false and no, as an on/off row does. `settings set baseGate.enabled false` was a
@@ -263,16 +284,18 @@ function choiceAlias(row, raw) {
 }
 
 /**
- * Parses a value for a row. `limits` (the limits now) lets the limit rule check maxDPlus against maxConcurrent.
+ * Parses a value for a row. `limits` (the limits now) lets the limit rule check maxDPlus against maxConcurrent. `now` is
+ * the row's value now, which push.allowBranches adds to; no other row reads it.
  * @returns {{ value: unknown } | { error: string }}
  */
-function parseValue(row, raw, { limits } = {}) {
+function parseValue(row, raw, { limits, now } = {}) {
   if (!row) return { error: 'unknown setting' };
   const s = String(raw ?? '').trim();
   if (row.edit === 'read') return { error: `${row.key} is read only here (it is set where the project is set up).` };
   if (row.key === 'helpers') return { error: 'helpers: switch one with `ravenseat helpers on|off <agent>`.' };
   if (row.key === REVIEW_AGENTS_KEY) return parseReviewAgents(s);
   if (row.key === REVIEW_STARTS_KEY) return parseReviewStarts(s);
+  if (row.key === ALLOW_BRANCHES_KEY) return parseAllowBranches(s, now);
   if (row.edit === 'file' || row.type === 'list' || row.type === 'object')
     return { error: `${row.key} is a ${row.type}: edit it in ${row.store === 'queue' ? 'queue.json' : 'queue.config.json'}.` };
   if (row.key.startsWith('limits.')) {
@@ -668,6 +691,7 @@ function valuesText(row) {
   if (row.type === 'number') return `a number${none}.`;
   if (row.key === REVIEW_AGENTS_KEY) return `${reviewAgentValues()}.`;
   if (row.key === REVIEW_STARTS_KEY) return `${reviewStartValues()}.`;
+  if (row.key === ALLOW_BRANCHES_KEY) return `${ALLOW_BRANCHES_VALUES}.`;
   if (row.type === 'list') return 'a list, written in the file.';
   if (row.type === 'object') return 'an object, written in the file.';
   return 'text.';
@@ -740,7 +764,7 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
       `  Internal: not listed by ${cli} settings, the board or settings advise; a value in queue.config.json still applies ` +
         `(${cli} settings prune removes it).`,
     );
-  if ((row.edit === 'set' && row.key !== 'helpers') || [REVIEW_AGENTS_KEY, REVIEW_STARTS_KEY].includes(row.key)) {
+  if ((row.edit === 'set' && row.key !== 'helpers') || SETTABLE_LISTS.includes(row.key)) {
     const options = optionsOf(row);
     out.push(`  Change it: ${cli} settings set ${row.key} ${options ? `<${options.join('|')}>` : '<value>'}`);
   } else if (row.edit === 'read') out.push(`  Change it: read only here (it is set where the project is set up).`);

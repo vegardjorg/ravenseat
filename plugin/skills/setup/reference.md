@@ -34,7 +34,8 @@ Name the checks the dry run found (`gates.quick`/`gates.full`), then ASK ONE sho
 - **Full mode:** the recommended files, then the full-mode questions (details "2.").
 No answer: write nothing, stop. Details "1. Write".
 
-In the same message, ask the dry run's `PUSH:` block (how merged work is pushed) as it stands. No answer: `owner`, write
+In the same message, ask the dry run's `PUSH:` block (should finished work go to the remote by itself) as it stands.
+Every Git question: what happens in plain words first, the technical name on the next line. No answer: `owner`, write
 nothing. Another choice: run the command it prints after step 2, with the user's own line. Details "How you push".
 
 ## 2. Write the project files

@@ -113,7 +113,8 @@ const ROWS = Object.freeze([
   // Off by default: it posts on GitHub. One PR per batch, never one per track.
   row('push.pr', 'push', 'choice', 'Draft PR per batch',
     'draft: `ravenseat pr` opens one draft pull request per batch from ravenseat/batch-<date>, after a preview and your ' +
-    'yes. The branch must be in push.allowBranches. off: the command refuses.', {
+    'yes, and push-check points to it. The branch must be in push.allowBranches. off: push-check does not mention it; ' +
+    'the command still works when you ask for it.', {
       ...BASIC,
       choices: ['off', 'draft'],
       choiceLabels: { off: 'Off: no pull request', draft: 'A draft pull request per batch' },

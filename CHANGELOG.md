@@ -58,6 +58,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A choice for the adversarial review on the Routing tab, in Settings or with `ravenseat route` now also replaces a client set by hand in `clientRoutes.adversarial`, and the tab has a check box for each of the review's other starts.
 - A LOW review finding no longer stops a fix round to ask you, whatever its kind; a MEDIUM or HIGH about architecture or a guard's rules still asks.
 - With Antigravity as orchestrator, the automatic push after a merge runs to its end inside the merge command, and a review by another client is started with a printed command, so neither is cut off when a command ends.
+- The team preset now allows the branch `ravenseat pr` pushes, setup suggests a push mode from your typical push instead of the average, and its Git questions start in plain words.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

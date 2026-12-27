@@ -1354,8 +1354,11 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   `ravenseat issues report` (a preview) and then `--post`, which comments on or closes the linked issues. With
   `push.pr: "draft"`, the batch can go out as one draft pull request instead: `ravenseat pr` moves
   `ravenseat/batch-<date>` to the base tip and prints its push (the branch must be in `push.allowBranches`, so the push
-  guard judges it), then `ravenseat pr --post` opens the PR. Ravenseat never runs `git push` itself, every `--post`
-  asks first, and a failed post never fails the push. The details: [GitHub issues](queue.md#github-issues).
+  guard judges it), then `ravenseat pr --post` opens the PR. With `push.pr` off, push-check does not mention that route,
+  and the command still works on request. None of these commands runs `git push`: they print it. Ravenseat's own code
+  pushes the base in one case only, `push.mode: "per-merge"`, in the background after a green merge; in `owner` and
+  `threshold` the orchestrator runs the push. Every `--post` asks first, and a failed post never fails the push. The
+  details: [GitHub issues](queue.md#github-issues).
 - **A release (the order, FR-49).** Fixes and the version bump first, each with its targeted tests, then one
   `ravenseat gates --full` on the release tip, never a full run before the bump and another after it.
 
@@ -1365,7 +1368,7 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
 | `push.minTasks` | `10` | Merged tasks for `READY`; below it the guard asks in mode `threshold`. `0` = no lower limit |
 | `push.ciWatch` | `"off"` | `"github"`: the optional CI watch after a batch push (`ravenseat push-check --watch-ci <sha>`, needs `gh`) |
 | `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `60`, `90` | The CI watch's poll interval and its cap (exit 10 after it) |
-| `push.pr` | `"off"` | `"draft"`: `ravenseat pr` opens one draft pull request per batch from `ravenseat/batch-<date>` |
+| `push.pr` | `"off"` | `"draft"`: push-check points to `ravenseat pr`, one draft pull request per batch from `ravenseat/batch-<date>`. `"off"`: no hint; the command still works on request |
 
 **The CI watch (optional).** The local gates are the rule (a push needs a green `ravenseat gates --full` on the tip), but CI
 can still go red on what a batch push sent. `push.ciWatch: "github"` (default `"off"`, needs the `gh` CLI) turns on

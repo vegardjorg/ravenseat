@@ -274,7 +274,7 @@ One comment on a linked issue, from start to finish:
   that commit, "Posted by Ravenseat"); with `close`, the same comment and then a close. Run it, read it, then
   `--post`. A failure to post is one line and never touches the push, which already happened. Each issue is posted
   once per merge commit (`issue-reports.json` in the data folder).
-- **`pr` (GH-4, `push.pr`: `off`).** With `draft`, it moves the branch `ravenseat/batch-<date>` to the base branch's
+- **`pr` (GH-4, `push.pr`: `off`).** With `draft`, push-check points to it; the command works on request either way. It moves the branch `ravenseat/batch-<date>` to the base branch's
   tip (forward only), and prints the push command. That push goes through the push guard like any other, so
   `"ravenseat/batch-*"` must be in `push.allowBranches`. Once the branch is on the remote, `pr --post` opens one draft
   pull request for the whole batch: the tasks, the checks, the base health, any recorded caveats. Never one per track,

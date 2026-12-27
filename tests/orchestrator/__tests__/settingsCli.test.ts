@@ -679,6 +679,20 @@ describe('push.mode from an unknown value in the file (PUSH-AUTO-SETUP-1)', () =
   });
 });
 
+describe('settings set push.allowBranches (FLOW-FIX-1)', () => {
+  it('adds only the batch branch to the list; a wider pattern is refused with the way to do it by hand, nothing written', async () => {
+    fs.writeFileSync(configFile(), '{\n  "push": { "allowBranches": ["feat/*"] }\n}\n');
+    const before = fs.readFileSync(configFile(), 'utf8');
+    const no = await ravenseat(['settings', 'set', 'push.allowBranches', '*a*']);
+    expect(no.code).toBe(1);
+    expect(no.err + no.out).toContain('by hand in queue.config.json');
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(before);
+    const yes = await ravenseat(['settings', 'set', 'push.allowBranches', 'ravenseat/batch-*']);
+    expect(yes.code, yes.err).toBe(0);
+    expect(JSON.parse(fs.readFileSync(configFile(), 'utf8')).push.allowBranches).toEqual(['feat/*', 'ravenseat/batch-*']);
+  });
+});
+
 describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () => {
   it('suggests from the reflog git push writes, refuses with no owner line, and writes the mode and the CI watch with it', async () => {
     const work = path.join(root, 'work');
@@ -710,6 +724,15 @@ describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () =
     const yes = await setup('per-merge', '--by', 'owner', '--owner-said', 'push after each merge');
     expect(yes.code, yes.out).toBe(0);
     expect(push()).toEqual({ mode: 'per-merge', ciWatch: 'github' });
+  });
+
+  it('setup --preset team writes the batch branch beside the branches the file already allows (FLOW-FIX-1)', () => {
+    const work = path.join(root, 'work');
+    copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'queue.config.json': '{\n  "push": { "allowBranches": ["feat/*", "a b,c"] }\n}\n' } });
+    for (const k of Object.keys(env)) if (/^(QUEUE|RAVENSEAT)_/.test(k)) delete env[k];
+    const r = spawnSync(process.execPath, [path.join(path.dirname(QUEUE), 'ravenseat.mjs'), 'setup', '--preset', 'team'], { cwd: work, env, encoding: 'utf8', windowsHide: true });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(work, 'queue.config.json'), 'utf8')).push).toEqual({ allowBranches: ['feat/*', 'a b,c', 'ravenseat/batch-*'], ciWatch: 'github', pr: 'draft' });
   });
 
   it('a plain setup asks on the first write and on a dry run, not on a later run', () => {

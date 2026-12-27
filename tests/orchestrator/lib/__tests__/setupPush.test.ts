@@ -26,16 +26,26 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-/** A git stand-in: `pushes` pushes and `fetches` fetches in the reflog, `commits` on the base between the first and the last push. */
-const gitOf = (pushes: number, commits: number, fetches = 0) => (args: string[]) =>
-  args[0] === 'reflog'
-    ? [
-        ...Array.from({ length: pushes }, (_, i) => `${String(i + 1).padStart(40, 'a')}\tupdate by push`),
-        ...Array.from({ length: fetches }, (_, i) => `${String(i + 1).padStart(40, 'b')}\tfetch origin: fast-forward`),
-      ].join('\n')
-    : args[0] === 'rev-list'
-      ? String(commits)
-      : null;
+/** A tip in the stand-in's reflog: number 1 is the newest push. */
+const tipOf = (i: number) => String(i + 1).padStart(40, 'a');
+
+/**
+ * A git stand-in: one push more than `sizes`, newest first, where sizes[i] is the first-parent commits push i sent on top
+ * of the push before it; `fetches` fetches in the reflog. `broken` is the one range git fails on.
+ */
+const gitOf = (sizes: number[], { fetches = 0, broken = -1 } = {}) => (args: string[]) => {
+  if (args[0] === 'reflog')
+    return [
+      ...Array.from({ length: sizes.length + 1 }, (_, i) => `${tipOf(i)}\tupdate by push`),
+      ...Array.from({ length: fetches }, (_, i) => `${String(i + 1).padStart(40, 'b')}\tfetch origin: fast-forward`),
+    ].join('\n');
+  const range = args.find((x) => x.includes('..'));
+  if (args[0] !== 'rev-list' || !range) return null;
+  const [from, to] = range.split('..').map((sha) => Number(sha.replace(/^a+/, '')) - 1);
+  if (broken >= to && broken < from) return null;
+  return String(sizes.slice(to, from).reduce((a, b) => a + b, 0));
+};
+const suggest = (sizes: number[], o = {}) => SP.suggestPush(SP.pushHistory({ git: gitOf(sizes, o) }));
 
 /** A project folder with a config, and with a queue when `queue` is set. */
 const project = (push: object | null, { queue = false, workflow = false } = {}) => {
@@ -51,23 +61,44 @@ const project = (push: object | null, { queue = false, workflow = false } = {}) 
 };
 
 describe('the suggestion from the reflog', () => {
-  it('one or two commits per push suggests per-merge, more suggests owner, each with the numbers', () => {
-    expect(SP.suggestPush(SP.pushHistory({ git: gitOf(11, 14) }))).toMatchObject({ mode: 'per-merge', why: expect.stringContaining('1.4') });
-    expect(SP.suggestPush(SP.pushHistory({ git: gitOf(11, 20) }))?.mode).toBe('per-merge');
-    expect(SP.suggestPush(SP.pushHistory({ git: gitOf(11, 21) }))?.mode).toBe('owner');
-    expect(SP.suggestPush(SP.pushHistory({ git: gitOf(5, 80) }))?.mode).toBe('owner');
+  it('a median of at most two commits per push suggests per-merge, more suggests owner, each with the numbers', () => {
+    expect(suggest([1, 1, 2, 1, 3])).toMatchObject({ mode: 'per-merge', why: 'the last 6 pushes from this clone typically sent 1 commit each (the median)' });
+    expect(suggest([2, 2, 2])?.mode).toBe('per-merge');
+    expect(suggest([1, 3])?.mode).toBe('per-merge');
+    expect(suggest([2, 3])).toMatchObject({ mode: 'owner', why: expect.stringContaining('2.5 commits each') });
+    expect(suggest([20, 18, 22, 20])?.mode).toBe('owner');
   });
 
-  it('no reflog, no remote, only fetches, too few pushes or an unreadable count: no suggestion', () => {
-    for (const git of [() => null, () => '', gitOf(0, 9, 6), gitOf(2, 1), gitOf(5, 0), (a: string[]) => (a[0] === 'reflog' ? gitOf(5, 5)(a) : null)])
-      expect(SP.suggestPush(SP.pushHistory({ git }))).toBeNull();
+  it('one very large push among many small ones is an exception: the habit decides, and the reason names it', () => {
+    expect(suggest([1, 2, 1, 1, 300, 1, 2, 1, 1, 2])).toMatchObject({ mode: 'per-merge', why: expect.stringContaining('one push of 300 is left out as an exception') });
+  });
+
+  it('two or more very large pushes among small ones suggest owner, and the reason says so', () => {
+    expect(suggest([1, 2, 1, 40, 1, 1, 300, 1, 2])).toMatchObject({ mode: 'owner', why: expect.stringContaining('but 2 of them sent more than 20') });
+    expect(suggest([1, 2, 1, 20, 1, 1, 20, 1, 2])?.mode).toBe('per-merge');
+  });
+
+  it('reads the newest pushes only, so a long reflog costs a bounded number of git calls', () => {
+    const calls: string[][] = [];
+    const git = gitOf(Array.from({ length: 150 }, (_, i) => (i < 60 ? 1 : 50)));
+    const history = SP.pushHistory({ git: (a: string[]) => (calls.push(a), git(a)) });
+    expect(SP.suggestPush(history)?.mode).toBe('per-merge');
+    expect(calls.length).toBeLessThanOrEqual(31);
+  });
+
+  it('no reflog, no remote, too few pushes, nothing sent or a git failure on one interval: no suggestion', () => {
+    for (const git of [() => null, () => '', () => `${tipOf(0)}\tfetch origin: fast-forward`, gitOf([1], { fetches: 6 }), gitOf([0, 0, 0, 0])]) expect(SP.suggestPush(SP.pushHistory({ git }))).toBeNull();
+    expect(suggest([1, 1, 1, 1], { broken: 2 })).toBeNull();
   });
 });
 
 describe('setup shows the question', () => {
   it('a new project with pushes in the reflog: three choices, the suggestion, the default and the command', () => {
-    const text = pushQuestionFor(project({ mode: 'owner' }), { git: gitOf(11, 12) }).join('\n');
-    expect(text).toMatch(/^PUSH: ask the owner once/);
+    const lines = pushQuestionFor(project({ mode: 'owner' }), { git: gitOf([1, 1, 2, 1]) });
+    const text = lines.join('\n');
+    expect(lines[0]).toBe('PUSH: ask the owner once: should finished work go to your remote (origin) by itself?');
+    // Plain words first, the technical name on the line under it.
+    expect(lines[lines.findIndex((l: string) => l.includes('3. Automatically after each merge')) + 1]).toContain('push.mode per-merge: main to origin/main after every merge');
     for (const part of ['1. Only when I say push', '2. Automatically when a batch is ready', '3. Automatically after each merge', 'Suggested: 3', 'No answer: 1'])
       expect(text).toContain(part);
     expect(text).toContain('setup --push <owner|threshold|per-merge> --by owner --owner-said');
@@ -94,7 +125,7 @@ describe('setup shows the question', () => {
   it('an existing project keeps its mode: no question with a queue or a chosen mode, and nothing is written', () => {
     for (const dir of [project({ mode: 'owner' }, { queue: true }), project({ mode: 'threshold' }), project({ mode: 'per-merge' }, { queue: true })]) {
       const before = fs.readFileSync(path.join(dir, 'queue.config.json'), 'utf8');
-      expect(pushQuestionFor(dir, { git: gitOf(11, 12) })).toEqual([]);
+      expect(pushQuestionFor(dir, { git: gitOf([1, 1, 2, 1]) })).toEqual([]);
       expect(fs.readFileSync(path.join(dir, 'queue.config.json'), 'utf8')).toBe(before);
     }
   });
