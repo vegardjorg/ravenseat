@@ -23,7 +23,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
 import { batchProject, tempRepo } from './helpers/batchProject';
 import { seedQueue } from './helpers/seedQueue';
 
@@ -714,7 +714,7 @@ describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () =>
   // Fix round 1: the batch the pulse would start plans first, so its command is the plan, also when the plan says SOLO.
   it('the AUTO BATCH line names the plan; run as printed on a set that is slower as a batch it says SOLO and the merges one by one', async () => {
     const at = tempRepo('queue-wait-solo-', temporary);
-    at.g(['init', '-q', '-b', 'develop']);
+    copyRepo(at.repo, { branch: 'develop' });
     // The full gate is measured far slower than two gates on part of the tests, so a batch does not pay.
     const rows = [
       { time: '2026-12-16T20:51:15.380Z', via: 'test-phases', phase: 'main', mode: 'full', picked: 705, run_s: 3013.8, exit: 0 },
