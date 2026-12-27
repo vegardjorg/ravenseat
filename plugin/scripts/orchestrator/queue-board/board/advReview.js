@@ -16,7 +16,7 @@ const ADV_TITLE = 'Adversarial review';
 const ADV_AGENTS = {
   claude: { name: 'Claude', builtIn: true, where: 'The code stays with the provider of your session.' },
   codex: { name: 'Codex', where: 'The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine, .env files and privatePaths too. Where that sandbox does not start, Codex runs without it and is told to change nothing.' },
-  antigravity: { name: 'Antigravity', where: 'The code is sent to Google.' },
+  antigravity: { name: 'Antigravity', where: 'The code is sent to Google. It runs with full access to this machine, .env files and privatePaths too, and is told to change nothing.' },
 };
 const ADV_ORDER = Object.keys(ADV_AGENTS);
 const ADV_NOT_KNOWN = '- means not known: these findings are not in the finding log.';

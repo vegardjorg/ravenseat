@@ -314,9 +314,6 @@ const READINESS = Object.freeze({
   writingWorkerVerified: true, // SELF-LIVE-AGY: builders Ravenseat started delivered and were merged
 });
 
-/** ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here. There is no reviewRun yet, so it may not. */
-const reviewReady = () => ({ ok: false, reason: 'antigravity is not tried in a real session yet' });
-
 /** The program: `agy` on PATH, else the file in the folder its installer puts it in (lib/clientPresence.js), else `agy`. */
 function programPath(o) {
   const p = require('../../clientPresence.js').presence('antigravity', o); // loaded here: that file reads ./facts.js
@@ -391,6 +388,49 @@ const helper = Object.freeze({
     return { args: cliArgs({ folders: [path.dirname(p.prompt_file)], model: p.model, message }), input: '' };
   },
 });
+
+/**
+ * AGY-XREVIEW-RUN-1 (lib/advReview.js): the adversarial review by agy, in the package folder: the access of `helper`, told to change
+ * nothing. `reviewNote`: what `xreview now` says when it starts this agent. `reviewModel`: as for Codex (../codex/index.js). agy
+ * writes no answer file: its events are kept from stdout, and reviewAnswer reads the answer from them.
+ */
+const reviewReady = () => ({ ok: true, reason: null });
+const reviewNote = 'the code is sent to Google. It runs with full access and is told to change nothing, but nothing stops it from writing, and it can also read other files on this machine, .env files and privatePaths too.';
+const reviewRun = ({ prompt, model }) => ({
+  command: programPath(),
+  script: PROGRAM.script,
+  envPass: [...PROGRAM.envPass],
+  args: cliArgs({ folders: [], model, message: `${prompt}\n\n${helper.note}` }),
+});
+
+/**
+ * The answer in the events of such a run: { text, failure, error }. `failure` is null only for a clean result with a message of its
+ * own: a word of events.js readEvent, or `no-result` for a stream without a result that can be read. `error`: agy's own words.
+ */
+function reviewAnswer(output) {
+  const run = {};
+  let error = null;
+  let told = null;
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    let event;
+    try {
+      event = cliEvents.parse(line);
+    } catch {
+      continue; // error-ignored: no event; when it was the result, no result is found and the run has failed
+    }
+    const e = cliEvents.readEvent(event, run);
+    error = e.error ?? error;
+    if (!e.finished) {
+      told = e.log.failure ?? told; // an error event: no end by itself, but the reason when no result comes
+      continue;
+    }
+    // Without a message in the result readEvent gives that of the last step, which is no answer.
+    const own = [event.result, event.response, event.text].some((x) => typeof x === 'string' && x.trim());
+    const failure = e.failure ?? (own ? null : 'no-final-message');
+    return { text: failure ? '' : e.text, failure, error };
+  }
+  return { text: '', failure: told ?? 'no-result', error };
+}
 
 /**
  * The adapter for one execution form.
@@ -531,6 +571,11 @@ function forExecution(execution) {
     readOutput,
     quota: (o) => require('./quota.js').read(o),
     reviewReady,
+    reviewNote,
+    reviewModel: cliModel,
+    reviewRun,
+    reviewAnswer,
+    signIn: `${facts.CLI_FLAGS.bin} login`,
   };
 
   if (execution === 'native') {

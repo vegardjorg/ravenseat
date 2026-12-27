@@ -43,7 +43,7 @@
 // reads this tick's lines (it then claims no start line), next: false to start nothing in this tick, root (the
 // project folder, for the private check of a plan or report), forStore (lib/storeText.js when left out), clients
 // (lib/clients/index.js when left out), resolve(bin, script) (findProgram; left out, begin does not ask if a program is
-// installed) }; for runAgent also exec(command, args, o), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
+// installed) }; for runAgent also exec(command, args, o) (o.outFile: the file that gets all of its stdout), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
 //
 // Used by: cli/advReview.mjs, push-check.mjs, cli/plans.mjs, cli/merge/receive.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
@@ -795,6 +795,8 @@ function failed(d, s, id, tip, text) {
   if (run?.what) return { ...s, running: null, sent: sentWith(s, run), notice: withNotice(s, `XREVIEW ${id} (${titleOf(run.what)}): ${text} Nothing waits for it.`) };
   return {
     ...s,
+    // The first review by hand, before any count: the count starts where it did, not at the tip, or its commits read as reviewed.
+    ...(run && !s.last ? { base: d.base, last: run.from } : {}),
     running: null,
     failed: { id, tip, at: iso(d.now()) },
     // With the count off no next try comes by itself.
@@ -1262,13 +1264,28 @@ const NO_QUOTA = /usage limit|quota (?:exceeded|reached)|exceeded your (?:curren
 const unsent = (r) => !r.timedOut && (SIGNED_OUT.test(r.tail ?? '') || NO_QUOTA.test(r.tail ?? ''));
 
 /** Why a run gave no answer, in plain words. What the program said is quoted: it is data. */
-function runReason(name, r) {
+function runReason(name, r, signIn = `${name} login`) {
   if (r.timedOut) return `no answer within ${ANSWER_MIN} minutes`;
-  if (SIGNED_OUT.test(r.tail ?? '')) return `${name} is not signed in; sign in with ${name} login`;
+  if (SIGNED_OUT.test(r.tail ?? '')) return `${name} is not signed in; sign in with ${signIn}`;
   if (NO_QUOTA.test(r.tail ?? '')) return `${name} is out of quota`;
   const last = String(r.tail ?? '').trim().split(/\r?\n/).pop();
-  const said = last ? `, last output ${JSON.stringify(require('./storeText.js').storeText(last, { maxChars: 160 }))}` : '';
-  return `it ended with exit code ${r.code ?? 'none'}${said}`;
+  return `it ended with exit code ${r.code ?? 'none'}${last ? `, last output ${quoted(last)}` : ''}`;
+}
+const quoted = (said) => JSON.stringify(require('./storeText.js').storeText(said, { maxChars: 160 }));
+
+/**
+ * The result of a run with no answer to use. `read`: what the adapter's reviewAnswer made of its output, for a client that gives its
+ * answer as events; its `failure` says more than the exit code, which is 0 for some failures.
+ */
+function noAnswer(name, r, { failure = null, error = null } = {}, signIn) {
+  const missing = (reason, more = {}) => ({ state: 'missing', ...more, reason });
+  if (!r.timedOut) {
+    if (failure === 'not-signed-in') return missing(`${name} is not signed in; sign in with ${signIn}`, { unsent: true });
+    if (failure === 'quota') return missing(`${name} is out of quota`, { unsent: true });
+    const why = { ...require('./clientRunner.js').FAILURES, error: 'the client reported an error', ...(r.code === 0 && !unsent(r) ? { 'no-result': 'its output has no result that can be read' } : {}) }[failure];
+    if (why) return missing(`${why}${error ? `, it said ${quoted(error)}` : ''}`);
+  }
+  return missing(runReason(name, r, signIn), unsent(r) ? { unsent: true } : {});
 }
 
 /**
@@ -1340,9 +1357,12 @@ async function runAgent(d, id, name) {
     }
     if (!program) result = { state: 'missing', unsent: true, reason: `${name} is not installed (no ${cmd.command} to start on PATH)` };
     else {
-      const r = await d.exec(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN, envPass: cmd.envPass ?? [] });
+      // A client that writes no answer file gives its events on stdout: all of them are kept there, and its adapter reads them.
+      const events = Boolean(adapter.reviewAnswer);
+      const r = await d.exec(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN, envPass: cmd.envPass ?? [], ...(events ? { outFile: report } : {}) });
       const text = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : '';
-      result = r.code === 0 && !r.timedOut ? saveAnswer(d, id, name, text) : { state: 'missing', ...(unsent(r) ? { unsent: true } : {}), reason: runReason(name, r) };
+      const read = events ? adapter.reviewAnswer(text) : { text };
+      result = r.code === 0 && !r.timedOut && !read.failure ? saveAnswer(d, id, name, read.text) : noAnswer(name, r, read, adapter.signIn);
     }
   } catch (e) {
     result = { state: 'missing', reason: `its run failed: ${String(e?.message ?? e).slice(0, 160)}` };
