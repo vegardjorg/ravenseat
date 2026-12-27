@@ -20,25 +20,28 @@ const CL = require('./lib/clients/index.js');
 
 const USAGE = `${CLI} route | ${CLI} route <kind> <client|${RT.STANDARD}> [model] | ${CLI} route reset`;
 
-function show(host, refusals) {
+function show(host, refusals, out) {
   const cfg = KK.config({ fresh: true });
   const rows = RT.rowsOf({ cfg, host });
   console.log('Who does what:');
   for (const row of rows) {
-    for (const line of RT.rowLines(row, refusals, host)) console.log(`  ${line}`);
+    for (const line of RT.rowLines(row, refusals, host, out))console.log(`  ${line}`);
   }
-  for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} runs on ${o.who ?? `${RT.nameOf(host)} (the setting is wrong)`}${o.model ? `, model ${o.model}` : ''}.`);
+  for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${RT.nameOf(host)} (the setting is wrong)`}${o.model ? `, model ${o.model}` : ''}.`);
   const no = Object.entries(refusals.review).map(([id, why]) => `${RT.nameOf(id)} (${why})`);
   if (no.length) console.log(`Cannot be chosen for a review now: ${no.join('; ')}.`);
-  console.log(`Change one: ${CLI} route <kind> <client> [model]. Set all back: ${CLI} route reset.`);
+  for (const note of RT.notesOf()) console.log(note);
+  console.log(`Change one:${CLI} route <kind> <client> [model]. Set all back: ${CLI} route reset.`);
 }
 
 export async function cmdRoute() {
   const [, kind, client, model, extra] = a;
   if (extra !== undefined || [kind, client, model].some((x) => x?.startsWith('--')) || (kind && kind !== 'reset' && !client) || (kind === 'reset' && client)) die(`Use: ${USAGE}`);
   const host = CL.currentHost();
-  const refusals = kind === 'reset' ? {} : RT.refusalsOf(await RT.clientLooks({ host }), { host });
-  if (!kind) return show(host, refusals);
+  const looks = kind === 'reset' ? {} : await RT.clientLooks({ host });
+  const refusals = kind === 'reset' ? {} : RT.refusalsOf(looks, { host });
+  const out = RT.outOf(looks);
+  if (!kind) return show(host, refusals, out);
 
   const track = trackBranchHere();
   if (track) die(`${CLI} route cannot change anything from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
@@ -67,6 +70,8 @@ export async function cmdRoute() {
   const saved = changed ? `(${configSavedLine(file)})` : '(nothing changed)';
   if (kind === 'reset') return console.log(`Every row is back to its standard ${saved}.`);
   const row = RT.rowsOf({ cfg: KK.config({ fresh: true }), host }).find((r) => r.kind === kind);
-  const [line, ...more] = RT.rowLines(row, refusals, host);
-  console.log([`${line} ${saved}`, ...more].join('\n'));
+  const [line, ...more] = RT.rowLines(row, refusals, host, out);
+  // A row that names a reviewer's client says again what that client can read.
+  const notes = row.takesClient ? RT.notesOf(row.clients) : [];
+  console.log([`${line} ${saved}`, ...more, ...notes.map((n) => `  ${n}`)].join('\n'));
 }

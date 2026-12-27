@@ -30,14 +30,17 @@ describe('the rows', () => {
     expect(rows().adversarial.standard).toBe('Standard (Claude)');
   });
 
-  it('M1: a row with Codex carries the note of its adapter, in the rows and in the printed lines; a row without it has none', () => {
-    const now = rows({ clientRoutes: { review: 'codex' }, adversarialReview: { agents: ['claude', 'codex'] } });
-    const { reviewNote } = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor('codex');
-    expect(reviewNote).toMatch(/\.env files and privatePaths/);
-    for (const kind of ['review', 'security', 'adversarial']) expect(now[kind].notes, kind).toEqual([`When Codex does it, ${reviewNote}`]);
-    for (const kind of ['build', 'plan', 'findings']) expect(now[kind].notes, kind).toEqual([]);
-    expect(RT.rowLines(now.review, refusals(), host)).toEqual(['Review (review): Codex, its usual model. Code goes to OpenAI.', `  When Codex does it, ${reviewNote}`]);
-    expect(RT.rowLines(now.plan, refusals(), host)).toHaveLength(1);
+  it('the note on what a Codex reviewer can read is there once, in plain words, before Codex is chosen', () => {
+    const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
+    expect(CL.clientFor('codex').reviewNote).toMatch(/other files on this machine, \.env files and privatePaths/); // what the plain words must cover
+    const all = RT.notesOf();
+    expect(all).toHaveLength(1);
+    for (const part of ['A Codex reviewer', 'other files on this machine', '.env', 'private', 'OpenAI']) expect(all[0]).toContain(part);
+    expect(all[0]).not.toMatch(/sandbox|privatePaths/);
+    expect(RT.notesOf(['claude'])).toEqual([]);
+    // A client with a note and no plain words here still shows its own.
+    expect(RT.notesOf(['x'], { clientFor: () => ({ reviewNote: 'it reads all.' }) })).toEqual(['When x reviews, it reads all.']);
+    expect(RT.rowLines(rows({ clientRoutes: { review: 'codex' } }).review, refusals(), host)).toEqual(['Review (review): Codex, its usual model. Code goes to OpenAI.']);
   });
 
   it('a choice shows its client, its model and the company that gets the code', () => {
@@ -50,8 +53,10 @@ describe('the rows', () => {
     expect(now.security).toMatchObject({ who: 'Codex', set: null, standard: 'Same as Review (Codex)' });
   });
 
-  it('build with a different model per class says each one', () => {
-    expect(rows({ models: { byClass: { K: 'sonnet', D: 'opus' } } }).build).toMatchObject({ model: null, mixed: 'K: sonnet, D: opus, D+: its usual model' });
+  it('build with a different model per task type names each type in words', () => {
+    const { build } = rows({ models: { byClass: { K: 'sonnet', D: 'opus' } } });
+    expect(build).toMatchObject({ model: null, mixed: 'Small task: sonnet, Normal task: opus, Critical task: its usual model' });
+    expect(RT.rowLines(build, refusals(), host)[0]).toBe('Build (build): Claude (Small task: sonnet, Normal task: opus, Critical task: its usual model). Code goes to Anthropic.');
   });
 
   it('a wrong name in the file is said, and the leader does the work', () => {
@@ -107,15 +112,33 @@ describe('a change', () => {
 
   it('a row whose client cannot run now says who does it meanwhile', () => {
     const { review, adversarial } = rows({ clientRoutes: { review: 'codex' }, adversarialReview: { agents: ['codex'] } });
-    const no = refusals({ ...READY, codex: { why: 'it is not signed in' } });
-    expect(RT.waitingWhy(review, no, host)).toBe('Codex cannot do this now: it is not signed in. Claude does it until then.');
-    expect(RT.waitingWhy(adversarial, no, host)).toBe('Codex cannot do this now: it is not signed in.');
-    expect(RT.waitingWhy(review, refusals(), host)).toBeNull();
+    const looks = { ...READY, codex: { why: 'it is not signed in', out: true } };
+    const no = refusals(looks);
+    const out = RT.outOf(looks);
+    expect(out).toEqual(['codex']);
+    expect(RT.waitingWhy(review, no, host, out)).toBe('Codex cannot do this now: it is not signed in. Claude does it until then.');
+    expect(RT.waitingWhy(adversarial, no, host, out)).toBe('Codex cannot do this now: it is not signed in.');
+    expect(RT.waitingWhy(review, refusals(), host, [])).toBeNull();
     // The code goes where the work is done now, not where the setting points.
-    expect(RT.rowLines(review, no, host)[0]).toBe('Review (review): Codex, its usual model. Code goes to Anthropic: Claude does it now.');
-    expect(RT.rowLines(adversarial, no, host)[0]).toBe('Adversarial review (adversarial): Codex. Code goes to no company: nobody does it now.');
+    expect(RT.rowLines(review, no, host, out)[0]).toBe('Review (review): Codex, its usual model. Code goes to Anthropic: Claude does it now.');
+    expect(RT.rowLines(adversarial, no, host, out)[0]).toBe('Adversarial review (adversarial): Codex. Code goes to no company: nobody does it now.');
     const two = rows({ adversarialReview: { agents: ['claude', 'codex'] } }).adversarial;
-    expect(RT.rowLines(two, no, host)[0]).toContain('Code goes to Anthropic: Claude does it now.');
+    expect(RT.rowLines(two, no, host, out)[0]).toContain('Code goes to Anthropic: Claude does it now.');
+  });
+
+  it('M1: a client that is refused but may still run keeps its own company, and the line does not say that another one does it', () => {
+    // The runner starts Antigravity when the file names it: it asks for the program, not for reviewReady.
+    const { review } = rows({ clientRoutes: { review: 'antigravity' } });
+    const [first, wait] = RT.rowLines(review, refusals(), host, RT.outOf(READY));
+    expect(first).toBe('Review (review): Antigravity, its usual model. Code goes to Google.');
+    expect(wait).toMatch(/^ {2}Antigravity cannot be chosen now: .*not tried in a real session.* It is still set, so the code can still go to Google\.$/);
+    // Not installed: the runner cannot start it, whatever the reason in the list says.
+    const gone = { ...READY, antigravity: { why: 'it is not installed', out: true } };
+    expect(RT.rowLines(review, refusals(gone), host, RT.outOf(gone))[0]).toContain('Code goes to Anthropic: Claude does it now.');
+    // A restart is needed, or it could not be seen: the client that runs the queue may still find it.
+    const unsure = { ...READY, codex: { why: 'Ravenseat could not see if it is installed', out: false } };
+    const codex = rows({ clientRoutes: { review: 'codex' } }).review;
+    expect(RT.rowLines(codex, refusals(unsure), host, RT.outOf(unsure)).join('\n')).toMatch(/Code goes to OpenAI\.\n.*still go to OpenAI\.$/);
   });
 
   it('names the client that runs the queue and never says leader', () => {
@@ -138,6 +161,18 @@ describe('can a client be used now', () => {
     const failed = await looks({ states: async () => { throw new Error('reg'); } });
     expect(failed.codex.why).toMatch(/could not see/);
     expect(failed.claude.why).toBeNull(); // it leads, so it runs
+  });
+
+  it('M1: only a missing or signed-out client is out; a restart, a failed look and a program that is found are not', async () => {
+    const outWith = async (o: object) => RT.outOf(await looks(o)).includes('codex');
+    const gone = { states: async () => ({ codex: { state: 'missing' } }) };
+    expect(await outWith({ ...gone, find: () => null })).toBe(true);
+    expect(await outWith({ signedIn: async () => false })).toBe(true);
+    expect(await outWith(gone)).toBe(false); // the runner looks with `find`, and it would start this one
+    expect(await outWith({ states: async () => ({ codex: { state: 'restart' } }), find: () => null })).toBe(false);
+    expect(await outWith({ states: async () => { throw new Error('reg'); }, find: () => null })).toBe(false);
+    expect(await outWith({ signedIn: async () => null })).toBe(false);
+    expect(await outWith({})).toBe(false);
   });
 
   it('the client says itself if it is signed in; a key in the environment or another error is not "signed out"', async () => {

@@ -72,8 +72,10 @@ function askSignedIn(client, program, { env = process.env, runFile = require('no
 }
 
 /**
- * Per client: { name, company, why, models }. `why`: the reason it cannot be used now, or null. The client that leads is running, so
- * it is not asked. `deps` are for tests.
+ * Per client: { name, company, why, out, models }. `why`: the reason it cannot be used now, or null. `out`: it is sure not to run
+ * (not installed, not signed in), so a helper that is set to it falls back (lib/reviewerStart.js). Every other reason only
+ * keeps it from being chosen: set in the file, it may still start and get the code. The client that leads is running, so it is
+ * not asked. `deps` are for tests.
  */
 async function clientLooks({
   clients = registry(),
@@ -88,18 +90,23 @@ async function clientLooks({
   } catch {
     seen = null; // error-ignored: the reason below says that it could not be seen
   }
-  const why = async (id) => {
-    if (id === host) return null;
+  const lookAt = async (id) => {
+    if (id === host) return { why: null, out: false };
     const h = clients.clientFor(id).helper;
     const program = h ? find(h.program, { script: h.script }) : null;
     // A client without a row of its own (Claude, under another leader) is looked for on PATH.
     const state = seen === null ? 'unknown' : (seen[id]?.state ?? (program ? 'installed' : 'missing'));
-    if (state !== 'installed') return ABSENT[state] ?? 'Ravenseat could not see if it is installed';
-    return (await signedIn(id, program)) === false ? 'it is not signed in' : null;
+    // The runner starts what `find` finds, so a program that is found is not out, whatever the look above said.
+    if (state !== 'installed') return { why: ABSENT[state] ?? 'Ravenseat could not see if it is installed', out: state === 'missing' && !program };
+    const signedOut = (await signedIn(id, program)) === false;
+    return { why: signedOut ? 'it is not signed in' : null, out: signedOut };
   };
-  const rows = await Promise.all(clients.clientIds().map(async (id) => [id, { name: nameOf(id), company: companyOf(id), why: await why(id), models: modelsOf(id) }]));
+  const rows = await Promise.all(clients.clientIds().map(async (id) => [id, { name: nameOf(id), company: companyOf(id), ...(await lookAt(id)), models: modelsOf(id) }]));
   return Object.fromEntries(rows);
 }
+
+/** The clients that are sure not to run now (`out` in clientLooks), by id. */
+const outOf = (looks) => Object.keys(looks).filter((id) => looks[id].out);
 
 /** Why this client can never do this kind of work here, whatever is installed; null: it can. */
 function neverWhy(k, client, { host, clients = registry() }) {
@@ -137,6 +144,9 @@ function refusalsOf(looks, { host, clients = registry() }) {
 
 // ---- The rows --------------------------------------------------------------------------------------------------------------
 
+/** A task class in the words of the Models card in Settings. */
+const typeName = (cls) => require('./modelPresets.js').CLASS_ROWS.find((r) => r.cls === cls)?.label ?? cls;
+
 /** The client and model that do one kind now, and what the settings say of it (`set`: null, or the choice that stands there). */
 function nowOf(k, { cfg, host, clients }) {
   const leader = { clients: [host], model: null, set: null, problem: null };
@@ -148,7 +158,7 @@ function nowOf(k, { cfg, host, clients }) {
       ...leader,
       model: same ? models[0] : null,
       set: { client: host, model: same ? models[0] : null },
-      mixed: same ? null : k.classes.map((c, i) => `${c}: ${models[i] ?? 'its usual model'}`).join(', '),
+      mixed: same ? null : k.classes.map((c, i) => `${typeName(c)}: ${models[i] ?? 'its usual model'}`).join(', '),
     };
   }
   if (k.agents) {
@@ -175,15 +185,24 @@ function standardOf(k, { cfg, host, clients }) {
   return `Standard (${nameOf(host)})`;
 }
 
-/** What the adapters say a reviewer of theirs can read and where it is sent (`reviewNote`), one line per client that has one. */
-const notesOf = (ids, clients) =>
-  ids.flatMap((id) => {
-    const note = clients.clientFor(id).reviewNote;
-    return note ? [`When ${nameOf(id)} does it, ${note}`] : [];
-  });
+/** An adapter's `reviewNote` in plain words. A client with a note and no words here shows the note itself. */
+const PLAIN_NOTES = {
+  codex: 'A Codex reviewer can read more than this project. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to OpenAI.',
+};
 
 /**
- * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient, notes }.
+ * What a reviewer of these clients can read besides the code (`reviewNote` of the adapter), one line per client that has a note.
+ * All clients by default: it is shown once, before one is chosen.
+ */
+function notesOf(ids = null, clients = registry()) {
+  return (ids ?? clients.clientIds()).flatMap((id) => {
+    const note = clients.clientFor(id).reviewNote;
+    return note ? [PLAIN_NOTES[id] ?? `When ${nameOf(id)} reviews, ${note}`] : [];
+  });
+}
+
+/**
+ * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient }.
  * @param {{ cfg: object, host?: string, clients?: object }} o
  */
 function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
@@ -204,7 +223,6 @@ function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
       takesClient: Boolean(k.role || k.agents),
       takesModel: Boolean(k.role || k.classes),
       models: k.classes ? modelsOf(host) : null,
-      notes: k.role || k.agents ? notesOf(now.clients, clients) : [],
     };
   });
 }
@@ -222,12 +240,20 @@ function othersOf({ cfg, clients = registry() }) {
     });
 }
 
-/** Why a row's own client does not do the work now, or null. A reviewer falls back to the leader; an adversarial agent does not. */
-function waitingWhy(row, refusals, host) {
-  const out = row.clients.filter((c) => refusals[row.kind]?.[c]);
-  if (!out.length) return null;
-  const why = out.map((c) => `${nameOf(c)} cannot do this now: ${refusals[row.kind][c]}`).join('. ');
-  return row.kind === 'adversarial' ? `${why}.` : `${why}. ${nameOf(host)} does it until then.`;
+/**
+ * What is wrong with a row's own clients now, or null. Only one that is `out` (outOf) is sure not to run: a reviewer then falls
+ * back to the leader, an adversarial agent does not. Any other refused one may still get the code, and the line says so.
+ * The tab has the same words (routingRow in board/routing.js).
+ */
+function waitingWhy(row, refusals, host, out = []) {
+  const refused = row.clients.filter((c) => refusals[row.kind]?.[c]);
+  if (!refused.length) return null;
+  const lines = refused.map((c) => {
+    const why = refusals[row.kind][c];
+    if (!out.includes(c)) return `${nameOf(c)} cannot be chosen now: ${why}. It is still set, so the code can still go to ${companyOf(c)}.`;
+    return `${nameOf(c)} cannot do this now: ${why}.${row.kind === 'adversarial' ? '' : ` ${nameOf(host)} does it until then.`}`;
+  });
+  return lines.join(' ');
 }
 
 // ---- The change -------------------------------------------------------------------------------------------------------------
@@ -277,20 +303,20 @@ function resetText(text) {
 }
 
 /**
- * One row in words, for the terminal and the answer after a change: the row, then what is wrong with it and what its client can
- * read, each on a line of its own. The code goes to the one that does the work now (the tab: routingNowOf in board/routing.js).
+ * One row in words, for the terminal and the answer after a change: the row, then what is wrong with it on a line of its own. The
+ * code goes to the client that is set, and to another one only when that one is `out` (the tab: routingNowOf in board/routing.js).
  */
-function rowLines(row, refusals, host) {
-  const model = row.mixed ? `, models ${row.mixed}` : row.model ? `, model ${row.model}` : row.takesModel ? ', its usual model' : '';
-  const wait = waitingWhy(row, refusals, host);
-  const able = row.clients.filter((c) => !refusals[row.kind]?.[c]);
+function rowLines(row, refusals, host, out = []) {
+  const model = row.mixed ? ` (${row.mixed})` : row.model ? `, model ${row.model}` : row.takesModel ? ', its usual model' : '';
+  const able = row.clients.filter((c) => !out.includes(c));
   const now = able.length || row.kind === 'adversarial' ? able : [host];
-  const goesTo = !wait ? row.goesTo : now.length ? `${both([...new Set(now.map(companyOf))])}: ${both(now.map(nameOf))} does it now` : 'no company: nobody does it now';
-  const wrong = row.problem ? `The setting is wrong, so ${nameOf(host)} does it: ${row.problem}.` : wait;
-  return [`${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${goesTo}.`, ...[wrong, ...row.notes].filter(Boolean).map((x) => `  ${x}`)];
+  const moved = able.length < row.clients.length;
+  const goesTo = !moved ? row.goesTo : now.length ? `${both([...new Set(now.map(companyOf))])}: ${both(now.map(nameOf))} does it now` : 'no company: nobody does it now';
+  const wrong = row.problem ? `The setting is wrong, so ${nameOf(host)} does it: ${row.problem}.` : waitingWhy(row, refusals, host, out);
+  return [`${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${goesTo}.`, ...(wrong ? [`  ${wrong}`] : [])];
 }
 
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, askSignedIn, clientLooks, refusalsOf, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, askSignedIn, clientLooks, outOf, refusalsOf, notesOf, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };

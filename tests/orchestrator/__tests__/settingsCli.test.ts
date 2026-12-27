@@ -566,6 +566,7 @@ describe('ravenseat route', () => {
     const before = await ravenseat(['route']);
     expect(before.code, before.err).toBe(0);
     for (const title of ['Build', 'Investigate', 'Review', 'Security review', 'Plan check', 'Adversarial review', 'Check of findings']) expect(before.out).toContain(title);
+    expect(before.out.match(/A Codex reviewer can/g)).toHaveLength(1);
 
     const set = await ravenseat(['route', 'review', 'claude', 'haiku']);
     expect(set.code, set.err).toBe(0);

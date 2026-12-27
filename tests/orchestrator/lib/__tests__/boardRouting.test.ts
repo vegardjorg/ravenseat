@@ -36,8 +36,10 @@ describe('the server of the Routing tab', () => {
     const deps = { host: 'claude', states: async () => ({ codex: { state: 'installed' }, antigravity: { state: 'missing' } }), find: () => ({ command: 'codex', pre: [] }), signedIn: async () => false };
     let sent: any;
     await actionRoutes({ routingDeps: deps, json: (_res: unknown, status: number, body: object) => (sent = { status, ...body }) }).getRouting({}, {});
-    expect(sent).toMatchObject({ status: 200, ok: true, refusals: { review: { codex: 'it is not signed in' } } });
-    expect((await routingLooks({ ...deps, signedIn: async () => true })).refusals.review.codex).toBeUndefined();
+    expect(sent).toMatchObject({ status: 200, ok: true, refusals: { review: { codex: 'it is not signed in' } }, out: ['codex'] });
+    const signedIn = await routingLooks({ ...deps, signedIn: async () => true });
+    expect(signedIn.refusals.review.codex).toBeUndefined();
+    expect(signedIn.out).toEqual([]);
   });
 
   it('demo mode refuses both changes as settings', () => {

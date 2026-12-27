@@ -183,7 +183,7 @@ describe('the Routing tab', () => {
   const reply = (url: string, body: any): Reply => {
     asks.push(url);
     if (url.startsWith('/api/state')) return { body: { version: `v${version}`, data: { ...state().data, routing: routingNow(config(), { host }) } } };
-    if (url === '/api/routing') return { body: { ok: true, refusals: RT.refusalsOf(looks, { host }), models: Object.fromEntries(Object.entries<any>(looks).map(([k, v]) => [k, v.models])) } };
+    if (url === '/api/routing') return { body: { ok: true, refusals: RT.refusalsOf(looks, { host }), out: RT.outOf(looks), models: Object.fromEntries(Object.entries<any>(looks).map(([k, v]) => [k, v.models])) } };
     if (url.startsWith('/api/action') || url === '/api/setting') posts.push(body);
     if (url !== '/api/action') return { body: { ok: true } };
     if (refuse) return { status: 409, body: { ok: false, message: refuse } };
@@ -221,7 +221,7 @@ describe('the Routing tab', () => {
     // @ts-expect-error: a plain .mjs module without types
     ({ routingNow } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/routing.mjs'));
     file = NONE;
-    looks = { claude: { why: null, models: ['opus', 'sonnet'] }, codex: { why: null, models: [] }, antigravity: { why: 'it is not installed', models: [] } };
+    looks = { claude: { why: null, models: ['opus', 'sonnet'] }, codex: { why: null, models: [] }, antigravity: { why: 'it is not installed', out: true, models: [] } };
     refuse = null;
   });
 
@@ -235,9 +235,11 @@ describe('the Routing tab', () => {
     expect(text(it$('routing-client-review').selectedOptions[0])).toBe('Standard (Claude)');
     expect(options('routing-client-adversarial').map(([name]) => name).slice(0, 2)).toEqual(['Standard (Claude)', 'Claude']);
     expect(text(main())).not.toMatch(/null|leader/i);
-    // M1: the adapter's note stands under the row with Codex, as information and not as a warning.
-    expect(text(row('security').querySelector('.routing-info'))).toMatch(/^When Codex does it, .*\.env files and privatePaths too\.$/);
-    expect(main().querySelectorAll('th .routing-info')).toHaveLength(1);
+    // The note on what a Codex reviewer can read stands once, above the table, and under no row.
+    const notes = [...main().querySelectorAll('.routing-note')].filter((p) => text(p).startsWith('A Codex reviewer'));
+    expect(notes.map(text)).toEqual(RT.notesOf());
+    expect(notes[0].compareDocumentPosition(main().querySelector('table')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(main().querySelectorAll('th .routing-info')).toHaveLength(0);
     expect(text(row('security').lastElementChild)).toBe('OpenAI');
     expect(it$('routing-client-security').value).toBe('codex');
     expect(it$('routing-model-security').value).toBe('gpt-5');
@@ -264,9 +266,11 @@ describe('the Routing tab', () => {
   });
 
   it('acceptance 3: a client that is not installed or signed in is shown with the reason and cannot be chosen', async () => {
-    looks.codex.why = 'it is not signed in';
-    file = JSON.stringify({ clientRoutes: { review: 'codex' } });
+    Object.assign(looks.codex, { why: 'it is not signed in', out: true });
+    file = JSON.stringify({ clientRoutes: { review: 'codex', 'reviewer-tests': 'codex' } });
     await open();
+    expect(text(main())).toContain('Also set by hand in queue.config.json: reviewer-tests is set to Codex.');
+    expect(text(main())).not.toContain('runs on Codex');
     expect(options('routing-client-security')).toContainEqual(['Codex: it is not signed in', true]);
     expect(options('routing-client-security').find(([name]) => String(name).startsWith('Antigravity'))?.[1]).toBe(true);
     // The one that stands there stays, and the row says who does it meanwhile.
@@ -279,25 +283,37 @@ describe('the Routing tab', () => {
     expect(text(row('adversarial').lastElementChild)).toBe('No company: nobody does it now');
   });
 
-  it('a model that cannot be chosen says why as text, and different models per class are listed under the choice', async () => {
+  it('M1: a client that is refused but may still run keeps its own company, in the same words as the command', async () => {
+    delete looks.antigravity.out; // installed: refused only because it is not tried yet, and the runner does not ask that
+    looks.antigravity.why = null;
+    file = JSON.stringify({ clientRoutes: { review: 'antigravity' } });
+    await open();
+    expect(text(row('review').lastElementChild)).toBe('Google');
+    const said = text(row('review').querySelector('.routing-warn'));
+    expect(said).toMatch(/^Antigravity cannot be chosen now: .* It is still set, so the code can still go to Google\.$/);
+    const now = RT.rowsOf({ cfg: config(), host }).find((r: any) => r.kind === 'review');
+    expect(said).toBe(RT.waitingWhy(now, RT.refusalsOf(looks, { host }), host, RT.outOf(looks)));
+  });
+
+  it('a model that cannot be chosen says why as text, and different models per task type are listed under the choice', async () => {
     file = JSON.stringify({ models: { byClass: { K: 'sonnet', D: 'opus' } } });
     await open();
     const described = (id: string) => text(it$(it$(id).getAttribute('aria-describedby')));
     expect(it$('routing-model-review').disabled).toBe(true);
     expect(described('routing-model-review')).toBe('Choose a client first.');
     expect(text(it$('routing-model-build').selectedOptions[0])).toBe('Mixed');
-    expect(described('routing-model-build')).toBe('K: sonnet, D: opus, D+: its usual model');
+    expect(described('routing-model-build')).toBe('Small task: sonnet, Normal task: opus, Critical task: its usual model');
   });
 
   it('Set everything back asks first and names what goes; Cancel keeps it, and afterwards the heading has the focus', async () => {
-    file = JSON.stringify({ baseBranch: 'main', clientRoutes: { review: { client: 'codex', model: 'gpt-5' }, 'reviewer-tests': 'codex' }, models: { byClass: { U: 'opus' } } });
+    file = JSON.stringify({ baseBranch: 'main', clientRoutes: { review: { client: 'codex', model: 'gpt-5' }, 'reviewer-tests': 'codex' }, models: { byClass: { K: 'sonnet', U: 'opus' } } });
     const before = file;
     await open();
     const answer = async (name: string) => {
       it$('routing-reset').focus();
       it$('routing-reset').click();
       await wait();
-      expect([...it$('plugin-dialog').querySelectorAll('li')].map(text)).toEqual(['Investigate: Claude, model opus', 'Review: Codex, model gpt-5', 'reviewer-tests (set by hand): Codex']);
+      expect([...it$('plugin-dialog').querySelectorAll('li')].map(text)).toEqual(['Build: Claude (Small task: sonnet, Normal task: its usual model, Critical task: its usual model)', 'Investigate: Claude, model opus', 'Review: Codex, model gpt-5', 'reviewer-tests (set by hand): Codex']);
       expect(posts).toEqual([]);
       [...it$('plugin-dialog').querySelectorAll('button')].find((b: any) => text(b) === name).click();
       await wait();

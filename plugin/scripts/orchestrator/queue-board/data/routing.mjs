@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 const RT = require('../../lib/routeTable.js');
 const CL = require('../../lib/clients/index.js');
 
-/** { host, hostName, rows, others, companies, triggers }, or null when it cannot be worked out: the tab then says so. */
+/** { host, hostName, rows, others, companies, notes, triggers }, or null when it cannot be worked out: the tab then says so. */
 export function routingNow(cfg, { host } = {}) {
   try {
     const leader = host ?? CL.currentHost();
@@ -24,6 +24,7 @@ export function routingNow(cfg, { host } = {}) {
       rows: RT.rowsOf({ cfg, host: leader }),
       others: RT.othersOf({ cfg }),
       companies: RT.companies(),
+      notes: RT.notesOf(),
       triggers: { enabled, every },
     };
   } catch (e) {
@@ -32,9 +33,9 @@ export function routingNow(cfg, { host } = {}) {
   }
 }
 
-/** { refusals, models }: per kind why a client cannot be chosen now, and the model names each client takes. */
+/** { refusals, out, models }: per kind why a client cannot be chosen now, the clients that are sure not to run, and the model names each takes. */
 export async function routingLooks(deps = {}) {
   const host = deps.host ?? CL.currentHost();
   const looks = await RT.clientLooks({ ...deps, host });
-  return { refusals: RT.refusalsOf(looks, { host }), models: Object.fromEntries(Object.entries(looks).map(([id, l]) => [id, l.models])) };
+  return { refusals: RT.refusalsOf(looks, { host }), out: RT.outOf(looks), models: Object.fromEntries(Object.entries(looks).map(([id, l]) => [id, l.models])) };
 }

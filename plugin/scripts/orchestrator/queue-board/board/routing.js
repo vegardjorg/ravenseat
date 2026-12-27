@@ -43,7 +43,7 @@ async function routingAsk() {
   routing.asking = true;
   try {
     const answer = await api('/api/routing');
-    routing.looks = { refusals: answer.refusals ?? {}, models: answer.models ?? {} };
+    routing.looks = { refusals: answer.refusals ?? {}, out: answer.out ?? [], models: answer.models ?? {} };
     routing.looksError = null;
   } catch (e) {
     routing.looks = null;
@@ -79,6 +79,7 @@ function routingFill() {
     ),
     el('p', { class: 'routing-note', text: `${d.hostName} runs the queue. "Standard" names who does a row that has no choice of its own.` }),
     el('p', { class: 'routing-note', text: `A choice sends code to the company behind the client: ${d.companies.map((c) => `${c.name} to ${c.company}`).join(', ')}.` }),
+    ...d.notes.map((text) => el('p', { class: 'routing-note', text })),
     demoOn() ? el('p', { class: 'routing-note', text: 'Not in demo mode: go back to your own board to change who does what.' }) : null,
     routing.looksError ? el('p', { class: 'setting-error', role: 'alert', text: `The board could not see which clients can be used, so no other client can be chosen now: ${routing.looksError}` }) : null,
     routingProblem('reset'),
@@ -88,7 +89,7 @@ function routingFill() {
       el('thead', {}, el('tr', {}, ['Work', 'Client', 'Model', 'Code goes to'].map((text) => el('th', { scope: 'col', text })))),
       el('tbody', {}, d.rows.map((r) => routingRow(r, d, locked))),
     ),
-    d.others.length ? el('p', { class: 'routing-note', text: `Also set by hand in queue.config.json: ${d.others.map((o) => `${o.role} runs on ${o.who ?? `${d.hostName}, because the setting is wrong`}${o.model ? ` (model ${o.model})` : ''}`).join('; ')}.` }) : null,
+    d.others.length ? el('p', { class: 'routing-note', text: `Also set by hand in queue.config.json: ${d.others.map((o) => `${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${d.hostName}, because the setting is wrong`}${o.model ? ` (model ${o.model})` : ''}`).join('; ')}.` }) : null,
     routingTriggers(d, locked),
     el('p', { class: 'routing-note' }, 'The same from the chat: ', el('code', { text: 'ravenseat route' }), '.'),
   ];
@@ -102,7 +103,7 @@ const routingProblem = (kind) => (routing.problems[kind] ? el('p', { class: 'set
 
 /** Asks before every choice is taken away, and names each one that goes. */
 async function routingReset(d) {
-  const model = (x) => (x.mixed ? `, models ${x.mixed}` : x.model ? `, model ${x.model}` : '');
+  const model = (x) => (x.mixed ? ` (${x.mixed})` : x.model ? `, model ${x.model}` : '');
   const goes = [
     ...d.rows.filter((r) => r.set || (r.problem && r.kind !== 'security')).map((r) => `${r.title}: ${r.problem ? 'the wrong setting' : `${r.who}${model(r)}`}`),
     ...d.others.map((o) => `${o.role} (set by hand): ${o.who ? `${o.who}${model(o)}` : 'the wrong setting'}`),
@@ -117,9 +118,12 @@ async function routingReset(d) {
   $(sure && !routing.problems.reset ? 'routing-title' : 'routing-reset')?.focus();
 }
 
-/** Where the code of one row goes: to the company of the one that does it now. An adversarial agent has no stand-in. */
-function routingNowOf(r, d, refused) {
-  const able = r.clients.filter((c) => !refused[c]);
+/**
+ * Where the code of one row goes: to the company of the client that is set, and to the one that does it instead only when that
+ * client is sure not to run (`out`: not installed or not signed in). An adversarial agent has no stand-in.
+ */
+function routingNowOf(r, d) {
+  const able = r.clients.filter((c) => !routing.looks?.out.includes(c));
   if (able.length === r.clients.length) return r.goesTo;
   const now = (able.length || r.kind === 'adversarial' ? able : [d.host]).map((id) => d.companies.find((c) => c.id === id) ?? { name: id, company: id });
   if (!now.length) return 'No company: nobody does it now';
@@ -128,19 +132,23 @@ function routingNowOf(r, d, refused) {
 
 function routingRow(r, d, locked) {
   const refused = routing.looks?.refusals[r.kind] ?? {};
-  const waits = r.clients.filter((c) => refused[c]);
   const nameOf = (id) => d.companies.find((c) => c.id === id)?.name ?? id;
+  // The words of waitingWhy in lib/routeTable.js: only a client that is out has a stand-in, any other may still get the code.
+  const waits = (c) =>
+    routing.looks.out.includes(c)
+      ? `${nameOf(c)} cannot do this now: ${refused[c]}.${r.kind === 'adversarial' ? '' : ` ${d.hostName} does it until then.`}`
+      : `${nameOf(c)} cannot be chosen now: ${refused[c]}. It is still set, so the code can still go to ${d.companies.find((x) => x.id === c)?.company ?? c}.`;
   const lines = [
     r.problem ? `The setting is wrong, so ${d.hostName} does it: ${r.problem}.` : null,
-    waits.length ? `${waits.map((c) => `${nameOf(c)} cannot do this now: ${refused[c]}.`).join(' ')}${r.kind === 'adversarial' ? '' : ` ${d.hostName} does it until then.`}` : null,
+    r.clients.filter((c) => refused[c]).map(waits).join(' '),
   ];
   return el(
     'tr',
     { 'data-kind': r.kind },
-    el('th', { scope: 'row' }, el('span', { class: 'routing-work', text: r.title }), el('span', { class: 'routing-what', text: r.what }), lines.filter(Boolean).map((text) => el('span', { class: 'routing-warn', text })), r.notes.map((text) => el('span', { class: 'routing-info', text })), routingProblem(r.kind)),
+    el('th', { scope: 'row' }, el('span', { class: 'routing-work', text: r.title }), el('span', { class: 'routing-what', text: r.what }), lines.filter(Boolean).map((text) => el('span', { class: 'routing-warn', text })), routingProblem(r.kind)),
     el('td', { 'data-label': 'Client' }, r.takesClient ? routingClient(r, d, refused, locked, nameOf) : el('span', { text: `${r.who}, which runs the queue` })),
     el('td', { 'data-label': 'Model' }, r.takesModel ? routingModel(r, d, locked) : el('span', { text: 'Its usual model' })),
-    el('td', { 'data-label': 'Code goes to', text: routingNowOf(r, d, refused) }),
+    el('td', { 'data-label': 'Code goes to', text: routingNowOf(r, d) }),
   );
 }
 

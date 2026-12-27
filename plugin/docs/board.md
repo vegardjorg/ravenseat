@@ -145,8 +145,9 @@ repeat are under **Guards and failures**. Every part and rule: [The Checks tab](
 **Routing.** Who does what: one row per kind of work (build, investigate, review, security review, plan check,
 adversarial review, check of findings) with the client and the model that does it now, and which company gets the code.
 "Standard" is the client that runs the queue, by name. A client that is not installed or not signed in is shown with the
-reason and cannot be chosen. A row with Codex also says what a Codex reviewer can read on this machine. Build and
-Investigate take a model only: the client that builds is chosen on the task. **Set everything back** names what goes,
+reason and cannot be chosen; if it was set already, the row says who does the work until then. A client that is refused
+for another reason may still run, so its row keeps the company it sends code to. A line above the table says what a
+Codex reviewer can read on this machine. Build and Investigate take a model only: the client that builds is chosen on the task. **Set everything back** names what goes,
 asks first and then returns every row to its standard. The tab saves with `ravenseat route`, so the chat and the board
 always show the same.
 
