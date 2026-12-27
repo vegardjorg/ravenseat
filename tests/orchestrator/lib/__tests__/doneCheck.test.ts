@@ -1039,6 +1039,9 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
               const two = { ...T1, review_items: [{ key: KEY, also: ['reviewer#1:H1'], status: 'open' }] };
               expect(ownFixedKeys(two, [rep('reviewer-security', [KEY, 'reviewer#1:H1'])])).toEqual([]);
               expect(ownFixedKeys(two, [rep('reviewer-security', [KEY]), rep('reviewer', ['reviewer#1:H1'])])).toEqual([KEY]);
+              // Each of the two may name it by the key the review package lists first.
+              expect(ownFixedKeys(two, [rep('reviewer-security', [KEY]), rep('reviewer', [KEY])])).toEqual([KEY]);
+              expect(ownFixedKeys(two, [rep('reviewer-security', [KEY]), rep('reviewer', [])])).toEqual([]);
               expect(ownFixedKeys({ ...T1, review_items: [{ key: KEY, status: 'fixed' }] }, [rep('reviewer-security', [KEY])])).toEqual([]);
             });
           });
