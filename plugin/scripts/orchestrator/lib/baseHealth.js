@@ -582,8 +582,9 @@ function withFullGate(state, { folder, cfg }) {
     const runs = entries.filter((e) => e?.sha === c.tip);
     const last = runs.at(-1);
     const full = runs.filter((e) => e.kind === 'full').at(-1);
-    const [ended, recorded] = [Date.parse(full?.time), Date.parse(c.at)];
-    if (last?.ok !== true || !full.clean || !Number.isFinite(ended) || !Number.isFinite(recorded) || ended < recorded) return state;
+    if (last?.ok !== true || !full.clean) return state;
+    const sinceRecord = Date.parse(full.time) - Date.parse(c.at);
+    if (!Number.isFinite(sinceRecord) || sinceRecord < 0) return state;
     return { ...state, current: { ...c, status: 'green', at: full.time, full_gate: true } };
   } catch {
     return state; // error-ignored: no evidence that can be read, so still unverified
