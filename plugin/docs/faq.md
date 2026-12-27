@@ -378,15 +378,16 @@ origin, the queue folder and the gate script's folder.
 
 ### Does it work on macOS and Linux?
 
-Linux is tested in CI, macOS is not tested. It is built and used day to day on Windows. CI runs the test suite on Ubuntu (Node 20 and 22) and
+Linux is tested in CI, macOS is not a tested platform yet. It is built and used day to day on Windows. CI runs the test suite on Ubuntu (Node 20 and 22) and
 Windows (Node 22) on a push to `main` or a `batch/` branch and on every pull request, and on Windows with Node 20 once a
-week. A push to `main` skips the test jobs when the same commit already passed on a `batch/` branch. macOS is not in CI. One known difference: on macOS the load guard and the
+week. A push to `main` skips the test jobs when the same commit already passed on a `batch/` branch. The suite also runs on macOS (Node 22)
+once a week, to find out what works there; a red run does not stop a push. One known difference: on macOS the load guard and the
 load-aware slots are off by default, since macOS counts the page cache as used. Set `loadGuard.minFreeMemoryPct` to turn
-them on there. The gate queue for heavy gates is developed and run on Windows, CI runs its tests on Linux and Windows,
-and it has not been tried on macOS.
+them on there. The gate queue for heavy gates is developed and run on Windows, CI runs its tests on Linux and Windows
+(on macOS only in the weekly run), and it has not been used on a real Mac.
 
 **Verified by:** nothing beyond the suite itself; the CI workflows (`.github/workflows/ci.yml` and `ci-weekly.yml` in the
-repository) cover Ubuntu and Windows only.
+repository) cover Ubuntu and Windows, and macOS in `ci-weekly.yml` only.
 
 ### Does the plugin slow Claude Code down, or affect my other projects?
 
