@@ -679,6 +679,20 @@ describe('push.mode from an unknown value in the file (PUSH-AUTO-SETUP-1)', () =
   });
 });
 
+describe('settings set push.allowBranches (FLOW-FIX-1)', () => {
+  it('adds only the batch branch to the list; a wider pattern is refused with the way to do it by hand, nothing written', async () => {
+    fs.writeFileSync(configFile(), '{\n  "push": { "allowBranches": ["feat/*"] }\n}\n');
+    const before = fs.readFileSync(configFile(), 'utf8');
+    const no = await ravenseat(['settings', 'set', 'push.allowBranches', '*a*']);
+    expect(no.code).toBe(1);
+    expect(no.err + no.out).toContain('by hand in queue.config.json');
+    expect(fs.readFileSync(configFile(), 'utf8')).toBe(before);
+    const yes = await ravenseat(['settings', 'set', 'push.allowBranches', 'ravenseat/batch-*']);
+    expect(yes.code, yes.err).toBe(0);
+    expect(JSON.parse(fs.readFileSync(configFile(), 'utf8')).push.allowBranches).toEqual(['feat/*', 'ravenseat/batch-*']);
+  });
+});
+
 describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () => {
   it('suggests from the reflog git push writes, refuses with no owner line, and writes the mode and the CI watch with it', async () => {
     const work = path.join(root, 'work');

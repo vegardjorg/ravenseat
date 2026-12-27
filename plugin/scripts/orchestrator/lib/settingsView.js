@@ -249,21 +249,21 @@ function parseReviewAgents(s) {
 }
 
 const ALLOW_BRANCHES_KEY = 'push.allowBranches';
-const ALLOW_BRANCHES_VALUES = 'branch names or patterns such as feat/*, with a comma between them or as a JSON list, or none (a pattern for every branch only by hand in queue.config.json)';
+/** The branches `ravenseat pr` pushes (lib/ghOutbound.js batchBranch): the one pattern a command may add to the list. */
+const BATCH_BRANCHES = 'ravenseat/batch-*';
+const ALLOW_BRANCHES_VALUES = `only ${BATCH_BRANCHES}, which is added to the list; write any other branch, or take one out, by hand in queue.config.json ("push": { "allowBranches": ["feat/*"] })`;
 
 /**
- * Parses it (FLOW-FIX-1): `setup --preset team` adds the batch branch through `settings set`. The JSON form keeps a name
- * with a comma whole. A name of only stars would open every branch, so it is not taken here.
+ * Parses it (FLOW-FIX-1): the value is the batch pattern alone, and the result is the list now with it added, so no
+ * command can let another branch out or drop an entry. Every branch more is one the push guard no longer asks about,
+ * so that is the owner's own edit in the file. Without a readable list now (`now` not given counts too) it is refused.
  */
-function parseAllowBranches(s) {
-  let names;
-  try {
-    names = s.toLowerCase() === 'none' ? [] : s.startsWith('[') ? JSON.parse(s) : s.split(',').map((x) => x.trim());
-  } catch {
-    names = null; // error-ignored: no JSON list, refused below
-  }
-  const ok = Array.isArray(names) && names.every((n) => typeof n === 'string' && n.trim() && !/^\**$/.test(n.trim()) && !/[\u0000-\u001f\u007f]/.test(n));
-  return ok ? { value: names } : { error: `${ALLOW_BRANCHES_KEY} takes ${ALLOW_BRANCHES_VALUES}.` };
+function parseAllowBranches(s, now) {
+  if (s !== BATCH_BRANCHES) return { error: `${ALLOW_BRANCHES_KEY} takes ${ALLOW_BRANCHES_VALUES}.` };
+  const list = now === null ? [] : now;
+  if (!Array.isArray(list) || !list.every((n) => typeof n === 'string' && n.trim()))
+    return { error: `${ALLOW_BRANCHES_KEY} is not a list of branch names now: correct it by hand in queue.config.json and add ${BATCH_BRANCHES}.` };
+  return { value: list.includes(s) ? list : [...list, s] };
 }
 
 /** The lists `settings set` takes, so `settings <key>` shows that command. */
@@ -284,17 +284,18 @@ function choiceAlias(row, raw) {
 }
 
 /**
- * Parses a value for a row. `limits` (the limits now) lets the limit rule check maxDPlus against maxConcurrent.
+ * Parses a value for a row. `limits` (the limits now) lets the limit rule check maxDPlus against maxConcurrent. `now` is
+ * the row's value now, which push.allowBranches adds to; no other row reads it.
  * @returns {{ value: unknown } | { error: string }}
  */
-function parseValue(row, raw, { limits } = {}) {
+function parseValue(row, raw, { limits, now } = {}) {
   if (!row) return { error: 'unknown setting' };
   const s = String(raw ?? '').trim();
   if (row.edit === 'read') return { error: `${row.key} is read only here (it is set where the project is set up).` };
   if (row.key === 'helpers') return { error: 'helpers: switch one with `ravenseat helpers on|off <agent>`.' };
   if (row.key === REVIEW_AGENTS_KEY) return parseReviewAgents(s);
   if (row.key === REVIEW_STARTS_KEY) return parseReviewStarts(s);
-  if (row.key === ALLOW_BRANCHES_KEY) return parseAllowBranches(s);
+  if (row.key === ALLOW_BRANCHES_KEY) return parseAllowBranches(s, now);
   if (row.edit === 'file' || row.type === 'list' || row.type === 'object')
     return { error: `${row.key} is a ${row.type}: edit it in ${row.store === 'queue' ? 'queue.json' : 'queue.config.json'}.` };
   if (row.key.startsWith('limits.')) {

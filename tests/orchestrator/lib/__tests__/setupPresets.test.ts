@@ -74,7 +74,7 @@ describe('team lets the batch branch out (push.allowBranches)', () => {
   const key = 'push.allowBranches';
   const rowOf = (allowBranches: unknown) => SP.planPreset('team', { config: { push: { allowBranches } } }).rows.find((r: { key: string }) => r.key === key);
   /** What `settings set` stores for the plan's row (the parser it uses). */
-  const stored = (allowBranches: unknown) => SV.parseValue(R.rowFor(key), rowOf(allowBranches).raw).value;
+  const stored = (allowBranches: unknown) => SV.parseValue(R.rowFor(key), rowOf(allowBranches).raw, { now: allowBranches }).value;
 
   it("with the preset applied, today's batch branch is allowed", () => {
     expect(PG.allowedBranch(today, stored([]))).toBe(true);

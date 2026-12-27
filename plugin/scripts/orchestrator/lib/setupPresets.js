@@ -89,8 +89,9 @@ function planPreset(name, { config = {}, queue = {}, confirmed = false, presets 
       return { key, raw: add, old, new: add, action: 'error', weak: false, error: `the value now is not a list; correct it in queue.config.json and add ${add}` };
     // A pattern that already covers the entry ("ravenseat/*") is enough: nothing to add.
     if (add && allowedBranch(add, now)) return { key, raw: add, old, new: old, action: 'same', weak: false };
-    const value = add ? JSON.stringify([...(now ?? []), add]) : fixed;
-    const parsed = view.parseValue(row, value, { limits: queue?.limits });
+    // An added entry goes to `settings set` alone; the row's parser puts it beside the entries now.
+    const value = add ?? fixed;
+    const parsed = view.parseValue(row, value, { limits: queue?.limits, now: now ?? null });
     if ('error' in parsed) return { key, raw: value, old, new: value, action: 'error', weak: false, error: parsed.error };
     const text = add ? [...(now?.length ? [old] : []), add].join(' + ') : view.valueText(row, parsed.value);
     if (JSON.stringify(now) === JSON.stringify(parsed.value)) return { key, raw: value, old, new: text, action: 'same', weak: false };

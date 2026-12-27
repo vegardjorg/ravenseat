@@ -262,12 +262,15 @@ describe('parseValue and needsConfirm', () => {
     expect(SV.parseValue(row('baseBranch'), 'dev').error).toMatch(/read only/);
   });
 
-  it('push.allowBranches takes names and patterns, as words or a JSON list, but never a pattern for every branch', () => {
-    const set = (v: string) => SV.parseValue(row('push.allowBranches'), v);
-    expect(set('feat/*, ravenseat/batch-*')).toEqual({ value: ['feat/*', 'ravenseat/batch-*'] });
-    expect(set('["a,b","feat/*"]')).toEqual({ value: ['a,b', 'feat/*'] });
-    expect(set('none')).toEqual({ value: [] });
-    for (const bad of ['', '*', 'feat/*,**', '["feat/*",7]', '["feat/*"', '[" "]', 'a,,b']) expect(set(bad).error, bad).toMatch(/push\.allowBranches takes .*queue\.config\.json/);
+  it('push.allowBranches takes the batch branch pattern alone and adds it to the list now; all else is by hand', () => {
+    const set = (v: string, now?: unknown) => SV.parseValue(row('push.allowBranches'), v, { now });
+    expect(set('ravenseat/batch-*', ['feat/*', 'a,b'])).toEqual({ value: ['feat/*', 'a,b', 'ravenseat/batch-*'] });
+    expect(set('ravenseat/batch-*', ['ravenseat/batch-*', 'x'])).toEqual({ value: ['ravenseat/batch-*', 'x'] });
+    for (const none of [[], null]) expect(set('ravenseat/batch-*', none)).toEqual({ value: ['ravenseat/batch-*'] });
+    const wider = ['*', '**', '*a*', '*/*', 'ravenseat/*', 'ravenseat/batch-**', 'ravenseat/batch-*,feat/*', '["ravenseat/batch-*"]', 'RAVENSEAT/batch-*', 'feat/*', 'main', 'none', ''];
+    for (const bad of wider) expect(set(bad, ['feat/*']).error, bad).toMatch(/push\.allowBranches takes only ravenseat\/batch-\*.*by hand in queue\.config\.json/);
+    // A list now that cannot be read, or that the caller did not give, is never written over.
+    for (const now of [undefined, 'feat/*', ['feat/*', 7], [' '], { a: 1 }]) expect(set('ravenseat/batch-*', now).error, JSON.stringify(now)).toMatch(/correct it by hand in queue\.config\.json/);
     expect(SV.detailLines('push.allowBranches', { config: configFor({}) }).join('\n')).toContain('Change it: ravenseat settings set push.allowBranches <value>');
   });
 
