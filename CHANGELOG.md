@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With Codex as the orchestrator, `push.mode` `threshold` and `per-merge` now push by themselves as they do under Claude Code, on the same checks; before, every push waited for your word in the chat.
 - A new session that takes over the queue sees a finished Codex or Antigravity run as delivered; before, it looked only in the task's ordinary folder and missed the report.
 - A lone `ravenseat` or `git commit` command from the Bash tool with an apostrophe written as `'\''` and the word push in its quoted text is no longer held as a push.
+- A read-only PowerShell pipeline that builds a `[pscustomobject]` row per item with a cast such as `[int](...)` is no longer held.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

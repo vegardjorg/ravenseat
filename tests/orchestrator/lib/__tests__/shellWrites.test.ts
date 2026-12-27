@@ -503,6 +503,10 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
     expect(hook('$env:CI=1')).toEqual(passes);
     // The list counts on Windows only.
     if (process.platform === 'win32') expect(hook(READ)).toEqual(passes);
+    // GUARD-READ-LIST-1: the row per item too.
+    const rows = 'Get-Process | ForEach-Object { [pscustomobject]@{N=$_.Name;MB=[int]($_.WS/1MB)} }';
+    if (process.platform === 'win32') expect(hook(rows)).toEqual(passes);
+    expect(hook(`${rows}; & $c file`, agent)).toEqual(held);
     expect(hook(`${READ}; & $c file`, agent)).toEqual(held);
     expect(hook('$x = 3; & $x=1 file', agent)).toEqual(held);
   });
@@ -519,6 +523,115 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
       `${LOAD}${`; ${NODES}`.repeat(15)}; $x file`,
       `$c=(Get-Process${' a'.repeat(900)}; $x file`,
       `${LOAD}${' '.repeat(1800)}$x file`,
+    ]) {
+      expect(line.length).toBeLessThanOrEqual(2000);
+      let best = Infinity;
+      for (let i = 0; i < 3; i++) {
+        const from = performance.now();
+        expect(finding(line)).toMatchObject(ASKS);
+        best = Math.min(best, performance.now() - from);
+      }
+      expect(best, line.slice(0, 80)).toBeLessThan(200);
+    }
+  });
+});
+
+// GUARD-READ-LIST-1 (FR-234): a pipeline that builds a [pscustomobject] row per item was held on the `$_` right after
+// `[int](`. Bash refuses such a line whole (a `(` after the word `MB=[int]`), so only PowerShell runs it, as a value.
+describe('GUARD-READ-LIST-1: a PowerShell read that builds a row per item is no write', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string, platform = 'win32') => SW.ownerRecordShellFinding(command, { ...where, platform });
+  const ASKS = { decision: 'ask', rule: 'owner-record-write' };
+  const spent = join(data, 'owner-said-spent', 'x').replace(/\\/g, '/');
+  const GROUPS = 'Get-Process | Group-Object ProcessName';
+  const SUM = '[int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum/1MB)';
+  const row = (table: string) => `${GROUPS} | ForEach-Object { [pscustomobject]@{${table}} }`;
+  // The line of 27.12, as it was typed.
+  const READ = `${row(`N=$_.Name;C=$_.Count;MB=${SUM}`)} | Sort-Object MB -Descending | Select-Object -First 14 | Format-Table -AutoSize | Out-String`;
+
+  it.each([
+    ['the line of FR-234', READ],
+    ['the row alone', row(`MB=${SUM}`)],
+    ['blanks in the table', row(` N = $_.Name; MB = [int]( $_.WS / 1MB ); T = 'a' `)],
+    ['a line break after a pipe', READ.replace(/ \| /, ' |\n  ')],
+    ['a script for PowerShell', `pwsh -NoProfile -Command '${READ}'`],
+  ])('passes, %s: %s', (_why, command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it.each([
+    ['a call in the block', `${GROUPS} | ForEach-Object { & $_.Name }`],
+    ['a dot call beside a cast', row(`MB=${SUM};N=. $c`)],
+    ['a call before the row', `${GROUPS} | ForEach-Object { & $c; [pscustomobject]@{MB=${SUM}} }`],
+    ['a call after the row', `${GROUPS} | ForEach-Object { [pscustomobject]@{MB=${SUM}}; & $c }`],
+    ['a call as a value', row(`N=& $_.Name;MB=${SUM}`)],
+    ['a call as a later value', row(`MB=${SUM};N=& $_.Name`)],
+    ['a call in the cast', row('MB=[int](& $c x)')],
+    ['a call in the inner pipe', row('MB=[int](($_.Group | & $c).Sum/1MB)')],
+    ['a call after the line', `${READ}; & $c file`],
+    ['a pipe into a variable', `${READ} | & $c`],
+    ['bash, a variable before the line', `$c file; ${READ}`],
+    ['bash, a line before it runs first', `$c file\n${READ}`],
+    ['bash, a line after it', `${READ}\n$c file`],
+    // No `[int](` here, so bash does not refuse the line: after `C= ` it runs the next word.
+    ['bash, $_ after a blank', row('N=$_.Name;C= $_.Count')],
+    ['bash, a cast after a blank', row('N=$_.Name;C= [int]$_.Count')],
+    ['bash, a cast with no parenthesis beside a set IFS', row("IFS='x';C= $_.Name")],
+  ])('a line where a shell could run a variable or a cast is held, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    ['a write in the block', `${GROUPS} | ForEach-Object { Set-Content ${spent} $_.Name }`],
+    ['a write after the row', `${GROUPS} | ForEach-Object { [pscustomobject]@{MB=${SUM}}; Set-Content ${spent} 'a' }`],
+    ['a write before the row', `${GROUPS} | ForEach-Object { Remove-Item ${spent}; [pscustomobject]@{MB=${SUM}} }`],
+    ['a write as a value', row(`N=(Remove-Item ${spent});MB=${SUM}`)],
+    ['a write in the inner pipe', row(`MB=[int](($_.Group | Set-Content ${spent}).Sum/1MB)`)],
+    ['a redirect in the block', `${GROUPS} | ForEach-Object { [pscustomobject]@{MB=${SUM}} > ${spent} }`],
+    ['a write at the end', `${READ} | Set-Content ${spent}`],
+    ['a redirect at the end', `${READ} > ${spent}`],
+  ])('a block or a line that writes in the data folder is held, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    ['a method call', row('MB=[int]($_.Delete())')],
+    ['a method call on the inner read', row('MB=[int](($_.Group | Measure-Object WS -Sum).Delete())')],
+    ['a member call by name', row('MB=[int](($_.Group | ForEach-Object Delete).Sum)')],
+    ['a cast not listed', row('MB=[scriptblock]($_.Name)')],
+    ['a static call', row("MB=[int]([IO.File]::Delete('x'))")],
+    ['a key known at run time', row(`$c=1;MB=${SUM}`)],
+    ['a run-time string', row(`N="$(rm x)";MB=${SUM}`)],
+    ['a comment that hides the cast from bash', row(`C= $_.Name # ;MB=${SUM}`)],
+    ['an unknown command first', READ.replace('Get-Process', 'Get-Foo')],
+    ['an open parenthesis', row('MB=[int](($_.WS/1MB)')],
+  ])('a row the guard cannot read is held as before, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it('counts only where PowerShell or bash runs the line', () => {
+    for (const platform of ['darwin', 'linux']) expect(finding(READ, platform), platform).toMatchObject(ASKS);
+    for (const shell of ['zsh', 'bash', 'sh']) expect(finding(`${shell} -c '${READ}'`), shell).toMatchObject(ASKS);
+  });
+
+  it.each([
+    '. $c file',
+    '. $PROFILE',
+    '. $ENVFILE',
+    `${GROUPS} | ForEach-Object { . $_.Name }`,
+  ])('the row list adds no new stop, a dot call passes as before: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it('a long row that fails at its end is read fast', () => {
+    for (const line of [
+      `${row(`${`MB=${SUM};`.repeat(28)}N=1`)} | Foo-Bar`,
+      `${row(`MB=[int](${'$_.WS / 1 + '.repeat(140)}1)`)} | Foo-Bar`,
+      `${row(`MB=[int](($_.Group | Measure-Object${' a'.repeat(850)}).Sum)`)} | Foo-Bar`,
+      `${row(`MB=${' '.repeat(1700)}${SUM}`)} | Foo-Bar`,
     ]) {
       expect(line.length).toBeLessThanOrEqual(2000);
       let best = Infinity;

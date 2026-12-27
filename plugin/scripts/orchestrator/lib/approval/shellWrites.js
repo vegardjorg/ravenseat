@@ -1077,6 +1077,11 @@ const STATIC_READ = (() => {
  * and bash refuses that line whole (a `(` after a word, a word after a `)`). So only PowerShell runs it, where a string
  * that stands alone is a value. A string holds only $name, $_ and $($x.Prop); a call (`& $c`, `. $c`), a method call, a
  * variable that stands alone, a new line and any other command are not listed.
+ *
+ * GUARD-READ-LIST-1 (FR-234), in PS_READ: a block that builds one row per item, `ForEach-Object { [pscustomobject]@{
+ * N=$_.Name;MB=[int](($_.Group | Measure-Object WS -Sum).Sum/1MB)} }`. The same rule: the table must hold a cast with a
+ * parenthesis, `MB=[int](…)`, which bash refuses (a `(` after a word), so `C= $_.Count` beside it runs in neither shell. A
+ * row without one is read word by word. Values are $_ properties, literals, numbers, a listed cast and a listed reader fed by $_.
  */
 const { PS_READ, PS_SHOW } = (() => {
   const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:(?:[^"$`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!"))*|`[nrt])")';
@@ -1095,7 +1100,14 @@ const { PS_READ, PS_SHOW } = (() => {
   const args = `(?:[ \\t]+${arg})*`;
   const source = 'get-(?:winevent|eventlog|process|service|childitem|content|item|ciminstance)';
   const reader = '(?:where-object|where|select-object|sort-object|measure-object|group-object|format-list|format-table|out-string|select-string|convertto-json|convertto-csv)';
-  const read = new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
+  // GUARD-READ-LIST-1: the row block. `sum` is values with + - * / % between them; `cast` is the value bash refuses.
+  const measured = `\\([ \\t]*${item}(?:[ \\t]*\\|[ \\t]*${reader}(?:[ \\t]+[\\w.,*-]+)*)+[ \\t]*\\)(?:\\.[A-Za-z]\\w*)+(?![\\w.:(\\[])`;
+  const operand = `(?:${item}|${literal}|\\d+(?:\\.\\d+)?(?:[kmgtp]b)?(?![\\w.])|${measured})`;
+  const sum = `${operand}(?:[ \\t]*[-+*/%][ \\t]*${operand})*`;
+  const cast = `\\w+[ \\t]*=[ \\t]*\\[(?:int|long|double|decimal|string)\\]\\([ \\t]*${sum}[ \\t]*\\)`;
+  const value = `\\w+[ \\t]*=[ \\t]*${sum}`;
+  const rows = `foreach-object[ \\t]+\\{[ \\t]*\\[pscustomobject\\]@\\{[ \\t]*(?:${value}${next})*${cast}(?:${next}(?:${value}|${cast}))*[ \\t]*\\}[ \\t]*\\}`;
+  const read = new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*(?:${reader}${args}|${rows}))*[ \\t\\n]*$`, 'i');
   // PS-READ-HOLD-1: the statements of PS_SHOW.
   const name = '\\$[A-Za-z]\\w*(?![\\w:])';
   const prop = '(?:\\.[A-Za-z]\\w*)*(?![\\w.:(\\[])';
