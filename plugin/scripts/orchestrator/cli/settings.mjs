@@ -357,6 +357,7 @@ function setSetting() {
   let next;
   try {
     next = SV().setJsonText(text, SV().pathOf(key), p.value);
+    if (key === 'adversarialReview.agents') next = require('./lib/routeTable.js').withoutAdvRoute(next);
     // learning.idleGuardDays is the one row for the idle guard line (0x L2). The old switch learning.idleGuardInfo false
     // still turns the line off, so a number above 0 turns that switch on with it; otherwise the number would do nothing.
     // A BOM in the file (Notepad, PowerShell) is kept by setJsonText; the parse skips it (audit 2.1).

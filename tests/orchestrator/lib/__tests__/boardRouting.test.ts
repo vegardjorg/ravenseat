@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
 import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
 // @ts-expect-error: a plain .mjs module without types
+import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
+// @ts-expect-error: a plain .mjs module without types
 import { routingLooks, routingNow } from '../../../../plugin/scripts/orchestrator/queue-board/data/routing.mjs';
 import { CLIENT } from './boardClient';
 
@@ -101,9 +103,27 @@ class El {
   }
 }
 
-/** The tab on a config text kept here; a save goes through the real parser of `settings set`. */
+/**
+ * A post through the server's own handler. Only the command it runs is a stand-in: `settings set` with its real parser, on
+ * the text in `s.file` (the real command with this key: __tests__/xreviewFlow.test.ts). `s.refuse`: what the command dies with.
+ */
+async function serve(url: string, body: any, s: { file: string; refuse: string | null; ran: string[][] }) {
+  const no = (message: string) => ({ status: 400, answer: { ok: false, message } });
+  const run = async (args: string[]) => {
+    s.ran.push(args);
+    const [, , key, raw] = args;
+    const p = SV.parseValue(R.rowFor(key), raw);
+    if (s.refuse ?? p.error) return { status: 409, answer: { ok: false, message: s.refuse ?? p.error } };
+    s.file = SV.setJsonText(s.file, key.split('.'), p.value);
+    return { status: 200, answer: { ok: true } };
+  };
+  const handler = url === '/api/setting' ? settingRoutes({ weakenCheck: () => null, needsWeakenConfirm: () => false }).setting : actionRoutes({}).action;
+  return (await handler(body, { no, run, queueNow: () => ({ tasks: [] }) })) as { status: number; answer: any };
+}
+
+/** The tab on a config text kept here; a save goes through the server's handler (serve). */
 function tab(own: object, { demo = false } = {}) {
-  const s = { file: JSON.stringify(own), refuse: null as string | null, posts: [] as any[] };
+  const s = { file: JSON.stringify(own), refuse: null as string | null, posts: [] as any[], ran: [] as string[][] };
   const config = () => QC.merge(QC.STANDARD, JSON.parse(s.file));
   const page: any = { createElement: (tag: string) => Object.assign(new El(tag), { page }) };
   const main = page.createElement('main');
@@ -116,10 +136,9 @@ function tab(own: object, { demo = false } = {}) {
     update: async () => void (t.data = { routing: routingNow(config(), { host: 'claude' }) }),
     writeWithGuard: async (url: string, body: any) => {
       s.posts.push([url, body]);
-      const p = SV.parseValue(R.rowFor(body.key), body.value);
-      if (s.refuse ?? p.error) throw new Error(s.refuse ?? p.error);
-      s.file = SV.setJsonText(s.file, body.key.split('.'), p.value);
-      return { ok: true };
+      const r = await serve(url, body, s);
+      if (r.status !== 200) throw new Error(r.answer.message);
+      return r.answer;
     },
   };
   const source = (f: string) => fs.readFileSync(path.join(CLIENT, 'board', f), 'utf8');
@@ -147,7 +166,8 @@ describe('the other starts of the adversarial review on the Routing tab', () => 
       expect(label?.textContent, kind).toMatch(/^(Before|When) /); // words of its own, never the bare name
     }
     await p.press('routing-adv-start-push');
-    expect(p.s.posts).toEqual([['/api/setting', { key: KEY, value: 'push,plan' }]]);
+    expect(p.s.posts).toEqual([['/api/action', { type: 'adv-review-starts', starts: ['push', 'plan'] }]]);
+    expect(p.s.ran).toEqual([['settings', 'set', KEY, 'push,plan']]);
     expect(p.starts()).toEqual(['push', 'plan']);
     expect(p.page.activeElement.id).toBe('routing-adv-start-push');
     for (const kind of ['investigation', 'dplus']) await p.press(`routing-adv-start-${kind}`);
@@ -157,7 +177,7 @@ describe('the other starts of the adversarial review on the Routing tab', () => 
     expect(p.inSettings()).toContain('push, plan, investigation, dplus');
     expect(p.byId('routing-adv-starts').textContent).toContain(p.inSettings());
     for (const kind of AR.STARTS) await p.press(`routing-adv-start-${kind}`);
-    expect(p.s.posts.at(-1)).toEqual(['/api/setting', { key: KEY, value: 'none' }]);
+    expect(p.s.ran.at(-1)).toEqual(['settings', 'set', KEY, 'none']);
     expect(p.starts()).toEqual([]);
     expect(p.byId('routing-adv-starts').textContent).toContain(p.inSettings());
   });
@@ -169,6 +189,19 @@ describe('the other starts of the adversarial review on the Routing tab', () => 
     expect(p.ticked()).toEqual(['plan']);
     expect(p.starts()).toEqual(['plan']);
     expect(p.main.all().filter((n: El) => n.role === 'alert').map((n: El) => n.textContent)).toEqual(['Not saved: could not write queue.config.json (EACCES)']);
+  });
+
+  it('the server refuses a start it does not know, a repeat and what is no list, and runs nothing', async () => {
+    const names = 'takes any of push, plan, investigation, dplus';
+    const form = 'invalid list of starts';
+    const bad: [unknown, string][] = [[['nightly'], names], [['push', 'push'], names], [['--by'], names], [[null], form], [[''], form], ['push', form], [undefined, form]];
+    for (const [starts, why] of bad) {
+      const s = { file: '{}', refuse: null, ran: [] as string[][] };
+      const r = await serve('/api/action', { type: 'adv-review-starts', starts }, s);
+      expect(r, JSON.stringify(starts)).toMatchObject({ status: 400, answer: { ok: false, message: expect.stringContaining(why) } });
+      expect(s).toMatchObject({ file: '{}', ran: [] });
+    }
+    expect(DEMO.refusal('POST', '/api/action', { type: 'adv-review-starts', starts: ['push'] }).status).toBe(409);
   });
 
   it('the starts can be set while the count of commits is off, and not in demo mode', () => {

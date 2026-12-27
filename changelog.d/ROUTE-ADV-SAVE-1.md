@@ -1,1 +1,1 @@
-Fixed: a choice for the adversarial review on the Routing tab or with `ravenseat route` now also replaces a client set by hand in `clientRoutes.adversarial`, and the tab has a check box for each of the review's other starts.
+Fixed: a choice for the adversarial review on the Routing tab, in Settings or with `ravenseat route` now also replaces a client set by hand in `clientRoutes.adversarial`, and the tab has a check box for each of the review's other starts.

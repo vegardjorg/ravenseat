@@ -3,7 +3,8 @@
 //
 // The rows come with every state (t.data.routing, data/routing.mjs), so a change made with `ravenseat route` shows on the
 // next poll. A change here runs that same command (POST /api/action, route-set and route-reset), so both save the same
-// setting. Which clients cannot be chosen, and why, is asked when the tab opens (GET /api/routing): it starts the clients'
+// setting. When the adversarial review starts is saved with `ravenseat settings set` (/api/setting, and adv-review-starts for
+// the list). Which clients cannot be chosen, and why, is asked when the tab opens (GET /api/routing): it starts the clients'
 // own sign-in check. Until it has answered no other client can be chosen.
 // When a save is refused the row keeps the value the server has, and the reason stands under it.
 //
@@ -218,8 +219,8 @@ function routingStarts(row, locked) {
   for (const kind of row.all) {
     const box = el('input', { id: `routing-adv-start-${kind}`, type: 'checkbox', checked: chosen.includes(kind), disabled: locked });
     box.addEventListener('change', () => {
-      const next = row.all.filter((x) => (x === kind ? box.checked : chosen.includes(x))).join(',') || 'none';
-      routingSave('triggers', { key: row.key, value: next }, `${row.title}: ${next}`, '/api/setting');
+      const starts = row.all.filter((x) => (x === kind ? box.checked : chosen.includes(x)));
+      routingSave('triggers', { type: 'adv-review-starts', starts }, `${row.title}: ${starts.join(', ') || 'none'}`);
     });
     field.append(el('div', { class: 'routing-trigger' }, box, el('label', { for: box.id, text: ROUTING_STARTS[kind] ?? kind })));
   }

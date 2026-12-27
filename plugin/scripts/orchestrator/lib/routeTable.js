@@ -349,6 +349,12 @@ function waitingWhy(row, refusals, host, out = []) {
 // ---- The change -------------------------------------------------------------------------------------------------------------
 
 /**
+ * The text without clientRoutes.adversarial. The review reads that client, written by hand, before its list of agents
+ * (lib/advReview.js settingsOf), so every save of the list takes it away: changeText here, and `settings set` (cli/settings.mjs).
+ */
+const withoutAdvRoute = (text) => require('./settingsView.js').removeJsonText(text, ['clientRoutes', 'adversarial']);
+
+/**
  * What `route <kind> <client> [model]` makes of the text of queue.config.json: { text } or { error }. Nothing is written here.
  * @param {string|null} text the file as it is
  * @param {{ kind: string, client: string, model?: string|null }} want client: a name, two with a comma (adversarial), or standard
@@ -356,8 +362,6 @@ function waitingWhy(row, refusals, host, out = []) {
  */
 function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   const SV = require('./settingsView.js');
-  // The review reads clientRoutes.adversarial (written by hand) before its list (lib/advReview.js settingsOf): left there, it would win.
-  const withoutRoute = (t) => SV.removeJsonText(t, ['clientRoutes', 'adversarial']);
   const k = KINDS.find((x) => x.kind === want.kind);
   if (!k) return { error: `unknown kind of work "${String(want.kind).slice(0, 40)}"; choose from ${KINDS.map((x) => x.kind).join(', ')}` };
   const model = want.model == null || want.model === '' ? null : String(want.model).trim();
@@ -368,7 +372,7 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   // setJsonText with null keeps an effort that stands beside a class's model.
   const classModel = (from, value) => (k.classes ?? []).reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], value), from);
   const back = () => {
-    if (k.agents) return { text: withoutRoute(SV.removeJsonText(text, ['adversarialReview', 'agents'])) };
+    if (k.agents) return { text: withoutAdvRoute(SV.removeJsonText(text, ['adversarialReview', 'agents'])) };
     const own = SV.removeJsonText(text, ['clientRoutes', routeName(k)]);
     // With a client chosen for tasks only that goes: the models of the task classes were set for the client that leads.
     return { text: Object.hasOwn(cfg.clientRoutes ?? {}, k.kind) ? own : classModel(own, null) };
@@ -382,7 +386,7 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   // An agent that stands there already may stay while another one is added; a new choice must be one that can run.
   const out = names.find((n) => refusals[k.kind]?.[n] && !(k.agents && names.length > 1 && has.includes(n)));
   if (out) return { error: `${nameOf(out)} cannot be chosen for ${k.title}: ${refusals[k.kind][out]}` };
-  if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: withoutRoute(SV.setJsonText(text, ['adversarialReview', 'agents'], names)) };
+  if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: withoutAdvRoute(SV.setJsonText(text, ['adversarialReview', 'agents'], names)) };
   if (model && modelsOf(names[0]).length && !modelsOf(names[0]).includes(model.toLowerCase())) return { error: `${nameOf(names[0])} does not take the model "${model}"; choose from ${modelsOf(names[0]).join(', ')}` };
   // A name that is another client's alone is never sent on (modelFor), so it is not saved either.
   if (model && !takesModel(names[0], model, true, clients)) return { error: `${nameOf(names[0])} does not take the model "${model}": it belongs to another client` };
@@ -418,4 +422,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf };

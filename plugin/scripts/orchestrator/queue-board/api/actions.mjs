@@ -200,6 +200,17 @@ function action(ctx, b, c) {
   if (type === 'merges-lift') return run(['pause', '--merges', '--off'], 'pause --merges --off');
   if (type === 'queue-resume') return run(['resume'], 'resume (drain lifted)');
   if (type === 'adv-review-now' || type === 'adv-review-agents') return advReviewAction(ctx, type, b, c);
+  // ROUTE-ADV-SAVE-1: the other starts of that review, { starts: [...] }, from the Routing tab. The row is a list, which
+  // /api/setting refuses; the parser of `settings set` checks the names here, before the command runs.
+  if (type === 'adv-review-starts') {
+    const key = 'adversarialReview.starts';
+    // An empty name would join to nothing, which reads as none and turns every start off.
+    if (!Array.isArray(b.starts) || b.starts.some((x) => typeof x !== 'string' || !x.trim())) return no('invalid list of starts');
+    const p = SV.parseValue(R.rowFor(key), b.starts.join(',') || 'none');
+    if (p.error) return no(p.error);
+    const value = p.value.join(',') || 'none';
+    return run(['settings', 'set', key, value], `settings set ${key} ${value}`);
+  }
   // ROUTE-BOARD-1: the Routing tab saves with the chat's own command, which holds every rule and says why it refuses.
   if (type === 'route-reset') return run(['route', 'reset'], 'route reset');
   if (type === 'route-set') {
