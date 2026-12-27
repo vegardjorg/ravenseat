@@ -818,6 +818,31 @@ describe('WEEKEND-REVIEW-1: resumableGone, the GONE tracks the sweep may resume 
     expect(pick({ ...report, heldBack: unreadable })).toEqual([]);
   });
 
+  it('SELF-LIVE-CODEX: the same with no heldBack given: the finish file of the crashed run decides, and limits.silentMin 0 is passed on', () => {
+    const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-heldback-'));
+    try {
+      const report_file = path.join(dir, 'track-result.md');
+      const text = 'RESULT status=DONE branch=queue/G-1 commits=1\n';
+      fs.writeFileSync(report_file, text);
+      const files = CR.runFiles(report_file, 'a1');
+      const ended = (uncommitted: boolean) =>
+        fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'G-1', attempt_id: 'a1', done: false, outcome: 'crashed', exit_code: 1, commits: 0, ahead: 1, uncommitted, report_status: 'DONE', finished_at: since }));
+      const attempts = [{ id: 'a1', state: 'running', reserved: since, launched: { at: since, report_file, heartbeat_file: files.beat } }];
+      const real = (limits: object) =>
+        resumableGone({ ...queueWith({ attempts }), limits } as any, gone, {
+          found: [], branches: () => ['queue/G-1'], busy: () => new Set<string>(), mergeLock: () => null, reportOf: () => written(text),
+        } as any).map((x: any) => x.id);
+      ended(true);
+      expect(real({})).toEqual(['G-1']);
+      expect(real({ silentMin: 0 })).toEqual([]);
+      ended(false);
+      expect(real({})).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('another task merging does not hold it back; an old report from before the start does not either', () => {
     expect(pick({ mergeLock: () => ({ task: 'OTHER-1', command: 'merge' }) })).toEqual(['G-1']);
     expect(pick({ reportOf: () => ({ ...written('RESULT status=DONE'), mtimeMs: Date.parse(since) - 1 }) })).toEqual(['G-1']);

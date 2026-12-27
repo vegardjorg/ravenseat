@@ -552,6 +552,40 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     }
   });
 
+  it('SELF-LIVE-CODEX: a linked worktree of the project is the project; one of another repository, a broken one and a folder that is not there are not', async () => {
+    const beside = (name: string) => path.join(path.dirname(root), name);
+    /** A linked worktree as git makes it: a .git file, and the shared .git of its main tree through commondir. */
+    const linked = (name: string, main: string) => {
+      const own = path.join(main, '.git', 'worktrees', name);
+      fs.mkdirSync(own, { recursive: true });
+      fs.writeFileSync(path.join(own, 'commondir'), '../..\n');
+      fs.mkdirSync(beside(name), { recursive: true });
+      fs.writeFileSync(path.join(beside(name), '.git'), `gitdir: ${own}\n`);
+      return beside(name);
+    };
+    const mine = linked('wt-mine', root);
+    const theirs = linked('wt-theirs', beside('other-main'));
+    const broken = beside('wt-broken');
+    fs.mkdirSync(broken, { recursive: true });
+    fs.writeFileSync(path.join(broken, '.git'), `gitdir: ${path.join(root, '.git', 'worktrees', 'gone')}\n`);
+    const host = await pushHost();
+    const send = async (workdir: string) => refusal(await call('PreToolUse', { ...TOP, transcript_path: chat(says('push')) }, 'Bash', { command: `${push} origin main`, workdir }, host()));
+    expect(await send(mine)).toBeNull();
+    for (const dir of [theirs, broken, beside('not-there')]) expect(await send(dir), dir).toMatch(/workdir of this push is not in this project's repository/);
+  });
+
+  it('SELF-LIVE-CODEX: in another repository only a push is held, and a helper agent gets its own refusal of a push there', async () => {
+    const other = path.join(path.dirname(root), 'other');
+    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+    for (const [, ids] of CALLERS) await passes('Bash', { command: 'git status', workdir: other }, ids);
+    const host = await pushHost();
+    const [, helper] = CALLERS[1];
+    for (const text of await answers(`${push} origin main`, chat(says('push')), helper, host())) expect(text).toMatch(/push/);
+    const text = refusal(await call('PreToolUse', { ...helper, transcript_path: chat(says('push')) }, 'Bash', { command: `${push} origin main`, workdir: other }, host()));
+    expect(text).toMatch(/push/);
+    expect(text).not.toMatch(/workdir of this push/); // no word of the owner opens a push of a helper, so the folder is not the reason
+  });
+
   it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
     const host = await pushHost();
     for (const said of [says('push'), [asks('Should I push main at a1a1a1a?'), ...says('yes')]])
