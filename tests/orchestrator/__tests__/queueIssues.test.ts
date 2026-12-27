@@ -457,6 +457,37 @@ describe('ravenseat issues import --with-body', () => {
     expect(fs.existsSync(path.join(p.folder, 'issues'))).toBe(false);
   });
 
+  // ISSUE-IMPORT-HINT-1: an import without the flag says that the description was left out.
+  const hints = (out: string, n: number) => out.split('\n').filter((l) => l.includes(`description of #${n} `) && l.includes('--with-body'));
+
+  it('without the flag, --dry and the import say once per issue that the description is not kept, never its text', () => {
+    const p = project();
+    p.setGh({ issues: [issue(12), issue(13), issue(14, { body: ' \n' })] });
+    for (const extra of [['--dry'], []]) {
+      const r = p.rs(['issues', 'import', '12', '13', '14', ...extra]);
+      expect(r.code, r.out).toBe(0);
+      expect([12, 13, 14].map((n) => hints(r.out, n).length), r.out).toEqual([1, 1, 0]);
+      expect(r.out).not.toContain('MUST-NOT-BE-STORED');
+    }
+    // Skipped now: nothing was imported, so nothing was left out.
+    expect(hints(p.rs(['issues', 'import', '12']).out, 12)).toEqual([]);
+  });
+
+  it('as a task and with --json the line is there too; with --with-body it is not', () => {
+    const p = project();
+    p.setGh({ issues: [issue(12)] });
+    const json = p.rs(['issues', 'import', '12', '--as', 'task', '--dry', '--json']);
+    expect(json.code, json.out).toBe(0);
+    expect(hints((JSON.parse(json.out) as { bodyNotes: string[] }).bodyNotes.join('\n'), 12)).toHaveLength(1);
+    expect(json.out).not.toContain('MUST-NOT-BE-STORED');
+    for (const extra of [['--dry'], []]) {
+      const r = p.rs(['issues', 'import', '12', '--as', 'task', '--with-body', ...extra]);
+      expect(r.code, r.out).toBe(0);
+      expect(hints(r.out, 12), r.out).toEqual([]);
+      expect(r.out).not.toContain('MUST-NOT-BE-STORED');
+    }
+  });
+
   it('stores the body as a reference file framed as reporter text, and the mission points to it as data', () => {
     const p = project();
     p.setGh({ issues: [issue(12, { body: 'Steps: click the button.\nIt crashes.' })] });
