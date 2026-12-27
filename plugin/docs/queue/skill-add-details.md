@@ -8,11 +8,20 @@ step the core names, when that step comes up (Grep for the step's bold title, th
 
 What goes in: **$ARGUMENTS** (if empty, ask what to add, or use the tasks the user described in the conversation).
 
-You only ADD work. Do not build, do not start agents, do not run `ravenseat start`/`set`; the orchestrator does that.
+You only ADD work. Do not build (one exception: "Fix it now" below), do not start agents, do not run
+`ravenseat start`/`set`; the orchestrator does that.
 Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md` and `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
 `<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
-**Lite mode:** run `ravenseat mode` first. If it says `lite`, skip steps 0 to 5: add one task per thing the user asked for
+**Fix it now (a typo, one line; both modes):** the main session makes the change itself, with no question and no task,
+when ALL of this holds: the user asked for it, it takes 10 minutes or less, it is in one place, the fix is already known,
+it is easy to undo, no active task owns the file (`ravenseat show`), and it is not a protected path (`protectedPaths`).
+Run the check that covers it, commit with a pathspec (`Refs: #<n>` in the message if the user named an issue), and answer
+in three lines: what changed, what was checked, the commit. If the cause must be found first, one of the points does not
+hold, or an agent proposed the task, the rules below apply.
+
+**Lite mode:** run `ravenseat mode` first. If it says `lite`, skip steps 0 to 5. A change that meets every point of "Fix
+it now" is fixed in the session, not added. For everything else, add one task per thing the user asked for
 with `ravenseat add "<short title>" --mission "<self-contained mission: what, why, where, how to check it>"` (add
 `--files <paths>` when you know the files it owns (`add` warns when there are none; folders end in "/"), `--depends <ids>` when it must wait for other tasks, `--priority 1-10`
 only when the user gave a priority). No class,
@@ -59,8 +68,9 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
      **25-30 min**, one function family. Never merged with other work.
    - **U** (investigation), weight 0.6: about 60 min.
    - Keep apart: K and D; tasks with different owner questions; unrelated hotspot files. Parallelism before cohesion.
-   - **Small-task guard (`add` enforces it):** 10 min or less: not in the queue; ask the owner "fix now
-     (recommended) or batch queue?". Over 10 min but under the lower target for the class, at any
+   - **Small-task guard (`add` enforces it):** 10 min or less: not in the queue. Fix it in the session
+     when every point of "Fix it now" (Introduction) holds; otherwise ask the owner "fix now (recommended) or batch
+     queue?". Over 10 min but under the lower target for the class, at any
      value: batch queue (`"batched": true`). Unsure value: ask with a recommended value. Deliberate own track:
      `"own_track": "<reason>"`. Not for D+, for tasks others depend on, or for tasks with open owner questions.
    - **Too large (`add` says so, never refuses):** over the upper target for the class (K 120, D 50, D+ 30, U 75), or

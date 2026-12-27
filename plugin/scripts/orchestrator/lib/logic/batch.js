@@ -126,8 +126,9 @@ function batchedError(o, tasks = [], resolved = []) {
  * (deliberately its own track, e.g. on the owner's word). The base gate and the CI watch write their fix tasks without
  * this check; the queue's other writers (review rest, gates, checks) bring `batched` or `own_track`. `added_by` is text
  * from the task's JSON, so it lets nothing through.
+ *   - content_min <= SMALL_FIX_MIN: not in the queue. The session fixes it without a question when the user asked for it and
+ *     the points in the text hold; otherwise the owner chooses "fix now" (recommended) or the batch queue (`batched: true`).
  *   - Without `value` the priority is uncertain: ask the owner (with a recommendation) before the task is added.
- *   - content_min <= SMALL_FIX_MIN: not in the queue. The owner chooses "fix now" (recommended) or the batch queue (`batched: true`).
  *   - Otherwise, at any value: the batch queue (`batched: true`), which packages it into a track of sensible size
  *     (`queue.mjs batch`). A high value is no reason for its own track; `own_track` is.
  * @returns {string[]} errors (empty = valid)
@@ -147,13 +148,14 @@ function smallTaskError(o, tasks = [], resolved = []) {
   );
   if (blocks) return error;
   const min = o.content_min;
-  if (o.value == null) {
+  if (min <= SMALL_FIX_MIN && o.batched !== true) {
+    error.push(
+      `small task (${min} min, the limit is ${SMALL_FIX_MIN}): do not add it to the queue. Fix it in this session, without a question, when all of this holds: the user asked for it, it is in one place, the fix is known, it is easy to undo, no active task owns the file and it is not a protected path (run the check that covers it, commit with a pathspec). ` +
+        `Otherwise, or when an agent proposed it: Ask the owner: fix now (recommended) or batch queue ("batched": true${o.value == null ? ', with a value' : ''}). Deliberately its own track: "own_track": "<reason>"`,
+    );
+  } else if (o.value == null) {
     error.push(
       `small task (${min} min) without value: the priority is uncertain. Ask the owner (with a recommendation) and set value`,
-    );
-  } else if (min <= SMALL_FIX_MIN && o.batched !== true) {
-    error.push(
-      `small task (${min} min, the limit is ${SMALL_FIX_MIN}): do not add it to the queue. Ask the owner: fix now (recommended) or batch queue ("batched": true). Deliberately its own track: "own_track": "<reason>"`,
     );
   } else if (o.batched !== true) {
     error.push(

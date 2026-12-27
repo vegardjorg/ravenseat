@@ -1,8 +1,8 @@
 // =============================================================
 // queueSmall.test.ts: the small-task guard in the work queue.
 //
-// A small task must not become its own track: <= 10 min is offered to the owner as "fix now" or the batch queue, a
-// larger but still small task goes to the batch queue at any value, and without value (uncertain priority) the owner is
+// A small task must not become its own track: <= 10 min is fixed in the session when the points in the text hold
+// (otherwise the owner picks "fix now" or the batch queue), a larger but still small task goes to the batch queue at any value, and without value (uncertain priority) the owner is
 // asked. Then the warnings after an add: one line per task, one size advice, and the full text kept (lib/startChecks.js
 // foldWarnings, lib/taskSize.js). The tests assert the pure functions that `queue.mjs add` calls.
 // =============================================================
@@ -52,10 +52,25 @@ const up = (field: Record<string, unknown> = {}): Task => ({
 });
 
 describe('smallTaskError', () => {
-  it('<= 10 min: not in the queue, the owner picks fix now or the batch queue', () => {
-    expect(L.smallTaskError(up()).join()).toMatch(/fix now \(recommended\) or batch queue/);
-    expect(L.smallTaskError(up({ content_min: 10 })).join()).toMatch(/fix now/);
+  it('<= 10 min: fixed in the session when the points hold, and only otherwise the owner picks fix now or the batch queue', () => {
+    for (const o of [up(), up({ content_min: 10 }), up({ value: undefined })]) {
+      const [text, ...rest] = L.smallTaskError(o);
+      expect(rest).toEqual([]);
+      const [direct, ask] = text.split('Otherwise');
+      expect(direct).toMatch(/do not add it to the queue\. Fix it in this session, without a question, when all of this holds: /);
+      for (const point of ['the user asked for it', 'one place', 'the fix is known', 'easy to undo', 'no active task owns the file', 'not a protected path'])
+        expect(direct, point).toContain(point);
+      expect(direct).toMatch(/run the check that covers it, commit with a pathspec/);
+      expect(direct).not.toMatch(/ask the owner/i);
+      expect(ask).toMatch(/an agent proposed it.*Ask the owner: fix now \(recommended\) or batch queue \("batched": true/);
+    }
     expect(L.smallTaskError(up({ batched: true }))).toEqual([]);
+  });
+
+  it('<= 10 min without value: still refused, also in the batch queue, and the text says to set value', () => {
+    expect(L.smallTaskError(up({ value: undefined })).join()).toMatch(/"batched": true, with a value\)/);
+    expect(L.smallTaskError(up()).join()).not.toMatch(/with a value/);
+    expect(L.smallTaskError(up({ value: undefined, batched: true })).join()).toMatch(/the priority is uncertain/);
   });
 
   it('over 10 min and below the class lower target: batch queue', () => {
