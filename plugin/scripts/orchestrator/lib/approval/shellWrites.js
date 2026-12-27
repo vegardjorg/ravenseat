@@ -1281,6 +1281,19 @@ function psReadOnly(text) {
   return !open.length && !next;
 }
 
+/** PL-FINDING-559: switches of powershell and pwsh that run nothing themselves, alone and with one plain value. */
+const PS_SWITCH = /^-(?:noprofile|nop|nologo|nol|noninteractive|noni|noexit|noe|sta|mta)$/i;
+const PS_SWITCH_VALUE = /^-(?:executionpolicy|ex|ep|windowstyle|w|outputformat|of|inputformat|if)$/i;
+
+/** PL-FINDING-559: are these words (between powershell and -c) only known switches and their values? PowerShell runs any other word. */
+function onlyPsSwitches(words) {
+  for (let k = 0; k < words.length; k++) {
+    if (PS_SWITCH.test(words[k].text)) continue;
+    if (!PS_SWITCH_VALUE.test(words[k].text) || !/^[a-z]+$/i.test(words[++k]?.text ?? '')) return false;
+  }
+  return true;
+}
+
 function readLine(text, ctx, depth, subs) {
   // GUARD-RECORD-TOOL-1: a line only PowerShell runs needs no part that bash refuses.
   if ((ctx.shell === 'powershell' || ctx.psWord) && psReadOnly(text)) return null;
@@ -1326,7 +1339,8 @@ function readLine(text, ctx, depth, subs) {
       // PowerShell runs just that text. From PowerShell itself the inner quotes can be lost: read as before. Fix round 1 (M1):
       // so is a word with any character outside quotes (bash can make several words of it) and a command xargs adds words to.
       const script = words[run.inner + 1];
-      const psWord = !!run.ps && ctx.shell === 'bash' && !head.fed && words.length === run.inner + 2 && script.quoted === script.text.length && SURE_QUOTES.test(text);
+      const psWord = !!run.ps && ctx.shell === 'bash' && !head.fed && words.length === run.inner + 2 && onlyPsSwitches(words.slice(1, run.inner))
+        && script.quoted === script.text.length && SURE_QUOTES.test(text);
       const r = shellWriteReach(rest, { ...here, lost, inner: run.ps, shell: null, psWord }, depth + 1, subs);
       if (r) return r;
     }

@@ -918,6 +918,29 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
     expect(finding(c, 'Bash'), c).toMatchObject(ASKS);
   });
 
+  // PL-FINDING-559: PowerShell runs the words before -c too when they are no switch of its own.
+  it.each([
+    `powershell Remove-Item scripts/.queue -Recurse -c '$o'`,
+    `powershell {Remove-Item,scripts/.queue,-Recurse} -c '$o'`,
+    `powershell -NoProfile Remove-Item scripts/.queue -c '$o'`,
+    `powershell -NoProfile Bypass -c '$o'`,
+    `powershell -ExecutionPolicy {Bypass,Remove-Item,scripts/.queue} -c '$o'`,
+    `powershell -ExecutionPolicy Bypass Remove-Item -c '$o'`,
+    `pwsh -ExecutionPolicy -c '$o'`,
+    `pwsh -File a.ps1 -c '$o'`,
+    `pwsh -Foo -c '$o'`,
+  ])('a word before -c that is no known switch or its value: held as before: %s', (c) => {
+    expect(finding(c, 'Bash'), c).toMatchObject(ASKS);
+  });
+
+  it('known switches and their values before -c still pass', () => {
+    for (const c of [
+      `powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '${FREE}'`,
+      `powershell.exe -nop -ep bypass -WindowStyle Hidden -OutputFormat Text -c '${FREE}'`,
+    ])
+      expect(finding(c, 'Bash'), c).toBeNull();
+  });
+
   it('a long line that fails at its end is read fast', () => {
     for (const line of [`${row(`${'Id= $_.id; '.repeat(3000)}N= 1`)} | Foo-Bar`, `Get-Content ${'a '.repeat(20000)}"`, `${'('.repeat(20000)}`]) {
       const from = performance.now();
