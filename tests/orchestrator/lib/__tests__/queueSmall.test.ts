@@ -194,6 +194,7 @@ describe('foldWarnings: one line per task after an add', () => {
 
   // What each warning names, which the folded line must keep: paths, other tasks and plans, code points.
   const deep = 'src/features/orders/components/list/OrderListTableHeader.tsx';
+  const deepReadme = 'src/features/orders/components/list/README.md';
   const task = (o = {}) => ({ id: 'A', class: 'D', value: 5, owned_files: ['src/a.js', deep], ...o });
   const kinds: [string, string | null, string[]][] = [
     ['named paths', SC.missionPathLine(task(), ['lib/store.js', deep, '.github/']), ['lib/store.js', deep, '.github/']],
@@ -201,7 +202,8 @@ describe('foldWarnings: one line per task after an add', () => {
     ['a missing owned path without a folder or ending', SC.ownedPathLines(task(), { missing: [{ path: 'Makefil', near: 'Makefile' }] })[0], ['Makefil (did you mean Makefile?)']],
     ['a protected file without a folder or ending', 'NOTE: A names protected file(s) it does not own: Dockerfile (recorded as named_protected). No question now: receive asks.', ['Dockerfile']],
     ['a new file that exists', SC.ownedPathLines(task(), { newExists: [deep] })[0], [deep]],
-    ['shared files', SC.sharedOwnerLine(task(), [{ id: 'B', status: 'waiting', value: 9, owned_files: ['src/a.js', deep] }, { id: 'C-2', status: 'running', owned_files: [deep] }]), ['B (waiting: src/a.js, ' + deep + ')', 'C-2 (running: ' + deep + ')']],
+    // README.md files: hard-locked, so the warning comes (a shared ordinary file gives none).
+    ['shared files', SC.sharedOwnerLine(task({ owned_files: ['README.md', deepReadme] }), [{ id: 'B', status: 'waiting', value: 9, owned_files: ['README.md', deepReadme] }, { id: 'C-2', status: 'running', owned_files: [deepReadme] }]), ['B (waiting: README.md, ' + deepReadme + ')', 'C-2 (running: ' + deepReadme + ')']],
     ['a temporary path', SC.tempPathLine(task({ mission: 'Read /tmp/notes.md first.' })), ['/tmp/']],
     ['ownership in the mission', SC.ownershipProseLine(task({ mission: `Owned files: src/b.js, ${deep}x` })), ['src/b.js', `${deep}x`]],
     ['hidden characters', HS.hiddenCharWarning('A', `a\nb${String.fromCodePoint(0x202e)}c${String.fromCodePoint(0x200b)}`), ['invisible or control characters', 'U+202E (bidi, line 2)', 'U+200B (line 2)']],

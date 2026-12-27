@@ -23,6 +23,7 @@ import { pathToFileURL } from 'node:url';
 import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK, uncommittedPaths } from '../context.mjs';
 import { logTime, namedScratch, reviewerFindingsLines, scratchpadFor, trackReport } from '../tracks.mjs';
 import { logEvent } from '../events.mjs';
+import { printFreeSlotsLast } from '../freeSlots.mjs';
 import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
 } from '../baseHealth.mjs';
@@ -973,6 +974,7 @@ export async function mergeSteps({
         : null;
     },
   });
+  if (withoutFill && res.ok) printFreeSlotsLast(); // PARALLEL-FREE-1: no fill step ran, so the merge's last line says what can start
   return {
     id, o, branch, trackTip, resume, keepReview, restLine, lockCtl, plan, mstate, saveState, res, mergeCode, mergeOut,
     notAsChecked, mergeCommit, baseSettled, baseLines, logFile, short, name, diffLines,

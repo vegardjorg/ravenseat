@@ -1135,13 +1135,15 @@ function dependsReach(from, to, byId) {
 /**
  * PLAN-1 (c): the WARNING for owned files shared with a running, review or picked task, or a waiting task that ranks at
  * least as high (`rank`, default the value; add passes the queue's score), when no depends_on path joins the two either
- * way: the ids with the shared files, and the ready depends_on fix. Null when none. Pure but for the claim read (CLAIM-SSOT-1: effectiveClaims may read a branch diff).
+ * way: the ids with the shared files, and the ready depends_on fix. PARALLEL-FREE-1: only files with a hard lock
+ * (conflicts.js overlapLock); two tracks may change a soft-locked file at once, and the merge handles it. Null when none. Pure but for the claim read (CLAIM-SSOT-1: effectiveClaims may read a branch diff).
  * @param {object} task
  * @param {object[]} tasks the queue's tasks (the task itself may be in it)
  * @param {{ rank?: (t: object) => number, ravenseat?: string }} o
  */
 function sharedOwnerLine(task, tasks, { rank, ravenseat = 'ravenseat' } = {}) {
   const OFA = require('./ownedFilesAdd.js');
+  const C = require('./logic/conflicts.js');
   const mine = strings(task?.owned_files);
   if (!task?.id || !mine.length) return null;
   const all = (Array.isArray(tasks) ? tasks : []).filter((x) => x && typeof x === 'object');
@@ -1163,8 +1165,8 @@ function sharedOwnerLine(task, tasks, { rank, ravenseat = 'ravenseat' } = {}) {
     if (!live && !(o.status === 'waiting' && score(o) >= own)) continue;
     // CLAIM-SSOT-1 review L1: an active task holds its claim now (conflicts.js effectiveClaims, the same as fill): none
     // when parked or an idle merged partial, its branch diff when shrunk. A waiting task keeps its listed files.
-    const theirs = live ? strings(require('./logic/conflicts.js').effectiveClaims(o)) : strings(o.owned_files);
-    const shared = mine.filter((m) => theirs.some((t) => OFA.overlap(m, t)));
+    const theirs = live ? strings(C.effectiveClaims(o)) : strings(o.owned_files);
+    const shared = mine.filter((m) => theirs.some((t) => OFA.overlap(m, t) && C.overlapLock(m, t) === 'hard'));
     if (!shared.length) continue;
     if (dependsReach(task.id, o.id, byId) || dependsReach(o.id, task.id, byId)) continue;
     hits.push({ id: o.id, status: o.status, shared });

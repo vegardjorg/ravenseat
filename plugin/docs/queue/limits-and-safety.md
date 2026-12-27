@@ -13,7 +13,7 @@ Start with `ravenseat explain <id>`: it names what holds one task, and it change
 
 | You see | What it means | Is it safe to wait? |
 |---|---|---|
-| A task that is blocked | It depends on another task, shares a file or DB object with one, or waits for your answer | Yes, unless it waits for you. Then the answer is what clears it |
+| A task that is blocked | It depends on another task, shares a hard-locked file or a DB object with one, or waits for your answer | Yes, unless it waits for you. Then the answer is what clears it |
 | A parked task | It is on hold, with no agent. `next` and `start` skip it | Yes. It uses nothing. The hold ends at its date, if it has one, or when someone lifts it |
 | `THE MACHINE IS FULL` (exit 7), or fewer slots than you set | Free memory is low. Running tracks go on and still use it | Yes. `ravenseat limit` shows the load and the slots now |
 | A check that waits for its turn | Another heavy run has the slot. `ravenseat status --gates` shows who runs and who is next | Yes. The task keeps its agent slot and its files meanwhile |
@@ -26,15 +26,19 @@ Start with `ravenseat explain <id>`: it names what holds one task, and it change
 
 Three different things can be taken, and freeing one does not free the others:
 
-- **An agent slot** (`maxConcurrent`): how many tracks run at once in this queue.
+- **An agent slot** (`maxConcurrent`): how many tracks run at once in this queue. When `receive` or
+  `merge --without-fill` ends with a slot free and a task ready, its last line says so, with the `fill` command.
 - **A slot for a heavy check** (`gateQueue.slots`): how many long test runs go at once on the whole machine.
-- **A file or DB object**: held by the task that owns it, so no other task that owns it starts.
+- **A hard-locked file or a DB object**: held by the task that owns it, so no other task that owns it starts.
 
 ## Limits and safety
 
 - `maxConcurrent` (parallel tracks), `maxDPlus`, `maxPerDomain` and `maxDb` stop the queue from starting more than
   the codebase and your plan can take.
-- Two tasks that own the same file or DB object never run at the same time.
+- Two tasks that own the same DB object or hard-locked file (a migration, a hotspot, `CLAUDE*.md`, `README.md`,
+  `package.json`) never run at the same time. Two that own the same ordinary file may: they merge one at a time, and the second may
+  need a hand merge. So `depends_on` is for a task that needs the other's result; a shared file alone is no reason. With
+  `locks.mode: "hard"` every shared file blocks.
 - `dailyBudget <usd>` stops new starts when the day's measured spend (API-equivalent) is used up. The night window
   (`nightRun`, `nightWindow`) can pause starts at night.
 - The load guard (`limit minFreeMemoryPct 15`, or `loadGuard.minFreeMemoryPct` in the config) stops new starts with
