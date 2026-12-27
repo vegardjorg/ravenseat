@@ -6,7 +6,7 @@
 // record, is shown as green, and nothing less clears it: another commit, an older run, a run with uncommitted changes,
 // another writer or setup, a newer red run; (3) a real stop by the time budget keeps its text and its one full gate
 // rerun; (4) a red or unknown base is never changed by the evidence.
-// Pure: no process, no git. The real commands are in __tests__/baseReuseFlow.test.ts.
+// Pure: no process, no git. The real commands are in __tests__/mergeOnce.test.ts (BASE-REUSE-1).
 // =============================================================
 import fs from 'node:fs';
 import os from 'node:os';

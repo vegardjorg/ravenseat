@@ -209,6 +209,30 @@ describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the b
     expect(layerRows[0]).toMatchObject({ event: 'gateLayer', layer: 'reuseTip', source: 'merge', track: 'A' });
   }, 180_000);
 
+  // The rules are in lib/__tests__/baseReuse.test.ts; this is the real merge, show, pulse-check and full gate.
+  it('BASE-REUSE-1: after a reused gate show and pulse-check name the reuse, and a green full gate on the merge commit clears it', () => {
+    const OK = 'node -e "process.exit(0)"';
+    const p = stagedProject({ baseGate: { enabled: true }, gates: { quick: [OK], full: [OK] } });
+    p.commitOk();
+    p.receive();
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain("the merge reused the tip's green gate");
+    const show = p.run('show');
+    expect(show.out).toMatch(/BASE develop: unverified at [0-9a-f]{12} \(reused gate\)/);
+    expect(show.out + show.error).not.toMatch(/time budget/);
+    const pulse = p.run('pulse-check');
+    expect(pulse.out, pulse.error).toMatch(/STUCK unverified: .*reused the green gate/);
+    expect(pulse.out).not.toMatch(/time budget|FIXED unverified/);
+
+    const env = cleanEnv({ QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo });
+    const full = runNode(path.join(ORCH, 'gates.mjs'), ['--full', '--evidence', '--cwd', p.repo], { env, cwd: p.folder });
+    expect(full.code, full.out).toBe(0);
+    expect(p.run('show').out).toMatch(/BASE develop: GREEN at [0-9a-f]{12} \(checked .* ago, the full gate\)/);
+    expect(p.run('pulse-check', '--full').out).not.toContain('STUCK unverified');
+  }, 180_000);
+
   it('A4: a base change that is only the package.json version does not widen the gate', () => {
     const p = stagedProject();
     const pkg = (version: string) => `${JSON.stringify({ name: 'demo', version, private: true, scripts: { test: 'node -v' } }, null, 2)}\n`;
