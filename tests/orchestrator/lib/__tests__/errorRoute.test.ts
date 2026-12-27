@@ -317,6 +317,44 @@ describe('a MEDIUM the reviewer marked mechanical is no owner call', () => {
   });
 });
 
+// TEST-GAP-NO-ASK-1 (FR-244): the owner was asked about a guard change when reviewer-tests only wanted a test.
+describe('a finding from reviewer-tests is no owner call without a tag', () => {
+  const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js') as { deliveryRouteLine: (o: object) => string | null }; // eslint-disable-line @typescript-eslint/no-require-imports
+  const gap = (more: object = {}) => ({ key: 'reviewer-tests#1:H1', code: 'H1', status: 'open', severity: 'H', mark: 'fix-round', class: 'security-design', reviewer: 'reviewer-tests', text: 'No test shows that the push guard denies a force push.', ...more });
+  /** What resume, receive and the pulse each say about a delivery with these findings. */
+  async function said(items: object[]) {
+    const { fixRouteItems } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+    const o = { id: 'A', status: 'review', review_items: items };
+    const resume = DC.fixCap(o, { tasks: [o] }, {}, { causes: ER.resumeCauses(o) });
+    const pulse = fixRouteItems({ tasks: [o] }, { deliveries: () => [], busy: () => new Set(), rows: () => [] }) as string[];
+    return { resume: resume.route, receive: FL.deliveryRouteLine(o)?.split(' A:')[0], pulse: pulse.map((l) => l.split(' A:')[0]), calls: ER.ownerCalls(o).map((x) => x.key) };
+  }
+  const ROUND = { resume: 'fix-round', receive: 'ACTION', pulse: ['FIX ROUTE'], calls: [] };
+  const ASKS = { resume: 'owner', receive: 'OWNER CALL', pulse: ['OWNER CALL'], calls: ['reviewer-tests#1:H1'] };
+
+  it.each([
+    ['security-design', {}],
+    ['architecture', { class: 'architecture' }],
+    ['design', { class: 'design' }],
+    ['access-control with a sentence about the guard', { class: 'access-control', text: 'No test shows that this changes what the guard denies.' }],
+    ['a class only the project knows, about a guard', { class: 'tenant-isolation' }],
+  ])('%s: a fix round in resume, receive and the pulse', async (_name, more) => {
+    expect(await said([gap(more)])).toEqual(ROUND);
+  });
+
+  it.each([
+    ['from reviewer-security', { reviewer: 'reviewer-security' }],
+    ['from no known reviewer', { reviewer: undefined }],
+    ['tagged [security-design]', { text: 'The guard must deny more [security-design]' }],
+    ['tagged [architecture]', { text: '[architecture] The rule sits in two layers.' }],
+    ['tagged with a route', { text: 'route: security-design, the guard must deny more' }],
+    ['joined by another report', { also: ['reviewer-security#1:H1'] }],
+  ])('one %s asks the owner in all three, also next to one that does not', async (_name, more) => {
+    expect(await said([gap(more)])).toEqual(ASKS);
+    expect(await said([gap({ key: 'reviewer-tests#1:H2', code: 'H2' }), gap(more)])).toEqual(ASKS);
+  });
+});
+
 // TEST-CONSOLIDATE-2 (merged in): receive's line for a delivery's open findings
 // (lib/findingLine.js deliveryRouteLine, ERR-ROUTE-2, built on deliveryRoute above). Locks: (1) code-kind fix-round
 // findings give one ACTION line with the ready `resume <id> --reason fix`, no owner question; (2) an architecture finding
