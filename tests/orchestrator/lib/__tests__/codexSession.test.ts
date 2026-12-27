@@ -25,7 +25,8 @@ const WAKE = 'Ravenseat: the queue changed. Run ravenseat pulse-check.';
 let turns = 0;
 /**
  * One message in a terminal session: the two rows codex-cli 0.179.0 wrote on 2026-12-27, with every field and mark they had.
- * The ids and the text are made up. trigger: "user" for what the person sent in the terminal, "queue" for `codex queue`.
+ * The ids and the text are made up. trigger: "user" for a terminal turn, typed or given as `codex "<text>"` (an accepted limit:
+ * the two count alike), "queue" for what `codex queue` sent to an idle session (during a running turn: not measured).
  */
 const terminal = (text: string, trigger: string): Row[] => {
   const at = Date.now() - 5000;

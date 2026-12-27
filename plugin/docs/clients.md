@@ -169,8 +169,9 @@ deletes something on the remote is refused there with your word too. In the othe
 still fresh, also to another branch.
 
 **How your yes is recognised in Codex:** Ravenseat takes your yes from what you type in the Codex chat (terminal, desktop or phone), read from Codex's own session
-file, and that covers normal use. A message sent with `codex queue` never counts as yours, and after one your earlier yes no longer
-counts either, except after the queue's own fixed wake message. It is not a proof of identity: a program that types in your terminal or edits that file could look
+file, and that covers normal use. A prompt given on the command line (`codex "<text>"`) counts like typed text, also when a program
+gives it. A message sent with `codex queue` to an idle session does not count as yours, and after one your earlier yes no longer counts
+either, except after the queue's own fixed wake message; for one sent while a turn runs this is not measured. It is not a proof of identity: a program that types in your terminal or edits that file could look
 like you. When git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does
 not. Until you have approved the hooks once, a Codex agent can also push without your word. If a yes of yours is not recognised, answer
 on the board, or push from your own terminal.

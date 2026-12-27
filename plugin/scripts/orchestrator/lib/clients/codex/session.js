@@ -21,11 +21,11 @@
 // elsewhere there is no file, and the owner answers on the board.
 //
 // Limits: a layer, not a wall: an agent with an open shell can write a file into the sessions folder. Measured in session files
-// of Codex 0.179: a desktop turn is "composer", a turn the person started in the terminal is "user" (source cli, and vscode for a
-// terminal on a shared server), and one `codex queue` sent to an idle session is "queue". Not known: whether a first message
-// given on the command line (`codex "<text>"`) is told apart from a typed one, and which mark a message has that `codex queue`
-// sends while a turn runs. Not tried in a real run: that the thread id reaches a command, and that the call is in the file before
-// the command starts; either of them wrong means no line, so the board stays.
+// of Codex 0.179: a desktop turn is "composer", a terminal turn is "user" (source cli, and vscode for a terminal on a shared
+// server), and one `codex queue` sent to an idle session is "queue". Accepted limit: "user" does not say who gave the text, so a
+// prompt given on the command line (`codex "<text>"`), also by a program, counts like typed text. Not measured: which mark a
+// message has that `codex queue` sends while a turn runs. Not tried in a real run: that the thread id reaches a command, and that
+// the call is in the file before the command starts; either of them wrong means no line, so the board stays.
 // Used by: approval/transcript.js, approval/hostOwner.js. Tested in: tests/orchestrator/lib/__tests__/codexSession.test.ts.
 // =============================================================
 'use strict';
@@ -39,7 +39,7 @@ const TAIL = 8 * 1024 * 1024;
 const HEAD = 1024 * 1024;
 /** The sessions a person writes in; codex exec is "exec", and a subagent's source is an object. */
 const PERSON = new Set(['vscode', 'cli']);
-/** What starts a turn when the person sends the message: in the terminal, on the desktop, on the phone. */
+/** The marks taken as the person's: a terminal turn (also a prompt on the command line, see Limits), the desktop, the phone. */
 const TYPED = new Set(['user', 'composer', 'remote_android']);
 /** The one message the queue sends with `codex queue` to wake an idle session. Its sender uses this constant: any other text hides the owner's line. */
 const WAKE_TEXT = 'Ravenseat: the queue changed. Run ravenseat pulse-check.';
