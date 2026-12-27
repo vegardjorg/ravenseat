@@ -381,6 +381,85 @@ describe('failure path: a public repo', () => {
   });
 });
 
+describe('failure path: a push the repo does not take, and a file another program holds', () => {
+  const on = { on: true, everyHours: 6 };
+  /** One backup whose every push gets this answer from git. */
+  const pushed = async (stderr: string) => {
+    const p = place();
+    p.choice({ remote: 'https://github.com/acme/backup.git' });
+    let pushes = 0;
+    const git = async (args: string[]) => {
+      if (args.includes('init')) {
+        fs.mkdirSync(path.join(p.folder, B.CLONE_DIR, '.git', 'objects'), { recursive: true });
+        fs.writeFileSync(path.join(p.folder, B.CLONE_DIR, '.git', 'HEAD'), '');
+      }
+      if (args.includes('push')) {
+        pushes += 1;
+        return { code: 1, stdout: '', stderr };
+      }
+      return { code: 0, stdout: args.includes('write-tree') || args.includes('commit-tree') ? 'a'.repeat(40) : '', stderr: '' };
+    };
+    const r = await B.runBackup({ folder: p.folder, root: p.root, cfg: {}, now: () => T0, git, host: { gh: () => { throw new Error('no gh'); }, fetchJson: async () => ({ status: 404, body: {} }) } });
+    return { r, pushes };
+  };
+  const refs = 'abc -> main';
+
+  it('a refusal by the host is sent once and shown in its own words, also when they sound like a race', async () => {
+    const rule = `remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: fetch first is no help here\n ! [remote rejected] ${refs} (protected branch hook declined)\nerror: failed to push some refs`;
+    const { r, pushes } = await pushed(rule);
+    expect(r).toMatchObject({ result: 'failed', failure: { kind: 'refused' } });
+    expect(r.failure.text).toMatch(/GH006.*protected branch hook declined/);
+    expect(pushes).toBe(1);
+    const hook = await pushed(` ! [remote rejected] ${refs} (pre-receive hook declined)`);
+    expect(hook.r.failure).toMatchObject({ kind: 'refused', text: expect.stringContaining('pre-receive hook declined') });
+    expect(hook.pushes).toBe(1);
+  });
+
+  it('only a true race is tried again, three times at most; an error on the host waits for the next try', async () => {
+    for (const race of [`! [rejected] ${refs} (fetch first)`, `! [rejected] ${refs} (non-fast-forward)`, `! [remote rejected] ${refs} (cannot lock ref 'refs/heads/main': is at b but expected a)`, `! [remote rejected] ${refs} (incorrect old value provided)`]) {
+      const { r, pushes } = await pushed(race);
+      expect(r.failure.kind, race).toBe('busy');
+      expect(pushes, race).toBe(3);
+    }
+    const { r, pushes } = await pushed(`! [remote rejected] ${refs} (Internal Server Error)`);
+    expect(r.failure).toMatchObject({ kind: 'git', text: expect.stringContaining('Internal Server Error') });
+    expect(pushes).toBe(1);
+  });
+
+  it('a file that could not be read: tried again after 30 min, then longer gaps, though nothing has changed', () => {
+    const gap = (unread: number) => (Date.parse(B.nextTry(on, { lastTry: iso(T0), failures: 0, unread })) - T0) / 60_000;
+    expect([0, 1, 2, 5].map(gap)).toEqual([360, 30, 60, 360]);
+    const p = place();
+    p.choice();
+    const old = new Date(T0 - 8 * HOUR);
+    for (const f of ['queue.json', B.CHOICE_FILE]) fs.utimesSync(path.join(p.folder, f), old, old);
+    const at = { lastTry: iso(T0 - HOUR), lastSuccess: iso(T0 - HOUR), failures: 0 };
+    p.state({ ...at, unread: 1 });
+    expect(starts(p).r).toEqual({ started: true });
+    p.state({ ...at, unread: 0 });
+    expect(starts(p).r).toEqual({ started: false, reason: 'not-due' });
+  });
+});
+
+describe('failure path: the private paths are not known', () => {
+  it('a config that cannot be read, or a private path that cannot be used, is a failed try before git is called', async () => {
+    const broken = Object.defineProperty({}, 'configError', { value: { file: 'queue.config.json', message: 'Unexpected token s3cret', line: 3, column: 1 }, enumerable: false });
+    for (const cfg of [broken, { privatePaths: 'vault/' }, { privatePaths: ['vault/*'] }]) {
+      const p = place();
+      p.choice({ remote: 'https://github.com/acme/backup.git' });
+      const calls: string[][] = [];
+      const git = async (args: string[]) => {
+        calls.push(args);
+        return { code: 0, stdout: 'a'.repeat(40), stderr: '' };
+      };
+      const r = await B.runBackup({ folder: p.folder, root: p.root, cfg, now: () => T0, git, host: { gh: () => null, fetchJson: async () => ({ status: 404 }) } });
+      expect(r).toMatchObject({ result: 'failed', failures: 1, failure: { kind: 'config' } });
+      expect(r.failure.text).not.toContain('s3cret');
+      expect(calls).toEqual([]);
+    }
+  });
+});
+
 describe('git that cannot answer about the project', () => {
   it('no remotes read or no ignored files read is a failed try, and nothing is sent', async () => {
     for (const cannot of ['remote', 'check-ignore']) {

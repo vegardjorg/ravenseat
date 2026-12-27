@@ -19,6 +19,9 @@
 // started when the command ends (lib/waitMode.js endsWithCommand), the waiter carries it as its own child, and pulse-check
 // runs it itself only after two missed intervals. The lock and the saved time make it one backup, whoever starts it.
 //
+// A FILE ANOTHER PROGRAM HOLDS is read again for a moment. One that stays held keeps the copy the repo has, the backup is
+// marked as not complete, and the next try comes sooner (state.unread), though nothing has changed since.
+//
 // SAFETY: the address is read from backup.json each time and never from the clone, whose config is written anew each run; no
 // git hook runs; git never asks for a login; every call has a time limit; a host that can be asked is asked before every
 // upload whether the repo is private (lib/repoVisibility.js forBackup).
@@ -41,7 +44,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const FAM = require('./store/families.js');
-const { parseJson } = require('./stateFile.js');
+const { parseJson, RETRY_CODES, sleepMs } = require('./stateFile.js');
 
 const CHOICE_FILE = FAM.family('backup-choice').file;
 const STATE_FILE = FAM.family('backup-state').file;
@@ -51,7 +54,7 @@ const MANIFEST = 'manifest.json';
 
 const HOUR_MS = 3_600_000;
 const EVERY_HOURS = 6;
-/** The first gap after a failed try; it doubles up to the interval. */
+/** The first gap after a failed try, or one that could not read a file; it doubles up to the interval. */
 const RETRY_MS = 30 * 60_000;
 /** One process does not start a second one within this time while the first has saved nothing. */
 const START_GAP_MS = 5 * 60_000;
@@ -64,6 +67,9 @@ const LARGE_BYTES = 2 ** 30;
 /** Loose objects over this are packed: each backup adds a whole compressed queue.json until then. */
 const PACK_KIB = 50 * 1024;
 const PUSH_TRIES = 3;
+/** The reads of a file another program holds, and what the waits between them may take in all in one run. */
+const READ_TRIES = 8;
+const HELD_MS = 16_000;
 const LOOK_MS = 60_000;
 const LOCAL_MS = 5 * 60_000;
 const SEND_MS = 15 * 60_000;
@@ -125,7 +131,7 @@ function nextTry(choice, state) {
   const last = msOf(state?.lastTry);
   if (last == null) return null;
   const every = everyMs(choice);
-  const failures = Number.isInteger(state.failures) && state.failures > 0 ? state.failures : 0;
+  const failures = [state.failures, state.unread].find((n) => Number.isInteger(n) && n > 0) ?? 0;
   const gap = failures ? Math.min(RETRY_MS * 2 ** Math.min(failures - 1, 20), every) : every;
   return new Date(last + gap).toISOString();
 }
@@ -178,6 +184,22 @@ function dataFiles(folder, onDir = () => {}) {
   return out;
 }
 
+/**
+ * What `read` gives, tried again while another program holds the file, with the waits of lib/stateFile.js renameWithRetry.
+ * `wait.ms`: what the waits may still take, shared by the files of one run; 0 for no wait.
+ */
+function steady(read, wait = { ms: HELD_MS }) {
+  for (let i = 1, ms = 25; ; i += 1, ms *= 2) {
+    try {
+      return read();
+    } catch (e) {
+      if (i >= READ_TRIES || !RETRY_CODES.has(e?.code) || wait.ms < ms) throw e;
+      wait.ms -= ms;
+      sleepMs(ms);
+    }
+  }
+}
+
 /** A folder's entries by name; one that is gone is empty. */
 function list(dir) {
   try {
@@ -190,14 +212,23 @@ function list(dir) {
 
 /**
  * The text documents the plan register's sources name, inside the project only: never the data folder (the marks decide
- * there) and never under a private path (any case). git has not been asked yet whether it ignores them.
+ * there) and never under a private path (any case). git has not been asked yet whether it ignores them. A register that is
+ * there and cannot be read stops the backup: read as "none", every document would leave the repo.
  */
-function namedDocs({ folder, root, cfg = {} }) {
+function namedDocs({ folder, root, cfg = {}, wait }) {
+  const file = FAM.family('plans').file;
+  let text;
+  try {
+    text = steady(() => fs.readFileSync(path.join(folder, file), 'utf8'), wait);
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw new BackupError('files', `${file} could not be read (${e.code}), so the documents it names are not known`);
+  }
   let entries;
   try {
-    entries = parseJson(fs.readFileSync(path.join(folder, FAM.family('plans').file), 'utf8'))?.entries;
+    entries = parseJson(text)?.entries;
   } catch {
-    return []; // error-ignored: no plan register, or a damaged one, which is copied as it is
+    return []; // error-ignored: a damaged register, which is copied as it is
   }
   const { sourcePathError } = require('./queuePlan.js');
   const PP = require('./privatePaths.js');
@@ -238,7 +269,11 @@ function changedSince({ folder, root, configFile }, since) {
   const files = dataFiles(folder, (d) => dirs.push(d)).map((f) => f.from);
   if (configFile) files.push(configFile);
   if (dirs.some(newer) || files.some(newer)) return true;
-  return root ? namedDocs({ folder, root }).some((d) => newer(d.from)) : false;
+  try {
+    return root ? namedDocs({ folder, root, wait: { ms: 0 } }).some((d) => newer(d.from)) : false;
+  } catch {
+    return true; // error-ignored: the register is held right now; the backup itself reads it again, and says so if it cannot
+  }
 }
 
 // ---- Masking -----------------------------------------------------------------------------------------------------------
@@ -267,7 +302,7 @@ function ownKeys(folder) {
     if (e.isDirectory() || !/\.key$/i.test(e.name)) continue;
     let text;
     try {
-      text = fs.readFileSync(path.join(folder, e.name), 'utf8');
+      text = steady(() => fs.readFileSync(path.join(folder, e.name), 'utf8'));
     } catch (err) {
       if (err.code === 'ENOENT') continue;
       throw new BackupError('files', `${e.name} could not be read (${err.code}), so the copies cannot be checked for that key`);
@@ -454,7 +489,7 @@ function runGit(args, { env = process.env, input = null, timeoutMs = LOCAL_MS, c
 /** What git said, in one short line with no secret in it. */
 function said(r) {
   const lines = String(r.stderr || r.stdout).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const line = lines.find((l) => /^(?:fatal|error|remote):/i.test(l)) ?? lines[0] ?? `exit ${r.code}`;
+  const line = lines.find((l) => l.includes('[remote rejected]')) ?? lines.find((l) => /^(?:fatal|error|remote):/i.test(l)) ?? lines[0] ?? `exit ${r.code}`;
   return maskText(line).text.slice(0, 200);
 }
 
@@ -467,6 +502,15 @@ function sendFailure(r, what) {
     return new BackupError('access', `git may not use the repo from this machine: ${said(r)}. Sign in once with git in a terminal`);
   if (/not found|does not (?:exist|appear)/i.test(s)) return new BackupError('missing', `the repo was not found: ${said(r)}`);
   return new BackupError('git', `${what} failed: ${said(r)}`);
+}
+
+/** What the repo answers when another push moved the branch between its look and its write (git before 2.50, and since). */
+const REF_MOVED = /cannot lock ref|failed to (?:update|lock) ref|incorrect old value|reference already exists/i;
+
+/** Did another push land first? Only then is the same backup made again on top of it. A refusal's own words never count. */
+function raced(stderr) {
+  const refused = stderr.split('\n').find((l) => l.includes('[remote rejected]'));
+  return refused ? REF_MOVED.test(/\((.*)\)\s*$/.exec(refused)?.[1] ?? '') : require('./autoPush.js').movedOn(stderr);
 }
 
 /**
@@ -656,10 +700,14 @@ async function filesOf(c, { folder, root, cfg, configFile }) {
   return out;
 }
 
-/** Copies the files, masked, into this project's folder of the clone. Returns what the manifest and the state say of them. */
+/**
+ * Copies the files, masked, into this project's folder of the clone. Returns what the manifest and the state say of them;
+ * `unread`: the files that are there and could not be read, for keepLast().
+ */
 function copyIn(files, own, keys) {
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  const got = { files: [], leftOut: [], masked: [], counts: { tasks: null, plans: null, missions: 0 } };
+  const wait = { ms: HELD_MS };
+  const got = { files: [], leftOut: [], unread: [], masked: [], counts: { tasks: null, plans: null, missions: 0 } };
   const lengthOf = (text, field) => {
     try {
       return parseJson(text)?.[field]?.length ?? null;
@@ -670,13 +718,15 @@ function copyIn(files, own, keys) {
   for (const f of files) {
     let raw;
     try {
-      if (fs.statSync(f.from).size > MAX_FILE) {
-        got.leftOut.push({ file: f.to, why: 'over 95 MB' });
-        continue;
-      }
-      raw = fs.readFileSync(f.from);
+      raw = steady(() => (fs.statSync(f.from).size > MAX_FILE ? null : fs.readFileSync(f.from)), wait);
     } catch (e) {
-      if (e.code !== 'ENOENT') got.leftOut.push({ file: f.to, why: `could not be read (${e.code})` });
+      if (e.code === 'ENOENT') continue;
+      got.leftOut.push({ file: f.to, why: `could not be read (${e.code})` });
+      got.unread.push(f.to);
+      continue;
+    }
+    if (!raw) {
+      got.leftOut.push({ file: f.to, why: 'over 95 MB' });
       continue;
     }
     const d = decode(raw);
@@ -705,6 +755,25 @@ function copyIn(files, own, keys) {
     if (f.to.startsWith(`data/${FAM.family('missions').dir}/`)) got.counts.missions += 1;
   }
   return got;
+}
+
+/**
+ * Puts the copies the repo has of the files that could not be read back in the index: without them the new commit would
+ * delete the last good copy. Returns their manifest rows; a file the repo has no copy of has none.
+ */
+async function keepLast(c, tip, ownPath, unread) {
+  if (!tip || !unread.length) return [];
+  const want = new Map(unread.map((f) => [`${ownPath}/${f}`, f]));
+  const kept = [];
+  const rows = [];
+  for (const row of (await c.must(['ls-tree', '-r', '-l', '-z', tip, '--', `${ownPath}/`])).split('\0')) {
+    const m = /^(\d+) blob ([0-9a-f]+) +(\d+)\t([^]+)$/.exec(row);
+    if (!m || !want.has(m[4])) continue;
+    rows.push(`${m[1]} blob ${m[2]}\t${m[4]}\0`);
+    kept.push({ path: want.get(m[4]), bytes: Number(m[3]), kept: true });
+  }
+  if (rows.length) await c.must(['update-index', '-z', '--index-info'], { input: rows.join('') });
+  return kept;
 }
 
 /** The clone's size in bytes, packed first when much of it is loose. */
@@ -740,12 +809,14 @@ async function backupOnce(c, o) {
         got = copyIn(files, path.join(c.dir, ownPath), ownKeys(folder));
         if (!got.files.length) throw new BackupError('files', 'no file could be read');
       }
-      const sum = { complete: !got.leftOut.length, leftOut: got.leftOut, masked: got.masked, files: got.files.length };
       const at = await lookAt(c, remote);
       await fetchTip(c, remote, at);
       // The whole repo as it is now, with this project's folder put on top. No other project's file is written to disk.
       await c.must(['read-tree', ...(at.tip ? [at.tip] : ['--empty'])]);
       await c.must(['add', '-A', '-f', '--', ownPath, `:(exclude)${ownPath}/${MANIFEST}`]);
+      const kept = await keepLast(c, at.tip, ownPath, got.unread);
+      const leftOut = got.leftOut.map((x) => (kept.some((k) => k.path === x.file) ? { ...x, why: `${x.why}, so the repo keeps its last copy` } : x));
+      const sum = { complete: !leftOut.length, leftOut, masked: got.masked, files: got.files.length, unread: got.unread.length };
       if (at.tip && (await c.inClone(['cat-file', '-e', `${at.tip}:${ownPath}/${MANIFEST}`])).code === 0) {
         const d = await c.inClone(['diff', '--cached', '--quiet', '--no-ext-diff', at.tip, '--', ownPath, `:(exclude)${ownPath}/${MANIFEST}`]);
         if (d.code === 0) return { result: 'unchanged', ...sum, sizeBytes: await sizeOf(c) };
@@ -753,7 +824,7 @@ async function backupOnce(c, o) {
       const manifest = {
         format: 1, time: new Date(now).toISOString(), version: require('./projectFiles.js').pluginVersion(path.resolve(__dirname, '..', '..', '..')),
         project: choice.project, machine: choice.machine, projectId: await firstCommit(c, root), place: placeOf(root),
-        complete: sum.complete, counts: { ...got.counts, files: got.files.length }, leftOut: got.leftOut, masked: got.masked, files: got.files,
+        complete: sum.complete, counts: { ...got.counts, files: got.files.length + kept.length }, leftOut, masked: got.masked, files: [...got.files, ...kept],
       };
       fs.writeFileSync(path.join(c.dir, ownPath, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
       await c.must(['add', '-f', '--', `${ownPath}/${MANIFEST}`]);
@@ -766,11 +837,13 @@ async function backupOnce(c, o) {
         await c.must(['update-ref', `${TRACKING}/${at.branch}`, commit]);
         return { result: 'saved', ...sum, sizeBytes: await sizeOf(c) };
       }
-      if (/rejected|non-fast-forward|fetch first|cannot lock ref|failed to update ref/i.test(push.stderr)) {
+      if (raced(push.stderr)) {
         if (tries >= PUSH_TRIES) throw new BackupError('busy', 'the repo changed each time while the backup was sent');
         tries += 1;
         continue;
       }
+      const refusal = require('./autoPush.js').rejectionOf(push.stderr);
+      if (refusal) throw new BackupError('refused', `the repo refused the backup: ${refusal}`);
       const lost = /bad object|unable to read|missing (?:blob|tree|commit)|corrupt|invalid object/i.test(push.stderr);
       throw Object.assign(sendFailure(push, 'sending the backup'), { local: lost });
     } catch (e) {
@@ -779,6 +852,17 @@ async function backupOnce(c, o) {
       anew = true;
     }
   }
+}
+
+/**
+ * Why the private paths are not known, or null: a config that cannot be read gives the default, no private path, and an
+ * entry that cannot be used is passed over. A document of the owner's would then go in the backup.
+ */
+function configProblem(cfg) {
+  const e = cfg.configError;
+  if (e) return `queue.config.json could not be read${e.line ? ` (line ${e.line})` : ''}`;
+  if (cfg.privatePaths != null && !Array.isArray(cfg.privatePaths)) return 'privatePaths in queue.config.json is no list';
+  return require('./privatePaths.js').problems(cfg)[0] ?? null;
 }
 
 /**
@@ -799,9 +883,12 @@ async function runBackup({ folder, root, cfg = {}, configFile = null, force = fa
     const lastTry = new Date(started).toISOString();
     let next;
     try {
+      const unknown = configProblem(cfg);
+      if (unknown) throw new BackupError('config', `${unknown}, so the private paths are not known and nothing was sent`);
       const c = caller({ folder, git, env, limitMs });
       const r = await backupOnce(c, { folder, root, cfg, configFile, choice, host, now: started });
-      next = { ...r, lastTry, lastSuccess: lastTry, failure: null, failures: 0, said: null };
+      // unread: how many tries in a row could not read a file.
+      next = { ...r, unread: r.unread ? (Number.isInteger(before.unread) ? before.unread : 0) + 1 : 0, lastTry, lastSuccess: lastTry, failure: null, failures: 0, said: null };
       if (!r.leftOut.length) next.saidLeft = null;
     } catch (e) {
       const failure = { kind: e instanceof BackupError ? e.kind : 'error', text: maskText(String(e?.message ?? e)).text.slice(0, 400) };
@@ -850,12 +937,15 @@ async function turnOn({ folder, root, remote, make, everyHours, git, env, host }
       // backup until then, and next to nothing once packed. A host packs its repos itself.
       fs.appendFileSync(path.join(remote, 'config'), '[gc]\n\tauto = 256\n');
     }
-    await openClone(c);
+    const old = readChoice(folder).choice;
+    const same = !!old?.remote && addressKey(old.remote) === addressKey(remote);
+    // Another repo, or a new one at the same path: nothing of the old one's size, notices and last success is true of it.
+    const fresh = make || !same;
+    await openClone(c, { anew: fresh });
     const at = await lookAt(c, remote);
     const confirmedHost = hostOf(remote);
     await mustBePrivate(remote, confirmedHost, host);
-    const old = readChoice(folder).choice;
-    let names = old && old.remote && addressKey(old.remote) === addressKey(remote) && old.project && old.machine ? { project: old.project, machine: old.machine } : null;
+    let names = same && old.project && old.machine ? { project: old.project, machine: old.machine } : null;
     if (!names) {
       await fetchTip(c, remote, at);
       const manifests = [];
@@ -875,6 +965,7 @@ async function turnOn({ folder, root, remote, make, everyHours, git, env, host }
     }
     const asks = confirmedHost && !require('./repoVisibility.js').parseRemote(remote);
     const choice = { on: true, remote, everyHours, ...names, confirmedHost: asks ? confirmedHost : null };
+    if (fresh) write(folder, STATE_FILE, {});
     write(folder, CHOICE_FILE, choice);
     return choice;
   } finally {
@@ -937,7 +1028,7 @@ function startDue({ root, folder, configFile = null, cwd = process.cwd(), env = 
   if (ends && !carrier && !here) return no('host');
   const last = started.get(folder);
   if (!again && last && now - last.at < START_GAP_MS && last.lastTry === state.lastTry) return no('started');
-  if (!changedSince({ folder, root, configFile }, state.lastSuccess)) return no('unchanged');
+  if (!changedSince({ folder, root, configFile }, state.unread ? null : state.lastSuccess)) return no('unchanged');
   if (isRunning(folder)) return no('running');
   started.set(folder, { at: now, lastTry: state.lastTry });
   const args = [__filename, 'run', JSON.stringify({ root, folder, configFile, limitMs: here ? INLINE_OWN_MS : null })];

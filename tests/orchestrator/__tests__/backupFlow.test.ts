@@ -9,7 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
 import { ownTree, project, SCRIPTS, task, tmp } from './redteam/project';
@@ -109,6 +109,43 @@ describe('ravenseat backup on, off, now, status', () => {
     expect(p.run('backup', 'now').code).toBe(1);
     expect(p.commits()).toBe(1);
   }, 120_000);
+
+  it('a folder that has files and is no repo is refused and left as it is; so is a wrong number of hours', () => {
+    const p = backed({ on: false });
+    const dir = tmp('bk-files-');
+    fs.writeFileSync(path.join(dir, 'letter.txt'), 'mine');
+    const r = p.run('backup', 'on', dir, '--yes');
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/is not empty and is no bare repo/);
+    expect(fs.readdirSync(dir)).toEqual(['letter.txt']);
+    expect(fs.readFileSync(path.join(dir, 'letter.txt'), 'utf8')).toBe('mine');
+    for (const every of [['--every', '0'], ['--every', '721'], ['--every', 'abc'], ['--every']]) {
+      const w = p.run('backup', 'on', p.bare, '--yes', ...every);
+      expect(w.code, every.join(' ')).toBe(1);
+      expect(w.out, every.join(' ')).toMatch(/--every .*number of hours/);
+    }
+    expect(fs.existsSync(p.bare)).toBe(false);
+    expect(fs.existsSync(path.join(p.folder, B.CHOICE_FILE))).toBe(false);
+    // The value of --every is not taken for the address.
+    expect(p.run('backup', 'on', '--every', '12', p.bare).out).toContain(`data to ${slash(p.bare)} (a new repo, made there), every 12 hours`);
+  }, 90_000);
+
+  it('another address starts anew: no size, notice, last success or commit of the old repo; the same address keeps them', async () => {
+    const p = backed();
+    const old = p.git('rev-parse', 'main');
+    const seen = { ...p.state(), sizeBytes: 2 ** 31, saidLarge: true };
+    p.set(B.STATE_FILE, seen);
+    const on = async (address: string) => {
+      const o = { folder: p.folder, root: p.repo };
+      return B.turnOn({ ...o, ...(await B.plan({ ...o, address })), everyHours: 6 });
+    };
+    await on(p.bare);
+    expect(p.state()).toEqual(seen);
+    await on(path.join(tmp('bk-new-'), 'new.git'));
+    expect(p.state()).toEqual({});
+    expect(() => execFileSync('git', ['--git-dir', path.join(p.folder, B.CLONE_DIR, '.git'), 'cat-file', '-e', old], { env: cleanGitEnv(), stdio: 'pipe' })).toThrow();
+    expect(B.startDue({ root: p.repo, folder: p.folder, cwd: p.repo, env: {}, spawn: () => ({ on() {}, unref() {} }), endsWithCommand: () => false }).started).toBe(true);
+  }, 90_000);
 
   it('acceptance 6 and 8: a project remote is refused, and so is on, now or off from a track worktree', () => {
     const p = backed({ on: false });
@@ -220,6 +257,56 @@ describe('when something goes wrong', () => {
     expect(p.commits()).toBe(3);
     expect(p.files()).toContain('projects/other/pc/x.json');
     expect(p.files()).toContain(`projects/${p.choice().project}/${p.choice().machine}/data/queue.json`);
+  }, 90_000);
+
+  it('a file another program holds: read again for a moment; held on, the repo keeps its last copy and the run is not complete', async () => {
+    const p = backed();
+    const own = `projects/${p.choice().project}/${p.choice().machine}`;
+    const inRepo = (f: string) => p.git('show', `main:${own}/${f}`);
+    const read = fs.readFileSync;
+    /** One backup during which the first `times` reads of `name` fail as Windows does it. */
+    const held = async (name: string, times: number) => {
+      const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: Any, o: Any) => {
+        if (path.basename(String(file)) === name && times-- > 0) throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${file}'`), { code: 'EBUSY' });
+        return read(file, o);
+      }) as Any);
+      try {
+        return await p.once();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    p.change();
+    expect(await held('queue.json', 2)).toMatchObject({ result: 'saved', complete: true, unread: 0 });
+    const last = inRepo('data/queue.json');
+    expect(last).toBe(read(path.join(p.folder, 'queue.json'), 'utf8').trim());
+
+    p.change();
+    fs.mkdirSync(path.join(p.folder, 'mission'), { recursive: true });
+    fs.writeFileSync(path.join(p.folder, 'mission', 'A.md'), 'new');
+    const r = await held('queue.json', Infinity);
+    expect(r).toMatchObject({ result: 'saved', complete: false, unread: 1, leftOut: [{ file: 'data/queue.json', why: expect.stringMatching(/EBUSY.*keeps its last copy/) }] });
+    expect(inRepo('data/queue.json')).toBe(last);
+    expect(inRepo('data/mission/A.md')).toBe('new');
+    const man = JSON.parse(inRepo('manifest.json'));
+    expect(man.complete).toBe(false);
+    expect(man.files).toContainEqual({ path: 'data/queue.json', bytes: Buffer.byteLength(last), kept: true });
+
+    // The plan register says which documents go in: held, it stops the run, so none of them leaves the repo.
+    fs.writeFileSync(path.join(p.folder, 'plans.json'), '{"entries":[]}');
+    expect(await held('plans.json', Infinity)).toMatchObject({ result: 'failed', failure: { kind: 'files' } });
+    expect(await p.once()).toMatchObject({ result: 'saved', complete: true, unread: 0 });
+    expect(inRepo('data/queue.json')).not.toBe(last);
+  }, 120_000);
+
+  it('the hidden run with a config that does not parse sends nothing and is a failed try', () => {
+    const p = backed();
+    p.age(7);
+    fs.writeFileSync(p.configFile, '{ "privatePaths": ["vault/"], ');
+    const run = JSON.stringify({ root: p.repo, folder: p.folder, configFile: p.configFile, limitMs: null });
+    execFileSync(process.execPath, [path.join(SCRIPTS, 'lib', 'backup.js'), 'run', run], { cwd: p.repo, env: p.env as NodeJS.ProcessEnv, stdio: 'ignore', windowsHide: true });
+    expect(p.state()).toMatchObject({ result: 'failed', failures: 1, failure: { kind: 'config' } });
+    expect(p.commits()).toBe(1);
   }, 90_000);
 
   it('a process that ended half way: the next one takes over the lock and finishes', async () => {
