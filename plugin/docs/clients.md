@@ -80,8 +80,8 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 
 | Leads the queue | Reviews and triage can go to ([how to choose](queue/configuration.md#reviews-and-triage-on-another-client)) | Tasks and investigations can go to |
 | --- | --- | --- |
-| Claude Code | Claude Code; Codex when `clientRoutes` or the task names it | Claude Code; Codex by hand, or by itself with `clients.codex.autoLaunch`; Antigravity by hand, reports only |
-| Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity by hand, reports only |
+| Claude Code | Claude Code; Codex when `clientRoutes` or the task names it | Claude Code; Codex by hand, or by itself with `clients.codex.autoLaunch`; Antigravity by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
+| Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
 ## On the board
 
 **Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
