@@ -9,6 +9,7 @@
 //   whyRefused(list, o)     why the programs above the command do not let it through, or null
 //   saidYes(line, o)        did the owner say yes to this line in the chat? The hooks of both clients ask it too, and use the yes up there
 //   check(call, o)          all three: the refusal text or null. The process list is read only for an owner call
+//   postRefusal(list, c)    after check, for cli/ghWrite.mjs: may a GitHub post under these clients go out now (CLIENT-GH-POST-1)?
 //   startRefusal(o)         the same for the board's own start
 //
 // The rule: another client anywhere above the command refuses it. While another client is the recorded host, only the owner's
@@ -43,7 +44,7 @@
 // A paired chat's answer runs as the owner from a detached reader, so while another client is the recorded host it is refused
 // too: queue.mjs then exits with pluginInbox.js EXIT_REFUSED, so the message is settled once and not tried again.
 //
-// Used by: queue.mjs (every queue command, also from the board), merge-track.mjs, setup.mjs, queue-board.mjs, and
+// Used by: queue.mjs (every queue command, also from the board), cli/ghWrite.mjs, merge-track.mjs, setup.mjs, queue-board.mjs, and
 // scripts/install.mjs in the Ravenseat repo.
 // Tested in: tests/orchestrator/lib/__tests__/hostOwner.test.ts and hostOwner.e2e.test.ts.
 // =============================================================
@@ -228,9 +229,10 @@ function whyNow({ folder, cwd, list = HP.readProcesses, host = null, last = null
  * @param {string} command one shell line
  * @param {{ transcript: string, folder: string, config?: object, use?: boolean, tool?: string }} o use: uses the yes up, as the
  *   hook does before the call runs; the command itself only looks. tool: 'Bash' or 'PowerShell', whose quotes the line has;
- *   left out by the Codex hook, which does not know the shell, so an owner flag that either of them sees counts
+ *   left out by the Codex hook, which does not know the shell, so an owner flag that either of them sees counts.
+ *   post: this is the GitHub post itself, about to go out (postRefusal), which ends its yes
  */
-function saidYes(command, { transcript, folder, config = {}, use = false, tool }) {
+function saidYes(command, { transcript, folder, config = {}, use = false, tool, post = false }) {
   const AA = require('../approvalAsk.js');
   if (AA.setupOf(config).ask) return false; // approvals.ask on: a yes in the chat does not count, and there is no dialog here
   const chat =AA.ownerAnswerOptions(transcript, () => folder);
@@ -251,8 +253,69 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool }
   };
   const found = AA.overrideFinding(command, { ...rules, tool, ...chat, ownerSpend, ...(use ? {} : { ownerRecord: () => false, onChatApply: null }) });
   AA.takeOwnerLineNotes(); // they are Claude Code's words about a call that ran with no yes
+  if (found?.rule === 'outbound-github') return saidPost(command, chat, { folder, use, post });
   if ((found && found.decision !== 'allow') || !readingFits(chat.ownerLine(), command)) return false;
   return named || AA.overrideFinding(command, { ...rules, tool })?.rule === 'plugin-power' || yesToAll(chat.ownerLine(), command);
+}
+
+/**
+ * The yes to a GitHub post (CLIENT-GH-POST-1). Claude Code asks for one in its own dialog whatever the chat says; these clients have
+ * no such dialog, so here a plain yes to a question with the whole command in it (yesToPost) opens it. One yes is one post, in two marks beside
+ * the used owner lines (./spend.js): the hook makes the first before the call runs, and the post makes the second as it goes out.
+ * So with no hook installed there is no first mark and no post, and a call the hook did not see gets no second post.
+ */
+function saidPost(command, chat, { folder, use, post }) {
+  const line = chat.ownerLine();
+  const { commands, unsure } = require('../shellCommands.js').commandList(command);
+  // Nothing before the command either: a variable there can name another project's queue or config.
+  if (unsure.length || commands[0]?.i0 !== 0 || !yesToPost(line, command)) return false;
+  const { ownerLineUnspentWhy, SPENT_ALREADY } = require('./spend.js');
+  const [checked, posted] = ['post', 'posted'].map((mark) => `${line.key}\u0000${mark}`);
+  if (use) return chat.ownerSpend(checked) === true;
+  // Lost records count as used up, which must not read as the hook's mark: with this time only the mark itself does.
+  if (ownerLineUnspentWhy(folder, checked, { atOf: () => Number.MAX_VALUE }) !== SPENT_ALREADY) return false;
+  return post ? chat.ownerSpend(posted) === true : ownerLineUnspentWhy(folder, posted, { atOf: () => line.at }) === true;
+}
+
+/** The one word that stands for the whole command in a question. */
+const THIS_POST = 'the-post-asked-about';
+
+/**
+ * Is the owner's line a fresh plain yes to a question that holds this very command, its words in their own order and nothing
+ * between them? The command becomes one word first, and ./assent.js then reads the question for that word. A flag beside it
+ * makes it another post ("`pr --post` with --name b?").
+ */
+function yesToPost(line, command) {
+  const { ASSENT_KEEP_MS, yesCovers } = require('./assent.js');
+  const call = onlyCall(command);
+  const text = line?.loose?.asked ?? line?.asked;
+  if (!call || typeof text !== 'string' || !(Date.now() - line.at <= ASSENT_KEEP_MS)) return false;
+  const asked = withPostAsWord(text, call);
+  const questions = require('./ownerCall.js').askedQuestions(asked).split('\n');
+  if (questions.some((q) => q.includes(THIS_POST) && /(?<![\w-])--[a-z]/i.test(q))) return false;
+  return yesCovers({ ...line, asked, loose: null }, { name: THIS_POST, args: [] }, { trusted: true });
+}
+
+/**
+ * The text with this call as THIS_POST, with or without `ravenseat` before it: a span in backticks or double quotes that is the
+ * call and nothing more, or the same words in plain text. A word after plain text that can be a tag (v1) makes it another
+ * command; a tag of letters only cannot be told from prose, and what is posted must still match the preview.
+ */
+function withPostAsWord(text, call) {
+  const wordsOf = (c) => [c.name, ...noOwnerFlags(require('./ownerSaid.js').splitSaid(c.args).args)];
+  const words = wordsOf(call);
+  const isCall = (inside) =>
+    [inside, `ravenseat ${inside}`].some((x) => {
+      const c = require('../shellCommands.js').commandList(x).commands[0]?.i0 === 0 ? onlyCall(x) : null;
+      return c !== null && JSON.stringify(wordsOf(c)) === JSON.stringify(words);
+    });
+  const spans = text
+    .replaceAll(THIS_POST, ' ')
+    .replace(/(?<!`)`([^`\n]+)`(?!`)|"([^"\n]+)"|“([^”\n]+)”/g, (span, ...inside) => (isCall(inside.slice(0, 3).find(Boolean)) ? ` ${THIS_POST} ` : span));
+  if (!words.every((w) => /^[\w./:=@,+-]+$/.test(w))) return spans; // a word the shell reads in quotes: only a span shows where it ends
+  const plain = words.map((w) => w.replace(/[.+]/g, '\\$&')).join('\\s+');
+  // Before it no part of a longer word and no variable (X=1); after it no part of a longer word and no tag.
+  return spans.replace(new RegExp(`(?<![\\w./:=@,+$\\\\-])(?<!\\w=\\S*\\s+(?:ravenseat\\s+)?)${plain}(?![./:=@,+-]*\\w|[=@+/-]|\\s+["'(]?\\w*(?:\\d|[._-]\\w))`, 'g'), ` ${THIS_POST} `);
 }
 
 /** The queue call of a line that is one command, or null. The text the call is given (shellCommands givenCommand) is no second one. */
@@ -283,9 +346,11 @@ function yesToAll(line, command) {
   const call = onlyCall(command);
   const { ASSENT_KEEP_MS, yesCovers } = require('./assent.js');
   if (!call || !line || !(Date.now() - line.at <= ASSENT_KEEP_MS)) return false;
-  const args = call.args.filter((x, i) => !/^--(?:by|set-by|i-understand)(?:=|$)/.test(x) && !/^--(?:by|set-by)$/.test(call.args[i - 1] ?? ''));
-  return yesCovers(line, { ...call, args }, { trusted: true });
+  return yesCovers(line, { ...call, args: noOwnerFlags(call.args) }, { trusted: true });
 }
+
+/** The words of a call without the flags that only say it is the owner's. */
+const noOwnerFlags = (args) => args.filter((x, i) => !/^--(?:by|set-by|i-understand)(?:=|$)/.test(x) && !/^--(?:by|set-by)$/.test(args[i - 1] ?? ''));
 
 /** The program name of a node or bun process; a newer node names its main thread, which ps then prints. */
 const RUNTIME_NAME = /(?:^|[\\/])(?:node|nodejs|bun)(?:\.exe)?$|MainThread$/i;
@@ -316,20 +381,24 @@ const CHATS = Object.freeze({
   antigravity: { reader: () => require('../clients/antigravity/session.js'), name: 'an Antigravity' },
 });
 
+/** The chat file of the session this command stands in, and the owner's newest line in it: each null when there is none. */
+function ownChat(client, { env, home, cwd }) {
+  const transcript = CHATS[client].reader().ownFile({ env, home, cwd }) ?? null;
+  return { transcript, answer: (transcript && require('./transcript.js').ownerAnswerOfTranscript(transcript)) || null };
+}
+
 /**
  * Did the owner say yes to this call in the chat of this client that runs it? The call must stand in that session after the
  * owner's line, so naming another session opens nothing. Never for setup: what guards a session is not changed from inside
  * it. argv: the command's own words, with --owner-said; cwd: the folder the command stands in.
  */
-function saidInChat(client, call, { folder, argv = process.argv.slice(2), env, home, cwd }) {
+function saidInChat(client, call, { folder, argv = process.argv.slice(2), env, home, cwd, post = false }) {
   if (call.name === 'setup') return false;
   try {
-    const CS = CHATS[client].reader();
-    const transcript = CS.ownFile({ env, home, cwd });
-    const answer = transcript && require('./transcript.js').ownerAnswerOfTranscript(transcript);
-    if (!answer || !CS.ranHere(transcript, argv, answer.at)) return false;
+    const { transcript, answer } = ownChat(client, { env, home, cwd });
+    if (!answer || !CHATS[client].reader().ranHere(transcript, argv, answer.at)) return false;
     const line = ['ravenseat', ...argv].map((w) => (/^[\w./:=@,+-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
-    return saidYes(line, { transcript, folder: folder ?? require('../queueConfig.js').dataFolder(), config: call.config, tool: 'Bash' });
+    return saidYes(line, { transcript, folder: folder ?? require('../queueConfig.js').dataFolder(), config: call.config, tool: 'Bash', post });
   } catch {
     return false; // error-ignored: no yes known, so the refusal stands
   }
@@ -337,16 +406,76 @@ function saidInChat(client, call, { folder, argv = process.argv.slice(2), env, h
 
 const OWN_TERMINAL = 'your own terminal (one the check knows, such as Windows Terminal, the macOS Terminal or the one in VS Code)';
 
+/** The client above the command whose chat is read, or undefined when none can be seen. */
+const chatClientAbove = (list, pid) => HP.programsAbove(list, { pid }).clients.find((id) => Object.hasOwn(CHATS, id));
+
 /** The refusal of one call, or null when it is no owner call or may go through. */
 function check(call, o = {}) {
   const what = ownerCallOf(call);
   if (!what) return null;
   let list = null;
   const why = whyNow({ ...o, list: () => (list = (o.list ?? HP.readProcesses)()) });
-  if (!why || stepOf(call, list, o.pid) || Object.keys(CHATS).some((client) => saidInChat(client, call, o))) return null;
+  const isPost = overrideOf(call)?.rule === 'outbound-github';
+  // A post leaves the machine, so its yes counts only where the client that asked can be seen (postRefusal has the same rule).
+  const chatCounts = !isPost || chatClientAbove(list, o.pid) !== undefined;
+  if (!why || stepOf(call, list, o.pid) || (chatCounts && Object.keys(CHATS).some((client) => saidInChat(client, call, o)))) return null;
   const { name } = CHATS[Object.keys(CHATS).find((client) => why.includes(`"${client}"`))] ?? CHATS.codex;
-  const chat = call.config?.approvals?.ask === true ? '' : ` In ${name} chat of the desktop app or the terminal the owner's own yes to this very step opens it too: ask, wait for the answer, then run it again.`;
-  return `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}.${chat} Nothing was changed.`;
+  const where = isPost ? `in ${OWN_TERMINAL}` : `on the board or in ${OWN_TERMINAL}`;
+  const step = isPost
+    ? "yes to this very post opens it too, once, where Ravenseat's hooks are installed: show the preview, ask with the whole command in the question, wait for the answer, then run that command alone on its line."
+    : 'yes to this very step opens it too: ask, wait for the answer, then run it again.';
+  const chat = call.config?.approvals?.ask === true || !chatCounts ? '' : ` In ${name} chat of the desktop app or the terminal the owner's own ${step}`;
+  return `Refused: "${what}" is the owner's to say, and ${why}. The owner does it ${where}.${chat} Nothing was changed.`;
+}
+
+/** --post as a word of its own in a command line. */
+const LITERAL_POST = /(?<![\w-])--post(?![\w-])/i;
+
+/** What the owner can do about a refused post: with a yes that a new question can get, and where no yes can be checked. */
+const ASK_FOR_POST =
+  'Show the owner the preview, ask one question with the whole command in backticks in it, and after a plain yes run that command alone on its line, or the owner runs it in their own terminal (it asks y/N there).';
+const POST_IN_TERMINAL = 'Run it in your own terminal (it asks y/N there).';
+
+/**
+ * Why a GitHub post under Codex or Antigravity does not go out and what to do, null when it may (its yes is then used up), and
+ * undefined for cli/ghWrite.mjs to judge as it always has: with neither above the command, unless whyNow still refuses. That is when
+ * another client is the recorded or the last host and a sandbox hides it: there the y in a terminal can be the session's own.
+ * The line is the one the outermost client ran: a line can start a program named codex below it, never above it. With that client
+ * right above the command there is no such line: on macOS and Linux bash -c gives its own process to the last command. The
+ * hook's mark, which saidPost asks for, then shows that a hook has read the line of this very post.
+ * @param {object[]|null} list hostProcess.js readProcesses()
+ * @param {{ shown?: number }} o shown: when what is posted now was first previewed (ghOutbound.js `since`), which must be before the yes
+ */
+function postRefusal(list, call, o = {}) {
+  const pid = o.pid ?? process.ppid;
+  const { clients } = HP.programsAbove(list, { pid });
+  const client = chatClientAbove(list, pid);
+  if (!client) {
+    const why = whyNow({ ...o, list: () => list, pid });
+    return why ?`${why}, so a yes to this post cannot be checked here. ${POST_IN_TERMINAL}` : undefined;
+  }
+  if (clients.length > 1) return `another client stands above this command too, so it is not the session you talk to. ${POST_IN_TERMINAL}`;
+  const chain = HP.realChain(list, pid);
+  let at = chain.findLastIndex((p) => HP.clientOfProcess(p) === client);
+  // Its own programs one below the other (npm's node, codex.exe, its command runner) are one client.
+  while (at >= 0 && HP.clientOfProcess(chain[at]) === client) at -= 1;
+  if (at >= 0) {
+    const ran = String(chain[at].cmd ?? '');
+    if (!ran) return `the command line "${client}" ran could not be read. ${POST_IN_TERMINAL}`;
+    if (!LITERAL_POST.test(ran)) return `--post was not written as one literal word in the command line "${client}" ran. ${ASK_FOR_POST}`;
+  }
+  if (madeAfterYes(client, o)) return `what would be posted was first previewed after your newest line in the chat. ${ASK_FOR_POST}`;
+  return saidInChat(client, call, { ...o, post: true }) ? null : `no unused yes of yours to this post was found that the session's hook has checked. ${ASK_FOR_POST}`;
+}
+
+/** Is there an owner line in the chat, and no preview of this post from before it? A chat that cannot be read has no yes either. */
+function madeAfterYes(client, { shown, env, home, cwd }) {
+  try {
+    const { answer } = ownChat(client, { env, home, cwd });
+    return answer !== null && !(Number.isFinite(shown) && shown <= answer.at);
+  } catch {
+    return false; // error-ignored: saidInChat reads the same file and refuses
+  }
 }
 
 /**
@@ -370,4 +499,4 @@ function startRefusal(o = {}) {
   return why ? `The board was not started: ${why}, and a click on the board counts as the owner's. The owner starts it in ${OWN_TERMINAL}.` : null;
 }
 
-module.exports = { SETUP_FLAGS, setupChanges, ownerCallOf, whyRefused, saidYes, check, checkSetup, startRefusal, boardNow };
+module.exports = { SETUP_FLAGS, setupChanges, ownerCallOf, whyRefused, saidYes, check, checkSetup, postRefusal, startRefusal, boardNow };

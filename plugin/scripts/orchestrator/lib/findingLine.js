@@ -449,8 +449,11 @@ function contractLines(classes = FC.coreClasses()) {
  */
 function deliveryRouteLine(o, { cfg = {}, cli = 'ravenseat' } = {}) {
   if (!o || (Array.isArray(o.blocks) ? o.blocks : []).some((b) => b && !b.to)) return null;
-  const r = require('./errorRoute.js').deliveryRoute(o, { cfg, cli });
+  const ER = require('./errorRoute.js');
+  const r = ER.deliveryRoute(o, { cfg, cli });
   if (!r) return null;
+  // PL-FINDING-550: this delivery is the fix round for them, so the delta review (or a close by hand) comes first, as in the pulse.
+  if (r.route === 'fix-round' && ER.answeredByRound(o, { cfg, cli })) return null;
   return r.route === 'fix-round'
     ? `ACTION ${o.id}: the open findings are ${r.classes.join(', ')} (errorRoute auto): a fix round, no owner question. Next: ${r.action}`
     : `OWNER CALL ${o.id}: an open finding needs the owner's call (${r.classes.join(', ')}). Recommend: read it and answer; ` +

@@ -496,7 +496,7 @@ function fixRoundOnItsWay(o, { now = Date.now(), deliveries = findDeliveries, bu
     // Reserved or running, or a warm agent that goes on with no report since (lib/reviewIdle.js reads the same two).
     says(() => AT.hasOpen(o.attempts.filter((x) => x?.state))) ||
     says(() => require('./lib/reviewIdle.js').openContinueRound(o)) ||
-    says(() => answeredByRound(o)) ||
+    says(() => require('./lib/errorRoute.js').answeredByRound(o, { cfg: CONFIG, cli: CLI })) ||
     says(() => deliveries({ tasks: [o] }).length) ||
     says(() => busy().has(o.id)) ||
     says(() => {
@@ -505,23 +505,6 @@ function fixRoundOnItsWay(o, { now = Date.now(), deliveries = findDeliveries, bu
       return RH.hasReviewers(o) && Number.isFinite(from) && RH.reviewerRuns(o, rows(from), { now }).running.length;
     })
   );
-}
-
-/**
- * Has a fix round that started after every open fix-round finding been received? The findings then wait for the review or
- * a close (review-item), not for another round. One a later review found again (reopened, or its commit moved to the
- * reviewed one) counts as new.
- */
-function answeredByRound(o) {
-  const last = (o.resumed ?? []).filter((r) => r?.reason === 'fix').at(-1);
-  const started = Date.parse(last?.time ?? '');
-  if (!Number.isFinite(started) ||!(Number(o.report_received) > started)) return false;
-  const before = (x) => {
-    const found = Date.parse(x.reopened?.at(-1)?.at ?? x.added ?? '');
-    return Number.isFinite(found) && found < started && !(x.sha && x.sha === o.review_sha);
-  };
-  const left = o.review_items.filter((x) => !before(x));
-  return require('./lib/errorRoute.js').deliveryRoute({ ...o, review_items: left }, { cfg: CONFIG, cli: CLI }) === null;
 }
 
 /**

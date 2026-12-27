@@ -342,6 +342,13 @@ describe('antigravity policy binding', () => {
     const shell = (line: string) => hooks.evaluate(preTool('conv-worker-1', 'run_command', { CommandLine: line }), { policy: mod.decide, runContext: trackContext });
     for (const line of ['echo x >> AGENTS.md', 'Set-Content -Path "C:\\repo\\GEMINI.md" x']) expect((await shell(line)).decision, line).toBe('deny');
     for (const line of ['cat docs/my-agents.md', 'git status']) expect(await shell(line), line).toEqual({});
+    // PL-FINDING-530: a line of PowerShell reads (more forms, and what is held, in policyCodex.test.ts).
+    for (const line of ['(Get-FileHash AGENTS.md, "docs/x y.md" ,GEMINI.md).Hash', 'Get-Content .agents\\hooks.json | Select-Object -First 3']) expect(await shell(line), line).toEqual({});
+    for (const line of ['Get-FileHash AGENTS.md; del AGENTS.md', 'Get-Content AGENTS.md >> GEMINI.md']) expect((await shell(line)).decision, line).toBe('deny');
+    // A long line is judged by its end too: the same reads pass, and one odd word last holds them.
+    const long = `Get-FileHash AGENTS.md${' ,a.md, "b c"'.repeat(400)}`;
+    expect(await shell(long)).toEqual({});
+    expect((await shell(`${long} !`)).decision).toBe('deny');
   });
 
   it('Antigravity app data under .gemini (brain artifacts, playground workspaces) is not a hook file; its config is (fix round 1, reviewer M1)', async () => {

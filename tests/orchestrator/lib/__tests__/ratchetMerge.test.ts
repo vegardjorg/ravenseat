@@ -76,6 +76,36 @@ describe('two tightenings of one baseline merge into both (RATCHET-MERGE-1)', ()
     expect(merged(JSON.stringify(base), JSON.stringify({ ...base, max: 368 }), JSON.stringify(ours)).max).toBe(368);
   });
 
+  describe('two raises of a total max from one start (PL-FINDING-537)', () => {
+    type Entry = { file: string; reason: string };
+    const one = { file: 'a.e2e.ts', reason: 'one' };
+    const two = { file: 'b.e2e.ts', reason: 'two' };
+    const three = { file: 'c.e2e.ts', reason: 'three' };
+    const side = (max: number, ...reasons: Entry[]) => canon({ about: 'E2E-RATCHET-1', max, reasons: [one, ...reasons] });
+    const both = (o: string, t: string) => {
+      const r = merged(side(370), o, t);
+      return [r.max, r.reasons.map((x: Entry) => x.file)];
+    };
+
+    it('each with a reason of its own: both count, and the second is a raise over main', () => {
+      expect(both(side(371, two), side(371, three))).toEqual([372, ['a.e2e.ts', 'b.e2e.ts', 'c.e2e.ts']]);
+      expect(RM.raisesOverMain(side(370), side(371, two), side(371, three))).toEqual(['max: 371 -> 372']);
+    });
+
+    it('the same raise on both sides counts once, also with its reason in other words or beside a raise of its own', () => {
+      expect(both(side(371, two), side(371, two))).toEqual([371, ['a.e2e.ts', 'b.e2e.ts']]);
+      expect(both(side(371, two), side(371, { ...two, reason: 'said again' }))[0]).toBe(371);
+      expect(both(side(372, two, three), side(371, two))).toEqual([372, ['a.e2e.ts', 'b.e2e.ts', 'c.e2e.ts']]);
+      const four = { file: 'd.e2e.ts', reason: 'four' };
+      expect(both(side(372, two, three), side(372, two, four))[0]).toBe(373);
+    });
+
+    it('a raise with no reason of its own is read as the same one, as before', () => {
+      expect(both(side(371, two), side(371))[0]).toBe(371);
+      expect(both(side(371), side(371))[0]).toBe(371);
+    });
+  });
+
   it('entries with a count and a reason (renameAllowed) merge per field', () => {
     const base = { files: { 'x.js': { count: 3, why: 'w' }, 'y.js': { count: 1, why: 'v' } } };
     const ours = { files: { 'x.js': { count: 2, why: 'w' }, 'y.js': { count: 1, why: 'v' } } };

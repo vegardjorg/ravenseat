@@ -1489,7 +1489,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     };
     return { skip: true, line: chatWordLine(decision.word, cli, decision.read), at: decision.word.at, commit, ...(decision.read ? { read: decision.read } : {}) };
   } catch (e) {
-    return { skip: false, why: `the chat word could not be checked (${e?.code ?? 'error'})` };
+    return { skip: false, why: `the chat word could not be checked (${e?.code ?? e?.message ?? 'error'})` };
   }
 }
 

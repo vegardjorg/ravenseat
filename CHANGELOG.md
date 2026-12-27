@@ -86,6 +86,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A queue led by Codex or Antigravity now waits when that client reaches its usage limit in a builder or reviewer: it says when the limit resets, starts nothing before that, and `ravenseat wait --pulse` ends after the reset so the work goes on.
 - After a usage limit pause a stopped track is resumed by itself again, a Claude Code track at its limit no longer pauses a queue that Codex or Antigravity leads, and running the Codex setup again no longer asks you to approve the same hooks because of the case of the drive letter.
 - Tasks on another machine: a full disk there is named instead of shown as running, `machines stop` also ends what the client started in a session of its own, and `machines remove` names a run that still goes there and the command that stops it.
+- `git add.` no longer takes the plugin folder that Antigravity's setup makes, with paths of your own machine, and undoing the setup leaves no empty folders.
+- A Codex or Antigravity session can read AGENTS.md with PowerShell, hooks named in git's settings do not run when a builder's work is committed, two raises of the test file limit both count at merge, a task no agent took gives its slot back during a usage limit pause, and receive does not ask for another fix round before the delta review has answered.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
@@ -120,6 +122,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A task you send to another machine runs there and brings its commits and report home by itself: the queue shows it as alive while the connection is down, `ravenseat machines status` shows the last contact, `stop` ends it there, and `sync` goes on with the same run after a restart here. Files that were not committed stay on the other machine, and the report says so, until `ravenseat machines sync <task> --discard` throws them away.
 - A Codex session that leads the queue is told to run `ravenseat takeover` after a compaction, the Codex setup asks you to approve three hooks instead of nine (run it again with `--apply` to drop the other six), and the board's quota tile shows the quota of Codex or Antigravity when that client leads.
 - When Antigravity leads, the findings of an adversarial review are checked too: the pulse prints the command that checks them, and confirmed ones become proposed tasks.
+- With your yes in the chat, a session led by Codex or Antigravity posts an issue report, draft pull request or draft release to GitHub itself, one post per yes. This needs a session whose programs Ravenseat can see; a sandbox can hide them, and you then post from your own terminal.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

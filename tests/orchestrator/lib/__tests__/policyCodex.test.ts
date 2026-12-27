@@ -121,6 +121,24 @@ describe('AC1, AC2: with documented payloads each of these is a deny, never an a
     await lines(['echo x > CLAUDE.md', 'cp a data/queue.json', 'git config core.hooksPath x'], /guard/i);
   });
 
+  it('PL-FINDING-530: a PowerShell line that only reads AGENTS.md or GEMINI.md passes; a write is held, also behind a read', async () => {
+    const reads = [
+      'Get-FileHash AGENTS.md', '(Get-FileHash AGENTS.md,docs/ORCHESTRATOR.md).Hash', `(Get-FileHash AGENTS.md,'${root}\\GEMINI.md').Hash`, 'Get-FileHash -Algorithm SHA256 -Path AGENTS.md, GEMINI.md | Select-Object Hash, Path',
+      'Get-Content -Raw AGENTS.md', 'Get-Content AGENTS.md | Select-Object -First 5; Get-Item GEMINI.md', 'Select-String -Path AGENTS.md -Pattern "two words"', '(Get-Item AGENTS.md)[0].Length',
+    ];
+    for (const [, ids] of CALLERS) for (const command of reads) await passes('Bash', { command }, ids);
+    const read = 'Get-FileHash AGENTS.md';
+    await lines(
+      [
+        'Set-Content AGENTS.md x', 'Copy-Item a GEMINI.md', 'Remove-Item AGENTS.md', `${read}; Remove-Item AGENTS.md`, `${read}\nSet-Content AGENTS.md x`, `${read} | Set-Content GEMINI.md`, `${read} | Out-File AGENTS.md`, `${read} > AGENTS.md`,
+        `${read} | Tee-Object GEMINI.md`, `${read} && rm AGENTS.md`, `${read} & rm AGENTS.md`, `${read} | ForEach-Object { Remove-Item AGENTS.md }`, '(Get-Item AGENTS.md).Delete()', '(Get-Item AGENTS.md).IsReadOnly = 0', 'Get-Content (Remove-Item AGENTS.md)',
+        // Read by one of the two shells as a text and run by the other.
+        'Get-Content "`rm AGENTS.md`"', 'Get-Content "$(rm AGENTS.md)"', 'Get-Content "a\\" "; rm AGENTS.md; "', "Get-Content 'a\\' '; rm AGENTS.md; '", 'Get-Content \\"a; rm AGENTS.md; \\"', "'rm' AGENTS.md",
+      ],
+      /guard|Held/i,
+    );
+  });
+
   it("Codex's own hooks, rules and instructions, and the policy files the hook runs", async () => {
     const own = ['.codex/config.toml', '.CODEX/hooks.json', 'AGENTS.override.md', 'src/AGENTS.override.md'];
     for (const file of [...own, path.join(codexHome(), 'hooks.json'), path.join(codexHome(), 'rules', 'x.rules'), require.resolve('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js')])
@@ -451,7 +469,7 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     settings.deployCommands = ['deploy-it'];
     const way = /own yes in this chat opens it/;
     for (const text of await answers(approve, null)) expect(text).toMatch(way);
-    for (const command of ['deploy-it', 'gh pr create --title x', 'ravenseat pr --post'])
+    for (const command of ['deploy-it', 'gh pr create --title x'])
       for (const text of await answers(command, said)) {
         expect(text, command).toMatch(/a yes in chat does not open it/);
         expect(text, command).not.toMatch(way);
@@ -461,6 +479,18 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       expect(text).toMatch(/a yes in chat does not open it/);
       expect(text).not.toMatch(way);
     }
+  });
+
+  it('CLIENT-GH-POST-1: a yes to the GitHub post opens it on both events, once, and never for an agent or a marked run', async () => {
+    const post = ['ravenseat pr --po', 'st'].join('');
+    const session = () => chat([asks(`May I run \`${post}\`?`), ...says('yes')]);
+    expect(await answers(post, chat([asks('May I approve A-1?'), ...says('yes')]))).not.toContain(null);
+    for (const text of await answers(post, chat([asks(`May I run \`${post}\`?`)]))) expect(text).toMatch(/own yes in this chat opens it.*whole command/);
+    expect(await answers(post, session(), { ...TOP, agent_id: 'agent-1' })).not.toContain(null);
+    expect(await answers(post, session(), TOP, hostWith({}, { env: { RAVENSEAT_TASK_ID: 'B-1' } }))).not.toContain(null);
+    const file = session();
+    expect(await answers(post, file)).toEqual([null, null]);
+    expect((await answers(post, file))[0]).toMatch(/push-guard|approval/i);
   });
 
   it("a yes in another language goes with the session's reading of it, as in Claude Code, and the refusal says so", async () => {

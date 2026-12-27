@@ -296,15 +296,20 @@ function readPreview(folder) {
   }
 }
 
-/** Saves the preview (targets and hash only, never a body). */
+/**
+ * Saves the preview (targets and hash only, never a body). since: when this very post was first previewed, kept while the same
+ * preview is saved again, so a yes given after it still counts (approval/hostOwner.js postRefusal).
+ */
 function writePreview(folder, { kind, repo, visibility, items, now = Date.now() }) {
   fs.mkdirSync(folder, { recursive: true });
+  const [at, hash, last] = [new Date(now).toISOString(), previewHash(items), readPreview(folder)];
   const entry = {
     kind,
     repo,
     visibility,
-    at: new Date(now).toISOString(),
-    hash: previewHash(items),
+    at,
+    since: last?.kind === kind && last.hash === hash && last.visibility === visibility && Number.isFinite(Date.parse(last.since)) ? last.since : at,
+    hash,
     items: items.map((x) => ({ target: x.target, action: x.action })),
   };
   const file = previewFile(folder);
