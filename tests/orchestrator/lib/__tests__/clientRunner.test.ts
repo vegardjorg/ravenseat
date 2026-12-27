@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
@@ -911,13 +911,13 @@ describe('AGY-FOREGROUND-1: a command that stays with its run (followRun)', () =
   });
 
   it('the signals that tell it to end are SIGINT, SIGTERM and SIGHUP', () => {
-    const on = vi.spyOn(process, 'on').mockReturnValue(process);
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
     const stop = () => {};
     try {
       CR.stopSignals(stop);
-      expect(on.mock.calls).toEqual(['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => [s, stop]));
+      expect(signals.filter((s) => process.listeners(s).includes(stop))).toEqual(signals);
     } finally {
-      on.mockRestore();
+      for (const s of signals) process.removeListener(s, stop);
     }
   });
 });
