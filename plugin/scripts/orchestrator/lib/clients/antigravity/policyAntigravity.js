@@ -46,8 +46,10 @@
 // all gives the yes back. The shipped Antigravity host has it off: its transcript is not known to show who wrote a line.
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // Accepted limits, for every session here: a push or a write that is built from variables, or in a line that hands its command
-// to another program or a script file, can pass, as it does in Claude Code. Text that send_command_input types into a running
-// command is not read.
+// to another program or a script file, can pass, as it does in Claude Code. Text typed into
+// a running program (manage_task send_input, send_command_input) is read as a shell line of its own; a send_command_input with
+// no text in it passes, and a line typed in pieces is not put together. Whether these hooks also apply in a builder's worktree
+// is not measured yet; the live round (SELF-LIVE-AGY) checks it.
 // PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any
 // error there is no line, since a refusal on that event ends the conversation.
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), and the soft write warnings
@@ -63,7 +65,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { createPolicy, shellDirs, localPath, localPaths } = require('./policy.js');
+const { createPolicy, shellDirs, typedTexts, localPath, localPaths } = require('./policy.js');
 const { ALLOWED_ROLES } = require('./hooks.js');
 const { WRITE_TOOLS, targets } = require('./toolPaths.js');
 const PR = require('../../projectRoot.js');
@@ -740,9 +742,8 @@ function createHost({
       return answerOf(decideWrite({ ...p, agent: { ...p.agent, id: input.conversationId, type: AS_AGENT } }, asAgent), 'write');
     },
 
-    assessShell: async (input, context) => {
+    assessShell: async (input, context, written) => {
       const { decideShell } = await guards();
-      const written = input.tool.name === 'run_command' ? input.tool.input.CommandLine : input.tool.input.Input;
       // Bash's `>|` writes the file as `>` does, and the guards read it as a pipe; after an escape it is a pipe.
       const command = written.replace(/(?<![\\^`])>\|/g, '>');
       let worst = PASS;
@@ -789,8 +790,8 @@ function createHost({
       if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
       const input = localInput(raw, from);
       let answer = await policy.decide(input, context);
-      const { name, input: args } = input.tool;
-      const acts = WRITE_TOOLS.has(name) || name === 'run_command' || (name === 'manage_task' && args.Action === 'send_input');
+      const { name } = input.tool;
+      const acts = WRITE_TOOLS.has(name) || name === 'run_command' || Boolean(typedTexts(input.tool)?.length);
       if (acts && answer.kind !== 'deny' && elapsed() >= BUDGET_MS) answer = LATE;
       if (answer.kind === 'pass') return answer;
       if (ownerChat) require('../../approvalAsk.js').settleOwnerSpends('deny'); // the call does not run, so a yes it used is given back

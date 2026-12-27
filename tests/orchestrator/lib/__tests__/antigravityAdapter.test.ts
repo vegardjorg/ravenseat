@@ -287,6 +287,7 @@ describe('antigravity: the printed command (AGW-1)', () => {
       expect(line).not.toMatch(/dispatch intent|\{"|[\r\n\u2028\u2029]/);
       expect(line).toContain("agy --dangerously-skip-permissions --add-dir '<scratch>' --output-format stream-json -p 'Ravenseat task AG9, track AG9, role track. ");
       expect(line).toContain('in the folder ".claude/worktrees/queue-AG9"');
+      expect(line).toContain('not measured yet whether the Ravenseat hooks also apply in its worktree');
       expect(line).toContain('Read the mission file <scratch>/prompt-AG9.md before working');
       expect(line).toContain('<scratch>/AG9/track-result.md');
       expect(line).toContain('change the files, run the checks and commit on your branch yourself');
@@ -408,8 +409,8 @@ describe('antigravity as a builder and a helper (SELF-AGY-1)', () => {
     for (const [over, why] of cases) {
       const r = await review(result(over));
       expect(r.saved, why).toBeNull();
-      expect(r.state.outcome, why).not.toBe('done');
-      expect(Object.keys(RS.OUTCOMES), why).toContain(r.state.outcome);
+      expect(r.state.outcome).toBe(why);
+      expect(Object.keys(RS.OUTCOMES)).toContain(why);
     }
   });
 
@@ -487,7 +488,14 @@ describe('no text for an Antigravity session or builder holds it back (SELF-AGY-
       addendum: JSON.stringify(AG.missionAddendum()),
       wake: [...AG.wakeLines({ command: 'ravenseat wait --pulse' }), ...AG.scheduleLines(loop).start].join('\n'),
       helper: AG.helper.note,
+      'builder start': AG.builder.startNote,
     };
+    // The hooks' own texts: every line of their code, the comments left out.
+    for (const file of ['policy.js', 'policyAntigravity.js']) {
+      const code = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin/scripts/orchestrator/lib/clients/antigravity', file), 'utf8');
+      texts[file] = code.split(/\r?\n/).filter((l) => !/^\s*(?:\/\/|\/\*|\*)/.test(l)).map((l) => l.replace(/\s\/\/ .*$/, '')).join('\n');
+      expect(texts[file], file).toContain("kind: 'deny'");
+    }
     for (const role of ['track', 'track-d', 'researcher', 'reviewer', 'triage']) {
       texts[`native ${role}`] = AG.dispatch({ ...d, role }).message;
       texts[`cli ${role}`] = cli.dispatch({ ...d, role }).message;

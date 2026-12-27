@@ -234,7 +234,7 @@ function buildPluginPlan({
 // case), because how agy normalizes a path before it matches a glob is not verified. The scratchpad sits inside the
 // worktree (AGW-3 (e): every process can read %TEMP%). Nothing here starts agy or writes the file: the
 // caller writes settingsJson to settingsFile, then workerCommand reads it back and refuses a missing, unreadable or
-// changed file. Not verified by a real run (readiness.writingWorkerVerified); the owner steps are in the plan.
+// changed file. Nothing calls it: a builder starts through ./index.js `builder`, with full access (SELF-AGY-1).
 // -------------------------------------------------------------
 
 /** The tools a deny entry names: the write tools of every agy version seen, and the read tools where reading is also closed. */

@@ -10,7 +10,7 @@
 // `client`; (5) the cloud never takes it (not suitable, and cloudStart refuses it even with force).
 // Pure: no queue file, no git.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const F = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js');
@@ -195,5 +195,17 @@ describe('clientWarning (fix round 1, L4)', () => {
     }
     expect(F.clientWarning({ id: 'A', class: 'K' })).toBeNull();
     expect(F.clientWarning({ id: 'A', class: 'K', client: 'nope' })).toBeNull();
+  });
+
+  it('warns in one line when the registry says that the client only runs read-only', () => {
+    const only = vi.spyOn(CL, 'canDeliver').mockImplementation((_client, delivery) => delivery === 'report');
+    try {
+      const said = (extra: object) => F.clientWarning({ id: 'A', class: 'K', client: 'codex', ...extra });
+      expect(said({})).toMatch(/^WARNING: A: client codex only runs read-only here, and class K is writing work; .+$/);
+      expect(said({ delivery: 'code' })).toMatch(/^WARNING: A: .+ and its delivery is code, which is writing work; .+$/);
+      expect(said({ delivery: 'report' })).toBeNull();
+    } finally {
+      only.mockRestore();
+    }
   });
 });

@@ -1,6 +1,6 @@
 // =============================================================
 // antigravityWorker.test.ts: the writing Antigravity worker launch (AGW-WRITE-1, lib/clients/antigravity/setupPlan.js
-// buildWorkerLaunch and workerCommand, index.js workerLaunch).
+// buildWorkerLaunch and workerCommand). No product code calls it: a builder starts through index.js `builder`.
 //
 // Locks: (1) the launch is its own agy process (no --sandbox, stream-json, --settings, --add-dir for the repo .git, -p) with
 // cwd = the worktree and no invoke_subagent; (2) the deny list closes the main checkout, other worktrees and their
@@ -15,7 +15,6 @@ import path from 'node:path';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const AG_DIR = '../../../../plugin/scripts/orchestrator/lib/clients/antigravity';
 const SP = require(`${AG_DIR}/setupPlan.js`);
-const AG = require(`${AG_DIR}/index.js`);
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const W = path.win32;
@@ -214,38 +213,5 @@ describe('AGW-WRITE-1 worker launch: refusals', () => {
     const plan = SP.buildWorkerLaunch(base);
     const run = SP.workerCommand(plan, { readFile: () => JSON.stringify(plan.settingsJson) });
     expect(run).toEqual({ command: 'agy', args: plan.args, cwd: WT, shell: false });
-  });
-});
-
-describe('AGW-WRITE-1 via the adapter entry (index.js workerLaunch)', () => {
-  const host = process.platform;
-  const repo = path.resolve('/proj/repo');
-  const worktree = path.join(repo, '.claude', 'worktrees', 'queue-AG7');
-  const d = {
-    task_id: 'AG7', track_id: 'AG7', attempt_id: 'a1', role: 'track', client: 'antigravity', worktree,
-    prompt_file: path.join(worktree, SP.WORKER_DIR, 'prompt-AG7.md'),
-  };
-  const tree: Record<string, string[]> = {
-    [repo]: ['.git', '.claude', 'src'],
-    [path.join(repo, '.claude')]: ['worktrees'],
-    [path.join(repo, '.claude', 'worktrees')]: ['queue-AG7'],
-    [path.join(repo, '.git', 'worktrees')]: ['queue-AG7'],
-  };
-  const o = { repo, gitDir: path.join(repo, '.git', 'worktrees', 'queue-AG7'), home: path.resolve('/home/o'), listDir: (x: string) => tree[x], platform: host };
-
-  it('builds the plan with the cli mission prompt and the readiness flag stays false', () => {
-    const plan = AG.workerLaunch(d, o);
-    expect(plan.cwd).toBe(worktree);
-    expect(plan.args.at(-1)).toMatch(/Read the mission file/);
-    expect(plan.args.at(-1)).toMatch(/attempt=a1/);
-    expect(AG.readiness.writingWorkerVerified).toBe(false);
-  });
-
-  it('refuses a read-only role', () => {
-    expect(() => AG.workerLaunch({ ...d, role: 'reviewer' }, o)).toThrow(/writing roles only/);
-  });
-
-  it('refuses a gitDir outside the repo through the real entry', () => {
-    expect(() => AG.workerLaunch(d, { ...o, gitDir: path.resolve('/elsewhere/.git/worktrees/queue-AG7') })).toThrow(/gitDir must be/);
   });
 });

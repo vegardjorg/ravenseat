@@ -41,7 +41,7 @@
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not), `work` (its own turn),
 // `finished` and `success`, and may give `failure` (a word of FAILURES), `error` (its own words for what went wrong) and
 // `text` (the final message: the report, with its RESULT line first, when the client wrote none). `proves` lists the proofs its stream can give; without
-// it `guarded` is demanded (SELF-CORE-1).
+// it `guarded` is demanded (SELF-CORE-1). `startNote` (optional) is said in the line that the builder was launched.
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
@@ -493,6 +493,7 @@ const FAILURES = Object.freeze({
   'not-signed-in': 'the client is not signed in (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   quota: 'the client has no quota left',
   'no-final-message': 'the client ended without a final message',
+  'denied-tool': 'the client was denied a tool it asked for, so its work may not be whole',
 });
 const failureOf = (e) => (e.success !== true && Object.hasOwn(FAILURES, String(e.failure)) ? e.failure : null);
 
@@ -782,8 +783,11 @@ async function launchRun(launchFile) {
     throw new Error('the runner did not start');
   }
   child.unref();
-  return { pid: child.pid, heartbeat_file: files.beat, note: `builder ${adapter.id}` };
+  return { pid: child.pid, heartbeat_file: files.beat, note: startNote(adapter) };
 }
+
+/** What the line that says a builder was launched adds: the client, and what its adapter wants said there (`builder.startNote`). */
+const startNote = (adapter) => [`builder ${adapter.id}`, adapter.builder.startNote].filter(Boolean).join('; ');
 
 /** The detached half: runs the start file `launchRun` left and writes its finish file. */
 async function runStarted(startFile, o = {}) {
@@ -969,6 +973,7 @@ module.exports = {
   verdict,
   runBuilder,
   launchRun,
+  startNote,
   runStarted,
   requestStop,
   builderRuns,

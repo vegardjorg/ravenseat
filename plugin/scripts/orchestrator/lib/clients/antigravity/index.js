@@ -30,8 +30,8 @@
 // (./bridge.cjs), the stream reducer (./events.js), the work kinds (./work.js) and the setup plan (./setupPlan.js) ride
 // along as data for build plan B4-B9. CLIENT-EVENTS-1: readOutput runs a launched run's output file through ./events.js;
 // receive calls it through lib/trackActivity.js outputResult (tested in lib/__tests__/clientEvents.test.ts).
-// AGW-WRITE-1: workerLaunch builds a writing track's own agy process and per-track settings (setupPlan.js
-// buildWorkerLaunch; tested in lib/__tests__/antigravityWorker.test.ts); readiness.writingWorkerVerified stays false.
+// Setup installs the hooks in the main checkout and a builder works in its worktree. Whether they also apply there is not
+// measured yet; the live round (SELF-LIVE-AGY) checks it, and the lines that start a builder say so (HOOKS_NOTE).
 // =============================================================
 'use strict';
 
@@ -311,7 +311,7 @@ const READINESS = Object.freeze({
   cliFlagsCheckedAgainstHelp: Boolean(facts.SOURCE.checkedAgainstHelp),
   transcriptCompatibility: false,
   automaticWakeupVerified: false,
-  // `builder` and workerLaunch: until a builder Ravenseat started itself has delivered.
+  // `builder`: until a builder Ravenseat started itself has delivered.
   writingWorkerVerified: false,
 });
 
@@ -332,12 +332,16 @@ const PROGRAM = {
   readEvent: cliEvents.readEvent,
 };
 
+/** Said where a builder's start is printed (commandLine, and lib/clientRunner.js startNote). */
+const HOOKS_NOTE = 'it is not measured yet whether the Ravenseat hooks also apply in its worktree, the live round checks it';
+
 /**
  * SELF-AGY-1: agy started as a command, as a builder (lib/clientRunner.js), in the task's worktree. The prompt names the mission
  * file, since agy reads no prompt on stdin. `settings`: the folders agy reads project settings and hooks from.
  */
 const builder = Object.freeze({
   ...PROGRAM,
+  startNote: HOOKS_NOTE,
   get program() {
     return programPath();
   },
@@ -375,18 +379,6 @@ const helper = Object.freeze({
     return { args: cliArgs({ folders: [path.dirname(p.prompt_file)], model: p.model, message }), input: '' };
   },
 });
-
-/**
- * AGW-WRITE-1: a writing track's own agy process (setupPlan.js buildWorkerLaunch), never invoke_subagent share/branch.
- * The prompt is the cli dispatch's (an attempt and absolute paths required); o carries repo, gitDir, home,
- * listDir and the other options buildWorkerLaunch takes. Data only: the caller writes settingsJson and starts the
- * process through setupPlan.js workerCommand, which refuses a missing or changed settings file.
- */
-function workerLaunch(d, o = {}) {
-  const x = forExecution('cli').dispatch(d);
-  if (!WRITING_ROLES.has(x.role)) throw new Error(`workerLaunch is for writing roles only, not ${x.role}`);
-  return require('./setupPlan.js').buildWorkerLaunch({ ...o, worktree: x.cwd, track: d.track_id, prompt: x.message });
-}
 
 /**
  * The adapter for one execution form.
@@ -457,7 +449,7 @@ function forExecution(execution) {
     const words = args.map((a) => (a.includes('"') ? null : quoteArg(a)));
     const { bin } = facts.CLI_FLAGS;
     const command = words.includes(null) ? `${bin} with the arguments ${JSON.stringify(args)}` : [bin, ...words].join(' ');
-    return `in the folder ${JSON.stringify(x.cwd)} (bash or PowerShell, not cmd): ${command}`;
+    return `in the folder ${JSON.stringify(x.cwd)} (bash or PowerShell, not cmd; ${HOOKS_NOTE}): ${command}`;
   }
 
   /**
@@ -522,7 +514,6 @@ function forExecution(execution) {
     readiness: READINESS,
     forExecution,
     readOutput,
-    workerLaunch,
     reviewReady,
   };
 
