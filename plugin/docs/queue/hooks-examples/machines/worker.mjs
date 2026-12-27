@@ -1,0 +1,650 @@
+// =============================================================
+// worker.mjs: the one file of ours on another machine (plugin `machines`, MACH-WORKER-1).
+//
+// Main calls it over SSH as `node ~/.ravenseat-worker/<main id>/worker.mjs <verb> [run id]`, with one JSON object on
+// stdin. Each answer line is `RVS1 ` and then JSON, since a login shell can print text of its own. The first answer has
+// ok: true, or ok: false with a code and why; the exit code is 0 or 1. Node built-ins only, no install, no server, no
+// open port, no shell. For macOS and Linux.
+//
+//   check             versions, the clients found, signed in or not, the account's name, signs of a normal account
+//   prepare           { project }: makes the bare repo main pushes to. Gives the full paths `repo` and `runs`
+//   start <run>       { project, branch, base, mission, program, args, author: { name, email } }: worktree and client
+//   read <run>        { from }: events.jsonl from that byte until the run ends: { at, next, data (base64) }, a line
+//                     { next, alive: true } when nothing came for a while, and last { end: true, next, state }
+//   state <run>       state.json, after a look at whether the run is still there
+//   stop <run>        ends the client's process group, softly and after 10 s hard
+//   report <run>      report.md, at most 1 MB
+//   clean <run>       removes a run that has ended, with its worktree and its branch
+//   uninstall         removes our folder for this main; refused while a run is going
+//
+// The folder: repos/<project>.git and runs/<run>/ with tree/, mission.md, report.md, events.jsonl, stderr.log,
+// state.json, and for this file only start.json (what to undo, the author) and procs.json (which processes are ours).
+//
+// Who lives how long: `start` starts a supervisor in its own session, and the supervisor starts the client in another. So
+// neither ends with the SSH connection, and the client's group can be ended without ending the supervisor.
+// =============================================================
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url);
+const LIMIT_MS = 4 * 60 * 60 * 1000;
+const GRACE_MS = 10_000;
+const PIECE_BYTES = 48 * 1024;
+const REPORT_BYTES = 1024 * 1024;
+/** How often `read` looks whether the run is still there (a process start each time on macOS), and how long it is silent. */
+const LOOK_MS = 5000;
+const ALIVE_MS = 15_000;
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$/;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A refusal or failure with a word main can act on. */
+class Refused extends Error {
+  constructor(code, why) {
+    super(why);
+    this.code = code;
+  }
+}
+
+// ---- Files ----------------------------------------------------------------------------------------------------------------
+
+/** Whole or not at all: a reader, or a full disk, never leaves half a file under the real name. */
+function writeWhole(file, text) {
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    const fd = fs.openSync(temp, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    for (let tries = 0; ; tries++) {
+      try {
+        fs.renameSync(temp, file);
+        break;
+      } catch (e) {
+        // Only on Windows (the tests) does a reader stand in the way, for a moment.
+        if (process.platform !== 'win32' || tries >= 100) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+  } catch (e) {
+    fs.rmSync(temp, { force: true });
+    throw e;
+  }
+}
+
+/** The JSON in a file, or null when there is no such file. Anything else that is wrong is thrown. */
+function readJson(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+  return JSON.parse(text);
+}
+
+const remove = (target) => fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+// ---- Processes ------------------------------------------------------------------------------------------------------------
+
+/**
+ * When the process with this pid was born, as text that no later process with the same pid can have; null when there is
+ * none (one that has ended and waits to be collected counts as none). Throws when it cannot be told.
+ */
+export function bornOf(pid, platform = process.platform) {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  if (platform === 'linux') {
+    let stat;
+    try {
+      stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ESRCH') return null;
+      throw e;
+    }
+    // The program's name is in parentheses and can hold spaces: count from the last one. Field 3 is the state, 22 the start.
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (fields[0] === 'Z' || fields[0] === 'X') return null;
+    return `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${fields[19]}`;
+  }
+  if (platform === 'win32') {
+    // Not a supported worker: enough to start and follow a run in the tests. `stop` refuses, since this proves no birth.
+    return signalGroup(pid, 0) ? 'alive' : null;
+  }
+  const r = spawnSync('ps', ['-o', 'state=,lstart=', '-p', String(pid)], { encoding: 'utf8', windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+  const line = (r.stdout ?? '').trim();
+  if (r.error || (r.status !== 0 && (r.stderr ?? '').trim())) throw new Error(`ps could not look at process ${pid}: ${r.error?.message ?? r.stderr.trim()}`);
+  if (!line || line.startsWith('Z')) return null;
+  return line.replace(/^\S+\s+/, '');
+}
+
+const who = (pid) => ({ pid, born: bornOf(pid) });
+const isThere = (p) => Boolean(p?.born) && bornOf(p.pid) === p.born;
+
+/** Signals the group `pid` leads. False when nothing in it can be signalled. */
+function signalGroup(pid, signal) {
+  try {
+    process.kill(process.platform === 'win32' ? pid : -pid, signal);
+    return true;
+  } catch (e) {
+    if (e.code === 'ESRCH' || e.code === 'EPERM') return false;
+    throw e;
+  }
+}
+
+/** Ends the group: asks first, and ends what is left after the grace. The caller has checked that the group is ours. */
+async function endGroup(pid, graceMs) {
+  if (!signalGroup(pid, 'SIGTERM')) return;
+  for (const until = Date.now() + graceMs; Date.now() < until; ) {
+    if (!signalGroup(pid, 0)) return;
+    await sleep(100);
+  }
+  signalGroup(pid, 'SIGKILL');
+}
+
+// ---- git ------------------------------------------------------------------------------------------------------------------
+
+/** The environment without git settings of the caller, and with the author main gave. */
+function gitEnv(author) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
+  if (!author) return env;
+  return { ...env, GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email };
+}
+
+/** Runs git with hooks and the file monitor off. Gives { status, out, err }; throws when git could not run. */
+function runGit(cwd, args, author) {
+  const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+    windowsHide: true,
+    env: { ...gitEnv(author), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+  });
+  if (r.error) throw new Error(`git could not run: ${r.error.message}`);
+  return { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+}
+
+/** The same, for a call that must work: its output, or an error with git's own words. */
+function mustGit(ctx, cwd, args, author) {
+  const r = ctx.git(cwd, args, author);
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${(r.err || `exit ${r.status}`).slice(-2000)}`);
+  return r.out;
+}
+
+/** The commit a ref points to, or null when there is no such ref. */
+function tipOf(ctx, cwd, branch) {
+  const r = ctx.git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+  if (r.status === 0) return r.out;
+  if (r.err) throw new Error(`git rev-parse failed: ${r.err.slice(-2000)}`);
+  return null;
+}
+
+// ---- A run ----------------------------------------------------------------------------------------------------------------
+
+/** What the verbs work with. `over`: another folder, git or time limit, for the tests. */
+export function makeContext(over = {}) {
+  const self = over.self ?? SELF;
+  const root = path.dirname(self);
+  // uninstall removes this folder, so nothing works from a place that is not ours.
+  if (path.basename(path.dirname(root)) !== '.ravenseat-worker') throw new Refused('place', 'this file must be in ~/.ravenseat-worker/<main id>/');
+  return { self, root, home: os.homedir(), env: process.env, git: runGit, write: writeWhole, run: spawnSync, limitMs: LIMIT_MS, graceMs: GRACE_MS, say, ...over };
+}
+
+function checkName(value, what) {
+  if (typeof value !== 'string' || !NAME.test(value)) throw new Refused('input', `${what} is missing or has characters that are not allowed`);
+  return value;
+}
+const repoOf = (ctx, project) => path.join(ctx.root, 'repos', `${checkName(project, 'project')}.git`);
+const runDir = (ctx, run) => path.join(ctx.root, 'runs', checkName(run, 'the run id'));
+
+/**
+ * What is in a run's folder now: none, run (with its state), starting, or half (a start that was cut off before the
+ * client could begin, or a clean that was).
+ */
+function lookAt(dir) {
+  if (!fs.existsSync(dir)) return { kind: 'none' };
+  const state = readJson(path.join(dir, 'state.json'));
+  if (state) return { kind: 'run', state };
+  const alive = isThere(readJson(path.join(dir, 'start.json'))?.starter) || isThere(readJson(path.join(dir, 'procs.json'))?.supervisor);
+  // It may have been written while we looked.
+  const now = readJson(path.join(dir, 'state.json'));
+  return now ? { kind: 'run', state: now } : { kind: alive ? 'starting' : 'half' };
+}
+
+/** Writes the end of a run. Work that is not committed is saved as one commit, except after a clean run. */
+function finish(ctx, dir, { exit_code = null, signal = null, reason }) {
+  const { author, branch } = readJson(path.join(dir, 'start.json'));
+  const state = readJson(path.join(dir, 'state.json'));
+  const tree = path.join(dir, 'tree');
+  const git = (...args) => mustGit(ctx, tree, args, author);
+  let uncommitted = null; // could not be told
+  let problem;
+  let tip = null;
+  try {
+    uncommitted = git('status', '--porcelain') !== '';
+    if (uncommitted && reason !== 'done') {
+      const at = ctx.git(tree, ['symbolic-ref', '--quiet', 'HEAD']).out;
+      if (at !== `refs/heads/${branch}`) {
+        if (git('rev-parse', 'HEAD') !== tipOf(ctx, tree, branch)) throw new Error('the worktree is not on the branch of the task, so what was not committed is left as it is');
+        git('symbolic-ref', 'HEAD', `refs/heads/${branch}`);
+      }
+      // Nothing of the run is alive, so a lock in its own worktree is left over from a git that was ended.
+      fs.rmSync(path.resolve(tree, git('rev-parse', '--git-path', 'index.lock')), { force: true });
+      git('add', '-A');
+      git('commit', '--no-verify', '-q', '-m', `WIP: ${state.run} (${reason})`);
+      uncommitted = git('status', '--porcelain') !== '';
+    }
+  } catch (e) {
+    problem = e.message;
+  }
+  try {
+    tip = tipOf(ctx, tree, branch);
+  } catch (e) {
+    problem ??= e.message;
+  }
+  const ended = { ...state, status: 'ended', exit_code, signal, reason, tip, uncommitted, ended_at: new Date().toISOString(), ...(problem && { problem }) };
+  ctx.write(path.join(dir, 'state.json'), JSON.stringify(ended));
+  return ended;
+}
+
+/** One at a time in a run's folder; a lock whose holder is gone is taken over. */
+async function withLock(dir, work) {
+  const file = path.join(dir, 'end.lock');
+  const me = JSON.stringify(who(process.pid));
+  for (let halfSeen = 0; ; ) {
+    try {
+      fs.writeFileSync(file, me, { flag: 'wx' });
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    await sleep(100);
+    try {
+      const holder = readJson(file);
+      if (holder && !isThere(holder)) fs.rmSync(file, { force: true });
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+      // Half written: whole on the next look, unless its writer died there.
+      if (++halfSeen > 50) fs.rmSync(file, { force: true });
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+/** lookAt, and a run whose supervisor and client are both gone without an end gets one: the machine restarted, or it was killed. */
+async function settle(ctx, dir) {
+  const seen = lookAt(dir);
+  if (seen.kind !== 'run' || seen.state.status === 'ended') return seen;
+  const procs = readJson(path.join(dir, 'procs.json'));
+  if (isThere(procs?.supervisor) || isThere(procs?.client)) return seen;
+  return withLock(dir, () => {
+    const now = lookAt(dir);
+    if (now.kind !== 'run' || now.state.status === 'ended') return now;
+    return { kind: 'run', state: finish(ctx, dir, { reason: fs.existsSync(path.join(dir, 'stop')) ? 'stopped' : 'crashed' }) };
+  });
+}
+
+/** The state of a run that must exist. */
+async function stateOf(ctx, dir) {
+  const seen = await settle(ctx, dir);
+  if (seen.kind === 'run') return seen.state;
+  if (seen.kind === 'starting') throw new Refused('starting', 'this run is just being started');
+  throw new Refused('no-run', 'there is no such run here');
+}
+
+/** Removes a run's folder and its worktree, and sets the branch to `branchTo` (null: removes it) if it is still at `branchAt`. */
+function dropRun(ctx, dir, { branchAt, branchTo = null } = {}) {
+  const info = readJson(path.join(dir, 'start.json'));
+  remove(path.join(dir, 'tree'));
+  if (info) {
+    const repo = repoOf(ctx, info.project);
+    mustGit(ctx, repo, ['worktree', 'prune']);
+    if (branchAt && branchAt !== branchTo && tipOf(ctx, repo, info.branch) === branchAt) {
+      mustGit(ctx, repo, branchTo ? ['update-ref', `refs/heads/${info.branch}`, branchTo, branchAt] : ['update-ref', '-d', `refs/heads/${info.branch}`, branchAt]);
+    }
+  }
+  remove(dir);
+}
+
+/** Undoes a start whose client never ran. */
+function undoStart(ctx, dir) {
+  const info = readJson(path.join(dir, 'start.json'));
+  dropRun(ctx, dir, { branchAt: info?.base, branchTo: info?.before ?? null });
+}
+
+// ---- The verbs --------------------------------------------------------------------------------------------------------------
+
+/** Each client's own command that says whether it is signed in, and the variables that sign it in without a saved login. */
+const CLIENTS = {
+  claude: { program: 'claude', ask: ['auth', 'status'], keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] },
+  codex: { program: 'codex', ask: ['login', 'status'], keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'] },
+  antigravity: { program: 'agy' }, // has no such command
+};
+const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
+
+/** Only names, version numbers and yes, no or unknown: never what a file or a client says. */
+function check(ctx) {
+  const ask = (program, args) => ctx.run(program, args, { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: ctx.env });
+  const versionOf = (r) => (!r.error && r.status === 0 && /\d{1,5}(?:\.\d{1,5}){1,3}/.exec(r.stdout)?.[0]) || null;
+  const signedIn = ({ program, ask: args, keys }) => {
+    if (!args || keys.some((k) => ctx.env[k])) return 'unknown';
+    const r = ask(program, args);
+    if (SIGNED_OUT.test(`${r.stdout ?? ''}\n${r.stderr ?? ''}`)) return 'no';
+    return !r.error && r.status === 0 ? 'yes' : 'unknown';
+  };
+  const clients = {};
+  for (const [id, c] of Object.entries(CLIENTS)) {
+    const r = ask(c.program, ['--version']);
+    clients[id] = r.error?.code === 'ENOENT' ? { found: 'no' } : { found: 'yes', version: versionOf(r), signed_in: signedIn(c) };
+  }
+  const has = (look) => {
+    try {
+      return look() ? 'yes' : 'no';
+    } catch (e) {
+      return e.code === 'ENOENT' ? 'no' : 'unknown';
+    }
+  };
+  const gh = ctx.env.GH_CONFIG_DIR || path.join(ctx.env.XDG_CONFIG_HOME || path.join(ctx.home, '.config'), 'gh');
+  return {
+    git: versionOf(ask('git', ['--version'])),
+    node: process.versions.node,
+    clients,
+    account: os.userInfo().username,
+    signs: {
+      ssh_keys: has(() => fs.readdirSync(path.join(ctx.home, '.ssh')).some((f) => f.startsWith('id_') || f.endsWith('.pub'))),
+      github_login: has(() => fs.statSync(path.join(gh, 'hosts.yml')).size > 0),
+    },
+  };
+}
+
+function prepare(ctx, _run, { project }) {
+  const repo = repoOf(ctx, project);
+  const runs = path.join(ctx.root, 'runs');
+  fs.chmodSync(ctx.root, 0o700);
+  fs.mkdirSync(runs, { recursive: true });
+  fs.mkdirSync(path.dirname(repo), { recursive: true });
+  mustGit(ctx, ctx.root, ['init', '--bare', '-q', '--template=', repo]);
+  return { repo, runs };
+}
+
+function checkStart(input) {
+  const text = (v) => typeof v === 'string' && v !== '' && !v.includes('\0');
+  const { branch, base, mission, program, args, author } = input;
+  if (!text(branch) || branch.startsWith('-')) throw new Refused('input', 'branch is missing or not allowed');
+  if (typeof base !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base)) throw new Refused('input', 'base must be a full commit id');
+  if (!text(mission)) throw new Refused('input', 'mission is missing');
+  if (!text(program) || program.startsWith('-')) throw new Refused('input', 'program is missing or not allowed');
+  if (!Array.isArray(args) || !args.every((a) => typeof a === 'string' && !a.includes('\0'))) throw new Refused('input', 'args must be a list of texts');
+  if (![author?.name, author?.email].every((v) => text(v) && !/[<>\r\n]/.test(v))) throw new Refused('input', 'author needs a name and an email');
+}
+
+export async function start(ctx, run, input) {
+  const dir = runDir(ctx, run);
+  const repo = repoOf(ctx, input.project);
+  checkStart(input);
+  const { project, branch, base, mission, program, args, author } = input;
+  const exists = () => new Refused('exists', 'this run was started before, so nothing was started now');
+
+  const seen = lookAt(dir);
+  if (seen.kind === 'half') undoStart(ctx, dir);
+  else if (seen.kind !== 'none') throw exists();
+
+  if (!fs.existsSync(repo)) throw new Refused('not-prepared', 'the repo of this project is not here: run prepare first');
+  mustGit(ctx, repo, ['check-ref-format', '--branch', branch]);
+  if (ctx.git(repo, ['cat-file', '-e', `${base}^{commit}`]).status !== 0) throw new Refused('no-commit', 'the start commit is not here: push it first');
+  const before = tipOf(ctx, repo, branch);
+  if (before && ctx.git(repo, ['merge-base', '--is-ancestor', before, base]).status !== 0) {
+    throw new Refused('branch', 'the branch here has commits that the start commit does not have: bring them home first');
+  }
+
+  // The folder appears under its real name with start.json in it, so two starts at once cannot both have it, and one that
+  // is cut off can be told from one that is going.
+  const fresh = path.join(ctx.root, 'runs', `.new-${run}-${process.pid}`);
+  try {
+    fs.mkdirSync(fresh, { recursive: true });
+    ctx.write(path.join(fresh, 'start.json'), JSON.stringify({ project, branch, base, before, author, starter: who(process.pid) }));
+    fs.renameSync(fresh, dir);
+  } catch (e) {
+    remove(fresh);
+    throw fs.existsSync(dir) ? exists() : e;
+  }
+  try {
+    ctx.write(path.join(dir, 'mission.md'), mission);
+    mustGit(ctx, repo, ['worktree', 'prune']);
+    mustGit(ctx, repo, ['worktree', 'add', '-q', '-B', branch, path.join(dir, 'tree'), base]);
+    await startSupervisor(ctx, run, dir, { program, args, limitMs: ctx.limitMs, graceMs: ctx.graceMs });
+  } catch (e) {
+    try {
+      undoStart(ctx, dir);
+    } catch (e2) {
+      e.message += ` (and the half run could not be removed: ${e2.message})`;
+    }
+    throw e;
+  }
+  return { state: await stateOf(ctx, dir) };
+}
+
+/** Starts this file again as the supervisor. Resolves when the client runs; when it does not, the supervisor has ended. */
+async function startSupervisor(ctx, run, dir, order) {
+  const log = fs.openSync(path.join(dir, 'stderr.log'), 'a', 0o600);
+  let child;
+  try {
+    child = spawn(process.execPath, [ctx.self, '_supervise', run], { cwd: ctx.root, detached: true, windowsHide: true, stdio: ['ignore', 'ignore', log, 'ipc'], env: ctx.env });
+  } finally {
+    fs.closeSync(log);
+  }
+  let answer = null;
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    // Both: an answer sent just before the end can come after 'exit', but never after 'disconnect'.
+    Promise.all(['exit', 'disconnect'].map((name) => new Promise((r) => child.once(name, r)))).then(resolve);
+    child.once('message', (m) => {
+      answer = m;
+      if (m.ok) resolve();
+    });
+  });
+  done.catch(() => {}); // error-ignored: awaited below, also when writing procs.json throws first
+  try {
+    if (child.pid) ctx.write(path.join(dir, 'procs.json'), JSON.stringify({ supervisor: who(child.pid) }));
+  } catch (e) {
+    child.disconnect(); // without its order it ends
+    await done;
+    throw e;
+  }
+  if (child.pid) child.send(order, () => {}); // error-ignored: when it is gone, 'exit' says so
+  await done;
+  if (!answer?.ok) throw new Error(answer?.why ?? 'the supervisor ended before the client was started');
+  child.disconnect();
+  child.unref();
+}
+
+/** The process that stays with the client: starts it, ends it at the time limit, and writes how it ended. */
+async function supervise(ctx, run) {
+  const order = await new Promise((resolve) => {
+    process.once('message', resolve);
+    process.once('disconnect', () => resolve(null));
+  });
+  if (!order) return;
+  const answer = (m) => new Promise((resolve) => (process.connected ? process.send(m, () => resolve()) : resolve())); // main may be gone: the run goes on
+  const dir = runDir(ctx, run);
+  const { base, author } = readJson(path.join(dir, 'start.json'));
+  const { supervisor } = readJson(path.join(dir, 'procs.json'));
+  let client;
+  let ended;
+  try {
+    ctx.write(
+      path.join(dir, 'state.json'),
+      JSON.stringify({ v: 1, run, status: 'running', exit_code: null, signal: null, reason: null, tip: null, base, uncommitted: null, started_at: new Date().toISOString(), ended_at: null }),
+    );
+    const files = [fs.openSync(path.join(dir, 'mission.md'), 'r'), fs.openSync(path.join(dir, 'events.jsonl'), 'a', 0o600), fs.openSync(path.join(dir, 'stderr.log'), 'a', 0o600)];
+    client = spawn(order.program, order.args, { cwd: path.join(dir, 'tree'), detached: true, windowsHide: true, stdio: files, env: gitEnv(author) });
+    ended = new Promise((resolve) => client.once('exit', (exit_code, signal) => resolve({ exit_code, signal })));
+    await new Promise((resolve, reject) => {
+      client.once('spawn', resolve);
+      client.on('error', reject);
+    });
+    files.forEach((fd) => fs.closeSync(fd));
+    ctx.write(path.join(dir, 'procs.json'), JSON.stringify({ supervisor, client: who(client.pid) }));
+  } catch (e) {
+    if (client?.pid) signalGroup(client.pid, 'SIGKILL');
+    await answer({ ok: false, why: `the client did not start: ${e.message}` });
+    process.exit(1);
+  }
+  await answer({ ok: true });
+
+  const stopFile = path.join(dir, 'stop');
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    endGroup(client.pid, order.graceMs).catch((e) => console.error(e.message));
+  }, order.limitMs);
+  if (fs.existsSync(stopFile)) await endGroup(client.pid, order.graceMs); // it was asked for before the client was known
+  const end = await ended;
+  clearTimeout(timer);
+  const stopped = fs.existsSync(stopFile);
+  // What the client left running could still write in the worktree. Its group has no other members than those.
+  if (process.platform !== 'win32') await endGroup(client.pid, order.graceMs);
+  finish(ctx, dir, { ...end, reason: late ? 'timeout' : stopped ? 'stopped' : end.exit_code === 0 ? 'done' : 'failed' });
+}
+
+async function read(ctx, run, { from = 0 }) {
+  const dir = runDir(ctx, run);
+  if (!Number.isSafeInteger(from) || from < 0) throw new Refused('input', 'from must be a position in bytes');
+  let state = await stateOf(ctx, dir);
+  const fd = fs.openSync(path.join(dir, 'events.jsonl'), 'r');
+  try {
+    if (from > fs.fstatSync(fd).size) throw new Refused('position', 'the stream is shorter than that position');
+    const piece = Buffer.alloc(PIECE_BYTES);
+    let at = from;
+    let looked = Date.now();
+    let said = 0;
+    for (;;) {
+      // The state is read before the stream: when it says ended, nothing is written after what is read now.
+      if (Date.now() - looked >= LOOK_MS) {
+        state = await stateOf(ctx, dir);
+        looked = Date.now();
+      } else state = readJson(path.join(dir, 'state.json')) ?? state;
+      for (let n; (n = fs.readSync(fd, piece, 0, PIECE_BYTES, at)) > 0; at += n) {
+        await ctx.say({ ok: true, at, next: at + n, data: piece.toString('base64', 0, n) });
+        said = Date.now();
+      }
+      if (state.status === 'ended') return { end: true, next: at, state };
+      // Also how we notice that the connection is closed: the write fails.
+      if (Date.now() - said >= ALIVE_MS) {
+        await ctx.say({ ok: true, next: at, alive: true });
+        said = Date.now();
+      }
+      await sleep(250);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export async function stop(ctx, run) {
+  if (process.platform === 'win32') throw new Refused('platform', 'stop needs a process group, which Windows does not have');
+  const dir = runDir(ctx, run);
+  let state = await stateOf(ctx, dir);
+  if (state.status === 'ended') return { stopped: false, state };
+  try {
+    ctx.write(path.join(dir, 'stop'), '');
+  } catch (e) {
+    console.error(`the stop could not be noted: ${e.message}`); // a full disk must not keep the client alive
+  }
+  const client = readJson(path.join(dir, 'procs.json'))?.client;
+  const ours = isThere(client);
+  if (ours) await endGroup(client.pid, ctx.graceMs);
+  for (const until = Date.now() + 60_000; ; await sleep(200)) {
+    state = await stateOf(ctx, dir);
+    if (state.status === 'ended') return { stopped: ours || state.reason === 'stopped', state };
+    if (Date.now() > until) throw new Refused('not-confirmed', 'the end of the run is not written yet: ask for its state again');
+  }
+}
+
+function report(ctx, run) {
+  const file = path.join(runDir(ctx, run), 'report.md');
+  let info;
+  try {
+    info = fs.lstatSync(file);
+  } catch (e) {
+    if (e.code === 'ENOENT') return { found: false };
+    throw e;
+  }
+  if (!info.isFile()) throw new Refused('report', 'report.md is not an ordinary file'); // a link could point at any file
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const bytes = Buffer.alloc(Math.min(info.size, REPORT_BYTES));
+    const n = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    return { found: true, text: bytes.toString('utf8', 0, n), cut: info.size > REPORT_BYTES };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function clean(ctx, run) {
+  const dir = runDir(ctx, run);
+  const seen = await settle(ctx, dir);
+  if (seen.kind === 'none') return { removed: false };
+  if (seen.kind === 'half') undoStart(ctx, dir);
+  else if (seen.kind === 'run' && seen.state.status === 'ended') dropRun(ctx, dir, { branchAt: seen.state.tip });
+  else throw new Refused('running', 'this run is still going: stop it first');
+  return { removed: true };
+}
+
+async function uninstall(ctx) {
+  const runs = path.join(ctx.root, 'runs');
+  for (const run of fs.existsSync(runs) ? fs.readdirSync(runs).filter((n) => NAME.test(n)) : []) {
+    const seen = await settle(ctx, path.join(runs, run));
+    if (seen.kind === 'starting' || seen.state?.status === 'running') throw new Refused('running', `${run} is still going: stop it first`);
+  }
+  remove(ctx.root);
+  try {
+    fs.rmdirSync(path.dirname(ctx.root));
+  } catch {
+    // error-ignored: another main has its folder there too
+  }
+  return { removed: true };
+}
+
+export const VERBS = { check, prepare, start, read, state: async (ctx, run) => ({ state: await stateOf(ctx, runDir(ctx, run)) }), stop, report, clean, uninstall };
+
+// ---- The entry ---------------------------------------------------------------------------------------------------------------
+
+function say(answer) {
+  return new Promise((resolve) => process.stdout.write(`RVS1 ${JSON.stringify(answer)}\n`, () => resolve()));
+}
+
+async function main([verb, run]) {
+  process.stdout.on('error', () => process.exit(0)); // the connection is closed: nobody listens, and the run goes on
+  try {
+    const ctx = makeContext();
+    if (verb === '_supervise') return await supervise(ctx, run);
+    if (!Object.hasOwn(VERBS, verb ?? '')) throw new Refused('input', `unknown verb; the verbs are ${Object.keys(VERBS).join(', ')}`);
+    let text = '';
+    for await (const chunk of process.stdin.setEncoding('utf8')) text += chunk;
+    let input;
+    try {
+      input = JSON.parse(text.trim() || '{}');
+    } catch {
+      throw new Refused('input', 'stdin is not JSON'); // the parser's own words would repeat a part of it
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Refused('input', 'stdin must be one JSON object');
+    await say({ ok: true, ...(await VERBS[verb](ctx, run, input)) });
+  } catch (e) {
+    process.exitCode = 1;
+    if (verb === '_supervise') console.error(e.message);
+    else await say({ ok: false, code: e instanceof Refused ? e.code : 'failed', why: e.message });
+  }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === SELF) await main(process.argv.slice(2));

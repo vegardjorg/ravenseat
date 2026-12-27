@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat issues import` and its `--dry` preview say when an issue's description is not kept, and that `--with-body` keeps it as reference data.
 - After the base branch is merged into a task's branch, the reviewers read only the task's new commits and the conflict solutions, not the whole task again.
 - When commits you made yourself hold a push, the push verdict and the automatic push line call them yours, and name the author of anyone else's.
+- With only Antigravity, `ravenseat setup --client antigravity --apply` sets it up with no setting first, and each builder Ravenseat starts there gets the same hooks in its worktree, where git does not see them. An old `clients.hostSetup` is ignored.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -71,6 +72,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A fix round started before the reviewers reported no longer leaves commits unreviewed: the next review package starts at the last commit every reviewer reported on, or holds the whole track.
 - `doctor` tests Codex's read-only sandbox again after it once failed, so a fix is seen and reviewers use the sandbox again; it also shows the fault when Codex leads the queue. `receive` closes a WIRE item by itself only when the line stands at its anchor.
 - On macOS, a gate command that works hard without output should no longer look stuck: its CPU time is now read there too (not yet tried on a real Mac).
+- When you have chosen no agent for the adversarial review, the client that leads the queue does it, so with only Codex it no longer asks for Claude Code; an agent that cannot run is refused with the reason and the name of one that can and the company that gets the code
+- A short yes to a merge question is enough when the printed `--reading` is written with bash single quotes, so you are not asked twice.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
@@ -93,6 +96,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Read the whole discussion about a task in one place, with the plan, the review findings, what was decided and why: the Discussion fold in the task panel, or `ravenseat info <id> --discussion`.
 - Name a spare client with `ravenseat route spare codex` or on the Routing tab, and new tasks go to it when the client that would take them has used 90 % of its quota. Off until you name one.
 - Antigravity can lead the queue: in a live round with agy 1.6.4 as the only client it ran a small queue from takeover to merge, with a fix round and a restart (installing its hooks is still behind clients.hostSetup). When it takes over, one line says which guards its builders do not have yet. With approvals.ask on, a "push" in its chat no longer opens a push, as in Codex.
+- A task that runs on another machine takes no slot or memory here, and when contact with it is lost the queue says `ravenseat machines sync <id>` instead of starting a second agent.
+- Codex can lead the queue: in a live round with codex-cli 0.179.0 as the only client it ran a small queue from takeover to merge, with a fix round and a restart, and the wake message of `ravenseat open-codex` woke an idle terminal. A push in another repository than the project's now needs the owner in a Codex or Antigravity session. Codex's own rule file stops only a push that starts with `git push --no-verify`; the hooks judge the others, so approve them with /hooks.
+- The connection to a second machine: it talks only to the machine whose fingerprint you approved, with a key made for that alone, and can be removed completely. The commands that use it come next.
+- Antigravity can do the adversarial review (`ravenseat xreview`), so a user with only Antigravity gets one too, and it can be chosen for the other reviews. The code goes to Google; it runs with full access and is told to change nothing. A first review that got no answer can be tried again on the same commits.
+- Work built on another machine is merged only after your own yes: receive asks once, and every merge waits for the answer, also with tracks.autoMerge on.
+- The script for a second machine (macOS or Linux): a task there goes on when the connection drops, and can be followed, stopped and cleaned up. The commands that use it come next.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

@@ -307,6 +307,24 @@ function newNames(nameStatusZ) {
     const tasks = queue.tasks || [];
     allTasks = tasks;
     task = tasks.find((o) => o.branch === branch) ?? (id ? tasks.find((o) => o.id === id) : null) ?? null;
+    // MACH-MERGE-1: work built on another machine needs the owner's yes. Asked here too: receive names this script as the
+    // merge by hand, and a merge that went through its own checks minutes ago reads the answer once more. Then the commits
+    // themselves (tipStop): a sha, another spelling or another task's branch can bring in the same work.
+    const MACHINE = require('./lib/machineHold.js');
+    const machine =
+      MACHINE.mergeStop(task, queue) ??
+      MACHINE.tipStop(TIP, queue, {
+        base: HEAD_AT_CHECKS ?? 'HEAD',
+        branchOf: (o) => o.branch || `${K.branchPrefix ?? 'queue/'}${o.id}`,
+        git: (a) => {
+          const r = gitOk(...a);
+          return { code: r.status ?? 1, out: r.stdout ?? '' };
+        },
+      });
+    if (machine) {
+      console.error(`STOP: ${machine}. Nothing was merged.`);
+      process.exit(2);
+    }
     const HELP = require('./lib/queueHelpers.js');
     helperPaths = HELP.customPaths(HELP.helperSetup(K, queue));
   } catch (e) {

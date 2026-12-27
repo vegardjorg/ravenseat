@@ -115,10 +115,10 @@ const ROWS = Object.freeze([
     'plan whose text changed), investigation (the report of a class U task) and dplus (a delivered class D+ task). One at ' +
     'a time: a start that comes while a review runs waits for it. Empty: none.'),
   row('adversarialReview.agents', 'review', 'list', 'Agents for the adversarial review',
-    'One or two of claude, codex and antigravity. With codex the code is sent to OpenAI, with antigravity to Google; ' +
+    'One or two of claude, codex and antigravity. With none chosen it is the client that leads the queue. With codex the code is sent to OpenAI, with antigravity to Google; ' +
     'claude stays with the provider of this session. Files under privatePaths are left out of the package and secrets are ' +
     'masked, but the codex read-only sandbox can also read other files on this machine, .env files and privatePaths too. ' +
-    'antigravity is refused until it has been tried in a real session. `adversarial` in clientRoutes comes before this list.'),
+    'antigravity runs with full access and is told to change nothing: an instruction, not a block. `adversarial` in clientRoutes comes before this list.'),
   // ADV-VERIFY-1. Friction: one more read-only agent run per review with findings, before the same one wake-up. propose
   // by default: a task never starts before the owner's yes.
   row('adversarialReview.confirmed', 'review', 'choice', 'Confirmed findings of an adversarial review',

@@ -43,7 +43,7 @@
 // reads this tick's lines (it then claims no start line), next: false to start nothing in this tick, root (the
 // project folder, for the private check of a plan or report), forStore (lib/storeText.js when left out), clients
 // (lib/clients/index.js when left out), resolve(bin, script) (findProgram; left out, begin does not ask if a program is
-// installed) }; for runAgent also exec(command, args, o), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
+// installed) }; for runAgent also exec(command, args, o) (o.outFile: the file that gets all of its stdout), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
 //
 // Used by: cli/advReview.mjs, push-check.mjs, cli/plans.mjs, cli/merge/receive.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
@@ -110,12 +110,40 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** Is this start switched on? Its caller asks this first, and with it off starts nothing and prints nothing. */
 const startOn = (config, kind) => listOf(config?.adversarialReview?.starts).includes(kind);
 
+/** The registry of clients; a test may give its own as d.clients. */
+const clientsOf = (d) => d?.clients ?? require('./clients/index.js');
+
+/**
+ * Is no agent chosen: the key is left out of queue.config.json, so the list is STANDARD's own object (queueConfig.js merge keeps
+ * it). A copied config (JSON) has lost that object: when its list says the same as STANDARD's, the file of its `root` is asked.
+ * Without a root, or with a file that cannot be read, the list counts as chosen.
+ */
+function noneChosen(config) {
+  const own = config?.adversarialReview?.agents;
+  const QC = require('./queueConfig.js');
+  const standard = QC.STANDARD.adversarialReview.agents;
+  if (own === undefined || own === standard) return true;
+  if (!config.root || JSON.stringify(own) !== JSON.stringify(standard)) return false;
+  const file = QC.readConfigFile(QC.configFile(config.root));
+  return !file.error && file.own.adversarialReview?.agents === undefined;
+}
+
+/**
+ * XREVIEW-DEFAULT-1: the agents of the setting, else the client that leads the queue (`host`): a user may have only that one. A
+ * leader that cannot be read, or is no review agent, gives claude, as before.
+ */
+function reviewAgentsOf(config, { host = null } = {}) {
+  if (!noneChosen(config)) return listOf(config.adversarialReview.agents).map(String);
+  const leader = host ?? clientsOf().currentHost();
+  return [AGENTS.includes(leader) ? leader : AGENTS[0]];
+}
+
 /**
  * The settings, with the default for a value that cannot be used (`badEvery`: that value, which status names). `agents`: who
- * gets the code. A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
+ * gets the code (reviewAgentsOf). A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
  * that is wrong names nobody (`problem`), so nothing is sent.
  */
-function settingsOf(config) {
+function settingsOf(config, { host = null } = {}) {
   const c = config?.adversarialReview ?? {};
   const n = c.everyCommits;
   const ok = Number.isInteger(n) && n >= 1 && n <= 500;
@@ -127,7 +155,7 @@ function settingsOf(config) {
     every: ok ? n : 20,
     badEvery: ok || n === undefined ? null : JSON.stringify(n),
     starts: STARTS.filter((k) => startOn(config, k)),
-    agents: route ? [route.client].filter(Boolean) : listOf(c.agents).map(String),
+    agents: route ? [route.client].filter(Boolean) : reviewAgentsOf(config, { host }),
     model: (used ? used(route.model) : route?.model) ?? null,
     problem: route?.problem ?? null,
   };
@@ -141,21 +169,20 @@ const who = (name, model) => (model ? `${name}:${model}` : name);
  * May this agent get the code: { ok, reason, session }. An adapter with a review run of its own is asked if it is ready;
  * without one, the agent must be one this orchestrator starts itself (`session`: a start line, no background run).
  */
-function agentCheck(name) {
-  const CL = require('./clients/index.js');
+function agentCheck(name, CL) {
   const adapter = CL.clientFor(name);
-  if (!adapter.reviewReady) return CL.runsAsAgent(name) ? { ok: true, reason: null, session: true } : { ok: false, reason: `${name} has no review run here` };
+  if (!adapter.reviewReady) return CL.runsAsAgent(name) ? { ok: true, reason: null, session: true } : { ok: false, reason: `${name} reviews only in a queue it leads, and ${CL.currentHost()} leads this one` };
   const ready = adapter.reviewReady();
   return ready.ok && !adapter.reviewRun ? { ok: false, reason: `${name} has no review run yet` } : ready;
 }
 
 /** The chosen agents: { agents, session (those of them this session starts), refused: [{ name, reason }] } or { error }. */
-function chooseAgents(names) {
+function chooseAgents(names, clients = clientsOf()) {
   const list = [...new Set(listOf(names))];
   const unknown = list.filter((n) => !AGENTS.includes(n));
   if (unknown.length) return { error: `unknown review agent ${unknown.join(', ')}; choose from ${AGENTS.join(', ')}` };
   if (!list.length || list.length > MAX_AGENTS) return { error: `choose one or two review agents: ${AGENTS.join(', ')}` };
-  const checked = list.map((name) => ({ name, ...agentCheck(name) }));
+  const checked = list.map((name) => ({ name, ...agentCheck(name, clients) }));
   return { agents: checked.filter((c) => c.ok).map((c) => c.name), session: checked.filter((c) => c.session).map((c) => c.name), refused: checked.filter((c) => !c.ok).map(({ name, reason }) => ({ name, reason })) };
 }
 
@@ -768,6 +795,8 @@ function failed(d, s, id, tip, text) {
   if (run?.what) return { ...s, running: null, sent: sentWith(s, run), notice: withNotice(s, `XREVIEW ${id} (${titleOf(run.what)}): ${text} Nothing waits for it.`) };
   return {
     ...s,
+    // The first review by hand, before any count: the count starts where it did, not at the tip, or its commits read as reviewed.
+    ...(run && !s.last ? { base: d.base, last: run.from } : {}),
     running: null,
     failed: { id, tip, at: iso(d.now()) },
     // With the count off no next try comes by itself.
@@ -860,11 +889,10 @@ function go(d, run, pick, { model = null, text = null } = {}) {
 function start(d, { by, agents: names, model = null, problem = null, from = null, every = 0 }) {
   const tip = tipOf(d);
   if (!tip) return { ok: false, reason: `git cannot read ${d.base}` };
-  const pick = problem ? { error: problem } : chooseAgents(names);
-  const none = pick.error ?? (pick.agents.length ? null : pick.refused.map((r) => r.reason).join('; '));
-  if (none) {
-    if (by === 'auto') update(d.folder, (s) => (s.running ? null : failed(d, s, null, tip, `${none}.`)));
-    return { ok: false, reason: none };
+  const pick = readyAgents(d, { agents: names, problem });
+  if (pick.error) {
+    if (by === 'auto') update(d.folder, (s) => (s.running ? null : failed(d, s, null, tip, `${pick.error}.`)));
+    return { ok: false, reason: pick.error };
   }
   let run = null;
   let why = null;
@@ -926,17 +954,29 @@ function subjectOf(d, { kind, id, from, to, file }, tip) {
   return whole[0] === whole[1] ? { reason: 'there is no commit to review' } : { what: { kind, id, from: whole[0], to: whole[1] } };
 }
 
-/** The agents for a start: chooseAgents, without one whose program is not installed. */
-function readyAgents(d, set) {
-  const pick = set.problem ? { error: set.problem } : chooseAgents(set.agents);
-  if (pick.error) return pick;
-  const gone = pick.agents.filter((n) => {
-    const { program, script } = require('./clients/index.js').clientFor(n).helper ?? {};
-    return !pick.session.includes(n) && program && d.resolve && !d.resolve(program, script);
+/** Is the program of this agent found: true or false, or null when that cannot be asked. */
+function installed(d, name) {
+  const { program, script } = clientsOf(d).clientFor(name).helper ?? {};
+  return program && d.resolve ? Boolean(d.resolve(program, script)) : null;
+}
+
+/** The end of a refusal: another agent that can read the code here, the company that gets it and the command, or ''. It is only named. */
+function anotherOne(d, names) {
+  const other = AGENTS.filter((n) => !names.includes(n)).find((n) => {
+    const { ok, session } = agentCheck(n, clientsOf(d));
+    return ok && (session || installed(d, n));
   });
+  return other ? `; ${other} can do it here (the code goes to ${require('./routeTable.js').companyOf(other)}): ${d.cli} xreview now --agents ${other}` : '';
+}
+
+/** The agents for a start: chooseAgents, without one whose program is not installed. With none left, the error names one that is there. */
+function readyAgents(d, set) {
+  const pick = set.problem ? { error: set.problem } : chooseAgents(set.agents, clientsOf(d));
+  if (pick.error) return pick;
+  const gone = pick.agents.filter((n) => !pick.session.includes(n) && installed(d, n) === false);
   const agents = pick.agents.filter((n) => !gone.includes(n));
   const refused = [...pick.refused, ...gone.map((name) => ({ name, reason: `${name} is not installed` }))];
-  return agents.length ? { ...pick, agents, refused } : { error: refused.map((r) => r.reason).join('; ') };
+  return agents.length ? { ...pick, agents, refused } : { error: `${refused.map((r) => r.reason).join('; ')}${anotherOne(d, set.agents)}` };
 }
 
 /** Starts it, or puts it in the queue of waiting starts when a review runs. `queued`: it waits there already. */
@@ -1224,13 +1264,28 @@ const NO_QUOTA = /usage limit|quota (?:exceeded|reached)|exceeded your (?:curren
 const unsent = (r) => !r.timedOut && (SIGNED_OUT.test(r.tail ?? '') || NO_QUOTA.test(r.tail ?? ''));
 
 /** Why a run gave no answer, in plain words. What the program said is quoted: it is data. */
-function runReason(name, r) {
+function runReason(name, r, signIn = `${name} login`) {
   if (r.timedOut) return `no answer within ${ANSWER_MIN} minutes`;
-  if (SIGNED_OUT.test(r.tail ?? '')) return `${name} is not signed in; sign in with ${name} login`;
+  if (SIGNED_OUT.test(r.tail ?? '')) return `${name} is not signed in; sign in with ${signIn}`;
   if (NO_QUOTA.test(r.tail ?? '')) return `${name} is out of quota`;
   const last = String(r.tail ?? '').trim().split(/\r?\n/).pop();
-  const said = last ? `, last output ${JSON.stringify(require('./storeText.js').storeText(last, { maxChars: 160 }))}` : '';
-  return `it ended with exit code ${r.code ?? 'none'}${said}`;
+  return `it ended with exit code ${r.code ?? 'none'}${last ? `, last output ${quoted(last)}` : ''}`;
+}
+const quoted = (said) => JSON.stringify(require('./storeText.js').storeText(said, { maxChars: 160 }));
+
+/**
+ * The result of a run with no answer to use. `read`: what the adapter's reviewAnswer made of its output, for a client that gives its
+ * answer as events; its `failure` says more than the exit code, which is 0 for some failures.
+ */
+function noAnswer(name, r, { failure = null, error = null } = {}, signIn) {
+  const missing = (reason, more = {}) => ({ state: 'missing', ...more, reason });
+  if (!r.timedOut) {
+    if (failure === 'not-signed-in') return missing(`${name} is not signed in; sign in with ${signIn}`, { unsent: true });
+    if (failure === 'quota') return missing(`${name} is out of quota`, { unsent: true });
+    const why = { ...require('./clientRunner.js').FAILURES, error: 'the client reported an error', ...(r.code === 0 && !unsent(r) ? { 'no-result': 'its output has no result that can be read' } : {}) }[failure];
+    if (why) return missing(`${why}${error ? `, it said ${quoted(error)}` : ''}`);
+  }
+  return missing(runReason(name, r, signIn), unsent(r) ? { unsent: true } : {});
 }
 
 /**
@@ -1302,9 +1357,12 @@ async function runAgent(d, id, name) {
     }
     if (!program) result = { state: 'missing', unsent: true, reason: `${name} is not installed (no ${cmd.command} to start on PATH)` };
     else {
-      const r = await d.exec(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN, envPass: cmd.envPass ?? [] });
+      // A client that writes no answer file gives its events on stdout: all of them are kept there, and its adapter reads them.
+      const events = Boolean(adapter.reviewAnswer);
+      const r = await d.exec(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN, envPass: cmd.envPass ?? [], ...(events ? { outFile: report } : {}) });
       const text = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : '';
-      result = r.code === 0 && !r.timedOut ? saveAnswer(d, id, name, text) : { state: 'missing', ...(unsent(r) ? { unsent: true } : {}), reason: runReason(name, r) };
+      const read = events ? adapter.reviewAnswer(text) : { text };
+      result = r.code === 0 && !r.timedOut && !read.failure ? saveAnswer(d, id, name, read.text) : noAnswer(name, r, read, adapter.signIn);
     }
   } catch (e) {
     result = { state: 'missing', reason: `its run failed: ${String(e?.message ?? e).slice(0, 160)}` };
@@ -1697,6 +1755,6 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, STARTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, STARTS, REVIEWER, reviewAgentsOf, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun, noteOf, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

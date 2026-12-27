@@ -3,7 +3,7 @@
 //
 // Locks the acceptance criteria: off by default nothing is counted, started or sent; at the set number of commits one
 // review starts with the chosen agents; two answers give one item with one list where the same finding is one row; a
-// silent or failed agent is named and the other answer goes on; an agent not chosen, or Antigravity before it is tried,
+// silent or failed agent is named and the other answer goes on; an agent not chosen, or one that is not ready,
 // gets no code; a failed review never throws into the pulse and never stops a merge, a start or a push. And the failure
 // paths: Codex missing or not signed in, both failed, an answer in the wrong form, a session that restarts.
 // Git, the secret scan, the starts and the clock are passed in; only the state files are real (a temporary folder).
@@ -22,6 +22,7 @@ const RJ = require('../../../../plugin/scripts/orchestrator/lib/reportJoin.js') 
 const XR = require('../../../../plugin/scripts/orchestrator/lib/xreview.js') as any;
 const RS = require('../../../../plugin/scripts/orchestrator/lib/repoSecretScan.js') as any;
 const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+const UF = require('../../../../plugin/scripts/orchestrator/lib/upgradeFlow.js') as any;
 const REG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
 const CLIENTS =require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
 
@@ -935,20 +936,89 @@ describe('acceptance 4: a silent or failed agent is named as missing and the oth
   });
 });
 
-describe('acceptance 5: an agent that is not chosen, or Antigravity before it is tried, is refused and gets no code', () => {
-  it('Antigravity is refused with the reason of its adapter, and the other goes on', async () => {
+/** The registry with an adapter that says it is not ready for a review. */
+const notReady = {
+  ...CLIENTS,
+  clientFor: (name: string) => (name === 'antigravity' ? { reviewReady: () => ({ ok: false, reason: 'antigravity is not ready here' }) } : CLIENTS.clientFor(name)),
+};
+
+describe('AGY-XREVIEW-RUN-1: Antigravity reads the package, and its answer is read from its events', () => {
+  const INIT = { event: 'init', conversation_id: 'c-1', init: {} };
+  const step = (o: object) => ({ event: 'step_update', step_update: { conversation_id: 'c-1', ...o } });
+  const result = (o: object = {}) => ({ event: 'result', result: { conversation_id: 'c-1', status: 'SUCCESS', response: row(), denied_actions: [], ...o } });
+  /** One review by Antigravity whose program prints `events` (a string: as it is) and ends with `end`. */
+  async function reviewed(events: object[] | string, end: object = {}, own: { clientRoutes?: object } = {}) {
+    const w = due({ enabled: true, everyCommits: 3, agents: ['antigravity'] });
+    Object.assign(w.deps.config, own);
+    w.pulse();
+    expect(w.launched).toEqual(['AR-1 antigravity']);
+    const exec = async (command: string, args: string[], o: any) => {
+      w.exec = { command, args, o };
+      fs.writeFileSync(o.outFile, typeof events === 'string' ? events : events.map((e) => JSON.stringify(e)).join('\n'));
+      return { code: 0, tail: '', timedOut: false, ...end };
+    };
+    w.got = await AR.runAgent({ ...w.deps, resolve: () => ({ command: 'agy', pre: [] }), exec }, 'AR-1', 'antigravity');
+    return w;
+  }
+
+  it('a clean result is the answer, and the run has full access, the package folder and the order to change nothing', async () => {
+    const w = await reviewed([INIT, step({ text: 'NONE' }), result()]);
+    expect(w.got).toMatchObject({ ok: true, state: 'answered' });
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\) \(H 0, M 1, L 0\) from antigravity/);
+    expect(w.state().last).toBe(C(3));
+    const { args, o } = w.exec;
+    expect(args.slice(0, -1)).toEqual(['--dangerously-skip-permissions', '--output-format', 'stream-json', '-p']);
+    expect(args.at(-1)).toMatch(/assignment-antigravity\.md and follow it\.[^]*change no file, commit nothing/);
+    expect(o).toMatchObject({ cwd: path.join(w.folder, 'adv-review', 'AR-1'), envPass: [] });
+    expect(fs.existsSync(o.outFile)).toBe(false);
+  });
+
+  it('a model of the route reaches agy, one of Claude does not and is not named', async () => {
+    const route = (model: string) => ({ clientRoutes: { adversarial: { client: 'antigravity', model } } });
+    const w = await reviewed([INIT, result()], {}, route('gemini-x'));
+    expect(w.exec.args[w.exec.args.indexOf('--model') + 1]).toBe('gemini-x');
+    expect(AR.settingsOf(route('gemini-x')).model).toBe('gemini-x');
+    expect((await reviewed([INIT, result()], {}, route('opus'))).exec.args).not.toContain('--model');
+    expect(AR.settingsOf(route('opus')).model).toBeNull();
+  });
+
+  it.each<[string, object[] | string, object, RegExp]>([
+    ['no output', '', {}, /its output has no result that can be read/],
+    ['a stream without a result', [INIT, step({ text: 'NONE' })], {}, /its output has no result that can be read/],
+    ['a result that is cut off', `${JSON.stringify(INIT)}\n${JSON.stringify(result()).slice(0, -9)}`, {}, /its output has no result that can be read/],
+    ['a denied tool', [INIT, result({ denied_actions: [{ action: 'read_file' }] })], {}, /denied a tool.*read_file/],
+    ['a result without a message, after a step that had one', [INIT, step({ text: 'NONE' }), result({ response: '' })], {}, /without a final message/],
+    ['a failed result', [INIT, result({ status: 'ERROR', error: 'model gone' })], {}, /reported an error, it said "model gone"/],
+    ['a clean result and exit code 1', [INIT, result()], { code: 1, tail: 'crashed' }, /exit code 1, last output "crashed"/],
+    ['no answer in time', [INIT, result()], { code: null, timedOut: true }, /no answer within 30 minutes/],
+    ['signed out', [INIT, { event: 'error', error: '401 Unauthorized' }], { code: 1 }, /not signed in; sign in with agy login/],
+    ['signed out, said on stderr', '', { code: 1, tail: 'You are not signed in' }, /not signed in; sign in with agy login/],
+    ['out of quota', [INIT, result({ status: 'ERROR', error: 'RESOURCE_EXHAUSTED' })], {}, /out of quota/],
+  ])('%s is a failed review, never a clean one: the count stands', async (_n, events, end, said) => {
+    const w = await reviewed(events, end);
+    expect(w.got).toMatchObject({ state: 'missing', reason: expect.stringMatching(said) });
+    const { items, lines } = w.pulse();
+    expect(items).toEqual([]);
+    expect(lines).toEqual([expect.stringMatching(/no agent answered: antigravity/)]);
+    expect(w.state().last).toBe(C(0));
+  });
+});
+
+describe('acceptance 5: an agent that is not chosen, or one that is not ready, is refused and gets no code', () => {
+  it('one that is not ready is refused with the reason of its adapter, and the other goes on', async () => {
     const w = due({ enabled: true, everyCommits: 3, agents: ['antigravity', 'codex'] });
+    w.deps.clients = notReady;
     w.pulse();
     expect(w.launched).toEqual(['AR-1 codex']);
     expect(fs.readdirSync(path.join(w.folder, 'adv-review', 'AR-1')).join()).not.toMatch(/antigravity/);
     await w.run('AR-1', 'codex', row());
-    expect(w.pulse().items[0]).toMatch(/Missing: antigravity \(.*not tried in a real session/);
-    expect(CLIENTS.clientFor('antigravity').reviewReady().ok).toBe(false);
+    expect(w.pulse().items[0]).toMatch(/Missing: antigravity \(antigravity is not ready here/);
   });
 
-  it('only Antigravity: nothing is packed or sent, and it is said once', () => {
+  it('only that one: nothing is packed or sent, and it is said once', () => {
     const w = due({ enabled: true, everyCommits: 3, agents: ['antigravity'] });
-    expect(w.pulse().lines.join('\n')).toMatch(/not tried in a real session/);
+    w.deps.clients = notReady;
+    expect(w.pulse().lines.join('\n')).toMatch(/antigravity is not ready here/);
     expect(w.pulse().lines).toEqual([]);
     expect(fs.existsSync(path.join(w.folder, 'adv-review'))).toBe(false);
   });
@@ -977,6 +1047,116 @@ describe('acceptance 5: an agent that is not chosen, or Antigravity before it is
     const cli = fs.readFileSync(path.join(ORCH, 'cli', 'advReview.mjs'), 'utf8');
     expect(cli).toMatch(/outsideEnv\(/);
     expect(cli).not.toMatch(/shell:\s*true/);
+  });
+});
+
+describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queue reads the code', () => {
+  const merged = (own: object) => CFG.merge(CFG.STANDARD, { adversarialReview: own });
+  const agents = (own: object, host: string) => AR.settingsOf(merged(own), { host }).agents;
+
+  it('nothing chosen: the leader, also with other keys of the review set; an unknown leader gives claude', () => {
+    for (const host of ['claude', 'codex', 'antigravity']) {
+      expect(agents({ enabled: true }, host)).toEqual([host]);
+      expect(AR.settingsOf(CFG.STANDARD, { host }).agents).toEqual([host]);
+      expect(AR.settingsOf({}, { host }).agents).toEqual([host]);
+    }
+    expect(agents({}, 'gemini')).toEqual(['claude']);
+  });
+
+  it('acceptance 2: a chosen agent is never replaced, also when it is the one the standard names, or a route names it', () => {
+    for (const host of ['codex', 'antigravity']) {
+      expect(agents({ agents: ['claude'] }, host)).toEqual(['claude']);
+      expect(agents({ agents: ['claude', 'codex'] }, host)).toEqual(['claude', 'codex']);
+    }
+    expect(AR.settingsOf(CFG.merge(CFG.STANDARD, { clientRoutes: { adversarial: 'codex' } }), { host: 'claude' }).agents).toEqual(['codex']);
+  });
+
+  it('a config that was copied through JSON still tells none chosen from a chosen claude: the file is asked', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-copied-'));
+    temporary.push(root);
+    const file = path.join(root, 'queue.config.json');
+    const before = process.env.QUEUE_CONFIG;
+    process.env.QUEUE_CONFIG = file;
+    try {
+      const copied = (text: string) => {
+        fs.writeFileSync(file, text);
+        return AR.settingsOf(JSON.parse(JSON.stringify(CFG.config({ root }))), { host: 'codex' }).agents;
+      };
+      expect(copied('{ "adversarialReview": { "enabled": true } }')).toEqual(['codex']);
+      expect(copied('{ "adversarialReview": { "agents": ["claude"] } }')).toEqual(['claude']);
+      // A file that cannot be read says nothing about the choice, so the copy counts as chosen.
+      expect(copied('{ half')).toEqual(['claude']);
+    } finally {
+      if (before === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = before;
+    }
+  });
+
+  /** The registry with this leader, and clients whose program has the client's own name: where the real one is does not matter. */
+  const standIn = (host: string) => ({
+    currentHost: () => host,
+    runsAsAgent: (name: string) => name === 'claude' && host === 'claude',
+    clientFor: (name: string) => (name === 'claude' ? {} : { reviewReady: () => ({ ok: true, reason: null }), reviewRun: () => ({}), helper: { program: name, script: null } }),
+  });
+  const start = (host: string, own: object, there: string[]) => {
+    const w = world(null);
+    w.push(2);
+    Object.assign(w.deps, { clients: standIn(host), resolve: (bin: string) => (there.includes(bin) ? { command: bin, pre: [] } : null) });
+    return { w, r: AR.start(w.deps, { by: 'command', agents: agents(own, host), from: C(0) }) };
+  };
+
+  it('the leader is started, for Codex and for Antigravity', () => {
+    for (const host of ['codex', 'antigravity']) {
+      const { w, r } = start(host, {}, [host]);
+      expect(r).toMatchObject({ ok: true });
+      expect(w.launched).toEqual([`AR-1 ${host}`]);
+    }
+  });
+
+  it('a choice that cannot run starts nothing, says which client is missing and names one that is there, if any', () => {
+    const said = (host: string, own: object, there: string[]) => {
+      const { w, r } = start(host, own, there);
+      expect(r.ok).toBe(false);
+      expect(w.launched).toEqual([]);
+      return r.reason;
+    };
+    expect(said('codex', { agents: ['claude'] }, ['codex'])).toBe('claude reviews only in a queue it leads, and codex leads this one; codex can do it here (the code goes to OpenAI): ravenseat xreview now --agents codex');
+    expect(said('claude', { agents: ['codex'] }, [])).toBe('codex is not installed; claude can do it here (the code goes to Anthropic): ravenseat xreview now --agents claude');
+    expect(said('antigravity', { agents: ['codex'] }, [])).toBe('codex is not installed');
+  });
+
+  it('Settings shows the agents that are really used', () => {
+    const row = REG.rowFor('adversarialReview.agents');
+    const config = merged({ agents: ['codex'] });
+    expect(SV.valueOf(row, { config })).toEqual(['codex']);
+    expect(SV.valueOf(row, { config: merged({}) })).toEqual(SV.standardOf(row, { config }));
+  });
+
+  // The default follows the leader, so a removed choice would send the code to another company once the leader changes.
+  it('settings prune, doctor and the upgrade line leave a chosen agent alone, also when it is the client that leads now', () => {
+    const row = REG.rowFor('adversarialReview.agents');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-prune-'));
+    temporary.push(root);
+    const file = path.join(root, 'queue.config.json');
+    const before = { QUEUE_CONFIG: process.env.QUEUE_CONFIG, RAVENSEAT_HOST: process.env.RAVENSEAT_HOST };
+    Object.assign(process.env, { QUEUE_CONFIG: file, RAVENSEAT_HOST: 'codex' });
+    try {
+      expect(SV.standardOf(row)).toEqual(['codex']);
+      const own = { largeFileMb: CFG.STANDARD.largeFileMb, adversarialReview: { agents: ['codex'] } };
+      fs.writeFileSync(file, JSON.stringify(own));
+      const config = CFG.config({ root });
+      const set = SV.internalSet({ config, own });
+      expect(set.find((s: any) => s.key === row.key)).toMatchObject({ keep: true, why: 'never' });
+      expect(set.filter((s: any) => !s.keep).map((s: any) => s.key)).toEqual(['largeFileMb']);
+      expect(SV.internalLine({ config, own }).message).not.toContain(row.key);
+      expect(UF.pruneLine(root)).toMatch(/^prune: 1 setting/);
+      expect(SV.detailLines(row.key, { config, own }).join('\n')).toContain('settings prune keeps it');
+    } finally {
+      for (const [k, v] of Object.entries(before)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });
 
@@ -1454,7 +1634,8 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
       w.deps.resolve = () => null;
       expect(w.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/codex is not installed/) });
       const ag = ready({ agents: ['antigravity'] });
-      expect(ag.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/not tried in a real session/) });
+      ag.deps.clients = notReady;
+      expect(ag.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/antigravity is not ready here/) });
       for (const x of [w, ag]) {
         expect(x.launched).toEqual([]);
         expect(x.pulse()).toEqual({ items: [], lines: [], marks: [] });
@@ -1689,9 +1870,10 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
 
     it('a start that is not possible, or a state that breaks during the wait, is one line and no wait', async () => {
       const w = ready({ agents: ['antigravity'] });
+      w.deps.clients = notReady;
       const p = pushing(w);
       await p.go();
-      expect(p.said).toEqual([expect.stringMatching(/^XREVIEW commits to push: .*not tried in a real session/)]);
+      expect(p.said).toEqual([expect.stringMatching(/^XREVIEW commits to push: antigravity is not ready here/)]);
       expect(p.min()).toBe(0);
       const x = ready();
       const q = pushing(x, () => fs.writeFileSync(path.join(x.folder, 'adv-review.json'), '{ half'));

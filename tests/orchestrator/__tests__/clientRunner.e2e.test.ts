@@ -503,8 +503,8 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
   type Task = { id: string; class: string; status: string; client?: string; attempts: { id: string; state: string; outcome?: string; client: string; guard: object; launched?: { report_file: string; pid: number } }[] };
 
   /**
-   * A project whose orchestrator is this client, with one waiting task per class. The shipped registry lets neither client host
-   * yet, so a file each process loads first gives this one a stand-in builder and lets it host; nothing in the product is
+   * A project whose orchestrator is this client, with one waiting task per class. A file each process loads first gives this
+   * client a stand-in builder, and lets it host only where the shipped registry does not; nothing in the product is
    * switched. `hangs`: the stand-in notes its pid and then waits. `fails`: it ends with exit code 1 and no work.
    */
   function hostedBy(id: string, classes: Record<string, string>, { hangs = false, fails = false } = {}) {
@@ -542,7 +542,7 @@ const builder = {
 const adapter = require(file); // may be frozen, so a copy takes its place
 require.cache[file].exports = { ...adapter, builder };
 const { host } = CL;
-CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : host(x));
+if (!CL.execution('${id}').host) CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : host(x));
 `);
 
     const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';

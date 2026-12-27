@@ -45,7 +45,9 @@
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not), `work` (its own turn),
 // `finished` and `success`, and may give `failure` (a word of FAILURES), `error` (its own words for what went wrong) and
 // `text` (the final message: the report, with its RESULT line first, when the client wrote none). `proves` lists the proofs its stream can give; without
-// it `guarded` is demanded (SELF-CORE-1). `startNote` (optional) is said in the line that the builder was launched.
+// it `guarded` is demanded (SELF-CORE-1). `place(p, ask)` (optional) puts the client's own files in the worktree before a start and
+// gives what the line that the builder was launched says about them; `placed` (path -> exact text) names the files settingsWhy
+// lets through there though the main checkout has none (AGY-HOST-SETUP-1).
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
@@ -248,10 +250,11 @@ function ownedFiles(p) {
  * those only when it works in a folder there); and, when git cannot read the base branch, a nested settings folder that
  * is gone from the worktree.
  * @param {object} p the start file
- * @param {{ settings?: string[], nestedSettings?: string[] }} builder the adapter's: paths from the top folder, and names
- *   (lower case) the client also loads settings from in any folder below it
+ * @param {{ settings?: string[], nestedSettings?: string[], placed?: Record<string, string> }} builder the adapter's: paths from
+ *   the top folder, names (lower case) the client also loads settings from in any folder below it, and the files Ravenseat
+ *   itself places there (path -> its exact text)
  */
-function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
+function settingsWhy(p, { settings = [], nestedSettings = [], placed = {} }, deps = {}) {
   const d = { git, ownedFiles, lstat: fs.lstatSync, readdir: fs.readdirSync, readFile: fs.readFileSync, platform: process.platform, ...deps };
   const base = (deps.baseFiles ?? baseFiles)(p, d.git);
   if (typeof base === 'string') return base;
@@ -285,6 +288,7 @@ function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
       if (!d.lstat(path.join(p.root, file), { throwIfNoEntry: false }) || (base && !base.has(file))) return true;
     } else {
       if (base && isBlob(mine, base.get(file))) return true;
+      if (Object.hasOwn(placed, file) && mine.bytes.equals(Buffer.from(placed[file]))) return true;
       const theirs = fileAt(p.root, file, d);
       if (theirs && mine.exec === theirs.exec && mine.text.equals(theirs.text)) return true;
     }
@@ -518,6 +522,9 @@ const OUTCOMES = Object.freeze({
   'runner-error': 'the runner itself failed',
   'runner-gone': 'its runner died without a finish file, so look whether the client still runs',
   unreadable: 'its finish file cannot be used',
+  // MACH-COUNT-1: a run on another machine, whose follower writes these files.
+  'not-home': 'its work is still on the other machine',
+  'refused-work': 'what came back from the other machine was refused',
 });
 
 /**
@@ -767,7 +774,10 @@ async function launchRun(launchFile) {
   if (place) throw new Error(place);
   const { adapter, program } = programFor(p);
   if (!program) throw new Error(`${adapter.id} is not installed (no ${adapter.builder.program} to start on PATH)`);
-  const why = takeBranch(p) ?? checkStart(p);
+  const detached = takeBranch(p);
+  if (detached) throw new Error(detached);
+  const note = placeFiles(p, adapter); // before checkStart, which judges what it placed too
+  const why = checkStart(p);
   if (why) throw new Error(why);
   const files = runFiles(p.report_file, p.attempt_id);
   fs.mkdirSync(path.dirname(files.start), { recursive: true });
@@ -792,11 +802,23 @@ async function launchRun(launchFile) {
     throw new Error('the runner did not start');
   }
   child.unref();
-  return { pid: child.pid, heartbeat_file: files.beat, note: startNote(adapter) };
+  return { pid: child.pid, heartbeat_file: files.beat, note };
 }
 
-/** What the line that says a builder was launched adds: the client, and what its adapter wants said there (`builder.startNote`). */
-const startNote = (adapter) => [`builder ${adapter.id}`, adapter.builder.startNote].filter(Boolean).join('; ');
+/**
+ * Lets the client's adapter put its own files in the worktree before a start (`builder.place`), and gives what the line that says
+ * a builder was launched adds: the client, and what the adapter wants said there. It never stops a start.
+ */
+function placeFiles(p, adapter, deps = {}) {
+  const ask = (args) => (deps.git ?? git)(p.worktree, [...NO_HOOKS, ...args]);
+  let said = null;
+  try {
+    said = adapter.builder.place?.(p, ask);
+  } catch {
+    /* error-ignored: the adapter says itself what it could not place; checkStart judges what is in the worktree */
+  }
+  return [`builder ${adapter.id}`, str(said)].filter(Boolean).join('; ');
+}
 
 /** The detached half: runs the start file `launchRun` left and writes its finish file. */
 async function runStarted(startFile, o = {}) {
@@ -893,7 +915,7 @@ function leftReport(l, wrote = false) {
  * @returns {{ id: string, attempt: string, state: 'live'|'finished'|'dead', done: boolean, outcome: string|null,
  *   fresh?: boolean, reported?: boolean, asks?: boolean, readsOnly?: boolean }[]} fresh: a live run with a fresh beat; reported:
  *   an ended one left a report that is a delivery, asks: with owner questions (leftReport); readsOnly: the task hands in a report only;
- *   goneOff (every run): limits.silentMin is 0, so resume calls no attempt gone
+ *   goneOff (every run): limits.silentMin is 0, so resume calls no attempt gone; machine: the other machine it runs on (awaitsSync)
  */
 function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive, sleeps = require('./sleepGap.js').provenSleeps } = {}) {
   const out = [];
@@ -904,7 +926,7 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
       const l = x?.state === 'running' ? x.launched : null;
       const files = l?.heartbeat_file ? runFiles(l.report_file, x.id) : null;
       if (!files || path.resolve(l.heartbeat_file) !== files.beat) continue;
-      const run = { id: t.id, attempt: x.id, file: files.finish, goneOff };
+      const run = { id: t.id, attempt: x.id, file: files.finish, goneOff, ...(l.machine ? { machine: l.machine } : {}) };
       const alive = () => isAlive({ pid: l.pid, started: l.pid_started ?? l.at ?? null });
       const at = Date.parse(readObject(files.beat)?.beatAt ?? l.at ?? '');
       const fresh = Number.isFinite(at) && Math.abs(now - at) <= BEAT_STALE_MS; // a beat that lies ahead is not fresh either
@@ -939,6 +961,12 @@ function endText(r) {
 }
 
 /**
+ * MACH-COUNT-1: may this ended run's work still be on another machine: its follower is gone, or could not bring it home?
+ * Then only `machines sync` goes on. A report that lies here already waits for the sync too, which ends the run.
+ */
+const awaitsSync = (r) => Boolean(r.machine) && (r.outcome === 'runner-gone' || r.outcome === 'not-home');
+
+/**
  * Is what this ended run left for receive? Only a report the pulse has its RECEIVE line for, and then not a code task's
  * failed run whose branch has no commit ahead of the base: receive has nothing to take there. The branch counts, not this
  * attempt: a resumed builder can find its work committed already. A report-only task's delivery is the report itself, and
@@ -946,7 +974,7 @@ function endText(r) {
  * Not a run that made no commit and left uncommitted work (`uncommitted`) on a branch with earlier rounds' commits: receive
  * would send those to review without the fix. When git could not say what was left, it goes to receive.
  */
-const forReceive = (r) => r.reported && (r.done || r.outcome === 'partial' || r.readsOnly || (r.ahead === 0 ? r.asks : !r.uncommitted));
+const forReceive = (r) => !awaitsSync(r) && r.reported && (r.done || r.outcome === 'partial' || r.readsOnly || (r.ahead === 0 ? r.asks : !r.uncommitted));
 
 /** Why this run (of builderRuns) is gone, or null: it lives, or what it left is for receive. */
 function goneReason(r) {
@@ -955,7 +983,7 @@ function goneReason(r) {
 
 /**
  * Did this task's builder end so that its report is no delivery: gone (goneReason), with a finish file that names
- * uncommitted work? The one rule for what receive is offered: cli/tracks.mjs findDeliveries (the pulse, wait, the sweep,
+ * uncommitted work, or with work that may still be on another machine (awaitsSync)? The one rule for what receive is offered: cli/tracks.mjs findDeliveries (the pulse, wait, the sweep,
  * the automatic receive) and queue-takeover.mjs. A run that cannot be read or found says nothing, so its report counts:
  * after the temp folder is cleared, the copy kept in the data folder is the delivery. An attempt closed by hand is not read.
  * Never with the GONE check off (limits.silentMin 0): no GONE line comes then, so a hidden report would leave no line at all.
@@ -964,7 +992,7 @@ function goneReason(r) {
  */
 function endedWithoutDelivery(task, { limits, ...o } = {}) {
   try {
-    return builderRuns({ tasks: [task], limits }, o).some((r) => r.state === 'finished' && !r.goneOff && r.uncommitted && goneReason(r) !== null);
+    return builderRuns({ tasks: [task], limits }, o).some((r) => r.state !== 'live' && !r.goneOff && (r.uncommitted || awaitsSync(r)) && goneReason(r) !== null);
   } catch {
     return false; // error-ignored: the report is then judged alone
   }
@@ -985,8 +1013,9 @@ function builderItems(runs, { cli, scratch = null }) {
       // resume refuses the running attempt, so there it is closed first.
       const at = scratch ? ` --scratchpad ${scratch}` : '';
       const resume = `${cli} resume ${r.id} --reason context${at}`;
-      const next =
-        r.done || r.outcome === 'partial' || forReceive(r)
+      const next = awaitsSync(r)
+        ? require('./logic/attempt.js').syncStep(r.id, cli)
+        : r.done || r.outcome === 'partial' || forReceive(r)
           ? `${cli} receive ${r.id}${at}`
           : r.goneOff
             ? `commit what is left in its worktree, then ${cli} attempt close ${r.id} --outcome interrupted, then ${resume}`
@@ -1017,7 +1046,7 @@ module.exports = {
   verdict,
   runBuilder,
   launchRun,
-  startNote,
+  placeFiles,
   runStarted,
   commandGone,
   followRun,
@@ -1025,6 +1054,7 @@ module.exports = {
   requestStop,
   builderRuns,
   endText,
+  awaitsSync,
   goneReason,
   endedWithoutDelivery,
   builderItems,

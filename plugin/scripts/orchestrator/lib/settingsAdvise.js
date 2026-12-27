@@ -71,7 +71,7 @@ const GUARD_KEYS = [
   'push.unreadAsk', 'push.tagAsk', 'wiring.stop', 'reviewItems.stop',
   'review.requireFindings', 'merge.partialStop', 'push.ciProof', 'push.ciProofWorkflows', 'push.prepushRequired', 'reviewers', 'review.signals',
   'proposals.autoAccept.enabled', 'catalog.checks', 'board.hideKey', 'board.key', 'cloud.collect', 'plans.inboxAutoApply',
-  'share.trackingGuard', 'tracks.autoMerge', 'approvals.protectedGrantDialog', 'clients.hostSetup',
+  'share.trackingGuard', 'tracks.autoMerge', 'approvals.protectedGrantDialog', 'adversarialReview.confirmed',
 ];
 
 /** Every basic or weakening row without advise(), with the reason it has none. */

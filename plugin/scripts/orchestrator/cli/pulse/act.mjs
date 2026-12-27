@@ -628,12 +628,15 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
  * `launched`: why a task a launcher started waits for a merge by hand, or null (PLUGIN-DECIDE-2, lib/trackLauncher.js
  * launcherHold); set here because all three automatic paths take their facts through this function.
  * A hold on the task (`hold`, readyFacts) goes in the same field: it too waits for a person. So does a run in its worktree
- * (`busy`), which waits for the run. `reader` and `config` are for a test double.
+ * (`busy`), which waits for the run. `reader` and `config` are for a test double. `machine` (MACH-MERGE-1) is there only
+ * for a task built on another machine without the owner's yes in `queue` (lib/machineHold.js): a merge by hand stops too.
  */
-export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
+export function withReports(facts, reader = reviewReportsFor, config = CONFIG, queue = null) {
   const { launcherHold } = require('./lib/trackLauncher.js');
+  const { mergeStop } = require('./lib/machineHold.js');
   return facts.map((fact) => {
-    const c = { ...fact, launched: fact.hold ?? fact.busy ?? launcherHold(config, fact.task) };
+    const machine = mergeStop(fact.task, queue, { cli: CLI });
+    const c = { ...fact, ...(machine ? { machine } : {}), launched: fact.hold ?? fact.busy ?? machine ?? launcherHold(config, fact.task, queue) };
     if (!c.task.review_reviewers?.length || c.task.review_sha !== c.tip) return { ...c, reports: null };
     try {
       return { ...c, reports: reader(c.task) };
@@ -695,7 +698,7 @@ export function busyTask(queue, ids, o = {}) {
 const readyFacts = (queue, found, x) => {
   const ready = autoReadyFacts(queue, found, x);
   const busy = busyTrees(ready.map((c) => c.task));
-  return withReports(ready.map((c) => ({ ...c, hold: taskMergeHold(queue, c.task), busy: busy.get(c.id) ?? null })));
+  return withReports(ready.map((c) => ({ ...c, hold: taskMergeHold(queue, c.task), busy: busy.get(c.id) ?? null })), undefined, undefined, queue);
 };
 
 /** The first of `ids` that `pause --merges --task` holds back now, as { id, reason }, or null (MERGE-HOLD-TASK-1). */
@@ -709,7 +712,7 @@ function heldTask(queue, ids) {
 
 /** The ids that only a launcher's hold keeps out of the automatic merges: a person may merge them now. Pure. */
 export function launchedOnly(facts) {
-  const held = new Set(facts.filter((c) => c.launched && !c.hold && !c.busy).map((c) => c.id));
+  const held = new Set(facts.filter((c) => c.launched && !c.hold && !c.busy && !c.machine).map((c) => c.id));
   return BM.autoReviewed(facts.map((c) => ({ ...c, launched: null }))).facts.map((c) => c.id).filter((id) => held.has(id));
 }
 

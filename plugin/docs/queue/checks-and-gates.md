@@ -271,9 +271,12 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   - `investigation`: `receive` of a class U task: its report.
   - `dplus`: `receive` of a class D+ task: its commits.
   - A fix round and a PARTIAL delivery start none. The same text or commits are not sent twice to the same agent.
-- **Who.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`. The orchestrator starts the
+- **Who.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`. When you have chosen none, it is the client that leads the
+  queue. One that cannot run here is refused with the reason, and the line names another one that can and the company that gets the code. The orchestrator starts the
   Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. Codex is started in the background with
-  `codex exec --sandbox read-only`, or with full access where that sandbox does not start (below). Antigravity is refused until it has been tried in a real session.
+  `codex exec --sandbox read-only`, or with full access where that sandbox does not start (below). Antigravity is started with `agy -p`, with full
+  access, and is told to change nothing. When Antigravity leads the queue nothing can run on its own, so an `XREVIEW RUN` line
+  gives the orchestrator the command that runs it. An answer that is cut off, or a run where a tool was denied, is a missing answer.
 - **What is sent.** Every agent gets the same package and never the other's answer. Files under `privatePaths` are left
   out and secrets are masked. The secret check reads the commits in the range and every line that is sent, also removed
   and unchanged ones, and it knows a part of a private key from the file it stands in. When it finds something, or does not finish, no code is sent and a line names the place.
@@ -286,7 +289,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and
   `privatePaths` too, and your own Codex settings still apply. Choose it only if you would run Codex in this project yourself.
   On some Windows machines that sandbox does not start, and Codex could then read nothing. Ravenseat checks this, runs Codex with
-  full access and tells it to change nothing: an instruction, not a block. `xreview now` and the list say so.
+  full access and tells it to change nothing: an instruction, not a block. `xreview now` and the list say so. Antigravity always
+  runs that way, and `xreview now` says it too.
 - **The answer.** When all have answered, their answers are joined in one list. The same file, class and place (within 3
   lines) from both agents is one row with both names. An agent that failed, or gave no answer within 30 minutes, is named
   as missing and the other answer goes on. An answer in another form is shown as text, never dropped.

@@ -773,6 +773,8 @@ const STANDARD = Object.freeze({
   // agents read what is new and the orchestrator gets one list to judge. Off by default: each review costs one or two
   // long agent runs, and codex sends the code to its provider. It never stops a merge, a start or a push. starts
   // (ADV-TRIGGERS-1): what else starts one, each on its own and also with enabled off: push, plan, investigation, dplus.
+  // agents: this list stands for "none chosen", which is the client that leads the queue (lib/advReview.js noneChosen knows it
+  // by this very object, so merge must never copy it; for a copied config it asks the file).
   // confirmed (ADV-VERIFY-1, lib/advVerify.js): what a finding the check confirms becomes: propose (the owner's yes first) or auto.
   adversarialReview: { enabled: false, everyCommits: 20, starts: [], agents: ['claude'], confirmed: 'propose' },
   // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs) is always on at 3 repeats since SETTINGS-CUT-B.
@@ -931,7 +933,7 @@ const STANDARD = Object.freeze({
     launchPrepareWorktree: true,
     autoMerge: false,
   },
-  clients: { hostSetup: false, codex: { autoLaunch: false, launch: null }, antigravity: { autoLaunch: false, launch: null } }, // CLIENT-LAUNCH-1 (lib/clientLaunch.js): autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch). hostSetup: Antigravity only (lib/clientPresence.js hostSetupOn)
+  clients: { codex: { autoLaunch: false, launch: null }, antigravity: { autoLaunch: false, launch: null } }, // CLIENT-LAUNCH-1 (lib/clientLaunch.js): autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch)
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
   // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
   // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
@@ -1495,6 +1497,8 @@ const RETIRED_SETTINGS = Object.freeze({
   'push.ownerAsk': 'on in push.mode owner, off in the other modes',
   'push.fullGateAsk': 'a red full gate holds a push; a missing one only when a pre-push run is required (push.prepush)',
   'push.verdictAsk': 'on',
+  // AGY-HOST-SETUP-1 (owner 27.12): Antigravity is set up with one command, as Codex is.
+  'clients.hostSetup': 'on (ravenseat setup --client antigravity --apply needs no setting)',
 });
 
 /**

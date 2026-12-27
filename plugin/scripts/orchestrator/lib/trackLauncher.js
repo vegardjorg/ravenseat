@@ -287,10 +287,15 @@ function markStarted(task, { now, mode }) {
 /**
  * The one rule for every automatic merge (run --once --auto-merge, the pulse's batch and its merge of one): why this task
  * waits for a merge by hand, or null. Held when any launcher (tracks.launch, a plugin, clients.<id>.launch) started one of
- * its rounds, whatever the config starts now, unless tracks.autoMerge is exactly true. A merge by hand never asks.
+ * its rounds, whatever the config starts now, unless tracks.autoMerge is exactly true. A merge by hand never asks about that.
+ * MACH-MERGE-1: a task built on another machine waits for the owner's yes first, also with tracks.autoMerge on
+ * (lib/machineHold.js mergeStop, which a merge by hand asks too). Without `queue` no yes can be read, so it is held.
  * @param {object|null} config @param {{ attempts?: { launched?: object }[], launcher_started?: object }|null} task
+ * @param {object|null} [queue] the queue with the owner's answers
  */
-function launcherHold(config, task) {
+function launcherHold(config, task, queue = null) {
+  const machine = require('./machineHold.js').mergeStop(task, queue);
+  if (machine) return machine;
   if (config?.tracks?.autoMerge === true) return null;
   if (!task?.launcher_started && !(task?.attempts ?? []).some((x) => x?.launched)) return null;
   return 'a launcher started it, so it ran without the agent guards, and tracks.autoMerge is off: merge it by hand after a look';

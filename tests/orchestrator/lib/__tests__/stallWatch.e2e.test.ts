@@ -200,12 +200,12 @@ describe('the marker under a claim (HOST-ID-1)', () => {
   it('a client that cannot host is refused from RAVENSEAT_HOST and from the same session\'s record', () => {
     const above = () => ({ clients: ['claude'], complete: true });
     let before = record('claude');
-    process.env.RAVENSEAT_HOST = 'codex';
-    expect(() => pulseCursor('pulse', { strict: true, above })).toThrow('Client "codex" cannot host');
+    process.env.RAVENSEAT_HOST = 'no-such-client';
+    expect(() => pulseCursor('pulse', { strict: true, above })).toThrow('Unknown client "no-such-client"');
     expect(marker()).toBe(before);
     delete process.env.RAVENSEAT_HOST;
-    before = record('codex');
-    expect(() => pulseCursor('pulse', { strict: true, above })).toThrow('Client "codex" cannot host');
+    before = record('no-such-client');
+    expect(() => pulseCursor('pulse', { strict: true, above })).toThrow('Unknown client "no-such-client"');
     expect(marker()).toBe(before);
   });
 });
@@ -224,11 +224,14 @@ describe('the orchestrator marker records the host (HN-1)', { concurrent: true, 
     expect(ok.out).toMatch(/Orchestrator marker: "orch", host claude,/);
     expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch', host: 'claude' });
     const before = marker(s.folder);
-    // Codex cannot host today (lib/clients/index.js ENTRIES); the refusal names it.
-    const r = await s.run(['orchestrator', 'pulse', '--session', 'orch', '--host', 'codex'], NO_HOST);
+    const r = await s.run(['orchestrator', 'pulse', '--session', 'orch', '--host', 'no-such-client'], NO_HOST);
     expect(r.code, r.out).not.toBe(0);
-    expect(r.out).toMatch(/Client "codex" cannot host the orchestrator here/);
+    expect(r.out).toMatch(/Unknown client "no-such-client"/);
     expect(marker(s.folder)).toBe(before);
+    // Codex is a host too (lib/clients/index.js ENTRIES).
+    const codex = await s.run(['orchestrator', 'pulse', '--session', 'orch', '--host', 'codex'], NO_HOST);
+    expect(codex.code, codex.out).toBe(0);
+    expect(JSON.parse(marker(s.folder))).toMatchObject({ session: 'orch', host: 'codex' });
   });
 
   it('a new session without --host records the default host', async () => {

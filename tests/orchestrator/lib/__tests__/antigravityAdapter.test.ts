@@ -15,6 +15,7 @@ import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const AG = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js');
+const WH = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/worktreeHooks.js');
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
 const events = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/events.js');
@@ -289,7 +290,7 @@ describe('antigravity: the printed command (AGW-1)', () => {
       expect(line).not.toMatch(/dispatch intent|\{"|[\r\n\u2028\u2029]/);
       expect(line).toContain("agy --dangerously-skip-permissions --add-dir '<scratch>' --output-format stream-json -p 'Ravenseat task AG9, track AG9, role track. ");
       expect(line).toContain('in the folder ".claude/worktrees/queue-AG9"');
-      expect(line).toContain('the Ravenseat hooks apply in its worktree only when that folder has .agents too');
+      expect(line).toContain('started by hand, it has the Ravenseat hooks only when that folder has .agents');
       expect(line).toContain('Read the mission file <scratch>/prompt-AG9.md before working');
       expect(line).toContain('<scratch>/AG9/track-result.md');
       expect(line).toContain('change the files, run the checks and commit on your branch yourself');
@@ -488,7 +489,7 @@ describe('no text for an Antigravity session or builder holds it back (SELF-AGY-
       addendum: JSON.stringify(AG.missionAddendum()),
       wake: [...AG.wakeLines({ command: 'ravenseat wait --pulse' }), ...AG.scheduleLines(loop).start].join('\n'),
       helper: AG.helper.note,
-      'builder start': AG.builder.startNote,
+      'builder start': [WH.SAY.placed, WH.SAY.own, WH.SAY.notSetUp, WH.SAY.failed('EACCES')].join('\n'),
     };
     // The hooks' own texts: every line of their code, the comments left out.
     for (const file of ['policy.js', 'policyAntigravity.js']) {

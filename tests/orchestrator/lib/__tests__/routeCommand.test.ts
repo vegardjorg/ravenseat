@@ -33,6 +33,14 @@ describe('the rows', () => {
     expect(rows().adversarial.standard).toBe('Standard (Claude)');
   });
 
+  it('XREVIEW-DEFAULT-1: with no agent chosen the adversarial review is the leader\'s, and a chosen one is shown as a choice', () => {
+    const row = (own: object, leader: string) => RT.rowsOf({ cfg: QC.merge(QC.STANDARD, own), host: leader }).find((r: any) => r.kind === 'adversarial');
+    for (const [id, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity']]) {
+      expect(row({ adversarialReview: { enabled: true } }, id), id).toMatchObject({ clients: [id], set: null, standard: `Standard (${name})` });
+    }
+    expect(row({ adversarialReview: { agents: ['claude'] } }, 'codex')).toMatchObject({ clients: ['claude'], set: { client: 'claude' }, standard: 'Standard (Codex)' });
+  });
+
   it('the note on what a Codex reviewer can read is there once, in plain words, before Codex is chosen', () => {
     const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
     expect(CL.clientFor('codex').reviewNote).toMatch(/other files on this machine, \.env files and privatePaths/); // what the plain words must cover
@@ -76,7 +84,8 @@ describe('a change', () => {
     const own = change({ baseBranch: 'main' }, 'security', 'codex', 'gpt-5');
     expect(own).toEqual({ baseBranch: 'main', clientRoutes: { 'reviewer-security': { client: 'codex', model: 'gpt-5' } } });
     expect(CR.routeFor('reviewer-security', { cfg: own })).toEqual({ client: 'codex', model: 'gpt-5', problem: null });
-    expect(change({}, 'review', 'codex')).toEqual({ clientRoutes: { review: 'codex' } });
+    for (const client of ['codex', 'antigravity']) expect(change({}, 'review', client)).toEqual({ clientRoutes: { review: client } });
+    expect(change({}, 'adversarial', 'antigravity')).toEqual({ adversarialReview: { agents: ['antigravity'] } });
     expect(change({}, 'plan', 'claude', 'haiku')).toEqual({ clientRoutes: { triage: { client: 'claude', model: 'haiku' } } });
     expect(change({}, 'adversarial', 'claude,codex')).toEqual({ adversarialReview: { agents: ['claude', 'codex'] } });
     expect(change({}, 'investigate', 'claude', 'opus')).toEqual({ models: { byClass: { U: 'opus' } } });
@@ -120,7 +129,6 @@ describe('a change', () => {
 
   it('refuses what cannot work, each with its reason', () => {
     expect(change({}, 'findings', 'claude,codex')).toMatch(/one client/);
-    expect(change({}, 'review', 'antigravity')).toMatch(/not tried in a real session/);
     expect(change({}, 'review', 'gemini')).toMatch(/unknown client "gemini"/);
     expect(change({}, 'reviews', 'codex')).toMatch(/unknown kind of work/);
     expect(change({}, 'review', 'claude', 'gpt-5')).toMatch(/does not take the model/);
@@ -147,14 +155,16 @@ describe('a change', () => {
   });
 
   it('M1: a client that is refused but may still run keeps its own company, and the line does not say that another one does it', () => {
-    // The runner starts Antigravity when the file names it: it asks for the program, not for reviewReady.
+    // The runner starts a client the file names: it asks for the program, not for reviewReady.
+    const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
+    const clients = { ...CL, clientFor: (id: string) => (id === 'antigravity' ? { helper: CL.clientFor(id).helper, reviewReady: () => ({ ok: false, reason: 'it is not ready here' }) } : CL.clientFor(id)) };
     const { review } = rows({ clientRoutes: { review: 'antigravity' } });
-    const [first, wait] = RT.rowLines(review, refusals(), host, RT.outOf(READY));
+    const [first, wait] = RT.rowLines(review, RT.refusalsOf(READY, { host, clients }), host, RT.outOf(READY));
     expect(first).toBe('Review (review): Antigravity, its usual model. Code goes to Google.');
-    expect(wait).toMatch(/^ {2}Antigravity cannot be chosen now: .*not tried in a real session.* It is still set, so the code can still go to Google\.$/);
+    expect(wait).toMatch(/^ {2}Antigravity cannot be chosen now: it is not ready here.* It is still set, so the code can still go to Google\.$/);
     // Not installed: the runner cannot start it, whatever the reason in the list says.
     const gone = { ...READY, antigravity: { why: 'it is not installed', out: true } };
-    expect(RT.rowLines(review, refusals(gone), host, RT.outOf(gone))[0]).toContain('Code goes to Anthropic: Claude does it now.');
+    expect(RT.rowLines(review, RT.refusalsOf(gone, { host, clients }), host, RT.outOf(gone))[0]).toContain('Code goes to Anthropic: Claude does it now.');
     // A restart is needed, or it could not be seen: the client that runs the queue may still find it.
     const unsure = { ...READY, codex: { why: 'Ravenseat could not see if it is installed', out: false } };
     const codex = rows({ clientRoutes: { review: 'codex' } }).review;
@@ -385,7 +395,7 @@ describe('the spare', () => {
     expect(rows().spare).toMatchObject({ clients: [], who: 'none', set: null, standard: 'None', goesTo: 'No other company', takesClient: true });
     expect(RT.rowLines(rows().spare, refusals(), host)).toEqual(['Spare (spare): none [standard]. New tasks stay where they are when a client is almost out of quota.']);
     expect(RT.rowNotes(rows().spare, host)).toEqual([]);
-    // A choice for the reviews is no spare, and Antigravity can be one although it cannot review.
+    // A choice for the reviews is no spare, and each client can be one.
     expect(rows({ clientRoutes: { review: 'codex' } }).spare.set).toBeNull();
     expect(change({}, 'spare', 'antigravity')).toEqual({ clientRoutes: { spare: 'antigravity' } });
     expect(change({}, 'spare', 'codex', null, { ...READY, codex: { why: 'it is not signed in' } })).toBe('Codex cannot be chosen for Spare: it is not signed in');

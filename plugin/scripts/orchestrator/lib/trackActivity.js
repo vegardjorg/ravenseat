@@ -423,7 +423,7 @@ function builderRun(o, attempt, { now, alive, sleeps }) {
     const CR = require('./clientRunner.js');
     const task = { id: o.id, class: o.class, delivery: o.delivery, attempts: [attempt] };
     const [run] = CR.builderRuns({ tasks: [task] }, { now, ...(alive ? { isAlive: alive } : {}), ...(sleeps ? { sleeps } : {}) });
-    return run ? { fresh: run.fresh === true, why: CR.goneReason(run) } : null;
+    return run ? { fresh: run.fresh === true, why: CR.goneReason(run), sync: CR.awaitsSync(run) } : null; // sync: MACH-COUNT-1
   } catch {
     return null; // error-ignored: the quiet time still finds it
   }
