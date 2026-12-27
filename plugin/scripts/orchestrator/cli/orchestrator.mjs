@@ -283,6 +283,18 @@ export function silentAndSpinLines(queue, drop, { silent = findSilent, spinning 
   ];
 }
 
+/**
+ * What the host's adapter says when a session takes over (its takeoverLines; a host without the method says nothing): only when
+ * the host or the session is new or the marker had expired, so a pulse every round does not repeat it.
+ * @param {object|null} previous the marker before this pulse  @param {{ session: string, host: string }} m the marker now
+ */
+export function hostTakeoverLines(previous, m, { projectRoot, env, home } = {}) {
+  if (previous?.host === m.host && previous.session === m.session && L.orchestratorStatus(previous).active) return [];
+  const adapter = require('./lib/clients/index.js').clientFor(m.host);
+  if (typeof adapter.takeoverLines !== 'function') return [];
+  return adapter.takeoverLines({ hooks: require('./lib/clientPresence.js').hooksSetUp(m.host, { env, home, projectRoot }) });
+}
+
 /** `ravenseat orchestrator` (the usage is at the top of queue.mjs). */
 export function cmdOrchestrator() {
   // ---- Orchestrator cursor ----
@@ -291,6 +303,7 @@ export function cmdOrchestrator() {
     // HN-1: the pulse records the host client (--host, RAVENSEAT_HOST, the same session's, else the default); a client
     // that cannot host is refused with host()'s message and the cursor is left as it was. HOST-ID-1: so is a claim to be
     // Claude Code from under another client (lib/clients/index.js cursorHost).
+    const previous = readCursor();
     let m = null;
     try {
       m = pulseCursor(val('--event') ?? 'pulse', { strict: true });
@@ -304,6 +317,7 @@ export function cmdOrchestrator() {
     // HOST-PUSH-1: under another host git refuses a push that is not from the owner's own terminal (lib/agentPushBlock.js).
     const pushWarning = require('./lib/agentPushBlock.js').syncHost(GIT_ROOT, m.host, CURSOR);
     if (pushWarning) console.log(pushWarning);
+    for (const l of hostTakeoverLines(previous, m, { projectRoot: require('./lib/projectRoot.js').roots().main })) console.log(l);
     const by = L.windDownGuard(m);
     if (by.stop)
       console.log(

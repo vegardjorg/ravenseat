@@ -92,6 +92,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat capacity` shows how much of its quota each client on your machine has used (Claude, Codex and Antigravity), when it resets, and which client cannot tell.
 - Read the whole discussion about a task in one place, with the plan, the review findings, what was decided and why: the Discussion fold in the task panel, or `ravenseat info <id> --discussion`.
 - Name a spare client with `ravenseat route spare codex` or on the Routing tab, and new tasks go to it when the client that would take them has used 90 % of its quota. Off until you name one.
+- Antigravity can lead the queue: in a live round with agy 1.6.4 as the only client it ran a small queue from takeover to merge, with a fix round and a restart (installing its hooks is still behind clients.hostSetup). When it takes over, one line says which guards its builders do not have yet. With approvals.ask on, a "push" in its chat no longer opens a push, as in Codex.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

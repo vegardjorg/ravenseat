@@ -1001,6 +1001,27 @@ describe('a push from the main folder while another client is the recorded orche
     expect(fs.existsSync(marker(p))).toBe(false);
   });
 
+  // SELF-LIVE-AGY: here because it needs the same pulse; the words are unit tested in lib/__tests__/antigravityHostLive.test.ts.
+  it('an Antigravity takeover says once per session which guards are not there, and Claude Code says nothing of it', () => {
+    const p = project();
+    const home = path.join(p.folder, 'agy-home');
+    const pulse = (session: string, host: string, program: string) => {
+      const r = p.run(['orchestrator', 'pulse', '--session', session, '--host', host], p.folder, {
+        NODE_OPTIONS: agyCanHost(p), TEST_PROGRAMS_ABOVE: `${program},WindowsTerminal.exe`, HOME: home, USERPROFILE: home,
+      });
+      expect(r.all).toContain(`host ${host}`);
+      return r.all;
+    };
+    expect(pulse('one', 'claude', 'claude.exe')).not.toContain('Good to know');
+    expect(pulse('two', 'antigravity', 'agy.exe').split("Good to know: Ravenseat's hooks are not set up for Antigravity here")).toHaveLength(2);
+    expect(pulse('two', 'antigravity', 'agy.exe')).not.toContain('Good to know');
+    // Installed for the user (`--scope global`): the session has the hooks, a builder may not.
+    const plugin = path.join(home, '.gemini', 'config', 'plugins', 'ravenseat');
+    fs.mkdirSync(plugin, { recursive: true });
+    fs.writeFileSync(path.join(plugin, 'hooks.json'), '{}');
+    expect(pulse('three', 'antigravity', 'agy.exe')).toContain("Good to know: Ravenseat's hooks reach a builder only when its worktree has .agents too");
+  });
+
   it('ravenseat fill that records another host writes the marker too, before any pulse, and takes it away again (PL-FINDING-408)', () => {
     const p = project();
     const NODE_OPTIONS = agyCanHost(p);
