@@ -44,6 +44,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A held write to the owner records or a control file now names a way that works; before, it said to repeat the call with `--owner-said`, which was refused again.
 - Reading your new answers (`ravenseat resolutions --unlogged <ids>` or `--all`) and marking them as logged no longer raise a permission question.
 - A review of new commits also lists serious findings closed since the last review, and the reviewer sees every open minor finding, so a fixed one can be closed.
+- A PowerShell line that only reads, such as one that builds a table from a queue file, is no longer held as a possible write to the owner records.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
