@@ -27,6 +27,8 @@ import {
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const QARCH = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js') as { archiveFile: (folder: string) => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { WRITE_INTERVAL_MS } = require('../../../../plugin/scripts/orchestrator/lib/rateLimits.js') as { WRITE_INTERVAL_MS: number };
 
 const made: string[] = [];
 afterAll(() => {
@@ -456,6 +458,56 @@ describe('the quota of a leading client without a status line', () => {
       expect(top.quota).toBeNull();
       expect(top.fiveHour).toEqual({ state: 'empty', line: null });
     }
+  });
+
+  /** A reader answered by hand, and a clock moved by hand: `give[n]` answers ask number n. */
+  function byHand(host: string) {
+    const give: ((q: Quota) => void)[] = [];
+    const clock = { now: Date.now() };
+    const l = led(host, () => new Promise<Quota>((r) => give.push(r)), { STAT_WORKER: false, QUOTA_NOW: () => clock.now });
+    /** Answers ask number n, and waits for the build that takes it in. */
+    const answer = async (n: number, used: number) => {
+      give[n](reading(used));
+      await new Promise((r) => setImmediate(r));
+      l.st.statisticsPart(14, 'summary');
+      await l.st.statisticsSettled();
+    };
+    return { ...l, clock, answer };
+  }
+
+  it('asked again only when the interval has passed, and the last reading stays while the new one is on its way', async () => {
+    const { st, asked, clock, answer } = byHand('codex');
+    await topOf(st);
+    await answer(0, 62);
+    clock.now += WRITE_INTERVAL_MS - 1;
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 62 });
+    expect(asked).toEqual(['codex']);
+    clock.now += 1;
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 62 });
+    expect(asked).toEqual(['codex', 'codex']);
+    // Still on its way an interval later: not asked a third time.
+    clock.now += WRITE_INTERVAL_MS;
+    expect(st.statisticsPart(14, 'summary')).toMatchObject({ updating: false });
+    expect(asked).toHaveLength(2);
+    await answer(1, 70);
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 70 });
+  });
+
+  it('another client takes over: it is asked at once, the old figure goes, and a late answer of the old one is not used', async () => {
+    const { st, asked, clock, answer, file } = byHand('codex');
+    await topOf(st);
+    await answer(0, 62);
+    clock.now += WRITE_INTERVAL_MS;
+    await topOf(st); // Codex is asked again, and has not answered when Antigravity takes over
+    writeFileSync(join(dirname(file), 'orchestrator.json'), JSON.stringify({ host: 'antigravity' }));
+    st.statisticsPart(14, 'summary');
+    await st.statisticsSettled();
+    expect(asked).toEqual(['codex', 'codex', 'antigravity']);
+    expect((await topOf(st)).quota).toBeNull();
+    await answer(1, 70);
+    expect((await topOf(st)).quota).toBeNull();
+    await answer(2, 30);
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 30 });
   });
 
   it('Claude Code leads: its status line is the reading, and no other reader is asked', async () => {

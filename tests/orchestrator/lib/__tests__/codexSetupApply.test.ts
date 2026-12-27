@@ -625,6 +625,16 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(snapshot(tmp)).toEqual(snap);
   });
 
+  it('an event the plan no longer has (Stop) that is no list is the user\'s own: the apply succeeds and leaves it as it is', () => {
+    expect(PLAN_EVENTS).not.toContain('Stop');
+    writeHooks({ hooks: { Stop: { odd: true } } });
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    expect(r.applied).toBe(true);
+    const { hooks } = JSON.parse(fs.readFileSync(hookFile(), 'utf8'));
+    expect(hooks.Stop).toEqual({ odd: true });
+    for (const event of PLAN_EVENTS) expect(hooks[event]).toEqual(POSIX_PLAN().hooks[event]);
+  });
+
   // A junction (a folder link) needs no symlink right on Windows, and on Linux and macOS the 'junction' type makes a plain
   // folder symlink, so these never skip. lstat reports both as a link.
   const junction = (target: string, at: string) => {

@@ -114,6 +114,21 @@ describe('--apply ends with the real next step for that client (CODEX-ONLY-START
     }
   });
 
+  it('codex: only the apply that wrote project files says to commit them', () => {
+    const commit = 'commit the new project files, ';
+    expect(last(apply('codex').text)).toContain(`Next: ${commit}run ravenseat init`);
+    expect(last(apply('codex').text)).not.toContain(commit); // nothing left to write
+    // The hooks are written again, the project files are not.
+    fs.rmSync(path.join(tmp, 'codex', 'hooks.json'));
+    const hooksOnly = apply('codex');
+    expect(hooksOnly.text).toMatch(/hooks\.json: added 3 hook entries/);
+    expect(last(hooksOnly.text)).toMatch(/^Next: run ravenseat init/);
+  });
+
+  it('antigravity: it writes no project files, so it never says to commit them', () => {
+    expect(last(apply('antigravity').text)).toMatch(/^Next: run ravenseat init/);
+  });
+
   it.each(Object.entries(START))('%s: a project that has a queue is not told to run init', (client, start) => {
     write(project, { 'queue.config.json': '{}\n', 'scripts/.queue/queue.json': '{"tasks":[]}\n' });
     expect(last(apply(client).text)).toBe(`Next: ${start} and ask it to take over the queue.`);
