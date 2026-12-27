@@ -317,18 +317,80 @@ describe('a MEDIUM the reviewer marked mechanical is no owner call', () => {
   });
 });
 
+/** What resume, receive and the pulse each say about a delivery with these findings. */
+async function said(items: object[]) {
+  const { fixRouteItems } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+  const { deliveryRouteLine } = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js') as { deliveryRouteLine: (o: object) => string | null }; // eslint-disable-line @typescript-eslint/no-require-imports
+  const o = { id: 'A', status: 'review', review_items: items };
+  const resume = DC.fixCap(o, { tasks: [o] }, {}, { causes: ER.resumeCauses(o) });
+  const pulse = fixRouteItems({ tasks: [o] }, { deliveries: () => [], busy: () => new Set(), rows: () => [] }) as string[];
+  return { resume: resume.route, receive: deliveryRouteLine(o)?.split(' A:')[0], pulse: pulse.map((l) => l.split(' A:')[0]), calls: ER.ownerCalls(o).map((x) => x.key) };
+}
+
+// ERR-ROUTE-LOW-1 (FR-249): a LOW of kind security-design sent a round of plain code fixes to the owner.
+describe('a LOW finding is no owner call', () => {
+  const low = (more: object = {}) => ({ key: 'r#1:L1', code: 'L1', status: 'open', severity: 'L', mark: 'before-merge', class: 'security-design', text: 'The list line should show more text.', ...more });
+  const code = (key: string, severity: string) => ({ key, code: key.slice(4), status: 'open', severity, mark: 'fix-round', class: 'correctness', text: 'Drops the error.' });
+  const ROUND = { resume: 'fix-round', receive: 'ACTION', pulse: ['FIX ROUTE'], calls: [] };
+  const KINDS: [string, object][] = [
+    ['security-design', {}],
+    ['architecture', { class: 'architecture' }],
+    ['design', { class: 'design' }],
+    ['access-control with a sentence about the guard', { class: 'access-control', text: 'This changes what the push guard denies.' }],
+    ['a class only the project knows, about a guard', { class: 'tenant-isolation', text: 'The push guard would now allow a space.' }],
+    ['tagged [security-design]', { class: 'correctness', text: '[security-design] The list line should show more text.' }],
+    ['tagged with a route', { class: 'correctness', text: 'route: architecture, the list line moves' }],
+    ['joined by another report', { also: ['s#1:L1'] }],
+  ];
+
+  it.each(KINDS)('HIGH and MEDIUM code findings with one LOW, %s: the round starts without an owner question', async (_name, more) => {
+    expect(await said([code('r#1:H1', 'H'), code('r#1:M1', 'M'), low(more)])).toEqual(ROUND);
+  });
+
+  it.each(KINDS)('a LOW alone, %s: no OWNER CALL in the pulse or receive, whatever its mark', async (_name, more) => {
+    expect(await said([low({ ...more, mark: 'fix-round' })])).toEqual(ROUND);
+    for (const mark of ['before-merge', undefined])
+      expect(await said([low({ ...more, mark })])).toEqual({ resume: 'fix-round', receive: undefined, pulse: [], calls: [] });
+  });
+
+  it.each([
+    ['MEDIUM', 'M'],
+    ['HIGH', 'H'],
+    ['one without a severity', undefined],
+    ['one with a null severity', null],
+    ['one with a severity nobody can read', 'low?'],
+  ])('%s of kind security-design or architecture still asks, alone and next to a LOW', async (_name, severity) => {
+    for (const cls of ['security-design', 'architecture']) {
+      const asks = low({ key: 'r#1:X9', severity, mark: 'fix-round', class: cls });
+      for (const items of [[asks], [low(), asks]])
+        expect(await said(items), cls).toEqual({ resume: 'owner', receive: 'OWNER CALL', pulse: ['OWNER CALL'], calls: ['r#1:X9'] });
+    }
+  });
+
+  // The item of a line nobody could read takes the worst severity the report counts (lib/reviewItems.js itemsFromReport).
+  it('a line that could not be read, with an owner tag beside one LOW, is stored as L and still asks', async () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { parseFindingLines } = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js') as { parseFindingLines: (text: string) => object };
+    const { itemsFromReport } = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js') as { itemsFromReport: (r: object, x: object) => { invalid?: string }[] };
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const report = parseFindingLines(
+      'FINDING SEC-1 MEDIUM fix-round security-design @ a.js:3 | [security-design] Lets the guard allow a push.\n' +
+        'FINDING L1 L before-merge correctness @ b.js:4 | The list line should show more text.',
+    );
+    const items = itemsFromReport(report, { reviewer: 'reviewer-security', round: 1 });
+    expect(items).toMatchObject([{ key: 'reviewer-security#1:X1', severity: 'L', invalid: expect.stringContaining('no such severity') }, { severity: 'L' }]);
+    expect(await said(items)).toMatchObject({ resume: 'owner', calls: ['reviewer-security#1:X1'] });
+  });
+
+  it('a LOW FINDING line is code; an unknown class keeps its name', () => {
+    expect(ER.classify('FINDING L1 L before-merge security-design @ a.js:3 | The list line should show more text.')).toBe('code');
+    expect(ER.classify('FINDING L1 L before-merge made-up-kind @ a.js:3 | x')).toBe('unknown');
+  });
+});
+
 // TEST-GAP-NO-ASK-1 (FR-244): the owner was asked about a guard change when reviewer-tests only wanted a test.
 describe('a finding from reviewer-tests is no owner call without a tag', () => {
-  const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js') as { deliveryRouteLine: (o: object) => string | null }; // eslint-disable-line @typescript-eslint/no-require-imports
   const gap = (more: object = {}) => ({ key: 'reviewer-tests#1:H1', code: 'H1', status: 'open', severity: 'H', mark: 'fix-round', class: 'security-design', reviewer: 'reviewer-tests', text: 'No test shows that the push guard denies a force push.', ...more });
-  /** What resume, receive and the pulse each say about a delivery with these findings. */
-  async function said(items: object[]) {
-    const { fixRouteItems } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
-    const o = { id: 'A', status: 'review', review_items: items };
-    const resume = DC.fixCap(o, { tasks: [o] }, {}, { causes: ER.resumeCauses(o) });
-    const pulse = fixRouteItems({ tasks: [o] }, { deliveries: () => [], busy: () => new Set(), rows: () => [] }) as string[];
-    return { resume: resume.route, receive: FL.deliveryRouteLine(o)?.split(' A:')[0], pulse: pulse.map((l) => l.split(' A:')[0]), calls: ER.ownerCalls(o).map((x) => x.key) };
-  }
   const ROUND = { resume: 'fix-round', receive: 'ACTION', pulse: ['FIX ROUTE'], calls: [] };
   const ASKS = { resume: 'owner', receive: 'OWNER CALL', pulse: ['OWNER CALL'], calls: ['reviewer-tests#1:H1'] };
 

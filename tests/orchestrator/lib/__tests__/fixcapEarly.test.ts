@@ -66,6 +66,17 @@ describe('capToAsk: when the next fix round needs the owner', () => {
     expect(ownerOnlyLines(queue, ["OWNER CALL T-1: an open finding needs the owner's call (security-design)."]).size).toBe(1);
   });
 
+  it('a LOW design finding asks nothing next to a code one, and the question about another finding leaves it out (ERR-ROUTE-LOW-1)', () => {
+    const low = finding('security-design', { key: 'reviewer#1:L1', code: 'L1', severity: 'L', mark: 'before-merge', text: 'The list line should show more text.' });
+    expect(capOf(task({ review_items: [finding('correctness'), low] }))).toBeNull();
+    const o = task({ review_items: [finding('security-design'), low] }) as Any;
+    const queue = queueOf(o);
+    DC.askCapQuestion(queue, o, capOf(o, { queue }));
+    const text = queue.question['T-1.fixcap0'].text as string;
+    expect(text).toContain('reviewer#1:M1');
+    expect(text).not.toContain('reviewer#1:L1');
+  });
+
   it('a round whose newest reports have no HIGH or MEDIUM registers no question, also with an older finding open', () => {
     const clean = { report: { counts: { H: 0, M: 0, L: 1 }, items: [], note: null } };
     expect(capOf(task(), { reports: [report('reviewer', clean), report('reviewer-security', clean)] })).toBeNull();
@@ -259,6 +270,14 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
     }
     o.review_items = [finding('security-design', { mark: 'mechanical' })];
     expect(idle(o, queue)).toBe(true);
+  });
+
+  it('withdrawn when its finding is a LOW by now, whatever its mark (ERR-ROUTE-LOW-1)', () => {
+    const { o, queue } = asked();
+    for (const mark of ['before-merge', 'fix-round']) {
+      o.review_items = [finding('security-design', { severity: 'L', mark })];
+      expect(idle(o, queue), mark).toBe(true);
+    }
   });
 
   it('a plateau question of the task is never taken away with it', () => {

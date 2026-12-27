@@ -18,7 +18,8 @@
 //                    or denies, or one of a class not listed here (a project's own) whose sentence has a guard and allow
 //                    or deny in it.
 //                    Neither of these two when the finding is a MEDIUM marked mechanical with no tag: that is code
-//                    (mechanicalFix). The same for any finding of reviewer-tests with no tag: it asks for a test (testGap).
+//                    (mechanicalFix). The same for any finding of reviewer-tests with no tag: it asks for a test (testGap),
+//                    and for every LOW, also with a tag (lowFinding).
 //   unknown          anything else. Routed like code, but it keeps its name in the notes, so it can be counted.
 // A finding's class is normalized to the taxonomy by lib/findingLine.js (an unknown id becomes `other`), so the tag in
 // the sentence is the reliable way for a reviewer to ask for an owner call.
@@ -113,13 +114,20 @@ const mechanicalFix = (x) => x.mark === 'mechanical' && x.severity === 'M' && as
  */
 const testGap = (x) => x.reviewer === 'reviewer-tests' && asksNothing(x);
 
+/**
+ * ERR-ROUTE-LOW-1 (FR-249): a LOW is never worth an owner question, whatever its kind or tag. A joined report cannot hide
+ * more: the item takes the highest severity of the two (lib/reviewItems.js raiseToJoined). No readable severity: it asks,
+ * and so does an item with `invalid` set: its L may be the worst one its report counts, not its own (itemsFromReport).
+ */
+const lowFinding = (x) => x.severity === 'L' && !x.invalid;
+
 /** No owner tag, and no joined report whose tag could be missing here. */
 const asksNothing = (x) => !x.also?.length && !TAG.test(String(x.text ?? ''));
 
-/** The class of one finding `{ class|kind, text, mark, severity, also, reviewer }`: the one rule every caller below goes through. */
+/** The class of one finding `{ class|kind, text, mark, severity, also, reviewer, invalid }`: the one rule every caller below goes through. */
 function classifyFinding(x) {
   const cls = kindClass(x.class ?? x.kind, x.text);
-  return route(cls) === 'owner' && (mechanicalFix(x) || testGap(x)) ? 'code' : cls;
+  return route(cls) === 'owner' && (lowFinding(x) || mechanicalFix(x) || testGap(x)) ? 'code' : cls;
 }
 
 function kindClass(kind, text) {
@@ -162,7 +170,7 @@ function openFindings(o) {
   return (Array.isArray(o?.review_items) ? o.review_items : []).filter((x) => x && x.status === 'open' && x.mark !== 'defer');
 }
 
-/** The open findings that go to the owner (architecture and security-design), each with its class as `cls`. */
+/** The open findings that go to the owner (architecture and security-design, never a LOW), each with its class as `cls`. */
 function ownerCalls(o) {
   return openFindings(o)
     .map((x) => ({ ...x, cls: classifyFinding(x) }))
@@ -178,7 +186,7 @@ function causesOf(o) {
   if (o?.done_check && o.done_check.ok === false) out.push({ source: 'done_when' });
   const open = (Array.isArray(o?.blocks) ? o.blocks : []).filter((b) => b && !b.to);
   if (open.some((b) => b.code === 'gate-red')) out.push({ source: 'gate' });
-  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text, mark: x.mark, severity: x.severity, also: x.also, reviewer: x.reviewer });
+  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text, mark: x.mark, severity: x.severity, also: x.also, reviewer: x.reviewer, invalid: x.invalid });
   return out;
 }
 
