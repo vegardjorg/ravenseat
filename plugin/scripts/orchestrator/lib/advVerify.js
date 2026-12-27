@@ -34,7 +34,7 @@
 // isProtected(file) (false: no protected path; anything else counts as one).
 // Without startCheck no review is checked.
 //
-// Used by: lib/advReview.js, cli/advReview.mjs, cli/xreview.mjs (storeVerdict). Tested in: lib/__tests__/advVerify.test.ts, __tests__/advVerify.e2e.test.ts.
+// Used by: lib/advReview.js, cli/advReview.mjs, cli/xreview.mjs (storeVerdict). Tested in: lib/__tests__/advVerify.test.ts, __tests__/xreviewFlow.test.ts.
 // =============================================================
 'use strict';
 

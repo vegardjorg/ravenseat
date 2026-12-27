@@ -15,8 +15,7 @@
 // The findings of a review are checked by one more helper before anyone gets them (ADV-VERIFY-1, lib/advVerify.js); the
 // start, the verdicts and the tasks of that check are handed over here too.
 //
-// Used by: cli/xreview.mjs, cli/pulseCheck.mjs. Tested in: __tests__/xreviewFlow.test.ts, lib/__tests__/advReview.test.ts,
-// __tests__/advVerify.e2e.test.ts.
+// Used by: cli/xreview.mjs, cli/pulseCheck.mjs. Tested in: __tests__/xreviewFlow.test.ts, lib/__tests__/advReview.test.ts.
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
