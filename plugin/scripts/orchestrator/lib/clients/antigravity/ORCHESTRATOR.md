@@ -95,8 +95,12 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 ## After a restart or a cut in the conversation
 
 Antigravity does not warn you before it shortens a conversation. When you no longer know the state, run
-`ravenseat takeover` again: the queue holds it, not this chat. Before you start a run again, check with
-`ravenseat pulse-check` and `manage_subagents` that the old one is gone.
+`ravenseat takeover` again: the queue holds it, not this chat.
+
+When a session is stopped by force, its builders stop with it. `takeover` then marks them UNCERTAIN, while
+`ravenseat pulse-check` can stay silent at first, and `manage_task` and `manage_subagents` do not show the
+runs of another session. Run `ravenseat resume <id> --reason context` for each: it refuses while the old builder still
+runs, and prints the start command when it is gone.
 
 ## Rules that do not bend
 

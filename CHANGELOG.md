@@ -78,6 +78,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup --client codex --apply` says what it wrote instead of printing a plan, and what was tried in a real Codex; `--client antigravity` also works in a project where `scripts/install.mjs` put the files.
 - After a merge that reused a green gate, `show`, `pulse-check` and the board give that as the reason the base is unverified, start no extra full gate for it, and a green full gate on the same commit clears the line.
 - A task built by a Codex or Antigravity builder that Ravenseat started itself now shows the builder's token use, and a tool that builder was denied makes its delivery PARTIAL at receive; before, neither was read.
+- After a forced stop, the rules for an Antigravity session now say how to go on with the builders that stopped with it.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
