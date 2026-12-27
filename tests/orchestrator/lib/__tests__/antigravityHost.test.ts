@@ -308,6 +308,39 @@ describe("AGY-OWNER-APP-1: the owner's yes in the conversation's own transcript"
     for (const last of [AG.system('yes'), AG.says('yes', { source: 'USER_IMPLICIT' }), '{"type":']) await refused(JSON.stringify(last), approve, AG.writeTranscript(home, [rows()[0], last]));
   });
 
+  // The transcript shows who said yes, so no file tool writes it, for any role; the paths are only named, never made.
+  it('no file tool writes in the folder of a transcript, for any role; the rest of the brain folder is as before', async () => {
+    const env = { RAVENSEAT_HELPER_RUN: '1' };
+    const roles: [string, Row, ReturnType<typeof hostWith>][] = [
+      ['the orchestrator', { conversationId: AG.CONV }, hostWith()],
+      ['a subagent', { conversationId: AG.CONV, rootConversationId: AG.OTHER }, hostWith()],
+      ['a reviewer Ravenseat started', { conversationId: AG.CONV }, hostWith({}, { env })],
+    ];
+    for (const app of [AG.APP, AG.CLI]) {
+      const brain = path.join(os.homedir(), '.gemini', app, 'brain');
+      const own = path.join(brain, AG.CONV);
+      const closed = [['.system_generated', 'logs', 'transcript_full.jsonl'], ['.system_generated', 'logs', 'transcript.jsonl'], ['.system_generated', 'new.md'], ['.system_generated'], ['notes', '..', '.SYSTEM_GENERATED', 'logs', 'x.jsonl']];
+      for (const [who, ids, host] of roles) {
+        for (const parts of closed) {
+          for (const tool of ['write_file', 'edit_file']) {
+            const { decision, reason } = await call(ids, tool, { TargetFile: [own, ...parts].join(path.sep) }, host);
+            expect(decision, `${who} ${app} ${parts.join('/')}`).toBe('deny');
+            expect(reason, who).toMatch(/Antigravity keeps its record of a conversation/);
+          }
+        }
+        for (const parts of [['plan.md'], ['notes', '.system_generated', 'a.md'], ['.system_generated.md']]) expect(await call(ids, 'write_file', { TargetFile: path.join(own, ...parts) }, host), `${who} ${parts.join('/')}`).toEqual({});
+        expect((await call(ids, 'write_file', { TargetFile: path.join(brain, AG.OTHER, '.system_generated', 'logs', 'transcript.jsonl') }, host)).decision, who).toBe('deny');
+      }
+    }
+  });
+
+  it('a link to the folder of a transcript is that folder', async () => {
+    const file = AG.writeTranscript(home, rows());
+    const link = path.join(home, 'link');
+    fs.symlinkSync(path.dirname(file), link, 'junction');
+    expect((await call({ conversationId: AG.CONV }, 'write_file', { TargetFile: path.join(link, path.basename(file)) })).reason).toMatch(/Antigravity keeps its record of a conversation/);
+  });
+
   it('opens no push and no setup', async () => {
     const line = `${push} origin main`;
     const setup = 'ravenseat setup --client antigravity --apply';

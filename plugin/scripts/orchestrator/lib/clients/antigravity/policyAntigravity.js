@@ -29,6 +29,8 @@
 //                  and a redirect into one: a forged queue, evidence or owner log. A read passes, by any program
 //   changesSetup   a `ravenseat setup` that installs, undoes or replaces the hooks and rules (approval/hostOwner.js setupChanges):
 //                  protected files. Only a call that is written out; setup.mjs itself asks the programs above it
+//   RECORD_DENY    a file tool's write in the folder of a conversation's transcript (./session.js inRecords), for every role: the
+//                  owner's yes is read there, so a row written into it would be a made-up answer. Claude Code asks for its own
 //   FILE_RULES     the control files, the owner's records, the board key and secret files, as for an agent
 // Gone with that decision: the list of known readers for a state file.
 // Not refused in the user's own session (a builder, reviewer or subagent is refused the first, and every command that records a
@@ -122,6 +124,14 @@ const STATE_DENY = Object.freeze({
   reason:
     'push-guard: this line writes a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like), and only the ravenseat commands write them. ' +
     'Reading one is fine, in a line of its own. For a file of your own, name another path.',
+});
+const RECORD_DENY = Object.freeze({
+  kind: 'deny',
+  rule: 'owner-record-write',
+  guard: 'write',
+  reason:
+    'write-guard: this file lies in .system_generated, where Antigravity keeps its record of a conversation. Ravenseat reads the owner\'s answers there, so only Antigravity writes it. ' +
+    "The rest of this conversation's own folder is free: put the file there or in the project.",
 });
 const PUSH_DENY = Object.freeze({
   kind: 'deny',
@@ -731,6 +741,7 @@ function createHost({
     },
 
     assessWrite: async ({ input, context, filePath }) => {
+      if (require('./session.js').inRecords(filePath)) return RECORD_DENY; // payloadOf gives the guards no transcript, so their own rule never sees it
       const { decideWrite } = await guards();
       let asked = null;
       const { config, configFile, dataFolder } = reads;

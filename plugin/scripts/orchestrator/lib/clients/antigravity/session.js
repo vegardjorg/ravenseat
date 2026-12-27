@@ -7,6 +7,7 @@
 //                                with its own rules, as for Codex (../codex/session.js, whose row reader this uses)
 //   isSession(file)              is it such a file, by its path? A file in any other folder has no owner line
 //   isOwn(file, id)              is it the transcript of this conversation? The hook asks it (policyAntigravity.js decide)
+//   inRecords(file)              does this path lie in the folder of any such transcript? No file tool writes there (policyAntigravity.js)
 //   ownFile({ env, home, cwd })  the transcript of the conversation this command runs in, or null
 //   ranHere(file, args, at)      did that conversation itself ask for this command, at or after the time `at`?
 //
@@ -23,7 +24,8 @@
 //
 // Limits: a layer, not a wall: an agent with an open shell can write a file into that folder. The prompt of `agy -p` is the same
 // row as typed text, so a conversation an agent starts on its own (agy -p, a workflow, the local conversations service) counts
-// the prompt it was given as the owner's words, in that conversation. Measured on agy 1.6.4 by Antigravity itself, not by us: the
+// the prompt it was given as the owner's words, in that conversation. So does a conversation of the owner's that a program resumes
+// with `agy -p`: the prompt it sends is a row like the ones the owner typed there, and nothing in the row tells them apart. Measured on agy 1.6.4 by Antigravity itself, not by us: the
 // folders, the types and sources of the rows, and that a subagent's transcript has no USER_INPUT row. Read in the files agy
 // ships: `content` holds the model's text, `tool_calls` its calls, and the names of the variables. Not measured: whether the tags stand
 // in the file, that the variables reach a command, and that the call is in the file before the command starts. Any of them wrong
@@ -56,6 +58,11 @@ function conversationOf(file) {
 }
 const isSession = (file) => conversationOf(file) !== null;
 const isOwn = (file, id) => typeof id === 'string' && conversationOf(file) === id;
+
+/** The folder Antigravity keeps its record of a conversation in, in a path with "/". In any case, on every platform: never looser than the file system. */
+const RECORDS = new RegExp(`/\\.gemini/(?:${APPS.join('|')})/brain/[^/]+/\\.system_generated(?:/|$)`, 'i');
+/** As written and with links resolved (lib/pathKey.js keys), so a link to that folder counts. */
+const inRecords = (file) => require('../../pathKey.js').keys(file).some((form) => RECORDS.test(form));
 
 /** The person's words in a row's content, or null when it is not clear which they are. */
 function wordsOf(content) {
@@ -120,4 +127,4 @@ function ranHere(file, args, at) {
   });
 }
 
-module.exports = { isSession, isOwn, readTail, ownFile, ranHere };
+module.exports = { isSession, isOwn, inRecords, readTail, ownFile, ranHere };

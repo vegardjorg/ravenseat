@@ -262,9 +262,11 @@ registers a hook or writes a file.
   desktop app or the terminal, read from Antigravity's own file of the conversation the command runs in. It opens the step it
   answers, never a push. Builders, reviewers and subagents never count as you, and a yes in another conversation opens nothing
   here. When the file cannot be read or does not show who wrote a line, answer on the board or in your own terminal, as before.
-  It is not a proof of identity: a program with an open shell can edit that file, and a conversation an agent starts on its own
-  with `agy -p` counts the prompt it was given as typed text. With `approvals.ask` on, no yes in the chat counts. Not tried in a
-  real run yet.
+  With the hooks installed, the file tools do not write in the folder that file lies in (`.system_generated`); the rest of the
+  conversation's folder is free. It is not a proof of identity: a program with an open shell can edit that file, and a
+  conversation an agent starts on its own with `agy -p` counts the prompt it was given as typed text. The same holds for a
+  conversation of yours that a program resumes with `agy -p`: its prompt looks like a line you typed there. With `approvals.ask`
+  on, no yes in the chat counts. Not tried in a real run yet.
 - Full access, for every task. In one trial with agy 1.6.4 the hooks ran and stopped a push; whether they fire
   inside its subagents and in a builder's worktree is not measured yet. A builder is a run of its own, never a subagent. A reviewer is the same command, told to only
   read (an instruction, not a block); the queue does not start one yet.
