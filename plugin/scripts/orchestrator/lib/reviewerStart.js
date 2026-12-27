@@ -485,12 +485,12 @@ const SEVERITY_WORDS = new Map([['h', 'H'], ['high', 'H'], ['m', 'M'], ['medium'
 
 /**
  * The severity (H, M or L) that a FINDING line which could not be read names itself, or null: the letter or the word in its
- * first field, or in the one after a code (`1`, `F2`), else the letter of the code (`H1:`), with any punctuation or bold
- * around it. A word further on is the reviewer's prose ("the timeout is too low").
+ * first field: of a code its letter (`H1:`, as severityFromCode reads it), else the word after it (`1`, `F2`), with any
+ * punctuation or bold around it. A word further on is the reviewer's prose ("the timeout is too low").
  */
 function wordOf(x) {
   const [first, second] = x.text.split('|')[0].toLowerCase().split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean);
-  const places = /^[a-z]?\d+$/.test(first ?? '') ? [second, first[0]] : [first];
+  const places = /^[a-z]?\d+$/.test(first ?? '') ? [first[0], second] : [first];
   return places.map((w) => SEVERITY_WORDS.get(w)).find(Boolean) ?? null;
 }
 
