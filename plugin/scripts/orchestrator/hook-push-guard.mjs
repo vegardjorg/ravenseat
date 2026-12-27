@@ -930,7 +930,7 @@ export function decideShell(p, ctx = {}) {
   if (orchShell) return out('deny', `push-guard: ${orchShell.reason}`, orchShell.rule);
   // A host that loads this hook as a library calls every shell Bash (as lib/pushGuard.js bashTool), so its lines are read as before.
   const bash = tool === 'Bash' && globalThis.RAVENSEAT_HOOK_LIBRARY !== true;
-  const ownerRecord = require('./lib/approvalAsk.js').ownerRecordShellFinding(command, { transcript: p.transcript, folderOf: () => c.dataFolder(), cwd, bash });
+  const ownerRecord = require('./lib/approvalAsk.js').ownerRecordShellFinding(command, { transcript: p.transcript, folderOf: () => c.dataFolder(), cwd, bash, tool: globalThis.RAVENSEAT_HOOK_LIBRARY === true ? null : tool });
   // CI-00fea25: a queue agent's line that writes a main tree control file keeps the control-file deny and reason, also
   // when the owner record check fires first (a ~N short name in the path, as the CI runner's temp folder has, reads as unreadable).
   if (ownerRecord && guarded) {

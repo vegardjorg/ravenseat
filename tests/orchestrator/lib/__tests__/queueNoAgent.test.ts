@@ -296,6 +296,15 @@ describe('fillExcerpt in merge', () => {
     expect(L.fillExcerpt('Nothing can be started now')).toEqual(['fill: Nothing can be started now']);
   });
 
+  // FR-243: merge printed one of three triage helpers, so two ready tasks waited for a helper nobody was told to start.
+  it('all helpers to start are kept when fill starts no track', () => {
+    const helpers = ['TRIAGE 2 task(s) first (they do not start until they have a verdict):', '  A: added by an agent.', '  B: plan review.', 'Start these in the SAME turn:', '  subagent_type=x · message: A', '  subagent_type=x · message: B'];
+    const none = 'Nothing can start now (see show and state).';
+    expect(L.fillExcerpt([none, 'In the batch queue: C.', ...helpers].join('\n'))).toEqual([`fill: ${none}`, ...helpers]);
+    const plan = helpers.map((l) => l.replace('TRIAGE', 'PLAN REVIEW'));
+    expect(L.fillExcerpt([none, ...plan].join('\n'))).toEqual([`fill: ${none}`, ...plan]);
+  });
+
   // fill records these lines as said (cli/context.mjs parallelWarning), so merge must show them, or no pulse does.
   it('the lines about a parked dependency that fill printed are kept, also when it started nothing or failed', () => {
     const D = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose.js');

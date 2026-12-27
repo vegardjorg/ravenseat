@@ -184,8 +184,8 @@ describe('commonArgs and the resume wiring (fix round 1, L2)', () => {
   });
 });
 
-// Fix round 1, L4: a client that only runs read-only gets a warning for writing work. Since SELF-AGY-1 every client writes; the
-// warning itself is tested in __tests__/queueClient.test.ts, with a stubbed registry.
+// Fix round 1, L4: a client that only runs read-only gets a warning for writing work. Since SELF-AGY-1 every client
+// writes, so the warning itself is tested with the flag set on a real adapter (a spy would move this file to the E2E pool).
 describe('clientWarning (fix round 1, L4)', () => {
   it('warns about no client: each of them takes writing work of any class and delivery', () => {
     for (const client of [DEFAULT, 'codex', 'antigravity']) {
@@ -196,4 +196,21 @@ describe('clientWarning (fix round 1, L4)', () => {
     }
     expect(F.clientWarning({ id: 'A', class: 'K' })).toBeNull();
     expect(F.clientWarning({ id: 'A', class: 'K', client: 'nope' })).toBeNull();
-  });});
+  });
+
+  it('is one line for writing work when the adapter says that the client only runs read-only', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const adapter = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/index.js'); // the registry's own is a read-only proxy of it
+    const before = adapter.readOnlyOnly;
+    adapter.readOnlyOnly = true;
+    try {
+      const said = (extra: object) => F.clientWarning({ id: 'A', class: 'K', client: 'codex', ...extra });
+      expect(said({})).toMatch(/^WARNING: A: client codex only runs read-only here, and class K is writing work; .+$/);
+      expect(said({ delivery: 'code' })).toMatch(/^WARNING: A: .+ and its delivery is code, which is writing work; .+$/);
+      expect(said({ delivery: 'report' })).toBeNull();
+    } finally {
+      adapter.readOnlyOnly = before;
+    }
+    expect(F.clientWarning({ id: 'A', class: 'K', client: 'codex' })).toBeNull();
+  });
+});
