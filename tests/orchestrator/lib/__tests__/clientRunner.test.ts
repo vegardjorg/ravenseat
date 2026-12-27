@@ -12,6 +12,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
 const CLAUDE = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/index.js') as any;
+const CODEX = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/index.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const temps: string[] = [];
@@ -40,8 +41,8 @@ function setup(extra: object = {}) {
 
 type Script = { events?: object[]; code?: number | null; signal?: string | null; error?: string; report?: string; hang?: boolean; stderr?: string };
 
-/** Runs one fake builder: the transport plays `s`, git answers `commits` new commits. */
-async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null } = {}) {
+/** Runs one fake builder: the transport plays `s`, git answers `commits` new commits and `ahead` commits ahead of the base. */
+async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, ahead = commits, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null } = {}) {
   let stops = 0;
   let end: (r: object) => void = () => {};
   let played: Promise<void> = Promise.resolve();
@@ -66,7 +67,7 @@ async function run(s: Script, { payload = setup().payload, commits = 1 as number
   });
   const record = await CR.runBuilder(payload, {
     adapter, program: { command: 'fake', pre: [] }, transport, limitMs, pollMs: 5, commitWork,
-    tipOf: () => 'a'.repeat(40), newCommits: () => commits,
+    tipOf: () => 'a'.repeat(40), newCommits: (x: { before: string; base: string }) => (x.before === x.base ? ahead : commits),
   });
   const files = CR.runFiles(payload.report_file, 'a1');
   const events = fs.readFileSync(files.events, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -186,6 +187,23 @@ describe('BUILDER-CRASH-1: a run that failed says why in its finish file', () =>
     expect(await tailOf({ events: [INIT, OK], report: `${RESULT}\n`, stderr: 'a warning' })).toBeNull();
     expect(await tailOf({ code: 1 })).toBeNull();
     expect(await tailOf({ error: 'ENOENT' })).toBe('ENOENT');
+  });
+
+  // reviewer-challenger#2:M2: Codex says why in an error or a turn.failed event, not on stderr.
+  it.each<[string, object[], string | null]>([
+    ['an error event and no end', [{ type: 'error', message: 'stream lost' }], 'stream lost'],
+    ['a turn that failed after an error: the last one', [{ type: 'error', message: 'Reconnecting... 1/5' }, { type: 'turn.failed', error: { message: `refused API_KEY=${KEY}` } }], 'refused API_KEY=[REDACTED'],
+    ['a turn that failed without a message: the one before', [{ type: 'error', message: 'stream lost' }, { type: 'turn.failed' }], 'stream lost'],
+    ['an error it got over', [{ type: 'error', message: 'Reconnecting... 1/5' }, { type: 'item.completed', item: { type: 'agent_message', text: RESULT } }, { type: 'turn.completed' }], null],
+  ])('codex, %s', async (_name, events, said) => {
+    const { payload } = setup({ client: 'codex' });
+    fs.writeFileSync(payload.prompt_file, `The mission in ${payload.prompt_file}\n`);
+    const { record, files } = await run({ events: [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }, ...events], code: said === null ? 0 : 1 }, { payload, adapter: CODEX });
+    expect(record.done).toBe(said === null);
+    if (said === null) expect(record.error_tail).toBeNull();
+    else expect(record.error_tail).toContain(said);
+    expect(JSON.stringify(record)).not.toContain(KEY);
+    expect(fs.readFileSync(files.events, 'utf8')).not.toMatch(/stream lost|refused|Reconnecting/);
   });
 });
 
@@ -676,6 +694,19 @@ describe('what ravenseat wait reads', () => {
     };
     expect(next('U')).toMatch(/^BUILDER NOT DONE T1: the client program crashed .* Next: ravenseat receive T1$/);
     expect(next('D')).toMatch(/ Next: ravenseat attempt close T1 /);
+  });
+
+  // reviewer-challenger#2:M1: receive counts the branch from the base, and takes a report's owner questions without a commit.
+  it.each<[string, number | null, number, RegExp]>([
+    ['nothing on the branch', 0, 0, /attempt close T1 /],
+    ['work an earlier attempt committed', 3, 0, /receive T1$/],
+    ['a count git could not give', null, 0, /receive T1$/],
+    ['an owner question and nothing on the branch', 0, 1, /receive T1$/],
+  ])('a code task that says DONE without a commit of its own: %s', async (_name, ahead, asked, next) => {
+    const p = setup();
+    const { record } = await run({ events: [INIT, OK], report: `${RESULT.replace('ownerQuestions=0', `ownerQuestions=${asked}`)}\n` }, { payload: p.payload, commits: 0, ahead });
+    expect(record).toMatchObject({ outcome: 'no-commit', commits: 0, ahead });
+    expect(CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat' })[0].line.split(' Next: ravenseat ')[1]).toMatch(next);
   });
 
   it.each<[string, object | string]>([

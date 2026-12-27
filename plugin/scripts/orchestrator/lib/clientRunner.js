@@ -19,7 +19,8 @@
 //   run-stop-<attempt>.json     a request to stop (client-runner.mjs --stop <start file>), looked for every second
 //   run-finish-<attempt>.json   the result record (ravenseat.run.v1), written last. An unknown value is null. error_tail is the
 //                               end of the client's last error event and of its stderr when the run is not done, with
-//                               secrets taken out (errorTail). It is for a person to read: no line prints it, only the file's path
+//                               secrets taken out (errorTail). It is for a person to read: no line prints it, only the file's path.
+//                               commits are this attempt's own; ahead is the branch's commits ahead of the base, as receive counts
 //
 // Done is judged here and fails closed (verdict): a clean exit, a success event, a fresh report with RESULT status=DONE,
 // and at least one new commit unless the task hands in a report only. Everything else is "not done" with its outcome.
@@ -646,8 +647,9 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
   let outcome = 'runner-error';
   let status = null;
   let commits = null;
+  let ahead = null;
   try {
-    const count = () => num(d.newCommits({ worktree: p.worktree, branch: p.branch, before, base: p.base_branch }));
+    const count = (from = before) => num(d.newCommits({ worktree: p.worktree, branch: p.branch, before: from, base: p.base_branch }));
     const needsCommit = require('./taskFields.js').deliveryOf({ class: p.class, delivery: p.delivery }) !== 'report';
     const clean = !startError && !runnerError && !ended && code === 0 && seen.success;
     commits = startError ? null : count();
@@ -656,6 +658,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
       log('work_committed', { files }); // null: git did not do it, and the run ends without a commit
       if (files) commits = count();
     }
+    ahead = startError ? null : count(p.base_branch); // from the base, not from this attempt's start tip
     if (clean) publishReport(p.report_file, reportBefore, seen.text);
     status = reportStatus(p.report_file, reportBefore);
     if (!runnerError) outcome = verdict({ ended, startError, code, success: seen.success, failure: seen.failure, reportStatus: status, needsCommit, commits });
@@ -688,6 +691,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     branch: p.branch,
     head: startError ? before : d.tipOf(p.worktree, p.branch),
     commits,
+    ahead,
     report_file: p.report_file,
     report_status: status,
     events_file: files.events,
@@ -774,22 +778,27 @@ function readFinish(file, taskId, attemptId) {
   if (!fits) return { done: false, outcome: 'unreadable', code: null, commits: null, at: stampOf(file) };
   return {
     done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at),
-    wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
+    ahead: num(r.ahead), wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
   };
 }
 
 /**
  * Did this run leave a report the pulse has a RECEIVE line for? The pulse's own rule (logic/resume.js deliverySignal: the
  * FIRST line is RESULT status=DONE or PARTIAL), so a run never gets neither line. `wrote`: the finish file says the report
- * is this run's; otherwise it must be written since the launch.
+ * is this run's; otherwise it must be written since the launch. `asks`: it has owner questions, as receive reads them.
+ * @returns {{ reported: boolean, asks: boolean }}
  */
 function leftReport(l, wrote = false) {
+  const none = { reported: false, asks: false };
   try {
     const at = Date.parse(l.at ?? '');
-    if (!wrote && Number.isFinite(at) && fs.statSync(l.report_file).mtimeMs < at) return false;
-    return require('./logic/resume.js').deliverySignal(fs.readFileSync(l.report_file, 'utf8')) !== null;
+    if (!wrote && Number.isFinite(at) && fs.statSync(l.report_file).mtimeMs < at) return none;
+    const text = fs.readFileSync(l.report_file, 'utf8');
+    if (require('./logic/resume.js').deliverySignal(text) === null) return none;
+    const R = require('./logic/results.js');
+    return { reported: true, asks: R.trackQuestion({ result: R.parseResult(text) }) !== null };
   } catch {
-    return false; // error-ignored: no report that can be read is no delivery
+    return none; // error-ignored: no report that can be read is no delivery
   }
 }
 
@@ -801,8 +810,8 @@ function leftReport(l, wrote = false) {
  * @param {{ tasks?: object[] }} queue
  * @param {{ now?: number, isAlive?: Function, sleeps?: () => object[] }} [o] sleeps: the proven stretches (sleepGap.js)
  * @returns {{ id: string, attempt: string, state: 'live'|'finished'|'dead', done: boolean, outcome: string|null,
- *   fresh?: boolean, reported?: boolean, readsOnly?: boolean }[]} fresh: a live run with a fresh beat; reported: an ended one
- *   left a report that is a delivery (leftReport); readsOnly: the task hands in a report only
+ *   fresh?: boolean, reported?: boolean, asks?: boolean, readsOnly?: boolean }[]} fresh: a live run with a fresh beat; reported:
+ *   an ended one left a report that is a delivery, asks: with owner questions (leftReport); readsOnly: the task hands in a report only
  */
 function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive, sleeps = require('./sleepGap.js').provenSleeps } = {}) {
   const out = [];
@@ -823,14 +832,14 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
         if (fresh && alive()) out.push({ ...run, state: 'live', fresh, done: false, outcome: null });
         else {
           const end = readFinish(files.finish, t.id, x.id);
-          out.push({ ...run, state: 'finished', ...end, reported: leftReport(l, end.wrote), readsOnly: readsOnly(t) });
+          out.push({ ...run, state: 'finished', ...end, ...leftReport(l, end.wrote), readsOnly: readsOnly(t) });
         }
         continue;
       }
       const slept = () => at < now && now - at - require('./sleepGap.js').overlapMs(sleeps(), at, now) <= BEAT_STALE_MS;
       if (fresh || alive()) out.push({ ...run, state: 'live', fresh, done: false, outcome: null });
       else if (slept()) out.push({ ...run, state: 'live', fresh: true, done: false, outcome: null });
-      else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at), reported: leftReport(l), readsOnly: readsOnly(t) });
+      else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, ahead: null, at: str(l.at), ...leftReport(l), readsOnly: readsOnly(t) });
     }
   return out;
 }
@@ -847,9 +856,11 @@ function endText(r) {
 
 /**
  * Is what this ended run left for receive? Only a report the pulse has its RECEIVE line for, and then not a code task's
- * failed run without a commit: receive has nothing to take there. A report-only task's delivery is the report itself.
+ * failed run whose branch has no commit ahead of the base: receive has nothing to take there. The branch counts, not this
+ * attempt: a resumed builder can find its work committed already. A report-only task's delivery is the report itself, and
+ * receive puts a report's owner questions to the owner, also without a commit. An unknown count goes to receive too.
  */
-const forReceive = (r) => r.reported && (r.done || r.outcome === 'partial' || r.readsOnly || r.commits !== 0);
+const forReceive = (r) => r.reported && (r.done || r.outcome === 'partial' || r.readsOnly || r.asks || r.ahead !== 0);
 
 /** Why this run (of builderRuns) is gone, or null: it lives, or what it left is for receive. */
 function goneReason(r) {

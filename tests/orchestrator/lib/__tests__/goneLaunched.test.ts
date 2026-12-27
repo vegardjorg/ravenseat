@@ -130,7 +130,7 @@ describe('goneAttempts: a builder of clientRunner', () => {
     const files = CR.runFiles(report_file, 'a1');
     fs.writeFileSync(files.beat, JSON.stringify({ pid: 4242, beatAt: new Date(NOW - beatSec * 1000).toISOString() }));
     if (finish)
-      fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'T', attempt_id: 'a1', done: finish.outcome === 'done', exit_code: 1, commits: 0, finished_at: RECENT, ...finish }));
+      fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'T', attempt_id: 'a1', done: finish.outcome === 'done', exit_code: 1, commits: 0, ahead: finish.commits ?? 0, finished_at: RECENT, ...finish }));
     if (report !== null) fs.writeFileSync(report_file, report);
     return { t: task({ at: new Date(NOW - 150_000).toISOString(), pid: 4242, mode: 'local', heartbeat_file: files.beat, report_file }), files };
   }
@@ -194,6 +194,15 @@ describe('goneAttempts: a builder of clientRunner', () => {
     const finish = { outcome: 'crashed', report_status: 'DONE', commits: 0 };
     expect(judge({ ...builder({ beatSec: 5, finish, report: DONE }).t, ...extra })).toHaveLength(count);
     expect(judge({ ...builder({ beatSec: 5, finish }).t, ...extra })).toHaveLength(1); // no report: gone, whatever it hands in
+  });
+
+  // reviewer-challenger#2:M1: GONE says resume, which would make a report receive can take too old.
+  it.each<[string, Row, string]>([
+    ['work an earlier attempt committed', { outcome: 'no-commit', report_status: 'DONE', commits: 0, ahead: 2 }, DONE],
+    ['an owner question and no commit', { outcome: 'no-commit', report_status: 'DONE', commits: 0 }, DONE.replace('\n', ' ownerQuestions=1\n')],
+    ['a crash after a PARTIAL report with an owner question', { outcome: 'crashed', report_status: 'PARTIAL', commits: 0 }, 'RESULT status=PARTIAL ownerQuestions=2\n'],
+  ])('a run without a commit of its own is for receive: %s', (_what, finish, report) => {
+    expect(judge(builder({ beatSec: 5, finish, report }).t)).toEqual([]);
   });
 
   // reviewer#1:M1: a machine that slept beat nothing, so a builder whose pid cannot be seen is not dead for it.
