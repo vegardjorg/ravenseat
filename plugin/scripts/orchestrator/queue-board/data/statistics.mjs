@@ -903,6 +903,39 @@ export function statisticsData(ctx) {
     }
   }
 
+  // CODEX-COMPACT-1: the quota of a leading client without a status line (Codex, Antigravity), from lib/clientQuota.js. Its
+  // reader is async and can take 15 seconds (Antigravity), so it is asked beside the builds, at most once per
+  // RL.WRITE_INTERVAL_MS, and its answer is an input of the next build (statKey). `value` has the shape of the saved status line.
+  let clientReading = { host: null, at: 0, value: null, pending: null };
+  const WINDOW_KEYS = { 300: 'five_hour', 10_080: 'seven_day' };
+  /** quotaOf's answer as the status line's reading, or null when it has neither window. */
+  function asObserved(q) {
+    const windows = (q?.windows ?? []).filter((w) => WINDOW_KEYS[w.minutes]);
+    if (!windows.length || !Number.isFinite(q.measured)) return null;
+    return {
+      time: new Date(q.measured).toISOString(),
+      ...Object.fromEntries(windows.map((w) => [WINDOW_KEYS[w.minutes], { used_percentage: w.used, resets_at: w.resetsAt === null ? null : w.resetsAt / 1000 }])),
+    };
+  }
+  /** Asks the leading client's reader when it is due; never waits for it. */
+  function askClientQuota() {
+    const folder = path.dirname(RATE_FILE);
+    const client = require('../../lib/hostSession.js').hostClient({ folder });
+    const host = client?.quota && !RL.windowsReader(client) ? client.id : null;
+    const same = clientReading.host === host;
+    if (same && (!host || clientReading.pending || Date.now() - clientReading.at < RL.WRITE_INTERVAL_MS)) return;
+    const mine = { host, at: Date.now(), value: same ? clientReading.value : null, pending: null };
+    clientReading = mine;
+    if (!host) return;
+    const quotaOf = ctx.QUOTA_OF ?? require('../../lib/clientQuota.js').quotaOf;
+    mine.pending = (async () => asObserved(await quotaOf(host, { folder })))()
+      .catch(() => null) // error-ignored: no reading, so the tile keeps its text for that
+      .then((value) => Object.assign(mine, { value, pending: null }));
+  }
+  /** The reading for the quota tile: the status line's when the leading client wrote it, else that client's own. */
+  const observedNow = () =>
+    RL.forHost(jsonOrNull(RATE_FILE), { folder: path.dirname(RATE_FILE) }) ?? (ctx.clientReadingNow ? ctx.clientReadingNow() : clientReading.value);
+
   /**
    * The transcripts folder of the main tree, from the host's adapter (HN-3a, form H: lib/eventStatistics.js
    * hostTranscripts; QUEUE_TRANSCRIPTS overrides), as cli/events.mjs. A host without transcripts gives '' (no folder).
@@ -969,7 +1002,7 @@ export function statisticsData(ctx) {
         loadRows: (log.events ?? []).filter((r) => r?.event === 'load'),
         fileRows: log.files ?? [],
         findings,
-        observed: RL.forHost(jsonOrNull(RATE_FILE), { folder: path.dirname(RATE_FILE) }),
+        observed: observedNow(),
         cap: cap.cap,
         statistics: stat,
         windowDays,
@@ -1082,7 +1115,7 @@ export function statisticsData(ctx) {
     const extra = [ctx.PLAN_FILE, RATE_FILE, FINDINGS_FILE, CONFIG_FILE, autoLog, ...COMPACT_FILES.map((f) => f[1])].map(mtimeOf).join('|');
     // STATS-INSTANT-2: the time log by its signature (what timeLogRows keys on), never a parse of it: the key is taken
     // on the server's thread on every ask, and the rows are read where the build runs (the worker).
-    return `${TA.signature(ctx.TIME_LOG)}|${contentStamp(ctx.FILE)}|${QARCH.cacheStamp(ctx.FOLDER)}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|w${win}`;
+    return `${TA.signature(ctx.TIME_LOG)}|${contentStamp(ctx.FILE)}|${QARCH.cacheStamp(ctx.FOLDER)}|${extra}|${findingArchives()}|${TA.signature(CA.archiveFile(ctx.FOLDER))}|${TK.dayFor(new Date().toISOString())}|${JSON.stringify(clientReading.value)}|w${win}`;
   }
 
   /**
@@ -1160,6 +1193,7 @@ export function statisticsData(ctx) {
   /** The whole statistics of one window, built now when the inputs changed (Settings, the state's budget, the old route). */
   function statistics(windowDays = S.WINDOW_DAYS) {
     const win = S.windowOf(windowDays);
+    askClientQuota();
     const key = statKey(win);
     const cached = statCache.get(win);
     if (cached?.key === key) return cached;
@@ -1242,6 +1276,8 @@ export function statisticsData(ctx) {
             job.wake = r;
             setTimeout(r, wait).unref?.();
           });
+        // A reader that answers at once (Codex: its own files) is in this build; a slow one gives the next build its answer.
+        if (clientReading.pending) await Promise.race([clientReading.pending, new Promise((r) => setImmediate(r))]);
         if (gen !== statGen) throw dropped;
         const key = statKey(win);
         const seq = ++keySeq;
@@ -1370,6 +1406,7 @@ export function statisticsData(ctx) {
       PLAN_FILE: ctx.PLAN_FILE,
       SOURCE_ROOT: ctx.SOURCE_ROOT,
       TIME_LOG: ctx.TIME_LOG,
+      clientReading: clientReading.value,
       git,
       reverted: git ? null : [...(ctx.revertedNow?.() ?? [])],
     };
@@ -1431,6 +1468,7 @@ export function statisticsData(ctx) {
   function statisticsPart(windowDays = S.WINDOW_DAYS, part = 'summary') {
     if (!STAT_PARTS.includes(part)) throw new Error(`no statistics part "${part}"`);
     const win = S.windowOf(windowDays);
+    askClientQuota();
     const key = statKey(win);
     const have = partStore.get(win)?.[part];
     if (have?.key === key) return { version: have.version, data: have.data, updating: false };
@@ -1761,6 +1799,7 @@ export function statisticsData(ctx) {
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
     resetStatistics() {
       usageCache = { key: null, list: [] };
+      clientReading = { host: null, at: 0, value: null, pending: null };
       logCache = { key: null, rows: [], events: [], error: null };
       statCache = new Map();
       // STATS-INSTANT-1: the parts too; a background build still running publishes into its own (dropped) job.
@@ -1794,6 +1833,7 @@ if (!isMainThread && workerData?.ravenseatStatisticsWorker && parentPort) {
   const G = require('../../lib/queueGit.js');
   let builder = { key: null, sd: null };
   let reverted = new Set();
+  let clientReading = null;
   let gitRead = { key: null, time: 0, commits: new Set() };
   /** The reverted commits on the base: read here at most once a minute (as tracks.mjs revertedNow), or as passed. */
   const revertedOf = (input) => {
@@ -1811,6 +1851,7 @@ if (!isMainThread && workerData?.ravenseatStatisticsWorker && parentPort) {
         return;
       }
       reverted = revertedOf(input);
+      clientReading = input.clientReading ?? null;
       const key = JSON.stringify([input.ROOT, input.REAL_FOLDER, input.MAIN_TREE, input.FOLDER, input.FILE, input.PLAN_FILE, input.SOURCE_ROOT, input.TIME_LOG]);
       if (builder.key !== key)
         builder = {
@@ -1827,6 +1868,7 @@ if (!isMainThread && workerData?.ravenseatStatisticsWorker && parentPort) {
             demoOn: false,
             STAT_WORKER: false,
             revertedNow: () => reverted,
+            clientReadingNow: () => clientReading,
           }),
         };
       const data = builder.sd.buildWindow(m.win, (done, partial) => parentPort.postMessage({ id: m.id, type: 'part', done, data: partial }));

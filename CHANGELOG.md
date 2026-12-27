@@ -113,6 +113,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Groundwork for running tasks on another machine (not usable yet): returned work can only move the task's own branch, only when it is built on the commit that was sent, and only after git has checked every object.
 - `ravenseat machines add <name> <user@host>` sets up another Mac or Linux machine for your tasks: you approve its fingerprint, and a small test task proves that it works (plugin `machines`, not tried on a real machine yet)
 - A task you send to another machine runs there and brings its commits and report home by itself: the queue shows it as alive while the connection is down, `ravenseat machines status` shows the last contact, `stop` ends it there, and `sync` goes on with the same run after a restart here. Files that were not committed stay on the other machine, and the report says so, until `ravenseat machines sync <task> --discard` throws them away.
+- A Codex session that leads the queue is told to run `ravenseat takeover` after a compaction, the Codex setup asks you to approve three hooks instead of nine (run it again with `--apply` to drop the other six), and the board's quota tile shows the quota of Codex or Antigravity when that client leads.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

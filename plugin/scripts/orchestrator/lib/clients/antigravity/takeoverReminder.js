@@ -27,6 +27,7 @@ const READ_MAX = 16 * 1024 * 1024;
 /** A quote inside a row's text is escaped there, so text that names the type does not match. */
 const COMPACTED = /"type"\s*:\s*"CHECKPOINT"/;
 
+/** `compaction` is also what a Codex session gets, on its SessionStart hook (../codex/policyCodex.js): name no client in it. */
 const TEXT = Object.freeze({
   session:
     'Ravenseat: this project runs a work queue. If this conversation is its orchestrator, run `ravenseat takeover` before ' +

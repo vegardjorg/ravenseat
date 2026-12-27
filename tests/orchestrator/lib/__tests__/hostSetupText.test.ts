@@ -55,7 +55,7 @@ describe('--apply says what it did', () => {
     const first = setup('codex', ['--apply']);
     expect(first.code, first.text).toBe(0);
     expect(first.text).not.toMatch(PLAN_WORDS);
-    expect(first.text).toMatch(/hooks\.json: added 9 hook entries \(a new file\)/);
+    expect(first.text).toMatch(/hooks\.json: added 3 hook entries \(a new file\)/);
     expect(first.text).toMatch(/ravenseat\.rules: wrote the command rules/);
     expect(first.text).toMatch(/AGENTS\.md: wrote the queue instructions/);
     expect(first.text).toMatch(/^Wrote the project files: .*queue\.config\.json/m);
@@ -65,12 +65,12 @@ describe('--apply says what it did', () => {
     const again = setup('codex', ['--apply']);
     expect(again.code, again.text).toBe(0);
     expect(again.text).not.toMatch(PLAN_WORDS);
-    expect(again.text).toMatch(/hooks\.json: added 9 hook entries \(your own entries stay; the old file is backed up\)/);
+    expect(again.text).toMatch(/hooks\.json: added 3 hook entries \(your own entries stay; the old file is backed up\)/);
   });
 
   it('codex: without --apply the same lines are a plan', () => {
     const r = setup('codex', []);
-    expect(r.text).toMatch(/\[DRY\] \S*.*hooks\.json: would add 9 hook entries \(a new file\)/);
+    expect(r.text).toMatch(/\[DRY\] \S*.*hooks\.json: would add 3 hook entries \(a new file\)/);
     expect(r.text).toMatch(/\[DRY\] .*ravenseat\.rules: would write the command rules/);
     expect(r.text).toContain('Nothing written. Add --apply');
   });
