@@ -17,6 +17,7 @@ const { createHost } = require('../../../../plugin/scripts/orchestrator/lib/clie
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/bridge.cjs');
 const { HOOK_TIMEOUT_SEC } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/setupPlan.js');
 const { BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
+const { TEXT } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/takeoverReminder.js');
 const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -893,6 +894,39 @@ describe('a run in a worktree of the queue', () => {
     const raw = { hook_event_name: 'PreToolUse', session_id: 's', cwd, tool_name: 'Bash', tool_input: { command: 'ls' } };
     expect((await hostWith().resolveContext(raw)).role).toBe('track');
     expect((await hostWith().resolveContext({ ...raw, cwd: root })).role).toBe('orchestrator');
+  });
+});
+
+describe('CODEX-COMPACT-1: after a compaction the leading session is told to run takeover', () => {
+  /** One SessionStart through the bridge, as Codex runs it; `more` replaces or adds fields of the payload. */
+  const start = async (more: Row = {}, host = hostWith()) => {
+    const raw = { hook_event_name: 'SessionStart', session_id: 'thread-top', cwd: root, source: 'compact', ...more };
+    let output = '';
+    const code = await bridge.run({ input: Readable.from([JSON.stringify(raw)]), output: { write: (s: string) => (output += s) }, error: { write: () => undefined }, policyModule: host });
+    expect(code, JSON.stringify(more)).toBe(0);
+    return JSON.parse(output);
+  };
+  const reminder = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TEXT.compaction } };
+
+  it('the leading session gets the text Antigravity gives, after every compaction', async () => {
+    expect(TEXT.compaction).toMatch(/ravenseat takeover/);
+    expect(TEXT.compaction).not.toMatch(/Antigravity/);
+    for (let i = 0; i < 2; i++) expect(await start()).toEqual(reminder);
+  });
+
+  it('a builder, a reviewer, an agent the session started and another project get nothing', async () => {
+    const worktree = path.join(root, '.claude', 'worktrees', 'queue-A-1');
+    fs.mkdirSync(worktree, { recursive: true });
+    expect(await start({ cwd: worktree })).toEqual({});
+    for (const mark of [{ RAVENSEAT_TASK_ID: 'A-1' }, { RAVENSEAT_HELPER_RUN: '1' }]) expect(await start({}, hostWith({}, { env: { CODEX_HOME: codexHome(), ...mark } })), JSON.stringify(mark)).toEqual({});
+    expect(await start({ agent_id: 'thread-sub', agent_type: 'worker' })).toEqual({});
+    expect(await start({ cwd: path.dirname(root) })).toEqual({});
+  });
+
+  it('another source, none, or one that is no text passes quietly, and so does a lookup that fails', async () => {
+    for (const source of ['startup', 'resume', 'clear', undefined, null, 5, ['compact']]) expect(await start({ source }), String(source)).toEqual({});
+    const fail = () => { throw new Error('unreadable'); };
+    expect(await start({}, hostWith({}, { enter: fail }))).toEqual({});
   });
 });
 
