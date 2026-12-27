@@ -5,6 +5,7 @@
 //   readTail(file)          the end of the file as Claude Code's transcript rows, so approval/transcript.js reads the owner's line
 //                           with its own rules; null when the file is no session of a person (codex exec, a subagent)
 //   isSession(file)         is it a Codex session file at all?
+//   isAgent(env, cwd)       is this command a builder's or a reviewer's? git's own pre-push asks it (lib/hostPush.cjs)
 //   ownFile({ env, home })  the file of the session this command runs in, or null
 //   ranHere(file, args, at) did that session itself ask for this command, at or after the time `at`?
 //
@@ -26,7 +27,7 @@
 // prompt given on the command line (`codex "<text>"`), also by a program, counts like typed text. Not measured: which mark a
 // message has that `codex queue` sends while a turn runs. Not tried in a real run: that the thread id reaches a command, and that
 // the call is in the file before the command starts; either of them wrong means no line, so the board stays.
-// Used by: approval/transcript.js, approval/hostOwner.js, ../antigravity/session.js. Tested in: tests/orchestrator/lib/__tests__/codexSession.test.ts.
+// Used by: approval/transcript.js, approval/hostOwner.js, lib/hostPush.cjs, ../antigravity/session.js. Tested in: tests/orchestrator/lib/__tests__/codexSession.test.ts.
 // =============================================================
 'use strict';
 
@@ -125,6 +126,17 @@ function readTail(file) {
   return { text, fromStart: true, size: text.length }; // no older part to look for scheduled prompts in: a turn says what started it
 }
 
+/**
+ * Is this a run Ravenseat started, or a command in a linked worktree (a builder's)? The one rule for every client's reader. A
+ * folder where no git repo is found is no linked worktree, so there the marks in the environment alone count.
+ */
+function isAgent(env, cwd) {
+  if (env.RAVENSEAT_TASK_ID || require('../../ownerWait.js').isHelperRun(env)) return true;
+  const { gitTree, samePath } = require('../../projectRoot.js');
+  const tree = gitTree(cwd);
+  return tree !== null && !samePath(tree.top, tree.main);
+}
+
 /** The session file of the thread this command runs in, or null. Two files with one id: not known which, so none. */
 function ownFile({ env = process.env, home = os.userInfo().homedir } = {}) {
   const id = String(env.CODEX_THREAD_ID ?? '');
@@ -154,5 +166,5 @@ function ranHere(file, args, at) {
   });
 }
 
-// ID, UNKNOWN, rowsOf and plain: for ../antigravity/session.js, which reads its own rows by the same rules.
-module.exports = { WAKE_TEXT, isSession, readTail, ownFile, ranHere, ID: THREAD_ID, UNKNOWN, rowsOf, plain };
+// ID, UNKNOWN, rowsOf and plain: for ../antigravity/session.js, which reads its own rows by the same rules. It uses isAgent too.
+module.exports = { WAKE_TEXT, isSession, isAgent, readTail, ownFile, ranHere, ID: THREAD_ID, UNKNOWN, rowsOf, plain };

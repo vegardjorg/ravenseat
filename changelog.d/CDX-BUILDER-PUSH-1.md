@@ -1,0 +1,1 @@
+Hardened: with Codex as the host, a push from a builder, a reviewer or a linked worktree never goes out on your word in the chat or because the chat cannot be read; your own session in the main folder pushes as before.

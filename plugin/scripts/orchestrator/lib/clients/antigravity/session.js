@@ -44,7 +44,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ID, UNKNOWN, rowsOf, plain } = require('../codex/session.js');
+const { ID, UNKNOWN, rowsOf, plain, isAgent: isQueueRun } = require('../codex/session.js');
 
 /** The app folders under .gemini: the desktop app and the terminal. */
 const APPS = Object.freeze(['antigravity', 'antigravity-cli']);
@@ -146,13 +146,10 @@ function readTail(file) {
   return { text, fromStart: true, size: text.length }; // no older part to look for scheduled prompts in
 }
 
-/** Is this a run Ravenseat started, a subagent, or a command in a linked worktree (a builder's)? One that cannot be told is. */
+/** Is this a subagent (a root conversation that is not its own), or an agent by the rule every client has (../codex/session.js isAgent)? */
 function isAgent(env, cwd) {
   const root = env.ANTIGRAVITY_ROOT_CONVERSATION_ID;
-  if (env.RAVENSEAT_TASK_ID || require('../../ownerWait.js').isHelperRun(env) || (root && root !== env.ANTIGRAVITY_CONVERSATION_ID)) return true;
-  const { gitTree, samePath } = require('../../projectRoot.js');
-  const tree = gitTree(cwd);
-  return tree !== null && !(tree.main && samePath(tree.top, tree.main));
+  return Boolean(root && root !== env.ANTIGRAVITY_CONVERSATION_ID) || isQueueRun(env, cwd);
 }
 
 /** The transcript of the conversation this command runs in, or null. One id in both folders: not known which, so none. */
