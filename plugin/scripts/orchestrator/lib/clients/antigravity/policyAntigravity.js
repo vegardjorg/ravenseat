@@ -87,7 +87,9 @@ const CONFIG_UNREAD = Object.freeze({
 });
 /** Added to a held ask: the way on it names for Claude Code (--owner-said after a yes in chat) does not open the step here. */
 const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
-/** The same where the chat is read (ownerChat). */
+/** The held rules a yes can open where the chat is read (ownerChat, with approvals.ask off): the queue's owner calls (approval/calls.js overrideOf). */
+const CHAT_RULES = new Set(['override-by-owner', 'override-flag', 'override-weaken', 'override-owner-command']);
+/** The words added to those. */
 const OWNER_CHAT = "The owner's own yes in this chat opens it, for one step alone on its line: ask with the step's id and command word, wait for the answer, then run the call again. For a yes in another language or in other words, add --reading \"<ID>: <choice> because '<the owner's words>'\". When it is still held after that, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
 /** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
 const KEY_DENY = Object.freeze({ kind: 'deny', reason: `push-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
@@ -737,7 +739,8 @@ function createHost({
       const rule = answer.rule ?? (asks ? 'control-file' : 'role');
       const { decision, reason } = require('../../noDialog.js').held(asks ? 'ask' : 'deny', answer.reason, { cfg: {}, env: {}, rule }); // no dialog, see the header
       record({ guard: answer.guard ?? CLIENT, rule, decision, input: payloadOf(input, context, input.tool) });
-      return { kind: 'deny', reason: asks ? `${reason} ${ownerChat && rule !== 'control-file' ? OWNER_CHAT : OWNER_ONLY}` : reason };
+      const byChat = ownerChat && CHAT_RULES.has(rule) && (shellContext.k ?? reads.config()).approvals?.ask !== true;
+      return { kind: 'deny', reason: asks ? `${reason} ${byChat ? OWNER_CHAT : OWNER_ONLY}` : reason };
     },
   };
 }

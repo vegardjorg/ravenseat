@@ -185,12 +185,12 @@ describe("SELF-ACCESS-1: the owner's yes in the Codex chat, read by the command 
   const SCRIPTS = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
   const YES = [asks('May I approve A-1?'), ...says('yes')];
   const text = `approve A-1 --by owner`;
-  type Opts = { session?: (object | string)[]; argv?: string[]; list?: Row[]; env?: object; source?: unknown };
-  const run = (command: string, { session, argv, list = CODEX, env = { CODEX_THREAD_ID: THREAD }, source }: Opts = {}): string | null => {
+  type Opts = { session?: (object | string)[]; argv?: string[]; list?: Row[]; env?: object; source?: unknown; config?: object };
+  const run = (command: string, { session, argv, list = CODEX, env = { CODEX_THREAD_ID: THREAD }, source, config = {} }: Opts = {}): string | null => {
     fs.rmSync(HOME, { recursive: true, force: true });
     if (session) writeSession(HOME, session as Parameters<typeof writeSession>[1], { source });
     const c = line(command);
-    return HO.check({ ...c, config: {} }, { list: () => list, host: 'codex', board: () => null, pid: 100, folder: FOLDER, env, home: HOME, argv: argv ?? command.split(' ') });
+    return HO.check({ ...c, config }, { list: () => list, host: 'codex', board: () => null, pid: 100, folder: FOLDER, env, home: HOME, argv: argv ?? command.split(' ') });
   };
   const ran = runs(`ravenseat ${text}`);
 
@@ -198,6 +198,14 @@ describe("SELF-ACCESS-1: the owner's yes in the Codex chat, read by the command 
     expect(run(text, { session: [...YES, ran] })).toBeNull();
     const said = [...text.split(' '), '--owner-said', 'yes'];
     expect(run(text, { argv: said, session: [...YES, runs(`ravenseat ${text} --owner-said "yes"`)] })).toBeNull();
+  });
+
+  it('opens nothing with approvals.ask on, and the refusal then names no chat', () => {
+    const session = [...YES, ran];
+    expect(run(text, { session, config: { approvals: { ask: false } } })).toBeNull();
+    const held = run(text, { session, config: { approvals: { ask: true } } });
+    expect(held).toMatch(/runs under "codex"/);
+    expect(held).not.toMatch(/Codex chat/);
   });
 
   it('opens a step with no task id when the question has its words, and a merge override with the quoted yes', () => {
@@ -242,6 +250,15 @@ describe("SELF-ACCESS-1: the owner's yes in the Codex chat, read by the command 
     const step = (command: string, cmd: string) => run(command, { list: under(cmd) });
     expect(step('resolve Q-1 --by owner', `${node} "${queue}" decide --seen Q-1 --by owner`)).toBeNull();
     expect(step('merge-track queue/A-1 --allow-guard', `${node} ${queue} merge A-1 --allow-guard`)).toBeNull();
+    // As plugin/bin/ravenseat.cmd and plugin/bin/ravenseat (sh) start it.
+    const bin = path.resolve(SCRIPTS, '../../bin');
+    for (const shim of [`node  "${bin}${path.sep}..${path.sep}scripts${path.sep}orchestrator${path.sep}ravenseat.mjs"`, `node ${bin.replace(/\\/g, '/')}/../scripts/orchestrator/ravenseat.mjs`]) {
+      expect(step('resolve Q-1 --by owner', `${shim} decide --seen Q-1 --by owner`), shim).toBeNull();
+      expect(step('resolve Q-1 --by owner', `${shim} show`), shim).toMatch(/runs under "codex"/);
+    }
+    // A shell with that text in its own line is no decide.
+    for (const cmd of [`bash -c "/usr/bin/node ${queue} decide --seen Q-1 --by owner"`, `bash x.sh /usr/bin/node ${queue} decide --seen Q-1 --by owner`])
+      expect(run('resolve Q-1 --by owner', { list: chain(['bash.exe', cmd], 'codex.exe') }), cmd).toMatch(/runs under "codex"/);
     for (const [command, cmd] of [
       ['resolve Q-1 --by owner', `${node} "${queue}" show`],
       ['resolve Q-1 --by owner', `${node} "${queue}" decide`],

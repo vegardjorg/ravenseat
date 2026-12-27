@@ -19,9 +19,19 @@ export const says = (text: string, { at = Date.now() - 5000, trigger = 'composer
 };
 /** The session's own text. */
 export const asks = (text: string, at = Date.now() - 9000): Row => row(at, 'response_item', { type: 'message', role: 'assistant', id: `msg-${(count += 1)}`, content: [{ type: 'output_text', text }] });
-/** The session's tool call that runs a command, as Codex writes it: a program text with the line in it. */
-export const runs = (command: string, at = Date.now() - 1000): Row =>
-  row(at, 'response_item', { type: 'custom_tool_call', name: 'exec', call_id: `call-${(count += 1)}`, input: `const r = await tools.exec_command(${JSON.stringify({ cmd: command })});\ntext(r.output);` });
+/**
+ * The session's tool call that runs a command. custom_tool_call, a program text with the line in it, is what the desktop sessions
+ * of 0.179 have; the two others are the forms of the API Codex speaks, not seen for a command in a file here.
+ */
+const CALLS = {
+  custom_tool_call: (cmd: string): Row => ({ name: 'exec', input: `const r = await tools.exec_command(${JSON.stringify({ cmd })});\ntext(r.output);` }),
+  function_call: (command: string): Row => ({ name: 'shell', arguments: JSON.stringify({ command, workdir: '/x' }) }),
+  local_shell_call: (command: string): Row => ({ action: { type: 'exec', command: ['bash', '-lc', command] } }),
+};
+export const runs = (command: string, at = Date.now() - 1000, type: keyof typeof CALLS = 'custom_tool_call'): Row =>
+  row(at, 'response_item', { type, call_id: `call-${(count += 1)}`, ...CALLS[type](command) });
+/** A row longer than what is read of a file's end (session.js TAIL). */
+export const padding = (at = Date.now() - 7000): Row => row(at, 'event_msg', { type: 'x', text: 'x'.repeat(8 * 1024 * 1024) });
 export const compacted = (at = Date.now() - 3000): Row => row(at, 'compacted', { message: '' });
 
 /** Writes the session of one thread under `home` and gives its file. */

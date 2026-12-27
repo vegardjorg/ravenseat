@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { asks, compacted, runs, says, THREAD, writeSession, type Row } from './codexSessionRows';
+import { asks, compacted, padding, runs, says, THREAD, writeSession, type Row } from './codexSessionRows';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/session.js');
@@ -57,6 +57,12 @@ describe('the owner line of a Codex session', () => {
     const after = answer([asks(QUESTION), compacted(), ...says('yes')]);
     expect([after.text, after.asked]).toEqual(['yes', undefined]);
   });
+
+  it('is read at the end of a long file; with the start of its turn before the part read, nobody knows who sent it', () => {
+    const [start, text] = says('yes');
+    expect(answer([padding(), asks(QUESTION), start, text])).toMatchObject({ text: 'yes', asked: QUESTION });
+    expect(answer([asks(QUESTION), start, padding(), text])).toBeNull();
+  });
 });
 
 describe('the session a command runs in', () => {
@@ -82,5 +88,14 @@ describe('the session a command runs in', () => {
     for (const none of [NaN, undefined]) expect(CS.ranHere(file, args, none)).toBe(false);
     expect(CS.ranHere(file, [], at)).toBe(false);
     expect(CS.ranHere(writeSession(HOME, [asks('ravenseat approve A-1', at + 1000)]), ['approve', 'A-1'], at)).toBe(false);
+  });
+
+  it('knows the command in each form of a tool call, with the quotes that form escapes', () => {
+    const at = Date.now() - 5000;
+    for (const type of ['custom_tool_call', 'function_call', 'local_shell_call'] as const) {
+      const file = writeSession(HOME, [runs('ravenseat approve A-1 --note "it\'s fine"', at + 1000, type)]);
+      expect(CS.ranHere(file, ['approve', 'A-1', '--note', "it's fine"], at), type).toBe(true);
+      expect(CS.ranHere(file, ['approve', 'A-2'], at), type).toBe(false);
+    }
   });
 });

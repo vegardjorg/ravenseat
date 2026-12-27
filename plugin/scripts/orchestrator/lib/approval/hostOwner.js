@@ -49,6 +49,7 @@
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const HP = require('../hostProcess.js');
 const { callAt, overrideOf, pluginPowerOf } = require('./calls.js');
@@ -231,7 +232,8 @@ function whyNow({ folder, cwd, list = HP.readProcesses, host = null, last = null
  */
 function saidYes(command, { transcript, folder, config = {}, use = false, tool }) {
   const AA = require('../approvalAsk.js');
-  const chat = AA.ownerAnswerOptions(transcript, () => folder);
+  if (AA.setupOf(config).ask) return false; // approvals.ask on: a yes in the chat does not count, and there is no dialog here
+  const chat =AA.ownerAnswerOptions(transcript, () => folder);
   let named = false;
   const spend = (real) => (...args) => {
     named = true;
@@ -250,7 +252,7 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool }
   const found = AA.overrideFinding(command, { ...rules, tool, ...chat, ownerSpend, ...(use ? {} : { ownerRecord: () => false, onChatApply: null }) });
   AA.takeOwnerLineNotes(); // they are Claude Code's words about a call that ran with no yes
   if ((found && found.decision !== 'allow') || !readingFits(chat.ownerLine(), command)) return false;
-  return named ||AA.overrideFinding(command, { ...rules, tool })?.rule === 'plugin-power' || yesToAll(chat.ownerLine(), command);
+  return named || AA.overrideFinding(command, { ...rules, tool })?.rule === 'plugin-power' || yesToAll(chat.ownerLine(), command);
 }
 
 /** The queue call of a line that is one command, or null. */
@@ -285,17 +287,27 @@ function yesToAll(line, command) {
   return yesCovers(line, { ...call, args }, { trusted: true });
 }
 
+/** The program name of a node or bun process; a newer node names its main thread, which ps then prints. */
+const RUNTIME_NAME = /(?:^|[\\/])(?:node|nodejs|bun)(?:\.exe)?$|MainThread$/i;
+/** `node <whole path>/queue.mjs <words>` with its quotes taken out: no flag and no other script before it. */
+const STEP_LINE = /^(?:(?:(?!\s-).)*[\\/])?(?:node|nodejs|bun)(?:\.exe)?\s+((?:[a-z]:)?[\\/](?:(?!\s-|\.[cm]?js\s).)*[\\/](queue|ravenseat)\.mjs)\s+(.+)$/i;
+
 /** Is the program right above this command a `decide` or a `merge` of this install, which was let through itself and runs this step? */
 function stepOf(call, list, pid = process.ppid) {
   const [parent] = Array.isArray(list) ? HP.chainAbove(list, pid) : [];
-  const line = String(parent?.cmd ?? '').replace(/"/g, '');
-  for (const script of ['queue.mjs', 'ravenseat.mjs'].map((name) => path.join(__dirname, '..', '..', name))) {
-    const at = line.toLowerCase().indexOf(`${script.toLowerCase()} `);
-    if (at < 0 || !/(?:^|[\\/])(?:node|bun)(?:\.exe)?$/i.test(line.slice(0, at).trim())) continue;
-    const [name, ...args] = line.slice(at + script.length).trim().split(/\s+/);
-    return (call.name === 'merge-track' ? name === 'merge' : name === 'decide') && ownerCallOf({ name, args }) !== null;
+  // The program itself, not only its line: a shell's line can hold the text of such a call.
+  if (!RUNTIME_NAME.test(String(parent?.name ?? ''))) return false;
+  const [, script, file, words] = STEP_LINE.exec(String(parent.cmd ?? '').replace(/"/g, '')) ?? [];
+  if (!script) return false;
+  try {
+    // The real path: plugin/bin/ravenseat starts <bin>/../scripts/orchestrator/ravenseat.mjs, and the install can be a link.
+    const real = fs.realpathSync.native;
+    if (real(script) !== real(path.join(__dirname, '..', '..', `${file.toLowerCase()}.mjs`))) return false;
+  } catch {
+    return false; // error-ignored: no such script, so not this install's
   }
-  return false;
+  const [name, ...args] = words.trim().split(/\s+/);
+  return (call.name === 'merge-track' ? name === 'merge' : name === 'decide') && ownerCallOf({ name, args }) !== null;
 }
 
 /**
@@ -326,7 +338,8 @@ function check(call, o = {}) {
   let list = null;
   const why = whyNow({ ...o, list: () => (list = (o.list ?? HP.readProcesses)()) });
   if (!why || stepOf(call, list, o.pid) || saidInCodex(call, o)) return null;
-  return `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}. In a Codex chat of the desktop app or the terminal the owner's own yes to this very step opens it too: ask, wait for the answer, then run it again. Nothing was changed.`;
+  const chat = call.config?.approvals?.ask === true ? '' : " In a Codex chat of the desktop app or the terminal the owner's own yes to this very step opens it too: ask, wait for the answer, then run it again.";
+  return `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}.${chat} Nothing was changed.`;
 }
 
 /**

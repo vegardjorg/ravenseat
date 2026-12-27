@@ -444,6 +444,23 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       expect(await answers(approve, chat(said)), JSON.stringify(said.at(-1))).toEqual([null, null]);
   });
 
+  it('with approvals.ask on a yes opens nothing, and only a refusal that a yes can open says so', async () => {
+    const said = chat([asks('May I approve A-1?'), ...says('yes')]);
+    settings.deployCommands = ['deploy-it'];
+    const way = /own yes in this chat opens it/;
+    for (const text of await answers(approve, null)) expect(text).toMatch(way);
+    for (const command of ['deploy-it', 'gh pr create --title x', 'ravenseat pr --post'])
+      for (const text of await answers(command, said)) {
+        expect(text, command).toMatch(/a yes in chat does not open it/);
+        expect(text, command).not.toMatch(way);
+      }
+    settings.approvals = { ask: true };
+    for (const text of await answers(approve, said)) {
+      expect(text).toMatch(/a yes in chat does not open it/);
+      expect(text).not.toMatch(way);
+    }
+  });
+
   it("a yes in another language goes with the session's reading of it, as in Claude Code, and the refusal says so", async () => {
     const said = chat([asks('Skal jeg godkjenne A-1?'), ...says('ja')]);
     for (const text of await answers(approve, said)) expect(text).toMatch(/--reading/);
