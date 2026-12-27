@@ -338,7 +338,7 @@ export function surfaceStop({ folder, root, check = surfaceDetail }) {
  * no gated merge on top takes along (lib/autoPush.js heldExternal, on the results the merges left in base-health.json).
  * With the base gate off no merge leaves one, and `why` says that. null when git could not read the range (the caller
  * holds the push).
- * @returns {{ held: number, why: string|null }|null}
+ * @returns {{ held: number, why: string|null, own: object[] }|null} own: the held ones with who made each (heldCommits)
  */
 export function externalAhead({ root, folder, cfg, from, to, git = null }) {
   const QG = require('../lib/queueGit.js');
@@ -346,7 +346,9 @@ export function externalAhead({ root, folder, cfg, from, to, git = null }) {
   const run = git ?? QG.makeGit(root);
   const raw = QG.readFirstParents(run, { from, to });
   if (raw == null) return null;
-  return AP.heldExternal(QG.classify(run, raw, { from }), BH.readState(path.join(folder, 'base-health.json')), cfg);
+  const commits = QG.classify(run, raw, { from });
+  const outside = AP.heldExternal(commits, BH.readState(path.join(folder, 'base-health.json')), cfg);
+  return { ...outside, own: AP.heldCommits({ git: run, commits, held: outside.held, from, to }) };
 }
 
 /** The state reason of a push held because its commits track what must stay out of git (lib/queueShare.js). */
@@ -530,9 +532,10 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
   // Not on a first push: it carries the branch's own history from before the queue too, and a hold on that would stop every one.
   let external = first ? 0 : null;
   let externalWhy = null;
+  let own = [];
   if ((remoteSha || first) && ahead > 0) {
     try {
-      if (!first) ({ held: external, why: externalWhy } = io.external({ root, folder, cfg, from: remoteSha, to: head }) ?? { held: null });
+      if (!first) ({ held: external, why: externalWhy, own } = io.external({ root, folder, cfg, from: remoteSha, to: head }) ?? { held: null });
     } catch {
       external = null; // error-ignored: an unread range holds the push (external-unknown)
     }
@@ -563,7 +566,7 @@ function readInputs({ root, folder, cfg, base, remote, head, scan, io }) {
       else secret = AP.secretHeld({ result: r, tip: head, remote, base });
     }
   }
-  return { ...pre, behind, ahead, external, externalWhy, secretHits, secret, remoteSha };
+  return { ...pre, behind, ahead, external, externalWhy, own, secretHits, secret, remoteSha };
 }
 
 const defaultScan = (o) => require('../lib/secretScan.js').scanPush(o);

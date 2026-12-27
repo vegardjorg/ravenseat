@@ -58,17 +58,46 @@ describe('shouldAutoPush', () => {
   it('one held commit the queue did not merge holds the push, and the line says what it waits for', () => {
     expect(AP.shouldAutoPush({ ...READY, external: 1, externalWhy: 'on-top' })).toEqual({
       push: false, reason: 'external-commits',
-      text: '1 commit not from the queue on top of the last gated merge: it goes out with the next merge that passes its gate, or push by hand',
+      text: '1 commit not from the queue goes out with the next merge that passes its gate, or with a push by hand',
     });
-    expect(AP.shouldAutoPush({ ...READY, external: 3, externalWhy: 'no-green' }).text).toBe('3 commits not from the queue: the merge after them has no green gate result, so they wait for the next merge that passes its gate, or push by hand');
-    expect(AP.shouldAutoPush({ ...READY, external: 2, externalWhy: 'gate-off' }).text).toBe('2 commits not from the queue: the base gate is off, so no merge can take them along; push by hand');
-    expect(AP.shouldAutoPush({ ...READY, external: 2 }).text).toBe('2 commits not from the queue: push by hand');
+    expect(AP.shouldAutoPush({ ...READY, external: 3, externalWhy: 'no-green' }).text).toBe('3 commits not from the queue wait for the next merge that passes its gate, or for a push by hand (the merge on top has no green gate result)');
+    expect(AP.shouldAutoPush({ ...READY, external: 2, externalWhy: 'gate-off' }).text).toBe('2 commits not from the queue wait for a push by hand (the base gate is off, so no merge can take them along)');
+    expect(AP.shouldAutoPush({ ...READY, external: 2 }).text).toBe('2 commits not from the queue wait for a push by hand');
     // Nothing ahead is nothing to push, whatever the count says; a remote ahead is still said first.
     expect(AP.shouldAutoPush({ ...READY, ahead: 0, external: 3 }).reason).toBe('nothing-to-push');
     expect(AP.shouldAutoPush({ ...READY, behind: 1, external: 3 }).reason).toBe('remote-ahead');
     expect(AP.statusLine({ status: 'blocked', reason: 'external-commits', error: '2 commits not from the queue: push by hand' })).toBe('Push: held: 2 commits not from the queue: push by hand');
     expect(AP.statusLine({ status: 'blocked', reason: 'external-unknown' })).toBe(`Push: held: ${AP.TEXTS['external-unknown']}`);
     expect(AP.statusLine({ status: 'blocked', reason: 'git-surface' })).toMatch(/^Push: blocked: the git hooks or config differ/);
+  });
+  describe('FLOW-OWNWORDS-1: the held line says whose the commits are', () => {
+    const US = String.fromCharCode(0x1f);
+    const ME = 'Ola Dev <ola@example.invalid> 1 +0000';
+    const [NEW, OLD] = ['2'.repeat(40), '1'.repeat(40)];
+    const LOG = [[NEW, 'kari@example.invalid', 'Kari'], [OLD, 'ola@example.invalid', 'Ola Dev']].map((r) => r.join(US)).join('\n');
+    // Newest first, as git gives them; the merge below is not held.
+    const commits = [{ sha: NEW, source: 'external', subject: 'by Kari' }, { sha: 'm', source: 'queue', subject: 'm' }, { sha: OLD, source: 'external', subject: 'by me' }];
+    const gitSays = (log: string | null, ident: string | null) => (args: string[]) => (args[0] === 'log' ? log : ident);
+    const line = (git: (args: string[]) => string | null, held: number, list = commits) => {
+      const own = AP.heldCommits({ git, commits: list, held, from: 'a', to: 'b' });
+      const r = AP.shouldAutoPush({ ...READY, external: held, externalWhy: 'on-top', own });
+      expect(r).toMatchObject({ push: false, reason: 'external-commits' });
+      return r.text as string;
+    };
+    it('the local git user\'s commit is yours, another one has its author, and more are listed oldest first', () => {
+      const git = gitSays(LOG, ME);
+      const goes = 'with the next merge that passes its gate, or with a push by hand:';
+      expect(line(git, 1, commits.slice(1))).toBe(`Your commit goes out ${goes} 11111111 by me`);
+      expect(line(git, 1)).toBe(`Commit by Kari, not from the queue, goes out ${goes} 22222222 by Kari`);
+      expect(line(git, 2)).toBe(`2 commits not from the queue go out ${goes} 11111111 by me (yours), 22222222 by Kari (by Kari)`);
+    });
+    it('git that cannot give the author or the local user, or that throws, gives neutral words', () => {
+      const throws = () => {
+        throw new Error('no git');
+      };
+      for (const git of [gitSays(null, ME), gitSays(null, null), gitSays('', ''), throws]) expect(line(git, 1, commits.slice(1))).toMatch(/^Commit not from the queue goes out .*: 11111111 by me$/);
+      expect(line(gitSays(LOG, null), 1, commits.slice(1))).toMatch(/^Commit by Ola Dev, not from the queue, goes out/);
+    });
   });
   it('checks in a fixed order: the hold before a red base before the secret scan before the remote', () => {
     expect(AP.shouldAutoPush({ ...READY, mergeHold: true, baseHealth: 'red', secretHits: 2, behind: 1, ahead: 0 }).reason).toBe('merge-hold');

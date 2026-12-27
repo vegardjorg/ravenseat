@@ -276,9 +276,11 @@ const AUTO_PUSH_STATE = AUTO_PUSH.readStatus(dataFolder());
 const AUTO_PUSH_LINE = AUTO_PUSH.statusLineOf(AUTO_PUSH_STATE);
 // In mode per-merge only the commits no gated merge on top takes along hold the push, as for the background push itself.
 const OWN_AHEAD = SETUP.mode === 'per-merge' ? AUTO_PUSH.externalAhead({ root: K.root, folder: dataFolder(), cfg: K, from: FROM, to: TO, git }) : null;
-const OUTSIDE = OWN_AHEAD ?? { held: plan.externalOnes.length };
+// Whose the commits are changes the words only: the verdict and the exit code count plan.externalOnes.
+const OWN = require('./lib/autoPush.js').heldCommits({ git, commits: [...commits].reverse(), held: plan.externalOnes.length, from: fromSha, to: toSha });
+const OUTSIDE = OWN_AHEAD ?? { held: plan.externalOnes.length, own: OWN };
 const blocked = [
-  ...PB.blockedTexts({ external: OUTSIDE.held, externalWhy: OUTSIDE.why, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
+  ...PB.blockedTexts({ external: OUTSIDE.held, externalWhy: OUTSIDE.why, own: OUTSIDE.own, behind: back, from: FROM, to: TO, mode: SETUP.mode, mergeHolds }),
   ...(back === null ? [G.behindUncounted(FROM, TO)] : []),
   // JAM-2: a red CI stops the push (not the merges) until its fix task is merged or a newer run is green. PUSH-RED-1: so
   // does every other known red run, in every mode.
@@ -465,14 +467,8 @@ async function reviewPush() {
 
 function textReport() {
   const out = ASKED ? [...ASKED.lines, ''] : [];
-  const { AUTHOR_FORMAT, commitAuthors, commitWords, ownCommitLines } = require('./lib/logic/external.js');
-  // Whose the commits are changes the words only: the verdict and the exit code count plan.externalOnes.
-  const own = plan.externalOnes.length
-    ? commitAuthors(plan.externalOnes, {
-        log: git(['log', '--first-parent', `--format=${AUTHOR_FORMAT}`, `${fromSha}..${toSha}`, '--']),
-        ident: git(['var', 'GIT_AUTHOR_IDENT']),
-      })
-    : [];
+  const { commitWords, ownCommitLines } = require('./lib/logic/external.js');
+  const own = OWN;
   const words = commitWords(own);
   if (PREPUSH.text) out.push(PREPUSH.text);
   out.push(

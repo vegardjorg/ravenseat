@@ -32,8 +32,8 @@ describe('own commits in mode per-merge', () => {
   it('the block text is the one of the push; the other modes keep theirs', () => {
     const text = (mode: string, externalWhy: string | null = null) => PB.blockedTexts({ external: 1, externalWhy, mode });
     expect(text('per-merge', 'on-top')).toEqual([AP.externalText(1, 'on-top')]);
-    expect(text('per-merge')).toEqual(['1 commit not from the queue: push by hand']);
-    expect(text('threshold')).toEqual(['1 external commit(s): ask the owner first']);
+    expect(text('per-merge')).toEqual(['1 commit not from the queue waits for a push by hand']);
+    expect(text('threshold')).toEqual(['1 commit not from the queue waits, ask the owner first']);
     expect(text('owner')).toEqual([]);
   });
 });

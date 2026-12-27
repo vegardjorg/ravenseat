@@ -544,9 +544,12 @@ function nextStep({ verdict, batch, setup, health = 'unknown', fullGate: gate = 
  * commit outside the queue stops nothing: nothing is pushed before the owner's word, and it is usually the owner's commit.
  * In mode "threshold" the orchestrator pushes by itself, so it must not take such a commit along unasked. In mode
  * "per-merge" it waits for a gated merge on top and nobody is asked; `externalWhy` is what it waits for (lib/autoPush.js).
+ * `own`: those commits with who made each (lib/autoPush.js heldCommits), for the words only; without it, the count.
  */
-function blockedTexts({ external = 0, externalWhy = null, behind = 0, from = 'the remote', to = 'the base', mode = 'threshold', mergeHolds = [] }) {
-  const outside = mode === 'per-merge' ? require('./autoPush.js').externalText(external, externalWhy) : `${external} external commit(s): ask the owner first`;
+function blockedTexts({ external = 0, externalWhy = null, own = [], behind = 0, from = 'the remote', to = 'the base', mode = 'threshold', mergeHolds = [] }) {
+  const AP = require('./autoPush.js');
+  const outside =
+    mode === 'per-merge' ? AP.externalText(external, externalWhy, own) : AP.heldText(external, own, { one: 'waits, ask the owner first', more: 'wait, ask the owner first' });
   return [
     ...(external && mode !== 'owner' ? [outside] : []),
     ...(behind ? [`${from} has ${behind} commit(s) not in ${to}`] : []),
@@ -2115,8 +2118,9 @@ function modeLetsPush({ cfg, folder, git, sha, to, was = null, gh = askGh }) {
       const raw = G.readFirstParents(run, { from: fromRef, to: sha });
       if (!Number.isFinite(behind) || raw === null) return no(`git could not compare it with ${from}`);
       const commits = G.classify(run, raw, { from: fromRef });
-      const { held, why } = setup.mode === 'per-merge' ? require('./autoPush.js').heldExternal(commits, checks, cfg) : { held: commits.filter((c) => c.source === 'external').length, why: null };
-      sides = { behind, external: held, externalWhy: why };
+      const AP = require('./autoPush.js');
+      const { held, why } = setup.mode === 'per-merge' ? AP.heldExternal(commits, checks, cfg) : { held: commits.filter((c) => c.source === 'external').length, why: null };
+      sides = { behind, external: held, externalWhy: why, own: AP.heldCommits({ git: run, commits, held, from: fromRef, to: sha }) };
     }
     const blocked = [...blockedTexts({ ...sides, from, to: base, mode: setup.mode }), ...require('./prepushEvidence.js').blockedTexts({ cfg, folder, sha, proof }), ...pushHolds({ cfg, folder, tip: sha, proof })];
     const health = BH.ciPushBlockIn(folder) ? 'red' : BH.verdict(checks, sha);
