@@ -478,6 +478,8 @@ export function cmdFocus() {
           `${cw.source === 'answer' ? ` · the owner answered continue (${cw.from.replace(/^owner answer /, '')})` : ''}` +
           `${st.halted ? ' · QUEUE PAUSED' : ''}`,
       );
+      // Information only (lib/logic/focus.js focusProgress); a focus set before it was kept has no such line.
+      if (st.progress) console.log(`  since it was set: ${st.progress.text}`);
       if (st.active) {
         // Done stages and stages with only rests are marked (the details: ravenseat focus evaluate).
         const ev = L.evaluateFocusStep(queue);

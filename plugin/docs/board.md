@@ -196,6 +196,16 @@ and the line's counts under them; the arrow keys, Home and End move between the 
 closes it with focus back on the button. The first step (the current one) is always shown. **Edit focus** stays at
 the right end. What fits is measured again when the window or the line changes width.
 
+**The counts say how the focus moved since it was set:** "planned 18, done 12, left 4, added after the start 7, removed
+2". Planned is the approved, open tasks in the steps when the focus was set; removed is what was cancelled or moved out
+of the steps. A save in Edit focus begins a new count; `focus add` and `focus clean` keep it. A focus set before this
+was kept shows no such figures. `ravenseat focus` prints the same line.
+
+**One line says where the work is** (under the overview numbers, from 1200 px): "4 building, 2 waiting for tests, 3
+ready to merge, 1 needs you, 12 ready to start". Each task at work, in review or ready is counted once. Needs you means
+that the task stands still until you answer or approve; "in review" is added when a delivery is not ready to merge yet.
+Both lines are for information only: they hold nothing back and ask nothing.
+
 **Filter only changes what you see.** The Filter menu starts with **Preset views**: the built-in ones (Focus now,
 Ready in focus, Outside focus ready, On hold, Sort, New since last visit), each with a short explanation under its
 name. A preset view resets the search and the checked filters. Under them, **Saved** holds your own filters (the

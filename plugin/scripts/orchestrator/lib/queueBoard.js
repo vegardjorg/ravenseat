@@ -365,6 +365,67 @@ function inboxOnly(queue, { now = Date.now() } = {}) {
   });
 }
 
+// The stops only the owner can lift. A merge conflict and a stopped merge are the orchestrator's (queueDecisions STOP_TEXT).
+const OWNER_STOPS = ['merge-guard', 'merge-hold', 'track-question'];
+
+/**
+ * FLOW-BOARD-1: how many tasks are being built, wait for the machine, wait for the owner, can merge or can start. Each
+ * active or ready task is in exactly one group, the first that fits: needs you, waiting for tests, ready to merge, in
+ * review, building, ready to start. Counted from what the board already knows: no new status, and nothing reads it to
+ * decide anything. Left out: work outside the queue (external), and waiting tasks that wait for something else than an
+ * answer from the owner. Age and silence do not make a task "needs you": it may still be moving.
+ * @returns {{ building: number, tests: number, merge: number, review: number, you: number, start: number, text: string }}
+ */
+function flowCounts(queue, columns, inboxNow) {
+  const tasks = queue.tasks ?? [];
+  const perId = new Map(tasks.map((o) => [o.id, o]));
+  // The open questions the owner can answer now (a checkpoint whose stage is not done is not among them).
+  const asked = new Set((inboxNow.question ?? []).map((q) => q.sp));
+  const onYou = new Set([
+    ...(inboxNow.stuck ?? [])
+      .filter((x) => x.awaiting_approval || x.tool_trouble || OWNER_STOPS.includes(x.stop?.code))
+      .map((x) => x.id),
+    ...(inboxNow.missing_files ?? []).map((x) => x.id),
+  ]);
+  const onlyAnswers = (k) => {
+    const parts = L.blockerParts(perId.get(k.id), tasks, queue.resolved ?? []);
+    const answers = new Set(parts.filter((p) => p.type === 'question' && asked.has(p.sp)).map((p) => p.text));
+    return k.blockers.length > 0 && k.blockers.every((b) => answers.has(b));
+  };
+  const needsYou = (k) =>
+    onYou.has(k.id) ||
+    k.open_block === 'track-question' ||
+    (k.status === 'review' && (k.merge_waiting_on ?? []).some((x) => !x.resolved && asked.has(x.sp)));
+  // The merge's own rule (batchMerge.mergeReady) on the tip receive read, and the chosen reviewers are done without a HIGH.
+  const canMerge = (k) => {
+    const o = perId.get(k.id);
+    const ready = require('./batchMerge.js').mergeReady(o, { tip: o.gate_check?.tip ?? null, blockCode: k.open_block });
+    return ready.ok && !k.merge_conflict && !(k.reviews && (k.reviews.high || k.reviews.done < k.reviews.total));
+  };
+  const n = { building: 0, tests: 0, merge: 0, review: 0, you: 0, start: 0 };
+  for (const k of [...columns.inProgress, ...columns.review]) {
+    if (L.isExternalRow(perId.get(k.id))) continue;
+    if (needsYou(k)) n.you += 1;
+    else if (k.gate) n.tests += 1;
+    else if (k.status !== 'review') n.building += 1;
+    else if (canMerge(k)) n.merge += 1;
+    else n.review += 1;
+  }
+  for (const k of columns.queue) {
+    if (k.ready) n.start += 1;
+    else if (onlyAnswers(k)) n.you += 1;
+  }
+  const text = [
+    `${n.building} building`,
+    `${n.tests} waiting for tests`,
+    ...(n.review ? [`${n.review} in review`] : []),
+    `${n.merge} ready to merge`,
+    `${n.you} ${n.you === 1 ? 'needs' : 'need'} you`,
+    `${n.start} ready to start`,
+  ].join(', ');
+  return { ...n, text };
+}
+
 function buildBoard(
   queue,
   tasks,
@@ -666,6 +727,8 @@ function buildBoard(
     // What the queue would start now, and what is waiting on the owner.
     next,
     inbox: inboxNow,
+    // FLOW-BOARD-1: the one line over the board (building, waiting for tests, ready to merge, needs you, ready to start).
+    flow: flowCounts(queue, columns, inboxNow),
     // The focus line, "What happens now" (B18), areas and the basis for the plan view.
     focus: line,
     focusNow: focusNow(queue, { now, context: fk, line }),
