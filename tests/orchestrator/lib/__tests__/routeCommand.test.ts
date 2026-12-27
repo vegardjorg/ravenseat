@@ -118,7 +118,7 @@ describe('a change', () => {
   });
 
   it('refuses what cannot work, each with its reason', () => {
-    expect(change({}, 'findings', 'codex')).toMatch(/cannot be moved/);
+    expect(change({}, 'findings', 'claude,codex')).toMatch(/one client/);
     expect(change({}, 'review', 'antigravity')).toMatch(/not tried in a real session/);
     expect(change({}, 'review', 'gemini')).toMatch(/unknown client "gemini"/);
     expect(change({}, 'reviews', 'codex')).toMatch(/unknown kind of work/);
@@ -163,7 +163,7 @@ describe('a change', () => {
   it('names the client that runs the queue and never says leader', () => {
     const all = [...RT.rowsOf({ cfg: cfgOf(), host }).flatMap((r: any) => [r.standard, r.what, ...RT.rowLines(r, refusals(), host)]), change({}, 'findings', 'codex')];
     expect(all.join('\n')).not.toMatch(/\blead/i);
-    expect(change({}, 'findings', 'codex')).toContain('Claude runs the queue and checks the findings itself');
+    expect(change({}, 'findings', 'codex')).toEqual({ clientRoutes: { findings: 'codex' } });
   });
 });
 
