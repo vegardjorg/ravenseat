@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
@@ -21,7 +22,7 @@ describe('ravenseat question <id> with no fields', () => {
   const file = () => join(folder, 'queue.json');
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE_MJS, 'question', ...args], {
-      env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') },
+      env: cleanGitEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
       encoding: 'utf8',
       windowsHide: true,
     });
