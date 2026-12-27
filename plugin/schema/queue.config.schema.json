@@ -505,9 +505,8 @@
           }
         },
         "hostSetup": {
-          "description": "Set up Antigravity as the orchestrator. Off (default): not finished or tried in a real run yet, so ravenseat setup --client antigravity shows its plan and --apply writes nothing. On: --apply sets it up. An --undo always works, and tasks for Antigravity are not affected. Codex does not need it: ravenseat setup --client codex --apply works with any value here.",
-          "default": false,
-          "type": "boolean"
+          "description": "Retired: ignored, now always on (ravenseat setup --client antigravity --apply needs no setting). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on (ravenseat setup --client antigravity --apply needs no setting). ravenseat settings prune removes it."
         }
       }
     },

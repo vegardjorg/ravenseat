@@ -6,7 +6,7 @@ machine without Claude Code, see [Start with only Codex](#start-with-only-codex)
 
 | | Claude Code | Codex CLI | Antigravity |
 |---|---|---|---|
-| Lead the queue | yes | yes, tried in one small queue ([what was tried](#codex)) | yes, tried in one small queue without its window; its setup is still [behind a setting](#codex-or-antigravity-as-the-orchestrator) |
+| Lead the queue | yes | yes, tried in one small queue ([what was tried](#codex)) | yes, tried in one small queue without its window; [set up with one command](#codex-or-antigravity-as-the-orchestrator) |
 | Do a task that ends in a report (class U) | yes | yes | yes |
 | Write code (class K, D or D+) | yes | yes, with full access to your machine | yes, with full access to your machine |
 | Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | when Antigravity leads the queue, or when you choose it for reviews (not tried); told to change nothing, an instruction and not a block |
@@ -52,14 +52,16 @@ with the line in `.gitignore` that keeps that folder out of git.
 
 ## Codex or Antigravity as the orchestrator
 
-Codex needs no setting. Antigravity can lead the queue, but installing its hooks is still behind a setting:
-`ravenseat setup --client antigravity` shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` (default
-`false`). An `--undo` of an earlier setup always works.
+Both are set up with one command and no setting: `ravenseat setup --client codex --apply` or
+`ravenseat setup --client antigravity --apply`. `clients.hostSetup` is a retired setting: an old config may still have it, and it is ignored.
 
-**What Antigravity's guards do not cover yet:** until its hooks are set up, the session and its builders have their instructions and
-git's own check of a push, but no hook that checks file writes, shell commands or reads of private files. With the hooks set up, a
-builder gets them only when `.agents` is committed, so that its worktree has it too. Ravenseat says this in one line when an
-Antigravity session takes over the queue (`ravenseat orchestrator pulse --host antigravity`). Nothing is refused because of it.
+**What Antigravity's hooks cover:** file writes, shell commands, pushes and reads of private files, in the session, its subagents and
+its reviewers. Each builder Ravenseat starts gets the same hook files in its worktree, where git does not see them. An `.agents` file
+your project has committed is never changed. When the files cannot be placed, the builder starts anyway and one line says so.
+
+**What they do not cover:** they read the text of a command, so they stop mistakes, not a program that tries to get round them. A
+builder you start by hand has them only when its folder has `.agents`, and a setup with `--scope global` is not copied to builders.
+Without the hooks a builder has its instructions and git's own check of a push.
 
 For both clients these are the owner's: from inside a Codex or Antigravity session, `--apply` (also with
 `--undo`), `--settings`, `--claude-md`, `--overwrite`, `--update` and `--upgrade` are refused. Two checks do that, and both have a
@@ -97,8 +99,7 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 **Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
 installed, or unknown (the saved PATH could not be read); whether Ravenseat's hooks are set up; how many open tasks name
 it; what it can do now, read from its adapter; the switch `clients.<id>.autoLaunch` with the reason when a launch cannot
-work yet; and the setup commands to copy, or while that setup is off (Antigravity) a line that it is not ready yet, with the
-undo command when the hooks are set up. The board never runs them. The launcher command `clients.<id>.launch` stays a
+work yet; and the setup commands to copy. The board never runs them. The launcher command `clients.<id>.launch` stays a
 file setting: the block shows its value and the file. Work for a client is sent to its provider (OpenAI, Google). In demo
 mode the states are fixed (Codex installed, Antigravity not) and nothing on your machine is looked at.
 
@@ -237,14 +238,16 @@ Antigravity named as the leader read a two-commit project with planted bugs: it 
 them, and changed no file in the project.
 
 **What was not tried:** the Antigravity window or desktop app as the orchestrator (the round used `agy -p`), your own "push"
-that opens a push, installing the hooks with `setup --apply`, a long session that is compacted, and more than two builders.
+that opens a push, a long session that is compacted, and more than two builders.
 
 - `pick` prints (and `resume` for a fix round) one command to run in the task's worktree, in bash or PowerShell, not cmd:
   it is `agy --dangerously-skip-permissions --add-dir <scratch> --output-format stream-json -p '<prompt>'`. The prompt names the
   mission file and tells the agent to change files, run the checks and commit itself. The report starts with the RESULT
-  line, with the attempt id when `pick` reserved one. A run with a denied tool is never taken as done, also when agy exits with 0.
+  line, with the attempt id when `pick` reserved one. A run in which agy itself reports a denied tool
+  is never taken as done, also when agy exits with 0. A call that a hook refused may not be in what agy reports: in the real
+  builder run below the hook refused a push, and the run still counted as done.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
-  (`--scope global`: in `~/.gemini/config/plugins`), and `--apply`, once the setup is turned on, installs it with a
+  (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a
   backup and an `--undo`. Its hooks then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
   one in a folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
   project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. So does a
@@ -292,8 +295,11 @@ that opens a push, installing the hooks with `setup --apply`, a long session tha
   conversation of yours that a program resumes with `agy -p`: its prompt looks like a line you typed there. With `approvals.ask`
   on, no yes in the chat counts. Not tried in a real run yet.
 - Full access, for every task. Measured with agy 1.6.4: hooks run in the session, in its subagents and in a reviewer, but in a
-  builder's worktree only when that folder has `.agents` too. A new worktree has it only when `.agents` is committed. Without it a
-  builder has its instructions and git's own `pre-push`, and no hook. A builder is a run of its own, never a subagent. A reviewer
+  builder's worktree only when that folder has `.agents` too. So before it starts a builder, Ravenseat copies the hook files of the
+  project's `.agents/plugins/ravenseat` there (`worktreeHooks.js`), with a `.gitignore` of their own that keeps them out of git.
+  A `hooks.json` the project has committed there is kept and used; when it differs from the main checkout's, the launch line says so.
+  Seen in one real builder run with agy 1.6.4 on Windows (27 December 2026): the hook refused its `git push`, and it committed only
+  its own work. A builder is a run of its own, never a subagent. A reviewer
   is the same command, told to only read (an instruction, not a block).
 - An agent the session starts with `invoke_subagent` has write tools off, and no search, list or shell tool: it reads files by path
   (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in

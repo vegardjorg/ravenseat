@@ -345,7 +345,7 @@ function applyLaunchFailed(t, { attemptId = null, now, rollback = true, ran = fa
 const rollsBack = (cfg, { isNew, wanted }) => require('./pluginDecide.js').pickOf(cfg, 'launch') !== null || (wanted && isNew);
 
 /**
- * Config problems for doctor: clients.hostSetup and clients.<id>.autoLaunch must be booleans, clients.<id>.launch an argv list.
+ * Config problems for doctor: clients.<id>.autoLaunch must be a boolean, clients.<id>.launch an argv list.
  * @param {object} clientsCfg the clients block
  * @returns {string[]}
  */
@@ -354,12 +354,8 @@ function setupProblems(clientsCfg) {
   if (typeof clientsCfg !== 'object' || Array.isArray(clientsCfg)) return ['clients must be an object'];
   const problems = [];
   for (const [id, s] of Object.entries(clientsCfg)) {
-    if (s == null) continue;
-    // A switch for all clients (lib/clientPresence.js hostSetupOn), not the block of one.
-    if (id === 'hostSetup') {
-      if (typeof s !== 'boolean') problems.push('clients.hostSetup must be true or false');
-      continue;
-    }
+    // hostSetup is no client: a setting that is no longer used (queueConfig.js RETIRED_SETTINGS), ignored with any value.
+    if (s == null || id === 'hostSetup') continue;
     if (typeof s !== 'object' || Array.isArray(s)) {
       problems.push(`clients.${id} must be an object`);
       continue;

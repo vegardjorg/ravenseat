@@ -1,6 +1,6 @@
 // =============================================================
 // clients/antigravity/index.js: the Antigravity adapter (AG-INT-1; SELF-AGY-1: builder and reviewer). It builds what to start; it
-// never starts a process, registers a hook or writes a file.
+// never starts a process or registers a hook, and writes no file but the hook files of a builder's worktree (./worktreeHooks.js).
 //
 // A builder is `agy -p` with full access in the task's worktree (owner 27.12: no more limits than a Claude Code builder has).
 // lib/clientRunner.js starts it through `builder`; `ravenseat pick <id>` prints the same run as a command. A reviewer or the
@@ -31,7 +31,8 @@
 // along as data for build plan B4-B9. CLIENT-EVENTS-1: readOutput runs a launched run's output file through ./events.js;
 // receive calls it through lib/trackActivity.js outputResult (tested in lib/__tests__/clientEvents.test.ts).
 // Setup installs the hooks in the main checkout (.agents/) and a builder works in its worktree. Measured (SELF-LIVE-AGY, agy
-// 1.6.4): they fire there only when the worktree has .agents too; the lines that start a builder say so (HOOKS_NOTE).
+// 1.6.4): they fire there only when the worktree has .agents too, so lib/clientRunner.js lets ./worktreeHooks.js place them
+// before it starts one (AGY-HOST-SETUP-1). A builder started by hand gets none that way; its command line says so (HAND_NOTE).
 // =============================================================
 'use strict';
 
@@ -40,6 +41,7 @@ const facts = require('./facts.js');
 const hooks = require('./hooks.js');
 const cliEvents = require('./events.js');
 const work = require('./work.js');
+const worktreeHooks = require('./worktreeHooks.js');
 
 const EXECUTIONS = Object.freeze(['native', 'cli']);
 
@@ -328,12 +330,12 @@ const PROGRAM = {
   readEvent: cliEvents.readEvent,
 };
 
-/** Said where a builder's start is printed (commandLine, and lib/clientRunner.js startNote). */
-const HOOKS_NOTE = 'the Ravenseat hooks apply in its worktree only when that folder has .agents too';
+/** Said with the command of a builder that is started by hand (commandLine): nobody places the hooks there. */
+const HAND_NOTE = 'started by hand, it has the Ravenseat hooks only when that folder has .agents';
 
 /**
  * Said once when an Antigravity session takes over the queue (cli/orchestrator.mjs hostTakeoverLines): which guards it and its
- * builders do not have yet. Information only, nothing is refused for it.
+ * builders have. Information only, nothing is refused for it.
  * @param {{ hooks: boolean|null }} o lib/clientPresence.js hooksSetUp; null: could not be read
  * @returns {string[]}
  */
@@ -341,16 +343,18 @@ function takeoverLines({ hooks: setUp }) {
   const left = "have their instructions and git's own check of a push, but no hook that checks file writes, shell commands or reads of private files.";
   if (setUp === false) return [`Good to know: Ravenseat's hooks are not set up for Antigravity here. This session and its builders ${left}`];
   const lead = setUp ? '' : "whether Ravenseat's hooks are set up for Antigravity could not be read. ";
-  return [`Good to know: ${lead}${lead ? 'They' : "Ravenseat's hooks"} reach a builder only when its worktree has .agents too (when .agents is committed). Without it, builders ${left}`];
+  return [`Good to know: ${lead}When this project's .agents has Ravenseat's hooks, each builder Ravenseat starts gets them in its worktree. Builders without them, such as those started by hand, ${left}`];
 }
 
 /**
  * SELF-AGY-1: agy started as a command, as a builder (lib/clientRunner.js), in the task's worktree. The prompt names the mission
- * file, since agy reads no prompt on stdin. `settings`: the folders agy reads project settings and hooks from.
+ * file, since agy reads no prompt on stdin. `settings`: the folders agy reads project settings and hooks from; `place`: puts the
+ * hooks there before a start, with `placed`, the ignore file the main checkout does not have.
  */
 const builder = Object.freeze({
   ...PROGRAM,
-  startNote: HOOKS_NOTE,
+  place: worktreeHooks.place,
+  placed: Object.freeze({ [worktreeHooks.IGNORE.file]: worktreeHooks.IGNORE.text }),
   get program() {
     return programPath();
   },
@@ -501,7 +505,7 @@ function forExecution(execution) {
     const words = args.map((a) => (a.includes('"') ? null : quoteArg(a)));
     const { bin } = facts.CLI_FLAGS;
     const command = words.includes(null) ? `${bin} with the arguments ${JSON.stringify(args)}` : [bin, ...words].join(' ');
-    return `in the folder ${JSON.stringify(x.cwd)} (bash or PowerShell, not cmd; ${HOOKS_NOTE}): ${command}`;
+    return `in the folder ${JSON.stringify(x.cwd)} (bash or PowerShell, not cmd; ${HAND_NOTE}): ${command}`;
   }
 
   /**

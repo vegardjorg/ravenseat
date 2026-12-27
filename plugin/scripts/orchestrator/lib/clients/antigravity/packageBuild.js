@@ -19,8 +19,8 @@
 //                  setup.mjs by a WIRE line (the task does not own setup.mjs). --apply refuses to install while the
 //                  bridge cannot load a policy host (policyHostReady; owner decision 18.12); build and dry run still work
 // The hooks in hooks.json run ./bridge.cjs from the Ravenseat plugin itself (the bridge trusts only a policy in its own
-// folder, so it is never copied). FORMAT UNVERIFIED: the layout, the hook format and the front matter follow facts.js
-// (2026-12-07) and stay unverified until AGW-3's real run; PORT-NOTES.md says so at the top.
+// folder, so it is never copied). What was seen in a real run and what was not: UNVERIFIED below, also at the top of
+// PORT-NOTES.md.
 // Tested in tests/orchestrator/lib/__tests__/antigravityPackage.test.ts (temp folders, no process).
 // =============================================================
 'use strict';
@@ -37,8 +37,8 @@ const { HOST_NOTE, HOST_WORDS, checkSize, needsHostNote, replaceWords } = requir
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
-  'Format unverified: the layout, the hook format and the skill and agent front matter follow the setup plan ' +
-  '(facts.js, 2026-12-07) and stay unverified until the first real agy run (AGW-3).';
+  'The hooks were seen at work in one real builder run (agy 1.6.4 on Windows, 2026-12-27). The front matter of the skills and ' +
+  'agents follows the setup plan (facts.js, 2026-12-07) and is not checked in agy yet.';
 
 /** Claude Code tool names and their Antigravity names (each one in facts.js TOOLS; the unit test checks it). */
 const TOOL_MAP = Object.freeze({

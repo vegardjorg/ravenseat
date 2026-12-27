@@ -34,12 +34,8 @@ describe('Antigravity after its live round', () => {
     const say = (hooks: boolean | null) => CL.clientFor('antigravity').takeoverLines({ hooks });
     const GAP = /no hook that checks file writes, shell commands or reads of private files\.$/;
     expect(say(false)).toEqual([expect.stringMatching(/hooks are not set up for Antigravity here\. This session and its builders have /)]);
-    expect(say(true)).toEqual([expect.stringMatching(/^Good to know: Ravenseat's hooks reach a builder only when its worktree has \.agents too/)]);
-    expect(say(null)).toEqual([expect.stringMatching(/could not be read\. They reach a builder only when/)]);
+    expect(say(true)).toEqual([expect.stringMatching(/^Good to know: When this project's \.agents has Ravenseat's hooks, each builder Ravenseat starts gets them in its worktree\. Builders without them, such as those started by hand, have /)]);
+    expect(say(null)).toEqual([expect.stringMatching(/could not be read\. When this project's \.agents has Ravenseat's hooks, each builder /)]);
     for (const hooks of [false, true, null]) expect(say(hooks)[0]).toMatch(GAP);
-  });
-
-  it('the start of a builder says when the hooks apply in its worktree', () => {
-    expect(CL.clientFor('antigravity').builder.startNote).toMatch(/hooks apply in its worktree only when .*\.agents/);
   });
 });

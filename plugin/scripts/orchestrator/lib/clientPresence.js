@@ -10,8 +10,7 @@
 // its hooks, its open tasks, what its adapter says it can do (factsOf), the setup commands as text, and why a launch
 // cannot work yet. presenceStates adds installed, restart, missing or unknown without blocking the server.
 //
-// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, setup.mjs clientSetup (hostSetupHold),
-// cli/orchestrator.mjs hostTakeoverLines (hooksSetUp).
+// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, cli/orchestrator.mjs hostTakeoverLines (hooksSetUp).
 // Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts and boardClients.test.ts.
 // =============================================================
 'use strict';
@@ -44,19 +43,6 @@ function codexHooks({ env, home, platform = process.platform }) {
   return commands.length > 0 && !(platform === 'win32' && commands.some((c) => /^\s*["']/.test(c)));
 }
 
-/**
- * Is a part of the Codex setup still there: a hook line of ours that starts nothing, its rule file, or its block in an
- * instruction file? An undo puts the hook file back first (setupApply.js undoApply), so one that stopped halfway leaves
- * the last two without the hooks.
- */
-function codexLeft({ env, home }) {
-  if (bridgeCommands({ env, home }).length) return true;
-  const { codexHome, RULES, INSTRUCTIONS, BLOCK } = require('./clients/codex/setupApply.js');
-  const dir = codexHome({ env, home });
-  if (fs.existsSync(path.join(dir, ...RULES.file))) return true;
-  return Object.values(INSTRUCTIONS).map((n) => path.join(dir, n)).some((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(BLOCK.begin));
-}
-
 /** Is Ravenseat's plugin, with its hook file, in one of the two folders the Antigravity setup installs to? */
 function antigravityHooks({ home, projectRoot }) {
   const bases = Object.values(require('./clients/antigravity/packageBuild.js').installBases({ projectRoot, home }));
@@ -66,8 +52,7 @@ function antigravityHooks({ home, projectRoot }) {
 
 /**
  * Per hand-run client: its program, and where its installer puts it on Windows (an environment variable and a folder).
- * For the board: its name, the provider its work is sent to, whether Ravenseat's hooks are set up, and (`left`) whether
- * another part of a setup is there without them. `hostSwitch`: setting it up as the orchestrator waits for clients.hostSetup.
+ * For the board: its name, the provider its work is sent to, and whether Ravenseat's hooks are set up.
  */
 const PROGRAMS = {
   codex: {
@@ -76,7 +61,6 @@ const PROGRAMS = {
     name: 'Codex',
     provider: 'OpenAI',
     hooks: codexHooks,
-    left: codexLeft,
     fault: (o) => require('./clients/codex/index.js').sandboxFault(o),
   },
   antigravity: {
@@ -85,7 +69,6 @@ const PROGRAMS = {
     name: 'Antigravity',
     provider: 'Google',
     hooks: antigravityHooks,
-    hostSwitch: true,
   },
 };
 
@@ -264,42 +247,9 @@ function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoo
   }
 }
 
-/** May an earlier setup be there to undo: its hooks, or a part a halfway undo left? A file that cannot be read may be one. */
-function setupLeft(client, hooks, { env = process.env, home = os.homedir() }) {
-  if (hooks !== false) return true;
-  try {
-    return PROGRAMS[client].left?.({ env, home }) ?? false;
-  } catch {
-    return true; // error-ignored: not known, so the undo command is shown
-  }
-}
-
-/**
- * May the client be set up as the orchestrator? Codex always (SELF-SETUP-1). One with `hostSwitch` only when
- * clients.hostSetup is an explicit true, as for autoLaunch.
- */
-const hostSetupOn = (client, config) => !PROGRAMS[client].hostSwitch || config?.clients?.hostSetup === true;
-
-/**
- * HOST-SETUP-OFF-1: what `ravenseat setup --client <id>` says while clients.hostSetup holds that client, and whether it stops
- * there. Null when it may be set up, for an undo (the owner can always take a setup away) and for a client that is not one of
- * these (a usage error). Who may --apply or undo is not asked here: approval/hostOwner.js refuses both under another client.
- * @param {string[]} args  the setup arguments
- * @returns {{ line: string, stop: boolean } | null} stop: an --apply that must write nothing
- */
-function hostSetupHold(args, config) {
-  const client = args[args.indexOf('--client') + 1];
-  if (!Object.hasOwn(PROGRAMS, client ?? '') || hostSetupOn(client, config) || args.includes('--undo')) return null;
-  return {
-    line: `setup --client ${client}: ${PROGRAMS[client].name} as the orchestrator is not finished and has not been tried in a real run yet, so --apply writes nothing. To turn it on, set clients.hostSetup to true in queue.config.json. An earlier setup stays as it is and is not refreshed after a plugin update; to take it away, add --undo <id> --apply, with the id it printed.`,
-    stop: args.includes('--apply') && !args.includes('--dry'),
-  };
-}
-
 /**
  * The board's rows, one per client. Reads a few small files and starts nothing; `states` (presenceStates) adds whether
- * each one is installed. The commands are text to copy: nothing here or on the board runs them. For a client that
- * clients.hostSetup holds, only the undo is sent.
+ * each one is installed. The commands are text to copy: nothing here or on the board runs them.
  * @param {{ tasks: object[], config: object, projectRoot: string, cli: string, configFile: string, states?: object|null,
  *   env?: NodeJS.ProcessEnv, home?: string, platform?: string }} o
  */
@@ -308,7 +258,6 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   return Object.entries(PROGRAMS).map(([id, p]) => {
     const on = { ...config, clients: { ...config?.clients, [id]: { ...config?.clients?.[id], autoLaunch: true } } };
     const setup = `${cli} setup --client ${id}`;
-    const hooks = hooksSetUp(id, { env, home, projectRoot, platform });
     return {
       id,
       name: p.name,
@@ -316,8 +265,7 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
       bin: p.bin,
       state: states?.[id]?.state ?? null,
       dir: states?.[id]?.dir ?? null,
-      hooks,
-      setupLeft: setupLeft(id, hooks, { env, home }),
+      hooks: hooksSetUp(id, { env, home, projectRoot, platform }),
       openTasks: openTasks(id, tasks),
       used: inUse.includes(id),
       facts: factsOf(require('./clients/index.js').clientFor(id)),
@@ -325,10 +273,9 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
       // Asked as if the switch were on, with the class a read-only client takes: what is left is the launcher.
       launchBlock: require('./clientLaunch.js').launchable({ client: id, class: 'U' }, on).why,
       configFile,
-      hostSetup: hostSetupOn(id, config),
-      commands: { ...(hostSetupOn(id, config) ? { dry: setup, apply: `${setup} --apply` } : {}), undo: `${setup} --undo <id> --apply` },
+      commands: { dry: setup, apply: `${setup} --apply`, undo: `${setup} --undo <id> --apply` },
     };
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hooksSetUp, hostSetupHold, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hooksSetUp, clientRows };
