@@ -34,7 +34,7 @@ describe('the rows', () => {
     const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
     expect(CL.clientFor('codex').reviewNote).toMatch(/other files on this machine, \.env files and privatePaths/); // what the plain words must cover
     const all = RT.notesOf();
-    expect(all).toHaveLength(1);
+    expect(all.filter((n: string) => n.includes('reviewer'))).toHaveLength(1);
     for (const part of ['A Codex reviewer', 'other files on this machine', '.env', 'private', 'OpenAI']) expect(all[0]).toContain(part);
     expect(all[0]).not.toMatch(/sandbox|privatePaths/);
     expect(RT.notesOf(['claude'])).toEqual([]);
@@ -156,10 +156,34 @@ describe('Build and Investigate on another client', () => {
     expect(investigate).toMatchObject({ who: 'Claude', set: null });
     expect(change({}, 'investigate', 'codex', 'gpt-5')).toEqual({ clientRoutes: { investigate: { client: 'codex', model: 'gpt-5' } } });
     expect(rows({ clientRoutes: { investigate: { client: 'codex', model: 'gpt-5' } } }).investigate).toMatchObject({ who: 'Codex', model: 'gpt-5', goesTo: 'OpenAI', models: [] });
-    // Back: `standard`, or the client that leads with a model of its own.
-    expect(change(own, 'build', 'standard')).toEqual({ baseBranch: 'main' });
+    // Back: `standard`, or the client that leads. Only the choice goes; the models it stood in front of stay, until they are set back too.
+    const before = { baseBranch: 'main', models: { byClass: { D: 'opus' } } };
+    for (const back of ['standard', 'claude']) {
+      expect(change(own, 'build', back)).toEqual(before);
+      expect(change(before, 'build', back)).toEqual({ baseBranch: 'main' });
+    }
     expect(change(own, 'build', 'claude', 'haiku')).toEqual({ baseBranch: 'main', models: { byClass: { K: 'haiku', D: 'haiku', 'D+': 'haiku' } } });
     expect(RT.othersOf({ cfg: cfgOf({ clientRoutes: { build: 'codex', investigate: 'codex' } }) })).toEqual([]);
+  });
+
+  it('says once before a choice, and after it, that the client runs by itself with full access; the client that leads gets no such line', () => {
+    const runs = 'A client chosen for Build or Investigate runs by itself, with full access to this machine.';
+    const untried = 'With Antigravity that is not tried in a real queue run yet.';
+    expect(RT.notesOf().at(-1)).toBe(`${runs} ${untried}`);
+    const after = (kind: string, client: string) => RT.rowNotes(rows({ clientRoutes: { [kind]: client } })[kind], host);
+    for (const kind of ['build', 'investigate']) {
+      expect(after(kind, 'codex')).toEqual([runs]);
+      expect(after(kind, 'antigravity')).toEqual([`${runs} ${untried}`]);
+      expect(RT.rowNotes(rows()[kind], host)).toEqual([]);
+    }
+    expect(after('review', 'codex')).toEqual(RT.notesOf(['codex']));
+    expect(RT.rowNotes(rows().findings, host)).toEqual([]);
+  });
+
+  it('refuses a model that is another client\'s alone, since it would never be sent', () => {
+    for (const kind of ['build', 'investigate', 'review']) expect(change({}, kind, 'codex', 'opus'), kind).toBe('Codex does not take the model "opus": it belongs to another client');
+    expect(change({}, 'build', 'codex', 'claude-sonnet-5')).toMatch(/belongs to another client/);
+    expect(change({}, 'build', 'codex', 'gpt-5')).toEqual({ clientRoutes: { build: { client: 'codex', model: 'gpt-5' } } });
   });
 
   it('refuses what the other rows refuse, and a client that only writes reports cannot build', () => {

@@ -720,6 +720,7 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
   }
   const agentLineOf = (out: string, id: string) => out.split('\n').some((l) => l.includes(`You are track ${id} `));
 
+  // e2e-ok: the launch file and the agent lines only exist after a real fill
   it('acceptance 1 and 5: fill starts a task without a client with Codex and sends no Claude model; one that names a client keeps it', () => {
     const p = routedQueue({ ...WITH_LAUNCHER, clientRoutes: { build: 'codex' }, models: { byClass: { K: 'opus' } } }, [{ id: 'FREE' }, { id: 'MINE', client: 'claude' }]);
     const r = p.run('fill', '--scratchpad', p.scratch);
@@ -737,6 +738,7 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     expect(p.taskOf('MINE').attempts[0]).not.toHaveProperty('routed');
   }, 120_000);
 
+  // e2e-ok: start and resume are two commands that share the attempt in queue.json
   it('start follows the choice with its model, and a later round stays with that client when the choice is taken away', () => {
     const p = routedQueue({ ...WITH_LAUNCHER, clientRoutes: { investigate: { client: 'codex', model: 'gpt-5' } } }, [{ id: 'ASK', class: 'U' }]);
     const r = p.run('start', 'ASK', '--scratchpad', p.scratch);
@@ -755,6 +757,7 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     expect(p.taskOf('ASK').attempts.at(-1)).toMatchObject({ client: 'codex', routed: { model: 'gpt-5' } });
   }, 120_000);
 
+  // e2e-ok: fill looks for the program on the real PATH before it takes the queue lock
   it('acceptance 4: Codex is not here: fill leaves the task to the client that leads, with one line saying why', () => {
     const p = routedQueue({ clientRoutes: { build: 'codex' } }, [{ id: 'FREE' }]);
     const r = p.run('fill', '--scratchpad', p.scratch);
@@ -765,6 +768,7 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     expect(p.taskOf('FREE').attempts[0]).not.toHaveProperty('routed');
   }, 120_000);
 
+  // e2e-ok: start runs the client's own sign-in question as a process
   it('acceptance 4: Codex is signed out: start does the same and says that', () => {
     const p = routedQueue({ clientRoutes: { build: 'codex' } }, [{ id: 'FREE' }]);
     p.signedOutCodex();
@@ -774,6 +778,7 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     expect(p.taskOf('FREE')).toMatchObject({ status: 'running', attempts: [{ client: 'claude' }] });
   }, 120_000);
 
+  // e2e-ok: the line about the wrong name is printed by the real fill
   it('a name in the file that is no client: the leader builds, and the line names the mistake', () => {
     const p = routedQueue({ clientRoutes: { build: 'codexx' } }, [{ id: 'FREE' }]);
     const r = p.run('fill', '--scratchpad', p.scratch);

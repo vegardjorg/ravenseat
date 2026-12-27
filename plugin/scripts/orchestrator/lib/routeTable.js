@@ -264,15 +264,28 @@ const PLAIN_NOTES = {
   codex: 'A Codex reviewer can read more than this project. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to OpenAI.',
 };
 
+/** What a choice for Build or Investigate starts, in the words of the switch clients.<id>.autoLaunch (lib/settings/project.js). */
+const RUNS_ALONE = 'A client chosen for Build or Investigate runs by itself, with full access to this machine.';
+const UNTRIED = { antigravity: 'With Antigravity that is not tried in a real queue run yet.' };
+const runsNote = (ids) => [RUNS_ALONE, ...ids.flatMap((id) => UNTRIED[id] ?? [])].join(' ');
+
 /**
  * What a reviewer of these clients can read besides the code (`reviewNote` of the adapter), one line per client that has a note.
- * All clients by default: it is shown once, before one is chosen.
+ * All clients by default, with what a choice for tasks starts: both are shown once, before one is chosen.
  */
 function notesOf(ids = null, clients = registry()) {
-  return (ids ?? clients.clientIds()).flatMap((id) => {
+  const notes = (ids ?? clients.clientIds()).flatMap((id) => {
     const note = clients.clientFor(id).reviewNote;
     return note ? [PLAIN_NOTES[id] ?? `When ${nameOf(id)} reviews, ${note}`] : [];
   });
+  return ids ? notes : [...notes, runsNote(clients.clientIds())];
+}
+
+/** The notes for the one row that was just changed. Tasks of the client that leads start as they always did, so they have none. */
+function rowNotes(row, host) {
+  if (!row.takesClient) return [];
+  if (!row.ofTasks) return notesOf(row.clients);
+  return row.clients[0] === host ? [] : [runsNote(row.clients)];
 }
 
 /**
@@ -351,10 +364,12 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   if (bad) return { error: bad };
   // setJsonText with null keeps an effort that stands beside a class's model.
   const classModel = (from, value) => (k.classes ?? []).reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], value), from);
-  if (names.length === 1 && names[0] === STANDARD) {
-    if (model) return { error: `${STANDARD} takes no model` };
-    return { text: classModel(SV.removeJsonText(text, k.agents ? ['adversarialReview', 'agents'] : ['clientRoutes', routeName(k)]), null) };
-  }
+  const back = () => {
+    const own = SV.removeJsonText(text, k.agents ? ['adversarialReview', 'agents'] : ['clientRoutes', routeName(k)]);
+    // With a client chosen for tasks only that goes: the models of the task classes were set for the client that leads.
+    return { text: Object.hasOwn(cfg.clientRoutes ?? {}, k.kind) ? own : classModel(own, null) };
+  };
+  if (names.length === 1 && names[0] === STANDARD) return model ? { error: `${STANDARD} takes no model` } : back();
   const known = clients.clientIds();
   const unknown = names.find((n) => !known.includes(n));
   if (unknown !== undefined) return { error: `unknown client "${unknown.slice(0, 40)}"; choose from ${[STANDARD, ...known].join(', ')}` };
@@ -365,8 +380,11 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   if (out) return { error: `${nameOf(out)} cannot be chosen for ${k.title}: ${refusals[k.kind][out]}` };
   if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: SV.setJsonText(text, ['adversarialReview', 'agents'], names) };
   if (model && modelsOf(names[0]).length && !modelsOf(names[0]).includes(model.toLowerCase())) return { error: `${nameOf(names[0])} does not take the model "${model}"; choose from ${modelsOf(names[0]).join(', ')}` };
+  // A name that is another client's alone is never sent on (modelFor), so it is not saved either.
+  if (model && !takesModel(names[0], model, true, clients)) return { error: `${nameOf(names[0])} does not take the model "${model}": it belongs to another client` };
   const named = model && modelsOf(names[0]).length ? model.toLowerCase() : model;
   // The client that leads needs no choice for tasks: only the model of the task classes is stored, as before.
+  if (k.classes && names[0] === host && !named) return back();
   if (k.classes && names[0] === host) return { text: classModel(SV.removeJsonText(text, ['clientRoutes', k.kind]), named) };
   return { text: SV.setJsonText(text, ['clientRoutes', routeName(k)], named ? { client: names[0], model: named } : names[0]) };
 }
@@ -396,4 +414,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };

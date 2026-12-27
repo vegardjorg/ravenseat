@@ -96,6 +96,19 @@ describe('clientChoice: which client builds a task (ROUTE-BUILD-CLIENT-1)', () =
     expect(choice({ class: 'D' }, { build: 'codex' }, {}, { out: { codex: 'it is not signed in' } })).toMatchObject({ client: null, away: 'codex', problem: 'it is not signed in' });
   });
 
+  it('with the host and the config given, neither the choice nor fillWait looks the host up again (a file read per waiting task)', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const [CLN, CL] = [require(`${LIB}/clientLaunch.js`), require(`${LIB}/clients/index.js`)] as any[]; // eslint-disable-line @typescript-eslint/no-explicit-any
+    let reads = 0;
+    const clients = { ...CL, currentHost: () => ((reads += 1), hostId) };
+    const o = { cfg: cfg({ build: 'codex' }), clients, hostId };
+    expect(F.clientOf({ class: 'D', status: 'waiting' }, o)).toBe('codex');
+    expect(CLN.fillWait({ class: 'D', status: 'waiting' }, o.cfg, () => 'waiting for codex', { clients, hostId })).toBeNull();
+    expect(reads).toBe(0);
+    F.clientOf({ class: 'D', status: 'waiting' }, { ...o, hostId: null });
+    expect(reads).toBeGreaterThan(0);
+  });
+
   it('the choice is never written on the task, and one task cannot make it for others', () => {
     expect(F.normalizeClient({ id: 'A', class: 'D' })).toEqual({ id: 'A', class: 'D' });
     expect(CR.setupProblems({ build: 'codex', investigate: { client: 'codex', model: 'gpt-5' } })).toEqual([]);

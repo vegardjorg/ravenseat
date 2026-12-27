@@ -71,7 +71,6 @@ export async function cmdRoute() {
   if (kind === 'reset') return console.log(`Every row is back to its standard ${saved}.`);
   const row = RT.rowsOf({ cfg: KK.config({ fresh: true }), host }).find((r) => r.kind === kind);
   const [line, ...more] = RT.rowLines(row, refusals, host, out);
-  // A row that names a reviewer's client says again what that client can read.
-  const notes = row.takesClient && !row.ofTasks ? RT.notesOf(row.clients) : [];
-  console.log([`${line} ${saved}`, ...more, ...notes.map((n) => `  ${n}`)].join('\n'));
+  // The row says again what its client can read as a reviewer, or that it runs tasks by itself.
+  console.log([`${line} ${saved}`, ...more, ...RT.rowNotes(row, host).map((n) => `  ${n}`)].join('\n'));
 }

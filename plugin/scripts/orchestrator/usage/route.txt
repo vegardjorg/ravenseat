@@ -5,5 +5,6 @@ ravenseat route: who does what
   ravenseat route reset                      set every row back
 Kinds: build, investigate, review, security, plan, adversarial, findings (always the client that runs the queue).
 Clients: claude, codex, antigravity; `claude,codex` for adversarial. One that is not installed or signed in is refused.
-Build and investigate: the client that starts tasks naming none. A client on the task itself comes first.
+Build and investigate: the client that starts tasks naming none, by itself and with full access to your machine.
+A client on the task itself comes first. With a client chosen, `standard` takes only that away and keeps the models.
 The Routing tab on the board shows the same rows and saves with this command.

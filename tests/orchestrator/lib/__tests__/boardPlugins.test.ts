@@ -235,8 +235,8 @@ describe('the Routing tab', () => {
     expect(text(it$('routing-client-review').selectedOptions[0])).toBe('Standard (Claude)');
     expect(options('routing-client-adversarial').map(([name]) => name).slice(0, 2)).toEqual(['Standard (Claude)', 'Claude']);
     expect(text(main())).not.toMatch(/null|leader/i);
-    // The note on what a Codex reviewer can read stands once, above the table, and under no row.
-    const notes = [...main().querySelectorAll('.routing-note')].filter((p) => text(p).startsWith('A Codex reviewer'));
+    // What a Codex reviewer can read, and that a client chosen for tasks runs by itself, stand once, above the table, and under no row.
+    const notes = [...main().querySelectorAll('.routing-note')].filter((p) => /^A (Codex reviewer|client chosen for Build)/.test(text(p)));
     expect(notes.map(text)).toEqual(RT.notesOf());
     expect(notes[0].compareDocumentPosition(main().querySelector('table')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(main().querySelectorAll('th .routing-info')).toHaveLength(0);
@@ -354,6 +354,16 @@ describe('the Routing tab', () => {
       expect(text(row(kind).lastElementChild)).toBe('Anthropic');
       expect(JSON.parse(file)).toEqual({ baseBranch: 'main' });
     }
+  });
+
+  it('ROUTE-BUILD-CLIENT-1: Standard takes a chosen client away and keeps the models set for each task type', async () => {
+    const models = { byClass: { K: 'sonnet', D: 'opus' } };
+    file = JSON.stringify({ baseBranch: 'main', models });
+    await open();
+    await choose('routing-client-build', 'codex');
+    await choose('routing-client-build', 'standard');
+    expect(JSON.parse(file)).toEqual({ baseBranch: 'main', models });
+    expect(text(it$('routing-model-build').selectedOptions[0])).toBe('Mixed');
   });
 
   it('ROUTE-BUILD-CLIENT-1: a chosen client that cannot run has its name alone in the closed list, and the row says why', async () => {
