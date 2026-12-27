@@ -109,7 +109,7 @@ const BLOCK = [
   'if [ -e "$ravenseat_host" ]; then',
   '  ravenseat_check=',
   '  read -r ravenseat_check < "$ravenseat_host" || :',
-  '  ravenseat_refs="$(cat)" || ravenseat_refs=',
+  '  ravenseat_refs="$(cat)" || ravenseat_refs=unread',
   '  if [ "$(printf \'%s\\n\' "$ravenseat_refs" | node "$ravenseat_check" "$ravenseat_host" "${1:-}")" != "ravenseat: push allowed" ]; then',
   '    echo "push stopped: a client other than Claude Code is the recorded orchestrator, so a push goes from your own terminal, and with Codex also on your word in its chat or as push.mode allows (agentPushBlock). No reason above means the check could not run: ravenseat orchestrator pulse sets it up again." >&2',
   '    exit 1',

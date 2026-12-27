@@ -172,6 +172,16 @@ describe('push.mode as the owner\'s standing word (SELF-AUTOPUSH-1)', () => {
     expect(lets({ mode: 'threshold' }, { git: waitingGit({ tip: SHA, first: true }) })).toEqual({ ok: true });
   });
 
+  it('with git\'s own word for what the remote has (was), only all zeros is a first push, whatever the tracking ref says', () => {
+    const [zeros, was] = ['0'.repeat(40), 'b2'.repeat(20)];
+    const noRef = (ids: (string | null)[] = ['A-1']) => waitingGit({ tip: SHA, ids, first: true });
+    expect(lets({ mode: 'threshold' }, { git: noRef(), was })).toEqual({ ok: false, why: expect.stringContaining('1 of 10 merged tasks') });
+    expect(lets(PER_MERGE, { git: noRef([null, 'A-1']), was })).toEqual({ ok: false, why: expect.stringMatching(/not from the queue|external commit/) });
+    expect(lets(PER_MERGE, { git: noRef(), was })).toEqual({ ok: true });
+    expect(lets({ mode: 'threshold' }, { was: zeros })).toEqual({ ok: true });
+    expect(lets({ mode: 'threshold' }, { was: zeros, files: health('red') })).toEqual({ ok: false, why: expect.stringContaining('base is red') });
+  });
+
   it('owner, an unknown mode and a config that cannot be read let nothing go', () => {
     for (const push of [undefined, {}, { mode: 'owner' }, { mode: 'always' }]) expect(lets(push, { git: tenTasks }), JSON.stringify(push)).toEqual({ ok: false, why: null });
     expect(lets(PER_MERGE, { cfg: { configError: 'broken' } })).toEqual({ ok: false, why: null });

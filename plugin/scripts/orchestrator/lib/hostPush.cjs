@@ -84,27 +84,34 @@ function hostIn(marker) {
   return hosts.find((host) => host && host !== claude) ?? (hosts.length && hosts.every(Boolean) ? claude : '');
 }
 
-/** The refs of the push, from the lines git sends a pre-push; null when there are none or one cannot be read. Pure. */
+/**
+ * The refs of the push, from the lines git sends a pre-push. [] when git named none, so nothing is pushed: the block then
+ * sends one empty line. null when they are not known: no text at all (an earlier block) or a line that cannot be read. Pure.
+ */
 function refsOf(text) {
   const rows = String(text ?? '').split(/\r?\n/).filter(Boolean).map((l) => /^\S+ ([0-9a-f]{40,64}) (\S+) ([0-9a-f]{40,64})$/.exec(l));
-  return rows.length && rows.every(Boolean) ? rows.map(([, sha, ref, was]) => ({ sha, ref, was })) : null;
+  return text && rows.every(Boolean) ? rows.map(([, sha, ref, was]) => ({ sha, ref, was })) : null;
 }
 
 /**
  * SELF-AUTOPUSH-1: why push.mode does not let this push through (see the header); null when it does, '' when the mode is owner
  * or its settings cannot be read, so only the owner's word counts.
  */
-function modeWhy(folder, { cwd, refs, remote }) {
+function modeWhy(cursor, { cwd, refs, remote }) {
   const PR = require('./projectRoot.js');
   const Q = require('./queueConfig.js');
   const cfg = Q.config();
   const PB = require('./pushBatch.js');
   if (cfg.configError || PB.wordNeeded(cfg)) return '';
   const why = () => {
-    if (!PR.samePath(Q.configFile(), PR.configHome(PR.resolveRoots({ cwd, env: {} }).main).configFile)) return "the settings read are not the project's own (QUEUE_CONFIG or QUEUE_ROOT is set)";
-    if (!refs) return 'the pre-push does not say what is pushed (the next "ravenseat orchestrator pulse" renews it)';
+    const { main } = PR.resolveRoots({ cwd, env: {} });
+    if (!PR.samePath(Q.configFile(), PR.configHome(main).configFile)) return "the settings read are not the project's own (QUEUE_CONFIG or QUEUE_ROOT is set)";
+    if (!refs) return 'the pre-push does not say what is pushed (one from an earlier version never does; the next "ravenseat orchestrator pulse" renews it)';
     if (remote !== (cfg.remote || 'origin')) return `it opens a push to ${cfg.remote || 'origin'} alone`;
     const git = require('./queueGit.js').makeGit(cwd);
+    // The settings' own data folder when a queue runs there: another queue of the repo may have written the marker last.
+    const own = path.join(main, cfg.dataFolder);
+    const folder = fs.existsSync(path.join(own, path.basename(cursor))) ? own : path.dirname(cursor);
     for (const { sha, ref, was } of refs) {
       const head = /^refs\/heads\/(.+)$/.exec(ref);
       const mode = head ? PB.modeLetsPush({ cfg, folder, git, sha, to: head[1], was }) : { ok: false, why: `it opens no push of ${ref}` };
@@ -134,7 +141,7 @@ function wordWhy(folder, { env, home, cwd }) {
 /**
  * Why neither push.mode nor the owner's words let a push through with Codex as the host; null when one does, or undefined when
  * Codex is not the host or another client is above the push, so neither is looked at. Programs that do not show who started the
- * push are no other client.
+ * push are no other client. A push that sends nothing (up to date) needs neither.
  * @param {string} marker
  * @param {{ clients: string[] }} above
  * @param {{ refs?: { sha: string, ref: string, was: string }[]|null, remote?: string, env?: object, home?: string, cwd?: string }} [o]
@@ -143,15 +150,15 @@ function codexWhy(marker, above, { refs = null, remote = '', env = process.env, 
   // The last one: the queue that wrote its record last (syncHost).
   const queue = recordsIn(marker).findLast((r) => r.host === 'codex');
   if (!queue || above.clients.some((x) => x !== 'codex')) return undefined;
-  const folder = path.dirname(queue.cursor);
+  if (refs?.length === 0) return null;
   let mode;
   try {
-    mode = modeWhy(folder, { cwd, refs, remote });
+    mode = modeWhy(queue.cursor, { cwd, refs, remote });
   } catch (e) {
     mode = `push.mode could not be checked (${e?.code ?? e?.message ?? 'error'}).`; // error-ignored: the owner's word is needed
   }
   if (mode === null) return null;
-  const word = wordWhy(folder, { env, home, cwd });
+  const word = wordWhy(path.dirname(queue.cursor), { env, home, cwd });
   return word === null ? null : [mode, word].filter(Boolean).join(' ');
 }
 

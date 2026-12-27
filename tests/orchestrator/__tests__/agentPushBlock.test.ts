@@ -599,6 +599,102 @@ describe('a push from the main folder while another client is the recorded orche
     expect(p.onRemote()).toBe(before);
   });
 
+  it('what the remote has is what git says, not the tracking ref: a deleted or moved ref skips no check, and only a remote with no base is a first push', () => {
+    const p = automatic({ mode: 'threshold', minTasks: 2 });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const tracking = 'refs/remotes/origin/develop';
+    for (const change of [['update-ref', '-d', tracking], ['update-ref', tracking, 'develop']]) {
+      p.g(change);
+      const r = p.silent();
+      expect(r.code, change.join(' ')).not.toBe(0);
+      expect(r.all, change.join(' ')).toContain('1 of 2 merged tasks');
+    }
+    expect(p.onRemote()).toBe(before);
+    p.g(['update-ref', tracking, before]);
+    p.g(['update-ref', '-d', 'refs/heads/develop'], p.remote);
+    const first = p.silent();
+    expect(first.code, first.all).toBe(0);
+    expect(p.onRemote()).toBe(p.tip());
+  });
+
+  it('an up-to-date push goes through, since git names no ref for it; refs that could not be read do not count as none', () => {
+    const p = automatic({ mode: 'threshold', minTasks: 2 });
+    const block = fs.readFileSync(p.prePush(), 'utf8');
+    const sent = path.join(p.folder, 'sent.txt');
+    fs.writeFileSync(p.prePush(), `#!/bin/sh\ncat > "${sent.split(path.sep).join('/')}"\n`, { mode: 0o755 });
+    expect(p.silent().code).toBe(0);
+    expect(fs.readFileSync(sent, 'utf8')).toBe('');
+    fs.writeFileSync(p.prePush(), block, { mode: 0o755 });
+    for (const push of [{ mode: 'threshold', minTasks: 2 }, { mode: 'per-merge' }, { mode: 'owner' }]) {
+      p.setPush(push);
+      const r = p.silent();
+      expect(r.code, r.all).toBe(0);
+    }
+    p.setPush({ mode: 'per-merge' });
+    fs.writeFileSync(p.prePush(), `#!/bin/sh\ncat() { return 1; }\n${APB().BLOCK}`, { mode: 0o755 });
+    const unread = p.silent();
+    expect(unread.code).not.toBe(0);
+    expect(unread.all).toContain('does not say what is pushed');
+  });
+
+  it('a red base in the project\'s own queue holds the push, also when another queue of the repo recorded Codex last', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    fs.writeFileSync(path.join(p.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', dataFolder: 'data', push: { mode: 'per-merge' } }));
+    const own = path.join(p.repo, 'data');
+    fs.mkdirSync(own);
+    fs.writeFileSync(path.join(own, 'orchestrator.json'), JSON.stringify({ session: 's', host: 'claude' }));
+    fs.writeFileSync(path.join(own, 'base-health.json'), RED(p.tip()));
+    const r = p.silent();
+    expect(r.code).not.toBe(0);
+    expect(r.all).toContain('base is red');
+    expect(p.onRemote()).not.toBe(p.tip());
+  });
+
+  // modeLetsPush asks the guard's functions in the order of hook-push-guard.mjs tipState, pushVerdict and batchQuestion: a rule
+  // changed in one place alone fails here.
+  it('push.mode lets a push go under Codex exactly when Claude Code\'s push guard has no question about it', async () => {
+    const lib = globalThis as Record<string, unknown>;
+    lib.RAVENSEAT_HOOK_LIBRARY = true;
+    const guard = await import('../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    delete lib.RAVENSEAT_HOOK_LIBRARY;
+    const { modeLetsPush } = require('../../../plugin/scripts/orchestrator/lib/pushBatch.js');
+    const p = automatic({ mode: 'threshold' });
+    const git = require('../../../plugin/scripts/orchestrator/lib/queueGit.js').makeGit(p.repo);
+    const health = path.join(p.folder, 'base-health.json');
+    const THRESHOLD = { mode: 'threshold', minTasks: 2 };
+    const PER_MERGE = { mode: 'per-merge' };
+    let asked = 0;
+    const both = (push: Record<string, unknown>, { base = '', gates = {} }: { base?: string; gates?: Record<string, unknown> } = {}) => {
+      if (base) fs.writeFileSync(health, base);
+      else fs.rmSync(health, { force: true });
+      const cfg = { baseBranch: 'develop', branchPrefix: 'queue/', remote: 'origin', gates, push };
+      const cwd = `${p.repo}${'/.'.repeat((asked += 1))}`; // the guard's git remembers its answers per folder name
+      const seams = { gh: null, folder: () => p.folder, memo: new Map() };
+      const question = guard.pushVerdict(cwd, cfg, {}, true, seams) ?? guard.batchQuestion(cwd, cfg, null, seams);
+      const was = p.g(['rev-parse', 'refs/remotes/origin/develop']);
+      return { claude: question === null, codex: modeLetsPush({ cfg, folder: p.folder, git, sha: p.tip(), to: 'develop', was }).ok };
+    };
+    const GO = { claude: true, codex: true };
+    const HELD = { claude: false, codex: false };
+    p.merged('A-1');
+    expect(both(THRESHOLD), 'one task').toEqual(HELD);
+    expect(both(PER_MERGE), 'one task, per-merge').toEqual(GO);
+    p.merged('A-2');
+    expect(both(THRESHOLD), 'two tasks').toEqual(GO);
+    for (const push of [THRESHOLD, PER_MERGE]) {
+      expect(both(push, { base: RED(p.tip()) }), `${push.mode}: red base`).toEqual(HELD);
+      expect(both(push, { base: '{' }), `${push.mode}: unreadable base check`).toEqual(HELD);
+      expect(both({ ...push, prepush: 'npm run fast' }, { gates: { full: ['npm test'] } }), `${push.mode}: no gate`).toEqual(HELD);
+    }
+    p.g(['commit', '-q', '--allow-empty', '-m', 'by hand']);
+    for (const push of [THRESHOLD, PER_MERGE]) expect(both(push), `${push.mode}: a commit from outside`).toEqual(HELD);
+    p.merged('A-3');
+    p.g(['update-ref', 'refs/remotes/origin/develop', p.g(['commit-tree', 'develop^{tree}', '-p', 'develop~1', '-m', 'theirs'])]);
+    for (const push of [THRESHOLD, PER_MERGE]) expect(both(push), `${push.mode}: the remote is ahead`).toEqual(HELD);
+  });
+
   it('push.mode opens nothing for Antigravity, or for another client above a Codex host', () => {
     const p = automatic({ mode: 'per-merge' });
     p.merged('A-1');
@@ -614,7 +710,7 @@ describe('a push from the main folder while another client is the recorded orche
     fs.writeFileSync(p.prePush(), `#!/bin/sh\n${APB().OLD_BLOCKS[0]}`, { mode: 0o755 });
     const old = p.silent();
     expect(old.code).not.toBe(0);
-    expect(old.all).toContain('push stopped');
+    expect(old.all).toContain('does not say what is pushed (one from an earlier version never does; the next "ravenseat orchestrator pulse" renews it)');
     record(p, 'codex');
     expect(APB().status(p.hooksDir())).toBe('installed');
     expect(p.silent().code).toBe(0);

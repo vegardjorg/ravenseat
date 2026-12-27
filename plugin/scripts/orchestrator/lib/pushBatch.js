@@ -2033,9 +2033,10 @@ function askGh(args) {
  * orchestrator: its approval event (saidPush) and git's own pre-push (hostPush.cjs).
  * The rules are the push guard's, in the order hook-push-guard.mjs tipState, pushVerdict and batchQuestion ask them, on the same
  * functions: nothing goes on a BLOCKED verdict, on one that cannot be read, or below minTasks. A batch/ branch goes while the CI
- * proof is on, and no other branch or tag on the mode alone. A first push has no batch to count, but is held on red.
+ * proof is on, and no other branch or tag on the mode alone. agentPushBlock.test.ts compares the answers of the two. A first push has no batch to count, but is held on red.
  * @param {{ cfg: object, folder: string, git: (args: string[]) => string|null, sha: string|null, to: string, was?: string|null,
- *   gh?: Function }} x  to: without refs/heads/; was: the commit the remote has there (all zeros: none), when git said it
+ *   gh?: Function }} x  to: without refs/heads/; was: the commit the remote has there (all zeros: none, a first push), when git
+ *   said it, and then everything is compared with it; without it, with the tracking ref, as in the push guard
  * @returns {{ ok: true } | { ok: false, why: string|null }}  why null: the mode is owner, or the settings could not be read
  */
 function modeLetsPush({ cfg, folder, git, sha, to, was = null, gh = askGh }) {
@@ -2050,18 +2051,21 @@ function modeLetsPush({ cfg, folder, git, sha, to, was = null, gh = askGh }) {
     const proofOn = ciProofOn(cfg);
     if (to !== base) return to.startsWith('batch/') && proofOn ? { ok: true } : no(`it opens a push of ${base} alone`);
     const from = `${cfg.remote || 'origin'}/${base}`;
-    const fromRef = `refs/remotes/${from}`;
+    const tracking = `refs/remotes/${from}`;
     const isTip = run(['rev-parse', '-q', '--verify', `refs/heads/${base}`]) === sha;
     if (!isTip && run(['merge-base', '--is-ancestor', sha, `refs/heads/${base}`]) === null) return no(`${sha.slice(0, 7)} is not on the local ${base}`);
     const setup = pushSetup(cfg);
-    const first = !run(['rev-parse', '-q', '--verify', fromRef]);
+    // What git says the remote has goes before the tracking ref, which anyone who can run git here can move or delete.
+    const first = was ? none.test(was) : !run(['rev-parse', '-q', '--verify', tracking]);
+    const fromRef = was && !first ? was : tracking;
+    const asRemote = (args) => (first && args.includes(tracking) ? null : run(args.map((a) => (a === tracking ? fromRef : a))));
     if (first && !(isTip && run(['rev-parse', '--git-dir']))) return no(`there is no ${from} to compare with`);
     const batch = first ? { taskCount: 0, firstParent: 1, tip: sha } : readBatch(run, { from: fromRef, to: sha, prefix: cfg.branchPrefix, withCommits: false });
     if (!batch) return no(`git could not read what ${from} lacks`);
     if (batch.firstParent === 0) return isTip ? { ok: true } : no(`it has nothing that ${from} does not have`);
     const BH = require('./baseHealth.js');
     const checks = BH.readState(require('node:path').join(folder, 'base-health.json'));
-    const proof = require('./gateEvidence.js').pushProof({ folder, sha, cfg, git: run, gh: cfg.push.ciProof === true ? gh : null });
+    const proof = require('./gateEvidence.js').pushProof({ folder, sha, cfg, git: asRemote, gh: cfg.push.ciProof === true ? gh : null });
     let sides = {};
     if (!first) {
       const G = require('./queueGit.js');
