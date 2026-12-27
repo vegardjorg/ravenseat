@@ -587,6 +587,30 @@ describe.concurrent('the launcher', { timeout: TEST_MS }, () => {
     expect(w.starts()).toHaveLength(0);
   });
 
+  it('the real entries: launch() says in one line why it cannot send, and the follower program ends when its machine is gone', async () => {
+    const w = world(['success']);
+    const file = w.at('launch.json');
+    fs.writeFileSync(file, JSON.stringify(w.payload));
+    const env = cleanEnvNoGit({ RAVENSEAT_CLI: CLI, RAVENSEAT_LAUNCH_FILE: file, HOME: w.box, USERPROFILE: w.box });
+    const script = `import(${JSON.stringify(pathToFileURL(path.join(MACHINES, 'launch.mjs')).href)}).then((m) => m.launch()).then((c) => process.exit(c))`;
+    const child = spawn(process.execPath, ['-e', script], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    w.mine.push(child);
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    expect(await new Promise((r) => child.once('close', r))).toBe(1);
+    expect([out, err]).toEqual(['', 'there is no machine named box1. Next: ravenseat machines add box1 <user@host>\n']);
+
+    fs.mkdirSync(path.dirname(w.f.start), { recursive: true });
+    fs.writeFileSync(w.f.start, JSON.stringify({ ...w.payload, machine: 'no-such-box', remote: { run: 'T-1-a1', sent: w.sent, project: 'p', author: {} } }));
+    const follower = L.startFollower(w.f.start, w.root) as ChildProcess;
+    w.mine.push(follower);
+    await w.gone(follower);
+    expect(follower.exitCode).toBe(1);
+    expect(L.followerEnv({ RAVENSEAT_PLUGIN: 'machines', RAVENSEAT_PLUGIN_DIR: 'x', RAVENSEAT_CLI: 'y' })).toEqual({ RAVENSEAT_CLI: 'y' });
+  });
+
   it('a stop that was asked for before the client was started starts nothing', async () => {
     const w = world(['success']);
     w.put('away');

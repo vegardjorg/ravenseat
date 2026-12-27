@@ -588,10 +588,12 @@ export async function follow(startFile, o = {}) {
   return { record };
 }
 
-/** Starts a follower for a start file, detached and without the variables that would make its commands count as the plugin's. */
+/** The follower's variables: without those that would make its commands count as the plugin's. */
+export const followerEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.toUpperCase().startsWith('RAVENSEAT_PLUGIN')));
+
+/** Starts a follower for a start file, detached. */
 export function startFollower(startFile, root) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('RAVENSEAT_PLUGIN')));
-  const child = spawn(process.execPath, [SELF, '--follow', startFile], core('hideWindows.cjs').hiddenStart({ cwd: root, detached: true, stdio: 'ignore', env }));
+  const child = spawn(process.execPath, [SELF, '--follow', startFile], core('hideWindows.cjs').hiddenStart({ cwd: root, detached: true, stdio: 'ignore', env: followerEnv() }));
   child.on('error', () => {}); // error-ignored: without a pid or a beat the caller says that it did not start
   return child;
 }
