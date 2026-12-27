@@ -13,13 +13,17 @@
 //   read <run>        { from }: events.jsonl from that byte until the run ends: { at, next, data (base64) }, a line
 //                     { next, alive: true } when nothing came for a while, and last { end: true, next, state }
 //   state <run>       state.json, after a look at whether the run is still there
-//   stop <run>        ends the client's process group, softly and after 10 s hard
+//   stop <run>        ends the client and what it started, also in a session of its own, softly and after 10 s hard
 //   report <run>      report.md, at most 1 MB
 //   clean <run>       removes a run that has ended, with its worktree and its branch
-//   uninstall         removes our folder for this main; refused while a run is going
+//   uninstall         { known }: removes our folder for this main; refused while a run is going, and (code left, with `runs`)
+//                     while there is a run with work in it that is not named in `known`
+//
+// A run whose client has ended but whose end cannot be written since the disk is full: each verb that looks at it says
+// `disk-full`. The end is written at the first look after there is space.
 //
 // The folder: repos/<project>.git and runs/<run>/ with tree/, mission.md, report.md, events.jsonl, stderr.log,
-// state.json, and for this file only start.json (what to undo, the author, the branches before it) and procs.json (which processes are ours).
+// state.json, stop (a stop was asked for, and which processes it ends), and for this file only start.json (what to undo, the author, the branches before it) and procs.json (which processes are ours).
 //
 // Who lives how long: `start` starts a supervisor in its own session, and the supervisor starts the client in another. So
 // neither ends with the SSH connection, and the client's group can be ended without ending the supervisor.
@@ -42,13 +46,17 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$/;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A refusal or failure with a word main can act on. */
+/** A refusal or failure with a word main can act on. `more` goes into the answer. */
 class Refused extends Error {
-  constructor(code, why) {
+  constructor(code, why, more = {}) {
     super(why);
     this.code = code;
+    this.more = more;
   }
 }
+
+/** No space, or the account's quota is used up: from the system or in git's words. */
+const isFull = (e) => e.code === 'ENOSPC' || e.code === 'EDQUOT' || /no space left on device|disk quota exceeded/i.test(e.message);
 
 // ---- Files ----------------------------------------------------------------------------------------------------------------
 
@@ -95,6 +103,28 @@ const remove = (target) => fs.rmSync(target, { recursive: true, force: true, max
 
 // ---- Processes ------------------------------------------------------------------------------------------------------------
 
+/** What Linux says about a process, or null when there is none: { ppid, pgid, start }. */
+function statOf(pid) {
+  let stat;
+  try {
+    stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ESRCH') return null;
+    throw e;
+  }
+  // The program's name is in parentheses and can hold spaces: count from the last one. Field 3 is the state, 22 the start.
+  const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return fields[0] === 'Z' || fields[0] === 'X' ? null : { ppid: Number(fields[1]), pgid: Number(fields[2]), start: fields[19] };
+}
+const bootId = () => fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+
+/** Runs ps with the same words and clock each time. One -o for each column: a `=` can take the rest of its argument as the title. */
+function ps(columns, which) {
+  const r = spawnSync('ps', [...columns.flatMap((c) => ['-o', `${c}=`]), ...which], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
+  if (r.error || (r.status !== 0 && r.stderr.trim())) throw new Error(`ps could not look at the processes: ${r.error?.message ?? r.stderr.trim()}`);
+  return r.stdout;
+}
+
 /**
  * When the process with this pid was born, as text that no later process with the same pid can have; null when there is
  * none (one that has ended and waits to be collected counts as none). Throws when it cannot be told.
@@ -102,25 +132,14 @@ const remove = (target) => fs.rmSync(target, { recursive: true, force: true, max
 export function bornOf(pid, platform = process.platform) {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   if (platform === 'linux') {
-    let stat;
-    try {
-      stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    } catch (e) {
-      if (e.code === 'ENOENT' || e.code === 'ESRCH') return null;
-      throw e;
-    }
-    // The program's name is in parentheses and can hold spaces: count from the last one. Field 3 is the state, 22 the start.
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    if (fields[0] === 'Z' || fields[0] === 'X') return null;
-    return `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${fields[19]}`;
+    const stat = statOf(pid);
+    return stat && `${bootId()}:${stat.start}`;
   }
   if (platform === 'win32') {
     // Not a supported worker: enough to start and follow a run in the tests. `stop` refuses, since this proves no birth.
     return signalGroup(pid, 0) ? 'alive' : null;
   }
-  const r = spawnSync('ps', ['-o', 'state=,lstart=', '-p', String(pid)], { encoding: 'utf8', windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
-  const line = (r.stdout ?? '').trim();
-  if (r.error || (r.status !== 0 && (r.stderr ?? '').trim())) throw new Error(`ps could not look at process ${pid}: ${r.error?.message ?? r.stderr.trim()}`);
+  const line = ps(['state', 'lstart'], ['-p', String(pid)]).trim();
   if (!line || line.startsWith('Z')) return null;
   return line.replace(/^\S+\s+/, '');
 }
@@ -139,14 +158,71 @@ function signalGroup(pid, signal) {
   }
 }
 
-/** Ends the group: asks first, and ends what is left after the grace. The caller has checked that the group is ours. */
-async function endGroup(pid, graceMs) {
-  if (!signalGroup(pid, 'SIGTERM')) return;
-  for (const until = Date.now() + graceMs; Date.now() < until; ) {
-    if (!signalGroup(pid, 0)) return;
-    await sleep(100);
+/** The lines of ps with pid, ppid, pgid, state and lstart, as processes() gives them. */
+export const psProcesses = (text) =>
+  text.split('\n').flatMap((line) => {
+    const [, pid, ppid, pgid, state, born] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)/.exec(line) ?? [];
+    return pid && !state.startsWith('Z') ? [{ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), born }] : [];
+  });
+
+/** The processes here: { pid, ppid, pgid, born }, `born` as bornOf gives it. Each is one read, so its parent and its birth belong together. */
+function processes() {
+  if (process.platform === 'win32') return [];
+  if (process.platform !== 'linux') return psProcesses(ps(['pid', 'ppid', 'pgid', 'state', 'lstart'], ['-A']));
+  const boot = bootId();
+  return fs.readdirSync('/proc').flatMap((name) => {
+    const stat = /^\d+$/.test(name) && statOf(name);
+    return stat ? [{ pid: Number(name), ppid: stat.ppid, pgid: stat.pgid, born: `${boot}:${stat.start}` }] : [];
+  });
+}
+
+/**
+ * Those of `all` that come from `roots` ({ pid, born }): the roots that are still there, what they started, and what is in a
+ * group with one of these. The client leads a session of its own, and a group is never in two sessions, so such a group has only
+ * processes of the run. A root whose pid is another process now gives nothing.
+ */
+export function familyOf(roots, all) {
+  const found = new Set(all.filter((p) => roots.some((r) => r.born && r.pid === p.pid && r.born === p.born)));
+  for (let size = -1; size !== found.size; ) {
+    size = found.size;
+    const pids = new Set([...found].map((p) => p.pid));
+    const groups = new Set([...found].map((p) => p.pgid));
+    for (const p of all) if (pids.has(p.ppid) || groups.has(p.pgid)) found.add(p);
   }
-  signalGroup(pid, 'SIGKILL');
+  return [...found];
+}
+
+/**
+ * Ends the client's group and the groups of all it has started: asks first, and ends what is left after the grace. The caller has
+ * checked that `client` is ours. A process whose parent had ended before we looked cannot be shown to be ours, and is left alone.
+ * Gives why the processes could not be looked at, or null; the client's own group is ended then too.
+ * @param {{ pid: number, born: string }} client
+ * @param {{ also?: object[], before?: (seen: object) => void, list?: Function, signal?: Function }} [o] also: more processes of the
+ *   run, known from before. before: called ahead of the first signal with { started, unseen }. list and signal: for the tests
+ */
+export async function endRun(client, graceMs, { also = [], before = () => {}, list = processes, signal = signalGroup } = {}) {
+  const known = new Map([...also, client].map(({ pid, born }) => [pid, { pid, born }]));
+  let unseen = null;
+  const look = () => {
+    try {
+      const family = familyOf([...known.values()], list());
+      for (const { pid, born } of family) known.set(pid, { pid, born });
+      return family.map((p) => p.pgid).filter((g) => g > 1);
+    } catch (e) {
+      unseen ??= e.message;
+      return [];
+    }
+  };
+  const left = new Set([client.pid, ...look()]);
+  before({ started: [...known.values()], unseen });
+  for (const g of left) if (!signal(g, 'SIGTERM')) left.delete(g);
+  for (const until = Date.now() + graceMs; left.size && Date.now() < until; ) {
+    await sleep(100);
+    for (const g of left) if (!signal(g, 0)) left.delete(g);
+  }
+  // Also what one that did not end has started in the meantime.
+  for (const g of new Set([...left, ...look()])) signal(g, 'SIGKILL');
+  return unseen;
 }
 
 // ---- git ------------------------------------------------------------------------------------------------------------------
@@ -242,8 +318,21 @@ function strayWork(ctx, dir, tree, { branch, refs = [], author }) {
   return found.length ? `commits that are not on the task's branch: ${found.map(([name, count]) => (name === 'git stash' ? name : `${name} (${count})`)).join(', ')}` : null;
 }
 
-/** Writes the end of a run. Work that is not committed is saved as one commit, except after a clean run. */
-function finish(ctx, dir, { exit_code = null, signal = null, reason }) {
+/** What the stop noted: null when none was asked for, else { started, unseen }, both missing when it could not note them. */
+function stopNote(dir) {
+  try {
+    return readJson(path.join(dir, 'stop'));
+  } catch (e) {
+    if (e instanceof SyntaxError) return {}; // empty: asked for, on a full disk
+    throw e;
+  }
+}
+
+/**
+ * Writes the end of a run. Work that is not committed is saved as one commit, except after a clean run. Throws when the disk is
+ * full, also when it is git that says so: then nothing is written, and the next look at the run tries again.
+ */
+function finish(ctx, dir, { exit_code = null, signal = null, reason, unseen = stopNote(dir)?.unseen }) {
   const info = readJson(path.join(dir, 'start.json'));
   const { author, branch } = info;
   const state = readJson(path.join(dir, 'state.json'));
@@ -267,6 +356,7 @@ function finish(ctx, dir, { exit_code = null, signal = null, reason }) {
       uncommitted = git('status', '--porcelain') !== '';
     }
   } catch (e) {
+    if (isFull(e)) throw e;
     problem = e.message;
   }
   try {
@@ -275,6 +365,7 @@ function finish(ctx, dir, { exit_code = null, signal = null, reason }) {
   } catch (e) {
     problem ??= e.message;
   }
+  if (unseen) problem = `${problem ? `${problem}; ` : ''}what the client started in a session of its own may still run: ${unseen}`;
   const ended = { ...state, status: 'ended', exit_code, signal, reason, tip, uncommitted, ended_at: new Date().toISOString(), ...(problem && { problem }) };
   ctx.write(path.join(dir, 'state.json'), JSON.stringify(ended));
   return ended;
@@ -289,7 +380,10 @@ async function withLock(dir, work) {
       fs.writeFileSync(file, me, { flag: 'wx' });
       break;
     } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      if (e.code !== 'EEXIST') {
+        fs.rmSync(file, { force: true }); // on a full disk the file is made, and what is in it is not
+        throw e;
+      }
     }
     await sleep(100);
     try {
@@ -308,17 +402,22 @@ async function withLock(dir, work) {
   }
 }
 
-/** lookAt, and a run whose supervisor and client are both gone without an end gets one: the machine restarted, or it was killed. */
+/** lookAt, and a run whose supervisor and client are both gone without an end gets one: the machine restarted, it was killed, or the disk was full. */
 async function settle(ctx, dir) {
   const seen = lookAt(dir);
   if (seen.kind !== 'run' || seen.state.status === 'ended') return seen;
   const procs = readJson(path.join(dir, 'procs.json'));
   if (isThere(procs?.supervisor) || isThere(procs?.client)) return seen;
-  return withLock(dir, () => {
-    const now = lookAt(dir);
-    if (now.kind !== 'run' || now.state.status === 'ended') return now;
-    return { kind: 'run', state: finish(ctx, dir, { reason: fs.existsSync(path.join(dir, 'stop')) ? 'stopped' : 'crashed' }) };
-  });
+  try {
+    return await withLock(dir, () => {
+      const now = lookAt(dir);
+      if (now.kind !== 'run' || now.state.status === 'ended') return now;
+      return { kind: 'run', state: finish(ctx, dir, { reason: stopNote(dir) ? 'stopped' : 'crashed' }) };
+    });
+  } catch (e) {
+    if (!isFull(e)) throw e;
+    throw new Refused('disk-full', `the disk there is full, so the end of ${path.basename(dir)} cannot be written. Its client has ended, and nothing was deleted. Make space on that machine, and its work can come home`);
+  }
 }
 
 /** The state of a run that must exist. */
@@ -509,6 +608,7 @@ async function supervise(ctx, run) {
   const { base, author } = readJson(path.join(dir, 'start.json'));
   const { supervisor } = readJson(path.join(dir, 'procs.json'));
   let client;
+  let known;
   let ended;
   try {
     ctx.write(
@@ -516,6 +616,7 @@ async function supervise(ctx, run) {
       JSON.stringify({ v: 1, run, status: 'running', exit_code: null, signal: null, reason: null, tip: null, base, uncommitted: null, started_at: new Date().toISOString(), ended_at: null }),
     );
     const files = [fs.openSync(path.join(dir, 'mission.md'), 'r'), fs.openSync(path.join(dir, 'events.jsonl'), 'a', 0o600), fs.openSync(path.join(dir, 'stderr.log'), 'a', 0o600)];
+    // A leader of its own session: endRun counts on it.
     client = spawn(order.program, order.args, { cwd: path.join(dir, 'tree'), detached: true, windowsHide: true, stdio: files, env: gitEnv(author) });
     ended = new Promise((resolve) => client.once('exit', (exit_code, signal) => resolve({ exit_code, signal })));
     await new Promise((resolve, reject) => {
@@ -523,7 +624,8 @@ async function supervise(ctx, run) {
       client.on('error', reject);
     });
     files.forEach((fd) => fs.closeSync(fd));
-    ctx.write(path.join(dir, 'procs.json'), JSON.stringify({ supervisor, client: who(client.pid) }));
+    known = who(client.pid);
+    ctx.write(path.join(dir, 'procs.json'), JSON.stringify({ supervisor, client: known }));
   } catch (e) {
     if (client?.pid) signalGroup(client.pid, 'SIGKILL');
     await answer({ ok: false, why: `the client did not start: ${e.message}` });
@@ -533,17 +635,19 @@ async function supervise(ctx, run) {
 
   const stopFile = path.join(dir, 'stop');
   let late = false;
+  let ending = null; // the end we made here; it gives what endRun gives
   const timer = setTimeout(() => {
     late = true;
-    endGroup(client.pid, order.graceMs).catch((e) => console.error(e.message));
+    ending ??= endRun(known, order.graceMs).catch((e) => e.message);
   }, order.limitMs);
-  if (fs.existsSync(stopFile)) await endGroup(client.pid, order.graceMs); // it was asked for before the client was known
+  if (fs.existsSync(stopFile)) ending ??= endRun(known, order.graceMs).catch((e) => e.message); // it was asked for before the client was known
   const end = await ended;
   clearTimeout(timer);
-  const stopped = fs.existsSync(stopFile);
-  // What the client left running could still write in the worktree. Its group has no other members than those.
-  if (process.platform !== 'win32') await endGroup(client.pid, order.graceMs);
-  finish(ctx, dir, { ...end, reason: late ? 'timeout' : stopped ? 'stopped' : end.exit_code === 0 ? 'done' : 'failed' });
+  const unseen = await ending;
+  const stop = stopNote(dir);
+  // What the client left running could still write in the worktree: its own group, and what the stop is ending right now.
+  if (process.platform !== 'win32') await endRun(known, order.graceMs, { also: stop?.started });
+  finish(ctx, dir, { ...end, reason: late ? 'timeout' : stop ? 'stopped' : end.exit_code === 0 ? 'done' : 'failed', unseen: unseen ?? stop?.unseen });
 }
 
 async function read(ctx, run, { from = 0 }) {
@@ -585,14 +689,20 @@ export async function stop(ctx, run) {
   const dir = runDir(ctx, run);
   let state = await stateOf(ctx, dir);
   if (state.status === 'ended') return { stopped: false, state };
-  try {
-    ctx.write(path.join(dir, 'stop'), '');
-  } catch (e) {
-    console.error(`the stop could not be noted: ${e.message}`); // a full disk must not keep the client alive
-  }
+  // The supervisor reads it when the client has ended, and waits for the same processes.
+  const note = (seen) => {
+    for (const text of [JSON.stringify(seen), '']) {
+      try {
+        return ctx.write(path.join(dir, 'stop'), text);
+      } catch (e) {
+        console.error(`the stop could not be noted: ${e.message}`); // a full disk must not keep the client alive; an empty file may still fit
+      }
+    }
+  };
   const client = readJson(path.join(dir, 'procs.json'))?.client;
   const ours = isThere(client);
-  if (ours) await endGroup(client.pid, ctx.graceMs);
+  if (ours) await endRun(client, ctx.graceMs, { before: note });
+  else note({});
   for (const until = Date.now() + 60_000; ; await sleep(200)) {
     state = await stateOf(ctx, dir);
     if (state.status === 'ended') return { stopped: ours || state.reason === 'stopped', state };
@@ -630,12 +740,16 @@ async function clean(ctx, run) {
   return { removed: true };
 }
 
-async function uninstall(ctx) {
+async function uninstall(ctx, _run, { known = [] } = {}) {
   const runs = path.join(ctx.root, 'runs');
+  const left = [];
   for (const run of fs.existsSync(runs) ? fs.readdirSync(runs).filter((n) => NAME.test(n)) : []) {
     const seen = await settle(ctx, path.join(runs, run));
     if (seen.kind === 'starting' || seen.state?.status === 'running') throw new Refused('running', `${run} is still going: stop it first`);
+    const { state } = seen;
+    if (state && (state.tip !== state.base || state.uncommitted !== false || state.problem)) left.push({ run, state });
   }
+  if (!left.every(({ run }) => known.includes(run))) throw new Refused('left', 'there are runs here with work in them', { runs: left });
   remove(ctx.root);
   try {
     fs.rmdirSync(path.dirname(ctx.root));
@@ -672,7 +786,7 @@ async function main([verb, run]) {
   } catch (e) {
     process.exitCode = 1;
     if (verb === '_supervise') console.error(e.message);
-    else await say({ ok: false, code: e instanceof Refused ? e.code : 'failed', why: e.message });
+    else await say({ ok: false, ...e.more, code: e instanceof Refused ? e.code : 'failed', why: e.message });
   }
 }
 

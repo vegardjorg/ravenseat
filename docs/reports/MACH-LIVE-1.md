@@ -11,14 +11,14 @@ nothing was let in.
 
 **It is not proof for a Mac or for a real client.** The client was a stand-in script, and the connection never left this computer.
 
-Four faults were seen. One is fixed here, three are findings:
+Four faults were seen. One was fixed here, and the other three later the same day (MACH-FAULTS-1), each with a new try in a container:
 
 | Fault | What happens | State |
 |---|---|---|
 | Commits outside the task's branch | A clean run was removed there, and nothing named those commits. Without a branch they were lost with the run. A branch the client had made stayed in the project's shared repo there | Fixed: they are named and the run stays, with a test and a new live try. After that try, the saved report names them too and work in `git stash` counts (`launch.mjs`, `worker.mjs`): in tests only |
-| Full disk | A run whose client has ended is shown as running until there is space, and nothing here names the disk | PL-FINDING-543 |
-| A process in its own session | One that the client starts that way lives on after `stop` | PL-FINDING-544 |
-| `remove` after `run.json` was deleted | It points at `sync`, which finds nothing, for as long as the old client runs | PL-FINDING-545 |
+| Full disk | A run whose client has ended is shown as running until there is space, and nothing here names the disk | Fixed (PL-FINDING-543). Tried again in a container with a 24 MB disk: `status` and `sync` said "not home ... the disk there is full", not running. After the file was deleted, `sync` brought its commit and one WIP commit home as `crashed` |
+| A process in its own session | One that the client starts that way lives on after `stop` | Fixed (PL-FINDING-544). Tried again: `stop` and the time limit ended it, also one that ignores the soft signal. A process that was not from the run lived on. Still not ended: one whose parent had ended before the stop |
+| `remove` after `run.json` was deleted | It points at `sync`, which finds nothing, for as long as the old client runs | Fixed (PL-FINDING-545). Tried again: `remove` named the run and `machines stop T-2-a1 --machine box`. That stopped it and named its work, and the next `remove` named it again and went through |
 
 ## How it was run
 
@@ -65,6 +65,9 @@ Four faults were seen. One is fixed here, three are findings:
 | Remove | `machines remove box` | Exit 0. "box is removed, there and here." See below | tried, ok |
 | A real TCP connection | port 52022 on 127.0.0.1, with Windows' own OpenSSH 9.5p2 | Add, one task and remove worked. The log: "Accepted publickey for ola from 172.17.0.1" | tried, ok |
 
+The three rows with **fault** that are not about commits show the round before the fix. The new try is in the table under Verdict. The time limit was
+tried with `worker.mjs` alone in the container, with a limit of 4 seconds, and there the `ps` call for macOS gave the same processes on Linux.
+
 ### After a changed host key
 
 The keys in the container were made again while T-10 ran, and the open connection was cut. The follower, `sync`, a new launch and `remove`
@@ -99,7 +102,7 @@ before and after.
 - **macOS was not tried**, and neither was the **keychain**. The macOS tests of `worker.mjs` run only in the weekly CI job. Until that job is
   green, a Mac is not a proven worker.
 - **A real client was not tried**: not Claude Code, Codex or Antigravity, and no real login. So it is not known if one of them leaves a
-  process behind after `stop`. The stand-in shows only that it can happen.
+  process behind after `stop`. The stand-in shows only that it can happen, and that what is still below the client is ended.
 - **A real network was not tried**: no Wi-Fi, no sleep, no other computer.
 - `ravenseat start <id> --machine <name>`, turning the plugin on, the plugin's timer, and `ravenseat merge` on the branch from the container.
 - systemd and `enable-linger`: the container has no systemd.

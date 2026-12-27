@@ -13,9 +13,10 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import * as HC from '../../../../plugin/scripts/orchestrator/lib/hookCatalog.js';
+import { stop } from '../../../../plugin/docs/queue/hooks-examples/machines/control.mjs';
 import { main } from '../../../../plugin/docs/queue/hooks-examples/machines/index.mjs';
 import { add, list, readyOf, remove } from '../../../../plugin/docs/queue/hooks-examples/machines/setup.mjs';
-import { readLink } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
+import { readLink, run } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const FOLDER = fileURLToPath(new URL('../../../../plugin/docs/queue/hooks-examples/machines/', import.meta.url));
@@ -80,7 +81,7 @@ function setup(change: object = {}) {
     w.verbs.push(verb);
     if (verb === 'start') w.order = JSON.parse(input);
     if (verb === 'read') (w.from ??= []).push(JSON.parse(input).from);
-    const r = typeof w.there[verb] === 'function' ? w.there[verb]() : w.there[verb];
+    const r = typeof w.there[verb] === 'function' ? w.there[verb](input) : w.there[verb];
     return 'ok' in r ? lines(r) : r;
   };
   const start = (program: string, args: string[], opts: Any) => {
@@ -485,6 +486,51 @@ describe('list and remove', () => {
     w.there.uninstall = { ok: false, code: 'running', why: 'A-1-a1 is still going: stop it first' };
     expect(await w.remove()).toBe(1);
     expect(w.verbs).toEqual(['uninstall']); // it does not stop a real task
+    expect(w.text()).toMatch(/A task runs on mac-mini: A-1-a1\. Nothing was removed\. To stop it there: ravenseat machines stop A-1-a1 --machine mac-mini\./);
+    expect(w.link()).toBeTruthy();
+  });
+
+  it('after run.json was deleted here: the command that remove names stops the run, and then remove names its work and goes through', async () => {
+    const w = setup();
+    await w.approve();
+    const state = { status: 'ended', reason: 'stopped', base: BASE, tip: TIP, uncommitted: false };
+    let going = true;
+    w.there.stop = () => lines({ ok: true, stopped: (going = false) || true, state });
+    const removedWith: string[][] = [];
+    w.there.uninstall = (input: string) => {
+      const { known = [] } = JSON.parse(input);
+      if (going) return lines({ ok: false, code: 'running', why: 'A-1-a1 is still going: stop it first' });
+      if (!known.includes('A-1-a1')) return lines({ ok: false, code: 'left', why: 'there are runs here with work in them', runs: [{ run: 'A-1-a1', state }, { run: 'setup-claude', state }] });
+      removedWith.push([...w.out]);
+      return lines({ ok: true, removed: true });
+    };
+    expect(await w.remove()).toBe(1);
+    const [, command] = /ravenseat machines stop (\S+ --machine [a-z-]+)/.exec(w.text())!;
+
+    const said: string[] = [];
+    const linkOf = (name: string) => ({ name, link: w.link(), run: (verb: string, id: string, input: object, o: object) => run(w.link(), verb, id, input, { start: w.deps.start, ...o }) });
+    const cli = process.env.RAVENSEAT_CLI;
+    process.env.RAVENSEAT_CLI = fileURLToPath(new URL('../../../../plugin/scripts/orchestrator/queue.mjs', import.meta.url));
+    try {
+      expect(await stop(command.split(' '), { home: w.home, root: w.home, linkOf, print: (t: string) => said.push(t) })).toBe(0);
+    } finally {
+      if (cli === undefined) delete process.env.RAVENSEAT_CLI;
+      else process.env.RAVENSEAT_CLI = cli;
+    }
+    expect(said[0]).toContain('Left there: its commits (NOT on a branch here)');
+
+    expect(await w.remove()).toBe(0);
+    const named = 'A-1-a1 on mac-mini has ended (stopped), and is deleted with our folder there: its commits (NOT on a branch here), its report and its log.';
+    expect(removedWith).toEqual([[named]]); // said before it was deleted, and nothing about a test run of our own
+    expect(w.out).toEqual([named, 'mac-mini is removed, there and here.']);
+  });
+
+  it('remove says that the disk there is full, and removes nothing', async () => {
+    const w = setup();
+    await w.approve();
+    w.there.uninstall = { ok: false, code: 'disk-full', why: 'the disk there is full, so the end of A-1-a1 cannot be written' };
+    expect(await w.remove()).toBe(1);
+    expect(w.text()).toBe('On mac-mini: the disk there is full, so the end of A-1-a1 cannot be written. Nothing was removed.');
     expect(w.link()).toBeTruthy();
   });
 

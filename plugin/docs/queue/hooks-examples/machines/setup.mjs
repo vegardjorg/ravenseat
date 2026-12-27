@@ -121,6 +121,8 @@ const DEPS = {
   bringHome,
   wait: (ms) => new Promise((r) => setTimeout(r, ms)),
   now: Date.now,
+  /** What a run left over there, in words. The commits are looked for in the project we are in. */
+  whatIsThere: async (state) => (await import('./control.mjs')).whatIsThere(state, process.cwd()),
   out: (line) => console.log(line),
 };
 
@@ -471,8 +473,24 @@ export async function remove(args, deps = {}) {
     await d.run(link, 'stop', ours);
     r = await d.run(link, 'uninstall');
   }
+  // Named before it is deleted. More than once only when another run ended in between.
+  const known = [];
+  for (let i = 0; r.code === 'left' && Array.isArray(r.runs) && i < 5; i++) {
+    for (const { run: left, state } of r.runs.filter((x) => !known.includes(x.run))) {
+      known.push(left);
+      if (Object.keys(CLIENTS).some((id) => left === `setup-${id}`)) continue; // a test run of ours has no work of the user's
+      d.out(`${oneLine(left, 80)} on ${name} has ended (${oneLine(state.reason, 40)}), and is deleted with our folder there: ${oneLine(await d.whatIsThere(state), 1000)}.`);
+    }
+    r = await d.run(link, 'uninstall', undefined, { known });
+  }
   const folder = `~/.ravenseat-worker/${link.main}`;
-  if (r.code === 'running') return say(1, `A task runs on ${name}: ${oneLine(r.why)}. Nothing was removed. First: ravenseat machines sync`);
+  if (r.code === 'running') {
+    // Without run.json here sync finds nothing, so the run is stopped by its own id.
+    const going = /^([\w.-]+) is still going/.exec(r.why)?.[1];
+    const next = going ? `To stop it there: ravenseat machines stop ${going} --machine ${name}. It says what work is left there. Then run remove again` : 'First: ravenseat machines sync';
+    return say(1, `A task runs on ${name}: ${going ?? oneLine(r.why)}. Nothing was removed. ${next}.`);
+  }
+  if (r.code === 'disk-full') return say(1, `On ${name}: ${oneLine(r.why, 600)}. Nothing was removed.`);
   if (!r.ok && !GO_ON.includes(r.code))
     return say(1, `Our folder on ${name} could not be removed: ${oneLine(r.why)}. Nothing was removed here. Delete ${folder} there by hand when no task runs, then run remove again.`);
 

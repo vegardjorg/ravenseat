@@ -9,7 +9,8 @@
 // those files is the follower's, on this machine.
 //
 // ITS OWN FILES, next to the run files:
-//   run-remote-<attempt>.json      where it is: position in the stream, last contact, stop, and whether the work is home
+//   run-remote-<attempt>.json      where it is: position in the stream, last contact, stop, and whether the work is home. `full`:
+//                                  why the end cannot be written over there, for as long as the disk is full
 //   run-output-<attempt>.jsonl     the client's raw events, when the launch file names no output_file. Its size is the position,
 //                                  so a new follower reads this file first and then goes on over there: nothing lost or repeated
 //   run-follow-<attempt>-<n>.json  who follows. A new follower makes the next number, and only one can make it
@@ -48,8 +49,8 @@ const TIMES = Object.freeze({ poll: 1000, pause: 1000, pauseMax: MINUTE, stopTry
 
 /** Codes that come from the connection and not from worker.mjs. */
 const LINK_CODES = new Set(['no-link', 'no-program', 'identity-changed', 'sign-in', 'unreachable', 'no-node', 'no-worker', 'no-answer', 'bad-answer', 'stopped']);
-/** Those that a new try cannot help. */
-const STUCK = new Set(['no-link', 'identity-changed', 'no-worker', 'input']);
+/** Those that a new try right now cannot help. disk-full is worker.mjs's: the client has ended, and the plugin's timer tries again. */
+const STUCK = new Set(['no-link', 'identity-changed', 'no-worker', 'input', 'disk-full']);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Text that may be printed: of the control characters only newline and tab stay. */
@@ -207,8 +208,11 @@ function commandThere(base, p) {
   throw new Error(`${base.id} cannot be started on another machine.`);
 }
 
-/** The adapter for runBuilder: the client's own reader without the proof of guards, since none run over there. */
-function adapterFor(p) {
+/**
+ * The adapter for runBuilder: the client's own reader without the proof of guards, since none run over there. `onFinal` gets the
+ * client's final message, or null when it did not end well.
+ */
+function adapterFor(p, onFinal) {
   const base = core('clients/index.js').clientFor(p.client);
   return {
     id: base.id,
@@ -218,6 +222,7 @@ function adapterFor(p) {
       readEvent(raw) {
         try {
           const { guarded: _guarded, ...e } = base.builder.readEvent(raw, p);
+          if (e.finished) onFinal(e.success === true && typeof e.text === 'string' ? e.text : null);
           return e;
         } catch {
           return { log: { kind: 'unreadable' } }; // error-ignored: a run without an end that can be read is not done
@@ -257,7 +262,7 @@ function lineReader(onEvent) {
 /** One run from here: its state, and the transport runBuilder uses. */
 function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   const { run, sent, project, author } = p.remote;
-  const state = { v: 1, run, machine: p.machine, position: 0, contact_at: null, started_at: null, asked: false, repo: null, stop: null, home: null, outcome: null, why: null, tip: null, left: false, ...readObject(files.remote) };
+  const state = { v: 1, run, machine: p.machine, position: 0, contact_at: null, started_at: null, asked: false, repo: null, stop: null, home: null, outcome: null, why: null, tip: null, left: false, full: null, ...readObject(files.remote) };
   const note = (text) => core('clientRunner.js').appendEvent(files.events, 'note', { text });
   let savedAt = 0;
   const save = (more = {}) => {
@@ -278,6 +283,8 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   const call = async (verb, input = {}, o = {}) => {
     const r = await link.run(verb, verb === 'prepare' ? undefined : run, input, o);
     if (r.ok || !LINK_CODES.has(r.code)) contact();
+    if (r.code === 'disk-full') save({ full: r.why });
+    else if (r.ok && state.full) save({ full: null });
     return r;
   };
 
@@ -289,6 +296,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   let asking = false;
   let over = false; // it wrote more events than we take
   let result = null;
+  let final = null; // the client's final message, after a success
   let ring = () => {};
   let reading = new AbortController();
   /** A pause that ends when something has happened. */
@@ -375,6 +383,10 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
         ring();
         return;
       }
+      if (r.code === 'disk-full') {
+        save({ stop: 'confirmed' }); // the client has ended; only its end is not written
+        return lose(r.why);
+      }
       // At the time limit it is asked for as long as it takes: the machine can be away, and its own limit ends the client.
       if (STUCK.has(r.code) || (wanted !== 'timed-out' && Date.now() - since >= times.stopTry)) {
         save({ stop: 'unconfirmed' });
@@ -418,7 +430,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     const dir = `${ready.runs}/${run}`;
     save({ repo: ready.repo, asked: true });
     const r = await call('start', { project, branch: p.branch, base: sent, mission, author, program: 'env', args: [`RVS_REPORT_FILE=${dir}/report.md`, ...args.map((a) => a.replaceAll(RUN_DIR, dir))] });
-    if (r.ok || LINK_CODES.has(r.code) || r.code === 'exists') return r;
+    if (r.ok || LINK_CODES.has(r.code) || r.code === 'exists' || r.code === 'disk-full') return r; // disk-full: it ran, and has ended already
     save({ asked: false });
     throw new Error(`${p.machine} did not start it: ${r.why}`);
   };
@@ -467,6 +479,8 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     const problem = ended.problem ? `${plain(ended.problem).replace(/\s+/g, ' ')}; ` : '';
     return `${problem}${what} left on ${p.machine} (to throw ${files ? 'them' : 'it'} away: ravenseat machines sync ${p.task_id} --discard)`;
   };
+  /** The final message when runBuilder will save it as the report (publishReport), or null. */
+  const finalReport = () => (ended.reason === 'done' && final?.split(/\r?\n/).some((l) => core('logic/results.js').parseResult(l)?.status) ? final : null);
   const notHome = (why) => ({ home: 'not-home', outcome: 'not-home', why });
   const comeHome = async () => {
     if (ended.tip === null && !ended.problem) return { home: 'refused', outcome: 'refused-work', why: `the branch ${p.branch} is gone on ${p.machine}` };
@@ -479,8 +493,10 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     const r = await tries(() => bringHome({ worktree: p.worktree, branch: p.branch, sentSha: sent, remoteUrl: link.remote(state.repo), remoteBranch: p.branch, runId: run, gitEnv: link.gitEnv }));
     if (!r.ok) return { home: r.outcome === 'refused-work' ? 'refused' : 'not-home', outcome: r.outcome, why: r.why };
     if (r.note) note(r.note);
-    if (report.found && report.text) {
-      const saved = await saveReport(Buffer.from(mustStay() ? withNote(String(report.text), leftWords()) : String(report.text)), p.report_file);
+    // Without a report file runBuilder saves the final message. It knows no note, so with one it is saved here.
+    const text = report.found && report.text ? String(report.text) : mustStay() ? finalReport() : null;
+    if (text) {
+      const saved = await saveReport(Buffer.from(mustStay() ? withNote(text, leftWords()) : text), p.report_file);
       if (!saved.ok) return notHome(saved.why);
       if (report.cut || saved.note) note('the report was over 1 MB, so only the first part of it is saved');
     }
@@ -539,7 +555,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
       return r;
     },
   });
-  return { state, save, call, note, transport, look, ended: () => ended, onStop: (stop) => (stopRunner = stop) };
+  return { state, save, call, note, transport, look, ended: () => ended, onFinal: (text) => (final = text), onStop: (stop) => (stopRunner = stop) };
 }
 
 /**
@@ -602,7 +618,7 @@ export async function follow(startFile, o = {}) {
   let record;
   try {
     record = await CR.runBuilder(p, {
-      adapter: adapterFor(p),
+      adapter: adapterFor(p, r.onFinal),
       program: { command: 'env', pre: [] },
       transport: r.transport,
       onStop: r.onStop,
