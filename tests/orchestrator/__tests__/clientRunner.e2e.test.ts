@@ -32,6 +32,7 @@ const CL = require(`${LIB}/clients/index.js`) as any;
 const AT = require(`${LIB}/logic/attempt.js`) as any;
 const MD = require(`${LIB}/logic/missionDescriptor.js`) as any;
 const PI = require(`${LIB}/pidIdentity.js`) as any;
+const GU = require(`${LIB}/logic/guards.js`) as any;
 const { findProgram } = require(`${LIB}/advReview.js`) as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const RAVENSEAT = path.join(ROOT, 'scripts', 'orchestrator', 'ravenseat.mjs');
@@ -55,7 +56,10 @@ else if (mission.startsWith('FAKE CRASHES')) {
   fs.appendFileSync('new.txt', process.pid + '\\n');
   git('add', 'new.txt');
   git('commit', '-q', '-m', 'work');
-  fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\\n');
+  const head = git('rev-parse', 'HEAD').toString().trim();
+  const go = /^WAIT FOR (.+)$/m.exec(mission);
+  for (const end = Date.now() + 60_000; go && !fs.existsSync(go[1]) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 head=' + head + ' commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\\n');
   say({ type: 'result', subtype: 'success', is_error: false, session_id: 'fake-session', total_cost_usd: 0 });
 }
 `;
@@ -110,6 +114,7 @@ function launched(mission: string) {
     tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'running', started: now, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['new.txt', '.mcp.json'], added_by: 'owner', added_at: now }],
     after: (queue) => {
       queue.tasks[0].attempts = attempts;
+      queue.tasks[0].scratchpad = scratch; // as `ravenseat start` saves it
     },
   });
   const wait = (hours = '0.01', ...a: string[]) => spawnSync(process.execPath, [RAVENSEAT, 'wait', '--timeout', hours, '--check-min', '5', '--scratchpad', scratch, ...a], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
@@ -485,6 +490,52 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
       expect(t.attempts[0]).toMatchObject({ client: id, guard: AT.guardFor(CL.clientFor(id).capabilities) });
     }
   }, 240_000);
+
+  /**
+   * A launched run whose client waits for release(). The project's own config turns the automatic steps on and names a data
+   * folder outside the project: the runner has no QUEUE_ variable, so that file is its only way to the queue.
+   */
+  function launchedSafe() {
+    const go = path.join(os.tmpdir(), `rs-go-${process.pid}-${temporary.length}`);
+    temporary.push(go);
+    const t = launched(`do the work\nWAIT FOR ${go}`);
+    fs.writeFileSync(path.join(t.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] }, autonomy: { transitions: 'safe' } }));
+    const read = (name: string) => JSON.parse(fs.readFileSync(path.join(t.dir, name), 'utf8'));
+    return { ...t, release: () => fs.writeFileSync(go, ''), read, status: () => read('queue.json').tasks[0].status as string };
+  }
+
+  // e2e-ok: the runner's own end starts the receive; only the real processes show that nobody else has to.
+  it('CDX-AUTO-RECEIVE-1: a DONE builder is received with no command run, once, and its slot is free', async () => {
+    const t = launchedSafe();
+    expect(GU.spaceUse(t.read('queue.json')).agents).toBe(1);
+    t.release();
+    for (const end = Date.now() + 90_000; t.status() === 'running' && Date.now() < end; ) await new Promise((r) => setTimeout(r, 200));
+    const runs = path.join(t.dir, 'runs');
+    const logs = fs.existsSync(runs) ? fs.readdirSync(runs).filter((n) => n.endsWith('.log')).map((n) => `${n}: ${fs.readFileSync(path.join(runs, n), 'utf8')}`) : ['no receive was started'];
+    expect(t.status(), logs.join('\n')).toBe('review');
+    expect(GU.spaceUse(t.read('queue.json'), { busy: null }).agents).toBe(0);
+    const receives = () => t.read('auto-transitions.json').entries.filter((e: { kind: string }) => e.kind === 'auto-receive');
+    expect(receives()).toEqual([expect.objectContaining({ task_id: 'T1', head_sha: t.git('rev-parse', 'queue/T1') })]);
+    // The Claude Code hook's own start for the same delivery finds it handled.
+    const again = spawnSync(process.execPath, [path.resolve(RAVENSEAT, '..', 'hook-time.mjs'), '--auto-receive', 'T1', '--scratchpad', t.scratch], { env: cleanGitEnv(), cwd: t.repo, encoding: 'utf8', windowsHide: true });
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.stdout).not.toContain('receive started');
+    expect(receives()).toHaveLength(1);
+    await breathe();
+  }, 120_000);
+
+  // e2e-ok: the failure path through the real runner: a receive that cannot start leaves the finished run as it was.
+  it('CDX-AUTO-RECEIVE-1: when the receive cannot start, the run stays done and wait names it', async () => {
+    const t = launchedSafe();
+    fs.writeFileSync(path.join(t.dir, 'runs'), 'a file where the runs folder should be');
+    t.release();
+    await until(() => fs.existsSync(t.files.finish) && !PI.pidAlive(t.res.pid));
+    expect(JSON.parse(fs.readFileSync(t.files.finish, 'utf8'))).toMatchObject({ done: true, outcome: 'done' });
+    expect(t.status()).toBe('running');
+    fs.rmSync(path.join(t.dir, 'runs'));
+    expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .* Next: .+ receive T1 --scratchpad /m);
+    await breathe();
+  }, 120_000);
 
   it('a second round through resume runs in the worktree resume detached, on the branch again', async () => {
     const t = launched('do the work');

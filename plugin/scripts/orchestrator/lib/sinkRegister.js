@@ -80,6 +80,7 @@ const SINKS = Object.freeze([
   row('lib/pushBatch.js', 'metadata', null, "the chat word's hint and use marks: the owner's own push line, keys, commits and times, no agent text"),
   // RECEIVE-STOP-1: reads track-result.md only for its RESULT status and gates; writes no report text.
   row('hook-time.mjs', 'metadata', null, "the time log row (counts, tokens, times) and the stop-started auto-receive child's log of ravenseat's own lines, no agent text"),
+  row('lib/autoReceiveStart.js', 'metadata', null, "one line with a start error in the auto-receive child's log, no agent text"),
 ]);
 
 module.exports = { ROUTES, AGENT_TEXT, WRITES, SINKS };

@@ -25,6 +25,7 @@
 //
 // Done is judged here and fails closed (verdict): a clean exit, a success event, a fresh report with RESULT status=DONE,
 // and at least one new commit unless the task hands in a report only. Everything else is "not done" with its outcome.
+// After a done run client-runner.mjs starts its receive when autonomy.transitions is on (lib/autoReceiveStart.js).
 // The finish file wakes the orchestrator; it is not evidence. The builder can write in its own scratch folder, so
 // receive, the gates and merge stay the boundary for its work.
 //

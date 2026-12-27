@@ -153,7 +153,8 @@ a local model.
 
 **The launcher that comes with Ravenseat.** `scripts/orchestrator/client-runner.mjs` in the plugin folder starts Claude Code
 in the task's worktree, in the background. Ravenseat uses it by itself when Claude Code builds and another client is the
-orchestrator, and `ravenseat wait` then says when a builder has ended. To use it as `tracks.launch`, name `node` and the
+orchestrator, and `ravenseat wait` then says when a builder has ended. With `autonomy.transitions` on `safe` or `full`, a
+builder that ends done is also received by itself, as in Claude Code. To use it as `tracks.launch`, name `node` and the
 absolute path of the file. It refuses a project Ravenseat is copied into, and a worktree whose client settings are not as in
 the main checkout or on the base branch.
 
