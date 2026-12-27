@@ -26,7 +26,7 @@
 // prompt given on the command line (`codex "<text>"`), also by a program, counts like typed text. Not measured: which mark a
 // message has that `codex queue` sends while a turn runs. Not tried in a real run: that the thread id reaches a command, and that
 // the call is in the file before the command starts; either of them wrong means no line, so the board stays.
-// Used by: approval/transcript.js, approval/hostOwner.js. Tested in: tests/orchestrator/lib/__tests__/codexSession.test.ts.
+// Used by: approval/transcript.js, approval/hostOwner.js, ../antigravity/session.js. Tested in: tests/orchestrator/lib/__tests__/codexSession.test.ts.
 // =============================================================
 'use strict';
 

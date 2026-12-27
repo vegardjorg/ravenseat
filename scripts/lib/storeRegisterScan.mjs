@@ -180,6 +180,8 @@ export const ELSEWHERE = {
   'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
   // AGW-WRITE-1: the Antigravity worker's per-track settings file, inside the track worktree, never the data folder.
   'agy-settings.json': ['inside <worktree>/.ravenseat-scratch (Antigravity writing worker)', ['lib/clients/antigravity/setupPlan.js']],
+  // AGY-OWNER-APP-1: read only, Antigravity's own conversation files under .gemini in the user's home folder.
+  'transcript_full.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']], 'transcript.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']],
   // RECEIVE-REGRESS-FAST-1: read only, from the project's scripts/ folder.
   'slow-e2e.json': ["the project's list of slow test files, scripts/slow-e2e.json (lib/testRegression.js)", ['lib/testRegression.js']],
   // HOST-REV-1: the ends of <prompt>.state.json and <prompt>.answer.md, beside a helper's prompt in the scratchpad.
