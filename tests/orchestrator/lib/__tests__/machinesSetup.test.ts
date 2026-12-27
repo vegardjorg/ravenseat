@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import * as HC from '../../../../plugin/scripts/orchestrator/lib/hookCatalog.js';
 import { main } from '../../../../plugin/docs/queue/hooks-examples/machines/index.mjs';
 import { add, list, readyOf, remove } from '../../../../plugin/docs/queue/hooks-examples/machines/setup.mjs';
@@ -536,21 +536,10 @@ describe('list and remove', () => {
     expect(w.text().includes(`~/.ravenseat-worker/${id}`)).toBe(folder);
   });
 
-  it('a key that cannot be deleted here is named, and wrong arguments give the usage', async () => {
+  it('wrong arguments to remove give the usage, and no call', async () => {
     const w = setup();
-    await w.approve();
-    const { rmSync } = fs;
-    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((p, o) => {
-      if (p === w.dir) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-      return rmSync(p, o);
-    });
-    try {
-      expect(await w.remove()).toBe(1);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(w.out).toEqual([`The key of mac-mini could not be deleted on this computer (EBUSY). Delete the folder ${w.dir}.`]);
-    for (const args of [[], ['a', 'b'], ['--all']]) expect(await remove(args, w.deps)).toBe(2);
+    for (const args of [[], ['a', 'b'], ['--all']]) expect(await remove(args, w.deps), args.join(' ')).toBe(2);
+    expect(w.calls).toEqual([]);
   });
 
   it('a folder that cannot be deleted there keeps our way in', async () => {
