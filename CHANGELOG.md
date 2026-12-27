@@ -80,6 +80,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A task built by a Codex or Antigravity builder that Ravenseat started itself now shows the builder's token use, and a tool that builder was denied makes its delivery PARTIAL at receive; before, neither was read.
 - After a forced stop, the rules for an Antigravity session now say how to go on with the builders that stopped with it.
 - `ravenseat merge <id> --wait`, the next step the pulse prints, now merges the task instead of stopping on a missing run id (`receive <id> --wait` too), and a builder may read `ravenseat setup --client antigravity|codex --dry`.
+- With only Codex or only Antigravity, setup and `ravenseat init` now end with the right next step for that client, and help, doctor and check messages no longer assume Claude Code.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

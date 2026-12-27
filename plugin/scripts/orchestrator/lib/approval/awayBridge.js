@@ -67,7 +67,7 @@ function awayDeny(finding, away) {
           'the same call again with their line in --owner-said (plus --reading when it names no id) and it applies from ' +
           'the main session; /ravenseat:decide, the board and ravenseat away apply --by owner work too.'
         : away.id
-          ? `Queued for the owner as ${away.id} (away mode): they answer it in /ravenseat:decide or on the board, and ravenseat away apply --by owner runs it.`
+          ? `Queued for the owner as ${away.id} (away mode): they answer it on the board or from ravenseat decide (in Claude Code: /ravenseat:decide), and ravenseat away apply --by owner runs it.`
           : 'The owner is away (approvals.mode, ravenseat away); the line could not be queued, so name it in your summary for the owner.';
   const next = unread
     ? ' Go on with other work. If you still need it, rewrite it readable (Write/Edit for notes, one command per call); never retry this line another way.'

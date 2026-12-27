@@ -354,7 +354,7 @@ function runUpgrade(o) {
     configExists = false;
   }
   if (!configExists)
-    return { exit: 2, lines: [`setup: --upgrade updates a project that is set up; this one has no queue.config.json yet: run /ravenseat:setup (or ${cli} setup) first.`], changed: [] };
+    return { exit: 2, lines: [`setup: --upgrade updates a project that is set up; this one has no queue.config.json yet: run ${cli} setup (in Claude Code: /ravenseat:setup) first.`], changed: [] };
   const recordFile = steps.setupRecordFile(target);
   const record = readRecord(recordFile);
   let facts = o.facts;

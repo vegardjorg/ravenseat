@@ -1762,7 +1762,7 @@ if (isMain) {
   }
   const PR = require('./lib/projectRoot.js');
   if (i < 0 && PR.noProjectFolder() && flags.has('--dry')) { console.log('[DRY] ' + (gitPrechecks(process.cwd()).line ?? 'Nothing to set up here yet.')); process.exit(0); } else if (i < 0 && PR.noProjectFolder()) {
-    console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: ask Claude to run "git init" and make a first commit, then run setup again.');
+    console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: run "git init" and make a first commit, then run setup again.');
     process.exit(2);
   }
   const target = i >= 0 ? path.resolve(args[i + 1]) : PR.roots().main;

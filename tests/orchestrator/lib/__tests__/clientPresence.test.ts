@@ -149,6 +149,51 @@ describe('what the board says about a client (factsOf, clientRows)', () => {
   });
 });
 
+describe('the next step init prints (initNext)', () => {
+  const CODEX = 'start Codex with ravenseat open-codex';
+  const AGY = 'start agy in the project';
+  const QUEUE = 'then /ravenseat:queue (or ravenseat fill) to start it.';
+  let n = 0;
+  const next = (files: Record<string, string>, lite = true) => {
+    const base = dirWith(`next-${(n += 1)}`);
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(base, rel)), { recursive: true });
+      fs.writeFileSync(path.join(base, rel), text);
+    }
+    return CP.initNext({ cli: 'ravenseat', lite, env: {} as NodeJS.ProcessEnv, home: path.join(base, 'home'), projectRoot: path.join(base, 'p') });
+  };
+  const codex = { 'home/.codex/hooks.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node /p/clients/codex/bridge.cjs' }] }] } }) };
+  const agy = { 'p/.agents/plugins/ravenseat/hooks.json': '{}' };
+
+  it('names the client that is set up, or both, and nothing of Claude Code', () => {
+    expect(next(codex)).toContain(`then ${CODEX} and ask it to take over the queue.`);
+    expect(next(agy)).toContain(`then ${AGY} and ask it to take over the queue.`);
+    expect(next({ ...codex, ...agy })).toContain(`then ${CODEX}, or ${AGY}, and ask it to take over the queue.`);
+    for (const files of [codex, agy, { ...codex, ...agy }]) expect(next(files)).not.toContain('/ravenseat:');
+  });
+
+  it('no client set up, or a Codex hook file that cannot be read: the line as before', () => {
+    expect(next({})).toBe(`Next: ravenseat add "<what you want done>", ${QUEUE}`);
+    expect(next({ 'home/.codex/hooks.json': '{ broken' })).toContain(QUEUE);
+  });
+
+  it.each([
+    ['p/CLAUDE.md', '@CLAUDE.queue.md\n'],
+    ['p/CLAUDE.local.md', '@CLAUDE.queue.md\n'],
+    ['p/.claude/settings.local.json', '{"permissions":{"allow":["Bash(ravenseat show:*)"]}}'],
+    ['p/.claude/settings.json', '{"hooks":"node scripts/orchestrator/hook-push-guard.mjs"}'],
+  ])('Claude Code set up in %s keeps its line, with the other client as the second way', (file, text) => {
+    expect(next({ [file]: text })).toBe(`Next: ravenseat add "<what you want done>", ${QUEUE}`);
+    expect(next({ ...codex, [file]: text })).toBe(`Next: ravenseat add "<what you want done>", ${QUEUE} Or ${CODEX} and ask it to take over the queue.`);
+  });
+
+  it('a CLAUDE.md without the import is no setup, and full mode has the line only for another client', () => {
+    expect(next({ ...codex, 'p/CLAUDE.md': '# Mine\n', 'p/.claude/settings.json': '{}' })).not.toContain('/ravenseat:');
+    expect(next({}, false)).toBeNull();
+    expect(next(codex, false)).toBe(`Next: ${CODEX} and ask it to take over the queue.`);
+  });
+});
+
 describe('the clients doctor asks about', () => {
   it('those an unfinished task names or that launch by themselves, never the default client', () => {
     const tasks = [{ id: 'A', status: 'waiting', client: 'codex' }, { id: 'B', status: 'done', client: 'antigravity' }, { id: 'C', status: 'waiting' }];

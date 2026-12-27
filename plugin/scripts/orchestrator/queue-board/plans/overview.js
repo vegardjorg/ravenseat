@@ -211,7 +211,7 @@
             'li',
             { class: 'overview-row' },
             h.el('span', { class: 'pulse', 'aria-hidden': 'true', text: '◉' }),
-            h.el('span', { class: 'overview-mark', text: 'Being worked on in Claude Code' }),
+            h.el('span', { class: 'overview-mark', text: 'Being worked on now' }),
             h.el('button', {
               type: 'button',
               class: 'link-button',

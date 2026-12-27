@@ -627,6 +627,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
       out(r.applied ? `The backups stay in ${path.posix.join(dataFolder.split(path.sep).join('/'), CODEX_DIR)}; delete that folder when you do not need them.` : 'Nothing changed. Add --apply to undo.');
       return 0;
     }
+    const next = (files) => require('../../clientPresence.js').setupNext('codex', { data: path.resolve(projectRoot, dataFolder), files });
     const AG = require('../antigravity/packageBuild.js');
     const orch = path.join(pluginRoot, 'scripts', 'orchestrator');
     const policy = path.join(orch, 'lib', 'clients', 'codex', 'policyCodex.js');
@@ -650,6 +651,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
       if (!own) {
         out(APPROVE);
         out(OWNER_NOTE);
+        if (apply) out(next(false));
         return 0;
       }
     }
@@ -684,7 +686,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     out(`Wrote ${wrote.join(', ')}${w.changes.some((c) => c.existed) ? ` (backup ${w.backup})` : ''}. Undo: ravenseat setup --client codex --undo ${w.id} --apply`);
     out(APPROVE);
     out(OWNER_NOTE);
-    out('Next: commit the new project files, run ravenseat init when the project has no queue yet, and start a new Codex session in the project.');
+    out(next(Boolean(project)));
     return 0;
   } catch (e) {
     err(`setup --client codex: ${e.message}`);

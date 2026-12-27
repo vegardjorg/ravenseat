@@ -221,7 +221,7 @@ function checkNode() {
   }
   if (!hookNode)
     out.push(
-      fail('node', '`node` is not found on PATH; the hooks start it as "node" without a shell', 'put the Node folder on PATH for the Claude Code process (then restart Claude Code)'),
+      fail('node', '`node` is not found on PATH; the hooks start it as "node" without a shell', 'put the Node folder on PATH, then restart the program you run the queue from'),
     );
   else if (major(hookNode) < MIN_NODE)
     out.push(fail('node', `the hooks get ${hookNode} from PATH, older than ${MIN_NODE}`, 'put a newer Node first on PATH'));
@@ -496,7 +496,7 @@ function snapshotHint() {
 function checkState() {
   const out = [];
   const q = readJson(FILE);
-  if (!q) out.push(warn('queue', `no queue at ${FILE}`, `type /ravenseat:setup in Claude Code, or run ${CLI} init in a terminal`));
+  if (!q) out.push(warn('queue', `no queue at ${FILE}`, `run ${CLI} init in a terminal, or type /ravenseat:setup in Claude Code`));
   else if (q.error)
     out.push(
       fail(
@@ -826,7 +826,7 @@ function checkGit() {
         fail(
           'git',
           '`git` is not found on PATH; the queue runs every git command through it (worktrees, merges, the checks)',
-          'install git and put it on PATH for the Claude Code process (then restart Claude Code)',
+          'install git and put it on PATH, then restart the program you run the queue from',
         ),
       ];
   }
@@ -1396,7 +1396,7 @@ function checkTerminal() {
 /** The row of checkTerminal for the command name `cli` (a test passes its own). */
 export function terminalRows(cli = CLI) {
   if (cli.startsWith('node ')) return []; // a vendored install: every hint already prints the node command
-  return [ok('terminal', `\`${cli}\` is on PATH only inside Claude Code. In your own terminal, from the project folder: node "${path.join(HERE, 'ravenseat.mjs')}" <command> (after a plugin update, run doctor again for the new path)`)];
+  return [ok('terminal', `if your own terminal does not find \`${cli}\`, run this from the project folder: node "${path.join(HERE, 'ravenseat.mjs')}" <command> (after a plugin update, run doctor again for the new path)`)];
 }
 
 /** SHELL-READ-FP-1: the program of each other client in use, and its fault (lib/clientPresence.js). INFO at most; no row without one. */

@@ -596,6 +596,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
       return 0;
     }
     out(`Installed to ${target}${r.replaces ? ` (backup ${r.backup})` : ''}. Undo: ravenseat setup --client antigravity --undo ${r.id} --apply`);
+    out(require('../../clientPresence.js').setupNext('antigravity', { data }));
     return 0;
   } catch (e) {
     err(`setup --client antigravity: ${e.message}`);

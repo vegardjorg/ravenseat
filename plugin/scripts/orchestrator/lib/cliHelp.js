@@ -36,7 +36,7 @@ const GROUPS = [
   {
     title: 'Owner',
     commands: [
-      { cmd: 'decide', usage: 'decide', text: 'everything waiting on you, most impact first (or /ravenseat:decide)' },
+      { cmd: 'decide', usage: 'decide', text: 'everything waiting on you, most impact first (in Claude Code also /ravenseat:decide)' },
       { cmd: 'resolve', usage: 'resolve <q> --answer "..." | --choice <n>', text: 'answer one; waiting tasks get the answer' },
       { cmd: 'approve', usage: 'approve <id>', text: 'approve a task an agent proposed' },
     ],
@@ -67,7 +67,7 @@ const LITE_GROUPS = [
     ],
   },
   {
-    title: 'Run it (or let /ravenseat:queue do it)',
+    title: 'Run it (or let your agent do it; in Claude Code: /ravenseat:queue)',
     commands: [
       { cmd: 'fill', usage: 'fill --scratchpad <dir>', text: 'start the next tasks as agents' },
       { cmd: 'receive', usage: 'receive <id>', text: 'take in a finished task' },
@@ -79,7 +79,7 @@ const LITE_GROUPS = [
   {
     title: 'Waiting on you',
     commands: [
-      { cmd: 'decide', usage: 'decide', text: 'everything waiting on you (or /ravenseat:decide)' },
+      { cmd: 'decide', usage: 'decide', text: 'everything waiting on you (in Claude Code also /ravenseat:decide)' },
       { cmd: 'question', usage: 'question', text: 'the questions the agents have for you' },
       { cmd: 'resolve', usage: 'resolve <q> --answer "..."', text: 'answer one; the waiting tasks go on' },
       { cmd: 'since', usage: 'since [--mark]', text: 'what happened while you were away' },
@@ -112,7 +112,7 @@ function shortHelp(ravenseat = 'ravenseat', { lite = false, plugins = [] } = {})
   const groups = lite ? LITE_GROUPS : GROUPS;
   const all = groups.flatMap((g) => g.commands);
   const width = Math.max(...all.map((c) => `${ravenseat} ${c.usage}`.length)) + 2;
-  const out = [lite ? 'ravenseat: the work queue for Claude Code (lite mode).' : 'ravenseat: the work queue for Claude Code.', ''];
+  const out = [lite ? 'ravenseat: the work queue for coding agents (lite mode).' : 'ravenseat: the work queue for coding agents.', ''];
   for (const g of groups) {
     out.push(`${g.title}:`);
     for (const c of g.commands) out.push(`  ${`${ravenseat} ${c.usage}`.padEnd(width)}${c.text}`);
@@ -177,7 +177,7 @@ function fullHelp(source, scripts, ravenseat = 'ravenseat', { plugins = [] } = {
   const visible = scripts.filter((s) => !INTERNAL_SCRIPTS.includes(s) && s !== 'queue');
   const internal = scripts.filter((s) => INTERNAL_SCRIPTS.includes(s));
   return [
-    'ravenseat: the work queue for Claude Code. Every command (the short list: ravenseat help).',
+    'ravenseat: the work queue for coding agents. Every command (the short list: ravenseat help).',
     '',
     `Scripts: ${ravenseat} <script> [args], one of: ${visible.join(', ')}`,
     `  (${ravenseat} board = queue-board, ${ravenseat} takeover = queue-takeover; ${ravenseat} help <script> shows its header)`,

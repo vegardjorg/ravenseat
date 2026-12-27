@@ -10,7 +10,8 @@
 // its hooks, its open tasks, what its adapter says it can do (factsOf), the setup commands as text, and why a launch
 // cannot work yet. presenceStates adds installed, restart, missing or unknown without blocking the server.
 //
-// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, cli/orchestrator.mjs hostTakeoverLines (hooksSetUp).
+// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, cli/orchestrator.mjs hostTakeoverLines (hooksSetUp),
+// cli/tasks.mjs (initNext), and the setup of each client in clients/ (setupNext).
 // Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts and boardClients.test.ts.
 // =============================================================
 'use strict';
@@ -52,13 +53,15 @@ function antigravityHooks({ home, projectRoot }) {
 
 /**
  * Per hand-run client: its program, and where its installer puts it on Windows (an environment variable and a folder).
- * For the board: its name, the provider its work is sent to, and whether Ravenseat's hooks are set up.
+ * For the board: its name, the provider its work is sent to, and whether Ravenseat's hooks are set up. `start`: how a session
+ * that leads the queue is started (setupNext, initNext).
  */
 const PROGRAMS = {
   codex: {
     bin: require('./clients/codex/facts.js').FLAGS.bin,
     folder: ['APPDATA', 'npm'],
     name: 'Codex',
+    start: 'start Codex with ravenseat open-codex',
     provider: 'OpenAI',
     hooks: codexHooks,
     fault: (o) => require('./clients/codex/index.js').sandboxFault(o),
@@ -67,6 +70,7 @@ const PROGRAMS = {
     bin: require('./clients/antigravity/facts.js').CLI_FLAGS.bin,
     folder: ['LOCALAPPDATA', 'agy', 'bin'],
     name: 'Antigravity',
+    start: 'start agy in the project',
     provider: 'Google',
     hooks: antigravityHooks,
   },
@@ -145,9 +149,9 @@ function doctorRow(client, o = {}) {
     const fault = o.fault ?? PROGRAMS[client].fault?.(o);
     return fault ? row('INFO', `${on}, but ${fault}`) : row('OK', on);
   }
-  if (p.where === 'saved') return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir}, on the saved user PATH)`, 'restart Claude Code and its terminal');
+  if (p.where === 'saved') return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir}, on the saved user PATH)`, 'restart the program you run the queue from, and its terminal');
   if (p.where === 'folder')
-    return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir})`, 'restart Claude Code and its terminal; if it is still not found, put that folder on your PATH');
+    return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir})`, 'restart the program you run the queue from, and its terminal; if it is still not found, put that folder on your PATH');
   return row('INFO', `${p.bin} (client ${client}) is not found on PATH, and tasks name that client`, `install ${client}, or give the tasks another client`);
 }
 
@@ -247,6 +251,49 @@ function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoo
   }
 }
 
+/** "start Codex with ..., or start agy ..., and ask it to take over the queue", for the clients given. */
+const startWith = (clients) => `${clients.map((c) => PROGRAMS[c].start).join(', or ')}${clients.length > 1 ? ',' : ''} and ask it to take over the queue.`;
+
+/**
+ * The last line of a `setup --client <client> --apply` that worked. `files`: it wrote the project's queue files; `data`: the
+ * project's data folder, where ravenseat init makes the queue.
+ */
+function setupNext(client, { data, files = false }) {
+  const steps = [
+    files ? 'commit the new project files, ' : '',
+    fs.existsSync(path.join(data, 'queue.json')) ? '' : 'run ravenseat init (the project has no queue yet) and commit what it changes, then ',
+  ].join('');
+  return `Next: ${steps}${startWith([client])}`;
+}
+
+/** Is the project set up for Claude Code: a CLAUDE file imports the queue's rules, or its settings name Ravenseat? */
+function claudeSetUp(projectRoot) {
+  const read = (...rel) => {
+    try {
+      return fs.readFileSync(path.join(projectRoot, ...rel), 'utf8');
+    } catch {
+      return ''; // error-ignored: no such file, so it sets nothing up
+    }
+  };
+  const line = require('./projectRoot.js').importLine(projectRoot);
+  return (
+    ['CLAUDE.md', 'CLAUDE.local.md'].some((f) => read(f).split(/\r?\n/).some((l) => l.trim() === line)) ||
+    ['settings.json', 'settings.local.json'].some((f) => /ravenseat|scripts\/orchestrator\//.test(read('.claude', f)))
+  );
+}
+
+/**
+ * The next step `ravenseat init` prints, by what is set up: no host is recorded before the first takeover. Null in full mode
+ * when no other client is set up, as before.
+ */
+function initNext({ cli, lite, projectRoot, env, home, platform }) {
+  const others = Object.keys(PROGRAMS).filter((c) => hooksSetUp(c, { env, home, projectRoot, platform }) === true);
+  const add = lite ? `${cli} add "<what you want done>", then ` : '';
+  if (others.length && !claudeSetUp(projectRoot)) return `Next: ${add}${startWith(others)}`;
+  if (!lite) return null;
+  return `Next: ${add}/ravenseat:queue (or ${cli} fill) to start it.${others.length ? ` Or ${startWith(others)}` : ''}`;
+}
+
 /**
  * The board's rows, one per client. Reads a few small files and starts nothing; `states` (presenceStates) adds whether
  * each one is installed. The commands are text to copy: nothing here or on the board runs them.
@@ -278,4 +325,4 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hooksSetUp, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hooksSetUp, setupNext, initNext, clientRows };

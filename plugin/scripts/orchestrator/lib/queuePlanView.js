@@ -3855,7 +3855,7 @@
         const n = p.total ?? queue.length;
         return { text: `In the queue: ${n} ${n === 1 ? 'task' : 'tasks'}, none done yet`, next };
       }
-      return { text: 'Being worked on in Claude Code now', next };
+      return { text: 'Being worked on now', next };
     }
     const text = SHAPE[p.maturity] ?? MATURITY[p.maturity] ?? 'Not shaped yet';
     // Later is a choice to wait, so it gets no nudge; Next says what moves it forward.
@@ -4022,7 +4022,7 @@
       };
     return {
       title: 'No plan document yet',
-      text: 'Claude writes one when the plan is shaped: open More, then work on the plan in Claude Code. Until then the summary is the plan.',
+      text: 'The agent writes one when the plan is shaped: open More, then work on the plan with it. Until then the summary is the plan.',
     };
   }
 

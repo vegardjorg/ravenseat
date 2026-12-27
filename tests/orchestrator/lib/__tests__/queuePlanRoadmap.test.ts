@@ -148,7 +148,7 @@ describe('planStatus: status in words and the next step', () => {
   it('in the queue but nothing done yet', () => {
     expect(st({ priority: 'now', maturity: 'in-queue', total: 2 }).text).toBe('In the queue: 2 tasks, none done yet');
     expect(st({ priority: 'now', active: { at: 'x', by: 's' }, maturity: 'ready' }).text).toBe(
-      'Being worked on in Claude Code now',
+      'Being worked on now',
     );
   });
 });
