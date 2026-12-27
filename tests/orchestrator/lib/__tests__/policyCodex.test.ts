@@ -449,6 +449,9 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     for (const text of await answers(approve, said)) expect(text).toMatch(/--reading/);
     expect(await answers(`${approve} --reading "A-1: approve because 'ja'"`, said)).toEqual([null, null]);
     expect(await answers(`${approve} --reading "A-1: approve because 'ja'"`, null)).not.toContain(null);
+    // A reading of a yes to something else opens nothing.
+    const other = chat([asks('Skal jeg rydde i docs?'), ...says('ja')]);
+    expect(await answers(`${approve} --reading "A-1: approve because 'ja'"`, other)).not.toContain(null);
   });
 
   it('a step nobody said yes to is held, and so is a yes that an agent, a tool, codex exec or a schedule wrote', async () => {

@@ -24,8 +24,8 @@
 // read the board key (board.key in the data folder) can post to the running board as a click. The limits of hostProcess.js
 // apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
 // The yes in a Codex chat has the limits of clients/codex/session.js. That it is used once is kept by the hook, so with Codex's
-// hooks off it opens the same step again until it is 30 minutes old. A --reading is the session's word for what the owner meant,
-// as in Claude Code.
+// hooks off it opens the same step again until it is 30 minutes old. A --reading that names what was
+// asked is believed, also when the owner's words were a no in a language the check does not read, as in Claude Code.
 //
 // After "orchestrator stop" no host is recorded. An unclear chain is then refused while the marker in the git folder says that
 // another client was the last host (clients/index.js otherHostMarker, with its limit); without it nothing changes.
@@ -249,8 +249,28 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool }
   };
   const found = AA.overrideFinding(command, { ...rules, tool, ...chat, ownerSpend, ...(use ? {} : { ownerRecord: () => false, onChatApply: null }) });
   AA.takeOwnerLineNotes(); // they are Claude Code's words about a call that ran with no yes
-  if (found && found.decision !== 'allow') return false;
-  return named || AA.overrideFinding(command, { ...rules, tool })?.rule === 'plugin-power' || yesToAll(chat.ownerLine(), command);
+  if ((found && found.decision !== 'allow') || !readingFits(chat.ownerLine(), command)) return false;
+  return named ||AA.overrideFinding(command, { ...rules, tool })?.rule === 'plugin-power' || yesToAll(chat.ownerLine(), command);
+}
+
+/** The queue call of a line that is one command, or null. */
+function onlyCall(command) {
+  const { commands } = require('../shellCommands.js').commandList(command);
+  return commands.length === 1 ? callAt(commands[0].t, commands[0].i0) : null;
+}
+
+/**
+ * A --reading is the session's own word for what the owner meant ("ja" to "Skal jeg godkjenne A-1?"). It counts only for ids that
+ * stand in an owner line of the last 30 minutes or in the question that line answers. A line without a --reading always fits.
+ */
+function readingFits(line, command) {
+  const call = onlyCall(command);
+  if (!call?.args.some((x) => /^--reading(?:=|$)/.test(x))) return true;
+  const { callIds, lineTokens, namesId } = require('./ownerLine.js');
+  const { ids, unreadable } = callIds(call);
+  const said = [line, ...(line?.loose?.earlier ?? [])].flatMap((x) => [x?.text, x?.asked, x?.looseAsked]);
+  const words = lineTokens([...said, line?.loose?.asked].filter(Boolean).join('\n'), call, ids);
+  return !unreadable && ids.length > 0 && ids.every((id) => namesId(words, id));
 }
 
 /**
@@ -258,8 +278,7 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool }
  * step with no task id ("May I run away on?"), which Claude Code lets run with only a note.
  */
 function yesToAll(line, command) {
-  const { commands } = require('../shellCommands.js').commandList(command);
-  const call = commands.length === 1 ? callAt(commands[0].t, commands[0].i0) : null;
+  const call = onlyCall(command);
   const { ASSENT_KEEP_MS, yesCovers } = require('./assent.js');
   if (!call || !line || !(Date.now() - line.at <= ASSENT_KEEP_MS)) return false;
   const args = call.args.filter((x, i) => !/^--(?:by|set-by|i-understand)(?:=|$)/.test(x) && !/^--(?:by|set-by)$/.test(call.args[i - 1] ?? ''));
