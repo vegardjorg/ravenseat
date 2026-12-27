@@ -26,8 +26,9 @@
 //   readCache(folder, { now, any, remote }), writeCache(folder, entry)
 //   current({ folder, remoteUrl, now, gh, fetchJson, refresh })   the cache when fresh, else detect and write
 //   isPrivate(v)
+//   forBackup({ remoteUrl, lsRemote, gh, fetchJson })   may the queue's backup go there: private, public, failed or other
 //
-// Used by: cli/share.mjs, cli/merge.mjs, cli/checks.mjs, setup.mjs, hook-push-guard.mjs (cache only).
+// Used by: lib/backup.js (forBackup and parseRemote), cli/share.mjs, cli/merge.mjs, cli/checks.mjs, setup.mjs, hook-push-guard.mjs (cache only).
 // Tested in: lib/__tests__/repoVisibility.test.ts.
 // =============================================================
 'use strict';
@@ -135,6 +136,40 @@ async function detect({ remoteUrl, gh = defaultGh, fetchJson = defaultFetchJson,
   }
 }
 
+/**
+ * May the queue's backup go to this repo (lib/backup.js)? Its own question, apart from detect(): a repo a stranger gets a
+ * 404 for and git reaches with this machine's login is private here, while share and the push guard still read it as
+ * unknown. No clear answer (a rate limit, no network) is `failed`: a try that did not work, never a yes.
+ * @param {{ remoteUrl: string, lsRemote: () => Promise<boolean>, gh?: Function, fetchJson?: Function, timeoutMs?: number }} o
+ *   lsRemote: does `git ls-remote` of this address work?
+ * @returns {Promise<{ verdict: 'private'|'public'|'failed'|'other', reason?: string }>} other: a host that cannot be asked
+ */
+async function forBackup({ remoteUrl, lsRemote, gh = defaultGh, fetchJson = defaultFetchJson, timeoutMs = 10_000 }) {
+  const remote = parseRemote(remoteUrl);
+  if (!remote) return { verdict: 'other' };
+  const github = remote.host === 'github';
+  if (github) {
+    try {
+      const r = gh(remote, { timeoutMs });
+      const v = r && r.status === 0 ? fromGh(r.stdout) : null;
+      if (v) return { verdict: v };
+    } catch {
+      // no gh, or not signed in: the API
+    }
+  }
+  let r;
+  try {
+    const full = `${remote.owner}/${remote.name}`;
+    r = await fetchJson(github ? `https://api.github.com/repos/${full}` : `https://gitlab.com/api/v4/projects/${encodeURIComponent(full)}`, { timeoutMs });
+  } catch {
+    return { verdict: 'failed', reason: 'no answer' };
+  }
+  const v = github ? fromGithubApi(r) : fromGitlabApi(r);
+  if (v !== 'unknown') return { verdict: v };
+  if (r?.status !== 404) return { verdict: 'failed', reason: `it answered ${r?.status ?? 'nothing'}` };
+  return (await lsRemote()) ? { verdict: 'private' } : { verdict: 'failed', reason: 'the repo was not found' };
+}
+
 /** Only a clear private answer is private; unknown is treated as public. */
 const isPrivate = (v) => v === 'private';
 
@@ -203,6 +238,7 @@ module.exports = {
   fromGithubApi,
   fromGitlabApi,
   detect,
+  forBackup,
   isPrivate,
   readCache,
   writeCache,

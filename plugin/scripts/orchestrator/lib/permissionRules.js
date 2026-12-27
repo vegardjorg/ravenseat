@@ -127,7 +127,7 @@ const FORBIDDEN = Object.freeze([
   'git rebase', 'git filter-branch', 'git filter-repo', 'git branch -D', 'git branch -d', 'git branch --delete',
   'git worktree remove', 'gh', 'npm install', 'npm i', 'npm add', 'npm update', 'npm ci', 'npm exec', 'npm x',
   'taskkill', 'Stop-Process', 'kill',
-  ...['heavy', 'run', 'settings', 'guards', 'helpers', 'unlock', 'share', 'cloud', 'update', 'tidy'].flatMap((w) => [
+  ...['heavy', 'run', 'settings', 'guards', 'helpers', 'unlock', 'share', 'backup', 'cloud', 'update', 'tidy'].flatMap((w) => [
     `ravenseat ${w}`,
     w,
   ]),

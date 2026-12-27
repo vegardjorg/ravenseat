@@ -535,9 +535,19 @@ export async function cmdWait() {
   });
   // SLEEP-SIGNAL-1: and a sleep row in the time log, so the sleep leaves the task times.
   const sleepRow = require('./lib/sleepSignal.js').sleepSignal({ file: () => TIME_LOG });
+  // QUEUE-BACKUP-1 (lib/backup.js): a due backup starts on the beat. The waiter lives on, so it can hold the backup as its
+  // own child on a host that ends all a command started. An error never ends the wait: the next beat looks again.
+  const startBackup = () => {
+    try {
+      require('./lib/backup.js').startDue({ root: CONFIG.root, folder: FOLDER, configFile: require('./lib/queueConfig.js').configFile(), carrier: true });
+    } catch {
+      // error-ignored: ravenseat backup status shows when the last one was
+    }
+  };
   const beat = () => {
     noteSleep();
     sleepRow();
+    startBackup();
     const ok = require('./lib/waitMode.js').lockedBeat({
       held: () => QL.isHeld(LOCK_DIR, me),
       write: () =>

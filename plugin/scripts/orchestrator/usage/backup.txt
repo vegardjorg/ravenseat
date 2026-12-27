@@ -1,0 +1,14 @@
+node scripts/orchestrator/queue.mjs backup status [--json]      (where the queue's data is backed up, the last try and the
+                                                               last success, the size, what was left out and which files
+                                                               had a key masked. cli/backup.mjs, lib/backup.js)
+node scripts/orchestrator/queue.mjs backup on <repo or path> [--every <hours>] [--create-private] [--yes]   (off by
+                                                               default: copies the queue, the plans, the missions and the
+                                                               rest that cannot be made again to a private repo of its
+                                                               own, every 6 hours, by itself. Explains first and changes
+                                                               nothing without --yes; a public repo and the project's own
+                                                               remotes are refused. A new or empty folder becomes a repo;
+                                                               --create-private makes <owner>/<name> on GitHub with gh;
+                                                               --every alone changes the hours)
+node scripts/orchestrator/queue.mjs backup off                  (no more backups; the copies already sent stay)
+node scripts/orchestrator/queue.mjs backup now                  (one backup at once)
+node scripts/orchestrator/queue.mjs backup restore              (brings a backup back into this project)

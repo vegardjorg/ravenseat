@@ -118,6 +118,12 @@ const PROTECTED = Object.freeze([
     re: /^plugin-inbox\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the paired chat users (plugin-inbox.json)', how: 'only ravenseat plugins pair and the plugin reader write it (lib/pluginInbox.js)',
     next: 'nothing to write: ask the owner with ravenseat question',
   },
+  // QUEUE-BACKUP-1: where the queue's data is copied to. A changed address would send it somewhere else; a changed state would
+  // stop the backup in silence; the clone is what the next one is built in.
+  {
+    re: /^backup(?:-state)?\.json(?:\..*\.tmp)?$/i, dir: /^backup-repo$/i, anywhere: false, what: 'part of the backup (the choice, the state or the clone)', how: 'only ravenseat backup and the backup itself write it (lib/backup.js)',
+    next: 'nothing to write: ask the owner with ravenseat question',
+  },
   // The gate budget history (lib/gateBudget.js BUDGET_LOG): forged rows would raise a gate's time budget.
   {
     re: /^gate-budget-runs\.jsonl(?:\..*\.tmp)?$/i, anywhere: false, what: 'the gate budget history', how: 'only gates.mjs writes it (ravenseat gates)',
