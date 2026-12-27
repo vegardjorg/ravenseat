@@ -123,10 +123,13 @@ function standardPlan(exists, { hasTool = null, platform = process.platform } = 
 /** What can stand before the program in a command: a variable, a wrapper, an option of one. */
 const BEFORE_PROGRAM = /^(?:\w+=.*|sudo|env|cross-env|time|timeout|\d+[smh]?|winpty|wsl|(?:ba|z)?sh|cmd(?:\.exe)?|\/c|-\S+)$/i;
 const CONTAINER_TOOL = /(?:^|[\\/])(?:docker|podman)(?:-compose)?(?:\.exe)?$/i;
+/** An option of run, exec or up whose value is the next word: no "=" in it, and not one of the switches without a value. */
+const TAKES_VALUE =
+  /^(?!-[itPTqV]+$)(?!--(?:rm|init|interactive|tty|privileged|read-only|publish-all|replace|quiet|quiet-pull|build|service-ports|use-aliases|remove-orphans|oom-kill-disable|no-(?!attach$)[\w-]+|force-recreate|abort-on-container-exit|wait)$)--?[a-zA-Z][\w-]*$/;
 
 /**
  * Does the command run something in a container and wait for it: docker or podman (also compose) run, exec or up? One started
- * with a leading -d is a service beside the checks (a database), not the place they run. A script that starts the container
+ * with -d among its options (before the image) is a service beside the checks (a database), not the place they run. A script that starts the container
  * (npm run test:docker) cannot be seen here. Pure.
  */
 function runsInContainer(command) {
@@ -138,13 +141,22 @@ function runsInContainer(command) {
     if (!CONTAINER_TOOL.test(words[at])) return false;
     const verb = words.findIndex((w, i) => i > at && /^(?:run|exec|up)$/.test(w));
     if (verb < 0) return false;
-    for (let i = verb + 1; words[i]?.startsWith('-'); i++) if (/^(?:--detach|-[a-z]*d[a-z]*)$/i.test(words[i])) return false;
+    for (let i = verb + 1; words[i]?.startsWith('-'); i++) {
+      if (/^(?:--detach|-[a-z]*d[a-z]*)$/i.test(words[i])) return false;
+      if (TAKES_VALUE.test(words[i]) && !words[i + 1]?.startsWith('-')) i++; // its value is not the image
+    }
     return true;
   });
 }
 
-/** Does a command of the quick gate run in a container? Then nothing the user did not set runs the project's code here. */
-const containerGate = (gates) => Array.isArray(gates?.quick) && gates.quick.some(runsInContainer);
+/**
+ * Does a command of the quick gate run in a container (gates.quick or a class's list in gates.byClass, strings or { cmd } rows)?
+ * Then nothing the user did not set runs the project's code here. The precheck does not know the class, so one list is enough.
+ */
+function containerGate(gates) {
+  const { CLASSES, commandsOf } = require('./gateClass.js');
+  return [gates?.quick, ...CLASSES.map((c) => gates?.byClass?.[c])].flatMap(commandsOf).some(runsInContainer);
+}
 
 /**
  * The checks to run: gates.precheck from the config (strings or objects), or the standard checks when it is not a

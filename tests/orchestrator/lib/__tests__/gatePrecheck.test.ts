@@ -315,6 +315,8 @@ describe('a quick gate in a container: no default precheck on the host', () => {
     'npm run build && docker run --rm img test -d',
     'MSYS_NO_PATHCONV=1 "C:\\Program Files\\Docker\\docker.exe" run --rm img npm test',
     'bash -c "docker run --rm img npm test"',
+    'docker run --rm --init --name gate -v .:/app -w /app img test -d',
+    'docker run -it --network none img -d',
   ])('%s: nothing runs, and the line says why and what to set', async (command) => {
     const { ran, r, text } = await precheck({ quick: ['git diff --check', command], precheck: null });
     expect(ran).toEqual([]);
@@ -329,10 +331,27 @@ describe('a quick gate in a container: no default precheck on the host', () => {
     'docker build -t app . && npm run test',
     'docker run --rm -d postgres && npm test',
     'docker compose up -d db && npm test',
+    'docker run --name db -p 5432:5432 -d postgres && npm test',
+    'docker run --rm --name=db -e POSTGRES_PASSWORD=x --detach postgres && npm test',
+    'docker run --rm -dp 5432:5432 postgres && npm test',
     'echo docker run',
   ])('%s runs the checks on the host: the standard checks as before', async (command) => {
     const { ran } = await precheck({ quick: [command], precheck: null });
     expect(ran).toEqual(['node --check "src/a.js"', 'npx vitest related --run --passWithNoTests "src/a.js"']);
+  });
+  const inContainer = 'docker run --rm img npm test';
+  it.each([
+    ['a { cmd, paths } row', { quick: [{ cmd: inContainer, paths: ['src/**'] }] }],
+    ['a list in gates.byClass', { quick: ['npm test'], byClass: { K: [inContainer] } }],
+    ['a { cmd } row in gates.byClass, without gates.quick', { byClass: { 'D+': ['git diff --check', { cmd: inContainer }] } }],
+  ])('%s counts too', async (_what, gates) => {
+    const { ran, r } = await precheck({ ...gates, precheck: null });
+    expect(ran).toEqual([]);
+    expect(r.status).toBe('NONE');
+  });
+  it('object rows and class lists without a container run the standard checks', async () => {
+    const { ran } = await precheck({ quick: [{ cmd: 'npm test' }, null, 7], byClass: { K: ['npm run lint'] }, precheck: null });
+    expect(ran).toHaveLength(2);
   });
   it('a precheck the user set stays, and so does [] (off)', async () => {
     const quick = ['docker run --rm img npm test'];
