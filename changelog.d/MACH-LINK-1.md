@@ -1,0 +1,1 @@
+Added: the connection to a second machine: it talks only to the machine whose fingerprint you approved, with a key made for that alone, and can be removed completely. The commands that use it come next.
