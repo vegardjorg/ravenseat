@@ -315,11 +315,11 @@ function raisedByNewFiles(e, changes, task) {
   return fresh.every((r) => added.has(r?.file) && listed.has(r.file) && typeof r.reason === 'string' && r.reason.trim() !== '');
 }
 
-/** The queue's record of the task on `branch` (or with `id`), as merge-track.mjs finds it; null when it cannot be read. */
-function queueTask({ branch = null, id = null }) {
+/** The queue's record of the task on `branch` (or with `id`), as merge-track.mjs finds it; null when it cannot be read. `read`: tests. */
+function queueTask({ branch = null, id = null }, read = require('fs').readFileSync) {
   try {
     const file = require('path').join(require('./queueConfig.js').dataFolder(), 'queue.json');
-    const { tasks } = require('./stateFile.js').parseJson(require('fs').readFileSync(file, 'utf8'));
+    const { tasks } = require('./stateFile.js').parseJson(read(file, 'utf8'));
     return (branch ? tasks.find((o) => o.branch === branch) : null) ?? (id ? tasks.find((o) => o.id === id) : null) ?? null;
   } catch {
     return null; // error-ignored: no task known, so a raise stops as before

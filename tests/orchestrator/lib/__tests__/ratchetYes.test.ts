@@ -7,9 +7,6 @@
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -59,20 +56,20 @@ describe('acceptance 1: new test files the approved task names raise the E2E cou
   });
 
   it('the task is found in queue.json by its branch, else by its id', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ratchet-yes-'));
-    const before = process.env.QUEUE_FOLDER;
-    process.env.QUEUE_FOLDER = dir;
-    try {
-      expect(RM.queueTask({ branch: 'queue/T-1', id: 'T-1' })).toBeNull(); // no queue: no task, so a raise stops
-      writeFileSync(join(dir, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T-1' }, { id: 'T-2', branch: 'own/name' }] }));
-      expect(RM.queueTask({ branch: 'queue/T-1', id: 'T-1' })).toMatchObject({ id: 'T-1' });
-      expect(RM.queueTask({ branch: 'own/name', id: null })).toMatchObject({ id: 'T-2' });
-      expect(RM.queueTask({ branch: 'queue/T-9', id: 'T-9' })).toBeNull();
-    } finally {
-      if (before === undefined) delete process.env.QUEUE_FOLDER;
-      else process.env.QUEUE_FOLDER = before;
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const read = (file: string) => {
+      expect(file).toMatch(/[\\/]queue\.json$/);
+      return JSON.stringify({ tasks: [{ id: 'T-1' }, { id: 'T-2', branch: 'own/name' }] });
+    };
+    expect(RM.queueTask({ branch: 'queue/T-1', id: 'T-1' }, read)).toEqual({ id: 'T-1' });
+    expect(RM.queueTask({ branch: 'own/name', id: null }, read)).toMatchObject({ id: 'T-2' });
+    expect(RM.queueTask({ branch: 'queue/T-9', id: 'T-9' }, read)).toBeNull();
+  });
+
+  it('a queue that is missing or does not parse gives no task, so a raise stops', () => {
+    const missing = () => {
+      throw Object.assign(new Error('not there'), { code: 'ENOENT' });
+    };
+    for (const read of [missing, () => '{ "tasks": [', () => '{}']) expect(RM.queueTask({ branch: 'queue/T-1', id: 'T-1' }, read)).toBeNull();
   });
 });
 
