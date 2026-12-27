@@ -226,6 +226,14 @@ describe('thinkingCard', () => {
     expect(go.attrs.text).toBe('Change 1 role');
   });
 
+  it('the inline confirm gets no null child when no role is left out (the DOM would print the word null)', () => {
+    const card = B.thinkingCard(roles([{ name: 'track', thinking_pct: 62, model: 'claude-opus-4-1' }]));
+    let shown: unknown[] = [];
+    (byClass(card, 'thinking-confirm')[0] as any).replaceChildren = (...k: unknown[]) => (shown = k);
+    byClass(card, 'thinking-all')[0].attrs.onclick();
+    expect(shown.map((x: any) => x?.tag)).toEqual(['p', 'div']);
+  });
+
   it('a refused write: the card shows the refusal text and nothing is half applied', async () => {
     const calls: string[] = [];
     const write = async (k: string, v: string) => {

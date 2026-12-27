@@ -49,6 +49,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A review answer that only counted its findings wrong is corrected without starting every reviewer again, a HIGH that only the FINDINGS line counts stops the merge, and an answer that is still being corrected gives review items only when a new receive replaces it, or when a merge or set done has passed the review gate.
 - `receive` no longer asks for a fix round for a WIRE line the branch already holds; it prints `WIRE IN BRANCH` with the command that closes it.
 - With Antigravity as the orchestrator, builders and reviewers live until they are done: `fill` and `receive` print one command per run, and the end of each command wakes the orchestrator.
+- A fix round that the queue started by itself after a park is no longer announced as one you must start, and the Statistics page no longer prints the word "null" when you try a lighter model for all roles.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

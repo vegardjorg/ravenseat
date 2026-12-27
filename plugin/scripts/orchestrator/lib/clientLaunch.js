@@ -9,9 +9,9 @@
 // When a task is launched (launchable, fail closed at every step):
 //   1. its client is known and is not an agent of the running host (a Claude task always keeps the Agent path);
 //   2. clients.<id>.autoLaunch is exactly true (default false, lib/queueConfig.js);
-//   3. the client is ready for the task's delivery (readyFor): a read-only client (adapter readOnlyOnly, Codex until
-//      CODEX-WRITE-1, Antigravity until build plan B6) only takes delivery report (the default of class U); a client that does not say what it can do
-//      is not ready (unknown readiness never launches a write class);
+//   3. the client is ready for the task's delivery (readyFor), asked only of a client without a `builder`: a read-only one
+//      (adapter readOnlyOnly; no client is today) only takes delivery report (the default of class U); one that does not
+//      say what it can do is not ready (unknown readiness never launches a write class);
 //   4. there is a launcher: the adapter's own launch(), else clients.<id>.launch (an argv list, only for this client's
 //      tasks), else tracks.launch. No adapter has launch() today, so lib/clients/index.js launchThroughClient falls
 //      back to trackLauncher.launchTrack and the launch file carries the client.
