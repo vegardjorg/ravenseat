@@ -130,16 +130,17 @@ function isRefused(port) {
  * The wake-up of the session a `ravenseat wait` runs in.
  *   ok     a message can be tried; why says why not
  *   send   waits for the turn to end, sends (again when that failed, SENDS times in all), and says how it went in one
- *          line through `say`. Never throws.
+ *          line through `say`. Never throws. While the usage limit pause is on it waits for the reset first (or for the
+ *          owner to lift it): a turn started before that fails, and the message would be spent.
  *   watch  calls `end` once, with one line, when the server is gone (two looks in a row): the session is over then, and a wait
  *          that stayed would hold the wait lock against the next session's
  * @param {object} env the environment the wait was started with
- * @param {object} [o] for the tests: ownFile, idle, find, spawn, kill, refused, idleMs, pollMs, retryMs, limitMs, watchMs
+ * @param {object} [o] for the tests: pausedUntil, ownFile, idle, find, spawn, kill, refused, idleMs, pollMs, retryMs, limitMs, watchMs
  */
 function wakeFor(env = process.env, o = {}) {
   const target = targetOf(env);
   if (target.why) return { ok: false, why: target.why, send: async () => {}, watch: () => {} };
-  const d = { ownFile: require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, refused: isRefused, idleMs: IDLE_MS, pollMs: POLL_MS, retryMs: RETRY_MS, limitMs: SEND_MS, watchMs: WATCH_MS, ...o };
+  const d = { pausedUntil: () => require('../../logic/guards.js').usageLimitGuard()?.until ?? null, ownFile:require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, refused: isRefused, idleMs: IDLE_MS, pollMs: POLL_MS, retryMs: RETRY_MS, limitMs: SEND_MS, watchMs: WATCH_MS, ...o };
   const attempt = async () => {
     const program = d.find(env);
     if (!program) return 'no codex program on PATH';
@@ -157,9 +158,12 @@ function wakeFor(env = process.env, o = {}) {
     ok: true,
     why: null,
     async send(say) {
-      say('Wakeup: end the turn now. The wake message comes when it has ended.');
       let why;
       try {
+        const until = d.pausedUntil();
+        const when = until === null ? 'when it has ended' : `after the usage limit resets (${require('../../usageLimit.js').whenText({ until })})`;
+        say(`Wakeup: end the turn now. The wake message comes ${when}.`);
+        while (d.pausedUntil() !== null) await sleep(d.pollMs);
         why = await attempt();
       } catch (e) {
         why = reasonOf(e);

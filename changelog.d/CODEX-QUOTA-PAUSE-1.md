@@ -1,0 +1,1 @@
+Fixed: a queue led by Codex or Antigravity now waits when that client reaches its usage limit in a builder or reviewer: it says when the limit resets, starts nothing before that, and `ravenseat wait --pulse` ends after the reset so the work goes on.

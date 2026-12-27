@@ -261,12 +261,12 @@ describe('SELF-CODEX-1: a whole run through the runner, with a stand-in for code
     ...(text === null ? [] : [{ type: 'item.completed', item: { type: 'agent_message', text } }]),
     end,
   ];
-  const build = (name: string, events: object[], code = 0) => {
+  const build = (name: string, events: object[], code = 0, more: object = {}) => {
     const s = standIn(name, events, code);
     const worktree = path.join(tmp, `wt-${name}`);
     fs.mkdirSync(worktree, { recursive: true });
     const p = start({ worktree, report_file: path.join(tmp, name, 'track-result.md'), base_branch: 'main' });
-    return RUN.runBuilder(p, { adapter: codex, program: s.program, tipOf: () => 'a', newCommits: () => 1, commitWork: () => null }).then((r: object) => ({ r, p, seen: s.seen }));
+    return RUN.runBuilder(p, { adapter: codex, program: s.program, tipOf: () => 'a', newCommits: () => 1, commitWork: () => null, ...more }).then((r: object) => ({ r, p, seen: s.seen }));
   };
   const DONE = 'RESULT status=DONE branch=queue/R7 head=abcdef1 commits=1 gates=TARGETED attempt=a2\n\nAll of it.';
 
@@ -289,6 +289,50 @@ describe('SELF-CODEX-1: a whole run through the runner, with a stand-in for code
     ].map((x) => (x.r as { done: boolean; outcome: string }));
     expect(outcomes.map((o) => o.done)).toEqual([false, false, false, false, false]);
     expect(outcomes.map((o) => o.outcome)).toEqual(['no-final-message', 'crashed', 'not-signed-in', 'quota', 'partial']);
+  });
+
+  describe('CODEX-QUOTA-PAUSE-1: a builder that ends at the usage limit', () => {
+    const UL = require('../../../../plugin/scripts/orchestrator/lib/usageLimit.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const reset = new Date(Date.now() + 26 * 3600_000);
+    const until = new Date(new Date(reset).setSeconds(59, 0)).toISOString();
+    // Codex writes the day in front when the reset is not today.
+    const words = `${reset.toLocaleString('en-US', { month: 'short' })} ${reset.getDate()}th, ${reset.getFullYear()} ${reset.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`;
+    const failed = (message: string) => turn(null, { type: 'turn.failed', error: { message } });
+    const ended = async (name: string, host: string, folder = fs.mkdtempSync(path.join(tmp, 'limit-'))) => {
+      const onQuota = (run: object) => UL.pauseAfterRun(run, { folder, cfg: {}, host, quota: async () => ({ windows: [] }) });
+      const { r, p } = await build(name, failed(`You've hit your usage limit. Upgrade to Pro, or try again at ${words}.`), 1, { onQuota });
+      const launched = { at: new Date().toISOString(), pid: 1, heartbeat_file: RUN.runFiles(p.report_file, 'a2').beat, report_file: p.report_file };
+      const runs = RUN.builderRuns({ tasks: [{ id: 'R7', class: 'D', attempts: [{ id: 'a2', state: 'running', launched }] }] }, { isAlive: () => false, sleeps: () => [] });
+      const item = (now?: number) => RUN.builderItems(runs, { cli: 'ravenseat', now })[0] as { key: string; line: string };
+      return { r, runs, item, rec: UL.read(folder) };
+    };
+
+    it('acceptance 1: of the client that leads: a pause until the time in its message, and the next step names that time', async () => {
+      const { r, runs, item, rec } = await ended('limit', 'codex');
+      const when = UL.whenText({ until });
+      expect(r).toMatchObject({ outcome: 'quota', limit_until: until });
+      expect(rec).toMatchObject({ until, source: 'client' });
+      expect(item().line).toContain(` Next: wait until ${when}, when the usage limit resets (a new run fails before that). After that: ravenseat resume R7 --reason context`);
+      expect(RUN.goneReason(runs[0])).toContain(`the usage limit resets ${when}, and no new round starts before that`);
+      // After the reset it is said once more, with the plain step.
+      const later = item(Date.parse(until) + 1);
+      expect(later.line).toMatch(/ Next: ravenseat resume R7 --reason context/);
+      expect(later.key).toBe(`${item().key} reset`);
+    });
+
+    it('acceptance 2: of another client than the leader: no pause, and the next step as before', async () => {
+      const { r, item, rec } = await ended('limit-other', 'claude');
+      expect(r).toMatchObject({ outcome: 'quota' });
+      expect(r).not.toHaveProperty('limit_until');
+      expect(rec).toBeNull();
+      expect(item().line).toMatch(/ Next: ravenseat resume R7 --reason context/);
+    });
+
+    it('failure path: a pause file that cannot be written: the run is still quota, and the next step still names the time', async () => {
+      const { r, item, rec } = await ended('limit-nofile', 'codex', path.join(tmp, 'no-such-folder'));
+      expect([(r as { outcome: string }).outcome, rec]).toEqual(['quota', null]);
+      expect(item().line).toContain(`wait until ${UL.whenText({ until })}`);
+    });
   });
 
   it('a reviewer: read-only, and its answer is the review file', async () => {

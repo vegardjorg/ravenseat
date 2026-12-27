@@ -55,6 +55,9 @@ else if (mission.startsWith('FAKE CRASHES')) {
   fs.writeFileSync('half [1].txt', 'the fix\\n');
   fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1\\n');
   process.exitCode = 1;
+} else if (mission.startsWith('FAKE LIMIT ')) {
+  say({ type: 'result', subtype: 'success', is_error: true, session_id: 'fake-session', result: mission.slice(11).trim() });
+  process.exitCode = 1;
 } else {
   const git = (...a) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
   fs.appendFileSync('new.txt', process.pid + '\\n');
@@ -800,6 +803,31 @@ if (!CL.execution('${id}').host) CL.host = (x) => ((x || CL.currentHost()) === '
     expect(events.at(-1)).toMatchObject({ type: 'auto_receive', started: false, reason: expect.stringMatching(/^error: EEXIST/) });
     fs.rmSync(path.join(t.dir, 'runs'));
     expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .* Next: .+ receive T1 --scratchpad /m);
+    await breathe();
+  }, 120_000);
+
+  // e2e-ok: that the runner itself saves the pause, and that a waiting command sees it end, only shows between real processes.
+  it('CODEX-QUOTA-PAUSE-1 acceptance 1 and 3: the leading client ends at its limit: a pause until its time, and wait --pulse ends after it', async () => {
+    const reset = new Date(Date.now() + 26 * 3600_000);
+    const until = new Date(new Date(reset).setSeconds(59, 0)).toISOString();
+    const words = `${reset.toLocaleString('en-US', { month: 'short' })} ${reset.getDate()}th, ${reset.getFullYear()} ${reset.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`;
+    // No RAVENSEAT_HOST and no takeover in this data folder: Claude Code leads, and the fake is its program.
+    const t = launched(`FAKE LIMIT You've hit your usage limit, try again at ${words}.`, {}, { baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] } });
+    const when = new Date(until).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    const said = t.wait('0.01', '--pulse');
+    expect(said.stdout, said.stderr).toContain(` Next: wait until ${when}, when the usage limit resets`);
+    const file = path.join(t.dir, 'usage-limit.json');
+    const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(rec).toMatchObject({ until, source: 'client' });
+    await breathe();
+    const refused = t.cli('resume', 'T1', '--reason', 'context', '--scratchpad', t.scratch);
+    expect([refused.code, refused.out.includes('USAGE LIMIT')]).toEqual([12, true]);
+    await breathe();
+    // The same pause, but over in a few seconds: the wait that saw it on ends by itself.
+    fs.writeFileSync(file, JSON.stringify({ ...rec, until: new Date(Date.now() + 8000).toISOString() }));
+    const over = t.wait('0.01', '--pulse');
+    expect(over.stdout, over.stderr).toMatch(/^USAGE LIMIT OVER: .*\nrun: \S+ pulse-check$/m);
+    expect(over.stdout).not.toContain('TIMEOUT');
     await breathe();
   }, 120_000);
 

@@ -11,10 +11,11 @@ says: most answers name the exact next command.
 
 1. Read first, change nothing: `ravenseat takeover`, then `ravenseat show`.
 2. Tell the owner in a few plain lines what runs, what is delivered and what waits on them. Ask in chat whether to
-   start, and wait for the answer.
+   start, and wait for the answer. When `takeover` names an earlier session, name it in the same question, with how long
+   it has been quiet: one yes then means both "start" and "take over from that session". Never ask a second time.
 3. On yes: `ravenseat orchestrator pulse --session "<name>" --host codex`, with one name for the whole session.
    When it refuses this client as host, stop and tell the owner. Never go round it with another host name.
-4. If another orchestrator is active, stop and ask. Two at once start the same work twice.
+4. If another orchestrator is active that your question did not name, stop and ask. Two at once start the same work twice.
 
 ## On every new message from the owner
 
@@ -48,8 +49,9 @@ reviewer may have ended while nobody listened. Then answer the owner, and do wha
 
 1. `ravenseat receive <id>` for every delivered track, before anything else is done with it. It runs the gates.
 2. A finished run or an exit code 0 is a delivery, never a proof that the work is right. A run without a final message
-   delivered nothing. When a run says `not-signed-in`, ask the owner to run `codex login`; when it says `quota`, tell
-   the owner and wait with new runs.
+   delivered nothing. When a run says `not-signed-in`, ask the owner to run `codex login`; when it says that
+   no quota is left, tell the owner the reset time its line names. The queue starts nothing before that: start
+   `ravenseat wait --pulse` as above. It ends after the reset, and the wake message comes then, not before. Then go on.
 3. Read the long report only when the answer says PARTIAL, RED or open owner questions.
 
 ## Review

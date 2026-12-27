@@ -35,6 +35,7 @@
 //          STUCK <id>      a running wait-mode run with no output for stuck.runQuietMin (lib/stuckSweep.js detect, stuckRun;
 //                          none while the switch stuck.stuckRun is off), only when the steps above failed
 //          NO AGENT / SILENT <id>  the track check above (findWithoutAgent, findSilent)
+//          USAGE LIMIT OVER  the usage limit pause was on while this wait ran and has ended (pauseEnd, looked at every 2 s)
 //        then `run: ravenseat pulse-check` (left out when only the steps found something) and exit 0 (EXIT_PULSE: not 13, pulse-check's ACTION, nor 11; a wake is a
 //        normal end, FB-1 #69). Wait-only states never wake it: no item (SILENT), a run still going (a gate run, or a
 //        receive waiting on the lock), a silent track that waits in the gate queue or holds a slot there
@@ -244,6 +245,22 @@ export function leaver({ wake, hold, say, exit }) {
     left = true;
     hold();
     wake.send(say).finally(() => exit(code));
+  };
+}
+
+/**
+ * CODEX-QUOTA-PAUSE-1: a look that says once when the usage limit pause has ended (the reset, a lift, `limit usageLimit
+ * clear`). Only for a pause this wait saw on: the saved record of an older one is for pulse-check, and would end every wait.
+ * @param {() => object|null} stopNow L.usageLimitGuard
+ * @returns {() => boolean} true at the first look after the pause
+ */
+export function pauseEnd(stopNow) {
+  let paused = false;
+  return () => {
+    const on = stopNow() !== null;
+    const ended = paused && !on;
+    paused = on;
+    return ended;
   };
 }
 
@@ -803,12 +820,20 @@ export async function cmdWait() {
       /* the timed check finds it */
     }
   };
+  const pauseOver = pauseEnd(L.usageLimitGuard);
+  const pollPause = () => {
+    if (acting || pulsing || !pauseOver()) return; // what prints now comes first; the next poll says it
+    console.log(`PULSE ACTION: 1\nUSAGE LIMIT OVER: the pause has ended, and new work can start.\nrun: ${CLI} pulse-check`);
+    leave(EXIT_PULSE);
+  };
   if (checkMs > 0) setInterval(pulse ? () => pulsing || pulseNow() : checkTracks, checkMs);
   if (pulse) {
     pollReceives();
     setInterval(pollReceives, POLL_MS);
     pollHandRuns();
     setInterval(pollHandRuns, POLL_MS);
+    pollPause();
+    setInterval(pollPause, POLL_MS);
   }
   setTimeout(async () => {
     await pulsing; // a check that runs now may still find something
