@@ -342,7 +342,7 @@ describe('acceptance 3: the test task', () => {
 });
 
 describe('acceptance 4: no terminal', () => {
-  it('add never waits for input when there is no terminal: no file of ours for it reads what the user types', async () => {
+  it('add never waits for input when there is no terminal', async () => {
     const w = setup();
     const stdin = process.stdin.listenerCount('data') + process.stdin.listenerCount('readable');
     await w.add();

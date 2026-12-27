@@ -35,11 +35,8 @@ ravenseat machines add mac-mini ola@192.168.1.20
 
 The first `add` stores nothing and sends nothing. It shows the machine's fingerprint, a command that shows the same fingerprint on the
 machine itself, and the full command that approves it. **Compare the two.** Only you can know that they are the same, and it is what
-keeps your code from going to another machine. Then run the command it printed:
-
-```bash
-ravenseat machines add mac-mini ola@192.168.1.20 --fingerprint SHA256:...
-```
+keeps your code from going to another machine. When they are the same, run the last line it printed: the same command, with
+`--fingerprint` and the value after it.
 
 That is the only thing you are asked to approve. Then `add`:
 
@@ -50,7 +47,7 @@ That is the only thing you are asked to approve. Then `add`:
 4. runs one small test task with each client it can use. **This is one very small model call per client, with that machine's own login.**
    It drops the connection on purpose, connects again, and brings the commit home
 
-The machine is ready only after step 4. You can run `add` again at any point: it goes on from where it was, and does not repeat a
+The machine is ready only after step 4, and only for the clients whose test task came home. You can run `add` again at any point: it goes on from where it was, and does not repeat a
 test task that passed.
 
 ## Daily use
