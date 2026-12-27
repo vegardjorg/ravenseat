@@ -65,6 +65,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A GitHub issue keeps its link: the only task added from an imported plan gets the plan's issue, `issues report` covers the issues of the tasks in a merged pack, and `issues list` and `issues import` know an issue whose task is archived.
 - A reviewer that could not read the change now says so and counts as missing, with its reason, instead of as a clean review
 - The board no longer offers Run now for an adversarial review that Antigravity has yet to run, and a review that ends with the automatic review off names no next try
+- A Codex reviewer can read the code also on a Windows machine where Codex's own sandbox does not start: it then runs without that sandbox, and the start, the review and `ravenseat doctor` say so.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

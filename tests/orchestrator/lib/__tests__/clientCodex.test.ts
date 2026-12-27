@@ -31,6 +31,9 @@ const codex = CL.clientFor('codex');
 /** Full access without approval prompts, as every track gets it. */
 const FULL = ['--sandbox', 'danger-full-access', '-c', 'approval_policy=never'];
 
+/** No look at the sandbox of the codex on this machine: only Windows has one (codexReviewSandbox.test.ts tests it). */
+const NO_PROBE = { platform: 'linux' };
+
 let tmp = '';
 beforeAll(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cx-adapter-'));
@@ -297,7 +300,7 @@ describe('SELF-CODEX-1: a whole run through the runner, with a stand-in for code
     let runFile = '';
     const clients = { ...CL, host: () => codex, runsAsAgent: () => false };
     const started = REV.startHelpers([{ role: 'reviewer', prompt }], { root }, {
-      clients, findProgram: () => s.program, readyMs: 1,
+      clients, findProgram: () => s.program, readyMs: 1, probe: NO_PROBE,
       spawnRunner: (file: string) => {
         runFile = file;
         const p = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -353,7 +356,7 @@ describe('CDX-REVIEW-FORM-1: a Codex reviewer answers in a fixed form', () => {
     fs.writeFileSync(prompt, 'REVIEW THIS\n');
     let file = '';
     const started = REV.startHelpers([{ role: review ? 'reviewer' : 'triage', prompt, message }], { root, review }, {
-      clients, findProgram: () => program, readyMs: 1,
+      clients, findProgram: () => program, readyMs: 1, probe: NO_PROBE,
       spawnRunner: (f: string) => {
         file = f;
         const p = JSON.parse(fs.readFileSync(f, 'utf8'));

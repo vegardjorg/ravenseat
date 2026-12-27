@@ -6,6 +6,7 @@
 // Claude Code builder has). lib/clientRunner.js starts it through `builder`, with the mission on stdin; `ravenseat pick <id>`
 // prints the same run as a command that names the mission file (dispatch). A reviewer or triage helper is `codex exec` with the
 // read-only sandbox in the main checkout, started by lib/reviewerStart.js through `helper`; its final message is the review.
+// Where that sandbox does not start it runs without it (CDX-REVIEW-SANDBOX-1: helper.accessFor, lib/__tests__/codexReviewSandbox.test.ts).
 // Every run is a process of its own, never an agent of the orchestrator's session (agentOf in lib/clients/index.js is empty).
 //
 // The report starts with the RESULT line. For a printed command codex writes the final message to the report file
@@ -265,14 +266,96 @@ function reviewText(text) {
 }
 
 /**
+ * What `codex sandbox` says when Windows does not find the sandbox's own helper program. MEASURED with 0.179.0: an install
+ * path that made the path of that program 274 characters gave this, and the same Codex by a short path did not. Only this
+ * text drops the sandbox: any other failure can pass by itself, or be the command's own.
+ */
+const SANDBOX_DOWN = /orchestrator_helper_launch_failed\b.*\(os error 3\)/;
+const PROBE_MS = 20_000;
+/** The programs without a clear answer in this process, so the reviewers of one command do not each wait for it. */
+const unclear = new Set();
+
+/**
+ * CDX-REVIEW-SANDBOX-1: does Codex's read-only sandbox fail to start here? Lists a folder through it, with no model. The
+ * answer is kept per Codex version and path in <data folder>/codex/sandbox.json. No clear answer is false, is not kept, and
+ * so changes nothing; no known text means "down" outside Windows, so nothing is asked there. Never throws.
+ * @param {{ command: string, pre: string[] }|null} program lib/advReview.js findProgram
+ * @param {{ root?: string, env?: NodeJS.ProcessEnv, platform?: string, run?: Function, file?: string }} [o] platform, run, file: tests
+ */
+function sandboxDown(program, { root = process.cwd(), env = process.env, platform = process.platform, run = require('node:child_process').spawnSync, file } = {}) {
+  if (!program || platform !== 'win32') return false;
+  const at = [program.command, ...program.pre].join(' ');
+  if (unclear.has(at)) return false;
+  try {
+    const own = require('../../outsideEnv.js').outsideEnv({ allowPass: [...PROGRAM.envPass], from: env });
+    const codex = (args) => run(program.command, [...program.pre, ...args], { cwd: root, env: own, encoding: 'utf8', input: '', timeout: PROBE_MS, windowsHide: true });
+    const v = codex(['--version']);
+    const version = v.status === 0 ? String(v.stdout ?? '').trim() : '';
+    if (version) {
+      const key = `${version} @ ${at}`;
+      const kept = file ?? require('node:path').join(require('../../queueConfig.js').dataFolder(), 'codex', 'sandbox.json');
+      const answers = readAnswers(kept);
+      if (['down', 'works'].includes(answers[key])) return answers[key] === 'down';
+      const r = codex(['sandbox', FLAGS.config, `sandbox_mode="${FLAGS.readOnly}"`, '--', 'cmd.exe', '/d', '/c', 'dir', '/b']);
+      const failed = !r.error && Number.isInteger(r.status) && r.status !== 0;
+      const answer = r.status === 0 ? 'works' : failed && SANDBOX_DOWN.test(String(r.stderr ?? '')) ? 'down' : null;
+      if (answer) {
+        try {
+          require('../../store/fileBackend.js').writeJson(kept, { answers: { ...answers, [key]: answer } });
+        } catch {
+          /* error-ignored: the answer still holds; the next command asks again */
+        }
+        return answer === 'down';
+      }
+    }
+  } catch {
+    /* error-ignored: no clear answer, so the sandbox is used as before */
+  }
+  unclear.add(at);
+  return false;
+}
+
+/** The kept answers of sandboxDown. None, or a file that cannot be read, is asked again. */
+function readAnswers(file) {
+  try {
+    return { ...require('../../stateFile.js').parseJson(require('node:fs').readFileSync(file, 'utf8')).answers };
+  } catch {
+    return {}; // error-ignored: the probe then runs and writes the file anew
+  }
+}
+
+const DOWN_HERE = 'does not start here (Windows does not find its helper program, most likely because the install path of Codex is too long)';
+
+/** For doctor: the sandbox fault and what helps, in one line, or null. `o`: sandboxDown's, and `probe` for tests. */
+function sandboxFault({ env = process.env, platform, probe } = {}) {
+  const program = require('../../advReview.js').findProgram(PROGRAM.program, { script: PROGRAM.script, env, platform });
+  if (!sandboxDown(program, { env, ...(platform ? { platform } : {}), ...probe })) return null;
+  return `its read-only sandbox ${DOWN_HERE}, so a Codex reviewer runs without it. What helps: install Codex in a folder with a shorter path`;
+}
+
+/**
  * SELF-CODEX-1: Codex started as a command, as a reviewer or the triage helper (lib/reviewerStart.js). It only reads: the
  * sandbox stops a write. Codex has no named agents, so the role's agent file goes first on stdin, before the prompt.
  * `note` is what lib/reviewerStart.js tells the helper about its tools. A reviewer (`p.review`) answers in the form of
  * ./review.schema.json, and readEvent gives its answer as lines; triage answers in text.
+ * CDX-REVIEW-SANDBOX-1: where the sandbox does not start no command in it runs, so the reviewer could read nothing. It then
+ * has a builder's access and is told to change nothing (owner 27.12); accessFor gives the run file what differs.
  */
 const helper = Object.freeze({
   ...PROGRAM,
   note: 'You run as a command in a read-only sandbox: use the shell to read and search files and to ask git, and change nothing. Your last message is your whole answer.',
+  /**
+   * What the run file has when the sandbox does not start, else {}: `access`, the `note` in place of the one above, and
+   * `unsandboxed`, how it ran and why, for the start lines and the report.
+   */
+  accessFor(program, o) {
+    if (!sandboxDown(program, o)) return {};
+    return {
+      access: FLAGS.fullAccess,
+      note: 'You run as a command with full access and no sandbox, and you are here to read only: use the shell to read and search files and to ask git, and change nothing, in no folder. Your last message is your whole answer.',
+      unsandboxed: `without Codex's read-only sandbox, since that sandbox ${DOWN_HERE}`,
+    };
+  },
   /** The role's instructions, with the effort of its agent file. The model there is Claude Code's, so it is not used. */
   settings(x) {
     const own = roleText(x.role, x);
@@ -282,7 +365,7 @@ const helper = Object.freeze({
   command(p) {
     return {
       args: [
-        FLAGS.exec, FLAGS.json, FLAGS.sandbox, FLAGS.readOnly,
+        FLAGS.exec, FLAGS.json, FLAGS.sandbox, p.access === FLAGS.fullAccess ? FLAGS.fullAccess : FLAGS.readOnly,
         ...runArgs({ cwd: p.root, effort: p.effort, model: p.model }),
         ...(p.review ? [FLAGS.outputSchema, require.resolve('./review.schema.json')] : []),
         FLAGS.stdin,
@@ -306,6 +389,7 @@ const helper = Object.freeze({
  * environment (lib/outsideEnv.js): where its sign-in is, or the key that stands in for it. `reviewNote`: what
  * `xreview now` says when it starts this agent. `reviewModel`: the model such a run really gets for the one in the route, null
  * for Codex's own default, so the review never names a model that was not used.
+ * This run always has the read-only sandbox, also where it does not start (helper.accessFor is for the queue's reviewers only).
  */
 const reviewReady = () => ({ ok: true, reason: null });
 const reviewNote = 'the code is sent to OpenAI. The read-only sandbox can also read other files on this machine, .env files and privatePaths too.';
@@ -507,6 +591,7 @@ module.exports = {
   id: 'codex',
   builder,
   helper,
+  sandboxFault,
   capabilities,
   facts: SOURCE,
   dispatch,

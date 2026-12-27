@@ -43,7 +43,11 @@
 // only; a client that names none must give both), and an answer that is not empty. In every other case there is no report,
 // so the review is missing. Whether the report counts (FINDINGS line, binding) is for lib/reviewItems.js to say.
 //
-// Known limits: these runs have no shell, so a reviewer cannot ask git; the package has the diff and the files. A builder
+// CDX-REVIEW-SANDBOX-1: an adapter can say before the start that its client's own sandbox does not start here
+// (`helper.accessFor`). The run file then has other access and another note, and `unsandboxed`, how it ran and why: one line
+// under the runs says it at the start (openLines), and the second line of a review report does (writeReport).
+//
+// Known limits: these runs have no shell (a Codex one has), so a reviewer cannot ask git; the package has the diff and the files. A builder
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
 //
 // Used by cli/merge/receiveRecord.mjs, cli/triage.mjs, cli/run.mjs (fill), cli/wait.mjs (helperRuns, helperItems),
@@ -157,18 +161,21 @@ function reviewFile(prompt, role, client) {
  * What the run file needs to go on with the host's client when the named one cannot run, or null: the host has none to
  * start. It replaces all that the first client's settings gave (runHelper), so nothing of one is told to the other.
  */
-function fallbackOf(x, host, { root, review }) {
+function fallbackOf(x, host, { root, review }, d) {
   if (!host?.helper) return null;
   const role = roleOf(x);
   const { model: _named, ...own } = x; // the model that was named is the other client's
   try {
-    return { client: host.id, ...host.helper.settings({ ...own, role, root }), input: inputOf(x, host.helper), report_file: reportOf(x, host.id, review) };
+    const access = accessOf(host.helper, d.findProgram(host.helper.program, { script: host.helper.script }), root, d);
+    return { client: host.id, ...host.helper.settings({ ...own, role, root }), ...access, input: inputOf(x, host.helper, access.note), report_file: reportOf(x, host.id, review) };
   } catch {
     return null; // error-ignored: the run then ends with the first client's reason, which wait says
   }
 }
 
-const inputOf = (x, h) => `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${h.note ?? NOTE}`;
+/** What the adapter says is different about its runs on this machine: { access, note, unsandboxed }, or {} (nothing is). */
+const accessOf = (h, program, root, d) => h.accessFor?.(program, { root, ...d.probe }) ?? {};
+const inputOf = (x, h, note = h.note ?? NOTE) => `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${note}`;
 const reportOf = (x, client, review) => (review ? reviewFile(x.prompt, roleOf(x), client) : besides(x.prompt, 'answer.md'));
 
 /** The environment of a run: the allowlist, with the sign-in names of its client and of the one that takes over. */
@@ -192,8 +199,10 @@ function startOne(x, { adapter, host = null, root, cfg, review, clients, inComma
   // What an earlier run left must never pass for this one's.
   for (const f of [report, besides(x.prompt, 'answer.md'), files.run, files.state, besides(x.prompt, 'stop.json')]) fs.rmSync(f, { force: true });
   const bound = RI().bindingOf(x.message);
-  if (!d.findProgram(h.program, { script: h.script })) throw new Error(`${adapter.id} is not installed (no ${h.program} to start on PATH)`);
-  const fallback = host && fallbackOf(x, host, { root, review });
+  const program = d.findProgram(h.program, { script: h.script });
+  if (!program) throw new Error(`${adapter.id} is not installed (no ${h.program} to start on PATH)`);
+  const access = accessOf(h, program, root, d);
+  const fallback = host && fallbackOf(x, host, { root, review }, d);
   if (fallback) fs.rmSync(fallback.report_file, { force: true });
   const p = {
     schema: SCHEMA,
@@ -201,10 +210,11 @@ function startOne(x, { adapter, host = null, root, cfg, review, clients, inComma
     client: adapter.id,
     role,
     ...h.settings({ ...x, role, root }),
+    ...access,
     ...(x.bare ? { bare: true } : {}),
     root,
     prompt_file: x.prompt,
-    input: inputOf(x, h),
+    input: inputOf(x, h, access.note),
     binding: bound ? RI().bindingLine(bound) : null,
     review, // its answer must have the form of a review (formProblem); the adapter may ask its client for it
     asks: { triage: x.triage !== false, plan: x.plan === true }, // a triage helper: the parts its answer has
@@ -227,7 +237,8 @@ function startAll(list, { root, cfg, review, clients, inCommand }, d) {
     const run = { x, client: adapter.id, role: roleOf(x), id: x.id ?? null, report: null, state: null, why: null, instead };
     try {
       const s = startOne(x, { adapter, host, root, cfg, review, clients, inCommand }, d);
-      return { ...run, report: s.p.report_file, state: s.files.state, ...(inCommand ? { inCommand } : {}), s };
+      const open = [s.p, s.p.fallback].filter((p) => p?.unsandboxed).map((p) => ({ client: p.client, how: p.unsandboxed }));
+      return { ...run, report: s.p.report_file, state: s.files.state, ...(inCommand ? { inCommand } : {}), ...(open.length ? { open } : {}), s };
     } catch (e) {
       return { ...run, why: String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 300) };
     }
@@ -298,9 +309,18 @@ function startHelpers(agents, { root, cfg = {}, review = true, kind }, deps = {}
   return { host, runs: plan.flatMap((p) => runs.get(p.given) ?? []), own, notes };
 }
 
+/**
+ * CDX-REVIEW-SANDBOX-1: one line per client whose runs go without its own sandbox, and why. Also for one that only takes
+ * over: nothing prints a line when it does.
+ */
+function openLines(r) {
+  const how = new Map(r.runs.filter((x) => !x.why).flatMap((x) => x.open ?? []).map((o) => [o.client, o.how]));
+  return [...how].map(([client, text]) => `  NO SANDBOX ${client}: what runs on ${client} here goes ${text}. It has full access and is told to change nothing.`);
+}
+
 /** The first line of a block: with no run started there is nothing to wait for, and it says so. */
 function headLine(r, name, some, none, cli) {
-  const who = `(${[...new Set(r.runs.map((x) => x.client))].join(', ')}, read only)`;
+  const who = `(${[...new Set(r.runs.map((x) => x.client))].join(', ')}, ${openLines(r).length ? 'told to change nothing' : 'read only'})`;
   if (r.runs.some((x) => x.inCommand)) return `${name} PREPARED by Ravenseat ${who}. ${require('./clientLaunch.js').IN_COMMANDS} ${cli} pulse-check then:`;
   return r.runs.some((x) => !x.why) ? `${name} STARTED by Ravenseat ${who}. ${some}:` : `${name} NOT STARTED by Ravenseat ${who}. ${none}:`;
 }
@@ -308,8 +328,11 @@ function headLine(r, name, some, none, cli) {
 const runLine = (r, name, what, command) =>
   `  ${r.inCommand ? `${command}  # ${what}` : `${name}: ${r.why ? `NOT STARTED: ${r.why}` : what}`}${r.why ? '' : ` ${r.report}`}${r.instead ? ` (${r.instead}, so it runs on ${r.client} instead)` : ''}`;
 
-/** The lines of a start: the notes, the block of the runs Ravenseat started, and last the block of the host's own agents. */
-const startLines = (r, block, clients = registry()) => [...r.notes, ...(r.runs.length ? block : []), ...(r.own.length ? clients.sameTurnLines([], r.own, { hostAdapter: r.host }) : [])];
+/**
+ * The lines of a start: the notes, the block of the runs Ravenseat started (openLines above its last line), and last the
+ * block of the host's own agents.
+ */
+const startLines = (r, block, clients = registry()) => [...r.notes, ...(r.runs.length ? [...block.slice(0, -1), ...openLines(r), ...block.slice(-1)] : []), ...(r.own.length ? clients.sameTurnLines([], r.own, { hostAdapter: r.host }) : [])];
 
 /** receive's lines after it started the reviewers, or null when the host starts them all itself. */
 function reviewerLines(agents, { id, root, cfg = {}, cli = 'ravenseat' }, deps) {
@@ -333,8 +356,8 @@ function startedBlock(lines) {
   let i = lines.length - 1;
   if (!/^A reviewer without its report file has NOT reviewed: /.test(lines[i] ?? '')) return null;
   do i -= 1;
-  while (/^ {2}[\w-]+: (?:NOT STARTED: |its report comes in )\S/.test(lines[i] ?? ''));
-  return i < lines.length - 2 && /^REVIEWERS (?:NOT )?STARTED by Ravenseat \((?:[a-z0-9]+, )+read only\)\. /.test(lines[i] ?? '') ? lines.slice(i) : null;
+  while (/^ {2}(?:[\w-]+: (?:NOT STARTED: |its report comes in )|NO SANDBOX [a-z0-9]+: )\S/.test(lines[i] ?? ''));
+  return i < lines.length - 2 && /^REVIEWERS (?:NOT )?STARTED by Ravenseat \((?:[a-z0-9]+, )+(?:read only|told to change nothing)\)\. /.test(lines[i] ?? '') ? lines.slice(i) : null;
 }
 
 /** What reviewerLines wrote above the block of the host's own agents, when `lines` ends right above that one; else []. */
@@ -377,7 +400,7 @@ function startCheck(x, { root, cfg = {}, onHost = false, otherModel = () => null
   if (run?.why) return { why: `${run.client}: ${run.why}` };
   // Such a client ends what a command started when the command ends, and no command stays for this one.
   if (run?.inCommand) return { why: `${run.client} cannot leave a helper running` };
-  if (run) return { client: run.client, notes: r.notes };
+  if (run) return { client: run.client, notes: [...r.notes, ...openLines(r).map((l) => l.trim())] };
   const mine = r?.own[0] ?? x;
   const last = mine.model ?? otherModel(host.id); // it came back from the client the route names
   return { client: host.id, line: host.sameTurnBlock([{ ...mine, ...(last ? { model: last } : {}) }])[1].trim(), notes: r?.notes ?? [] };
@@ -788,7 +811,10 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     // The binding is added here: it is the one of the prompt this run got. bindingOf takes none when two disagree, so one
     // the answer quotes (of an older report, say) is written in a form it does not read.
     const text = p.binding ? answer.replace(/\bReview binding: (?=commit )/g, 'Review binding (quoted): ') : answer;
-    writeText(p.report_file, `${text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
+    // Second, not first: a REVIEW BLOCKED line is only read as the first one (lib/findingLine.js blockedReason).
+    const [first, ...rest] = text.trim().split('\n');
+    const said = p.review && p.unsandboxed ? [first, `This reviewer ran ${p.unsandboxed}.`, ...rest] : [first, ...rest];
+    writeText(p.report_file, `${said.join('\n')}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
     return true;
   };
   const stop = { asked: false, now: () => {}, look: () => fs.existsSync(besides(p.prompt_file, 'stop.json')) || require('./clientRunner.js').commandGone(commandPid, isAlive) };
@@ -819,7 +845,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
         forget();
         save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage } });
         // Blocked: nothing was reviewed, so the review itself once more. A copy of p: a client's reader keeps its state per run object.
-        run = await once(blocked ? { ...p } : { ...p, input: againInput(p, first, problem, adapter.helper.note ?? NOTE) });
+        run = await once(blocked ? { ...p } : { ...p, input: againInput(p, first, problem, p.note ?? adapter.helper.note ?? NOTE) });
         outcome = verdict(run);
         if (outcome === 'done') {
           const has = tally(run.text);

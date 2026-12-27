@@ -1399,10 +1399,9 @@ export function terminalRows(cli = CLI) {
   return [ok('terminal', `\`${cli}\` is on PATH only inside Claude Code. In your own terminal, from the project folder: node "${path.join(HERE, 'ravenseat.mjs')}" <command> (after a plugin update, run doctor again for the new path)`)];
 }
 
-/** SHELL-READ-FP-1: the program of each other client in use (lib/clientPresence.js). INFO at most; no row without one. */
+/** SHELL-READ-FP-1: the program of each other client in use, and its fault (lib/clientPresence.js). INFO at most; no row without one. */
 function checkClients() {
-  const CP = require('./lib/clientPresence.js');
-  return CP.clientsInUse(readJson(FILE)?.value?.tasks, CONFIG).map((c) => CP.doctorRow(c));
+  return require('./lib/clientPresence.js').doctorRows(readJson(FILE)?.value?.tasks, CONFIG);
 }
 
 /**
