@@ -979,7 +979,7 @@ describe('acceptance 6: a running or failed review never stops a merge, a start 
     expect(files.length).toBeGreaterThan(8);
     // receive starts one after its own work (ADV-TRIGGERS-2): it asks, and reads nothing back.
     const receive = path.join('cli', 'merge', 'receive.mjs');
-    for (const f of files.filter((x) => x !== receive)) expect(fs.readFileSync(path.join(ORCH, f), 'utf8'), f).not.toMatch(/advReview|adversarialReview|adv-review/);
+    for (const f of files.filter((x) => x !== receive)) expect(fs.readFileSync(path.join(ORCH, f), 'utf8'), f).not.toMatch(/advReview|adversarialReview|adv-review|advVerify/);
     const text = fs.readFileSync(path.join(ORCH, receive), 'utf8');
     expect([...text.matchAll(/\bAR\.(\w+)/g)].map((m) => m[1])).toEqual(['deliveryAsk', 'startAll']);
     expect(text.match(/advReview\.m?js/g)).toHaveLength(2);
@@ -1620,6 +1620,40 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
       await behind.go();
       expect(behind.said).toEqual([expect.stringMatching(/waits for AR-1 to end\. push-check does not wait for it: the claude agent of AR-1/)]);
       expect(behind.min()).toBe(0);
+    });
+
+    /** pushing, with a helper that can check the findings (ADV-VERIFY-1); its step passes on what push-check asks of it. */
+    function checking(w: any, during: (n: number) => unknown = () => {}) {
+      Object.assign(w.deps, { startCheck: () => ({ client: 'claude', line: 'Agent(the helper)', notes: [] }), record: () => {}, hasTask: () => false, addTask: () => ({ ok: true, output: '' }) });
+      const p = pushing(w, during);
+      p.d.step = (o?: object) => AR.tick({ ...w.deps, ...o });
+      return p;
+    }
+
+    it('ADV-VERIFY-1: the check of the findings is not waited for, and its start line is left for the next pulse', async () => {
+      const w = ready();
+      const p = checking(w, () => w.run('AR-1', 'codex', row({ severity: 'H' })));
+      await p.go();
+      expect(p.said[1]).toMatch(/AR-1 is in, 1 finding\(s\) \(H 1, M 0, L 0\)\. The list: .*AR-1-list\.md\. One more helper checks each finding against the code first, and the checked list comes in a pulse\. It stops no push\.$/);
+      expect(p.min()).toBeLessThan(1);
+      expect(w.pulse().items).toEqual([expect.stringMatching(/^XREVIEW CHECK AR-1: /)]);
+    });
+
+    it('ADV-VERIFY-1: behind a review whose check this session must start it does not wait; once that runs it does', async () => {
+      const w = ready();
+      w.plan();
+      const p = checking(w, () => w.run('AR-1', 'codex', row()));
+      await p.go();
+      expect(p.said[1]).toMatch(/^XREVIEW commits to push: push-check does not wait for it: the findings of AR-1 are checked first, and that starts in the next pulse\./);
+      expect(p.min()).toBeLessThan(1);
+      expect(w.pulse().items).toEqual([expect.stringMatching(/^XREVIEW CHECK AR-1: /)]);
+      const second = checking(w, async (n) => {
+        if (n === 1) w.claude = { text: 'VERDICT 1 | false | L | none | plans/p.md:1 | The plan says it | None | drop: it is wrong' };
+        if (n === 2) await w.run('AR-2', 'codex', 'NONE');
+      });
+      await second.go();
+      expect(second.said).toEqual([expect.stringMatching(/at most 30 minutes\.$/), expect.stringMatching(/AR-2 is in/)]);
+      expect(w.pulse().items.map((x: string) => x.slice(0, 15))).toEqual(['XREVIEW IN AR-1', 'XREVIEW IN AR-2']);
     });
 
     it('a start that is not possible, or a state that breaks during the wait, is one line and no wait', async () => {

@@ -503,6 +503,19 @@ describe('Settings: Adversarial review', () => {
     expect(byId('adv-agent-codex')).toBeTruthy();
   });
 
+  it('ADV-VERIFY-1: what is done with a confirmed finding can be set, and an answer without that row still draws', async () => {
+    show({});
+    openSettings(settings());
+    byId('adv-review-confirmed').fire('change', { value: 'auto' });
+    await flush();
+    // Tasks that start without a yes: the write goes as a weaker setting, so the page asks first.
+    expect(posts).toEqual([{ key: 'adversarialReview.confirmed', value: 'auto', confirm: 'weaken' }]);
+    const old = settings();
+    openSettings({ ...old, rows: old.rows.filter((r: any) => r.key !== 'adversarialReview.confirmed') });
+    expect(byId('adv-review-confirmed')).toBeUndefined();
+    expect(byId('adv-agent-codex')).toBeTruthy();
+  });
+
   it('the switch and the number are followed by the counter and the line under the switch at once', async () => {
     show({ config: configWith({ enabled: false }) });
     openSettings(settings({ enabled: false }));

@@ -8,7 +8,7 @@
 //                            ROUTE-BUILD-CLIENT-1), and models.byClass.<class>: the model of the client that leads
 //   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model.
 //                            clientRoutes.adversarial, written by hand, comes before it, so a change takes it away
-//   findings                 nothing: the client that leads does it itself
+//   findings                 clientRoutes.findings (lib/advVerify.js, ADV-VERIFY-1)
 //
 // A choice sends code to a company, so each row names the company, and a client that is not installed, not signed in or not
 // ready is shown with the reason and cannot be chosen. One that is in the file already stays there and is marked.
@@ -32,7 +32,7 @@ const KINDS = Object.freeze([
   { kind: 'security', title: 'Security review', what: 'Reads changes that touch sign-in, access or secrets.', role: 'reviewer-security' },
   { kind: 'plan', title: 'Plan check', what: 'Reads a plan before work starts. The same helper sorts new tasks, so both follow this choice.', role: 'triage' },
   { kind: 'adversarial', title: 'Adversarial review', what: 'Tries to break what was merged lately. One or two agents can do it.', agents: true },
-  { kind: 'findings', title: 'Check of findings', what: 'Decides if a finding is real before it becomes work.' },
+  { kind: 'findings', title: 'Check of findings', what: 'Decides if a finding is real before it becomes work.', role: 'findings' },
 ]);
 
 /** The name of a row in clientRoutes: its role, or for tasks the kind itself; undefined for a row that is not in that map. */
@@ -242,7 +242,7 @@ function nowOf(k, { cfg, host, clients }) {
     return agents.length ? { ...leader, clients: agents, set: standard ? null : { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;
-  const at = CR.routeFor(k.role, { kind: k.role === 'triage' ? 'triage' : 'review', cfg, clients });
+  const at = CR.routeFor(k.role, { kind: ['triage', 'findings'].includes(k.role) ? k.role : 'review', cfg, clients });
   if (!at) return leader;
   const map = cfg.clientRoutes;
   const own = Object.hasOwn(map, k.role);

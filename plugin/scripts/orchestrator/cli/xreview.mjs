@@ -249,9 +249,7 @@ function judge() {
   const row = FLOG.read(null, { includeArchive: true }).rows.find((r) => r.id === fid);
   if (!row) die(`Unknown finding ${fid}.`);
   if (!XR.sourceOf(row)) die(`${fid} is not from ${CLI} xreview import or an adversarial review; judge only those.`);
-  // The reason first: one that cannot be stored throws before the verdict is written.
-  if (reason) FLOG.setOutcome(null, fid, 'left', reason);
-  FLOG.setVerdict(null, fid, verdict);
+  require('./lib/advVerify.js').storeVerdict(fid, verdict, reason);
   console.log(`${fid}: ${verdict}.`);
 }
 
