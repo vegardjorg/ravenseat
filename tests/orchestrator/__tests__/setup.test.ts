@@ -6,14 +6,14 @@
 // files list the same scripts.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
+import { chmodSync, mkdtempSync, renameSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { copyPairs, denyRecordFile, fillConfigFromProject, fillExampleFields, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
-import { copyRepo } from './fixtures/gitTemplate';
+import { clientSetup, copyPairs, denyRecordFile, fillConfigFromProject, fillExampleFields, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 import * as AW from '../../../plugin/scripts/orchestrator/lib/awayMode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
@@ -1361,6 +1361,167 @@ describe('setup.mjs .gitignore: paths git already ignores are skipped', () => {
     } finally {
       rmSync(plain, { recursive: true, force: true });
     }
+  });
+});
+
+// IGNORE-LINES-1: what `git add -A` would take after each way in, asked of git itself, with files a used project has.
+describe('the private files are ignored on every way in', () => {
+  const ORCH = join(PLUGIN_ROOT, 'scripts', 'orchestrator');
+  let tmp: string;
+  let target: string;
+  let env: NodeJS.ProcessEnv;
+  const saved: Record<string, string | undefined> = {};
+  const KEYS = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'QUEUE_FOLDER'];
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), 'queue-ignore-'));
+    target = join(tmp, 'project');
+    copyRepo(target);
+    writeFileSync(join(tmp, 'gitconfig'), '');
+    env = cleanGitEnv({ GIT_CONFIG_GLOBAL: join(tmp, 'gitconfig'), HOME: tmp, USERPROFILE: tmp, CLAUDE_PROJECT_DIR: undefined, QUEUE_DOCTOR_CHECKS: 'gitignore' });
+    for (const k of KEYS) saved[k] = process.env[k];
+    process.env.GIT_CONFIG_GLOBAL = join(tmp, 'gitconfig');
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    delete process.env.QUEUE_FOLDER;
+  });
+  afterEach(() => {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+  const put = (root: string, files: Record<string, string>) => {
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), text);
+    }
+  };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: target, env, encoding: 'utf8', windowsHide: true });
+  const wouldAdd = () => git('add', '-A', '-n').split('\n').filter(Boolean).map((l) => l.replace(/^add '(.*)'$/, '$1'));
+  const ravenseat = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [join(ORCH, 'queue.mjs'), ...args], { cwd: target, env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    return { code: r.status, text: r.stdout + r.stderr };
+  };
+  const ignoreText = () => readFileSync(join(target, '.gitignore'), 'utf8');
+  /** Rules that stand twice; the comment above a later addition is no rule. */
+  const linesTwice = () => ignoreText().split(/\r?\n/).filter((l, i, all) => l.trim() && !l.startsWith('#') && all.indexOf(l) !== i);
+  const moveData = () => {
+    const file = join(target, 'queue.config.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), dataFolder: 'queue-data' }));
+    renameSync(join(target, 'scripts', '.queue'), join(target, 'queue-data'));
+  };
+  /** clientSetup with a small plugin: Antigravity's setup refuses a plugin folder in a worktree, where this test may run. */
+  const antigravity = (...args: string[]) => {
+    const pluginRoot = join(tmp, 'rs');
+    put(pluginRoot, {
+      '.claude-plugin/plugin.json': '{"name":"ravenseat","version":"9.9.9"}',
+      'skills/queue/SKILL.md': '---\nname: queue\ndescription: Q.\n---\n\nRun it.\n',
+      'agents/track.md': '---\nname: track\ndescription: T.\ntools: Read\n---\n\nBody.\n',
+      'scripts/orchestrator/lib/clients/antigravity/ORCHESTRATOR.md': '# Rules\n',
+    });
+    const lines: string[] = [];
+    const say = (l: string) => lines.push(l);
+    const code = clientSetup({ args: ['--client', 'antigravity', ...args], pluginRoot, projectRoot: target, dataFolder: 'scripts/.queue', home: join(tmp, 'home'), policyReady: () => true, out: say, err: say });
+    return { code, text: lines.join('\n') };
+  };
+
+  it('after init only, git add -A lists no data folder file and no personal file', () => {
+    put(target, { '.claude/settings.local.json': '{}', 'CLAUDE.local.md': 'mine\n', '.ravenseat/hooks/linear-sync.json': '{}', '.ravenseat/hooks/linear-sync.json.lock': '', '.ravenseat/hooks/linear-sync.mjs': '//\n' });
+    const r = ravenseat('init');
+    expect(r.code, r.text).toBe(0);
+    expect(existsSync(join(target, 'scripts', '.queue', 'queue.json'))).toBe(true);
+    expect(wouldAdd().sort()).toEqual(['.gitignore', '.ravenseat/hooks/linear-sync.mjs', 'queue.config.json']);
+  });
+
+  it("Antigravity's setup without --apply leaves nothing in the project, and says what it would add to .gitignore", () => {
+    for (const args of [[], ['--apply', '--dry']]) {
+      const r = antigravity(...args);
+      expect(r.code, r.text).toBe(0);
+      expect(r.text).toMatch(/^\[DRY\] \.gitignore: would add .*scripts\/\.queue\//m);
+      expect(r.text).toContain('  plugin.json');
+      expect(r.text).not.toContain('ravenseat-antigravity-'); // the temp build folder is gone again, so no line names it
+      expect(wouldAdd()).toEqual([]);
+      expect(existsSync(join(target, 'scripts'))).toBe(false);
+    }
+  });
+
+  it("Antigravity's setup with --apply ignores its build and backups; the undo keeps the lines and says so; a usage error writes nothing", () => {
+    expect(antigravity('--apply', '--nope').code).toBe(2);
+    expect(existsSync(join(target, '.gitignore'))).toBe(false);
+    const r = antigravity('--apply');
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/^\.gitignore: added .*scripts\/\.queue\//m);
+    expect(existsSync(join(target, 'scripts', '.queue', 'antigravity', 'build'))).toBe(true);
+    expect(wouldAdd()).toEqual(['.gitignore']);
+    const undo = antigravity('--undo', /--undo (\S+) --apply/.exec(r.text)![1], '--apply');
+    expect(undo.code, undo.text).toBe(0);
+    expect(undo.text).toMatch(/\.gitignore: Ravenseat's lines stay/);
+    expect(wouldAdd()).toEqual(['.gitignore']);
+  });
+
+  it('a data folder moved by hand: doctor names its first file, init ignores it, and no line comes twice', () => {
+    writeFileSync(join(target, '.gitignore'), 'dist/\n# mine\n!keep.log');
+    expect(ravenseat('init').code).toBe(0);
+    moveData();
+    expect(wouldAdd()).toContain('queue-data/queue.json');
+    expect(ravenseat('doctor').text).toMatch(/found something to look at.*First: queue-data\/\S+/);
+    const again = ravenseat('init');
+    expect(again.code, again.text).toBe(0);
+    expect(again.text).toContain('already exists');
+    expect(wouldAdd().sort()).toEqual(['.gitignore', 'queue.config.json']);
+    expect(ravenseat('doctor').text).not.toMatch(/found something to look at/);
+    const text = ignoreText();
+    expect(text.startsWith('dist/\n# mine\n!keep.log\n')).toBe(true);
+    expect(ravenseat('init').text).not.toContain('to .gitignore');
+    expect(ignoreText()).toBe(text);
+    expect(linesTwice()).toEqual([]);
+  });
+
+  it('setup twice, and init after it, give no line twice', () => {
+    setupProject({ target, claudeMd: 'local' });
+    const first = ignoreText();
+    expect(wouldAdd()).not.toContain('CLAUDE.local.md');
+    setupProject({ target });
+    expect(ravenseat('init').code).toBe(0);
+    expect(ignoreText()).toBe(first);
+    expect(linesTwice()).toEqual([]);
+  });
+
+  it('a .gitignore that cannot be written: setup and init say it with the lines, and go on', () => {
+    mkdirSync(join(target, '.gitignore')); // a folder in its place: no read or write of it works
+    const notes = setupProject({ target }).notes.join('\n');
+    expect(notes).toMatch(/\.gitignore: could not be written \(.+\).*scripts\/\.queue\//);
+    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(true);
+    const r = ravenseat('init');
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/\.gitignore: could not be written/);
+    expect(existsSync(join(target, 'scripts', '.queue', 'queue.json'))).toBe(true);
+  });
+
+  it("Codex's setup prints no notes, so there a .gitignore that cannot be written stops it and takes the project files back", () => {
+    const file = join(target, '.gitignore');
+    writeFileSync(file, 'dist/\n');
+    chmodSync(file, 0o444);
+    const lines: string[] = [];
+    const say = (l: string) => lines.push(l);
+    try {
+      const code = clientSetup({ args: ['--client', 'codex', '--apply'], pluginRoot: PLUGIN_ROOT, projectRoot: target, dataFolder: 'scripts/.queue', env: { CODEX_HOME: join(tmp, 'codex') }, home: tmp, out: say, err: say });
+      expect(code, lines.join('\n')).toBe(1);
+      expect(lines.join('\n')).toMatch(/\.gitignore: could not be written/);
+      expect(existsSync(join(target, 'queue.config.json'))).toBe(false);
+      expect(ignoreText()).toBe('dist/\n');
+    } finally {
+      chmodSync(file, 0o644);
+    }
+  });
+
+  it('a file git already tracks stays tracked, and doctor names it', () => {
+    put(target, { 'scripts/.queue/old.json': '{}' });
+    git('add', '-f', 'scripts/.queue/old.json');
+    setupProject({ target });
+    expect(ravenseat('init').code).toBe(0);
+    expect(git('ls-files', 'scripts').trim()).toBe('scripts/.queue/old.json');
+    expect(ravenseat('doctor').text).toContain('First: scripts/.queue/old.json');
   });
 });
 

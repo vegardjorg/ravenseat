@@ -33,7 +33,8 @@ import { linkProblems, linkProblemsJson, linkWarningLine, printLinkWarning } fro
 import { missionFileRefused, rememberAdd, warningsAtAdd } from './taskEdit.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { callerHints, expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
+import { ignoreQueueFiles } from '../setup.mjs';
+import { callerHints,expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -50,40 +51,16 @@ const xr = () => require('./lib/crossRepo.js');
 const PDC = () => require('./lib/logic/validate.js');
 
 /**
- * Adds the data folder and the agents' worktrees to the repo's .gitignore on a fresh init, so a new user does not have to.
- * Does nothing outside a git repo, and skips what git already ignores or a data folder outside the repo. Never fails init:
- * a .gitignore that cannot be written only gives a hint.
+ * Writes the .gitignore lines setup writes (setup.mjs ignoreQueueFiles), on every init: a data folder moved by hand after
+ * the first one is ignored too. Does nothing outside a git repo. Never fails init: a .gitignore that cannot be written
+ * only gives a line. Returns true when it changed the file.
  */
 function ignoreDataFolder() {
-  const git = (...args) => spawnSync('git', args, { cwd: FOLDER, encoding: 'utf8' });
-  const top = git('rev-parse', '--show-toplevel');
-  if (top.status !== 0) return;
-  // Compare real paths: git prints the long, resolved path, while FOLDER may be a Windows 8.3 short name
-  // (C:\Users\RUNNER~1\...) or go through a symlink (/var -> /private/var on macOS). Without this the folder looks
-  // outside the repo and nothing is added.
-  const real = (p) => {
-    try {
-      return fs.realpathSync.native(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
-  const repo = real(top.stdout.trim());
-  const rel = path.relative(repo, real(FOLDER)).split(path.sep).join('/');
-  const lines = [];
-  if (rel && !rel.startsWith('..') && git('check-ignore', '-q', FOLDER).status !== 0) lines.push(`${rel}/`);
-  // A file inside the folder: an open track's worktree would otherwise show as untracked in git status.
-  if (git('check-ignore', '-q', path.join(repo, '.claude', 'worktrees', 'x')).status !== 0) lines.push('.claude/worktrees/');
-  if (!lines.length) return;
-  const file = path.join(repo, '.gitignore');
-  try {
-    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const sep = before && !before.endsWith('\n') ? '\n' : '';
-    fs.appendFileSync(file, `${sep}# Ravenseat (local state, not for git)\n${lines.join('\n')}\n`);
-    console.log(`Added ${lines.join(' ')} to .gitignore (local state, not for git).`);
-  } catch (e) {
-    console.log(`Note: could not add ${lines.join(' ')} to .gitignore (${e.message}); add it yourself.`);
-  }
+  const r = ignoreQueueFiles(CONFIG.root, CONFIG, FOLDER);
+  if (r?.failed) console.log(`Note: ${r.note}`);
+  if (r?.added.length) console.log(`Added ${r.added.join(' ')} to .gitignore (local state, not for git).`);
+  if (r?.removed.length) console.log(`Removed ${r.removed.join(' ')} from .gitignore (the share setting).`);
+  return Boolean(r?.added.length || r?.removed.length);
 }
 
 /**
@@ -142,7 +119,8 @@ export function cmdInit() {
     }
   }
   if (!fresh) {
-    console.log(`The queue already exists: ${FILE} (nothing changed).`);
+    const ignored = ignoreDataFolder();
+    console.log(`The queue already exists: ${FILE} (${ignored ? 'the queue is not changed' : 'nothing changed'}).`);
     process.exit(0);
   }
   const queue = {

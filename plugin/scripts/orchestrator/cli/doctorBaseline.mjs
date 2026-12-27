@@ -437,17 +437,31 @@ export function gitignoreFacts() {
   const any = ignoredProbes(probes, { global: true });
   const machineOnly = withProbe.filter((x) => !own.has(x.probe) && any.has(x.probe)).map((x) => x.line);
   const none = withProbe.filter((x) => !own.has(x.probe) && !any.has(x.probe)).map((x) => x.line);
-  // The important gaps (the red dot on the Checks tab): a tracked file Ravenseat keeps local, or the personal settings
-  // not ignored by the project's own rules.
-  const important = tracked.length > 0 || [...machineOnly, ...none].includes('.claude/settings.local.json');
-  return { tracked, roots, machineOnly, none, count: withProbe.length, important };
+  // The important gaps (the red dot on the Checks tab): a tracked file Ravenseat keeps local, a file in the data folder
+  // that `git add .` would take (a folder moved by hand, IGNORE-LINES-1), or the personal settings, not ignored by the
+  // project's own rules. `first` is the path doctor names.
+  const settings = '.claude/settings.local.json';
+  const first = tracked[0] ?? openDataFile(QS) ?? ([...machineOnly, ...none].includes(settings) ? settings : null);
+  return { tracked, roots, machineOnly, none, count: withProbe.length, important: first !== null, first };
+}
+
+/**
+ * The first file in the data folder that git neither tracks nor ignores by the project's own rules, or null. A shared
+ * file (lib/queueShare.js) is meant for git. When git cannot list them, the folder itself counts (fail closed).
+ */
+function openDataFile(QS) {
+  const data = QS.dataFolderOf(CONFIG);
+  if (!data) return null; // outside the project: no `git add` here takes it
+  const files = gitList(['-c', `core.excludesFile=${NO_EXCLUDES}`, 'ls-files', '--others', '--exclude-standard', '-z', '--', data]);
+  return files === null ? `${data}/` : (files.find((f) => !QS.sharedFile(f, CONFIG)) ?? null);
 }
 
 export function checkGitignore() {
-  const { tracked, roots, machineOnly, none, count, important, noGit } = gitignoreFacts();
+  const { tracked, roots, machineOnly, none, count, important, first, noGit } = gitignoreFacts();
   if (noGit) return []; // no git here: no gitignore to check (the base and identity rows name a missing repo)
-  // Off by default (gitignoreCheck.enabled): one INFO line that may say an important gap is there.
-  if (CONFIG.gitignoreCheck?.enabled !== true) return offRow('gitignoreCheck.enabled', important);
+  // Off by default (gitignoreCheck.enabled): one INFO line that may say an important gap is there, with its first path.
+  if (CONFIG.gitignoreCheck?.enabled !== true)
+    return offRow('gitignoreCheck.enabled', important).map((row) => (first ? { ...row, message: `${row.message}. First: ${first}` } : row));
   const out = [];
   if (tracked.length) {
     out.push(

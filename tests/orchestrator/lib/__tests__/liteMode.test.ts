@@ -191,7 +191,8 @@ describe('ravenseat init and .gitignore', () => {
     expect(spawnSync('git', ['init', '-q'], { cwd: root }).status).toBe(0);
     const init = await ravenseat('init');
     expect(init.status, init.stderr).toBe(0);
-    expect(init.stdout).toContain('Added q/ .claude/worktrees/ to .gitignore');
+    // The lines setup writes (IGNORE-LINES-1), and the data folder in use.
+    expect(init.stdout).toMatch(/^Added \S.* \.claude\/worktrees\/ .*CLAUDE\.local\.md .* q\/ to \.gitignore/m);
     expect(fs.readFileSync(path.join(root, '.gitignore'), 'utf8')).toContain('\nq/\n');
     expect(spawnSync('git', ['check-ignore', '-q', 'q'], { cwd: root }).status).toBe(0);
     expect(spawnSync('git', ['check-ignore', '-q', '.claude/worktrees/x'], { cwd: root }).status).toBe(0);
@@ -201,15 +202,16 @@ describe('ravenseat init and .gitignore', () => {
 
   it('what git already ignores is left alone', async () => {
     expect(spawnSync('git', ['init', '-q'], { cwd: root }).status).toBe(0);
-    fs.writeFileSync(path.join(root, '.gitignore'), 'q/\n.claude/worktrees/\n');
+    const all = 'q/\n.claude/\nscripts/\nCLAUDE.local.md\n.ravenseat/hooks/*-sync.json*\n.env\n.env.*\n!.env.example\n';
+    fs.writeFileSync(path.join(root, '.gitignore'), all);
     expect((await ravenseat('init')).stdout).not.toContain('to .gitignore');
-    expect(fs.readFileSync(path.join(root, '.gitignore'), 'utf8')).toBe('q/\n.claude/worktrees/\n');
+    expect(fs.readFileSync(path.join(root, '.gitignore'), 'utf8')).toBe(all);
   });
 
   it('a data folder git already ignores does not stop the worktrees line', async () => {
     expect(spawnSync('git', ['init', '-q'], { cwd: root }).status).toBe(0);
     fs.writeFileSync(path.join(root, '.gitignore'), 'q/\n');
-    expect((await ravenseat('init')).stdout).toContain('Added .claude/worktrees/ to .gitignore');
+    expect((await ravenseat('init')).stdout).toMatch(/^Added .*\.claude\/worktrees\/ .*to \.gitignore/m);
     expect(fs.readFileSync(path.join(root, '.gitignore'), 'utf8').match(/^q\/$/gm)).toHaveLength(1);
   });
 

@@ -89,12 +89,15 @@ export const CI_FULL_NAME = 'ravenseat-full';
 
 /**
  * The lines .gitignore needs: the queue's data, the agents' worktrees, the personal settings (an absolute path) and
- * local secret files, so one `git add .` does not commit them. A file git already tracks stays tracked; ravenseat doctor names it.
+ * rules, what the Linear and Jira sample hooks remember, and local secret files, so one `git add .` does not commit them.
+ * A file git already tracks stays tracked; ravenseat doctor names it.
  */
 export const GITIGNORE_LINES = [
   'scripts/.queue/',
   '.claude/worktrees/',
   '.claude/settings.local.json',
+  'CLAUDE.local.md',
+  '.ravenseat/hooks/*-sync.json*',
   '.env',
   '.env.*',
   '!.env.example',
@@ -209,6 +212,38 @@ export function gitignoreNote(r) {
   if (r.added.length) parts.push(`added ${r.added.join(' ')}`);
   if (r.removed.length) parts.push(`removed ${r.removed.join(' ')}`);
   return `.gitignore: ${parts.length ? parts.join('; ') : 'unchanged'}`;
+}
+
+/** writeGitignore that never throws: { added, removed, note }, and `failed` with the lines to add by hand in the note. */
+function tryGitignore(target, cfg, { dry = false } = {}) {
+  try {
+    const r = writeGitignore(target, cfg, { dry });
+    return { ...r, note: gitignoreNote(r) };
+  } catch (e) {
+    return { added: [], removed: [], failed: true, note: `.gitignore: could not be written (${e.message}). Add these lines to it yourself: ${requiredIgnores(cfg).join(' ')}` };
+  }
+}
+
+/**
+ * The same lines for the ways in that are not a plain setup: init and Antigravity's setup (IGNORE-LINES-1). `folder` is
+ * the data folder in use, which QUEUE_FOLDER can put elsewhere than the config says. Null outside a git repo. A config
+ * that does not parse leaves .gitignore as it is, as doctor --fix does: the defaults could undo what the real one asks.
+ * @returns {{ added: string[], removed: string[], note: string, failed?: boolean } | null}
+ */
+export function ignoreQueueFiles(target, cfg, folder, { dry = false } = {}) {
+  if (gitRead(target)(['rev-parse', '--is-inside-work-tree']) !== 'true') return null;
+  if (cfg?.configError) return { added: [], removed: [], failed: true, note: '.gitignore: left as it is, because queue.config.json does not parse. Fix it, then run ravenseat doctor --fix' };
+  // Real paths: one side can be a Windows 8.3 short name or go through a link, and the folder would look outside.
+  const real = (p) => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return path.resolve(p); // error-ignored: not made yet (a dry run)
+    }
+  };
+  // A folder that is not there yet is resolved from the project it is written under.
+  const rel = fs.existsSync(folder) ? path.relative(real(target), real(folder)) : path.relative(target, folder);
+  return tryGitignore(target, { ...cfg, dataFolder: rel.split(path.sep).join('/') }, { dry });
 }
 
 /**
@@ -518,7 +553,10 @@ export function setupProject(o) {
 
   // 4: .gitignore: the fixed lines, the configured dataFolder and timeLog, the share pattern and the private paths
   // (requiredIgnores, through gitignoreEdit, which also takes out a line share on makes wrong).
-  log.notes.push(gitignoreNote(writeGitignore(t, cfgNow(), { dry: o.dry })));
+  // One that cannot be written is said in the note, and setup goes on (log.ignoreFailed, for projectFiles).
+  const ignore = tryGitignore(t, cfgNow(), { dry: o.dry });
+  log.notes.push(ignore.note);
+  log.ignoreFailed = ignore.failed === true;
 
   // 5: CLAUDE.md import line. --claude-md local (IN-2b) writes it to CLAUDE.local.md instead, for someone who keeps
   // Ravenseat out of the shared files; either file counts as importing. A setup flag, not a setting.
@@ -543,8 +581,7 @@ export function setupProject(o) {
     const agents = ag.agents && !ag.present.length ? `${AGENTS_IMPORT}\n` : '';
     write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}${agents}${importLine}\n`);
     log.notes.push(
-      `${name}: added ${agents ? `${AGENTS_IMPORT} (so AGENTS.md keeps loading) and ` : ''}${importLine}` +
-        `${o.claudeMd === 'local' ? ' (a personal file: setup does not add it to .gitignore)' : ''}`,
+      `${name}: added ${agents ? `${AGENTS_IMPORT} (so AGENTS.md keeps loading) and ` : ''}${importLine}`,
     );
   } else log.notes.push('CLAUDE.md: does not import CLAUDE.queue.md (run again with --claude-md, or --claude-md local for CLAUDE.local.md, or add the line yourself)');
 
@@ -1617,7 +1654,9 @@ function projectFiles(root) {
         return { files, folders: [...folders].filter((d) => !there.has(d)) };
       };
       try {
-        setupProject({ target: root });
+        // Codex's setup prints no notes, so a .gitignore that cannot be written stops it here and is said.
+        const log = setupProject({ target: root });
+        if (log.ignoreFailed) throw new Error(log.notes.find((n) => n.startsWith('.gitignore: ')));
       } catch (e) {
         require('./lib/clients/codex/setupApply.js').takeBack(root, made());
         throw e;
@@ -1635,9 +1674,38 @@ function projectFiles(root) {
  */
 export function clientSetup({ args, out = console.log, err = console.error, ...o }) {
   const CXS = require('./lib/clients/codex/setupApply.js');
-  return CXS.handles(args)
-    ? CXS.cli({ args, out, err, projectFiles, ...o })
-    : require('./lib/clients/antigravity/packageBuild.js').cli({ args, out, err, ...o });
+  return CXS.handles(args) ? CXS.cli({ args, out, err, projectFiles, ...o }) : antigravitySetup({ args, out, err, ...o });
+}
+
+/**
+ * Antigravity's setup, with .gitignore first (IGNORE-LINES-1): the package it builds and the backups name folders on this
+ * machine. --apply writes the lines before the build; without it the package is built in a temp folder that is removed
+ * again, so the project is left as it was. The undo leaves the lines: the data folder and the backups in it stay.
+ */
+function antigravitySetup({ args, out, err, ...o }) {
+  const folder = path.resolve(o.projectRoot, o.dataFolder);
+  const ignore = (dry) => ignoreQueueFiles(o.projectRoot, require('./lib/queueConfig.js').config({ root: o.projectRoot }), folder, { dry });
+  let temp = null;
+  const buildRoot = ({ apply }) => {
+    const r = ignore(!apply);
+    if (apply) {
+      if (r) out(r.note);
+      return null;
+    }
+    if (r?.failed) out(`[DRY] ${r.note}`);
+    else if (r?.added.length) out(`[DRY] .gitignore: would add ${r.added.join(' ')}`);
+    temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-antigravity-'));
+    return temp;
+  };
+  try {
+    const code = require('./lib/clients/antigravity/packageBuild.js').cli({ args, out, err, buildRoot, ...o });
+    const file = path.join(o.projectRoot, '.gitignore');
+    const has = () => fs.existsSync(file) && fs.readFileSync(file, 'utf8').split(/\r?\n/).includes(GITIGNORE_LINES[0]);
+    if (code === 0 && args.includes('--undo') && has()) out(`.gitignore: Ravenseat's lines stay, because the data folder stays (${folder}).`);
+    return code;
+  } finally {
+    if (temp) fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
 /**

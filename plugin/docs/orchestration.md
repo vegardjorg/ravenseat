@@ -1438,7 +1438,8 @@ turn-on <card>`), which you may set aside for good (a no in setup runs `checks d
 set aside); and `doctor` shows one INFO line naming the setting, but only while an important gap is there, also when
 the card is set aside (`doctor --all` shows them all). A card is high,
 and lights the tab's red dot, while an important gap is there: a key in a tracked approved command,
-`.claude/settings.local.json` not ignored by the project's own rules, or a tracked file in the queue's data. The scan at
+`.claude/settings.local.json` or a file in the queue's data not ignored by the project's own rules, or a tracked file
+Ravenseat keeps local (doctor's line names the first one). The scan at
 receive is medium, never high, while a secret file is already in git: the secret file card is the high one then.
 **Keys in approved commands, and the project's own .gitignore.** "Yes, and don't ask again" in Claude Code stores the
 whole command in `permissions.allow`, so a key typed in it sits in clear text in `.claude/settings.local.json`, or in the

@@ -1,0 +1,1 @@
+Fixed: `init` and Antigravity's setup add the same `.gitignore` lines as setup, now with `CLAUDE.local.md`, also after you move the data folder and run `init` again, and doctor names the first private file git would take
