@@ -13,7 +13,7 @@
 //        a reference file issues/<owner>-<name>-<n>.md under the data folder (at most 20 KB, framed as reporter text;
 //        not stored at all when the secret scan hits), and the mission names it as data. An imported task has no size
 //        (content_min): the owner sizes it at approval, and the proposal views say "size not set". An issue imported
-//        before is skipped. An issue that claims owner approval or carries an owner mark gets a SUSPICIOUS CONTENT line. Nothing
+//        before is skipped, also when its task is archived. An issue that claims owner approval or carries an owner mark gets a SUSPICIOUS CONTENT line. Nothing
 //        starts: the owner approves a task (`ravenseat approve <id>` or the board) and sorts a plan as usual.
 //        --project: the tasks' project (default: the only project, or general, made on first use; lite: the tasks
 //        project). --dry shows what would be written.
@@ -83,7 +83,10 @@ function ghCall(run, args, what) {
   return { ok: true, out: r.out };
 }
 
-/** The task or plan an issue is linked to already, from the queue and the plan register. */
+/**
+ * The task or plan an issue is linked to already, from the queue with its archive and the plan register. The archived
+ * tasks come after the open ones, so an issue whose task was done and archived is not proposed again.
+ */
 function linkedNow() {
   let tasks = [];
   let entries = [];
@@ -92,6 +95,7 @@ function linkedNow() {
   } catch {
     // error-ignored: no queue yet, nothing linked
   }
+  tasks = require('./lib/queueArchive.js').withArchive({ tasks }, FOLDER).tasks;
   try {
     entries = readPlans().entries ?? [];
   } catch {
@@ -99,6 +103,9 @@ function linkedNow() {
   }
   return { tasks, entries };
 }
+
+/** A linked id as the text output names it: an archived task is marked, since `show` no longer lists it. */
+const linkedName = (id, tasks) => (tasks.some((t) => t.id === id && t.archived === true) ? `${id} (archived)` : id);
 
 const where = (route) =>
   route.as === 'task' ? `task, class ${route.class}${route.label ? ` (label ${route.label})` : ''}` : `plan in the Inbox${route.label ? ` (label ${route.label})` : ''}`;
@@ -130,7 +137,7 @@ async function cmdList(json) {
   );
   for (const x of rows) {
     const labels = x.labels.length ? `  [${x.labels.join(', ')}]` : '';
-    const goes = x.imported ? `already imported as ${x.imported}` : `would be a ${where(x.would)}`;
+    const goes = x.imported ? `already imported as ${linkedName(x.imported, tasks)}` :`would be a ${where(x.would)}`;
     console.log(`  #${String(x.number).padEnd(5)} ${x.title}${labels}\n         ${goes}`);
   }
   for (const p of setup.problems) console.log(`WARNING: ${p} (left out)`);
@@ -326,7 +333,7 @@ async function cmdImport(json) {
   for (const x of plans) console.log(`${pre} #${x.number} as plan ${x.id} in the Inbox${x.route.label ? ` (label ${x.route.label})` : ''}.`);
   for (const x of added)
     console.log(`${pre} #${x.number} as task ${x.id}, class ${x.route.class ?? 'K'}${x.route.label ? ` (label ${x.route.label})` : ''}${x.status && x.status !== 'proposed' ? ` (status ${x.status})` : ''}.`);
-  for (const x of skipped) console.log(`Skipped #${x.number}: already imported as ${x.as}.`);
+  for (const x of skipped) console.log(`Skipped #${x.number}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const l of lines) console.log(l);
   for (const l of bodyLines) console.log(l);
   if (added.length) console.log(`The tasks have no size set (content_min): set one when you approve, e.g. ${CLI} edit ${added[0].id} --json '{"content_min":60}'.`);

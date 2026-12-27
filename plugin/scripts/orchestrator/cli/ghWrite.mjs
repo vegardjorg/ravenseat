@@ -7,7 +7,8 @@
 //   ravenseat issues report [--post] [--json]
 //        GH-3, after a push: for each done task with an issue link whose merge commit is on <remote>/<baseBranch> and
 //        that was not reported before, the fixed comment (task id, title, merge commit, the pushed tip and its checks,
-//        "Posted by Ravenseat"). issues.onPush: off (default; one line, no gh call), comment, or close (closes the issue
+//        "Posted by Ravenseat"). A pack (merged_from) reports the issues of its parts too, one comment per issue, with
+//        the part's id and title and the pack's merge commit (ISSUE-LINK-KEEP-1). issues.onPush: off (default; one line, no gh call), comment, or close (closes the issue
 //        with that comment). Without --post it is the preview and posts nothing. A post is recorded in
 //        issue-reports.json in the data folder, so it is never posted twice. A failure to post never touches the push:
 //        it is reported (NOT POSTED) and tried again on the next run.
@@ -267,6 +268,48 @@ function writeLedger(ledger) {
   require('./lib/store/fileBackend.js').writeText(LEDGER, `${JSON.stringify(ledger, null, 2)}\n`, { mkdir: false });
 }
 
+/**
+ * ISSUE-LINK-KEEP-1: the issues a merged task answers, one row per issue: its own link, then those of the tasks packed
+ * or folded into it (merged_from, at any depth). A part is cancelled, so it is never a candidate itself; one that has
+ * its own merge commit is left to its own report. A part's row has the part's id and title, so its issue never shows
+ * the titles of the other parts. The key of the own link is the one used before, a part's has the issue in it.
+ */
+function issuesOf(task, byId) {
+  const base = `${task.id}@${task.merge_commit}`;
+  const rows = [];
+  const seen = new Set();
+  const visited = new Set([task.id]);
+  const take = (t, own) => {
+    const view = IL.issueView(t.issue);
+    if (!view) return;
+    const target = `${view.repo}#${view.number}`;
+    if (seen.has(target.toLowerCase())) return;
+    seen.add(target.toLowerCase());
+    rows.push({ key: own ? base : `${base} ${target.toLowerCase()}`, base, target, issue: view, id: t.id, title: t.title, merge_commit: task.merge_commit });
+  };
+  const walk = (t) => {
+    for (const id of Array.isArray(t.merged_from) ? t.merged_from : []) {
+      const part = byId.get(id);
+      if (!part || visited.has(id)) continue;
+      visited.add(id);
+      if (part.merge_commit) continue;
+      take(part, false);
+      walk(part);
+    }
+  };
+  take(task, true);
+  walk(task);
+  return rows;
+}
+
+/** Was this issue reported for this merge before, under its own key or another one of the same task and commit? */
+function wasReported(ledger, row) {
+  if (ledger.reported[row.key]) return true;
+  return Object.entries(ledger.reported).some(
+    ([key, x]) => (key === row.base || key.startsWith(`${row.base} `)) && String(x?.target ?? '').toLowerCase() === row.target.toLowerCase(),
+  );
+}
+
 /** `ravenseat issues report [--post]`. */
 export async function cmdIssuesReport() {
   const label = 'ISSUES REPORT';
@@ -285,14 +328,14 @@ export async function cmdIssuesReport() {
     return;
   }
   const ledger = readLedger();
-  const candidates = allTasks().filter(
-    (t) =>
-      t?.status === 'done' &&
-      IL.issueView(t.issue) &&
-      /^[0-9a-f]{40}$/i.test(String(t.merge_commit ?? '')) &&
-      !ledger.reported[`${t.id}@${t.merge_commit}`] &&
-      gitRead(['merge-base', '--is-ancestor', t.merge_commit, remoteRef]) !== null,
-  );
+  const tasks = allTasks();
+  const byId = new Map(tasks.map((t) => [t?.id, t]));
+  const candidates = tasks
+    .filter((t) => t?.status === 'done' && /^[0-9a-f]{40}$/i.test(String(t.merge_commit ?? '')))
+    .flatMap((t) => {
+      const rows = issuesOf(t, byId).filter((x) => !wasReported(ledger, x));
+      return rows.length && gitRead(['merge-base', '--is-ancestor', t.merge_commit, remoteRef]) !== null ? rows : [];
+    });
   if (!candidates.length) {
     console.log(json ? JSON.stringify({ ok: true, posts: [] }) : `${label}: nothing to report (no merged and pushed task with an issue link that is not reported yet).`);
     return;
@@ -307,8 +350,8 @@ export async function cmdIssuesReport() {
     const n = String(t.issue.number);
     const body = GO.commentBody({ id: t.id, title: t.title, mergeCommit: t.merge_commit, tip, fullGate, action: mode, proofText: proof.text });
     return {
-      key: `${t.id}@${t.merge_commit}`,
-      target: `${t.issue.repo}#${n}`,
+      key: t.key,
+      target: t.target,
       action: mode === 'close' ? 'close' : 'comment',
       body,
       args: mode === 'close' ? ['issue', 'close', n, '--repo', t.issue.repo, '--comment', body] : ['issue', 'comment', n, '--repo', t.issue.repo, '--body', body],

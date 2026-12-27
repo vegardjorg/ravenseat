@@ -1,0 +1,1 @@
+Fixed: a GitHub issue keeps its link: the only task added from an imported plan gets the plan's issue, `issues report` covers the issues of the tasks in a merged pack, and `issues list` and `issues import` know an issue whose task is archived.
