@@ -208,6 +208,8 @@ function unknownFieldWarning(id, { field, near }) {
 // leads the queue (null). The choice is read when the task starts and is never written in its `client`; from then on the
 // attempt says it (`routed`, cli/tracks.mjs reserveAttempt), so a changed setting never moves a task that runs. What the
 // author wrote is namedClient: only for storing, checking and editing that field.
+// SPARE-CLIENT-1: when the client that answer gives is almost out of quota at a start, the spare the owner named
+// (`clientRoutes.spare`) takes the task, as a routed one. Only a start knows that (`out`), so every other caller sees the answer above.
 
 /** The client a task names (client first, then the alias runner), trimmed and lowercase; null when it names none. */
 function namedClient(task) {
@@ -232,11 +234,13 @@ const notStarted = (task) => [undefined, null, 'waiting', 'proposed'].includes(t
 /**
  * Which client builds this task, and why.
  * @param {object} task a queue task
- * @param {{ cfg?: object, clients?: object, hostId?: string|null, out?: Record<string, string> }} [o] out: the clients that cannot
- *   run now, each with the reason (lib/routeTable.js awayNow); asked once at a start, never here
- * @returns {{ client: string|null, by: 'task'|'start'|'route'|null, model: string|null, problem: string|null, away: string|null }}
+ * @param {{ cfg?: object, clients?: object, hostId?: string|null, out?: Record<string, string|{ spare: { client: string, model: string|null }|null }> }} [o]
+ *   out: the clients that should get no new task now: the reason one cannot run, or for one that is almost out of quota the
+ *   spare that takes its tasks (null: none can). Asked once at a start (lib/routeTable.js startLook), never here
+ * @returns {{ client: string|null, by: 'task'|'start'|'route'|null, model: string|null, problem: string|null, away: string|null, low?: string, stays?: string }}
  *   client: null is the client that leads the queue. model: the choice's own. problem: why the choice is not followed.
- *   away: the chosen client, when that problem is only that it cannot run now
+ *   away: the chosen client, when that problem is only that it cannot run now. low: the client that would take the task and is
+ *   almost out of quota; the spare is then in `client`, when it can do this task. stays: why it cannot
  */
 function clientChoice(task, { cfg, clients = require('./clients/index.js'), hostId = null, out = {} } = {}) {
   const none = { client: null, by: null, model: null, problem: null, away: null };
@@ -247,18 +251,38 @@ function clientChoice(task, { cfg, clients = require('./clients/index.js'), host
     const last = task.status === 'picked' || task.picked_by ? null : task.attempts?.at?.(-1);
     return last?.routed ? { ...none, client: last.client, by: 'start', model: last.routed.model ?? null } : none;
   }
-  const config = cfg ?? require('./queueConfig.js').config();
-  const at = require('./clientRoutes.js').routeFor(null, { kind: kindOf(task), cfg: config, clients });
-  if (!at) return none;
-  if (at.problem) return { ...none, problem: at.problem };
-  const chosen = { ...none, client: at.client, by: 'route', model: at.model };
-  if (at.client === (hostId || clients.currentHost())) return chosen;
-  if (!clients.canDeliver(at.client, deliveryOf(task))) return { ...none, problem: `${at.client} only writes reports here, so it cannot build` };
-  const can = require('./clientLaunch.js').launchable({ ...task, client: at.client }, config, { clients, hostId, asked: true });
-  if (!can.ok && !can.agent) return { ...none, problem: `${at.client} cannot be started here: ${can.why}` };
-  if (Object.hasOwn(out, at.client)) return { ...none, problem: out[at.client], away: at.client };
-  return chosen;
+  const o = { cfg: cfg ?? require('./queueConfig.js').config(), clients, hostId };
+  const choice = routeChoice(task, none, out, o);
+  if (!Object.keys(out).length) return choice;
+  const low = choice.client ?? (hostId || clients.currentHost());
+  if (!out[low] || typeof out[low] === 'string') return choice;
+  const { spare } = out[low];
+  if (!spare) return { ...choice, low };
+  const stays = cannotStart(task, spare.client, o);
+  if (stays) return { ...choice, low, stays };
+  return { ...choice, client: spare.client, by: 'route', model: spare.model, low };
 }
+
+/** clientChoice for a task that follows the settings, without the spare. */
+function routeChoice(task, none, out, { cfg, clients, hostId }) {
+  const at = require('./clientRoutes.js').routeFor(null, { kind: kindOf(task), cfg, clients });
+  if (!at) return none;
+  const problem = at.problem ?? cannotStart(task, at.client, { cfg, clients, hostId });
+  if (problem) return { ...none, problem };
+  if (typeof out[at.client] === 'string') return { ...none, problem: out[at.client], away: at.client };
+  return { ...none, client: at.client, by: 'route', model: at.model };
+}
+
+/** Why this client cannot start this task as the settings are, or null. The one that leads the queue always can. */
+function cannotStart(task, client, { cfg, clients, hostId }) {
+  if (client === (hostId || clients.currentHost())) return null;
+  if (!clients.canDeliver(client, deliveryOf(task))) return `${client} only writes reports here, so it cannot build`;
+  const can = require('./clientLaunch.js').launchable({ ...task, client }, cfg, { clients, hostId, asked: true });
+  return can.ok || can.agent ? null : `${client} cannot be started here: ${can.why}`;
+}
+
+/** Does the next start of this task follow the settings? It names no client, and no client has worked on it. */
+const followsRoutes = (task) => !namedClient(task) && notStarted(task);
 
 /** The client that builds a task (clientChoice), or null: the one that leads the queue. */
 const clientOf = (task, o) => clientChoice(task, o).client;
@@ -327,4 +351,4 @@ function clientWarning(task) {
   return `WARNING: ${task.id}: client ${id} only runs read-only here, and ${why} is writing work; it can investigate but changes no file and makes no commit. Set delivery to report, or use the default client for the change.`;
 }
 
-module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, namedClient, clientChoice, clientOf, clientErrors, normalizeClient, clientWarning, READING_CLASSES, DELIVERIES, deliveryOf, deliveryErrors };
+module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, namedClient, clientChoice, cannotStart, followsRoutes, clientOf, clientErrors, normalizeClient, clientWarning, READING_CLASSES, DELIVERIES, deliveryOf, deliveryErrors };

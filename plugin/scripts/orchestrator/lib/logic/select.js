@@ -12,7 +12,7 @@
 // =============================================================
 
 const { cfg, estimate, hasMigr, isBatched, inBatchQueue, holdOf } = require('./base.js');
-const { projectFor } = require('./projects.js');
+const { projectFor, hasMachine } = require('./projects.js');
 const { conflict, blockers, softLockOverlaps, softLockParts } = require('./conflicts.js');
 const { blockersWithPause, parkedNow, rankingContext, ranking, compareRanking } = require('./ranking.js');
 const RH = require('./reviewHold.js');
@@ -119,8 +119,11 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
     // The review column is full (maxReview, JAM-3): nothing new starts but fix and unblock tasks, which empty it.
     if (use.reviewFull && !unblocks(o) && !isFixTask(o)) return;
     // A fix task empties review, which now holds its slots (reviewTakesSlot): it may not wait on those slots itself.
-    if (available <= 0 && !unblocks(o) && !isFixTask(o)) return;
-    if (o.class === 'D+' && dPlus >= g.maxDPlus) return;
+    // MACH-COUNT-1: a task for another machine runs no agent here, so it needs and takes no slot (maxConcurrent, maxDPlus,
+    // the memory slots). Every other check holds for it too.
+    const elsewhere = hasMachine(o);
+    if (!elsewhere && available <= 0 && !unblocks(o) && !isFixTask(o)) return;
+    if (!elsewhere && o.class === 'D+' && dPlus >= g.maxDPlus) return;
     if (hasMigr(o) && db >= g.maxDb) return;
     if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) return;
     // conflict is symmetric (conflicts.js conflictPart: file, shared_patch, db, patch, hotspot and reads both ways), so
@@ -131,8 +134,8 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
       return;
     }
     selected.push({ o, s, r });
-    available -= 1;
-    if (o.class === 'D+') dPlus += 1;
+    if (!elsewhere) available -= 1;
+    if (!elsewhere && o.class === 'D+') dPlus += 1;
     if (hasMigr(o)) db += 1;
     perDomain.set(o.domain, (perDomain.get(o.domain) ?? 0) + 1);
   };

@@ -185,8 +185,8 @@ describe('which program is a client', () => {
     const claims = [{ flag: 'claude' }, { env: { RAVENSEAT_HOST: 'claude' } }, {}]; // {}: a started command, in a new or expired session
     for (const claim of claims) expect(() => CL.cursorHost({ ...o, ...claim }), JSON.stringify(claim)).toThrow('The recorded host is "antigravity"');
     expect(() => CL.cursorHost({ ...o, flag: 'claude', sameSession: true })).toThrow('The recorded host is "antigravity"');
-    // In the live session a started command keeps the recorded host, which the CLI does not let host yet, so nothing is written.
-    for (const env of [{}, { RAVENSEAT_HOST: 'claude' }]) expect(() => CL.cursorHost({ ...o, env, sameSession: true })).toThrow('Client "antigravity" cannot host');
+    // In the live session a started command keeps the recorded host.
+    for (const env of [{}, { RAVENSEAT_HOST: 'claude' }]) expect(CL.cursorHost({ ...o, env, sameSession: true })).toBe('antigravity');
   });
 
   it('macOS and Linux: the chain always ends at pid 1, so it must hold a terminal', () => {

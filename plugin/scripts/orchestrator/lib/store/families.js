@@ -240,6 +240,8 @@ const LIST = [
       'board-port.json',
       // AGY-HOST-1: the Antigravity conversations told to run takeover (lib/clients/antigravity/takeoverReminder.js STATE_FILE).
       'antigravity-takeover.json',
+      // CLIENT-QUOTA-1: the last answer of agy's usage command, percentages and times (lib/clients/antigravity/quota.js FILE).
+      'antigravity-quota.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },

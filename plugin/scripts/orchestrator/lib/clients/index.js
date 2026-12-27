@@ -61,8 +61,9 @@ const ENTRIES = Object.freeze([
   // CX-0b (owner 06.12): Codex is never an agent of the orchestrator (agentOf empty): its tracks run as a command. A host since its live round
   // (SELF-LIVE-CODEX, codex-cli 0.179.0): takeover to merge and a restart, with no other client on the PATH.
   entry(lazyAdapter('codex', () => require('./codex/index.js')), { host: true, agentOf: [], legacySource: false }),
-  // AG-INT-1: Antigravity adapter, like Codex never an agent of the orchestrator (agentOf empty).
-  entry(lazyAdapter('antigravity', () => require('./antigravity/index.js')), { host: false, agentOf: [], legacySource: false }),
+  // AG-INT-1: Antigravity adapter, like Codex never an agent of the orchestrator (agentOf empty). A host since its live round
+  // (SELF-LIVE-AGY, agy 1.6.4): takeover to merge and a restart, with no other client on the machine's PATH.
+  entry(lazyAdapter('antigravity', () => require('./antigravity/index.js')), { host: true, agentOf: [], legacySource: false }),
 ]);
 
 /** The adapters, in registry order. */

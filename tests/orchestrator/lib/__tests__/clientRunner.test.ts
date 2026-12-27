@@ -276,7 +276,7 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
 
   it('SELF-AGY-1: the line that a builder was launched adds what its adapter wants said there', () => {
     expect(CR.startNote(CODEX)).toBe('builder codex');
-    expect(CR.startNote(ANTIGRAVITY)).toMatch(/^builder antigravity; it is not measured yet whether the Ravenseat hooks also apply in its worktree/);
+    expect(CR.startNote(ANTIGRAVITY)).toMatch(/^builder antigravity; the Ravenseat hooks apply in its worktree only when/);
     expect(CR.startNote(ANTIGRAVITY).length).toBeLessThanOrEqual(200); // lib/trackLauncher.js cuts the rest
   });
 

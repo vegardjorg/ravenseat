@@ -4,7 +4,8 @@
 //
 // Split across files (TSP-5, TEST-SPLIT-1) so Vitest runs them across parallel workers instead of pinning one worker:
 //   - queueAttempt.test.ts: reservation, TTL, resume keeps the work where it is; a plugin that decides
-//     in fill (PLUGIN-DECIDE-1), and on a task from start to receive (PLUGIN-DECIDE-2); a launch that cannot be prepared
+//     in fill (PLUGIN-DECIDE-1), and on a task from start to receive (PLUGIN-DECIDE-2); a launch that cannot be prepared;
+//     the client lines of `capacity` (CLIENT-QUOTA-1)
 //   - queueAttempt-hook.test.ts: running hook rows, takeover, add
 //   - queueAttempt-records.test.ts: receive/attempt, ravenseat attempt
 //   - queueAttempt-compat.test.ts: agents cannot edit attempts, compatibility
@@ -119,7 +120,34 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
   }, 120_000);
 });
 
-// ---- PLUGIN-DECIDE-2: the points on a task, through the real fill, resume and receive. The rules: pluginDecidePoints.test.ts. ----
+// ---- CLIENT-QUOTA-1: the client lines of a real `ravenseat capacity`. The rules: lib/__tests__/clientQuota.test.ts. ----
+// e2e-ok: that the command waits for the readings and prints them shows only in the real command
+it('capacity prints one line per installed client, with Codex\'s own percentage and the client that cannot tell', () => {
+  const p = project([task('A')]);
+  const home = path.join(p.folder, 'codex-home');
+  const bin = path.join(p.folder, 'bin');
+  const now = Date.now();
+  const day = path.join(home, 'sessions', '2026', '12', '27');
+  for (const dir of [day, bin]) fs.mkdirSync(dir, { recursive: true });
+  // Found on PATH, never started.
+  for (const name of ['codex', 'codex.exe']) fs.writeFileSync(path.join(bin, name), '', { mode: 0o755 });
+  // A machine with a real agy: the kept answer is used, so it is not started.
+  fs.writeFileSync(path.join(p.folder, 'antigravity-quota.json'), JSON.stringify({ measured: now, windows: [{ minutes: 300, used: 1, resetsAt: null }] }));
+  const limits = { limit_id: 'codex', primary: { used_percent: 92, window_minutes: 300, resets_at: Math.round(now / 1000) + 3600 }, secondary: null };
+  fs.writeFileSync(
+    path.join(day, 'rollout-a.jsonl'),
+    `${JSON.stringify({ timestamp: new Date(now).toISOString(), type: 'event_msg', payload: { type: 'token_count', rate_limits: limits } })}\n`,
+  );
+  const pathKey = Object.keys(p.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  const env = { ...p.env, CODEX_HOME: home, RAVENSEAT_HOST: 'claude', [pathKey]: `${bin}${path.delimiter}${p.env[pathKey] ?? ''}` };
+  const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'capacity'], { cwd: p.folder, env, encoding: 'utf8', windowsHide: true });
+  expect(r.status, r.stderr).toBe(0);
+  expect(r.stdout).toMatch(/^Weekly quota/);
+  expect(r.stdout).toMatch(/^ {2}Codex: 5-hour window 92 % used, resets .+\. Almost empty\. Read 0 min ago\.$/m);
+  expect(r.stdout).toMatch(/^ {2}Claude: its remaining quota cannot be read\.$/m);
+}, 120_000);
+
+// ---- PLUGIN-DECIDE-2: the points on a task,through the real fill, resume and receive. The rules: pluginDecidePoints.test.ts. ----
 describe('a plugin that chooses the model and the reviewers and starts the tracks', () => {
   const DIR = '.ravenseat/hooks/mine';
 

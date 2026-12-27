@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const RT = require('../../../../plugin/scripts/orchestrator/lib/routeTable.js') as any;
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRoutes.js') as any;
+const TF = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js') as any;
 const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js') as any;
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 
@@ -26,8 +27,8 @@ const change = (own: any, kind: string, client: string, model: string | null = n
 describe('the rows', () => {
   it('acceptance 1: one row per kind of work, with the client and model that does it now; the standard is the leader', () => {
     const all = RT.rowsOf({ cfg: cfgOf(), host });
-    expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Review', 'Security review', 'Plan check', 'Adversarial review', 'Check of findings']);
-    for (const r of all) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: null, goesTo: 'Anthropic', problem: null });
+    expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Spare', 'Review', 'Security review', 'Plan check', 'Adversarial review', 'Check of findings']);
+    for (const r of all.filter((x: any) => x.kind !== 'spare')) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: null, goesTo: 'Anthropic', problem: null });
     expect(rows().review.standard).toBe('Standard (Claude)');
     expect(rows().adversarial.standard).toBe('Standard (Claude)');
   });
@@ -188,7 +189,7 @@ describe('Build and Investigate on another client', () => {
   });
 
   it('says once before a choice, and after it, that the client runs by itself with full access; the client that leads gets no such line', () => {
-    const runs = 'A client chosen for Build or Investigate runs by itself, with full access to this machine.';
+    const runs = 'A client chosen for Build, Investigate or Spare runs by itself, with full access to this machine.';
     const untried = 'With Antigravity that is not tried in a real queue run yet.';
     expect(RT.notesOf().at(-1)).toBe(`${runs} ${untried}`);
     const after = (kind: string, client: string) => RT.rowNotes(rows({ clientRoutes: { [kind]: client } })[kind], host);
@@ -263,6 +264,132 @@ describe('Build and Investigate on another client', () => {
     expect(RT.standInLine('T1', { problem: 'it is not signed in', away: 'codex' }, host)).toBe('T1: Codex cannot do this now: it is not signed in. Claude does it.');
     expect(RT.standInLine('T1', { problem: 'x is wrong', away: null }, host)).toBe('T1: the choice on the Routing tab is wrong, so Claude does it: x is wrong.');
     expect(RT.standInLine('T1', { problem: null, away: null }, host)).toBeNull();
+  });
+});
+
+// SPARE-CLIENT-1: the client that takes new tasks when the one that would take them is almost out of quota.
+describe('the spare', () => {
+  const NOW = Date.parse('2026-12-27T17:00:00Z');
+  const quota = (used: number, minutes = 300) => ({ state: used >= 90 ? 'low' : 'ok', measured: NOW, windows: [{ minutes, used, resetsAt: NOW + 100 * 60_000 }] });
+  const UNKNOWN = { state: 'unknown', measured: null, windows: [] };
+  const T = (id: string, more: object = {}) => ({ id, class: 'D', status: 'waiting', ...more });
+
+  /** What a start sees with these settings and quotas: the choice per task, the line, and which clients' quota was asked for. */
+  async function look(clientRoutes: object, quotas: Record<string, any>, { tasks = [T('A')], ...deps }: any = {}) {
+    const asked: string[] = [];
+    const cfg = cfgOf({ clientRoutes });
+    const quotaOf = async (id: string) => {
+      asked.push(id);
+      if (quotas[id] instanceof Error) throw quotas[id];
+      return quotas[id] ?? UNKNOWN;
+    };
+    const ready = { find: () => ({ command: 'codex', pre: [] }), states: async () => ({ codex: { state: 'installed' }, antigravity: { state: 'installed' } }), signedIn: async () => true };
+    const { away, spare } = await RT.startLook(tasks, { cfg, host, quotaOf, now: NOW, tz: 'UTC', ...ready, ...deps });
+    const choices = tasks.map((task: object) => TF.clientChoice(task, { cfg, hostId: host, out: away, clients: deps.clients }));
+    return { away, spare, asked, clients: choices.map((c: any) => c.client), line: RT.spareLine(spare, choices, host), pastCap: choices.map((c: any) => RT.pastLeaderCap(c, spare, host)) };
+  }
+
+  it('acceptance 1: the leading client is low and the spare is ready: new tasks go there, in one line', async () => {
+    const r = await look({ spare: 'codex' }, { claude: quota(93), codex: quota(20) }, { tasks: [T('A'), T('B', { class: 'U' }), T('C'), T('MINE', { client: 'claude' })] });
+    expect(r.clients).toEqual(['codex', 'codex', 'codex', 'claude']);
+    expect(r.line).toBe('Claude has used 93 % of its 5-hour window (resets sunday 27.12 at 18.40): 3 new tasks go to Codex, your spare.');
+    const one = await look({ spare: 'codex' }, { claude: quota(95, 10_080), codex: quota(20) });
+    expect(one.line).toBe('Claude has used 95 % of its week (resets sunday 27.12 at 18.40): 1 new task goes to Codex, your spare.');
+  });
+
+  it('acceptance 2: without a spare no quota is asked for and nothing is in the way', async () => {
+    expect(await look({}, { claude: quota(99) })).toEqual({ away: {}, spare: null, asked: [], clients: [null], line: null, pastCap: [false] });
+    expect(await look({ build: 'codex', review: 'claude' }, { codex: quota(99) })).toEqual({ away: {}, spare: null, asked: [], clients: ['codex'], line: null, pastCap: [false] });
+  });
+
+  it('acceptance 3: a build choice that is low goes to the spare, and the line names both and the percentage', async () => {
+    const r = await look({ build: 'codex', spare: 'claude' }, { codex: quota(91.5), claude: quota(10) });
+    expect(r.clients).toEqual(['claude']);
+    expect(r.line).toMatch(/^Codex has used 91\.5 % of its 5-hour window .*: 1 new task goes to Claude, your spare\.$/);
+    // Two that are low, one line.
+    const two = await look({ build: 'codex', spare: 'antigravity' }, { codex: quota(91), claude: quota(97) }, { tasks: [T('A'), T('B', { class: 'U' })] });
+    expect(two.clients).toEqual(['antigravity', 'antigravity']);
+    expect(two.line).toMatch(/^Codex has used 91 % .* and Claude has used 97 % .*: 2 new tasks go to Antigravity, your spare\. How much/);
+  });
+
+  it('acceptance 5: both low: the task starts as before, and one line says so', async () => {
+    const r = await look({ spare: 'codex' }, { claude: quota(93), codex: quota(95) }, { tasks: [T('A'), T('B')] });
+    expect(r.clients).toEqual([null, null]);
+    expect(r.line).toBe('Claude is low (93 %) and so is your spare Codex (95 %): new tasks start with Claude as before.');
+  });
+
+  it('a spare that is not installed or not signed in, or a wrong name, changes nothing, and the line says why', async () => {
+    const low = { claude: quota(93) };
+    const gone = await look({ spare: 'codex' }, low, { states: async () => ({}), find: () => null });
+    expect(gone.clients).toEqual([null]);
+    expect(gone.line).toBe('Claude is low (93 %), and your spare Codex cannot take new tasks: it is not installed. New tasks start with Claude as before.');
+    expect((await look({ spare: 'codex' }, low, { signedIn: async () => false })).line).toContain('it is not signed in. New tasks start with Claude as before.');
+    const wrong = await look({ spare: 'codexx' }, low);
+    expect(wrong.clients).toEqual([null]);
+    expect(wrong.line).toContain('clientRoutes.spare names the unknown client "codexx"');
+  });
+
+  it('a spare whose quota cannot be read is used, and the line says that', async () => {
+    for (const unread of [UNKNOWN, new Error('no file')]) {
+      const r = await look({ spare: 'codex' }, { claude: quota(93), codex: unread });
+      expect(r.clients).toEqual(['codex']);
+      expect(r.line).toMatch(/your spare\. How much quota Codex has left cannot be read\.$/);
+    }
+  });
+
+  it('unknown is never low, a failed reading stops nothing, and a spare that is the same client is ignored', async () => {
+    for (const reading of [UNKNOWN, quota(89), new Error('broken')]) expect(await look({ spare: 'codex' }, { claude: reading })).toMatchObject({ away: {}, clients: [null], line: null, asked: ['claude'] });
+    expect(await look({ build: 'codex', spare: 'codex' }, { codex: quota(99) })).toMatchObject({ away: {}, clients: ['codex'], line: null, asked: [] });
+    expect(await look({ spare: 'claude' }, { claude: quota(99) })).toMatchObject({ clients: [null], line: null });
+    // Nothing that can move: nothing is asked.
+    expect((await look({ spare: 'codex' }, { claude: quota(99) }, { tasks: [T('A', { client: 'claude' }), T('B', { status: 'running' })] })).asked).toEqual([]);
+  });
+
+  it('a chosen client that is away and a leader that is low: the line about the choice names the one that does it', () => {
+    expect(RT.standInLine('T1', { client: 'antigravity', problem: 'it is not signed in', away: 'codex' }, host)).toBe('T1: Codex cannot do this now: it is not signed in. Antigravity does it.');
+  });
+
+  it('acceptance 6: the cap of the leading client counts only its own tasks; the limit for all counts every task', () => {
+    const ids = ['a', 'S1', 'b', 'S2'];
+    const o = { onSpare: (x: string) => x.startsWith('S') };
+    expect(RT.withinCaps(ids, { ...o, max: Infinity, leaderMax: 0 })).toEqual(['S1', 'S2']);
+    expect(RT.withinCaps(ids, { ...o, max: Infinity, leaderMax: 1 })).toEqual(['a', 'S1', 'S2']);
+    expect(RT.withinCaps(ids, { ...o, max: 1, leaderMax: 0 })).toEqual(['S1']);
+    expect(RT.withinCaps(ids, { ...o, max: 3, leaderMax: Infinity })).toEqual(['a', 'S1', 'b']);
+    expect(RT.withinCaps(ids, { ...o, max: 0, leaderMax: Infinity })).toEqual([]);
+  });
+
+  it('acceptance 6: a task that goes to the client that leads, as the spare of another, still counts in its own cap', async () => {
+    const leads = await look({ build: 'codex', spare: 'claude' }, { codex: quota(95), claude: quota(10) });
+    expect(leads).toMatchObject({ clients: ['claude'], pastCap: [false] });
+    const other = await look({ spare: 'codex' }, { claude: quota(95), codex: quota(10) }, { tasks: [T('A'), T('MINE', { client: 'claude' })] });
+    expect(other).toMatchObject({ clients: ['codex', 'claude'], pastCap: [true, false] });
+  });
+
+  it('a spare that can take only some of the tasks: the line also says how many stay, with whom and why', async () => {
+    const clients = { ...(require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any), canDeliver: (_id: string, what: string) => what === 'report' };
+    const quotas = { claude: quota(93), codex: quota(20) };
+    const one = await look({ spare: 'codex' }, quotas, { clients, tasks: [T('A'), T('B', { class: 'U' })] });
+    expect(one.clients).toEqual([null, 'codex']);
+    expect(one.line).toBe('Claude has used 93 % of its 5-hour window (resets sunday 27.12 at 18.40): 1 new task goes to Codex, your spare. 1 stays with Claude: codex only writes reports here, so it cannot build.');
+    const two = await look({ spare: 'codex' }, { ...quotas, codex: UNKNOWN }, { clients, tasks: [T('A'), T('B', { class: 'U' }), T('C')] });
+    expect(two.line).toMatch(/your spare\. How much quota Codex has left cannot be read\. 2 stay with Claude: codex only writes/);
+  });
+
+  it('acceptance 7: the command sets the row and takes it away, and the row says which company gets the code', () => {
+    const own = change({ baseBranch: 'main' }, 'spare', 'codex');
+    expect(own).toEqual({ baseBranch: 'main', clientRoutes: { spare: 'codex' } });
+    expect(RT.rowLines(rows(own).spare, refusals(), host)).toEqual(['Spare (spare): Codex, its usual model. Code goes to OpenAI.']);
+    expect(RT.rowNotes(rows(own).spare, host)).toEqual([expect.stringMatching(/runs by itself, with full access/)]);
+    expect(change(own, 'spare', 'standard')).toEqual({ baseBranch: 'main' });
+    expect(rows().spare).toMatchObject({ clients: [], who: 'none', set: null, standard: 'None', goesTo: 'No other company', takesClient: true });
+    expect(RT.rowLines(rows().spare, refusals(), host)).toEqual(['Spare (spare): none [standard]. New tasks stay where they are when a client is almost out of quota.']);
+    expect(RT.rowNotes(rows().spare, host)).toEqual([]);
+    // A choice for the reviews is no spare, and Antigravity can be one although it cannot review.
+    expect(rows({ clientRoutes: { review: 'codex' } }).spare.set).toBeNull();
+    expect(change({}, 'spare', 'antigravity')).toEqual({ clientRoutes: { spare: 'antigravity' } });
+    expect(change({}, 'spare', 'codex', null, { ...READY, codex: { why: 'it is not signed in' } })).toBe('Codex cannot be chosen for Spare: it is not signed in');
+    expect(RT.othersOf({ cfg: cfgOf(own) })).toEqual([]);
   });
 });
 
