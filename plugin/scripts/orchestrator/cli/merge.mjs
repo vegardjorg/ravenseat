@@ -389,7 +389,7 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
     // non-exiting form. A granted baseline is owned, so the guard above passes it; a raise sends the task solo, where the
     // solo merge asks as today. Only a task that changes a baseline costs the git reads.
     const RM = require('./lib/ratchetMerge.js');
-    if (files.some((p) => RM.isRatchetBaseline(p))) f.guardStop = BM.baselineStop(RM.raises({ tip, base: `refs/heads/${BASE}`, cwd: GIT_ROOT }));
+    if (files.some((p) => RM.isRatchetBaseline(p))) f.guardStop = BM.baselineStop(RM.raises({ tip, base: `refs/heads/${BASE}`, cwd: GIT_ROOT, id: o.id }));
   }
   // As merge-track.mjs: a copy's source is not changed, so it is no collision (audit 11.12).
   const touched = BM.touchedPaths(changes);

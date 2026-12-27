@@ -969,6 +969,7 @@ export function baselineRaiseLine(id, { tip, base, changedNames, cwd = GIT_ROOT,
     const ask = run ?? RM.defaultGit(cwd);
     let unread = false;
     const raised = RM.raises({
+      id,
       tip,
       base,
       git: (...args) => {
