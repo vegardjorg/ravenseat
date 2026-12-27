@@ -1,0 +1,1 @@
+Added: an adversarial review can start by itself before a push (`push-check` waits at most 30 minutes for it), on a plan whose text changed, on an investigation report and on a delivered class D+ task; each has its own switch in `adversarialReview.starts`, all are off by default, and a finding never stops a push.
