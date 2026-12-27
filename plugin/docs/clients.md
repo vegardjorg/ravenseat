@@ -54,7 +54,14 @@ with the line in `.gitignore` that keeps that folder out of git.
 
 Codex needs no setting. Antigravity can lead the queue, but installing its hooks is still behind a setting:
 `ravenseat setup --client antigravity` shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` (default
-`false`). An `--undo` of an earlier setup always works. For both clients these are the owner's: from inside a Codex or Antigravity session, `--apply` (also with
+`false`). An `--undo` of an earlier setup always works.
+
+**What Antigravity's guards do not cover yet:** until its hooks are set up, the session and its builders have their instructions and
+git's own check of a push, but no hook that checks file writes, shell commands or reads of private files. With the hooks set up, a
+builder gets them only when `.agents` is committed, so that its worktree has it too. Ravenseat says this in one line when an
+Antigravity session takes over the queue (`ravenseat orchestrator pulse --host antigravity`). Nothing is refused because of it.
+
+For both clients these are the owner's: from inside a Codex or Antigravity session, `--apply` (also with
 `--undo`), `--settings`, `--claude-md`, `--overwrite`, `--update` and `--upgrade` are refused. Two checks do that, and both have a
 gap, so they stop mistakes, not a session that tries to get round them:
 

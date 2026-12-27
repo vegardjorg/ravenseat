@@ -40,8 +40,8 @@
 //                  command itself sees the real word and refuses it while it finds Antigravity above it or as the recorded host
 //                  (approval/hostOwner.js whyRefused)
 //   --host, RAVENSEAT_HOST   a line that says another client is the host
-// So when agy's own sandbox hides the programs above a command and Antigravity is not the recorded host (clients/index.js does
-// not let it be one yet), the user's own session could record an owner's answer itself. This guards against mistakes; it does not prove who answered.
+// So when agy's own sandbox hides the programs above a command and Antigravity is not the recorded host (it can be one
+// since SELF-LIVE-AGY: `orchestrator pulse --host antigravity`), the user's own session could record an owner's answer itself. This guards against mistakes; it does not prove who answered.
 //
 // An ask is a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is not tried in
 // a real run. The owner's yes in the session's chat opens the step (`ownerChat`) by Claude Code's own check (approval/hostOwner.js
@@ -52,8 +52,8 @@
 // Accepted limits, for every session here: a push or a write that is built from variables, or in a line that hands its command
 // to another program or a script file, can pass, as it does in Claude Code. Text typed into
 // a running program (manage_task send_input, send_command_input) is read as a shell line of its own; a send_command_input with
-// no text in it passes, and a line typed in pieces is not put together. Whether these hooks also apply in a builder's worktree
-// is not measured yet; the live round (SELF-LIVE-AGY) checks it.
+// no text in it passes, and a line typed in pieces is not put together. In a builder's worktree these hooks
+// apply only when that folder has .agents too (measured with agy 1.6.4, SELF-LIVE-AGY); the takeover says so (index.js takeoverLines).
 // PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any
 // error there is no line, since a refusal on that event ends the conversation.
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), and the soft write warnings

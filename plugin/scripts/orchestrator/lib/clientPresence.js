@@ -10,7 +10,8 @@
 // its hooks, its open tasks, what its adapter says it can do (factsOf), the setup commands as text, and why a launch
 // cannot work yet. presenceStates adds installed, restart, missing or unknown without blocking the server.
 //
-// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, setup.mjs clientSetup (hostSetupHold).
+// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, setup.mjs clientSetup (hostSetupHold),
+// cli/orchestrator.mjs hostTakeoverLines (hooksSetUp).
 // Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts and boardClients.test.ts.
 // =============================================================
 'use strict';
@@ -311,4 +312,4 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hostSetupHold, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hooksSetUp, hostSetupHold, clientRows };

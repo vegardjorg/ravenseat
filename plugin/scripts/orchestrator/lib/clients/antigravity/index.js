@@ -335,7 +335,20 @@ const PROGRAM = {
 const HOOKS_NOTE = 'the Ravenseat hooks apply in its worktree only when that folder has .agents too';
 
 /**
- * SELF-AGY-1: agy started as a command, as a builder (lib/clientRunner.js), in the task's worktree. The prompt names the mission
+ * Said once when an Antigravity session takes over the queue (cli/orchestrator.mjs hostTakeoverLines): which guards it and its
+ * builders do not have yet. Information only, nothing is refused for it.
+ * @param {{ hooks: boolean|null }} o lib/clientPresence.js hooksSetUp; null: could not be read
+ * @returns {string[]}
+ */
+function takeoverLines({ hooks: setUp }) {
+  const left = "have their instructions and git's own check of a push, but no hook that checks file writes, shell commands or reads of private files.";
+  if (setUp === false) return [`Good to know: Ravenseat's hooks are not set up for Antigravity here. This session and its builders ${left}`];
+  const lead = setUp ? '' : "whether Ravenseat's hooks are set up for Antigravity could not be read. ";
+  return [`Good to know: ${lead}${lead ? 'They' : "Ravenseat's hooks"} reach a builder only when its worktree has .agents too (when .agents is committed). Without it, builders ${left}`];
+}
+
+/**
+ * SELF-AGY-1: agy started as a command, as a builder(lib/clientRunner.js), in the task's worktree. The prompt names the mission
  * file, since agy reads no prompt on stdin. `settings`: the folders agy reads project settings and hooks from.
  */
 const builder = Object.freeze({
@@ -506,6 +519,7 @@ function forExecution(execution) {
     // HN-5: the wakeup after `ravenseat wait` and the rescue pulse schedule, as text.
     wakeLines,
     scheduleLines,
+    takeoverLines,
     // As the host: fill and receive print one command per run instead of starting it (lib/clientLaunch.js, lib/reviewerStart.js).
     runsEndWithCommand: facts.RUNS_END_WITH_COMMAND,
     missionAddendum,
