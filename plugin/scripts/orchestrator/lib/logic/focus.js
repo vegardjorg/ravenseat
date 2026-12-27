@@ -1,7 +1,8 @@
 // =============================================================
 // logic/focus.js: writing the focus period, evaluating done focus stages, and areas and parking.
 //
-// setFocus, removeFocus, saveFocusPlan and focusStatus; evaluateFocusStep, focusWithoutDone, cleanFocus and the rest
+// setFocus, removeFocus, saveFocusPlan and focusStatus; focusProgress (planned, done, left, added after the start and
+// removed since the focus was set); evaluateFocusStep, focusWithoutDone, cleanFocus and the rest
 // texts (done stages are evaluated and taken out); focusEnd, syncFocusEnd and focusEndLine (what happens when the focus
 // has ended: the record finished_at and the owner question, see "When the focus has ended" in ranking.js); setArea, areaOverview, park and proceed (`continue`; a task in review is held,
 // the rule in logic/reviewHold.js). How the focus
@@ -36,6 +37,73 @@ const FOCUS_STEPS_MAX = 500;
 const FOCUS_STEPS_ERROR =
   `a focus can have at most ${FOCUS_STEPS_MAX} steps; ` +
   'put a large group in one broader step (area:<oid>, project:<pid> or feature:<pid>/<name>)';
+
+// ---- What the focus held when it was set (FLOW-BOARD-1) -------------------------------------------------------------
+//
+// Information only: nothing here changes what starts, and nothing asks. Three fields in queue.focus:
+//   planned     the ids of the approved, open tasks in the steps when the focus was set (setFocus writes it once). A focus
+//               from before this field has none, and then there are no figures at all, never a guess.
+//   grown       the ids of the tasks added after that which are done. Written before a step leaves the focus and when it is
+//               cleaned, since a done task in a step that is gone (or an archived one) can no longer be matched to a step.
+//   step_from   { <step>: ISO time } for a step added later (focus add), so work finished in it before then is not counted.
+// `grown` and `step_from` are stamps like finished_at, not changelog changes: an undo of a step change stays possible.
+// A task dragged along as a dependency is not counted: it comes and goes with the task that waits on it.
+
+/** Is the task approved, open work in one of the focus steps? */
+const inFocusNow = (o, queue) =>
+  openTask(o) && o.status !== 'proposed' && !isExternalRow(o) && ownStep(o, queue) != null;
+
+/** The ids added after the start that are done: those in `grown`, and those the steps show now. Pure. */
+function grownDone(queue) {
+  const f = queue.focus;
+  const planned = new Set(f.planned);
+  const out = new Set((Array.isArray(f.grown) ? f.grown : []).filter((id) => !planned.has(id)));
+  /** Was the task done after this time? False for a time that is missing or cannot be read. */
+  const doneAfter = (o, from) => {
+    const [at, start] = [o.done, from].map((x) => Date.parse(x ?? '')); // node-safety-ok: both are checked on the next line
+    return Number.isFinite(at) && Number.isFinite(start) && at > start;
+  };
+  for (const o of queue.tasks ?? []) {
+    if (!o || o.status !== 'done' || isExternalRow(o) || planned.has(o.id) || !doneAfter(o, f.from)) continue;
+    const step = ownStep(o, queue);
+    if (step != null && doneAfter(o, f.step_from?.[f.order[step]] ?? f.from)) out.add(o.id);
+  }
+  return [...out];
+}
+
+/** { grown } for a focus with a start and done tasks added after it, or {} (the field is never written empty). Pure. */
+function grownField(queue) {
+  if (!Array.isArray(queue?.focus?.planned)) return {};
+  const grown = grownDone(queue);
+  return grown.length ? { grown } : {};
+}
+
+/**
+ * How the focus moved since it was set: planned = done + left + removed, and `added` is what came after the start (open or
+ * done). An archived task counts by its end state (queue.archived). Removed: cancelled, gone from the queue, or no longer
+ * in any step. Null for a focus without a start (set before FLOW-BOARD-1). Pure.
+ * @returns {{ planned: number, done: number, left: number, added: number, removed: number, text: string } | null}
+ */
+function focusProgress(queue) {
+  const f = queue?.focus;
+  if (!Array.isArray(f?.planned)) return null;
+  const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
+  const statusOf = (id) => perId.get(id)?.status ?? queue.archived?.[id] ?? null;
+  const planned = new Set(f.planned);
+  let done = 0;
+  let left = 0;
+  for (const id of planned) {
+    if (statusOf(id) === 'done') done += 1;
+    else if (perId.has(id) && inFocusNow(perId.get(id), queue)) left += 1;
+  }
+  const added = new Set(grownDone(queue).filter((id) => statusOf(id) === 'done'));
+  for (const o of perId.values()) if (!planned.has(o.id) && inFocusNow(o, queue)) added.add(o.id);
+  const out = { planned: planned.size, done, left, added: added.size, removed: planned.size - done - left };
+  return {
+    ...out,
+    text: `planned ${out.planned}, done ${done}, left ${left}, added after the start ${out.added}, removed ${out.removed}`,
+  };
+}
 
 /**
  * Sets the focus (queue.mjs focus set). input: { order: [stage], rest?, to?, name?, drag_with_dependencies?, set_by?,
@@ -107,6 +175,7 @@ function setFocus(queue, input, now = new Date().toISOString()) {
   };
   // The warnings are computed on a copy with the new focus, so the queue is not changed before everything is ready.
   const trial = { ...queue, focus };
+  focus.planned = (queue.tasks ?? []).filter((o) => inFocusNow(o, trial)).map((o) => o.id);
   const register = queue.projects ?? {};
   const opened = (queue.tasks ?? []).filter(
     (o) => openTask(o) && o.status !== 'proposed' && !isExternalRow(o),
@@ -171,7 +240,14 @@ function changeFocusSteps(queue, after, { by, now, action, rows }) {
         before: cloneJson(f[field] ?? null),
         after: cloneJson(next[field]),
       });
-  queue.focus = { ...f, ...next };
+  // The stamps of what was added after the start (not in the changelog, see focusProgress).
+  const added = Array.isArray(f.planned) ? rows.filter((row) => row.action === 'added') : [];
+  queue.focus = {
+    ...f,
+    ...next,
+    ...grownField(queue),
+    ...(added.length ? { step_from: { ...f.step_from, ...Object.fromEntries(added.map((row) => [row.stage, now])) } } : {}),
+  };
   const entry = logChange(queue, { by: who, action, changes, now });
   syncFocusEnd(queue, { now });
   return entry;
@@ -410,6 +486,8 @@ function focusStatus(queue, { now = Date.now(), canStart = null, context = null 
     halted: k.halted === true,
     continue_when_empty: focusContinueInfo(queue),
     finished_at: f.finished_at ?? null,
+    // FLOW-BOARD-1: planned, done, left, added after the start and removed; null for a focus set before it was kept.
+    progress: focusProgress(queue),
   };
   if (k.expired) {
     out.notice = k.halted
@@ -575,7 +653,8 @@ function focusWithoutDone(queue, now = Date.now()) {
   if (!out.length) return { evaluation, focus: null, taken_out: [], kept };
   const gone = new Set(out.map((t) => t.index));
   const f = queue.focus;
-  const focus = { ...f, order: f.order.filter((_, i) => !gone.has(i)) };
+  // grownField: the board draws this focus without writing it, so the done tasks of the steps taken out go with it.
+  const focus = { ...f, ...grownField(queue), order: f.order.filter((_, i) => !gone.has(i)) };
   if (f.now_count != null) {
     const before = out.filter((t) => t.index < f.now_count).length;
     focus.now_count = Math.min(Math.max(f.now_count - before, 1), focus.order.length);
@@ -624,6 +703,8 @@ function cleanFocus(queue, { by = null, now = new Date().toISOString(), dry = fa
     return focusEnd(trial, Date.parse(now));
   };
   if (!r.focus) {
+    // Every done task is stamped while its step is still here, so one that is archived later stays counted.
+    if (!dry) Object.assign(queue.focus, grownField(queue));
     answer.end = endAfter(null);
     answer.end_line = focusEndLine(queue, answer.end);
     return answer;
@@ -1205,6 +1286,7 @@ module.exports = {
   FOCUS_STEPS_ERROR,
   saveFocusPlan,
   focusStatus,
+  focusProgress,
   evaluateFocusStep,
   focusWithoutDone,
   cleanFocus,

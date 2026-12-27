@@ -1,4 +1,8 @@
 node scripts/orchestrator/queue.mjs focus                          (current focus, the stages, dragged along, Next up, notice)
+     ("since it was set: planned 18, done 12, left 4, added after the start 7, removed 2": planned = the approved, open
+      tasks in the steps when the focus was set; removed = cancelled or moved out of the steps. Information only: it
+      holds nothing back. focus add and clean keep the start; focus set and focus save begin a new one. A focus set
+      before this was kept has no such line.)
 node scripts/orchestrator/queue.mjs focus set <stage> [<stage> ...] [--rest wait|fill] [--to <date>] [--name "..."]
      [--without-dependencies] [--continue-when-empty on|off] [--by "..."]
      (stage = area:<oid>, project:<pid>, feature:<pid>/<name>, task:<id> (one task) or a bare area/project/task

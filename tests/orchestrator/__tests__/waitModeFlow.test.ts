@@ -13,7 +13,8 @@
 // (5) QUEUE_WAIT=off keeps the old blocking behaviour; (6) an unknown run id is a usage error; (7) HN-5: `wait` and
 // `rescue` print the running host's wakeup and schedule text from its adapter; (8) GATE-WRAPPERS-1: the node processes
 // around one precheck, counted, and the time limit, the log, the detach and the tree kill they are there for;
-// (9) AGY-WAIT-FOREGROUND-1: on a host that ends a run with its command a call waits to the end and the pulse starts nothing.
+// (9) AGY-WAIT-FOREGROUND-1: on a host that ends a run with its command a call waits to the end and the pulse starts nothing;
+// (10) AGY-WAIT-REST-1: there a review by another client is a printed command, and a second run of it joins the first.
 // Small budgets come from QUEUE_WAIT_BLOCK_SEC and QUEUE_WAIT_HARD_SEC so the tests stay fast.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -790,4 +791,163 @@ describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () =>
     });
     expect(steps('claude')).toMatchObject({ run: 'started', other: 'started', started: 4, memory: true, batch: { started: true }, one: { started: true } });
   }, 120_000);
+});
+
+// AGY-WAIT-REST-1: a review by another client (cli/advReview.mjs) on such a host. The automatic push is in
+// lib/__tests__/waitRest.test.ts and autoPushRun.test.ts; the review with Claude Code as host is in xreviewFlow.test.ts.
+describe('AGY-WAIT-REST-1: a review by another client on a host that ends a run with its command', () => {
+  const RUN_LINE = /^XREVIEW RUN AR-1 codex: nothing runs it yet, .* Next, as a background command: \S.* xreview run AR-1 codex$/m;
+
+  /** A project with two commits that are not pushed, and a stand-in codex that writes one line per run and answers once `go` is there. */
+  function reviewed() {
+    const p = project(['node -v'], { mode: undefined, adversarialReview: { starts: ['push'], agents: ['codex'] } });
+    const git = (...args: string[]) => execFileSync('git', ['-C', p.repo, ...ID, ...args], { env: p.env, stdio: 'ignore' });
+    for (const n of ['one', 'two']) {
+      fs.writeFileSync(path.join(p.repo, `${n}.ts`), `export const ${n} = 1;\n`);
+      git('add', '--', `${n}.ts`);
+      git('commit', '-q', '-m', n);
+    }
+    git('update-ref', 'refs/remotes/origin/main', 'main~2');
+    const bin = path.join(p.folder, 'bin');
+    const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    const runs = path.join(p.folder, 'codex-runs.txt');
+    const go = path.join(p.folder, 'go');
+    const body = `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(runs)}, 'run ');
+const row = { severity: 'M', class: 'unchecked-error', file: 'one.ts', line: 1, summary: 'a finding' };
+const t = setInterval(() => {
+  if (!fs.existsSync(${JSON.stringify(go)})) return;
+  clearInterval(t);
+  fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(row));
+}, 100);
+`;
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, body);
+    fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
+    if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
+    const env = { ...p.env, RAVENSEAT_HOST: 'antigravity' } as NodeJS.ProcessEnv;
+    // Windows keeps one PATH whatever its case: the test's own goes first.
+    for (const k of Object.keys(env)) if (k.toUpperCase() === 'PATH') delete env[k];
+    env.PATH = [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
+    const start = (...args: string[]) => {
+      const child = spawn(process.execPath, [RAVENSEAT, ...args], { env, cwd: p.repo, windowsHide: true });
+      const r = { out: '', done: new Promise<number | null>((resolve) => child.on('close', resolve)) };
+      for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (r.out += String(d)));
+      return r;
+    };
+    const run = async (...args: string[]) => {
+      const r = start(...args);
+      return { code: await r.done, out: r.out };
+    };
+    const file = path.join(p.folder, 'adv-review.json');
+    const state = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const edit = (fn: (running: { at: string; agents: Record<string, object> }) => void) => {
+      const s = state();
+      fn(s.running);
+      fs.writeFileSync(file, JSON.stringify(s));
+    };
+    /** The owner changes the settings of the review. */
+    const set = (adversarialReview: object) =>
+      fs.writeFileSync(p.env.QUEUE_CONFIG!, JSON.stringify({ baseBranch: 'main', gates: { quick: ['node -v'], full: ['node -v'] }, adversarialReview }));
+    return { start, run, state, edit, set, go, ran: () => (fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8') : '') };
+  }
+
+  it('acceptance 2: nothing is started detached, push-check and every pulse print the command, and a second run of it joins the first', async () => {
+    const p = reviewed();
+    const push = await p.run('push-check');
+    expect(push.out).toMatch(/^XREVIEW commits to push: AR-1 started with codex\. .*push-check does not wait for it: .* xreview run AR-1 codex$/m);
+    // The time it has to start counts from the last pulse, so a long receive in between does not end the review.
+    p.edit((r) => (r.agents.codex = { ...r.agents.codex, at: new Date(Date.now() - 3_600_000).toISOString() }));
+    for (const n of [1, 2]) expect((await p.run('pulse-check')).out, `pulse ${n}`).toMatch(RUN_LINE);
+    expect(p.state().running.agents.codex).toMatchObject({ state: 'waiting' });
+    expect(p.state().running.agents.codex).not.toHaveProperty('pid');
+    expect(p.ran()).toBe('');
+
+    const first = p.start('xreview', 'run', 'AR-1', 'codex');
+    await expect.poll(p.ran, { timeout: 40_000 }).toBe('run ');
+    expect((await p.run('pulse-check')).out).not.toMatch(/XREVIEW RUN/);
+    const second = p.start('xreview', 'run', 'AR-1', 'codex');
+    await expect.poll(() => second.out, { timeout: 40_000 }).toMatch(/it runs already in another command, and this one waits for it/);
+    fs.writeFileSync(p.go, '');
+    expect([await first.done, await second.done], first.out + second.out).toEqual([0, 0]);
+    for (const r of [first, second]) expect(r.out).toMatch(/AR-1 codex: answered\nNext: \S.* pulse-check/);
+    expect(p.ran()).toBe('run ');
+    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW IN AR-1: 1 finding/m);
+  }, 180_000);
+
+  it('a run that was killed never reads as answered, and a command nobody ran for 3 hours ends the wait', async () => {
+    const p = reviewed();
+    const now = await p.run('xreview', 'now', '--agents', 'codex', '--from', 'main~2');
+    expect(now.code, now.out).toBe(0);
+    expect(now.out).toMatch(RUN_LINE);
+    const old = new Date(Date.now() - 4 * 3_600_000).toISOString();
+    p.edit((r) => (r.agents.codex = { state: 'waiting', at: old, pid: 2 ** 30 }));
+    const again = await p.run('xreview', 'run', 'AR-1', 'codex');
+    expect(again.code).not.toBe(0);
+    expect(again.out).toMatch(/Not run: codex is not waiting to run in AR-1/);
+    p.edit((r) => Object.assign(r, { at: old, agents: { codex: { state: 'waiting', at: old } } }));
+    const pulse = await p.run('pulse-check');
+    expect(pulse.out).not.toMatch(/XREVIEW RUN/);
+    expect(pulse.out).toMatch(/XREVIEW AR-1.*its command was not run within 3 hours/);
+    expect(p.ran()).toBe('');
+  }, 120_000);
+
+  it('fix round 1: xreview now keeps a review whose command nobody has run yet, also an hour after the last pulse', async () => {
+    const p = reviewed();
+    const now = () => p.run('xreview', 'now', '--agents', 'codex', '--from', 'main~2');
+    expect((await now()).out).toMatch(RUN_LINE);
+    p.edit((r) => (r.agents.codex = { ...r.agents.codex, at: new Date(Date.now() - 3_600_000).toISOString() }));
+    expect((await now()).out).toMatch(/Nothing was started: AR-1 is still running/);
+    expect(p.state().running.agents.codex).toMatchObject({ state: 'waiting' });
+  }, 120_000);
+
+  it('fix round 1: a review that started by itself is dropped, not sent, once the owner turned its start off or took the agent out; one started by command is not', async () => {
+    const p = reviewed();
+    fs.writeFileSync(p.go, ''); // a run that starts all the same ends at once
+    const PUSH = { starts: ['push'], agents: ['codex'] };
+    const OFF = 'this start was turned off in the settings before its command was run';
+    expect((await p.run('push-check')).out).toMatch(/AR-1 started with codex/);
+    p.set({ ...PUSH, starts: [] });
+    const run = await p.run('xreview', 'run', 'AR-1', 'codex');
+    expect(run.code).not.toBe(0);
+    expect(run.out).toContain(`Not run, and nothing was sent: ${OFF}.`);
+    expect((await p.run('pulse-check')).out).toMatch(new RegExp(`XREVIEW AR-1 .*codex \\(${OFF}\\)`));
+
+    // Not sent, so the same commits start again once it is on; now the pulse is the first to see the change.
+    p.set(PUSH);
+    expect((await p.run('push-check')).out).toMatch(/AR-2 started with codex/);
+    p.set({ ...PUSH, agents: ['claude'] });
+    const pulse = (await p.run('pulse-check')).out;
+    expect(pulse).toMatch(/XREVIEW AR-2 .*codex \(codex was taken out of the settings before its command was run\)/);
+    expect(pulse).not.toMatch(/XREVIEW RUN/);
+
+    // By command: the settings name nobody, and it goes on. The same review as one of the count: dropped.
+    p.set({});
+    expect((await p.run('xreview', 'now', '--agents', 'codex', '--from', 'main~2')).code).toBe(0);
+    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW RUN AR-3 codex: /m);
+    p.edit((r) => Object.assign(r, { by: 'auto' }));
+    p.set({ enabled: true, agents: ['codex'] });
+    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW RUN AR-3 codex: /m);
+    p.set({ enabled: false, agents: ['codex'] });
+    const last = (await p.run('pulse-check')).out;
+    expect(last).toMatch(new RegExp(`XREVIEW AR-3: .*codex \\(${OFF}\\)`));
+    expect(last).not.toMatch(/XREVIEW RUN/);
+    expect(p.ran()).toBe('');
+  }, 180_000);
+
+  it('fix round 1: a push that is due wakes wait --pulse once there; with Claude Code as host the wait neither wakes nor starts it', () => {
+    const p = project([], { push: { mode: 'per-merge' } });
+    const file = path.join(p.folder, 'push-async.json');
+    const failed = JSON.stringify({ status: 'failed', attempts: 1, error: 'the remote is offline', at: '2026-01-01T00:00:00.000Z' });
+    fs.writeFileSync(file, failed);
+    const wait = (host: string, timeout: string) => p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', timeout], { RAVENSEAT_HOST: host });
+    expect(wait('claude', '0.0005').out).not.toContain('PULSE ACTION');
+    const woke = wait('antigravity', '0.01');
+    expect(woke.code, woke.err).toBe(0);
+    expect(woke.out).toMatch(/^PULSE ACTION: 1\r?\nPUSH main: the last push failed \(the remote is offline\), .* Next: \S.*autoPush\.mjs"? --run$/m);
+    expect(wait('antigravity', '0.0005').out).not.toContain('PULSE ACTION');
+    expect(fs.readFileSync(file, 'utf8')).toBe(failed);
+  }, 90_000);
 });
