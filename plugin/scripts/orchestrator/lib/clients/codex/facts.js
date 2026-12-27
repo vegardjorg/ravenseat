@@ -36,6 +36,8 @@ const SOURCE = Object.freeze({
  *   model         `-m/--model <name>`
  *   cd            `-C/--cd <dir>`: the working directory the agent starts in
  *   lastMessage   `-o/--output-last-message <file>`: codex writes the agent's final message to this file
+ *   outputSchema  `--output-schema <file>`: a JSON Schema the final message must follow (not for `codex exec review`); no
+ *                 real run with it is recorded yet
  *   stdin         `-` as the prompt: the instructions are read from stdin
  */
 const FLAGS = Object.freeze({
@@ -51,6 +53,7 @@ const FLAGS = Object.freeze({
   model: '--model',
   cd: '--cd',
   lastMessage: '--output-last-message',
+  outputSchema: '--output-schema',
   stdin: '-',
 });
 
