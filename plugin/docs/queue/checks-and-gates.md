@@ -257,6 +257,18 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
 
 - **When.** At `adversarialReview.everyCommits` new commits (20, merges included), counted from the last reviewed one. The
   first time the count starts at the present tip, and again when the base branch is rewritten. Never two at a time.
+- **Other starts.** `adversarialReview.starts` turns on each of these by itself, also when the count is off. Empty (the
+  default): none, and the four commands below print what they always did.
+  - `push`: `push-check` starts one on the commits to push, after its report. It waits for the answer for at most 30
+    minutes and then goes on with one line. When the review ends sooner it goes on at once and names the list. It does not
+    wait when the session must start the Claude agent first (the start line comes in the next pulse), and it says so. Not
+    with `--json`, and not in push mode `per-merge`, where no `push-check` runs.
+  - `plan`: `plan new` and `plan edit`, when the title, the summary, the sources or the document of the plan changed. A
+    change in the document alone is seen at the next `plan edit` of a plan that has had a review. Only a registered `.md`
+    or `.txt` source inside the project is sent.
+  - `investigation`: `receive` of a class U task: its report.
+  - `dplus`: `receive` of a class D+ task: its commits.
+  - A fix round and a PARTIAL delivery start none. The same text or commits are not sent twice to the same agent.
 - **Who.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`. The orchestrator starts the
   Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. Codex is started in the background with
   `codex exec --sandbox read-only`. Antigravity is refused until it has been tried in a real session.
@@ -286,7 +298,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
 - **When nobody answers.** The count stands, one line says why, and the next try comes after 5 more commits or with
   `xreview now`.
 
-A review never stops a merge, a start or a push, and it takes no track slot. It costs one or two agent runs and one
+A review never stops a merge, a start or a push, whatever it finds (only `push-check` waits for one, see above), and it
+takes no track slot. It costs one or two agent runs and one
 wake-up each time. `ravenseat xreview status` shows the count, the running review and the last result. `now` refuses
 inside a track worktree.
 

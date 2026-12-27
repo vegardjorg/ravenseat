@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { cleanEnvNoGit } from './helpers/runNode';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pidAlive } = require('../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { pidAlive: (pid: number) => boolean };
@@ -36,7 +37,7 @@ function setup() {
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env: cleanEnvNoGit(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g('init', '-q', '-b', 'develop');
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g('add', '--', 'README.md');
@@ -75,16 +76,17 @@ function setup() {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
-  const start = (cwd: string, more: Record<string, string>, args: string[]) => {
+  const start = (cwd: string, more: Record<string, string>, args: string[], entry = 'queue.mjs') => {
     const own = { ...env, ...more } as NodeJS.ProcessEnv;
     // Windows keeps one PATH whatever its case: the test's own goes first.
     if (more.PATH) for (const k of Object.keys(own)) if (k !== 'PATH' && k.toUpperCase() === 'PATH') delete own[k];
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env: own, cwd });
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', entry), ...args], { encoding: 'utf8', env: own, cwd });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
   const runIn = (cwd: string, ...args: string[]) => start(cwd, {}, args);
   const run = (...args: string[]) => runIn(folder, ...args);
   const runWith = (more: Record<string, string>, ...args: string[]) => start(folder, more, args);
+  const pushCheck = (more: Record<string, string> = {}, ...args: string[]) => start(folder, more, args, 'push-check.mjs');
   /** A script of the test's own, with the same environment. */
   const script = (file: string) => {
     const r = spawnSync(process.execPath, [file], { encoding: 'utf8', env, cwd: folder });
@@ -96,7 +98,7 @@ function setup() {
       ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
       : [];
   const task = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-  return { run, runIn, runWith, script, rows, task, folder, tip, g };
+  return { run, runIn, runWith, pushCheck, script, rows, task, folder, tip, g };
 }
 
 const answer = (rows: Record<string, unknown>[]) => rows.map((r) => JSON.stringify(r)).join('\n');
@@ -352,6 +354,91 @@ console.log('ANSWER ' + JSON.stringify(${JSON.stringify(asks)}.map((x) => advRev
     expect(p.run('xreview', 'status').out).toMatch(/Other starts: push, plan\.[\s\S]*Running: AR-1 .*plan PL-1[\s\S]*Waiting: commits to push\./);
   }, 60_000);
 
+  /** The settings of a project with these starts on. */
+  const withStarts = (p: ReturnType<typeof setup>, starts: string[], agents = ['claude']) =>
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes/'], gates: { quick: ['node -v'] }, adversarialReview: { starts, agents } }));
+
+  it('ADV-TRIGGERS-2: push-check with the switch off prints no word of it, starts one with it on, and says why one is not possible', () => {
+    const p = withCommits();
+    p.g('update-ref', 'refs/remotes/origin/develop', 'develop~2');
+    withStarts(p, ['plan', 'investigation', 'dplus']);
+    const off = p.pushCheck();
+    expect(off.out + off.error).not.toMatch(/XREVIEW/);
+    withStarts(p, ['push'], ['antigravity']);
+    const none = p.pushCheck();
+    expect(none.out).toBe(`${off.out}${none.out.slice(off.out.length)}`);
+    expect(none.out.slice(off.out.length)).toMatch(/^XREVIEW commits to push: .*not tried in a real session.*\n$/);
+    expect(none.code).toBe(off.code);
+    withStarts(p, ['push']);
+    expect(p.pushCheck({}, '--json').out).not.toMatch(/XREVIEW/);
+    expect(fs.existsSync(path.join(p.folder, 'adv-review.json'))).toBe(false);
+    const on = p.pushCheck();
+    expect(on.out.slice(off.out.length)).toMatch(/^XREVIEW commits to push: AR-1 started with claude\. push-check does not wait for it: .*\n$/);
+    expect(on.code).toBe(off.code);
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW START AR-1: /m);
+  }, 90_000);
+
+  it('ADV-TRIGGERS-2: plan new and a plan edit that changes the text start one, another edit does not', () => {
+    const p = withCommits();
+    fs.mkdirSync(path.join(p.folder, 'plans'));
+    fs.writeFileSync(path.join(p.folder, 'plans', 'p.md'), 'Change one.ts.\n');
+    const file = path.join(p.folder, 'new.json');
+    const add = (id: string, ...args: string[]) => {
+      fs.writeFileSync(file, JSON.stringify({ id, title: 'The plan', project: 'app', priority: 'later', priority_reason: 'It can wait.', maturity: 'idea', sources: [{ path: 'plans/p.md', role: 'plan' }] }));
+      return p.run('plan', 'new', '--file', file, ...args);
+    };
+    withStarts(p, ['push', 'investigation', 'dplus']);
+    expect(p.run('project', 'app', '--title', 'App').code).toBe(0);
+    const off = add('PL-ONE-1');
+    expect(off.code, off.error + off.out).toBe(0);
+    expect(off.out + off.error).not.toMatch(/XREVIEW/);
+    withStarts(p, ['plan']);
+    expect(add('PL-ONE-2', '--dry').out).not.toMatch(/XREVIEW/);
+    const on = add('PL-ONE-2', '--json');
+    expect(on.error).toMatch(/^XREVIEW plan PL-ONE-2: AR-1 started with claude\./m);
+    expect(JSON.parse(on.out)).toBeTruthy();
+    const same = p.run('plan', 'edit', 'PL-ONE-2', '--field', 'size=M');
+    expect(same.code, same.error + same.out).toBe(0);
+    expect(same.out + same.error).not.toMatch(/XREVIEW/);
+    fs.writeFileSync(path.join(p.folder, 'plans', 'p.md'), 'Change two.ts.\n');
+    expect(p.run('plan', 'edit', 'PL-ONE-2', '--field', 'size=S').out).toMatch(/^XREVIEW plan PL-ONE-2: .*AR-1/m);
+  }, 90_000);
+
+  it('ADV-TRIGGERS-2: receive starts one for a class D+ task and a class U report in the first round, never for a fix round or a K task', () => {
+    const p = withCommits();
+    const tree = path.join(p.folder, 'wt');
+    p.g('worktree', 'add', '-q', '-b', 'queue/B-1', tree, 'develop');
+    fs.writeFileSync(path.join(tree, 'b.ts'), 'export const b = 1;\n');
+    p.g('-C', tree, 'add', '--', 'b.ts');
+    p.g('-C', tree, 'commit', '-q', '-m', 'b');
+    const scratch = path.join(p.folder, 'scratch');
+    fs.mkdirSync(path.join(scratch, 'B-1'));
+    const report = path.join(scratch, 'B-1', 'track-result.md');
+    fs.writeFileSync(report, 'RESULT status=DONE branch=queue/B-1 commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n\n# Report B-1\n');
+    const file = path.join(p.folder, 'queue.json');
+    const begun = new Date(Date.now() - 3_600_000).toISOString();
+    const receive = (o: object) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      q.tasks = [{
+        id: 'B-1', title: 'Task B-1', domain: 'dom-b', class: 'K', mission: 'The mission.', value: 6, content_min: 60, status: 'running', started: begun,
+        depends_on: [], waiting_on: [], owned_files: ['b.ts'], branch: 'queue/B-1', scratchpad: scratch, ...o,
+      }];
+      fs.writeFileSync(file, JSON.stringify(q));
+      fs.rmSync(path.join(p.folder, 'adv-review.json'), { force: true });
+      const r = p.run('receive', 'B-1');
+      expect(r.code, r.error + r.out).toBe(0);
+      return r.out.split('\n').filter((l) => /XREVIEW/.test(l));
+    };
+    withStarts(p, ['push', 'plan']);
+    expect(receive({ class: 'D+' })).toEqual([]);
+    withStarts(p, ['investigation', 'dplus']);
+    expect(receive({ class: 'K' })).toEqual([]);
+    expect(receive({ class: 'D+', resumed: [{ time: begun, reason: 'fix', round: 1 }] })).toEqual([]);
+    expect(receive({ class: 'D+' })).toEqual([expect.stringMatching(/^XREVIEW task B-1: AR-1 started with claude\./)]);
+    expect(receive({ class: 'U' })).toEqual([expect.stringMatching(/^XREVIEW .*B-1: AR-\d started with claude\./)]);
+    expect(fs.readFileSync(path.join(p.folder, 'adv-review', 'AR-1', 'package-1.md'), 'utf8')).toContain('# Report B-1');
+  }, 120_000);
+
   it('the pulse goes on when the review cannot even be loaded', () => {
     const p = withCommits();
     const file = path.join(p.folder, 'broken.cjs');
@@ -420,6 +507,16 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     expect(p.rows()).toHaveLength(1);
     expect(p.run('xreview', 'judge', 'F-1', 'false-positive', '--reason', 'the value is a constant').code).toBe(0);
     expect(p.rows().slice(1)).toMatchObject([{ update: 'outcome', evidence: 'the value is a constant' }, { update: 'verdict', verdict: 'false-positive' }]);
+    // ADV-TRIGGERS-2: push-check waits for such an agent, goes on when its list is in, and the next pulse still brings it.
+    fs.writeFileSync(path.join(p.folder, 'repo', 'three.ts'), 'export const three = 3;\n');
+    p.g('add', '--', 'three.ts');
+    p.g('commit', '-q', '-m', 'three');
+    p.g('update-ref', 'refs/remotes/origin/develop', 'develop~1');
+    withStarts(p, ['push'], ['codex']);
+    const push = p.pushCheck({ PATH });
+    expect(push.code, push.error + push.out).toBe(0);
+    expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\. .*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. .*\n$/m);
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW IN AR-2/m);
   }, 90_000);
 });
 
@@ -428,7 +525,7 @@ describe('inside a track worktree', () => {
     const p = setup();
     const tree = path.join(p.folder, 'tree');
     fs.mkdirSync(tree);
-    const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { stdio: 'pipe' });
+    const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { env: cleanEnvNoGit(), stdio: 'pipe' });
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
     for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted'], ['cost', NAME, '--minutes', '5'], ['now', '--agents', 'claude'], ['run', 'AR-1', 'codex']]) {
