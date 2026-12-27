@@ -5,7 +5,6 @@
 // =============================================================
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepo } from '../fixtures/gitTemplate';
 import { seedQueue } from './seedQueue';
@@ -43,9 +42,8 @@ if (args[0] === 'app-server') {
 `;
 
 type Seed = NonNullable<Parameters<typeof seedQueue>[1]>;
-/** `folder` is the caller's to remove. `run` is one ravenseat call, `rows` what the fake codex was given so far. */
-export function codexHostProject(tasks: object[] = [], after?: Seed['after']) {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-host-'));
+/** `folder` is the caller's own temp folder. `run` is one ravenseat call, `rows` what the fake codex was given so far. */
+export function codexHostProject(folder: string, tasks: object[] = [], after?: Seed['after']) {
   const repo = path.join(folder, 'repo');
   copyRepo(repo);
   fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] } }));
@@ -94,7 +92,7 @@ export function codexHostProject(tasks: object[] = [], after?: Seed['after']) {
       child.on('close', (code) => resolve({ code, out, sec: (Date.now() - t0) / 1000 }));
     });
   const rows = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-  return { folder, repo, run, rows };
+  return { run, rows };
 }
 
 /** Does the fake server at this address still answer? */

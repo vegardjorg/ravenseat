@@ -600,14 +600,14 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
 });
 
 describe('CDX-WAKE-1: ravenseat open-codex and the wake message, with a fake codex program', () => {
-  const project = (...args: Parameters<typeof codexHostProject>) => {
-    const p = codexHostProject(...args);
-    temporary.push(p.folder);
-    return p;
+  const folder = () => {
+    const made = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-codex-host-'));
+    temporary.push(made);
+    return made;
   };
 
   it('acceptance 1 and 2: the terminal is on a local server with a token; a wait that ends sends one message, a stopped one none', async () => {
-    const p = project();
+    const p = codexHostProject(folder());
     const r = await p.run(['open-codex']);
     const rows = p.rows();
     expect(rows.map((x) => x.as), r.out).toEqual(['server', 'terminal', 'stopped wait', 'queue', 'wait']);
@@ -633,7 +633,7 @@ describe('CDX-WAKE-1: ravenseat open-codex and the wake message, with a fake cod
   }, 90_000);
 
   it('acceptance 3: a wait without the server, and one whose message fails, say so in one line and end as before', async () => {
-    const p = project();
+    const p = codexHostProject(folder());
     const short = ['wait', '--debounce', '0', '--check-min', '0', '--timeout', String(1 / 3600)];
     const none = await p.run(short, { CODEX_THREAD_ID: THREAD });
     expect(none.code).toBe(0);
@@ -648,11 +648,10 @@ describe('CDX-WAKE-1: ravenseat open-codex and the wake message, with a fake cod
 
   it('a run started by hand that ends wakes the wait within seconds, not at the next check', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-host-s-'));
-    temporary.push(scratch);
+    const scratch = folder();
     const report = path.join(scratch, 'A', 'track-result.md');
     const task = { id: 'A', title: 'Task A', domain: 'dom-A', class: 'K', status: 'running', branch: 'queue/A', started, mission: 'x', owned_files: ['a.ts'], added_by: 'owner', added_at: started };
-    const p = project([task], (q) => (q.tasks[0].attempts = [{ id: 'A-1', n: 1, state: 'running', client: 'claude', started, artifacts: { report } }]));
+    const p = codexHostProject(folder(), [task], (q) => (q.tasks[0].attempts = [{ id: 'A-1', n: 1, state: 'running', client: 'claude', started, artifacts: { report } }]));
     let wrote = false;
     const r = await p.run(['wait', '--pulse', '--timeout', '0.02', '--scratchpad', scratch], { RAVENSEAT_HOST: 'claude' }, (all) => {
       if (wrote || !all.includes('Waiting for the owner')) return;
