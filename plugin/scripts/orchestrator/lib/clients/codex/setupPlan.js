@@ -27,6 +27,12 @@ const path = require('node:path');
  */
 const PLAN_EVENTS = Object.freeze(['PreToolUse', 'PermissionRequest', 'SessionStart']);
 /**
+ * The events that can give the model no context: Codex 0.179.0 warns at every start when such a hook has a limit for it. A hook
+ * has no name or description there (its fields are command, commandWindows, timeout, async, statusMessage, onFailure,
+ * includeWorkspaceRoots and additionalContextLimit), so /hooks says "Unnamed hook".
+ */
+const NO_CONTEXT = new Set(['PermissionRequest']);
+/**
  * The hook timeout in seconds. ./bridge.cjs DEADLINE_MS stays under it, and so does the policy's budget: a git call in the
  * guards blocks the bridge's own timer until then (antigravity/policyAntigravity.js BUDGET_MS, 6 s), and what Codex does
  * with a hook that is too slow is not known.
@@ -108,7 +114,7 @@ function buildHookPlan({ node, bridge, policy, platform = process.platform, work
   const hooks = Object.fromEntries(
     PLAN_EVENTS.map((event) => [
       event,
-      [{ hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SEC, additionalContextLimit: 2000 }] }],
+      [{ hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SEC, ...(NO_CONTEXT.has(event) ? {} : { additionalContextLimit: 2000 }) }] }],
     ]),
   );
   return { installed: false, verified: false, hooks, requiredChecks: [...REQUIRED_CHECKS] };

@@ -274,21 +274,45 @@ const SANDBOX_DOWN = /orchestrator_helper_launch_failed\b.*\(os error 3\)/;
 const PROBE_MS = 20_000;
 /** The programs without a clear answer in this process, so the reviewers of one command do not each wait for it. */
 const unclear = new Set();
+/** Which sandbox is chosen, per starter, program and CODEX_HOME in this process: the reviewers of one command ask once. */
+const chosen = new WeakMap();
 
 /**
- * CDX-REVIEW-SANDBOX-1: does Codex's read-only sandbox fail to start here? Lists a folder through it, with no model. The
- * answer is kept per Codex version and path in <data folder>/codex/sandbox.json. No clear answer is false, is not kept, and
- * so changes nothing; no known text means "down" outside Windows, so nothing is asked there. Never throws.
+ * CDX-NEWPC-1: the Windows sandbox chosen in Codex, as `codex doctor --json` names it (0.179.0: "disabled", "elevated", or
+ * "<redacted>" for the one without Administrator), or null for no clear answer. With "disabled", `codex exec --sandbox
+ * read-only` rejects every command, while `codex sandbox` still runs one. No model; about a second. Its exit code is 1 for any warning.
+ */
+function chosenSandbox(codex, run, key, again) {
+  const known = chosen.get(run) ?? new Map();
+  if (again || !known.has(key)) {
+    let backend = null;
+    try {
+      backend = JSON.parse(codex(['doctor', '--json']).stdout).checks['sandbox.helpers'].details['sandbox backend'];
+    } catch {
+      /* error-ignored: no clear answer; a review that could run no command then says it (readNothing) */
+    }
+    chosen.set(run, known.set(key, typeof backend === 'string' && backend ? backend : null));
+  }
+  return known.get(key);
+}
+
+/**
+ * CDX-REVIEW-SANDBOX-1: can a reviewer not use Codex's read-only sandbox here? `why`: "down" (it does not start: a folder is
+ * listed through it, with no model), "unchosen" (chosenSandbox), "rejected" (readNothing kept it) or null (use it). "down",
+ * "works" and "rejected" are kept per Codex version and path in <data folder>/codex/sandbox.json; "unchosen" is not, and wins over a
+ * kept "works". No clear answer is null and is not kept, and `ask` then says where a run may keep "rejected". Nothing is
+ * asked outside Windows. Never throws.
  * @param {{ command: string, pre: string[] }|null} program lib/advReview.js findProgram
- * `again` (doctor): a kept "down" is asked again, since a remedy can keep the version and the path; no clear answer then
- * leaves it "down".
+ * `again` (doctor): a kept fault is asked again, since a remedy can keep the version and the path; no clear answer then
+ * leaves it.
  * @param {{ root?: string, env?: NodeJS.ProcessEnv, platform?: string, run?: Function, file?: string, again?: boolean }} [o] platform, run, file: tests
+ * @returns {{ why: string|null, ask?: { file: string, key: string } }}
  */
 function sandboxDown(program, { root = process.cwd(), env = process.env, platform = process.platform, run = require('node:child_process').spawnSync, file, again = false } = {}) {
-  if (!program || platform !== 'win32') return false;
+  if (!program || platform !== 'win32') return { why: null };
   const at = [program.command, ...program.pre].join(' ');
-  if (unclear.has(at)) return false;
-  let wasDown = false;
+  let why = null;
+  let ask;
   try {
     const own = require('../../outsideEnv.js').outsideEnv({ allowPass: [...PROGRAM.envPass], from: env });
     const codex = (args) => run(program.command, [...program.pre, ...args], { cwd: root, env: own, encoding: 'utf8', input: '', timeout: PROBE_MS, windowsHide: true });
@@ -298,26 +322,36 @@ function sandboxDown(program, { root = process.cwd(), env = process.env, platfor
       const key = `${version} @ ${at}`;
       const kept = file ?? require('node:path').join(require('../../queueConfig.js').dataFolder(), 'codex', 'sandbox.json');
       const answers = readAnswers(kept);
-      wasDown = answers[key] === 'down';
-      if (answers[key] === 'works' || (wasDown && !again)) return wasDown;
+      if (['down', 'rejected'].includes(answers[key])) why = answers[key];
+      if (why && !again) return { why };
+      const backend = chosenSandbox(codex, run, `${at} @ ${env.CODEX_HOME ?? ''}`, again);
+      if (backend === 'disabled') return { why: 'unchosen' };
+      if (!backend) ask = { file: kept, key };
+      // The test below passes also where every command of a review is rejected, so it does not answer for that.
+      if (why === 'rejected' && !backend) return { why };
+      if (answers[key] === 'works' || unclear.has(at)) return { why: null, ask };
       const r = codex(['sandbox', FLAGS.config, `sandbox_mode="${FLAGS.readOnly}"`, '--', 'cmd.exe', '/d', '/c', 'dir', '/b']);
       const failed = !r.error && Number.isInteger(r.status) && r.status !== 0;
       const answer = r.status === 0 ? 'works' : failed && SANDBOX_DOWN.test(String(r.stderr ?? '')) ? 'down' : null;
       if (answer) {
-        try {
-          require('../../store/fileBackend.js').writeJson(kept, { answers: { ...answers, [key]: answer } });
-        } catch {
-          /* error-ignored: the answer still holds; the next command asks again */
-        }
-        return answer === 'down';
+        keepAnswer(kept, key, answer);
+        return answer === 'down' ? { why: 'down' } : { why: null, ask };
       }
     }
   } catch {
     /* error-ignored: no clear answer, so the sandbox is used as before */
   }
-  if (wasDown) return true;
-  unclear.add(at);
-  return false;
+  if (!why) unclear.add(at);
+  return { why, ask };
+}
+
+/** Keeps one answer beside the others. */
+function keepAnswer(file, key, answer) {
+  try {
+    require('../../store/fileBackend.js').writeJson(file, { answers: { ...readAnswers(file), [key]: answer } });
+  } catch {
+    /* error-ignored: the answer still holds; the next command asks again */
+  }
 }
 
 /** The kept answers of sandboxDown. None, or a file that cannot be read, is asked again. */
@@ -329,13 +363,48 @@ function readAnswers(file) {
   }
 }
 
-const DOWN_HERE = 'does not start here (Windows does not find its helper program, most likely because the install path of Codex is too long)';
+/** For a text that is the same whatever the reason is (openReviewNote). */
+const DOWN_HERE = 'does not start here (no sandbox has been chosen in Codex, or the install path of Codex is too long; ravenseat doctor says which)';
+const CHOOSE = 'choose one in Codex, which asks "Set up the Codex agent sandbox" when it starts';
+/** Per `why` of sandboxDown: the reason in a start line and a report, and doctor's words with what helps. */
+const WHY = Object.freeze({
+  down: {
+    since: 'that sandbox does not start here (Windows does not find its helper program, most likely because the install path of Codex is too long)',
+    fault: 'its read-only sandbox does not start here (Windows does not find its helper program, most likely because the install path of Codex is too long), so a Codex reviewer runs without it. What helps: install Codex in a folder with a shorter path. After any other remedy run doctor again: it tests the sandbox anew, and reviewers then use it',
+  },
+  unchosen: {
+    since: `no sandbox has been chosen in Codex here (Codex then rejects every command of a reviewer in it; the other way is to ${CHOOSE})`,
+    fault: `no sandbox has been chosen in Codex here, and Codex then rejects every command of a reviewer in its read-only sandbox, so a Codex reviewer runs without it. What helps: ${CHOOSE}. Reviewers then use it`,
+  },
+  rejected: {
+    since: `Codex rejected every command of an earlier run in it (most likely no sandbox has been chosen in Codex; the other way is to ${CHOOSE}, and then to run ravenseat doctor)`,
+    fault: `Codex rejected every command of an earlier review in its read-only sandbox, most likely because no sandbox has been chosen in Codex, so a Codex reviewer runs without it. What helps: ${CHOOSE}, and then run doctor again`,
+  },
+});
+/** What a run file has for a run without the sandbox (helper.accessFor). */
+const openAccess = (why) => ({
+  access: FLAGS.fullAccess,
+  note: 'You run as a command with full access and no sandbox, and you are here to read only: use the shell to read and search files and to ask git, and change nothing, in no folder. Your last message is your whole answer.',
+  unsandboxed: `without Codex's read-only sandbox, since ${WHY[why].since}`,
+});
 
 /** For doctor: the sandbox fault and what helps, in one line, or null. `o`: sandboxDown's, and `probe` for tests. */
 function sandboxFault({ env = process.env, platform, probe } = {}) {
   const program = require('../../advReview.js').findProgram(PROGRAM.program, { script: PROGRAM.script, env, platform });
-  if (!sandboxDown(program, { env, ...(platform ? { platform } : {}), ...probe, again: true })) return null;
-  return `its read-only sandbox ${DOWN_HERE}, so a Codex reviewer runs without it. What helps: install Codex in a folder with a shorter path. After any other remedy run doctor again: it tests the sandbox anew, and reviewers then use it`;
+  const { why } = sandboxDown(program, { env, ...(platform ? { platform } : {}), ...probe, again: true });
+  return why && WHY[why].fault;
+}
+
+/**
+ * CDX-NEWPC-1: has this helper asked for a command, and none was run? Codex's stream (0.179.0) has a rejected command only as its
+ * `tool_call`, with no reason; one that ran is a `command_execution` too. Kept in `p`, so the second run of a review, a copy
+ * of `p`, knows that the first one did read.
+ */
+function readNothing(raw, p) {
+  const item = raw?.type === 'item.completed' ? raw.item : null;
+  if (item?.type === 'tool_call' && /exec|shell/.test(item.tool)) p.asked_command = true;
+  if (['command_execution', 'mcp_tool_call'].includes(item?.type)) p.ran_command = true;
+  return p.asked_command === true && !p.ran_command;
 }
 
 /**
@@ -345,21 +414,19 @@ function sandboxFault({ env = process.env, platform, probe } = {}) {
  * ./review.schema.json, and readEvent gives its answer as lines; triage answers in text.
  * CDX-REVIEW-SANDBOX-1: where the sandbox does not start no command in it runs, so the reviewer could read nothing. It then
  * has a builder's access and is told to change nothing (owner 27.12); accessFor gives the run file what differs.
+ * CDX-NEWPC-1: the same where no sandbox has been chosen in Codex. When Codex does not say which one is, a run that could run no
+ * command says it: readEvent keeps that answer and changes the run, and lib/reviewerStart.js asks a blocked review once more.
  */
 const helper = Object.freeze({
   ...PROGRAM,
   note: 'You run as a command in a read-only sandbox: use the shell to read and search files and to ask git, and change nothing. Your last message is your whole answer.',
   /**
-   * What the run file has when the sandbox does not start, else {}: `access`, the `note` in place of the one above, and
-   * `unsandboxed`, how it ran and why, for the start lines and the report.
+   * What the run file has when the sandbox cannot be used, else {}: `access`, the `note` in place of the one above, and
+   * `unsandboxed`, how it ran and why, for the start lines and the report. With no clear answer `sandbox_answer`: where readEvent keeps it.
    */
   accessFor(program, o) {
-    if (!sandboxDown(program, o)) return {};
-    return {
-      access: FLAGS.fullAccess,
-      note: 'You run as a command with full access and no sandbox, and you are here to read only: use the shell to read and search files and to ask git, and change nothing, in no folder. Your last message is your whole answer.',
-      unsandboxed: `without Codex's read-only sandbox, since that sandbox ${DOWN_HERE}`,
-    };
+    const { why, ask } = sandboxDown(program, o);
+    return why ? openAccess(why) : ask ? { sandbox_answer: ask } : {};
   },
   /** The role's instructions, with the effort of its agent file. The model there is Claude Code's, so it is not used. */
   settings(x) {
@@ -380,7 +447,18 @@ const helper = Object.freeze({
   },
   readEvent(raw, p) {
     const e = PROGRAM.readEvent(raw, p);
-    return p.review && e.finished ? { ...e, text: reviewText(e.text) } : e;
+    const nothing = readNothing(raw, p);
+    if (!e.finished) return e;
+    if (nothing && e.success && p.sandbox_answer) {
+      const { file, key } = p.sandbox_answer;
+      keepAnswer(file, key, 'rejected');
+      const open = openAccess('rejected');
+      Object.assign(p, open, { input: p.input.replace(helper.note, () => open.note), sandbox_answer: undefined });
+    }
+    if (!p.review) return e;
+    const text = reviewText(e.text);
+    // An answer that says it reviewed is not believed: it read neither the change nor its own task.
+    return { ...e, text: nothing && e.success && !/^REVIEW BLOCKED\b/.test(text) ? 'REVIEW BLOCKED: no command it tried was run, so it read nothing' : text };
   },
 });
 

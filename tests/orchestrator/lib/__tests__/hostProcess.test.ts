@@ -215,7 +215,8 @@ describe('a claim to be Claude Code after "orchestrator stop"', () => {
 
   it('Claude Code was the last host, so no marker is there: every chain but another client\'s takes over', () => {
     for (const by of [...UNCLEAR, above(BASH, CLAUDE, WT), above(PWSH, WT)]) expect(claim(by, () => null)).toBe('claude');
-    expect(() => claim(above(BASH, CODEX, WT), () => null)).toThrow('runs under "codex"');
+    expect(claim(above(BASH, CODEX, WT), () => null)).toBe('codex'); // nobody named a client (CDX-NEWPC-1)
+    expect(() => CL.cursorHost({ flag: 'claude', env: {}, above: () => above(BASH, CODEX, WT) })).toThrow('runs under "codex"');
   });
 
   it('another client was: an unclear chain is refused and named the terminal first, Claude Code and the own terminal take over unasked', () => {

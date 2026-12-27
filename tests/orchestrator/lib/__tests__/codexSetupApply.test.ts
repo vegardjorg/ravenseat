@@ -237,16 +237,30 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     const before = snapshot(home);
 
     const dry = SA.applyHooks({ plan, home, backupRoot, now: NOW });
-    expect(dry.added).toEqual([]);
-    expect(dry.removed.map((r: { event: string }) => r.event)).toEqual(NINE.filter((e) => !PLAN_EVENTS.includes(e)));
+    // CDX-NEWPC-1: that file also has PermissionRequest with the limit Codex warns about, so its entry is written anew.
+    expect(dry.added.map((r: { event: string }) => r.event)).toEqual(['PermissionRequest']);
+    expect(dry.removed.map((r: { event: string }) => r.event)).toEqual(NINE.filter((e) => e === 'PermissionRequest' || !PLAN_EVENTS.includes(e)));
     const r = setup(['--apply'], { plan });
     expect(r.code, r.text).toBe(0);
-    expect(r.text).toMatch(/removed 6 hook entries of an earlier Ravenseat/);
+    expect(r.text).toMatch(/removed 7 hook entries of an earlier Ravenseat/);
     expect(JSON.parse(fs.readFileSync(hookFile(), 'utf8'))).toEqual({ note: 'mine', hooks: { ...plan.hooks, Stop: [mine] } });
     expect(setup(['--apply'], { plan, now: NOW + 1000 }).text).toMatch(/Nothing written/);
 
     expect(setup(['--undo', ID, '--apply']).code).toBe(0);
     expect(snapshot(home)).toEqual(before);
+  });
+
+  it('CDX-NEWPC-1: from the same folder only our PermissionRequest entry with the limit is written anew; a hook of the user and a timeout they changed stay', () => {
+    const at = '/p/lib/clients/codex';
+    const { hooks } = buildHookPlan({ node: '/n', bridge: `${at}/bridge.cjs`, policy: `${at}/policyCodex.js`, platform: 'linux' });
+    const ours = hooks.PermissionRequest[0].hooks[0];
+    const mine = { type: 'command', command: 'my-ask', additionalContextLimit: 5 };
+    const slow = [{ hooks: [{ ...hooks.SessionStart[0].hooks[0], timeout: 60 }] }];
+    const own = { hooks: { ...hooks, SessionStart: slow, PermissionRequest: [{ hooks: [{ ...ours, additionalContextLimit: 2000 }, mine] }] } };
+    const { merged, added, removed } = SA.mergeHooks(own, hooks);
+    expect(merged.hooks).toEqual({ ...hooks, SessionStart: slow, PermissionRequest: [{ hooks: [mine] }, ...hooks.PermissionRequest] });
+    expect([added, removed]).toEqual([[{ event: 'PermissionRequest', command: ours.command }], [{ event: 'PermissionRequest', command: ours.command }]]);
+    expect(SA.mergeHooks(merged, hooks)).toMatchObject({ added: [], removed: [] });
   });
 
   it('an earlier entry beside the current one is still removed', () => {

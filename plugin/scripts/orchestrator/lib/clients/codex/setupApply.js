@@ -178,12 +178,15 @@ const OUR_COMMANDS = [
 ];
 /**
  * Is this hook one an earlier apply wrote, with a command the plan does not have for its event (another plugin folder, an older
- * line, or an event the plan no longer has)? planned: the commands of that event (plannedOf).
+ * line, or an event the plan no longer has)? Or one with the plan's command and an additionalContextLimit the plan leaves out
+ * there: Codex warns about it at each start (CDX-NEWPC-1). Another field the user changed in it stays. planned: plannedOf.
  */
-const isEarlier = (hook, planned) => isPlain(hook) && typeof hook.command === 'string' && OUR_COMMANDS.some((re) => re.test(hook.command)) && !planned.has(hook.command);
+const isEarlier = (hook, planned) =>
+  isPlain(hook) && typeof hook.command === 'string' && OUR_COMMANDS.some((re) => re.test(hook.command)) &&
+  (!planned.has(hook.command) || (hook.additionalContextLimit !== undefined && planned.get(hook.command).additionalContextLimit === undefined));
 
-/** The commands the plan has for one event; none for an event it does not register. */
-const plannedOf = (planHooks, event) => new Set(Object.hasOwn(planHooks, event) ? planHooks[event].flatMap((g) => g.hooks.map((h) => h.command)) : []);
+/** The plan's hooks for one event, by command; none for an event it does not register. */
+const plannedOf = (planHooks, event) => new Map(Object.hasOwn(planHooks, event) ? planHooks[event].flatMap((g) => g.hooks.map((h) => [h.command, h])) : []);
 
 /** An event's groups without our earlier hooks; a group that is then empty goes too, and any other group is the same object. */
 function withoutEarlier(list, planned) {
@@ -221,7 +224,7 @@ function mergeHooks(config, planHooks) {
   for (const [event, groups] of Object.entries(planHooks)) {
     const fresh = [];
     for (const group of groups) {
-      const have = commandsOf(own[event], group.matcher);
+      const have = commandsOf(hooks[event], group.matcher);
       const commands = group.hooks.map((h) => h.command);
       if (commands.every((c) => have.has(c))) continue;
       fresh.push(group);

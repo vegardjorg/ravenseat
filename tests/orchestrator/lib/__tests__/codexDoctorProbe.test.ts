@@ -32,9 +32,11 @@ function codex(first: object) {
   fs.writeFileSync(path.join(bin, 'codex.exe'), '');
   fs.writeFileSync(path.join(bin, 'codex'), '', { mode: 0o755 });
   let sandbox = first;
+  let backend = '';
   let probes = 0;
   const run = (_command: string, args: string[]) => {
     if (args.at(-1) === '--version') return { status: 0, stdout: 'codex-cli 0.179.0\n', stderr: '' };
+    if (args.includes('doctor')) return { status: 1, stdout: backend ? JSON.stringify({ checks: { 'sandbox.helpers': { details: { 'sandbox backend': backend } } } }) : '', stderr: '' };
     probes += 1;
     return sandbox;
   };
@@ -42,6 +44,9 @@ function codex(first: object) {
   const probe = { run, file: path.join(bin, 'sandbox.json'), platform: 'win32' };
   return {
     say: (next: object) => void (sandbox = next),
+    /** Which sandbox is chosen in Codex, as its own doctor says it. */
+    choose: (next: string) => void (backend = next),
+    keep: (answer: string) => fs.writeFileSync(probe.file, JSON.stringify({ answers: { [`codex-cli 0.179.0 @ ${path.join(bin, 'codex.exe')}`]: answer } })),
     probes: () => probes,
     row: () => CP.doctorRow('codex', { env, probe }) as { status: string; message: string },
     rows: (host?: string) => CP.doctorRows([], {}, { env, probe, ...(host ? { host } : {}) }) as { status: string; message: string }[],
@@ -81,6 +86,29 @@ describe('doctor asks again when the kept answer is "down"', () => {
     c.say(WORKS);
     expect(c.reviewer()).toMatchObject({ access: 'danger-full-access' });
     expect(c.probes()).toBe(1);
+  });
+});
+
+describe('CDX-NEWPC-1: no sandbox chosen in Codex', () => {
+  it('the row says so with a kept "works" too, names the choice as what helps, and is OK once one is chosen', () => {
+    const c = codex(WORKS);
+    c.keep('works');
+    c.choose('disabled');
+    const { message } = c.row();
+    expect(message).toMatch(/no sandbox has been chosen in Codex here.*What helps: .*choose one/);
+    expect(message).not.toContain('path');
+    c.choose('elevated');
+    expect(c.row()).toMatchObject({ status: 'OK' });
+  });
+
+  it('a kept "rejected" is asked again only when Codex says which sandbox is chosen', () => {
+    const c = codex(WORKS);
+    c.keep('rejected');
+    expect(c.row().message).toMatch(/Codex rejected every command.*What helps/);
+    expect(Object.values(c.kept())).toEqual(['rejected']);
+    c.choose('elevated');
+    expect(c.row()).toMatchObject({ status: 'OK' });
+    expect(Object.values(c.kept())).toEqual(['works']);
   });
 });
 
