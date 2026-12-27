@@ -355,9 +355,14 @@ function setSetting() {
     if (e?.code !== 'ENOENT') die(`settings set: could not read ${file} (${e.message}). Nothing was changed.`);
   }
   let next;
+  let routeGone = false; // clientRoutes.adversarial, set by hand, came before the list and is taken out with this change
   try {
     next = SV().setJsonText(text, SV().pathOf(key), p.value);
-    if (key === 'adversarialReview.agents') next = require('./lib/routeTable.js').withoutAdvRoute(next);
+    if (key === 'adversarialReview.agents') {
+      const listed = next;
+      next = require('./lib/routeTable.js').withoutAdvRoute(listed);
+      routeGone = next !== listed;
+    }
     // learning.idleGuardDays is the one row for the idle guard line (0x L2). The old switch learning.idleGuardInfo false
     // still turns the line off, so a number above 0 turns that switch on with it; otherwise the number would do nothing.
     // A BOM in the file (Notepad, PowerShell) is kept by setJsonText; the parse skips it (audit 2.1).
@@ -380,6 +385,7 @@ function setSetting() {
   }
   if (via) logChanged(row, now, p.value, by, via);
   console.log(`${key} = ${SV().valueText(row, p.value)} (${configSavedLine(file)}).`);
+  if (routeGone) console.log(`clientRoutes.adversarial was taken out of the file: it said ${JSON.stringify(CONFIG.clientRoutes?.adversarial ?? null)}, and it came before this list.`);
   if (pushChanges) console.log(pushChanges);
   if (key === 'communication.mode') styleLines(p.value);
 }

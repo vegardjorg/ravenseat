@@ -1012,7 +1012,7 @@ function begin(d, ask) {
 // ---- The four places that start one (ADV-TRIGGERS-2) -----------------------------------------------------------------------
 
 /** The sources of a plan that can be its text, the first role first (no role: a plan), and the files that are text. */
-const PLAN_ROLES = ['plan', 'spec', 'decision'];
+const PLAN_ROLES = ['plan', 'spec', 'decision', 'investigation'];
 const TEXT_FILE = /\.(?:md|markdown|txt)$/i;
 /** The fields of a plan entry that are its text; another edit starts a review only when the document itself has changed. */
 const TEXT_FIELDS = ['title', 'summary', 'sources'];

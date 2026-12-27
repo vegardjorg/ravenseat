@@ -245,6 +245,19 @@ describe('acceptance 3: with auto a confirmed finding becomes an approved task w
     expect(w.list()).toMatch(/It names a protected path, so it needs your yes\. \(task ADV-F-1, proposed\)/);
   });
 
+  it('a proposal in a protected file says so too: with propose, and for a choice of the owner', () => {
+    for (const [mode, choice] of [['propose', 'none'], ['propose', 'design'], ['auto', 'design']]) {
+      const w = world(undefined, { mode });
+      w.guarded = ['src/a.ts'];
+      w.checked(verdict(1, 'confirmed', { choice }));
+      expect(w.tasks).toMatchObject([{ status: 'proposed', approved: false }]);
+      expect(w.list(), `${mode} ${choice}`).toMatch(/It names a protected path, so read it before you say yes\. \(task ADV-F-1, proposed\)/);
+    }
+    const plain = world();
+    plain.checked(verdict(1, 'confirmed'));
+    expect(plain.list()).not.toMatch(/protected path/);
+  });
+
   it.each([
     ['in what is wrong', { what: 'The script in `guard/list.json:12` is wrong' }],
     ['in the effect', { effect: 'Nobody reads (guard/list.json), so it is lost' }],
@@ -419,6 +432,20 @@ describe('a review of a task branch that is not merged', () => {
     w.merged = true;
     w.checked(verdict(1, 'confirmed', { place: 'src/new.ts:2' }));
     expect(w.tasks).toMatchObject([{ id: 'ADV-F-1', status: 'proposed', owned_files: ['src/new.ts'] }]);
+  });
+
+  it('a squash merge that git no longer finds counts when the queue has the task as merged and done; anything less does not', () => {
+    const made = (o: object | boolean) => {
+      const w = world({ claude: [found[0]] }, { task: 'T-1' });
+      const { hasTask } = w.deps;
+      w.deps.hasTask = (id: string) => (id === 'T-1' ? o : hasTask(id));
+      w.checked(verdict(1, 'confirmed', { place: 'src/new.ts:2' }));
+      return w.tasks.map((t: any) => t.id);
+    };
+    expect(made({ id: 'T-1', status: 'done', merge_commit: 'e0'.repeat(20) })).toEqual(['ADV-F-1']);
+    expect(made({ id: 'T-1', status: 'review', merge_commit: 'e0'.repeat(20) })).toEqual([]); // a partial merge: the rest is not on the base
+    expect(made({ id: 'T-1', status: 'done' })).toEqual([]);
+    expect(made(true)).toEqual([]); // archived: merged or cancelled is not known here
   });
 });
 

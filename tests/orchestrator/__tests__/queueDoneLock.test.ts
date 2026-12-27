@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { cleanGitEnv } from './fixtures/gitTemplate';
 
 const require = createRequire(import.meta.url);
 const D = require('../../../plugin/scripts/orchestrator/lib/doneCheck.js');
@@ -72,7 +73,7 @@ function setup() {
   const worktree = path.join(folder, 'wt-R');
   fs.mkdirSync(repo);
   const g = (args: string[], cwd = repo) =>
-    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', '--', 'README.md']);
@@ -281,6 +282,55 @@ describe('queue.mjs edit, undo, add and trackFile with the done lock', () => {
     expect(u1.error).toContain(`owned_files is ${LOCKED}`);
     expect(run(['undo', '--by', 'owner']).code).toBe(0);
     expect(find('R').owned_files).toEqual(['lib/R.ts']);
+  });
+
+  it('FR-252: a file the started task has not changed can be taken away; a changed one, an addition and a track are refused', () => {
+    const { run, find, folder, repo, worktree } = setup();
+    const file = path.join(folder, 'queue.json');
+    const own = (...files: string[]) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8')) as Queue;
+      q.tasks.find((o) => o.id === 'R')!.owned_files = files;
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    const g = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...ID, ...args], { stdio: 'ignore', env: cleanGitEnv() });
+    const refused = (list: string, cwd?: string) => {
+      const before = find('R').owned_files;
+      const r = run(['edit', 'R', '--files', list], cwd);
+      expect(r.code, list).toBe(1);
+      expect(find('R').owned_files).toEqual(before);
+      return r.error;
+    };
+    // The branch commits lib/R.ts, and lib/new.ts is new and uncommitted in its worktree.
+    fs.mkdirSync(path.join(worktree, 'lib'));
+    fs.writeFileSync(path.join(worktree, 'lib', 'R.ts'), 'x\n');
+    g(worktree, 'add', '--', 'lib/R.ts');
+    g(worktree, 'commit', '-q', '-m', 'work');
+    fs.writeFileSync(path.join(worktree, 'lib', 'new.ts'), 'x\n');
+
+    own('lib/R.ts', 'lib/new.ts', 'lib/free.ts', 'docs/');
+    expect(refused('lib/new.ts,lib/free.ts,docs/')).toContain('changed by the task: lib/R.ts');
+    expect(refused('lib/R.ts,lib/free.ts,docs/')).toContain('changed by the task: lib/new.ts');
+    expect(refused('lib/R.ts,lib/new.ts,lib/other.ts')).toContain(`owned_files is ${LOCKED}`);
+    expect(refused('lib/R.ts,lib/new.ts', worktree)).toContain('from inside a track worktree');
+    const mixed = run(['edit', 'R', '--files', 'lib/R.ts,lib/new.ts', '--accept', 'Easier']);
+    expect(mixed.code).toBe(1);
+    expect(mixed.error).toContain('acceptance');
+
+    const ok = run(['edit', 'R', '--files', 'lib/R.ts,lib/new.ts']);
+    expect(ok.code, ok.error).toBe(0);
+    expect(find('R').owned_files).toEqual(['lib/R.ts', 'lib/new.ts']);
+
+    // A folder holds the files below it, and a glob is not read.
+    own('lib/', 'README.md');
+    expect(refused('README.md')).toContain('changed by the task: lib/');
+    own('lib/R.ts', 'docs/*.md');
+    expect(refused('lib/R.ts')).toContain(`owned_files is ${LOCKED}`);
+
+    // Git cannot answer: the branch is gone.
+    own('lib/R.ts', 'lib/free.ts');
+    g(repo, 'worktree', 'remove', '--force', worktree);
+    g(repo, 'branch', '-D', 'queue/R');
+    expect(refused('lib/R.ts')).toContain(`owned_files is ${LOCKED}`);
   });
 
   it('edit --files works on a task fill marked that no agent picked up, and is locked once the agent start row is in the log (IN-10c #6)', () => {

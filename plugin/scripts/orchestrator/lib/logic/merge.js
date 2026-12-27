@@ -320,8 +320,8 @@ const parkedLines = (out) => String(out ?? '').split(/\r?\n/).filter((l) => /^ {
 
 /**
  * From the `fill` output: the FILLED line, one line per track and the agent list "Start these in the SAME turn:"; otherwise
- * "Nothing can start now" (without it the last line), the parkedLines, each once, and the helpers to start or, without
- * them, the last other line.
+ * "Nothing can start now" (without it the last line), the task a limit holds (lib/logic/explain.js limitWaitLine), the
+ * parkedLines, each once, and the helpers to start or, without them, the last other line.
  */
 function fillExcerpt(out) {
   const lines = String(out ?? '')
@@ -335,15 +335,15 @@ function fillExcerpt(out) {
       ...lines.slice(i + 1),
       `NOTE: the tracks above are only marked running. Start the agents now; ${FILL_NOTE}`,
     ];
-  const parked = parkedLines(out);
-  const rest = lines.filter((l) => !parked.includes(l));
+  const waits = [...lines.filter((l) => l.startsWith('HELD BY A LIMIT ')), ...parkedLines(out)];
+  const rest = lines.filter((l) => !waits.includes(l));
   const last = rest.at(-1) ?? 'no output';
   const first = rest.find((l) => l.startsWith('Nothing can start now')) ?? last;
   // FR-243: helpers to start (triage, plan review) come after that line. All of it, or a ready task waits for a helper
   // nobody was told to start.
   const helpers = rest.findIndex((l) => /^(?:TRIAGE|PLAN REVIEW) \d+ task/.test(l));
-  if (helpers >= 0) return [`fill: ${first}`, ...parked, ...rest.slice(helpers)];
-  return [`fill: ${first}`, ...parked, ...(last === first ? [] : [last])];
+  if (helpers >= 0) return [`fill: ${first}`, ...waits, ...rest.slice(helpers)];
+  return [`fill: ${first}`, ...waits,...(last === first ? [] : [last])];
 }
 
 /**

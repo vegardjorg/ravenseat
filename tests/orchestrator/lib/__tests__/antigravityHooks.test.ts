@@ -476,6 +476,26 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect((await ask(asksOff, 'conv-user', 'write_file', { Path: path.join(root, 'CLAUDE.md') })).decision).toBe('deny');
   });
 
+  it('a held push names the way that works: no word in the chat with approvals.ask on, the owner\'s "push" with it off', async () => {
+    const plain = ['git', 'push', 'origin', 'main'].join(' ');
+    const none = () => null;
+    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: () => 'the owner says when' };
+    const reasonWith = async (on: boolean, CommandLine: string) => {
+      // Another push.mode: an unread chat lets no push through there.
+      const k = { ...config(), approvals: { ask: on }, push: { mode: 'threshold', minTasks: 9 } };
+      const shellContext = { k, git: none, questions, dataFolder: () => path.join(root, 'data'), configFile: () => path.join(root, 'queue.config.json'), readEnvironment: none };
+      const answer = await ask(hostWith({ config: () => k }, { shellContext }), 'conv-user', 'run_command', { CommandLine });
+      expect(answer.decision).toBe('deny');
+      return answer.reason as string;
+    };
+    for (const line of [plain, `${plain} ; ls`]) {
+      const on = await reasonWith(true, line);
+      expect(on, line).toContain('approvals.ask is on, so no word in this chat opens it: the owner makes this push from their own terminal.');
+      expect(on, line).not.toContain('own "push" in this chat');
+      expect(await reasonWith(false, line), line).toContain('own "push" in this chat');
+    }
+  });
+
   it('away mode: a control file write of the main session is a deny that queues the ask', async () => {
     const folder = path.join(root, 'away-data');
     fs.mkdirSync(folder);

@@ -135,6 +135,21 @@ describe('what the board says about a client (factsOf, clientRows)', () => {
     expect(hooks()[0]).toBeNull();
     expect(rows()[0].setupLeft).toBe(true); // it may be there, so the undo is shown
   });
+
+  it('a Codex hook line from before the call operator guards nothing on Windows: not set up, and still there to undo', () => {
+    const home = dirWith('home-old');
+    const file = path.join(dirWith(path.join('home-old', '.codex')), 'hooks.json');
+    const own = '"C:\\n\\node.exe" "C:\\p\\clients\\codex\\bridge.cjs" --policy "C:\\p\\clients\\codex\\policyCodex.js"';
+    const row = (platform: string, ...commands: string[]) => {
+      fs.writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } }));
+      const [r] = CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home, platform });
+      return [r.hooks, r.setupLeft];
+    };
+    expect(row('win32', own)).toEqual([false, true]);
+    expect(row('win32', `& ${own}`, own)).toEqual([false, true]); // half replaced: that event has no guard
+    expect(row('win32', `& ${own}`)).toEqual([true, true]);
+    expect(row('linux', own)).toEqual([true, true]);
+  });
 });
 
 describe('the clients doctor asks about', () => {

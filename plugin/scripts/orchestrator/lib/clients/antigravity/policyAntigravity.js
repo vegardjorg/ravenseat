@@ -142,11 +142,14 @@ const PUSH_DENY = Object.freeze({
 });
 /** The way on for a held push of the user's own session. */
 const PUSH_CHAT = 'The owner\'s own "push" in this chat, or their yes to your one question that names this push, lets one plain "git push <remote> <name>" alone on its line through, for the base branch, a tag whose commit is on it, or a batch/ branch of the CI proof. Every other push, and one without their word, the owner makes from their own terminal.';
+/** The same with approvals.ask on: there no yes in a chat counts (lib/pushBatch.js chatSaysPush), so another "push" would change nothing. */
+const PUSH_ASK = 'approvals.ask is on, so no word in this chat opens it: the owner makes this push from their own terminal.';
 /** The line (onNote) for a push that goes on by the owner's word in a project with no gates (lib/controls.js), where Claude Code asks. */
 const NO_GATES = 'ravenseat: this push goes on. This project has no gates, so no gate has checked this code.';
 /** The same for a branch that is none of those: Claude Code asks in a dialog there (push.otherBranches), and here no dialog reaches a person. */
 const PUSH_BRANCH = 'No word in this chat opens it: the owner pushes this branch from their own terminal, or names it in push.allowBranches in queue.config.json, and then their "push" lets it through.';
 const PUSH_CHAT_DENY = Object.freeze({ ...PUSH_DENY, reason: `push-guard: this line pushes, or runs a git command the guard cannot read (an alias?), and it is not one plain push that can be checked against the owner's word. ${PUSH_CHAT}` });
+const PUSH_ASK_DENY = Object.freeze({ ...PUSH_CHAT_DENY, reason: PUSH_CHAT_DENY.reason.replace(PUSH_CHAT, () => PUSH_ASK) });
 const SETUP_DENY = Object.freeze({
   kind: 'deny',
   rule: 'setup-change',
@@ -610,19 +613,20 @@ function createHost({
     const HP = require('../../hostPush.cjs');
     const line = command.trim();
     const alone = PB.pushAlone(PB.pushReadingOf(line)?.push ?? line);
+    const cfg = shellContext.k ?? reads.config();
+    const asks = require('../../approvalAsk.js').setupOf(cfg).ask;
     // A text typed into a running program: which program reads it, and in which folder, is not known.
-    if (!alone || typedTexts(input.tool)) return PUSH_CHAT_DENY;
+    if (!alone || typedTexts(input.tool)) return asks ? PUSH_ASK_DENY : PUSH_CHAT_DENY;
     if (!runsIn.has(cwd)) return PASS; // judged in the folder it runs in, which is one of the others
     const key = `${cwd}\0${line}`;
     if (opened.has(key)) return opened.get(key);
-    const cfg = shellContext.k ?? reads.config();
     const git = shellContext.git ? (args) => shellContext.git(cwd, args) : require('../../queueGit.js').makeGit(cwd);
     const unread = !HP.chatRead(ownerChat, input.chat);
     const free = unread && !cfg.configError && PB.wordNeeded(cfg) && HP.wordCounts(cfg) && alone.remote === (cfg.remote || 'origin');
     // Only a push that lacks the owner's word is told how to get it; a secret or a private file in it is not theirs to wave on.
     const wayOn = (why, rule) => {
       if (rule === 'push-branch') return `${require('../../noDialog.js').heldStep(why)} ${PUSH_BRANCH}`; // without the dialog's "Say yes"
-      return !free && ['push-questions', 'push-tag'].includes(rule) ? `${why} ${PUSH_CHAT}` : why;
+      return !free && ['push-questions', 'push-tag'].includes(rule) ? `${why} ${asks ? PUSH_ASK : PUSH_CHAT}` : why;
     };
     const held = (why, rule = 'push-questions') => ({ kind: 'deny', rule, guard: 'push', reason: wayOn(why, rule) });
     let note = '';
@@ -647,7 +651,7 @@ function createHost({
     if (free || input.useYes) {
       const p = { ...payloadOf(input, { agentType: null }, { name: 'Bash', input: { command: line } }, cwd), transcript: input.transcript };
       // With approvals.ask on no yes in the chat counts (lib/pushBatch.js chatSaysPush), so the missing gates hold the push there.
-      const sayNoGates = require('../../approvalAsk.js').setupOf(cfg).ask ? {} : { noGates: () => (noGates = true) };
+      const sayNoGates = asks ? {} : { noGates: () => (noGates = true) };
       const r = decideShell(p, { ...shellContext, k: cfg, logSecretRead, ...sayNoGates, ...(free ? withoutWord() : {}) });
       // A lone tag whose commit is on the remote base: that question is about the word and nothing else.
       const onlyWord = free && r.decision === 'ask' && r.rule === 'push-tag';

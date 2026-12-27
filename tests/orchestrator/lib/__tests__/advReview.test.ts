@@ -1550,6 +1550,9 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
       expect(planAsks(w, edit('*'), [{ path: 'plans/p.md', role: 'history' }])).toEqual(bad);
       fs.writeFileSync(path.join(w.folder, 'plans', 'd.md'), 'the decision');
       expect(planAsks(w, edit('*'), [{ path: 'plans/d.md', role: 'decision' }, { path: 'plans/p.md' }])).toMatchObject([{ file: w.file }]);
+      // An investigation is a text too, after every other role.
+      expect(planAsks(w, edit('*'), [{ path: 'plans/d.md', role: 'investigation' }, { path: 'plans/p.md', role: 'decision' }])).toMatchObject([{ file: w.file }]);
+      expect(planAsks(w, edit('*'), [{ path: 'plans/p.md', role: 'investigation' }])).toMatchObject([{ file: w.file }]);
       const report = (file: string | null) => AR.deliveryAsk({ config: only('investigation'), task: { id: 'U-1', class: 'U' }, result: null, report: file, from: null, to: C(1) });
       for (const f of [null, path.join(w.folder, 'none.md')]) expect(report(f)).toEqual({ line: expect.stringMatching(/^XREVIEW report of U-1: .*nothing was sent/) });
     });

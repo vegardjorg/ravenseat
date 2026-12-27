@@ -589,6 +589,10 @@ describe('ravenseat route', () => {
     const set = await ravenseat(['settings', 'set', 'adversarialReview.agents', 'claude']);
     expect(set.code, set.err).toBe(0);
     expect(JSON.parse(fs.readFileSync(configFile(), 'utf8'))).toEqual({ mode: 'full', clientRoutes: { review: 'codex' }, adversarialReview: { agents: ['claude'] } });
+    expect(set.out).toMatch(/^clientRoutes\.adversarial was taken out of the file: .*codex/m);
+    const again = await ravenseat(['settings', 'set', 'adversarialReview.agents', 'claude,codex']);
+    expect(again.code, again.err).toBe(0);
+    expect(again.out).not.toContain('clientRoutes.adversarial');
   });
 });
 
