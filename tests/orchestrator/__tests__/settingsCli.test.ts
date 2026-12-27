@@ -557,6 +557,31 @@ describe('owner decision 2026-11-12: guidance quiet is no weakening', () => {
   });
 });
 
+// ROUTE-BOARD-1: who does what. The rules are in lib/__tests__/routeCommand.test.ts, the board's tab in boardPlugins.test.ts. No
+// other client is started: the choices are the leading client with a model, and one that is always refused.
+describe('ravenseat route', () => {
+  // e2e-ok: the command, its file and its exit code are the subject
+  it('acceptance 4: prints the rows, and one with a kind and a client changes one', async () => {
+    const saved = () => JSON.parse(fs.readFileSync(configFile(), 'utf8'));
+    const before = await ravenseat(['route']);
+    expect(before.code, before.err).toBe(0);
+    for (const title of ['Build', 'Investigate', 'Review', 'Security review', 'Plan check', 'Adversarial review', 'Check of findings']) expect(before.out).toContain(title);
+
+    const set = await ravenseat(['route', 'review', 'claude', 'haiku']);
+    expect(set.code, set.err).toBe(0);
+    expect(saved().clientRoutes).toEqual({ review: { client: 'claude', model: 'haiku' } });
+    expect((await ravenseat(['route'])).out).toContain('Review (review): Claude, model haiku.');
+
+    const refused = await ravenseat(['route', 'security', 'antigravity']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('Nothing was changed.');
+    expect(saved().clientRoutes).toEqual({ review: { client: 'claude', model: 'haiku' } });
+
+    expect((await ravenseat(['route', 'reset'])).code).toBe(0);
+    expect(saved()).toEqual({ mode: 'full' });
+  });
+});
+
 // ST-1: the fit check. Read only: it lists the rows whose value differs from the advice for this machine and project,
 // each with "Recommend: X, because Y" and the exact command, and writes no file.
 describe('ravenseat settings advise (read only)', () => {

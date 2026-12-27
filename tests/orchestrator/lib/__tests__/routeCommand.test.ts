@@ -1,7 +1,7 @@
 // =============================================================
 // routeCommand.test.ts (ROUTE-BOARD-1): the rows of `ravenseat route` and the Routing tab, what a change makes of
 // queue.config.json, and when a client cannot be chosen (lib/routeTable.js). No process is started.
-// The command in a real process: __tests__/routeFlow.test.ts. The tab: boardRouting.test.ts.
+// The command in a real process: __tests__/settingsCli.test.ts. The tab: boardPlugins.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 

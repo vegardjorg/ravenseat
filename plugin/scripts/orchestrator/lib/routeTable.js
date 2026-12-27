@@ -40,12 +40,14 @@ const both = (list) => list.join(' and ');
 
 const registry = () => require('./clients/index.js');
 
+// The adapters have no field for the models they take, so the lists they keep are named here.
+const MODELS = {
+  claude: () => require('./clients/claude/dispatch.js').AGENT_MODELS,
+  antigravity: () => require('./clients/antigravity/facts.js').MODELS.filter((m) => m !== 'inherit'),
+};
+
 /** The model names a client is known to take; empty: any name can be typed. */
-function modelsOf(client) {
-  if (client === 'claude') return [...require('./clients/claude/dispatch.js').AGENT_MODELS];
-  if (client === 'antigravity') return require('./clients/antigravity/facts.js').MODELS.filter((m) => m !== 'inherit');
-  return [];
-}
+const modelsOf = (client) => [...(MODELS[client]?.() ?? [])];
 
 // ---- Can a client be used now --------------------------------------------------------------------------------------------
 
@@ -151,7 +153,7 @@ function nowOf(k, { cfg, host, clients }) {
   }
   if (k.agents) {
     const { agents } = require('./advReview.js').settingsOf(cfg);
-    const standard = agents.length === 1 && agents[0] === 'claude';
+    const standard = agents.join(',') === require('./queueConfig.js').STANDARD.adversarialReview.agents.join(',');
     return agents.length ? { ...leader, clients: agents, set: standard ? null : { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;

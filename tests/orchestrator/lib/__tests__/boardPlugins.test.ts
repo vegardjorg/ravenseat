@@ -24,7 +24,8 @@ const LIB = '../../../../plugin/scripts/orchestrator/lib';
 const B = require(`${LIB}/queueBoard.js`) as { board: (queue: unknown) => any };
 const UH = require(`${LIB}/userHooks.js`) as { EVENTS: readonly string[] };
 const PE = require(`${LIB}/pluginEvents.js`) as { isWatch: (e: string) => boolean };
-const QC = require(`${LIB}/queueConfig.js`) as { FEATURES: Record<string, boolean> };
+const QC = require(`${LIB}/queueConfig.js`) as { FEATURES: Record<string, boolean>; STANDARD: object; merge: (a: object, b: object) => any };
+const RT = require(`${LIB}/routeTable.js`) as any;
 
 const COMMIT = 'a'.repeat(40);
 const LINK = 'https://github.com/example/ping';
@@ -154,6 +155,175 @@ beforeEach(() => {
   onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
 });
 afterAll(() => resetBoardWindow());
+
+// The Routing tab (queue-board/board/routing.js, ROUTE-BOARD-1). It is here because it needs the whole page, and a new jsdom file
+// would be one more E2E file (the e2eFiles baseline). The rows and the change behind the stand-in fetch are the real
+// lib/routeTable.js on a config text kept here, so "the same setting" is tested and not only named. The rules: routeCommand.test.ts;
+// the server: boardRouting.test.ts; the command in a real process: __tests__/settingsCli.test.ts.
+describe('the Routing tab', () => {
+  const host = 'claude';
+  const NONE = '{\n  "baseBranch": "main"\n}\n';
+  let file: string; // queue.config.json, as text
+  let looks: any;
+  let refuse: string | null;
+  let posts: any[];
+  let asks: string[];
+  let routingNow: any;
+  const it$ = (id: string) => document.getElementById(id) as any;
+  const row = (kind: string) => main().querySelector(`tr[data-kind="${kind}"]`) as HTMLElement;
+  const config = () => QC.merge(QC.STANDARD, JSON.parse(file));
+  /** What `ravenseat route` does with these words. */
+  const route = ([kind, client, model]: string[]): Reply => {
+    const r = kind === 'reset' ? { text: RT.resetText(file) } : RT.changeText(file, { kind, client, model }, { cfg: config(), host, refusals: RT.refusalsOf(looks, { host }) });
+    if (r.error) return { status: 409, body: { ok: false, message: r.error } };
+    file = r.text;
+    version += 1;
+    return { body: { ok: true, message: '' } };
+  };
+  const reply = (url: string, body: any): Reply => {
+    asks.push(url);
+    if (url.startsWith('/api/state')) return { body: { version: `v${version}`, data: { ...state().data, routing: routingNow(config(), { host }) } } };
+    if (url === '/api/routing') return { body: { ok: true, refusals: RT.refusalsOf(looks, { host }), models: Object.fromEntries(Object.entries<any>(looks).map(([k, v]) => [k, v.models])) } };
+    if (url.startsWith('/api/action') || url === '/api/setting') posts.push(body);
+    if (url !== '/api/action') return { body: { ok: true } };
+    if (refuse) return { status: 409, body: { ok: false, message: refuse } };
+    return route(body.type === 'route-reset' ? ['reset'] : [body.kind, body.client, body.model]);
+  };
+  const wait = async () => {
+    for (let i = 0; i < 4; i++) await settle();
+  };
+  async function open(hash = '#view=routing') {
+    resetBoardWindow();
+    posts = [];
+    asks = [];
+    version += 1;
+    history.replaceState(null, '', `/${hash}`);
+    mountBoard({
+      before: () => {
+        (window as any).fetch = async (url: string, init?: { body?: string }) => {
+          const { status = 200, body } = reply(url, init?.body ? JSON.parse(init.body) : null);
+          return { ok: status < 400, status, json: async () => body };
+        };
+      },
+    });
+    await wait();
+  }
+  async function choose(id: string, value: string) {
+    const c = it$(id);
+    c.focus();
+    c.value = value;
+    c.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait();
+  }
+  const options = (id: string) => [...it$(id).options].map((o: any) => [o.textContent, o.disabled]);
+
+  beforeEach(async () => {
+    // @ts-expect-error: a plain .mjs module without types
+    ({ routingNow } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/routing.mjs'));
+    file = NONE;
+    looks = { claude: { why: null, models: ['opus', 'sonnet'] }, codex: { why: null, models: [] }, antigravity: { why: 'it is not installed', models: [] } };
+    refuse = null;
+  });
+
+  it('acceptance 1: shows one row per kind of work with the client and model that does it now', async () => {
+    file = JSON.stringify({ clientRoutes: { 'reviewer-security': { client: 'codex', model: 'gpt-5' } } });
+    await open('');
+    it$('show-routing').click();
+    await wait();
+    expect(it$('show-routing').getAttribute('aria-selected')).toBe('true');
+    expect([...main().querySelectorAll<HTMLElement>('tbody tr')].map((r) => r.dataset.kind)).toEqual(['build', 'investigate', 'review', 'security', 'plan', 'adversarial', 'findings']);
+    expect(text(it$('routing-client-review').selectedOptions[0])).toBe('Same as the leader (Claude)');
+    expect(text(row('security').lastElementChild)).toBe('OpenAI');
+    expect(it$('routing-client-security').value).toBe('codex');
+    expect(it$('routing-model-security').value).toBe('gpt-5');
+    expect(text(main())).toContain('Claude to Anthropic, Codex to OpenAI, Antigravity to Google');
+  });
+
+  it('acceptance 2: a change on the tab saves what the chat command saves, and a change in the chat shows on the tab', async () => {
+    await open();
+    await choose('routing-client-security', 'codex');
+    expect(posts).toEqual([{ type: 'route-set', kind: 'security', client: 'codex' }]);
+    const byTab = JSON.parse(file);
+    expect(byTab).toEqual({ baseBranch: 'main', clientRoutes: { 'reviewer-security': 'codex' } });
+    expect(text(row('security').lastElementChild)).toBe('OpenAI');
+    expect(document.activeElement?.id).toBe('routing-client-security');
+    // The same from the chat: the same file, and the tab shows it on its next poll.
+    file = NONE;
+    route(['security', 'codex']);
+    expect(JSON.parse(file)).toEqual(byTab);
+    route(['review', 'codex', 'gpt-5']);
+    await newState();
+    await wait();
+    expect(it$('routing-client-review').value).toBe('codex');
+    expect(it$('routing-model-review').value).toBe('gpt-5');
+  });
+
+  it('acceptance 3: a client that is not installed or signed in is shown with the reason and cannot be chosen', async () => {
+    looks.codex.why = 'it is not signed in';
+    file = JSON.stringify({ clientRoutes: { review: 'codex' } });
+    await open();
+    expect(options('routing-client-security')).toContainEqual(['Codex: it is not signed in', true]);
+    expect(options('routing-client-security').find(([name]) => String(name).startsWith('Antigravity'))?.[1]).toBe(true);
+    // The one that stands there stays, and the row says who does it meanwhile.
+    expect(it$('routing-client-review').value).toBe('codex');
+    expect(text(row('review'))).toContain('Codex cannot do this now: it is not signed in. Claude does it until then.');
+  });
+
+  it('a save that fails keeps the old value and says why', async () => {
+    refuse = 'could not write queue.config.json (EACCES)';
+    await open();
+    await choose('routing-client-review', 'codex');
+    expect(it$('routing-client-review').value).toBe('standard');
+    expect(text(row('review').querySelector('[role="alert"]'))).toBe('Not saved: could not write queue.config.json (EACCES)');
+    expect(file).toBe(NONE);
+  });
+
+  it('build takes a model only; two agents can do the adversarial review; one button sets everything back', async () => {
+    await open();
+    expect(it$('routing-client-build')).toBeNull();
+    expect(it$('routing-reset').disabled).toBe(true);
+    await choose('routing-model-build', 'opus');
+    await choose('routing-client-adversarial', 'claude,codex');
+    expect(JSON.parse(file)).toMatchObject({ models: { byClass: { K: 'opus', D: 'opus', 'D+': 'opus' } }, adversarialReview: { agents: ['claude', 'codex'] } });
+    expect(text(row('adversarial').lastElementChild)).toBe('Anthropic and OpenAI');
+    await choose('routing-model-build', '');
+    expect(posts.at(-1)).toEqual({ type: 'route-set', kind: 'build', client: 'standard' });
+    it$('routing-reset').click();
+    await wait();
+    expect(JSON.parse(file)).toEqual({ baseBranch: 'main' });
+  });
+
+  it('the start of the adversarial review is set with the settings there are', async () => {
+    await open();
+    expect(it$('routing-adv-every').disabled).toBe(true); // off: the number does nothing
+    it$('routing-adv-on').click();
+    await wait();
+    expect(posts).toEqual([{ key: 'adversarialReview.enabled', value: 'on' }]);
+  });
+
+  it('a poll without a change leaves the control with the focus, and every control has a name', async () => {
+    await open();
+    const c = it$('routing-client-review');
+    c.focus();
+    await newState();
+    expect(document.activeElement).toBe(c);
+    for (const x of main().querySelectorAll('select, input')) expect(x.getAttribute('aria-label') ?? text(main().querySelector(`label[for="${x.id}"]`)), x.id).toBeTruthy();
+  });
+
+  it('demo mode shows the rows, changes nothing and asks no client', async () => {
+    demo = true;
+    await open();
+    expect(row('review')).not.toBeNull();
+    expect([...main().querySelectorAll('select, input, #routing-reset')].every((x: any) => x.disabled)).toBe(true);
+    expect(asks).not.toContain('/api/routing');
+  });
+
+  it('the approve card says which client gets the code before the owner approves', async () => {
+    tasks = [{ ...task, status: 'proposed', client_routes: { review: 'codex' } }];
+    await open('#view=flat&task=EX-1');
+    expect(text(it$('panel').querySelector('[data-routes]'))).toBe('EX-1 client_routes: review runs on codex.');
+  });
+});
 
 describe('the panels of plugins', () => {
   const row = (over: object = {}) => ({ id: 'ping/merges', plugin: 'ping', pluginTitle: 'Ping a room', name: 'merges', title: 'Merges today', data: { kind: 'number', value: '12' }, ageSec: 0, error: null, running: false, ...over });

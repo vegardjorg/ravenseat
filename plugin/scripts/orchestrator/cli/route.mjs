@@ -9,7 +9,7 @@
 // command. A client that is not installed or not signed in is refused with the reason. Like `settings set`, a change is
 // refused from inside a track worktree, and the push guard denies the command to queue agents (lib/pushGuard.js).
 //
-// Used by: queue.mjs. Tested in: __tests__/routeFlow.test.ts; the rules in lib/__tests__/routeCommand.test.ts.
+// Used by: queue.mjs. Tested in: __tests__/settingsCli.test.ts; the rules in lib/__tests__/routeCommand.test.ts.
 // =============================================================
 import fs from 'node:fs';
 import { a, CLI, die, KK, require } from './context.mjs';
