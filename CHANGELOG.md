@@ -82,6 +82,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Choose which client builds and investigates by default, on the Routing tab or with `ravenseat route build codex`; a client named on the task still comes first.
 - The board says in one line how many tasks are being built, wait for tests, can merge, need you or can start, and a focus shows what was planned, done, left, added and removed since it was set.
 - Push-check lists the merged tasks by feature with what is still open there, the task panel links a partly delivered task and its rest, and the pulse says once when staged files will stop a merge.
+- Keep the agents out of files you work in yourself: `ravenseat pick --area "src/auth/**" --until tomorrow` makes ready tasks there wait until the time is over or you release it, and push-check now names your own commits in plain words.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

@@ -146,6 +146,9 @@ function project(push: object, { red = false, extra = {} as Record<string, unkno
     QUEUE_CONFIG: configFile,
     QUEUE_GIT: r.dir,
     QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
+    // The local git user is the one who makes the commits here (ID), whatever this machine's git config says.
+    GIT_AUTHOR_NAME: 'queue-test',
+    GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
   };
   const markHealth = () => {
     const tip = r.g(['rev-parse', 'main']);
@@ -500,14 +503,20 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(secret?.permissionDecisionReason).not.toContain('full gate');
     // PL-FINDING-480: an own commit holds only until a merge on top of it passed its gate, with push-check's words.
     const own = project({ mode: 'per-merge' });
-    own.commit('own.txt', 'fix by hand', '');
+    const byHand = own.commit('own.txt', 'fix by hand', '');
     const merged = own.queueMerge('A-1');
     const held = (await own.hook('git push origin main'))?.permissionDecisionReason;
     expect(held).toContain('1 commit not from the queue');
-    expect((await own.pushCheck()).out).toContain('BLOCKED (1 commit not from the queue');
+    const waits = await own.pushCheck();
+    expect(waits.out).toContain('BLOCKED (1 commit not from the queue');
+    // FLOW-OWNWORK-1: the developer's commit by name, with the verdict and the exit code as before.
+    expect(waits.code).toBe(2);
+    expect(waits.out).toContain(`Your commit waits before it is pushed: ${byHand.slice(0, 8)} fix by hand`);
     fs.writeFileSync(path.join(own.data, 'base-health.json'), JSON.stringify({ current: { tip: merged, status: 'green' }, history: [] }));
     expect(await own.hook('git push origin main')).toBeNull();
-    expect((await own.pushCheck()).out).toContain('Verdict: READY');
+    const goes = await own.pushCheck();
+    expect(goes.out).toContain('Verdict: READY');
+    expect(goes.out).toContain(`Your commit goes along with this push: ${byHand.slice(0, 8)} fix by hand`);
   }, 240_000);
   it('denies a queue agent a command that could forge gate evidence; the orchestrator and plain gate runs are free', async () => {
     const p = project({ minTasks: 1 });
@@ -1070,17 +1079,39 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.out).toContain('Push only when the owner has said "push".');
     const q = project({ mode: 'owner', minTasks: 1 });
     q.queueMerge('A-1');
-    q.commit('x.txt', 'docs: from another session', '');
+    const own = q.commit('x.txt', 'docs: from another session', '');
     c = (await q.pushCheck());
     expect(c.code).toBe(0);
-    expect(c.out).toContain('1 commit(s) outside the queue go along with the next push');
+    expect(c.out).toContain(`Your commit goes along with the next push: ${own.slice(0, 8)} docs: from another session`);
+    expect(c.out).not.toMatch(/external commit/i);
     expect(c.out).not.toContain('BLOCKED');
     const t = project({ minTasks: 1, mode: 'threshold' });
     t.queueMerge('A-1');
-    t.commit('x.txt', 'docs: from another session', '');
+    const held = t.commit('x.txt', 'docs: from another session', '');
     c = (await t.pushCheck());
     expect(c.code).toBe(2);
+    expect(c.out).toContain('Your commit is in this push and waits for your answer:');
+    expect(c.out).toContain(`  ${held.slice(0, 8)}  `);
     expect(c.out).toContain('Verdict: BLOCKED (1 external commit(s): ask the owner first).');
+    t.commit('y.txt', 'docs: one more by hand', '');
+    c = (await t.pushCheck());
+    expect(c.code).toBe(2);
+    expect(c.out).toContain('Your 2 commits are in this push and wait for your answer, oldest first:');
+    // A colleague's commit is named by its author, with the verdict and the exit code as for the developer's own.
+    const byKari = (r: typeof t) => r.g(['commit', '-q', '--allow-empty', '--author', 'Kari <kari@example.invalid>', '-m', 'docs: by Kari']);
+    byKari(t);
+    c = (await t.pushCheck());
+    expect(c.code).toBe(2);
+    expect(c.out).toContain('3 commits not from the queue are in this push and wait for your answer, oldest first:');
+    expect(c.out).toMatch(/docs: one more by hand \(yours\)\n[\s\S]*docs: by Kari \(by Kari\)\n/);
+    expect(c.out).toContain('Verdict: BLOCKED (3 external commit(s): ask the owner first).');
+    q.g(['reset', '-q', '--hard', 'HEAD~1']);
+    byKari(q);
+    c = (await q.pushCheck());
+    expect(c.code).toBe(0);
+    expect(c.out).toContain('0 from the orchestrator, 1 not from the queue.');
+    expect(c.out).toMatch(/Commit by Kari, not from the queue, goes along with the next push: [0-9a-f]{8} docs: by Kari/);
+    expect(c.out).not.toContain('Your commit');
   }, 240_000);
 });
 

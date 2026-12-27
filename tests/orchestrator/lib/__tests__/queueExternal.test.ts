@@ -516,7 +516,7 @@ describe('against a temporary git repo', () => {
     expect(p).toMatchObject({ total: 2, queue: 1, orchestrator: 1, externalOnes: [] });
     const cli = run('push-check.mjs', [], { QUEUE_GIT: r.dir });
     expect(cli.code).toBe(0);
-    expect(cli.out).toContain('0 outside the queue.');
+    expect(cli.out).toContain('0 of your own.');
   }, 60_000);
 
   it('external commit AFTER the queue ones: a safe cutPoint (git push origin <sha>:main)', () => {
@@ -680,6 +680,50 @@ describe('against a temporary git repo', () => {
     expect(run('queue.mjs', ['orchestrator'], env).out).toContain('ACTIVE ORCHESTRATOR: "test-session"');
     run('queue.mjs', ['orchestrator', 'stop'], env);
     expect(run('queue.mjs', ['orchestrator'], env).out).toContain('NO ACTIVE ORCHESTRATOR');
+  }, 120_000);
+
+  // FLOW-OWNWORK-1: the one smoke test of the command; every rule is a unit test in ownArea.test.ts.
+  it('pick --area holds the ready task in it until release, and names the running one that goes on', () => {
+    const r = makeRepo();
+    r.commit('src/auth/login.js', 'feat: login');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-folder-'));
+    repos.push(folder);
+    const file = path.join(folder, 'queue.json');
+    const task = (id: string, owned: string, more = {}) => ({ ...o(id, { owned_files: [owned] }), value: 5, content_min: 30, migr_tens: 0, ...more });
+    fs.writeFileSync(file, JSON.stringify({
+      created: LONG_SINCE, limits: {}, next_migr: 2840, resolved: [],
+      tasks: [task('IN', 'src/auth/login.js'), task('OUT', 'src/pay.js'), task('RUN', 'src/auth/token.js', { status: 'running', started: new Date().toISOString() })],
+    }));
+    const queue = (...args: string[]) => run('queue.mjs', args, { QUEUE_FOLDER: folder, QUEUE_GIT: r.dir });
+
+    const add = queue('pick', '--area', 'src/auth/**', '--until', 'tomorrow');
+    expect(add.out).toContain('You work in src/auth/** until ');
+    expect(add.code).toBe(0);
+    expect(add.out).toContain('1 ready task waits for it: IN. 1 is not affected.');
+    expect(add.out).toContain('RUN (running) already has files there and goes on: src/auth/token.js');
+    expect(queue('start', 'IN').out).toContain('you work in src/auth/** until ');
+    const next = queue('next').out;
+    expect(next).toMatch(/^OUT\s/m);
+    expect(next).not.toMatch(/^IN\s/m);
+
+    const bad = queue('pick', '--area', 'src/auth/**', '--until', 'someday');
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('--until "someday" is not a time the queue can read');
+
+    const rows = () => JSON.parse(fs.readFileSync(file, 'utf8')).tasks.filter((x: { area?: unknown }) => x.area);
+    const [row] = rows();
+    expect(queue('show', '--full').out).toContain('an area kept with pick --area: ravenseat release <id>');
+    // fill takes an area whose time is over off the list; the one that lasts stays.
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks.push({ ...row, id: 'external-old-area', external_name: 'old', area: { ...row.area, paths: ['docs/'], until: LONG_SINCE } });
+    fs.writeFileSync(file, JSON.stringify(q));
+    queue('fill', '--max', '0', '--scratchpad', folder);
+    expect(rows().map((x: Task) => [x.id, x.status])).toEqual([[row.id, 'external'], ['external-old-area', 'done']]);
+
+    const free = queue('release', row.id);
+    expect(free.out).toContain('src/auth/** is free for the agents again');
+    expect(free.code).toBe(0);
+    expect(queue('next').out).toMatch(/^IN\s/m);
   }, 120_000);
 });
 

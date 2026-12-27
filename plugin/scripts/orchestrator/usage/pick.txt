@@ -1,2 +1,7 @@
 node scripts/orchestrator/queue.mjs pick <id> --by "<who>" [--force]   (a person/session does the task: own branch and, if any,
                                                                migration block; does not count against maxConcurrent/maxDPlus)
+node scripts/orchestrator/queue.mjs pick --area "<paths>" [--until <time>] [--by "<who>"]   (files you work in yourself: a ready task
+                                                               that would change one waits, with the reason "you work in ... until ...";
+                                                               started work goes on. Quote the paths: "src/auth/**". --until: today,
+                                                               tomorrow, "tomorrow 12:00", 15:00, a date or an ISO time; without it, the
+                                                               end of today. Ends by itself then, or with release)

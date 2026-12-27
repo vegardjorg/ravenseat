@@ -267,6 +267,12 @@ function fileClaimText(f, g, owner) {
   return `file ${x} is owned by ${owner}`;
 }
 
+/**
+ * Is the row an area a developer keeps (`pick --area`, lib/ownArea.js)? The one check for it: only a record outside the
+ * queue is one, so an `area` field on a task never takes the task's own locks away.
+ */
+const isArea = (o) => isExternalRow(o) && !!o.area;
+
 /** The SOFT LOCK note text for a file another task also owns. */
 function softLockText(file, id) {
   return `SOFT LOCK: ${file} is also owned by ${id}; merge one at a time, the second may need a hand merge`;
@@ -277,7 +283,8 @@ function softLockText(file, id) {
  * candidate (the first overlapping claim). Empty in mode hard (there an overlap is a conflict).
  */
 function softLockParts(candidate, active, c = cfg()) {
-  if (locksMode(c) === 'hard' || !candidate.owned_files?.length) return [];
+  // An area holds or does not (conflictPart): it never merges anything, so there is no merge order to note.
+  if (isArea(active) || locksMode(c) === 'hard' || !candidate.owned_files?.length) return [];
   const held = claimOf(active);
   const out = [];
   for (const f of candidate.owned_files) {
@@ -327,11 +334,15 @@ function softConflictFiles(paths, c = cfg()) {
  * one task could own a file while another listed the same path in shared_patch, and both ran at once. With
  * ownership.sharedPatchCollides (the default) a shared_patch path that overlaps the other task's owned_files is a file
  * conflict, both ways. A shared_patch entry that is a function name matches no owned path, so it changes nothing.
- * @param {{ sharedPatchCollides?: boolean, sameRound?: boolean }} [opts] sharedPatchCollides overrides the config value;
- *   sameRound: both tasks start in one round (readsPart)
+ * An area a developer keeps (isArea) has its own rule on the same files: lib/ownArea.js
+ * areaPart. It holds only a task that has not started, and ends at its time.
+ * @param {{ sharedPatchCollides?: boolean, sameRound?: boolean, now?: number }} [opts] sharedPatchCollides overrides the
+ *   config value; sameRound: both tasks start in one round (readsPart); now: the time an area's end is compared with
  * @returns {{ type: 'file'|'db'|'patch'|'hotspot'|'reads', name: string, with: string, text: string } | null}
  */
 function conflictPart(candidate, active, opts = {}) {
+  if (isArea(active))
+    return require('../ownArea.js').areaPart(candidate, active, { now: opts.now, sharedPatch: sharedPatchCollides(opts) });
   // A record outside the queue (external add) is named after the session or person, so the blocker says who is working.
   // The text is built only when there actually is a conflict (conflictPart is called for every pair).
   const ownerText = () =>
@@ -715,6 +726,7 @@ function liveAttempt(o, now = Date.now()) {
  */
 function claimOf(o, now = Date.now()) {
   const full = o?.owned_files ?? [];
+  if (isArea(o) && require('../ownArea.js').areaOver(o, now)) return []; // an area ends by itself at its time
   // AUTO-UNBLOCK-1 round 3: a gone mark kept because another task holds some of its files (lib/autoUnblock.js keptMark,
   // the agent is alive again): every owned file but those, so its other files are never handed away. Round 4: checked
   // first, as such a task is live (liveAttempt), never idle.
@@ -1460,6 +1472,7 @@ function lockUpCount(id, tasks) {
 
 module.exports = {
   norm,
+  isArea,
   readsMode,
   readsPart,
   readsOverlaps,

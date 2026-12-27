@@ -322,8 +322,9 @@ export function cmdShow() {
   // Work registered outside the queue (external add) separately; it owns files, but is not work in the queue.
   const registered = registeredBase.filter((o) => keep(externalRow(o)));
   if (registered.length) {
+    const areas = registered.some(require('./lib/logic/conflicts.js').isArea) ? '; an area kept with pick --area: ravenseat release <id>' : '';
     console.log(
-      `\nOUTSIDE QUEUE (${registered.length}, registered with external add; owns the files until ravenseat external done "<name>"):`,
+      `\nOUTSIDE QUEUE (${registered.length}, registered with external add; owns the files until ravenseat external done "<name>"${areas}):`,
     );
     for (const o of registered) {
       const age = o.added_at ? L.ageText(Date.now() - Date.parse(o.added_at)) : '?';
