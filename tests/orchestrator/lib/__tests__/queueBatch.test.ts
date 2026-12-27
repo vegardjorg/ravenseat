@@ -715,7 +715,7 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
       // Never mixed: the automatic packing makes a package of each kind.
       separate: ['delivery', 'model', 'fixes'],
       // A task that has one is left out of a pack: it is held, blocked, or has run before (a branch, spent fix rounds).
-      leftOut: ['hold', 'parked', 'blocks', 'started', 'branch', 'resumed', 'fix_rounds', 'cloud', 'external', 'external_name', 'picked_at', 'picked_by', 'pack_undone', 'folded_into'],
+      leftOut: ['hold', 'parked', 'blocks', 'started', 'branch', 'resumed', 'fix_rounds', 'cloud', 'external', 'external_name', 'picked_at', 'picked_by', 'pack_undone', 'folded_into', 'client_routes'],
       // Read from the parts by the intake triage (lib/queueTriage.js needsTriage), never copied: an approval or a verdict of one part is none for the pack.
       triage: ['triage', 'approved', 'edited_at'],
       // Records of a run, texts for people, or grants a pack must ask for again.
@@ -756,6 +756,11 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
     const cut = L.batchPack({ projects: REGISTER, tasks: long } as Queue, ['VA-1', 'VA-2'], { newId: 'VA-S1', mission: 'x.md' });
     expect(String((cut.new as unknown as Record<string, unknown>).risk_first).length).toBeLessThanOrEqual(300);
     expect(L.batchMissionText(cut.new!, long, new Map())).toContain('y'.repeat(200));
+  });
+
+  it('ROUTE-HELPERS-1: a task that names the clients of its own reviews is not packed: the pack would send another task there, or lose the choice', () => {
+    expect(packTwo({ client_routes: { review: 'codex' } }, {}).error).toContain('VA-1 names the clients of its own reviews');
+    expect(packTwo({ client_routes: {} }, {}).pack).toBeTruthy();
   });
 
   it('a report part is never packed with a code part, and a fix or another model gets its own package', () => {

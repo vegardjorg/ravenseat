@@ -814,6 +814,10 @@ describe('the program of an agent outside the session', () => {
     expect(find(['.', 'npm', ''])).toBeNull();
     const plain = file(bare, 'codex');
     expect(find([bare], 'linux')).toEqual({ command: plain, pre: [] });
+    // A full path is what an adapter found outside PATH (SELF-AGY-1): taken when the file is there, never looked up by name.
+    const full = (f: string) => AR.findProgram(f, { env: { PATH: exe }, platform: 'win32' });
+    expect(full(program)).toEqual({ command: program, pre: [] });
+    expect(full(path.join(bare, 'codex.exe'))).toBeNull();
   });
 });
 
@@ -911,8 +915,7 @@ describe('acceptance 5: an agent that is not chosen, or Antigravity before it is
     expect(fs.readdirSync(path.join(w.folder, 'adv-review', 'AR-1')).join()).not.toMatch(/antigravity/);
     await w.run('AR-1', 'codex', row());
     expect(w.pulse().items[0]).toMatch(/Missing: antigravity \(.*not tried in a real session/);
-    const adapter = CLIENTS.clientFor('antigravity');
-    expect(adapter.reviewReady().ok).toBe(adapter.readiness.installed && adapter.readiness.windowsSandboxVerified);
+    expect(CLIENTS.clientFor('antigravity').reviewReady().ok).toBe(false);
   });
 
   it('only Antigravity: nothing is packed or sent, and it is said once', () => {

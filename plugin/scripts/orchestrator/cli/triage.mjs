@@ -151,7 +151,8 @@ export function writeTriageSteps(queue, steps, { scratch, head }) {
     });
     fs.writeFileSync(prompt, text);
     // Which parts the step asks for: lib/reviewerStart.js names the command that records them when the helper has ended.
-    agents.push({ ...agent, triage: s.triage !== false, plan: s.plan === true });
+    // `routes`: the task's own choice of client for its triage (lib/clientRoutes.js).
+    agents.push({ ...agent, triage: s.triage !== false, plan: s.plan === true, ...(o.client_routes ? { routes: o.client_routes } : {}) });
     lines.push(`  ${o.id}: ${s.reason}. Prompt ${prompt}`);
   }
   const plans = steps.filter((s) => s.plan).length;

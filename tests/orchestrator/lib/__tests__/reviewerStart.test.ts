@@ -105,8 +105,8 @@ async function play(started: any, scripts: Script | Script[], limitMs = 60_000, 
 }
 
 /** The merge gate over the files in the review folder, read as cli/tracks.mjs reviewReportsFor reads them. */
-async function gate(folder: string, chosen: string[]) {
-  const clients = (await tracks()).fileReportClients(plainHost);
+async function gate(folder: string, chosen: string[], registry: object = plainHost) {
+  const clients = (await tracks()).fileReportClients(registry);
   const files = fs.readdirSync(folder).map((name) => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8'), time: new Date().toISOString() }));
   const reports = RI.fileReportsOf(files, chosen, L, { clients });
   const task = { id: 'T1', review_reviewers: chosen, review_at: '2026-01-01T00:00:00.000Z', review_sha: SHA };
@@ -649,6 +649,301 @@ describe('with a Claude Code host nothing changes', () => {
     process.env.RAVENSEAT_HOST = 'codex';
     const { reviewerBlock } = await record();
     expect(() => reviewerBlock('T1', review().prompts, new Set())).toThrow(/cannot host/);
+  });
+});
+
+describe('ROUTE-HELPERS-1: a review or triage can run on another client than the host', () => {
+  type Row = { finished: true; success: boolean; text?: string; failure?: string };
+  const good = (text = 'FINDINGS H=0 M=0 L=0'): Row => ({ finished: true, success: true, text });
+  const failed = (failure: string): Row => ({ finished: true, success: false, failure });
+  /** A client whose settings, note and environment names are its own, so a mix of two shows. */
+  const fake = (id: string) => ({
+    id,
+    helper: {
+      program: id, script: 'x', proves: [], envPass: [`FAKE_${id}`], note: `The note of ${id}.`,
+      settings: (x: any) => ({ model: x.model ?? `${id}-model`, effort: 'high', [`only_${id}`]: true }),
+      command: (p: any) => ({ args: [id, p.model, ...Object.keys(p).filter((k) => k.startsWith('only_'))], input: p.input }),
+      readEvent: (raw: any) => ({ log: {}, work: true, ...raw }),
+    },
+  });
+  const codex = fake('codex');
+  const other = fake('claude');
+  const codexSeen = { adapters: [CL.clientFor('claude'), codex], clientFor: (x: unknown) => (x === 'codex' ? codex : CL.clientFor(x)) };
+  /** Claude Code leads and starts its own agents; Codex leads and starts none. */
+  const claudeLeads = { ...CL, ...codexSeen };
+  const codexLeads = { ...plainHost, currentHost: () => 'codex', host: () => codex, adapters: [other, codex], clientFor: (x: unknown) => (x === 'codex' ? codex : other) };
+
+  async function receive(clients: any, { types, setting, routes, installed = () => true }: { types?: string[]; setting?: object; routes?: object; installed?: (p: string) => boolean }) {
+    const r = review(types);
+    const s = starter();
+    const deps = { ...s.deps, clients, findProgram: (p: string) => (installed(p) ? PROGRAM : null) };
+    const lines = (await record()).reviewerBlock('T1', r.prompts, new Set(), deps, { routes, cfg: { clientRoutes: setting } }) as string[];
+    return { ...r, started: s.started, lines };
+  }
+  /** The detached half: each client answers with its own row. */
+  async function run(x: any, clients: any, rows: Record<string, Row | Row[]>) {
+    const calls: { args: string[]; input: string; env: Record<string, string> }[] = [];
+    const next = (id: string) => (Array.isArray(rows[id]) ? (rows[id] as Row[]).shift() : rows[id]);
+    const transport = (t: any) => ({
+      start: async ({ input }: any) => (calls.push({ args: t.args, input, env: t.env }), t.onEvent(next(t.args[0]))),
+      stop: () => {},
+      finish: async () => ({ code: 0 }),
+    });
+    return { state: await RS.runHelper(x.file, { clients, transport, program: PROGRAM }), calls };
+  }
+  const wait = (folder: string, clients: any) =>
+    RS.helperItems(RS.helperRuns({ tasks: [{ id: 'T1', status: 'review', review_package: folder }] }, { isAlive: () => true, clients }), { cli: 'ravenseat' }).map((x: any) => x.line) as string[];
+  const hostLine = (r: { prompts: any[] }, i = 0) => CL.sameTurnLines([], [{ role: r.prompts[i].type, prompt: r.prompts[i].file, message: RI.reviewerMessage(r.prompts[i].file, BINDING) }])[1] as string;
+  const lift = (lines: string[]) =>
+    (require(`${LIB}/autonomy.js`) as any).liftReceiveLines([...lines, 'Merge (after an approved review, from Bash): ravenseat merge T1  (by hand: x)'].join('\n'), 'T1'); // eslint-disable-line @typescript-eslint/no-require-imports
+
+  it('acceptance 1: with Claude Code leading, one reviewer type runs on Codex, and its answer counts in receive and merge', async () => {
+    const r = await receive(claudeLeads, { setting: { 'reviewer-security': 'codex' } });
+    const report = path.join(r.folder, 'review-reviewer-security-codex.md');
+    expect(r.started.map((s) => [s.run.client, s.run.role])).toEqual([['codex', 'reviewer-security']]);
+    expect(r.lines).toEqual([
+      expect.stringMatching(/^REVIEWERS STARTED by Ravenseat \(codex, read only\)\. /),
+      `  reviewer-security: its report comes in ${report}`,
+      expect.stringMatching(/^A reviewer without its report file has NOT reviewed: /),
+      'Start these in the SAME turn:',
+      hostLine(r),
+    ]);
+    // An automatic receive shows the whole block, not only the agents the host starts.
+    expect(lift(r.lines).reviewers).toEqual(r.lines);
+    await run(r.started[0], claudeLeads, { codex: good('FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.js:3 | No check; add one.') });
+    const g = await gate(r.folder, ['reviewer', 'reviewer-security'], claudeLeads);
+    expect(g.reports).toMatchObject([{ type: 'reviewer-security', client: 'codex', bound: { sha: SHA, round: 1 } }]);
+    expect(g.result).toMatchObject({ missing: ['reviewer'], high: [{ type: 'reviewer-security', H: 1 }] });
+    expect(await g.stop({})).toMatch(/^the review gate is not met/);
+  });
+
+  it('acceptance 2: with Codex leading, one reviewer type runs on Claude Code as a command, and its answer counts', async () => {
+    const r = await receive(codexLeads, { setting: { reviewer: { client: 'claude', model: 'opus' } } });
+    expect(r.started.map((s) => [s.run.client, s.run.role, s.run.model])).toEqual([['claude', 'reviewer', 'opus'], ['codex', 'reviewer-security', 'codex-model']]);
+    expect(r.lines[0]).toMatch(/^REVIEWERS STARTED by Ravenseat \(claude, codex, read only\)\. /);
+    expect(RS.startedBlock(r.lines)).toEqual(r.lines);
+    expect(lift(r.lines)).toMatchObject({ reviewers: r.lines, started: true });
+    for (const x of r.started) await run(x, codexLeads, { claude: good(), codex: good() });
+    const g = await gate(r.folder, ['reviewer', 'reviewer-security'], codexLeads);
+    expect(g.reports.map((x: any) => x.client).sort()).toEqual(['claude', 'codex']);
+    expect(g.result).toMatchObject({ missing: [], high: [] });
+  });
+
+  it('acceptance 3: one task names another client for its reviews than the setting does, also the host itself', async () => {
+    const away = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'claude' }, routes: { review: { client: 'codex', model: 'm-9' } } });
+    expect(away.started.map((s) => [s.run.client, s.run.model])).toEqual([['codex', 'm-9']]);
+    const home = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' }, routes: { reviewer: 'claude' } });
+    expect(home.started).toEqual([]);
+    expect(home.lines).toEqual(['Start these in the SAME turn:', hostLine(home)]);
+  });
+
+  it('acceptance 4: with nothing set, every host starts its helpers as before', async () => {
+    for (const setting of [undefined, {}]) {
+      const own = await receive(claudeLeads, { setting });
+      expect(own.started).toEqual([]);
+      expect(own.lines).toEqual(['Start these in the SAME turn:', hostLine(own, 0), hostLine(own, 1)]);
+      const plain = await receive(codexLeads, { setting });
+      expect(plain.started.map((s) => s.run.client)).toEqual(['codex', 'codex']);
+      expect(plain.started[0].run).not.toHaveProperty('fallback');
+      expect(plain.lines[0]).toContain('(codex, read only)');
+      // Out of quota, the host's own run is not done, and nobody else gets the code.
+      const { state, calls } = await run(plain.started[0], codexLeads, { codex: failed('quota'), claude: good() });
+      expect(state.outcome).toBe('quota');
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  const MISSING = 'codex is not installed (no codex to start on PATH), so it runs on claude instead';
+  it('acceptance 5: a client that is not installed gives one plain line, and the review runs on the host', async () => {
+    const own = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' }, installed: () => false });
+    expect(own.lines).toEqual([`ROUTE reviewer: ${MISSING}.`, 'Start these in the SAME turn:', hostLine(own)]);
+    expect(own.started).toEqual([]);
+    expect(lift(own.lines).reviewers).toEqual(own.lines);
+    const plain = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' }, installed: (p) => p === 'codex' });
+    expect(plain.started.map((s) => s.run.client)).toEqual(['codex']);
+    expect(plain.lines[1]).toBe(`  reviewer: its report comes in ${path.join(plain.folder, 'review-reviewer-codex.md')} (claude is not installed (no claude to start on PATH), so it runs on codex instead)`);
+    expect(RS.startedBlock(plain.lines)).toEqual(plain.lines);
+  });
+
+  it('a client whose process does not come up, or that has no reviewer, is the host\'s too', async () => {
+    const r = review(['reviewer']);
+    const go = (clients: any, says: () => boolean) =>
+      RS.reviewerLines([{ role: 'reviewer', prompt: r.prompts[0].file }], { id: 'T1', root: r.folder, cfg: { clientRoutes: { review: 'codex' } } }, { ...starter(says).deps, clients }) as string[];
+    expect(go(claudeLeads, () => false)[0]).toBe('ROUTE reviewer: the run on codex did not start, so it runs on claude instead.');
+    const bare = { ...claudeLeads, clientFor: (x: unknown) => (x === 'codex' ? { id: 'codex' } : CL.clientFor(x)) };
+    expect(go(bare, () => true)[0]).toBe('ROUTE reviewer: codex has no reviewer that Ravenseat can start, so it runs on claude instead.');
+  });
+
+  it('a client nobody knows gets nothing: one line, and the host reviews', async () => {
+    const own = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codexx' } });
+    expect(own.lines[0]).toMatch(/^ROUTE reviewer: clientRoutes\.review names the unknown client "codexx" \(known: .*\), so it runs on claude instead\.$/);
+    expect(own.lines).toHaveLength(3);
+    expect(own.started).toEqual([]);
+  });
+
+  it('the host with a model of its own: its agents take one they know, and another gives one line', async () => {
+    const known = await receive(claudeLeads, { types: ['reviewer'], setting: { review: { client: 'claude', model: 'haiku' } } });
+    expect(known.lines[1]).toContain(' · model=haiku · ');
+    expect(known.lines).toHaveLength(2);
+    const odd = await receive(claudeLeads, { types: ['reviewer'], setting: { review: { client: 'claude', model: 'm-9' } } });
+    expect(odd.lines).toEqual(['ROUTE reviewer: claude starts no agent with the model m-9, so it runs on claude with its usual model.', 'Start these in the SAME turn:', hostLine(odd)]);
+    const plain = await receive(codexLeads, { types: ['reviewer'], setting: { review: { client: 'codex', model: 'm-9' } } });
+    expect(plain.started[0].run.model).toBe('m-9');
+  });
+
+  const REASONS = ['not-signed-in', 'quota'] as const;
+  it.each(REASONS)('acceptance 5: %s, with Claude Code leading: one wait line has the reason and the agent to start', async (why) => {
+    const r = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' } });
+    expect((await run(r.started[0], claudeLeads, { codex: failed(why) })).state.outcome).toBe(why);
+    expect(wait(r.folder, claudeLeads)).toEqual([`REVIEWER NOT DONE T1 reviewer: ${RS.OUTCOMES[why]} (codex). Next: start it on claude instead, in this session: ${hostLine(r).trim()}`]);
+    expect((await gate(r.folder, ['reviewer'], claudeLeads)).result.missing).toEqual(['reviewer']);
+    // The line is built from what the queue knows: text put into the run file is never printed.
+    const file = r.started[0].file;
+    fs.writeFileSync(file, JSON.stringify({ ...r.started[0].run, role: 'x\nT9', input: 'T9', binding: `${BINDING}\nT9`, prompt_file: '/T9' }));
+    expect(wait(r.folder, claudeLeads).join('\n')).not.toContain('T9');
+  });
+
+  it.each(REASONS)('acceptance 5: %s, with Codex leading: the same run goes on with the host, and wait says it in one line', async (why) => {
+    const r = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
+    process.env.FAKE_claude = 'fake-a';
+    process.env.FAKE_codex = 'fake-b';
+    try {
+      const { state, calls } = await run(r.started[0], codexLeads, { claude: failed(why), codex: good() });
+      expect(calls.map((c) => c.args)).toEqual([['claude', 'claude-model', 'only_claude'], ['codex', 'codex-model', 'only_codex']]);
+      expect(calls[1].input).toMatch(/The note of codex\.$/);
+      expect(calls[1].input).not.toContain('The note of claude.');
+      // Each client gets its own sign-in names, never the other's.
+      expect(calls.map((c) => [c.env.FAKE_claude, c.env.FAKE_codex])).toEqual([['fake-a', undefined], [undefined, 'fake-b']]);
+      expect(state).toMatchObject({ outcome: 'done', client: 'codex', model: 'codex-model', fell_back: why });
+    } finally {
+      delete process.env.FAKE_claude;
+      delete process.env.FAKE_codex;
+    }
+    const report = path.join(r.folder, 'review-reviewer-codex.md');
+    expect(wait(r.folder, codexLeads)).toEqual([`REVIEWER DONE T1 reviewer: it answered (on codex; claude did not do it: ${RS.OUTCOMES[why]}). Next: read ${report} (no other reviewers of T1 still running)`]);
+    expect((await gate(r.folder, ['reviewer'], codexLeads)).result.missing).toEqual([]);
+  });
+
+  // The rows of a run of the real adapter that failed. The words are from the program (see clients/claude/index.js), not
+  // from a recorded run.
+  const SAID: [string, object, string][] = [
+    ['not signed in', { result: 'Not logged in \u00b7 Please run /login' }, 'not-signed-in'],
+    ['a sign-in that ended', { result: 'Login expired \u00b7 Please run /login' }, 'not-signed-in'],
+    ['a sign-in that could not be renewed', { result: 'Failed to authenticate: OAuth session expired and could not be refreshed' }, 'not-signed-in'],
+    ['a wrong key', { result: 'Invalid API key \u00b7 Fix external API key' }, 'not-signed-in'],
+    ['the status only', { result: 'API Error', api_error_status: 401 }, 'not-signed-in'],
+    ['the limit', { result: "You've hit your limit \u00b7 resets 3pm" }, 'quota'],
+    ['the session limit', { result: "You've hit your session limit" }, 'quota'],
+    ['the spend limit', { result: "You've hit your monthly spend limit \u00b7 /usage-credits to raise it" }, 'quota'],
+    ['no credit', { result: 'Credit balance is too low' }, 'quota'],
+    ['no credits, in errors', { result: undefined, subtype: 'error_during_execution', errors: ["You're out of usage credits. /model to switch models."] }, 'quota'],
+  ];
+  /** Codex leads, and the client the review is sent to is the real Claude Code adapter. */
+  const realClaude = { ...codexLeads, adapters: [CL.clientFor('claude'), codex], clientFor: (x: unknown) => (x === 'codex' ? codex : CL.clientFor('claude')) };
+  async function realRun(row: object, code = 1) {
+    const r = await receive(realClaude, { types: ['reviewer'], setting: { review: 'claude' } });
+    const calls: string[] = [];
+    const transport = (t: any) => {
+      const host = t.args[0] === 'codex';
+      return {
+        start: async () => {
+          calls.push(host ? 'codex' : 'claude');
+          for (const e of host ? [good()] : [init(agentRef('reviewer')), { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } }, { ...OK, is_error: true, ...row }]) t.onEvent(e);
+        },
+        stop: () => {},
+        finish: async () => ({ code: host ? 0 : code }),
+      };
+    };
+    return { state: await RS.runHelper(r.started[0].file, { clients: realClaude, transport, program: PROGRAM }), calls };
+  }
+
+  it.each(SAID)('acceptance 5: Claude Code that says %s hands the review to the leading client, through its real adapter', async (_name, row, why) => {
+    const { state, calls } = await realRun(row);
+    expect(state).toMatchObject({ outcome: 'done', client: 'codex', fell_back: why });
+    expect(calls).toEqual(['claude', 'codex']);
+  });
+
+  it.each([
+    ['a busy API', { result: 'API Error: Server is temporarily limiting requests (not your usage limit)', api_error_status: 429 }],
+    ['a full context', { result: 'Context limit reached \u00b7 /compact to continue' }],
+    ['a budget', { result: undefined, subtype: 'error_max_budget_usd', errors: ['Budget limit reached ($5)'] }],
+  ])('%s is neither, so it stays with its client', async (_name, row) => {
+    const { state, calls } = await realRun(row);
+    expect([state.outcome, calls]).toEqual(['crashed', ['claude']]);
+  });
+
+  it('a good answer that only writes about sign-in and limits is a good answer', async () => {
+    const { state, calls } = await realRun({ is_error: false, result: "The text says Not logged in and You've hit your limit.\nFINDINGS H=0 M=0 L=0" }, 0);
+    expect([state.outcome, state.client, calls]).toEqual(['done', 'claude', ['claude']]);
+  });
+
+  it('a run on another client is a started reviewer for the pulse, live or ended, though it has no time log row', async () => {
+    const { pulseWake } = require(`${LIB}/pulseWake.js`) as any; // eslint-disable-line @typescript-eslint/no-require-imports
+    const CO = require(`${LIB}/cutOff.js`) as any; // eslint-disable-line @typescript-eslint/no-require-imports
+    const r = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' } });
+    const now = Date.now();
+    const at = new Date(now - 30 * 60_000).toISOString();
+    const task = (folder: string) => ({ id: 'T1', status: 'review', review_package: folder, review_reviewers: ['reviewer'], review_at: at, review_sha: SHA });
+    const pulse = (folder: string) => pulseWake({ now, reviews: [{ id: 'T1', at, started: RS.reviewStarted(task(folder)) }] }).fresh.map((x: any) => x.line.split(':')[0]);
+    const missing = (folder: string) => CO.cutOffItems({ tasks: [task(folder)] }, { mergeOf: () => null, reportsOf: () => [], rows: () => [], tipOf: () => SHA, exists: () => true, now });
+    const state = (more: object) => fs.writeFileSync(r.started[0].run.state_file, JSON.stringify({ run: r.started[0].run.run, pid: process.pid, started_at: new Date().toISOString(), ...more }));
+    state({ outcome: 'running' });
+    expect(pulse(r.folder)).toEqual([]);
+    expect(missing(r.folder)).toEqual([]);
+    state({ outcome: 'crashed' });
+    expect(pulse(r.folder)).toEqual([]);
+    expect(missing(r.folder)).toHaveLength(1);
+    const none = review(['reviewer']).folder; // no run was started here
+    expect(pulse(none)).toEqual(['REVIEWERS T1']);
+    expect(missing(none)).toHaveLength(1);
+  });
+
+  it('when the host cannot either it ends there, and a run that fails for another reason stays with its client', async () => {
+    const both = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
+    const { state, calls } = await run(both.started[0], codexLeads, { claude: failed('quota'), codex: failed('not-signed-in') });
+    expect([state.outcome, calls.length]).toEqual(['not-signed-in', 2]);
+    expect(wait(both.folder, codexLeads)[0]).toContain('ravenseat receive T1 starts them all again');
+    const one = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
+    const r = await run(one.started[0], codexLeads, { claude: good(' '), codex: good() });
+    expect([r.state.outcome, r.calls.length]).toEqual(['no-report', 1]);
+  });
+
+  it.each([
+    ['nothing in its first answer can be read: the host reviews', 'No findings.', 'done', 3, ['review-reviewer-codex.md']],
+    ['its first answer has a finding: that one stays the report', 'FINDINGS H=1 M=0 L=0', 'quota', 2, ['review-reviewer-claude.md']],
+  ])('quota that ends between the two answers of a client, and %s', async (_name, first, outcome, calls, reports) => {
+    const r = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
+    const x = await run(r.started[0], codexLeads, { claude: [good(first), failed('quota')], codex: good() });
+    expect([x.state.outcome, x.calls.length]).toEqual([outcome, calls]);
+    expect(fs.readdirSync(r.folder).filter((n) => n.startsWith('review-'))).toEqual(reports);
+  });
+
+  it('a run that is replaced while the first client fails is not handed over', async () => {
+    const r = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
+    fs.rmSync(r.started[0].run.state_file);
+    const calls: string[] = [];
+    const transport = (t: any) => ({
+      start: async () => (calls.push(t.args[0]), fs.writeFileSync(r.started[0].file, JSON.stringify({ run: 'a newer one' })), t.onEvent(failed('quota'))),
+      stop: () => {},
+      finish: async () => ({ code: 0 }),
+    });
+    await RS.runHelper(r.started[0].file, { clients: codexLeads, transport, program: PROGRAM });
+    expect(calls).toEqual(['claude']);
+  });
+
+  it('triage: the setting and the task route it, and a client without quota gives the host\'s own start line with the same request', async () => {
+    const { writeTriageSteps } = (await import('../../../../plugin/scripts/orchestrator/cli/triage.mjs')) as any;
+    const { folder } = review([]);
+    const task = { id: 'TK-1', title: 'A task', status: 'waiting', mission: 'Change it.', added_at: '2026-12-24T10:00:00.000Z', triage_asked: '2026-12-24T10:00:00.000Z', client_routes: { triage: 'codex' } };
+    const { agents } = writeTriageSteps({ tasks: [task] }, [{ id: 'TK-1', reason: 'new', zones: [] }], { scratch: folder, head: SHA });
+    const s = starter();
+    const go = (list: object[], cfg: object) => RS.triageLines(list, { root: folder, cfg }, { ...s.deps, clients: claudeLeads }) as string[] | null;
+    expect(go([{ ...agents[0], routes: undefined }], {})).toBeNull();
+    expect(go([{ ...agents[0], routes: undefined }], { clientRoutes: { triage: 'codex' } })![0]).toContain('(codex, read only)');
+    expect(go(agents, { clientRoutes: { triage: 'claude' } })![0]).toContain('(codex, read only)');
+    await run(s.started.at(-1), claudeLeads, { codex: failed('quota') });
+    const items = RS.helperItems(RS.helperRuns({ tasks: [task] }, { scratch: folder, clients: claudeLeads }), { cli: 'ravenseat', scratch: folder });
+    expect(items.map((x: any) => x.line)).toEqual([`TRIAGE NOT DONE TK-1: ${RS.OUTCOMES.quota} (codex). Next: start it on claude instead, in this session: ${CL.sameTurnLines([], agents)[1].trim()}`]);
   });
 });
 

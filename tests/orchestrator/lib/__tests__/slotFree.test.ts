@@ -137,6 +137,22 @@ describe('fix round 3: live rounds and running reviewers keep the slot; red gate
     expect(RH.reviewWaitReason(late, opt)).toBe('ready, waits for merge');
   });
 
+  it('PARALLEL-FREE-1: a continue round that has delivered frees the slot at once, also within spinMin of the resume', () => {
+    const round = (mode?: string) => ({ round: 1, reason: 'fix', ...(mode ? { mode } : {}), time: iso(now - 3 * MIN) });
+    const o = task('D', { status: 'review', review_at: old, report_seen: now - 60 * MIN, resumed: [round('continue')] });
+    // Only the report from before the resume: the agent works, the slot stays.
+    expect(RH.reviewWaitReason(o, opt)).toBe(null);
+    for (const field of ['report_seen', 'report_received'])
+      expect(RH.reviewWaitReason({ ...o, [field]: now - MIN }, opt), field).toBe('ready, waits for merge');
+    // A round with no mode and no attempt of its own is a continue round too.
+    expect(RH.reviewWaitReason({ ...o, resumed: [round()], report_seen: now - MIN }, opt)).toBe('ready, waits for merge');
+    // An open attempt counts first, and a new-mode round keeps the older rule.
+    expect(RH.reviewWaitReason({ ...o, report_seen: now - MIN, attempts: [{ id: 'a1', state: 'running', started: old }] }, opt)).toBe(null);
+    expect(RH.reviewWaitReason({ ...o, resumed: [round('new')], report_seen: now - MIN }, opt)).toBe(null);
+    const use = GU.spaceUse(queueOf([{ ...o, report_seen: now - MIN }], { maxConcurrent: 1, spinMin: 15 }), { busy: new Set<string>() });
+    expect(use.available).toBe(1);
+  });
+
   it('H1: a merge-conflict block with a running attempt (the fix round) keeps the slot', () => {
     const o = task('M', {
       status: 'review',

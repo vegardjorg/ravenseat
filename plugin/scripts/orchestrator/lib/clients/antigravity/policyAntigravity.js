@@ -13,7 +13,7 @@
 // worktree), then a row in the time log (HN-8b), which a run could write itself. Any other conversation in a folder under
 // .claude/worktrees is a helper (owner decision 22.12), launched or not, never the main session; so is one in a worktree
 // elsewhere on a queue branch or detached (isHelperTree), and so is a conversation with a rootConversationId that is not its
-// own (a subagent). The guards see a helper as a track, the type they always guard. What is left is the user's own session,
+// own (a subagent), and one whose environment says that Ravenseat started it (typeOf). The guards see a helper as a track, the type they always guard. What is left is the user's own session,
 // the orchestrator (AGY-HOST-1), which gets the answers Claude's main session gets.
 // Outside a queue project every call passes, as Claude's hooks do nothing there. The project is found from the payload's
 // cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json. Under
@@ -30,9 +30,15 @@
 //   changesSetup   a `ravenseat setup` that installs, undoes or replaces the hooks and rules (approval/hostOwner.js setupChanges):
 //                  protected files. Only a call that is written out; setup.mjs itself asks the programs above it
 //   FILE_RULES     the control files, the owner's records, the board key and secret files, as for an agent
-// Gone with that decision: the list of known readers for a state file, the refusal of a word built when the line runs (--by and
-// the owner values are found by Claude's own rule, and the CLI sees the real words), and the refusal of a line that could
-// record another client as the host.
+// Gone with that decision: the list of known readers for a state file.
+// Not refused in the user's own session (a builder, reviewer or subagent is refused the first, and every command that records a
+// host, by Claude's rules for queue agents):
+//   --by $W        an owner value that is only known when the line runs. A written-out one is found by Claude's own rule. The
+//                  command itself sees the real word and refuses it while it finds Antigravity above it or as the recorded host
+//                  (approval/hostOwner.js whyRefused)
+//   --host, RAVENSEAT_HOST   a line that says another client is the host
+// So when agy's own sandbox hides the programs above a command and Antigravity is not the recorded host (clients/index.js does
+// not let it be one yet), the user's own session could record an owner's answer itself. This guards against mistakes; it does not prove who answered.
 //
 // An ask is a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is not tried in
 // a real run. With `ownerChat` (the Codex host, ../codex/policyCodex.js) the owner's yes in the session's chat opens the step
@@ -40,7 +46,10 @@
 // all gives the yes back. The shipped Antigravity host has it off: its transcript is not known to show who wrote a line.
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // Accepted limits, for every session here: a push or a write that is built from variables, or in a line that hands its command
-// to another program or a script file, can pass, as it does in Claude Code.
+// to another program or a script file, can pass, as it does in Claude Code. Text typed into
+// a running program (manage_task send_input, send_command_input) is read as a shell line of its own; a send_command_input with
+// no text in it passes, and a line typed in pieces is not put together. Whether these hooks also apply in a builder's worktree
+// is not measured yet; the live round (SELF-LIVE-AGY) checks it.
 // PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any
 // error there is no line, since a refusal on that event ends the conversation.
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), and the soft write warnings
@@ -56,7 +65,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { createPolicy, shellDirs, localPath, localPaths } = require('./policy.js');
+const { createPolicy, shellDirs, typedTexts, localPath, localPaths } = require('./policy.js');
 const { ALLOWED_ROLES } = require('./hooks.js');
 const { WRITE_TOOLS, targets } = require('./toolPaths.js');
 const PR = require('../../projectRoot.js');
@@ -557,8 +566,14 @@ function createHost({
   ownerChat = false,
 } = {}) {
   const from = { readings, startedIn };
-  /** The agent type of a call in this project, or null for the user's own session: a subagent never is that one. */
-  const typeOf = ({ conversationId, rootConversationId }, dirs) => runOf(conversationId, dirs, reads, env) ?? (rootConversationId ? 'helper' : null);
+  /**
+   * The agent type of a call in this project, or null for the user's own session: a subagent never is that one, nor is a run
+   * Ravenseat started itself, which its environment marks (a reviewer works in the main checkout, as the user's session does).
+   * The root goes first: the Codex host marks its own started runs with one (../codex/policyCodex.js rawOf).
+   */
+  const typeOf = ({ conversationId, rootConversationId }, dirs) =>
+    runOf(conversationId, dirs, reads, env) ??
+    (rootConversationId ? 'helper' : require('../../ownerWait.js').isHelperRun(env) ? 'reviewer' : env.RAVENSEAT_TASK_ID ? 'helper' : null);
 
   /**
    * A push of the user's own session (SELF-REST-1). One plain push, where the chat is read, gets the push guard's answer for
@@ -727,9 +742,8 @@ function createHost({
       return answerOf(decideWrite({ ...p, agent: { ...p.agent, id: input.conversationId, type: AS_AGENT } }, asAgent), 'write');
     },
 
-    assessShell: async (input, context) => {
+    assessShell: async (input, context, written) => {
       const { decideShell } = await guards();
-      const written = input.tool.name === 'run_command' ? input.tool.input.CommandLine : input.tool.input.Input;
       // Bash's `>|` writes the file as `>` does, and the guards read it as a pipe; after an escape it is a pipe.
       const command = written.replace(/(?<![\\^`])>\|/g, '>');
       let worst = PASS;
@@ -776,8 +790,8 @@ function createHost({
       if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
       const input = localInput(raw, from);
       let answer = await policy.decide(input, context);
-      const { name, input: args } = input.tool;
-      const acts = WRITE_TOOLS.has(name) || name === 'run_command' || (name === 'manage_task' && args.Action === 'send_input');
+      const { name } = input.tool;
+      const acts = WRITE_TOOLS.has(name) || name === 'run_command' || Boolean(typedTexts(input.tool)?.length);
       if (acts && answer.kind !== 'deny' && elapsed() >= BUDGET_MS) answer = LATE;
       if (answer.kind === 'pass') return answer;
       if (ownerChat) require('../../approvalAsk.js').settleOwnerSpends('deny'); // the call does not run, so a yes it used is given back

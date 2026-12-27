@@ -39,7 +39,7 @@ const MAX_PART = 8000;
 const CARRY = Object.freeze([
   'domain', 'class', 'project', 'feature', 'value', 'content_min', 'migr_tens', 'priority_bonus', 'priority_reason',
   'priority_set_by', 'critical', 'deadline', 'roadmap', 'plan', 'labels', 'done_when', 'acceptance', 'focus', 'reads',
-  'owner_db', 'shared_patch', 'hotspot_patch', 'model', 'effort', 'client', 'max_fix_rounds',
+  'owner_db', 'shared_patch', 'hotspot_patch', 'model', 'effort', 'client', 'client_routes', 'max_fix_rounds',
 ]);
 
 /** Is merge.partialSplit on (default true; only an explicit false turns it off)? */

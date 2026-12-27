@@ -3,8 +3,8 @@
 // hooks.js, policy.js, bridge.cjs; AG-INT-1).
 //
 // The trust boundary as tests: an unknown conversationId fails closed and never gets the orchestrator role; a payload
-// whose conversationId is not the trusted run context's is refused; BypassSandbox=true and subagent tools are denied for
-// every role but the orchestrator; manage_task send_input goes through the shell rule; the real lib/writeGuard.js
+// whose conversationId is not the trusted run context's is refused; subagent tools are denied for every role but the
+// orchestrator; a command with BypassSandbox=true, manage_task send_input and send_command_input go through the shell rule; the real lib/writeGuard.js
 // denies gate-evidence forgery through write_file. The bridge's stdin read is bounded in size and time (the waitBounds
 // guard) and never prints the payload or the error text. Ported from the prototype's test/policy.test.cjs and the
 // bridge part of test/connection.test.cjs. The shipped policy host (policyAntigravity.js, AGW-POLICY-HOST-1) runs with
@@ -126,26 +126,22 @@ describe('antigravity policy binding', () => {
     expect(() => createPolicy({ lookupRun: () => null, assessWrite: pass, assessShell: pass })).toThrow(/assessOtherTool/);
   });
 
-  it('BypassSandbox=true and subagent tools are denied for a track; the orchestrator reaches assessShell', async () => {
-    let shellCalled = false;
+  it('BypassSandbox=true reaches assessShell for a track as for the orchestrator; subagent tools are denied for a track', async () => {
+    let shellCalls = 0;
     const mod = createPolicy({
       lookupRun: ({ conversationId }: { conversationId: string }) => (conversationId === 'conv-worker-1' ? trackContext : orchContext),
       assessWrite: pass,
       assessShell: () => {
-        shellCalled = true;
+        shellCalls += 1;
         return { kind: 'force_ask', reason: 'Owner approval' };
       },
       assessOtherTool: pass,
     });
     const bypass = preTool('conv-worker-1', 'run_command', { CommandLine: 'curl https://example.com', BypassSandbox: true });
-    const denied = await hooks.evaluate(bypass, { policy: mod.decide, runContext: trackContext });
-    expect(denied.decision).toBe('deny');
-    expect(denied.reason).toMatch(/BypassSandbox/);
-    expect(shellCalled).toBe(false);
-
-    const asked = await hooks.evaluate({ ...bypass, conversationId: 'conv-orch' }, { policy: mod.decide, runContext: orchContext });
-    expect(asked.decision).toBe('force_ask');
-    expect(shellCalled).toBe(true);
+    const owner = { decision: 'force_ask', reason: 'Owner approval' };
+    expect(await hooks.evaluate(bypass, { policy: mod.decide, runContext: trackContext })).toEqual(owner);
+    expect(await hooks.evaluate({ ...bypass, conversationId: 'conv-orch' }, { policy: mod.decide, runContext: orchContext })).toEqual(owner);
+    expect(shellCalls).toBe(2);
 
     const spawn = preTool('conv-worker-1', 'invoke_subagent', { TypeName: 'self', Role: 'Helper', Prompt: 'hi' });
     const spawnDenied = await hooks.evaluate(spawn, { policy: mod.decide, runContext: trackContext });
@@ -168,6 +164,27 @@ describe('antigravity policy binding', () => {
     const answer = await hooks.evaluate(raw, { policy: mod.decide, runContext: trackContext });
     expect(answer.decision).toBe('deny');
     expect(seen).toEqual(['git push --force\n']);
+  });
+
+  it('every text in a send_command_input goes through assessShell, the strictest answer wins, and one without text is not judged there', async () => {
+    const seen: string[] = [];
+    const mod = createPolicy({
+      lookupRun: () => trackContext,
+      assessWrite: pass,
+      assessShell(_input: object, _context: object, text: string) {
+        seen.push(text);
+        return text.includes('push') ? { kind: 'deny', reason: 'Typed push' } : { kind: 'pass' };
+      },
+      assessOtherTool: () => ({ kind: 'ask', reason: 'other tool' }),
+    });
+    const send = (args: object) => hooks.evaluate(preTool('conv-worker-1', 'send_command_input', args), { policy: mod.decide, runContext: trackContext });
+    expect(await send({ CommandId: 'c1', Input: 'git push --force\n' })).toEqual({ decision: 'deny', reason: 'Typed push' });
+    expect(await send({ Unknown: [{ Deep: 'git push' }] })).toMatchObject({ decision: 'deny' });
+    expect(seen).toEqual(['c1', 'git push --force\n', 'git push']);
+    expect(await send({ Input: 'yes\n' })).toEqual({});
+    seen.length = 0;
+    for (const args of [{}, { Terminate: true }, { Input: '' }, { Input: null, Keys: [13] }]) expect(await send(args), JSON.stringify(args)).toMatchObject({ reason: 'other tool' });
+    expect(seen).toEqual([]);
   });
 
   it('the strictest write answer wins over several paths, and a bad callback answer throws', async () => {
@@ -1072,6 +1089,27 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect(await ask(late, 'conv-track', 'read_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
     // The budget has to end before the bridge's own, or Antigravity kills the hook and lets the call through.
     expect(BUDGET_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
+  });
+
+  it('a command outside the sandbox and text typed into a running program: ordinary lines pass, a push, a state file and an owner answer do not (SELF-AGY-1)', async () => {
+    const forms: [string, (line: string) => object][] = [
+      ['run_command', (CommandLine) => ({ CommandLine, BypassSandbox: true })],
+      ['send_command_input', (Input) => ({ CommandId: 'c1', Input: `${Input}\n` })],
+      ['manage_task', (Input) => ({ Action: 'send_input', Input: `${Input}\n` })],
+    ];
+    const refused = [
+      ['git', 'push', '--force', 'origin', 'main'].join(' '),
+      'echo {} > data/queue.json',
+      'ravenseat resolve Q-1 --choice 1 --by owner',
+    ];
+    for (const [tool, args] of forms) {
+      for (const line of refused) expect((await ask(hostWith(), 'conv-track', tool, args(line))).decision, `${tool}: ${line}`).toBe('deny');
+      for (const line of ['git status', 'npm test', 'yes']) expect(await ask(hostWith(), 'conv-track', tool, args(line)), `${tool}: ${line}`).toEqual({});
+    }
+    // Nothing to read is no reason to refuse, also when the check is out of time.
+    const late = hostWith({}, { elapsed: () => BUDGET_MS });
+    for (const host of [hostWith(), late]) for (const args of [{}, { Terminate: true }]) expect(await ask(host, 'conv-track', 'send_command_input', args)).toEqual({});
+    expect((await ask(late, 'conv-track', 'send_command_input', { Input: 'yes\n' })).reason).toContain('ran out of time');
   });
 });
 

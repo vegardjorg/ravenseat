@@ -36,8 +36,12 @@ const modelOf = (o) => String(o?.model ?? '').trim().toLowerCase();
  * fix task passes a full review column and the intake triage, and a named model is meant for that task only.
  */
 const packKind = (o) => JSON.stringify([handsInReport(o), fixesOf(o).length > 0, modelOf(o)]);
-/** Why the task cannot be a part of any pack, or null: a pack would lift the hold, park or block, or lose its branch. */
+/**
+ * Why the task cannot be a part of any pack, or null: a pack would lift the hold, park or block, lose its branch, or
+ * send another part's code to the client this one names for its reviews (client_routes).
+ */
 function notPackable(o, now = Date.now()) {
+  if (Object.keys(o.client_routes ?? {}).length) return `${o.id} names the clients of its own reviews (client_routes); let it start by itself`;
   const hold = holdOf(o);
   if (hold) return `${o.id} is held (${hold.reason})`;
   if (parkedNow(o, now)) return `${o.id} is parked; ravenseat continue ${o.id} first`;

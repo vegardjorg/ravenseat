@@ -238,8 +238,9 @@ const msOf = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
 
 /**
  * Is a round of the task being worked on now (fix round 3, H1)? The last attempt is open (running, or a reservation
- * not past its bound), or the last `resumed` entry (a fix round or continuation, also one that continues the same
- * agent and so opens no attempt) is within spinMin. Then the task keeps its slot whatever block it has.
+ * not past its bound), or the last `resumed` entry (a fix round or continuation) is live: a continue round (the same
+ * agent, no attempt) until a report newer than the resume, at most ROUND_CEILING_MIN; any other within spinMin. Then the
+ * task keeps its slot whatever block it has.
  */
 function roundLive(o, { now, spinMin, ttlMin }) {
   const AT = require('./attempt.js');
@@ -256,13 +257,13 @@ function roundLive(o, { now, spinMin, ttlMin }) {
   if (!Number.isFinite(raw)) return false;
   const t = Math.min(raw, now);
   const min = Number(spinMin) > 0 ? Number(spinMin) : SPIN_FALLBACK_MIN;
-  if (now - t <= min * 60_000) return true;
+  // AUD-B6-2: a new-mode round opens an attempt, so past spinMin the reservation bound above frees an abandoned round's slot.
+  if (!continueRound(o)) return now - t <= min * 60_000;
   // Round 5 (challenger M1): a continue-mode round opens no attempt, so the agent may work past spinMin. The slot stays
-  // until a report newer than the resume arrives, at most ROUND_CEILING_MIN after the resume. AUD-B6-2: only a continue
-  // round; a new-mode round opens an attempt, so its reservation bound above frees an abandoned round's slot.
-  if (!continueRound(o)) return false;
+  // until a report newer than the resume arrives, at most ROUND_CEILING_MIN after the resume (or spinMin, when longer).
+  // PARALLEL-FREE-1: that report ends the round at once, also within spinMin: the agent has delivered and nothing runs.
   const report = Math.max(msOf(o.report_seen) || 0, msOf(o.report_received) || 0);
-  return report <= t && now - t <= ROUND_CEILING_MIN * 60_000;
+  return report <= t && now - t <= Math.max(min, ROUND_CEILING_MIN) * 60_000;
 }
 
 /** The time of the last `resumed` entry (a fix round or continuation) in ms, or NaN. */

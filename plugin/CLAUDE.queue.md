@@ -9,13 +9,13 @@
   board, or when a track never started or went silent; exit 0 both; `ravenseat show` says what to do; no token cost).
 - Owner first: answer the owner before the next queue step; a stopped queue stays stopped. Reply in text; the step goes
   in a new message (the hook misses text in the same message). No tables in chat; silent on routine
-  substeps (pulse `SILENT`: stop); one merge line a round; numbered questions with `Rec:` and `Reply:`.
+  substeps (pulse `SILENT`: stop, never write the word); one merge line a round; numbered questions with `Rec:` and `Reply:`.
 - `docs/queue/` holds the mission template; a plugin install keeps the other docs in the plugin.
 
 ## Orchestrator rules
 - **Parallel is the standard:** fill every free slot and start every agent `fill` prints. Never hold a ready task back
   on your own judgment; only the owner or a limit lowers the number. A slow PC means fewer or lighter tests, not fewer
-  tracks. `depends_on` only when a task needs the other's result or shares its files.
+  tracks. `depends_on` only when a task needs the other's result; a shared file is no reason.
 - **Owner questions never block:** ask in chat (a popup only with `ownerQuestions.popup` on). Show each in
   full once as `ravenseat decide` prints it (again after compaction, on new facts or when asked); later rounds end with
   `N waiting on you: <ids>` only when pulse or receive prints it (the set changed; `ownerQuestions.reminder`).

@@ -15,6 +15,11 @@
 // command for another orchestrator host (the arguments, and one output row as the event the runner reads). HOST-REV-1:
 // helper is the same for a reviewer or the triage helper, read only (lib/reviewerStart.js).
 //
+// ROUTE-HELPERS-1: a failed run says `not-signed-in` or `quota` (FAILURES below), so that another client can take the work
+// over. NOT MEASURED: no signed-out or used-up run was recorded. The texts and the name api_error_status were read in the
+// installed program (claude.exe 2.1.358, 2026-12-27); that they come in the `result` row, after the init row, and that a
+// refused sign-in has status 401 there, is assumed. A text that is not known stays a failed run without a reason, as before.
+//
 // Each part is loaded the first time it is used (W2c): the hooks that run on every tool call ask the registry for
 // hooks, and must not pay for dispatch.js and lib/logic/base.js, which they never call (lib/__tests__/hookWeight.test.ts).
 //
@@ -151,6 +156,20 @@ function folderArgs(p) {
 }
 
 /**
+ * What the words of a failed run mean, in the order they are tried (the header says where they are from). The limit comes
+ * first: its text can name /login as a way on. A plain 429 is not here: the API is busy, and that is not the plan's limit.
+ */
+const FAILURES = Object.freeze([
+  ['quota', /\byou['\u2019]ve hit your (?:[\w'\u2019 -]{1,40} )?limit\b|\b(?:usage|spend) limit reached\b|\bcredit balance (?:is )?too low\b|\bout of (?:extra usage|usage credits)\b/i],
+  ['not-signed-in', /\bnot (?:logged|signed) in\b|\brun \/login\b|\blogin expired\b|\bfailed to authenticate\b|\bauthentication failed\b|\binvalid api key\b|\boauth token (?:expired|revoked)\b/i],
+]);
+
+/** The reason of a failed `result` row as a word of lib/clientRunner.js FAILURES, or null. `said`: its own words. */
+function failureOf(raw, said) {
+  return FAILURES.find(([, re]) => re.test(said))?.[0] ?? (raw.api_error_status === 401 ? 'not-signed-in' : null);
+}
+
+/**
  * HOST-WORK-1: Claude Code started as a command, as a builder for an orchestrator that is not Claude Code
  * (lib/clientRunner.js). Flags from `claude --help`, 2.1.352, 2026-12-24.
  *
@@ -209,11 +228,13 @@ const builder = Object.freeze({
     const success = raw.subtype === 'success' && raw.is_error !== true;
     // Why it failed, in the client's words: `result`, or `errors` in a row that has no result text.
     const error = success ? '' : [raw.result, ...(Array.isArray(raw.errors) ? raw.errors : [])].filter((x) => typeof x === 'string').join('\n');
+    const failure = success ? null : failureOf(raw, error);
     return {
       log,
       finished: true,
       success,
       ...(error ? { error } : {}),
+      ...(failure ? { failure } : {}),
       session: typeof raw.session_id === 'string' ? raw.session_id : null,
       cost: Number.isFinite(raw.total_cost_usd) ? raw.total_cost_usd : null,
       usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : null,

@@ -3,7 +3,8 @@
 // workspace modes, the `agy` CLI flags, the plugin layout), each with source and date.
 //
 // Checked: CLI_FLAGS against `agy --help` of agy 1.6.1 on 2026-12-19 (AGW-2, AGW-3); every flag there is in the help.
-// TOOLS against the tools agy 1.6.1 declares (AGW-3 hand run, 2026-12-19).
+// TOOLS against the tools agy 1.6.1 declares (AGW-3 hand run, 2026-12-19) and the ones a run of 1.6.4 named (2026-12-27).
+// WAKE.finishedCommand: seen in runs of 1.6.4 (SELF-AGY-1, 2026-12-27).
 // TO BE CHECKED: HOOK_EVENTS, MODELS, WORKSPACE_MODES and PLUGIN_LAYOUT. `agy --help` does not list them, so
 // they still come from the docs only; check them against a running Antigravity (AGW-3, open questions A1-A5 in
 // plans/antigravity-orchestrator-build-plan-2026-12-07.md) before anything is registered or installed.
@@ -38,6 +39,7 @@ const SOURCE = Object.freeze({
   ]),
   checkedAgainstHelp: 'agy 1.6.1, 2026-12-19 (CLI_FLAGS only)',
   toolsCheckedAgainst: 'agy 1.6.1, 2026-12-19 (AGW-3 hand run: the tools the client declares)',
+  seenInRuns: 'agy 1.6.4, 2026-12-27 (recorded runs: the tool list, denied_actions, the cache tokens, the wake-up after a background command)',
 });
 
 /** The hook events Antigravity documents (no PreCompact, no SubagentStart: see the build plan, B3). */
@@ -51,25 +53,25 @@ const HOOK_EVENTS = Object.freeze(['SessionStart', 'PreToolUse', 'PostToolUse', 
 const HOOK_RULES = Object.freeze({ failOpen: true, defaultTimeoutSec: 30, subagentField: 'rootConversationId', compactionEvent: null });
 
 /**
- * What wakes an idle conversation (web docs, 2026-12-24): a timer from the schedule tool, and a message (a subagent that
- * finishes). For a finished background command no page says so (null). None of it is tried in a real run.
+ * What wakes an idle conversation: a timer from the schedule tool and a message (a subagent that finishes), both from the web
+ * docs (2026-12-24, not tried in a run), and a finished background command (seen 1 to 3 seconds after it ended, 2026-12-27).
  */
-const WAKE = Object.freeze({ timer: true, message: true, finishedCommand: null });
+const WAKE = Object.freeze({ timer: true, message: true, finishedCommand: true });
 
 /**
- * Antigravity's tool names, grouped by what the queue cares about: exactly the 17 tools agy 1.6.1 declares (AGW-3 hand
- * run, 2026-12-19). The older doc names (grep_search, find_by_name, list_dir, write_to_file, replace_file_content,
- * multi_replace_file_content, view_file, view_file_outline, view_code_item, update_focus) are gone: 1.6.1 has no search
- * or list tool, an agent searches with run_command. swarm starts subagents, so it is a subagent tool (delegation guard).
+ * Antigravity's tool names, grouped by what the queue cares about: the 17 tools agy 1.6.1 declares (AGW-3 hand run,
+ * 2026-12-19) and the file, search and wait tools the start event of a 1.6.4 run lists (2026-12-27). The two versions name
+ * their file tools differently, so both sets are here and no text for the agent names one. swarm starts subagents, so it is a
+ * subagent tool (delegation guard); send_command_input types into a running command, so it is not harmless.
  */
 const TOOLS = Object.freeze({
   shell: Object.freeze(['run_command']),
-  taskControl: Object.freeze(['manage_task']),
-  write: Object.freeze(['write_file', 'edit_file']),
-  read: Object.freeze(['read_file']),
+  taskControl: Object.freeze(['manage_task', 'send_command_input']),
+  write: Object.freeze(['write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file', 'notebook_edit']),
+  read: Object.freeze(['read_file', 'view_file', 'list_dir', 'grep_search', 'find_by_name']),
   subagent: Object.freeze(['define_subagent', 'invoke_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'swarm']),
   bookkeeping: Object.freeze(['update_steps']),
-  wait: Object.freeze(['schedule', 'ask_question']),
+  wait: Object.freeze(['schedule', 'ask_question', 'wait', 'wait_5_seconds', 'command_status']),
   other: Object.freeze(['search_web', 'list_resources', 'read_resource']),
 });
 
@@ -92,17 +94,19 @@ const WORKSPACE_MODES = Object.freeze(['inherit', 'share', 'branch']);
 
 /**
  * The `agy` headless flags, checked against `agy --help` (agy 1.6.1, 2026-12-19, AGW-3): `-p` is the short alias for
- * `--print`; `--output-format` takes text, json or stream-json; `--sandbox` runs with terminal restrictions;
+ * `--print`; `--output-format` takes text, json or stream-json; `--dangerously-skip-permissions` asks no permission
+ * question, which a run nobody watches needs (owner 27.12: the access a Claude Code builder has); `--model` names the model;
  * `--agent` picks the agent for the session. New in 1.6.1: `--add-dir` (one more folder in the workspace),
  * `--json-schema` (structured final answer), `--mode`, `--effort`, `--settings`, and `agy plugin validate --strict
- * --json` (pluginValidate, the check a built package must pass). Data only: dispatch still uses the first six.
+ * --json` (pluginValidate, the check a built package must pass). ./index.js cliArgs is what uses them.
  */
 const CLI_FLAGS = Object.freeze({
   bin: 'agy',
   prompt: '-p',
   outputFormat: '--output-format',
   streamJson: 'stream-json',
-  sandbox: '--sandbox',
+  skipPermissions: '--dangerously-skip-permissions',
+  model: '--model',
   agent: '--agent',
   addDir: '--add-dir',
   jsonSchema: '--json-schema',
@@ -113,10 +117,19 @@ const CLI_FLAGS = Object.freeze({
 });
 
 /**
- * Flags `agy --help` also lists (AGW-2, 2026-12-19) that the queue never passes: the print timeout, and the one that turns
- * every permission question off. Facts only, kept out of CLI_FLAGS so no dispatch can pick one up (`--mode` is there).
+ * Flags `agy --help` also lists (AGW-2, 2026-12-19) that the queue never passes: the print timeout, and the terminal
+ * restrictions, which a builder does not have. Facts only, kept out of CLI_FLAGS so no dispatch can pick one up.
  */
-const CLI_FLAGS_NOT_USED = Object.freeze(['--print-timeout', '--dangerously-skip-permissions']);
+const CLI_FLAGS_NOT_USED = Object.freeze(['--print-timeout', '--sandbox']);
+
+/**
+ * What a failed run's own words say, in the order they are tried: the reason, and the texts that mean it. Not seen in a
+ * run: no agy that was signed out or had no quota left is recorded, so these are the words Google's services use for it.
+ */
+const FAILURES = Object.freeze([
+  ['not-signed-in', /\b401\b|unauthenticated|unauthorized|not (?:logged|signed) in|(?:log|sign) in again/i],
+  ['quota', /resource_exhausted|quota|usage limit|\b429\b/i],
+]);
 
 /** The plugin folder layout. A native plugin has hooks.json at the plugin root; a rule file is capped at 24 KB. */
 const PLUGIN_LAYOUT = Object.freeze({
@@ -129,4 +142,4 @@ const PLUGIN_LAYOUT = Object.freeze({
   maxRuleBytes: 24000,
 });
 
-module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, PLUGIN_LAYOUT };
+module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, FAILURES, PLUGIN_LAYOUT };

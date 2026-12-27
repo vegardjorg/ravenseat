@@ -341,7 +341,7 @@ describe('queue.mjs wait', () => {
     const r = await w.done;
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('OWNER ACTED: resolve Q1\n');
-    expect(r.out).toContain('run: ravenseat resolutions --unlogged');
+    expect(r.out).toContain('run: ravenseat resolutions --unlogged Q1\n');
     expect(r.out).not.toContain(SECRET);
     expect(r.out.match(/OWNER ACTED/g)).toHaveLength(1);
     expect(fs.existsSync(lockFile())).toBe(false);
@@ -364,6 +364,19 @@ describe('queue.mjs wait', () => {
     expect(fs.existsSync(lockFile())).toBe(false);
   });
 
+  it('an answered id that needs shell quoting is left out of the run line', async () => {
+    const q = baseQueue();
+    q.resolutions = { 'Q 1; x': { time: T1, answer: SECRET, by: 'owner' } };
+    writeQueue({ ...q, resolutions: {} });
+    const w = start('wait', '--debounce', '0', '--timeout', '0.05');
+    await started(w);
+    writeQueue(q);
+    const r = await w.done;
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('OWNER ACTED: resolve Q 1; x\n');
+    expect(r.out).toContain('run: ravenseat resolutions --unlogged\n');
+  });
+
   it('--since moves the start point: an owner entry already in the changelog fires at once', async () => {
     const q = baseQueue();
     q.changelog = [entry(1, 'theBoard', 'T-1'), entry(2, 'theBoard', 'T-2', 'cancel')];
@@ -371,6 +384,8 @@ describe('queue.mjs wait', () => {
     const r = await start('wait', '--since', '1', '--debounce', '0', '--timeout', '0.01').done;
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('OWNER ACTED: cancel T-2\n');
+    // No question was answered: no id in the run line (a task id is not a question).
+    expect(r.out).toContain('run: ravenseat resolutions --unlogged\n');
   });
 
   it('the debounce window batches several owner actions into one line', async () => {
@@ -412,6 +427,7 @@ describe('queue.mjs wait', () => {
     // ended inside the window (a red with writers over the window is the machine, not the waiter).
     const timing = `probe ${probeMs} ms, window ${debounceS} s, four writers ${writersMs} ms`;
     expect(lines[0], timing).toBe('OWNER ACTED: edit T-1; resolve Q1, Q2; approve T-3; qa ok T-4');
+    expect(r.out).toContain('run: ravenseat resolutions --unlogged Q1 Q2\n');
     expect(r.out).not.toContain(SECRET);
   }, 600_000);
 

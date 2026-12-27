@@ -7,14 +7,14 @@
 //                    throws, so it never gets a role by default (fail closed); the host names the user's own session itself.
 //                    lookupRun also gets the payload's rootConversationId (null at the top level), which tells a subagent
 //   decide           PreToolUse only: every write target through assessWrite (strictest answer wins: deny > force_ask
-//                    > ask > pass); run_command and manage_task send_input through assessShell; BypassSandbox=true
-//                    from any role but the orchestrator is denied before assessShell runs; reads through assessRead
+//                    > ask > pass); run_command, manage_task send_input and every text in a send_command_input through
+//                    assessShell, which gets that text (BypassSandbox changes nothing: owner 27.12); reads through assessRead
 //                    when given; subagent tools are denied for every role but the orchestrator unless assessSubagent
 //                    decides; everything else through assessOtherTool. Other events go to onEvent (default: pass).
 // The hook guard (AG-INT-1b, review L2) comes first: a write into a `.agents` or `.gemini` folder (not Antigravity's
 // app data under `.gemini/antigravity` or `.gemini/antigravity-cli`, see GEMINI_APP_DATA) or into this folder (bridge.cjs, the policy) is denied for
 // every role but the orchestrator, who gets force_ask (a deny from assessWrite still wins). A shell call (run_command,
-// send_input) is treated the same way before assessShell when its working folder (the hook's cwd or a `Cwd` argument)
+// send_input, send_command_input) is treated the same way before assessShell when its working folder (the hook's cwd or a `Cwd` argument)
 // is such a folder or its line names `.agents` or `.gemini`. The line check reads text only, so like lib/writeGuard.js
 // it stops mistakes and casual tampering, not a determined script; paths (write targets, working folders) are checked
 // as real paths (lib/pathKey.js), so a link into a protected folder counts. AG-SEC-1 (audit 12.12, example-RV25): the
@@ -233,7 +233,21 @@ function checkResult(result, label) {
   return result;
 }
 
-/** The strictest answer over a list of paths; stops at the first deny. */
+/** Every text in a value, the names in it left out. */
+const textsOf = (v) => (typeof v === 'string' ? (v.trim() ? [v] : []) : v && typeof v === 'object' ? Object.values(v).flatMap(textsOf) : []);
+
+/**
+ * The texts a call types into a running program, or null for a call that types none. No recorded run shows how
+ * send_command_input names its text, so every text in it counts; one with none (a key press, say) gives an empty list.
+ */
+function typedTexts({ name, input }) {
+  if (name === 'send_command_input') return textsOf(input);
+  if (name !== 'manage_task' || input?.Action !== 'send_input') return null;
+  if (typeof input.Input !== 'string') throw new Error('Missing manage_task send_input Input');
+  return [input.Input];
+}
+
+/** The strictest answer over a list of paths (or texts); stops at the first deny. */
 async function strictest(paths, assess, label) {
   let worst = { kind: 'pass' };
   for (const [i, filePath] of paths.entries()) {
@@ -301,20 +315,15 @@ function createPolicy({
         );
       }
 
-      const shell = (text) => guarded(shellHookGuard(text, input, context), async () => checkResult(await assessShell(input, context), 'shell'));
+      const shell = (text) => guarded(shellHookGuard(text, input, context), async () => checkResult(await assessShell(input, context, text), 'shell'));
 
       if (name === 'run_command') {
         if (typeof input.tool.input?.CommandLine !== 'string') throw new Error('Missing run_command CommandLine');
-        if (input.tool.bypassSandbox && context.role !== 'orchestrator') {
-          return { kind: 'deny', reason: `Sandbox guard: role "${context.role}" may not run commands with BypassSandbox=true.` };
-        }
         return shell(input.tool.input.CommandLine);
       }
 
-      if (name === 'manage_task' && input.tool.input?.Action === 'send_input') {
-        if (typeof input.tool.input?.Input !== 'string') throw new Error('Missing manage_task send_input Input');
-        return shell(input.tool.input.Input);
-      }
+      const typed = typedTexts(input.tool);
+      if (typed?.length) return strictest(typed, shell, 'shell');
 
       if (READ_TOOLS.has(name)) {
         if (!assessRead) return checkResult(await assessOtherTool(input, context), 'other-tool');
@@ -337,4 +346,4 @@ function createPolicy({
   };
 }
 
-module.exports = { createPolicy, shellDirs, localPath, localPaths };
+module.exports = { createPolicy, shellDirs, typedTexts, localPath, localPaths };
