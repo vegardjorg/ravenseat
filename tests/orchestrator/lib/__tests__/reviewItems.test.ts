@@ -859,6 +859,116 @@ describe('the review binding: tip, commit and round', () => {
       expect(R.mergeGate({ ...o, review_sha: B, review_at: T2 }, { tip: B, reports: [own] }).missing).toEqual(['reviewer']);
     });
   });
+
+  describe('REOPEN-SAME-ROUND-1: a review of a newer commit in the same round finds a closed item again', () => {
+    type Item = { key: string; status: string; severity: string; sha?: string; [k: string]: unknown };
+    type Task = { review_items: Item[]; [k: string]: unknown };
+    const C = 'c'.repeat(40);
+    const spot = 'access-control @ src/a.ts:7 | no check';
+    const text = (sev: string, code = `${sev}1`) =>
+      report(`FINDINGS H=${sev === 'H' ? 1 : 0} M=${sev === 'M' ? 1 : 0} L=0\nFINDING ${code} ${sev} fix-round ${spot}`);
+    const review = (sha: string, min: number, extra: object = {}) => ({ type: 'reviewer', time: at(T1, min), report: text('H'), bound: { sha, round: 1 }, ...extra });
+    const onA = review(A, 2);
+    const onB = review(B, 12);
+    const register = (o: object, reports: object[]) =>
+      ({ ...o, review_items: R.mergeItems((o as Task).review_items, reports.flatMap((r) => R.reportItems(o, r)), { now: NOW }).items }) as Task;
+    // The receive of a new commit without a fix round: the round stays 1.
+    const receive = (o: object, sha: string, min: number) => {
+      const next = { ...o, review_sha: sha, review_at: at(T1, min) } as unknown as Task;
+      R.noteReview(next);
+      return next;
+    };
+    const close = (o: Task, disposition: object = { kind: 'fixed', ref: B }) => ({
+      ...o,
+      review_items: o.review_items.map((x) => ({ ...x, status: 'closed', disposition, closed: NOW, by: 'orchestrator' })),
+    });
+    const atA = () => register(receive(round1, A, 0), [onA]);
+    const high = (o: object, sha: string, reports: object[]) => R.mergeGate(o, { tip: sha, reports }).high;
+    const stops = [{ type: 'reviewer', H: 1 }];
+
+    it('acceptance 1: closed as fixed, it is opened again and the merge stops on the HIGH', () => {
+      const o = receive(close(atA()), B, 10);
+      expect(R.gateOf(o).round).toBe(1);
+      expect(high(o, B, [onA, onB])).toEqual(stops);
+      const got = register(o, [onA, onB]);
+      expect(got.review_items).toHaveLength(1);
+      expect(got.review_items[0]).toMatchObject({ key: 'reviewer#1:H1', status: 'open', disposition: null, sha: B });
+      expect(got.review_items[0].reopened).toEqual([{ key: 'reviewer#1:H1', round: 1, at: NOW, was: { kind: 'fixed', ref: B }, closed: NOW }]);
+      expect(high(got, B, [onA, onB])).toEqual(stops);
+      expect(R.reviewComplete(got, [onA, onB])).toBe(false);
+      // Nothing but the item's own fields is stored.
+      expect(JSON.parse(JSON.stringify(got.review_items))).toEqual(got.review_items);
+    });
+
+    it.each([
+      ['rejected', { kind: 'rejected', ref: 'false-positive', note: 'checked' }],
+      ['placed on a task', { kind: 'task', ref: 'T-9' }],
+      ['placed on a batch task', { kind: 'batch', ref: 'T-9' }],
+    ])('acceptance 2: %s, it stays closed and the merge goes', (_label, disposition) => {
+      const o = receive(close(atA(), disposition), B, 10);
+      const got = register(o, [onA, onB]);
+      expect(got.review_items).toEqual(o.review_items);
+      expect(high(got, B, [onA, onB])).toEqual([]);
+    });
+
+    it('acceptance 3: the reports already read never open it again, in any order, until a review of a newer commit does', () => {
+      const again = close(register(receive(close(atA()), B, 10), [onA, onB]));
+      // The other way there: still open when the review of B found it, closed once after that.
+      const once = close(register(receive(atA(), B, 10), [onA, onB]));
+      for (const o of [again, once])
+        for (const reports of [[onA, onB], [onB, onA], [onB], [onA]]) {
+          expect(register(o, reports).review_items).toEqual(o.review_items);
+          expect(high(o, B, [onB])).toEqual([]);
+        }
+      const onC = review(C, 22);
+      const o = receive(once, C, 20);
+      expect(register(o, [onA, onB]).review_items).toEqual(o.review_items);
+      expect(high(register(o, [onC, onB, onA]), C, [onA, onB, onC])).toEqual(stops);
+    });
+
+    it('acceptance 3, a repeat of a later round: closed as fixed again, the same report does not open it', () => {
+      const r2 = { ...onB, time: at(T2, 2), bound: { sha: B, round: 2 } };
+      const o = { ...round2, review_items: close(atA()).review_items };
+      const opened = register(o, [onA, r2]);
+      expect(opened.review_items).toMatchObject([{ status: 'open', also: ['reviewer#2:H1'] }]);
+      const closed = close(opened, { kind: 'fixed', ref: C });
+      expect(register(closed, [onA, r2]).review_items).toEqual(closed.review_items);
+      expect(high(closed, B, [onA, r2])).toEqual([]);
+    });
+
+    it('a review of an earlier commit that ends after the next receive opens it too, and a green later review does not close it unseen', () => {
+      const o = receive(receive(close(atA()), B, 10), C, 20);
+      expect(register(o, [review(B, 25)]).review_items).toMatchObject([{ status: 'open', sha: B }]);
+      const round = { ...receive(close(atA()), B, 10), ...round2, review_sha: C };
+      expect(register(round, [review(B, 25)]).review_items).toMatchObject([{ status: 'open', sha: B, late: NOW }]);
+    });
+
+    it('another reviewer: the same severity opens it, a lower one is its own open item, on the same commit it joins', () => {
+      const tests = (sev: string, sha: string) => review(sha, 12, { type: 'reviewer-tests', report: text(sev) });
+      const o = receive({ ...close(atA()), review_reviewers: ['reviewer', 'reviewer-tests'] }, B, 10);
+      const same = register(o, [tests('H', B)]);
+      expect(same.review_items).toMatchObject([{ status: 'open', severity: 'H', sha: B, also: ['reviewer-tests#1:H1'] }]);
+      expect(high(o, B, [tests('H', B)])).toEqual([{ type: 'reviewer-tests', H: 1 }]);
+      expect(register(o, [tests('M', B)]).review_items).toMatchObject([
+        { key: 'reviewer#1:H1', status: 'closed' },
+        { key: 'reviewer-tests#1:M1', status: 'open', severity: 'M' },
+      ]);
+      expect(register(close(atA()), [tests('H', A)]).review_items).toMatchObject([{ status: 'closed', also: ['reviewer-tests#1:H1'] }]);
+      // It joined while the item was open: closed after that, the same report opens nothing.
+      const joined = close(register(receive(atA(), B, 10), [tests('H', B)]));
+      expect(register(joined, [tests('H', B)]).review_items).toEqual(joined.review_items);
+    });
+
+    it('a report with no binding, or an item with no commit: as before, it stays closed', () => {
+      const o = receive(close(atA()), B, 10);
+      const status = (task: object, reports: object[]) => register(task, reports).review_items.map((x) => x.status);
+      expect(status(o, [review(B, 12, { bound: null })])).toEqual(['closed']);
+      expect(status(o, [review(B, 12, { bound: undefined })])).toEqual(['closed']);
+      const noSha = { ...o, review_items: o.review_items.map(({ sha: _sha, ...x }) => x) };
+      expect(status(noSha, [onB])).toEqual(['closed']);
+      expect(high(noSha, B, [onB])).toEqual([]);
+    });
+  });
 });
 
 describe('the round and the finding log row', () => {

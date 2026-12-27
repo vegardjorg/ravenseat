@@ -170,15 +170,34 @@ function strayOf(o, r) {
 }
 
 /**
+ * REOPEN-SAME-ROUND-1: says of a commit whether the review `bound` names came after that commit's review, or null without
+ * a binding. The recorded review (gateOf) is the newest one; an earlier one is placed by the order in review_rounds.
+ */
+function newerReview(o, bound) {
+  if (!bound?.sha) return null;
+  const { sha, round } = gateOf(o);
+  if (boundTo({ bound }, sha, round)) return (other) => other !== sha;
+  const noted = Array.isArray(o?.review_rounds) ? o.review_rounds : [];
+  const at = noted.findIndex((x) => x?.sha === bound.sha && x.round === bound.round);
+  const before = noted.slice(0, Math.max(at, 0)).map((x) => x?.sha);
+  return (other) => other !== sha && other !== bound.sha && before.includes(other);
+}
+
+/**
  * The items of one report ({ type, time, report, bound }) as they go on the task, for every caller that registers or
  * previews them. REVIEW-GATE-GRANT-1: a finding of a stray report (strayOf) carries `stray: { why, high }`, and its HIGH
  * is a MEDIUM, so it stays open and listed but no gate counts it as a HIGH. Only a finding that is new on
  * the task becomes one: mergeItems leaves an item already there as it is, so a known HIGH of an earlier round still stops.
  * A HIGH of an earlier review that only now comes in carries `late` (greenDeltaCloses reads it).
+ * REOPEN-SAME-ROUND-1: a finding of a bound report that is not stray carries `newerThan` (newerReview) for mergeItems,
+ * which never stores it.
  */
 function reportItems(o, r) {
-  const items = itemsFromReport(r?.report, { reviewer: r?.type, round: reportRound(o, r), sha: reviewedSha(o, r?.time, r?.bound) });
   const why = strayOf(o, r);
+  const newerThan = why ? null : newerReview(o, r?.bound);
+  const items = itemsFromReport(r?.report, { reviewer: r?.type, round: reportRound(o, r), sha: reviewedSha(o, r?.time, r?.bound) }).map(
+    (x) => (newerThan ? { ...x, newerThan } : x),
+  );
   if (!why && reportRound(o, r) < gateOf(o).round) return items.map((x) => (x.severity === 'H' ? { ...x, late: true } : x));
   if (!why) return items;
   return items.map((x) => ({ ...x, severity: x.severity === 'H' ? 'M' : x.severity, stray: { why, high: x.severity === 'H' } }));
@@ -472,6 +491,8 @@ const runKey = (key, n) => (n < 2 ? key : key.replace(/^([^:]*:)/, `$1r${n}-`));
  * REVIEW-GATE-GRANT-1: a finding of a stray report (reportItems) never joins another item and none joins it, so it raises,
  * reopens and holds nothing. When a report of the reviewed commit has the same finding, its open item becomes that
  * report's (its severity back); a closed one with a lower severity gets a new, open item beside it.
+ * REOPEN-SAME-ROUND-1: an item found again in the review of a newer commit (foundAgain) takes that commit, and one closed
+ * as fixed opens again: the round stays the same after a commit without a fix round, so the key alone hid that HIGH.
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, incoming, { now } = {}) {
@@ -491,6 +512,7 @@ function mergeItems(existing, incoming, { now } = {}) {
       if (known && raw.invalid) unparsed.add(x);
       if (!known) n += 1;
     }
+    if (known && foundAgain(known, raw)) stillThere(known, { ...raw, key: runKey(raw.key, n) }, now);
     if (known?.stray && !raw.stray && known.status === 'open') {
       delete known.stray;
       Object.assign(known, { severity: raw.severity, mark: raw.mark, text: raw.text, ...(raw.late ? { late: now ?? true } : {}) });
@@ -508,9 +530,13 @@ function mergeItems(existing, incoming, { now } = {}) {
     // placed in a task or batch), the decision stands.
     // A closed item (rejected, fixed, placed) is never raised after the fact: its close was decided on the lower
     // severity, and a joined H would count as closed in the merge gate unseen. A higher finding on it is its own open
-    // item instead (AUD-B6-1 review, tests#1 L2); an equal or lower one still joins.
+    // item instead (AUD-B6-1 review, tests#1 L2); an equal or lower one still joins, but a lower one found at a newer
+    // commit than a fixed item is its own too: it neither hides behind the fix nor opens a HIGH again.
     const near = sameFinding(items, p, { otherReport: n > 1 });
-    const joined = near && near.status !== 'open' && severityRank(p.severity) > severityRank(near.severity) ? null : near;
+    const rank = near ? severityRank(p.severity) - severityRank(near.severity) : 0;
+    const again = near && foundAgain(near, p);
+    const own = near && near.status !== 'open' && (rank > 0 || (rank < 0 && again && near.disposition?.kind === 'fixed'));
+    const joined = own ? null : near;
     const repeat = joined ? null : repeatedFinding(items, p);
     const same = joined ?? repeat;
     if (same) {
@@ -518,11 +544,11 @@ function mergeItems(existing, incoming, { now } = {}) {
       byKey.set(k, same);
       if (p.late) same.late = now ?? true;
       if (joined) raiseToJoined(joined, p);
-      if (repeat && repeat.status !== 'open' && repeat.disposition?.kind === 'fixed') reopen(repeat, p, now);
-      if (repeat?.status === 'open') reviewedAgain(repeat, p);
+      if (repeat || again) stillThere(same, p, now);
       continue;
     }
     const item = { ...p, added: now };
+    delete item.newerThan;
     items.push(item);
     byKey.set(k, item);
     if (item.invalid) unparsed.add(item);
@@ -598,7 +624,7 @@ function repeatedFinding(items, p) {
   );
 }
 
-/** GATE-ROUND-1: open a fixed item again that a later round repeats; the old close stays in `reopened`. */
+/** GATE-ROUND-1: open a fixed item again that a later review repeats; the old close stays in `reopened`. */
 function reopen(x, p, now) {
   x.reopened = [...(x.reopened ?? []), { key: p.key, round: p.round, at: now ?? null, was: x.disposition, closed: x.closed ?? null }];
   x.status = 'open';
@@ -615,6 +641,21 @@ function reviewedAgain(x, p) {
   delete x.claimed_fixed;
   if (p.sha) x.sha = p.sha;
   else delete x.sha;
+}
+
+/** REOPEN-SAME-ROUND-1: is `p` from the review of a newer commit than the one `x` was last found at? No commit: no. */
+const foundAgain = (x, p) => Boolean(x.sha && p.sha && p.newerThan?.(x.sha));
+
+/**
+ * A newer review found `x` again: closed as fixed it opens again, and an open item takes that review's commit, so the same
+ * report read once more changes nothing. Closed by a judgement (rejected, placed), it stays as it is.
+ */
+function stillThere(x, p, now) {
+  if (x.status !== 'open' && x.disposition?.kind === 'fixed') {
+    reopen(x, p, now);
+    if (p.late) x.late = now ?? true;
+  }
+  if (x.status === 'open') reviewedAgain(x, p);
 }
 
 /** The open items of a task. */
