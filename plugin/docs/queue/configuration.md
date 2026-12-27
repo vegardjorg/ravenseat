@@ -257,7 +257,10 @@ leads the queue:
 "clientRoutes": { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
 ```
 
-- A name is a reviewer type, `review` (every reviewer without a line of its own) or `triage`. A model is optional.
+- A name is a reviewer type, `review` (every reviewer without a line of its own), `triage` or `adversarial`. A model is optional.
+- `adversarial` is the adversarial review ([Adversarial review of the base branch](checks-and-gates.md#adversarial-review-of-the-base-branch)):
+  its client comes before the list `adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
+  that review sends the base branch, plans and reports, not one task's diff.
 - `client_routes` on a task is the same map for that task only, and comes before the setting. A track cannot set it with `edit`, and
   such a task is not packed or folded with others. `ravenseat proposals` and `ravenseat approve` show it in one line.
 - **What is sent:** a review sends the task's diff, its mission and the files the reviewer reads to the company behind that client
@@ -746,6 +749,7 @@ the rows only so far: nothing reads them yet, and no rule is written (the rule g
 | `attempts.reservationTtlMin` | `30` | A start reservation with no start for this long counts as expired | Advanced |
 | `review.signals.loosening.enabled` | `true` | A delivery that makes a gate, check or guard less strict lifts `reviewer-security` in (a review signal, see `review.signals`): in a file whose name holds `gate`, `guard`, `check`, `policy`, `allow` or `verify` (or a file `gates.quick` or `gates.full` runs), a removed guard line (if, throw, return false, exit(1)) not added back, a changed comparison or limit (not `==` to `===`), an added allow-list entry, or a new early return or skip. A path alone never hits; comments, renames and tests do not count. Each hit names `file:line` and the rule in the package (up to three). `review.signals.loosening.paths` and `.words` (more guard-line words) extend it. Costs one security review only when it fires, stops nothing. Off is a weakening | Advanced |
 | `review.catchableBy` | `false` | Each reviewer prompt gets one neutral line asking for `catchable_by: gate\|probe\|test\|instruction\|no` at the end of every H and M `FINDING` line (what could have caught it before review); the value is stored on the finding log row, as an imported review's is. A missing field is one warning line at merge, never a stop. Off by default since it costs a few tokens per finding; off, the prompts are unchanged byte for byte. Gate, probe, test and instruction feed the proposals (`learning.proposals`) | Advanced |
+| `adversarialReview.starts` | `[]` | What else starts one, each on its own and also when the count of commits is off: push (the commits to push), plan (a plan whose text changed), investigation (the report of a class U task) and dplus (a delivered class D+ task). One at a time: a start that comes while a review runs waits for it. Empty: none. | Advanced |
 
 <!-- settings-table:internal-review:end -->
 

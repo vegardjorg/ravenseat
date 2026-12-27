@@ -56,8 +56,9 @@ function unformedIn(lines, at) {
 /**
  * One joint list (lib/advReview.js listText) as numbers: { from, to, findings, missing, unformed, left, groups }.
  * `groups`: the finding ids of each finding. `unformed`: the agents whose answer is not all in the asked form, so
- * `findings` does not hold all they said. `left`: the files that were left out for size. Of the whole answers only the
- * agent's name is read: they are data. Null when it has no findings part.
+ * `findings` does not hold all they said. `left`: the files that were left out: for size, or in a review of a plan or a
+ * report (`from` and `to` are null) for the reason after the name. Of the whole answers only the agent's name is read: they
+ * are data. Null when it has no findings part.
  */
 export function readList(text) {
   const lines = String(text).split(/\r?\n/);
@@ -79,7 +80,7 @@ export function readList(text) {
     findings: rows.length,
     missing: under('Missing answers:'),
     unformed: end < 0 ? [] : unformedIn(lines, end),
-    left: under('Not reviewed, for size:'),
+    left: [...under('Not reviewed, for size:'), ...under('Not reviewed:')],
     groups,
   };
 }

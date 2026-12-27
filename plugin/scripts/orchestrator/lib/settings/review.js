@@ -109,11 +109,16 @@ const ROWS = Object.freeze([
     'starts one by hand, also when this is off.'),
   row('adversarialReview.everyCommits', 'review', 'integer', 'Commits between adversarial reviews',
     'How many new commits on the base branch, merges included, start a review: 1 to 500. A lower number costs more agent runs.', { range: [1, 500] }),
+  // ADV-TRIGGERS-1. Friction: one or two agent runs per start and one wake-up with the list. Empty by default: it costs tokens.
+  row('adversarialReview.starts', 'review', 'list', 'Other starts of an adversarial review',
+    'What else starts one, each on its own and also when the count of commits is off: push (the commits to push), plan (a ' +
+    'plan whose text changed), investigation (the report of a class U task) and dplus (a delivered class D+ task). One at ' +
+    'a time: a start that comes while a review runs waits for it. Empty: none.'),
   row('adversarialReview.agents', 'review', 'list', 'Agents for the adversarial review',
     'One or two of claude, codex and antigravity. With codex the code is sent to OpenAI, with antigravity to Google; ' +
     'claude stays with the provider of this session. Files under privatePaths are left out of the package and secrets are ' +
     'masked, but the codex read-only sandbox can also read other files on this machine, .env files and privatePaths too. ' +
-    'antigravity is refused until it has been tried in a real session.'),
+    'antigravity is refused until it has been tried in a real session. `adversarial` in clientRoutes comes before this list.'),
   row('proposals.autoAccept.enabled', 'limits', 'onoff', 'Auto-accept proposals',
     'A proposal from an agent that fits the rules is approved by the queue itself, logged and can be undone.', {
       ...QUEUE,

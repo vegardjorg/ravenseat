@@ -34,6 +34,13 @@ describe('routeFor: the task, then the setting, then the host', () => {
     expect(route('reviewer', { triage: 'codex' })).toBeNull();
   });
 
+  it('ADV-TRIGGERS-1: the adversarial review has its own name only, so a route for the other reviews sends it nowhere', () => {
+    const own = (setting: unknown) => CR.routeFor(null, { kind: 'adversarial', cfg: { clientRoutes: setting } });
+    expect(own({ adversarial: { client: 'codex', model: 'gpt-x' }, review: 'claude' })).toEqual({ client: 'codex', model: 'gpt-x', problem: null });
+    expect(own({ review: 'codex', triage: 'codex' })).toBeNull();
+    expect(CR.routeProblems({ adversarial: 'codex' }, 'clientRoutes')).toEqual([]);
+  });
+
   it('acceptance 3: the task comes before the setting, also when it names all reviewers and the setting names the type', () => {
     expect(route('reviewer', { reviewer: 'codex' }, { review: 'claude' })).toMatchObject({ client: 'claude' });
     expect(route('reviewer', { reviewer: 'codex' }, { 'reviewer-docs': 'claude' })).toMatchObject({ client: 'codex' });
