@@ -53,7 +53,7 @@ const VIEWS = ['flat', 'lanes', 'plan', 'graph', 'timeline', 'cloud', 'statistic
 // The modules that can be switched off (features in queue.config.json, lib/queueConfig.js): the view tabs they own.
 // The tabs next to Queue that are drawn in the same place but are not queue views: never saved, and row 2 is hidden there.
 // 'page' is an own page of a plugin; which one is t.pluginPage (board/pluginPages.js).
-const ROOM_VIEWS = ['decisions', 'checks', 'plugins', 'page'];
+const ROOM_VIEWS = ['decisions', 'checks', 'routing', 'plugins', 'page'];
 const VIEW_FEATURE = { plan: 'focus', cloud: 'cloud', statistics: 'statistics' };
 // The names in the gear's "Modules" section (a key the board does not know shows as itself).
 const FEATURE_LABEL = {
@@ -380,6 +380,19 @@ const ICONS = {
         fill: 'none',
         stroke: 'currentColor',
         'stroke-width': 2,
+        'stroke-linejoin': 'round',
+      },
+    ],
+  ],
+  'tab-routing': [
+    [
+      'path',
+      {
+        d: 'M4 12h5M9 12l5-6h6M9 12l5 6h6M17 3l3 3-3 3M17 15l3 3-3 3',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': 2,
+        'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
       },
     ],

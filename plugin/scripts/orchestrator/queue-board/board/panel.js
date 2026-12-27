@@ -961,6 +961,8 @@ function actionsFor(k, col) {
   const notes = [];
   // Behind "More": a fold, closed until clicked; it stays open for this card across redraws (panelMoreFor).
   const box = el('div', { class: 'panel-more-items' });
+  // Which company gets the code is part of what is approved, so it stands beside the button.
+  if (k.status === 'proposed' && k.routes_line) notes.push(el('p', { class: 'none', 'data-routes': '', text: k.routes_line }));
   if (k.status === 'proposed')
     main.push(
       el('button', {

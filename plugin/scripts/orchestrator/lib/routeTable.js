@@ -1,0 +1,278 @@
+// =============================================================
+// routeTable.js: who does what, one row per kind of work (ROUTE-BOARD-1). The Routing tab and `ravenseat route` both show
+// these rows and both save through changeText, so they cannot differ.
+//
+// It has no setting of its own. A row reads and writes what already decides:
+//   review, security, plan   clientRoutes.review, .reviewer-security and .triage (lib/clientRoutes.js, ROUTE-HELPERS-1)
+//   build, investigate       models.byClass.<class>: only the model. No setting names a standard client for tasks.
+//   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model
+//   findings                 nothing: the client that leads does it itself
+//
+// A choice sends code to a company, so each row names the company, and a client that is not installed, not signed in or not
+// ready is shown with the reason and cannot be chosen. One that is in the file already stays there and is marked.
+//
+// Pure, except clientLooks: it looks for the programs and asks them if they are signed in.
+// Used by: cli/route.mjs, queue-board/data/routing.mjs. Tested in lib/__tests__/routeCommand.test.ts.
+// =============================================================
+'use strict';
+
+const CR = require('./clientRoutes.js');
+const MR = require('./modelRouting.js');
+
+/** The word that takes a choice away again. */
+const STANDARD = 'standard';
+
+/** The rows, in the order of the work. `classes`: the task classes whose model it is; `role`: the name in clientRoutes. */
+const KINDS = Object.freeze([
+  { kind: 'build', title: 'Build', what: 'Writes the code and the tests for a task.', classes: ['K', 'D', 'D+'] },
+  { kind: 'investigate', title: 'Investigate', what: 'Looks into a question and writes a report. It changes no code.', classes: ['U'] },
+  { kind: 'review', title: 'Review', what: 'Reads each finished change before it is merged.', role: 'review' },
+  { kind: 'security', title: 'Security review', what: 'Reads changes that touch sign-in, access or secrets.', role: 'reviewer-security' },
+  { kind: 'plan', title: 'Plan check', what: 'Reads a plan before work starts. The same helper sorts new tasks, so both follow this choice.', role: 'triage' },
+  { kind: 'adversarial', title: 'Adversarial review', what: 'Tries to break what was merged lately. One or two agents can do it.', agents: true },
+  { kind: 'findings', title: 'Check of findings', what: 'Decides if a finding is real before it becomes work.' },
+]);
+
+const COMPANIES = { claude: ['Claude', 'Anthropic'], codex: ['Codex', 'OpenAI'], antigravity: ['Antigravity', 'Google'] };
+const nameOf = (id) => COMPANIES[id]?.[0] ?? id;
+const companyOf = (id) => COMPANIES[id]?.[1] ?? `the company behind ${id}`;
+const both = (list) => list.join(' and ');
+
+const registry = () => require('./clients/index.js');
+
+/** The model names a client is known to take; empty: any name can be typed. */
+function modelsOf(client) {
+  if (client === 'claude') return [...require('./clients/claude/dispatch.js').AGENT_MODELS];
+  if (client === 'antigravity') return require('./clients/antigravity/facts.js').MODELS.filter((m) => m !== 'inherit');
+  return [];
+}
+
+// ---- Can a client be used now --------------------------------------------------------------------------------------------
+
+/** The client's own command that says if it is signed in (it exits with 0 when it is), and the variables that sign it in without. */
+const SIGN_IN = {
+  claude: { args: ['auth', 'status'], keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] },
+  codex: { args: ['login', 'status'], keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'] },
+};
+const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
+const ABSENT = { missing: 'it is not installed', restart: 'it is installed, but Claude Code, its terminal and the board must be restarted first' };
+
+/** true, false, or null when it cannot be told: a sign-in is only called missing when the client says so itself. */
+function askSignedIn(client, program, { env = process.env, runFile = require('node:child_process').execFile } = {}) {
+  const ask = SIGN_IN[client];
+  if (!ask || !program || ask.keys.some((k) => env[k])) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    runFile(program.command, [...program.pre, ...ask.args], { encoding: 'utf8', timeout: 8000, windowsHide: true, env }, (e, out, err) => {
+      if (SIGNED_OUT.test(`${out ?? ''}\n${err ?? ''}`)) resolve(false);
+      else resolve(e ? null : true);
+    });
+  });
+}
+
+/**
+ * Per client: { name, company, why, models }. `why`: the reason it cannot be used now, or null. The client that leads is running, so
+ * it is not asked. `deps` are for tests.
+ */
+async function clientLooks({
+  clients = registry(),
+  host = clients.currentHost(),
+  states = () => require('./clientPresence.js').presenceStates(),
+  find = (bin, o) => require('./advReview.js').findProgram(bin, o),
+  signedIn = askSignedIn,
+} = {}) {
+  let seen = {};
+  try {
+    seen = await states();
+  } catch {
+    seen = null; // error-ignored: the reason below says that it could not be seen
+  }
+  const why = async (id) => {
+    if (id === host) return null;
+    const h = clients.clientFor(id).helper;
+    const program = h ? find(h.program, { script: h.script }) : null;
+    // A client without a row of its own (Claude, under another leader) is looked for on PATH.
+    const state = seen === null ? 'unknown' : (seen[id]?.state ?? (program ? 'installed' : 'missing'));
+    if (state !== 'installed') return ABSENT[state] ?? 'Ravenseat could not see if it is installed';
+    return (await signedIn(id, program)) === false ? 'it is not signed in' : null;
+  };
+  const rows = await Promise.all(clients.clientIds().map(async (id) => [id, { name: nameOf(id), company: companyOf(id), why: await why(id), models: modelsOf(id) }]));
+  return Object.fromEntries(rows);
+}
+
+/** Why this client can never do this kind of work here, whatever is installed; null: it can. */
+function neverWhy(k, client, { host, clients = registry() }) {
+  const name = nameOf(client);
+  if (k.classes) {
+    if (client === host) return null;
+    const { canDeliver } = clients;
+    const { deliveryOf } = require('./taskFields.js');
+    if (!canDeliver(client, deliveryOf({ class: k.classes[0] }))) return `${name} only writes reports here, so it cannot build`;
+    return 'no setting names a standard client for tasks; give the task itself a client';
+  }
+  if (k.agents) return require('./advReview.js').chooseAgents([client]).refused?.[0]?.reason ?? null;
+  if (!k.role) return client === host ? null : 'the client that leads checks the findings itself, and no setting changes that';
+  const adapter = clients.clientFor(client);
+  if (client === host) return null;
+  if (!adapter.helper) return `${name} has no reviewer that Ravenseat can start`;
+  const ready = adapter.reviewReady?.();
+  return ready && !ready.ok ? ready.reason : null;
+}
+
+/** Per kind and client: why it cannot be chosen now, only those with a reason. `looks`: what clientLooks said. */
+function refusalsOf(looks, { host, clients = registry() }) {
+  return Object.fromEntries(
+    KINDS.map((k) => [
+      k.kind,
+      Object.fromEntries(
+        clients
+          .clientIds()
+          .map((id) => [id, neverWhy(k, id, { host, clients }) ?? looks[id]?.why ?? null])
+          .filter(([, why]) => why),
+      ),
+    ]),
+  );
+}
+
+// ---- The rows --------------------------------------------------------------------------------------------------------------
+
+/** The client and model that do one kind now, and what the settings say of it (`set`: null, or the choice that stands there). */
+function nowOf(k, { cfg, host, clients }) {
+  const leader = { clients: [host], model: null, set: null, problem: null };
+  if (k.classes) {
+    const models = k.classes.map((c) => MR.resolveClassModel(c, cfg?.models));
+    if (models.every((m) => m === null)) return leader;
+    const same = models.every((m) => m === models[0]);
+    return {
+      ...leader,
+      model: same ? models[0] : null,
+      set: { client: host, model: same ? models[0] : null },
+      mixed: same ? null : k.classes.map((c, i) => `${c}: ${models[i] ?? 'its usual model'}`).join(', '),
+    };
+  }
+  if (k.agents) {
+    const { agents } = require('./advReview.js').settingsOf(cfg);
+    const standard = agents.length === 1 && agents[0] === 'claude';
+    return agents.length ? { ...leader, clients: agents, set: standard ? null : { client: agents.join(','), model: null } } : leader;
+  }
+  if (!k.role) return leader;
+  const at = CR.routeFor(k.role, { kind: k.role === 'triage' ? 'triage' : 'review', cfg, clients });
+  if (!at) return leader;
+  const map = cfg.clientRoutes;
+  const own = Object.hasOwn(map, k.role);
+  if (at.problem) return { ...leader, problem: at.problem, set: own ? { client: null, model: null } : null };
+  return { clients: [at.client], model: at.model, set: own ? { client: at.client, model: at.model } : null, problem: null };
+}
+
+/** What a row does without a choice of its own. */
+function standardOf(k, { cfg, host, clients }) {
+  if (k.agents) return 'Claude';
+  if (k.kind === 'security') {
+    const r = CR.routeFor('review', { cfg, clients });
+    if (r?.client) return `Same as Review (${nameOf(r.client)})`;
+  }
+  return `Same as the leader (${nameOf(host)})`;
+}
+
+/**
+ * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient }.
+ * @param {{ cfg: object, host?: string, clients?: object }} o
+ */
+function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
+  return KINDS.map((k) => {
+    const now = nowOf(k, { cfg, host, clients });
+    return {
+      kind: k.kind,
+      title: k.title,
+      what: k.what,
+      clients: now.clients,
+      who: both(now.clients.map(nameOf)),
+      model: now.model,
+      mixed: now.mixed ?? null,
+      set: now.set,
+      standard: standardOf(k, { cfg, host, clients }),
+      problem: now.problem,
+      goesTo: both([...new Set(now.clients.map(companyOf))]),
+      takesClient: Boolean(k.role || k.agents),
+      takesModel: Boolean(k.role || k.classes),
+      models: k.classes ? modelsOf(host) : null,
+    };
+  });
+}
+
+/** The roles in clientRoutes that have no row, as { role, client, model }: a hand-written choice is never hidden. */
+function othersOf({ cfg, clients = registry() }) {
+  const own = new Set(KINDS.map((k) => k.role).filter(Boolean));
+  const map = cfg?.clientRoutes;
+  if (map === null || typeof map !== 'object' || Array.isArray(map)) return [];
+  return Object.keys(map)
+    .filter((role) => !own.has(role))
+    .map((role) => {
+      const at = CR.routeFor(role, { cfg, clients });
+      return { role: role.replace(/[^\w-]/g, '?').slice(0, 80), who: at?.client ? nameOf(at.client) : null, model: at?.model ?? null };
+    });
+}
+
+/** Why a row's own client does not do the work now, or null. A reviewer falls back to the leader; an adversarial agent does not. */
+function waitingWhy(row, refusals, host) {
+  const out = row.clients.filter((c) => refusals[row.kind]?.[c]);
+  if (!out.length) return null;
+  const why = out.map((c) => `${nameOf(c)} cannot do this now: ${refusals[row.kind][c]}`).join('. ');
+  return row.kind === 'adversarial' ? `${why}.` : `${why}. ${nameOf(host)} does it until then.`;
+}
+
+// ---- The change -------------------------------------------------------------------------------------------------------------
+
+/**
+ * What `route <kind> <client> [model]` makes of the text of queue.config.json: { text } or { error }. Nothing is written here.
+ * @param {string|null} text the file as it is
+ * @param {{ kind: string, client: string, model?: string|null }} want client: a name, two with a comma (adversarial), or standard
+ * @param {{ cfg: object, host: string, refusals: object, clients?: object }} o
+ */
+function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
+  const SV = require('./settingsView.js');
+  const k = KINDS.find((x) => x.kind === want.kind);
+  if (!k) return { error: `unknown kind of work "${String(want.kind).slice(0, 40)}"; choose from ${KINDS.map((x) => x.kind).join(', ')}` };
+  const model = want.model == null || want.model === '' ? null : String(want.model).trim();
+  const names = String(want.client ?? '').toLowerCase().split(',').map((x) => x.trim());
+  if (!k.role && !k.agents && !k.classes) return { error: `${k.title} cannot be moved: the client that leads checks the findings itself, and no setting changes that` };
+  const [bad] = MR.modelErrors({ model });
+  if (bad) return { error: bad };
+  if (names.length === 1 && names[0] === STANDARD) {
+    if (model) return { error: `${STANDARD} takes no model` };
+    const keys = k.classes ? k.classes.map((c) => ['models', 'byClass', c]) : [k.agents ? ['adversarialReview', 'agents'] : ['clientRoutes', k.role]];
+    // setJsonText with null keeps an effort that stands beside a class's model.
+    return { text: keys.reduce((t, segs) => (k.classes ? SV.setJsonText(t, segs, null) : SV.removeJsonText(t, segs)), text) };
+  }
+  const known = clients.clientIds();
+  const unknown = names.find((n) => !known.includes(n));
+  if (unknown !== undefined) return { error: `unknown client "${unknown.slice(0, 40)}"; choose from ${[STANDARD, ...known].join(', ')}` };
+  if (names.length > (k.agents ? 2 : 1) || new Set(names).size !== names.length) return { error: k.agents ? 'choose one or two different agents' : 'choose one client' };
+  const has = nowOf(k, { cfg, host, clients }).clients;
+  // An agent that stands there already may stay while another one is added; a new choice must be one that can run.
+  const out = names.find((n) => refusals[k.kind]?.[n] && !(k.agents && names.length > 1 && has.includes(n)));
+  if (out) return { error: `${nameOf(out)} cannot be chosen for ${k.title}: ${refusals[k.kind][out]}` };
+  if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: SV.setJsonText(text, ['adversarialReview', 'agents'], names) };
+  if (model && modelsOf(names[0]).length && !modelsOf(names[0]).includes(model.toLowerCase())) return { error: `${nameOf(names[0])} does not take the model "${model}"; choose from ${modelsOf(names[0]).join(', ')}` };
+  const named = model && modelsOf(names[0]).length ? model.toLowerCase() : model;
+  if (k.classes) return { text: k.classes.reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], named), text) };
+  return { text: SV.setJsonText(text, ['clientRoutes', k.role], named ? { client: names[0], model: named } : names[0]) };
+}
+
+/** Everything back: the whole clientRoutes map (also a role without a row), the model of each task class and the agents. */
+function resetText(text) {
+  const SV = require('./settingsView.js');
+  const classes = KINDS.flatMap((k) => k.classes ?? []);
+  const models = classes.reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], null), text);
+  return [['clientRoutes'], ['adversarialReview', 'agents']].reduce((t, segs) => SV.removeJsonText(t, segs), models);
+}
+
+/** One row in words, for the terminal and the answer after a change. */
+function rowLine(row) {
+  const model = row.mixed ? `, models ${row.mixed}` : row.model ? `, model ${row.model}` : row.takesModel ? ', its usual model' : '';
+  return `${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${row.goesTo}.`;
+}
+
+/** Every client with the company its work is sent to: { id, name, company }. */
+const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
+
+module.exports = { KINDS, STANDARD, companies,askSignedIn, clientLooks, refusalsOf, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLine, nameOf };

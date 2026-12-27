@@ -7567,6 +7567,156 @@ body.stale .summary.stuck::before {
   }
 }
 
+/* ---- Routing (board/routing.js): one row per kind of work, with a client and a model to choose ---- */
+.board.routing {
+  padding: var(--distance-md) var(--distance-lg);
+}
+.routing-view {
+  max-width: 1000px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-md);
+}
+.routing-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--distance-sm);
+}
+.routing-head h2,
+.routing-note {
+  margin: 0;
+}
+.routing-note,
+.routing-what {
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-sm);
+}
+.routing-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.routing-table th,
+.routing-table td {
+  padding: var(--distance-sm);
+  border-top: 1px solid var(--color-outline-variant);
+  text-align: start;
+  vertical-align: top;
+  font-weight: 400;
+}
+.routing-table thead th {
+  border-top: 0;
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.routing-work,
+.routing-what,
+.routing-warn {
+  display: block;
+}
+.routing-work {
+  font-weight: 600;
+}
+.routing-warn {
+  margin-top: var(--distance-xs);
+  color: var(--color-error);
+}
+.routing-table select,
+.routing-table input,
+.routing-trigger input[type='number'] {
+  width: 100%;
+  min-width: 9rem;
+  max-width: 16rem;
+  min-height: 36px;
+  padding: 0 var(--distance-sm);
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  color: inherit;
+  font: inherit;
+}
+.routing-trigger input[type='number'] {
+  width: 6rem;
+  min-width: 0;
+}
+.routing-view :is(select, input):disabled {
+  opacity: 0.6;
+}
+.routing-view :is(select, input):focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+.routing-triggers {
+  margin: 0;
+  padding: var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+}
+.routing-triggers legend {
+  padding: 0 var(--distance-xs);
+  font-weight: 600;
+}
+.routing-trigger {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm);
+  min-height: 36px;
+}
+@media (pointer: coarse) {
+  .routing-table select,
+  .routing-table input,
+  .routing-trigger,
+  .routing-trigger input[type='number'] {
+    min-height: 44px;
+  }
+}
+/* At phone width each row is a block: the work first, then each control under its own name. */
+@media (max-width: 720px) {
+  .board.routing {
+    padding: var(--distance-md);
+  }
+  .routing-table,
+  .routing-table tbody,
+  .routing-table tbody tr,
+  .routing-table tbody th {
+    display: block;
+  }
+  .routing-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .routing-table tbody tr {
+    padding: var(--distance-sm) 0;
+    border-top: 1px solid var(--color-outline-variant);
+  }
+  .routing-table tbody th,
+  .routing-table tbody td {
+    padding: var(--distance-xs) 0;
+    border: 0;
+  }
+  .routing-table tbody td {
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr);
+    align-items: center;
+  }
+  .routing-table tbody td::before {
+    content: attr(data-label);
+    color: var(--color-on-surface-variant);
+  }
+  .routing-table select,
+  .routing-table input {
+    max-width: none;
+  }
+}
+
 /* ---- Checks (board/checks.js): what the project has, and suggestions, as table rows ---- */
 .board.checks {
   padding: var(--distance-md) var(--distance-lg);
