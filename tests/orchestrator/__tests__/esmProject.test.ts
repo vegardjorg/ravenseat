@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 // @ts-expect-error: a plain .mjs module without types
 import { editWindowsPath, placesOf, userInstall } from '../../../scripts/userInstall.mjs';
 
@@ -90,22 +91,21 @@ describe('the user install on a machine with only Codex', () => {
   };
   /** The environment of a terminal in this home folder: no session of any client, and no ravenseat on PATH but the given folder. */
   const envOf = (home: string, added: string[] = []) => {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:PATH$|QUEUE_|CLAUDE|CODEX_|RAVENSEAT_)/i.test(k)));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:PATH$|GIT_|QUEUE_|CLAUDE|CODEX_|RAVENSEAT_)/i.test(k)));
     const dirsOnPath = (process.env.PATH ?? '').split(path.delimiter).filter((d) => d && !fs.existsSync(path.join(d, 'ravenseat')) && !fs.existsSync(path.join(d, 'ravenseat.cmd')));
     const who = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
     return { ...env, ...who, HOME: home, USERPROFILE: home, PATH: [...dirsOnPath, ...added].join(path.delimiter) };
   };
   /** One command line in a new shell that knows only the home folder and the saved PATH. */
   const shell = (line: string, cwd: string, home: string, saved: string[]) => {
-    const o = { cwd, encoding: 'utf8' as const, timeout: 60000, windowsHide: true, env: envOf(home, saved) };
-    return windows ? spawnSync('cmd.exe', ['/d', '/s', '/c', line], o) : spawnSync('sh', ['-lc', line], o);
+    const [program, args] = windows ? ['cmd.exe', ['/d', '/s', '/c', line]] : ['sh', ['-lc', line]];
+    return spawnSync(program as string, args as string[], { cwd, encoding: 'utf8', timeout: 60000, windowsHide: true, env: envOf(home, saved) });
   };
 
   it('a new shell finds ravenseat, sets up a new project for Codex and starts a queue, and both undos take their own away', () => {
     const home = temp('ravenseat-home-');
     const project = temp('ravenseat-codex-only-');
-    fs.writeFileSync(path.join(project, 'package.json'), '{"type":"module"}\n');
-    for (const args of [['init', '-q'], ['add', '.'], ['commit', '-q', '-m', 'first']]) expect(spawnSync('git', args, { cwd: project, env: envOf(home), windowsHide: true }).status).toBe(0);
+    copyRepo(project, { files: { 'package.json': '{"type":"module"}\n' } });
     const saved: string[] = [];
     const windowsPath = (mode: string, entry: string) => (mode === 'add' ? (saved.push(entry), 'added') : (saved.splice(0), 'removed'));
     const install = (undo: boolean) => userInstall({ source: path.join(REPO, 'plugin'), home, env: { SHELL: '/bin/sh' }, undo, windowsPath, out: () => {}, err: (l: string) => expect.unreachable(l) });
@@ -148,7 +148,7 @@ describe('the user install on a machine with only Codex', () => {
 
   it.runIf(windows)('the PowerShell edit adds the folder once and takes only it away (a registry key of the test, not the user PATH)', () => {
     const key = `Software\\ravenseat-test-${process.pid}`;
-    const reg = (...args: string[]) => spawnSync('reg.exe', args, { windowsHide: true, timeout: 30000 });
+    const reg = (...args: string[]) => spawnSync('reg.exe', args, { windowsHide: true, timeout: 30000, env: envOf(os.tmpdir()) });
     const text = () => reg('query', `HKCU\\${key}`, '/v', 'Path').stdout.toString('latin1');
     const entry = 'C:\\some folder\\bin';
     try {
