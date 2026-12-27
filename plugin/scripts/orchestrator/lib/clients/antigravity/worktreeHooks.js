@@ -126,11 +126,16 @@ function place({ root, worktree }, ask) {
         return SAY.failed('git would list them as new files');
       }
     }
-    if (!FILES.every((f) => bytesAt(worktree, f))) return SAY.failed('a hook file there is deleted or a link');
+    const undone = (why) => {
+      takeAway(worktree, wrote);
+      return SAY.failed(why);
+    };
+    if (!FILES.every((f) => bytesAt(worktree, f))) return undone('a hook file there is deleted or a link');
     // A file that was kept is the guard only when it is the same one; git may have changed its line endings.
     const [hooks] = FILES;
     if (sameLines(bytesAt(worktree, hooks), from.get(hooks))) return SAY.placed;
-    return own(hooks) ? SAY.failed('another hooks.json is there, not committed') : SAY.own;
+    // Beside the project's own hooks.json the manifest stays: the builder uses that one, and it is a part of the same plugin.
+    return own(hooks) ? undone('another hooks.json is there, not committed') : SAY.own;
   } catch (e) {
     try {
       takeAway(worktree, wrote);

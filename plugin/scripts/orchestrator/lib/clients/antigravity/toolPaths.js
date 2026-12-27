@@ -27,6 +27,8 @@ const PATH_KEYS = Object.freeze([
   'SearchDirectory',
   'file_path',
   'path',
+  'NotebookPath',
+  'notebook_path',
 ]);
 
 /**

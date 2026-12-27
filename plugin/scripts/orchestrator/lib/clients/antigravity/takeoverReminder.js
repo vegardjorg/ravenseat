@@ -20,7 +20,10 @@ const path = require('node:path');
 
 /** One small JSON in the data folder: { sessions: { <conversationId>: { at, size, run? } } } (lib/store/families.js small-state). */
 const STATE_FILE = 'antigravity-takeover.json';
-/** The conversations kept, newest first; an older one that comes back is reminded again. */
+/**
+ * The conversations kept, newest first; an older one that comes back is reminded again. The queue's own runs are counted
+ * apart, as many again: builders and reviewers come and go, and must not push the orchestrator out.
+ */
 const KEEP = 50;
 /** The most of a transcript read for one call; of a longer new part, the end. */
 const READ_MAX = 16 * 1024 * 1024;
@@ -86,7 +89,8 @@ function takeoverLine({ conversationId, transcript, folder, isRun, now = () => n
   const rest = Object.entries(sessions)
     .filter(([id]) => id !== conversationId)
     .sort(([, a], [, b]) => String(b?.at).localeCompare(String(a?.at)));
-  const kept = [[conversationId, { at: now().toISOString(), size, ...(run && { run: true }) }], ...rest].slice(0, KEEP);
+  const all = [[conversationId, { at: now().toISOString(), size, ...(run && { run: true }) }], ...rest];
+  const kept = [false, true].flatMap((runs) => all.filter(([, m]) => Boolean(m?.run) === runs).slice(0, KEEP));
   require('../../store/fileBackend.js').writeText(file, `${JSON.stringify({ sessions: Object.fromEntries(kept) })}\n`, { mkdir: false });
   if (run) return null;
   return mark ? TEXT.compaction : TEXT.session;

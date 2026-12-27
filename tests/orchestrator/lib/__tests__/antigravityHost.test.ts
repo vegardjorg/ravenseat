@@ -284,6 +284,15 @@ describe("AGY-OWNER-APP-1: the owner's yes in the conversation's own transcript"
     }
   });
 
+  it('AGY-REVIEW-REST-1: a merge override stays held with a plain yes, and the refusal says that it also needs --owner-said', async () => {
+    const merge = 'ravenseat merge A-1 --allow-guard';
+    const file = AG.writeTranscript(home, rows(`May I run ${merge}?`));
+    const { decision, reason } = await ask(merge, file);
+    expect(decision).toBe('deny');
+    expect(reason).toContain('A merge override also needs --owner-said "<their line>"');
+    expect(await ask(`${merge} --owner-said "yes"`, file)).toEqual({});
+  });
+
   it('is used once for a file grant, and given back when the call is refused after all', async () => {
     settings.protectedPaths = ['db/'];
     const file = AG.writeTranscript(home, rows('May I give A-1 the file db/x.sql?'));
@@ -715,6 +724,17 @@ describe('AC3: the takeover reminder', () => {
     expect(kept).not.toContain('conv-0');
     expect(await model({ conversationId: 'conv-1' })).toEqual({});
     expect(await model({ conversationId: 'conv-0' })).toEqual(said(TEXT.session));
+  });
+
+  it('AGY-REVIEW-REST-1 acceptance 3: after 60 other conversations, the builders and reviewers, the orchestrator gets no false reminder', async () => {
+    expect(await model()).toEqual(said(TEXT.session));
+    const ids = Array.from({ length: 60 }, (_, n) => `conv-run-${n}`);
+    const log = ids.map((agent_id) => JSON.stringify({ time: '2026-12-24T10:00:00.000Z', wave: 'queue', track: 'T-1', event: 'start', agent_id, agent_type: 'track', client: 'antigravity' }));
+    const host = hostWith({ logText: () => `${log.join('\n')}\n` });
+    for (const conversationId of ids) expect(await model({ conversationId }, host)).toEqual({});
+    expect(await model()).toEqual({});
+    const { sessions } = JSON.parse(fs.readFileSync(path.join(data, STATE_FILE), 'utf8'));
+    expect(Object.values(sessions).filter((m) => (m as Row).run)).toHaveLength(50); // still a small file
   });
 
   it('its state file is registered in the store register, as small state that is never shared', async () => {
