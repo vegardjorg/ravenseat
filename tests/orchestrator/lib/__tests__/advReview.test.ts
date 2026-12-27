@@ -276,6 +276,34 @@ describe('a review whose Claude agent was never told (started from the board, wi
   });
 });
 
+describe('a review of the count that ends with no answer', () => {
+  const ON = { enabled: true, everyCommits: 3, agents: ['codex'] };
+  const ended = (enabled: boolean, more: object = {}) => {
+    const w = due(ON);
+    w.pulse();
+    w.clock += 11 * MIN;
+    w.deps.config = { adversarialReview: { ...ON, enabled } };
+    const { lines } = AR.tick({ ...w.deps, ...more });
+    expect(lines.join('\n')).toMatch(/^XREVIEW AR-1: no agent answered: codex /);
+    return { w, text: [...lines, ...AR.statusLines(w.deps)].join('\n') };
+  };
+
+  it('names the next try while the automatic review is on, and no next try once it is off', () => {
+    expect(ended(true).text).toMatch(/The next try comes after 5 more commits, .*[^]*the next one comes 5 commits after/);
+    expect(ended(false).text).not.toMatch(/next (try|one) comes/);
+  });
+
+  it('next: false (xreview now) starts nothing by the count, and still names the next try', () => {
+    const { w, text } = ended(true, { next: false });
+    expect(text).toMatch(/The next try comes after 5 more commits/);
+    w.push(10);
+    AR.tick({ ...w.deps, next: false });
+    expect(w.launched).toEqual(['AR-1 codex']);
+    w.pulse();
+    expect(w.launched).toEqual(['AR-1 codex', 'AR-2 codex']);
+  });
+});
+
 describe('the package', () => {
   it('leaves out private files, masks secrets and stops when the secret check finds one', () => {
     const w = due();

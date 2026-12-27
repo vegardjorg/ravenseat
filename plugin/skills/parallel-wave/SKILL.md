@@ -25,6 +25,7 @@ The owner need not type commands. Read requests in any language as queue actions
 - "what's in the queue", "what is next" → `ravenseat show`; "start the queue", "take over" → `queue`.
 - "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
 - "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → the plain phrases in `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
+- "let me try it before it goes in", "build it in three ways, I will pick" → "Plain phrases" in `${CLAUDE_PLUGIN_ROOT}/docs/queue/limits-and-safety.md`.
 - "what about plan X", "update the plan" → `plans`.
 - "add this as a helper agent", "review the helper agent X" → the owner runs `/add-helper` themselves (it is
   owner-invoked only); say so, never run it.
