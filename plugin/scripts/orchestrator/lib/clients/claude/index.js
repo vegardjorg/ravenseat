@@ -317,7 +317,7 @@ const helper = Object.freeze({
  */
 const reviewNote = 'the code is sent to Anthropic. Its tools can only read. That they cannot reach other files on this machine is not tested, so count on it that they can.';
 const reviewReady = () => ({ ok: true, reason: null });
-function reviewRun({ prompt, model }) {
+function reviewRun({ prompt, model, root = null }) {
   const own = helper.settings({ role: require('../../advReview.js').REVIEWER });
   const effort = own.effort === 'low' ? 'medium' : own.effort;
   return {
@@ -329,6 +329,8 @@ function reviewRun({ prompt, model }) {
       '--tools', READ_TOOLS.join(','), '--disallowed-tools', NOT_READ_ONLY.join(','), '--strict-mcp-config',
       ...(effort ? ['--effort', effort] : []),
       ...(model ?? own.model ? ['--model', model ?? own.model] : []),
+      // The assignment asks for the code around the changes, and dontAsk refuses a read outside the folder it starts in.
+      ...(root ? ['--add-dir', root] : []),
     ],
   };
 }

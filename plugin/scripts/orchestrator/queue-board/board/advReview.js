@@ -1,5 +1,5 @@
 // =============================================================
-// advReview.js: the adversarial review on the board (ADV-REVIEW-2): the section Adversarial review in Settings, the
+// advReview.js: the external review on the board (ADV-REVIEW-2): the section External review in Settings, the
 // counter at the top with its box (the last result, what is missing, Run now) and the last results under Checks.
 //
 // Everything shown comes with the state (t.data.advReview, queue-board/data/advReview.mjs); whether a client is installed
@@ -11,7 +11,7 @@
 // =============================================================
 'use strict';
 
-const ADV_TITLE = 'Adversarial review';
+const ADV_TITLE = 'External review';
 /** builtIn: it runs in the session itself, so there is no client to install. */
 const ADV_AGENTS = {
   claude: { name: 'Claude', builtIn: true, where: 'The code stays with the provider of your session when Claude leads the queue, and is sent to Anthropic when another client does.' },
@@ -92,7 +92,7 @@ function advCountText(v) {
 function advRunBlock(v) {
   if (demoOn()) return 'Off in demo mode: no review is started from the demo board.';
   if (v.running?.waiting) return `Off while ${v.running.id} is running.`;
-  if (!v.enabled) return 'Off: turn the adversarial review on in Settings first.';
+  if (!v.enabled) return 'Off: turn the external review on in Settings first.';
   return null;
 }
 
@@ -113,7 +113,7 @@ function advReviewSection(d) {
   const rows = ['enabled', 'everyCommits', 'agents'].map((k) => registryRow(d, `adversarialReview.${k}`));
   if (!v || rows.some((r) => !r)) return null;
   const [on, every, agents] = rows;
-  const confirmed = registryRow(d, 'adversarialReview.confirmed');
+  const [starts, confirmed] = ['starts', 'confirmed'].map((k) => registryRow(d, `adversarialReview.${k}`));
   const help = sectionHelp('setting-adv-review', 'setting-adv-review-title', ADV_TITLE, on.explanation);
   return el(
     'section',
@@ -125,9 +125,9 @@ function advReviewSection(d) {
     advSettingField(on),
     el('p', { class: 'setting-meta', 'data-adv-count': '', text: advCountText(v) }),
     advSettingField(every),
-    advStartsField(registryRow(d, 'adversarialReview.starts')),
     advAgentsField(agents, d),
-    confirmed ? advSettingField(confirmed) : null, // an older server has no such row
+    // On or off, how often and who are what to know first; an older server has neither of these two rows.
+    starts || confirmed ? foldable('adv-review-more', 'settings', 'More', [advStartsField(starts), confirmed ? advSettingField(confirmed) : null]) : null,
   );
 }
 
@@ -229,7 +229,7 @@ async function advSaveAgents(agents, id) {
   let problem = '';
   try {
     const answer = await writeWithGuard('/api/action', { type: 'adv-review-agents', agents });
-    messageWithInfo(`Agents for the adversarial review: ${agents.map(advName).join(', ')}`, answer);
+    messageWithInfo(`Agents for the external review:${agents.map(advName).join(', ')}`, answer);
     await update(true);
     await getSettings();
   } catch (e) {
@@ -312,13 +312,21 @@ function advBoxContent(v) {
   ].flat().filter(Boolean); // replaceChildren takes no lists and no null
 }
 
-/** The last result: the counts, then what they do not hold. */
+/** What each reviewer said of the work as a whole, as text only: its opinion, and nothing here acts on it. [] without one. */
+const advVerdict = (r, cls = null) =>
+  (r?.verdicts ?? []).flatMap((x) => [
+    el('p', { class: cls, 'data-adv-verdict': r.id }, el('strong', { text: `The verdict of ${advName(x.agent)} on ${r.id}` }), " (the reviewer's opinion, not checked):"),
+    ...x.lines.map((text) => el('p', { class: cls, text })),
+  ]);
+
+/** The last result: the verdict, the counts, then what they do not hold. */
 function advLastResult(r) {
   const head = el('p', null, el('strong', { text: `Last result: ${r.id}` }), `, ${checksAge(r.at)}`);
   if (r.error) return [head, el('p', { text: r.error })];
   const facts = [['Findings', advFindings(r)], ['Real', r.judged?.real], ['Rejected', r.judged?.rejected], ['Known already', r.judged?.known], ['Not judged yet', r.judged?.open]];
   return [
     head,
+    advVerdict(r),
     el('dl', { class: 'adv-review-facts' }, facts.map(([k, n]) => el('div', null, el('dt', { text: k }), el('dd', { text: String(n ?? '-') })))),
     r.judged ? null : el('p', { class: 'setting-meta', text: ADV_NOT_KNOWN }),
     advGaps(r).map((text) => el('p', { text })),
@@ -332,7 +340,7 @@ function advLastResult(r) {
 function advRunNow() {
   $('adv-review-box').focus();
   const claude = advReaders(t.data.advReview).includes('claude');
-  return action({ type: 'adv-review-now' }, `Adversarial review started.${claude ? ' The Claude agent starts at the next pulse.' : ''}`);
+  return action({ type: 'adv-review-now' }, `External review started.${claude ? ' The Claude agent starts at the next pulse.' : ''}`);
 }
 
 function advOpenBox() {
@@ -387,10 +395,11 @@ function advReviewResults() {
       'section',
       { 'aria-labelledby': 'checks-adv-review' },
       el('h3', { id: 'checks-adv-review', class: 'decide-group-title', text: ADV_TITLE }),
-      el('p', { class: 'checks-text' }, 'The adversarial review reads only the new commits and tries to prove them wrong; the security audit (', el('code', { text: 'ravenseat audit' }), ') goes through all the code with a checklist.'),
+      el('p', { class: 'checks-text' }, 'The external review reads the new commits with fresh eyes and says how the work stands; the security audit (', el('code', { text: 'ravenseat audit' }), ') goes through all the code with a checklist.'),
       v.resultsError ? el('p', { class: 'checks-text', text: v.resultsError }) : null,
+      advVerdict(v.results.find((r) => r.verdicts), 'checks-text'),
       rows.length
-        ? [checksTable('The last adversarial reviews', heads, [el('tbody', null, rows)]), v.results.some((r) => !r.error && !r.judged) ? el('p', { class: 'checks-source', text: ADV_NOT_KNOWN }) : null]
+        ? [checksTable('The last external reviews', heads, [el('tbody', null, rows)]), v.results.some((r) => !r.error && !r.judged) ? el('p', { class: 'checks-source', text: ADV_NOT_KNOWN }) : null]
         : v.resultsError ? null : el('p', { class: 'checks-text', text: v.enabled ? 'No result yet.' : 'No result yet. It is off in Settings.' }),
     ),
   ];

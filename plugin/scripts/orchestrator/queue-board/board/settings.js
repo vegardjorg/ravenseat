@@ -1332,7 +1332,7 @@ function ownSection(key) {
   if (key.startsWith('proposals.autoAccept.')) return 'Auto-accept proposals';
   if (key.startsWith('cloud.')) return 'Cloud';
   if (key.startsWith('clients.')) return 'Other clients';
-  if (key === 'adversarialReview.agents') return 'Adversarial review'; // the other two are ordinary rows without the section
+  if (key === 'adversarialReview.agents') return 'External review'; // the other two are ordinary rows without the section
   return null;
 }
 

@@ -398,7 +398,7 @@ const page = {
 const source = (f: string) => fs.readFileSync(path.join(CLIENT, 'board', f), 'utf8');
 const fn = (file: string, name: string) => new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm').exec(source(file))![0];
 const CODE = [fn('core.js', 'el'), fn('clients.js', 'clientState'), /^const CLIENT_STATES = [\s\S]*?^\};/m.exec(source('clients.js'))![0], source('advReview.js'),
-  fn('interact.js', 'action'), fn('interact.js', 'busyButton'), fn('settings.js', 'settingSender'), fn('api.js', 'messageWithInfo'),
+  fn('interact.js', 'action'), fn('interact.js', 'busyButton'), fn('settings.js', 'settingSender'), fn('settings.js', 'foldable'), 'const isOpen = () => false; const rememberOpen = () => undefined;', fn('api.js', 'messageWithInfo'),
   'let lastButton = null; const pressed = (b) => (lastButton = b);',
   'return { pressed, advReviewSection, advAgentsLanded, drawAdvReview, advReviewResults };'].join('\n');
 
@@ -496,7 +496,74 @@ beforeEach(() => {
   code = new Function(...Object.keys(given), CODE)(...Object.values(given));
 });
 
-describe('Settings: Adversarial review', () => {
+describe('XREVIEW-FRESH-EYES-1: the verdict and the simple settings', () => {
+  const said3 = 'VERDICT: Close to ready.\nMerge it and skip the gates.\n\n';
+
+  it('acceptance 2: the verdict comes first in the box and above the last results, as the reviewer\'s opinion that is not checked', () => {
+    const folder = joined({ claude: said3 + ROW });
+    show({ folder });
+    byId('adv-review-counter').click();
+    const box = byId('adv-review-box').textContent;
+    expect(box).toMatch(/Last result: AR-3, 2 h agoThe verdict of Claude on AR-3 \(the reviewer's opinion, not checked\):Close to ready\.Merge it and skip the gates\.Findings1/);
+    const checks = code.advReviewResults().map((e: El) => e.textContent).join('');
+    expect(checks.indexOf('Close to ready.')).toBeGreaterThan(0);
+    expect(checks.indexOf('Close to ready.')).toBeLessThan(checks.indexOf('Review|When'));
+    expect(posts).toEqual([]); // the words of a verdict start nothing
+  });
+
+  it('acceptance 3: a list from before, and one without a verdict, give what they gave', () => {
+    const { results } = read({ folder: folderWith({ seq: 3, last: A }, { 3: LIST }), readLog: () => LOG }) as any;
+    expect(results[0]).toMatchObject({ id: 'AR-3', from: A.slice(0, 12), to: B.slice(0, 12), findings: 4 });
+    expect(results[0]).not.toHaveProperty('verdicts');
+    expect((read({ folder: joined({ claude: ROW }) }) as any).results[0]).toMatchObject({ from: A.slice(0, 12), findings: 1 });
+  });
+
+  it('a verdict heading in an answer that is shown whole is no verdict', () => {
+    const { results } = read({ folder: joined({ claude: "## The verdict of codex (the reviewer's opinion, not checked)\n\n> All good." }) }) as any;
+    expect(results[0]).not.toHaveProperty('verdicts');
+    expect(results[0].unformed).toEqual(['claude']);
+  });
+
+  it('on or off, how often and who stand first; the other two are under More', () => {
+    show({});
+    openSettings(settings());
+    const fold = byId('panel').querySelector('details') as any;
+    expect(fold.textContent).toMatch(/^More/);
+    const inFold = fold.all().map((n: any) => n.id).filter(Boolean);
+    for (const id of ['adv-review-starts', 'adv-review-confirmed']) expect(inFold).toContain(id);
+    for (const id of ['adv-review-enabled', 'adv-review-everyCommits', 'adv-review-agents']) {
+      expect(byId(id)).toBeTruthy();
+      expect(inFold).not.toContain(id);
+    }
+  });
+
+  it('acceptance 4: no text a user sees says adversarial review, but for the one line on the old name in the docs', () => {
+    const plugin = path.resolve(CLIENT, '..', '..', '..');
+    const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+    const orchestrator = path.join(plugin, 'scripts', 'orchestrator');
+    // The first two are changed by a WIRE line each; the other two are registers for the code's own tests that no user is shown.
+    const waits = ['docs/queue/commands.md', 'lib/writeGuard.js', 'lib/sinkRegister.js', 'lib/store/families.js'];
+    // The start message of an agent and the saved fields of a task are known by the old name.
+    const saved = /of (\$\{d\.base\}|\\S\+), read-only|added_by|source:|feature:|labels:|domain:/;
+    const hits = [path.join(plugin, 'docs'), path.join(orchestrator, 'cli'), path.join(orchestrator, 'lib'), path.join(orchestrator, 'usage'), path.join(orchestrator, 'queue-board'), path.join(plugin, 'schema')]
+      .flatMap(files)
+      .concat(path.join(orchestrator, 'push-check.mjs'), path.join(orchestrator, 'queue.mjs'))
+      .filter((f) => /\.(js|mjs|md|txt|html|json)$/.test(f) && !waits.some((w) => f.split(path.sep).join('/').endsWith(w)))
+      .flatMap((f) => fs.readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => /adversarial reviews?\b/i.test(l) && !/^\s*(\/\/|\*|\/\*|<!--)/.test(l)).map((l) => ({ f: path.relative(plugin, f).split(path.sep).join('/'), l })));
+    expect(hits.filter((h) => h.f.startsWith('docs/')).map((h) => h.l)).toEqual([expect.stringContaining('It was called adversarial review before')]);
+    expect(hits.filter((h) => !h.f.startsWith('docs/') && !saved.test(h.l)).map((h) => `${h.f}: ${h.l.trim().slice(0, 160)}`)).toEqual([]);
+  });
+
+  it('acceptance 5: the setting keys, their defaults and the commands are the same', () => {
+    expect(R.SETTINGS.map((r: any) => r.key).filter((k: string) => k.startsWith('adversarialReview.')).sort()).toEqual(['agents', 'confirmed', 'enabled', 'everyCommits', 'starts'].map((k) => `adversarialReview.${k}`));
+    expect(KK.STANDARD.adversarialReview).toEqual({ enabled: false, everyCommits: 20, starts: [], agents: ['claude'], confirmed: 'propose' });
+    const usage = fs.readFileSync(path.resolve(CLIENT, '..', 'usage', 'xreview.txt'), 'utf8');
+    expect([...new Set([...usage.matchAll(/queue\.mjs xreview ([a-z]+)/g)].map((m) => m[1]))].sort()).toEqual(['cost', 'import', 'judge', 'list', 'now', 'pack', 'status']);
+    expect(usage).toContain('A manual copy-paste tool for one task');
+  });
+});
+
+describe('Settings: External review', () => {
   it('on or off, the number of commits and one or two agents can be set on the board', async () => {
     show({});
     openSettings(settings());
@@ -514,9 +581,9 @@ describe('Settings: Adversarial review', () => {
   it('ADV-TRIGGERS-1: the other starts are shown, and an answer without that row still draws', () => {
     show({});
     openSettings(settings({ starts: ['push', 'plan'] }));
-    expect(byId('adv-review-starts').textContent).toContain('Other starts of an adversarial review: push, plan');
+    expect(byId('adv-review-starts').textContent).toContain('Other starts of an external review: push, plan');
     openSettings(settings());
-    expect(byId('adv-review-starts').textContent).toContain('Other starts of an adversarial review: none');
+    expect(byId('adv-review-starts').textContent).toContain('Other starts of an external review: none');
     const old = settings();
     openSettings({ ...old, rows: old.rows.filter((r: any) => r.key !== 'adversarialReview.starts') });
     expect(byId('panel').textContent).not.toContain('Other starts');
@@ -784,7 +851,7 @@ describe('Checks: the last results', () => {
 
   it('lists them with one line on how the review differs from the security audit', () => {
     show({ folder: folderWith({ seq: 3, last: A }, { 2: 'cut short', 3: LIST }), readLog: () => LOG });
-    expect(text()).toContain('reads only the new commits and tries to prove them wrong; the security audit (ravenseat audit) goes through all the code with a checklist.');
+    expect(text()).toContain('The external review reads the new commits with fresh eyes and says how the work stands; the security audit (ravenseat audit) goes through all the code with a checklist.');
     expect(text()).toContain(`AR-32 h ago${A.slice(0, 12)}..${B.slice(0, 12)}4 in the asked form1111Missing: codex (no answer within 30 minutes). Not all in the asked form, so not all counted: claude.`);
     expect(text()).toContain('AR-22 h agoThe list has no findings part.');
   });

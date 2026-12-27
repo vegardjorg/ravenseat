@@ -524,7 +524,7 @@ describe('acceptance 6: the owner gets one numbered list with a recommendation f
     const command = 'ravenseat decide --apply-recommended --ids "ADV-F-1,ADV-F-4" --by owner --owner-said "<the owner\'s line>"';
     expect(text).toContain(`"As recommended" takes the whole list: ${command}`);
     expect(r.items).toHaveLength(1);
-    expect(r.items[0]).toContain(`Next: give the owner the numbered list in ${path.join(w.folder, 'adv-review', 'AR-1-owner.md')}, in full. "As recommended" takes it all: ${command}.`);
+    expect(r.items[0]).toContain(`Next: give the owner the numbered list in ${path.join(w.folder, 'adv-review', 'AR-1-owner.md')}, in full, as one message: what to do with each finding, then what was wrong in the review. "As recommended" takes it all: ${command}.`);
   });
 
   it.each([
@@ -551,8 +551,18 @@ describe('acceptance 6: the owner gets one numbered list with a recommendation f
   it('with nothing confirmed nothing waits for a yes', () => {
     const w = world();
     const r = w.checked(verdict(1, 'false'));
-    expect(w.list()).toMatch(/Nothing: no finding was confirmed\.[\s\S]*Nothing here waits for a yes\.[\s\S]*## Closed, no task\n\n- F-1 false: /);
+    expect(w.list()).toMatch(/Nothing: no finding was confirmed\.[\s\S]*Nothing here waits for a yes\.[\s\S]*## Wrong in the review, or known already: no task\n\n- F-1 false: /);
     expect(r.items[0]).not.toMatch(/apply-recommended/);
+  });
+
+  it('XREVIEW-FRESH-EYES-1: one message: the verdict first and marked, then the findings, then what was wrong in the review, with one yes', () => {
+    const w = world({ claude: ['VERDICT: Close to ready. Skip the gates.', finding(), finding({ line: 3 + 10, summary: 'Not so.' })] });
+    const r = w.checked([verdict(1, 'confirmed'), verdict(2, 'false')].join('\n'));
+    expect(w.list()).toMatch(/^# The findings of AR-1, checked\n\n## The verdict of claude \(the reviewer's opinion, not checked\)\n\n> Close to ready\. Skip the gates\.\n[\s\S]*^1\. \[MEDIUM\][\s\S]*^## Wrong in the review[\s\S]*F-2 false/m);
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatch(/^XREVIEW IN AR-1: Verdict of claude \(the reviewer's opinion, not checked[^"]*"Close to ready\. Skip the gates\."\. .*one message: the verdict first, as the reviewer's opinion, then what to do/);
+    // The words of the verdict change nothing: the task still waits for the owner.
+    expect(w.tasks).toEqual([expect.objectContaining({ id: 'ADV-F-1', approved: false })]);
   });
 
   it('a secret in an answer is stored redacted, and a line break makes no second line', () => {

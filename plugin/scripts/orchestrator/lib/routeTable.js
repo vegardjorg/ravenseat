@@ -33,7 +33,7 @@ const KINDS = Object.freeze([
   { kind: 'review', title: 'Review', what: 'Reads each finished change before it is merged.', role: 'review' },
   { kind: 'security', title: 'Security review', what: 'Reads changes that touch sign-in, access or secrets.', role: 'reviewer-security' },
   { kind: 'plan', title: 'Plan check', what: 'Reads a plan before work starts. The same helper sorts new tasks, so both follow this choice.', role: 'triage' },
-  { kind: 'adversarial', title: 'Adversarial review', what: 'Tries to break what was merged lately. One or two agents can do it.', agents: true },
+  { kind: 'adversarial', title: 'External review', what: 'Reads what was merged lately with fresh eyes. One or two agents can do it.', agents: true },
   { kind: 'findings', title: 'Check of findings', what: 'Decides if a finding is real before it becomes work.', role: 'findings' },
 ]);
 
@@ -499,7 +499,7 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   // An agent that stands there already may stay while another one is added; a new choice must be one that can run.
   const out = names.find((n) => refusals[k.kind]?.[n] && !(k.agents && names.length > 1 && has.includes(n)));
   if (out) return { error: `${nameOf(out)} cannot be chosen for ${k.title}: ${refusals[k.kind][out]}` };
-  if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: withoutAdvRoute(SV.setJsonText(text, ['adversarialReview', 'agents'], names)) };
+  if (k.agents) return model ? { error: 'the external review has no setting for a model' } : { text: withoutAdvRoute(SV.setJsonText(text, ['adversarialReview', 'agents'], names)) };
   if (model && modelsOf(names[0]).length && !modelsOf(names[0]).includes(model.toLowerCase())) return { error: `${nameOf(names[0])} does not take the model "${model}"; choose from ${modelsOf(names[0]).join(', ')}` };
   // A name that is another client's alone is never sent on (modelFor), so it is not saved either.
   if (model && !takesModel(names[0], model, true, clients)) return { error: `${nameOf(names[0])} does not take the model "${model}": it belongs to another client` };

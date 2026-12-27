@@ -45,7 +45,7 @@ async function programStates(ctx) {
 }
 
 /**
- * ADV-REVIEW-2: the adversarial review from the board. adv-review-now runs the terminal's `xreview now`; it is refused
+ * ADV-REVIEW-2: the external review from the board. adv-review-now runs the terminal's `xreview now`; it is refused
  * when the state cannot be read. The command decides the rest, as in the terminal: it settles a review that ended or
  * died first, and refuses while an agent is still at work. What it prints after its first line (who was not started, what was left
  * out, where the code went) comes back as `info`. adv-review-agents { agents: [...] } sets who reads the code: one or
@@ -71,7 +71,7 @@ async function advReviewAction(ctx, type, b, { no, run }) {
   try {
     AR.readState(ctx.FOLDER);
   } catch (e) {
-    return no(`Nothing was started: the state of the adversarial review cannot be read (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
+    return no(`Nothing was started: the state of the external review cannot be read (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
   }
   return linesAsInfo(await run(['xreview', 'now'], 'xreview now'));
 }

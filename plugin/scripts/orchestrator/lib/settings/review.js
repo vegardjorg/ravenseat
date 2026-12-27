@@ -103,25 +103,26 @@ const ROWS = Object.freeze([
   // decisionSignals.deleteMin (3) and .bigDiffLines (300) are fixed since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
   // ADV-REVIEW-1. Friction: one or two long agent runs per everyCommits commits and one wake-up with the list; never a
   // stop, no track slot. Off by default: it costs tokens, and codex and antigravity send code to another provider.
-  row('adversarialReview.enabled', 'review', 'onoff', 'Adversarial review by itself',
-    'Every few commits on the base branch one or two agents try to prove the new code wrong, and the orchestrator gets ' +
-    'one list to check against the code. It costs one or two agent runs each time. Never a stop. `ravenseat xreview now` ' +
-    'starts one by hand, also when this is off.'),
-  row('adversarialReview.everyCommits', 'review', 'integer', 'Commits between adversarial reviews',
+  row('adversarialReview.enabled', 'review', 'onoff', 'External review by itself',
+    'Every few commits one or two agents that did not build the work read what is new on the base branch with fresh eyes. You get a ' +
+    'short verdict and one list of what is wrong, checked against the code. It costs one or two agent runs each time. Never a stop. ' +
+    '`ravenseat xreview now` starts one by hand, also when this is off.'),
+  row('adversarialReview.everyCommits', 'review', 'integer', 'Commits between external reviews',
     'How many new commits on the base branch, merges included, start a review: 1 to 500. A lower number costs more agent runs.', { range: [1, 500] }),
-  // ADV-TRIGGERS-1. Friction: one or two agent runs per start and one wake-up with the list. Empty by default: it costs tokens.
-  row('adversarialReview.starts', 'review', 'list', 'Other starts of an adversarial review',
-    'What else starts one, each on its own and also when the count of commits is off: push (the commits to push), plan (a ' +
-    'plan whose text changed), investigation (the report of a class U task) and dplus (a delivered class D+ task). One at ' +
-    'a time: a start that comes while a review runs waits for it. Empty: none.'),
-  row('adversarialReview.agents', 'review', 'list', 'Agents for the adversarial review',
+  row('adversarialReview.agents', 'review', 'list', 'Agents for the external review',
     'One or two of claude, codex and antigravity. With none chosen it is one of another provider than the one that built the code, and turning the review on says which. With codex the code is sent to OpenAI, with antigravity to Google; ' +
     'claude stays with the provider of this session when it leads the queue, else the code is sent to Anthropic. Files under privatePaths are left out of the package and secrets are ' +
     'masked, but the codex read-only sandbox can also read other files on this machine, .env files and privatePaths too. ' +
     'antigravity runs with full access and is told to change nothing: an instruction, not a block. `adversarial` in clientRoutes comes before this list.'),
+  // The two below stand under More on the board: the three above are what to know first.
+  // ADV-TRIGGERS-1. Friction: one or two agent runs per start and one wake-up with the list. Empty by default: it costs tokens.
+  row('adversarialReview.starts', 'review', 'list', 'Other starts of an external review',
+    'What else starts one, each on its own and also when the count of commits is off: push (the commits to push), plan (a ' +
+    'plan whose text changed), investigation (the report of a class U task) and dplus (a delivered class D+ task). One at ' +
+    'a time: a start that comes while a review runs waits for it. Empty: none.'),
   // ADV-VERIFY-1. Friction: one more read-only agent run per review with findings, before the same one wake-up. propose
   // by default: a task never starts before the owner's yes.
-  row('adversarialReview.confirmed', 'review', 'choice', 'Confirmed findings of an adversarial review',
+  row('adversarialReview.confirmed', 'review', 'choice', 'Confirmed findings of an external review',
     'One more read-only agent checks every finding against the code first. propose: each one it confirms and would build is a ' +
     'proposed task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture ' +
     'or security, or names a protected path, still waits for you. `findings` in clientRoutes says which client checks.', {

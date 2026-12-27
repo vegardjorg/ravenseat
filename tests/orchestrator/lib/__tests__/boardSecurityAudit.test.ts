@@ -411,7 +411,7 @@ describe('Checks > In place: the section Security audit', () => {
     expect(section().textContent).not.toContain('Complete');
     expect(section().querySelectorAll('td').slice(0, 9).map((c) => c.textContent)).toEqual(['1', '4', '0', '0', '0', '0', '0', '0', '11']);
     expect(section().textContent).toContain('Looked at: src/p1, src/p2');
-    expect(section().textContent).toContain('the adversarial review reads only the new commits');
+    expect(section().textContent).toContain('the external review reads only the new commits');
   });
 
   it('a partial run with no open finding does not say the code is clean', () => {

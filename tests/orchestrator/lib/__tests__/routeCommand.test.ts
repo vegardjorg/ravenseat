@@ -27,7 +27,7 @@ const change = (own: any, kind: string, client: string, model: string | null = n
 describe('the rows', () => {
   it('acceptance 1: one row per kind of work, with the client and model that does it now; the standard is the leader', () => {
     const all = RT.rowsOf({ cfg: cfgOf(), host });
-    expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Spare', 'Review', 'Security review', 'Plan check', 'Adversarial review', 'Check of findings']);
+    expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Spare', 'Review', 'Security review', 'Plan check', 'External review', 'Check of findings']);
     for (const r of all.filter((x: any) => x.kind !== 'spare')) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: r.kind === 'adversarial' ? { client: 'claude' } : null, goesTo: 'Anthropic', problem: null });
     expect(rows().review.standard).toBe('Standard (Claude)');
     expect(rows().adversarial.standard).toBe('Standard (another provider than the builder)');
@@ -129,7 +129,7 @@ describe('a change', () => {
   it('acceptance 3: a client that is not installed or signed in is refused with the reason', () => {
     const looks = (why: string) => ({ ...READY, codex: { why } });
     expect(change({}, 'review', 'codex', null, looks('it is not signed in'))).toBe('Codex cannot be chosen for Review: it is not signed in');
-    expect(change({}, 'adversarial', 'codex', null, looks('it is not installed'))).toBe('Codex cannot be chosen for Adversarial review: it is not installed');
+    expect(change({}, 'adversarial', 'codex', null, looks('it is not installed'))).toBe('Codex cannot be chosen for External review: it is not installed');
   });
 
   it('refuses what cannot work, each with its reason', () => {
@@ -154,7 +154,7 @@ describe('a change', () => {
     expect(RT.waitingWhy(review, refusals(), host, [])).toBeNull();
     // The code goes where the work is done now, not where the setting points.
     expect(RT.rowLines(review, no, host, out)[0]).toBe('Review (review): Codex, its usual model. Code goes to Anthropic: Claude does it now.');
-    expect(RT.rowLines(adversarial, no, host, out)[0]).toBe('Adversarial review (adversarial): Codex. Code goes to no company: nobody does it now.');
+    expect(RT.rowLines(adversarial, no, host, out)[0]).toBe('External review (adversarial): Codex. Code goes to no company: nobody does it now.');
     const two = rows({ adversarialReview: { agents: ['claude', 'codex'] } }).adversarial;
     expect(RT.rowLines(two, no, host, out)[0]).toContain('Code goes to Anthropic: Claude does it now.');
   });

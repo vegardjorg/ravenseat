@@ -221,9 +221,9 @@ imported review.
 
 ### Reviews you run by hand
 
-Sometimes you want a delivered track looked at by another tool or a separate session. `ravenseat xreview` gives you a
-clean package to hand over and a fixed way to bring the findings back. Nothing in this part runs on its own and it costs
-Ravenseat no tokens. The review that can start by itself is [the next part](#adversarial-review-of-the-base-branch).
+`ravenseat xreview pack` and `import` are a manual copy-paste tool for one task, not a second review engine: they make the text to paste
+into another tool or a separate session, and read its answer back in a fixed form. Nothing in this part runs on its own and it costs
+Ravenseat no tokens. The review that can start by itself is [the external review](#external-review-of-the-base-branch).
 
 1. `ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>]` writes `<id>-<sha12>.md` (default
    `<dataFolder>/xreview/`). It is bound to the branch tip's sha and holds the diff against the base (no file under
@@ -250,13 +250,23 @@ Ravenseat no tokens. The review that can start by itself is [the next part](#adv
 `pack`, `import`, `judge` and `cost` refuse inside a track worktree; `list` only reads. No setting: there is no switch, since
 every step is a command you type.
 
-### Adversarial review of the base branch
+<a id="adversarial-review-of-the-base-branch"></a>
 
-Every few commits, one or two agents read everything that is new on the base branch and try to prove it wrong. You get
-one list. It is off until you turn on `adversarialReview.enabled` ([configuration](configuration.md)); off, nothing is
+### External review of the base branch
+
+Every few commits, one or two agents that did not build the work read everything that is new on the base branch with fresh eyes. You get
+a short verdict and one list. It is off until you turn on `adversarialReview.enabled` ([configuration](configuration.md)); off, nothing is
 counted, started or sent. You never need it: the normal reviews of each task go on without it. `ravenseat xreview now --agents <a>[,<b>]`
-starts one at once, also when it is off.
+starts one at once, also when it is off. It was called adversarial review before, and its setting keys still start with `adversarialReview`.
 
+Three settings are all you need: on or off, every how many commits, and who reviews.
+
+- **What it is asked.** To read the changes and the code and docs around them, and say what is right and what is not: real faults a user would
+  meet, docs that say something else than the code does, things half done or forgotten, and what is still missing. Each finding has a
+  severity, a file and line and the smallest fix. Theoretical hardening and padding are left out.
+- **The verdict.** At most five lines on how the work stands, what was checked and what is only assumed, and the shortest way to ready. It comes first
+  in `xreview status`, in the list and on the board. It is the reviewer's opinion: nobody checks it, and nothing in Ravenseat acts on it.
+  A review without one counts as before.
 - **When.** At `adversarialReview.everyCommits` new commits (20, merges included), counted from the last reviewed one. The
   first time the count starts at the present tip, and again when the base branch is rewritten. Never two at a time.
 - **Other starts.** `adversarialReview.starts` turns on each of these by itself, also when the count is off. Empty (the
@@ -295,7 +305,8 @@ starts one at once, also when it is off.
   `ravenseat secrets ignore <code>` sets a false alarm aside, and `xreview now --from <commit>` starts after it. A line
   with a value set aside is not sent: a fixed text stands in its place, so another secret on the same line stays here too.
   A large range is split by folder into at most three parts of 150,000 bytes, tests and docs last, and what was left out
-  is named. The answers are kept in the data folder, outside the packages; an agent is not pointed at the other's answer,
+  is named. The agent is also told where the project is, so it can read the code around the changes, and not to open `.env` files, keys
+  or `privatePaths` there: an instruction, not a block. What it opens there goes to its company as it is, not masked. The answers are kept in the data folder, outside the packages; an agent is not pointed at the other's answer,
   but the Codex sandbox does not stop it from reading that file.
 - **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google and with `claude` to Anthropic (when Claude Code leads, it stays with the provider of your session). The read-only sandbox stops
   Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and
@@ -326,16 +337,17 @@ starts one at once, also when it is off.
   the list with the reason, and you ask for a task of it when you want one. One that is confirmed in a delivered task whose
   branch is not merged (the start `dplus`) makes no new task: the list says it is fixed in that task. At most five tasks are made in one pulse; the
   rest follow in the next.
-- **What you get.** One `XREVIEW IN` line and one numbered list: what is wrong, the evidence, the effect and what to do
+- **What you get.** One `XREVIEW IN` line and one message: the verdict, a numbered list, and last what was wrong in the review. The list says what is wrong, the evidence, the effect and what to do
   (build it, wait or drop it). "As recommended" takes all of it. One that was closed or called exaggerated also shows how
   it was reported: its first severity, place and text.
 - **When the check fails.** The helper does not start, gives no answer within 30 minutes (60 on another client) or answers
   in another form: the orchestrator gets the joint list with the reason and checks each finding itself. A real one becomes
   a task and is judged `accepted`; a false or known one gets
   `ravenseat xreview judge <F-id> false-positive|duplicate --reason "<why>"`.
-- **On the board.** Settings > Adversarial review turns it on or off and sets the number of commits and the agents; an
+- **On the board.** Settings > External review turns it on or off and sets the number of commits and the agents. The other starts and
+  what a confirmed finding becomes are under **More**. An
   agent that is not ready says why and cannot be chosen. The recommended one is marked, with the reason. While it is on, the top shows `Review 6/20`, or
-  `Review running, 1 of 2 in` (`Review 1/2 in` in a narrow window). A press shows the last result, what is not in it
+  `Review running, 1 of 2 in` (`Review 1/2 in` in a narrow window). A press shows the last result with its verdict first, what is not in it
   (a missing answer, one that is not in the asked form, files left out for size), who gets the code and where it goes,
   and Run now, which is the same as `xreview now`. A review started there gets its Claude agent at the next pulse. The last results are listed under Checks > In place.
 - **When nobody answers.** The count stands, one line says why, and the next try comes after 5 more commits or with
