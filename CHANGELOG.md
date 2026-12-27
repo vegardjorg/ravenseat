@@ -53,6 +53,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Codex can build and review: a builder runs with full access in its own worktree and commits its work, and a reviewer reads and answers. A run without a final message, a sign-in or quota left is never taken as done.
 - With automatic steps on, a builder that Ravenseat runs itself (for Codex or Antigravity) is received as soon as it is done, as in Claude Code.
 - A review or the triage can run on another client or model than the one that leads the queue, for all tasks (`clientRoutes`) or for one (`client_routes`); when that client cannot run, the leading one does it.
+- Your yes in the Antigravity chat, in the desktop app or the terminal, now opens the step it answers, as in Codex.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
