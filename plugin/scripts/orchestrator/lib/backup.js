@@ -7,7 +7,8 @@
 //
 // WHAT GOES IN: only the storage families marked `offsite` in lib/store/families.js, so a new file stays out until someone
 // marks it; the project's queue.config.json when git does not track it; and the documents the plan register names when
-// git ignores them. Values the secret scan knows are masked in the copy, never in the original.
+// git ignores them. Values the secret scan knows, and Ravenseat's own keys, are masked in the copy, never in the original.
+// The default scratchpad (mission/tracks), a key file and a file that is no text stay out.
 //
 // WHERE: <repo>/projects/<project>/<machine>/ with a manifest.json. Each run writes a commit on top of what the repo has
 // now, with only its own folder changed, so several projects and machines share one repo. A push the repo refuses because
@@ -151,14 +152,19 @@ const leftAlone = (name) => FAM.isTmpName(name) || /\.(?:prev|tmp|lock)$/.test(n
 /**
  * The marked files of the data folder, queue.json first: a task that moves to the archive while this reads is then in one
  * of the two. No link is followed. `onDir` gets each marked folder (a deleted file changes only its folder's time).
+ * Out of a marked folder stay a key file (.env, *.key, *.pem) and the default scratchpad, which lies in the missions folder:
+ * review packages with copies of the code, and gate logs.
  * @returns {{ from: string, to: string }[]}
  */
 function dataFiles(folder, onDir = () => {}) {
   const out = [];
+  const { fileRule } = require('./secretReads.js');
+  const scratch = require('./scratchRoots.js').defaultScratch(folder);
   const walk = (dir, to) => {
+    if (path.relative(scratch, dir) === '') return;
     onDir(dir);
     for (const e of list(dir)) {
-      if (leftAlone(e.name)) continue;
+      if (leftAlone(e.name) || fileRule(e.name)) continue;
       if (e.isDirectory()) walk(path.join(dir, e.name), `${to}/${e.name}`);
       else if (e.isFile()) out.push({ from: path.join(dir, e.name), to: `${to}/${e.name}` });
     }
@@ -239,32 +245,91 @@ function changedSince({ folder, root, configFile }, since) {
 
 const MASK = '[REDACTED:';
 const HINT = /:\/\/|pass|secret|token|key/i;
-/** The scan's context rules read a line of at most 4000 characters: a longer one is read in pieces, cut at a space. */
-const PIECE = /[\s\S]{1,3900}(?=\s|$)|[\s\S]{1,3900}/g;
+/** A masked value, kept whole when the text around it is read once more. */
+const MASKED = /(\[REDACTED:[\w-]+\])/;
+/** The scan's context rules read a line of at most 4000 characters. A longer one is read in windows that overlap by half. */
+const WINDOW = 4000;
+/** The rest of a value the generic rule read only the first 512 characters of. */
+const REST = '[^\\s"\'`,;]*';
+/** What follows a masked BEGIN line when the block's END is missing or far away: the key itself, line by line. */
+const KEY_BODY = /(\[REDACTED:private-key\])(?:(?:\s|\\[rn])+[A-Za-z0-9+/=]{16,})+/g;
+/** The board's link carries its key; a key of an earlier board stands in no key file any more. */
+const LINK_KEY = /([#?&]key=)[A-Za-z0-9_-]{16,}/g;
 
-/** Every value in `text` that the secret scan or the project's own .env values know, masked. */
-function maskText(text) {
-  const r = require('./askBundle.js').redact(text);
-  if (!HINT.test(r.text)) return { text: r.text, count: r.count };
-  const { matchValue } = require('./secretScan.js');
-  let count = r.count;
-  const one = (piece) => {
-    let s = piece;
-    for (let i = 0; i < 200; i += 1) {
-      const hit = matchValue(s, 'backup');
-      if (!hit || !hit.value || hit.value.includes(MASK)) break;
-      count += s.split(hit.value).length - 1;
-      s = s.split(hit.value).join(`${MASK}${hit.rule}]`);
+/**
+ * Ravenseat's own keys, as they are now: every *.key file in the data folder (the board, the owner mark, the away bind).
+ * They have no form a pattern knows. One that is there and cannot be read stops the backup: the copies could not be
+ * checked for it.
+ */
+function ownKeys(folder) {
+  const out = new Set();
+  for (const e of list(folder)) {
+    if (e.isDirectory() || !/\.key$/i.test(e.name)) continue;
+    let text;
+    try {
+      text = fs.readFileSync(path.join(folder, e.name), 'utf8');
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw new BackupError('files', `${e.name} could not be read (${err.code}), so the copies cannot be checked for that key`);
     }
-    return s;
+    for (const l of text.split(/\r?\n/)) if (l.trim().length >= 8) out.add(l.trim());
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
+/** The values the scan's rules find in a text of at most WINDOW characters, all of them, into `found` (value: rule). */
+function valuesIn(text, found) {
+  if (!HINT.test(text)) return;
+  const hit = require('./secretScan.js').matchValue(text, 'backup');
+  if (!hit?.value) return;
+  found.set(hit.value, hit.rule);
+  for (const part of text.split(hit.value)) valuesIn(part, found);
+}
+
+/** One line's text with no mask in it, every value the scan's rules find masked: { text, count }. */
+function maskPlain(text) {
+  const found = new Map();
+  for (let i = 0; i === 0 || i + WINDOW / 2 < text.length; i += WINDOW / 2) valuesIn(text.slice(i, i + WINDOW), found);
+  if (!found.size) return { text, count: 0 };
+  let count = 0;
+  const values = [...found].sort(([a], [b]) => b.length - a.length);
+  const any = new RegExp(values.map(([v, rule]) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (rule === 'generic-secret' ? REST : '')).join('|'), 'g');
+  const masked = text.replace(any, (m) => {
+    count += 1;
+    return `${MASK}${values.find(([v]) => m.startsWith(v))[1]}]`;
+  });
+  return { text: masked, count };
+}
+
+/** Every value in `text` that is one of `keys`, or that the secret scan or the project's own .env values know, masked. */
+function maskText(text, keys = []) {
+  let count = 0;
+  let s = text;
+  for (const k of keys) {
+    const parts = s.split(k);
+    count += parts.length - 1;
+    s = parts.join(`${MASK}ravenseat-key]`);
+  }
+  s = s.replace(LINK_KEY, (_, name) => {
+    count += 1;
+    return `${name}${MASK}board-key]`;
+  });
+  const r = require('./askBundle.js').redact(s);
+  count += r.count;
+  s = r.text.replace(KEY_BODY, '$1');
+  if (!HINT.test(s)) return { text: s, count };
+  const one = (part) => {
+    const m = maskPlain(part);
+    count += m.count;
+    return m.text;
   };
-  const lines = r.text.split('\n').map((l) => (!HINT.test(l) ? l : l.length <= 4000 ? one(l) : l.replace(PIECE, one)));
+  const lines = s.split('\n').map((l) => (HINT.test(l) ? l.split(MASKED).map((part, i) => (i % 2 ? part : one(part))).join('') : l));
   return { text: lines.join('\n'), count };
 }
 
 /** A value under a name: `"password": "..."` is known by its name, which the value alone does not show. */
-function maskNamed(name, value) {
-  const r = maskText(value);
+function maskNamed(name, value, keys) {
+  const r = maskText(value, keys);
   if (!HINT.test(name) || /[\r\n]/.test(name)) return r;
   const head = `${name}: `;
   const both = maskText(head + r.text);
@@ -272,17 +337,17 @@ function maskNamed(name, value) {
 }
 
 /** Masks every string in a parsed value in place, names too. Returns how many were masked. */
-function maskValue(node) {
+function maskValue(node, keys) {
   let count = 0;
   for (const k of Object.keys(node)) {
     const v = node[k];
     if (typeof v === 'string') {
-      const r = Array.isArray(node) ? maskText(v) : maskNamed(k, v);
+      const r = Array.isArray(node) ? maskText(v, keys) : maskNamed(k, v, keys);
       if (r.count) node[k] = r.text;
       count += r.count;
-    } else if (v && typeof v === 'object') count += maskValue(v);
+    } else if (v && typeof v === 'object') count += maskValue(v, keys);
     if (Array.isArray(node)) continue;
-    const name = maskText(k);
+    const name = maskText(k, keys);
     if (!name.count) continue;
     const kept = node[k];
     delete node[k];
@@ -293,33 +358,47 @@ function maskValue(node) {
 }
 
 /** One JSON text masked so that it still parses; the text itself when there is nothing to mask or it does not parse. */
-function maskJson(text) {
+function maskJson(text, keys) {
   let v;
   try {
     v = parseJson(text);
   } catch {
-    return maskText(text);
+    return maskText(text, keys);
   }
   if (typeof v === 'string') v = [v];
   if (!v || typeof v !== 'object') return { text, count: 0 };
-  const count = maskValue(v);
+  const count = maskValue(v, keys);
   if (!count) return { text, count };
   const indent = /^\s*[[{]\r?\n( +|\t+)/.exec(text)?.[1];
   return { text: `${JSON.stringify(v, null, indent)}${text.endsWith('\n') ? '\n' : ''}`, count };
 }
 
-/** A file's text as it goes in the backup: { text, count }. JSON and JSON Lines still parse. */
-function maskFile(name, text) {
-  if (/\.json$/i.test(name)) return maskJson(text);
-  if (!/\.jsonl$/i.test(name)) return maskText(text);
+/** A file's text as it goes in the backup: { text, count }. JSON and JSON Lines still parse. `keys`: ownKeys(). */
+function maskFile(name, text, keys = []) {
+  if (/\.json$/i.test(name)) return maskJson(text, keys);
+  if (!/\.jsonl$/i.test(name)) return maskText(text, keys);
   let count = 0;
   const rows = text.split('\n').map((l) => {
     if (!l.trim()) return l;
-    const r = maskJson(l);
+    const r = maskJson(l, keys);
     count += r.count;
     return r.text;
   });
   return { text: rows.join('\n'), count };
+}
+
+/**
+ * A file's bytes as text the masking can read: { text, encode }, or null when they are no text. UTF-16 (what an older
+ * PowerShell writes) is read as such: read byte by byte, a key in it matches no pattern. Other bytes that are no UTF-8 are
+ * read one to one, so they come out as they went in.
+ */
+function decode(raw) {
+  const utf16 = raw[0] === 0xff && raw[1] === 0xfe;
+  if (utf16 ? raw.length % 2 : raw.includes(0)) return null;
+  const enc = utf16 ? 'utf16le' : Buffer.from(raw.toString('utf8'), 'utf8').equals(raw) ? 'utf8' : 'latin1';
+  const all = raw.toString(enc);
+  const mark = all.startsWith('\ufeff') ? '\ufeff' : '';
+  return { text: all.slice(mark.length), encode: (text) => Buffer.from(mark + text, enc) };
 }
 
 // ---- git ----------------------------------------------------------------------------------------------------------------
@@ -402,7 +481,8 @@ function caller({ folder, git = runGit, env, limitMs = null }) {
     if (left <= 0) throw new BackupError('time', 'the time was up before the backup was done; it goes on at the next try');
     return git(args, { env, timeoutMs: Math.min(ms, left), ...o });
   };
-  const inClone = (args, o) => at(['--git-dir', path.join(dir, '.git'), '--work-tree', dir, ...args], { cwd: dir, ...o });
+  // The hook folder is named here too: a setting in the environment goes before the clone's own config.
+  const inClone = (args, o) => at(['-c', `core.hooksPath=${slash(path.join(dir, '.git', 'no-hooks'))}`, '--git-dir', path.join(dir, '.git'), '--work-tree', dir, ...args], { cwd: dir, ...o });
   /** A step in the clone that must work: its output, or a failure that has the clone made again. */
   const must = async (args, o) => {
     const r = await inClone(args, o);
@@ -496,9 +576,15 @@ function targetProblem(address, { root, folder, remotes = [] }) {
   return null;
 }
 
-/** The addresses of the project's remotes, for fetch and for push. No git, no remotes: none. */
+/** An answer git could not give about the project is a failed try, never read as "none". A project without git has none. */
+function mustAnswer(r, what, ok = [0]) {
+  if (!ok.includes(r.code) && !/not a git repository/i.test(r.stderr)) throw new BackupError(r.timedOut ? 'time' : 'git', `git could not say ${what}: ${said(r)}`);
+  return r;
+}
+
+/** The addresses of the project's remotes, for fetch and for push. */
 async function remotesOf(c, root) {
-  const r = await c.at(['-C', root, 'remote', '-v'], { ms: LOOK_MS });
+  const r = mustAnswer(await c.at(['-C', root, 'remote', '-v'], { ms: LOOK_MS }), "which remotes the project has");
   return r.code === 0 ? [...new Set(r.stdout.split('\n').map((l) => l.split('\t')[1]?.replace(/ \((?:fetch|push)\)(?: \[.*\])?$/, '')).filter(Boolean))] : [];
 }
 
@@ -561,7 +647,9 @@ async function filesOf(c, { folder, root, cfg, configFile }) {
   }
   const docs = namedDocs({ folder, root, cfg });
   if (docs.length) {
-    const r = await c.at(['-C', root, 'check-ignore', '-z', '--stdin'], { ms: LOOK_MS, input: docs.map((d) => `${d.rel}\0`).join('') });
+    const input = docs.map((d) => `${d.rel}\0`).join('');
+    // 1: git ignores none of them.
+    const r = mustAnswer(await c.at(['-C', root, 'check-ignore', '-z', '--stdin'], { ms: LOOK_MS, input }), 'which documents it ignores', [0, 1]);
     const ignored = new Set(r.code === 0 ? r.stdout.split('\0') : []);
     out.push(...docs.filter((d) => ignored.has(d.rel)));
   }
@@ -569,7 +657,7 @@ async function filesOf(c, { folder, root, cfg, configFile }) {
 }
 
 /** Copies the files, masked, into this project's folder of the clone. Returns what the manifest and the state say of them. */
-function copyIn(files, own) {
+function copyIn(files, own, keys) {
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const got = { files: [], leftOut: [], masked: [], counts: { tasks: null, plans: null, missions: 0 } };
   const lengthOf = (text, field) => {
@@ -591,10 +679,18 @@ function copyIn(files, own) {
       if (e.code !== 'ENOENT') got.leftOut.push({ file: f.to, why: `could not be read (${e.code})` });
       continue;
     }
-    // Bytes that are no UTF-8 are read one to one, so they come out as they went in.
-    const enc = Buffer.from(raw.toString('utf8'), 'utf8').equals(raw) ? 'utf8' : 'latin1';
-    const m = maskFile(f.to, raw.toString(enc));
-    const bytes = Buffer.from(m.text, enc);
+    const d = decode(raw);
+    if (!d) {
+      got.leftOut.push({ file: f.to, why: 'no text, so it could not be checked for keys' });
+      continue;
+    }
+    const m = maskFile(f.to, d.text, keys);
+    // The last look, at what goes in: a key of this machine that stands in the text in a form the masking did not see.
+    if (keys.some((k) => m.text.includes(k))) {
+      got.leftOut.push({ file: f.to, why: 'it still held a key' });
+      continue;
+    }
+    const bytes = d.encode(m.text);
     if (bytes.length > MAX_FILE) {
       got.leftOut.push({ file: f.to, why: 'over 95 MB' });
       continue;
@@ -641,7 +737,7 @@ async function backupOnce(c, o) {
       await openClone(c, { anew });
       if (!got || anew) {
         fs.rmSync(path.join(c.dir, 'projects'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        got = copyIn(files, path.join(c.dir, ownPath));
+        got = copyIn(files, path.join(c.dir, ownPath), ownKeys(folder));
         if (!got.files.length) throw new BackupError('files', 'no file could be read');
       }
       const sum = { complete: !got.leftOut.length, leftOut: got.leftOut, masked: got.masked, files: got.files.length };
@@ -750,6 +846,9 @@ async function turnOn({ folder, root, remote, make, everyHours, git, env, host }
       const r = await c.at(['init', '-q', '--bare', '--template=', remote], { cwd: remote });
       if (r.code !== 0) throw new BackupError('git', `the repo could not be made: ${said(r)}`);
       fs.writeFileSync(path.join(remote, 'HEAD'), 'ref: refs/heads/main\n');
+      // git keeps each changed file whole until it packs, by default at about 6700 objects: a 20 MB archive adds about 6 MB a
+      // backup until then, and next to nothing once packed. A host packs its repos itself.
+      fs.appendFileSync(path.join(remote, 'config'), '[gc]\n\tauto = 256\n');
     }
     await openClone(c);
     const at = await lookAt(c, remote);
@@ -901,7 +1000,7 @@ function notice({ folder, cli }) {
 
 module.exports = {
   CHOICE_FILE, STATE_FILE, CLONE_DIR, LOCK_NAME, EVERY_HOURS, BackupError,
-  readChoice, changeChoice, isDue, nextTry, dataFiles, namedDocs, maskFile, addressProblem, targetProblem, hostOf, chooseNames, runGit,
+  readChoice, changeChoice, isDue, nextTry, dataFiles, namedDocs, maskFile, addressProblem, targetProblem, hostOf, chooseNames, runGit, ownKeys, decode,
   plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice,
 };
 

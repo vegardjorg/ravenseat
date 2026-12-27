@@ -107,7 +107,13 @@ if (['hooks', 'plugins'].includes(command) && a[1] === 'enable') process.on('exi
 // QUEUE-BACKUP-1 (lib/backup.js): the commands only the leading session runs start a due backup, a hidden process nobody
 // waits for. No backup.json: one look at the disk. `wait` starts its own on its beat (cli/wait.mjs).
 const backupOn = () => fs.existsSync(`${FOLDER}/${require('./lib/store/families.js').family('backup-choice').file}`);
-const startBackup = (o = {}) => (backupOn() ? require('./lib/backup.js').startDue({ root: CONFIG.root, folder: FOLDER, configFile: KK.configFile(), ...o }) : null);
+const startBackup = (o = {}) => {
+  try {
+    return backupOn() ? require('./lib/backup.js').startDue({ root: CONFIG.root, folder: FOLDER, configFile: KK.configFile(), ...o }) : null;
+  } catch {
+    return null; // error-ignored: the backup never stops the command; it stays due, and backup status shows the last one
+  }
+};
 const backupStart = ['pulse-check', 'fill', 'receive', 'merge'].includes(command) ? startBackup() : null;
 
 // ---- Commands ----------------------------------------------------------------------------------------------

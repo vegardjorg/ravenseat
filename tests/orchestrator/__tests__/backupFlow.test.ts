@@ -74,6 +74,11 @@ describe('ravenseat backup on, off, now, status', () => {
     expect(ask.code).toBe(1);
     expect(ask.out).toMatch(/every 6 hours/);
     expect(ask.out).toMatch(/Nothing was changed/);
+    // Making the GitHub repo is explained the same way, before gh is asked for anything; elsewhere it is refused.
+    const make = p.run('backup', 'on', 'acme/queue-backup', '--create-private');
+    expect(make.code).toBe(1);
+    expect(make.out).toMatch(/github\.com\/acme\/queue-backup \(a new repo, made there\)/);
+    expect(p.run('backup', 'on', 'https://gitlab.com/a/b.git', '--create-private', '--yes').out).toMatch(/makes a repo on GitHub/);
     expect(fs.existsSync(p.bare)).toBe(false);
     expect(fs.existsSync(path.join(p.folder, B.CHOICE_FILE))).toBe(false);
 
@@ -81,6 +86,7 @@ describe('ravenseat backup on, off, now, status', () => {
     expect(r.code, r.out).toBe(0);
     expect(p.choice()).toMatchObject({ on: true, everyHours: 6, confirmedHost: null });
     expect(p.commits()).toBe(1);
+    expect(p.git('config', 'gc.auto')).toBe('256');
     const own = `projects/${p.choice().project}/${p.choice().machine}`;
     const man = JSON.parse(p.git('show', `main:${own}/manifest.json`));
     expect(man).toMatchObject({ project: p.choice().project, machine: p.choice().machine, complete: true, counts: { tasks: 1 } });
@@ -246,6 +252,11 @@ describe('when something goes wrong', () => {
     const token = `ghp_${'a1B2'.repeat(9)}`;
     fs.mkdirSync(path.join(p.folder, 'mission'), { recursive: true });
     fs.writeFileSync(path.join(p.folder, 'mission', 'A.md'), `key ${token}\n`);
+    // The board's own key, in its file, in a note as UTF-16 and in a file that is no text: in no byte of the repo.
+    const board = `b0ardKey_${'x7'.repeat(12)}`;
+    fs.writeFileSync(path.join(p.folder, 'board.key'), `${board}\n`);
+    fs.writeFileSync(path.join(p.folder, 'mission', 'B.md'), Buffer.from(`\ufeffopen #key=${board}\n`, 'utf16le'));
+    fs.writeFileSync(path.join(p.folder, 'mission', 'C.bin'), Buffer.from(`\0${board}`));
     const hooks = tmp('bk-hooks-');
     const mark = path.join(hooks, 'ran');
     for (const h of ['pre-push', 'reference-transaction', 'post-index-change']) fs.writeFileSync(path.join(hooks, h), `#!/bin/sh\ntouch "${slash(mark)}"\n`, { mode: 0o755 });
@@ -254,6 +265,11 @@ describe('when something goes wrong', () => {
     const own = `projects/${p.choice().project}/${p.choice().machine}`;
     expect(p.git('show', `main:${own}/data/mission/A.md`)).toBe('key [REDACTED:github-token]');
     expect(fs.readFileSync(path.join(p.folder, 'mission', 'A.md'), 'utf8')).toContain(token);
+    expect(p.files().some((f) => /board\.key|C\.bin/.test(f))).toBe(false);
+    for (const f of p.files()) {
+      const raw = execFileSync('git', ['--git-dir', p.bare, 'show', `main:${f}`], { env: cleanGitEnv() });
+      for (const key of [board, token]) for (const enc of ['utf8', 'utf16le'] as const) expect(raw.includes(Buffer.from(key, enc)), f).toBe(false);
+    }
     expect(fs.existsSync(mark)).toBe(false);
     const s = p.run('backup', 'status');
     expect(s.out).toMatch(/mission\/A\.md/);

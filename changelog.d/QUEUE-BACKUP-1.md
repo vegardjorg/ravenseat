@@ -1,0 +1,1 @@
+Added: `ravenseat backup on <repo>` copies the queue, plans and missions to a private git repo of your own, by itself and whichever client leads; keys it knows are masked in the copy, and a public repo gets nothing. Off by default.

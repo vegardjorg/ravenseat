@@ -264,11 +264,11 @@ describe('rulesFor: master switch and odd input', () => {
 describe('rulesFor: forbidden allows', () => {
   const FORBIDDEN_STARTS = ['Bash(*)', 'Bash(node', 'Bash(npx'];
   const FORBIDDEN_WORDS = ['ravenseat heavy', 'ravenseat run', 'ravenseat settings', 'guards', 'helpers', 'unlock', 'share',
-    'cloud', 'update', 'tidy', 'git push', 'git checkout', 'git reset', 'rm', 'node', 'npx'];
-  const SUBS = ['guards', 'helpers', 'unlock', 'share', 'cloud', 'update', 'tidy'];
+    'backup', 'cloud', 'update', 'tidy', 'git push', 'git checkout', 'git reset', 'rm', 'node', 'npx'];
+  const SUBS = ['guards', 'helpers', 'unlock', 'share', 'backup', 'cloud', 'update', 'tidy'];
   const hostileGates = ['node -e x', 'npx vitest', 'rm -rf x', 'git push', 'git checkout main', 'git reset --hard',
     'ravenseat heavy -- npm test', 'ravenseat run x', 'ravenseat settings set a b', 'ravenseat guards off',
-    'ravenseat unlock', 'ravenseat share on', 'ravenseat cloud send', 'ravenseat update', 'ravenseat tidy',
+    'ravenseat unlock', 'ravenseat share on', 'ravenseat backup on x', 'ravenseat cloud send', 'ravenseat update', 'ravenseat tidy',
     'ravenseat helpers approve', 'curl x', 'NODE x', 'Npx x'];
 
   it('no allow ever equals or starts with a forbidden command, in any combination of switches', () => {

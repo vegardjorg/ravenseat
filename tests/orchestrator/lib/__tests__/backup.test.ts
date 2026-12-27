@@ -15,6 +15,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const B = require('../../../../plugin/scripts/orchestrator/lib/backup.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
+const PG = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
+const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -77,6 +79,8 @@ describe('acceptance 5: only marked files go in', () => {
       'queue.json.123.tmp': '{}', 'brand-new.json': '{}', 'mission/A.md': 'a', 'mission/deep/B.md': 'b', 'mission/A.md.44.ab12.tmp': 'x',
       'queue-archive/2026-11.json': '{}', 'queue-archive/2026-11.json.prev': '{}', 'findings.jsonl': '', 'findings-2026-11.jsonl': '', 'findings.jsonl.x.idx': '',
       'backup-repo/projects/p/m/manifest.json': '{}', 'gate-logs/a.log': 'x',
+      // The default scratchpad lies in the missions folder: copies of the code and gate logs. And key files someone put there.
+      'mission/tracks/rev-A/files/a.js': 'x', 'mission/tracks/gates-receive-A.log': 'x', 'mission/.env': 'A=b', 'mission/deep/board.key': 'k', 'follow/x.pem': 'k',
     });
     p.choice();
     p.state({});
@@ -138,6 +142,46 @@ describe('a key in a file is masked in the copy (failure path: a key in a missio
       expect(r.text, name).not.toContain('s3cretpw9');
       expect(r.text, name).toContain('postgres://app:[REDACTED:uri-credentials]@db.example.org/x');
     }
+  });
+
+  it('every value on a line is masked: a second address, a named value after an address, one at a window\'s edge, one over 512 characters', () => {
+    const [p1, p2, named] = ['s3cr' + 'etpw9', 'an0th' + 'erpw7', `v4lue${'q7'.repeat(8)}`];
+    const two = `postgres://app:${p1}@db.example.org/x then mysql://app:${p2}@db.example.org/y and token=${named} end`;
+    for (const text of [two, `${'word '.repeat(900)}${two}`]) {
+      const r = B.maskFile('A.md', text);
+      for (const v of [p1, p2, named]) expect(r.text).not.toContain(v);
+      expect(r.text).toMatch(/ end$/);
+      expect(r.count).toBe(3);
+    }
+    for (let n = 3870; n < 3920; n += 1) expect(B.maskFile('A.md', `${'w'.repeat(n)} access_key: ${named} ${'word '.repeat(400)}`).text, String(n)).not.toContain(named);
+    expect(B.maskFile('A.md', `access_key: ${'aB3d'.repeat(300)} end`).text).toBe('access_key: [REDACTED:generic-secret] end');
+  });
+
+  it('a private key with no END line goes with its body', () => {
+    const body = 'MIIEvQ'.repeat(10);
+    const text = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+    expect(B.maskFile('A.md', `${text}\n${body}\n${body}\n\nNext line`).text).toBe('[REDACTED:private-key]\n\nNext line');
+  });
+
+  it('the board key and the other keys of the data folder are masked wherever they stand; an older board key in a link too', () => {
+    const board = `b0ardKey_${'x7'.repeat(12)}`;
+    const p = place({ 'board.key': `${board}\n`, 'owner-mark.key': 'c'.repeat(64) });
+    const keys = B.ownKeys(p.folder);
+    expect([...keys].sort()).toEqual([board, 'c'.repeat(64)].sort());
+    const r = B.maskFile('handover.json', JSON.stringify({ note: `open ${board}`, [board]: 1, list: [`x ${'c'.repeat(64)}`] }), keys);
+    expect(r.text).not.toContain(board);
+    expect(r.text).not.toContain('c'.repeat(64));
+    expect(JSON.parse(r.text).note).toBe('open [REDACTED:ravenseat-key]');
+    expect(B.maskFile('A.md', `http://127.0.0.1:2077/#key=${'o1D'.repeat(10)}&view=flat`).text).toBe('http://127.0.0.1:2077/#key=[REDACTED:board-key]&view=flat');
+  });
+
+  it('a UTF-16 file is read as text; bytes that are no text are not read at all', () => {
+    const d = B.decode(Buffer.from(`\ufeffUse ${token}`, 'utf16le'));
+    expect(d.text).toBe(`Use ${token}`);
+    expect(d.encode('x')).toEqual(Buffer.from('\ufeffx', 'utf16le'));
+    for (const raw of [Buffer.from('ab\0c'), Buffer.from(`Use ${token}`, 'utf16le')]) expect(B.decode(raw)).toBeNull();
+    const odd = Buffer.from([0x61, 0xe6, 0x62]);
+    expect(B.decode(odd).encode(B.decode(odd).text)).toEqual(odd);
   });
 
   it('a file with no key is copied to the letter', () => {
@@ -204,6 +248,17 @@ describe('acceptance 8: a track worktree, a helper run and a hook never start on
     for (const [env, reason] of [[{ QUEUE_HOOK: '1' }, 'hook'], [{ RAVENSEAT_HELPER_RUN: '1' }, 'helper'], [{ RAVENSEAT_TASK_ID: 'A-1' }, 'task']] as [object, string][])
       expect(starts(p, { env })).toEqual({ calls: [], r: { started: false, reason } });
     expect(starts(p).calls).toHaveLength(1);
+  });
+
+  it('the push guard refuses every backup command to a queue agent, and the write guard its files', () => {
+    const agent = { branch: 'queue/A', baseBranch: 'main', environment: null, agentType: 'track' };
+    for (const c of ['backup on D:/x --yes', 'backup now', 'backup off', 'backup restore D:/x']) {
+      expect(PG.assess(`ravenseat ${c}`, agent)?.decision, c).toBe('deny');
+      expect(PG.assess(`ravenseat ${c}`, { ...agent, agentType: null }), c).toBeNull();
+    }
+    const folder = path.join(os.tmpdir(), 'bk-guard', '.queue');
+    for (const f of ['backup.json', 'backup.json.12.tmp', 'backup-state.json', 'backup-repo/.git/config'])
+      expect(WG.assessWrite({ agentType: 'track', filePath: path.join(folder, f), folder, guardedTypes: ['track'] }), f).not.toBeNull();
   });
 
   it('a linked worktree starts nothing', () => {
@@ -323,6 +378,25 @@ describe('failure path: a public repo', () => {
     q.choice({ remote: 'https://git.example.org/a/b.git', confirmedHost: 'git.example.org' });
     q.state({});
     expect(await run(q, {}, calls)).toMatchObject({ result: 'saved' });
+  });
+});
+
+describe('git that cannot answer about the project', () => {
+  it('no remotes read or no ignored files read is a failed try, and nothing is sent', async () => {
+    for (const cannot of ['remote', 'check-ignore']) {
+      const p = place({ 'plans.json': JSON.stringify({ entries: [{ id: 'A', sources: [{ path: 'plans/a.md' }] }] }) });
+      p.choice({ remote: 'https://github.com/acme/backup.git' });
+      fs.mkdirSync(path.join(p.root, 'plans'));
+      fs.writeFileSync(path.join(p.root, 'plans', 'a.md'), 'x');
+      const calls: string[][] = [];
+      const git = async (args: string[]) => {
+        calls.push(args);
+        return args.includes(cannot) ? { code: 128, stdout: '', stderr: 'fatal: bad config' } : { code: 0, stdout: '', stderr: '' };
+      };
+      const r = await B.runBackup({ folder: p.folder, root: p.root, cfg: {}, now: () => T0, git, host: { gh: () => null, fetchJson: async () => ({ status: 404 }) } });
+      expect(r, cannot).toMatchObject({ result: 'failed', failure: { kind: 'git' } });
+      expect(calls.some((c) => c.includes('push')), cannot).toBe(false);
+    }
   });
 });
 

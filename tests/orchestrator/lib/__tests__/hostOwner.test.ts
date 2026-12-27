@@ -106,6 +106,8 @@ const HARM_CALLS = [
   'share on',
   'share on --public-ok --yes',
   'share on --yes --dry-run', // share knows no --dry-run, so this turns it on
+  'backup on D:/x --yes',
+  'backup restore D:/x',
   'private remove notes/',
   'secrets clean',
   'secrets clean --yes',
@@ -155,6 +157,7 @@ const NEAR: Call[] = [
 /** The rest of pluginActions.js OWNER_ONLY: routine work an orchestrator of any client does. */
 const ROUTINE: Record<string, string[]> = {
   share: ['off'],
+  backup: ['off'],
   private: ['add'],
   secrets: ['scan'],
   qa: ['deviation'],
@@ -166,6 +169,9 @@ const ROUTINE: Record<string, string[]> = {
 const ROUTINE_CALLS = [
   'share off',
   'share status',
+  'backup off',
+  'backup now',
+  'backup status',
   'private add notes/ --no-read',
   'private list',
   'secrets scan --history',

@@ -21,6 +21,7 @@ The commands in the middle column only look. The ones to the right change someth
 | Change settings and limits | `settings`, `limit`, `machine`, `route` | `settings set`, `limit <name> <value>`, `route <kind> <client>` |
 | Use plugins | `plugins` | `plugins new`, `add`, `update`, `remove`, `enable`, `disable`, `pair`, `unpair`; `plugins test` runs one for real |
 | Check and clean up | `doctor`, `tidy`, `undo <id> --dry` | `tidy --execute` |
+| Keep a copy of the queue off this computer | `backup status` | `backup on <repo>`, `backup now`, `backup off` |
 
 | Command | What it does |
 |---|---|
@@ -115,6 +116,7 @@ The commands in the middle column only look. The ones to the right change someth
 | `qa` / `qa ok <id…>` / `qa deviation <id> "…"` | The QA list (split into what to look at, a manual round and auto entries) / the owner approves (and the focus is cleaned in the same write, as `focus clean`: a step with only that QA left leaves the focus, and a focus with nothing left registers its owner question now) / the owner finds a deviation (fix task `<id>-QA<n>`; from the board it runs with `--by owner`, so the decision row names the owner, as for qa ok and approve) |
 | `qa evidence <id> <type>[=<ref>]` / `qa auto [--run]` | Sets the QA evidence by hand (`receive` reads the `EVIDENCE` line in `track-result.md`) / runs `qa.autoCommand` for auto evidence and closes the green entries |
 | `follow [add\|log\|show\|report\|close\|extend]` | Follow-up entries: observations with a start, an end, goals, a log and a fixed report template (see below) |
+| `backup on <repo or path> [--every <hours>] [--create-private] [--yes]` / `backup now` / `backup status [--json]` / `backup off` | Copies the queue and its archive, the plans, the missions, the follow-ups, the owner's answers, the findings and the handover notes to a private git repo of their own, every 6 hours by itself when something changed (off until you turn it on). `on` explains first and changes nothing without `--yes`. The session that leads the queue starts it, whichever client that is; a track, a helper run and a hook never do. The board key and the other key files, the time log, the gate logs and the review packages stay out, and a key it knows inside a file is masked in the copy: `status` names the file and the count. A public repo, and a remote of the project itself, get nothing. A failed try is said once and tried again |
 
 ### Forecast
 
