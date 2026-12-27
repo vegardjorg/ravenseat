@@ -288,11 +288,15 @@ describe('receive after the base was merged into the branch', () => {
     };
     const queueFile = path.join(folder, 'queue.json');
     const started = new Date(Date.now() - 3_600_000).toISOString();
-    const task: Task = {
-      id: 'A', title: 'Task A', domain: 'dom-A', class: 'K', status: 'running', mission: 'Do A.', value: 5, content_min: 60, migr_tens: 0, depends_on: [],
-      waiting_on: [], owned_files: ['src/a.ts', 'src/b.ts', 'shared.ts'], started, branch: 'queue/A', migr_block: null, scratchpad: scratch,
+    const task = { id: 'A', title: 'Task A', domain: 'dom-A', class: 'K', mission: 'Do A.', content_min: 60, owned_files: ['src/a.ts', 'src/b.ts', 'shared.ts'] };
+    const running = { status: 'running', started, branch: 'queue/A', scratchpad: scratch };
+    /** The queue with A running, or A as the last receive left it with one more fix round (what add never writes). */
+    const seed = (n: number) => {
+      const last = n === 0 ? running : (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: (Task & { resumed?: object[] })[] }).tasks[0];
+      const fix = { round: n, reason: 'fix', time: new Date().toISOString() };
+      const resumed = n === 0 ? {} : { resumed: [...((last as { resumed?: object[] }).resumed ?? []), fix] };
+      seedQueue(folder, { extra: { projects: {} }, tasks: [task], after: (q) => Object.assign(q.tasks[0], last, resumed) });
     };
-    fs.writeFileSync(queueFile, JSON.stringify({ created: started, limits: {}, next_migr: 3600, resolved: [], tasks: [task] }));
     const config = path.join(folder, 'queue.config.json');
     fs.writeFileSync(config, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] } }));
     const env: NodeJS.ProcessEnv = {
@@ -303,11 +307,7 @@ describe('receive after the base was merged into the branch', () => {
     let round = 0;
     /** One delivery: the report, a fix round on the task (from the second on) and the receive. */
     const receive = async () => {
-      if (round > 0) {
-        const q = JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: (Task & { resumed?: object[] })[] };
-        (q.tasks[0].resumed ??= []).push({ round, reason: 'fix', time: new Date().toISOString() });
-        fs.writeFileSync(queueFile, JSON.stringify(q));
-      }
+      seed(round);
       const report = path.join(scratch, 'A', 'track-result.md');
       fs.writeFileSync(report, `${RES}\n\n# Report A, round ${round}\n`);
       const at = Date.now() / 1000 + 60 * round;
