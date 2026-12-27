@@ -184,31 +184,16 @@ describe('commonArgs and the resume wiring (fix round 1, L2)', () => {
   });
 });
 
-// Fix round 1, L4: a client that only runs read-only gets a warning for writing work (any class but U).
+// Fix round 1, L4: a client that only runs read-only gets a warning for writing work. Since SELF-AGY-1 every client writes; the
+// warning itself is tested in __tests__/queueClient.test.ts, with a stubbed registry.
 describe('clientWarning (fix round 1, L4)', () => {
-  const second = 'antigravity'; // the client that only reads (adapter readOnlyOnly)
-  it('warns for K, D and D+ with a read-only client, never for U, the default client or Codex, which writes', () => {
-    for (const cls of ['K', 'D', 'D+']) {
-      expect(F.clientWarning({ id: 'A', class: cls, client: second })).toMatch(
-        new RegExp(`^WARNING: A: client ${second} only runs read-only here`),
-      );
-      expect(F.clientWarning({ id: 'A', class: cls, client: 'codex' }), cls).toBeNull();
+  it('warns about no client: each of them takes writing work of any class and delivery', () => {
+    for (const client of [DEFAULT, 'codex', 'antigravity']) {
+      for (const cls of ['K', 'D', 'D+', 'U'])
+        for (const delivery of [undefined, 'code', 'code-and-report', 'report'])
+          expect(F.clientWarning({ id: 'A', class: cls, client, delivery }), `${client} ${cls} ${delivery}`).toBeNull();
+      for (const delivery of ['code', 'report']) expect(CL.canDeliver(client, delivery), `${client} ${delivery}`).toBe(true);
     }
-    expect(F.clientWarning({ id: 'A', class: 'U', client: second })).toBeNull();
     expect(F.clientWarning({ id: 'A', class: 'K' })).toBeNull();
     expect(F.clientWarning({ id: 'A', class: 'K', client: 'nope' })).toBeNull();
-  });
-
-  it('goes by the delivery: a read-only client takes a report task of any class and is warned about on code (DELIVERY-KIND-1)', () => {
-    for (const cls of ['K', 'D', 'D+', 'U']) {
-      expect(F.clientWarning({ id: 'A', class: cls, client: second, delivery: 'report' }), cls).toBeNull();
-      for (const delivery of ['code', 'code-and-report'])
-        expect(F.clientWarning({ id: 'A', class: cls, client: second, delivery }), `${cls} ${delivery}`).toMatch(
-          new RegExp(`^WARNING: A: client ${second} only runs read-only here.*delivery is ${delivery}`),
-        );
-    }
-    expect(CL.canDeliver(second, 'report')).toBe(true);
-    expect(CL.canDeliver(second, 'code')).toBe(false);
-    expect(CL.canDeliver(DEFAULT, 'code')).toBe(true);
-  });
-});
+  });});

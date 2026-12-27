@@ -11,7 +11,7 @@
 // The builder and reviewer runs as real processes are in clientRunner.e2e.test.ts.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -164,6 +164,25 @@ describe('the client field at add, edit and info', () => {
   });
 });
 
+// The rule itself is tested in lib/__tests__/clientTask.test.ts; it is here because a stub is not allowed in the unit pool.
+describe('the add and edit warning for a client that only reads (lib/taskFields.js clientWarning)', () => {
+  it('is one line when the registry says that the client only runs read-only; no client does since SELF-AGY-1', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const F = require('../../../plugin/scripts/orchestrator/lib/taskFields.js');
+    const CL = require('../../../plugin/scripts/orchestrator/lib/clients/index.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const only = vi.spyOn(CL, 'canDeliver').mockImplementation((_client, delivery) => delivery === 'report');
+    try {
+      const said = (extra: object) => F.clientWarning({ id: 'A', class: 'K', client: 'codex', ...extra });
+      expect(said({})).toMatch(/^WARNING: A: client codex only runs read-only here, and class K is writing work; .+$/);
+      expect(said({ delivery: 'code' })).toMatch(/^WARNING: A: .+ and its delivery is code, which is writing work; .+$/);
+      expect(said({ delivery: 'report' })).toBeNull();
+    } finally {
+      only.mockRestore();
+    }
+  });
+});
+
 describe('a codex task is never started as a Claude agent', () => {
   it('next leaves it out and says it waits for codex, with the pick command; the setting hides the line', () => {
     const p = twoTasks();
@@ -257,11 +276,11 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(project).toMatch(/^repo-[0-9a-f]{8}$/);
     const scratch = path.join(tmp, 'queue-track', project);
     const report = path.join(scratch, 'AG1', 'a1', 'track-result.md');
-    const step = r.out.split('\n').find((l) => l.includes('invoke_subagent')) ?? '';
+    const step = r.out.split('\n').find((l) => l.includes('agy --dangerously-skip-permissions')) ?? '';
     // SCRATCH-OUT-TEMP: the prompt in the data folder, the report in the attempt's own folder under the temp work root.
     const kept = path.join(p.folder, 'mission', 'tracks');
     const prompt = path.join(kept, 'prompt-AG1.md');
-    for (const x of [worktreeOf(p, 'AG1'), prompt, report]) expect(step).toContain(JSON.stringify(x));
+    for (const x of [JSON.stringify(worktreeOf(p, 'AG1')), prompt, report]) expect(step).toContain(x);
     expect(fs.existsSync(prompt)).toBe(true);
     expect(fs.existsSync(path.join(scratch, 'prompt-AG1.md'))).toBe(false);
     expect(p.taskOf('AG1').scratchpad).toBe(kept);
