@@ -177,7 +177,7 @@ still fresh, also to another branch.
 file, and that covers normal use. A prompt given on the command line (`codex "<text>"`) counts like typed text, also when a program
 gives it. A message sent with `codex queue` to an idle session does not count as yours, and after one your earlier yes no longer counts
 either, except after the queue's own fixed wake message; for one sent while a turn runs this is not measured. It is not a proof of identity: a program that types in your terminal or edits that file could look
-like you. When the hook or git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does
+like you. When git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does
 not. Until you have approved the hooks once, a Codex agent can also push without your word. If a yes of yours is not recognised, answer
 on the board, or push from your own terminal.
 
