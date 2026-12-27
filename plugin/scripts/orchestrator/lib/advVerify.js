@@ -41,6 +41,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const AR = () => require('./advReview.js');
+const FAMILY = require('./store/families.js').family('adv-review'); // its files are in the review's own, protected folder
 
 const VERDICTS = Object.freeze(['confirmed', 'exaggerated', 'false', 'known']);
 const CHOICES = Object.freeze(['none', 'design', 'architecture', 'security']);
@@ -91,7 +92,8 @@ function checkOf(d, { run, groups, raw }) {
 }
 
 /** In the package folder of the review, whose agents have all answered by now; it is removed with it. */
-const promptOf = (d, id) => path.join(d.folder, 'adv-review', id, 'findings-check.md');
+const dirOf = (folder) => path.join(folder, FAMILY.dir);
+const promptOf = (d, id) => path.join(dirOf(d.folder), id, 'findings-check.md');
 
 const messageFor = (prompt, id) => `Read ${prompt} and follow it. Check of the findings of ${id}, read-only.`;
 
@@ -270,7 +272,7 @@ function evidenceOf(d, place, { tip, what }) {
 
 /** The answer is in: keeps it, reads it and leaves each finding with what is to be done, or gives up on its form. */
 function take(d, { id, check }, text) {
-  const kept = path.join(d.folder, 'adv-review', `${id}-check.md`);
+  const kept = path.join(dirOf(d.folder), `${id}-check.md`);
   if (String(text ?? '').trim()) fs.writeFileSync(kept, require('./storeText.js').storeText(text));
   const answers = readAnswer(text);
   const said = check.items.map((x, i) => answers.get(i + 1) ?? { problem: 'the helper did not answer it' });
@@ -468,7 +470,7 @@ function finish(d, id) {
   const { result } = AR().readState(d.folder);
   if (result?.id !== id || !isOpen(result.check)) return;
   const { items, client, finders } = result.check;
-  const file = path.join(d.folder, 'adv-review', `${id}-owner.md`);
+  const file = path.join(dirOf(d.folder), `${id}-owner.md`);
   const { command, open, unsaid } = ownerText(d, result, file);
   const auto = items.filter((x) => x.done.approved).map((x) => x.done.task);
   const line =
