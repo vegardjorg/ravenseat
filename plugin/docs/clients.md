@@ -167,7 +167,8 @@ through. Codex's hook checks the push, and so does git's own `pre-push`, which r
 can be read, the push is refused with the reason, and you push from your own terminal. When the hook or the `pre-push` cannot read the chat and
 `push.mode` is `owner`, it lets an ordinary push to the configured `remote` (`origin` by default) through with one line that says so, but
 not while the base or its recorded `ravenseat prepush` run is red; a missing run, or a missing full gate that `push-check` asks for, is
-only named in that line. A push to any other remote needs your word. The hook's secret scan, private files and branch rules hold as before. With
+only named in that line. In a project with no gates the hook refuses that push instead, since the missing gates need your word too: set up
+gates, turn the question off with `ravenseat controls dismiss`, or push from your own terminal. A push to any other remote needs your word. The hook's secret scan, private files and branch rules hold as before. With
 `CODEX_HOME` set to another folder that is every time, since Ravenseat looks for the chat only in `~/.codex`: the `pre-push` then
 lets an ordinary push out even after your "no" in the chat, and from a `codex exec` session too. A `codex exec --ephemeral` run has no
 readable chat at all, so both the hook and the `pre-push` let its ordinary push go on with that line; a normal `codex exec` whose
@@ -241,7 +242,7 @@ registers a hook or writes a file.
 - **A push from Antigravity:** the rules are those of "A push from Codex" above, `push.mode` too, with the Antigravity chat as the
   one that is read. Your "push", or your yes to a question that names the push, lets one plain push through; without it in a chat
   that can be read, the push is refused and the refusal says how to give it. When the chat cannot be read, an ordinary push to the
-  configured `remote` goes on. Antigravity has no place for a message beside a call that passes, so the hook writes its line to
+  configured `remote` goes on, except in a project with no gates (see above). Antigravity has no place for a message beside a call that passes, so the hook writes its line to
   stderr, where you may not see it; git's own `pre-push` prints the same line once Antigravity is the recorded host. Not tried in
   a real run yet.
 - **How your yes is recognised in Antigravity:** Ravenseat takes your yes from what you type in the Antigravity chat, in the
