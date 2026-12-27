@@ -1,0 +1,1 @@
+Fixed: a Codex reviewer can read the code also on a Windows machine where Codex's own sandbox does not start: it then runs without that sandbox, and the start, the review and `ravenseat doctor` say so.

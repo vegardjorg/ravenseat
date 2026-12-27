@@ -54,7 +54,15 @@ function antigravityHooks({ home, projectRoot }) {
  * another part of a setup is there without them. `hostSwitch`: setting it up as the orchestrator waits for clients.hostSetup.
  */
 const PROGRAMS = {
-  codex: { bin: require('./clients/codex/facts.js').FLAGS.bin, folder: ['APPDATA', 'npm'], name: 'Codex', provider: 'OpenAI', hooks: codexHooks, left: codexLeft },
+  codex: {
+    bin: require('./clients/codex/facts.js').FLAGS.bin,
+    folder: ['APPDATA', 'npm'],
+    name: 'Codex',
+    provider: 'OpenAI',
+    hooks: codexHooks,
+    left: codexLeft,
+    fault: (o) => require('./clients/codex/index.js').sandboxFault(o),
+  },
   antigravity: {
     bin: require('./clients/antigravity/facts.js').CLI_FLAGS.bin,
     folder: ['LOCALAPPDATA', 'agy', 'bin'],
@@ -125,11 +133,18 @@ function presence(client, { env = process.env, platform = process.platform, save
   return { bin, where: 'missing', dir: null };
 }
 
-/** doctor's row for one client (never WARN or FAIL: another client is optional). */
+/**
+ * doctor's row for one client (never WARN or FAIL: another client is optional). `fault` is what its adapter says is wrong
+ * with an installed one, with what helps, in one line (CDX-REVIEW-SANDBOX-1: Codex's sandbox does not start).
+ */
 function doctorRow(client, o = {}) {
   const p = presence(client, o);
   const row = (status, message, fix = null) => ({ status, name: 'clients', message, fix });
-  if (p.where === 'path') return row('OK', `${p.bin} is on PATH (client ${client})`);
+  if (p.where === 'path') {
+    const on = `${p.bin} is on PATH (client ${client})`;
+    const fault = PROGRAMS[client].fault?.(o);
+    return fault ? row('INFO', `${on}, but ${fault}`) : row('OK', on);
+  }
   if (p.where === 'saved') return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir}, on the saved user PATH)`, 'restart Claude Code and its terminal');
   if (p.where === 'folder')
     return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir})`, 'restart Claude Code and its terminal; if it is still not found, put that folder on your PATH');
@@ -146,6 +161,18 @@ function openTasks(client, tasks) {
 /** The hand-run clients in use: an unfinished task names it, or its autoLaunch is on. */
 function clientsInUse(tasks, config) {
   return Object.keys(PROGRAMS).filter((c) => openTasks(c, tasks) > 0 || config?.clients?.[c]?.autoLaunch === true);
+}
+
+/**
+ * doctor's rows: one per client in use, and for a client that only a route names (the setting clientRoutes, or an open
+ * task's client_routes) one when it has a fault: its reviewers meet that fault too.
+ */
+function doctorRows(tasks, config, o = {}) {
+  const used = clientsInUse(tasks, config);
+  const maps = [config?.clientRoutes, ...(tasks ?? []).filter((t) => t && t.status !== 'done' && t.status !== 'cancelled').map((t) => t.client_routes)];
+  const routed = new Set(maps.flatMap((m) => Object.values(m ?? {})).map((v) => String(v?.client ?? v).trim().toLowerCase()));
+  const only = Object.keys(PROGRAMS).filter((c) => routed.has(c) && !used.includes(c) && PROGRAMS[c].fault?.(o));
+  return [...used, ...only].map((c) => doctorRow(c, o));
 }
 
 /**
@@ -284,4 +311,4 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, clientsInUse, presenceStates, factsOf, hostSetupHold, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hostSetupHold, clientRows };

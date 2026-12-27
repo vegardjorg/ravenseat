@@ -179,6 +179,7 @@ export const ELSEWHERE = {
   'install.json': ['inside antigravity/backups/<id>/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
   // CODEX-HOST-SETUP-1 r1: inside the codex/ folder (family codex-setup, dir only, so a project apply.json stays free).
   'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
+  'sandbox.json': ['inside codex/ (family codex-setup): does the Codex sandbox start here', ['lib/clients/codex/index.js']],
   // AGY-OWNER-APP-1: read only, Antigravity's own conversation files under .gemini in the user's home folder.
   'transcript_full.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']], 'transcript.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']],
   // RECEIVE-REGRESS-FAST-1: read only, from the project's scripts/ folder.
