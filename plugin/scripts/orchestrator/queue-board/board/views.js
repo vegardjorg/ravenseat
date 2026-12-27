@@ -346,6 +346,14 @@ function focusCounts(f) {
             'Tasks outside the steps that something in focus waits on. They get the focus task\'s step.',
         })
       : null,
+    // FLOW-BOARD-1: how the focus moved since it was set. None for a focus from before the board kept its start.
+    f.progress
+      ? el('span', {
+          text: f.progress.text,
+          title:
+            'Since the focus was set. Planned: the approved, open tasks in the steps then. Removed: cancelled or moved out of the steps. For information only; it holds nothing back.',
+        })
+      : null,
     f.to
       ? el('span', {
           text: `until ${String(f.to).slice(0, 10)}`,
@@ -983,6 +991,20 @@ function overviewNumbers(d, waiting, search, now, held = () => false) {
 
 /** The overview row over the status line, on the board views and from 1200 px (board.css). Made on the first draw. */
 let overviewRow = null;
+/** FLOW-BOARD-1: the line under the overview numbers, counted by the server (queueBoard.js flowCounts). */
+let flowLine = null;
+const FLOW_TITLE =
+  'Each task at work, in review or ready is counted once. Waiting for tests: its tests run or are in line on this machine. ' +
+  'Needs you: it stands still until you answer or approve. In review: delivered, not ready to merge yet. ' +
+  'Not counted: proposals, work outside the queue and tasks that wait for another task.';
+function drawFlowLine(line) {
+  if (!flowLine) {
+    flowLine = el('div', { id: 'flow-line', class: 'overview', title: FLOW_TITLE });
+    line.before(flowLine);
+  }
+  flowLine.hidden = overviewRow.hidden || !t.data.flow;
+  if (!flowLine.hidden && flowLine.textContent !== t.data.flow.text) flowLine.textContent = t.data.flow.text;
+}
 function drawOverview() {
   const line = $('status-line');
   if (!line) return;
@@ -991,6 +1013,7 @@ function drawOverview() {
     line.before(overviewRow);
   }
   overviewRow.hidden = !t.data || !BOARD_VIEWS.includes(t.view);
+  drawFlowLine(line);
   if (overviewRow.hidden) return;
   const focused = overviewRow.contains(document.activeElement) ? document.activeElement.dataset.overview : null;
   const n = overviewNumbers(t.data, waitingCount(), window.QueueSearch, boardNow(), onHold);
