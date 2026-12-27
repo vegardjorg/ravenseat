@@ -1146,7 +1146,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   const at = Date.parse(word.at ?? '');
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
   if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
-  if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: 'your "push" was the answer that let a tag through, and no earlier "push" counts after it: this push needs a new "push"' };
+  if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: TAG_TOOK_WORD };
   if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
   if (mark) {
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
@@ -1165,6 +1165,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   return { skip: true, word, repush: false };
 }
 
+const TAG_TOOK_WORD = 'your "push" was the answer that let a tag through, and no earlier "push" counts after it: this push needs a new "push"';
 /** The marker that cannot be read: chatWordDecision asks. */
 const CHAT_WORD_BAD_MARK = Symbol('bad-mark');
 
@@ -2023,7 +2024,7 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
 /**
  * SELF-REST-1: did the owner say "push", or yes to the question that names this push, in the Codex session `transcript`? For the
  * places that see a push beside the push guard: Codex's approval event (policyAntigravity.js) and git's own pre-push
- * (hostPush.cjs). They come after the guard has used the yes up, so each has a `layer` and lets one push through on it too.
+ * (chatLetsPush). They come after the guard has used the yes up, so each has a `layer` of its own to read it on.
  * A line reads and counts as for Claude Code (chatWordCheck, pushYesCheck); approvals.ask on: no yes in a chat counts.
  * @param {{ cfg: object, transcript: string, folder: string, command: string, git: (args: string[]) => string|null,
  *   layer: string, timeLog?: string|null, now?: number }} x
@@ -2049,6 +2050,30 @@ function saidPush({ cfg, transcript, folder, command, git, layer, timeLog = null
   if (!kind) return no(word.why);
   const yes = pushYesCheck({ cfg, transcript, folderOf: () => folder, command: line, kind, name: to, tip, git, now, layer });
   return yes.ok ? { ok: true, at: yes.at, commit: yes.commit } : no(yes.why ?? word.why);
+}
+
+/**
+ * SELF-REST-1: do the owner's newest words in the Codex session `transcript` let a push go? For git's own pre-push
+ * (hostPush.cjs), which is not told what is pushed: it is enough that they let the base go, or a tag or a batch/ branch that
+ * they or the question before them name. The push guard has judged the push itself and used the yes up, so nothing is
+ * counted here. Never throws for what it reads in the session (fail closed).
+ * @param {{ cfg: object, transcript: string, folder: string, git: (args: string[]) => string|null, now?: number }} x
+ * @returns {{ ok: true } | { ok: false, why: string }}
+ */
+function chatLetsPush({ cfg, transcript, folder, git, now = Date.now() }) {
+  const base = cfg.baseBranch || 'main';
+  const remote = cfg.remote || 'origin';
+  const reads = (refs) => saidPush({ cfg, transcript, folder, git, now, layer: 'pre-push', command: `git push ${remote} ${refs}` });
+  const first = reads(base);
+  const newest = first.ok || require('./approvalAsk.js').setupOf(cfg).ask ? null : newestAnswer(cfg, transcript);
+  if (!newest) return first.ok ? { ok: true } : first;
+  // The guard let a tag go on this very line, and marked its "push" as used for the base.
+  if (isPushWord(newest.answer.text) && chatWordCheck({ cfg, transcript, folder, now }).why === TAG_TOOK_WORD) return { ok: true };
+  const tags = new Set(String(git(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/tags/']) ?? '').split(/\r?\n/).filter(Boolean));
+  const named = new Set([newest.answer.text, ...newest.lately].flatMap(askWords).map((w) => w.replace(`${remote}/`, '')));
+  // A question may say only "batch/": the branch gets its name at the push.
+  const refs = [...named].flatMap((w) => (w.startsWith('batch/') ? [`${base}:${w === 'batch/' ? 'batch/proof' : w}`] : tags.has(w) ? [w] : []));
+  return refs.some((r) => reads(r).ok) ? { ok: true } : first;
 }
 
 // ---- RELEASE-YES-1 (owner 26.12): a yes to a question that names the GitHub release of a tag that is out -----------------
@@ -2325,6 +2350,7 @@ module.exports = {
   pushYesCheck,
   pushAlone,
   saidPush,
+  chatLetsPush,
   mainCdOf,
   releaseYesCheck,
   remoteTagCommit,

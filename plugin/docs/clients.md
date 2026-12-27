@@ -22,7 +22,7 @@ code is no promise that a client works for you: start with one small task.
 |---|---|---|
 | Needs | the `codex` program, signed in | Antigravity, signed in |
 | What is sent | the mission, and what the agent reads in the worktree, go to OpenAI. It can also read other files on your machine, as a builder and as a reviewer | the same, to Google. Without its hooks installed, no file is closed to it |
-| What it can change | as a builder: all that you can, with no sandbox and no questions. Its mission tells it to stay in its worktree and never push or merge, but that is an instruction, not a block. As a reviewer: nothing, its sandbox is read-only | nothing: write tools are off. You save its last reply as the report |
+| What it can change | as a builder: all that you can, with no sandbox and no questions. Its mission tells it to stay in its worktree and never push or merge, but that is an instruction, not a block. As a reviewer: its shell commands change nothing, since its sandbox is read-only; the MCP servers in your own Codex config run outside that sandbox and can do what they always can | nothing: write tools are off. You save its last reply as the report |
 | First check | give one class U task the client, run `ravenseat doctor` (its `clients` row then says if the program is found), and `ravenseat pick <id>`: it prints the step to do | the same |
 | Turn it off | leave `client` out of your tasks, or set it back: `ravenseat edit <id> --json '{"client":"claude"}'`. Keep `clients.codex.autoLaunch` off (the default) | the same, with `clients.antigravity.autoLaunch` |
 
@@ -116,8 +116,8 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
 - A builder that Ravenseat starts: `codex exec --json --sandbox danger-full-access -c approval_policy=never --cd <worktree> -`, with
   the mission on stdin. It edits, tests and commits itself. Full access because Codex's own `workspace-write` sandbox closes
   `.git` on Windows, so a builder in it cannot commit.
-- A reviewer, when Codex leads the queue: the same with `--sandbox read-only`, in the main folder. The role's own instructions
-  (`agents/<role>.md`) come before its task on stdin, and its final message becomes the review file.
+- A reviewer, when Codex leads the queue: the same with `--sandbox read-only`, in the main folder. The sandbox covers its shell
+  commands, not the MCP servers in your own Codex config. The role's own instructions (`agents/<role>.md`) come before its task on stdin, and its final message becomes the review file.
 - A run that ends without a final message, with an exit code other than 0, signed out or without quota is never taken as done.
 - The model of a task is passed on, except a Claude name (`opus`, `sonnet` and the like): then Codex uses your own default.
 - The command `pick` prints: `codex exec --sandbox danger-full-access -c approval_policy=never --cd <worktree> --output-last-message '<scratch>/<id>/a<N>/track-result.md' '<prompt>'`.
@@ -143,7 +143,8 @@ in `lib/clients/codex/facts.js`.
 - the queue's guards in `hooks.json`. Your own entries stay, and the entries of an earlier Ravenseat plugin folder are replaced;
 - the orchestrator instructions, in a marked block at the end of `AGENTS.md` (of `AGENTS.override.md` when Codex reads that one).
   Codex reads them in every project;
-- the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push` may not;
+- the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push --no-verify` may not. A rule
+  file from before this version forbids every `git push`: run the setup with `--apply` again;
 - in a project without a `queue.config.json`, the queue's own files as well: the config, `CLAUDE.queue.md`, the templates in `docs/queue/`
   and lines in `.gitignore`. Nothing goes in `.claude/`.
 
@@ -153,8 +154,14 @@ the data folder's line in `.gitignore`. Codex runs no hook you have not approved
 until then nothing guards the session. The file, its format and the rules are NOT VERIFIED in a real Codex run
 (`lib/clients/codex/facts.js` HOOKS).
 
-The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), and
-no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they
+**A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
+`git push <remote> <branch or tag>` through, as in Claude Code. Codex's hook checks it, and so does git's own `pre-push`, which reads
+the same chat. Without your word, or when the chat cannot be read, the push is refused with the reason, and you push from your
+own terminal. A `pre-push` does not know what is pushed: a push from a script that the hook does not see can go out while your word
+is still fresh, also to another branch.
+
+The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), except that
+your yes in the chat counts, and no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they
 are no sandbox, and the head of that file lists what they do not see.
 
 Project folder: a hook or command started outside a git folder finds the project through `RAVENSEAT_PROJECT_DIR` first,

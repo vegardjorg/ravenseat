@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { asks, says, THREAD, writeSession, type Row } from '../lib/__tests__/codexSessionRows';
 import { cleanEnv } from './helpers/runNode';
 
 const require = createRequire(import.meta.url);
@@ -395,6 +396,55 @@ describe('a push from the main folder while another client is the recorded orche
     expect(terminal.code, terminal.all).toBe(0);
     expect(p.remoteHas('owner')).toBe(true);
     expect(fs.readFileSync(got, 'utf8')).toContain('refs/heads/owner');
+  });
+
+  /** The variables of a push from a Codex session with these rows: its thread id, and a home folder that holds its file. */
+  const codexChat = (p: ReturnType<typeof project>, rows: Row[] | null, source: unknown = 'vscode', names = CODEX) => {
+    const home = path.join(p.folder, 'home');
+    fs.rmSync(home, { recursive: true, force: true });
+    if (rows) writeSession(home, rows, { source });
+    const own = path.join(p.folder, 'home.cjs');
+    fs.writeFileSync(own, `const os = require('node:os'); const info = os.userInfo; os.userInfo = (...a) => ({ ...info(...a), homedir: ${JSON.stringify(home)} });\n`);
+    const e = above(p, names);
+    return { ...e, NODE_OPTIONS: `${e.NODE_OPTIONS} --require "${own.split(path.sep).join('/')}"`, CODEX_THREAD_ID: THREAD };
+  };
+
+  it("SELF-REST-1: a push the owner said yes to in the Codex session goes through, and one without that yes is refused with the reason", () => {
+    const p = project();
+    record(p, 'codex');
+    const question = asks(`Should I push develop at ${p.g(['rev-parse', '--short=12', 'develop'])}?`);
+    for (const rows of [[question], [question, ...says('no')]]) {
+      const r = p.push(p.repo, 'develop', codexChat(p, rows));
+      expect(r.code, r.all).not.toBe(0);
+      expect(r.all).toContain('Your newest words in the Codex chat do not let it through');
+    }
+    expect(p.remoteHas('develop')).toBe(false);
+    const yes = p.push(p.repo, 'develop', codexChat(p, [question, ...says('yes')]));
+    expect(yes.code, yes.all).toBe(0);
+    expect(p.remoteHas('develop')).toBe(true);
+    const word = p.push(p.repo, 'word', codexChat(p, says('push')));
+    expect(word.code, word.all).toBe(0);
+  });
+
+  it('SELF-REST-1: a session that cannot be read, one no person writes in, and another client above or as the host are refused, whatever the chat says', () => {
+    const p = project();
+    record(p, 'codex');
+    const refusedWith = (env: NodeJS.ProcessEnv, reason: string) => {
+      const r = p.push(p.repo, 'develop', env);
+      expect(r.code, reason).not.toBe(0);
+      expect(r.all).toContain(reason);
+    };
+    refusedWith(codexChat(p, null), 'The Codex session it runs in cannot be read');
+    refusedWith(codexChat(p, says('push'), 'exec'), 'Your newest words in the Codex chat do not let it through: the chat word could not be checked');
+    refusedWith(codexChat(p, says('push'), 'vscode', 'codex.exe,claude.exe,WindowsTerminal.exe'), 'push stopped');
+    fs.writeFileSync(p.env.QUEUE_CONFIG as string, '{');
+    refusedWith(codexChat(p, says('push')), 'queue.config.json cannot be read');
+    p.setConfig({});
+    record(p, 'antigravity');
+    const agy = p.push(p.repo, 'develop', codexChat(p, says('push'), 'vscode', 'agy.exe,WindowsTerminal.exe'));
+    expect(agy.code).not.toBe(0);
+    expect(agy.all).not.toContain('Codex');
+    expect(p.remoteHas('develop')).toBe(false);
   });
 
   it('a hand-made worktree of the same repo is refused too, and a track worktree is refused as before', () => {

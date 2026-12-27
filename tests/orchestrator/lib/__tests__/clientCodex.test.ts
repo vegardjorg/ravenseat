@@ -9,7 +9,8 @@
 // stdin; helper: read-only, the role's own instructions first, and its last message is the answer; (6) no text for a
 // builder says read-only, "run by hand" or names Claude Code; (7) only a finished turn with a final message is a success,
 // and a missing sign-in and a used-up quota are named.
-// No process is started, and codex is never run. The failure streams are written by hand: none is recorded yet.
+// Codex is never run. The whole-run tests start a small node program in its place, through runBuilder, startHelpers and
+// runHelper; the others start no process. The failure streams are written by hand: none is recorded yet.
 // =============================================================
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';

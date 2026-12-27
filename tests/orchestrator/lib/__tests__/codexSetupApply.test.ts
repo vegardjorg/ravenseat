@@ -386,7 +386,7 @@ describe("AC4: install and undo leave the user's other settings as they were, an
   });
 });
 
-describe('AC5: the written rules allow ravenseat and forbid git push', () => {
+describe("AC5: the written rules allow ravenseat and forbid only the push that skips git's own check", () => {
   /** Codex's documented reading: a rule matches when its words are the first words of the command; the strictest match counts. */
   const verdict = (line: string) => {
     const text = fs.readFileSync(inHome('rules', 'ravenseat.rules'), 'utf8');
@@ -401,7 +401,9 @@ describe('AC5: the written rules allow ravenseat and forbid git push', () => {
   it('for the command alone and with any argument', () => {
     setup(['--apply']);
     for (const line of ['ravenseat', 'ravenseat status', 'ravenseat wait --pulse']) expect(verdict(line), line).toBe('allow');
-    for (const line of [push, `${push} origin main`, `${push} --force`]) expect(verdict(line), line).toBe('forbidden');
+    // SELF-REST-1: a push is the hook's to judge (the owner's word in the chat); only the option that skips git's own check is forbidden.
+    for (const line of [push, `${push} origin main`, `${push} --force`]) expect(verdict(line), line).toBeNull();
+    expect(verdict(`${push} --no-verify origin main`)).toBe('forbidden');
   });
 
   it('a prefix rule lets through more than the one command, so the subcommands that run any program ask, and the hook does the rest', () => {
@@ -409,7 +411,6 @@ describe('AC5: the written rules allow ravenseat and forbid git push', () => {
     for (const line of ['ravenseat heavy -- npm test', 'ravenseat bisect --cmd x', 'ravenseat queue heavy -- npm test', 'ravenseat queue bisect --cmd x']) expect(verdict(line), line).toBe('prompt');
     // Every other argument comes with the allow: that --by owner is refused is the hook's work (policyCodex.test.ts).
     expect(verdict(['ravenseat approve A-1 --by', 'owner'].join(' '))).toBe('allow');
-    // And a push that does not start with the two words is not seen by the rule, only by the hook.
     expect(verdict('git -C x push')).toBeNull();
     expect(verdict('npm test')).toBeNull();
   });
