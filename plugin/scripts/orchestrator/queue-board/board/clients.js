@@ -181,6 +181,8 @@ function clientsLanded(d, clients) {
 let clientsKnown = [];
 /** The host's client when it is not Claude Code, from the same answer. */
 let clientsHost = null;
+/** A client is chosen for tasks on the Routing tab, from the same answer. */
+let clientsRouted = false;
 /** The last ask, shared by the forms for a minute: the Edit form is drawn again often, and the server starts reg.exe. */
 let clientsAsked = null;
 
@@ -198,7 +200,7 @@ function readClients(now = Date.now()) {
       // error-ignored: a form without the choice is the form as it always was
     }
     if (clientsAsked !== ask) return; // a setting was saved meanwhile: this answer is from before it
-    if (got) [clientsKnown, clientsHost] = [got.list, got.host ?? null];
+    if (got) [clientsKnown, clientsHost, clientsRouted] = [got.list, got.host ?? null, got.routed === true];
     else clientsAsked = null;
   };
   ask.done = load();
@@ -223,7 +225,7 @@ function clientField(o) {
   const field = el('div', { class: 'field', hidden: true }, el('label', { for: o.id, text: 'Client' }), select, why);
   let value = o.now ?? '';
   const explain = () => {
-    why.textContent = clientRefusal(clientsKnown.find((r) => r.id === (value || clientsHost)),o.klass(), o.delivery) ?? '';
+    why.textContent = clientRefusal(clientsKnown.find((r) => r.id === (value || (clientsRouted ? null : clientsHost))), o.klass(), o.delivery) ?? '';
   };
   const fill = () => {
     const own = [o.kept, value].filter(Boolean);
@@ -233,6 +235,8 @@ function clientField(o) {
     const options = host
       ? [{ id: '', name: `${host.name} (default)` }, { id: 'claude', name: 'Claude Code' }, ...rows.filter((r) => r !== host)]
       : [{ id: '', name: 'Claude Code (default)' }, ...rows];
+    // The choice on the Routing tab is the default then, and the client that leads is one to choose by name, as the others.
+    if (clientsRouted) options.splice(0, 1, { id: '', name: 'The choice on the Routing tab (default)' }, { id: host?.id ?? 'claude', name: host?.name ?? 'Claude Code' });
     for (const id of own) if (!options.some((x) => x.id === id)) options.push({ id, name: id });
     select.replaceChildren(...options.map((x) => el('option', { value: x.id, text: x.name })));
     select.value = value;

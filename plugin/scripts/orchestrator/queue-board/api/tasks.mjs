@@ -370,15 +370,14 @@ export function runView(o) {
   // The client that builds it, also one chosen on the Routing tab; the form below shows only what the task names itself.
   const choice = clientChoice(o, { cfg: config });
   const client = choice.client ?? host;
-  const named = namedClient(o);
   // Launched by a command of the project's own (as a fill decides it): that command gets the two values as they are.
   const own = CLAUNCH.launchable(o, config);
   const start = (own.agent ? TL.isEnabled(config) : own.ok) ? null : MP.runner(client, (d) => CL.clientFor(d.client).dispatch(d));
   return {
     model: o.model ?? null,
     effort: o.effort ?? null,
-    // CLIENTS-UI-1: the Edit form's client choice (board/clients.js); null is the host's client.
-    client: named === host ? null : named,
+    // CLIENTS-UI-1: the Edit form's client choice (board/clients.js); null is the form's default.
+    client: TE.shownClient(namedClient(o), config),
     delivery: o.delivery ?? null,
     models: client === CL.clientIds()[0] ? [...L.AGENT_MODELS] : [],
     efforts: [...MR.EFFORT_LEVELS],

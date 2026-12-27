@@ -269,7 +269,24 @@ leads the queue:
 - When that client is not installed, not signed in or out of quota, one line says so and the client that leads the queue does it. It
   never goes to a third one.
 - An unknown client is refused in a task, and named by `ravenseat doctor` in the setting; nothing is sent then.
-- An investigation (class U) goes to another client with `client` on the task.
+
+#### Tasks on another client
+
+`clientRoutes` also takes `build` and `investigate` (class U): the client that starts the tasks naming no client of their own.
+
+```json
+"clientRoutes": { "build": "codex", "investigate": { "client": "codex", "model": "<model>" } }
+```
+
+- **Order:** `client` on the task, then this choice, then the client that leads the queue. It is read when a task starts and not
+  written on the task, so a changed setting moves the tasks that wait, never one that has started.
+- The choice is the yes to start that client: `clients.<id>.autoLaunch` is not needed for these tasks.
+- **Model:** the task's own, then the one in this choice, then `models.byClass` when that client knows the name, else the client's own
+  default. A Claude model name is never sent to another client.
+- When that client is not installed, not signed in or cannot build, the client that leads the queue does the task, and `fill` and
+  `start` say why in one line.
+- **What is sent:** the mission and the code the task works on, to the company behind that client.
+- `client_routes` on a task does not take these two names: use `client`.
 
 ### Board and advice
 

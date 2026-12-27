@@ -368,7 +368,7 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   const named = model && modelsOf(names[0]).length ? model.toLowerCase() : model;
   // The client that leads needs no choice for tasks: only the model of the task classes is stored, as before.
   if (k.classes && names[0] === host) return { text: classModel(SV.removeJsonText(text, ['clientRoutes', k.kind]), named) };
-  return { text: SV.setJsonText(text, ['clientRoutes', routeName(k)],named ? { client: names[0], model: named } : names[0]) };
+  return { text: SV.setJsonText(text, ['clientRoutes', routeName(k)], named ? { client: names[0], model: named } : names[0]) };
 }
 
 /** Everything back: the whole clientRoutes map (also a role without a row), the model of each task class and the agents. */

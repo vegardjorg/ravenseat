@@ -152,6 +152,43 @@ describe('criterion 2: on a Codex host the board shows and packs a task with no 
   });
 });
 
+describe('ROUTE-BUILD-CLIENT-1: with a client chosen for tasks the form can keep a task with the client that leads', () => {
+  const file = path.join(home, 'queue.config.json');
+  const was = process.env.QUEUE_CONFIG;
+  beforeEach(() => {
+    process.env.QUEUE_CONFIG = file;
+    fs.writeFileSync(file, JSON.stringify({ clientRoutes: { build: 'codex' } }));
+  });
+  afterEach(() => {
+    if (was === undefined) delete process.env.QUEUE_CONFIG;
+    else process.env.QUEUE_CONFIG = was;
+  });
+
+  it('the name is stored, shown again, and taken away again', () => {
+    const queue = queueOf(task('A'), task('B', { client: 'claude' }));
+    expect(TE.editPlan(queue, 'A', { client: 'claude' })).toEqual({ error: [], field: { client: 'claude' } });
+    expect(TE.editPlan(queue, 'A', { client: '' }).error).toEqual(['nothing changed']);
+    expect(runView(task('A')).client).toBeNull();
+    expect(runView(task('B', { client: 'claude' })).client).toBe('claude');
+    expect(TE.editPlan(queue, 'B', { client: '' })).toEqual({ error: [], field: { client: null } });
+    // A choice for the reviews alone is none for tasks.
+    fs.writeFileSync(file, JSON.stringify({ clientRoutes: { review: 'codex' } }));
+    expect(TE.clientValue('claude').value).toBeNull();
+  });
+
+  it('the form names the choice as the default and the leading client as one of its own', async () => {
+    const FILE = path.join(home, 'queue.json');
+    fs.writeFileSync(FILE, JSON.stringify(queueOf(task('A'))));
+    const ctx = { FILE, CONFIG: {}, MAIN_TREE: home, setup: () => ({ rules: [] }), clientStates: async () => ({}), json: (_r: unknown, _s: number, body: any) => body };
+    const answer = await settingRoutes(ctx).getSettings({}, {}, new URL('http://localhost/api/settings?part=clients'));
+    expect(answer.clients.routed).toBe(true);
+    const list = [{ id: 'codex', name: 'Codex', state: 'installed' }];
+    const standard = ['', 'The choice on the Routing tab (default)'];
+    expect(await options({ list, routed: true })).toEqual([standard, ['claude', 'Claude Code'], ['codex', 'Codex']]);
+    expect(await options({ list, host: 'codex', routed: true })).toEqual([standard, ['codex', 'Codex'], ['claude', 'Claude Code']]);
+  });
+});
+
 describe('criterion 4: with Claude Code as the host nothing changes', () => {
   it.each([
     ['no host recorded', () => hostIs(null)],

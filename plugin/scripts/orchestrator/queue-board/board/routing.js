@@ -156,7 +156,7 @@ function routingRow(r, d, locked) {
 function routingClient(r, d, refused, locked, nameOf) {
   // For tasks the client that leads is the standard itself; a model alone (`set`) does not make it a choice of client.
   const now = r.set && !(r.ofTasks && r.clients[0] === d.host) ? r.clients.join(',') : 'standard';
-  const why =(id) => refused[id] ?? (routing.looks || id === d.host ? null : routing.looksError ? 'not known if it can be used' : 'checking …');
+  const why = (id) => refused[id] ?? (routing.looks || id === d.host ? null : routing.looksError ? 'not known if it can be used' : 'checking …');
   const ids = d.companies.map((c) => c.id).filter((id) => !r.ofTasks || id !== d.host);
   const free = ids.filter((id) => !why(id));
   // The adversarial review also takes two: every pair that can run, and the one that is set.
@@ -168,7 +168,7 @@ function routingClient(r, d, refused, locked, nameOf) {
     { id: `routing-client-${r.kind}`, 'aria-label': `Client for ${r.title}`, disabled: locked },
     el('option', { value: 'standard', selected: isNow('standard'), text: r.standard }),
     // The closed list shows the chosen one and cuts a long text, so that one has its name only; its reason stands under the row's title.
-    ids.map((id) => el('option', { value: id, selected: isNow(id), disabled: !!why(id), text: why(id) && !isNow(id) ?`${nameOf(id)}: ${why(id)}` : nameOf(id) })),
+    ids.map((id) => el('option', { value: id, selected: isNow(id), disabled: !!why(id), text: why(id) && !isNow(id) ? `${nameOf(id)}: ${why(id)}` : nameOf(id) })),
     pairs.map((p) => el('option', { value: p, selected: isNow(p), text: p.split(',').map(nameOf).join(' and ') })),
   );
   select.addEventListener('change', () => routingSave(r.kind, { type: 'route-set', kind: r.kind, client: select.value }, `${r.title}: ${select.selectedOptions[0].textContent}`));
@@ -228,6 +228,7 @@ async function routingSave(kind, body, done, to = '/api/action') {
   try {
     const answer = await writeWithGuard(to, body);
     if (answer) messageWithInfo(done, answer);
+    clientsAsked = null; // board/clients.js: the next task form asks again who is the default
     await update(true);
   } catch (e) {
     routing.problems = { [kind]: e.message };
