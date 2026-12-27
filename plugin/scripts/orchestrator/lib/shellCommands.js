@@ -816,14 +816,16 @@ function liftSubstitutions(s, escapes = false) {
  * reading can only add commands, so this fails closed whichever shell runs the line.
  * opts.powershell (pg2 R2): the line comes from the PowerShell tool, so a statement that starts with a variable is an
  * expression (psExpression), not a call. The caller sets it for the main session only.
- * @param {string} command @param {number} [depth] @param {{ powershell?: boolean }} [opts]
+ * opts.bash (GUARD-APOSTROPHE-1): the line comes from the Bash tool, so the readings only PowerShell or cmd can have are
+ * left out when the line is plain bash (plainBash). Never for a text inside it (`pwsh -c`, `bash -c`, eval, `$( )`).
+ * @param {string} command @param {number} [depth] @param {{ powershell?: boolean, bash?: boolean }} [opts]
  */
 function commandList(command, depth = 0, opts = {}) {
   // AUD-B3-7 (C3): one hook call reads the same line in up to five places (push guard, approvals, control files, heavy
   // run, turn tools). A top-level reading is remembered per line and options, and each caller gets its own deep copy
   // (structuredClone, a few microseconds), so a caller that changes its copy never changes another's.
   if (depth !== 0) return readLine(command, depth, opts);
-  const key = JSON.stringify([String(command || ''), Boolean(opts.powershell), opts.root ?? null, Boolean(opts.fresh)]);
+  const key = JSON.stringify([String(command || ''), Boolean(opts.powershell), opts.root ?? null, Boolean(opts.fresh), Boolean(opts.bash)]);
   let hit = LIST_MEMO.get(key);
   if (!hit) {
     hit = readLine(command, depth, opts);
@@ -836,6 +838,22 @@ function commandList(command, depth = 0, opts = {}) {
 /** commandList's remembered top-level readings (AUD-B3-7), oldest first; at most LIST_MEMO_MAX lines. */
 const LIST_MEMO = new Map();
 const LIST_MEMO_MAX = 32;
+
+/**
+ * GUARD-APOSTROPHE-1: is the line made only of parts the POSIX reading takes apart exactly as bash does? Words, quoted
+ * text (`$name` in double quotes), separators, redirections and a backslash before a quote, a backslash, a space, `$`, a
+ * backtick or `!`. Anything else outside single quotes (`$( )`, a backtick, `${`, a bare `$name`, which can leave no word,
+ * brackets, braces, `#`, a Windows path), a heredoc, a carriage return, a typographic quote, eval, an open quote, or a
+ * quoted word the reading would drop as a redirection (`-o '>' --force`): false, and commandList keeps every reading. In `echo "\"" "$(git push)"` only the PowerShell reading finds the push.
+ */
+const PLAIN_BASH = /^(?:'[^']*'|"(?:[^"\\$`]|\\[^\n]|\$(?![({[]))*"|\\['"\\ $`!]|(?<=[ \t])\\\n|[^'"\\$`(){}#])*$/;
+const REDIRECT_START = /^(?:\d*|&|\*)[<>]/;
+function plainBash(command) {
+  const s = String(command || '');
+  if (/[\r\u2018-\u201e]|<<|\beval\b/.test(s) || !PLAIN_BASH.test(s)) return false;
+  const words = s.match(/(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|\S)+/g) || [];
+  return !words.some((w) => !REDIRECT_START.test(w) && REDIRECT_START.test(tokens(w, true)[0]));
+}
 
 /** commandList's reading itself (see there). */
 function readLine(command, depth, opts) {
@@ -851,7 +869,10 @@ function readLine(command, depth, opts) {
   const plainKind = (x) => (/\\/.test(x) ? (x.includes('`') ? 'none' : 'ps') : x.includes('`') ? 'posix' : 'both');
   const kinds = [];
   const readings = [];
+  // A plain bash line always has a reading of its own: the first one without a backslash ('both', 'posix'), else the POSIX one.
+  const bashOnly = Boolean(opts.bash) && plainBash(s);
   const add = (reading, kind) => {
+    if (bashOnly && kind !== 'posix' && kind !== 'both') return;
     readings.push(reading);
     kinds.push(kind);
   };
@@ -1634,6 +1655,7 @@ module.exports = {
   isBuiltWord,
   ENCODED_FLAG,
   commandList,
+  plainBash,
   withoutComments,
   withoutHeredocBodies,
   HEREDOC_UNPAIRED,

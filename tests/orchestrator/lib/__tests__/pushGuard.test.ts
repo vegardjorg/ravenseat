@@ -2938,3 +2938,91 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
     expect(asked.permissionDecisionReason).toContain('no green proof');
   }, 60_000);
 });
+
+// GUARD-APOSTROPHE-1 (FR-233): the Bash tool's line was also read as PowerShell reads it, where a quote ends at `'\''`, so the
+// words after it became commands ('. The' ran the script The) and the word push in them held the line.
+describe('GUARD-APOSTROPHE-1: a plain line of the Bash tool is read as bash alone', () => {
+  const P = ['git', 'push'].join(' ');
+  const FORCED = `${P} --force origin main`;
+  const MAIN = { mainSession: true, branch: 'main', approvals: { ask: true, boardPort: 2000 }, ownerPushQuestion: () => 'the owner says when' };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', trackTaskIds: () => [] };
+  const rule = (c: string, context: object) => {
+    const r = assess(c, { ...STD, ...context });
+    return r ? `${r.decision} ${r.rule}` : null;
+  };
+  const TEXT = `'It'\\''s agreed (as said). The ${P} waits. The rest is as before.'`;
+  // A queue agent's text may not hold git with the push verb after it (looksLikePush), whatever the reading.
+  const NOTE = `'It'\\''s agreed (as said). The push waits. The rest is as before.'`;
+
+  it('a ravenseat command with an escaped apostrophe and the word push in its quoted text is not held', () => {
+    expect(rule(`ravenseat resume X --answer ${TEXT}`, { ...MAIN, tool: 'Bash' })).toBeNull();
+    expect(rule(`ravenseat resume X --answer 'It'\\''s agreed; ${FORCED} comes later'`, { ...MAIN, tool: 'Bash' })).toBeNull();
+    expect(rule(`ravenseat question T-1 --text ${NOTE} 2>&1`, { ...TRACK, tool: 'Bash' })).toBeNull();
+  });
+  it('with no tool, an unknown one, PowerShell or Monitor the same line keeps both readings', () => {
+    for (const tool of [undefined, null, 'Shell', 'bash', 'PowerShell', 'Monitor']) {
+      expect(rule(`ravenseat resume X --answer ${TEXT}`, { ...MAIN, tool }), String(tool)).toMatch(/^(ask|deny) unread-push$/);
+      expect(rule(`ravenseat question T-1 --text ${NOTE}`, { ...TRACK, tool }), String(tool)).toBe('deny queue-command');
+    }
+  });
+  it('a host that loads the hook as a library calls every shell Bash, so both readings stay there', () => {
+    const g = globalThis as Record<string, unknown>;
+    g.RAVENSEAT_HOOK_LIBRARY = true;
+    try {
+      expect(rule(`ravenseat resume X --answer ${TEXT}`, { ...MAIN, tool: 'Bash' })).toMatch(/unread-push/);
+    } finally {
+      delete g.RAVENSEAT_HOOK_LIBRARY;
+    }
+  });
+  it('a real push after or before the quoted text is held', () => {
+    for (const join of ['; ', ' && ', ' | ', ' & ', '\n'])
+      for (const c of [`ravenseat resume X --answer ${TEXT}${join}${FORCED}`, `${FORCED}${join}ravenseat resume X --answer ${TEXT}`, `echo \\"${join}${FORCED}${join}echo \\"`]) {
+        expect(rule(c, { ...MAIN, tool: 'Bash' }), c).toBe('deny force-push');
+        expect(rule(c, { ...TRACK, tool: 'Bash' }), c).toMatch(/^deny /);
+      }
+    expect(rule(`echo ${TEXT}; ${P} origin main`, { ...MAIN, tool: 'Bash' })).toMatch(/^ask /);
+    expect(rule(`echo ${TEXT}; G=git; $G push origin main`, { ...MAIN, tool: 'Bash' })).toBe('ask unread-push');
+  });
+  it('a bash line that starts PowerShell or another shell with a real push in its text is held', () => {
+    for (const shell of ['powershell -c', 'pwsh -Command', 'powershell.exe -NoProfile -Command', 'bash -c', 'eval'])
+      for (const text of [`"${FORCED}"`, `'echo '\\''it is'\\''; ${FORCED}'`,`"echo \\"x\\"; ${FORCED}"`, `'echo "x\\"; ${FORCED}; echo "y"'`])
+        for (const context of [MAIN, TRACK]) expect(rule(`echo ${TEXT}; ${shell} ${text}`, { ...context, tool: 'Bash' }), `${shell} ${text}`).toMatch(/^deny /);
+  });
+  it('a line that is not plain bash keeps every reading, so a push only the PowerShell reading finds is held', () => {
+    const lines = [
+      `echo "\\"" "$(${FORCED})"`,
+      `X='\\'; {git,push,--force,origin,main}; echo '\\'`,
+      `${P} origin main -o \\> --force`,
+      `${P} origin main -o "\\"" -o '>' --force`,
+      `echo \\\r\n${FORCED}`,
+      `echo \\'\ncat <<'E'\nit\\'s\nE\n${FORCED}`,
+      `C:\\Git\\git.exe push --force origin main`,
+    ];
+    for (const c of lines) {
+      const before = rule(c, MAIN);
+      expect(before, c).not.toBeNull();
+      expect(rule(c, { ...MAIN, tool: 'Bash' }), c).toBe(before);
+      expect(rule(c, { ...TRACK, tool: 'Bash' }), c).toBe(rule(c, TRACK));
+    }
+  });
+  it('through the hook itself: the Bash tool passes, PowerShell and a forced push do not', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-apostrophe-'));
+    try {
+      seedQueue(root, { projects: {} });
+      const config = path.join(root, 'queue.config.json');
+      fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main', branchPrefix: 'queue/' }));
+      const env = cleanEnv({ QUEUE_ROOT: root, QUEUE_FOLDER: root, QUEUE_CONFIG: config, QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') });
+      const hook = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
+      const run = (tool: string, command: string) => {
+        const x = spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: root }), encoding: 'utf8', env, windowsHide: true });
+        expect(x.status, x.stderr).toBe(0);
+        return x.stdout ? (JSON.parse(x.stdout).hookSpecificOutput?.permissionDecision ?? null) : null;
+      };
+      expect(run('Bash', `ravenseat resume X --answer ${TEXT}`)).toBeNull();
+      expect(run('PowerShell', `ravenseat resume X --answer ${TEXT}`)).not.toBeNull();
+      expect(run('Bash', `ravenseat resume X --answer ${TEXT}; ${FORCED}`)).toBe('deny');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
