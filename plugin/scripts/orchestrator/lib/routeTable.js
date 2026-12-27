@@ -53,15 +53,15 @@ const MODELS = {
 /** The model names a client is known to take; empty: any name can be typed. */
 const modelsOf = (client) => [...(MODELS[client]?.() ?? [])];
 
-/** A model name that is Anthropic's, whatever stands around it: no other client is ever given one. */
-const CLAUDE_MODEL = /(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i;
+/** Model names that are one client's alone, whatever stands around them: no other client is ever given one. */
+const ONLY_FOR = { claude: /(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i };
 
 /**
- * Does this client know the model? `meant`: the name was written for this client, so only a Claude name is refused; any other
+ * Does this client know the model? `meant`: the name was written for this client, so only another's own name is refused; any other
  * name was not, and must be in the client's own list, or in no other client's when it has none.
  */
 function takesModel(client, model, meant, clients) {
-  if (client !== 'claude' && CLAUDE_MODEL.test(model)) return false;
+  if (Object.entries(ONLY_FOR).some(([id, own]) => id !== client && own.test(model))) return false;
   if (meant) return true;
   const name = model.toLowerCase();
   if (modelsOf(client).length) return modelsOf(client).includes(name);
