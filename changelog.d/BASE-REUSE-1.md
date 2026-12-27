@@ -1,0 +1,1 @@
+Fixed: after a merge that reused a green gate, `show`, `pulse-check` and the board give that as the reason the base is unverified, start no extra full gate for it, and a green full gate on the same commit clears the line.

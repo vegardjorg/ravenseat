@@ -461,7 +461,7 @@ export function baseRedLine() {
 export function baseHealthLine() {
   if (!BASE_SETUP.enabled) return null;
   try {
-    return BH.healthLine({ state: readHealth(), tip: baseTip(), setup: BASE_SETUP, branch: BASE, ravenseat: CLI });
+    return BH.healthLine({ state: BH.withFullGate(readHealth(), { folder: FOLDER, cfg: CONFIG }), tip: baseTip(), setup: BASE_SETUP, branch: BASE, ravenseat: CLI });
   } catch {
     return null;
   }
@@ -1239,7 +1239,7 @@ export function guardBeforeMerge({ id, force, folder }) {
   } else if (BH.verdict(state, tip) === 'unverified')
     // JAM-1: not checked again: it would only stop at the budget again and hold this merge for as long.
     console.log(
-      `${BASE} at ${short(tip)} is unverified (its last check stopped at the time budget with no failed test): not ` +
+      `${BASE} at ${short(tip)} is unverified (${state.current.not_completed ? BH.unverifiedWhy(state.current).text : 'its last check stopped at the time budget with no failed test'}): not ` +
         `checked again, the merge of ${id} goes on.`,
     );
   const m = BH.mergeAllowed({ state, tip, id, force });

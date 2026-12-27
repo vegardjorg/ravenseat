@@ -765,10 +765,11 @@ export function waiterFact(now) {
   }
 }
 
-/** The base health entry (cli/baseHealth.mjs HEALTH_FILE), or null. */
+/** The base health entry (cli/baseHealth.mjs HEALTH_FILE) as show reads it (a later green full gate counts), or null. */
 export function baseFact() {
   try {
-    return require('./lib/baseHealth.js').readState(path.join(FOLDER, 'base-health.json')).current;
+    const BH = require('./lib/baseHealth.js');
+    return BH.withFullGate(BH.readState(path.join(FOLDER, 'base-health.json')), { folder: FOLDER, cfg: CONFIG }).current;
   } catch {
     return null;
   }

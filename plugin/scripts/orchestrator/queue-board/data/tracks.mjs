@@ -458,7 +458,7 @@ export function tracksData(ctx) {
     try {
       if (Date.now() - baseTipCache.time > 60_000)
         baseTipCache = { time: Date.now(), tip: String(gitRead(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]) ?? '').trim() || null };
-      return BH.boardHealth({ state: BH.readState(ctx.BASE_HEALTH_FILE), tip: baseTipCache.tip, setup: BASE_SETUP, branch: BASE });
+      return BH.boardHealth({ state: BH.withFullGate(BH.readState(ctx.BASE_HEALTH_FILE), { folder: ctx.FOLDER, cfg: CONFIG }), tip: baseTipCache.tip, setup: BASE_SETUP, branch: BASE });
     } catch {
       return null;
     }

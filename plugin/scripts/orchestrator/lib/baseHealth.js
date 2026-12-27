@@ -554,6 +554,43 @@ function ago(at, now = Date.now()) {
 }
 
 /**
+ * BASE-REUSE-1: why an unverified record has no verdict. `reused`: a merge or a batch took the tasks' own green gates, so
+ * the merge commit itself had no run (the note cli/merge/mergeSteps.mjs and cli/merge.mjs record). `not-completed`: any
+ * other record without a run (a wait that ran out, a gate deferred at receive). `time-budget`: a run that was stopped. Pure.
+ * @returns {{ kind: 'reused'|'not-completed'|'time-budget', text: string }}
+ */
+function unverifiedWhy(entry) {
+  if (entry?.not_completed !== true) return { kind: 'time-budget', text: 'stopped only by its time budget' };
+  const note = /^unverified: (?:merge --batch: )?(.*)$/s.exec(String(entry.note ?? ''))?.[1] ?? '';
+  if (/^(?:the batch )?reused /.test(note))
+    return { kind: 'reused', text: 'the merge reused the green gate of the track, so the merge commit has no run of its own' };
+  return { kind: 'not-completed', text: note && !note.startsWith('not completed') ? note : 'the check did not complete (a wait for the gate queue ran out)' };
+}
+
+/**
+ * BASE-REUSE-1: the state as the status lines show it (show, the pulse, the board): an unverified record is green when a
+ * full gate with trusted evidence (GE.strictFullVerdict) ended green on exactly that commit after the record, with no
+ * run that was not green on it since. A red record never changes. Only for what is shown: the file is not written, and
+ * the merge and push rules read the record itself. Evidence that cannot be read clears nothing.
+ */
+function withFullGate(state, { folder, cfg }) {
+  const c = state?.current;
+  if (c?.status !== 'unverified' || !c.tip) return state;
+  try {
+    const { entries } = GE.readStore(GE.storeFile(folder));
+    if (GE.strictFullVerdict(entries, { sha: c.tip, cfg }) !== 'green') return state;
+    const runs = entries.filter((e) => e?.sha === c.tip);
+    const last = runs.at(-1);
+    const full = runs.filter((e) => e.kind === 'full').at(-1);
+    const [ended, recorded] = [Date.parse(full?.time), Date.parse(c.at)];
+    if (last?.ok !== true || !full.clean || !Number.isFinite(ended) || !Number.isFinite(recorded) || ended < recorded) return state;
+    return { ...state, current: { ...c, status: 'green', at: full.time, full_gate: true } };
+  } catch {
+    return state; // error-ignored: no evidence that can be read, so still unverified
+  }
+}
+
+/**
  * The one line for `ravenseat show` and the orchestrator pulse. null when the feature is off.
  * @param {{ state: object, tip: string|null, setup: object, branch: string, ravenseat?: string, now?: number }} x
  */
@@ -562,13 +599,19 @@ function healthLine({ state, tip, setup, branch, ravenseat = 'ravenseat', now = 
   const c = state?.current;
   const v = verdict(state, tip);
   if (v === 'green')
-    return `BASE ${branch}: GREEN at ${short(tip)} (checked ${ago(c.at, now)} ago${c.skipped ? ', the track\'s own run' : ''}).`;
+    return `BASE ${branch}: GREEN at ${short(tip)} (checked ${ago(c.at, now)} ago${c.skipped ? ', the track\'s own run' : c.full_gate ? ', the full gate' : ''}).`;
   if (v === 'red') {
     const by = c.made_red_by ? ` by the merge of ${c.made_red_by.task}` : '';
     const fix = c.fix_task ? `; fix task ${c.fix_task} (${ravenseat} merge ${c.fix_task} is allowed)` : '';
     return `BASE ${branch}: RED at ${short(tip)}${by} (${ago(c.at, now)} ago)${fix}. ${ravenseat} merge refuses other tracks.`;
   }
-  if (v === 'unverified')
+  const why = v === 'unverified' ? unverifiedWhy(c) : null;
+  if (why && why.kind !== 'time-budget')
+    return (
+      `BASE ${branch}: unverified at ${short(tip)} (${why.kind === 'reused' ? 'reused gate' : 'no verdict'}). Recorded ${ago(c.at, now)} ago: ${why.text}. ` +
+      `Merges go on, and ${why.kind === 'reused' ? 'no new run is needed now: the gate before a push' : 'the next green run'} or CI decides.`
+    );
+  if (why)
     return (
       `BASE ${branch}: unverified at ${short(tip)} (time budget). Stopped by its time budget ${ago(c.at, now)} ago with no ` +
       'failed test; merges go on, and the next green run or CI decides.'
@@ -750,6 +793,8 @@ module.exports = {
   fixTaskId,
   fixTask,
   excerpt,
+  unverifiedWhy,
+  withFullGate,
   healthLine,
   boardHealth,
 };

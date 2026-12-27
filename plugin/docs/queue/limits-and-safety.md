@@ -251,7 +251,9 @@ run or CI decides.`) and a `merged-unverified` time log row; nobody is asked. A 
 gates after it, that only timed out records the base as `unverified` (`ravenseat show`: `BASE main: unverified at <sha>
 (time budget)`): no fix task, nothing frozen, later merges go on and the tip is not checked again; the next green run
 replaces it. A failed test or a red command in the same run is red as before, a tampered run stays an owner stop, and
-an unverified run on a base already known red keeps it red.
+an unverified run on a base already known red keeps it red. After a merge that reused the track's green gate the line
+says `(reused gate)` instead, and no new run is needed for it. A green `ravenseat gates --full --evidence` on the same
+commit clears either line.
 
 ### The temp folder
 
