@@ -41,6 +41,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A yes you type in the Codex terminal is now recognised as yours, as in the Codex desktop app
 - A finding closes by itself when its own reviewer names its whole key as fixed in a later complete review, also when the finding could not be parsed or the key has a flag in brackets after it (FIXED: reviewer#1:M1 (leading --owner-said)).
 - A held write to the owner records or a control file now names a way that works; before, it said to repeat the call with `--owner-said`, which was refused again.
+- Reading your new answers (`ravenseat resolutions --unlogged <ids>` or `--all`) and marking them as logged no longer raise a permission question.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

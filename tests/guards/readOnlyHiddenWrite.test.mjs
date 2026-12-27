@@ -227,13 +227,16 @@ test('the reproduction: a hidden flag in a command without a USE string is caugh
 });
 
 // The bodies outside GROUPS (permissionRules.js EXACT) come from commands that also have a form that writes, so what
-// guards them is that each is a whole command: a flag added later matches no rule and asks.
+// guards them is that each is a whole command: a flag added later matches no rule and asks. One named exception:
+// `resolutions --unlogged *`, the line `wait` prints with the answered ids (RESOLUTIONS-ALLOW-1). The only write behind it
+// is --mark-logged, which sets the logged mark in the local queue and answers nothing.
+const WILDCARD_READS = ['ravenseat resolutions --unlogged *'];
 test('a queueRead rule with a wildcard is only for a command of the read-only list', () => {
   const { rulesFor } = require(path.join(REPO, 'plugin/scripts/orchestrator/lib/permissionRules.js'));
   const bodies = rulesFor({ switches: { enabled: true, queueRead: true } }).allow.map((r) => r.replace(/^\w+\((.*)\)$/, '$1'));
   const exact = bodies.filter((b) => !QUEUE_READ.has(b.split(' ')[1]));
   assert.ok(exact.includes('ravenseat push-check'), 'the exact bodies are seen');
-  assert.deepEqual(exact.filter((b) => b.includes('*')), []);
+  assert.deepEqual([...new Set(exact.filter((b) => b.includes('*')))], WILDCARD_READS);
 });
 
 /**

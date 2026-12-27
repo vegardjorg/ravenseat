@@ -139,9 +139,9 @@ describe('permissionSync: a setup from before a rule was added', () => {
   const both = (body: string) => [`Bash(${body})`, `PowerShell(${body})`];
   const READ_NEW = [
     'ravenseat mode', 'ravenseat external', 'ravenseat external --all', 'ravenseat resolutions', 'ravenseat resolutions --unlogged',
-    'ravenseat push-check', 'ravenseat push-check --json', 'ravenseat takeover', 'ravenseat takeover *', 'ravenseat projects', 'ravenseat projects *',
+    'ravenseat resolutions --unlogged *', 'ravenseat push-check', 'ravenseat push-check --json', 'ravenseat takeover', 'ravenseat takeover *', 'ravenseat projects', 'ravenseat projects *',
   ].flatMap(both);
-  const WORK_NEW = ['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *'].flatMap(both);
+  const WORK_NEW = ['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *', 'ravenseat resolutions *'].flatMap(both);
 
   it.each([
     [{}, [...READ_NEW, ...WORK_NEW]],
