@@ -119,9 +119,10 @@ describe('setup --client codex needs no switch', () => {
     expect(fs.existsSync(path.join(home, '.codex', 'hooks.json'))).toBe(true);
   });
 
-  it('ends with the approval in Codex on one line, and then what to do next', () => {
+  it('ends with the approval in Codex on one line, how a yes is recognised, and then what to do next', () => {
     const { lines } = setup('codex', ['--apply']);
-    expect(lines.at(-2)).toMatch(/^In Codex: .*approve each Ravenseat hook.*\/hooks/);
+    expect(lines.at(-3)).toMatch(/^In Codex: .*approve each Ravenseat hook.*\/hooks/);
+    expect(lines.at(-2)).toMatch(/^Ravenseat takes your yes from what you type in the Codex chat/);
     expect(lines.at(-1)).toMatch(/^Next: .*ravenseat init/);
   });
 
