@@ -81,6 +81,8 @@ const SHOW_MS = 2 * 60_000;
 const READ_MS = 5_000;
 /** What stands in the package for a line that holds a value set aside as a false alarm. */
 const LEFT_OUT = '[left out: this line holds a value set aside as a false alarm]';
+/** And in a plan, a report or a file it names, for a line with a secret (prepareTexts). */
+const SECRET_OUT = '[left out: this line holds a secret]';
 /** The reviews whose files are kept. */
 const KEEP = 5;
 const LOCK_WAIT_MS = 2_000;
@@ -524,7 +526,7 @@ function checkSent(d, { parts, left }, aside, { from, to, read, keyed }) {
       if (hash && aside.has(hash)) for (const i of k.own) out.add(i);
       else hits.push({ file, line: lines[k.at].line, rule: 'private-key', ...(hash ? { hash } : { unread: true }) });
     }
-    return lines.map((x, i) => (out.has(i) ? `${x.lead}${LEFT_OUT}` : x.raw)).join('\n');
+    return lines.map((x, i) => (out.has(i) ? `${x.lead}${aside.out ?? LEFT_OUT}` : x.raw)).join('\n');
   };
   return {
     parts: parts.map((p) => XR.splitDiff(p.text).map((f) => checked(f.paths[1], sentLines(f.text))).join('\n')),
@@ -615,7 +617,7 @@ const namesOf = (d, file) => (d.root ? require('./pathKey.js').rels(file, d.root
 
 /**
  * prepare for a plan or a report: its text, whole and first, then the files it names, without privatePaths. A line with a
- * secret is replaced by LEFT_OUT and stops nothing: such a text often quotes a line. gitleaks is not run on a text; the rules of
+ * secret is replaced by SECRET_OUT and stops nothing: such a text often quotes a line. gitleaks is not run on a text; the rules of
  * the push check and the redaction are.
  */
 function prepareTexts(d, run) {
@@ -651,7 +653,7 @@ function prepareTexts(d, run) {
   const rest = rangeParts(files, { config: d.config, maxParts: MAX_PARTS - 1 });
   const keyed = new Set([...texts].filter(([, t]) => t.includes('PRIVATE KEY')).map(([f]) => f));
   const lines = new Map([...texts].map(([f, t]) => [f, t.split(/\r?\n/)]));
-  const sent = checkSent(d, { parts: [{ text: main }, ...rest.parts], left: [...rest.left, ...unread] }, { hashOf: () => 'text', has: () => true }, {
+  const sent = checkSent(d, { parts: [{ text: main }, ...rest.parts], left: [...rest.left, ...unread] }, { hashOf: () => 'text', has: () => true, out: SECRET_OUT }, {
     from: to, to, read: (_, f) => lines.get(f) ?? null, keyed: () => keyed,
   });
   if (sent.hits.length) return { reason: 'the secret check could not read all of it, so nothing was sent' };
@@ -736,8 +738,17 @@ function sentWith(s, run) {
   return [...listOf(s.sent), ...Object.entries(run.agents).filter(([, a]) => got(a)).map(([n, a]) => entryOf(run, n, a))].slice(-SENT_MAX);
 }
 
-/** What is left of `what` for this agent: the commit to start after (null for a text), or false when it has had it all. */
-function leftFor(d, s, what, name, model) {
+/** The whole name of a commit that is there, false when it is gone, null when git gave no answer. */
+function commitAt(d, c, tip) {
+  const there = line(d, ['rev-list', '--ignore-missing', '--no-walk', c, tip])?.split('\n');
+  return there?.includes(tip) ? (there.find((x) => x.startsWith(String(c).toLowerCase())) ?? false) : null;
+}
+
+/**
+ * What is left of `what` for this agent: the commit to start after (null for a text), false when it has had it all, or
+ * undefined when git gave no answer, so nothing is sent on a guess.
+ */
+function leftFor(d, s, what, { name, model, tip }) {
   const run = s.running;
   const now = run ? Object.entries(run.agents).filter(([, a]) => a.state !== 'missing').map(([n, a]) => entryOf(run, n, a)) : [];
   const had = [...listOf(s.sent), ...now].filter((x) => x.who === who(name, model));
@@ -747,7 +758,12 @@ function leftFor(d, s, what, name, model) {
   if (ranges.some((x) => x.from === from && x.to === what.to)) return false;
   // From the oldest: each range that begins at or before `from` and ends inside what is asked moves it on.
   for (const x of ranges.slice(-RANGES_MAX)) {
-    if (x.to !== from && isAncestor(d, from, x.to) && isAncestor(d, x.from, from) && isAncestor(d, x.to, what.to)) from = x.to;
+    if (x.to === from) continue;
+    let inside = true;
+    for (const [a, b] of [[from, x.to], [x.from, from], [x.to, what.to]]) if (inside) inside = isAncestor(d, a, b);
+    if (inside) from = x.to;
+    // No answer is right for a range whose commits are gone from the repository: it holds nothing of what is asked.
+    else if (inside === null && commitAt(d, x.to, tip) !== false && commitAt(d, x.from, tip) !== false) return undefined;
   }
   return from === what.to ? false : from;
 }
@@ -844,9 +860,8 @@ function subjectOf(d, { kind, id, from, to, file }, tip) {
   const whole = [];
   for (const c of [from, to]) {
     if (!/^[0-9a-f]{7,64}$/i.test(String(c ?? ''))) return { reason: 'it needs the first and the last commit by their names (sha)' };
-    const there = line(d, ['rev-list', '--ignore-missing', '--no-walk', c, tip])?.split('\n');
-    if (!there?.includes(tip)) return { reason: 'git could not say if its commits are there', keep: true };
-    const found = there.find((x) => x.startsWith(String(c).toLowerCase()));
+    const found = commitAt(d, c, tip);
+    if (found === null) return { reason: 'git could not say if its commits are there', keep: true };
     if (!found) return { reason: `its commit ${short(c)} is gone, so nothing was sent` };
     whole.push(found);
   }
@@ -880,7 +895,8 @@ function open(d, ask, set, { queued = false } = {}) {
   if (reason) return { state: 'not-possible', text: reason, keep };
   const pick = readyAgents(d, set);
   if (pick.error) return { state: 'not-possible', text: pick.error };
-  const left = pick.agents.map((n) => [n, leftFor(d, s, what, n, set.model)]).filter(([, from]) => from !== false);
+  const left = pick.agents.map((n) => [n, leftFor(d, s, what, { name: n, model: set.model, tip })]).filter(([, from]) => from !== false);
+  if (left.some(([, from]) => from === undefined)) return { state: 'not-possible', text: 'git could not say which of its commits were sent before', keep: true };
   if (!left.length) return { state: 'sent', text: `sent already to ${pick.agents.map((n) => withModel(n, set.model)).join(' and ')}` };
   // One package for all: an agent that has had the first of these commits is left out when another one has not.
   const from = left.map(([, f]) => f).find((f) => f === what.from) ?? left[0][1];

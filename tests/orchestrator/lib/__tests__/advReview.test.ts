@@ -1201,7 +1201,7 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
       w.write(`# The text\nIt reads src/a.ts:1, deep/b.ts and notes/x.md, not src/none.ts.\ntoken ${KEY}\nThe last line.\n`);
       expect(w.begin(ofKind(w, kind))).toMatchObject({ state: 'started' });
       const text = w.text('AR-1');
-      for (const part of ['# The text', 'The last line.', '### plans/p.md', '### src/a.ts', 'const a = 1;', '### lib/deep/b.ts', 'const b = 2;', '1 file(s) are left out']) expect(text).toContain(part);
+      for (const part of ['# The text', 'The last line.', '### plans/p.md', '### src/a.ts', 'const a = 1;', '### lib/deep/b.ts', 'const b = 2;', '1 file(s) are left out', '[left out: this line holds a secret]']) expect(text).toContain(part);
       expect(text).not.toContain(KEY);
       expect(text).not.toContain('private plan text');
       expect(text).not.toMatch(/^\+/m); // the text, not a diff of it
@@ -1286,6 +1286,21 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
       expect(w.begin({ ...ofKind(w, 'dplus'), from: C(4) }).state).toBe('started');
       await answered(w, 'AR-1');
       expect(w.pushed(1).state).toBe('started');
+    });
+
+    it('git that cannot say what was sent before sends nothing; a sent range whose commits are gone holds nothing back', async () => {
+      const w = ready();
+      expect(w.pushed(1, 5).state).toBe('started');
+      await answered(w, 'AR-1');
+      w.push(2);
+      const git = w.deps.git;
+      w.deps.git = (args: string[], o: any) => (args[0] === 'rev-list' && args.at(-1) === `${C(5)}..${C(1)}` ? null : git(args, o));
+      expect(w.pushed(1, 7)).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/sent before/) });
+      expect(w.launched).toEqual(['AR-1 codex']);
+      w.deps.git = git;
+      const s = w.state();
+      fs.writeFileSync(path.join(w.folder, 'adv-review.json'), JSON.stringify({ ...s, sent: [{ who: 'codex', from: C(80), to: C(81) }] }));
+      expect(w.pushed(1, 7).state).toBe('started');
     });
 
     it('a review of a plan or a task does not move the count', async () => {
