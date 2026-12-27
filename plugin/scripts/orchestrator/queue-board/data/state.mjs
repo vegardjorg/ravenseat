@@ -22,6 +22,7 @@ import { createRequire } from 'node:module';
 // cicd-RV76 (UXD-3 review gap L1): one stampOf for both data modules (time and size, NO_STAMP when missing).
 import { NO_STAMP, stampOf } from './plans.mjs';
 import { advReviewReader } from './advReview.mjs';
+import { routingNow } from './routing.mjs';
 import { securityAuditReader } from './securityAudit.mjs';
 
 const require = createRequire(import.meta.url);
@@ -650,6 +651,9 @@ export function stateData(ctx) {
       readLog: () => require('../../lib/findingLog.js').read(null, { includeArchive: true }).rows,
     });
     const advReviewKey = JSON.stringify(advReview);
+    // ROUTE-BOARD-1: who does what, from the config alone: a change made in the chat shows on the next poll.
+    const routing = routingNow(fresh);
+    const routingKey = JSON.stringify(routing);
     // AU-4: the last security audit, in the key and in the data in the same way.
     const securityAudit = securityAuditNow({ folder: ctx.FOLDER, demo: ctx.demoOn === true });
     const securityAuditKey = JSON.stringify(securityAudit);
@@ -682,6 +686,7 @@ export function stateData(ctx) {
       quick.autoStamp === autoStamp &&
       quick.issuesKey === issuesKey &&
       quick.advReviewKey === advReviewKey &&
+      quick.routingKey === routingKey &&
       quick.securityAuditKey === securityAuditKey &&
       quick.otherProjectsKey === otherProjectsKey &&
       quick.notBuildingKey === notBuilding.key &&
@@ -841,6 +846,7 @@ export function stateData(ctx) {
     // M17: in the data before the version is taken, so the version moves with the poll file.
     data.issuesKey = issuesKey;
     data.advReview = advReview;
+    data.routing = routing;
     data.securityAudit = securityAudit;
     data.otherProjects = otherProjects;
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
@@ -855,6 +861,7 @@ export function stateData(ctx) {
       autoStamp,
       issuesKey,
       advReviewKey,
+      routingKey,
       securityAuditKey,
       otherProjectsKey,
       mtime,

@@ -259,6 +259,8 @@ const silentWatched = (o) => o.status === 'running' || (o.status === 'review' &&
  * worktree that holds the branch. A task waiting for review has its attempt ended by receive, so it never shows here.
  * Only with evidence that the start hook works: a client with hooks, and at least one start row in the log. An agent
  * whose rows have no label yet could be this one, so it holds the warning back until it is labelled or has stopped.
+ * AGY-FOREGROUND-1: a run that was prepared as a command of its own (`prepared`, lib/clientLaunch.js) needs no such evidence:
+ * its command marks the attempt launched, and no start row ever comes.
  * @param {object} queue
  * @param {{ rows?: object[]|(() => object[]), reportOf?: (o: object) => object|null,
  *   lastCommitMs?: (o: object) => number|null, now?: number, graceMin?: number }} [options]
@@ -268,25 +270,31 @@ function reservedWithoutAgent(
   { rows = [], reportOf = () => null, lastCommitMs = () => null, now = Date.now(), graceMin = noAgentMinFor(queue) } = {},
 ) {
   if (!(graceMin > 0)) return [];
+  /** From when its agent should have come: the reservation, or the moment its command was run. No time: never. */
+  const since = (x) => {
+    const ms = Date.parse(x.prepared?.taken ?? x.reserved);
+    return Number.isFinite(ms) ? ms : Infinity;
+  };
   const old = (queue?.tasks ?? []).filter((o) => {
     const x = AT.current(o);
     return (
       ['running', 'review'].includes(o.status) && !o.picked_by && !o.cloud && o.branch &&
-      x?.state === 'reserved' && x.guard?.hooks === true && now - Date.parse(x.reserved) >= graceMin * 60_000
+      x?.state === 'reserved' && (x.prepared || x.guard?.hooks === true) && now - since(x) >= graceMin * 60_000
     );
   });
   if (!old.length) return [];
   const log = typeof rows === 'function' ? rows() : rows;
   const starts = log.filter((r) => r?.event === 'start' && r.agent_id && TK.isBuildAgent(r.agent_type));
-  if (!starts.length) return [];
+  if (!starts.length && !old.some((o) => AT.current(o).prepared)) return [];
   const labelled = new Set(log.filter((r) => r?.agent_id && r.track && !String(r.agent_id).startsWith(r.track)).map((r) => r.agent_id));
   const unknown = starts.filter((r) => !labelled.has(r.agent_id));
   const out = [];
   for (const o of old) {
     const x = AT.current({ attempts: AT.deriveRunning(o.attempts, log, { taskId: o.id }).attempts });
     if (x?.state !== 'reserved') continue;
-    const from = Date.parse(x.reserved);
-    if (unknown.some((r) => Date.parse(r.time) >= from)) continue;
+    const from = since(x);
+    const later = unknown.map((r) => Date.parse(r.time)).some((ms) => Number.isFinite(ms) && ms >= from);
+    if (!x.prepared && (!starts.length || later)) continue;
     const report = reportOf(o);
     if (report && report.mtimeMs > from) continue;
     if (Number(lastCommitMs(o)) > from) continue;

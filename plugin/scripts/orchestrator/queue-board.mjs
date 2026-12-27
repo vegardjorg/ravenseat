@@ -119,6 +119,7 @@
 //                   planEffectOf) and "Since you left" (sinceData)
 //   plans.mjs       plans() for GET /api/plans, the plan document readers, the live update (waitOnPlans)
 //   advReview.mjs   the adversarial review: its count, what runs and the last results
+//   routing.mjs     which client and model does each kind of work, and why a client cannot be chosen
 //   securityAudit.mjs the last security audit: its coverage, open findings, changes and cost
 //   setup.mjs       the update banner, the setup panel, the tidy line, readJson
 // The handlers live in queue-board/api/, one module per route group:
@@ -603,6 +604,7 @@ const BOARD_SCRIPTS = [
   'question.js',
   'decide.js',
   'checks.js',
+  'routing.js',
   'editorlink.js',
   'panel.js',
   'edit.js',
@@ -925,7 +927,7 @@ const { bulk, undo, taskEdit, move, lane, getTask, getArchive } = taskRoutes(ctx
 const { focus, area } = focusRoutes(ctx);
 const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck, getPlanCleanup, planKeep } = planRoutes(ctx);
 const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planToTask } = planEditRoutes(ctx);
-const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx);
+const { action, getCloudPackage, getCloudBundles, getIssues, getRouting } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
 const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin, pluginPage, stopPanelsAtExit } = hookRoutes(ctx);
@@ -1075,6 +1077,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && filePath === '/api/cloudPackage') return await getCloudPackage(req, res, url);
     if (req.method === 'GET' && filePath === '/api/cloud-bundles') return await getCloudBundles(req, res, url);
     if (req.method === 'GET' && filePath === '/api/issues') return await getIssues(req, res, url);
+    if (req.method === 'GET' && filePath === '/api/routing') return await getRouting(req, res);
     if (req.method === 'GET' && filePath === '/api/hooks') return getHooks(req, res);
     if (req.method === 'GET' && filePath === '/api/plugins') return await getPlugins(req, res, url);
     if (req.method === 'GET' && filePath === '/api/plugin-file') return await getPluginFile(req, res, url);

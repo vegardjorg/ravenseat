@@ -7,7 +7,8 @@
 //                                               one JSON line { pid, heartbeat_file, note } and exits 0, else says why on
 //                                               stderr and exits 1. Works as tracks.launch or clients.<id>.launch too.
 //   node client-runner.mjs --run <start file>   the detached runner (started by the launcher only). A run that is done starts
-//                                               its own receive when autonomy.transitions is on (lib/autoReceiveStart.js)
+//                                               its own receive when autonomy.transitions is on (lib/autoReceiveStart.js),
+//                                               unless a command stays with it (command_pid in the start file)
 //   node client-runner.mjs --stop <start file>  asks that runner to stop its client; <start file> is run-start-<attempt>.json
 //                                               next to the report
 //
@@ -26,12 +27,11 @@ const CR = require('./lib/clientRunner.js');
 const [mode, file] = process.argv.slice(2);
 try {
   if (mode === '--run') {
-    const onStop = (stop) => {
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop);
-    };
-    const record = await CR.runStarted(file, { onStop });
+    const record = await CR.runStarted(file, { onStop: CR.stopSignals });
     // The finish file is written, so what happens here changes nothing about the run (it never throws).
-    const { started, reason } = require('./lib/autoReceiveStart.js').autoReceiveFromRun(record);
+    const { started, reason } = CR.readObject(file)?.command_pid
+      ? { started: false, reason: 'the command that stays with this run ends now, and wakes the orchestrator' }
+      : require('./lib/autoReceiveStart.js').autoReceiveFromRun(record);
     CR.appendEvent(record.events_file, 'auto_receive', { started, reason });
   } else if (mode === '--stop') {
     CR.requestStop(file);

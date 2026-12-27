@@ -326,6 +326,32 @@ console.log('ANSWER ' + JSON.stringify({ run, git }));
     return vi.waitFor(() => expect(started.filter((pid) => pidAlive(pid))).toEqual([]), { timeout: 10_000, interval: 200 });
   }, 60_000);
 
+  it('ADV-TRIGGERS-1: a plan and a push start one through the CLI part, the second waits, and the next pulse gives the start line', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes/'] }));
+    const set = p.run('settings', 'set', 'adversarialReview.starts', 'push,plan');
+    expect(set.code, set.error + set.out).toBe(0);
+    const plan = path.join(p.folder, 'repo', 'plan.md');
+    fs.writeFileSync(plan, `Change one.ts, then two.ts.\nkey ${FAKE_KEY}\n`);
+    const url = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'advReview.mjs')).href;
+    const script = path.join(p.folder, 'begin.mjs');
+    const push = { kind: 'push', from: p.g('rev-parse', 'develop~2'), to: p.g('rev-parse', 'develop') };
+    const asks = [{ kind: 'plan', id: 'PL-1', file: plan }, push, { kind: 'dplus', id: 'A-1', taskClass: 'D+' }];
+    fs.writeFileSync(script, `import { advReviewBegin } from ${JSON.stringify(url)};
+console.log('ANSWER ' + JSON.stringify(${JSON.stringify(asks)}.map((x) => advReviewBegin(x))));
+`);
+    const r = p.script(script);
+    const line = r.out.split('\n').find((l) => l.startsWith('ANSWER '));
+    expect(line, r.error + r.out).toBeTruthy();
+    expect(JSON.parse(line!.slice(7))).toMatchObject([{ state: 'started', id: 'AR-1' }, { state: 'waiting' }, { state: 'off' }]);
+    const text = fs.readFileSync(path.join(p.folder, 'adv-review', 'AR-1', 'package-1.md'), 'utf8');
+    expect(text).toContain('Change one.ts, then two.ts.');
+    expect(text).not.toContain(FAKE_KEY);
+    expect(fs.readFileSync(path.join(p.folder, 'adv-review', 'AR-1', 'package-2.md'), 'utf8')).toContain('### two.ts');
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW START AR-1: /m);
+    expect(p.run('xreview', 'status').out).toMatch(/Other starts: push, plan\.[\s\S]*Running: AR-1 .*plan PL-1[\s\S]*Waiting: commits to push\./);
+  }, 60_000);
+
   it('the pulse goes on when the review cannot even be loaded', () => {
     const p = withCommits();
     const file = path.join(p.folder, 'broken.cjs');

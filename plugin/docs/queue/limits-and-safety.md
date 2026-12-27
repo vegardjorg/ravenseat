@@ -106,6 +106,8 @@ Three different things can be taken, and freeing one does not free the others:
   - "cut to <n> tracks": `ravenseat limit maxConcurrent <n>`, after noting the value it had; "back to normal": set
     that value again. Running tracks are never stopped for it.
   - "stop new tasks", "let them finish": `ravenseat pause --drain` (above); "push": push-check, then the push.
+  - "send security reviews to Codex": `ravenseat route security codex`; "who does what": `ravenseat route`; "set the
+    routing back": `ravenseat route reset`. Say which company then gets the code (the row names it).
 - Heavy gate runs take turns on the whole machine: [the queue for heavy gates](#the-queue-for-heavy-gates).
 - With a migration flow, `start`, `fill` and `pick` skip taken blocks: a migration file, the block of a task that is
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).

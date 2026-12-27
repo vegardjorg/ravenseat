@@ -78,7 +78,7 @@ const OK = { type: 'result', subtype: 'success', is_error: false, total_cost_usd
 type Script = { events: object[]; code?: number | null; error?: boolean; hang?: boolean; during?: () => void };
 
 /** Plays the detached half with a fake client. A list has one script per run of the client, and the last one repeats. */
-async function play(started: any, scripts: Script | Script[], limitMs = 60_000, o: object = {}) {
+async function play(started: any, scripts: Script | Script[], limitMs = 60_000, o: object = {}, runs: (file: string, o: object) => Promise<any> = RS.runHelper) {
   const seen = { stops: 0, args: [] as string[], input: '', inputs: [] as string[], cwd: '', env: {} as Record<string, string> };
   const left = [scripts].flat();
   let end: (r: object) => void = () => {};
@@ -100,7 +100,7 @@ async function play(started: any, scripts: Script | Script[], limitMs = 60_000, 
       finish: () => (s.hang && !seen.stops ?new Promise((r) => (end = r)) : Promise.resolve({ code: s.code === undefined ? 0 : s.code })),
     };
   };
-  const state = await RS.runHelper(started.file, { transport, program: PROGRAM, limitMs, pollMs: 5, ...o });
+  const state = await runs(started.file, { transport, program: PROGRAM, limitMs, pollMs: 5, ...o });
   return { state, ...seen };
 }
 
@@ -635,6 +635,130 @@ describe.each(['codex', 'antigravity'])('SELF-CORE-1: a %s host starts its revie
   });
 });
 
+describe('AGY-FOREGROUND-1: a host that ends all a command started when the command ends', () => {
+  const host = { ...plainHost, host: () => ({ ...CL.clientFor('claude'), runsEndWithCommand: true }) };
+  /** The runner's start in the command: the process says that it runs, with its own pid. */
+  const comesUp = (started: any[], pid = 77) => (file: string, o: any) => {
+    const run = JSON.parse(fs.readFileSync(file, 'utf8'));
+    started.push({ file, run, ...o });
+    fs.writeFileSync(run.state_file, JSON.stringify({ run: run.run, pid, outcome: 'running', started_at: new Date().toISOString() }));
+    return { pid };
+  };
+  async function prepared(types = ['reviewer', 'reviewer-security']) {
+    const r = review(types);
+    const s = starter();
+    const lines = (await record()).reviewerBlock('T1', r.prompts, new Set(), { ...s.deps, clients: host }) as string[];
+    const task = { id: 'T1', status: 'review', review_package: r.folder };
+    return { ...r, started: s.started, lines, task };
+  }
+  const run = (prompt: string, deps: object) => RS.runPrepared(prompt, { id: 'T1', kind: 'review' }, { clients: host, readyMs: 200, pollMs: 5, onStop: () => {}, ...deps });
+
+  it('acceptance 2: receive starts nothing and prints one command per reviewer', async () => {
+    const { lines, started, folder, task } = await prepared();
+    expect(started).toEqual([]);
+    expect(lines[0]).toMatch(/^REVIEWERS PREPARED by Ravenseat \(claude, read only\)\. Start every line below in the SAME turn, each as its own background command, then end your turn\./);
+    expect(lines.slice(1, 3)).toEqual(['reviewer', 'reviewer-security'].map((x) => expect.stringMatching(new RegExp(`^ {2}\\S.* start T1 --run ${x} {2}# its report comes in `))));
+    expect(lines.at(-1)).toContain('never an approval');
+    // None of them counts as a review under way until its command runs.
+    expect(RS.reviewRuns(task).map((x: any) => x.state)).toEqual(['prepared', 'prepared']);
+    expect(RS.reviewStarted(task)).toBe(false);
+    expect(fs.readdirSync(folder).some((f) => f.endsWith('.state.json'))).toBe(false);
+  });
+
+  it('acceptance 3: the command runs one reviewer to its end, and the same command again starts none', async () => {
+    const { prompts, task } = await prepared(['reviewer']);
+    const started: any[] = [];
+    let polls = 0;
+    const deps = {
+      spawnRunner: comesUp(started),
+      // The process lives for two looks, then has written its answer.
+      isAlive: ({ pid }: any) => {
+        if (pid !== 77) return true;
+        polls += 1;
+        if (polls === 3) fs.writeFileSync(started[0].run.state_file, JSON.stringify({ run: started[0].run.run, pid, outcome: 'done' }));
+        return polls < 3;
+      },
+    };
+    const first = await run(prompts[0].file, deps);
+    expect(first).toEqual({ ok: true, line: 'REVIEWER DONE T1 reviewer: it answered.' });
+    expect(started[0]).toMatchObject({ commandPid: process.pid, root: expect.any(String) });
+    expect(RS.reviewStarted(task)).toBe(true);
+    expect(await run(prompts[0].file, deps)).toEqual({ ok: true, line: 'T1 reviewer was started before, and has ended (it answered). Nothing new was started.' });
+    expect(started).toHaveLength(1);
+  });
+
+  it('the command told to end asks the run to stop in its stop file, waits for its end and says it is not done', async () => {
+    const { prompts, folder } = await prepared(['reviewer']);
+    const started: any[] = [];
+    const stopFile = path.join(folder, 'reviewer-reviewer.stop.json');
+    const r = await run(prompts[0].file, {
+      spawnRunner: comesUp(started),
+      onStop: (ask: () => void) => ask(),
+      // The process ends when it sees the request.
+      isAlive: ({ pid }: any) => {
+        if (pid === 77 && fs.existsSync(stopFile)) fs.writeFileSync(started[0].run.state_file, JSON.stringify({ run: started[0].run.run, pid, outcome: 'stopped' }));
+        return true;
+      },
+    });
+    expect(r).toEqual({ ok: false, line: 'REVIEWER NOT DONE T1 reviewer: it was stopped.' });
+    expect(fs.existsSync(stopFile)).toBe(true);
+  });
+
+  it('one whose process does not come up is said, and can be started again by a new receive', async () => {
+    const { prompts, task } = await prepared(['reviewer']);
+    const r = await run(prompts[0].file, { spawnRunner: () => ({ pid: 0 }), isAlive: () => true });
+    expect(r).toEqual({ ok: false, line: 'REVIEWER NOT DONE T1 reviewer: its process did not start.' });
+    expect(RS.reviewRuns(task)).toMatchObject([{ state: 'ended', outcome: 'runner-error' }]);
+  });
+
+  it('nothing prepared: it says so', async () => {
+    const { prompts } = review(['reviewer']);
+    await expect(run(prompts[0].file, {})).rejects.toThrow('no reviewer or triage helper is prepared');
+  });
+
+  it('a stopped command stops the client: asked to in a file, and when the command itself is gone', async () => {
+    for (const how of ['file', 'gone']) {
+      const { prompts, folder } = await prepared(['reviewer']);
+      const file = path.join(folder, 'reviewer-reviewer.run.json');
+      if (how === 'file') fs.writeFileSync(path.join(folder, 'reviewer-reviewer.stop.json'), '{}');
+      const more = how === 'gone' ? { commandPid: 78, isAlive: () => false } : {};
+      const r = await play({ file }, { events: [init(agentRef('reviewer'))], hang: true }, 60_000, more);
+      expect([r.state.outcome, r.stops]).toEqual(['stopped', 1]);
+      expect(fs.existsSync(prompts[0].file.replace('reviewer-reviewer.md', 'review-reviewer-claude.md'))).toBe(false);
+    }
+  });
+
+  it('the process gets the pid of its command as an argument, and stops when that command is gone', async () => {
+    const { prompts, folder } = await prepared(['reviewer']);
+    const file = path.join(folder, 'reviewer-reviewer.run.json');
+    let argv: string[] = [];
+    const spawn = (_program: string, args: string[]) => {
+      argv = args;
+      const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(p.state_file, JSON.stringify({ run: p.run, pid: 77, outcome: 'done' }));
+      return { pid: 77, on() {}, unref() {} };
+    };
+    expect(await run(prompts[0].file, { spawn, isAlive: () => true })).toMatchObject({ ok: true });
+    expect(argv.slice(1)).toEqual(['--run', file, String(process.pid)]);
+    // What the process does with those arguments. Without the pid it would go on to its time limit.
+    const main = (_file: string, o: object) => RS.main(argv.slice(1), o);
+    const r = await play({ file }, { events: [init(agentRef('reviewer'))], hang: true }, 1500, { isAlive: ({ pid }: any) => pid !== process.pid }, main);
+    expect([r.state.outcome, r.stops]).toEqual(['stopped', 1]);
+    await expect(RS.main(['--other'])).rejects.toThrow('use --run <run file>');
+  });
+
+  it('triage: one command per helper, with the folder its prompt is in', () => {
+    const { folder } = review([]);
+    const prompt = path.join(folder, 'triage-TK-1.md');
+    fs.writeFileSync(prompt, 'the triage task\n');
+    const s = starter();
+    const lines = RS.triageLines([{ id: 'TK-1', role: 'triage', prompt }], { root: folder }, { ...s.deps, clients: host }) as string[];
+    expect(lines[0]).toMatch(/^TRIAGE PREPARED by Ravenseat /);
+    expect(lines[1]).toContain(`start TK-1 --run triage --scratchpad "${folder}"  # its answer comes in `);
+    expect(s.started).toEqual([]);
+  });
+});
+
 describe('with a Claude Code host nothing changes', () => {
   it('receive prints the lines it always did, starts nothing and writes no file', async () => {
     const { reviewerBlock } = await record();
@@ -692,7 +816,12 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     const calls: { args: string[]; input: string; env: Record<string, string> }[] = [];
     const next = (id: string) => (Array.isArray(rows[id]) ? (rows[id] as Row[]).shift() : rows[id]);
     const transport = (t: any) => ({
-      start: async ({ input }: any) => (calls.push({ args: t.args, input, env: t.env }), t.onEvent(next(t.args[0]))),
+      start: async ({ input }: any) => {
+        calls.push({ args: t.args, input, env: t.env });
+        const row = next(t.args[0]);
+        if (row?.failure === 'failed-start') throw new Error('ENOENT'); // a program that does not start sends no row
+        t.onEvent(row);
+      },
       stop: () => {},
       finish: async () => ({ code: 0 }),
     });
@@ -798,7 +927,7 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     expect(plain.started[0].run.model).toBe('m-9');
   });
 
-  const REASONS = ['not-signed-in', 'quota'] as const;
+  const REASONS = ['not-signed-in', 'quota', 'failed-start'] as const;
   it.each(REASONS)('acceptance 5: %s, with Claude Code leading: one wait line has the reason and the agent to start', async (why) => {
     const r = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' } });
     expect((await run(r.started[0], claudeLeads, { codex: failed(why) })).state.outcome).toBe(why);

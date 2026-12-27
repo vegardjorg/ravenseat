@@ -13,7 +13,8 @@
 // The states: reserved -> running -> ended, and reserved -> ended for a reservation that never ran. Expired is not a
 // state: it is how an old reservation reads (isExpired), so an agent that starts late still turns it into running.
 //
-// Double start. A running attempt blocks a new one until it is closed; a reservation never blocks (reserve).
+// Double start. A running attempt blocks a new one until it is closed; a reservation does not, except for the minute its own
+// command starts the builder (reserve).
 // For a client with a runner this can be a guarantee (phase 2). For Claude it is BEST EFFORT, because the queue never
 // starts the agent: it prints the Agent call and the orchestrator session makes it. `running` is derived from the
 // SubagentStart row in the time log (hook-time.mjs writes no attempt; the one thing it sets in queue.json is a continued
@@ -95,8 +96,22 @@ const shownState = (x, o) => (isExpired(x, o) ? 'expired' : x.state);
 /** The attempt that blocks a new one: a running one, or null. A reservation never blocks. */
 const startBlock = (attempts) => (attempts ?? []).find((x) => x.state === 'running') ?? null;
 
-/** The refusal when a running attempt blocks. `ravenseat` is the command to write in the hint. */
+/**
+ * AGY-FOREGROUND-1: a reservation that `ravenseat start <id> --run` has taken (lib/clientLaunch.js takePrepared) and not yet
+ * launched. `starting`: within the launch limit, so its builder may still come. `lost`: past it, so it is given up; a command
+ * that was only slow sees that before it launches (keepTaken there). Null: not taken.
+ */
+function takenState(x, nowMs) {
+  if (x.state !== 'reserved' || !x.prepared?.taken) return null;
+  const limitMs = require('../trackLauncher.js').DEFAULT_TIMEOUT_SEC * 1000;
+  const at = Date.parse(x.prepared.taken);
+  return Number.isFinite(at) && nowMs - at <= limitMs ? 'starting' : 'lost';
+}
+
+/** The refusal when an attempt blocks (reserve). `ravenseat` is the command to write in the hint. */
 function blockMessage(taskId, x, ravenseat) {
+  if (x.state === 'reserved')
+    return `${taskId}: the command of attempt ${x.id} was run at ${x.prepared?.taken} and is starting its builder, so a new one cannot start yet. Next: run this again in a minute`;
   return (
     `${taskId}: attempt ${x.id} is running${x.session_id ? ` (agent ${x.session_id})` : ''}, so a new one cannot start. ` +
     `If that agent is gone: ${ravenseat} attempt close ${taskId} --outcome interrupted`
@@ -109,6 +124,8 @@ const ended = (x, outcome, now) => ({ ...x, state: 'ended', ended: now, outcome 
  * Reserves an attempt (the caller holds the queue lock). A running attempt blocks: `{ blocked }`. A live reservation for
  * the same round is the same attempt, so two starts give one. Any other reservation never ran and is closed (`expired`
  * or `superseded`), so it never stops the next start.
+ * AGY-FOREGROUND-1: one a command has taken (takenState) is never given up while its builder may still come: another round or
+ * a pick is `blocked` by it. Past the launch limit it is closed (`launch-failed`) and a new one reserved, also for the same round.
  * CLW-1: `fresh` never reuses a live reservation (a new `pick` is a new hand run, so an earlier run's report is not this
  * one's), and `attemptFolder` gives the attempt its own report path (artifactsFor) for a client without one.
  * @param {object[]|undefined} attempts the task's list, after deriveRunning
@@ -122,9 +139,11 @@ function reserve(attempts, o) {
   if (blocked) return { attempts: list, blocked };
   const nowMs = Date.parse(o.now);
   const live = o.fresh ? null : list.find(
-    (x) => x.state === 'reserved' && x.round === o.round && !isExpired(x, { now: nowMs, ttlMin: o.ttlMin }),
+    (x) => x.state === 'reserved' && x.round === o.round && !isExpired(x, { now: nowMs, ttlMin: o.ttlMin }) && takenState(x, nowMs) !== 'lost',
   );
   if (live) return { attempts: list, attempt: live, created: false };
+  const starting = list.find((x) => takenState(x, nowMs) === 'starting');
+  if (starting) return { attempts: list, blocked: starting };
   const n = list.reduce((max, x) => Math.max(max, Number(String(x.id).slice(1)) || 0), 0) + 1;
   const attempt = {
     id: `a${n}`,
@@ -137,9 +156,8 @@ function reserve(attempts, o) {
     guard: guardFor(o.capabilities),
     artifacts: artifactsFor({ capabilities: o.capabilities, scratch: o.scratch, taskId: o.taskId, n, asked: o.attemptFolder }),
   };
-  const closed = list.map((x) =>
-    x.state === 'reserved' ? ended(x, isExpired(x, { now: nowMs, ttlMin: o.ttlMin }) ? 'expired' : 'superseded', o.now) : x,
-  );
+  const why = (x) => (takenState(x, nowMs) ? 'launch-failed' : isExpired(x, { now: nowMs, ttlMin: o.ttlMin }) ? 'expired' : 'superseded');
+  const closed = list.map((x) => (x.state === 'reserved' ? ended(x, why(x), o.now) : x));
   return { attempts: [...closed, attempt], attempt, created: true };
 }
 

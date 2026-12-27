@@ -499,6 +499,7 @@
       text: null,
       context: [
         `${f.class ?? '?'} · ${estimate} min · value ${f.value ?? '?'}${f.added_by ? ` · from ${f.added_by}` : ''}${f.batched === true ? ' · [batch queue]' : ''}`,
+        ...(f.routes_line ? [f.routes_line] : []), // another client gets the code: part of what the yes covers
         ...(f.gate_without_place
           ? ['No file and line behind it, and the gate needs a failing example: approving means agent work on a guess. Approve if you know the bug is real.']
           : []),

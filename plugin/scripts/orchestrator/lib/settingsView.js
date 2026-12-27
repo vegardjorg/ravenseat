@@ -225,7 +225,18 @@ function parseClassValue(row, route, s) {
   return MR.MODEL_PATTERN.test(s) ? { value: s } : { error: `${row.key} takes ${classModelValues()}.` };
 }
 
-/** The one list `settings set` takes (ADV-REVIEW-2): the board sets it, so the CLI does too. Every other list is edited in its file. */
+/** The two lists `settings set` takes (ADV-REVIEW-2, ADV-TRIGGERS-1). Every other list is edited in its file. */
+const REVIEW_STARTS_KEY = 'adversarialReview.starts';
+const reviewStartValues = () => `any of ${require('./advReview.js').STARTS.join(', ')}, with a comma between them, or none`;
+
+/** Parses it: known names, each once; none is the empty list. */
+function parseReviewStarts(s) {
+  const names = s.toLowerCase() === 'none' ? [] : s.split(',').map((x) => x.trim().toLowerCase());
+  const { STARTS } = require('./advReview.js');
+  const ok = new Set(names).size === names.length && names.every((n) => STARTS.includes(n));
+  return ok ? { value: names } : { error: `${REVIEW_STARTS_KEY} takes ${reviewStartValues()}.` };
+}
+
 const REVIEW_AGENTS_KEY = 'adversarialReview.agents';
 const reviewAgentValues = () => `one or two of ${require('./advReview.js').AGENTS.join(', ')}, with a comma between them`;
 
@@ -261,6 +272,7 @@ function parseValue(row, raw, { limits } = {}) {
   if (row.edit === 'read') return { error: `${row.key} is read only here (it is set where the project is set up).` };
   if (row.key === 'helpers') return { error: 'helpers: switch one with `ravenseat helpers on|off <agent>`.' };
   if (row.key === REVIEW_AGENTS_KEY) return parseReviewAgents(s);
+  if (row.key === REVIEW_STARTS_KEY) return parseReviewStarts(s);
   if (row.edit === 'file' || row.type === 'list' || row.type === 'object')
     return { error: `${row.key} is a ${row.type}: edit it in ${row.store === 'queue' ? 'queue.json' : 'queue.config.json'}.` };
   if (row.key.startsWith('limits.')) {
@@ -655,6 +667,7 @@ function valuesText(row) {
   if (row.type === 'integer') return `a whole number${row.range ? ` from ${row.range.join(' to ')}` : ', 0 or more'}${none}.`;
   if (row.type === 'number') return `a number${none}.`;
   if (row.key === REVIEW_AGENTS_KEY) return `${reviewAgentValues()}.`;
+  if (row.key === REVIEW_STARTS_KEY) return `${reviewStartValues()}.`;
   if (row.type === 'list') return 'a list, written in the file.';
   if (row.type === 'object') return 'an object, written in the file.';
   return 'text.';
@@ -727,7 +740,7 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
       `  Internal: not listed by ${cli} settings, the board or settings advise; a value in queue.config.json still applies ` +
         `(${cli} settings prune removes it).`,
     );
-  if ((row.edit === 'set' && row.key !== 'helpers') || row.key === REVIEW_AGENTS_KEY) {
+  if ((row.edit === 'set' && row.key !== 'helpers') || [REVIEW_AGENTS_KEY, REVIEW_STARTS_KEY].includes(row.key)) {
     const options = optionsOf(row);
     out.push(`  Change it: ${cli} settings set ${row.key} ${options ? `<${options.join('|')}>` : '<value>'}`);
   } else if (row.edit === 'read') out.push(`  Change it: read only here (it is set where the project is set up).`);

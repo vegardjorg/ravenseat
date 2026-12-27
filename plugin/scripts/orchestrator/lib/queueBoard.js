@@ -334,6 +334,7 @@ function inboxOnly(queue, { now = Date.now() } = {}) {
         value: Number(o.value ?? 5),
         added_by: o.added_by ?? null,
         ...(require('./knownBugGate.js').gateWithoutPlace(o) ? { gate_without_place: true } : {}),
+        ...(o.status === 'proposed' && o.client_routes ? { routes_line: require('./clientRoutes.js').routesLine(o.id, o.client_routes) } : {}),
         batched: L.isBatched(o),
         start,
         old,
@@ -517,6 +518,8 @@ function buildBoard(
       // The plan review before the start (lib/planReview.js) and the riskiest assumption (DR-2); only when set.
       ...(o.plan_review ? { plan_review: PR.summary(o) } : {}),
       ...(typeof o.risk_first === 'string' && o.risk_first.trim() ? { risk_first: o.risk_first.trim() } : {}),
+      // ROUTE-BOARD-1: a proposal that names another client for a helper, in the words `approve` prints (lib/clientRoutes.js).
+      ...(o.status === 'proposed' && o.client_routes ? { routes_line: require('./clientRoutes.js').routesLine(o.id, o.client_routes) } : {}),
       // PG-4: a waiting task held by a checkpoint question (one with `after`): the "Waiting on checkpoint" badge, with
       // whether the question is open yet and the stage tasks it still waits for. Only when there is one.
       ...(waiting ? checkpointOf(o) : {}),
@@ -899,6 +902,7 @@ function inbox(
     added_by: k.added_by,
     batched: k.batched === true,
     gate_without_place: !!k.gate_without_place,
+    ...(k.routes_line ? { routes_line: k.routes_line } : {}),
     // What waits on it ("unlocks N") and its focus stage, for the impact line in the decision overview.
     unlocks: k.unlocks ?? null,
     focus_step: focusStep(k.id),

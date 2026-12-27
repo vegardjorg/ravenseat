@@ -355,18 +355,16 @@ describe('antigravity as a builder and a helper (SELF-AGY-1)', () => {
     expect(AG.builder.proves).toEqual([]);
   });
 
-  /** One reviewer through lib/reviewerStart.js, with a fake start and a fake client that says `last`. */
+  /** One reviewer through lib/reviewerStart.js, with a fake client that says `last`. */
   async function review(last: object, { input = 'Review T1.', role = 'reviewer', review: isReview = true } = {}) {
     const dir = folder();
     const prompt = path.join(dir, isReview ? `reviewer-${role}.md` : 'triage-T1.md');
     fs.writeFileSync(prompt, input);
     const clients = { ...CL, currentHost: () => 'antigravity', host: () => AG, runsAsAgent: () => false, execution: (id: string) => ({ ...CL.execution(id), agentOf: [] }) };
-    let run = '';
-    const spawnRunner = (file: string) => {
-      run = file;
-      const p = JSON.parse(fs.readFileSync(file, 'utf8'));
-      fs.writeFileSync(p.state_file, JSON.stringify({ run: p.run }));
-      return { pid: 0 };
+    // This host's runs are prepared only (runsEndWithCommand): the command the host runs starts them.
+    const run = prompt.replace(/\.md$/, '.run.json');
+    const spawnRunner = () => {
+      throw new Error('receive starts no run on this host');
     };
     const started = RS.startHelpers([{ role, prompt }], { root: dir, review: isReview }, { clients, spawnRunner, findProgram: () => ({ command: 'fake', pre: [] }), readyMs: 200 });
     const seen = { args: [] as string[], cwd: '' };

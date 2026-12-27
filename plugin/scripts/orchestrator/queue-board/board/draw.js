@@ -690,6 +690,13 @@ function draw() {
     drawStripe();
     return;
   }
+  // The Routing tab fills itself in place, so the focus stays on its control (board/routing.js).
+  if (t.view === 'routing' && routingKept()) {
+    t.pending = false;
+    routingFill();
+    drawStripe();
+    return;
+  }
   t.pending = false;
   // The selection menu and "Select all matches" follow the state and the filter in all views.
   drawOptionLine();
@@ -735,6 +742,11 @@ function draw() {
     drawStripe();
     drawChecks();
     main.scrollTop = mainScroll[0];
+    return;
+  }
+  if (t.view === 'routing') {
+    drawStripe();
+    drawRouting();
     return;
   }
   if (t.view === 'plugins') {

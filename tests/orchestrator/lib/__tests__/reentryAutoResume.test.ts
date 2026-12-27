@@ -84,6 +84,58 @@ describe('REENTRY-AUTO-RESUME-1: the pulse prepares a re-entry fix round', () =>
     expect(r2.items).toEqual([]);
   });
 
+  // AGY-FOREGROUND-1: on a host that cannot leave a run behind, resume prints the command that runs the round. The pulse
+  // keeps resume's output to itself, so its item must name that command.
+  it('a round that resume prepared as a command of its own: the item ends with that command, and asks for no agent', () => {
+    const queue = { tasks: [task('A')] };
+    const { d } = harness(queue);
+    const run = d.run;
+    const command = 'node "C:/x y/ravenseat.mjs" start A --run a2';
+    d.run = (args: string[]) => {
+      const r = run(args);
+      return { ...r, out: `${r.out}PREPARED 1 builder; none runs yet. Start every line below in the SAME turn.\r\n  ${command}\r\nOVER THE SLOTS: 1` };
+    };
+    const { items } = RAR.runStep(queue, d);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatch(/^START REENTRY FIX A: .*autonomy\.transitions safe.*within 30 min/);
+    expect(items[0].endsWith(`as its own background command, then end your turn: ${command}`)).toBe(true);
+    expect(items[0]).not.toContain('start its agent');
+    // Only this task's own command, on a line of its own.
+    expect(RAR.commandOf(`  ${command}`, 'B')).toBeNull();
+    expect(RAR.commandOf(`run ${command} now`, 'A')).toBeNull();
+  });
+
+  // PL-FINDING-510: on a host where resume launches the builder itself, a second agent would be a second start of the round.
+  it('a round that resume launched itself (LAUNCHED in its output): the item says it is started and asks for no agent', () => {
+    const queue = { tasks: [task('A')] };
+    const { d } = harness(queue);
+    const run = d.run;
+    d.run = (args: string[]) => {
+      const r = run(args);
+      queue.tasks[0] = { ...queue.tasks[0], attempts: [{ id: 'a2', round: 2, state: 'running' }] } as any; // markLaunched
+      return { ...r, out: `${r.out}LAUNCHED A-r2 (mode=local, role=track, pid=4242)\r\nWARNING: Over the slot limit: 3 of 2` };
+    };
+    const { items, entries } = RAR.runStep(queue, d);
+    expect(items).toEqual(['START REENTRY FIX A: back from a park with a conflict; resume started the fix round itself (autonomy.transitions safe). Nothing to start.']);
+    // No reservation to give back: the round has its builder.
+    expect(entries[0]).toMatchObject({ status: 'done', attempt: null });
+  });
+
+  it('without a LAUNCHED line of this task the item still asks for the agent', () => {
+    for (const extra of ['', 'NOT LAUNCHED A: --no-launch', 'LAUNCHED B-r2 (mode=local, role=track)', 'LAUNCHED A-rest (mode=local, role=track)', 'the round LAUNCHED A-r2 (x)']) {
+      const queue = { tasks: [task('A')] };
+      const { d } = harness(queue);
+      const run = d.run;
+      d.run = (args: string[]) => {
+        const r = run(args);
+        return { ...r, out: `${r.out}${extra}` };
+      };
+      expect(RAR.runStep(queue, d).items, extra).toEqual([
+        'START REENTRY FIX A: back from a park with a conflict; the fix round is prepared (autonomy.transitions safe), start its agent with the prompt C:/s/prompt-A-r2.md. Not taken within 30 min, it goes back to waiting.',
+      ]);
+    }
+  });
+
   it('autonomi-RV12: with d.read, an entry another step wrote while the resume ran is kept in the second write', () => {
     const queue = { tasks: [task('A')] };
     const other = { schema: 1, idempotency_key: 'auto-receive:Z:fff', kind: 'auto-receive', task_id: 'Z', status: 'started' };

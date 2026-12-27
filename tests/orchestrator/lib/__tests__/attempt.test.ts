@@ -19,6 +19,7 @@ const AT = require('../../../../plugin/scripts/orchestrator/lib/logic/attempt.js
   isExpired: (x: Attempt, o: { now: number; ttlMin?: number }) => boolean;
   shownState: (x: Attempt, o: { now: number; ttlMin?: number }) => string;
   startBlock: (attempts: Attempt[] | undefined) => Attempt | null;
+  blockMessage: (taskId: string, x: Attempt, ravenseat: string) => string;
   reserve: (attempts: Attempt[] | undefined, o: Row) => { attempts: Attempt[]; attempt?: Attempt; created?: boolean; blocked?: Attempt };
   deriveRunning: (attempts: Attempt[] | undefined, rows: Row[], o: { taskId: string }) => { attempts: Attempt[]; changed: boolean };
   relabelRows: (rows: Row[], lookup: (agent: string) => string | null, o: { from: number }) => Row[];
@@ -113,6 +114,38 @@ describe('reserve', () => {
       ['a1', 'ended', 'superseded', 0],
       ['a2', 'reserved', undefined, 1],
     ]);
+  });
+
+  describe('AGY-FOREGROUND-1: an attempt a command has taken but not launched', () => {
+    const sec = (n: number) => at(n / 60);
+    const taken = () => reserved().map((x) => ({ ...x, prepared: { at: T0, taken: T0 } }));
+
+    it('older than the launch limit: it is ended and a new one reserved, for the same round, another round and a pick', () => {
+      for (const over of [{}, { round: 1 }, { fresh: true }]) {
+        const r = AT.reserve(taken(), { ...base, ...over, now: sec(61) });
+        expect(r.attempts.map((x) => [x.id, x.state, x.outcome])).toEqual([
+          ['a1', 'ended', 'launch-failed'],
+          ['a2', 'reserved', undefined],
+        ]);
+      }
+    });
+
+    it('younger: the same round is the same attempt, and anything else is refused', () => {
+      expect(AT.reserve(taken(), { ...base, now: sec(60) })).toMatchObject({ created: false, attempt: { id: 'a1' } });
+      for (const over of [{ round: 1 }, { fresh: true }]) {
+        const r = AT.reserve(taken(), { ...base, ...over, now: sec(60) });
+        expect(r.blocked?.id).toBe('a1');
+        expect(r.attempts).toHaveLength(1);
+        expect(AT.blockMessage('A', r.blocked!, 'ravenseat')).toBe(
+          `A: the command of attempt a1 was run at ${T0} and is starting its builder, so a new one cannot start yet. Next: run this again in a minute`,
+        );
+      }
+    });
+
+    it('a time that cannot be read counts as old, so it never holds the task', () => {
+      const [x] = taken();
+      expect(AT.reserve([{ ...x, prepared: { taken: 'soon' } }], { ...base, now: sec(1) }).attempt!.id).toBe('a2');
+    });
   });
 
   it('a running attempt blocks until it is closed; the numbers never reuse a closed one', () => {
