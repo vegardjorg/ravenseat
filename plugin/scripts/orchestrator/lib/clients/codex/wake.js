@@ -6,15 +6,21 @@
 //
 //   openSession(o)   `ravenseat open-codex` (cli/codexHost.mjs): the server on a free port of 127.0.0.1, the terminal connected to it,
 //                    and the server stopped when the terminal ends. No server: one line, and Codex starts without it.
-//   wakeFor(env)     for cli/wait.mjs: { ok, why, send }. send waits until the session is idle and sends WAKE_TEXT once.
+//   wakeFor(env)     for cli/wait.mjs: { ok, why, send, watch }. send waits until the session is idle and sends WAKE_TEXT once;
+//                    watch says when the server is gone, so a wait does not outlive its session.
 //
 // The token: random, made for each start, and handed on only in the environment (ENV.auth). The server gets its SHA-256 on the
-// command line, never the token. Every command the session runs can read it there, as can any program of the same user. queue.mjs
-// takes it out of its own environment (takeAuth), so the builders, reviewers and gates it starts do not get it.
+// command line, never the token. Every command the session runs can read it there, as can any program of the same user.
+// ravenseat.mjs takes it out of its own environment first (takeAuth), so no agent, gate, hook or plugin it starts gets it.
 //
 // Idle: the last turn row in the session's own file (./session.js ownFile) says the turn ended. A message during a running turn is
 // not measured, so none is sent then. Known gap: a turn that starts between that look and the send. A send is never tried again: a
-// second one could give two turns. A session that is killed hard can leave its server running; a normal end never does.
+// second one could give two turns.
+//
+// The stop ends the server alone, never the tree below it: the session's commands run there, and a merge or receive in flight must
+// outlive Codex. It is a kill of the program openSession started. On POSIX that is SIGTERM: npm's codex.js has become the server
+// (execve) or passes the signal on. On Windows codex.js is ended, and the server with it: Node keeps its direct children in a job
+// that ends with it, and what they start is outside that job. A session that is killed hard can leave its server running.
 // Used by: ./index.js (wake), cli/codexHost.mjs. Tested in: tests/orchestrator/lib/__tests__/codexWake.test.ts and
 // tests/orchestrator/__tests__/clientRunner.e2e.test.ts (a fake codex program).
 // =============================================================
@@ -37,6 +43,8 @@ const SEND_MS = 60_000;
 /** How long an ended wait stays for a turn that still runs: a turn can hold a whole merge. */
 const IDLE_MS = 60 * 60_000;
 const POLL_MS = 1000;
+/** How often a wait looks whether its session's server is still there. */
+const WATCH_MS = 2000;
 /** The end of the session file that is read; what follows a turn's end is short. */
 const TAIL = 1024 * 1024;
 
@@ -99,17 +107,33 @@ function queueMessage({ url, thread }, { env, program, spawn, kill, limitMs }) {
   });
 }
 
+/** Does nobody listen on this port of 127.0.0.1? Only a refused connection says so; a slow answer does not. */
+function isRefused(port) {
+  return new Promise((resolve) => {
+    const s = require('node:net').connect({ host: '127.0.0.1', port, timeout: 2000 });
+    const end = (refused) => {
+      s.destroy();
+      resolve(refused);
+    };
+    s.on('connect', () => end(false));
+    s.on('timeout', () => end(false));
+    s.on('error', (e) => end(e.code === 'ECONNREFUSED'));
+  });
+}
+
 /**
  * The wake-up of the session a `ravenseat wait` runs in.
- *   ok    a message can be tried; why says why not
- *   send  waits for the turn to end, sends once, and says how it went in one line through `say`. Never throws.
+ *   ok     a message can be tried; why says why not
+ *   send   waits for the turn to end, sends once, and says how it went in one line through `say`. Never throws.
+ *   watch  calls `end` once, with one line, when the server is gone (two looks in a row): the session is over then, and a wait
+ *          that stayed would hold the wait lock against the next session's
  * @param {object} env the environment the wait was started with
- * @param {object} [o] for the tests: ownFile, idle, find, spawn, kill, idleMs, pollMs, limitMs
+ * @param {object} [o] for the tests: ownFile, idle, find, spawn, kill, refused, idleMs, pollMs, limitMs, watchMs
  */
 function wakeFor(env = process.env, o = {}) {
   const target = targetOf(env);
-  if (target.why) return { ok: false, why: target.why, send: async () => {} };
-  const d = { ownFile: require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, idleMs: IDLE_MS, pollMs: POLL_MS, limitMs: SEND_MS, ...o };
+  if (target.why) return { ok: false, why: target.why, send: async () => {}, watch: () => {} };
+  const d = { ownFile: require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, refused: isRefused, idleMs: IDLE_MS, pollMs: POLL_MS, limitMs: SEND_MS, watchMs: WATCH_MS, ...o };
   const attempt = async () => {
     const program = d.find(env);
     if (!program) return 'no codex program on PATH';
@@ -131,6 +155,14 @@ function wakeFor(env = process.env, o = {}) {
         why = e?.code ?? 'an error';
       }
       say(why === null ? 'Wakeup: the message was sent.' : `Wakeup: no wake message (${why}). Run ravenseat pulse-check yourself, and keep the turn open while you wait.`);
+    },
+    async watch(end) {
+      const port = Number(target.url.split(':').at(-1));
+      for (let misses = 0; misses < 2; ) {
+        await sleep(d.watchMs);
+        misses = (await d.refused(port)) ? misses + 1 : 0;
+      }
+      end('Wakeup: the local Codex server has ended, and the session with it. This wait ends too, without a message.');
     },
   };
 }
@@ -189,7 +221,7 @@ async function startServer({ env, cwd, program, d, onStart }) {
   const url = `ws://127.0.0.1:${port}`;
   const own = { ...env, [ENV.url]: url, [ENV.auth]: token };
   const args = [SERVER.command, SERVER.listen, url, ...SERVER.auth, createHash('sha256').update(token).digest('hex')];
-  // Its own process group on POSIX, so its whole tree can be stopped. On Windows it has a hidden console of its own.
+  // Its own process group on POSIX, so a Ctrl+C in this terminal does not reach it. On Windows it has a hidden console of its own.
   const run = startProgram(d.spawn, program, args, { env: own, cwd, stdio: 'ignore', detached: process.platform !== 'win32' });
   onStart(run);
   for (const until = Date.now() + d.readyMs; Date.now() < until && !run.ended; await sleep(100)) {
@@ -206,11 +238,11 @@ async function startServer({ env, cwd, program, d, onStart }) {
  * @param {{ env: object, cwd: string, say: (line: string) => void, onStop?: (stop: () => void) => void, onTerminal?: () => void }} p
  *   onStop: gets the function that stops the server this call started, for an end this function does not see (a signal);
  *   onTerminal: called right before Codex takes the terminal
- * @param {object} [o] for the tests: find, spawn, kill, port, ready, readyMs, settleMs
+ * @param {object} [o] for the tests: find, spawn, port, ready, readyMs, settleMs
  * @returns {Promise<number>} the terminal's exit code
  */
 async function openSession({ env, cwd, say, onStop = () => {}, onTerminal = () => {} }, o = {}) {
-  const d = { find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, port: freePort, ready: isReady, readyMs: READY_MS, settleMs: SETTLE_MS, ...o };
+  const d = { find: findCodex, spawn: require('node:child_process').spawn, port: freePort, ready: isReady, readyMs: READY_MS, settleMs: SETTLE_MS, ...o };
   const program = d.find(env);
   if (!program) {
     say('Codex is not installed: there is no codex program on your PATH.');
@@ -220,11 +252,11 @@ async function openSession({ env, cwd, say, onStop = () => {}, onTerminal = () =
   const plain = { ...env };
   for (const name of Object.values(ENV)) delete plain[name];
   let server = null;
-  let stopped = false; // once: the pid can be another program's after the kill
+  let stopped = false; // once: a second signal could cut short how the server ends
   const stop = () => {
-    if (stopped || !server || server.ended || !(server.child.pid > 0)) return;
+    if (stopped || !server || server.ended) return;
     stopped = true;
-    d.kill(server.child.pid);
+    server.child.kill(); // never killTree: see the top
   };
   onStop(stop);
   const up = await startServer({ env: plain, cwd, program, d, onStart: (run) => (server = run) });

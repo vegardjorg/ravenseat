@@ -14,30 +14,48 @@ const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scr
 
 /**
  * The fake codex. As the terminal it does what the session would: it starts a wait and stops it, then starts one that ends by
- * itself. FAKE_QUEUE_EXIT is the exit code of `codex queue`.
+ * itself. Last it asks the server for one more wait (/wait), which is still running when the terminal ends. As in the real one, the
+ * program that is started as the server only starts the server itself and passes signals on, and the session's commands run below
+ * that. `detached`: node ends its other children with itself on Windows, the real server does not.
  */
 const FAKE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const args = process.argv.slice(2);
 const log = (o) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, auth: process.env.RAVENSEAT_CODEX_AUTH ?? null, ...o }) + '\\n');
+const left = process.env.FAKE_LOG + '.left';
+const startWait = (ms, o) => spawn(process.execPath, [process.env.FAKE_CLI, 'wait', '--debounce', '0', '--check-min', '0', '--timeout', String(ms / 3600000)], { env: { ...process.env, CODEX_THREAD_ID: '${THREAD}' }, windowsHide: true, ...o });
 const wait = (ms, stop) => new Promise((resolve) => {
-  const child = spawn(process.execPath, [process.env.FAKE_CLI, 'wait', '--debounce', '0', '--check-min', '0', '--timeout', String(ms / 3600000)], { env: { ...process.env, CODEX_THREAD_ID: '${THREAD}' } });
+  const child = startWait(ms);
   let out = '';
   child.stdout.on('data', (d) => { out += d; if (stop && out.includes('Waiting for the owner')) child.kill(); });
   child.stderr.on('data', (d) => (out += d));
   child.on('close', (code) => { log({ as: stop ? 'stopped wait' : 'wait', out, code }); resolve(); });
 });
-if (args[0] === 'app-server') {
+const leaveWait = async () => {
+  await fetch(process.env.RAVENSEAT_CODEX_SERVER.replace('ws:', 'http:') + '/wait');
+  for (let i = 0; i < 300 && !fs.readFileSync(left, 'utf8').includes('Waiting for the owner'); i++) await new Promise((r) => setTimeout(r, 100));
+};
+if (args[0] === 'app-server' && !process.env.FAKE_INNER) {
+  const server = spawn(process.execPath, [__filename, ...args], { stdio: 'inherit', windowsHide: true, env: { ...process.env, FAKE_INNER: '1' } });
+  process.on('SIGTERM', () => server.kill('SIGTERM'));
+  server.on('exit', (code) => process.exit(code ?? 1));
+} else if (args[0] === 'app-server') {
   log({ as: 'server' });
   const { hostname, port } = new URL(args[args.indexOf('--listen') + 1]);
-  require('node:http').createServer((q, r) => r.writeHead(q.url === '/readyz' ? 200 : 404).end()).listen(Number(port), hostname);
+  const serve = (q, r) => {
+    if (q.url === '/wait') {
+      const file = fs.openSync(left, 'a');
+      startWait(120000, { detached: true, stdio: ['ignore', file, file] });
+    }
+    r.writeHead(q.url === '/readyz' ? 200 : 404).end();
+  };
+  require('node:http').createServer(serve).listen(Number(port), hostname);
 } else if (args[0] === 'queue') {
   log({ as: 'queue' });
-  process.exit(Number(process.env.FAKE_QUEUE_EXIT ?? 0));
 } else {
   log({ as: 'terminal' });
-  wait(60000, true).then(() => wait(1000, false)).then(() => process.exit(3));
+  wait(60000, true).then(() => wait(1000, false)).then(leaveWait).then(() => process.exit(3));
 }
 `;
 
@@ -92,7 +110,9 @@ export function codexHostProject(folder: string, tasks: object[] = [], after?: S
       child.on('close', (code) => resolve({ code, out, sec: (Date.now() - t0) / 1000 }));
     });
   const rows = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-  return { run, rows };
+  /** What the wait that was left running below the server has printed so far. */
+  const leftOut = () => fs.readFileSync(`${log}.left`, 'utf8');
+  return { run, rows, leftOut };
 }
 
 /** Does the fake server at this address still answer? */

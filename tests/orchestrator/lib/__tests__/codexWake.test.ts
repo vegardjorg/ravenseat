@@ -3,7 +3,7 @@
 // waiter looks for (lib/pulseRuns.js handRunEnds). Every program is made up here: no process, no codex, no port. The real
 // commands with a fake codex program: __tests__/clientRunner.e2e.test.ts.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -30,6 +30,7 @@ function programs(play: (call: Call) => void) {
   const spawn = (command: string, args: string[], options: any) => {
     const child: any = new EventEmitter();
     child.pid = 100 + calls.length;
+    child.kill = vi.fn();
     const call = { command, args, options, child };
     calls.push(call);
     setImmediate(() => play(call));
@@ -113,6 +114,78 @@ describe('the wake message', () => {
     expect(W.wakeEnv(env)).toBe(env);
   });
 
+  it('ravenseat takes the token out of its real environment before it does anything else', async () => {
+    const { argv, exit } = process;
+    const { log } = console;
+    process.exit = (code) => {
+      throw new Error(`exit ${code}`);
+    };
+    console.log = () => {};
+    process.env[W.ENV.auth] = 'fake-token';
+    process.argv = [process.execPath, 'ravenseat.mjs', '--version'];
+    try {
+      await expect(import('../../../../plugin/scripts/orchestrator/ravenseat.mjs')).rejects.toThrow('exit 0');
+      expect(process.env).not.toHaveProperty(W.ENV.auth);
+      expect(W.wakeEnv(process.env)[W.ENV.auth]).toBe('fake-token');
+    } finally {
+      Object.assign(process, { argv, exit });
+      console.log = log;
+      delete process.env[W.ENV.auth];
+      W.takeAuth({});
+    }
+  });
+
+  it('acceptance 3: the wait says in one line that there is no wake, or that the message failed, and ends with its own exit code', async () => {
+    const { leaver, wakeAdvice } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    const host = require(`${LIB}/clients/codex/index.js`) as any;
+    const none = host.wake({ CODEX_THREAD_ID: THREAD });
+    const advice = wakeAdvice(host, { wake: none });
+    expect(advice).toHaveLength(1);
+    expect(advice[0]).toContain('keep the turn open');
+    expect(advice[0]).toContain('No wake message here: this session was not started with ravenseat open-codex.');
+    const p = programs(ends(1));
+    const failing = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn });
+    for (const [wake, said, holds] of [[none, [], 0], [failing, ['Wakeup: end the turn now.', 'Wakeup: no wake message (codex queue ended with exit code 1).'], 1]] as const) {
+      const lines: string[] = [];
+      const hold = vi.fn();
+      const code = await new Promise((exit) => leaver({ wake, hold, say: (l: string) => lines.push(l), exit })(5));
+      expect(code).toBe(5);
+      expect(hold).toHaveBeenCalledTimes(holds);
+      expect(lines.map((l, i) => l.startsWith(said[i]))).toEqual(said.map(() => true));
+    }
+  });
+
+  it('acceptance 2: a second reason to end while the message waits for the turn gives no second message', async () => {
+    const { leaver } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    let idle = false;
+    const p = programs(ends(0));
+    const wake = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => idle, spawn: p.spawn, pollMs: 1 });
+    const codes: number[] = [];
+    await new Promise<void>((resolve) => {
+      const exit = (code: number) => {
+        codes.push(code);
+        setTimeout(resolve, 20); // a second message would have come by then
+      };
+      const leave = leaver({ wake, hold: () => {}, say: () => {}, exit });
+      leave(0);
+      leave(1);
+      idle = true;
+    });
+    expect([codes, p.calls.length]).toEqual([[0], 1]);
+  });
+
+  it('a wait ends when the server of its session is gone, not when one look fails', async () => {
+    const looks = [false, true, false, true, true, true];
+    const ports: number[] = [];
+    const refused = async (port: number) => {
+      ports.push(port);
+      return looks.shift();
+    };
+    const line = await new Promise((end) => W.wakeFor(SESSION, { refused, watchMs: 1 }).watch(end));
+    expect(line).toContain('the local Codex server has ended');
+    expect([looks, ports]).toEqual([[true], [4567, 4567, 4567, 4567, 4567]]);
+  });
+
   it('a session is idle only when its last turn has ended', () => {
     const file = path.join(dir, 'session.jsonl');
     const turn = (type: string) => JSON.stringify({ type: 'event_msg', payload: { type } });
@@ -133,18 +206,19 @@ describe('the wake message', () => {
 
 describe('ravenseat open-codex', () => {
   /** One session. `server` says how the server goes, `during` what happens while the terminal is open. */
-  const open = async ({ server = () => {}, during = () => {}, ...o }: any = {}) => {
+  const open = async ({ server = () => {}, during = () => {}, onStop, onTerminal, ...o }: any = {}) => {
     const p = programs((c) => {
       if (c.args[0] === 'app-server') return server(c);
       during(p.calls);
       c.child.emit('exit', 7, null);
     });
-    const killed: number[] = [];
     const lines: string[] = [];
     const code = await W.openSession(
-      { env: { PATH: 'x', [W.ENV.url]: 'ws://127.0.0.1:1', [W.ENV.auth]: 'fake-old' }, cwd: dir, say: (l: string) => lines.push(l) },
-      { find: () => PROGRAM, spawn: p.spawn, kill: (pid: number) => killed.push(pid), port: async () => 4567, ready: async () => true, readyMs: 60, settleMs: 5, ...o },
+      { env: { PATH: 'x', [W.ENV.url]: 'ws://127.0.0.1:1', [W.ENV.auth]: 'fake-old' }, cwd: dir, say: (l: string) => lines.push(l), onStop, onTerminal: onTerminal && (() => onTerminal(p.calls)) },
+      { find: () => PROGRAM, spawn: p.spawn, port: async () => 4567, ready: async () => true, readyMs: 60, settleMs: 5, ...o },
     );
+    // One pid for each time a program was ended: by its own handle, so nothing below it is.
+    const killed = p.calls.flatMap((c) => c.child.kill.mock.calls.map(() => c.child.pid));
     return { code, calls: p.calls, killed, lines };
   };
 
@@ -186,6 +260,50 @@ describe('ravenseat open-codex', () => {
     const r = await open({ during: (calls: Call[]) => calls[0].child.emit('exit', 1, null) });
     expect(r.lines).toEqual(['The local Codex server stopped during the session, so no wake message could be sent. Start again with ravenseat open-codex.']);
     expect(r.killed).toEqual([]);
+  });
+
+  it('an end from outside stops the server once: while it starts, and while Codex has the terminal', async () => {
+    const { stopAtEnd } = (await import('../../../../plugin/scripts/orchestrator/cli/codexHost.mjs')) as any;
+    /** The process of the command: exit runs its exit handlers, as the real one does. */
+    const command = () => {
+      const proc: any = new EventEmitter();
+      proc.codes = [];
+      proc.exit = (code: number) => {
+        proc.codes.push(code);
+        proc.emit('exit');
+      };
+      return proc;
+    };
+    for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]] as const) {
+      const early = command();
+      const starting = await open({ ...stopAtEnd(early), server: () => early.emit(signal), ready: async () => false });
+      expect([signal, early.codes, starting.killed]).toEqual([signal, [code], [100]]);
+      // With Codex in the terminal, Ctrl+C is Codex's.
+      const late = command();
+      let before: number[] = [];
+      const running = await open({
+        ...stopAtEnd(late),
+        during: (calls: Call[]) => {
+          late.emit(signal);
+          before = calls.map((c) => c.child.kill.mock.calls.length);
+        },
+      });
+      expect([signal, late.codes, before]).toEqual([signal, signal === 'SIGINT' ? [] : [code], [signal === 'SIGINT' ? 0 : 1, 0]]);
+      expect(running.killed).toEqual([100]);
+    }
+  });
+
+  it('the terminal is announced before it starts, and a server that has ended is not stopped', async () => {
+    const seen: string[][] = [];
+    let stop = () => {};
+    const r = await open({
+      onStop: (f: () => void) => (stop = f),
+      onTerminal: (calls: Call[]) => seen.push(calls.map((c) => c.args[0])),
+      during: (calls: Call[]) => calls[0].child.emit('exit', 1, null),
+    });
+    expect(seen).toEqual([['app-server']]);
+    stop();
+    expect(r.calls[0].child.kill).not.toHaveBeenCalled();
   });
 
   it('without a codex program nothing starts', async () => {

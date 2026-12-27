@@ -381,7 +381,7 @@ function relayWord() {
   return 'a message you paste into its Codex session';
 }
 
-/** CDX-WAKE-1: the wake-up of the session this command runs in, for cli/wait.mjs: { ok, why, send } (./wake.js). */
+/** CDX-WAKE-1: the wake-up of the session this command runs in, for cli/wait.mjs: { ok, why, send, watch } (./wake.js). */
 const wake = (env) => {
   const W = require('./wake.js');
   return W.wakeFor(W.wakeEnv(env));

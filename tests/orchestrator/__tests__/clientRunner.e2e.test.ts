@@ -866,6 +866,7 @@ describe('CDX-WAKE-1: ravenseat open-codex and the wake message, with a fake cod
     return made;
   };
 
+  // e2e-ok: only separate, real processes show who gets the token, who gets the message and what outlives the server.
   it('acceptance 1 and 2: the terminal is on a local server with a token; a wait that ends sends one message, a stopped one none', async () => {
     const p = codexHostProject(folder());
     const r = await p.run(['open-codex']);
@@ -890,22 +891,14 @@ describe('CDX-WAKE-1: ravenseat open-codex and the wake message, with a fake cod
     expect(r.code).toBe(3);
     for (let i = 0; i < 50 && (await serverAnswers(url)); i++) await new Promise((f) => setTimeout(f, 100));
     expect(await serverAnswers(url)).toBe(false);
-  }, 90_000);
+    // Only the server: a command that ran below it goes on. This one is a wait, which sees that its session is over and ends.
+    const over = 'Wakeup: the local Codex server has ended, and the session with it.';
+    for (let i = 0; i < 300 && !p.leftOut().includes(over); i++) await new Promise((f) => setTimeout(f, 100));
+    expect(p.leftOut()).toContain(over);
+    expect(p.rows()).toHaveLength(5);
+  }, 120_000);
 
-  it('acceptance 3: a wait without the server, and one whose message fails, say so in one line and end as before', async () => {
-    const p = codexHostProject(folder());
-    const short = ['wait', '--debounce', '0', '--check-min', '0', '--timeout', String(1 / 3600)];
-    const none = await p.run(short, { CODEX_THREAD_ID: THREAD });
-    expect(none.code).toBe(0);
-    expect(none.out).toContain('keep the turn open');
-    expect(none.out).toContain('No wake message here: this session was not started with ravenseat open-codex.');
-    expect(p.rows()).toEqual([]);
-    const failed = await p.run(short, { CODEX_THREAD_ID: THREAD, RAVENSEAT_CODEX_SERVER: 'ws://127.0.0.1:9', RAVENSEAT_CODEX_AUTH: 'fake-token', FAKE_QUEUE_EXIT: '1' });
-    expect(failed.code).toBe(0);
-    expect(failed.out).toContain('Wakeup: no wake message (codex queue ended with exit code 1).');
-    expect(p.rows().map((x) => x.as)).toEqual(['queue']);
-  }, 60_000);
-
+  // e2e-ok: the finish file, the poll and the exit are in the running wait command; the rule itself is unit-tested (handRunEnds).
   it('a run started by hand that ends wakes the wait within seconds, not at the next check', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     const scratch = folder();

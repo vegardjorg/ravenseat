@@ -64,7 +64,8 @@
 // extra is printed and its output is as before), and a neutral line when the host has no wakeLines (wakeAdvice).
 // A host adapter with `wake` (CDX-WAKE-1: Codex, in a session started with `ravenseat open-codex`) sends its session one message
 // when this command has ended by itself: it waits until the session is idle, sends, says in one line how it went and then
-// exits (leave). A stopped waiter, a hand-over and ALREADY WAITING send none. The lock and the heartbeat stay until then.
+// exits (leaver). A stopped waiter, a hand-over and ALREADY WAITING send none. The lock and the heartbeat stay until then.
+// When that session is over (its server is gone), the waiter ends within seconds, so the next session's wait gets the lock.
 //
 // One waiter at a time: <dataFolder>/.waitLock (a lib/queueLock.js lock, token with pid and startedAt). A second
 // `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n) as <mode>: <next step>" and exits 0 (HF-FLOW-A:
@@ -225,6 +226,23 @@ export function wakeAdvice(hostAdapter, { cli = CLI, pulse = false, wake = null 
     return [`Wakeup: unknown for this host. Do not count on it: check the board, or run ${cli} resolutions --unlogged, yourself.`];
   if (!hostAdapter.readiness || hostAdapter.readiness.automaticWakeupVerified === true) return [];
   return hostAdapter.wakeLines({ cli, command: `${cli} wait${pulse ? ' --pulse' : ''}`, wake });
+}
+
+/**
+ * The end of a wait that was not stopped: leave(code) exits with the code, and for a host whose adapter can send it (CDX-WAKE-1:
+ * Codex) one wake message goes first. That can take as long as the session's turn, so `hold` stops the wait's own looks and a
+ * second leave does nothing: never two messages. A signal, a hand-over, ALREADY WAITING and a session that is over exit without it.
+ * Exported for tests.
+ */
+export function leaver({ wake, hold, say, exit }) {
+  let left = false;
+  return (code) => {
+    if (left) return;
+    if (!wake?.ok) return exit(code);
+    left = true;
+    hold();
+    wake.send(say).finally(() => exit(code));
+  };
 }
 
 /**
@@ -482,6 +500,10 @@ export async function cmdWait() {
   const host = require('./lib/hostSession.js').hostClient();
   const wake = host?.wake?.(process.env) ?? null;
   for (const l of wakeAdvice(host, { pulse, wake })) console.log(l);
+  wake?.watch((line) => {
+    console.log(line);
+    process.exit(0);
+  });
   // The questions open now are known to the session already: only one opened later is a QUESTION item.
   const pulseBase = { questions: new Set() };
   if (pulse) {
@@ -496,15 +518,7 @@ export async function cmdWait() {
   let first = [];
   let pulsing = null; // --pulse: the check that runs now (a promise)
   let pulseAgain = false;
-  /**
-   * The end of a wait that was not stopped: its exit code, and for a host whose adapter can send it (CDX-WAKE-1: Codex) one
-   * wake message first. A signal, a hand-over and ALREADY WAITING exit without it. From here nothing else may end the wait.
-   */
-  const leave = (code) => {
-    if (!wake?.ok) process.exit(code);
-    acting = true;
-    wake.send((line) => console.log(line)).finally(() => process.exit(code));
-  };
+  const leave = leaver({ wake, hold: () => (acting = true), say: (line) => console.log(line), exit: (code) => process.exit(code) });
   const finish = async () => {
     // The step's output comes before this waiter ends, but the owner waits at most FINISH_WAIT_MS for it. A step that goes
     // on is ended: it marks a receive's output read only after printing it, so the next pulse-check names what it had not.
