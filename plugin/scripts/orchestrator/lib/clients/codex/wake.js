@@ -16,7 +16,7 @@
 // not measured, so none is sent then. Known gap: a turn that starts between that look and the send. A send is never tried again: a
 // second one could give two turns. A session that is killed hard can leave its server running; a normal end never does.
 // Used by: ./index.js (wake), cli/codexHost.mjs. Tested in: tests/orchestrator/lib/__tests__/codexWake.test.ts and
-// tests/orchestrator/__tests__/codexHost.e2e.test.ts (a fake codex program).
+// tests/orchestrator/__tests__/clientRunner.e2e.test.ts (a fake codex program).
 // =============================================================
 'use strict';
 

@@ -1,7 +1,7 @@
 // =============================================================
 // codexWake.test.ts: the wake-up of an idle Codex session (lib/clients/codex/wake.js, CDX-WAKE-1) and the finish files the
 // waiter looks for (lib/pulseRuns.js handRunEnds). Every program is made up here: no process, no codex, no port. The real
-// commands with a fake codex program: __tests__/codexHost.e2e.test.ts.
+// commands with a fake codex program: __tests__/clientRunner.e2e.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';

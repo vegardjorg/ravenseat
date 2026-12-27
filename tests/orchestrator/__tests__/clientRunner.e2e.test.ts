@@ -1,16 +1,20 @@
 // =============================================================
 // clientRunner.e2e.test.ts: the runs Ravenseat starts itself, as real processes: a reviewer (lib/reviewerStart.js) and a
 // detached builder (client-runner.mjs), from the launch plan to what `ravenseat wait` says, and stopping one. The unit
-// tests are in lib/__tests__/clientRunner.test.ts and reviewerStart.test.ts.
+// tests are in lib/__tests__/clientRunner.test.ts and reviewerStart.test.ts. Last: Codex as the host (`ravenseat open-codex` and the
+// wake message, CDX-WAKE-1; unit tests in lib/__tests__/codexWake.test.ts).
 // Each case runs in its own temporary folder, queue and git repo. Never the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { codexHostProject, serverAnswers } from './helpers/codexHostProject';
 import { seedQueue } from './helpers/seedQueue';
+import { THREAD } from '../lib/__tests__/codexSessionRows';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -593,4 +597,74 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
       other.kill();
     }
   }, 240_000);
+});
+
+describe('CDX-WAKE-1: ravenseat open-codex and the wake message, with a fake codex program', () => {
+  const project = (...args: Parameters<typeof codexHostProject>) => {
+    const p = codexHostProject(...args);
+    temporary.push(p.folder);
+    return p;
+  };
+
+  it('acceptance 1 and 2: the terminal is on a local server with a token; a wait that ends sends one message, a stopped one none', async () => {
+    const p = project();
+    const r = await p.run(['open-codex']);
+    const rows = p.rows();
+    expect(rows.map((x) => x.as), r.out).toEqual(['server', 'terminal', 'stopped wait', 'queue', 'wait']);
+    const [server, terminal, stopped, queue, wait] = rows;
+    const url = server.args[server.args.indexOf('--listen') + 1];
+    expect(url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+$/);
+    expect(server.args.slice(-3)).toEqual(['capability-token', '--ws-token-sha256', createHash('sha256').update(server.auth).digest('hex')]);
+    expect(terminal.args).toEqual(['--remote', url, '--remote-auth-token-env', 'RAVENSEAT_CODEX_AUTH']);
+    expect(terminal.auth).toBe(server.auth);
+    expect(stopped.out).toContain('Waiting for the owner');
+    expect(queue.args).toEqual([
+      'queue', '--remote', url, '--remote-auth-token-env', 'RAVENSEAT_CODEX_AUTH', '--thread', THREAD, '--message', 'Ravenseat: the queue changed. Run ravenseat pulse-check.',
+    ]);
+    expect(queue.auth).toBe(server.auth);
+    expect(wait.out).toContain('Wakeup: leave ravenseat wait running and end the turn');
+    expect(wait.out).toMatch(/TIMEOUT, nothing changed[\s\S]*Wakeup: the message was sent\./);
+    expect(wait.code).toBe(0);
+    // The token is in no argument and no output, the exit code is the terminal's, and the server is gone.
+    expect(JSON.stringify(rows.map((x) => [x.args, x.out])) + r.out).not.toContain(server.auth);
+    expect(r.code).toBe(3);
+    for (let i = 0; i < 50 && (await serverAnswers(url)); i++) await new Promise((f) => setTimeout(f, 100));
+    expect(await serverAnswers(url)).toBe(false);
+  }, 90_000);
+
+  it('acceptance 3: a wait without the server, and one whose message fails, say so in one line and end as before', async () => {
+    const p = project();
+    const short = ['wait', '--debounce', '0', '--check-min', '0', '--timeout', String(1 / 3600)];
+    const none = await p.run(short, { CODEX_THREAD_ID: THREAD });
+    expect(none.code).toBe(0);
+    expect(none.out).toContain('keep the turn open');
+    expect(none.out).toContain('No wake message here: this session was not started with ravenseat open-codex.');
+    expect(p.rows()).toEqual([]);
+    const failed = await p.run(short, { CODEX_THREAD_ID: THREAD, RAVENSEAT_CODEX_SERVER: 'ws://127.0.0.1:9', RAVENSEAT_CODEX_AUTH: 'fake-token', FAKE_QUEUE_EXIT: '1' });
+    expect(failed.code).toBe(0);
+    expect(failed.out).toContain('Wakeup: no wake message (codex queue ended with exit code 1).');
+    expect(p.rows().map((x) => x.as)).toEqual(['queue']);
+  }, 60_000);
+
+  it('a run started by hand that ends wakes the wait within seconds, not at the next check', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-host-s-'));
+    temporary.push(scratch);
+    const report = path.join(scratch, 'A', 'track-result.md');
+    const task = { id: 'A', title: 'Task A', domain: 'dom-A', class: 'K', status: 'running', branch: 'queue/A', started, mission: 'x', owned_files: ['a.ts'], added_by: 'owner', added_at: started };
+    const p = project([task], (q) => (q.tasks[0].attempts = [{ id: 'A-1', n: 1, state: 'running', client: 'claude', started, artifacts: { report } }]));
+    let wrote = false;
+    const r = await p.run(['wait', '--pulse', '--timeout', '0.02', '--scratchpad', scratch], { RAVENSEAT_HOST: 'claude' }, (all) => {
+      if (wrote || !all.includes('Waiting for the owner')) return;
+      wrote = true;
+      fs.mkdirSync(path.dirname(report), { recursive: true });
+      fs.writeFileSync(report, 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n\nThe report.\n');
+      fs.writeFileSync(path.join(path.dirname(report), 'run-finish-A-1.json'), '{}');
+    });
+    expect(r.out).toContain('RECEIVE A: track-result.md DONE');
+    expect(r.out).not.toMatch(/TIMEOUT|Wakeup/);
+    expect(r.code).toBe(0);
+    expect(r.sec).toBeLessThan(40);
+    expect(p.rows()).toEqual([]);
+  }, 90_000);
 });

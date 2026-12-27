@@ -4,7 +4,7 @@
 // The owner types it instead of `codex`. It takes no arguments. The server, its token and the terminal are
 // lib/clients/codex/wake.js openSession; this file gives it the terminal's folder and environment and stops the server when this
 // command is ended from outside. Once Codex has the terminal, Ctrl+C is Codex's and does not end this command.
-// Used by: queue.mjs (dispatch). Tested in: tests/orchestrator/__tests__/codexHost.e2e.test.ts.
+// Used by: queue.mjs (dispatch). Tested in: tests/orchestrator/__tests__/clientRunner.e2e.test.ts.
 // =============================================================
 
 import { a, CLI, die, require } from './context.mjs';
