@@ -72,6 +72,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `doctor` tests Codex's read-only sandbox again after it once failed, so a fix is seen and reviewers use the sandbox again; it also shows the fault when Codex leads the queue. `receive` closes a WIRE item by itself only when the line stands at its anchor.
 - On macOS, a gate command that works hard without output should no longer look stuck: its CPU time is now read there too (not yet tried on a real Mac).
 - When you have chosen no agent for the adversarial review, the client that leads the queue does it, so with only Codex it no longer asks for Claude Code; an agent that cannot run is refused with the reason and the name of one that can and the company that gets the code
+- A short yes to a merge question is enough when the printed `--reading` is written with bash single quotes, so you are not asked twice.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
