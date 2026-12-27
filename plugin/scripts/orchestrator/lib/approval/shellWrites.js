@@ -929,6 +929,25 @@ const SUBS_MAX = 6;
  * pair across a space), a glob or brace (* ? [ {), or a cmd %X%. The test builtins [ and [[ are plain.
  */
 const notPlainCommand = (w) => !!w.paired || !/^\[\[?$/.test(w.text) && (/[$`*?[{]/.test(w.text) || (w.unread && w.text.includes('%')));
+/**
+ * GUARD-READ-LIST-1: does the command run a variable through PowerShell's dot call, `. $c file`, also first in a block or as
+ * a table value among its arguments (`ForEach-Object { . $_.Name }`, `@{N=. $c}`)? The & call starts its own command in the
+ * lexer; the dot is a plain word there. A path with a variable in it (`. "$DIR/env.sh"`) names a file and is read as before.
+ */
+function dotCallsVariable(words) {
+  let table = false;
+  return words.some((w, k) => {
+    table ||= w.text.includes('@{');
+    const before = k ? words[k - 1].text : '{';
+    // Where PowerShell starts a command: after a brace, an assignment, a table's =, and return, throw or exit.
+    const opens = /\{$|^(?:\{?\$[\w:]+)?[-+*/%]?=$|^\{?(?:return|throw|exit)$/i.test(before) || (table && before.endsWith('='));
+    const m = (opens && /^\.(.*)$/.exec(w.text)) || (table ? /[{=]\.(.*)$/ : /(?:\{|\$[\w:]+[-+*/%]?=)\.(.*)$/).exec(w.text);
+    if (!m) return false;
+    // `.$c` in one word; with a comma it is a bash brace list (`x{.$a,.b}`).
+    if (m[1]) return m[1].startsWith('$') && !/[,/\\]/.test(m[1]);
+    return builtAtRunTime(words[k + 1]) && !/[/\\]/.test(words[k + 1].text);
+  });
+}
 const BUILT_COMMAND = 'from the shell through a command word only known when it runs (a variable, a substitution, a backtick, a glob or a brace), which the guard cannot read';
 const BUILT_CODE = 'from the shell through code built from text (eval, Invoke-Expression, a shell that reads stdin or a script that is not literal, a git ! alias), which the guard cannot read';
 const SHELL_NAME = /^(?:(?:ba|z|da|k|c|tc|fi|a)?sh|cmd|pwsh|powershell)$/;
@@ -1077,6 +1096,11 @@ const STATIC_READ = (() => {
  * and bash refuses that line whole (a `(` after a word, a word after a `)`). So only PowerShell runs it, where a string
  * that stands alone is a value. A string holds only $name, $_ and $($x.Prop); a call (`& $c`, `. $c`), a method call, a
  * variable that stands alone, a new line and any other command are not listed.
+ *
+ * GUARD-READ-LIST-1 (FR-234), in PS_READ: a block that builds one row per item, `ForEach-Object { [pscustomobject]@{
+ * N=$_.Name;MB=[int](($_.Group | Measure-Object WS -Sum).Sum/1MB)} }`. The same rule: the table must hold a cast with a
+ * parenthesis, `MB=[int](…)`, which bash refuses (a `(` after a word), so `C= $_.Count` beside it runs in neither shell. A
+ * row without one is read word by word. Values are $_ properties, literals, numbers, a listed cast and a listed reader fed by $_.
  */
 const { PS_READ, PS_SHOW } = (() => {
   const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:(?:[^"$`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!"))*|`[nrt])")';
@@ -1095,7 +1119,14 @@ const { PS_READ, PS_SHOW } = (() => {
   const args = `(?:[ \\t]+${arg})*`;
   const source = 'get-(?:winevent|eventlog|process|service|childitem|content|item|ciminstance)';
   const reader = '(?:where-object|where|select-object|sort-object|measure-object|group-object|format-list|format-table|out-string|select-string|convertto-json|convertto-csv)';
-  const read = new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
+  // GUARD-READ-LIST-1: the row block. `sum` is values with + - * / % between them; `cast` is the value bash refuses.
+  const measured = `\\([ \\t]*${item}(?:[ \\t]*\\|[ \\t]*${reader}(?:[ \\t]+[\\w.,*-]+)*)+[ \\t]*\\)(?:\\.[A-Za-z]\\w*)+(?![\\w.:(\\[])`;
+  const operand = `(?:${item}|${literal}|\\d+(?:\\.\\d+)?(?:[kmgtp]b)?(?![\\w.])|${measured})`;
+  const sum = `${operand}(?:[ \\t]*[-+*/%][ \\t]*${operand})*`;
+  const cast = `\\w+[ \\t]*=[ \\t]*\\[(?:int|long|double|decimal|string)\\]\\([ \\t]*${sum}[ \\t]*\\)`;
+  const value = `\\w+[ \\t]*=[ \\t]*${sum}`;
+  const rows = `foreach-object[ \\t]+\\{[ \\t]*\\[pscustomobject\\]@\\{[ \\t]*(?:${value}${next})*${cast}(?:${next}(?:${value}|${cast}))*[ \\t]*\\}[ \\t]*\\}`;
+  const read = new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*(?:${reader}${args}|${rows}))*[ \\t\\n]*$`, 'i');
   // PS-READ-HOLD-1: the statements of PS_SHOW.
   const name = '\\$[A-Za-z]\\w*(?![\\w:])';
   const prop = '(?:\\.[A-Za-z]\\w*)*(?![\\w.:(\\[])';
@@ -1137,6 +1168,7 @@ function readLine(text, ctx, depth, subs) {
       if (!blockValue && !left.get(key)) return BUILT_COMMAND;
       if (!blockValue) left.set(key, left.get(key) - 1);
     }
+    if (dotCallsVariable(words)) return BUILT_COMMAND;
     const run = codeFromText(words, depth);
     if (run.code) return BUILT_CODE;
     const move = cdMove(cmd, lost ? null : here.cwd, here.platform);
