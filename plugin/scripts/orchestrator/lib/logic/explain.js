@@ -6,9 +6,11 @@
 // limit, daily quota, night pause, wind-down, load), selectNext (what fill would start now) and the limits in
 // spaceUse (slots, D+, DB, per domain, the review WIP limit maxReview). For a running task: when it started, the round, an open block, and the last
 // sign of life with its source (measured by the caller, lib/trackActivity.js), against the SILENT limit.
-// No I/O here: the caller (cli/explain.mjs) reads git and the transcripts.
+// limitWaitLine: the same limit texts as one line for fill, when a slot is free and only a limit stops a ready task.
+// No I/O here: the callers (cli/view.mjs explain, cli/events.mjs roundHintLines) read git and the transcripts.
 // =============================================================
 
+const { hasMigr } = require('./base.js');
 const { blockersWithPause } = require('./ranking.js');
 const { uncommittedCollision } = require('./commits.js');
 
@@ -108,11 +110,7 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
     );
   if (use.available <= 0) lines.push(`All ${g.maxConcurrent} slots are taken (limit maxConcurrent).`);
   if (use.available <= 0) lines.push(...require('../limitHint.js').ceilingLines('maxConcurrent'));
-  if (o.class === 'D+' && use.dPlus >= g.maxDPlus) lines.push(`${use.dPlus} D+ task(s) run already (limit maxDPlus ${g.maxDPlus}).`);
-  if (L.hasMigr(o) && use.db >= g.maxDb) lines.push(`${use.db} task(s) with migrations run already (limit maxDb ${g.maxDb}).`);
-  if ((use.perDomain.get(o.domain) ?? 0) >= g.maxPerDomain)
-    lines.push(`${use.perDomain.get(o.domain)} task(s) in the domain ${o.domain} run already (limit maxPerDomain ${g.maxPerDomain}).`);
-  // Its place: what selectNext would start with every slot free.
+  for (const t of fullLimits(o, use)) lines.push(`${t}.`);
   // Its place: what selectNext would start with every slot free and no review WIP limit.
   const wide = L.selectNext({ ...queue, limits: { ...g, maxConcurrent: tasks.length + 1, maxReview: null } }, now, { uncommitted });
   const place = wide.findIndex((x) => x.id === id);
@@ -122,4 +120,48 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
   return head(heldByReview ? 'waiting: the review column is full (maxReview)' : 'waiting for a slot');
 }
 
-module.exports = { explainTask };
+/**
+ * The full limits besides the slots and the review column that stop this task, in the order selectNext checks them, each
+ * with its number ("3 task(s) in the domain core run already (limit maxPerDomain 3)"). `use`: guards.js spaceUse.
+ */
+function fullLimits(o, use) {
+  const g = use.limits;
+  const n = use.perDomain.get(o.domain) ?? 0;
+  const out = [];
+  if (o.class === 'D+' && use.dPlus >= g.maxDPlus) out.push(`${use.dPlus} D+ task(s) run already (limit maxDPlus ${g.maxDPlus})`);
+  if (hasMigr(o) && use.db >= g.maxDb) out.push(`${use.db} task(s) with migrations run already (limit maxDb ${g.maxDb})`);
+  if (n >= g.maxPerDomain) out.push(`${n} task(s) in the domain ${o.domain} run already (limit maxPerDomain ${g.maxPerDomain})`);
+  return out;
+}
+
+/**
+ * DOMAIN-CAP-REVIEW-1 (FR-248): the one line fill prints when a slot is free and only a limit stops a ready task: the
+ * first such task in the ranking, each full limit with its number, and how many more wait the same way. null when no slot
+ * is free (the load counts), a start guard stops the queue, or no ready task is held by a limit. "Ready" is selectNext's
+ * own answer with those limits lifted, never an own copy of its checks.
+ * @param {object} queue
+ * @param {{ L: object, now?: number, load?: object|null, usage?: number, cursor?: object|null, uncommitted?: string[],
+ *   skip?: Set<string>|null }} io skip: tasks that wait on an intake triage verdict
+ * @returns {string|null}
+ */
+function limitWaitLine(queue, { L, now = Date.now(), load = null, usage, cursor = null, uncommitted = [], skip = null }) {
+  if (L.startGuard(queue, usage, { now, cursor, load })) return null;
+  const use = L.spaceUse(queue);
+  const free = load ? Math.min(use.available, L.loadSlotsFor(queue, load).newSlots) : use.available;
+  if (!(free > 0)) return null;
+  const GU = require('./guards.js');
+  const tasks = queue.tasks ?? [];
+  const lifted = { maxConcurrent: tasks.length + 1, maxDPlus: Infinity, maxDb: Infinity, maxPerDomain: Infinity, maxReview: null };
+  const held = [];
+  for (const v of L.selectNext({ ...queue, limits: { ...queue.limits, ...lifted } }, now, { uncommitted, skip })) {
+    const o = tasks.find((x) => x.id === v.id);
+    const why = fullLimits(o, use);
+    if (use.reviewFull && !GU.unblocks(o) && !GU.isFixTask(o)) why.unshift(`${use.review} task(s) are in review (limit maxReview ${use.maxReview})`);
+    if (why.length) held.push({ id: o.id, why });
+  }
+  if (!held.length) return null;
+  const more = held.length - 1;
+  return `HELD BY A LIMIT ${held[0].id}: a slot is free, but ${held[0].why.join(' and ')}.${more ? ` ${more} more ready task(s) wait on a limit too.` : ''}`;
+}
+
+module.exports = { explainTask, limitWaitLine };

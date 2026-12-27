@@ -436,7 +436,7 @@ with `ravenseat helpers on|off triage`.
 
 | Key | Default | Used for | Marks |
 |---|---|---|---|
-| `limits.maxDPlus`, `limits.maxPerDomain` | `2`, `7` | The heaviest tracks (D+) at once, and tracks at once in one domain | Advanced, Full mode only, queue.json |
+| `limits.maxDPlus`, `limits.maxPerDomain` | `2`, `7` | The heaviest tracks (D+) at once, and tracks at once in one domain (a review task that is set aside, see `limits.reviewTakesSlot`, does not count) | Advanced, Full mode only, queue.json |
 | `limits.maxDb` | `6` | Tracks with migrations at once (only with `migrations.folder`) | Advanced, queue.json |
 | `limits.maxReview` | `5` (the concurrent tracks) | The review column's WIP limit: at most this many tracks in review or delivered at once; when it is full, only fix and unblock tasks start; off = no limit | Advanced, queue.json |
 | `limits.reviewTakesSlot` | `true` | Whether review work that runs holds a run slot: a receive, merge or gate running for the task, a reviewer that has not answered yet, or a live fix round (a `merge --batch` holds one slot in all). A review task that only waits (an open block, an owner card, open review items, or ready and waiting for its merge) is set aside and holds none; a run past its budget is named HUNG and holds none (`ravenseat limit reviewTakesSlot on\|off`) | Advanced, queue.json |

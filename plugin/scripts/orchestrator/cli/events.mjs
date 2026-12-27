@@ -13,7 +13,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { BASE, CONFIG, FOLDER, L, MAIN_TREE, REMOTE, require, TIME_LOG, TK, gitRead } from './context.mjs';
+import { BASE, CONFIG, FOLDER, L, MAIN_TREE, readCursor, REMOTE, require, TIME_LOG, TK, gitRead, uncommittedPaths } from './context.mjs';
+import { dailyUsageFor, measureLoad } from './tracks.mjs';
+import { triageState } from './triage.mjs'; // triage.mjs imports logEvent from here: both only at call time
 
 const ER = () => require('./lib/eventRows.js');
 const TL = () => require('./lib/timeLogRows.js');
@@ -61,9 +63,25 @@ function slotsFullNow(queue) {
 }
 
 /**
+ * DOMAIN-CAP-REVIEW-1: lib/logic/explain.js limitWaitLine for this round, or null. `limited`: the round's LOAD line was
+ * printed, so the load is measured again for the free slots. Git and the triage are read only when a line would come.
+ */
+function limitHeldLine(queue, { limited, now }) {
+  try {
+    const io = { L, now, load: limited ? measureLoad() : null, usage: dailyUsageFor(queue), cursor: readCursor() };
+    const line = (more) => require('./lib/logic/explain.js').limitWaitLine(queue, { ...io, ...more });
+    if (!line()) return null;
+    const uncommitted = CONFIG.start?.uncommittedCheck === false ? [] : uncommittedPaths();
+    return line({ uncommitted, skip: triageState(queue, { now, uncommitted }).skip });
+  } catch {
+    return null; // error-ignored: a hint only; the round goes on without it
+  }
+}
+
+/**
  * LG-1: the how-to-change lines for one fill or pulse round (lib/limitHint.js), after the round's own LOAD line
  * (`printed`, which already carries the memory commands when the memory limit cut slots): the maxConcurrent line when
- * every slot is taken while a ready task waits, and the over-time hint when a ceiling held work back in K of the last
+ * every slot is taken while a ready task waits, the task a limit holds while a slot is free, and the over-time hint when a ceiling held work back in K of the last
  * N rounds (the time log of the last window). Each ceiling's commands once per round. Never throws.
  * @param {{ queue: object, printed?: string|null, now?: number }} x
  * @returns {string[]}
@@ -74,6 +92,8 @@ export function roundHintLines({ queue, printed = null, now = Date.now() }) {
     const done = [];
     if (LH().hasChangeLines(printed)) done.push('memory');
     if (slotsFullNow(queue)) out.push(...LH().fullLines(L.spaceUse(queue).limits.maxConcurrent));
+    const held = limitHeldLine(queue, { limited: Boolean(printed), now });
+    if (held) out.push(held);
     const from = now - LH().DEFAULTS.windowMin * 60_000;
     // AUD-B1-4: the hint counts only rows inside the window (lib/limitHint.js lastInWindow), so no margin: the current
     // file is read from its end back to the window's start, not whole (about 90 ms per fill on a 7 MB log).

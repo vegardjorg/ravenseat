@@ -64,6 +64,7 @@ const L = {
 const P = require('../../../../plugin/scripts/orchestrator/lib/logic/projects.js') as { deliverySeen: (o: Task) => boolean; reviewHolder: (o: Task) => boolean };
 const EX = require('../../../../plugin/scripts/orchestrator/lib/logic/explain.js') as {
   explainTask: (queue: Queue, id: string, io: { L: unknown }) => { verdict: string; lines: string[] } | null;
+  limitWaitLine: (queue: Queue, io: Record<string, unknown>) => string | null;
 };
 
 const HOUR = 3_600_000;
@@ -217,6 +218,90 @@ describe('the review WIP limit (maxReview)', () => {
     const e = EX.explainTask(q, 'NEW', { L: LX });
     expect(e?.verdict).toBe('waiting: the review column is full (maxReview)');
     expect(e?.lines.join('\n')).toMatch(/REVIEW FULL \(3 of 3\).*limit maxReview 3/);
+  });
+});
+
+describe('DOMAIN-CAP-REVIEW-1: maxPerDomain counts the tasks that take a slot', () => {
+  const core = { domain: 'core' };
+  const inCore = (id: string, extra: Partial<Task> = {}) => task(id, { ...core, ...extra });
+  const running = (id: string) => inCore(id, { status: 'running', started: new Date(T0).toISOString() });
+  const starts = (q: Queue) => L.selectNext(q).map((v) => v.id);
+  const count = (q: Queue) => (L.spaceUse(q, { busy: null }) as unknown as { perDomain: Map<string, number> }).perDomain.get('core') ?? 0;
+  const limits = { maxConcurrent: 5, maxPerDomain: 3, maxReview: null };
+
+  it('acceptance 1: a domain full only because of tasks set aside: a ready task in it starts', () => {
+    // The night of 27.12: tasks in review that take no run slot, and running tracks, all in one domain.
+    const q = queueOf([inCore('R1', { status: 'review' }), inCore('R2', { status: 'review' }), running('A'), running('B'), inCore('NEW')], limits);
+    expect(count(q)).toBe(2);
+    expect(starts(q)).toEqual(['NEW']);
+  });
+
+  it('acceptance 2: running tasks still fill it, and a ready task in that domain waits', () => {
+    const q = queueOf([running('A'), running('B'), running('C'), inCore('NEW'), task('OTHER')], limits);
+    expect(count(q)).toBe(3);
+    expect(starts(q)).toEqual(['OTHER']);
+    // Two ready ones and one place left: the first takes it in the same round.
+    expect(starts(queueOf([running('A'), running('B'), inCore('N1'), inCore('N2')], limits))).toEqual(['N1']);
+  });
+
+  it('a task whose fix round starts, or that is being merged, counts again', () => {
+    const rev = inCore('R1', { status: 'review' });
+    const q = queueOf([rev, running('A'), running('B'), inCore('NEW')], limits);
+    expect(starts(q)).toEqual(['NEW']);
+    const merging = L.spaceUse(q, { busy: new Set(['R1']) }) as unknown as { perDomain: Map<string, number> };
+    expect(merging.perDomain.get('core')).toBe(3);
+    Object.assign(rev, { resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: new Date().toISOString() }] });
+    expect(count(q)).toBe(3);
+    expect(starts(q)).toEqual([]);
+  });
+
+  it('limits.reviewTakesSlot counts a live review task in both limits, or in none', () => {
+    const live = { status: 'review', resumed: [{ round: 1, reason: 'fix', mode: 'continue', time: new Date().toISOString() }] };
+    const both = (reviewTakesSlot: boolean) => {
+      const q = queueOf([inCore('R1', live), running('A')], { ...limits, reviewTakesSlot });
+      return [5 - L.spaceUse(q, { busy: null }).available, count(q)];
+    };
+    expect(both(true)).toEqual([2, 2]);
+    expect(both(false)).toEqual([1, 1]);
+  });
+
+  it('a picked task still counts, and maxDb still counts a task set aside', () => {
+    const q = queueOf([inCore('P', { status: 'picked', picked_by: 'Kari' } as Partial<Task>), inCore('R1', { status: 'review', migr_tens: 1 } as Partial<Task>)], limits);
+    expect(count(q)).toBe(1);
+    expect((L.spaceUse(q, { busy: null }) as unknown as { db: number }).db).toBe(1);
+  });
+});
+
+describe('DOMAIN-CAP-REVIEW-1: the line for a ready task only a limit holds', () => {
+  const LX = { ...L, startGuard: GU.startGuard };
+  const line = (q: Queue, io: Record<string, unknown> = {}): string | null => EX.limitWaitLine(q, { L: LX, ...io });
+  const run = (id: string, extra: Record<string, unknown> = {}) => task(id, { status: 'running', domain: 'core', ...extra } as Partial<Task>);
+  const limits = { maxConcurrent: 5, maxReview: null };
+
+  it('acceptance 3: names the task, the limit and its number, for each limit', () => {
+    const domain = queueOf([run('A'), run('B'), task('N1', { domain: 'core', value: 9 }), task('N2', { domain: 'core' })], { ...limits, maxPerDomain: 2 });
+    expect(line(domain)).toBe(
+      'HELD BY A LIMIT N1: a slot is free, but 2 task(s) in the domain core run already (limit maxPerDomain 2). 1 more ready task(s) wait on a limit too.',
+    );
+    const dplus = queueOf([run('A', { class: 'D+' }), task('N', { class: 'D+' })], { ...limits, maxDPlus: 1 });
+    expect(line(dplus)).toBe('HELD BY A LIMIT N: a slot is free, but 1 D+ task(s) run already (limit maxDPlus 1).');
+    const db = queueOf([run('A', { migr_tens: 1 }), task('N', { migr_tens: 1 } as Partial<Task>)], { ...limits, maxDb: 1 });
+    expect(line(db)).toBe('HELD BY A LIMIT N: a slot is free, but 1 task(s) with migrations run already (limit maxDb 1).');
+    expect(line(night({ maxConcurrent: 5, maxReview: 3 }))).toBe('HELD BY A LIMIT NEW: a slot is free, but 3 task(s) are in review (limit maxReview 3).');
+  });
+
+  it('no line when no slot is free, a guard stops the queue, or something else than a limit holds the task', () => {
+    const q = (extra: Partial<Task> = {}, more: Record<string, unknown> = {}) =>
+      queueOf([run('A'), run('B'), task('N', { domain: 'core', ...extra })], { ...limits, maxPerDomain: 2, ...more });
+    expect(line(q())).toContain('HELD BY A LIMIT N:');
+    expect(line(q({}, { maxConcurrent: 2 }))).toBeNull();
+    expect(line(q({}, { dailyBudget: 1 }), { usage: 2 })).toBeNull();
+    expect(line(q({ depends_on: ['A'] } as Partial<Task>))).toBeNull();
+    expect(line(q({ owned_files: ['lib/x.ts'] } as Partial<Task>), { uncommitted: ['lib/x.ts'] })).toBeNull();
+    expect(line(q(), { skip: new Set(['N']) })).toBeNull();
+    // A task that can start is not held.
+    expect(line(q({ domain: 'other' }))).toBeNull();
+    if (!darwin) expect(line(q({}, { minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 }), { load: { freeMemoryPct: 11 } })).toBeNull();
   });
 });
 

@@ -50,6 +50,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `receive` no longer asks for a fix round for a WIRE line the branch already holds; it prints `WIRE IN BRANCH` with the command that closes it.
 - With Antigravity as the orchestrator, builders and reviewers live until they are done: `fill` and `receive` print one command per run, and the end of each command wakes the orchestrator.
 - A fix round that the queue started by itself after a park is no longer announced as one you must start, and the Statistics page no longer prints the word "null" when you try a lighter model for all roles.
+- In a project with no gates, your "push" in the Codex or Antigravity chat is enough for an ordinary push; the missing gates are said in one line instead of stopping it.
+- With Antigravity as the orchestrator, its own `receive`, `merge` and `gates` stay in their command until the run is over and end with its result, and the pulse prints the receive or merge command to run instead of starting a run that would end with it.
+- A review task that only waits no longer counts toward `maxPerDomain`, so it cannot keep a free slot empty, and `fill` names the task and the limit when only a limit stops a ready task.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

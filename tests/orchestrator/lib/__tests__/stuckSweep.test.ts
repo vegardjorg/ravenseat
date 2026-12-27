@@ -481,6 +481,21 @@ describe('an action that throws', () => {
     expect(r.items[0]).toMatch(/^STUCK delivered A: .*tried and failed \(lock busy\)/);
     expect(Object.keys(r.memory.done)).toHaveLength(1);
   });
+
+  // AGY-WAIT-FOREGROUND-1 (cli/pulse/act.mjs refuseDetached): a host where a run dies with the pulse refuses the start.
+  it('a refused start is not recorded and takes no receive slot: every delivery names its command, on each sweep', () => {
+    const refuse = () => { throw Object.assign(new Error('this host ends a run, so nothing was started'), { notStarted: true }); };
+    const facts = { deliveries: ['A', 'B'].map((id) => ({ id, status: 'DONE', mtimeMs: NOW - 30 * MIN })) };
+    const deps = { startRun: refuse, spawn: refuse };
+    const first = sweep(facts, { deps });
+    const second = sweep(facts, { deps, memory: first.memory });
+    for (const r of [first, second]) {
+      expect(r.items).toEqual(['A', 'B'].map((id) => expect.stringMatching(new RegExp(`^STUCK delivered ${id}: .*Not fixed by itself \\(this host ends a run, so nothing was started\\)\\. Next: ravenseat receive ${id}$`))));
+      expect(r.lines).toEqual([]);
+      expect(r.acted).toEqual([]);
+      expect(r.memory.done).toEqual({});
+    }
+  });
 });
 
 describe('statistics, memory and settings', () => {

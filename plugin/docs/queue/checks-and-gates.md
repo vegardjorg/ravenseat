@@ -48,7 +48,8 @@ can stop a merge only when you turn on `gates.redOnBaseStrict`.
 
 A project with no gates or no CI config still runs. You are told, and you decide:
 
-- **Before a push:** with no gates the push guard asks, with how many commits go out. It never blocks. No CI config is
+- **Before a push:** with no gates the push guard asks, with how many commits go out. It never blocks. In Codex and
+  Antigravity your "push" in the chat is the answer: the push goes on with one line about it. No CI config is
   not asked about: setup, doctor and `ravenseat push-check` say it. CI is detected by its config file (GitHub, GitLab,
   Bitbucket, Azure, CircleCI, Jenkins), which does not prove that it runs on this push. `ravenseat controls dismiss`
   stops the question for this project and leaves one quiet line in push-check and doctor. It remembers what was missing:

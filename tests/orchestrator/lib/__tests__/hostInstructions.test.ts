@@ -191,6 +191,14 @@ describe('both texts cover the loop (acceptance 3)', () => {
     });
   }
 
+  it('antigravity: receive, merge and gates stay in their command, and no line says a RUNNING run goes on by itself (AGY-WAIT-FOREGROUND-1)', () => {
+    const text = texts().antigravity.replace(/\s+/g, ' ');
+    expect(text).toContain('`receive`, `merge` and `gates` stay in their command until the run is over');
+    expect(text).toContain('The pulse starts no receive, merge or gate run of its own here');
+    expect(text).not.toMatch(/goes on by itself/);
+    expect(section(texts().codex, 'Wait')).toContain('`RUNNING`');
+  });
+
   it('codex: every skill is listed with what it does, since Codex shows no skill descriptions', () => {
     const list = section(texts().codex, 'Skill names');
     for (const s of SKILLS) expect(list).toMatch(new RegExp(`^- \`${s}\`: \\S.{10,}$`, 'm'));

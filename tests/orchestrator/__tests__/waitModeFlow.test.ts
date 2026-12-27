@@ -12,7 +12,8 @@
 // runs: a second call waits for the first run; (4) a run over the hard cap is ended and reported red as timed out;
 // (5) QUEUE_WAIT=off keeps the old blocking behaviour; (6) an unknown run id is a usage error; (7) HN-5: `wait` and
 // `rescue` print the running host's wakeup and schedule text from its adapter; (8) GATE-WRAPPERS-1: the node processes
-// around one precheck, counted, and the time limit, the log, the detach and the tree kill they are there for.
+// around one precheck, counted, and the time limit, the log, the detach and the tree kill they are there for;
+// (9) AGY-WAIT-FOREGROUND-1: on a host that ends a run with its command a call waits to the end and the pulse starts nothing.
 // Small budgets come from QUEUE_WAIT_BLOCK_SEC and QUEUE_WAIT_HARD_SEC so the tests stay fast.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -21,6 +22,9 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { batchProject, tempRepo } from './helpers/batchProject';
 import { seedQueue } from './helpers/seedQueue';
 
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
@@ -605,4 +609,185 @@ describe('HN-5: wait and rescue print the host adapter text', () => {
     expect(claude.run(['rescue', 'on', '--hours', '1'], { RAVENSEAT_HOST: 'claude' }).out).toContain("Start it in the orchestrator session with Claude Code's /loop:");
     expect(claude.run(['rescue', 'off'], { RAVENSEAT_HOST: 'claude' }).out).toContain('Stop it now: CronDelete the job (CronList shows its id), or end the /loop.');
   }, 60_000);
+});
+
+// AGY-WAIT-FOREGROUND-1: Antigravity ends all a command started when the command ends. The rules on planted run files are
+// in lib/__tests__/waitRunner.test.ts; here the real runner, a call that is killed, and the pulse.
+describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () => {
+  const WHY = 'this host ends a run when the command that started it ends';
+  const SCRIPTS = path.dirname(RAVENSEAT);
+
+  /** A project with autonomy safe, whose track A has delivered DONE on its branch tip. */
+  function delivered() {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-wait-pulse-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    const scratch = path.join(folder, 'scratch');
+    copyRepoWithWorktree(repo, path.join(folder, 'wt-A'), {
+      branch: 'main',
+      files: { 'a.txt': 'a\n' },
+      message: 'start',
+      extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
+    });
+    const config = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main', autonomy: { transitions: 'safe' } }));
+    const env = {
+      ...process.env,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: config,
+      QUEUE_ROOT: folder,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    } as NodeJS.ProcessEnv;
+    delete env.QUEUE_SCRATCHPAD;
+    const tip = execFileSync('git', ['-C', repo, 'rev-parse', 'refs/heads/queue/A'], { env, encoding: 'utf8' }).trim();
+    fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), `RESULT status=DONE branch=queue/A head=${tip.slice(0, 12)} commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n`);
+    seedQueue(folder, {
+      projects: {},
+      tasks: [{ id: 'A', title: 'Task A', domain: 'dom-A', class: 'D', status: 'running', mission: 'The mission for A.', owned_files: ['lib/A.ts'], started: '2026-01-01T00:00:00.000Z', branch: 'queue/A', scratchpad: scratch }],
+    });
+    const run = (host: string, args: string[], more: Record<string, string> = {}) => {
+      const r = spawnSync(process.execPath, args, { cwd: folder, env: { ...env, RAVENSEAT_HOST: host, ...more }, encoding: 'utf8' });
+      return { code: r.status, out: r.stdout ?? '', all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    };
+    return { folder, run };
+  }
+
+  it('acceptance 1: gates longer than the block budget end in the same call with the end line and exit code of a short run', async () => {
+    const p = project([fakeGate('ran.txt', 2500, 3)]);
+    const r = await p.runAsync(['gates', '--quick'], { QUEUE_WAIT_BLOCK_SEC: '1', RAVENSEAT_HOST: 'antigravity' });
+    expect(r.code, `${r.out}${r.err}`).toBe(1);
+    expect(r.out).toMatch(/RED: 1 of 1 gate\(s\) --quick failed/);
+    expect(r.out).not.toMatch(/RUNNING/);
+  }, 60_000);
+
+  // Fix round 1: which calls these are is in lib/__tests__/waitRunner.test.ts (waitsToEnd).
+  it('a Claude Code builder under that host keeps the block budget: the RUNNING line, and its command gives the result', async () => {
+    const p = project([fakeGate('ran.txt', 5000, 3)]);
+    const task = { id: 'T-1', title: 'Task 1', domain: 'dom', class: 'D', status: 'running', mission: 'The mission.', owned_files: ['a.txt'], started: '2026-01-01T00:00:00.000Z', branch: 'queue/T-1' };
+    seedQueue(p.folder, { projects: {}, tasks: [task], after: (q) => { q.tasks[0].attempts = [{ id: 1, state: 'running', client: 'claude' }]; } });
+    const builder = { RAVENSEAT_HOST: 'antigravity', RAVENSEAT_TASK_ID: 'T-1' };
+    const first = await p.runAsync(['gates', '--quick'], { ...builder, QUEUE_WAIT_BLOCK_SEC: '1' });
+    expect(first.code, `${first.out}${first.err}`).toBe(75);
+    const end = await p.runAsync(runningLine(first.out).next, { ...builder, QUEUE_WAIT_BLOCK_SEC: '60' });
+    expect(end.code, `${end.out}${end.err}`).toBe(1);
+    expect(end.out).toMatch(/RED: 1 of 1 gate\(s\) --quick failed/);
+  }, 90_000);
+
+  it('a call killed while it waits: the same command joins the run if it lives, and one gate run gives the result', async () => {
+    const p = project([fakeGate('ran.txt', 6000)]);
+    const env = { ...p.env, RAVENSEAT_HOST: 'antigravity' };
+    const first = spawn(process.execPath, [RAVENSEAT, 'gates', '--quick'], { env, cwd: p.repo, stdio: 'ignore' });
+    const gone = new Promise((resolve) => first.on('close', resolve));
+    await expect.poll(() => p.ran('ran.txt'), { timeout: 30_000 }).toBe('start ');
+    first.kill('SIGKILL'); // the call only: no handler runs, so it cannot print a line
+    await gone;
+    const again = await p.runAsync(['gates', '--quick'], { RAVENSEAT_HOST: 'antigravity' });
+    expect(again.code, `${again.out}${again.err}`).toBe(0);
+    expect(again.out).toContain('ALREADY RUNNING: the same ravenseat gates --quick');
+    expect(again.out).toMatch(/ALL GREEN: 1 gate\(s\) --quick/);
+    expect(p.ran('ran.txt')).toBe('start end ');
+  }, 90_000);
+
+  it('acceptance 2: pulse-check starts no receive and prints the one command to run, on every pulse', () => {
+    const p = delivered();
+    const pulse = () => p.run('antigravity', [RAVENSEAT, 'pulse-check', '--include-owner']);
+    const first = pulse();
+    expect(first.all).toContain(`AUTO SKIP A (receive): ${WHY}; run the command on its RECEIVE line`);
+    for (const r of [first, pulse()]) {
+      // One line with a Next: the sweep's "delivered-slot" line only repeats that the slot is held.
+      expect(r.out.match(/^.*Next: .*\breceive A\b.*$/gm), r.all).toEqual([expect.stringMatching(/RECEIVE A: track-result\.md DONE, .* Next: \S.* receive A/)]);
+      expect(r.all).not.toMatch(/receive started/);
+    }
+    // No run was started, and no attempt is recorded: the delivery is still to be received.
+    const runs = path.join(p.folder, 'runs');
+    expect(fs.existsSync(runs) ? fs.readdirSync(runs).filter((f) => f.startsWith('receive-')) : []).toEqual([]);
+    expect(fs.existsSync(path.join(p.folder, 'auto-transitions.json'))).toBe(false);
+  }, 120_000);
+
+  // Fix round 1: the pulse's own refusal through the real sweep (lib/__tests__/stuckSweep.test.ts has the rule).
+  // --full: without it a STUCK line that has not changed is said once an hour (lib/pulseSaid.js).
+  it('the stuck sweep names the receive of an old delivery on every pulse, and records nothing as done', () => {
+    const p = delivered();
+    const report = path.join(p.folder, 'scratch', 'A', 'track-result.md');
+    const old = new Date(Date.now() - 20 * 60_000);
+    fs.utimesSync(report, old, old);
+    for (const n of [1, 2]) {
+      const r = p.run('antigravity', [RAVENSEAT, 'pulse-check', '--full']);
+      expect(r.all, `pulse ${n}`).toMatch(new RegExp(`delivered A: .*Not fixed by itself \\(${WHY}, so nothing was started\\)\\. Next: \\S.* receive A\\b`));
+      expect(r.all).not.toMatch(/acted once already|tried and failed/);
+      // The sweep writes its memory only when it has something to remember.
+      const memory = path.join(p.folder, 'stuck-sweep.json');
+      expect(fs.existsSync(memory) ? JSON.parse(fs.readFileSync(memory, 'utf8')).done ?? {} : {}).toEqual({});
+    }
+  }, 120_000);
+
+  // Fix round 1: the batch the pulse would start plans first, so its command is the plan, also when the plan says SOLO.
+  it('the AUTO BATCH line names the plan; run as printed on a set that is slower as a batch it says SOLO and the merges one by one', async () => {
+    const at = tempRepo('queue-wait-solo-', temporary);
+    copyRepo(at.repo, { branch: 'develop' });
+    // The full gate is measured far slower than two gates on part of the tests, so a batch does not pay.
+    const rows = [
+      { time: '2026-12-16T20:51:15.380Z', via: 'test-phases', phase: 'main', mode: 'full', picked: 705, run_s: 3013.8, exit: 0 },
+      { time: '2026-12-21T20:51:15.380Z', via: 'test:changed', mode: 'some', gate: true, picked: 9, total: 900, run_s: 30, exit: 0 },
+    ];
+    fs.writeFileSync(path.join(at.folder, 'test-runs.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    const p = batchProject(at, {
+      config: { gates: { full: ['node check.js'], timeoutSec: 3600 }, autonomy: { transitions: 'safe' }, merge: { autoBatch: 1 } },
+      runner: 'process.exit(1);\n',
+      vars: { RAVENSEAT_HOST: 'antigravity' },
+    });
+    p.track('A', { 'a.txt': 'a\n' });
+    p.track('B', { 'b.txt': 'b\n' });
+    const pulse = await p.run('pulse-check', '--include-owner');
+    const line = /^AUTO BATCH .*$/m.exec(pulse.out)?.[0] ?? '';
+    expect(line, pulse.out).toMatch(/^AUTO BATCH A B: ready, but .* Next: \S.* merge --batch --plan A B$/);
+    const planned = await p.run(...line.slice(line.indexOf(' merge --batch') + 1).split(' '));
+    expect(planned.out).toMatch(/^VERDICT: SOLO A B/m);
+    expect(planned.out).toMatch(/One at a time: \S.* merge A, then \S.* merge B/);
+    expect(['A', 'B'].map((id) => p.find(id).status)).toEqual(['review', 'review']);
+  }, 120_000);
+
+  // The steps run in a driver process with child_process.spawn replaced by a list, so nothing real starts.
+  it('the other background steps of the pulse start nothing there and name their command; with Claude Code each one starts', () => {
+    const p = delivered();
+    const driver = path.join(p.folder, 'driver.mjs');
+    fs.writeFileSync(
+      driver,
+      [
+        "import cp from 'node:child_process';",
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const started = [];',
+        "cp.spawn = (_file, args) => (started.push(args.join(' ')), { pid: 1, on() { return this; }, unref() {} });",
+        'syncBuiltinESMExports();',
+        'const A = await import(process.env.ACT_URL);',
+        "const said = (fn) => { try { fn(); return 'started'; } catch (e) { return e.message; } };",
+        "const auto = (ids, extra) => A.startAutoRun(ids, { key: ids.join(), head: 'started', now: Date.now(), none: { started: false, active: false, lines: [], quiet: [] }, extra });",
+        "const run = said(() => A.sweepDeps().startRun('receive', ['A']));",
+        "const other = said(() => A.sweepDeps().spawn(['push-check', '--watch-ci', 'x']));",
+        "const batch = auto(['A', 'B'], {});",
+        "const one = auto(['A'], { one: true });",
+        "console.log(JSON.stringify({ run, other, batch, one, started: started.length, memory: fs.existsSync(process.env.QUEUE_FOLDER + '/auto-batch.json') }));",
+        '',
+      ].join('\n'),
+    );
+    const steps = (host: string) => {
+      const r = p.run(host, [driver], { ACT_URL: pathToFileURL(path.join(SCRIPTS, 'cli', 'pulse', 'act.mjs')).href });
+      expect(r.code, r.all).toBe(0);
+      return JSON.parse(r.out.trim().split('\n').pop()!);
+    };
+    const refused = `${WHY}, so nothing was started`;
+    expect(steps('antigravity')).toMatchObject({
+      run: refused,
+      other: refused,
+      started: 0,
+      memory: false,
+      batch: { started: false, active: true, items: [expect.stringMatching(/^AUTO BATCH A B: ready, but .* Next: \S.* merge --batch --plan A B$/)] },
+      one: { started: false, active: true, items: [expect.stringMatching(/^AUTO MERGE A: ready, but .* Next: \S.* merge A --without-fill$/)] },
+    });
+    expect(steps('claude')).toMatchObject({ run: 'started', other: 'started', started: 4, memory: true, batch: { started: true }, one: { started: true } });
+  }, 120_000);
 });
