@@ -193,7 +193,7 @@ The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> 
 `--apply` puts back every byte, except in a project file that was changed after the setup (that one stays) and
 the data folder's line in `.gitignore`. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
 until then nothing guards the session: the rule file stops only a push that starts with `git push --no-verify`, not one with that
-option later in the line. In the live round the nine hook events were given to Codex on its command line and ran as planned; that Codex
+option later in the line. Setup registers three hook events (PreToolUse, PermissionRequest and SessionStart), and an apply removes the other six of an earlier setup. In the live round all nine were given to Codex on its command line and ran as planned; that Codex
 reads the same hooks from this `hooks.json`, and the command rules, were not part of that round.
 
 **A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
