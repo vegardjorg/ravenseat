@@ -1,6 +1,6 @@
 // =============================================================
 // clients/codex/index.js: the Codex CLI adapter (CX-0b; SELF-CODEX-1: builder and reviewer). It builds the commands and
-// reads the events; it never starts a process.
+// reads the events; it never starts a process (./wake.js does, for `ravenseat open-codex` and the wake message: CDX-WAKE-1).
 //
 // A builder is `codex exec` with full access and no approval prompts in the task's worktree (owner 27.12: no more limits than a
 // Claude Code builder has). lib/clientRunner.js starts it through `builder`, with the mission on stdin; `ravenseat pick <id>`
@@ -382,17 +382,30 @@ function relayWord() {
   return 'a message you paste into its Codex session';
 }
 
+/** CDX-WAKE-1: the wake-up of the session this command runs in, for cli/wait.mjs: { ok, why, send, watch } (./wake.js). */
+const wake = (env) => {
+  const W = require('./wake.js');
+  return W.wakeFor(W.wakeEnv(env));
+};
+
 /**
- * HN-5: how a Codex host waits for `ravenseat wait` (cli/wait.mjs). Codex promises no wake-up when a command ends (not
- * tried, readiness.automaticWakeupVerified), so the session keeps its turn open, as ./ORCHESTRATOR.md says (CDX-HOST-1).
- * @param {{ command: string }} ctx
+ * HN-5: how a Codex host waits for `ravenseat wait` (cli/wait.mjs). In a session started with `ravenseat open-codex` (`wake.ok`) the
+ * turn ends and a message starts the next one (CDX-WAKE-1, not tried in a real run: readiness.automaticWakeupVerified). In any
+ * other one Codex promises no wake-up when a command ends, so the session keeps its turn open. ./ORCHESTRATOR.md says the same.
+ * @param {{ command: string, wake?: { ok: boolean, why: string|null }|null }} ctx
  * @returns {string[]}
  */
-function wakeLines({ command }) {
+function wakeLines({ command, wake: w = null }) {
+  if (w?.ok)
+    return [
+      `Wakeup: leave ${command} running and end the turn. When it ends, one message starts a new turn: run ravenseat pulse-check then, do what it lists and start ${command} again. ` +
+        'Not tried in a real run yet.',
+    ];
   return [
     'Wakeup: Codex promises none when a command ends (from its docs, not tried in a real run), so the session waits in short steps: ' +
       `keep the turn open, run ${command}, and wait on it with empty polls of at most five minutes each. When it ends, run ravenseat pulse-check. ` +
-      'Do not build on codex queue --resume: it exits 0 also when it resumed nothing, so its exit code proves nothing.',
+      'Do not build on codex queue --resume: it exits 0 also when it resumed nothing, so its exit code proves nothing.' +
+      (w?.why ? ` No wake message here: ${w.why}.` : ''),
   ];
 }
 
@@ -420,7 +433,7 @@ function scheduleLines(l) {
  *   execEventsVerified       true (CXW-2): the `codex exec --json` stream ./events.js reads matched one real read-only
  *                            turn of codex-cli 0.179.0, recorded in tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl;
  *                            the success path only (no turn.failed or error stream recorded yet)
- *   automaticWakeupVerified  a Codex host waking up after an owner answer (A5, B8) is not tried
+ *   automaticWakeupVerified  the message ./wake.js sends when a wait ends is not tried in a real run (SELF-LIVE-CODEX)
  */
 const readiness = Object.freeze({
   hookBridgeRegistered: false,
@@ -499,6 +512,7 @@ module.exports = {
   dispatchHeader: HELPER_HEADER,
   isDispatchLine,
   relayWord,
+  wake,
   wakeLines,
   scheduleLines,
   missionAddendum: M.missionAddendum,
