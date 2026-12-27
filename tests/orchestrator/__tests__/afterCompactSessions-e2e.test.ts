@@ -393,8 +393,8 @@ describe('the session log size warning after a compaction reaches the owner (M4)
     const compactBig = () =>
       JSON.parse(run('hook-after-compact.mjs', [], JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'sw', source: 'compact', transcript_path: big, cwd: dir }), dir));
     const ADVICE =
-      'The session log is 201 MB. That costs disk space and reading time, not tokens: only the last summary, what was kept with it and what came after is in the context. ' +
-      'A new session (/clear when no task runs) clears those and the loaded skills; a restart with continue keeps them.';
+      'The session log is 201 MB, which costs disk space and reading time. What a compaction carries over costs tokens on every turn. ' +
+      'A new session (/clear when no task runs) drops the summary, the kept messages and the loaded skills; a restart with continue keeps them.';
     const first = compactBig();
     expect(first.systemMessage).toBe(ADVICE);
     expect(first.hookSpecificOutput.additionalContext).toContain(ADVICE);
