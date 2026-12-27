@@ -259,7 +259,7 @@ leads the queue:
 
 - A name is a reviewer type, `review` (every reviewer without a line of its own), `triage` or `adversarial`. A model is optional.
 - `adversarial` is the adversarial review ([Adversarial review of the base branch](checks-and-gates.md#adversarial-review-of-the-base-branch)):
-  its client comes before the list `adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
+  its client comes before the list `adversarialReview.agents`. A new choice of reviewer takes it away, wherever it is made: `ravenseat route`, the Routing tab, Settings on the board or `ravenseat settings set adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
   that review sends the base branch, plans and reports, not one task's diff.
 - `client_routes` on a task is the same map for that task only, and comes before the setting. A track cannot set it with `edit`, and
   such a task is not packed or folded with others. `ravenseat proposals` and `ravenseat approve` show it in one line.
