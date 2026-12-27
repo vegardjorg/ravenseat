@@ -499,9 +499,9 @@ describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the 
     },
   };
   /** A project with one issue to report, in a session of the client: `post` runs the command below a shell with that line. */
-  const project = (client: keyof typeof CLIENTS, said = 'yes', { hook = true } = {}) => {
+  const project = (client: keyof typeof CLIENTS, said = 'yes', { hook = true, config = {} } = {}) => {
     const { program, env, chat } = CLIENTS[client];
-    const p = setup({ issues: { onPush: 'comment' } });
+    const p = setup({ issues: { onPush: 'comment' }, ...config });
     const sha = p.merge('A-1');
     p.pushed();
     /** The preview, of the task with this title. */
@@ -551,15 +551,19 @@ describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the 
   });
 
   // e2e-ok: that nothing reaches gh, and that the command hands the time of its own saved preview on, shows only in the command
-  it('without the yes, with one no hook has checked, or with a preview that changed after it, nothing is posted', () => {
+  it('without the yes, with one no hook has checked, with a preview that changed after it, or with the recorded host hidden, nothing is posted', () => {
     const changed = project('codex');
     changed.preview('Another title');
+    // approvals.postOutsideClaude is for a script with no client: it opens nothing while Codex is the host.
+    const hidden = project('codex', 'yes', { config: { approvals: { postOutsideClaude: true } } });
+    fs.writeFileSync(path.join(hidden.folder, 'orchestrator.json'), JSON.stringify({ host: 'codex' }));
     for (const [p, why] of [
+      [hidden, /recorded host is "codex".*cannot be checked here.*own terminal.*Nothing posted/s],
       [project('codex', 'no'), /is the owner's to say.*own terminal/s],
       [project('antigravity', 'yes', { hook: false }), /is the owner's to say.*own terminal/s],
       [changed, /first previewed after your newest line.*Nothing posted/s],
     ] as const) {
-      const r = p.post(text);
+      const r = p.post(text, p !== hidden);
       expect(r.code, r.out).toBe(1);
       expect(r.out).toMatch(why);
       expect(p.writes()).toEqual([]);

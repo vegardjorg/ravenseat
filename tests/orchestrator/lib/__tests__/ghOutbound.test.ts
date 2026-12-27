@@ -217,8 +217,8 @@ describe('the preview', () => {
   it('the saved preview keeps the time this very post was first shown, until another one is saved', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-outbound-'));
     try {
-      const save = (minutes: number, list = items) => {
-        GO.writePreview(folder, { kind: 'issues-report', repo: 'acme/tool', visibility: 'private', items: list, now: Date.UTC(2026, 0, 1, 0, minutes) });
+      const save = (minutes: number, list = items, visibility = 'private') => {
+        GO.writePreview(folder, { kind: 'issues-report', repo: 'acme/tool', visibility, items: list, now: Date.UTC(2026, 0, 1, 0, minutes) });
         const { at, since } = GO.readPreview(folder);
         return [at, since].map((t) => new Date(t).getUTCMinutes());
       };
@@ -229,6 +229,9 @@ describe('the preview', () => {
       // A file from before this field, or a broken time: the post counts as new.
       fs.writeFileSync(GO.previewFile(folder), JSON.stringify({ ...GO.readPreview(folder), since: 'x' }));
       expect(save(11)).toEqual([11, 11]);
+      // The same items, but anyone can read them now: the time starts again.
+      expect(save(13, items, 'public')).toEqual([13, 13]);
+      expect(save(15, items, 'public')).toEqual([15, 13]);
     } finally {
       fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }

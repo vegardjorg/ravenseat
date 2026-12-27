@@ -406,20 +406,25 @@ function saidInChat(client, call, { folder, argv = process.argv.slice(2), env, h
 
 const OWN_TERMINAL = 'your own terminal (one the check knows, such as Windows Terminal, the macOS Terminal or the one in VS Code)';
 
+/** The client above the command whose chat is read, or undefined when none can be seen. */
+const chatClientAbove = (list, pid) => HP.programsAbove(list, { pid }).clients.find((id) => Object.hasOwn(CHATS, id));
+
 /** The refusal of one call, or null when it is no owner call or may go through. */
 function check(call, o = {}) {
   const what = ownerCallOf(call);
   if (!what) return null;
   let list = null;
   const why = whyNow({ ...o, list: () => (list = (o.list ?? HP.readProcesses)()) });
-  if (!why || stepOf(call, list, o.pid) || Object.keys(CHATS).some((client) => saidInChat(client, call, o))) return null;
-  const { name } = CHATS[Object.keys(CHATS).find((client) => why.includes(`"${client}"`))] ?? CHATS.codex;
   const isPost = overrideOf(call)?.rule === 'outbound-github';
+  // A post leaves the machine, so its yes counts only where the client that asked can be seen (postRefusal has the same rule).
+  const chatCounts = !isPost || chatClientAbove(list, o.pid) !== undefined;
+  if (!why || stepOf(call, list, o.pid) || (chatCounts && Object.keys(CHATS).some((client) => saidInChat(client, call, o)))) return null;
+  const { name } = CHATS[Object.keys(CHATS).find((client) => why.includes(`"${client}"`))] ?? CHATS.codex;
   const where = isPost ? `in ${OWN_TERMINAL}` : `on the board or in ${OWN_TERMINAL}`;
   const step = isPost
     ? "yes to this very post opens it too, once, where Ravenseat's hooks are installed: show the preview, ask with the whole command in the question, wait for the answer, then run that command alone on its line."
     : 'yes to this very step opens it too: ask, wait for the answer, then run it again.';
-  const chat = call.config?.approvals?.ask === true ? '' : ` In ${name} chat of the desktop app or the terminal the owner's own ${step}`;
+  const chat = call.config?.approvals?.ask === true || !chatCounts ? '' : ` In ${name} chat of the desktop app or the terminal the owner's own ${step}`;
   return `Refused: "${what}" is the owner's to say, and ${why}. The owner does it ${where}.${chat} Nothing was changed.`;
 }
 
@@ -433,7 +438,8 @@ const POST_IN_TERMINAL = 'Run it in your own terminal (it asks y/N there).';
 
 /**
  * Why a GitHub post under Codex or Antigravity does not go out and what to do, null when it may (its yes is then used up), and
- * undefined with neither above the command, for cli/ghWrite.mjs to judge as it always has: also when a sandbox hides them.
+ * undefined for cli/ghWrite.mjs to judge as it always has: with neither above the command, unless whyNow still refuses. That is when
+ * another client is the recorded or the last host and a sandbox hides it: there the y in a terminal can be the session's own.
  * The line is the one the outermost client ran: a line can start a program named codex below it, never above it. With that client
  * right above the command there is no such line: on macOS and Linux bash -c gives its own process to the last command. The
  * hook's mark, which saidPost asks for, then shows that a hook has read the line of this very post.
@@ -443,8 +449,11 @@ const POST_IN_TERMINAL = 'Run it in your own terminal (it asks y/N there).';
 function postRefusal(list, call, o = {}) {
   const pid = o.pid ?? process.ppid;
   const { clients } = HP.programsAbove(list, { pid });
-  const client = clients.find((id) => Object.hasOwn(CHATS, id));
-  if (!client) return undefined;
+  const client = chatClientAbove(list, pid);
+  if (!client) {
+    const why = whyNow({ ...o, list: () => list, pid });
+    return why ?`${why}, so a yes to this post cannot be checked here. ${POST_IN_TERMINAL}` : undefined;
+  }
   if (clients.length > 1) return `another client stands above this command too, so it is not the session you talk to. ${POST_IN_TERMINAL}`;
   const chain = HP.realChain(list, pid);
   let at = chain.findLastIndex((p) => HP.clientOfProcess(p) === client);

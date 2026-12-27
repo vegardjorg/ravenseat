@@ -131,7 +131,8 @@ function allTasks() {
  * The owner's yes for --post. A terminal asks y/N here; from Claude Code the approval dialog has asked before the
  * command ran (approvals.ask), so with it off nothing can ask and --post refuses. Under Codex or Antigravity the yes is
  * the one in the session's chat (lib/approval/hostOwner.js postRefusal), also when the client gives the command a terminal,
- * since the session itself could type the y there.
+ * since the session itself could type the y there. For the same reason a hidden client that is the recorded or last host is
+ * refused before the terminal and approvals.postOutsideClaude are looked at.
  */
 async function confirmed(label, summary) {
   const list = skipsPostCheck() ? null : processTree();

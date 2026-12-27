@@ -346,7 +346,7 @@ describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Cod
   const QUESTION = `May I run \`ravenseat ${post}\`?`;
   const node = 'node.exe';
   let n = 0;
-  type Opts = { asked?: string; said?: string; hook?: boolean; list?: Row[] | null; env?: object; config?: object; ran?: string; source?: unknown; shown?: number };
+  type Opts = { asked?: string; said?: string; hook?: boolean; list?: Row[] | null; env?: object; config?: object; ran?: string; source?: unknown; shown?: number; host?: string; last?: () => object | null };
   /** One session of each client: the data folder and the file of its chat. */
   const SESSIONS = {
     codex: {
@@ -375,7 +375,7 @@ describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Cod
     const hook = () => HO.saidYes(`ravenseat ${command}`, { transcript, folder, config, use: true });
     if (o.hook !== false) hook();
     const list = o.list === undefined ? under(client, `ravenseat ${command}`) : o.list;
-    const at = { list: () => list, host: client, board: () => null, pid: 100, folder, env: { ...SESSIONS[client].env, ...o.env }, home, cwd: TMP, argv: command.split(' '), shown: 'shown' in o ? o.shown : Date.now() - 10_000 };
+    const at = { list: () => list, host: o.host ?? client, last: o.last, board: () => null, pid: 100, folder, env: { ...SESSIONS[client].env, ...o.env }, home, cwd: TMP, argv: command.split(' '), shown: 'shown' in o ? o.shown : Date.now() - 10_000 };
     const c = { ...line(command), config };
     return { hook, check: () => HO.check(c, at) as string | null, last: () => HO.postRefusal(list, c, at) as string | null | undefined };
   };
@@ -491,11 +491,36 @@ describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Cod
     for (const [what, [list, why]] of Object.entries(hidden)) expect(session(client, post, { list }).last(), what).toMatch(why);
   });
 
-  it("reads past the client's own programs, and leaves every other chain to the check for Claude Code", () => {
+  it.each(CLIENTS)('%s: with the client hidden, its yes opens no post while it is the recorded or the last host', (client) => {
+    const last = () => ({ why: 'the last recorded host was another client' });
+    const list: Record<string, Row[] | null> = { 'not readable': null, empty: [], cut: CUT, 'under Claude Code': BUILDER };
+    for (const [what, rows] of Object.entries(list))
+      for (const host of [{}, { host: 'claude', last }]) {
+        const s = session(client, post, { list: rows, ...host });
+        const label = `${what}, ${JSON.stringify(host)}`;
+        // Both: the first check, and the one right before the post, which reads the programs again.
+        for (const refusal of [s.check(), s.last()]) {
+          expect(refusal, label).toMatch(/host .*in your own terminal/);
+          expect(refusal, label).not.toMatch(/ chat |ask one question/);
+        }
+      }
+  });
+
+  it("the owner's own terminal, and a hidden chain with only Claude Code as the host, are left to cli/ghWrite.mjs as before", () => {
+    const last = () => ({ why: 'the last recorded host was another client' });
+    for (const host of [{}, { host: 'claude', last }]) {
+      const s = session('codex', post, { list: TERMINAL, hook: false, ...host });
+      expect([s.check(), s.last()]).toEqual([null, undefined]);
+    }
+    for (const list of [null, [], CLAUDE, CUT]) {
+      const s = session('codex', post, { list, hook: false, host: 'claude', last: () => null });
+      expect([s.check(), s.last()]).toEqual([null, undefined]);
+    }
+  });
+
+  it("reads past the client's own programs", () => {
     const npm = chain(['pwsh.exe', `pwsh -Command "ravenseat ${post}"`], 'codex-command-runner.exe', 'codex.exe', [node, 'node C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js'], 'cmd.exe', 'WindowsTerminal.exe');
     expect(session('codex', post, { list: npm }).last()).toBeNull();
-    // Hidden by a sandbox, not readable, or with no such client: not judged here, so cli/ghWrite.mjs refuses what it cannot see.
-    for (const list of [null, [], CLAUDE, TERMINAL, CUT]) expect(session('codex', post, { list }).last()).toBeUndefined();
   });
 
   it('the refusal says how to ask, and that the hooks must be there', () => {
