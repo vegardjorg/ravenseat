@@ -118,6 +118,7 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
   `.git` on Windows, so a builder in it cannot commit.
 - A reviewer, when Codex leads the queue: the same with `--sandbox read-only`, in the main folder. The sandbox covers its shell
   commands, not the MCP servers in your own Codex config. The role's own instructions (`agents/<role>.md`) come before its task on stdin, and its final message becomes the review file.
+- A Codex reviewer answers by a JSON schema (--output-schema, lib/clients/codex/review.schema.json), and Ravenseat writes the lines of the review from it. A review the queue cannot read, from any client Ravenseat starts, is asked for once more; still wrong, it counts as missing.
 - A run that ends without a final message, with an exit code other than 0, signed out or without quota is never taken as done.
 - The model of a task is passed on, except a Claude name (`opus`, `sonnet` and the like): then Codex uses your own default.
 - The command `pick` prints: `codex exec --sandbox danger-full-access -c approval_policy=never --cd <worktree> --output-last-message '<scratch>/<id>/a<N>/track-result.md' '<prompt>'`.
