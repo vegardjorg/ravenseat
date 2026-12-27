@@ -58,7 +58,8 @@ function heldText(id, hold) {
  * The candidates are also checked against each other: two chosen tasks cannot own the same thing.
  * Projects with `pause` are skipped, and the project's `priority_bonus` is added to the task's priority.
  * A picked task (person/session) owns its files and counts toward maxDb and maxPerDomain (it is tested and merged
- * like a track), but not toward maxConcurrent/maxDPlus, which apply to the queue's agents.
+ * like a track), but not toward maxConcurrent/maxDPlus, which apply to the queue's agents. A review task that is set aside
+ * takes no slot in maxConcurrent or maxPerDomain (guards.js spaceUse).
  * `uncommitted`: the paths `git status` shows in the main tree. A task that owns one of them is skipped (another
  * session is working in the file); `uncommittedSkipped` says which and why.
  * `skip`: ids that must not be chosen now (the tasks waiting on an intake triage verdict, lib/queueTriage.js); the

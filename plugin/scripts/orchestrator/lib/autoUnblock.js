@@ -478,13 +478,15 @@ const CAPACITY_SKIP = new Set(['blocked', 'review-items']);
  * blocker (it could start but for that limit) waits, the oldest idle review tasks that count toward that limit are
  * parked, as many as free one slot, through parkGuard like any park. Nothing is parked when the idle ones cannot free
  * the slot (a park that frees nothing only hides work). A held guard is quiet here (the file parks name theirs).
+ * maxPerDomain: only an idle task that still holds a slot; one that is set aside does not count there (guards.js spaceUse).
  * Pure apart from the limits (guards.js spaceUse with the busy ids given, so no run reading).
  * Fix round 1 (M1): the wait kinds in CAPACITY_SKIP are never capacity parked.
  * @returns {{ id, kind, why, ids, blocked, files, reason }[]}
  */
 function capacityParks(queue, { tasks, free, planned, opts, parts, diff, now, skipped = [] }) {
   const G = require('./logic/guards.js');
-  const use = G.spaceUse(queue, { now, busy: opts.busy });
+  // The merge runs when the caller reads them apart (parkable), as fill counts: a receive run holds no slot.
+  const use = G.spaceUse(queue, { now, busy: opts.merging ?? opts.busy });
   const g = use.limits;
   const taken = new Set(planned.map((p) => p.id));
   // `free`: the waiting tasks that could start but for a limit (waitingTasks).
@@ -537,12 +539,15 @@ function capacityParks(queue, { tasks, free, planned, opts, parts, diff, now, sk
   }
   // A park made above frees its domain and DB slot too (guards.js spaceUse leaves parked tasks out).
   const freed = (pred) => [...planned, ...out].filter((p) => pred(tasks.find((o) => o.id === p.id))).length;
+  // DOMAIN-CAP-REVIEW-1: a task set aside holds no domain slot, so parking it frees none. Left are the idle ones that
+  // still hold one: delivered, with an attempt or round that still counts as live (reviewHold.js roundLive).
+  const holds = new Set(use.slotHolderIds);
   for (const [domain, count] of use.perDomain) {
     if (count < g.maxPerDomain) continue;
     const forIds = free.filter((w) => w.domain === domain).map((w) => w.id);
     if (!forIds.length) continue;
-    const need = count - g.maxPerDomain + 1 - freed((o) => o?.domain === domain);
-    tryPark(idle.filter((o) => o.domain === domain), need, `domain ${domain} (maxPerDomain ${g.maxPerDomain})`, forIds);
+    const inDomain = (o) => o?.domain === domain && holds.has(o.id);
+    tryPark(idle.filter(inDomain), count - g.maxPerDomain + 1 - freed(inDomain), `domain ${domain} (maxPerDomain ${g.maxPerDomain})`, forIds);
   }
   if (use.db >= g.maxDb) {
     const forIds = free.filter((w) => B.hasMigr(w)).map((w) => w.id);

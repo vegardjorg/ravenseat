@@ -432,10 +432,11 @@ function reviewRowsNow({ now = Date.now(), file = null } = {}) {
 /**
  * The slots in use now, with the same rules as selectNext: agents (running with no delivery seen, without picked_by;
  * counterAsAgent) toward maxConcurrent and maxDPlus; all that own something (active ones, not records outside the queue)
- * toward maxDb and maxPerDomain; review and delivered ones (reviewHolder) toward maxReview. `reviewLine` is the one line
+ * toward maxDb; those that take a run slot (slotHolderIds) and the picked ones toward maxPerDomain; review and delivered
+ * ones (reviewHolder) toward maxReview. `reviewLine` is the one line
  * fill and next print when the review column is full, otherwise null.
  * SLOT-FREE-1 (owner 12.12): a review task that waits (reviewHold.js reviewWaitReason: an open owner or base-conflict
- * block, an unanswered owner card; SLOT-FREE-2: also ready, waiting for merge) is set aside: no run slot, only maxReview. `setAside` lists
+ * block, an unanswered owner card; SLOT-FREE-2: also ready, waiting for merge) is set aside: no run or domain slot, only maxReview. `setAside` lists
  * them with the reason, `setAsideLines` is one line each for fill and next. `busy` (option): the ids being merged now;
  * they keep their slot whatever else they wait on. Left out, spaceUse reads them itself (liveMergeIds: the live merge
  * runs, the merge lock), but only when some task would be set aside, so every caller (fill, next, selectNext, state,
@@ -464,8 +465,6 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   // park, an idle merged partial) frees its per-domain and DB slot, as it frees its review slot (inReview below).
   const { releasedNow } = require('./conflicts.js');
   const slotOwners = owners.filter((o) => !RH.heldInReview(o, now) && !releasedNow(o, now));
-  const perDomain = new Map();
-  for (const a of slotOwners) perDomain.set(a.domain, (perDomain.get(a.domain) ?? 0) + 1);
   const inReview = tasks.filter((o) => reviewHolder(o) && !RH.heldInReview(o)).map((o) => o.id);
   const maxReview = maxReviewFor(own);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
@@ -493,6 +492,14 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const batchSlot = takesSlot && reading?.has?.(BATCH_RUN) ? 1 : 0;
   const reviewSlots = takesSlot ? inReview.filter((id) => !asideIds.has(id)).length + batchSlot : 0;
   const usedSlots = agents.length + reviewSlots;
+  // The tasks that take a run slot now (fix round 3, external review 3): agents, and review work not set aside.
+  const slotHolderIds = [...agents.map((o) => o.id), ...(takesSlot ? inReview.filter((id) => !asideIds.has(id)) : [])];
+  // DOMAIN-CAP-REVIEW-1 (FR-248): maxPerDomain is tracks at once in one domain, so it counts the tasks maxConcurrent
+  // counts, and the picked ones: a task set aside holds no domain slot. maxDb (db below) still counts every slotOwner.
+  const holders = new Set(slotHolderIds);
+  const perDomain = new Map();
+  for (const o of slotOwners)
+    if (holders.has(o.id) || o.picked_by || o.status === 'picked') perDomain.set(o.domain, (perDomain.get(o.domain) ?? 0) + 1);
   return {
     limits: g,
     agents: agents.length,
@@ -505,11 +512,7 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
     // SLOT-COUNT-1: the count used above (agents and merges), and true when what runs could not be read (BUSY CHECK).
     usedSlots,
     countUnsure: busyNote != null,
-    // The tasks that take a run slot now (fix round 3, external review 3): agents, and review work not set aside.
-    slotHolderIds: [
-      ...agents.map((o) => o.id),
-      ...(takesSlot ? inReview.filter((id) => !asideIds.has(id)) : []),
-    ],
+    slotHolderIds,
     // Fix round 3, M1: the one line when live work is over maxConcurrent (a resume or a receive of a set-aside task when
     // the slots were full). Only said, never a stop.
     overLine:
