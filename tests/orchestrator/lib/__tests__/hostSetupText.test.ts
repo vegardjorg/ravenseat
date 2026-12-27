@@ -76,13 +76,15 @@ describe('--apply says what it did', () => {
   });
 
   it('codex: an apply that fails names no file as written', () => {
-    fs.mkdirSync(path.join(project, 'scripts', '.queue', 'codex'), { recursive: true });
-    fs.writeFileSync(path.join(project, 'queue.config.json'), '{}\n');
+    // A project with no queue files: the apply writes them first, then fails in the Codex folder and takes them back.
+    expect(setup('codex', []).text).toMatch(/^\[DRY\] would write the project files: .*queue\.config\.json/m);
     fs.mkdirSync(path.join(tmp, 'codex'));
     fs.writeFileSync(path.join(tmp, 'codex', 'rules'), 'a file where the rules folder goes');
     const r = setup('codex', ['--apply']);
     expect(r.code).toBe(1);
-    expect(r.text).not.toMatch(/added \d|wrote the/i);
+    expect(r.text).toMatch(/^setup --client codex: /m);
+    expect(r.text).not.toMatch(/added \d|wrote /i);
+    expect(fs.existsSync(path.join(project, 'queue.config.json'))).toBe(false);
   });
 
   it('antigravity', () => {
