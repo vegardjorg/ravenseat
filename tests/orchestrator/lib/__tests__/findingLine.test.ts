@@ -189,12 +189,12 @@ describe('parseFindingLines: a malformed line is still an item, without a file, 
 });
 
 describe('parseFindingLines: the text is data', () => {
-  it('the sentence is one line of at most 500 characters: 400 are stored whole', () => {
-    const whole = 'word '.repeat(80).trim().padEnd(400, 'x');
+  it('the sentence is one line of at most 900 characters: 800 are stored whole', () => {
+    const whole = 'word '.repeat(160).trim().padEnd(800, 'x');
     expect(one(`FINDING L1 L defer - @ - | ${whole}`).text).toBe(whole);
-    const cut = one(`FINDING L1 L defer - @ - | ${'word '.repeat(150)}`).text;
-    expect(cut.length).toBeLessThanOrEqual(500);
-    expect(cut.length).toBeGreaterThan(400);
+    const cut = one(`FINDING L1 L defer - @ - | ${'word '.repeat(250)}`).text;
+    expect(cut.length).toBeLessThanOrEqual(900);
+    expect(cut.length).toBeGreaterThan(800);
     expect(cut.endsWith('…')).toBe(true);
   });
   it('a key in the sentence is masked, never stored', () => {
