@@ -1089,7 +1089,9 @@ function findingOf(
   const partCalls = []; // OWNER-LINE-PLAIN-1 r2: calls that quote only a part of the owner's line
   const missing = []; // DIALOG-ZERO-1: what each asking owner call lacks for a pass on the owner line
   let spentLine = null;
-  const read = SC.commandList(String(command ?? ''));
+  // RATCHET-YES-1 (FR-262): a lone queue call of the Bash tool is read as bash alone, as the push guard reads it (pushGuard.js
+  // bashTool): PowerShell ends a quote at '\'', so a --reading that quotes the owner's line that way lost its words.
+  const read = SC.commandList(String(command ?? ''), 0, { bash: tool === 'Bash' && globalThis.RAVENSEAT_HOOK_LIBRARY !== true });
   const grantDialog = grantDialogOn(protectedGrantDialog);
   const loose = assentMode(ownerAssent) === 'loose';
   let grantNote = false;

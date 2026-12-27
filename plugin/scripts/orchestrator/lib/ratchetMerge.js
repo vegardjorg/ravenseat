@@ -280,6 +280,52 @@ function raisedBaselines(entries = []) {
   return out;
 }
 
+/** RATCHET-YES-1: the one baseline a new file of an approved task may raise by itself (scripts/lib/e2eFiles.mjs BASELINE_REL). */
+const E2E_BASELINE = 'tests/orchestrator/__tests__/redteam/e2eFiles.baseline.json';
+const TEST_FILE = /\.test\.(ts|mjs)$/;
+
+/**
+ * RATCHET-YES-1 (owner yes 27.12, FR-261): true when the only raise of the E2E file count is the new test files the
+ * approved task names: max goes up, over the fork and over main alike, by exactly the number of new reasons entries, and
+ * each entry has a reason and names a test file the branch adds and the task lists in new_files. A branch that also
+ * deletes a test file keeps the stop (a rename is no new file). An added test file without an entry is not counted here:
+ * whether it is an E2E file is for the guard test on the merged tree. Anything unread is false (fails closed). Pure.
+ * @param {{ path: string, base: string, main: string|null, tip: string }} e
+ * @param {{ status: string, path: string }[]} changes the branch's changes (no renames)
+ * @param {object|null} task the queue's record of the branch's task
+ */
+function raisedByNewFiles(e, changes, task) {
+  if (e.path !== E2E_BASELINE || e.main == null || !task || task.status === 'proposed' || !Array.isArray(task.new_files)) return false;
+  let B, M, T;
+  try {
+    [B, M, T] = [e.base, e.main, e.tip].map((s) => JSON.parse(String(s).replace(BOM_START, '')));
+  } catch {
+    return false; // error-ignored: not read, so the raise stands and stops
+  }
+  if (![B, M, T].every((v) => isObject(v) && Number.isInteger(v.max) && Array.isArray(v.reasons))) return false;
+  if (changes.some((c) => c.status === 'D' && TEST_FILE.test(c.path))) return false;
+  const known = new Set([...B.reasons, ...M.reasons].map((r) => r?.file));
+  const fresh = T.reasons.filter((r) => !known.has(r?.file));
+  const n = fresh.length;
+  if (!n || new Set(fresh.map((r) => r?.file)).size !== n) return false;
+  const only = (raises, from) => raises.length === 1 && raises[0] === `max: ${from} -> ${from + n}`;
+  if (!only(ratchetRaises(e.base, e.tip), B.max) || !only(raisesOverMain(e.base, e.main, e.tip), M.max)) return false;
+  const added = new Set(changes.filter((c) => c.status === 'A' && TEST_FILE.test(c.path)).map((c) => c.path));
+  const listed = new Set(task.new_files.map((f) => String(f).trim().replace(/\\/g, '/').replace(/^\.\//, '')));
+  return fresh.every((r) => added.has(r?.file) && listed.has(r.file) && typeof r.reason === 'string' && r.reason.trim() !== '');
+}
+
+/** The queue's record of the task on `branch` (or with `id`), as merge-track.mjs finds it; null when it cannot be read. */
+function queueTask({ branch = null, id = null }) {
+  try {
+    const file = require('path').join(require('./queueConfig.js').dataFolder(), 'queue.json');
+    const { tasks } = require('./stateFile.js').parseJson(require('fs').readFileSync(file, 'utf8'));
+    return (branch ? tasks.find((o) => o.branch === branch) : null) ?? (id ? tasks.find((o) => o.id === id) : null) ?? null;
+  } catch {
+    return null; // error-ignored: no task known, so a raise stops as before
+  }
+}
+
 /** The text of the stop (or the override line) for raised baselines. */
 function raisedBaselinesText(branch, raised, { allowGuard = false } = {}) {
   const list = raised.map((r) => `  ${r.path}: ${r.raises.slice(0, 10).join('; ')}${r.raises.length > 10 ? `; … ${r.raises.length - 10} more` : ''}`).join('\n');
@@ -337,8 +383,15 @@ function checkBaselinesAtMerge({
   timeoutMs = 60_000,
   git = null,
   exit = (c) => process.exit(c),
+  taskOf = queueTask,
 }) {
-  const stops = raises({ tip, cwd, base, timeoutMs, git });
+  let track = branch;
+  try {
+    track = require('./mergeGuard.js').taskIdFromBranch(branch, branchPrefix) ?? branch;
+  } catch {
+    /* error-ignored: the branch name stands in for the task id in the row */
+  }
+  const stops = raises({ tip, cwd, base, timeoutMs, git, branch, id: track, taskOf });
   if (!stops.length) return [];
   if (!allowGuard) {
     console.error(raisedBaselinesText(branch, stops));
@@ -346,12 +399,6 @@ function checkBaselinesAtMerge({
     return stops;
   }
   console.log(raisedBaselinesText(branch, stops, { allowGuard: true }));
-  let track = branch;
-  try {
-    track = require('./mergeGuard.js').taskIdFromBranch(branch, branchPrefix) ?? branch;
-  } catch {
-    /* error-ignored: the branch name stands in for the task id in the row */
-  }
   const row = { time: new Date().toISOString(), wave: track !== branch ? 'queue' : null, track, event: 'guard-overridden', branch, baselines: stops.map((r) => r.path) };
   try {
     if (typeof log === 'function') log(row);
@@ -367,12 +414,15 @@ function checkBaselinesAtMerge({
  * `base` (or cannot prove lower, fail closed with the reason), as [{ path, raises }]. It prints nothing (a base that is
  * not canonical is noted with one line, as before), never exits and never logs, so `merge --batch` (cli/merge.mjs
  * batchFacts) can send a task that raises one solo, where the solo merge's own check asks as today.
+ * RATCHET-YES-1: `branch` or `id` names the task whose new test files may raise the E2E file count (raisedByNewFiles);
+ * without one every raise is reported. `taskOf` (tests): ({ branch, id }) => task or null, default the queue's record.
  * `git` (tests): (...args) => { status, stdout, error? }, default a git child process in `cwd` with a time limit.
- * @param {{ tip: string, cwd?: string, base?: string, timeoutMs?: number,
+ * @param {{ tip: string, cwd?: string, base?: string, timeoutMs?: number, branch?: string|null, id?: string|null,
+ *   taskOf?: (x: { branch: string|null, id: string|null }) => object|null,
  *   git?: (...args: string[]) => { status: number|null, stdout: string, error?: Error }|null }} o
  * @returns {{ path: string, raises: string[] }[]}
  */
-function raises({ tip, cwd = process.cwd(), base = 'HEAD', timeoutMs = 60_000, git = null }) {
+function raises({ tip, cwd = process.cwd(), base = 'HEAD', timeoutMs = 60_000, git = null, branch = null, id = null, taskOf = queueTask }) {
   if (typeof git !== 'function') git = defaultGit(cwd, timeoutMs);
   const failed = (r) => !r || r.error || r.status !== 0;
   const why = (r) => (r?.error ? r.error.message : `exit ${r?.status ?? '?'}`);
@@ -382,8 +432,9 @@ function raises({ tip, cwd = process.cwd(), base = 'HEAD', timeoutMs = 60_000, g
   else {
     // -z --name-status: "<status>\0<path>\0" pairs (no renames, so one path each).
     const parts = String(names.stdout).split('\0');
-    const changed = [];
-    for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i] && isRatchetBaseline(parts[i + 1])) changed.push({ status: parts[i][0], path: parts[i + 1] });
+    const all = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]) all.push({ status: parts[i][0], path: parts[i + 1] });
+    const changed = all.filter((c) => isRatchetBaseline(c.path));
     if (changed.length) {
       const fork = git('merge-base', base, tip);
       if (failed(fork)) stops.push({ path: '(the merge base)', raises: [`git merge-base ${base} ${tip} failed (${why(fork)}): the baselines could not be checked`] });
@@ -418,7 +469,9 @@ function raises({ tip, cwd = process.cwd(), base = 'HEAD', timeoutMs = 60_000, g
             entries.push({ path: c.path, base: b.text, tip: t.text, main });
           }
         }
-        stops.push(...raisedBaselines(entries));
+        // RATCHET-YES-1: the task is read only when the E2E file count is raised.
+        const byNewFiles = (path) => path === E2E_BASELINE && raisedByNewFiles(entries.find((e) => e.path === path), all, branch || id ? taskOf({ branch, id }) : null);
+        stops.push(...raisedBaselines(entries).filter((r) => !byNewFiles(r.path)));
       }
     }
   }
@@ -434,6 +487,7 @@ module.exports = {
   raisesOverMain,
   raisedBaselines,
   raisedBaselinesText,
+  queueTask,
   gitSpawnOptions,
   defaultGit,
   raises,
