@@ -1,3 +1,4 @@
+/* e2e-ok: runs push-check.mjs and queue.mjs pulse-check in temporary repos (the two smoke tests of FLOW-SHOW-1), and loads the pulse modules, which read their project at load */
 // =============================================================
 // flowShow.test.ts: FLOW-SHOW-1, three places that show the owner what was hidden before.
 //
@@ -47,6 +48,7 @@ describe('push-check lists the merged tasks per feature', { timeout: 120_000 }, 
     return { ...p, check };
   }
 
+  // e2e-ok: the printed list beside an unchanged verdict and exit code is what the real command shows on a real git range
   it('names the merged and the open tasks of a feature, and the verdict and exit code are the same without the list', () => {
     const p = setup();
     const text = p.check();
@@ -169,6 +171,7 @@ describe('staged files in the main checkout', () => {
     expect(say(two)).toEqual([two.line]);
   });
 
+  // e2e-ok: two real pulses share the memory file, and the pulse's other lines must not drop this key from it
   it('the real pulse says it once, and not while no task waits to merge', { timeout: 120_000 }, () => {
     const said = (out: string) => out.split(/\r?\n/).filter((l) => l.startsWith('STAGED FILES: '));
     const p = project([task('R-1', 'review', { branch: 'queue/R-1', started: OLD, delivered: OLD })] as never, { push: { controlsWarning: false } });
