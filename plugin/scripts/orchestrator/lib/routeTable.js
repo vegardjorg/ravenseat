@@ -344,9 +344,9 @@ function nowOf(k, { cfg, host, clients }) {
   }
   if (k.agents) {
     const AR = require('./advReview.js');
-    const { agents } = AR.settingsOf(cfg, { host });
-    const standard = agents.join(',') === AR.reviewAgentsOf({}, { host }).join(',');
-    return agents.length ? { ...leader, clients: agents, set: standard ? null : { client: agents.join(','), model: null } } : leader;
+    const { agents, chosen } = AR.settingsOf(cfg);
+    if (!chosen) return { ...leader, clients: [] };
+    return agents.length ? { ...leader, clients: agents, set: { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;
   const at = CR.routeFor(k.role, { kind: ['triage', 'findings', 'spare'].includes(k.role) ? k.role : 'review', cfg, clients });
@@ -357,10 +357,14 @@ function nowOf(k, { cfg, host, clients }) {
   return { clients: [at.client], model: at.model, set: own ? { client: at.client, model: at.model } : null, problem: null };
 }
 
+/** The adversarial review with no agent chosen (lib/advReview.js readerFor). Which client that is stands in Settings and `xreview status`. */
+const OTHER_PROVIDER = 'another provider than the builder';
+const SHOWN_COMPANY = 'The company that was named when the review was turned on (ravenseat xreview status)';
+
 /** What a row does without a choice of its own. */
 function standardOf(k, { cfg, host, clients }) {
   if (k.kind === 'spare') return 'None';
-  if (k.agents) return `Standard (${both(require('./advReview.js').reviewAgentsOf({}, { host }).map(nameOf))})`;
+  if (k.agents) return `Standard (${OTHER_PROVIDER})`;
   if (k.kind === 'security') {
     const r = CR.routeFor('review', { cfg, clients });
     if (r?.client) return `Same as Review (${nameOf(r.client)})`;
@@ -409,13 +413,13 @@ function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
       title: k.title,
       what: k.what,
       clients: now.clients,
-      who: both(now.clients.map(nameOf)) || 'none',
+      who: both(now.clients.map(nameOf)) || (k.agents ? OTHER_PROVIDER : 'none'),
       model: now.model,
       mixed: now.mixed ?? null,
       set: now.set,
       standard: standardOf(k, { cfg, host, clients }),
       problem: now.problem,
-      goesTo: both([...new Set(now.clients.map(companyOf))]) || 'No other company',
+      goesTo: both([...new Set(now.clients.map(companyOf))]) || (k.agents ? SHOWN_COMPANY : 'No other company'),
       takesClient: Boolean(k.role || k.agents || k.classes),
       takesModel: Boolean(k.role || k.classes),
       // Tasks, not a helper: the client that leads takes a model here too, with no client chosen (models.byClass).
@@ -518,6 +522,7 @@ function resetText(text) {
  * code goes to the client that is set, and to another one only when that one is `out` (the tab: routingNowOf in board/routing.js).
  */
 function rowLines(row, refusals, host, out = []) {
+  if (!row.clients.length && row.kind === 'adversarial') return [`${row.title} (${row.kind}): ${row.who} [standard]. Code goes to: ${row.goesTo}.`];
   if (!row.clients.length) return [`${row.title} (${row.kind}): none [standard]. New tasks stay where they are when a client is almost out of quota.`];
   const model = row.mixed ? ` (${row.mixed})` : row.model ? `, model ${row.model}` : row.takesModel ? ', its usual model' : '';
   const able = row.clients.filter((c) => !out.includes(c));

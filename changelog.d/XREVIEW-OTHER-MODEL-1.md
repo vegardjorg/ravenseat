@@ -1,0 +1,1 @@
+Changed: with no agent chosen, the adversarial review is done by another provider than the one that built the code; turning it on says who reads the code and which company gets it, and nothing is sent before that.

@@ -400,12 +400,33 @@ const helper = Object.freeze({
 const reviewReady = () => ({ ok: true, reason: null });
 const reviewNote = 'the code is sent to OpenAI. The read-only sandbox can also read other files on this machine, .env files and privatePaths too.';
 const openReviewNote = `the code is sent to OpenAI. It runs without Codex's read-only sandbox, since that sandbox ${DOWN_HERE}. It is told to change nothing, but nothing stops it from writing, and it can also read other files on this machine, .env files and privatePaths too.`;
-const reviewRun = ({ cwd, report, prompt, model, access, note }) => ({
+/**
+ * XREVIEW-OTHER-MODEL-1: the effort this run is given: medium when the user's own config.toml asks for less or says nothing,
+ * else null, so a higher one stays. The active profile's value comes before the top one, as in Codex.
+ */
+function reviewEffort({ env = process.env, read = (file) => require('node:fs').readFileSync(file, 'utf8') } = {}) {
+  const path = require('node:path');
+  const { HOOKS } = require('./facts.js');
+  let text = '';
+  try {
+    text = read(path.join(env[HOOKS.homeEnv] || path.join(require('node:os').homedir(), HOOKS.homeDir), 'config.toml'));
+  } catch {
+    // error-ignored: no config, so nothing in it asks for more
+  }
+  const [top, ...tables] = text.split(/^[ \t]*(?=\[)/m);
+  const value = (part, key) => new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*["']([^"']*)["']`, 'm').exec(part ?? '')?.[1] ?? null;
+  const profile = value(top.startsWith('[') ? '' : top, 'profile');
+  const own = profile && tables.find((t) => t.split(/\r?\n/, 1)[0].replace(/["'\s]/g, '').startsWith(`[profiles.${profile}]`));
+  const now = value(own || '', FLAGS.effort) ?? value(top.startsWith('[') ? '' : top, FLAGS.effort);
+  return now && !['none', 'minimal', 'low'].includes(now) ? null : EFFORTS.medium;
+}
+const reviewRun = ({ cwd, report, prompt, model, access, note, effort = reviewEffort() }) => ({
   command: FLAGS.bin,
   script: PROGRAM.script,
   envPass: [...PROGRAM.envPass],
   args: [
     FLAGS.exec, FLAGS.sandbox, access === FLAGS.fullAccess ? FLAGS.fullAccess : FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd,
+    ...(effort ? [FLAGS.config, `${FLAGS.effort}=${effort}`] : []),
     ...(modelOf(model) ? [FLAGS.model, modelOf(model)] : []), FLAGS.lastMessage, report, note ? `${prompt}\n\n${note}` : prompt,
   ],
 });
@@ -630,4 +651,5 @@ module.exports = {
   openReviewNote,
   reviewModel: modelOf,
   reviewRun,
+  reviewEffort,
 };

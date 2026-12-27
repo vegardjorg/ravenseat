@@ -375,6 +375,7 @@ function setSetting() {
     console.log(`${key} = ${SV().valueText(row, p.value)} already (nothing changed).`);
     // A copy that does not match the mode yet (setup from before EM-2, a hand edit) is brought in line all the same.
     if (key === 'communication.mode') styleLines(p.value);
+    reviewLines(key, p.value);
     return;
   }
   if (weak) logWeakened(row, now, p.value, by, said);
@@ -388,6 +389,13 @@ function setSetting() {
   if (routeGone) console.log(`clientRoutes.adversarial was taken out of the file: it said ${JSON.stringify(CONFIG.clientRoutes?.adversarial ?? null)}, and it came before this list.`);
   if (pushChanges) console.log(pushChanges);
   if (key === 'communication.mode') styleLines(p.value);
+  reviewLines(key, p.value);
+}
+
+/** XREVIEW-OTHER-MODEL-1: the adversarial review was turned on, so who reads the code and which company gets it is said here, before any start. */
+function reviewLines(key, value) {
+  const on = key === 'adversarialReview.enabled' ? value === true : key === 'adversarialReview.starts' && value.length > 0;
+  if (on) void import('./advReview.mjs').then((m) => m.advReviewTurnedOn(KK.config({ fresh: true })));
 }
 
 /**

@@ -169,6 +169,22 @@ function otherModel(client, { finders, root, clients = require('./clients/index.
   return models.find((m) => m !== wrote) ?? null;
 }
 
+/**
+ * XREVIEW-OTHER-MODEL-1: the client that checks when the leader wrote findings itself and has no second model that is known: one
+ * that built some of this code, so its company has had it already, and wrote no finding. No company gets the code for the
+ * first time here. null: the leader checks, as always; so also with a route, which is the user's own choice.
+ */
+function otherClient(d, check, clients = d.clients ?? require('./clients/index.js')) {
+  const lead = clients.currentHost();
+  if (!d.builders || !d.resolve || !Object.hasOwn(check.finders, lead) || Object.hasOwn(d.config?.clientRoutes ?? {}, 'findings')) return null;
+  if (otherModel(lead, { finders: check.finders, root: d.root, clients })) return null;
+  const built = d.builders({ from: check.from, to: check.to, what: check.what });
+  return listOf(built).find((n) => {
+    const h = Object.hasOwn(check.finders, n) ? null : clients.clientFor(n).helper;
+    return h && d.resolve(h.program, h.script);
+  }) ?? null;
+}
+
 /** Changes the open check of result `id` under the lock; fn returns false for no change. True when it was changed. */
 function change(d, id, fn) {
   return Boolean(AR().update(d.folder, (s) => (s.result?.id === id && isOpen(s.result.check) && fn(s.result.check, s.result) !== false ? s : null)));
@@ -190,7 +206,9 @@ function begin(d, { id, check }) {
     const prompt = promptOf(d, id);
     fs.mkdirSync(path.dirname(prompt), { recursive: true });
     fs.writeFileSync(prompt, assignmentText(id, check, d.base));
+    const other = check.onHost === true ? null : otherClient(d, check);
     r = d.startCheck({ role: AR().REVIEWER, prompt, message: messageFor(prompt, id) }, {
+      ...(other ? { cfg: { ...d.config, clientRoutes: { ...d.config.clientRoutes, findings: other } } } : {}),
       onHost: check.onHost === true,
       otherModel: (client) => otherModel(client, { finders: check.finders, root: d.root }),
     });
