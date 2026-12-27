@@ -808,6 +808,18 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           }
         });
 
+        it('keeps the guard choices on an owned file the gate class raises on: merge and gate code (reviewer-security#1:M1)', () => {
+          const MERGE = 'plugin/scripts/orchestrator/cli/merge/evidence.mjs';
+          const cfg = { gates: { raisePaths: ['plugin/scripts/orchestrator/cli/merge/'] } };
+          for (const x of [design({ file: MERGE }), design({ file: 'src/b.js', text: `[security-design] ${MERGE}:40 takes it as green.` })]) {
+            const { card } = register([x], { ...owns(MERGE), cfg });
+            expect(card.choices, card.text).toEqual(GUARD_CHOICES);
+            expect(card.recommendation).toBe(GUARD_CHOICES[0]);
+          }
+          // The same list leaves an owned source file outside it an ordinary one.
+          expect(register([words], { ...owns(WORDS_FILE), cfg }).card.recommendation).toBe(MAKE);
+        });
+
         it('a guard finding and another one get a question each, the guard first, and both ready answers last', () => {
           const items = [words, design({ file: GUARD })];
           const { q, o, card } = register(items, owns(GUARD, WORDS_FILE));

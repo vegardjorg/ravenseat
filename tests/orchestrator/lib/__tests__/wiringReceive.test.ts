@@ -161,6 +161,27 @@ describe('receiveLines: an item the branch already holds (FR-246)', () => {
       }
     });
 
+    it('a line added away from its anchor that the file has more than once stays open, with its close command (reviewer-security#1:L1)', () => {
+      const auth = itemsOf('WIRE src/r.ts | after `route("/b",`: `requireAuth,`');
+      const file = (a: string, b: string, c: string) => reader({ 'src/r.ts': `route("/a",\n${a}h);\nroute("/b",\n${b}h);\nroute("/c",\n${c}h);\n` });
+      const AUTH = 'requireAuth,\n';
+      // Route C had the line, or the branch added it on two other routes: neither says route B has it.
+      for (const [tip, base] of [[file(AUTH, '', AUTH), file('', '', AUTH)], [file(AUTH, '', AUTH), file('', '', '')]]) {
+        const r = run(auth, tip, base);
+        expect(r.ids).toEqual([]);
+        expect(r.out).toHaveLength(1);
+        expect(r.out[0]).toMatch(/^WIRE IN BRANCH W1: .*more than once/);
+        expect(r.out[0]).toContain('ravenseat wiring A W1 --done "already in the branch"');
+      }
+      // At its anchor it is closed, however often the file has it.
+      expect(run(auth, file(AUTH, AUTH, AUTH), file(AUTH, '', AUTH)).ids).toEqual(['W1']);
+      // Beside an item that is closed, only the unsure one keeps a command.
+      const both = run([...itemsOf(good, 'WIRE src/r.ts | after `route("/b",`: `requireAuth,`')], (f) => (f === 'src/a.ts' ? 'const a = 1;\nconst b = 2;\n' : file(AUTH, '', AUTH)(f)), file('', '', AUTH));
+      expect(both.ids).toEqual(['W1']);
+      expect(both.out).toHaveLength(2);
+      expect(both.out[1]).toContain('ravenseat wiring A W2 --done "');
+    });
+
     it('one added line does not close two items that ask for it, and a line of only signs proves nothing', () => {
       const two = itemsOf(good, 'WIRE src/a.ts | after `let z;`: `const b = 2;`');
       const base = reader({ 'src/a.ts': 'const a = 1;\nlet z;\n' });

@@ -1116,15 +1116,19 @@ function placesOf(x) {
 /**
  * ANSWER-WIRE-FIT-1 (FR-255): the names of the open security-design findings that are about no guard file, so the
  * question offers the change and not "keep the guard". A guard file here is a protected one, owned by the task or not;
- * in the code folder (ownedFilesAdd.js CODE_FOLDERS) only one on the hard list or one the change needs a grant for
- * (`guardFiles`), since that whole folder is protected. A finding without a file counts as one about a guard. Pure.
+ * in the code folder (ownedFilesAdd.js CODE_FOLDERS) only one on the hard list, one the gate class raises on (gateClass.js
+ * raiseList: merge and gate code) or one the change needs a grant for (`guardFiles`), since that whole folder is
+ * protected. A finding without a file counts as one about a guard. Pure.
  * @returns {string[]}
  */
 function offGuardOf(o, cfg, guardFiles) {
   const OFA = require('./ownedFilesAdd.js');
+  const GC = require('./gateClass.js');
   const list = OFA.protectedList(cfg?.protectedPaths);
+  const { raise } = GC.raiseList(cfg?.gates, list);
   const isGuard = (p) =>
-    !!p && (require('./grantDecision.js').hardReason(p, list) !== null || (OFA.isProtected(p, list) && !OFA.CODE_FOLDERS.some((f) => p.toLowerCase().startsWith(f))));
+    !!p && (require('./grantDecision.js').hardReason(p, list) !== null || GC.protectedHit([p], raise) !== null ||
+      (OFA.isProtected(p, list) && !OFA.CODE_FOLDERS.some((f) => p.toLowerCase().startsWith(f))));
   const calls = require('./errorRoute.js').ownerCalls(o).filter((x) => x.cls === 'security-design');
   const onGuard = new Set(calls.filter((x) => !x.file || guardFiles[findingName(x)]?.length || placesOf(x).some(isGuard)).map(findingName));
   return [...new Set(calls.map(findingName))].filter((n) => !onGuard.has(n));

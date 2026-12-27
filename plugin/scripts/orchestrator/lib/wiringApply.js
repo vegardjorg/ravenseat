@@ -402,22 +402,27 @@ function holdsEdit(content, edit, added = new Set()) {
 /**
  * The exact items (`{ x, edit }`) whose result `readFile` already shows: by holdsEdit, or (ANSWER-WIRE-FIT-1) an added
  * line the branch put elsewhere in the file. That is a line the file has more often than on the base (`base`, a reader
- * like `readFile`), once for each item that asks for it; a line of only signs ("});") proves nothing. Pure.
- * @returns {object[]}
+ * like `readFile`), once for each item that asks for it; a line of only signs ("});") proves nothing. `sure` is false for
+ * such a line when the file has it more than once: it may stand at another place than the item asks for. Pure.
+ * @returns {{ x: object, sure: boolean }[]}
  */
 function itemsHeld(exact, readFile, base = null) {
   const rows = (text, line) => String(text ?? '').split(/\r?\n/).filter((l) => l.trim() === line).length;
-  return exact
-    .filter(({ x, edit }) => {
-      const adds = exact.filter((o) => o.x.file === x.file && o.edit.kind !== 'replace').map((o) => o.edit.line.trim());
-      const text = readFile(x.file);
-      if (text == null) return false;
-      if (holdsEdit(text, edit, new Set(adds))) return true;
-      const line = edit.line.trim();
-      if (!base || edit.kind === 'replace' || !/[\p{L}\p{N}]/u.test(line)) return false;
-      return rows(text, line) - rows(base(x.file), line) >= adds.filter((l) => l === line).length;
-    })
-    .map(({ x }) => x);
+  const out = [];
+  for (const { x, edit } of exact) {
+    const adds = exact.filter((o) => o.x.file === x.file && o.edit.kind !== 'replace').map((o) => o.edit.line.trim());
+    const text = readFile(x.file);
+    if (text == null) continue;
+    if (holdsEdit(text, edit, new Set(adds))) {
+      out.push({ x, sure: true });
+      continue;
+    }
+    const line = edit.line.trim();
+    if (!base || edit.kind === 'replace' || !/[\p{L}\p{N}]/u.test(line)) continue;
+    const now = rows(text, line);
+    if (now - rows(base(x.file), line) >= adds.filter((l) => l === line).length) out.push({ x, sure: now === 1 });
+  }
+  return out;
 }
 
 /**
@@ -429,7 +434,7 @@ function itemsHeld(exact, readFile, base = null) {
  * adds the fix-round line. An item the last reader (the merge or the tip) already holds is on one WIRE IN BRANCH line with
  * the command that closes it, and in no fix round (FR-246). ANSWER-WIRE-FIT-1: `close(ids)` closes them and gives the ids it
  * closed, and then the line says so with no command; `base` (() => the base's reader) lets itemsHeld see a line the branch
- * put elsewhere in the file.
+ * put elsewhere in the file. When the file has that line more than once, the item stays open with its close command.
  * Empty when every item can be applied. Pure apart from `close`.
  * @returns {string[]}
  */
@@ -461,21 +466,23 @@ function receiveLines(items, { reportText = null, readers = null, base = null, c
       const versions = readers();
       if (!versions.length) throw new Error('git gave no commit to read them from');
       const there = itemsHeld(exact, versions.at(-1), base?.() ?? null);
-      const items = exact.map(({ x }) => x).filter((x) => !there.includes(x));
+      const items = exact.map(({ x }) => x).filter((x) => !there.some((h) => h.x === x));
       const plans = versions.map((readFile) => planApply({ items, reportText, readFile }));
       refused = plans[0].failures.filter((f) => plans.every((p) => p.failures.some((g) => g.id === f.id)));
       held = there;
     } catch (e) {
       lines.push(`WIRE NOT CHECKED ${exact.map(({ x }) => x.id).join(', ')}: the target files could not be read (${e?.message ?? e}), so whether --apply takes them is not known.`);
     }
-    const closed = held.length && close ? close(held.map((x) => x.id)) : [];
+    const idsOf = (sure) => held.filter((h) => h.sure === sure).map((h) => h.x.id);
+    const closed = idsOf(true).length && close ? close(idsOf(true)) : [];
     if (closed.length) lines.push(`WIRE IN BRANCH ${closed.join(', ')}: the new text is already in the target file, so receive closed ${closed.length === 1 ? 'the item' : 'the items'}. Nothing to apply and no fix round.`);
-    const ids = held.map((x) => x.id).filter((x) => !closed.includes(x));
-    if (ids.length) {
-      // The caller gives the task only inside fixCmd, so the close command is made from it.
-      const wiring = fixCmd ? fixCmd.replace(/ resume (\S+).*$/, ' wiring $1') : 'ravenseat wiring <task>';
-      lines.push(`WIRE IN BRANCH ${ids.join(', ')}: the new text is already in the target file, so there is nothing to apply and no fix round. Close: ${wiring} ${ids.join(',')} --done "already in the branch"`);
-    }
+    // The caller gives the task only inside fixCmd, so the close command is made from it.
+    const wiring = fixCmd ? fixCmd.replace(/ resume (\S+).*$/, ' wiring $1') : 'ravenseat wiring <task>';
+    const closeCmd = (ids) => `${wiring} ${ids.join(',')} --done "already in the branch"`;
+    const ids = idsOf(true).filter((x) => !closed.includes(x));
+    if (ids.length) lines.push(`WIRE IN BRANCH ${ids.join(', ')}: the new text is already in the target file, so there is nothing to apply and no fix round. Close: ${closeCmd(ids)}`);
+    const unsure = idsOf(false);
+    if (unsure.length) lines.push(`WIRE IN BRANCH ${unsure.join(', ')}: the branch added the line, but away from its anchor, and the file has it more than once. No fix round. Check that it stands where the item asks, then close: ${closeCmd(unsure)}`);
     for (const f of refused) {
       const { file } = exact.find(({ x }) => x.id === f.id).x;
       const hint = f.error === `${file} does not exist` ? ' on the base or the branch: the track writes a new file itself, on its own branch, with no WIRE line' : '';
