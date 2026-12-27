@@ -919,12 +919,13 @@ function goneReason(r) {
  * uncommitted work? The one rule for what receive is offered: cli/tracks.mjs findDeliveries (the pulse, wait, the sweep,
  * the automatic receive) and queue-takeover.mjs. A run that cannot be read or found says nothing, so its report counts:
  * after the temp folder is cleared, the copy kept in the data folder is the delivery. An attempt closed by hand is not read.
+ * Never with the GONE check off (limits.silentMin 0): no GONE line comes then, so a hidden report would leave no line at all.
  * @param {object} task
- * @param {object} [o] as in builderRuns
+ * @param {object} [o] as in builderRuns, and `limits`: the queue's limits
  */
-function endedWithoutDelivery(task, o) {
+function endedWithoutDelivery(task, { limits, ...o } = {}) {
   try {
-    return builderRuns({ tasks: [task] }, o).some((r) => r.state === 'finished' && r.uncommitted && goneReason(r) !== null);
+    return builderRuns({ tasks: [task], limits }, o).some((r) => r.state === 'finished' && !r.goneOff && r.uncommitted && goneReason(r) !== null);
   } catch {
     return false; // error-ignored: the report is then judged alone
   }

@@ -213,7 +213,7 @@ const activeOnes = tasks
     // where the current attempt names it, else in the task's or the QUEUE_SCRATCHPAD scratchpad); the heuristic (a live run, commits, clean worktree) is the fallback.
     // A builder of our own runner that is gone left no delivery, as in cli/tracks.mjs findDeliveries: its GONE line says resume.
     const reported = L.assessDelivery(o, reportOf(o));
-    const delivery = reported && require('./lib/clientRunner.js').endedWithoutDelivery(o) ? null : reported;
+    const delivery = reported && require('./lib/clientRunner.js').endedWithoutDelivery(o, { limits: queue.limits }) ? null : reported;
     const assessment = L.assessActive({
       status: o.status,
       commits,
