@@ -58,8 +58,9 @@ function entry(adapter, execution) {
 /** The registry. The FIRST adapter is the default (a call without a client; a task without one: worker); never reorder (old data). */
 const ENTRIES = Object.freeze([
   entry(require('./claude/index.js'), { host: true, agentOf: ['claude'], legacySource: true }),
-  // CX-0b (owner 06.12): Codex is never an agent of the orchestrator (agentOf empty): its tracks run as a command.
-  entry(lazyAdapter('codex', () => require('./codex/index.js')), { host: false, agentOf: [], legacySource: false }),
+  // CX-0b (owner 06.12): Codex is never an agent of the orchestrator (agentOf empty): its tracks run as a command. A host since its live round
+  // (SELF-LIVE-CODEX, codex-cli 0.179.0): takeover to merge and a restart, with no other client on the PATH.
+  entry(lazyAdapter('codex', () => require('./codex/index.js')), { host: true, agentOf: [], legacySource: false }),
   // AG-INT-1: Antigravity adapter, like Codex never an agent of the orchestrator (agentOf empty).
   entry(lazyAdapter('antigravity', () => require('./antigravity/index.js')), { host: false, agentOf: [], legacySource: false }),
 ]);
@@ -123,8 +124,7 @@ function execution(id) {
 
 /**
  * The client that drives the orchestrator (B1). Without an id it is the default client; with one it is that client.
- * Either way it must declare `host: true`, else this throws: today only Claude Code hosts (owner 06.12), and a Codex or
- * Antigravity host comes with its own step (B3). An unknown id throws the clientFor error.
+ * Either way it must declare `host: true` (ENTRIES), else this throws. An unknown id throws the clientFor error.
  * @param {string|null|undefined} [id]
  */
 function host(id) {

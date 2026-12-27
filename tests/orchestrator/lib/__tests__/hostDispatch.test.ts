@@ -3,7 +3,7 @@
 // ({ role, prompt, message }) that the running host's adapter turns into its own lines; each adapter recognizes its
 // own start lines (isDispatchLine); the "send it to the running track" advice is the host's relayWord(); the mission
 // addendum is the task's client's. With the Claude host every line is byte-identical to the lines before HN-4; with a
-// Codex host (injected: Codex does not declare host: true yet) the lines come from the Codex adapter.
+// Codex host (injected) the lines come from the Codex adapter.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 
@@ -80,12 +80,12 @@ describe('HN-4 acceptance 1: with the Claude host the fill and receive agent lin
   });
 
   it('a wrong RAVENSEAT_HOST never breaks the advice text (default words), but a start block refuses it', () => {
-    process.env.RAVENSEAT_HOST = 'codex';
+    process.env.RAVENSEAT_HOST = 'no-such-client';
     expect(CL.relayWord()).toBe('SendMessage');
-    expect(() => MERGE.concurrentBlock(reviewers)).toThrow(/cannot host/);
+    expect(() => MERGE.concurrentBlock(reviewers)).toThrow(/Unknown client "no-such-client"/);
     // A task that waits because of it says so, never "the owner runs it by hand" (HN-1 review).
-    const wait = SEL.clientWait({ id: 'A-1' });
-    expect(wait).toMatch(/^no task starts: Client "codex" cannot host .*RAVENSEAT_HOST/);
+    const wait = SEL.clientWait({ id: 'A-1', client: 'claude' });
+    expect(wait).toMatch(/^no task starts: Unknown client "no-such-client".*RAVENSEAT_HOST/);
     expect(wait).not.toContain('by hand');
   });
 

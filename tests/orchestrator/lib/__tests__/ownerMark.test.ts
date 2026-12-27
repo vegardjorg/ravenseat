@@ -202,12 +202,15 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
     expect(JSON.stringify(entry)).toContain('Use plan B for the export.');
   });
 
-  // HN-4: the words come from the host adapter (lib/clients/index.js relayWord). Codex cannot host yet, so its own words
-  // are tested with an injected adapter (hostDispatch.test.ts); here a refused host still prints usable advice.
-  it.each(['claude', 'codex'])('names the message tool in the printed line (RAVENSEAT_HOST=%s)', (host) => {
+  // HN-4: the words come from the host adapter (lib/clients/index.js relayWord); a refused host still prints usable advice.
+  it.each([
+    ['claude', 'SendMessage'],
+    ['codex', 'a message you paste into its Codex session'],
+    ['no-such-client', 'SendMessage'],
+  ])('names the way to send the printed line (RAVENSEAT_HOST=%s)', (host, words) => {
     const r = run(['A', 'Use plan B.', '--by', 'owner'], { RAVENSEAT_HOST: host });
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toContain('Send the next line to the running track with SendMessage, exactly as it is:');
+    expect(r.out).toContain(`Send the next line to the running track with ${words}, exactly as it is:`);
   });
 
   it('is the queue command word: queue.mjs relay dispatches to it', () => {

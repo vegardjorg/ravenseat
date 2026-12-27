@@ -853,9 +853,9 @@ describe('with a Claude Code host nothing changes', () => {
   });
 
   it('a host that cannot be one is refused as before', async () => {
-    process.env.RAVENSEAT_HOST = 'codex';
+    process.env.RAVENSEAT_HOST = 'no-such-client';
     const { reviewerBlock } = await record();
-    expect(() => reviewerBlock('T1', review().prompts, new Set())).toThrow(/cannot host/);
+    expect(() => reviewerBlock('T1', review().prompts, new Set())).toThrow(/Unknown client "no-such-client"/);
   });
 });
 

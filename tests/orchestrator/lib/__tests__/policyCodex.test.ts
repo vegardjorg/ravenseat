@@ -10,7 +10,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { asks, says, waitingGit, writeSession } from './codexSessionRows';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
@@ -540,7 +539,7 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
 
   it('SELF-LIVE-CODEX: the owner\'s word for this project opens no push of another repository, named as the workdir or through a link', async () => {
     const other = path.join(path.dirname(root), 'other');
-    copyRepo(other);
+    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
     const link = path.join(root, 'link');
     fs.symlinkSync(other, link, 'junction');
     try {

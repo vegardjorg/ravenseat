@@ -6,14 +6,14 @@ task of any class too, with full access to your machine, but that has not been t
 
 | | Claude Code | Codex CLI | Antigravity |
 |---|---|---|---|
-| Lead the queue | yes | can be set up; the hooks are not checked in a real Codex run yet | off: written, not tried in a real run |
+| Lead the queue | yes | yes, tried in one small queue ([what was tried](#codex)) | off: written, not tried in a real run |
 | Do a task that ends in a report (class U) | yes | yes | yes |
 | Write code (class K, D or D+) | yes | yes, with full access to your machine | yes, with full access to your machine; not tried in a real queue run yet |
 | Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | written, but the queue does not start it yet |
 | Review with `ravenseat xreview` (runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | refused until it has been tried in a real session |
-| What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | the flags, against the help of codex-cli 0.179.0; one recorded read-only turn that went well; one trial outside this adapter where Codex with full access edited, tested and committed. No failed run is recorded | the flags, against the help of agy 1.6.1; one trial outside this adapter with agy 1.6.4 and full access, where its builds finished and its hooks stopped a push. No run that Ravenseat started itself is recorded |
+| What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | one live round on Windows with codex-cli 0.179.0 as the only client: small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#codex)) | the flags, against the help of agy 1.6.1; one trial outside this adapter with agy 1.6.4 and full access, where its builds finished and its hooks stopped a push. No run that Ravenseat started itself is recorded |
 
-macOS is not tested. We have no record of a whole queue task, from `pick` to delivery, done in Codex or Antigravity. An adapter in the
+macOS is not tested. We have no record of a whole queue task, from `pick` to delivery, done in Antigravity. An adapter in the
 code is no promise that a client works for you: start with one small task.
 
 ## Before you use another client
@@ -44,7 +44,7 @@ You need git, Node.js, Codex and a copy of the Ravenseat repo. No Claude Code. R
 2. Open a new terminal in your project, a git repo with a commit: `ravenseat setup --client codex --apply`. It writes the project's queue
    files and [three files in your Codex folder](#codex), which all your projects share. Then commit the project files and run
    `ravenseat init`.
-3. Start Codex in the project from that terminal with ravenseat open-codex, so the queue can wake it when a wait ends (plain codex works too, but then it keeps its turn open while it waits; not tried in a real Codex run yet), and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session.
+3. Start Codex in the project from that terminal with ravenseat open-codex, so the queue can wake it when a wait ends (plain codex works too, but then it keeps its turn open while it waits), and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session.
 
 To take it away: the `--undo` line that setup printed, then `node scripts/install.mjs --user --undo` in the Ravenseat folder. A project
 file changed since stays (`ravenseat init` changes `queue.config.json`), and so do your queue and the backups in the project's data folder,
@@ -73,7 +73,7 @@ Other coding clients run tracks or reviews through the same deliver and receive 
 | Client | Id | How a task runs | Status |
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
-| Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only where its sandbox starts ([Codex](#codex)); not tried in a real run through Ravenseat yet |
+| Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only where its sandbox starts; tried in one live round ([Codex](#codex)) |
 | Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on | writes with full access; not tried in a real run through Ravenseat yet |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
@@ -140,7 +140,8 @@ The adapter (`lib/clients/codex/`) builds text and an argument list. Only its wa
 - Run it in bash or PowerShell, not cmd: cmd takes single quotes as text and `<scratch>` as a redirect. The printed
   line says so.
 - Capabilities: `sandbox` no (a builder has full access), `resume` no (a fix round is a new run), `usage` no (cost is not
-  measured), `hooks` no (the queue does not count on its hooks in a `codex exec` run), `cloud` no. A Codex
+  measured), `hooks` no (the queue does not count on them in a `codex exec` run; in the live round they ran in builders and
+  reviewers too, since hooks in your Codex folder apply in every folder), `cloud` no. A Codex
   session that hosts the queue gets the queue's guards as hooks (next).
 
 **Checked:** the flags match `codex exec --help` of codex-cli 0.179.0 (2026-12-27). With another version, check them again
@@ -162,8 +163,8 @@ The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> 
 `--apply` puts back every byte, except in a project file that was changed after the setup (that one stays) and
 the data folder's line in `.gitignore`. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
 until then nothing guards the session: the rule file stops only a push that starts with `git push --no-verify`, not one with that
-option later in the line. The file, its format and the rules are NOT VERIFIED in a real Codex run
-(`lib/clients/codex/facts.js` HOOKS).
+option later in the line. In the live round the nine hook events were given to Codex on its command line and ran as planned; that Codex
+reads the same hooks from this `hooks.json`, and the command rules, were not part of that round.
 
 **A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
 `git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. Any other
