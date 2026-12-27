@@ -142,7 +142,8 @@ export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null })
 function quotaState(name) {
   const ask = "require(process.argv[1]).quotaOf(process.argv[2], { folder: process.argv[3] }).then((q) => process.stdout.write(q.state))";
   const r = spawnSync(process.execPath, ['-e', ask, require.resolve('./lib/clientQuota.js'), name, FOLDER], { encoding: 'utf8', timeout: 20_000, windowsHide: true });
-  return ['low', 'ok'].includes(r.stdout) ? r.stdout : 'unknown'; // as everywhere: a quota that cannot be read stops nothing
+  if (r.error || r.status !== 0) return 'unknown'; // as everywhere: a quota that cannot be read stops nothing
+  return ['low', 'ok'].includes(r.stdout) ? r.stdout : 'unknown';
 }
 
 /** What lib/advReview.js is given (its header names each). */
