@@ -108,8 +108,8 @@ describe('the drain guard (pure)', () => {
 });
 
 // CLIENT-LAUNCH-WIRE-TEST-1: here because this file has the start harness (a new end-to-end file is over the baseline).
-// clientWaitLines (next) and refuseOtherClient (fill --ids, start) of cli/run.mjs let the launchable Codex task through
-// and hold the writing one; pick keeps the plain clientWait. The launch itself: queueClient.test.ts; the select.js and
+// clientWaitLines (next) and refuseOtherClient (fill --ids, start) of cli/run.mjs let a launchable Codex task through,
+// a writing one too (SELF-CODEX-1); pick keeps the plain clientWait. The launch itself: queueClient.test.ts; the select.js and
 // cloud.js sites: lib/__tests__/clientLaunch.test.ts. The launcher is a `node -e`, never a real codex.
 describe('the run.mjs fill sites with clients.codex.autoLaunch on', () => {
   it('a plain start of a launchable task with no scratchpad writes its mission in the data folder and launches it; an empty name starts nothing', () => {
@@ -140,24 +140,21 @@ describe('the run.mjs fill sites with clients.codex.autoLaunch on', () => {
     return { ...p, statusOf };
   };
 
-  it('next offers the launchable task and lists only the other as waiting; --ids and start refuse that one; pick still prints the hand run', () => {
+  it('SELF-CODEX-1: next offers the writing task as well as the report one, and fill launches it; pick still prints the command', () => {
     const p = codexProject();
     const next = p.run('next');
     expect(next.code, next.all).toBe(0);
-    expect(next.all).toMatch(/^CXU /m);
-    expect(next.all).not.toContain('WAITING FOR CLIENT CXU');
-    expect(next.all).toContain('WAITING FOR CLIENT CXK: waiting for codex');
+    for (const id of ['CXU', 'CXK']) expect(next.all).toMatch(new RegExp(`^${id} `, 'm'));
+    expect(next.all).not.toContain('WAITING FOR CLIENT');
 
-    for (const args of [['fill', '--ids', 'CXK', '--scratchpad', p.scratch], ['start', 'CXK', '--scratchpad', p.scratch]]) {
-      const refused = p.run(...args);
-      expect(refused.code, args.join(' ')).not.toBe(0);
-      expect(refused.all).toContain('CXK cannot be started as an agent: waiting for codex');
-    }
-    expect(p.statusOf('CXK')).toBe('waiting');
+    const fill = p.run('fill', '--ids', 'CXK', '--scratchpad', p.scratch);
+    expect(fill.code, fill.all).toBe(0);
+    expect(fill.all).toContain('LAUNCHED CXK');
+    expect(p.statusOf('CXK')).toBe('running');
 
     const pick = p.run('pick', 'CXU', '--by', 'owner', '--scratchpad', p.scratch);
     expect(pick.code, pick.all).toBe(0);
-    expect(pick.all).toContain('codex exec --sandbox read-only');
+    expect(pick.all).toContain('codex exec --sandbox danger-full-access');
     // CLW-2B: a class U hand run ends with its report (this attempt's), receive and set done.
     expect(pick.all).toMatch(/^Done \(class U: .*CXU.a1.track-result\.md is saved with RESULT status=DONE attempt=a1 as its first line, .* receive CXU, then .* set CXU done;/m);
     expect(pick.all).not.toContain('LAUNCHED');

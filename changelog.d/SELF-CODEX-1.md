@@ -1,0 +1,1 @@
+Added: Codex can build and review: a builder runs with full access in its own worktree and commits its work, and a reviewer reads and answers. A run without a final message, a sign-in or quota left is never taken as done.

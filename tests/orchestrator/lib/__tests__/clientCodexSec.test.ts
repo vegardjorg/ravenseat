@@ -307,14 +307,15 @@ describe('CX-SEC-1 (3): setup plan paths and the event reader', () => {
   });
 });
 
-describe('CX-SEC-1 (4): the end checklist of a read-only Codex track', () => {
+describe('CX-SEC-1 (4): the end checklist of a Codex track', () => {
   const task = { id: 'X', client: 'codex', owned_files: ['a.js'], acceptance: ['works'], done_when: 'node a.js' };
 
-  it('has no commit and no gates step', () => {
+  it('has the commit and gates steps (it writes since SELF-CODEX-1), and its report is the final message', () => {
     const text: string = missionChecklist(task, { tests: 'npx vitest run {files}' });
-    expect(text).not.toMatch(/git commit|gates --precheck|Committed/);
-    expect(text).toMatch(/read-only sandbox/);
-    expect(text).toMatch(/RESULT line first/);
+    expect(text).toMatch(/Committed with a pathspec/);
+    expect(text).toMatch(/gates --precheck/);
+    expect(text).toMatch(/Do not push, merge/);
+    expect(text).toMatch(/final message is the whole track-result\.md, the RESULT line first/);
   });
 
   it('keeps both for a Claude track and a task without a client', () => {

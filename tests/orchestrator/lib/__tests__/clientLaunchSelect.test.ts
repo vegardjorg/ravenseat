@@ -1,7 +1,7 @@
 // =============================================================
 // clientLaunchSelect.test.ts: the CLIENT-LAUNCH-1 wiring in lib/logic/select.js (CLIENT-LAUNCH-WIRE-1, review M1).
-// selectNext and state's blocked list use clientLaunch.fillWait with the queue config (cfg()), so a Codex U task with
-// clients.codex.autoLaunch on takes a fill slot, while autoLaunch off, a write class or no launcher keeps it waiting
+// selectNext and state's blocked list use clientLaunch.fillWait with the queue config (cfg()), so a Codex task with
+// clients.codex.autoLaunch on takes a fill slot, while autoLaunch off or a launcher that cannot be used keeps it waiting
 // with clientWait's reason. clientWait itself stays unchanged. Pure: an injected config file (QUEUE_CONFIG), no process.
 // =============================================================
 import fs from 'node:fs';
@@ -49,18 +49,21 @@ const ids = (q: object) => SEL.selectNext(q).map((v: { id: string }) => v.id);
 const blockedOf = (q: object, id: string) => SEL.state(q).blocked.find((b: { id: string }) => b.id === id)?.blockers ?? [];
 
 describe('select.js fill sites use fillWait with the queue config (CLIENT-LAUNCH-1)', () => {
-  it('autoLaunch on: the Codex U task takes a fill slot next to the Claude task; the Codex K task still waits for codex', () => {
+  it('autoLaunch on: the Codex tasks take fill slots next to the Claude task, a writing one too (SELF-CODEX-1)', () => {
     useConfig(ON);
-    expect(ids(queue())).toEqual(expect.arrayContaining(['CL', 'CX']));
-    expect(ids(queue())).not.toContain('CW');
-    expect(blockedOf(queue(), 'CW').join(' ')).toContain('waiting for codex');
-    expect(blockedOf(queue(), 'CX')).toEqual([]);
+    expect(ids(queue()).sort()).toEqual(['CL', 'CW', 'CX']);
+    for (const id of ['CX', 'CW']) expect(blockedOf(queue(), id)).toEqual([]);
     // clientWait itself is unchanged: cloud routing, pick and resume still see the task as another client's
     expect(SEL.clientWait(task('CX', { client: 'codex', class: 'U' }))).toContain('waiting for codex');
   });
 
-  it('autoLaunch off (default), not exactly true, or no launcher: the Codex task waits with clientWait reason', () => {
-    for (const extra of [{}, { clients: { codex: { autoLaunch: 'true', launch: ['node', 'x.mjs'] } } }, { clients: { codex: { autoLaunch: true } } }]) {
+  it('autoLaunch on without a launcher of its own: Ravenseat starts Codex itself, through the adapter\'s builder', () => {
+    useConfig({ clients: { codex: { autoLaunch: true } } });
+    expect(ids(queue()).sort()).toEqual(['CL', 'CW', 'CX']);
+  });
+
+  it('autoLaunch off (default) or a launcher that cannot be used: the Codex task waits with clientWait reason', () => {
+    for (const extra of [{}, { clients: { codex: { autoLaunch: false } } }, { clients: { codex: { autoLaunch: true, launch: 'node x.mjs' } } }]) {
       useConfig(extra);
       expect(ids(queue()), JSON.stringify(extra)).toEqual(['CL']);
       expect(blockedOf(queue(), 'CX').join(' '), JSON.stringify(extra)).toContain('waiting for codex');

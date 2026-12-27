@@ -5,7 +5,7 @@
 //
 // Locks: (1) the overlay picks the host for a task without a client, reads data without a client as the registry's
 // default client whatever the host is, throws on an unknown id, and never changes the registry; (2) dispatching a
-// Codex task through it gives today's read-only command (CX-0b unchanged); (3) the adapter stays inert: capabilities
+// Codex task through it gives the adapter's own command; (3) the adapter stays inert: capabilities
 // hooks false, no `hooks` export the core could pick up, every readiness flag false except execEventsVerified (CXW-2); (4) handleHook reaches the codec.
 // Pure and offline.
 // =============================================================
@@ -46,16 +46,15 @@ describe('the Codex connection overlay', () => {
     expect(() => codex.createConnection()).toThrow(/registry/);
   });
 
-  it('dispatches a Codex task as today: the read-only command to run by hand', () => {
+  it('dispatches a Codex task as the adapter does: with full access', () => {
     const d = fixture();
     const c = codex.createConnection({ registry: CL });
     expect(c.dispatch(d)).toEqual(codex.dispatch(d));
-    expect(c.dispatch(d).sandbox).toBe('read-only');
+    expect(c.dispatch(d).sandbox).toBe('danger-full-access');
   });
 
   it('stays inert: no hooks capability or export, every readiness flag except execEventsVerified false, never an agent', () => {
     expect(codex.capabilities.hooks).toBe(false);
-    expect(codex.readOnlyOnly).toBe(true);
     expect(CL.runsAsAgent('codex')).toBe(false);
     expect((codex as Record<string, unknown>).hooks).toBeUndefined();
     // CXW-2: execEventsVerified is the one flag a recorded real run (codex-cli 0.179.0) turned true.
