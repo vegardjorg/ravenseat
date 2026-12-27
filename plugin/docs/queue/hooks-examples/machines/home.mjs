@@ -5,6 +5,7 @@
 // one text (saveReport). Git does the checks: its object check on what is fetched, "is this commit in that history", and a
 // fast-forward. Nothing is forced and nothing is guessed: what cannot be read is not brought home.
 // The content of the files is not judged here: it is in the diff, which the gates, the review and the merge guard read.
+// No filter set up on this machine runs, so a file under git-lfs comes home as its pointer, which is what the diff shows too.
 // Known limit: a program on this machine that switches the branch of the worktree in the moment between the last check and the
 // fast-forward is not seen in time. The other machine has no part in that moment: the fetch is over by then.
 // Node built-ins and git only. Tested in tests/orchestrator/lib/__tests__/machinesHome.test.ts.
@@ -37,6 +38,12 @@ const SAFE = [
   'maintenance.auto=false',
   'submodule.recurse=false',
 ].flatMap((s) => ['-c', s]);
+
+/**
+ * Git's words when the returned content is wrong, so that a new try gives the same answer: its object check, an object it cannot
+ * parse (here, or in the other machine's git before it is sent), and an object of another type than the one that names it.
+ */
+const BAD_OBJECT = /^(?:remote: )?(?:fatal|error): (?:fsck error in pack|invalid (?:commit|tree|tag|blob)\b|bogus commit object|bad (?:parents|tree pointer \S+) in commit|too-short tree object|malformed mode in tree entry|empty filename in tree entry|object \S+ (?:is a \w+, )?not a )/im;
 
 /** Variables that point git at another repository than the folder it is started for. */
 const POINTERS = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES']);
@@ -107,7 +114,7 @@ export async function bringHome({ worktree, branch, sentSha, remoteUrl, remoteBr
   // The "+" is for our own ref only: it may hold an earlier try of this run.
   const fetched = await git('-c', 'fetch.fsckObjects=true', '-c', 'fetch.unpackLimit=1', 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-prune', '--no-write-fetch-head', '--refmap=', '--', remoteUrl, `+refs/heads/${remoteBranch}:${ref}`);
   if (fetched.code !== 0)
-    return /^fatal: fsck error in pack/m.test(fetched.err) ? refused(`git found a bad object in the returned work: ${words(fetched)}`) : notHome(`the work could not be fetched: ${words(fetched)}`);
+    return BAD_OBJECT.test(fetched.err) ? refused(`git found a bad object in the returned work: ${words(fetched)}`) : notHome(`the work could not be fetched: ${words(fetched)}`);
 
   const got = await git('rev-parse', '--verify', ref);
   const type = await git('cat-file', '-t', ref);
@@ -126,11 +133,20 @@ export async function bringHome({ worktree, branch, sentSha, remoteUrl, remoteBr
   // Equal to the returned tip: home already, from a call that was stopped before it could answer.
   if (now.out !== tip) {
     if (now.out !== sentSha) return notHome(`${branch} has moved since the work was sent, so nothing was changed`);
+    // The returned .gitattributes chooses which filter (git-lfs, for example) a checkout starts, so every one is turned off.
+    const set = await git('config', '--null', '--name-only', '--get-regexp', '^filter\\.');
+    if (set.code !== 0 && set.code !== 1) return notHome(`git could not read which filters are set up here: ${words(set)}`); // 1: none
+    const keys = set.out.split('\0').filter(Boolean);
+    // "-c" ends the name at the first "=".
+    const odd = keys.find((k) => k.includes('='));
+    if (odd) return notHome(`a filter with "=" in its name cannot be turned off, so nothing was checked out: ${odd}`);
+    const filters = [...new Set(keys.map((k) => k.slice(0, k.lastIndexOf('.'))))];
+    const noFilters = filters.flatMap((f) => ['smudge=', 'clean=', 'process=', 'required=false'].flatMap((s) => ['-c', `${f}.${s}`]));
     // Files git does not track are left to the merge: it stops when one of them, ignored or not, would be overwritten.
-    const changed = await git('status', '--porcelain', '--untracked-files=no');
+    const changed = await git(...noFilters, 'status','--porcelain', '--untracked-files=no');
     if (changed.code !== 0) return notHome(`git could not read the worktree: ${words(changed)}`);
     if (changed.out) return notHome(`the worktree has changes that are not committed: ${worktree}`);
-    const moved = await git('merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--quiet', tip);
+    const moved = await git(...noFilters, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--quiet', tip);
     if (moved.code !== 0) return notHome(`${branch} could not be moved forward: ${words(moved)}`);
     if ((await git('rev-parse', '--verify', local)).out !== tip) return notHome(`${branch} is not on the returned work after the merge`);
   }

@@ -4,8 +4,8 @@
 // machine enters main's repo.
 //
 // Locks: (1) a branch that is not built on the sent commit is refused and the task's branch keeps its tip; (2) no ref but the
-// task's branch and our one temporary ref is made or moved, whatever the worker offers; (3) no hook and no file monitor of
-// main's repo runs; (4) git's own object check refuses a bad object, the second time too; (5) what changed on main in the
+// task's branch and our one temporary ref is made or moved, whatever the worker offers; (3) no hook, no file monitor and
+// no filter of main's repo runs; (4) git itself refuses a bad object, the second time too, and one it cannot parse; (5) what changed on main in the
 // meantime is never overwritten; (6) a broken fetch is tried again with the same call; (7) saveReport writes the one path it
 // is given. Two real repositories and a file path as the remote: no SSH and no network.
 // =============================================================
@@ -176,6 +176,62 @@ describe('bringHome', () => {
       expect(await p.home(), `try ${n}`).toMatchObject({ ok: false, outcome: 'refused-work', why: expect.stringMatching(/gitmodulesUrl/) });
       expect(p.refs()).toEqual(before);
     }
+  }, LONG);
+
+  it('refuses a commit that git cannot parse, or whose tree is no tree: trying again would not help', async () => {
+    const p = setup();
+    const body = (tree: string) => `tree ${tree}\nparent ${p.sent}\nauthor w <w@example.invalid> 1700000000 +0000\ncommitter w <w@example.invalid> 1700000000 +0000\n\nbad\n`;
+    const make = (type: string, text: string) => git(p.worker, ['hash-object', '-t', type, '-w', '--stdin', '--literally'], text);
+    const before = p.refs();
+    const cases: [string, string, RegExp][] = [
+      ['a broken tree line', make('commit', body('zzz')), /invalid commit/],
+      ['a broken tag', make('tag', 'object zzz\ntype commit\ntag x\n\nbad\n'), /invalid tag/],
+      ['a file as its tree', make('commit', body(git(p.worker, ['rev-parse', 'HEAD:task.txt']))), /not a tree/],
+    ];
+    for (const [name, sha, says] of cases) {
+      // a worker that sends the object without a look at it: a bundle made by hand
+      const pack = spawnSync('git', ['-C', p.worker, 'pack-objects', '--stdout', '-q'], { env: ENV, input: Buffer.from(`${sha}\n`), windowsHide: true });
+      const bundle = path.join(p.dir, `${sha}.bundle`);
+      fs.writeFileSync(bundle, Buffer.concat([Buffer.from(`# v2 git bundle\n${sha} refs/heads/${BRANCH}\n\n`), pack.stdout]));
+      expect(await p.home({ remoteUrl: bundle }), name).toMatchObject({ ok: false, outcome: 'refused-work', why: expect.stringMatching(says) });
+      expect(p.refs()).toEqual(before);
+    }
+    // a worker whose own git stops at the commit before it is sent
+    fs.writeFileSync(path.join(p.worker, '.git', 'refs', 'heads', 'odd'), `${cases[0][1]}\n`);
+    expect(await p.home({ remoteBranch: 'odd' })).toMatchObject({ ok: false, outcome: 'refused-work', why: expect.stringMatching(/bogus commit object/) });
+    expect(p.refs()).toEqual(before);
+  }, LONG);
+
+  it('starts no filter that is set up on this machine, whatever the returned .gitattributes asks for', async () => {
+    const p = setup();
+    const left = path.join(p.dir, 'left.txt');
+    const mark = (name: string) => `echo ${name} >> "${left.replace(/\\/g, '/')}"`;
+    const own = { 'one.smudge': `${mark('smudge')}; cat`, 'one.clean': `${mark('clean')}; cat`, 'one.required': 'true', 'two.x.process': `${mark('process')}; exit 1`, 'two.x.required': 'true' };
+    for (const [k, v] of Object.entries(own)) git(p.main, ['config', `filter.${k}`, v]);
+    const tip = p.commit({ '.gitattributes': 'a.bin filter=one\nb.bin filter=two.x\n', 'a.bin': 'pointer a\n', 'b.bin': 'pointer b\n' });
+    const r = await p.home();
+    expect(fs.existsSync(left) ? fs.readFileSync(left, 'utf8') : 'no filter ran').toBe('no filter ran');
+    expect(r).toEqual({ ok: true, tip });
+    for (const f of ['a', 'b']) expect(fs.readFileSync(path.join(p.tree, `${f}.bin`), 'utf8').trim()).toBe(`pointer ${f}`);
+    // the same filters do run for a plain git call, so the first line proves something
+    for (const f of ['a.bin', 'b.bin']) {
+      fs.rmSync(path.join(p.tree, f));
+      spawnSync('git', ['-C', p.tree, 'checkout', '--', f], { env: ENV, windowsHide: true });
+    }
+    expect(fs.readFileSync(left, 'utf8')).toMatch(/^smudge$/m);
+    expect(fs.readFileSync(left, 'utf8')).toMatch(/^process$/m);
+  }, LONG);
+
+  it('does not check out when it cannot turn a filter off', async () => {
+    const p = setup();
+    const tip = p.commit({ 'task.txt': 'done\n' });
+    git(p.main, ['config', 'filter.a=b.smudge', 'cat']);
+    const r = await p.home();
+    expect(r).toMatchObject({ ok: false, outcome: 'not-home' });
+    expect(r.why).toContain('filter.a=b.smudge');
+    expect(p.refs()[`refs/heads/${BRANCH}`]).toBe(p.sent);
+    git(p.main, ['config', '--unset', 'filter.a=b.smudge']);
+    expect(await p.home()).toEqual({ ok: true, tip });
   }, LONG);
 
   it('refuses a branch that points at something else than a commit', async () => {
