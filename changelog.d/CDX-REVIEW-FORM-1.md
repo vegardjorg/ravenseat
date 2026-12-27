@@ -1,1 +1,1 @@
-Fixed: A reviewer that Ravenseat starts itself and that answers in a form the queue cannot read is asked once more before its review counts as missing, a HIGH in either answer still stops the merge, and Codex reviewers now answer in a fixed form.
+Fixed: A reviewer that Ravenseat starts itself and that answers in a form the queue cannot read is asked once more, its first answer stays the report unless the second is in the right form with no findings lost, and Codex reviewers now answer in a fixed form.

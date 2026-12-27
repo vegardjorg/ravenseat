@@ -449,7 +449,7 @@ describe('CDX-REVIEW-FORM-1: a Codex reviewer answers in a fixed form', () => {
     const { state, calls, text, folder } = await run([mixed, { type: 'turn.failed', error: { message: 'Quota exceeded.' } }]);
     expect(calls).toHaveLength(2);
     expect(state.outcome).toBe('quota');
-    expect(text).toBeNull();
+    expect(text).toBe('FINDINGS H=0 M=0 L=1\nFINDING L1 L mechanical other @ - | x\n'); // the first answer stays the report
     const runs = REV.helperRuns({ tasks: [{ id: 'T1', status: 'review', review_package: folder }] }, { isAlive: () => true });
     expect(REV.helperItems(runs, { cli: 'ravenseat' })[0].line).toContain('the client has no quota left, in the second run');
   });
