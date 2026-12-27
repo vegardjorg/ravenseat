@@ -352,4 +352,16 @@ describe('the vendored install into an ESM project', () => {
     expect(cli.stderr).not.toMatch(/ES module scope/);
     expect(cli.status).toBe(0);
   });
+
+  // e2e-ok: only the real install shows where the files are and that the installed setup.mjs finds them (HOST-SETUP-TEXT-1).
+  it.each([['antigravity', '.agents/plugins/ravenseat/skills/parallel-wave/SKILL.md'], ['codex', 'home/.codex/hooks.json']])('setup --client %s --apply runs there, and no line reads as a plan', (client, made) => {
+    if (!fs.existsSync(path.join(project, '.git'))) copyRepo(project); // setup needs a git project
+    const home = path.join(project, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const env = cleanGitEnv({ HOME: home, USERPROFILE: home, CODEX_HOME: undefined, CLAUDE_PROJECT_DIR: undefined });
+    const r = spawnSync(process.execPath, [path.join('scripts', 'orchestrator', 'setup.mjs'), '--client', client, '--apply'], { cwd: project, encoding: 'utf8', timeout: 60000, windowsHide: true, env });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout + r.stderr).not.toMatch(/ENOENT|plugin\.json|version is unknown|\bDRY\b|would (?:add|remove|write)/);
+    expect(fs.existsSync(path.join(project, made))).toBe(true);
+  });
 });

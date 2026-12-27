@@ -3,14 +3,13 @@
 // scripts/install.mjs put Ravenseat's files (HOST-SETUP-TEXT-1).
 //
 // With --apply no line reads as a plan, the Codex text says what was tried and what was not, and a version that cannot be
-// read stops nothing. Temp folders; only the last block starts a process: the real install and the installed setup.mjs.
+// read stops nothing. Temp folders, no process: the real install and the installed setup.mjs are in
+// __tests__/esmProject.test.ts.
 // =============================================================
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
 // @ts-expect-error: a plain .mjs module without types
 import { clientSetup, PLUGIN_ROOT } from '../../../../plugin/scripts/orchestrator/setup.mjs';
 
@@ -18,7 +17,6 @@ import { clientSetup, PLUGIN_ROOT } from '../../../../plugin/scripts/orchestrato
 const { AGENTS, SKILLS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/setupPlan.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const REPO = path.resolve(__dirname, '..', '..', '..', '..');
 /** Words of a plan: a line with one of them says that nothing was written yet. */
 const PLAN_WORDS = /\bDRY\b|\bwould\b(?! be denied)/;
 const AG = 'scripts/orchestrator/lib/clients/antigravity';
@@ -151,39 +149,4 @@ describe('antigravity in a project with copied files (no .claude-plugin/plugin.j
     expect(fs.readdirSync(path.join(PLUGIN_ROOT, 'skills')).filter((n) => !SKILLS.includes(n))).toEqual([]);
     expect(fs.readdirSync(path.join(PLUGIN_ROOT, 'agents')).filter((n) => !AGENTS.includes(n.slice(0, -3)))).toEqual([]);
   });
-});
-
-describe('after node scripts/install.mjs into a project', () => {
-  let base = '';
-  let target = '';
-  const run = (script: string, ...args: string[]) =>
-    spawnSync(process.execPath, [script, ...args], {
-      cwd: target,
-      encoding: 'utf8',
-      timeout: 60_000,
-      windowsHide: true,
-      env: cleanGitEnv({ HOME: path.join(base, 'home'), USERPROFILE: path.join(base, 'home'), CODEX_HOME: path.join(base, 'codex'), CLAUDE_PROJECT_DIR: undefined }),
-    });
-  beforeAll(() => {
-    base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-text-install-')));
-    target = path.join(base, 'app');
-    copyRepo(target);
-    fs.mkdirSync(path.join(base, 'home'));
-    const r = run(path.join(REPO, 'scripts', 'install.mjs'), target);
-    expect(r.status, r.stderr).toBe(0);
-  }, 90_000);
-  afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
-
-  // e2e-ok: only the real install shows where the files are and that the installed setup.mjs finds them.
-  it.each([['antigravity', '.agents/plugins/ravenseat/skills/parallel-wave/SKILL.md'], ['codex', '../codex/hooks.json']])(
-    'setup --client %s --apply runs there',
-    (client, made) => {
-      const r = run(path.join('scripts', 'orchestrator', 'setup.mjs'), '--client', client, '--apply');
-      expect(r.status, r.stdout + r.stderr).toBe(0);
-      expect(r.stdout + r.stderr).not.toMatch(/ENOENT|plugin\.json|version is unknown/);
-      expect(r.stdout).not.toMatch(PLAN_WORDS);
-      expect(fs.existsSync(path.join(target, made))).toBe(true);
-    },
-    90_000,
-  );
 });
