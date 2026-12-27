@@ -1244,8 +1244,9 @@ function withdrawnRoundLine(ids, { byOwner = true } = {}) {
 function stuckLines(id, questionId, finding = false) {
   return {
     if_yes:
-      `One more fix round, with your answer in its brief: add what the agent should do differently (ravenseat resolve ` +
-      `${questionId} --choice 1 --answer "…" --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}), then ravenseat resume ${id} --reason fix.` +
+      // Kept short: a card line takes 300 characters, and both ids may be 40 (FR-231: over it, resume ended with an error).
+      `One more round: ravenseat resolve ` +
+      `${questionId} --choice 1 --answer "…" --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}, then ravenseat resume ${id} --reason fix.` +
       (finding ? ' With added words you are asked again next round.' : ''),
     if_no: `Take it over: the queue starts no round and you act on the task yourself. Cancel: ravenseat set ${id} cancelled.`,
   };

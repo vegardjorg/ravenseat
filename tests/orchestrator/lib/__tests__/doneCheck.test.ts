@@ -1446,6 +1446,11 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           expect(plain.context).not.toContain('in later fix rounds too');
         });
 
+        it('the card of an architecture question fits also with the longest task id (FR-231)', () => {
+          const long = { ...(o([arch]) as object), id: `A${'B'.repeat(39)}` };
+          for (const card of Object.values(DC.capQuestion(long as never, cap(long as never)))) expect((card as unknown as { if_yes: string }).if_yes.length).toBeLessThanOrEqual(300);
+        });
+
         it('a carried yes leaves the plateau check on, a yes for this round does not (reviewer-tests#1:L1)', () => {
           const FP = require('../../../../plugin/scripts/orchestrator/lib/fixPlateau.js') as { plateauOf: (o: object, x: object) => object | null };
           const q = answer(none(), [design()], KEEP, 0);
