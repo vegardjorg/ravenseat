@@ -573,6 +573,15 @@ if (args.includes('--output-last-message')) require('fs').writeFileSync(args[arg
     const PATH = all.split(path.delimiter).filter((dir) => !['claude', 'claude.exe', 'claude.cmd'].some((f) => fs.existsSync(path.join(dir, f)))).join(path.delimiter);
     const leads = (host: string) => ({ PATH, RAVENSEAT_HOST: host });
 
+    review({});
+    const now = p.runWith(leads('codex'), 'xreview', 'now');
+    expect(now.code, now.error + now.out).toBe(0);
+    expect(now.out).toMatch(/^AR-1: codex on /);
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
+    await vi.waitFor(() => expect(state().running.agents.codex.state).toBe('answered'), { timeout: 40_000, interval: 250 });
+    expect(Object.keys(state().running.agents)).toEqual(['codex']);
+
+    fs.rmSync(path.join(p.folder, 'adv-review.json'));
     review({ agents: ['claude'] });
     const chosen = p.runWith(leads('codex'), 'xreview', 'now');
     expect(chosen.code).not.toBe(0);
@@ -591,15 +600,6 @@ if (args.includes('--output-last-message')) require('fs').writeFileSync(args[arg
       fs.writeFileSync(cursor, text);
       expect(p.runWith({ PATH, RAVENSEAT_HOST: '' }, 'xreview', 'status').out).toContain(`Other starts: plan. Agents: ${agent}.`);
     }
-    fs.rmSync(cursor);
-    review({});
-
-    const now = p.runWith(leads('codex'), 'xreview', 'now');
-    expect(now.code, now.error + now.out).toBe(0);
-    expect(now.out).toMatch(/^AR-1: codex on /);
-    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
-    await vi.waitFor(() => expect(state().running.agents.codex.state).toBe('answered'), { timeout: 40_000, interval: 250 });
-    expect(Object.keys(state().running.agents)).toEqual(['codex']);
   }, 120_000);
 });
 
