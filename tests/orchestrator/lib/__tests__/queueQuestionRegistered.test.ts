@@ -61,6 +61,30 @@ describe('registeredQuestions', () => {
   });
 });
 
+// CLI-QUESTION-READ-1 (reviewer-challenger#3:L1 and L2 on ASK-ONCE-1).
+describe('askedInReport: what the report asks beside the registered questions', () => {
+  const q = (added_at: string) => ({ type: 'question', text: 'Which one?', track: 'A', added_at });
+  const task = { id: 'A', started: '2026-01-01T00:00:00.000Z' };
+  const OLD = { 'Q-OLD': q('2025-12-01T00:00:00.000Z') };
+  const BOTH = { ...OLD, 'Q-NEW': q('2026-01-01T01:00:00.000Z') };
+  const LONG = `- Q-OLD: still open. ${'More about it. '.repeat(120)}`;
+  it.each([
+    ['new free text without a question mark', OLD, 1, '- Q-OLD (still open)\n- Tell me which format to use', 1],
+    ['new free text that names an unknown id', OLD, 1, '- Q-OLD (still open)\n- Q-GONE: the format', 1],
+    ['its question mark is past the cut', OLD, 1, `- Q-OLD (still open)\n- ${'About the format. '.repeat(100)}Which one?`, 1],
+    ['the whole item is past the cut', OLD, 1, `${LONG}\n- Which format?`, 1],
+    ['paragraphs without list marks', OLD, 1, 'Q-OLD: still open.\n\nTell me which format to use.', 1],
+    ["this round's own question without punctuation after its id", BOTH, 2, '- Q-NEW Which format?\n- Q-OLD: An older one?', 0],
+    ['only registered questions, one long', BOTH, 2, `${LONG}\n- Q-NEW: Which format?`, 0],
+    ['an intro, the options of a question and a closing line are no items', OLD, 1, 'Still open:\n- Q-OLD: which format?\n  - CSV\n  - JSON\n\n  CSV is smaller.\n\nThe rest is built.', 0],
+    ['"none" beside it is no item', OLD, 1, '- Q-OLD (still open)\n- None.', 0],
+  ])('%s', async (_name, question, count, list, unfilled) => {
+    const { askedInReport } = await import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+    const asked = L.trackQuestion({ result: { ownerQuestions: count }, reportText: `## Owner questions\n\n${list}\n\n## Next\n- Other?\n` });
+    expect(askedInReport({ question, resolved: [] }, task, asked)).toMatchObject({ unfilled, registered: Object.keys(question).sort() });
+  });
+});
+
 // ---- receive: the NOTE line and the marked card ------------------------------------------------------------------
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');

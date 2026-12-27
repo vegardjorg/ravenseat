@@ -80,15 +80,15 @@ function parseResult(text) {
   };
 }
 
-/** The text under the "Owner questions" heading of a report (up to the next heading), or null. */
-function ownerQuestionSection(text) {
+/** The text under the "Owner questions" heading of a report (up to the next heading), cut at `max` characters, or null. */
+function ownerQuestionSection(text, max = QUESTION_TEXT_MAX) {
   const lines = String(text ?? '').split(/\r?\n/);
   const start = lines.findIndex((l) => /^\s*(#{1,6}\s*|\*\*)?owner questions?\b/i.test(l));
   if (start < 0) return null;
   const rest = lines.slice(start + 1);
   const end = rest.findIndex((l) => /^\s*#{1,6}\s/.test(l));
   const body = (end < 0 ? rest : rest.slice(0, end)).join('\n').trim();
-  return body && !/^[-*\s]*(none|-)?\.?$/i.test(body) ? body.slice(0, QUESTION_TEXT_MAX) : null;
+  return body && !/^[-*\s]*(none|-)?\.?$/i.test(body) ? body.slice(0, max) : null;
 }
 
 /**
@@ -109,14 +109,16 @@ function assumptionSection(text) {
 /**
  * The owner questions a track says it has (`ownerQuestions=<n>` on the RESULT line), for the output and the card in ravenseat
  * decide. null when it says it has none: the number decides, since a report often has the heading with "none" under it.
- * @returns {null | { count: number, text: string|null, note: string }}
+ * `whole` is the section without the cut, only for counting its items (cli/merge/receive.mjs askedInReport).
+ * @returns {null | { count: number, text: string|null, whole: string|null, note: string }}
  */
 function trackQuestion({ result, reportText = null, reply = null }) {
   const count = result?.ownerQuestions ?? 0;
   if (!count) return null;
-  const text = ownerQuestionSection(reportText) ?? ownerQuestionSection(reply);
+  const whole = ownerQuestionSection(reportText, Infinity) ?? ownerQuestionSection(reply, Infinity);
+  const text = whole?.slice(0, QUESTION_TEXT_MAX) ?? null;
   const first = text?.split(/\r?\n/).map((l) => l.replace(/^[\s*\-\d.)]+/, '').trim()).find(Boolean);
-  return { count, text, note: first ?? `${count} owner question(s) in the track's report` };
+  return { count, text, whole, note: first ?? `${count} owner question(s) in the track's report` };
 }
 
 /**
