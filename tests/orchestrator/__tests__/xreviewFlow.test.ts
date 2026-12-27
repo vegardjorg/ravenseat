@@ -563,6 +563,44 @@ fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify
     const how = /codex ran without Codex's read-only sandbox, since .*, and was told to change nothing\./;
     for (const text of [said, fs.readFileSync(state().result.file, 'utf8')]) expect(how.test(text)).toBe(down);
   }, 120_000);
+
+  it('XREVIEW-DEFAULT-1: with Codex leading, no claude on the PATH and no agent chosen, now starts Codex; a chosen agent is never replaced; a leader that cannot be read is claude', async () => {
+    const p = withCommits();
+    const review = (own: object) => fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, ...own } }));
+    const all = putCodex(p.folder, `const args = process.argv.slice(2);
+if (args.includes('--output-last-message')) require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], 'NONE');
+`);
+    const PATH = all.split(path.delimiter).filter((dir) => !['claude', 'claude.exe', 'claude.cmd'].some((f) => fs.existsSync(path.join(dir, f)))).join(path.delimiter);
+    const leads = (host: string) => ({ PATH, RAVENSEAT_HOST: host });
+
+    review({ agents: ['claude'] });
+    const chosen = p.runWith(leads('codex'), 'xreview', 'now');
+    expect(chosen.code).not.toBe(0);
+    expect(chosen.error + chosen.out).toMatch(/Nothing was started: claude reviews only in a queue it leads, and codex leads this one; codex can do it here: \S.* xreview now --agents codex\./);
+
+    review({});
+    // Its own adapter still refuses Antigravity: the leader is asked, and the line names the one that is there.
+    const agy = p.runWith(leads('antigravity'), 'xreview', 'now');
+    expect(agy.code).not.toBe(0);
+    expect(agy.error + agy.out).toMatch(/Nothing was started: antigravity is not tried in a real session yet; codex can do it here: /);
+
+    // The leader as the takeover recorded it, then a record that cannot be read.
+    review({ enabled: false, starts: ['plan'] });
+    const cursor = path.join(p.folder, 'orchestrator.json');
+    for (const [text, agent] of [[JSON.stringify({ host: 'codex' }), 'codex'], ['{ half', 'claude']]) {
+      fs.writeFileSync(cursor, text);
+      expect(p.runWith({ PATH, RAVENSEAT_HOST: '' }, 'xreview', 'status').out).toContain(`Other starts: plan. Agents: ${agent}.`);
+    }
+    fs.rmSync(cursor);
+    review({});
+
+    const now = p.runWith(leads('codex'), 'xreview', 'now');
+    expect(now.code, now.error + now.out).toBe(0);
+    expect(now.out).toMatch(/^AR-1: codex on /);
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
+    await vi.waitFor(() => expect(state().running.agents.codex.state).toBe('answered'), { timeout: 40_000, interval: 250 });
+    expect(Object.keys(state().running.agents)).toEqual(['codex']);
+  }, 120_000);
 });
 
 describe('ADV-VERIFY-1: the findings of an adversarial review are checked by one helper, through the CLI', () => {

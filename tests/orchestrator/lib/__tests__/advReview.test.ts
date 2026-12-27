@@ -980,6 +980,68 @@ describe('acceptance 5: an agent that is not chosen, or Antigravity before it is
   });
 });
 
+describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queue reads the code', () => {
+  const merged = (own: object) => CFG.merge(CFG.STANDARD, { adversarialReview: own });
+  const agents = (own: object, host: string) => AR.settingsOf(merged(own), { host }).agents;
+
+  it('nothing chosen: the leader, also with other keys of the review set; an unknown leader gives claude', () => {
+    for (const host of ['claude', 'codex', 'antigravity']) {
+      expect(agents({ enabled: true }, host)).toEqual([host]);
+      expect(AR.settingsOf(CFG.STANDARD, { host }).agents).toEqual([host]);
+      expect(AR.settingsOf({}, { host }).agents).toEqual([host]);
+    }
+    expect(agents({}, 'gemini')).toEqual(['claude']);
+  });
+
+  it('acceptance 2: a chosen agent is never replaced, also when it is the one the standard names, or a route names it', () => {
+    for (const host of ['codex', 'antigravity']) {
+      expect(agents({ agents: ['claude'] }, host)).toEqual(['claude']);
+      expect(agents({ agents: ['claude', 'codex'] }, host)).toEqual(['claude', 'codex']);
+    }
+    expect(AR.settingsOf(CFG.merge(CFG.STANDARD, { clientRoutes: { adversarial: 'codex' } }), { host: 'claude' }).agents).toEqual(['codex']);
+  });
+
+  /** The registry with this leader, where Antigravity has a review run too: a stand-in, its adapter has none yet. */
+  const standIn = (host: string) => ({
+    currentHost: () => host,
+    runsAsAgent: (name: string) => name === 'claude' && host === 'claude',
+    clientFor: (name: string) => (name === 'claude' ? {} : { reviewReady: () => ({ ok: true, reason: null }), reviewRun: () => ({}), helper: { program: name, script: null } }),
+  });
+  const start = (host: string, own: object, there: string[]) => {
+    const w = world(null);
+    w.push(2);
+    Object.assign(w.deps, { clients: standIn(host), resolve: (bin: string) => (there.includes(bin) ? { command: bin, pre: [] } : null) });
+    return { w, r: AR.start(w.deps, { by: 'command', agents: agents(own, host), from: C(0) }) };
+  };
+
+  it('the leader is started, for Codex and for an Antigravity that has a review run', () => {
+    for (const host of ['codex', 'antigravity']) {
+      const { w, r } = start(host, {}, [host]);
+      expect(r).toMatchObject({ ok: true });
+      expect(w.launched).toEqual([`AR-1 ${host}`]);
+    }
+  });
+
+  it('a choice that cannot run starts nothing, says which client is missing and names one that is there, if any', () => {
+    const said = (host: string, own: object, there: string[]) => {
+      const { w, r } = start(host, own, there);
+      expect(r.ok).toBe(false);
+      expect(w.launched).toEqual([]);
+      return r.reason;
+    };
+    expect(said('codex', { agents: ['claude'] }, ['codex'])).toBe('claude reviews only in a queue it leads, and codex leads this one; codex can do it here: ravenseat xreview now --agents codex');
+    expect(said('claude', { agents: ['codex'] }, [])).toBe('codex is not installed; claude can do it here: ravenseat xreview now --agents claude');
+    expect(said('antigravity', { agents: ['codex'] }, [])).toBe('codex is not installed');
+  });
+
+  it('Settings shows the agents that are really used', () => {
+    const row = REG.rowFor('adversarialReview.agents');
+    const config = merged({ agents: ['codex'] });
+    expect(SV.valueOf(row, { config })).toEqual(['codex']);
+    expect(SV.valueOf(row, { config: merged({}) })).toEqual(SV.standardOf(row, { config }));
+  });
+});
+
 describe('acceptance 6: a running or failed review never stops a merge, a start or a push', () => {
   it('a tick never throws: broken git, a broken state file and a broken scan are at most one display line', () => {
     const w = due();

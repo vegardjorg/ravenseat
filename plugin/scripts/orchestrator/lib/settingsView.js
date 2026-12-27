@@ -135,6 +135,7 @@ function standardOf(row, { config, mode = 'full', queue } = {}) {
   if (row.key === 'checksPanel.marker') return true;
   // No helper is switched on by default (valueOf reads a missing helpers as {}), so a new project shows no change here.
   if (row.key === 'helpers') return {};
+  if (row.key === REVIEW_AGENTS_KEY) return require('./advReview.js').agentsOf({}); // the client that leads the queue
   if (MR.classRoute(row.key)) return null; // no class value: the client's default model, the class's default effort
   return getPath(KK.STANDARD, pathOf(row.key));
 }
@@ -153,6 +154,7 @@ function valueOf(row, { config, queue }) {
   if (row.key.startsWith('proposals.autoAccept.'))
     return PR.rulesFor(config?.proposals?.autoAccept, q)[row.key.slice('proposals.autoAccept.'.length)];
   if (row.key === 'helpers') return isObject(q.helpers) ? q.helpers : {};
+  if (row.key === REVIEW_AGENTS_KEY) return require('./advReview.js').agentsOf(config);
   // B7-SETTINGS-PRUNE-PERMS (audit 1.6): the permission switches are stored per person in queue.json, over the project's
   // file field by field (the same merge as lib/permissionSync.js switchesFor). With the master off no rule is written,
   // so every sub-row is off too.

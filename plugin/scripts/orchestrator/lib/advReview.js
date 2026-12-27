@@ -110,12 +110,27 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** Is this start switched on? Its caller asks this first, and with it off starts nothing and prints nothing. */
 const startOn = (config, kind) => listOf(config?.adversarialReview?.starts).includes(kind);
 
+/** The registry of clients; a test may give its own as d.clients. */
+const clientsOf = (d) => d?.clients ?? require('./clients/index.js');
+
+/**
+ * XREVIEW-DEFAULT-1: the agents of the setting, else the client that leads the queue (`host`): a user may have only that one. A
+ * leader that cannot be read, or is no review agent, gives claude, as before. Nothing chosen is the key left out, so the list is
+ * STANDARD's own object (queueConfig.js merge keeps it); a list from the file is another one, also when it says the same.
+ */
+function agentsOf(config, { host = null } = {}) {
+  const own = config?.adversarialReview?.agents;
+  if (own !== undefined && own !== require('./queueConfig.js').STANDARD.adversarialReview.agents) return listOf(own).map(String);
+  const leader = host ?? clientsOf().currentHost();
+  return [AGENTS.includes(leader) ? leader : AGENTS[0]];
+}
+
 /**
  * The settings, with the default for a value that cannot be used (`badEvery`: that value, which status names). `agents`: who
- * gets the code. A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
+ * gets the code (agentsOf). A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
  * that is wrong names nobody (`problem`), so nothing is sent.
  */
-function settingsOf(config) {
+function settingsOf(config, { host = null } = {}) {
   const c = config?.adversarialReview ?? {};
   const n = c.everyCommits;
   const ok = Number.isInteger(n) && n >= 1 && n <= 500;
@@ -127,7 +142,7 @@ function settingsOf(config) {
     every: ok ? n : 20,
     badEvery: ok || n === undefined ? null : JSON.stringify(n),
     starts: STARTS.filter((k) => startOn(config, k)),
-    agents: route ? [route.client].filter(Boolean) : listOf(c.agents).map(String),
+    agents: route ? [route.client].filter(Boolean) : agentsOf(config, { host }),
     model: (used ? used(route.model) : route?.model) ?? null,
     problem: route?.problem ?? null,
   };
@@ -141,21 +156,20 @@ const who = (name, model) => (model ? `${name}:${model}` : name);
  * May this agent get the code: { ok, reason, session }. An adapter with a review run of its own is asked if it is ready;
  * without one, the agent must be one this orchestrator starts itself (`session`: a start line, no background run).
  */
-function agentCheck(name) {
-  const CL = require('./clients/index.js');
+function agentCheck(name, CL) {
   const adapter = CL.clientFor(name);
-  if (!adapter.reviewReady) return CL.runsAsAgent(name) ? { ok: true, reason: null, session: true } : { ok: false, reason: `${name} has no review run here` };
+  if (!adapter.reviewReady) return CL.runsAsAgent(name) ? { ok: true, reason: null, session: true } : { ok: false, reason: `${name} reviews only in a queue it leads, and ${CL.currentHost()} leads this one` };
   const ready = adapter.reviewReady();
   return ready.ok && !adapter.reviewRun ? { ok: false, reason: `${name} has no review run yet` } : ready;
 }
 
 /** The chosen agents: { agents, session (those of them this session starts), refused: [{ name, reason }] } or { error }. */
-function chooseAgents(names) {
+function chooseAgents(names, clients = clientsOf()) {
   const list = [...new Set(listOf(names))];
   const unknown = list.filter((n) => !AGENTS.includes(n));
   if (unknown.length) return { error: `unknown review agent ${unknown.join(', ')}; choose from ${AGENTS.join(', ')}` };
   if (!list.length || list.length > MAX_AGENTS) return { error: `choose one or two review agents: ${AGENTS.join(', ')}` };
-  const checked = list.map((name) => ({ name, ...agentCheck(name) }));
+  const checked = list.map((name) => ({ name, ...agentCheck(name, clients) }));
   return { agents: checked.filter((c) => c.ok).map((c) => c.name), session: checked.filter((c) => c.session).map((c) => c.name), refused: checked.filter((c) => !c.ok).map(({ name, reason }) => ({ name, reason })) };
 }
 
@@ -860,11 +874,10 @@ function go(d, run, pick, { model = null, text = null } = {}) {
 function start(d, { by, agents: names, model = null, problem = null, from = null, every = 0 }) {
   const tip = tipOf(d);
   if (!tip) return { ok: false, reason: `git cannot read ${d.base}` };
-  const pick = problem ? { error: problem } : chooseAgents(names);
-  const none = pick.error ?? (pick.agents.length ? null : pick.refused.map((r) => r.reason).join('; '));
-  if (none) {
-    if (by === 'auto') update(d.folder, (s) => (s.running ? null : failed(d, s, null, tip, `${none}.`)));
-    return { ok: false, reason: none };
+  const pick = readyAgents(d, { agents: names, problem });
+  if (pick.error) {
+    if (by === 'auto') update(d.folder, (s) => (s.running ? null : failed(d, s, null, tip, `${pick.error}.`)));
+    return { ok: false, reason: pick.error };
   }
   let run = null;
   let why = null;
@@ -926,17 +939,29 @@ function subjectOf(d, { kind, id, from, to, file }, tip) {
   return whole[0] === whole[1] ? { reason: 'there is no commit to review' } : { what: { kind, id, from: whole[0], to: whole[1] } };
 }
 
-/** The agents for a start: chooseAgents, without one whose program is not installed. */
-function readyAgents(d, set) {
-  const pick = set.problem ? { error: set.problem } : chooseAgents(set.agents);
-  if (pick.error) return pick;
-  const gone = pick.agents.filter((n) => {
-    const { program, script } = require('./clients/index.js').clientFor(n).helper ?? {};
-    return !pick.session.includes(n) && program && d.resolve && !d.resolve(program, script);
+/** Is the program of this agent found: true or false, or null when that cannot be asked. */
+function installed(d, name) {
+  const { program, script } = clientsOf(d).clientFor(name).helper ?? {};
+  return program && d.resolve ? Boolean(d.resolve(program, script)) : null;
+}
+
+/** The end of a refusal: another agent that can read the code here, with its command, or '' when there is none. It is only named. */
+function anotherOne(d, names) {
+  const other = AGENTS.filter((n) => !names.includes(n)).find((n) => {
+    const { ok, session } = agentCheck(n, clientsOf(d));
+    return ok && (session || installed(d, n));
   });
+  return other ? `; ${other} can do it here: ${d.cli} xreview now --agents ${other}` : '';
+}
+
+/** The agents for a start: chooseAgents, without one whose program is not installed. With none left, the error names one that is there. */
+function readyAgents(d, set) {
+  const pick = set.problem ? { error: set.problem } : chooseAgents(set.agents, clientsOf(d));
+  if (pick.error) return pick;
+  const gone = pick.agents.filter((n) => !pick.session.includes(n) && installed(d, n) === false);
   const agents = pick.agents.filter((n) => !gone.includes(n));
   const refused = [...pick.refused, ...gone.map((name) => ({ name, reason: `${name} is not installed` }))];
-  return agents.length ? { ...pick, agents, refused } : { error: refused.map((r) => r.reason).join('; ') };
+  return agents.length ? { ...pick, agents, refused } : { error: `${refused.map((r) => r.reason).join('; ')}${anotherOne(d, set.agents)}` };
 }
 
 /** Starts it, or puts it in the queue of waiting starts when a review runs. `queued`: it waits there already. */
@@ -1697,6 +1722,6 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, STARTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, STARTS, REVIEWER, agentsOf, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun, noteOf, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

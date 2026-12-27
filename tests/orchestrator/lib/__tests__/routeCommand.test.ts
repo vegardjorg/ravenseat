@@ -32,6 +32,14 @@ describe('the rows', () => {
     expect(rows().adversarial.standard).toBe('Standard (Claude)');
   });
 
+  it('XREVIEW-DEFAULT-1: with no agent chosen the adversarial review is the leader\'s, and a chosen one is shown as a choice', () => {
+    const row = (own: object, leader: string) => RT.rowsOf({ cfg: QC.merge(QC.STANDARD, own), host: leader }).find((r: any) => r.kind === 'adversarial');
+    for (const [id, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity']]) {
+      expect(row({ adversarialReview: { enabled: true } }, id), id).toMatchObject({ clients: [id], set: null, standard: `Standard (${name})` });
+    }
+    expect(row({ adversarialReview: { agents: ['claude'] } }, 'codex')).toMatchObject({ clients: ['claude'], set: { client: 'claude' }, standard: 'Standard (Codex)' });
+  });
+
   it('the note on what a Codex reviewer can read is there once, in plain words, before Codex is chosen', () => {
     const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
     expect(CL.clientFor('codex').reviewNote).toMatch(/other files on this machine, \.env files and privatePaths/); // what the plain words must cover
