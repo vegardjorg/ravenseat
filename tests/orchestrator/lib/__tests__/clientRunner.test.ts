@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
 const CLAUDE = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/index.js') as any;
 const CODEX = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/index.js') as any;
+const ANTIGRAVITY = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const temps: string[] = [];
@@ -48,7 +49,8 @@ async function run(s: Script, { payload = setup().payload, commits = 1 as number
   let played: Promise<void> = Promise.resolve();
   const transport = (t: any) => ({
     async start({ input }: { input: string }) {
-      expect(input).toContain(payload.prompt_file);
+      // Antigravity reads nothing on stdin: its prompt is an argument.
+      expect([input, ...(t.args ?? [])].join('\n')).toContain(payload.prompt_file);
       if (s.error) throw new Error(s.error);
       if (s.report !== undefined) fs.writeFileSync(payload.report_file, s.report);
       played = new Promise<void>((r) => setImmediate(() => {
@@ -248,12 +250,34 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
     expect(record.detail).not.toContain('launchEnvPass');
   });
 
-  it.each(['not-signed-in', 'quota', 'no-final-message'])('the reason the client gives is the outcome: %s, also with an exit code', async (failure) => {
+  it.each(['not-signed-in', 'quota', 'no-final-message', 'denied-tool'])('the reason the client gives is the outcome: %s, also with an exit code', async (failure) => {
     for (const code of [0, 1]) {
       const { record } = await run({ events: [{ finished: true, success: false, failure }], code, report: `${RESULT}\n` }, { adapter: other([]) });
       expect(record).toMatchObject({ done: false, outcome: failure, detail: CR.OUTCOMES[failure] });
     }
     expect((await run({ events: [{ finished: true, success: false, failure: 'its own words' }] }, { adapter: other([]) })).record.outcome).toBe('client-error');
+  });
+
+  it('SELF-AGY-1: an Antigravity run with a denied tool is not done, also with exit code 0, a commit and a DONE report; a clean one is', async () => {
+    const end = (over: object = {}) => [
+      { event: 'init', conversation_id: 'c-1', init: {} },
+      { event: 'result', result: { conversation_id: 'c-1', status: 'SUCCESS', response: `Done.\n${RESULT}`, ...over } },
+    ];
+    const agy = (s: Script, commits: number) => run({ code: 0, ...s }, { payload: setup({ client: 'antigravity' }).payload, adapter: ANTIGRAVITY, commits });
+    expect((await agy({ events: end() }, 1)).record).toMatchObject({ client: 'antigravity', done: true, outcome: 'done', report_status: 'DONE', session_id: 'c-1' });
+
+    const denied = end({ denied_actions: [{ action: 'command', display_name: 'Bash' }] });
+    for (const [commits, report] of [[0, undefined], [1, `${RESULT}\n`]] as const) {
+      const { record } = await agy({ events: denied, report }, commits);
+      expect(record, `${commits} commits`).toMatchObject({ done: false, outcome: 'denied-tool', exit_code: 0, commits });
+      expect(record.detail).not.toContain('launchEnvPass');
+    }
+  });
+
+  it('SELF-AGY-1: the line that a builder was launched adds what its adapter wants said there', () => {
+    expect(CR.startNote(CODEX)).toBe('builder codex');
+    expect(CR.startNote(ANTIGRAVITY)).toMatch(/^builder antigravity; it is not measured yet whether the Ravenseat hooks also apply in its worktree/);
+    expect(CR.startNote(ANTIGRAVITY).length).toBeLessThanOrEqual(200); // lib/trackLauncher.js cuts the rest
   });
 
   it('a final message with a RESULT line is the report when the client wrote none, and never replaces one it wrote', async () => {
