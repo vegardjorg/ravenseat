@@ -117,6 +117,51 @@ describe('GH-3: issues report after a push', () => {
   });
 });
 
+// ISSUE-LINK-KEEP-1: a pack's parts are cancelled, so their issue links are read through merged_from.
+describe('GH-3: the issues of the parts of a merged pack', () => {
+  const link = (number: number) => ({ issue: { repo: 'acme/tool', number } });
+  const part = (id: string, over: Record<string, unknown> = {}) => ({ ...done(id, ''), merge_commit: undefined, status: 'cancelled', ...over });
+  const targets = (out: string) => [...out.matchAll(/--- \w+ (\S+)/g)].map((m) => m[1]).sort();
+
+  it('previews one comment for each issue with the merge commit of the pack, and lists none after the post', () => {
+    const p = setup({ issues: { onPush: 'comment' } });
+    const sha = p.merge('P-1');
+    p.pushed();
+    // Two parts share #12, one has #13, one has no link; the pack itself has none.
+    p.writeQueue([done('P-1', sha, { title: 'The whole pack', merged_from: ['A-1', 'A-2', 'A-3', 'A-4'] }), part('A-1', link(12)), part('A-2', link(12)), part('A-3', link(13)), part('A-4')]);
+    const r = p.rs(['issues', 'report']);
+    expect(r.code, r.out).toBe(0);
+    expect(targets(r.out)).toEqual(['acme/tool#12', 'acme/tool#13']);
+    expect(r.out.split(sha)).toHaveLength(3);
+    // The comment names the part, never the titles of the other parts.
+    expect(r.out).toContain('Task A-3');
+    expect(r.out).not.toContain('The whole pack');
+    expect(p.writes()).toEqual([]);
+    const post = p.rs(['issues', 'report', '--post']);
+    expect(post.code, post.out).toBe(0);
+    expect(p.writes()).toHaveLength(2);
+    expect(p.rs(['issues', 'report']).out).toMatch(/nothing to report/i);
+  });
+
+  it('an issue the pack has itself is one comment, also when it was reported before this change', () => {
+    const p = setup({ issues: { onPush: 'comment' } });
+    const sha = p.merge('P-1');
+    p.pushed();
+    p.writeQueue([done('P-1', sha, { ...link(12), merged_from: ['A-1', 'A-2'] }), part('A-1', link(12)), part('A-2', link(12))]);
+    expect(targets(p.rs(['issues', 'report']).out)).toEqual(['acme/tool#12']);
+    fs.writeFileSync(path.join(p.folder, 'issue-reports.json'), JSON.stringify({ reported: { [`P-1@${sha}`]: { target: 'acme/tool#12' } } }));
+    expect(p.rs(['issues', 'report']).out).toMatch(/nothing to report/i);
+  });
+
+  it('reads a pack inside a pack', () => {
+    const p = setup({ issues: { onPush: 'comment' } });
+    const sha = p.merge('P-2');
+    p.pushed();
+    p.writeQueue([done('P-2', sha, { merged_from: ['P-1', 'A-3'] }), part('P-1', { merged_from: ['A-1', 'A-2'] }), part('A-1', link(12)), part('A-2'), part('A-3', link(13))]);
+    expect(targets(p.rs(['issues', 'report']).out)).toEqual(['acme/tool#12', 'acme/tool#13']);
+  });
+});
+
 describe('GH-4: one draft pull request per batch', () => {
   // The batch branch is read from the first pr output, never from today's date: a run across midnight UTC would
   // compare two days (TSTL-8A).

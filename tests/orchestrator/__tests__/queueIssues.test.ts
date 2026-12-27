@@ -383,6 +383,70 @@ describe('ravenseat issues import', () => {
   });
 });
 
+// ISSUE-LINK-KEEP-1: the link follows the plan into its one task, and an archived task still counts as imported.
+describe('the issue link through a plan and the archive', () => {
+  const importedPlan = (p: ReturnType<typeof project>) => {
+    p.setGh({ issues: [issue(12)] });
+    expect(p.rs(['issues', 'import', '12']).code).toBe(0);
+    return JSON.parse(p.plansText()).entries.find((x: { issue?: { number: number } }) => x.issue?.number === 12).id as string;
+  };
+  const task = (id: string, over: Record<string, unknown> = {}) => ({ id, title: `Task ${id}`, domain: 'app', class: 'K', mission: `Do ${id}.`, content_min: 120, value: 5, ...over });
+  const add = (p: ReturnType<typeof project>, tasks: Record<string, unknown>[], args: string[]) => {
+    const file = path.join(p.folder, 'add.json');
+    fs.writeFileSync(file, JSON.stringify({ tasks }));
+    return p.rs(['add', '--file', file, ...args]);
+  };
+  const issueOf = (p: ReturnType<typeof project>, id: string) => p.queue().tasks.find((x) => x.id === id)?.issue;
+
+  it('one task added from an imported plan gets the issue link of the plan; a second task later does not', () => {
+    const p = project();
+    const plan = importedPlan(p);
+    const r = add(p, [task('A-1')], ['--plan', plan]);
+    expect(r.code, r.out).toBe(0);
+    expect(issueOf(p, 'A-1')).toEqual({ repo: 'acme/tool', number: 12 });
+    const later = add(p, [task('A-2')], ['--plan', plan]);
+    expect(later.code, later.out).toBe(0);
+    expect(issueOf(p, 'A-2')).toBeUndefined();
+    expect(later.out).toMatch(/acme\/tool#12/);
+  });
+
+  it('several tasks for the plan: no link is copied, and one line names the issue', () => {
+    const p = project();
+    const plan = importedPlan(p);
+    const r = add(p, [task('A-1'), task('A-2')], ['--plan', plan]);
+    expect(r.code, r.out).toBe(0);
+    expect([issueOf(p, 'A-1'), issueOf(p, 'A-2')]).toEqual([undefined, undefined]);
+    expect(r.out.split('\n').filter((l) => l.includes('acme/tool#12'))).toHaveLength(1);
+  });
+
+  it('a link of its own wins over the plan, and --issue none keeps the task without one', () => {
+    const p = project();
+    const plan = importedPlan(p);
+    expect(add(p, [task('A-1', { issue: { repo: 'other/lib', number: 7 } })], ['--plan', plan]).code).toBe(0);
+    expect(issueOf(p, 'A-1')).toEqual({ repo: 'other/lib', number: 7 });
+    const q = project();
+    const none = add(q, [task('A-1')], ['--plan', importedPlan(q), '--issue', 'none']);
+    expect(none.code, none.out).toBe(0);
+    expect(issueOf(q, 'A-1')).toBeUndefined();
+  });
+
+  it('issues list and issues import name the archived task of an issue that was done before', () => {
+    const p = project();
+    p.setGh({ issues: [issue(12)] });
+    const old = { ...task('GH-12'), status: 'done', issue: { repo: 'acme/tool', number: 12 }, archived_at: '2026-01-02T00:00:00.000Z' };
+    fs.writeFileSync(path.join(p.folder, 'queue-archive.json'), JSON.stringify({ version: 1, tasks: [old] }));
+    const file = path.join(p.folder, 'queue.json');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), archived: { 'GH-12': 'done' } }));
+    const list = p.rs(['issues', 'list']);
+    expect(list.code, list.out).toBe(0);
+    expect(list.out).toMatch(/already imported as GH-12 \(archived\)/);
+    const again = p.rs(['issues', 'import', '12', '--as', 'task']);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toMatch(/Skipped #12: already imported as GH-12 \(archived\)/);
+    expect(p.queue().tasks).toEqual([]);
+  });
+});
+
 describe('ravenseat issues import --with-body', () => {
   const bodyFile = (folder: string, n: number) => path.join(folder, 'issues', `acme-tool-${n}.md`);
 

@@ -490,6 +490,8 @@ export function cmdAdd() {
       error.push(...k.error);
       planWarnings = k.warnings;
       newOnes.splice(0, newOnes.length, ...k.tasks);
+      // `--issue none` is a choice: the task stays without a link.
+      if (!k.error.length && !a.includes('--issue')) liteNotes.push(...linkPlanIssues(queue, newOnes));
     }
     // The questions are validated together with the tasks: all or nothing.
     // strict: a new plain question needs the card fields (owner question 7); the branch says which track asked.
@@ -865,6 +867,30 @@ export function cmdAdd() {
       `WARNING: question without text (shown without text in "Waiting on you"): ${added.withoutText.join(', ')}. ` +
         'Add them in "question" in the add file, or: ravenseat question <id> --text "..." --type <type>.',
     );
+}
+
+/**
+ * ISSUE-LINK-KEEP-1: the plan's only task takes over the plan's issue link (`issues import` makes a plan by default), so
+ * `issues report` finds it. With more tasks for the plan, in this add or from before (archive included, cancelled ones
+ * not), nothing is copied, or the issue would get a comment (or be closed) per task. A link of its own always wins.
+ * Changes the tasks in `newOnes`; returns one note per plan whose issue was not copied.
+ */
+function linkPlanIssues(queue, newOnes) {
+  const IL = require('./lib/issueLink.js');
+  const notes = [];
+  for (const id of new Set(newOnes.map((n) => n?.plan).filter(Boolean))) {
+    const issue = IL.issueView(P.findEntry(readPlans(), id)?.issue);
+    const mine = newOnes.filter((n) => n?.plan === id);
+    const without = mine.filter((n) => n.issue == null);
+    if (!issue || !without.length) continue;
+    const before = require('./lib/queueArchive.js').withArchive(queue, FOLDER).tasks.filter((t) => t?.plan === id && t.status !== 'cancelled');
+    if (mine.length + before.length === 1) mine[0].issue = { repo: issue.repo, number: issue.number };
+    else
+      notes.push(
+        `plan ${id} has the issue ${issue.repo}#${issue.number} and more than one task, so ${without.map((n) => n.id).join(', ')} got no link to it; set it on the task that closes it: ${CLI} edit <id> --issue ${issue.repo}#${issue.number}`,
+      );
+  }
+  return notes;
 }
 
 /**

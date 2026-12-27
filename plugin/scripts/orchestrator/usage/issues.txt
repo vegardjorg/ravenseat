@@ -9,4 +9,5 @@ node scripts/orchestrator/queue.mjs issues import <n> [...] [--as task|plan] [--
 node scripts/orchestrator/queue.mjs issues report [--post] [--json]
      (after a push, with issues.onPush comment or close (off by default): the fixed comment for each done task with
       an issue link whose merge commit is on <remote>/<baseBranch>; without --post a preview only. --post posts
-      exactly that preview after your yes (the approval dialog), once per task. cli/ghWrite.mjs)
+      exactly that preview after your yes (the approval dialog), once per issue of
+      a merged task, a pack's parts included. cli/ghWrite.mjs)
