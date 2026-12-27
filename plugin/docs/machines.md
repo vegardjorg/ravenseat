@@ -4,7 +4,7 @@ The plugin `machines` runs a task on another Mac or Linux machine you own, over 
 branch. Your queue, your board and the merge stay on this computer. Nothing is installed there except one small script in a folder of
 its own.
 
-**Not tried on a real machine yet.** The code is tested with stand-ins. See [What is not tried](#what-is-not-tried).
+**Not tried on a real machine yet.** It is tried against a Linux container with a real SSH server and a stand-in client. See [What is not tried](#what-is-not-tried).
 
 ## Before you start
 
@@ -123,6 +123,8 @@ Remove your machines before you remove the plugin itself: their settings are in 
 ## What is not tried
 
 - a real Mac or Linux machine, with any of the three clients
+- macOS at all: its tests run only in a weekly job, and until that job is green a Mac is not a proven worker
+- whether a real client leaves something running after `stop`. A process it starts in a session of its own is not ended
 - whether a client that is signed in at the screen of a Mac is signed in over SSH too
 - the `enable-linger` advice. It is from general knowledge of systemd
 - Windows as the other machine is not supported

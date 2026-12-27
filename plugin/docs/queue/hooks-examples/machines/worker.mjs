@@ -19,7 +19,7 @@
 //   uninstall         removes our folder for this main; refused while a run is going
 //
 // The folder: repos/<project>.git and runs/<run>/ with tree/, mission.md, report.md, events.jsonl, stderr.log,
-// state.json, and for this file only start.json (what to undo, the author) and procs.json (which processes are ours).
+// state.json, and for this file only start.json (what to undo, the author, the branches before it) and procs.json (which processes are ours).
 //
 // Who lives how long: `start` starts a supervisor in its own session, and the supervisor starts the client in another. So
 // neither ends with the SSH connection, and the client's group can be ended without ending the supervisor.
@@ -218,9 +218,33 @@ function lookAt(dir) {
   return now ? { kind: 'run', state: now } : { kind: alive ? 'starting' : 'half' };
 }
 
+/** All branches of a repo, each as `<commit> <ref>`. */
+const refsOf = (ctx, cwd, author) => mustGit(ctx, cwd, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], author).split('\n').filter(Boolean);
+
+/**
+ * Names the commits of this run that its branch does not have, since `clean` would delete them unsaid: where a HEAD without
+ * a branch is, and on a branch that is new or has moved since the start. Null when there are none. The repo is shared, so a
+ * new branch made by another run at the same time is named too: rather once too often than not at all.
+ */
+function strayWork(ctx, dir, tree, { branch, refs = [], author }) {
+  const others = fs
+    .readdirSync(path.dirname(dir))
+    .filter((run) => run !== path.basename(dir))
+    .map((run) => `refs/heads/${readJson(path.join(dir, '..', run, 'start.json'))?.branch}`);
+  const places = refsOf(ctx, tree, author)
+    .filter((line) => !refs.includes(line))
+    .map((line) => line.split(' '))
+    .filter(([, ref]) => ref !== `refs/heads/${branch}` && !others.includes(ref))
+    .map(([sha, ref]) => [sha, ref.slice('refs/heads/'.length)]);
+  if (!ctx.git(tree, ['symbolic-ref', '--quiet', 'HEAD']).out) places.push(['HEAD', 'no branch']);
+  const found = places.map(([sha, name]) => [name, mustGit(ctx, tree, ['rev-list', '--count', sha, '--not', `refs/heads/${branch}`], author)]).filter(([, count]) => count !== '0');
+  return found.length ? `commits that are not on the task's branch: ${found.map(([name, count]) => `${name} (${count})`).join(', ')}` : null;
+}
+
 /** Writes the end of a run. Work that is not committed is saved as one commit, except after a clean run. */
 function finish(ctx, dir, { exit_code = null, signal = null, reason }) {
-  const { author, branch } = readJson(path.join(dir, 'start.json'));
+  const info = readJson(path.join(dir, 'start.json'));
+  const { author, branch } = info;
   const state = readJson(path.join(dir, 'state.json'));
   const tree = path.join(dir, 'tree');
   const git = (...args) => mustGit(ctx, tree, args, author);
@@ -246,6 +270,7 @@ function finish(ctx, dir, { exit_code = null, signal = null, reason }) {
   }
   try {
     tip = tipOf(ctx, tree, branch);
+    if (tip) problem ??= strayWork(ctx, dir, tree, info) ?? undefined;
   } catch (e) {
     problem ??= e.message;
   }
@@ -415,7 +440,7 @@ export async function start(ctx, run, input) {
   const fresh = path.join(ctx.root, 'runs', `.new-${run}-${process.pid}`);
   try {
     fs.mkdirSync(fresh, { recursive: true });
-    ctx.write(path.join(fresh, 'start.json'), JSON.stringify({ project, branch, base, before, author, starter: who(process.pid) }));
+    ctx.write(path.join(fresh, 'start.json'), JSON.stringify({ project, branch, base, before, refs: refsOf(ctx, repo, author), author, starter: who(process.pid) }));
     fs.renameSync(fresh, dir);
   } catch (e) {
     remove(fresh);
