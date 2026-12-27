@@ -1,12 +1,14 @@
 // =============================================================
-// approval/hostOwner.js: an owner call from a Codex or Antigravity session is refused, in one place (HOST-OWNER-1).
+// approval/hostOwner.js: an owner call from a Codex or Antigravity session needs the owner's yes, in one place (HOST-OWNER-1).
 //
-// Why: a command takes --by owner as typed. Claude Code's hooks compare such a call with the owner's chat; no other client
-// has that check, so an agent there could write the owner's yes itself. The owner answers on the board or in a terminal.
+// Why: a command takes --by owner as typed, so an agent could write the owner's yes itself. Claude Code's hooks compare such a
+// call with the owner's chat. For Codex this file does the same with the session file (SELF-ACCESS-1, saidInCodex). Antigravity's
+// is not known to show who wrote a line, so there the owner answers on the board or in a terminal.
 //
 //   ownerCallOf(call)       what in the call is the owner's to say, as words for the refusal, or null (calls.js knows the forms)
 //   whyRefused(list, o)     why the programs above the command do not let it through, or null
-//   check(call, o)          both: the refusal text or null. The process list is read only for an owner call
+//   saidYes(line, o)        did the owner say yes to this line in the chat? The Codex hook asks it too, and uses the yes up there
+//   check(call, o)          all three: the refusal text or null. The process list is read only for an owner call
 //   startRefusal(o)         the same for the board's own start
 //
 // The rule: another client anywhere above the command refuses it. While another client is the recorded host, only the owner's
@@ -21,6 +23,9 @@
 // QUEUE_FOLDER set to another folder the recorded host reads as Claude Code, so an unclear chain passes. An agent that can
 // read the board key (board.key in the data folder) can post to the running board as a click. The limits of hostProcess.js
 // apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
+// The yes in a Codex chat has the limits of clients/codex/session.js. That it is used once is kept by the hook, so with Codex's
+// hooks off it opens the same step again until it is 30 minutes old. A --reading is the session's word for what the owner meant,
+// as in Claude Code.
 //
 // After "orchestrator stop" no host is recorded. An unclear chain is then refused while the marker in the git folder says that
 // another client was the last host (clients/index.js otherHostMarker, with its limit); without it nothing changes.
@@ -29,7 +34,8 @@
 // refuse a written-out one as well (policyAntigravity.js changesSetup), since a sandbox can hide the programs above the command.
 //
 // Every owner call reads the process list itself, also the child a `decide` or `apply` starts: an answer handed over by the
-// parent (a variable, a file, a pipe) is one any caller could write.
+// parent (a variable, a file, a pipe) is one any caller could write. The child's own words are not in the chat, so it passes when
+// the program right above it is that owner call of this install (stepOf), which was let through before it started anything.
 //
 // Routine work, so it passes: a plain `add --approved`, `resume --answer`, `secrets unignore`, every other `private add` and
 // `checks turn-on`. JSON that names the owner as the one who did it makes any command an owner call.
@@ -45,7 +51,7 @@
 
 const path = require('node:path');
 const HP = require('../hostProcess.js');
-const { overrideOf, pluginPowerOf } = require('./calls.js');
+const { callAt, overrideOf, pluginPowerOf } = require('./calls.js');
 
 /** The process start time and the note's time may differ by this much and still be the same board. */
 const NOTE_SLACK_MS = 5_000;
@@ -214,13 +220,94 @@ function whyNow({ folder, cwd, list = HP.readProcesses, host = null, last = null
   return whyRefused(list(), { host: host ?? CL.currentHost({ folder }), claim: CL.clientIds()[0], last: last ?? lastNow, board: board ?? (() => boardNow(dir())), pid });
 }
 
+/**
+ * Did the owner say yes to this line in the chat `transcript`? Claude Code's own check (approval/findings.js overrideFinding),
+ * but a call it lets run with a note, since no owner line names it, has no yes here: a check that looks up a yes (ownerSpend)
+ * has found a line that names the call. Another plugin's power has no such step, so there the yes is what ends the question.
+ * @param {string} command one shell line
+ * @param {{ transcript: string, folder: string, config?: object, use?: boolean, tool?: string }} o use: uses the yes up, as the
+ *   hook does before the call runs; the command itself only looks. tool: 'Bash' or 'PowerShell', whose quotes the line has;
+ *   left out by the Codex hook, which does not know the shell, so an owner flag that either of them sees counts
+ */
+function saidYes(command, { transcript, folder, config = {}, use = false, tool }) {
+  const AA = require('../approvalAsk.js');
+  const chat = AA.ownerAnswerOptions(transcript, () => folder);
+  let named = false;
+  const spend = (real) => (...args) => {
+    named = true;
+    return use ? real(...args) : true;
+  };
+  const ownerSpend = Object.assign(spend(chat.ownerSpend), { all: spend(chat.ownerSpend.all) });
+  const rules = {
+    ask: false,
+    queueWork: true,
+    ownerLineMode: 'strict',
+    ownerAssent: config.approvals?.assent ?? 'loose',
+    protectedGrantDialog: config.approvals?.protectedGrantDialog,
+    protectedPaths: Array.isArray(config.protectedPaths) ? config.protectedPaths : [],
+    pluginMay: (name) => require('../pluginFetch.js').powersNow(config, name, config.root),
+  };
+  const found = AA.overrideFinding(command, { ...rules, tool, ...chat, ownerSpend, ...(use ? {} : { ownerRecord: () => false, onChatApply: null }) });
+  AA.takeOwnerLineNotes(); // they are Claude Code's words about a call that ran with no yes
+  if (found && found.decision !== 'allow') return false;
+  return named || AA.overrideFinding(command, { ...rules, tool })?.rule === 'plugin-power' || yesToAll(chat.ownerLine(), command);
+}
+
+/**
+ * Is the owner's line a fresh plain yes to a question that has every word of this one queue call but the owner's own flags? For a
+ * step with no task id ("May I run away on?"), which Claude Code lets run with only a note.
+ */
+function yesToAll(line, command) {
+  const { commands } = require('../shellCommands.js').commandList(command);
+  const call = commands.length === 1 ? callAt(commands[0].t, commands[0].i0) : null;
+  const { ASSENT_KEEP_MS, yesCovers } = require('./assent.js');
+  if (!call || !line || !(Date.now() - line.at <= ASSENT_KEEP_MS)) return false;
+  const args = call.args.filter((x, i) => !/^--(?:by|set-by|i-understand)(?:=|$)/.test(x) && !/^--(?:by|set-by)$/.test(call.args[i - 1] ?? ''));
+  return yesCovers(line, { ...call, args }, { trusted: true });
+}
+
+/** Is the program right above this command a `decide` or a `merge` of this install, which was let through itself and runs this step? */
+function stepOf(call, list, pid = process.ppid) {
+  const [parent] = Array.isArray(list) ? HP.chainAbove(list, pid) : [];
+  const line = String(parent?.cmd ?? '').replace(/"/g, '');
+  for (const script of ['queue.mjs', 'ravenseat.mjs'].map((name) => path.join(__dirname, '..', '..', name))) {
+    const at = line.toLowerCase().indexOf(`${script.toLowerCase()} `);
+    if (at < 0 || !/(?:^|[\\/])(?:node|bun)(?:\.exe)?$/i.test(line.slice(0, at).trim())) continue;
+    const [name, ...args] = line.slice(at + script.length).trim().split(/\s+/);
+    return (call.name === 'merge-track' ? name === 'merge' : name === 'decide') && ownerCallOf({ name, args }) !== null;
+  }
+  return false;
+}
+
+/**
+ * Did the owner say yes to this call in the Codex chat that runs it (../clients/codex/session.js)? The call must stand in that
+ * session after the owner's line, so naming another session opens nothing. Never for setup: what guards a session is not
+ * changed from inside it. argv: the command's own words, with --owner-said.
+ */
+function saidInCodex(call, { folder, argv = process.argv.slice(2), env, home }) {
+  if (call.name === 'setup') return false;
+  try {
+    const CS = require('../clients/codex/session.js');
+    const transcript = CS.ownFile({ env, home });
+    const answer = transcript && require('./transcript.js').ownerAnswerOfTranscript(transcript);
+    if (!answer || !CS.ranHere(transcript, argv, answer.at)) return false;
+    const line = ['ravenseat', ...argv].map((w) => (/^[\w./:=@,+-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
+    return saidYes(line, { transcript, folder: folder ?? require('../queueConfig.js').dataFolder(), config: call.config, tool: 'Bash' });
+  } catch {
+    return false; // error-ignored: no yes known, so the refusal stands
+  }
+}
+
 const OWN_TERMINAL = 'your own terminal (one the check knows, such as Windows Terminal, the macOS Terminal or the one in VS Code)';
 
 /** The refusal of one call, or null when it is no owner call or may go through. */
 function check(call, o = {}) {
   const what = ownerCallOf(call);
-  const why = what && whyNow(o);
-  return why ? `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}. Nothing was changed.` : null;
+  if (!what) return null;
+  let list = null;
+  const why = whyNow({ ...o, list: () => (list = (o.list ?? HP.readProcesses)()) });
+  if (!why || stepOf(call, list, o.pid) || saidInCodex(call, o)) return null;
+  return `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}. In a Codex chat of the desktop app or the terminal the owner's own yes to this very step opens it too: ask, wait for the answer, then run it again. Nothing was changed.`;
 }
 
 /**
@@ -244,4 +331,4 @@ function startRefusal(o = {}) {
   return why ? `The board was not started: ${why}, and a click on the board counts as the owner's. The owner starts it in ${OWN_TERMINAL}.` : null;
 }
 
-module.exports = { SETUP_FLAGS, setupChanges, ownerCallOf, whyRefused, check, checkSetup, startRefusal, boardNow };
+module.exports = { SETUP_FLAGS, setupChanges, ownerCallOf, whyRefused, saidYes, check, checkSetup, startRefusal, boardNow };

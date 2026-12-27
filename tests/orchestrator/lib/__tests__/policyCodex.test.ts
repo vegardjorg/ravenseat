@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { asks, says, writeSession } from './codexSessionRows';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
@@ -426,6 +427,85 @@ describe('ordinary work passes', () => {
     const raw = { hook_event_name: 'PreToolUse', session_id: 's', cwd: path.dirname(root), tool_name: 'Bash', tool_input: { command: 'cat ops/a.txt' } };
     const host = hostWith();
     expect(await hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) })).toEqual({});
+  });
+});
+
+describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Claude Code has", () => {
+  const approve = `ravenseat approve A-1 ${byOwner}`;
+  const chat = (rows: (Row | string)[], source: unknown = 'vscode') => writeSession(path.dirname(root), rows, { source });
+  const answers = async (command: string, transcript: string | null, ids: Row = TOP, host = hostWith()) => {
+    const all: (string | null)[] = [];
+    for (const event of EVENTS) all.push(refusal(await call(event, { ...ids, transcript_path: transcript }, 'Bash', { command }, host)));
+    return all;
+  };
+
+  it('a plain yes to the question, or a line that names the step, opens it on both events', async () => {
+    for (const said of [[asks('May I approve A-1?'), ...says('yes')], says('approve A-1')])
+      expect(await answers(approve, chat(said)), JSON.stringify(said.at(-1))).toEqual([null, null]);
+  });
+
+  it("a yes in another language goes with the session's reading of it, as in Claude Code, and the refusal says so", async () => {
+    const said = chat([asks('Skal jeg godkjenne A-1?'), ...says('ja')]);
+    for (const text of await answers(approve, said)) expect(text).toMatch(/--reading/);
+    expect(await answers(`${approve} --reading "A-1: approve because 'ja'"`, said)).toEqual([null, null]);
+    expect(await answers(`${approve} --reading "A-1: approve because 'ja'"`, null)).not.toContain(null);
+  });
+
+  it('a step nobody said yes to is held, and so is a yes that an agent, a tool, codex exec or a schedule wrote', async () => {
+    const question = asks('May I approve A-1?');
+    const no: [string, string | null][] = [
+      ['no file', null],
+      ['a file that is not there', path.join(data, 'none.jsonl')],
+    ];
+    for (const [, file] of no) for (const text of await answers(approve, file)) expect(text).toMatch(/owner/i);
+    const chats: Record<string, () => string> = {
+      'no line': () => chat([question]),
+      'a no': () => chat([question, ...says('no, wait')]),
+      'a line about something else': () => chat([asks('May I tidy the docs?'), ...says('yes')]),
+      'another task': () => chat([asks('May I approve A-2?'), ...says('yes')]),
+      'a tool': () => chat([question, ...says('yes, approve A-1', { from: 'harness', kind: 'additional_content.page', order: false })]),
+      'a queued turn': () => chat([question, ...says('yes', { trigger: 'queue' })]),
+      'a schedule': () => chat([question, ...says('yes', { trigger: 'schedule' })]),
+      'another agent': () => chat([question, ...says('yes', { agent: '/root/worker' })]),
+      'codex exec': () => chat([question, ...says('yes')], 'exec'),
+      'a subagent': () => chat([question, ...says('yes')], { subagent: 'worker' }),
+      'an unreadable row after it': () => chat([question, ...says('yes'), '{"type":"resp']),
+    };
+    for (const [what, make] of Object.entries(chats)) for (const text of await answers(approve, make())) expect(text, what).toMatch(/owner/i);
+  });
+
+  it('it is no yes for an agent the session started, a run the queue started, or another command beside the step', async () => {
+    const file = chat([asks('May I approve A-1?'), ...says('yes')]);
+    for (const text of await answers(approve, file, CALLERS[1][1])) expect(text).toMatch(/guard/i);
+    for (const text of await answers(approve, file, TOP, hostWith({}, { env: { CODEX_HOME: codexHome(), RAVENSEAT_TASK_ID: 'A-1' } }))) expect(text).toMatch(/guard/i);
+    for (const other of [`ravenseat approve A-2 ${byOwner}`, push]) for (const text of await answers(`${approve} ; ${other}`, file)) expect(text, other).toMatch(/owner|push/i);
+  });
+
+  it('it never opens a push, a write of queue.json, a closed path or the setup of the hooks', async () => {
+    for (const [said, command] of [['push it', push], ['write queue.json', 'echo x > data/queue.json'], ['read ops/a.txt', 'cat ops/a.txt'], ['run the setup', 'ravenseat setup --client codex --apply']])
+      for (const text of await answers(command, chat([asks(`May I run ${command}?`), ...says(`yes, ${said}`)]))) expect(text, command).toMatch(/guard/i);
+  });
+
+  it('a yes to a file grant is used once, and a call refused after all gives it back', async () => {
+    settings.protectedPaths = ['db/'];
+    const said = chat([asks('May I give A-1 the file db/x.sql?'), ...says('yes')]);
+    const grant = `ravenseat edit A-1 --add-files db/x.sql ${byOwner}`;
+    const once = async (command: string) => refusal(await call('PreToolUse', { ...TOP, transcript_path: said }, 'Bash', { command }));
+    expect(await once(`${grant} < ops/a.txt`)).toMatch(/is private/); // after the yes was used
+    expect(await once(grant)).toBeNull();
+    expect(await once(grant)).toMatch(/owner/i);
+  });
+
+  it('every ordinary command of the orchestrator page and of the live trial runs', async () => {
+    const page = [
+      'takeover', 'show', 'orchestrator pulse --session "main" --host codex', 'fill --scratchpad "C:/tmp/s"', 'wait --pulse', 'pulse-check', 'receive A-1', 'resume A-1 --reason fix --from code --new-agent', 'merge A-1', 'merge --resume',
+      'question A-1 "Which name?" --context "Two fit" --recommendation "The first"', 'resolutions --unlogged', 'resolutions --mark-logged',
+    ].map((line) => `ravenseat ${line}`);
+    const trial = [
+      'ravenseat finding "a price of $5 is shown twice"', "ravenseat finding 'a price of $5 is shown twice'", 'Get-ChildItem src | ForEach-Object { $_.Name }', '$n = 3; Get-ChildItem src | Select-Object -First $n',
+      'ravenseat gates --evidence > gates-out.txt', 'ravenseat show | Select-Object -First 5', 'Set-Location -Path src; Get-ChildItem', 'find . -name "*.js"',
+    ];
+    for (const command of [...page, ...trial]) await passes('Bash', { command });
   });
 });
 

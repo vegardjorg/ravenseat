@@ -122,7 +122,7 @@ function deny(event, reason) {
 /** A hook cannot put the question to the owner: stop the action, and say where the owner takes it. */
 function ask(event, reason) {
   if (!['PreToolUse', 'PermissionRequest'].includes(event)) throw new Error(`An approval request is not supported for ${event}`);
-  return deny(event, `Owner decision required: ${nonempty(reason, 'reason')} The owner runs the command from their own terminal, or decides it on the board.`);
+  return deny(event, `Owner decision required: ${nonempty(reason, 'reason')} Ask the owner in this chat and wait for the yes, or the owner runs the command from their own terminal or decides it on the board.`);
 }
 
 /** Add text to the model's context. */

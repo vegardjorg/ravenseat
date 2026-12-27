@@ -35,9 +35,8 @@
 //
 // An ask is a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is not tried in
 // a real run. With `ownerChat` (the Codex host, ../codex/policyCodex.js) the owner's yes in the session's chat opens the step
-// by Claude Code's own check (approval/transcript.js): only the held step is judged again with the chat, one yes counts once
-// for the call however many readings it gets, a call that is refused after all gives it back, and the CLI is told
-// (approval/hostOwner.js notePass). The shipped Antigravity host has it off: its transcript is not known to show who wrote a line.
+// by Claude Code's own check (approval/hostOwner.js saidYes, which the CLI asks again itself), and a call that is refused after
+// all gives the yes back. The shipped Antigravity host has it off: its transcript is not known to show who wrote a line.
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // Accepted limits, for every session here: a push or a write that is built from variables, or in a line that hands its command
 // to another program or a script file, can pass, as it does in Claude Code.
@@ -89,7 +88,7 @@ const CONFIG_UNREAD = Object.freeze({
 /** Added to a held ask: the way on it names for Claude Code (--owner-said after a yes in chat) does not open the step here. */
 const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
 /** The same where the chat is read (ownerChat). */
-const OWNER_CHAT = "The owner's own yes in this chat opens it: ask, wait for the answer, then run the call again. When it is still held after a yes, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
+const OWNER_CHAT = "The owner's own yes in this chat opens it, for one step alone on its line: ask with the step's id and command word, wait for the answer, then run the call again. For a yes in another language or in other words, add --reading \"<ID>: <choice> because '<the owner's words>'\". When it is still held after that, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
 /** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
 const KEY_DENY = Object.freeze({ kind: 'deny', reason: `push-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
 
@@ -491,12 +490,11 @@ function roleOf(agentType) {
 
 /**
  * The hook call in the guards' names (lib/clients/claude/hookInput.js read). A queue agent has an agent id and type; the
- * user's own session has neither, which is how the guards know the main session. transcript: the session's chat, only where
- * the owner's word in it counts (ownerLine).
+ * user's own session has neither, which is how the guards know the main session.
  */
-function payloadOf(input, context, tool, cwd = input.cwd, transcript = null) {
+function payloadOf(input, context, tool, cwd = input.cwd) {
   const agent = context.agentType ? { id: input.conversationId, type: context.agentType } : { id: null, type: null };
-  return { ...input, cwd, permissionMode: null, transcript, agent: { ...agent, transcript: null }, tool };
+  return { ...input, cwd, permissionMode: null, transcript: null, agent: { ...agent, transcript: null }, tool };
 }
 
 /**
@@ -556,8 +554,7 @@ function createHost({
 
   /**
    * One reading of the orchestrator's shell line: the main session's rules, then what holds for every session here (see the
-   * header). opened: the lines (withoutEscapes) the owner's yes has opened in this call, so another reading of the same line
-   * does not use it again.
+   * header). opened: per line (withoutEscapes), did the owner say yes to it? Asked once a call, since asking uses the yes up.
    */
   const ownerLine = (decideShell, input, command, cwd, { logSecretRead, opened }) => {
     if (changesSetup(command)) return SETUP_DENY;
@@ -565,8 +562,8 @@ function createHost({
     const tool = { name: 'Bash', input: { command } };
     const cfg = shellContext.k ?? reads.config();
     const k = asking(cfg);
-    const ask = (settings, agentType, guardedTypes, transcript = null) =>
-      decideShell(payloadOf(input, { agentType }, tool, cwd, transcript), { ...shellContext, k: settings, guardedTypes: () => new Set(guardedTypes), logSecretRead });
+    const ask = (settings, agentType, guardedTypes) =>
+      decideShell(payloadOf(input, { agentType }, tool, cwd), { ...shellContext, k: settings, guardedTypes: () => new Set(guardedTypes), logSecretRead });
     const asUser = { ...k, agentGuard: { enabled: false, except: [] } };
     // A broken config: the guard's answer to a deploy or a migration, after which it reads no other rule. So the rules
     // are asked again with the defaults (asUser has no configError).
@@ -579,15 +576,16 @@ function createHost({
       if (r?.rule === 'unread-push' && answerOf(ask(settings, null, []), 'push').kind === 'pass') continue;
       if (main.kind === 'pass') continue;
       if (!ownerChat || !input.transcript || main.kind !== 'force_ask') return main;
-      // A held step: judged once more with the chat, where the owner's yes to it is used up.
-      if (opened.has(withoutEscapes(command))) continue;
-      const said = answerOf(ask(settings, AS_USER, [], input.transcript), 'push');
-      if (said.kind !== 'pass') return said;
-      opened.add(withoutEscapes(command));
+      // A held step alone on its line: the owner's yes to it opens it. Beside another command, that one could be what is held.
+      if (!SC.commandList(command).readings.every((commands) => commands.length === 1)) return main;
+      const line = withoutEscapes(command);
+      const said = { transcript: input.transcript, folder: reads.dataFolder(), config: cfg, use: input.useYes };
+      if (!opened.has(line)) opened.set(line, require('../../approval/hostOwner.js').saidYes(line, said));
+      if (!opened.get(line)) return main;
     }
     if (stateWrite(command)) return STATE_DENY;
     // queueRules off: its gate runs are its own, and stateWrite has judged the state files.
-    const r = ask({ ...k, agentGuard: { enabled: true, except: [], queueRules: false } }, AS_AGENT, [AS_AGENT], ownerChat ? input.transcript : null);
+    const r = ask({ ...k, agentGuard: { enabled: true, except: [], queueRules: false } }, AS_AGENT, [AS_AGENT]);
     return FILE_RULES.has(r?.rule) ? answerOf(r, 'push') : PASS;
   };
 
@@ -694,9 +692,7 @@ function createHost({
       let noted = null; // guards.secretReads "log" in the orchestrator's line: one row, when the line goes on
       const own = context.agentType ? [command] : heavyLines(command);
       const lines = new Set(own.flatMap((line) => [line, withoutEscapes(line)]));
-      // approved: the owner's yes already opened this very call at an earlier event of it (../codex/policyCodex.js shell).
-      const opened = new Set(context.approved ? [withoutEscapes(command)] : []);
-      const asOwner = { opened, logSecretRead: (_p, _k, rule) => (noted = rule) };
+      const asOwner = { opened: new Map(), logSecretRead: (_p, _k, rule) => (noted = rule) };
       for (const cwd of new Set(shellDirs(input, readings))) {
         let answer = PASS;
         for (const line of lines) {
@@ -709,7 +705,6 @@ function createHost({
         if (elapsed() >= BUDGET_MS) break; // decide() makes it a deny
       }
       if (noted && worst.kind === 'pass') record({ guard: 'secrets', rule: noted, decision: 'log', input: payloadOf(input, context, input.tool) });
-      if (opened.size && worst.kind === 'pass') require('../../approval/hostOwner.js').notePass(reads.dataFolder(), command, reads.config());
       return worst;
     },
 
