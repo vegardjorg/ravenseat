@@ -211,6 +211,18 @@ describe("a fix round question about a design finding is shown after the track's
     for (const question of others) expect(hidden(question), JSON.stringify(question)).toBe(false);
   });
 
+  // reviewer-security#3:L1: with the task's id on it, a fix round question waited for itself and nobody saw it.
+  it("a round question of the task that carries the track's id hides neither itself nor another one", () => {
+    const { queue } = asked({});
+    queue.question[CAP].track = 'T-1';
+    expect(Q.questionHidden(queue, CAP)).toBe(false);
+    queue.question['T-1.plateau1'] = { type: 'question', text: 'Stuck?', source: 'fix-round plateau (T-1)', track: 'T-1' };
+    queue.question['T-1.fixcap3'] = { ...queue.question[CAP] };
+    expect(Q.trackAsksFirst(queue, CAP)).toEqual([]);
+    queue.question['Q-OWN'] = OWN;
+    expect(Q.trackAsksFirst(queue, CAP)).toEqual(['Q-OWN']);
+  });
+
   it('another question is never hidden: the hard limit for code findings, a plateau, a list that cannot be read', () => {
     const cfg = { maxFixRounds: 0, errorRoute: { mode: 'ask' } };
     expect(Q.questionHidden(asked({ 'Q-OWN': OWN }, { cls: 'correctness', cfg }).queue, CAP)).toBe(false);
