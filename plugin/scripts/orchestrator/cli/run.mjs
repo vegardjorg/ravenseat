@@ -18,7 +18,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
 import {
-  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, commitsText, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR,
+  a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, commitsText, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, gitRead, HERE, L, MAIN_TREE, MIGR,
   missionFile, parallelWarning, positional, pulseCursor, read, readCursor, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
   WIDTH, writeExternalWarning,
 } from './context.mjs';
@@ -858,6 +858,7 @@ export async function cmdFill() {
   const selected = edit((queue) => {
     // Done focus stages are taken out before the selection (does not change the order: a done stage has no tasks).
     autoCleanFocus(queue, 'fill');
+    require('./lib/ownArea.js').closeOver(queue); // areas whose time is over hold nothing already: off the list too
     reclaimed = L.reclaimReady(queue);
     for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
@@ -1452,10 +1453,30 @@ export function handRunDoneLine(o, { attempt = null, report = null, cli = 'raven
   return `When the report is saved, say so in Claude Code (it runs ${cli} deliver ${o.id}; ${release}).`;
 }
 
+/** `ravenseat pick --area "<glob>" [--until <time>] [--by "<who>"]`: files a developer keeps for their own work (lib/ownArea.js). */
+function pickArea() {
+  if (a[1] !== '--area') die('pick takes a task id or --area "<paths>", not both.');
+  const OA = require('./lib/ownArea.js');
+  // Read before the lock, as every git call. Null (git could not list them): the answer does not say what the area matches.
+  const listed = gitRead(['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+  const r = edit((queue) => {
+    const s = OA.reserve(queue, {
+      paths: values('--area'),
+      until: a.includes('--until') ? (val('--until') ?? '') : undefined,
+      by: val('--by'),
+      files: listed == null ? null : String(listed).split('\0').filter(Boolean),
+    });
+    if (s.error) die(s.error);
+    return s;
+  });
+  for (const l of OA.answerLines(r, { cli: CLI })) console.log(l);
+}
+
 /** `ravenseat pick` (the usage is at the top of queue.mjs). */
 export function cmdPick() {
   const id = a[1];
-  if (!id || id.startsWith('--')) die('pick <id> --by "<who>" [--force]');
+  if (a.includes('--area')) return pickArea();
+  if (!id || id.startsWith('--')) die('pick <id> --by "<who>" [--force], or pick --area "src/auth/**" [--until tomorrow]');
   // CLW-1: a task for a hand-run client (lib/logic/select.js clientWait) gets an attempt at pick, as start gives a
   // Claude task one. Its rows, the base commit and the scratchpad are read before the lock (as fill and resume do).
   const before = read().tasks.find((x) => x.id === id);

@@ -199,6 +199,17 @@ export function cmdDeliver() {
 export function cmdRelease() {
   const id = a[1];
   if (!id) die('release <id>');
+  // An area kept with pick --area (lib/ownArea.js), by its id or its path: no branch, no commits. Looked at before the lock
+  // and ended under it; null = no area, so a task as before.
+  const OA = require('./lib/ownArea.js');
+  if (OA.release(read(), id)) {
+    const s = edit((queue) => {
+      const x = OA.release(queue, id);
+      if (!x || x.error) die(x?.error ?? `No area is kept for ${id}.`);
+      return x;
+    });
+    return console.log(OA.releasedLine(s.row));
+  }
   // The commits are counted before the lock (git must not run with the queue file locked). The branch is in the task (queue/<id>).
   const before = read().tasks.find((x) => x.id === id);
   const branch = before?.branch ?? branchFor(id);
