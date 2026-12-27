@@ -1,5 +1,5 @@
 // =============================================================
-// cli/codexHost.mjs: `ravenseat codex`, Codex in this terminal with a local server the queue can wake it through (CDX-WAKE-1).
+// cli/codexHost.mjs: `ravenseat open-codex`, Codex in this terminal with a local server the queue can wake it through (CDX-WAKE-1).
 //
 // The owner types it instead of `codex`. It takes no arguments. The server, its token and the terminal are
 // lib/clients/codex/wake.js openSession; this file gives it the terminal's folder and environment and stops the server when this
@@ -10,7 +10,7 @@
 import { a, CLI, die, require } from './context.mjs';
 
 export async function cmdCodex() {
-  if (a.length > 1) die(`${CLI} codex takes no arguments: it starts Codex in this folder. Set the model and the rest inside Codex.`);
+  if (a.length > 1) die(`${CLI} open-codex takes no arguments: it starts Codex in this folder. Set the model and the rest inside Codex.`);
   let stop = () => {};
   process.on('exit', () => stop());
   let open = false;

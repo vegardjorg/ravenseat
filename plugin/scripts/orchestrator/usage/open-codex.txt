@@ -1,2 +1,2 @@
-node scripts/orchestrator/queue.mjs codex
+node scripts/orchestrator/queue.mjs open-codex
      (type it in your own terminal instead of codex, when Codex leads the queue: Codex in this folder, on a local server that listens only on 127.0.0.1 and needs a token. When `ravenseat wait` ends there, one fixed message wakes the idle session. The server stops when Codex ends. No server: one line, and Codex starts without the wake message. No arguments. lib/clients/codex/wake.js)

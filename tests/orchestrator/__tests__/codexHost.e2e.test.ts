@@ -1,5 +1,5 @@
 // =============================================================
-// codexHost.e2e.test.ts: `ravenseat codex` and the wake message of `ravenseat wait`, as real processes (CDX-WAKE-1). The codex
+// codexHost.e2e.test.ts: `ravenseat open-codex` and the wake message of `ravenseat wait`, as real processes (CDX-WAKE-1). The codex
 // program is a fake one, first on PATH: its server, its terminal and `codex queue` each write what they were given to a log. No
 // real codex runs, and nothing outside the test's own folder is read or written. The logic: lib/__tests__/codexWake.test.ts.
 // =============================================================
@@ -105,19 +105,13 @@ function project(tasks: object[] = [], after?: Seed['after']) {
   return { folder, repo, run, rows };
 }
 
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+/** Does the fake server still answer? */
+const answers = (url: string) => fetch(`${url.replace('ws:', 'http:')}/readyz`).then((r) => r.ok, () => false);
 
-describe('ravenseat codex, with a fake codex program', () => {
+describe('ravenseat open-codex, with a fake codex program', () => {
   it('acceptance 1 and 2: the terminal is on a local server with a token; a wait that ends sends one message, a stopped one none', async () => {
     const p = project();
-    const r = await p.run(['codex']);
+    const r = await p.run(['open-codex']);
     const rows = p.rows();
     expect(rows.map((x) => x.as), r.out).toEqual(['server', 'terminal', 'stopped wait', 'queue', 'wait']);
     const [server, terminal, stopped, queue, wait] = rows;
@@ -135,8 +129,8 @@ describe('ravenseat codex, with a fake codex program', () => {
     // The token is in no argument and no output, the exit code is the terminal's, and the server is gone.
     expect(JSON.stringify(rows.map((x) => [x.args, x.out])) + r.out).not.toContain(server.auth);
     expect(r.code).toBe(3);
-    for (let i = 0; i < 50 && alive(server.pid); i++) await new Promise((f) => setTimeout(f, 100));
-    expect(alive(server.pid)).toBe(false);
+    for (let i = 0; i < 50 && (await answers(url)); i++) await new Promise((f) => setTimeout(f, 100));
+    expect(await answers(url)).toBe(false);
   }, 90_000);
 
   it('acceptance 3: a wait without the server, and one whose message fails, say so in one line and end as before', async () => {
@@ -145,7 +139,7 @@ describe('ravenseat codex, with a fake codex program', () => {
     const none = await p.run(short, { CODEX_THREAD_ID: THREAD });
     expect(none.code).toBe(0);
     expect(none.out).toContain('keep the turn open');
-    expect(none.out).toContain('No wake message here: this session was not started with ravenseat codex.');
+    expect(none.out).toContain('No wake message here: this session was not started with ravenseat open-codex.');
     expect(p.rows()).toEqual([]);
     const failed = await p.run(short, { CODEX_THREAD_ID: THREAD, RAVENSEAT_CODEX_SERVER: 'ws://127.0.0.1:9', RAVENSEAT_CODEX_AUTH: 'fake-token', FAKE_QUEUE_EXIT: '1' });
     expect(failed.code).toBe(0);

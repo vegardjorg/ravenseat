@@ -4,7 +4,7 @@
 // Codex starts no new turn when a command ends. A terminal and `codex queue` that use the same local Codex server can: one
 // message to the thread gives one new turn (measured twice on Windows with codex-cli 0.179.0, 2026-12-27; SERVER in ./facts.js).
 //
-//   openSession(o)   `ravenseat codex` (cli/codexHost.mjs): the server on a free port of 127.0.0.1, the terminal connected to it,
+//   openSession(o)   `ravenseat open-codex` (cli/codexHost.mjs): the server on a free port of 127.0.0.1, the terminal connected to it,
 //                    and the server stopped when the terminal ends. No server: one line, and Codex starts without it.
 //   wakeFor(env)     for cli/wait.mjs: { ok, why, send }. send waits until the session is idle and sends WAKE_TEXT once.
 //
@@ -58,7 +58,7 @@ const wakeEnv = (env) => (taken === null ? env : { ...env, [ENV.auth]: taken });
 
 /** The session a wait runs in: { url, thread }, or { why } when no message can reach it. */
 function targetOf(env) {
-  if (!LOCAL.test(env[ENV.url] ?? '') || !env[ENV.auth]) return { why: 'this session was not started with ravenseat codex' };
+  if (!LOCAL.test(env[ENV.url] ?? '') || !env[ENV.auth]) return { why: 'this session was not started with ravenseat open-codex' };
   if (!THREAD_ID.test(env.CODEX_THREAD_ID ?? '')) return { why: 'Codex gave this command no session id' };
   return { url: env[ENV.url], thread: env.CODEX_THREAD_ID };
 }
@@ -135,7 +135,7 @@ function wakeFor(env = process.env, o = {}) {
   };
 }
 
-// ---- `ravenseat codex` ----------------------------------------------------------------------------------------------------
+// ---- `ravenseat open-codex` ----------------------------------------------------------------------------------------------------
 
 /** A port of 127.0.0.1 that nobody listens on now. */
 function freePort() {
@@ -202,7 +202,7 @@ async function startServer({ env, cwd, program, d, onStart }) {
 }
 
 /**
- * `ravenseat codex`: Codex in this terminal, on a local server the queue can send its wake message through.
+ * `ravenseat open-codex`: Codex in this terminal, on a local server the queue can send its wake message through.
  * @param {{ env: object, cwd: string, say: (line: string) => void, onStop?: (stop: () => void) => void, onTerminal?: () => void }} p
  *   onStop: gets the function that stops the server this call started, for an end this function does not see (a signal);
  *   onTerminal: called right before Codex takes the terminal
@@ -235,7 +235,7 @@ async function openSession({ env, cwd, say, onStop = () => {}, onTerminal = () =
   onTerminal();
   const terminal = startProgram(d.spawn, program, up.why ? [] : [SERVER.remote, up.url, SERVER.remoteAuth, ENV.auth], { env: up.env ?? plain, cwd, stdio: 'inherit' });
   await terminal.done;
-  if (!up.why && server.ended) say('The local Codex server stopped during the session, so no wake message could be sent. Start again with ravenseat codex.');
+  if (!up.why && server.ended) say('The local Codex server stopped during the session, so no wake message could be sent. Start again with ravenseat open-codex.');
   stop();
   if (terminal.ended.error) say(`Codex did not start (${terminal.ended.error}).`);
   return terminal.ended.code ?? 1;

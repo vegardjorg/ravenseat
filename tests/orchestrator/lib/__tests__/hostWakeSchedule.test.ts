@@ -70,8 +70,8 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     expect(on[0]).toContain('leave ravenseat wait --pulse running and end the turn');
     expect(on[0]).toContain('run ravenseat pulse-check then, do what it lists and start ravenseat wait --pulse again');
     expect(on[0]).toContain('Not tried in a real run yet');
-    const off = c.wakeLines({ ...ctx, wake: { ok: false, why: 'this session was not started with ravenseat codex' } });
-    expect(off).toEqual([`${c.wakeLines(ctx)[0]} No wake message here: this session was not started with ravenseat codex.`]);
+    const off = c.wakeLines({ ...ctx, wake: { ok: false, why: 'this session was not started with ravenseat open-codex' } });
+    expect(off).toEqual([`${c.wakeLines(ctx)[0]} No wake message here: this session was not started with ravenseat open-codex.`]);
     // The other hosts have no wake of their own, so `ravenseat wait` ends as before for them.
     for (const id of ['claude', 'antigravity']) expect(REG.clientFor(id).wake).toBeUndefined();
   });

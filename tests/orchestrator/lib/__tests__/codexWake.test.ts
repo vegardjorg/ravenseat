@@ -93,9 +93,9 @@ describe('the wake message', () => {
 
   it('acceptance 3: a session without the local server, or without an id, has no wake', async () => {
     for (const [env, why] of [
-      [{ CODEX_THREAD_ID: THREAD }, 'this session was not started with ravenseat codex'],
-      [{ ...SESSION, [W.ENV.auth]: '' }, 'this session was not started with ravenseat codex'],
-      [{ ...SESSION, [W.ENV.url]: 'ws://10.0.0.1:4567' }, 'this session was not started with ravenseat codex'],
+      [{ CODEX_THREAD_ID: THREAD }, 'this session was not started with ravenseat open-codex'],
+      [{ ...SESSION, [W.ENV.auth]: '' }, 'this session was not started with ravenseat open-codex'],
+      [{ ...SESSION, [W.ENV.url]: 'ws://10.0.0.1:4567' }, 'this session was not started with ravenseat open-codex'],
       [{ ...SESSION, CODEX_THREAD_ID: '--last' }, 'Codex gave this command no session id'],
     ] as const) {
       const r = await send({}, env);
@@ -131,7 +131,7 @@ describe('the wake message', () => {
   });
 });
 
-describe('ravenseat codex', () => {
+describe('ravenseat open-codex', () => {
   /** One session. `server` says how the server goes, `during` what happens while the terminal is open. */
   const open = async ({ server = () => {}, during = () => {}, ...o }: any = {}) => {
     const p = programs((c) => {
@@ -184,7 +184,7 @@ describe('ravenseat codex', () => {
 
   it('acceptance 3: a server that dies during the session is said when the terminal ends, and no other pid is stopped', async () => {
     const r = await open({ during: (calls: Call[]) => calls[0].child.emit('exit', 1, null) });
-    expect(r.lines).toEqual(['The local Codex server stopped during the session, so no wake message could be sent. Start again with ravenseat codex.']);
+    expect(r.lines).toEqual(['The local Codex server stopped during the session, so no wake message could be sent. Start again with ravenseat open-codex.']);
     expect(r.killed).toEqual([]);
   });
 

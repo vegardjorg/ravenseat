@@ -1,6 +1,6 @@
 // =============================================================
 // clients/codex/index.js: the Codex CLI adapter (CX-0b; SELF-CODEX-1: builder and reviewer). It builds the commands and
-// reads the events; it never starts a process (./wake.js does, for `ravenseat codex` and the wake message: CDX-WAKE-1).
+// reads the events; it never starts a process (./wake.js does, for `ravenseat open-codex` and the wake message: CDX-WAKE-1).
 //
 // A builder is `codex exec` with full access and no approval prompts in the task's worktree (owner 27.12: no more limits than a
 // Claude Code builder has). lib/clientRunner.js starts it through `builder`, with the mission on stdin; `ravenseat pick <id>`
@@ -388,7 +388,7 @@ const wake = (env) => {
 };
 
 /**
- * HN-5: how a Codex host waits for `ravenseat wait` (cli/wait.mjs). In a session started with `ravenseat codex` (`wake.ok`) the
+ * HN-5: how a Codex host waits for `ravenseat wait` (cli/wait.mjs). In a session started with `ravenseat open-codex` (`wake.ok`) the
  * turn ends and a message starts the next one (CDX-WAKE-1, not tried in a real run: readiness.automaticWakeupVerified). In any
  * other one Codex promises no wake-up when a command ends, so the session keeps its turn open. ./ORCHESTRATOR.md says the same.
  * @param {{ command: string, wake?: { ok: boolean, why: string|null }|null }} ctx

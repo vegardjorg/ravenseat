@@ -34,7 +34,7 @@ reviewer may have ended while nobody listened. Then answer the owner, and do wha
 
 1. Run `ravenseat wait --pulse` and leave it running. It ends when a track delivers, a run finishes, or the owner
    answers a question.
-2. Its `Wakeup:` line says whether this session has the wake message. It has when the owner started Codex with `ravenseat codex`.
+2. Its `Wakeup:` line says whether this session has the wake message. It has when the owner started Codex with `ravenseat open-codex`.
    - With it: leave the command running and end the turn. When it ends, the queue sends one message that starts a new turn. Then
      run `ravenseat pulse-check`, do what it lists, and start `ravenseat wait --pulse` again. The message is the queue's, never
      the owner's yes.

@@ -62,7 +62,7 @@
 // The start prints them under the "Waiting for the owner" line only when the host's wakeup is not verified
 // (readiness.automaticWakeupVerified not true; Claude Code has no readiness: its wakeup is the proven path, so nothing
 // extra is printed and its output is as before), and a neutral line when the host has no wakeLines (wakeAdvice).
-// A host adapter with `wake` (CDX-WAKE-1: Codex, in a session started with `ravenseat codex`) sends its session one message
+// A host adapter with `wake` (CDX-WAKE-1: Codex, in a session started with `ravenseat open-codex`) sends its session one message
 // when this command has ended by itself: it waits until the session is idle, sends, says in one line how it went and then
 // exits (leave). A stopped waiter, a hand-over and ALREADY WAITING send none. The lock and the heartbeat stay until then.
 //
