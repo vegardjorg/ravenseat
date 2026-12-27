@@ -522,7 +522,8 @@
     const stop = STOP_TEXT[h.stop.code];
     const asks = h.stop.code === 'track-question';
     // Section 6.2: receive compared ownerQuestions=<n> with the questions the track registered. Free text left over is
-    // marked, and the registered ones are named (they are their own cards under Decide).
+    // marked, and the registered ones are named (they are their own cards under Decide). With every question registered
+    // there is no ANSWER card: the inbox leaves the task out (queueBoard.js askedOnce, ASK-ONCE-1).
     const unfilled = asks && Number(h.stop.unfilled) > 0;
     const registered = asks && Array.isArray(h.stop.registered) ? h.stop.registered : [];
     const asked = [

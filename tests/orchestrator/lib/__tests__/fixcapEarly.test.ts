@@ -128,6 +128,66 @@ describe('askCapQuestion: the one way to register it', () => {
   });
 });
 
+// ASK-ONCE-1 (FR-235): the owner got the track's own question and a fix round question about the same gap.
+describe("the track's own question is answered before a fix round question about a design finding is asked", () => {
+  const OWN = { type: 'question', text: 'Accept the gap?', track: 'T-1' };
+  const resumeCap = (o: Any, queue: Any, cfg: Any = {}) => DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) });
+  const answered = { resolved: ['Q-OWN'], resolutions: { 'Q-OWN': { answer: 'Accept it', by: 'owner', time: '2026-12-26T01:50:00.000Z' } } };
+
+  it.each(['security-design', 'architecture'])('a %s finding: no question while it is open, the usual one once it is answered', (cls) => {
+    const o = task({ review_items: [finding(cls)] }) as Any;
+    const queue = queueOf(o, { question: { 'Q-OWN': OWN } });
+    expect(capOf(o, { queue })).toBeNull();
+    // Resume, the other way in: nothing is written, and the refusal names the question to answer first.
+    const before = structuredClone(queue);
+    expect(DC.askCapQuestion(queue, o, resumeCap(o, queue)).error.join(' ')).toContain('Q-OWN');
+    expect(queue).toEqual(before);
+
+    Object.assign(queue, answered);
+    const cap = capOf(o, { queue });
+    expect(cap).toMatchObject({ allowed: false, questionId: 'T-1.fixcap0', reason: 'owner-call' });
+    expect(DC.askCapQuestion(queue, o, cap).error).toEqual([]);
+    expect(Object.keys(queue.question)).toEqual(['Q-OWN', 'T-1.fixcap0']);
+  });
+
+  it.each(['H', 'M'])('a finding with severity %s stays open meanwhile: the merge names it and refuses', (severity) => {
+    const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
+    const o = task({ review_items: [finding('security-design', { severity })] }) as Any;
+    const queue = queueOf(o, { question: { 'Q-OWN': OWN } });
+    expect(capOf(o, { queue })).toBeNull();
+    DC.askCapQuestion(queue, o, resumeCap(o, queue));
+    for (const more of [{}, answered]) {
+      Object.assign(queue, more);
+      expect(RI.refusalLines(o).join('\n')).toContain(`reviewer#1:M1 ${severity} fix-round`);
+      expect(resumeCap(o, queue).allowed).toBe(false);
+    }
+  });
+
+  it('asks as before when no question of this track is open for the owner', () => {
+    const o = task() as Any;
+    const own = (question: unknown) => capOf(o, { queue: queueOf(o, { question }) });
+    for (const question of [undefined, null, 'damaged', { 'Q-OWN': null }, { 'Q-2': { ...OWN, track: 'T-2' } }, { 'Q-3': { type: 'question', text: 'x' } }])
+      expect(own(question), JSON.stringify(question)).toMatchObject({ questionId: 'T-1.fixcap0' });
+    // One the owner is not shown yet (its stage is not done) holds nothing back, nor does an older round question.
+    const later = queueOf(o, { question: { 'Q-OWN': { ...OWN, after: ['T-9'] } } });
+    later.tasks = [o, { id: 'T-9', status: 'waiting' }];
+    expect(capOf(o, { queue: later })).toMatchObject({ questionId: 'T-1.fixcap0' });
+    expect(own({ 'T-1.plateau0': { ...OWN, source: 'fix-round plateau (T-1)' } })).toMatchObject({ questionId: 'T-1.fixcap0' });
+  });
+
+  it('a round question already registered stays, and the hard limit for code findings asks as before', () => {
+    const o = task() as Any;
+    const queue = queueOf(o);
+    DC.askCapQuestion(queue, o, capOf(o, { queue }));
+    queue.question['Q-OWN'] = OWN;
+    expect(capOf(o, { queue })).toMatchObject({ questionId: 'T-1.fixcap0' });
+    expect(DC.askCapQuestion(queue, o, resumeCap(o, queue)).error).toEqual([]);
+    const code = task({ review_items: [finding('correctness')] }) as Any;
+    const cfg = { maxFixRounds: 0, errorRoute: { mode: 'ask' } };
+    expect(capOf(code, { queue: queueOf(code, { question: { 'Q-OWN': OWN } }), cfg })).toMatchObject({ reason: 'mode-ask' });
+  });
+});
+
 describe('capNotNeeded: the question goes away with the finding it asked about', () => {
   const asked = () => {
     const o = task() as Any;

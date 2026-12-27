@@ -225,6 +225,15 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     const p3 = fs.readFileSync(path.join(scratch, `prompt-A-r${round}.md`), 'utf8');
     expect(p3).toContain('Use the cache, not a retry.');
     expect(p3).toContain('fail line 59');
+    // ASK-ONCE-1: while the track's own question is open, resume asks nothing new and names that one.
+    const asks = queue();
+    asks.question = { ...asks.question, 'Q-OWN': { type: 'question', text: 'Keep the boundary?', track: 'A' } };
+    writeQueue(asks);
+    const held = run('resume', 'A', '--reason', 'fix');
+    expect(held.code).toBe(1);
+    expect(held.error).toContain('the track of A already asks the owner Q-OWN');
+    expect(queue().question?.['A.fixcap3']).toBeUndefined();
+    expect(run('resolve', 'Q-OWN', '--answer', 'Keep it.').code).toBe(0);
     // The architecture finding is still open, so the next fix round needs a new answer (A.fixcap3).
     expect(run('resume', 'A', '--reason', 'fix').code).toBe(8);
     expect(queue().question?.['A.fixcap3']).toBeTruthy();
