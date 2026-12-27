@@ -118,6 +118,14 @@ source file joins the home folder and `.claude` itself. Before GitHub issue #6 t
 
 The adapter (`lib/clients/codex/`) builds text and an argument list. Only its wake.js starts a process: the local server and terminal of ravenseat open-codex, and the wake message.
 
+**What was tried** (27 December 2026, codex-cli 0.179.0 on Windows, full access, Claude Code and Antigravity not on the PATH, a small
+test project without a remote): the takeover, two builders at the same time, waiting, receive, review, one fix round, merge, and new
+sessions that took over while a builder worked. A push without the owner's word was refused in a `codex exec` session.
+In a terminal opened with `ravenseat open-codex`, two deliveries and their four reviews woke the session with nothing typed.
+
+**What was not tried:** `setup --client codex --apply` with its own hook file and `/hooks`, your own "push" that opens a push, a session
+that is stopped by force, a long session that is compacted, and more than two builders.
+
 - A builder that Ravenseat starts: `codex exec --json --sandbox danger-full-access -c approval_policy=never --cd <worktree> -`, with
   the mission on stdin. It edits, tests and commits itself. Full access because Codex's own `workspace-write` sandbox closes
   `.git` on Windows, so a builder in it cannot commit.
