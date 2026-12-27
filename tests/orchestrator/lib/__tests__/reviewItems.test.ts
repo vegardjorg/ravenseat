@@ -1703,6 +1703,10 @@ describe('a commit that names a finding by its short code (REVIEW-CLOSE-SHORT-1)
     expect(R.shortCodes('M1/L2: a\nCloses: L3')).toEqual(['M1', 'L2', 'L3']);
     for (const message of ['the L1 cache is read twice', 'reviewer-security#2:L1: fixed', 'codex-L1: fixed', 'L10: fixed', 'a.js:L1:3', 'L1:20 in the file', 'L1: not fixed, needs a schema', 'L1: deferred to B', 'M1, L1: left as it is', 'l1: x', null])
       expect(R.shortCodes(message).filter((c: string) => c === 'L1'), String(message)).toEqual([]);
+    // The words that say it is not fixed count in any case; the code itself only in upper case.
+    const notDone = ['L1: Not fixed', 'L1: Deferred to B', 'L1: DEFERRED', 'L1: Still open', 'L1: wontfix', 'L1: Wontfix', "L1: won't fix", "L1: Won't fix", 'L1: WON’T FIX', 'L1: wont-fix', '(L1): Not fixed'];
+    expect(notDone.filter((message) => R.shortCodes(message).length > 0)).toEqual([]);
+    expect(R.shortCodes('L1: Notes are kept\n(M1): Fixed\nl2: Fixed')).toEqual(['L1', 'M1']);
   });
 
   describe('--round <n> --commit <tip>', () => {

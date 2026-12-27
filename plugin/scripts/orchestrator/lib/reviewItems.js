@@ -778,9 +778,13 @@ function findItem(o, ref) {
 // REVIEW-CLOSE-SHORT-1 (FR-258): how fix agents name findings in a commit message. `L1: ...` and `M1, L2: ...`, `(M1, L1)`,
 // and a line `Fixes L1, M2`. A code in running text ("the L1 cache"), in a whole key or before "not fixed" names nothing.
 const CODES = '([HML]\\d+(?:\\s*(?:[,/&]|\\band\\b)\\s*[HML]\\d+)*)';
-const NOT_DONE = '\\s*(?:is\\s+|still\\s+|was\\s+)*(?:not|left|open|deferred|skipped|later|rejected|partly|partially|won.?t)\\b';
+// The words count in any case, letter by letter: an i flag on the whole pattern would also take `l1` as a code.
+const NOT_DONE = '\\s*(?:is\\s+|still\\s+|was\\s+)*(?:not|left|open|deferred|skipped|later|rejected|partly|partially|won.?t(?:.?fix)?)\\b'.replace(
+  /(?<!\\)[a-z]/g,
+  (c) => `[${c}${c.toUpperCase()}]`,
+);
 const SHORT_CODES_RE = new RegExp(
-  `(?<![\\w#:/.-])${CODES}\\s*:(?!\\d)(?!${NOT_DONE})|\\(\\s*${CODES}\\s*\\)|^[ \\t]*(?:[-*][ \\t]+)?(?:[Ff]ix(?:es|ed)|FIX(?:ES|ED)|[Cc]loses|CLOSES):?[ \\t]+${CODES}(?![\\w:#-])`,
+  `(?<![\\w#:/.-])${CODES}\\s*:(?!\\d)(?!${NOT_DONE})|\\(\\s*${CODES}\\s*\\)(?!\\s*:${NOT_DONE})|^[ \\t]*(?:[-*][ \\t]+)?(?:[Ff]ix(?:es|ed)|FIX(?:ES|ED)|[Cc]loses|CLOSES):?[ \\t]+${CODES}(?![\\w:#-])`,
   'gm',
 );
 
