@@ -299,7 +299,9 @@ function clientsView(ctx, queue, config, states = null) {
       : { projectRoot: ctx.MAIN_TREE, configFile: KK.configFile() };
     const host = CL.currentHost();
     // Another client as the host: the form's default choice is that client (board/clients.js clientField).
-    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }), ...(host === CL.clientIds()[0] ? {} : { host }) };
+    // routed: one is chosen for tasks on the Routing tab, so no choice in the form is not the host's client.
+    const routed = require('../../lib/clientRoutes.js').choosesTasks(config);
+    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }), ...(host === CL.clientIds()[0] ? {} : { host }), ...(routed ? { routed } : {}) };
   } catch (e) {
     return { list: [], error: `Could not read the other clients (${e?.code ?? e?.message ?? 'unknown error'}).` };
   }

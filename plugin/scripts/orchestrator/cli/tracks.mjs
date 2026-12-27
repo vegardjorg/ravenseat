@@ -893,10 +893,13 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
  * the attempt its own report path, <scratch>/<id>/a<N>/track-result.md (lib/logic/attempt.js reserve).
  * `work_root` on the attempt is the root its mission names: a round resumed with another scratchpad than the task's saved
  * one, or a work root with a random name, is recorded nowhere else (draft-result holds a track's --scratchpad against it).
+ * `routed` on it: the owner's choice for the kind of work sent the task to this client (lib/taskFields.js clientChoice). `away`:
+ * the chosen clients that cannot run now (lib/routeTable.js awayNow), so the attempt is the leader's.
  */
-export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows = [], fresh = false, attemptFolder = false } = {}) {
+export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows = [], fresh = false, attemptFolder = false, away } = {}) {
   syncAttempts(o, rows);
-  const adapter = cl().worker(require('./lib/taskFields.js').clientOf(o));
+  const choice = require('./lib/taskFields.js').clientChoice(o, { cfg: CONFIG, out: away });
+  const adapter = cl().worker(choice.client);
   const r = at().reserve(o.attempts, {
     client: adapter.id,
     capabilities: adapter.capabilities,
@@ -910,14 +913,16 @@ export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows
     attemptFolder,
   });
   if (r.blocked) die(at().blockMessage(o.id, r.blocked, CLI));
+  // A later round reads the client and the model of the choice here, so a changed setting moves no task that has started.
+  if (r.created && (choice.by === 'route' || choice.by === 'start')) r.attempt.routed = { model: choice.model };
   if (scratch) r.attempt.work_root = path.resolve(workRootFor(scratch));
   o.attempts = r.attempts;
   return r.attempt;
 }
 /** The fields `start` and `fill` set (under the lock): status, branch, if any, migration block, and the attempt. */
-export function markStarted(queue, o, { agent = null, head = null, scratchpad = null, rows = [] } = {}) {
+export function markStarted(queue, o, { agent = null, head = null, scratchpad = null, rows = [], away } = {}) {
   // First: a running attempt stops the start before anything on the task changes.
-  reserveAttempt(o, { head, scratch: scratchpad, rows });
+  reserveAttempt(o, { head, scratch: scratchpad, rows, away });
   // Past blocks that are already taken (a file, a task that is not finished, an active prompt file).
   const t = L.assignStartBlock(queue, o, takenForMigr(queue, { scratch: scratchpad, except: o.id }), MIGR);
   if (t.skipped.length) console.error(`${o.id}: skipped taken blocks (${blockList(t.skipped)})`);

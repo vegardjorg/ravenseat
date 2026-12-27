@@ -4,6 +4,7 @@
 // The starts themselves: reviewerStart.test.ts.
 // =============================================================
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -55,6 +56,83 @@ describe('routeFor: the task, then the setting, then the host', () => {
     expect(route('reviewer', { review: 'claude' }, { reviewer: 'codexx' })).toMatchObject({ client: null, problem: expect.stringContaining('client_routes.reviewer') });
     // What an object inherits is no role.
     expect(route('constructor', { reviewer: 'codex' })).toBeNull();
+  });
+});
+
+describe('clientChoice: which client builds a task (ROUTE-BUILD-CLIENT-1)', () => {
+  const hostId = 'claude';
+  const cfg = (clientRoutes: unknown, more: object = {}) => ({ clientRoutes, ...more });
+  const choice = (task: object, routes: unknown, more: object = {}, o: object = {}) => F.clientChoice(task, { cfg: cfg(routes, more), hostId, ...o });
+  const routed = (model: string | null = null) => ({ started: 'x', attempts: [{ id: 'a1', client: 'codex', routed: { model } }] });
+
+  it('the client on the task comes first, then the choice for its kind of work, then the client that leads (null)', () => {
+    const both = { build: 'codex', investigate: { client: 'antigravity', model: 'pro' } };
+    expect(choice({ class: 'D', client: 'claude' }, both)).toMatchObject({ client: 'claude', by: 'task' });
+    for (const cls of ['K', 'D', 'D+']) expect(choice({ class: cls, status: 'waiting' }, both), cls).toMatchObject({ client: 'codex', by: 'route', model: null });
+    expect(choice({ class: 'U' }, both)).toMatchObject({ client: 'antigravity', by: 'route', model: 'pro' });
+    expect(choice({ class: 'U' }, { build: 'codex' })).toMatchObject({ client: null, by: null });
+    // A choice for the reviews is no yes to building there.
+    for (const none of [undefined, null, {}, { review: 'codex', triage: 'codex' }]) expect(choice({ class: 'D' }, none)).toEqual({ client: null, by: null, model: null, problem: null, away: null });
+  });
+
+  it('a task that has started keeps its client when the setting changes, in both directions', () => {
+    expect(choice({ class: 'D', status: 'running', ...routed('gpt-5') }, {})).toMatchObject({ client: 'codex', by: 'start', model: 'gpt-5' });
+    expect(choice({ class: 'D', status: 'review', started: 'x', attempts: [{ id: 'a1', client: 'claude' }] }, { build: 'codex' })).toMatchObject({ client: null, by: null });
+    // Back in the queue after a park it goes on with the client it had; after a failed launch (no `started`) the setting is read again.
+    expect(choice({ class: 'D', status: 'waiting', ...routed() }, {})).toMatchObject({ client: 'codex', by: 'start' });
+    expect(choice({ class: 'D', status: 'waiting', ...routed(), started: undefined }, {})).toMatchObject({ client: null });
+  });
+
+  it('a task a person picked is theirs, also when an earlier attempt went to the chosen client', () => {
+    expect(choice({ class: 'D', status: 'picked', ...routed() }, { build: 'codex' }).client).toBeNull();
+    expect(choice({ class: 'D', status: 'review', picked_by: 'me', ...routed() }, { build: 'codex' }).client).toBeNull();
+  });
+
+  it('a choice that cannot work leaves the task to the client that leads and says why', () => {
+    expect(choice({ class: 'D' }, { build: 'codexx' })).toMatchObject({ client: null, problem: expect.stringContaining('clientRoutes.build names the unknown client "codexx"') });
+    expect(choice({ class: 'D' }, { build: 'codex' }, { clients: { codex: { launch: 'codex exec' } } })).toMatchObject({ client: null, problem: expect.stringMatching(/^codex cannot be started here: .*clients\.codex\.launch/) });
+    const reads = { ...require(`${LIB}/clients/index.js`), canDeliver: () => false }; // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(choice({ class: 'D' }, { build: 'codex' }, {}, { clients: reads })).toMatchObject({ client: null, problem: 'codex only writes reports here, so it cannot build' });
+    expect(choice({ class: 'D' }, { build: 'codex' }, {}, { out: { codex: 'it is not signed in' } })).toMatchObject({ client: null, away: 'codex', problem: 'it is not signed in' });
+  });
+
+  it('with the host and the config given, neither the choice nor fillWait looks the host up again (a file read per waiting task)', () => {
+    /* eslint-disable-next-line @typescript-eslint/no-require-imports */
+    const [CLN, CL] = [require(`${LIB}/clientLaunch.js`), require(`${LIB}/clients/index.js`)] as any[]; // eslint-disable-line @typescript-eslint/no-explicit-any
+    let reads = 0;
+    const clients = { ...CL, currentHost: () => ((reads += 1), hostId) };
+    const o = { cfg: cfg({ build: 'codex' }), clients, hostId };
+    expect(F.clientOf({ class: 'D', status: 'waiting' }, o)).toBe('codex');
+    expect(CLN.fillWait({ class: 'D', status: 'waiting' }, o.cfg, () => 'waiting for codex', { clients, hostId })).toBeNull();
+    expect(reads).toBe(0);
+    F.clientOf({ class: 'D', status: 'waiting' }, { ...o, hostId: null });
+    expect(reads).toBeGreaterThan(0);
+  });
+
+  it('the choice is never written on the task, and one task cannot make it for others', () => {
+    expect(F.normalizeClient({ id: 'A', class: 'D' })).toEqual({ id: 'A', class: 'D' });
+    expect(CR.setupProblems({ build: 'codex', investigate: { client: 'codex', model: 'gpt-5' } })).toEqual([]);
+    expect(CR.routeProblems({ build: 'codex' }, 'client_routes').join()).toMatch(/read by nothing: name the client .* in its field client/);
+  });
+
+  it('a pack does not get the choice written on it, and one that names the client that leads keeps that name', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-pack-'));
+    const was = process.env.QUEUE_CONFIG;
+    const part = (id: string, client?: string) => ({ id, title: id, domain: 'd', class: 'K', mission: 'm', status: 'waiting', batched: true, value: 5, content_min: 5, owned_files: [`${id}.js`], ...(client ? { client } : {}) });
+    const pack = (...clients: (string | undefined)[]) => L.batchPack({ tasks: clients.map((c, i) => part(`A${i}`, c)), projects: {} }, clients.map((_c, i) => `A${i}`), { newId: 'P1', mission: 'm' });
+    try {
+      process.env.QUEUE_CONFIG = path.join(dir, 'queue.config.json');
+      fs.writeFileSync(process.env.QUEUE_CONFIG, JSON.stringify({ clientRoutes: { build: 'codex' } }));
+      const free = pack(undefined, undefined);
+      expect(free.error).toEqual([]);
+      expect(free.new.client).toBeUndefined();
+      expect(pack('claude', 'claude').new.client).toBe('claude');
+      expect(String(pack('claude', undefined).error)).toContain('different clients (A0: claude, A1: codex)');
+    } finally {
+      if (was === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = was;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

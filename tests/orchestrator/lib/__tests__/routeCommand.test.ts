@@ -36,7 +36,7 @@ describe('the rows', () => {
     const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
     expect(CL.clientFor('codex').reviewNote).toMatch(/other files on this machine, \.env files and privatePaths/); // what the plain words must cover
     const all = RT.notesOf();
-    expect(all).toHaveLength(1);
+    expect(all.filter((n: string) => n.includes('reviewer'))).toHaveLength(1);
     for (const part of ['A Codex reviewer', 'other files on this machine', '.env', 'private', 'OpenAI']) expect(all[0]).toContain(part);
     expect(all[0]).not.toMatch(/sandbox|privatePaths/);
     expect(RT.notesOf(['claude'])).toEqual([]);
@@ -118,8 +118,6 @@ describe('a change', () => {
   });
 
   it('refuses what cannot work, each with its reason', () => {
-    expect(change({}, 'build', 'codex')).toMatch(/give the task itself a client/);
-    expect(change({}, 'investigate', 'codex')).toMatch(/give the task itself a client/);
     expect(change({}, 'findings', 'codex')).toMatch(/cannot be moved/);
     expect(change({}, 'review', 'antigravity')).toMatch(/not tried in a real session/);
     expect(change({}, 'review', 'gemini')).toMatch(/unknown client "gemini"/);
@@ -166,6 +164,105 @@ describe('a change', () => {
     const all = [...RT.rowsOf({ cfg: cfgOf(), host }).flatMap((r: any) => [r.standard, r.what, ...RT.rowLines(r, refusals(), host)]), change({}, 'findings', 'codex')];
     expect(all.join('\n')).not.toMatch(/\blead/i);
     expect(change({}, 'findings', 'codex')).toContain('Claude runs the queue and checks the findings itself');
+  });
+});
+
+// ROUTE-BUILD-CLIENT-1: the client that builds, for tasks that name none.
+describe('Build and Investigate on another client', () => {
+  it('acceptance 3: the command shows, sets and takes back the choice, with the company named', () => {
+    const own = change({ baseBranch: 'main', models: { byClass: { D: 'opus' } } }, 'build', 'codex');
+    expect(own).toEqual({ baseBranch: 'main', models: { byClass: { D: 'opus' } }, clientRoutes: { build: 'codex' } });
+    const { build, investigate } = rows(own);
+    expect(RT.rowLines(build, refusals(), host)).toEqual(['Build (build): Codex, its usual model. Code goes to OpenAI.']);
+    expect(investigate).toMatchObject({ who: 'Claude', set: null });
+    expect(change({}, 'investigate', 'codex', 'gpt-5')).toEqual({ clientRoutes: { investigate: { client: 'codex', model: 'gpt-5' } } });
+    expect(rows({ clientRoutes: { investigate: { client: 'codex', model: 'gpt-5' } } }).investigate).toMatchObject({ who: 'Codex', model: 'gpt-5', goesTo: 'OpenAI', models: [] });
+    // Back: `standard`, or the client that leads. Only the choice goes; the models it stood in front of stay, until they are set back too.
+    const before = { baseBranch: 'main', models: { byClass: { D: 'opus' } } };
+    for (const back of ['standard', 'claude']) {
+      expect(change(own, 'build', back)).toEqual(before);
+      expect(change(before, 'build', back)).toEqual({ baseBranch: 'main' });
+    }
+    expect(change(own, 'build', 'claude', 'haiku')).toEqual({ baseBranch: 'main', models: { byClass: { K: 'haiku', D: 'haiku', 'D+': 'haiku' } } });
+    expect(RT.othersOf({ cfg: cfgOf({ clientRoutes: { build: 'codex', investigate: 'codex' } }) })).toEqual([]);
+  });
+
+  it('says once before a choice, and after it, that the client runs by itself with full access; the client that leads gets no such line', () => {
+    const runs = 'A client chosen for Build or Investigate runs by itself, with full access to this machine.';
+    const untried = 'With Antigravity that is not tried in a real queue run yet.';
+    expect(RT.notesOf().at(-1)).toBe(`${runs} ${untried}`);
+    const after = (kind: string, client: string) => RT.rowNotes(rows({ clientRoutes: { [kind]: client } })[kind], host);
+    for (const kind of ['build', 'investigate']) {
+      expect(after(kind, 'codex')).toEqual([runs]);
+      expect(after(kind, 'antigravity')).toEqual([`${runs} ${untried}`]);
+      expect(RT.rowNotes(rows()[kind], host)).toEqual([]);
+    }
+    expect(after('review', 'codex')).toEqual(RT.notesOf(['codex']));
+    expect(RT.rowNotes(rows().findings, host)).toEqual([]);
+  });
+
+  it('refuses a model that is another client\'s alone, since it would never be sent', () => {
+    for (const kind of ['build', 'investigate', 'review']) expect(change({}, kind, 'codex', 'opus'), kind).toBe('Codex does not take the model "opus": it belongs to another client');
+    expect(change({}, 'build', 'codex', 'claude-sonnet-5')).toMatch(/belongs to another client/);
+    expect(change({}, 'build', 'codex', 'gpt-5')).toEqual({ clientRoutes: { build: { client: 'codex', model: 'gpt-5' } } });
+  });
+
+  it('refuses what the other rows refuse, and a client that only writes reports cannot build', () => {
+    const out = { ...READY, codex: { why: 'it is not signed in', out: true } };
+    expect(change({}, 'build', 'codex', null, out)).toBe('Codex cannot be chosen for Build: it is not signed in');
+    expect(RT.rowLines(rows({ clientRoutes: { build: 'codex' } }).build, refusals(out), host, RT.outOf(out))).toEqual([
+      'Build (build): Codex, its usual model. Code goes to Anthropic: Claude does it now.',
+      '  Codex cannot do this now: it is not signed in. Claude does it until then.',
+    ]);
+    const clients = { ...(require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any), canDeliver: (_id: string, what: string) => what === 'report' };
+    const no = RT.refusalsOf(READY, { host, clients });
+    expect(no.build.codex).toBe('Codex only writes reports here, so it cannot build');
+    expect(no.investigate.codex).toBeUndefined();
+  });
+
+  it('a wrong choice in the file: the row says what is wrong, and Claude does it', () => {
+    const { build } = rows({ clientRoutes: { build: 'codexx' } });
+    expect(build).toMatchObject({ who: 'Claude', goesTo: 'Anthropic' });
+    expect(RT.rowLines(build, refusals(), host)[1]).toMatch(/^ {2}The setting is wrong, so Claude does it: clientRoutes\.build names the unknown client "codexx"/);
+  });
+
+  it('acceptance 5: no Claude model name goes to another client; the choice\'s own model comes before the task class\'s', () => {
+    const model = (task: object, own: object) => RT.modelFor(task, { cfg: cfgOf(own), hostId: host }).model;
+    const classes = { byClass: { K: 'opus', D: 'claude-sonnet-5', U: 'gpt-5' } };
+    const to = (build: unknown) => ({ clientRoutes: { build, investigate: build }, models: classes });
+    for (const client of ['codex', 'antigravity']) {
+      for (const task of [{ class: 'K' }, { class: 'D' }, { class: 'K', model: 'haiku' }, { class: 'D', client, model: 'opus' }]) expect(model(task, to(client)), `${client} ${JSON.stringify(task)}`).toBeNull();
+      expect(model({ class: 'K' }, to({ client, model: 'opus' }))).toBeNull(); // written by hand
+    }
+    expect(model({ class: 'U' }, to('codex'))).toBe('gpt-5');
+    expect(model({ class: 'U' }, to('antigravity'))).toBeNull(); // not in the list it has
+    expect(model({ class: 'U' }, to({ client: 'codex', model: 'gpt-6' }))).toBe('gpt-6');
+    expect(model({ class: 'U', model: 'gpt-7' }, to({ client: 'codex', model: 'gpt-6' }))).toBe('gpt-7');
+    // The client that leads gets what it always did.
+    expect(model({ class: 'K' }, { models: classes })).toBe('opus');
+    expect(model({ class: 'U' }, { models: classes })).toBe('gpt-5');
+  });
+
+  it('acceptance 4: only the chosen client is asked, only for a task that follows the choice, and one that cannot run says why', async () => {
+    const cfg = cfgOf({ clientRoutes: { build: 'codex' } });
+    const chosen = (task: object, c = cfg) => RT.chosenFor([task], { cfg: c, host });
+    expect(chosen({ id: 'A', class: 'D', status: 'waiting' })).toEqual(['codex']);
+    for (const task of [{ class: 'U', status: 'waiting' }, { class: 'D', status: 'waiting', client: 'codex' }, { class: 'D', status: 'running' }]) expect(chosen(task)).toEqual([]);
+    expect(chosen({ class: 'D' }, cfgOf())).toEqual([]);
+    expect(chosen({ class: 'D' }, { ...cfg, clients: { codex: { launch: ['my-launcher'] } } })).toEqual([]); // it may run somewhere else
+
+    const asked: string[] = [];
+    const deps = { host, find: () => ({ command: 'codex', pre: [] }), states: async () => ({ codex: { state: 'installed' } }), signedIn: async (id: string) => (asked.push(id), false) };
+    expect(await RT.awayNow(['codex'], deps)).toEqual({ codex: 'it is not signed in' });
+    expect(asked).toEqual(['codex']);
+    expect(await RT.awayNow(['codex'], { ...deps, signedIn: async () => true })).toEqual({});
+    expect(await RT.awayNow(['codex'], { ...deps, states: async () => ({}), find: () => null })).toEqual({ codex: 'it is not installed' });
+    expect(await RT.awayNow(['codex'], { ...deps, signedIn: async () => null, find: () => null })).toEqual({ codex: 'its program was not found' });
+    expect(await RT.awayNow([], { states: () => { throw new Error('nothing to ask'); } })).toEqual({});
+
+    expect(RT.standInLine('T1', { problem: 'it is not signed in', away: 'codex' }, host)).toBe('T1: Codex cannot do this now: it is not signed in. Claude does it.');
+    expect(RT.standInLine('T1', { problem: 'x is wrong', away: null }, host)).toBe('T1: the choice on the Routing tab is wrong, so Claude does it: x is wrong.');
+    expect(RT.standInLine('T1', { problem: null, away: null }, host)).toBeNull();
   });
 });
 
