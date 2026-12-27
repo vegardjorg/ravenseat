@@ -426,6 +426,7 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
   for (const g of facts.gone ?? []) {
     if (waitingForGate(g.id, facts.gate)) continue;
     goneIds.add(g.id);
+    if (g.sync) continue; // MACH-COUNT-1: its agent may still run on another machine; the GONE line names machines sync
     const o = tasks.find((x) => x.id === g.id);
     // Delivered, being received or merged, picked by a person, or not in the queue: no resume (its GONE line stays).
     if (!o || o.picked_by || receiving.has(g.id) || merging.has(g.id) || (facts.deliveries ?? []).some((d) => d.id === g.id)) continue;
