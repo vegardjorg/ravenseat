@@ -148,9 +148,12 @@ In a second round the same day the leading `codex exec` session was stopped by f
 receive: the builders went on, and a new session took over both times without starting a builder twice. A session that was compacted
 once between two steps went on with the right one.
 
-**What was not tried:** the hook file of `setup --client codex --apply` in a signed-in Codex with `/hooks`, your own "push" that opens a
-push, a session compacted many times, a PC that stops, and more than two builders at the same time (free memory allowed two, then the
-Codex usage limit was reached). The token use of a Codex builder is in its run file, but not yet shown on its task.
+In a third round four builders worked at the same time under one session. It was stopped by force, and a new one, told nothing of that,
+asked once and then took all four to merge. A session went on after a real usage limit had reset. The hooks of
+`setup --client codex --apply` were approved in Codex and ran in a session and its builder, and after a compaction their text reached the model.
+
+**What was not tried:** your own "push" that opens a push, a compaction that a long session reaches by its own size (the limit was set
+low), a PC that stops, the desktop app, and macOS and Linux.
 
 - A builder that Ravenseat starts: `codex exec --json --sandbox danger-full-access -c approval_policy=never --cd <worktree> -`, with
   the mission on stdin. It edits, tests and commits itself. Full access because Codex's own `workspace-write` sandbox closes
@@ -161,6 +164,8 @@ Codex usage limit was reached). The token use of a Codex builder is in its run f
   and a reviewer in it can read nothing. Ravenseat checks this once per Codex version and path, without using the model. The reviewer
   then runs with a builder's full access and is told to change nothing: an instruction, not a block. The start lines, the review file
   and `ravenseat doctor` say so, and a shorter install path for Codex gives the sandbox back. `ravenseat xreview` does the same, and says so when the review starts and in its list.
+- Known fault on Windows: in a Codex where no sandbox has been chosen yet (Codex asks "Set up the Codex agent sandbox" at its first start),
+  that check says the sandbox works, but every read of a reviewer is "blocked by policy". The review then counts as missing, never as approved.
 - A Codex reviewer answers by a JSON schema (--output-schema, lib/clients/codex/review.schema.json), and Ravenseat writes the lines of the review from it. A review the queue cannot read, from any client Ravenseat starts, is asked for once more; still wrong, it counts as missing.
 - A run that ends without a final message, with an exit code other than 0, signed out or without quota is never taken as done.
 - The model of a task is passed on, except a Claude name (`opus`, `sonnet` and the like): then Codex uses your own default.
@@ -197,8 +202,8 @@ The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> 
 `--apply` puts back every byte, except in a project file that was changed after the setup (that one stays) and
 the data folder's line in `.gitignore`. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
 until then nothing guards the session: the rule file stops only a push that starts with `git push --no-verify`, not one with that
-option later in the line. Setup registers three hook events (PreToolUse, PermissionRequest and SessionStart), and an apply removes the other six of an earlier setup. In the live round all nine were given to Codex on its command line and ran as planned; that Codex
-reads the same hooks from this `hooks.json`, and the command rules, were not part of that round.
+option later in the line. Setup registers three hook events (PreToolUse, PermissionRequest and SessionStart), and an apply removes the other six of an earlier setup. Codex shows "Hooks need review" when it starts, and `/hooks` later: open each one and press `t`, or press `t` in the list for all. They are called
+"Unnamed hook", so look for `bridge.cjs` in the command. Codex saves one approval per event. The command rules were not part of a live round.
 
 **A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
 `git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. Any other
