@@ -18,7 +18,8 @@
 // CDX-REVIEW-FORM-1: a review answer the queue cannot read whole (formProblem) is asked for once more, in a second read-only
 // run with the finding contract and the earlier answer. Before that run the first answer is saved as the report, as it is,
 // when the queue can read anything of it (tally): a missing review may only warn at the merge, and its findings must not go
-// with it. While the second run goes, it gives no review items and only its HIGH counts (runningReports, REVIEW-COUNT-1).
+// with it. While the second run goes, only its HIGH counts, and its findings become review items only in a step that will not
+// read it again (runningReports, REVIEW-COUNT-1).
 // The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
 // (else `fewer-findings`).
 //
@@ -342,14 +343,22 @@ function formProblem(text) {
   return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
 }
 
-/** The severity word (high, low) among the fields of a FINDING line that could not be read, or null. */
-const wordOf = (x) => x.text.split('|')[0].toLowerCase().split(/\s+/).find((w) => /^(?:high|medium|low)$/.test(w)) ?? null;
+/**
+ * The severity word of a FINDING line that could not be read, or null: its first field, or the one after a code (`1`, `F2`),
+ * with any punctuation or bold around it. A word further on is the reviewer's prose ("the timeout is too low").
+ */
+function wordOf(x) {
+  const [first, second] = x.text.split('|')[0].toLowerCase().split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean);
+  const word = /^[a-z]?\d+$/.test(first ?? '') ? second : first;
+  return ['high', 'medium', 'low'].includes(word) ? word : null;
+}
 
 /**
  * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Null
  * when the queue can read nothing of it. REVIEW-COUNT-1:
- *   - every FINDING line reads: the lines count, so a wrong FINDINGS line can be corrected. Only a HIGH or MEDIUM of which
- *     there is no line at all counts from the FINDINGS line: that is a finding left out, no wrong count;
+ *   - every FINDING line reads: the lines count, so a wrong FINDINGS line can be corrected. Only when its total is above
+ *     the number of lines is a finding left out: then a HIGH or MEDIUM of which there is no line counts too, at most as
+ *     many as are left out;
  *   - else the higher number of the two counts, and a line neither gives a severity has that of its severity word, or is a
  *     MEDIUM, as the item it becomes.
  */
@@ -359,7 +368,13 @@ function tally(text) {
   if (!r) return null;
   const said = r.line ? reportFindings(r.line).counts : r.counts;
   const unread = r.items.filter((x) => x.invalid);
-  const [H, M, L] = ['H', 'M', 'L'].map((k) => (!unread.length && (k === 'L' || r.counts[k]) ? r.counts[k] : Math.max(r.counts[k], said[k])));
+  let leftOut = Math.max(0, said.H + said.M + said.L - r.lines);
+  const [H, M, L] = ['H', 'M', 'L'].map((k) => {
+    if (unread.length) return Math.max(r.counts[k], said[k]);
+    const extra = k === 'L' || r.counts[k] ? 0 : Math.min(leftOut, said[k]);
+    leftOut -= extra;
+    return r.counts[k] + extra;
+  });
   const rest = Math.max(0, r.lines - H - M - L);
   const words = unread.filter((x) => !x.severity).map(wordOf);
   const high = Math.min(rest, words.filter((w) => w === 'high').length);

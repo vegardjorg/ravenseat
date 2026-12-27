@@ -1,1 +1,1 @@
-Fixed: a review answer that only counted its findings wrong is corrected without starting every reviewer again, a HIGH that only the FINDINGS line counts stops the merge, and an answer that is still being corrected gives no review items.
+Fixed: a review answer that only counted its findings wrong is corrected without starting every reviewer again, a HIGH that only the FINDINGS line counts stops the merge, and an answer that is still being corrected gives review items only in a step that will not read it again.

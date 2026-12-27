@@ -2183,8 +2183,8 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
 // in lib/__tests__/reviewFileReports.test.ts; these smoke tests run them through receive and merge.
 describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
   /** Task A received, and a writer for the hand-run reviewer's answer file (mtime after the receive). */
-  const received = () => {
-    const p = project({ review: { missingStop: true } });
+  const received = (config: object = { review: { missingStop: true } }) => {
+    const p = project(config);
     p.report(`${RES}\n\n# Report A\n`);
     const rec = p.run(['receive', 'A']);
     expect(rec.code, rec.all).toBe(0);
@@ -2214,22 +2214,35 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
     expect((p.find().review_items ?? []).map((x) => x.key)).toContain('reviewer#1:codex-H1');
   });
 
-  it('REVIEW-COUNT-1: a first answer whose second run is still going becomes no item until that run has ended', () => {
-    const { p, binding, answer } = received();
-    const beside = (ext: string, value: object) => fs.writeFileSync(path.join(String(p.find().review_package), `reviewer-reviewer.${ext}.json`), JSON.stringify(value));
-    beside('run', { schema: 'ravenseat.helper.v1', run: 'r-1', client: 'codex', role: 'reviewer' });
-    const state = (outcome: string) => beside('state', { run: 'r-1', pid: process.pid, outcome, started_at: new Date().toISOString() });
-    state('running');
-    answer('review-reviewer-codex.md', `${binding}\n\nFINDINGS H=0 M=0 L=1\nFINDING low lib/A.ts`);
-    const m = p.run(['merge', 'A', '--without-fill']);
-    expect(m.code).not.toBe(0);
-    expect(m.all).toMatch(/its second run is still going/);
-    expect(p.find().review_items ?? []).toEqual([]);
-    answer('review-reviewer-codex.md', `${binding}\n\nFINDINGS H=0 M=0 L=1\nFINDING L1 L defer other @ lib/A.ts:1 | a small thing`);
-    state('done');
-    const r = p.run(['review-item', 'A']);
-    expect(r.code, r.all).toBe(0);
-    expect((p.find().review_items ?? []).map((x) => x.key)).toEqual(['reviewer#1:codex-L1']);
+  // e2e-ok: which command reads the report again is decided in each one (review-item, receive, merge), so only the real ones prove that no finding is lost
+  it('REVIEW-COUNT-1: a first answer whose second run is still going becomes an item only in a step that does not read it again', () => {
+    const { p, binding, answer } = received({}); // the default config: a missing review only warns
+    const going = (text: string) => {
+      const beside = (ext: string, value: object) => fs.writeFileSync(path.join(String(p.find().review_package), `reviewer-reviewer.${ext}.json`), JSON.stringify(value));
+      beside('run', { schema: 'ravenseat.helper.v1', run: 'r-1', client: 'codex', role: 'reviewer' });
+      beside('state', { run: 'r-1', pid: process.pid, outcome: 'running', started_at: new Date().toISOString() });
+      answer('review-reviewer-codex.md', `${binding}\n\n${text}`);
+    };
+    const keys = () => (p.find().review_items ?? []).map((x) => x.key);
+    going('FINDING M1 M fix-round other @ lib/A.ts:1 | the first thing');
+    const listed = p.run(['review-item', 'A']);
+    expect(listed.code, listed.all).toBe(0);
+    expect(keys()).toEqual([]);
+    const again = p.run(['receive', 'A']); // it deletes the folder, and the second run ends with it
+    expect(again.code, again.all).toBe(0);
+    expect(keys()).toEqual(['reviewer#1:codex-M1']);
+    going('FINDING L1 L defer other @ - | another thing');
+    const file = path.join(p.folder, 'queue.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const done = p.run(['set', 'A', 'done']);
+    expect(done.code, done.all).toBe(0);
+    expect(keys()).toEqual(['reviewer#1:codex-M1', 'reviewer#1:codex-L1']);
+    fs.writeFileSync(file, before);
+    const m =p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toMatch(/WARNING review: no FINDINGS report after the last receive from reviewer/);
+    expect(m.all).toMatch(/WARNING review items: A has 2 open review item/); // recorded before the merge, not only at its done step
+    expect(keys()).toEqual(['reviewer#1:codex-M1', 'reviewer#1:codex-L1']);
   });
 
   it('a bound clean file report passes the gate; a file of a client the host runs as an agent is ignored', () => {

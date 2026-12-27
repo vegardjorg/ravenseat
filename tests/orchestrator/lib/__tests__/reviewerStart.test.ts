@@ -291,6 +291,7 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
   const M_LINE = 'FINDING M1 M fix-round contract-drift @ src/a.js:3 | It drops the error; return it.';
   const report = (folder: string) => path.join(folder, 'review-reviewer-claude.md');
   const L_LINE = 'FINDING L1 L defer other @ - | A small thing.';
+  const lows = (n: number) => Array.from({ length: n }, (_, i) => `FINDING L${i + 1} L defer other @ - | Point ${i + 1}.`).join('\n');
   const high = [{ type: 'reviewer', H: 1 }];
   /** First answers in the wrong form that hold something the gate reads, and what it says of each: the same as for a single run. */
   const FIRSTS: [string, string, object][] = [
@@ -337,6 +338,9 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     ['a miscounted MEDIUM line lowered', `FINDINGS H=0 M=2 L=0\n${M_LINE}`, `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['the severity word high, now MEDIUM', FIRSTS[5][1], FIXED_FORM],
     ['the severity word low dropped', 'FINDING low src/a.js', 'FINDINGS H=0 M=0 L=0'],
+    ['the severity word HIGH, now LOW, and "low" in its prose', 'FINDING HIGH: src/a.js the timeout is too low', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['a severity word only in the prose, now LOW', 'FINDING src/a.js low timeout', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['one LOW less than a wrong count over the 20 lines that are read', `FINDINGS H=0 M=0 L=22\n${lows(21)}`, `FINDINGS H=0 M=0 L=21\n${lows(21)}`],
   ])('a second answer with %s is not done: the first stays the report, and both are kept', async (_name, first, second) => {
     const { folder, started } = await start(['reviewer']);
     expect((await play(started[0], [says(first), says(second)])).state.outcome).toBe('fewer-findings');
@@ -366,6 +370,10 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     ['a LOW too many in the counts', FIRSTS[4][1], `FINDINGS H=0 M=1 L=1\n${M_LINE}\n${L_LINE}`],
     ['a LOW in the counts that no line has', `FINDINGS H=0 M=1 L=1\n${M_LINE}`, FIXED_FORM],
     ['the severity word low and no FINDINGS line', 'FINDING low src/a.js', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['the severity word low in bold after a code', 'FINDING 1 **Low:** src/a.js the load is high', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['a LOW line counted as a MEDIUM', `FINDINGS H=0 M=1 L=0\n${L_LINE}`, `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['a LOW line counted as a MEDIUM, which it was', `FINDINGS H=0 M=1 L=0\n${L_LINE}`, FIXED_FORM],
+    ['one finding left out and another counted wrong', `FINDINGS H=1 M=1 L=0\n${L_LINE}`, `FINDINGS H=1 M=0 L=1\n${H_LINE}\n${L_LINE}`],
   ])('REVIEW-COUNT-1: a first answer with %s is corrected by the second, and no reviewer is started again', async (_name, first, second) => {
     const { folder, started } = await start(['reviewer']);
     expect((await play(started[0], [says(first), says(second)])).state.outcome).toBe('done');
@@ -423,7 +431,10 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     };
     await play(started[0], [says(H_LINE), { ...says(`FINDINGS H=1 M=0 L=0\n${H_LINE}`), during }]);
     expect(mid).toHaveLength(1);
-    expect(mid[0]).toMatchObject({ incomplete: true, running: true, report: { items: [], counts: { H: 1 } } });
+    expect(mid[0]).toMatchObject({ incomplete: true, running: true, report: { items: [{ code: 'H1' }], counts: { H: 1 } } });
+    // No review item, except for a step that will not read the report again.
+    expect(RI.reportItems(task, mid[0])).toEqual([]);
+    expect(RI.reportItems(task, mid[0], { last: true })).toMatchObject([{ code: 'H1', severity: 'H' }]);
     expect(mid[0].report.note).toContain('second run is still going');
     const g = RI.mergeGate(task, { tip: SHA, reports: mid });
     expect(g).toMatchObject({ missing: ['reviewer'], high });
@@ -436,6 +447,20 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     expect(unread[0].report.items).toHaveLength(1);
     expect(read()[0]).toMatchObject({ report: { items: [{ code: 'H1' }] } });
     expect(read()[0].running).toBeUndefined();
+  });
+
+  it('REVIEW-COUNT-1: the recorded findings of a task leave out an answer that is being written again', async () => {
+    const T = await tracks();
+    const { folder } = review(['reviewer']);
+    const put = (name: string, value: object) => fs.writeFileSync(path.join(folder, `reviewer-reviewer.${name}.json`), JSON.stringify(value));
+    put('run', { schema: 'ravenseat.helper.v1', run: 'r-1', client: 'codex' });
+    fs.writeFileSync(path.join(folder, 'review-reviewer-codex.md'), `FINDINGS H=0 M=0 L=1\n${L_LINE}\n`);
+    const said = (outcome: string) => {
+      put('state', { run: 'r-1', pid: process.pid, outcome, started_at: new Date().toISOString() });
+      return T.reviewerFindingsLines({ id: 'REVIEW-COUNT-NONE', review_package: folder, status: 'review', started: new Date().toISOString() });
+    };
+    expect(said('running')).toEqual([]);
+    expect(said('done')).toEqual(['FINDINGS H=0 M=0 L=1 deferrable=reviewer:L1']);
   });
 
   it('a second answer in the wrong form is the report when the first had nothing to read', async () => {

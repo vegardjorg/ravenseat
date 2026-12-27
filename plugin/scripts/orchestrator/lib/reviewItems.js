@@ -191,8 +191,11 @@ function newerReview(o, bound) {
  * A HIGH of an earlier review that only now comes in carries `late` (greenDeltaCloses reads it).
  * REOPEN-SAME-ROUND-1: a finding of a bound report that is not stray carries `newerThan` (newerReview) for mergeItems,
  * which never stores it.
+ * REVIEW-COUNT-1: a `running` report (fileReportsOf) gives none, since an item stays open beside the corrected finding.
+ * `last`: the caller will not read it again, so its findings go on the task as they are.
  */
-function reportItems(o, r) {
+function reportItems(o, r, { last = false } = {}) {
+  if (r?.running && !last) return [];
   const why = strayOf(o, r);
   const newerThan = why ? null : newerReview(o, r?.bound);
   const items = itemsFromReport(r?.report, { reviewer: r?.type, round: reportRound(o, r), sha: reviewedSha(o, r?.time, r?.bound) }).map(
@@ -1243,7 +1246,7 @@ function fileReportName(name, clients) {
  * fileReportName refuses, or a type neither known nor chosen, is left out, as reportsOf leaves out such a transcript.
  * The binding is read from the whole file (two lines that disagree are none, bindingOf). Pure: no file access.
  * REVIEW-COUNT-1: a file with `running` (cli/tracks.mjs reviewFiles) is a first answer its reviewer is writing again. It
- * does not count and gives no items, since an item stays open beside the corrected finding. Its counts stay: a missing
+ * does not count, and reportItems gives its items only to a caller that will not read it again. Its counts stay: a missing
  * review may only warn at the merge, and its HIGH must stop it.
  */
 function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
@@ -1259,7 +1262,7 @@ function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
     if (read.report) read.report = { ...read.report, client: n.client };
     if (read.report && f.running === true) {
       const problem = 'it answered in the wrong form, and its second run is still going';
-      Object.assign(read, { report: { ...read.report, items: [], deferrable: [], note: problem }, problem, incomplete: true, running: true });
+      Object.assign(read, { report: { ...read.report, note: problem }, problem, incomplete: true, running: true });
     }
     out.push({ type: n.type, time: f.time ?? null, ...read, bound: bindingOf(text), client: n.client, file: f.name });
   }
