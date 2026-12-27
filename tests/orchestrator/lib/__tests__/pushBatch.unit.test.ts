@@ -724,6 +724,48 @@ describe('a queued message the owner took back (popAll, as Claude Code writes it
   });
 });
 
+describe('the merged tasks by feature (FLOW-SHOW-1)', () => {
+  const o = (id: string, status: string, feature?: string, project?: string) => ({ id, status, ...(feature ? { feature } : {}), ...(project ? { project } : {}) });
+
+  it('groups by feature, else by project, else other; the largest first, other last', () => {
+    const tasks = [o('A', 'done', 'board', 'app'), o('B', 'done', undefined, 'app'), o('C', 'done', 'board', 'app'), o('D', 'done')];
+    expect(PB.groupMerged(['X', 'D', 'B', 'A', 'C'], tasks)).toEqual([
+      { group: 'board', tasks: ['A', 'C'], open: [] },
+      { group: 'app', tasks: ['B'], open: [] },
+      { group: 'other', tasks: ['X', 'D'], open: [] },
+    ]);
+    expect(PB.groupMerged([], tasks)).toEqual([]);
+    expect(PB.groupLines([])).toEqual([]);
+  });
+
+  it('open: approved tasks of the same feature that are not in this push and not closed; none for other', () => {
+    const tasks = [
+      o('A', 'review', 'board', 'app'), o('B', 'waiting', 'board', 'app'), o('C', 'proposed', 'board', 'app'), o('D', 'cancelled', 'board', 'app'),
+      o('E', 'running', 'login', 'app'), o('F', 'review', 'board', 'app'), o('G', 'waiting'),
+    ];
+    expect(PB.groupMerged(['A', 'X'], tasks)).toEqual([
+      { group: 'board', tasks: ['A'], open: ['B', 'F'] },
+      { group: 'other', tasks: ['X'], open: [] },
+    ]);
+  });
+
+  it('two projects with a feature of the same name are two groups, each with its project', () => {
+    const tasks = [o('A', 'done', 'ui', 'app'), o('B', 'done', 'ui', 'site'), o('C', 'waiting', 'ui', 'site')];
+    expect(PB.groupMerged(['A', 'B'], tasks)).toEqual([
+      { group: 'ui (app)', tasks: ['A'], open: [] },
+      { group: 'ui (site)', tasks: ['B'], open: ['C'] },
+    ]);
+  });
+
+  it('prints at most eight groups and three open tasks, with the number left out', () => {
+    const groups = Array.from({ length: 10 }, (_, i) => ({ group: `g${i}`, tasks: [`T${i}`], open: i ? [] : ['O1', 'O2', 'O3', 'O4', 'O5'] }));
+    const lines = PB.groupLines(groups);
+    expect(lines.slice(0, 4)).toEqual(['Merged tasks by feature:', '  g0: 1 task(s): T0', '    still open: O1, O2, O3 (+2 more)', '  g1: 1 task(s): T1']);
+    expect(lines).toHaveLength(1 + 8 + 1 + 1);
+    expect(lines.at(-1)).toBe('  +2 more');
+  });
+});
+
 describe('the workflow scan (ravenseat doctor ci-cost)', () => {
   it('push trigger, concurrency, path filter', async () => {
     const full = [

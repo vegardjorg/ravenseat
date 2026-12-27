@@ -1,0 +1,1 @@
+Added: push-check lists the merged tasks by feature with what is still open there, the task panel links a partly delivered task and its rest, and the pulse says once when staged files will stop a merge.

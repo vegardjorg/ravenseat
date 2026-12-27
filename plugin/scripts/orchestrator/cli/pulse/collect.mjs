@@ -45,16 +45,16 @@ const { deliveryOf } = require('./lib/taskFields.js');
 // never sees a stale head. A failed batched read (no git, an old git without %(ahead-behind), no base branch) falls
 // back to the per-branch reads, so the answers never change, only the spawn count.
 
-let round = null; // { git, refs: undefined (not read yet) | null (read failed) | Map }
+let round = null; // { git, refs: undefined (not read yet) | null (read failed) | Map, status: the same for git status }
 
 /** Opens the pulse round (a fresh lazy snapshot). `git` is the runner (default gitRead; a test passes a counter). */
 export function beginPulseRound({ git = gitRead } = {}) {
   round = { git, refs: undefined };
 }
 
-/** The next branch read in this round reads git again (after a step that may have moved a ref). */
+/** The next branch or status read in this round reads git again (after a step that may have moved a ref). */
 export function refreshPulseRound() {
-  if (round) round.refs = undefined;
+  if (round) round.refs = round.status = undefined;
 }
 
 /** Closes the round: every read after it goes to git per call, as before. */
@@ -119,6 +119,43 @@ export function roundAhead(branch) {
   if (!refs) return undefined;
   const hit = refs.get(`refs/heads/${branch}`);
   return hit ? hit.ahead : 0;
+}
+
+/** The main checkout's `git status` rows (lib/queueGit.js readUncommitted), read once per round; null: git gave none. */
+function roundStatus() {
+  if (!round) return G.readUncommitted(gitRead);
+  if (round.status === undefined) round.status = G.readUncommitted(round.git);
+  return round.status;
+}
+
+/**
+ * FLOW-SHOW-1: the files staged in the main checkout while a task waits to merge. They stop every merge
+ * (lib/mergeUserWork.js), which was said only when a merge failed. A task waits when it is in review or in `found` (a
+ * delivery handed in), nothing holds it and its branch has commits the base lacks. A staged file whose content is
+ * HEAD's is left out: the merge resets such an entry itself. Display only.
+ * @returns {{ files: string[], line: string|null }|null} no files: nothing is staged; null: no task waits, or git could not say.
+ */
+export function stagedFiles(queue, { found = [], heldIds = new Set() } = {}) {
+  const handedIn = new Set(found.map((d) => d.id));
+  const waits = (queue?.tasks ?? []).filter(
+    (o) => (o.status === 'review' || handedIn.has(o.id)) && !heldIds.has(o.id) && !L.openBlockOf(o) && !taskMergeHold(queue, o) && branchAhead(o.branch ?? `${PREFIX}${o.id}`) > 0,
+  );
+  const rows = waits.length ? roundStatus() : null;
+  if (!rows) return null;
+  let files = rows.filter((u) => !' ?!'.includes(u.xy[0])).map((u) => u.path);
+  if (files.length) {
+    const changed = (round?.git ?? gitRead)(['diff', '--name-only', '--no-renames', '-z', 'HEAD']);
+    if (changed == null) return null;
+    const differs = new Set(changed.split('\0'));
+    files = files.filter((f) => differs.has(f)).sort();
+  }
+  if (!files.length) return { files, line: null };
+  const some = (list, max) => `${list.slice(0, max).join(', ')}${list.length > max ? ` (+${list.length - max} more)` : ''}`;
+  const line =
+    `STAGED FILES: ${some(files, 5)} staged in the main checkout, not committed. ${waits.length} task(s) wait to merge ` +
+    `(${some(waits.map((o) => o.id), 5)}), and merges wait until they are committed or unstaged ` +
+    '("git restore --staged <file>" keeps the change in the file). Running tasks go on.';
+  return { files, line: line.replace(/\p{Cc}/gu, '?') };
 }
 
 /** The scratchpad to name in the commands: --scratchpad, QUEUE_SCRATCHPAD, or a placeholder. */
@@ -257,7 +294,7 @@ export function startItems(queue, scratch, state = {}) {
   const load = measureLoad();
   const usage = dailyUsageFor(queue);
   const guard = L.startGuard(queue, usage, { cursor: readCursor(), load });
-  const uncommitted = uncommittedPaths();
+  const uncommitted = roundStatus()?.map((u) => u.path) ?? uncommittedPaths(); // a failed read is said there
   // U2 (audit P0-4.4): a soft stop (budget, night, wind-down) still starts a red base's fix task.
   if (guard) {
     const pass = L.baseFixPass(queue, usage, guard, { cursor: readCursor(), load, uncommitted });

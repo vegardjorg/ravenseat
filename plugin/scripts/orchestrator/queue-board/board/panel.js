@@ -237,6 +237,17 @@ function facts(dt, dd) {
   if (dd == null || dd === '' || (Array.isArray(dd) && !dd.length)) return [];
   return [el('dt', { text: dt }), el('dd', null, dd)];
 }
+/**
+ * FLOW-SHOW-1: a delivery that was split (lib/partialSplit.js) closed its task as done and made a rest task with
+ * split_from. The original names the rest until that is done; the rest names its original.
+ */
+function splitFacts(k, idButton) {
+  const rest = [...t.perId.values()].filter((x) => x.k.split_from === k.id && x.k.status !== 'done');
+  return [
+    ...facts('Split', rest.length ? ['Partly delivered, the rest is ', rest.map((x, i) => [i ? ', ' : null, idButton(x.k.id)])] : null),
+    ...facts('Split', k.split_from ? ['The rest of ', idButton(k.split_from)] : null),
+  ];
+}
 const fileCode = (text) => window.QueueEditorLink?.code(text) ?? el('code', { text });
 const list2 = (values, code) =>
   el(
@@ -867,6 +878,7 @@ function drawPanel(fresh) {
   const blockers = blockersSection(k, col, spText, acts.active);
   // (4) What the task must deliver and what it builds on, under the short summary.
   const finish = facts('Acceptance', k.acceptance?.length ? list2(k.acceptance) : null).concat(
+    splitFacts(k, idButton),
     facts('Depends on', depends_on.length ? depends_on : null),
     // The model and effort a waiting task will start with, and where each comes from (/api/task's `run`).
     facts('Runs with', d?.run?.text || null),
