@@ -268,6 +268,16 @@ describe('the receive summary block (RECEIVE-SUMMARY-1)', () => {
       expect(items(task(), { mergeOf: () => ({ stopped: true, merged: true, line: 'MERGE STOPPED X: y' }) })).toEqual([]);
     });
 
+    it('a live run on another client is a reviewer that works (ROUTE-HELPERS-1): it has no time log row', () => {
+      const items = (runs: object[]) =>
+        CO.cutOffItems({ tasks: [task()] }, { mergeOf: () => null, reportsOf: () => [report('reviewer')], rows: () => [], runsOf: () => runs, tipOf: () => TIP, exists: () => true, now });
+      expect(items([{ role: 'reviewer-tests', state: 'live' }])).toEqual([]);
+      expect(items([{ role: 'reviewer-tests', state: 'ended' }])).toHaveLength(1);
+      // The takeover names every missing reviewer, and says which one may still work.
+      const line = CO.missingReviewers(task(), { reports: [report('reviewer')], runsOf: () => [{ role: 'reviewer-tests', state: 'live' }], tipOf: () => TIP, exists: () => true, now }).line;
+      expect(line).toContain('reviewer-tests started a short while ago and may still work');
+    });
+
     it('the missing reviewer gets its first message, or receive when the package is gone or the branch has moved', () => {
       const next = (x = {}) => CO.missingReviewers(task(), { reports: [report('reviewer')], tipOf: () => TIP, exists: () => true, now, ...x }).line.split('Next: ')[1];
       expect(next()).toContain(`commit ${TIP}, review round 1`);

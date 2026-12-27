@@ -758,8 +758,10 @@ function liftReceiveLines(text, taskId = null) {
   const own = CL.dispatchAdapterOf(agents[0], { helper: true });
   if (!own || !agents.every((l) => own.isDispatchLine(l, { helper: true }))) return none;
   const header = own.dispatchHeader ?? null;
-  if (!header) return { reviewers: agents, merge, ready: false };
-  return i >= 0 && lines[i] === header ? { reviewers: [lines[i], ...agents], merge, ready: false } : none;
+  // ROUTE-HELPERS-1: the reviewers that went to another client, or could not, stand right above the host's own.
+  const above = (end) => require('./reviewerStart.js').routedBlock(lines.slice(0, end));
+  if (!header) return { reviewers: [...above(i + 1), ...agents], merge, ready: false };
+  return i >= 0 && lines[i] === header ? { reviewers: [...above(i), lines[i], ...agents], merge, ready: false } : none;
 }
 
 /**

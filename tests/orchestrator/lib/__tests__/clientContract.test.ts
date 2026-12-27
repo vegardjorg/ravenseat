@@ -379,7 +379,7 @@ describe('a made-up client as the only one (SELF-CORE-1)', () => {
       return { pid: 0 };
     };
     const started = RVS.startHelpers([{ role: 'reviewer', prompt, message: `Read it. ${binding}` }], { root: dir }, { clients: only, spawnRunner, findProgram: () => ({ command: 'acme', pre: [] }) });
-    expect(started).toMatchObject({ client: 'acme', runs: [{ role: 'reviewer', why: null }] });
+    expect(started).toMatchObject({ runs: [{ client: 'acme', role: 'reviewer', why: null }] });
     // CDX-REVIEW-FORM-1: its first answer is in the wrong form, so it is asked once more, like any client.
     const said = ['No findings.', 'FINDINGS H=0 M=0 L=0'];
     const asked: string[] = [];
