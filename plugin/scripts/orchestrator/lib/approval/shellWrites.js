@@ -413,8 +413,14 @@ const builtAtRunTime = (w) => !!w && (w.paired ? true : w.unread ? /[$%`]/.test(
  * '$(…)' there is no body. The quotes are read the bash way (\ escapes) and the PowerShell way (a backtick escapes):
  * a body either reading finds is read (fail closed). Double quotes keep their bodies. Pure.
  */
-function substitutionBodies(text) {
+function substitutionBodies(text, shell = null) {
   const out = new Set();
+  // GUARD-RECORD-TOOL-1: with a known tool only that shell's quotes count. A comment, a here-document or here-string and
+  // bash's $'…' are not read exactly here, so a line with one keeps both readings (fail closed).
+  if (shell && !/#|<<|@['"]|\$'/.test(text)) {
+    for (const after of ['quoted', 'bare', 'max']) for (const b of substitutionScan(text, shell === 'powershell' ? 'ps' : 'bash', after, shell === 'powershell')) out.add(b);
+    return [...out];
+  }
   // AUDIT-1812E-HOTFIX-1 (c): where the scan goes on after a $( body: at its end with quotes honoured, without, or the
   // larger one; each reading keeps its own quote state, so a skipped " never flips the rest of the line.
   for (const mode of ['bash', 'ps']) for (const after of ['quoted', 'bare', 'max']) for (const b of substitutionScan(text, mode, after)) out.add(b);
@@ -424,8 +430,13 @@ function substitutionBodies(text) {
 // AUDIT-1812E-HOTFIX-1 (b): PowerShell reads the curly and low quotes as ' and " (one UTF-16 unit each, same length).
 const psQuotes = (s) => s.replace(/[‘’‚‛]/g, "'").replace(/[“”„]/g, '"');
 
-function substitutionScan(raw, mode, after = 'max') {
+function substitutionScan(raw, mode, after = 'max', escapes = false) {
   const out = [];
+  // escapes: a backtick is only PowerShell's escape, so the text after one runs nothing by itself. Text that holds a
+  // group, a block or a new command is still read, since the lexer may have taken it as one word (fail closed).
+  const pair = (body) => {
+    if (!escapes || /[(){};|&\n]/.test(body)) out.push(body);
+  };
   const text = mode === 'ps' ? psQuotes(raw) : raw;
   const n = text.length;
   let open = -1;
@@ -471,7 +482,7 @@ function substitutionScan(raw, mode, after = 'max') {
       if ((i - 1 - k) % 2 === 1) continue;
       if (open < 0) open = i;
       else {
-        out.push(raw.slice(open + 1, i));
+        pair(raw.slice(open + 1, i));
         open = -1;
       }
     } else if (open < 0 && (ch === '$' || ch === '<' || ch === '>') && text[i + 1] === '(') {
@@ -495,7 +506,7 @@ function substitutionScan(raw, mode, after = 'max') {
     }
   }
   // An unpaired backtick: bash reads the rest of the line as its body (the line fails there, but fail closed).
-  if (open >= 0) out.push(raw.slice(open + 1));
+  if (open >= 0) pair(raw.slice(open + 1));
   return out.filter((b) => b.trim());
 }
 
@@ -981,7 +992,8 @@ function codeFromText(words, depth) {
  */
 function shellWriteReach(text, ctx, depth = 0, subs = 0) {
   const joined = String(text).replace(/\\\r?\n/g, '');
-  if (joined === text) return readLine(text, ctx, depth, subs);
+  // GUARD-RECORD-TOOL-1: PowerShell joins no lines at a backslash. Bash keeps both: a comment or a quoted here-document does not join.
+  if (joined === text || ctx.shell === 'powershell') return readLine(text, ctx, depth, subs);
   return readLine(joined, { ...ctx, line: joined }, depth, subs) ?? readLine(text, ctx, depth, subs);
 }
 
@@ -1124,7 +1136,132 @@ const { PS_READ, PS_SHOW } = (() => {
 })();
 const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && (PS_READ.test(text) || PS_SHOW.test(text));
 
+/** GUARD-RECORD-TOOL-1: the commands psReadOnly knows. Each only reads or shows; no alias that names a program elsewhere (sort, ls, cat). */
+const PS_READERS = new Set(('get-content gc get-childitem gci get-item get-itemproperty get-process get-service get-winevent get-eventlog ' +
+  'get-ciminstance get-date get-location test-path join-path split-path resolve-path where-object where select-object select sort-object ' +
+  'measure-object group-object format-list fl format-table ft out-string select-string convertto-json convertto-csv convertfrom-json ' +
+  'convertfrom-csv write-output write-host').split(' '));
+const PS_TOKENS = {
+  string: /'[^'\r\n\u2018-\u201f]*'|"(?:[^"`$\r\n\u2018-\u201f]|`[^\r\n]|\$(?![({])|\$\(\$\w+(?:\.\w+)*\))*"/y,
+  variable: /\$(?:env:)?\w+(?![\w:])/iy,
+  member: /\.[A-Za-z_]\w*|\[-?\d+(?:\.\.-?\d+)?\]/y,
+  number: /\d+(?:\.\d+)?(?:[kmgtp]b)?(?![\w:\\]|\.(?!\.))/iy,
+  cast: /\[(?:int|long|double|decimal|string|bool|datetime|pscustomobject|ordered)\]/iy,
+  param: /-[A-Za-z][\w-]*:?/y,
+  op: /\.\.|[-+*/%!](?![A-Za-z])/y,
+  word: /(?:\.{1,2}(?=[\\/\w]))?[\w*?~\\/][\w.:*?~\\/-]*/y,
+};
+
+/**
+ * GUARD-RECORD-TOOL-1: does this line, which PowerShell is known to run, only read? A list of what may stand there, so
+ * anything else (a call with & or a dot, a method or static call, a redirect, a comment, a splat, a property that is
+ * set, a command not in PS_READERS) is false and the line is read word by word as before. Each place where PowerShell
+ * starts a command (line start, after ; | = ( { and after a block) must hold a value or a listed command. Pure.
+ */
+function psReadOnly(text) {
+  const open = [];
+  let i = 0;
+  let prev = 'start'; // the kind of the token before
+  let command = true; // a word here would be run as a command
+  let next = null; // the one character that must follow (after foreach-object, if, a hashtable key)
+  const take = (kind) => {
+    const re = PS_TOKENS[kind];
+    re.lastIndex = i;
+    const m = re.exec(text);
+    if (m) i += m[0].length;
+    return m?.[0] ?? null;
+  };
+  while (i < text.length) {
+    const from = i;
+    while (/[ \t\r]/.test(text[i] ?? '')) i++;
+    if (i >= text.length) break;
+    const joined = i === from; // no blank before this token
+    const ch = text[i];
+    if (next && ch !== next) return false;
+    next = null;
+    const isKey = command && open.at(-1) === '@{' && (prev === 'open' || prev === 'end');
+    if (ch === '\n' || ch === ';' || ch === '|') {
+      i++;
+      if (ch !== '\n' || prev !== 'pipe') prev = ch === '|' ? 'pipe' : 'end';
+      command = true;
+    } else if (ch === '(' || ch === '{' || (ch === '@' && /[({]/.test(text[i + 1] ?? ''))) {
+      // A parenthesis right after a value or a name is a method call.
+      if (ch === '(' && joined && /^(?:value|variable|word|param|block)$/.test(prev)) return false;
+      const token = ch === '@' ? text.slice(i, i + 2) : ch;
+      open.push(token);
+      i += token.length;
+      prev = 'open';
+      command = true;
+    } else if (ch === ')' || ch === '}') {
+      const was = open.pop();
+      if (!was || (was.at(-1) === '(') !== (ch === ')')) return false;
+      i++;
+      // After a statement's block the next word starts a command with no ; between them.
+      command = was === '{';
+      prev = command ? 'block' : 'value';
+    } else if (ch === '=') {
+      if (prev !== 'key' && prev !== 'target') return false;
+      i++;
+      prev = 'equals';
+      command = true;
+    } else if (ch === ',') {
+      i++;
+      prev = 'comma';
+    } else if (joined && /^(?:value|variable|target)$/.test(prev) && take('member')) {
+      prev = 'value';
+    } else if (take('string')) {
+      prev = isKey ? 'key' : 'value';
+      if (isKey) next = '=';
+      command = false;
+    } else if (ch === '$') {
+      const name = take('variable');
+      if (!name || isKey) return false;
+      prev = command && !name.includes(':') && prev !== 'equals' ? 'target' : 'variable';
+      command = false;
+    } else if (take('cast')) {
+      prev = 'cast';
+    } else if (command && !isKey && /^[%?]\s*\{/.test(text.slice(i, i + 40))) {
+      i++;
+      prev = 'word';
+      next = '{';
+    } else if (take('number')) {
+      prev = 'value';
+      command = false;
+    } else if (/^-[A-Za-z]/.test(text.slice(i, i + 2))) {
+      const param = take('param').toLowerCase();
+      if (command && prev !== 'block' && param !== '-not') return false;
+      if (param !== '-not') command = false;
+      prev = param === '-not' ? 'op' : 'param';
+    } else if (take('op')) {
+      prev = 'op';
+    } else {
+      const word = take('word')?.toLowerCase();
+      if (!word) return false;
+      if (isKey) {
+        prev = 'key';
+        next = '=';
+        command = false;
+      } else if (!command) {
+        prev = 'word';
+        command = word === 'in'; // foreach ($a in <command>)
+      } else {
+        if (!/[\s;|(){}]/.test(text[i] ?? ' ')) return false;
+        prev = 'word';
+        command = false;
+        if (word === 'if' || word === 'elseif' || (word === 'foreach' && /^\s*\(/.test(text.slice(i, i + 40)))) {
+          prev = 'keyword';
+          next = '(';
+        } else if (word === 'else' || word === 'foreach' || word === 'foreach-object') next = '{';
+        else if (!PS_READERS.has(word)) return false;
+      }
+    }
+  }
+  return !open.length && !next;
+}
+
 function readLine(text, ctx, depth, subs) {
+  // GUARD-RECORD-TOOL-1: a line only PowerShell runs needs no part that bash refuses.
+  if (ctx.shell === 'powershell' && psReadOnly(text)) return null;
   // The length cap keeps the patterns fast on a hostile line (long runs of blank lines); a longer line is read as before.
   if (text.length <= 2000 && (STATIC_READ.test(text) || ((ctx.inner ?? ctx.platform === 'win32') && psReadLine(text)))) return null;
   let here = ctx;
@@ -1163,7 +1300,7 @@ function readLine(text, ctx, depth, subs) {
     }
     if (run.inner > 0) {
       const rest = words.slice(run.inner + 1).map((x) => x.text).join(' ');
-      const r = shellWriteReach(rest, { ...here, lost, inner: run.ps }, depth + 1, subs);
+      const r = shellWriteReach(rest, { ...here, lost, inner: run.ps, shell: null }, depth + 1, subs);
       if (r) return r;
     }
     for (const t of writeTargets(cmd, here)) {
@@ -1190,7 +1327,7 @@ function readLine(text, ctx, depth, subs) {
   }
   // SHELLWRITES-ESC-CLASS-1 (M8, owner class 18.12): bash runs the inside of a command substitution ($(…), `…`, <(…),
   // >(…)) as commands, so each body is read as a line of its own (after a cd on the line: as if the folder were lost).
-  const bodies = substitutionBodies(text);
+  const bodies = substitutionBodies(text, ctx.shell);
   if (bodies.length && subs >= SUBS_MAX) return 'from the shell through command substitutions nested deeper than the guard reads';
   for (const body of bodies) {
     const r = shellWriteReach(body, moved ? { ...ctx, lost: true } : ctx, depth, subs + 1);
@@ -1207,8 +1344,10 @@ function readLine(text, ctx, depth, subs) {
  * built from text, a TMP/TEMP redirect) that deletes, cuts or changes the spent record is caught at the target: the
  * store's log and its witness (spend.js spentStore) read the loss, and every owner line said before it counts as spent.
  * bash (GUARD-EDIT-TEXT-1): the Bash tool runs the line, so the text of a `ravenseat edit --json` is not read as commands.
+ * tool (GUARD-RECORD-TOOL-1): the tool that runs the line, 'PowerShell' or 'Bash', so it is not also read as the other
+ * shell. Missing or any other name: both readings.
  */
-function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env, bash = false } = {}) {
+function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env, bash = false, tool = null } = {}) {
   const text = bash ? require('../shellCommands.js').withoutEditText(String(command ?? '')) : String(command ?? '');
   if (!text) return null;
   const path = require('node:path');
@@ -1239,6 +1378,7 @@ function ownerRecordShellFinding(command, { transcript = null, folderOf = null, 
       tmp: typeof temp === 'string' && temp ? temp : null,
       line: text,
       env,
+      shell: tool === 'PowerShell' ? 'powershell' : tool === 'Bash' ? 'bash' : null,
     });
   } catch {
     structural = 'from the shell in a form the guard could not read'; // error-ignored: unreadable, so it asks (fail closed)

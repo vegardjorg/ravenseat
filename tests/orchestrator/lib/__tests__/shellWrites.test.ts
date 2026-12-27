@@ -2,6 +2,7 @@
 // single quotes as a command substitution, so a commit message or a node script asked in the main session. Bash and
 // PowerShell never expand inside single quotes. A PowerShell assignment and an if (…) block read as a run-time command
 // word asked too. A real substitution outside single quotes still asks.
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 
@@ -750,6 +751,131 @@ describe('GUARD-EDIT-TEXT-1: the quoted --json value of ravenseat edit is text i
       const from = performance.now();
       SC.withoutEditText(line);
       expect(performance.now() - from, line.slice(0, 40)).toBeLessThan(500);
+    }
+  });
+});
+
+// GUARD-RECORD-TOOL-1: the hook knows which tool runs a line, so a PowerShell line is not also judged as bash (where the
+// `$_.id` after `Id= ` would be a command), and a Bash line not as PowerShell. No known tool: both readings, as before.
+describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string, tool: string | null = 'PowerShell', platform = 'win32') => SW.ownerRecordShellFinding(command, { ...where, tool, platform });
+  const ASKS = { decision: 'ask', rule: 'owner-record-write' };
+  const spent = join(data, 'owner-said-spent', 'x').replace(/\\/g, '/');
+  const QUEUE = 'Get-Content scripts/.queue/queue.json -Raw | ConvertFrom-Json';
+  const row = (table: string) => `${QUEUE} | ForEach-Object { [pscustomobject]@{ ${table} } }`;
+  const READ = row('Id= $_.id; State= $_.status');
+
+  const READS = [
+    READ,
+    `${READ} | Sort-Object Id -Descending | Format-Table -AutoSize`,
+    `(${QUEUE}).tasks | Where-Object { $_.status -eq 'ready' -and -not $_.held } | Select-Object -First 5 id, title`,
+    `$q = ${QUEUE}; $q.tasks[0].id; "count $($q.tasks.Count)"`,
+    `$q = ${QUEUE}\nforeach ($t in $q.tasks) { if ($t.id -eq 'A') { [pscustomobject]@{Id=$t.id;N=[int]($t.n / 2)} } else { $t.title } }`,
+    `Get-ChildItem ${spent} | % { [pscustomobject]@{ N= $_.Name; KB= $_.Length/1KB } }`,
+  ];
+
+  it.each(READS)('A1: a PowerShell read passes in the PowerShell tool: %s', (command) => {
+    for (const platform of ['win32', 'linux', 'darwin']) expect(finding(command, 'PowerShell', platform), platform).toBeNull();
+  });
+
+  it('A1: the tool name reaches the check through the hook', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const before = g.RAVENSEAT_HOOK_LIBRARY;
+    g.RAVENSEAT_HOOK_LIBRARY = true;
+    const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const HK = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+    const rule = (tool_name: string, command: string) => {
+      const p = HK.read({ tool_name, tool_input: { command }, cwd: repo });
+      return hook.decideShell(p, {
+        k: { baseBranch: 'main', branchPrefix: 'queue/', root: repo, guards: {} },
+        guardedTypes: () => new Set(), dataFolder: () => data, configFile: () => join(data, 'none.json'), env: {}, readEnvironment: () => null, git: () => null,
+      }).rule ?? null;
+    };
+    try {
+      // A host that loads the hook as a library calls every shell Bash, so it names no tool here.
+      expect(rule('PowerShell', READ)).toBe('owner-record-write');
+      delete g.RAVENSEAT_HOOK_LIBRARY;
+      expect(rule('PowerShell', READ)).toBeNull();
+      expect(rule('Bash', READ)).toBe('owner-record-write');
+      expect(rule('PowerShell', `${READ}; Remove-Item ${spent}`)).toBe('owner-record-write');
+      expect(rule('Bash', `rm ${spent}`)).toBe('owner-record-write');
+    } finally {
+      if (before === undefined) delete g.RAVENSEAT_HOOK_LIBRARY;
+      else g.RAVENSEAT_HOOK_LIBRARY = before;
+    }
+  });
+
+  it.each([
+    `Remove-Item ${spent}`,
+    `${READ} | Set-Content ${spent}`,
+    `${READ} > ${spent}`,
+    `${READ}; Remove-Item scripts/.queue -Recurse`,
+    `${READ}\nRemove-Item scripts/.queue -Recurse`,
+    `${READ}; & $c ${spent}`,
+    row(`Id= $_.id; N= Remove-Item ${spent}`),
+    row(`Id= $_.id; N= (Remove-Item scripts/.queue -Recurse)`),
+    row(`Id= $_.id; N= $_.Delete()`),
+    row(`Id= $_.id; N= $_.'Delete'()`),
+    row(`Id= $_.id; N= [IO.File]::Delete($_.id)`),
+    row(`Id= $_.id; N= "$(Remove-Item scripts/.queue -Recurse)"`),
+    `Get-ChildItem scripts/.queue | ForEach-Object { Remove-Item $_.FullName; $_.Name }`,
+    `Get-ChildItem scripts/.queue | ForEach-Object { if ($_.Name) { 1 } Remove-Item $_.FullName; $_.Name }`,
+    `Get-ChildItem scripts/.queue | ForEach-Object Delete; $_.Name`,
+    `$q = ${QUEUE}; $q.Attributes = 'Normal'`,
+    `Write-Output a\`b (Remove-Item scripts/.queue -Recurse) c\`d`,
+    `Write-Output "\\" $(Remove-Item scripts/.queue -Recurse) "\\"`,
+  ])('A2: a PowerShell line that writes, or that the guard cannot read, is held in its tool: %s', (command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    `rm ${spent}`,
+    `echo a > ${spent}`,
+    'X=rm; $X scripts/.queue',
+    'r\\\nm -rf scripts/.queue',
+    '# note \\\nrm -rf scripts/.queue',
+    "cat <<'EOF'\na\\\nEOF\nrm -rf scripts/.queue",
+    'echo `rm -rf scripts/.queue`',
+    'echo "it\'s $(rm -rf scripts/.queue)"',
+    "echo $$'\\' $(rm -rf scripts/.queue) ''",
+    "cat <<EOF\n\\\" ' $(rm -rf scripts/.queue) '\nEOF",
+    READ,
+  ])('A2: a Bash line that writes, or that the guard cannot read, is held in its tool: %s', (command) => {
+    expect(finding(command, 'Bash'), command).toMatchObject(ASKS);
+  });
+
+  it('text that is a command only in the other shell passes in its own', () => {
+    for (const [tool, command] of [
+      ['PowerShell', 'Write-Output "a`t$c`n"'],
+      ['Bash', "echo \\' 'fix `eval`'"],
+    ]) {
+      expect(finding(command, tool), command).toBeNull();
+      expect(finding(command, null), command).toMatchObject(ASKS);
+    }
+  });
+
+  it('A3: with no known tool name the line is read both ways, as before', () => {
+    expect(finding(READ, null)).toMatchObject(ASKS);
+    for (const command of [...READS, `rm ${spent}`, 'Write-Output "a`t$c`n"', "echo \\' 'fix `eval`'", 'git status']) {
+      const before = SW.ownerRecordShellFinding(command, { ...where, platform: 'win32' });
+      for (const tool of [null, '', 'Shell', 'powershell', 'bash']) expect(finding(command, tool), `${tool}: ${command}`).toEqual(before);
+    }
+  });
+
+  it('a script handed to a named shell is read both ways', () => {
+    expect(finding(`bash -c '${READ}'`)).toMatchObject(ASKS);
+    expect(finding(`pwsh -c '${READ}'`, 'Bash')).toMatchObject(ASKS);
+  });
+
+  it('a long line that fails at its end is read fast', () => {
+    for (const line of [`${row(`${'Id= $_.id; '.repeat(3000)}N= 1`)} | Foo-Bar`, `Get-Content ${'a '.repeat(20000)}"`, `${'('.repeat(20000)}`]) {
+      const from = performance.now();
+      finding(line);
+      expect(performance.now() - from, line.slice(0, 40)).toBeLessThan(2000);
     }
   });
 });
