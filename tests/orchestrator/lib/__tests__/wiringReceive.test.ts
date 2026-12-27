@@ -126,6 +126,82 @@ describe('receiveLines: an item the branch already holds (FR-246)', () => {
     expect(out[0]).toContain('WIRE NOT APPLICABLE W1');
   });
 
+  describe('receive closes it (ANSWER-WIRE-FIT-1)', () => {
+    type Closed = { ids: string[]; out: string[] };
+    const run = (items: unknown[], tip: Reader, base?: Reader, takes = true): Closed => {
+      const ids: string[] = [];
+      const close = (list: string[]) => (takes ? (ids.push(...list), list) : []);
+      return { ids, out: WA.receiveLines(items, { readers: () => [tip], base: base && (() => base), close, fixCmd: FIX }) };
+    };
+
+    it('closes the item with one line and no command or fix round; one whose text is missing is as before', () => {
+      const r = run(itemsOf(swap, good), reader({ 'src/r.ts': 'const r = [A];\n', 'src/a.ts': 'let z;\n' }));
+      expect(r.ids).toEqual(['W1']);
+      expect(r.out).toHaveLength(3);
+      expect(r.out[0]).toMatch(/^WIRE IN BRANCH W1: .*closed/);
+      expect(r.out[0]).not.toContain('--done');
+      expect(r.out[1]).toContain('WIRE NOT APPLICABLE W2');
+      expect(r.out[2]).toMatch(/^WIRE FIX ROUND: W2 /);
+    });
+
+    it('an item that could not be closed keeps its close command', () => {
+      const r = run(itemsOf(swap), reader({ 'src/r.ts': 'const r = [A];\n' }), undefined, false);
+      expect(r.out).toHaveLength(1);
+      expect(r.out[0]).toContain('ravenseat wiring A W1 --done "');
+    });
+
+    it('a line the branch added away from its anchor counts, and one the base already had does not (FLOW-SHOW-1)', () => {
+      const tip = reader({ 'src/a.ts': 'const a = 1;\n// why\nconst b = 2;\n' });
+      expect(run(itemsOf(good), tip, reader({ 'src/a.ts': 'const a = 1;\n' })).ids).toEqual(['W1']);
+      expect(run(itemsOf(good), tip, reader({})).ids).toEqual(['W1']);
+      for (const base of [reader({ 'src/a.ts': 'const a = 1;\nconst b = 2;\n' }), undefined]) {
+        const r = run(itemsOf(good), tip, base);
+        expect(r.ids).toEqual([]);
+        expect(r.out[0]).toContain('WIRE NOT APPLICABLE W1');
+      }
+    });
+
+    it('a line added away from its anchor that the file has more than once stays open, with its close command (reviewer-security#1:L1)', () => {
+      const auth = itemsOf('WIRE src/r.ts | after `route("/b",`: `requireAuth,`');
+      const file = (a: string, b: string, c: string) => reader({ 'src/r.ts': `route("/a",\n${a}h);\nroute("/b",\n${b}h);\nroute("/c",\n${c}h);\n` });
+      const AUTH = 'requireAuth,\n';
+      // Route C had the line, or the branch added it on two other routes: neither says route B has it.
+      for (const [tip, base] of [[file(AUTH, '', AUTH), file('', '', AUTH)], [file(AUTH, '', AUTH), file('', '', '')]]) {
+        const r = run(auth, tip, base);
+        expect(r.ids).toEqual([]);
+        expect(r.out).toHaveLength(1);
+        expect(r.out[0]).toMatch(/^WIRE IN BRANCH W1: .*more than once/);
+        expect(r.out[0]).toContain('ravenseat wiring A W1 --done "already in the branch"');
+      }
+      // At its anchor it is closed, however often the file has it.
+      expect(run(auth, file(AUTH, AUTH, AUTH), file(AUTH, '', AUTH)).ids).toEqual(['W1']);
+      // Beside an item that is closed, only the unsure one keeps a command.
+      const both = run([...itemsOf(good, 'WIRE src/r.ts | after `route("/b",`: `requireAuth,`')], (f) => (f === 'src/a.ts' ? 'const a = 1;\nconst b = 2;\n' : file(AUTH, '', AUTH)(f)), file('', '', AUTH));
+      expect(both.ids).toEqual(['W1']);
+      expect(both.out).toHaveLength(2);
+      expect(both.out[1]).toContain('ravenseat wiring A W2 --done "');
+    });
+
+    it('one added line does not close two items that ask for it, and a line of only signs proves nothing', () => {
+      const two = itemsOf(good, 'WIRE src/a.ts | after `let z;`: `const b = 2;`');
+      const base = reader({ 'src/a.ts': 'const a = 1;\nlet z;\n' });
+      expect(run(two, reader({ 'src/a.ts': 'const a = 1;\nconst b = 2;\nlet z;\n' }), base).ids).toEqual(['W1']);
+      const signs = itemsOf('WIRE src/a.ts | after `const a = 1;`: `});`');
+      expect(run(signs, reader({ 'src/a.ts': 'const a = 1;\nlet z;\n});\n' }), base).ids).toEqual([]);
+    });
+
+    it('a guard change is never closed, and a base that cannot be read closes nothing', () => {
+      const guard = itemsOf('WIRE .ravenseat/guards.json | after `a`: `b`');
+      expect(run(guard, reader({ '.ravenseat/guards.json': 'a\nb\n' })).ids).toEqual([]);
+      const broken: Reader = () => {
+        throw new Error('bad object');
+      };
+      const r = run(itemsOf(good), reader({ 'src/a.ts': 'const a = 1;\n// why\nconst b = 2;\n' }), broken);
+      expect(r.ids).toEqual([]);
+      expect(r.out[0]).toContain('WIRE NOT CHECKED W1');
+    });
+  });
+
   it('two readers (a merge conflict): the tip, the last one, decides', () => {
     const base = reader({ 'src/r.ts': 'const r = [];\n' });
     const tip = reader({ 'src/r.ts': 'const r = [A];\n' });

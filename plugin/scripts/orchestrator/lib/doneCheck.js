@@ -600,7 +600,8 @@ function capQuestionAt(o, used, n = 1) {
  *   covered?: string[], openText?: string|null }} covered: the owner-call findings an answered question named, for this
  *   round or an earlier one (capQuestion leaves them out); openText: the text of the question already open under questionId,
  *   which capQuestion keeps; `carried: true`: allowed by the owner's answers to earlier rounds only (byOwner is then false);
- *   guardFiles: per security-design finding, the protected files a guard change needs (guardFilesOf)
+ *   guardFiles: per security-design finding, the protected files a guard change needs (guardFilesOf); offGuard: the names of
+ *   those findings that are about no guard file (offGuardOf)
  * `fixed` (ASK-LESS-1): the open findings their own reviewer's newest report names as fixed (ownerCallYes). Without it the
  * owner is asked as before.
  */
@@ -622,13 +623,15 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null, fixed = [] }
   // false (the plateau still looks at a stalled agent), unless a question of this round is open, which resume then withdraws.
   const kept = !!call?.earlier && openQuestionText(o, queue, call.questionId, true) === null;
   const auto = (!ask && reached) || kept;
+  const guardFiles = call && !yes ? guardFilesOf(o, queue, cfg) : {};
   return {
     used,
     max,
     reached,
     covered: call?.covered ?? [],
     openText: ask && !yes ? openQuestionText(o, queue, call?.questionId ?? questionId, !!call) : null,
-    guardFiles: call && !yes ? guardFilesOf(o, queue, cfg) : {},
+    guardFiles,
+    offGuard: call && !yes ? offGuardOf(o, cfg, guardFiles) : [],
     questionId: yes ?? call?.questionId ?? questionId,
     allowed: !ask || !!yes,
     byOwner: !!yes && !kept,
@@ -710,7 +713,7 @@ function linePicks(line, choices, ids) {
   const rest = rangesRead(words.join(' '));
   const number = /^(?:choice )?(\d{1,2})[.)]?$/i.exec(rest)?.[1];
   const label = number ? choices?.[number - 1] : rest;
-  if ([...DESIGN_CHOICES, STUCK_CHOICES[0]].includes(label)) return label;
+  if (ROUND_CHOICES.includes(label)) return label;
   if (STUCK_CHOICES.includes(label)) return 'no';
   return PLAIN_YES.test(rest.replace(/^(?:\d{1,2}(?:[-–]\d{1,2})?[.:)]? )+/, '')) ? 'yes' : null;
 }
@@ -791,7 +794,7 @@ function endsOlder(o, queue, id) {
   // Without the ids and the choices' own words: a task can be named ONCE, and a choice says "today".
   const own = (text) => {
     let t = String(text);
-    for (const c of [...DESIGN_CHOICES, STUCK_CHOICES[0]]) t = t.replaceAll(c, ' ');
+    for (const c of ROUND_CHOICES) t =t.replaceAll(c, ' ');
     for (const x of [id, o.id]) t = t.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${String(x).replaceAll('.', '\\.')}(?![\\p{L}\\p{N}_-])`, 'giu'), ' ');
     return ` ${plainWords(rangesRead(t).replace(/\p{N}+/gu, ' $& '))} `;
   };
@@ -905,7 +908,7 @@ function sameGapAnswer(o, queue, asked, y) {
   return ids.find((id) => {
     if (!id) return false;
     const { main, picks } = answerParts(o, queue, id);
-    return DESIGN_CHOICES.includes(picks(main));
+    return [...DESIGN_CHOICES, ...CHANGE_CHOICES].includes(picks(main));
   });
 }
 
@@ -1038,6 +1041,8 @@ const ANSWER_LASTS =
 
 /** The choices of a security design question; the first is recommended: it changes nothing for anyone. */
 const DESIGN_CHOICES = Object.freeze(['Keep the guard as it is today', 'Change the guard as the finding says']);
+/** ANSWER-WIRE-FIT-1: the choices when the findings are about no guard file (offGuardOf); the first is recommended. */
+const CHANGE_CHOICES = Object.freeze(['Make the change the finding asks for', 'Leave it as it is']);
 /**
  * A question quotes this many findings of each class, each cut to this many characters. Its answer covers only those; the
  * rest get the next question. The fullest question, with a stamp per finding, must stay within logic/questions.js
@@ -1095,47 +1100,86 @@ function guardFilesOf(o, queue, cfg = {}) {
   const out = {};
   for (const x of require('./errorRoute.js').ownerCalls(o)) {
     if (x.cls !== 'security-design') continue;
-    const inText = String(x.text ?? '').split(/[\s,;()[\]{}<>`'"|]+/).filter((w) => /[^/]\/[^/]/.test(w) && /\.[A-Za-z][A-Za-z0-9]{0,7}(?:[:.!?]|$)/.test(w));
-    const files = [x.file, ...inText].map((w) => OFA.norm(String(w ?? '').replace(/(?::\d+(?:-\d+)?)+(?=\D*$)/, '').replace(/[.:!?]+$/, '')));
     const name = findingName(x);
-    out[name] = [...new Set([...(out[name] ?? []), ...files.filter(needs)])];
+    out[name] = [...new Set([...(out[name] ?? []), ...placesOf(x).filter(needs)])];
   }
   return out;
+}
+
+/** The file a finding is on, and the paths with a folder in its text, normalised and without line numbers. */
+function placesOf(x) {
+  const OFA = require('./ownedFilesAdd.js');
+  const inText = String(x.text ?? '').split(/[\s,;()[\]{}<>`'"|]+/).filter((w) => /[^/]\/[^/]/.test(w) && /\.[A-Za-z][A-Za-z0-9]{0,7}(?:[:.!?]|$)/.test(w));
+  return [x.file, ...inText].map((w) => OFA.norm(String(w ?? '').replace(/(?::\d+(?:-\d+)?)+(?=\D*$)/, '').replace(/[.:!?]+$/, '')));
+}
+
+/**
+ * ANSWER-WIRE-FIT-1 (FR-255): the names of the open security-design findings that are about no guard file, so the
+ * question offers the change and not "keep the guard". A guard file here is a protected one, owned by the task or not;
+ * in the code folder (ownedFilesAdd.js CODE_FOLDERS) only one on the hard list, one the gate class raises on (gateClass.js
+ * raiseList: merge and gate code) or one the change needs a grant for (`guardFiles`), since that whole folder is
+ * protected. A finding without a file counts as one about a guard. Pure.
+ * @returns {string[]}
+ */
+function offGuardOf(o, cfg, guardFiles) {
+  const OFA = require('./ownedFilesAdd.js');
+  const GC = require('./gateClass.js');
+  const list = OFA.protectedList(cfg?.protectedPaths);
+  const { raise } = GC.raiseList(cfg?.gates, list);
+  const isGuard = (p) =>
+    !!p && (require('./grantDecision.js').hardReason(p, list) !== null || GC.protectedHit([p], raise) !== null ||
+      (OFA.isProtected(p, list) && !OFA.CODE_FOLDERS.some((f) => p.toLowerCase().startsWith(f))));
+  const calls = require('./errorRoute.js').ownerCalls(o).filter((x) => x.cls === 'security-design');
+  const onGuard = new Set(calls.filter((x) => !x.file || guardFiles[findingName(x)]?.length || placesOf(x).some(isGuard)).map(findingName));
+  return [...new Set(calls.map(findingName))].filter((n) => !onGuard.has(n));
 }
 
 /**
  * ERR-ROUTE-UNKNOWN-1: the question fields for a cause that is a security design choice: the choice itself, with the
  * finding in it. An architecture finding beside it is quoted too, since the one answer covers both. Null when none of
  * `calls` (the open owner-call findings this question asks about) carries the choice (then the cap question is asked).
+ * ANSWER-WIRE-FIT-1: findings about no guard file (cap.offGuard; capQuestion never mixes the two) get CHANGE_CHOICES.
  */
 function designQuestion(o, cap, calls, { lastFailure = null } = {}) {
   const security = calls.filter((x) => x.cls === 'security-design');
   if (!security.length) return null;
   const architecture = calls.filter((x) => x.cls === 'architecture');
   const words = (list) => list.map(findingWords).join(' ');
+  const off = security.every((x) => cap.offGuard?.includes(findingName(x)));
+  const choices = off ? CHANGE_CHOICES : DESIGN_CHOICES;
   return {
     text:
-      `${o.id} (${titleOf(o)}): the fix would change what a guard allows or denies, and that choice is yours. ${words(security)} ` +
-      `Should the guard keep the rule it has today, or change as the finding says?` +
+      (off
+        ? `${o.id} (${titleOf(o)}): the reviewer asks for a change that is your choice. ${words(security)} ` +
+          'Should the agent make the change the finding asks for, or leave it as it is?'
+        : `${o.id} (${titleOf(o)}): the fix would change what a guard allows or denies, and that choice is yours. ${words(security)} ` +
+          'Should the guard keep the rule it has today, or change as the finding says?') +
       (architecture.length ? ` Say in your answer what to do about the architecture too (with added words you are asked again next round). ${words(architecture)}` : ''),
-    recommendation: DESIGN_CHOICES[0],
-    choices: [...DESIGN_CHOICES, ...STUCK_CHOICES.slice(1)],
+    recommendation: choices[0],
+    choices: [...choices, ...STUCK_CHOICES.slice(1)],
     category: 'security',
     context:
-      'The reviewer marked this as a security design choice, not a bug, so the queue does not decide it. Keeping the rule is ' +
-      `recommended because nothing changes for anyone.${ANSWER_LASTS}` +
+      'The reviewer marked this as a security design choice, not a bug, so the queue does not decide it. ' +
+      (off ? 'Making the change is recommended because the reviewer asks for it.' : 'Keeping the rule is recommended because nothing changes for anyone.') +
+      ANSWER_LASTS +
       (cap.covered?.length ? ' Your earlier answer did not cover them.' : '') +
       (lastFailure ? ` The last check: ${lastFailure}.` : '') +
       (cap.used >= cap.hardCap ? ` The task has had ${cap.used} fix rounds, the hard limit for automatic rounds (errorRoute.hardCap ${cap.hardCap}).` : ''),
-    if_yes: `The guard keeps today's rule and the agent solves the finding without changing it: ravenseat resume ${o.id} --reason fix.`,
+    if_yes: off
+      ? `The agent makes the change the finding describes: ravenseat resume ${o.id} --reason fix.`
+      : `The guard keeps today's rule and the agent solves the finding without changing it: ravenseat resume ${o.id} --reason fix.`,
     if_no:
-      'Change the guard: the agent makes the change the finding describes, with your answer in its brief. ' +
+      (off
+        ? 'Leave it: the round starts for what else is open, and the agent leaves this as it is, with your answer in its brief. '
+        : 'Change the guard: the agent makes the change the finding describes, with your answer in its brief. ') +
       'Take it over or cancel: the queue starts no round.',
   };
 }
 
 /** The choices of a stuck-task question (the fix-round cap here, the plateau in fixPlateau.js); the first is recommended. */
 const STUCK_CHOICES = Object.freeze(['Another fix round', 'Take it over', 'Cancel the task']);
+/** Every ready-made choice that starts a round. */
+const ROUND_CHOICES = Object.freeze([...DESIGN_CHOICES, ...CHANGE_CHOICES, STUCK_CHOICES[0]]);
 
 /**
  * Does the owner's answer to a stuck-task question allow a new round? Resolved, and not answered with "Take it over"
@@ -1427,7 +1471,10 @@ function capQuestion(o, cap, { lastFailure = null, files = false } = {}) {
   const left = cap?.reason === 'owner-call'
     ? require('./errorRoute.js').ownerCalls(o).filter((x) => !(cap.covered ?? []).includes(findingName(x)))
     : [];
-  const calls = ['security-design', 'architecture'].flatMap((cls) => left.filter((x) => x.cls === cls).slice(0, DESIGN_QUOTED));
+  // One answer never covers a guard and something else (ANSWER-WIRE-FIT-1): the guard findings first, the others next.
+  const security = left.filter((x) => x.cls === 'security-design');
+  const onGuard = security.filter((x) => !cap.offGuard?.includes(findingName(x)));
+  const calls = [onGuard.length ? onGuard : security, left.filter((x) => x.cls === 'architecture')].flatMap((list) => list.slice(0, DESIGN_QUOTED));
   const more = left.length - calls.length;
   const about = calls.length
     ? `${more ? ` ${more} more get their own question after this one.` : ''} ${ASKED_ABOUT}${calls.map((x) => `${findingName(x)} (${findingStamp(x)})`).join(', ')}.`
