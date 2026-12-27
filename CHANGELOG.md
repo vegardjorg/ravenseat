@@ -102,6 +102,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Antigravity can do the adversarial review (`ravenseat xreview`), so a user with only Antigravity gets one too, and it can be chosen for the other reviews. The code goes to Google; it runs with full access and is told to change nothing. A first review that got no answer can be tried again on the same commits.
 - Work built on another machine is merged only after your own yes: receive asks once, and every merge waits for the answer, also with tracks.autoMerge on.
 - The script for a second machine (macOS or Linux): a task there goes on when the connection drops, and can be followed, stopped and cleaned up. The commands that use it come next.
+- `ravenseat start <id> --machine <name>` sends one task to another machine through the plugin `machines`; every other start works as before.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

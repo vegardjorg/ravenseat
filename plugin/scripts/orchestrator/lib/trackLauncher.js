@@ -147,6 +147,8 @@ function buildLaunchPayload(
     work_folder: scratchpad && trackId ? path.join(scratchpad, trackId) : null,
     // Accounts at their usage limit (UL-2): [{ account, until }]; the launcher starts this work on another one or later.
     paused_accounts: (pausedAccounts ?? []).map((x) => ({ account: x.account, until: x.until })),
+    // MACH-START-1: the other machine the plugin `machines` runs it on (start --machine). Every other launch has no such field.
+    ...(descriptor.machine ? { machine: descriptor.machine } : {}),
   };
 }
 
@@ -222,6 +224,13 @@ function parseLaunchStdout(stdout) {
   return { pid: null, sessionId: null, sessionUrl: null, externalId: null, heartbeatFile: null, note: null, account: null };
 }
 
+/** Why a start on another machine cannot go: the plugin's own reason, without the words that another way is used, and the command that turns it on. */
+function machinesOff(c) {
+  const why = String(c.line ?? '').replace(/^.*? is used\. The plugin /, 'the plugin ') || 'the plugin machines cannot be used.';
+  const enable = 'ravenseat plugins enable machines';
+  return `${why}${why.includes(enable) ? '' : ` Next: ${enable}`}`;
+}
+
 /**
  * Invokes tracks.launch with RAVENSEAT_LAUNCH_FILE, allowlisted env, argv-only spawn and bounded timeout.
  * `ran`: the program's process started, so its agent may run whatever it answered (markStarted). `unclear`: it ended without
@@ -231,7 +240,7 @@ function launchTrack(payload, cfg, { root = process.cwd(), launchDir = null, env
   const c = launchConfig(cfg);
   const notRun = (error, launchFile = null) => ({ ok: false, code: 1, error, timedOut: false, ran: false, unclear: false, launchFile });
   if (c.error) return notRun(c.error);
-  if (!c.argv) return notRun('tracks.launch is not configured');
+  if (!c.argv) return notRun(payload.machine ? machinesOff(c) : 'tracks.launch is not configured');
   let launchFile;
   try {
     launchFile = writeLaunchFile(payload, launchDir);
