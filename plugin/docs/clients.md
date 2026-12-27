@@ -286,7 +286,7 @@ that opens a push, and a compaction that Antigravity starts by itself.
   A line run through `ravenseat heavy` is judged by the command it runs. A subagent gets these denies too, on top of a queue
   agent's rules.
 
-  What asks you in Claude's main session is a deny here, for example a deploy command, a GitHub write, or a shell line whose
+  What asks you in Claude's main session is a deny here, for example a deploy command, a GitHub write (a post by Ravenseat itself can go out on your yes, see "How your yes is recognised in Antigravity" below), or a shell line whose
   program or target file is a variable (`$f.Name` as a command, `> $file`): do that step from your own terminal or on the
   board. `guards.unreadCommand` is followed as you set it. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
   from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file that the line does not
@@ -308,7 +308,7 @@ that opens a push, and a compaction that Antigravity starts by itself.
   conversation's folder is free. It is not a proof of identity: a program with an open shell can edit that file, and a
   conversation an agent starts on its own with `agy -p` counts the prompt it was given as typed text. The same holds for a
   conversation of yours that a program resumes with `agy -p`: its prompt looks like a line you typed there. With `approvals.ask`
-  on, no yes in the chat counts. Not tried in a real run yet.
+  on, no yes in the chat counts. Not tried in a real run yet. **A post to GitHub** (
 - Full access, for every task. Measured with agy 1.6.4: hooks run in the session, in its subagents and in a reviewer, but in a
   builder's worktree only when that folder has `.agents` too. So before it starts a builder, Ravenseat copies the hook files of the
   project's `.agents/plugins/ravenseat` there (`worktreeHooks.js`), with a `.gitignore` of their own that keeps them out of git.
