@@ -142,6 +142,13 @@ need no agent and turn a check on with one click. A line above the table counts 
 each row's level is a pill: red for high, orange for medium, yellow for low. The guard registry and the failures that
 repeat are under **Guards and failures**. Every part and rule: [The Checks tab](checks.md).
 
+**Routing.** Who does what: one row per kind of work (build, investigate, review, security review, plan check,
+adversarial review, check of findings) with the client and the model that does it now, and which company gets the code.
+"Same as the leader" is the standard. A client that is not installed or not signed in is shown with the reason and
+cannot be chosen. Build and Investigate take a model only: the client that builds is chosen on the task. **Set
+everything back** returns every row to its standard. The tab saves with `ravenseat route`, so the chat and the board
+always show the same.
+
 <p align="center"><img src="../../assets/screenshots/light-36-plugins.jpg" alt="The Plugins tab: the installed plugins, adding one from a link and creating your own" width="800"></p>
 
 **Plugins.** The plugins this project has installed, a field for adding one from a link, and a way to create your own.
@@ -1083,7 +1090,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and its count), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and its count), `checks.js` (the Checks tab), `routing.js` (the Routing tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint), `learn.js` (the Learn coach) and `start.js` (update banner, logo and
