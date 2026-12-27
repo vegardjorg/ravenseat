@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
@@ -874,5 +874,50 @@ describe('what ravenseat wait reads', () => {
     q.tasks[0].attempts[0].launched.heartbeat_file = path.join(p.dir, 'own-beat.json');
     expect(read(q, false)).toEqual([]);
     expect(read({ tasks: [{ id: 'A', attempts: [{ id: 'a1', state: 'running' }] }, { id: 'B' }] }, false)).toEqual([]);
+  });
+});
+
+describe('AGY-FOREGROUND-1: a command that stays with its run (followRun)', () => {
+  /** Follows a run that goes on for `looks` looks, or until it has been asked to stop. Returns how often it was asked. */
+  async function follow(more: object, { looks = 6, stop = () => {} } = {}) {
+    let asked = 0;
+    let seen = 0;
+    await CR.followRun({
+      live: () => (seen += 1) <= looks,
+      stop: () => {
+        asked += 1;
+        stop();
+      },
+      onStop: () => {}, parent: 5, parentNow: () => 5, isAlive: () => true, pollMs: 1, ...more,
+    });
+    return { asked, seen };
+  }
+
+  it('stays until the run has ended, and asks nothing of it while its own parent is there', async () => {
+    expect(await follow({})).toEqual({ asked: 0, seen: 7 });
+  });
+
+  it('told to end, or left by its parent, it asks the run to stop once and still waits for its end', async () => {
+    for (const more of [{ onStop: (ask: () => void) => [ask(), ask()] }, { parentNow: () => 1 }, { isAlive: ({ pid }: { pid: number }) => pid !== 5 }])
+      expect(await follow(more)).toEqual({ asked: 1, seen: 7 });
+  });
+
+  it('a request that could not be written is made again at the next look', async () => {
+    let fails = 2;
+    const stop = () => {
+      if (fails-- > 0) throw new Error('EBUSY');
+    };
+    expect(await follow({ parentNow: () => 1 }, { stop })).toEqual({ asked: 3, seen: 7 });
+  });
+
+  it('the signals that tell it to end are SIGINT, SIGTERM and SIGHUP', () => {
+    const on = vi.spyOn(process, 'on').mockReturnValue(process);
+    const stop = () => {};
+    try {
+      CR.stopSignals(stop);
+      expect(on.mock.calls).toEqual(['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => [s, stop]));
+    } finally {
+      on.mockRestore();
+    }
   });
 });

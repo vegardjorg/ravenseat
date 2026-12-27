@@ -266,6 +266,25 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
     expect(run().stdout).toMatch(/^T1 reviewer was started before, and has ended \(it answered\)\. Nothing new was started\./);
     expect(fs.readFileSync(path.join(dir, 'starts.txt'), 'utf8')).toBe('x');
     await breathe();
+
+    // The same for a triage helper: its command names the folder its prompt is in, and nothing starts without it.
+    const triage = path.join(pack, 'triage-T1.md');
+    fs.writeFileSync(triage, 'the triage task\n');
+    const said = RVS.triageLines([{ id: 'T1', role: 'triage', prompt: triage }], { root: dir }, { clients, findProgram: () => ({ command: 'fake', pre: [] }) }) as string[];
+    expect(said[1]).toContain(`ravenseat start T1 --run triage --scratchpad "${pack}"  # `);
+    const cli = async (...a: string[]) => {
+      const r = spawnSync(process.execPath, [RAVENSEAT, 'start', 'T1', '--run', ...a], { env, cwd: dir, encoding: 'utf8', windowsHide: true });
+      await breathe();
+      return { code: r.status, out: `${r.stdout}${r.stderr}` };
+    };
+    expect(await cli('triage')).toMatchObject({ code: 1, out: expect.stringContaining('needs the --scratchpad its line was printed with') });
+    expect(await cli('triage', '--scratchpad', pack)).toMatchObject({ code: 0, out: expect.stringMatching(/^TRIAGE DONE T1 triage: it answered\. Next: \S.* pulse-check$/m) });
+    expect(fs.readFileSync(path.join(pack, 'triage-T1.answer.md'), 'utf8')).toBe('FINDINGS H=0 M=0 L=0\n');
+    // A name that is no run of this task, or a path, starts nothing.
+    expect(await cli('../reviewer')).toMatchObject({ code: 1, out: expect.stringContaining('start <id> --run <attempt|reviewer|triage>') });
+    expect(await cli('reviewer-tests')).toMatchObject({ code: 1, out: expect.stringContaining('no reviewer or triage helper is prepared for this') });
+    expect(await cli('a7')).toMatchObject({ code: 1, out: expect.stringContaining('T1 has no attempt a7') });
+    expect(fs.readFileSync(path.join(dir, 'starts.txt'), 'utf8')).toBe('xx');
   }, 120_000);
 });
 
@@ -473,14 +492,14 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     expect(t.git('status', '--porcelain')).toBe('');
   }, 240_000);
 
-  type Task = { id: string; class: string; status: string; client?: string; attempts: { id: string; state: string; client: string; guard: object; launched?: { report_file: string; pid: number } }[] };
+  type Task = { id: string; class: string; status: string; client?: string; attempts: { id: string; state: string; outcome?: string; client: string; guard: object; launched?: { report_file: string; pid: number } }[] };
 
   /**
    * A project whose orchestrator is this client, with one waiting task per class. The shipped registry lets neither client host
    * yet, so a file each process loads first gives this one a stand-in builder and lets it host; nothing in the product is
-   * switched. `hangs`: the stand-in notes its pid and then waits.
+   * switched. `hangs`: the stand-in notes its pid and then waits. `fails`: it ends with exit code 1 and no work.
    */
-  function hostedBy(id: string, classes: Record<string, string>, { hangs = false } = {}) {
+  function hostedBy(id: string, classes: Record<string, string>, { hangs = false, fails = false } = {}) {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-fill-')));
     temporary.push(dir);
     const repo = path.join(dir, 'repo');
@@ -493,7 +512,8 @@ fs.readFileSync(0, 'utf8');
 if (${hangs}) {
   fs.writeFileSync(${JSON.stringify(path.join(dir, 'builder.pid'))}, String(process.pid));
   setTimeout(() => {}, 300_000);
-} else {
+} else if (${fails}) process.exitCode = 1;
+else {
   fs.appendFileSync(process.env.RAVENSEAT_TASK_ID + '.txt', 'work\\n');
   console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=' + process.env.RAVENSEAT_BRANCH + ' commits=0' }));
 }
@@ -624,6 +644,32 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
     expect(resumed.code, resumed.out).toBe(0);
     expect(commandsIn(resumed.out), resumed.out).toEqual([['start', 'T1', '--run', 'a2']]);
     expect((await h.cli(...command)).out).toMatch(/^T1 a1 has ended .*Nothing new was started\./);
+  }, 240_000);
+
+  // e2e-ok: the exit code and the last line are all the host sees of a run that failed; only the real command shows them.
+  it('AGY-FOREGROUND-1: a builder that fails, and one that cannot start: exit 1, the reason in one line, and the attempt closed', async () => {
+    const h = hostedBy('antigravity', { T1: 'K', T2: 'K' }, { fails: true });
+    const [first, second] = commandsIn((await h.fill()).out);
+    const failed = await h.cli(...first);
+    expect(failed.out).toMatch(/^BUILDER NOT DONE T1: .* Next: \S.* pulse-check$/m);
+    expect(failed.code).toBe(1);
+    const t1 = () => h.tasks().find((t) => t.id === 'T1')!;
+    expect(JSON.parse(fs.readFileSync(finishOf(t1()), 'utf8'))).toMatchObject({ done: false, exit_code: 1, commits: 0 });
+    // The attempt is closed by the next step, and the next run is a command again.
+    const resumed = await h.cli('resume', 'T1', '--reason', 'context', '--scratchpad', h.scratch);
+    expect(resumed.code, resumed.out).toBe(0);
+    expect(commandsIn(resumed.out), resumed.out).toEqual([['start', 'T1', '--run', 'a2']]);
+    expect(t1().attempts.map((x) => x.state)).toEqual(['ended', 'reserved']);
+
+    // The runner refuses a project Ravenseat is copied into: the command itself says so and gives the task back.
+    fs.mkdirSync(path.join(h.repo, 'scripts', 'orchestrator'), { recursive: true });
+    fs.writeFileSync(path.join(h.repo, 'scripts', 'orchestrator', 'ravenseat.mjs'), '');
+    const refused = await h.cli(...second);
+    expect(refused.out).toMatch(/^LAUNCH FAILED T2: .*Ravenseat is copied into this project/m);
+    expect(refused.out).not.toContain('BUILDER');
+    expect(refused.code).toBe(1);
+    const t2 = h.tasks().find((t) => t.id === 'T2')!;
+    expect([t2.status, t2.attempts.map((x) => [x.state, x.outcome])], refused.out).toEqual(['waiting', [['ended', 'launch-failed']]]);
   }, 240_000);
 
   /**

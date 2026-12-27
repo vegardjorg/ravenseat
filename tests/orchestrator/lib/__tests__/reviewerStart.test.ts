@@ -687,6 +687,23 @@ describe('AGY-FOREGROUND-1: a host that ends all a command started when the comm
     expect(started).toHaveLength(1);
   });
 
+  it('the command told to end asks the run to stop in its stop file, waits for its end and says it is not done', async () => {
+    const { prompts, folder } = await prepared(['reviewer']);
+    const started: any[] = [];
+    const stopFile = path.join(folder, 'reviewer-reviewer.stop.json');
+    const r = await run(prompts[0].file, {
+      spawnRunner: comesUp(started),
+      onStop: (ask: () => void) => ask(),
+      // The process ends when it sees the request.
+      isAlive: ({ pid }: any) => {
+        if (pid === 77 && fs.existsSync(stopFile)) fs.writeFileSync(started[0].run.state_file, JSON.stringify({ run: started[0].run.run, pid, outcome: 'stopped' }));
+        return true;
+      },
+    });
+    expect(r).toEqual({ ok: false, line: 'REVIEWER NOT DONE T1 reviewer: it was stopped.' });
+    expect(fs.existsSync(stopFile)).toBe(true);
+  });
+
   it('one whose process does not come up is said, and can be started again by a new receive', async () => {
     const { prompts, task } = await prepared(['reviewer']);
     const r = await run(prompts[0].file, { spawnRunner: () => ({ pid: 0 }), isAlive: () => true });
