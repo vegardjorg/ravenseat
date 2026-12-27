@@ -9,7 +9,7 @@ task of any class too, with full access to your machine, but that has not been t
 | Lead the queue | yes | can be set up; the hooks are not checked in a real Codex run yet | off: written, not tried in a real run |
 | Do a task that ends in a report (class U) | yes | yes | yes |
 | Write code (class K, D or D+) | yes | yes, with full access to your machine | yes, with full access to your machine; not tried in a real queue run yet |
-| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews, read-only | written, but the queue does not start it yet |
+| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | written, but the queue does not start it yet |
 | Review with `ravenseat xreview` (runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | refused until it has been tried in a real session |
 | What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | the flags, against the help of codex-cli 0.179.0; one recorded read-only turn that went well; one trial outside this adapter where Codex with full access edited, tested and committed. No failed run is recorded | the flags, against the help of agy 1.6.1; one trial outside this adapter with agy 1.6.4 and full access, where its builds finished and its hooks stopped a push. No run that Ravenseat started itself is recorded |
 
@@ -73,7 +73,7 @@ Other coding clients run tracks or reviews through the same deliver and receive 
 | Client | Id | How a task runs | Status |
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
-| Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only; not tried in a real run through Ravenseat yet |
+| Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only where its sandbox starts ([Codex](#codex)); not tried in a real run through Ravenseat yet |
 | Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on | writes with full access; not tried in a real run through Ravenseat yet |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
