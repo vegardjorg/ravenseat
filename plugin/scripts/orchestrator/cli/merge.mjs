@@ -308,10 +308,14 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
   const { tip, ahead } = shared.branches.tipOf(branch);
   // MERGE-RECEIVE-RUNNING-1: a live receive stops the task as early as the identity does (eligibility gives the text).
   // BATCH-RECHECK-1: so does a fix round that is not received yet (the plan, the run and the pulse's MERGE BATCH item).
-  // MACH-MERGE-1: and so does work from another machine without the owner's yes. A real run reads the answer fresh, as
-  // ownerWaits below.
+  // MACH-MERGE-1: and so does work from another machine without the owner's yes, its own or in its commits (tipStop). A
+  // real run reads the answer fresh, as ownerWaits below.
   const MACHINE = require('./lib/machineHold.js');
-  const machineStop = () => (MACHINE.machineOf(o) ? MACHINE.mergeStop(o, register ? read() : shared.queue, { cli: CLI }) : null);
+  const machineStop = () => {
+    if (!tasks.some((x) => MACHINE.machineOf(x))) return null;
+    const queue = register ? read() : shared.queue;
+    return MACHINE.mergeStop(o, queue, { cli: CLI }) ?? (tip ? MACHINE.tipStop(tip, queue, { git: gitRun, base: `refs/heads/${BASE}`, branchOf: taskBranch, cli: CLI }) : null);
+  };
   const f = { branch, tip, identityStop: shared.identityStop ?? receiving ?? fixRoundStop(o) ?? machineStop() };
   if (!tip) return f;
   f.ahead = ahead;

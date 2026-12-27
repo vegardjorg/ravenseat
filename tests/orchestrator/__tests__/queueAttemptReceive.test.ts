@@ -336,6 +336,44 @@ describe('a task built on another machine, with tracks.autoMerge on', () => {
     expect(local.code, local.all).toBe(0);
     expect([inMain('A'), inMain('B')]).toEqual([true, true]);
   }, 120_000);
+
+  // reviewer-security#1:M1: the hold follows the commits, not the name the merge was given.
+  it('is not merged under another name, or inside another task\'s branch, before the yes', () => {
+    const p = project([task('A', launched('mac-mini')), task('B', launched())], { tracks: { autoMerge: true } });
+    p.g(['config', 'user.name', 'Queue Owner']);
+    p.g(['config', 'user.email', 'owner@company.no']);
+    const tipA = p.branch('A');
+    p.branch('B');
+    p.g(['checkout', '-q', 'queue/B']);
+    p.g(['merge', '-q', '--no-edit', 'queue/A']);
+    p.g(['checkout', '-q', 'main']);
+    for (const id of ['A', 'B']) {
+      p.worktree(id);
+      p.report(id, RESULT(id));
+      const r = p.run(['receive', id]);
+      expect(r.code, r.error).toBe(0);
+    }
+    const head = p.g(['rev-parse', 'main']);
+    const STOP = /STOP: (the commits to merge hold the work of A\. )?A was built on another machine \(mac-mini\) and waits/;
+    const direct = (ref: string) => spawnSync(process.execPath, [path.join(SCRIPTS, 'merge-track.mjs'), ref, '--keep-worktree'], { encoding: 'utf8', env: p.env, cwd: p.repo });
+    const seen = [tipA, 'queue/A^0', 'refs/heads/queue/A', 'queue/B'].map((ref) => {
+      const r = direct(ref);
+      return `${r.status} ${STOP.test(r.stderr)}`;
+    });
+    expect(seen).toEqual(['2 true', '2 true', '2 true', '2 true']);
+    const merge = () => {
+      const r = p.run(['merge', 'B', '--without-fill']);
+      return { code: r.code, all: `${r.out}\n${r.error}` };
+    };
+    expect(merge()).toMatchObject({ code: 1, all: expect.stringMatching(STOP) });
+    expect(p.run(['merge', '--batch', '--plan', 'A', 'B']).out).toMatch(/^SOLO B: the commits to merge hold the work of A\./m);
+    expect(p.g(['rev-parse', 'main'])).toBe(head);
+
+    expect(p.run(['resolve', QID, '--choice', '1', '--by', 'owner']).code).toBe(0);
+    const yes = merge();
+    expect(yes.code, yes.all).toBe(0);
+    expect(p.g(['merge-base', '--is-ancestor', tipA, 'main'])).toBe('');
+  }, 120_000);
 });
 
 describe('what is left behind (test round 2: M2, M4, M8, L3)', () => {

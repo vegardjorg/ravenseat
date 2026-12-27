@@ -133,6 +133,56 @@ describe('mergeStop says what to do next', () => {
   });
 });
 
+describe('tipStop: the hold follows the commits, whatever name the merge was given', () => {
+  const sha = (c: string) => c.repeat(40);
+  /** A git with these branches and these commits in the merge but not in the base; `calls` counts what is asked. */
+  const fake = (branches: Record<string, string>, incoming: string[], fails = '') => {
+    const calls: string[] = [];
+    const git = (args: string[]) => {
+      calls.push(args[0]);
+      if (args[0] === fails) return { code: 128, out: '' };
+      if (args[0] === 'rev-list') return { code: 0, out: incoming.join('\n') };
+      return { code: 0, out: Object.entries(branches).map(([b, s]) => `${s} refs/heads/${b}`).join('\n') };
+    };
+    return { git, calls };
+  };
+  const ask = (queue: any, f: any) => MH.tipStop(sha('f'), queue, { git: f.git, base: 'main', branchOf: (o: any) => o.branch });
+
+  it('stops on the branch\'s tip among the commits to merge, and not when the base has it already', () => {
+    const at = { 'queue/T-1': sha('1'), 'queue/T-2': sha('2') };
+    expect(ask(received(), fake(at, [sha('f'), sha('1')]))).toMatch(/^the commits to merge hold the work of T-1\. T-1 was built on another machine \(mac-mini\) and waits/);
+    expect(ask(received({ choice: '2' }), fake(at, [sha('1')]))).toMatch(/is "Do not merge"/);
+    expect(ask(received(), fake(at, [sha('f'), sha('2')]))).toBeNull();
+  });
+
+  it('a round that was delivered counts also when the branch has moved on or is gone', () => {
+    const rounds = [{ ...remote, delivered_sha: sha('1') }, { ...here, id: 'a2', delivered_sha: sha('3') }];
+    expect(ask(received(null, rounds), fake({ 'queue/T-1': sha('3') }, [sha('1')]))).toMatch(/hold the work of T-1/);
+    expect(ask(received(null, rounds), fake({}, [sha('1')]))).toMatch(/hold the work of T-1/);
+  });
+
+  it('asks git nothing when every task was built here or has the yes', () => {
+    const f = fake({ 'queue/T-1': sha('1') }, [sha('1')]);
+    expect(ask(received({ choice: '1' }), f)).toBeNull();
+    expect(ask(received(null, [here]), f)).toBeNull();
+    expect(f.calls).toEqual([]);
+  });
+
+  it('a git that fails stops the merge', () => {
+    for (const fails of ['rev-list', 'for-each-ref']) expect(ask(received(), fake({}, [], fails))).toMatch(/^git could not say whether .* T-1/);
+  });
+});
+
+describe('machineOf', () => {
+  it('reads the name from a start that never got as far as launched', () => {
+    const at = { at: AT, mode: 'local', machine: 'mac-mini' };
+    const started = { id: 'a1', state: 'ended', outcome: 'launch-failed' };
+    expect(MH.machineOf({ id: 'T-1', launcher_started: at, attempts: [started] })).toBe('mac-mini');
+    expect(MH.machineOf({ id: 'T-1', attempts: [{ ...started, launcher_started: at }] })).toBe('mac-mini');
+    expect(MH.machineOf({ id: 'T-1', launcher_started: { at: AT, mode: 'local' }, attempts: [started] })).toBeNull();
+  });
+});
+
 describe('openIn: receive asks once', () => {
   it('a second receive leaves one question, on the list once, and the given answer', () => {
     const queue = received({ choice: '1' });

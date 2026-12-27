@@ -12,8 +12,10 @@
 // The question carries `opened_by`, which only receive writes: `ravenseat question` rebuilds a question from its own
 // fields and drops it. So an answer to a text somebody else wrote under this id is never the yes; receive asks again.
 //
+// The hold follows the commits: tipStop stops a merge that brings in such a task's tip under any other name.
+//
 // Used by: cli/merge/receive.mjs (openIn), cli/merge/mergeChecks.mjs and cli/merge.mjs (mergeStop: merge, --dry,
-//   --resume and --batch), merge-track.mjs (the merge itself), lib/trackLauncher.js launcherHold (the automatic merges), cli/runOnce.mjs, cli/pulse/act.mjs.
+//   --resume and --batch; tipStop: --batch), merge-track.mjs (both, the merge itself), lib/trackLauncher.js launcherHold (the automatic merges), cli/runOnce.mjs, cli/pulse/act.mjs.
 // Pure. Tested in: lib/__tests__/machineHold.test.ts, __tests__/queueAttemptReceive.test.ts.
 // =============================================================
 'use strict';
@@ -24,10 +26,14 @@ const OPENED_BY = 'receive';
 /** The names `start --machine` takes; anything else in the field is not printed. */
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-/** The machine a round of this task ran on (the newest one), or null when every round ran here. */
+/**
+ * The machine a round of this task ran on (the newest one), or null when every round ran here. A start that never got as far
+ * as `launched` (the launcher timed out, or the queue process was killed) counts too, by the name in its launcher_started
+ * mark (lib/trackLauncher.js markStarted): the agent there may have run.
+ */
 function machineOf(task) {
   const list = Array.isArray(task?.attempts) ? task.attempts : [];
-  const name = list.map((x) => x?.launched?.machine).filter(Boolean).at(-1);
+  const name = [...list.map((x) => x?.launched?.machine ?? x?.launcher_started?.machine), task?.launcher_started?.machine].filter(Boolean).at(-1);
   if (!name) return null;
   return NAME.test(String(name)) ? String(name) : 'another machine';
 }
@@ -111,4 +117,26 @@ function mergeStop(task, queue, { cli = 'ravenseat' } = {}) {
   return `${built}, and the owner's answer to ${id} is "${answer}". If the owner changes it to Merge: ${say}`;
 }
 
-module.exports = { MERGE, DO_NOT_MERGE, machineOf, questionId, questionFor, ownerYes, openIn, mergeStop };
+/**
+ * mergeStop for the commits themselves: why `tip` may not be merged into `base`, or null. It stops when the commits the
+ * merge brings in hold the tip of a task that mergeStop stops: its branch as it is now, or a tip receive took. So the
+ * name the merge was given (a sha, another spelling, another task's branch) does not matter, and what the base has
+ * already stops nothing. Git is asked only when such a task exists; a git that fails stops the merge.
+ * @param {string} tip a commit @param {{ tasks?: object[] }|null} queue
+ * @param {{ git: (args: string[]) => { code: number, out: string }, base: string, branchOf: (task: object) => string, cli?: string }} x
+ */
+function tipStop(tip, queue, { git, base, branchOf, cli = 'ravenseat' }) {
+  const held = (queue?.tasks ?? []).map((task) => ({ task, stop: mergeStop(task, queue, { cli }) })).filter((x) => x.stop);
+  if (!held.length) return null;
+  const refOf = (task) => `refs/heads/${branchOf(task)}`;
+  const refs = git(['for-each-ref', '--format=%(objectname) %(refname)', ...held.map((x) => refOf(x.task))]);
+  const list = refs.code === 0 ? git(['rev-list', `${base}..${tip}`]) : refs;
+  if (list.code !== 0)
+    return `git could not say whether the commits to merge hold the work of ${held.map((x) => x.task.id).join(', ')}, built on another machine and without the owner's yes`;
+  const incoming = new Set(String(list.out).split(/\r?\n/).filter(Boolean));
+  const tipOf = new Map(String(refs.out).split(/\r?\n/).filter(Boolean).map((l) => [l.slice(l.indexOf(' ') + 1), l.slice(0, l.indexOf(' '))]));
+  const hit = held.find(({ task }) => [tipOf.get(refOf(task)), ...(task.attempts ?? []).map((x) => x?.delivered_sha)].some((sha) => incoming.has(sha)));
+  return hit ? `the commits to merge hold the work of ${hit.task.id}. ${hit.stop}` : null;
+}
+
+module.exports = { MERGE, DO_NOT_MERGE, machineOf, questionId, questionFor, ownerYes, openIn, mergeStop, tipStop };
