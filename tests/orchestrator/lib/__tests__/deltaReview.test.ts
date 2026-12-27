@@ -12,6 +12,8 @@ import path from 'node:path';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const DR = require('../../../../plugin/scripts/orchestrator/lib/deltaReview.js') as any;
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as any;
+const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js') as any;
+const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const o = {
@@ -87,6 +89,25 @@ describe('deltaScope after a stale review', () => {
       const r = DR.deltaScope({ ...base, reviewed });
       expect(r.delta).toBeNull();
       expect(r.why).toMatch(/no fix round since the last review, and the last review is not done/);
+    }
+  });
+
+  // REVIEW-DELTA-RULED-1 (FR-236): asked the way receive asks, with the real reviewComplete on the task and its reports.
+  it('a HIGH closed as a review item gives a delta; an open one, a missing reviewer or unreadable items the whole package', () => {
+    const bound = { sha: 'aaa111', round: 1 };
+    const said = (type: string, text: string) => ({ type, time: '2026-11-13T10:10:00.000Z', report: RES.reportFindings(text), bound });
+    const high = said('reviewer', 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.ts:3 | no check');
+    const reports = [high, said('reviewer-tests', 'FINDINGS H=0 M=0 L=0')];
+    const open = RI.itemsFromReport(high.report, { reviewer: 'reviewer', round: 1, sha: 'aaa111' });
+    const closed = open.map((x: object) => ({ ...x, status: 'closed', disposition: { kind: 'rejected', ref: 'wont-fix', note: 'the owner said so' } }));
+    const scope = (review_items: unknown, got = reports) => {
+      const task = { ...noFix, review_items };
+      return DR.deltaScope({ ...base, o: task, reviewed: () => RI.reviewComplete(task, got) });
+    };
+    expect(scope(closed)).toEqual({ delta: { from: 'aaa111', to: 'ccc333', round: null, findings: null, stale: true }, why: null });
+    for (const whole of [scope(open), scope(closed, [high]), scope(undefined), scope('broken')]) {
+      expect(whole.delta).toBeNull();
+      expect(whole.why).toMatch(/the last review is not done \(a reviewer missing or an open HIGH\)/);
     }
   });
 

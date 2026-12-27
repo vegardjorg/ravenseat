@@ -11,8 +11,8 @@
 //   - the reviewed commit is an ancestor of the tip (no rewritten history);
 //   - a fix round (`resumed` reason fix) after that review: only then is there something to check against; OR
 //     (REVIEW-SHA-1) no fix round, but commits after a review that is done (`reviewed`: every chosen reviewer reported
-//     for the reviewed commit and round, with no HIGH): merge says "review stale" then, and the new commits are all that
-//     is left to review;
+//     for the reviewed commit and round, and every HIGH is closed as a review item): merge says "review stale" then, and
+//     the new commits are all that is left to review;
 //   - every reviewer that runs now got the earlier package (`review_reviewers`): a new one sees the whole track.
 // The delta package: diff.patch and files/ hold only `git diff <review_sha>..<tip>`, previous-findings.md is the findings
 // file of the last fix round that came from a review (TOKEN-19: never a gate brief; one line when there is none),
@@ -61,7 +61,7 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
     // REVIEW-SHA-1: commits after the review with no fix round (merge stopped on "review stale"). Only a done review of
     // review_sha leaves just the new commits to review; an unfinished one would leave the commits before it unreviewed.
     if (!(typeof reviewed === 'function' ? reviewed() === true : reviewed === true))
-      return whole('no fix round since the last review, and the last review is not done (a reviewer missing or a HIGH)');
+      return whole('no fix round since the last review, and the last review is not done (a reviewer missing or an open HIGH)');
     return { delta: { from: o.review_sha, to: tip, round: null, findings: null, stale: true }, why: null };
   }
   const last = fixes[fixes.length - 1];

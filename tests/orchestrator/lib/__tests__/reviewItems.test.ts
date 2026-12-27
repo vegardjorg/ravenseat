@@ -809,6 +809,56 @@ describe('the review binding: tip, commit and round', () => {
     expect(R.reviewComplete({ ...round1, review_reviewers: ['reviewer', 'reviewer-tests'] }, [own])).toBe(false);
     expect(R.reviewComplete({ ...round1, review_reviewers: [] }, [own])).toBe(false);
   });
+
+  describe('REVIEW-DELTA-RULED-1 (FR-236): reviewComplete with a HIGH closed as a review item', () => {
+    const own = { type: 'reviewer', time: at(T1, 2), report: high, bound: { sha: A, round: 1 } };
+    const item = R.itemsFromReport(high, { reviewer: 'reviewer', round: 1, sha: A })[0];
+    const closedAs = (disposition: object) => ({ ...item, status: 'closed', disposition });
+    const fixed = closedAs({ kind: 'fixed', ref: B });
+
+    it.each([
+      ['fixed', { kind: 'fixed', ref: B }],
+      ['task', { kind: 'task', ref: 'T-9' }],
+      ['rejected', { kind: 'rejected', ref: 'false-positive', note: 'checked' }],
+    ])('every HIGH closed as %s: the review is done', (_kind, disposition) => {
+      expect(R.reviewComplete({ ...round1, review_items: [closedAs(disposition)] }, [own])).toBe(true);
+    });
+
+    it('an open HIGH, alone or beside a closed one, is not done', () => {
+      expect(R.reviewComplete({ ...round1, review_items: [item] }, [own])).toBe(false);
+      const two = report('FINDINGS H=2 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.ts | no check\nFINDING H2 H fix-round injection @ src/b.ts:3 | raw query');
+      expect(R.reviewComplete({ ...round1, review_items: [fixed] }, [{ ...own, report: two }])).toBe(false);
+    });
+
+    it('a missing reviewer is not done, also when every HIGH is closed', () => {
+      const o = { ...round1, review_reviewers: ['reviewer', 'reviewer-tests'], review_items: [fixed] };
+      expect(R.reviewComplete(o, [own])).toBe(false);
+      expect(R.reviewComplete(o, [own, { ...own, type: 'reviewer-tests', report: clean, bound: { sha: B, round: 1 } }])).toBe(false);
+      expect(R.reviewComplete(o, [own, { ...own, type: 'reviewer-tests', report: clean }])).toBe(true);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['null', null],
+      ['text', 'closed'],
+      ['an object', { 0: fixed }],
+      ['empty', []],
+      ['a null entry beside the closed one', [fixed, null]],
+      ['a broken also', [{ ...fixed, also: 5 }]],
+      ['an entry with no fields', [{}]],
+    ])('review items that cannot be read (%s) are not done', (_label, review_items) => {
+      expect(R.reviewComplete({ ...round1, review_items }, [own])).toBe(false);
+    });
+
+    it('the merge gate still says review stale for a commit after that review', () => {
+      const o = { ...round1, review_items: [fixed] };
+      const g = R.mergeGate(o, { tip: B, reports: [own] });
+      expect(g).toMatchObject({ missing: [], high: [], stale: { sha: A, tip: B } });
+      expect(R.gateLines('A', g, { cli: 'ravenseat' }).join('\n')).toMatch(/STOP: A is not merged: review stale, receive again/);
+      // After the delta receive the record names the new commit: the old report does not count for it.
+      expect(R.mergeGate({ ...o, review_sha: B, review_at: T2 }, { tip: B, reports: [own] }).missing).toEqual(['reviewer']);
+    });
+  });
 });
 
 describe('the round and the finding log row', () => {
