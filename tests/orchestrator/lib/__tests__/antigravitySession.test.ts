@@ -210,6 +210,10 @@ describe('the conversation a command runs in', () => {
     fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
     fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${gitDir}\n`);
     expect(find({}, tree)).toBeNull();
+    expect(AS.isAgent(env, tree)).toBe(true);
+    expect(AS.isAgent(env, path.join(TMP, 'main'))).toBe(false);
+    expect(AS.isAgent(env, TMP), 'no git repo: no linked worktree').toBe(false);
+    expect(AS.isAgent({ ...env, ANTIGRAVITY_ROOT_CONVERSATION_ID: OTHER }, TMP)).toBe(true);
   });
 
   it('ran a command only when a tool call after the line has its words in order', () => {
