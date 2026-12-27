@@ -365,5 +365,14 @@ describe('the vendored install into an ESM project', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout + r.stderr).not.toMatch(/ENOENT|plugin\.json|version is unknown|\bDRY\b|would (?:add|remove|write)/);
     expect(fs.existsSync(path.join(project, made))).toBe(true);
+    // AGY-START-CLEAN-1: the installed package has this machine's paths, so `git add .` takes none of it.
+    const git = (...args: string[]) => {
+      const g = spawnSync('git', args, { cwd: project, encoding: 'utf8', timeout: 60000, windowsHide: true, env: cleanGitEnv() });
+      expect(g.status, g.stderr).toBe(0);
+      return g.stdout;
+    };
+    git('add', '.');
+    expect(git('ls-files', '--', 'scripts/orchestrator/setup.mjs')).not.toBe('');
+    expect(git('ls-files', '--', '.agents/plugins/ravenseat')).toBe('');
   });
 });

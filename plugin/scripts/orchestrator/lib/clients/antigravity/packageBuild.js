@@ -14,7 +14,8 @@
 //                  (a `.agents/plugins/<name>` or `~/.gemini/config/plugins/<name>` folder) is checked (fail closed: a
 //                  link on the way, a folder outside the two bases, a folder holding a link, the build folder itself),
 //                  the old folder is copied to a backup with a manifest first, then the build is copied in
-//   undoInstall    restores the folder an install replaced from its backup (or removes a new one); also needs apply
+//   undoInstall    restores the folder an install replaced from its backup (or removes a new one, with
+//                  the folders above it that the install made, when they are empty); also needs apply
 //   cli            `ravenseat setup --client antigravity [--scope workspace|global] [--apply] [--undo <id>]`; wired from
 //                  setup.mjs by a WIRE line (the task does not own setup.mjs). --apply refuses to install while the
 //                  bridge cannot load a policy host (policyHostReady; owner decision 18.12); build and dry run still work
@@ -36,6 +37,11 @@ const { parseJson, renameWithRetry } =require('../../stateFile.js');
 const { HOST_NOTE, HOST_WORDS, checkSize, needsHostNote, replaceWords } = require('../hostInstructions.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
+/**
+ * Keeps the whole folder, this file too, out of git: its files have the absolute paths of this machine, and its rules are
+ * the orchestrator's, not for a builder's worktree (AGY-START-CLEAN-1; a worktree has its own, ./worktreeHooks.js IGNORE).
+ */
+const IGNORE = Object.freeze({ file: '.gitignore', text: '# Written by Ravenseat: this folder is for this machine only.\n*\n' });
 const UNVERIFIED =
   'The hooks were seen at work in one real builder run (agy 1.6.4 on Windows, 2026-12-27). The front matter of the skills and ' +
   'agents follows the setup plan (facts.js, 2026-12-07) and is not checked in agy yet.';
@@ -260,6 +266,7 @@ function planPackage({ plan, pluginRoot, rulesSource }) {
 
   const lines = notes.map((n) => `- ${n.kind} ${n.name}: ${n.note}`);
   files[NOTES_FILE] = `# PORT-NOTES (Ravenseat for Antigravity)\n\n${UNVERIFIED}\n\n## Notes\n\n${lines.length ? lines.join('\n') : '- none'}\n`;
+  files[IGNORE.file] = IGNORE.text;
   return { files, notes, unverified: true };
 }
 
@@ -347,6 +354,9 @@ function checkBuild(buildDir) {
   return listFiles(buildDir);
 }
 
+/** The two folders above an install folder, innermost first (`.agents/plugins`, `.agents`): an install can make them. */
+const foldersAbove = (target) => [path.dirname(target), path.dirname(path.dirname(target))];
+
 /** rmSync of an install folder: retries a busy file (EBUSY, EPERM on Windows while a reader holds it). */
 const RM = Object.freeze({ recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
@@ -380,7 +390,8 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
     const copied = listFiles(path.join(backupDir, 'previous'));
     if (copied.join('\n') !== previousFiles.join('\n')) throw new Error('The backup is incomplete: nothing was installed');
   }
-  const manifest = { target, pluginName, hadPrevious, previousFiles, previousHashes, files, at: new Date(now ?? Date.now()).toISOString(), undone: false };
+  const madeFolders = foldersAbove(target).filter((d) => !fs.existsSync(d)).length;
+  const manifest = { target, pluginName, hadPrevious, madeFolders, previousFiles, previousHashes, files, at: new Date(now ?? Date.now()).toISOString(), undone: false };
   try {
     fs.rmSync(target, RM);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -502,6 +513,12 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
     fs.rmSync(aside, RM);
   } catch {
     // error-ignored: the undo is done; the old copy stays in the backup folder, where no host loads it
+  }
+  // The folders above that the install made (a record from before madeFolders names none).
+  try {
+    if (!hadPrevious) for (const d of foldersAbove(target).slice(0, manifest.madeFolders ?? 0)) fs.rmdirSync(d);
+  } catch {
+    // error-ignored: rmdir takes only an empty folder; one with other files is the user's now and stays
   }
   return { ...preview, applied: true };
 }

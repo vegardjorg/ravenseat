@@ -13,9 +13,7 @@ CLI line at the end of this file in its place. Do what the output says: most ans
    start, and wait for the answer. When `takeover` names an earlier session, name it in the same question, with how long
    it has been quiet: one yes then means both "start" and "take over from that session". Never ask a second time.
 3. On yes: `ravenseat orchestrator pulse --session "<name>" --host antigravity`, with one name for the whole session.
-   When it refuses this client as host, stop and tell the owner. Never go round it with another host name. Until
-   this session is the recorded host, the hook lets only this line, exactly as written, and plain reads through:
-   `takeover`, `show`, `info`, `status`, `blockers`, `decide`. It refuses every other line that names `ravenseat`. After
+   When it refuses this client as host, stop and tell the owner. Never go round it with another host name. After
    two hours without a queue command, run the line again. Run each step from the project folder.
 4. If another orchestrator is active that your question did not name, stop and ask. Two at once start the same work twice.
 
