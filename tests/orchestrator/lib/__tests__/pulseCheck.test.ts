@@ -811,6 +811,13 @@ describe('WEEKEND-REVIEW-1: resumableGone, the GONE tracks the sweep may resume 
     expect(after(120, 100)).toHaveLength(1);
   });
 
+  it('SELF-LIVE-CODEX: a report the pulse holds back (the builder crashed with uncommitted work) is no delivery, so the crash is resumed after the quiet time', () => {
+    const report = { reportOf: () => written('RESULT status=DONE branch=queue/G-1 commits=1\n') };
+    expect(pick({ ...report, heldBack: () => true })).toEqual(['G-1']);
+    expect(pick({ ...report, heldBack: () => false })).toEqual([]);
+    expect(pick({ ...report, heldBack: unreadable })).toEqual([]);
+  });
+
   it('another task merging does not hold it back; an old report from before the start does not either', () => {
     expect(pick({ mergeLock: () => ({ task: 'OTHER-1', command: 'merge' }) })).toEqual(['G-1']);
     expect(pick({ reportOf: () => ({ ...written('RESULT status=DONE'), mtimeMs: Date.parse(since) - 1 }) })).toEqual(['G-1']);

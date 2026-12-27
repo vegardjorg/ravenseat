@@ -387,6 +387,7 @@ export function resumableGone(queue, goneList, {
   busy = busyStrict,
   mergeLock = mergeLockStrict,
   reportOf = reportStrict,
+  heldBack = (o) => require('./lib/clientRunner.js').endedWithoutDelivery(o, { limits: queue.limits }),
   sleptMs = (from, to) => require('./lib/sleepGap.js').sleptIn(SW.readMemory(FOLDER), from, to),
 } = {}) {
   if (!goneList.length) return [];
@@ -408,7 +409,8 @@ export function resumableGone(queue, goneList, {
       if (!o || taken.has(g.id) || (g.sign === 'builder-ended' && !(awakeMs(g) >= quietMs))) return false;
       try {
         const report = reportOf(o);
-        return !M.reportSinceStart(o, report) && !M.reportNotDelivery(o, report);
+        // A report findDeliveries holds back (a crash with uncommitted work) is no delivery here either: receive never gets it.
+        return (!M.reportSinceStart(o, report) || heldBack(o)) && !M.reportNotDelivery(o, report);
       } catch {
         return false; // error-ignored: its report cannot be read, so its GONE line stays and nothing is resumed
       }

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { asks, says, waitingGit, writeSession } from './codexSessionRows';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
@@ -535,6 +536,21 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     const at = (sha: string) => (cwd: string) => (path.resolve(cwd) === src ? sha : 'c3').repeat(20);
     expect(await inSrc(at('b2'))).toMatch(/owner's own "push" in this chat/);
     expect(await inSrc(at('a1'))).toBeNull();
+  });
+
+  it('SELF-LIVE-CODEX: the owner\'s word for this project opens no push of another repository, named as the workdir or through a link', async () => {
+    const other = path.join(path.dirname(root), 'other');
+    copyRepo(other);
+    const link = path.join(root, 'link');
+    fs.symlinkSync(other, link, 'junction');
+    try {
+      const host = await pushHost();
+      const send = async (workdir: string) => refusal(await call('PreToolUse', { ...TOP, transcript_path: chat(says('push')) }, 'Bash', { command: `${push} origin main`, workdir }, host()));
+      for (const dir of [other, link, path.dirname(root)]) expect(await send(dir), dir).toMatch(/workdir of this push is not in this project's repository/);
+      expect(await send('src')).toBeNull();
+    } finally {
+      fs.rmSync(link, { force: true });
+    }
   });
 
   it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
