@@ -922,7 +922,7 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     expect(plain.started[0].run.model).toBe('m-9');
   });
 
-  const REASONS = ['not-signed-in', 'quota'] as const;
+  const REASONS = ['not-signed-in', 'quota', 'failed-start'] as const;
   it.each(REASONS)('acceptance 5: %s, with Claude Code leading: one wait line has the reason and the agent to start', async (why) => {
     const r = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' } });
     expect((await run(r.started[0], claudeLeads, { codex: failed(why) })).state.outcome).toBe(why);

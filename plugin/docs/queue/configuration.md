@@ -250,7 +250,7 @@ it with the chat. Back to `owner` needs no line. A track can never change it.
 
 #### Reviews and triage on another client
 
-`clientRoutes` (default `{}`, written in the file by hand) says which client runs a review or the triage when it is not the one that
+`clientRoutes` (default `{}`, set with ravenseat route, on the Routing tab or in the file by hand) says which client runs a review or the triage when it is not the one that
 leads the queue:
 
 ```json
