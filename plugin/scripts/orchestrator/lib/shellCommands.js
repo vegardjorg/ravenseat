@@ -816,14 +816,16 @@ function liftSubstitutions(s, escapes = false) {
  * reading can only add commands, so this fails closed whichever shell runs the line.
  * opts.powershell (pg2 R2): the line comes from the PowerShell tool, so a statement that starts with a variable is an
  * expression (psExpression), not a call. The caller sets it for the main session only.
- * @param {string} command @param {number} [depth] @param {{ powershell?: boolean }} [opts]
+ * opts.bash (GUARD-APOSTROPHE-1): the line comes from the Bash tool, so the readings only PowerShell or cmd can have are
+ * left out when the whole line is one queue CLI or `git commit` call (oneBashCall; the answer then has bashOnly: true).
+ * @param {string} command @param {number} [depth] @param {{ powershell?: boolean, bash?: boolean }} [opts]
  */
 function commandList(command, depth = 0, opts = {}) {
   // AUD-B3-7 (C3): one hook call reads the same line in up to five places (push guard, approvals, control files, heavy
   // run, turn tools). A top-level reading is remembered per line and options, and each caller gets its own deep copy
   // (structuredClone, a few microseconds), so a caller that changes its copy never changes another's.
   if (depth !== 0) return readLine(command, depth, opts);
-  const key = JSON.stringify([String(command || ''), Boolean(opts.powershell), opts.root ?? null, Boolean(opts.fresh)]);
+  const key = JSON.stringify([String(command || ''), Boolean(opts.powershell), opts.root ?? null, Boolean(opts.fresh), Boolean(opts.bash)]);
   let hit = LIST_MEMO.get(key);
   if (!hit) {
     hit = readLine(command, depth, opts);
@@ -836,6 +838,18 @@ function commandList(command, depth = 0, opts = {}) {
 /** commandList's remembered top-level readings (AUD-B3-7), oldest first; at most LIST_MEMO_MAX lines. */
 const LIST_MEMO = new Map();
 const LIST_MEMO_MAX = 32;
+
+/**
+ * GUARD-APOSTROPHE-1: is the whole line ONE command to bash, a queue CLI call or `git commit`, that starts with that word
+ * and has no `$`, backtick, `<`, `>` or line break anywhere, quoted or not? Only then is the PowerShell reading left out.
+ * An allow rule on purpose: the POSIX reading is not exact elsewhere (a quoted `>`, `"$@"`), and another program may run
+ * its text later (trap, alias, su, flock). A call that runs a command of its own (`ravenseat heavy -- …`) is two commands.
+ * Outside quotes only plain words and `\'` or `\"`: no separator, bracket, brace, `%` (`--%`), `#` or other backslash.
+ */
+const ONE_BASH_CALL = new RegExp(
+  String.raw`^[ \t]*(?:${CLI_NAMES.join('|')}|git[ \t]+commit)(?=[ \t]|$)(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\['"]|[^'"\\;&|(){}%#])*$`,
+);
+const oneBashCall = (s) => !/[$`<>\r\n]/.test(s) && ONE_BASH_CALL.test(s) && innerCommand(tokens(s, true), 0, false) == null;
 
 /** commandList's reading itself (see there). */
 function readLine(command, depth, opts) {
@@ -851,7 +865,10 @@ function readLine(command, depth, opts) {
   const plainKind = (x) => (/\\/.test(x) ? (x.includes('`') ? 'none' : 'ps') : x.includes('`') ? 'posix' : 'both');
   const kinds = [];
   const readings = [];
+  // Such a line always keeps a reading: the first one without a backslash ('both'), else the POSIX one.
+  const bashOnly = Boolean(opts.bash) && oneBashCall(s);
   const add = (reading, kind) => {
+    if (bashOnly && kind !== 'posix' && kind !== 'both') return;
     readings.push(reading);
     kinds.push(kind);
   };
@@ -893,6 +910,7 @@ function readLine(command, depth, opts) {
     readings: readings.map((r) => r.all),
     kinds,
     all: readings.flatMap((r) => r.all),
+    ...(bashOnly ? { bashOnly } : {}),
   };
 }
 

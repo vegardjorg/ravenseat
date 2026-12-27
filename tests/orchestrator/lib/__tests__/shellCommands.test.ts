@@ -473,6 +473,34 @@ describe('gh1 follow-up: commandList lists a command once, not once per reading'
   });
 });
 
+describe('GUARD-APOSTROPHE-1: commandList opts.bash', () => {
+  const LINE = `ravenseat say 'it'\\''s. The end'`;
+  const words = (c: string, opts = {}) => SC.commandList(c, 0, opts).commands.map((x: { word: string }) => x.word);
+  it('a lone queue CLI call has only the reading bash can have, in either order of the calls (the memo keeps them apart)', () => {
+    expect(words(LINE, { bash: true })).toEqual(['ravenseat']);
+    expect(SC.commandList(LINE).kinds).toEqual(['ps', 'posix']);
+    expect(SC.commandList(LINE, 0, { bash: true }).kinds).toEqual(['posix']);
+    expect(SC.commandList(LINE).kinds).toEqual(['ps', 'posix']);
+  });
+  it('the text of an inner shell and of the heavy runner keeps both readings', () => {
+    const inner = `say \\"; ls; say \\"`; // ls is a command to bash only
+    const other = `say "x\\"; ls; say "y"`; // ls is a command to PowerShell only
+    for (const shell of ['pwsh -c', 'powershell -Command', 'bash -c', 'eval', 'ravenseat heavy --'])
+      for (const text of [inner, other]) expect(words(`${shell} '${text}'`, { bash: true }), `${shell} ${text}`).toContain('ls');
+  });
+  it('bashOnly is set for one queue CLI or git commit call alone, without $, a backtick, < or > or a line break', () => {
+    const bashOnly = (c: string) => SC.commandList(c, 0, { bash: true }).bashOnly;
+    for (const c of [LINE, `git commit -m 'a; b (c) {d,e} | f && g' "say \\"x\\"" \\"y -- a.txt`, 'ravenseat']) {
+      expect(bashOnly(c), c).toBe(true);
+      expect(SC.commandList(c).bashOnly, c).toBeUndefined();
+    }
+    for (const end of ['; ls', ' && ls', ' || ls', ' | ls', ' &', ' (a)', ' {a,b}', ' $x', ` '$x'`, ` '\`'`, ' > f', ` '>'`, ` '<'`, '\nls', ` 'a\nb'`, '\r', ' \\\n b', ' --%', ' # x', ' a\\ b', ` 'x`, ' "x', ' "x\\"'])
+      for (const c of [LINE, `git commit -m 'x'`]) expect(bashOnly(c + end), JSON.stringify(c + end)).toBeUndefined();
+    for (const c of ['', 'say x', 'A=1 ravenseat x', 'env ravenseat x', '(ravenseat x)', 'git -C a commit', 'git log', './ravenseat x', 'ravenseat heavy -- ls'])
+      expect(bashOnly(c), c).toBeUndefined();
+  });
+});
+
 // H6 (review 17.12 21:38, B8-5): node options whose value is a separate word, and a -c that is such a value, must not
 // hide a queue call: node runs the script after them.
 describe('H6: queueCall reads node value options as node does', () => {
