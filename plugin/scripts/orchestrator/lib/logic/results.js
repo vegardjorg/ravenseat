@@ -22,11 +22,9 @@ const TK = require('../timeCost.js');
  * @returns {{ line: string, rest: string } | null}
  */
 function fixedLine(text, word) {
+  const { bareLine } = require('../findingLine.js');
   for (const raw of String(text ?? '').split(/\r?\n/)) {
-    const l = raw
-      .replace(/[`*]/g, '')
-      .replace(/^[\s>#-]+/, '')
-      .trim();
+    const l = bareLine(raw);
     if (l === word || l.startsWith(`${word} `) || l.startsWith(`${word}:`))
       return {
         line: l,

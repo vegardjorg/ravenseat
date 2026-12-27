@@ -114,6 +114,7 @@ describe('parseFindingLines: a valid line', () => {
     expect(F.blockedReason('REVIEW BLOCKED: no command could start')).toBe('no command could start');
     expect(F.blockedReason('\n> - **REVIEW BLOCKED**: no shell\nmore')).toBe('no shell');
     expect(F.blockedReason('`REVIEW BLOCKED: no shell`')).toBe('no shell');
+    expect(F.blockedReason('```text\n## REVIEW BLOCKED: no `rg` for src/*.js\n```')).toBe('no `rg` for src/*.js');
     expect(F.blockedReason('REVIEW BLOCKED')).toBe('it gave no reason');
     expect(F.blockedReason('Review binding: commit x, review round 1\n\nREVIEW BLOCKED: no shell')).toBe('no shell');
     expect(F.blockedReason(`REVIEW BLOCKED: ${'x '.repeat(400)}`).length).toBeLessThanOrEqual(300);

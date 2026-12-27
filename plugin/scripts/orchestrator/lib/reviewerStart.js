@@ -29,6 +29,11 @@
 // The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
 // (else `fewer-findings`).
 //
+// REVIEW-BLOCKED-1: a first answer `REVIEW BLOCKED: <why>` reviewed nothing, so its second run gets the review prompt itself
+// again, and a normal answer to that is the review. The blocked answer is saved as the report first, only for its reason: it
+// has no findings and never counts, so the merge says why the reviewer is missing, also when the second run crashes. It does
+// not keep the host from taking over (hasAnswer).
+//
 // AGY-FOREGROUND-1: a host whose adapter says `runsEndWithCommand` ends all a command started when the command ends. There
 // receive and triage only write the run file (`prepared`) and print one `ravenseat start <id> --run <name>` per helper.
 // That command starts the same process and stays until it has ended (runPrepared). <name>.stop.json asks it to stop.
@@ -431,7 +436,7 @@ function helperRun(id, kind, prompt, { now, isAlive, clients }) {
   const run = {
     id, kind, role, client, before, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true },
     kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answers that do not count
-    saved: fs.existsSync(report), // of a review that is not done: an answer in the wrong form
+    saved: hasAnswer(report), // of a review that is not done: an answer in the wrong form
     marked: mine?.outcome === 'running', // its state was read and says that it runs
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) {
@@ -579,7 +584,20 @@ function verdict(f) {
  */
 function formProblem(text) {
   const report = require('./logic/results.js').reportFindings(text);
-  return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
+  return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') }, text);
+}
+
+/** REVIEW-BLOCKED-1: does this answer only say that the review did not happen (lib/logic/results.js reviewBlocked)? */
+const isBlocked = (text) => !require('./logic/results.js').reportFindings(text) && require('./findingLine.js').blockedReason(text) !== null;
+
+/** Is there an answer in this report file that another client's review must not be put beside? A blocked one is only a reason. */
+function hasAnswer(file) {
+  if (!fs.existsSync(file)) return false;
+  try {
+    return !isBlocked(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return true; // error-ignored: a report that cannot be read now is still one
+  }
 }
 
 const SEVERITY_WORDS = new Map([['h', 'H'], ['high', 'H'], ['m', 'M'], ['medium', 'M'], ['l', 'L'], ['low', 'L']]);
@@ -775,13 +793,16 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
       if (problem) {
         const first = run.text;
         const had = tally(first);
+        const blocked = isBlocked(first);
         keep(first);
-        // The floor: what the queue can read of the first answer is its report, whatever happens to the second run.
-        if (had) writeReport(first);
+        // The floor: what the queue can read of the first answer is its report, whatever happens to the second run. A
+        // blocked answer is there for its reason, which the merge shows; it never counts as a review.
+        if (had || blocked) writeReport(first);
         const { session_id, cost_usd, usage } = record;
         forget();
         save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage } });
-        run = await once({ ...p, input: againInput(p, first, problem, adapter.helper.note ?? NOTE) });
+        // Blocked: nothing was reviewed, so the review itself once more. A copy of p: a client's reader keeps its state per run object.
+        run = await once(blocked ? { ...p } : { ...p, input: againInput(p, first, problem, adapter.helper.note ?? NOTE) });
         outcome = verdict(run);
         if (outcome === 'done') {
           const has = tally(run.text);
@@ -789,7 +810,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
           else if (had?.some((n, i) => has[i] < n)) outcome = 'fewer-findings';
           if (outcome !== 'done') {
             keep(first, run.text);
-            if (!had && has) writeReport(run.text);
+            if (!had && (has || isBlocked(run.text))) writeReport(run.text);
           }
         }
       }
@@ -802,7 +823,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
 
   save({ outcome: 'running' });
   let { run, outcome } = await turn();
-  if (p.fallback && HOST_TAKES_OVER.has(outcome) && !stop.asked && isMine() && !fs.existsSync(p.report_file)) {
+  if (p.fallback && HOST_TAKES_OVER.has(outcome) && !stop.asked && isMine() && !hasAnswer(p.report_file)) {
     // Only what every client's run has, and the host's own settings: nothing of the first client's is left in it.
     const { fallback, schema, run: id, role, root, prompt_file, binding, review, asks, state_file } = p;
     p = { schema, run: id, role, root, prompt_file, binding, review, asks, state_file, ...fallback };

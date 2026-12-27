@@ -384,19 +384,32 @@ function gateBody(body, classes) {
   return { title, where, class: FC.OTHER, text: tail, form: bar >= 0 ? 'new' : 'old' };
 }
 
+/** A line without the markdown around it, as the RESULT, FINDINGS (lib/logic/results.js) and REVIEW BLOCKED lines are read. */
+const bareLine = (raw) =>
+  String(raw)
+    .replace(/[`*]/g, '')
+    .replace(/^[\s>#-]+/, '')
+    .trim();
+
+/** A line that only opens or closes a code block. */
+const FENCE = /^[\s>]*(?:`{3,}|~{3,})[\w-]*\s*$/;
+
 /** A reason longer than this is cut: it is shown inside one stop line. */
 const MAX_REASON = 300;
 
 /**
  * REVIEW-BLOCKED-1: why the review did not happen, when the first line of the answer says so (`REVIEW BLOCKED: <why>`),
- * else null. Empty lines and a copied review binding line before it are passed over, and so is markdown around the words.
+ * else null. Empty lines, a code fence and a copied review binding line before it are passed over, and so is the markdown
+ * the FINDINGS line may have (bareLine) or a list number: zero counts below must not be read when this line is not.
  * Upper case and first only: the same words further down are the reviewer's prose about something else.
  * @param {string|null} text @returns {string|null}
  */
 function blockedReason(text) {
-  const first = String(text ?? '').split(LINE_END).find((l) => l.trim() && !/^[\s>*`]*Review binding: /.test(l));
-  const m = /^[*`\s]*REVIEW BLOCKED(?![A-Za-z0-9_-])[*`:\s]*(.*)$/.exec((first ?? '').trim().replace(LEAD, ''));
-  return m ? sentence(m[1].replace(/[*`\s]+$/, ''), MAX_REASON) || 'it gave no reason' : null;
+  const first = String(text ?? '').split(LINE_END).find((l) => bareLine(l) && !FENCE.test(l) && !bareLine(l).startsWith('Review binding: ')) ?? '';
+  if (!/^REVIEW BLOCKED(?![A-Za-z0-9_-])/.test(bareLine(first).replace(LEAD, ''))) return null;
+  // The reason comes from the line as it was written, so a `*` inside it stays.
+  const why = first.slice(first.indexOf('BLOCKED') + 'BLOCKED'.length).replace(/^[*`:\s]+|[*`\s]+$/g, '');
+  return sentence(why, MAX_REASON) || 'it gave no reason';
 }
 
 /**
@@ -442,4 +455,4 @@ function deliveryRouteLine(o, { cfg = {}, cli = 'ravenseat' } = {}) {
         `${cli} resume ${o.id} --reason fix registers the owner question and starts no round, unless the owner has answered the finding: then it starts the round.`;
 }
 
-module.exports = { deliveryRouteLine, contractLines, blockedReason, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };
+module.exports = { deliveryRouteLine, contractLines, bareLine, blockedReason,CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };

@@ -95,6 +95,11 @@ describe('an answer that starts with REVIEW BLOCKED', () => {
     'REVIEW BLOCKED: no command could start',
     'REVIEW BLOCKED: no command could start\nFINDINGS H=0 M=0 L=0\nUnverified: all of it, because no command could start.',
     '\n**REVIEW BLOCKED:** no command could start\n\nFINDINGS H=0 M=0 L=0',
+    '## REVIEW BLOCKED: no command could start\nFINDINGS H=0 M=0 L=0',
+    '> # **REVIEW BLOCKED**: no command could start\nFINDINGS H=0 M=0 L=0',
+    '1. REVIEW BLOCKED: no command could start\nFINDINGS H=0 M=0 L=0',
+    '```\nREVIEW BLOCKED: no command could start\nFINDINGS H=0 M=0 L=0\n```',
+    '~~~text\nREVIEW BLOCKED: no command could start\nFINDINGS H=0 M=0 L=0\n~~~',
   ])('gives no findings, also with zero counts under it: %j', (text) => {
     expect(both(text)).toEqual([null, null]);
   });
