@@ -781,6 +781,21 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       expect(note).toBe('');
     });
 
+    it('in every push.mode a "push" with a newer line of the owner after it is refused with the reason and the reading to add, and goes on with that reading', async () => {
+      const waiting = waitingGit({ tip: 'a1'.repeat(20), ids: ['A-1', 'A-2'] });
+      const git = (args: string[]) => (args[0] === 'rev-list' && args.at(-1)?.startsWith('refs/remotes/') ? '3' : waiting(args));
+      for (const own of [{ mode: 'owner' }, { mode: 'threshold', minTasks: 2 }, { mode: 'per-merge' }]) {
+        settings.push = own;
+        const file = chat([...says('push', { at: Date.now() - 9000 }), ...says('thanks', { at: Date.now() - 5000 })]);
+        const { texts, note } = await ask(main, file, {}, git);
+        expect(texts[0], own.mode).toMatch(NO_GATES);
+        expect(texts[0], own.mode).toMatch(/Your chat "push" did not count: a newer message of yours came after it/);
+        expect(texts[0], own.mode).toMatch(/# reading: thanks/);
+        expect(note, own.mode).toBe('');
+        expect(await ask(`${main} # reading: thanks`, file, {}, git), own.mode).toEqual({ texts: [null, null], note: LINE });
+      }
+    });
+
     it('AC4: the same call in Claude Code, which can ask, gets the question also with the word', async () => {
       const { decideShell, controlsQuestion, ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
       const none = () => null;

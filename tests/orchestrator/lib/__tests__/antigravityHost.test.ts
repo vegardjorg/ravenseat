@@ -366,15 +366,15 @@ describe('AGY-PUSH-CHAT-1: an ordinary push from the Antigravity chat', () => {
     for (const name of ['base-health.json', PE.FILE]) fs.rmSync(path.join(data, name), { force: true });
   });
   const chat = (rows: (AG.Row | string)[], where = {}) => AG.writeTranscript(home, rows, where);
-  type Ask = { ids?: Row; more?: Row; env?: Row; made?: (args: string[]) => string | null; raw?: Row };
+  type Ask = { ids?: Row; more?: Row; env?: Row; made?: (args: string[]) => string | null; raw?: Row; elapsed?: () => number };
   /** The answer to one call: the checks of what is sent find nothing (they have their own tests), the question about the owner's word is the real one. */
-  const send = async (command: string, transcriptPath: string | null, { ids = { conversationId: AG.CONV }, more = {}, env = {}, made, raw }: Ask = {}) => {
+  const send = async (command: string, transcriptPath: string | null, { ids = { conversationId: AG.CONV }, more = {}, env = {}, made, raw, elapsed = () => 0 }: Ask = {}) => {
     const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     const git = (_cwd: string, args: string[]) => (made ? made(args) : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? TIP : null);
     const none = () => null;
     const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git), ...more };
     const shellContext = { get k() { return config(); }, git, questions, readEnvironment: none, dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };
-    const host = hostWith({}, { env, shellContext, onNote: (text: string) => notes.push(text) });
+    const host = hostWith({}, { env, elapsed, shellContext, onNote: (text: string) => notes.push(text) });
     return raw ? call(ids, String(raw.name), raw.args as object, host, { transcriptPath }) : shell(ids, command, host, { transcriptPath });
   };
   const refused = async (what: string, reason: RegExp, ...args: Parameters<typeof send>) => {
@@ -472,6 +472,25 @@ describe('AGY-PUSH-CHAT-1: an ordinary push from the Antigravity chat', () => {
     await refused('below the threshold, unread', /2 of 3 merged tasks/, line, null, { made });
     // With a chat that can be read the push guard's own question about the batch is what holds it.
     await refused('below the threshold', /made: 2 of 3/, line, silent, { made, more: { batchQuestion: () => 'made: 2 of 3' } });
+  });
+
+  it('PUSH-WORD-NO-GATES-1: in a project with no gates the owner\'s "push" is enough, with one line; without it, or with a force, a secret or a red run, it is refused', async () => {
+    const { controlsQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const made = (args: string[]) => (args[0] === 'rev-list' ? '3' : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? TIP : null);
+    const gates = { controlsQuestion: (cwd: string, k: object, sent: null) => controlsQuestion(cwd, k, sent, (_cwd: string, args: string[]) => made(args)) };
+    const NO_GATES = /3 commit\(s\) with no gates/;
+    await refused('no word', NO_GATES, line, chat([AG.asks('The build is green.')]), { made, more: gates });
+    await refused('an unread chat', NO_GATES, line, null, { made, more: gates });
+    const word = () => chat([AG.says('push')]);
+    await refused('a force', /push/i, `${push} ${FORCE} origin main`, word(), { made, more: gates });
+    await refused('a secret', /a secret in this push/, line, word(), { made, more: { ...gates, secretQuestion: () => 'made: a secret in this push' } });
+    await refused('a red run', /base is red/, line, word(), { made, more: { ...gates, pushVerdict: () => 'made: base is red' } });
+    await refused('a call out of time', /./, line, word(), { made, more: gates, elapsed: () => BUDGET_MS }); // the push itself passed, so its line is held back
+    settings.approvals = { ask: true }; // no yes in the chat counts there
+    await refused('approvals.ask on', NO_GATES, line, word(), { made, more: gates });
+    settings = {};
+    expect(await send(line, word(), { made, more: gates })).toEqual({});
+    expect(notes).toEqual(['ravenseat: this push goes on. This project has no gates, so no gate has checked this code.']);
   });
 
   it('no agent pushes, and no text typed into a running program does, whatever the chat says', async () => {

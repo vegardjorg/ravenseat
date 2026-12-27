@@ -567,7 +567,7 @@ function mainControlAsk(p, reads) {
  *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
  *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
  *   readings, startedIn: see HERE; ownerChat ('antigravity' or 'codex'): the client whose chat holds the owner's words (see the header);
- *   onNote: gets the one line about a push that goes on although that chat could not be read (ownerPush). Antigravity's answer to
+ *   onNote: gets the one line about a push that goes on with that chat unread or with no gates (ownerPush). Antigravity's answer to
  *   a tool call has no place for a text beside a pass, so there it goes to stderr; git's own pre-push prints it too
  */
 function createHost({
@@ -584,7 +584,7 @@ function createHost({
   onNote = (line) => process.stderr.write(`${line}\n`),
 } = {}) {
   /** The line for onNote about the call that is judged now, or ''. */
-  let unreadLine = '';
+  let goesLine = '';
   const from = { readings, startedIn };
   /**
    * The agent type of a call in this project, or null for the user's own session: a subagent never is that one, nor is a run
@@ -646,18 +646,20 @@ function createHost({
     let noGates = false; // the owner's word covers the push, so missing gates are said and hold nothing (hook-push-guard.mjs decideShell)
     if (free || input.useYes) {
       const p = { ...payloadOf(input, { agentType: null }, { name: 'Bash', input: { command: line } }, cwd), transcript: input.transcript };
-      const r = decideShell(p, { ...shellContext, k: cfg, logSecretRead, noGates: () => (noGates = true), ...(free ? withoutWord() : {}) });
+      // With approvals.ask on no yes in the chat counts (lib/pushBatch.js chatSaysPush), so the missing gates hold the push there.
+      const sayNoGates = require('../../approvalAsk.js').setupOf(cfg).ask ? {} : { noGates: () => (noGates = true) };
+      const r = decideShell(p, { ...shellContext, k: cfg, logSecretRead, ...sayNoGates, ...(free ? withoutWord() : {}) });
       // A lone tag whose commit is on the remote base: that question is about the word and nothing else.
       const onlyWord = free && r.decision === 'ask' && r.rule === 'push-tag';
       if (!onlyWord && answerOf(r, 'push').kind !== 'pass') answer = held([r.reason, r.push?.way].filter(Boolean).join(' '), r.rule);
-      else if (free) unreadLine = HP.uncheckedLine(note, ownerChat);
+      else if (free) goesLine = HP.uncheckedLine(note, ownerChat);
     }
     if (!free && answer === PASS && (unread || !input.useYes)) {
       const yes = PB.saidPush({ cfg, transcript: input.transcript, folder: reads.dataFolder(), command: line, git, layer: 'approval' });
       if (!yes.ok) answer = held(`push-guard: ${yes.why}.`);
       else if (yes.commit() === false) answer = held('push-guard: the use of the owner\'s answer could not be recorded.');
     }
-    if (noGates && answer === PASS) onNote(NO_GATES);
+    if (noGates && answer === PASS) goesLine = NO_GATES; // said when the whole call has passed (decide)
     opened.set(key, answer);
     return answer;
   };
@@ -842,7 +844,7 @@ function createHost({
       if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
       const input = localInput(raw, from);
       const own = ownerChat === CLIENT;
-      unreadLine = '';
+      goesLine = '';
       input.chat = raw.transcript; // the file of another conversation can be read, and holds no word for this call
       // Only the chat of the conversation this call runs in; the owner's yes is used up here, before the call runs.
       if (own) Object.assign(input, { useYes: true, transcript: require('./session.js').isOwn(raw.transcript, raw.conversationId) ? raw.transcript : null });
@@ -852,7 +854,7 @@ function createHost({
       if (acts && answer.kind !== 'deny' && elapsed() >= BUDGET_MS) answer = LATE;
       if (own && answer.kind === 'pass') require('../../approvalAsk.js').settleOwnerSpends('allow'); // the call runs: a yes it used stays used
       if (answer.kind === 'pass') {
-        if (unreadLine) onNote(unreadLine);
+        if (goesLine) onNote(goesLine);
         return answer;
       }
       require('../../approvalAsk.js').settleOwnerSpends('deny'); // the call does not run, so a yes it used is given back

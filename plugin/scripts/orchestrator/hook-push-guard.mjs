@@ -494,7 +494,7 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli, reading: chat.reading ?? null });
   // PUSH-CHAT-2 (cicd-RV89): no intent sentence here, on purpose: the word did not count, so this push is asked as
   // before and nothing is recorded; only a counted word's line (pushBatch.js chatWordLine) carries the intent sentence.
-  // PUSH-WORD-HOLD-1: `held` gets what would let the word count ({ reading, waiting }; a null reading: only a new word),
+  // PUSH-WORD-HOLD-1: `held` gets what would let the word count ({ reading, waiting }; a null reading: only a new word) and why it did not,
   // `named` the owner lines after it that this push named as read.
   if (!word.skip) {
     // TAG-YES-1: the owner's yes to the one question that names this push counts as the word, for this tip, once.
@@ -503,8 +503,9 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
       chat.said(yes.line, yes.commit, `${question} (Your yes did not count: its use could not be recorded.)`);
       return null;
     }
-    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true });
-    return `${question} (Your chat "push" did not count: ${word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
+    const why = `(Your chat "push" did not count: ${word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
+    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true, why });
+    return `${question} ${why}`;
   }
   if (word.read) chat.named?.(word.read);
   // Fix round 3: with no way to record the use, the question stays (fail closed).
@@ -1150,10 +1151,16 @@ export function decideShell(p, ctx = {}) {
   let wordCounted = false;
   const askWord = (sent, cfg, held) =>
     Q.ownerPushQuestion(cwd, cfg, { sent, transcript: p.transcript, reading, command: pushLine, held, named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((wordCounted = true), (chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
-  /** Did the owner's word count for this push? Only push.mode owner has asked by now, so another mode asks here. */
-  const wordCovers = (sent) => {
-    if (!wordCounted && !require('./lib/pushBatch.js').ownerAskOn(k)) askWord(sent, { ...k, push: { ...k.push, mode: 'owner' } });
-    return wordCounted;
+  /**
+   * The question `asked`, or null when the owner's word counts for this push. Only push.mode owner has read the word by now, so
+   * another mode reads it here; a word that does not count is held as in owner mode (wordHeld: the way on), with the reason.
+   */
+  const unlessWord = (asked, sent) => {
+    if (wordCounted) return null;
+    if (require('./lib/pushBatch.js').ownerAskOn(k)) return asked; // the owner question beside it has the reason
+    askWord(sent, { ...k, push: { ...k.push, mode: 'owner' } }, (h) => (wordHeld = h));
+    if (wordCounted) return null;
+    return wordHeld?.why ? `${asked} ${wordHeld.why}` : asked;
   };
   let answer = assess(pushLine, {
     get branch() {
@@ -1227,9 +1234,10 @@ export function decideShell(p, ctx = {}) {
     // Codex too) says it as a line when the owner's word covers this push. Claude Code never passes noGates: it asks.
     controlsQuestion: (sent) => {
       const asked = Q.controlsQuestion(cwd, k, sent);
-      if (!asked || typeof c.noGates !== 'function' || !wordCovers(sent)) return asked;
-      c.noGates();
-      return null;
+      if (!asked || typeof c.noGates !== 'function') return asked;
+      const held = unlessWord(asked, sent);
+      if (!held) c.noGates();
+      return held;
     },
     trackingDeny: (name, src, remote) => Q.trackingDeny(cwd, k, name, src, remote),
     mainSession,
