@@ -266,7 +266,7 @@ function whose({ pid, parentPid = null }, { platform = process.platform, spawnSy
             windowsHide: true,
           })
         : // -ww: never cut to a terminal's width, or a real guard could read as another program
-          spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: 5000 });
+          spawnSync('ps', ['-ww', '-o', 'args=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: 5000, windowsHide: true });
     const line = String(r?.stdout ?? '').trim();
     if (r?.status !== 0 || !line) return 'unknown';
     if (!/treeRun\.js/.test(line) || !/\bguard\b/.test(line)) return 'other';
