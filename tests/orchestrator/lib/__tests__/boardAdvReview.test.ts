@@ -275,11 +275,12 @@ describe('the server: the actions', () => {
     expect(r.message).toContain(why);
   });
 
-  it('one or two agents can be set; none, three, a repeat, an unknown one and one that is not ready are refused', async () => {
-    expect((await post({ type: 'adv-review-agents', agents: ['claude', 'codex'] })).ran).toEqual([['settings', 'set', 'adversarialReview.agents', 'claude,codex']]);
+  it('one or two agents can be set, Antigravity too; none, three, a repeat, an unknown one and one that is not installed are refused', async () => {
+    for (const agents of [['claude', 'codex'], ['antigravity']])
+      expect((await post({ type: 'adv-review-agents', agents })).ran).toEqual([['settings', 'set', 'adversarialReview.agents', agents.join()]]);
     for (const agents of [undefined, [], ['claude', 'claude'], ['claude', 'codex', 'antigravity'], ['--x']])
       expect(await post({ type: 'adv-review-agents', agents })).toMatchObject({ status: 400, ran: [] });
-    expect(await post({ type: 'adv-review-agents', agents: ['antigravity'] })).toMatchObject({ status: 400, message: expect.stringMatching(/^antigravity cannot be chosen: /), ran: [] });
+    expect(await post({ type: 'adv-review-agents', agents: ['antigravity'] }, { clientStates: async () => ({ antigravity: { state: 'missing' } }) })).toMatchObject({ status: 400, message: expect.stringMatching(/^antigravity cannot be chosen: /), ran: [] });
   });
 
   it('demo mode refuses both', () => {
@@ -418,6 +419,11 @@ function settings(own: object = {}, clients: object = { list: [{ id: 'codex', st
 /** The page with this state of the review, as after a poll. */
 function show(own: object) {
   t.data = { checksPanel: true, advReview: read(own) };
+  code.drawAdvReview();
+}
+/** The page as it is, with an adapter that says this agent is not ready. */
+function notReady(id: string) {
+  t.data.advReview.choices = t.data.advReview.choices.map((c: any) => (c.name === id ? { ...c, ok: false, reason: 'it is not ready here' } : c));
   code.drawAdvReview();
 }
 /** Settings opened with this answer. */
@@ -590,7 +596,7 @@ describe('Settings: Adversarial review', () => {
     show({});
     openSettings(settings({}, { list: [], error: 'x' }));
     expect(agent('codex').querySelector('[data-adv-where="codex"]')!.textContent).toContain('The code is sent to OpenAI.');
-    expect(agent('antigravity').querySelector('[data-adv-where="antigravity"]')!.textContent).toBe('The code is sent to Google.');
+    expect(agent('antigravity').querySelector('[data-adv-where="antigravity"]')!.textContent).toMatch(/^The code is sent to Google\. It runs with full access to this machine, .* told to change nothing\.$/);
   });
 
   it.each([
@@ -602,9 +608,13 @@ describe('Settings: Adversarial review', () => {
     openSettings(settings({}, { list: [{ id: 'codex', state }] }));
     expect(byId('adv-agent-codex').disabled).toBe(true);
     expect(agent('codex').textContent).toContain(why);
+    openSettings(settings());
+    expect(byId('adv-agent-antigravity').disabled).toBe(false);
     // The adapter's own reason: installed is not the same as ready.
+    notReady('antigravity');
+    openSettings(settings());
     expect(byId('adv-agent-antigravity').disabled).toBe(true);
-    expect(agent('antigravity').textContent).toContain('not tried in a real session');
+    expect(agent('antigravity').textContent).toContain('it is not ready here');
   });
 
   it('an agent that goes missing after it was chosen is kept, marked as not ready, and can be taken away', async () => {
@@ -659,7 +669,9 @@ describe('The counter at the top', () => {
     await flush();
     expect(said.join()).toContain('Not started: codex (gone).');
     show({ config: configWith({ agents: ['antigravity'] }) });
-    expect(byId('adv-review-where').textContent).toMatch(/Run now:Antigravity: gets no code now \(/);
+    expect(byId('adv-review-where').textContent).toMatch(/Run now:Antigravity: The code is sent to Google\./);
+    notReady('antigravity');
+    expect(byId('adv-review-where').textContent).toMatch(/Run now:Antigravity: gets no code now \(it is not ready here\)/);
   });
 
   it('the focus stays in the box after Run now, so Esc still closes it', async () => {

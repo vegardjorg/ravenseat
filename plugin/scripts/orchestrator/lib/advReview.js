@@ -795,6 +795,8 @@ function failed(d, s, id, tip, text) {
   if (run?.what) return { ...s, running: null, sent: sentWith(s, run), notice: withNotice(s, `XREVIEW ${id} (${titleOf(run.what)}): ${text} Nothing waits for it.`) };
   return {
     ...s,
+    // The first review by hand, before any count: the count starts where it did, not at the tip, or its commits read as reviewed.
+    ...(run && !s.last ? { base: d.base, last: run.from } : {}),
     running: null,
     failed: { id, tip, at: iso(d.now()) },
     // With the count off no next try comes by itself.
