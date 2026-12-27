@@ -212,6 +212,43 @@ describe('CODEX-QUOTA-PAUSE-1: a run Ravenseat started ends at the usage limit',
     async (text) => expect(await saved({ text })).toMatchObject({ until: null, rec: null }),
   );
 
+  describe('Antigravity leads (its runs are marked quota by wider words)', () => {
+    const agy = (text: string | null, windows: object[] = []) => saved({ client: 'antigravity', text }, { host: 'antigravity', quota: async () => ({ windows }) });
+    const reset = now + 2 * 3600_000;
+    const full = { minutes: 300, used: 100, resetsAt: reset };
+
+    it.each(['You exceeded your current quota, please check your plan.', 'RESOURCE_EXHAUSTED', '429 Too Many Requests', 'Quota exceeded: 10 requests per minute', null])(
+      '"%s" with a full window pauses until that window resets',
+      async (text) => {
+        const until = new Date(reset).toISOString();
+        expect(await agy(text, [full])).toMatchObject({ until, rec: { until, type: 'five_hour', source: 'client' } });
+      },
+    );
+
+    it('a busy API without a full window that is still on gives no pause', async () => {
+      for (const windows of [[], [{ ...full, used: 99 }], [{ ...full, resetsAt: now - 1 }], [{ ...full, resetsAt: null }]])
+        expect(await agy('429 RESOURCE_EXHAUSTED', windows)).toMatchObject({ until: null, rec: null });
+    });
+
+    it('its real reader is asked anew: an answer kept from before the run does not hide the full window', async () => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-runlimit-'));
+      const kept = { measured: now - 9 * 60_000, windows: [{ ...full, used: 95 }] };
+      fs.writeFileSync(path.join(folder, 'antigravity-quota.json'), JSON.stringify(kept));
+      const buckets = [{ id: 'a', window: '5h', remaining_fraction: 0, reset_time: new Date(reset).toISOString() }];
+      const run = async () => JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [{ name: 'Gemini Models', buckets }] } } });
+      const quota = (client: string, o: object) => require('../../../plugin/scripts/orchestrator/lib/clientQuota.js').quotaOf(client, { ...o, run });
+      expect(await saved({ client: 'antigravity', text: 'RESOURCE_EXHAUSTED' }, { host: 'antigravity', quota, folder })).toMatchObject({ until: new Date(reset).toISOString() });
+    });
+
+    it('the words alone pause when the reader gives nothing: the time they name, else the default', async () => {
+      const after = (ms: number) => new Date(now + ms).toISOString();
+      expect((await agy('You exceeded your current quota, please check your plan.')).rec).toMatchObject({ until: after(UL.DEFAULT_PAUSE_MS), source: 'default' });
+      expect((await agy('Your quota will reset after 2h.')).rec).toMatchObject({ until: after(2 * 3600_000), source: 'client' });
+      expect((await agy('Your quota will reset after 1h15m30s.')).rec).toMatchObject({ until: after(4530_000), source: 'client' });
+      expect((await agy('You exceeded your current quota. Please retry in 34.5s.')).rec).toMatchObject({ until: after(34_500), source: 'client' });
+    });
+  });
+
   it('failure path: a pause that cannot be written still gives its time', async () => {
     const folder = path.join(os.tmpdir(), `queue-runlimit-gone-${process.pid}`);
     expect(await saved({}, { folder })).toMatchObject({ until: at(22, 53), rec: null });

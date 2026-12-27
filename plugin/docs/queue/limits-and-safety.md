@@ -55,7 +55,8 @@ Three different things can be taken, and freeing one does not free the others:
   once. Another session's reading, or an old percentage shown again, does not count, and a new orchestrator session
   lifts it at its first change. An account's own pause is not lifted this way.
   A builder or reviewer that Ravenseat runs itself, for a queue led by Codex or Antigravity, starts the same pause when it
-  ends at the limit of the client that leads. The reset time comes from the client's own quota reading, else from its message.
+  ends at the limit of the client that leads. The client's own quota reading is asked
+  first: a full window that has not reset starts the pause and gives the reset time. Without one, the words of its message do.
   Another client's limit does not pause the queue this way. `pulse-check` shows the pause, `wait --pulse` ends when it is
   over, and the wake message to a Codex session is held until then.
   After the reset the pulse names the tracks that were running once;

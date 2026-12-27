@@ -175,21 +175,32 @@ function decide(input, { tail = '', observed = null, now = Date.now(), adapter =
 // queue: another client's limit does not stop the leader. Nothing of the text is kept.
 
 /** The words of a used-up limit. A plain 429 has none of them. */
-const LIMIT_WORDS = /\busage[ _]limit|\bspend limit reached|\bhit your (?:[\w'\u2019 -]{1,40} )?limit\b|\bquota exceeded|\binsufficient_quota\b|\bout of (?:extra usage|(?:usage )?credits)\b|\bcredit balance (?:is )?too low\b/i;
+const LIMIT_WORDS = /\busage[ _]limit|\bspend limit reached|\bhit your (?:[\w'\u2019 -]{1,40} )?limit\b|\bquota exceeded|\bexceeded your (?:[\w'\u2019 -]{1,40} )?quota\b|\bquota will reset\b|\binsufficient_quota\b|\bout of (?:extra usage|(?:usage )?credits)\b|\bcredit balance (?:is )?too low\b/i;
 /** The words of a busy API, also when the text names a limit or a quota. */
 const BUSY_WORDS = /\bnot your usage limit\b|\bper (?:second|minute)\b/i;
 const saysLimit = (text) => LIMIT_WORDS.test(String(text ?? '')) && !BUSY_WORDS.test(String(text ?? ''));
 /** "try again at 10:53 PM", and with the day in front when that is not today: "try again at Dec 30th, 2026 10:53 PM". */
 const TRY_AGAIN = /\btry again at (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? )?(\d{1,2}):(\d{2})(?:\s?([ap])\.?m\b)?/i;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** "will reset after 2h15m30s", "retry in 34.5s", "try again in 3 days 4 hours": how long until the reset. */
+const RESETS_IN = /\b(?:resets?|retry|try again) (?:after|in) ((?:\d+(?:\.\d+)?\s?(?:d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])[ ,]*)+)/i;
+const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+
+/** The reset a message names as a length of time from now, in ms, or null. */
+function resetAfter(text, now) {
+  const length = RESETS_IN.exec(text)?.[1];
+  if (!length) return null;
+  return [...length.matchAll(/(\d+(?:\.\d+)?)\s?([dhms])/gi)].reduce((at, [, n, unit]) => at + Number(n) * UNIT_MS[unit.toLowerCase()], now);
+}
 
 /**
- * The reset a client's message names, in ms, or null. It is this machine's local time, and without a day it is today's. The
- * message has no seconds, so the end of that minute counts: the limit still holds at its start.
+ * The reset a client's message names, in ms, or null: a time of day, else a length of time (resetAfter). The time of day is this
+ * machine's local time, and without a day it is today's. The message has no seconds, so the end of that minute counts: the limit
+ * still holds at its start.
  */
 function resetInText(text, now = Date.now()) {
   const m = TRY_AGAIN.exec(String(text ?? ''));
-  if (!m) return null;
+  if (!m) return resetAfter(String(text ?? ''), now);
   const [, month, day, year, h, min, half] = m;
   const hour = half ? (Number(h) % 12) + (half.toLowerCase() === 'p' ? 12 : 0) : Number(h);
   if (hour > 23 || Number(min) > 59 || (half && (Number(h) < 1 || Number(h) > 12))) return null;
@@ -202,15 +213,16 @@ function resetInText(text, now = Date.now()) {
 }
 
 /**
- * The pause a run's error text asks for, or null: no usage limit in it, or a reset that has passed.
+ * The pause for a run that ended without quota, or null: no full window and no usage limit in its text, or a reset that has passed.
  * @param {string|null} text what the client said when the run ended
  * @param {{ windows?: { minutes: number, used: number, resetsAt: number|null }[], now?: number }} [o] windows: the client's own
- *   quota reading (lib/clientQuota.js); a full window that has not reset wins over the time in the text
+ *   quota reading (lib/clientQuota.js). A full window that has not reset decides alone, whatever the text says: a client's runs
+ *   are marked quota by wider words than LIMIT_WORDS (its FAILURES)
  * @returns {{ until: string, at: string, type: string|null, source: 'client'|'default' } | null}
  */
 function fromRunText(text, { windows = [], now = Date.now() } = {}) {
-  if (!saysLimit(text)) return null;
   const [full] = windows.filter((w) => w.used >= 100 && number(w.resetsAt) !== null && w.resetsAt > now).sort((a, b) => b.resetsAt - a.resetsAt);
+  if (!full && !saysLimit(text)) return null;
   const reset = full ? full.resetsAt : resetInText(text, now);
   if (reset !== null && reset <= now) return null;
   return {
@@ -230,14 +242,18 @@ function fromRunText(text, { windows = [], now = Date.now() } = {}) {
  * @returns {Promise<string|null>}
  */
 async function pauseAfterRun({ client, text, machine = null }, { folder, cfg, host, quota, now = Date.now() } = {}) {
-  if (machine || !saysLimit(text)) return null;
+  if (machine) return null;
   try {
     const at = folder ?? require('./queueConfig.js').dataFolder();
     if (client !== (host ?? require('./clients/index.js').currentHost({ folder: at }))) return null;
     if ((cfg ?? require('./queueConfig.js').config()).usageLimit?.pause === false) return null;
     let reading = null;
     try {
-      reading = await (quota ?? require('./clientQuota.js').quotaOf)(client, { folder: at, now });
+      const ask = quota ?? require('./clientQuota.js').quotaOf;
+      // First without the data folder: Antigravity keeps its answer there for ten minutes, and one from before this run is not
+      // full yet. With it when that gives nothing (the status line's reading is only there).
+      reading = await ask(client, { now });
+      if (!reading?.windows?.length) reading = await ask(client, { folder: at, now });
     } catch {
       reading = null; // error-ignored: the time in the text counts, else the default pause
     }
