@@ -6,7 +6,8 @@
 // delivered. (2) Output: the adapters' readOutput runs a launched run's output file through the client's events.js, and
 // trackActivity.outputResult gives receive the SOFT DENIED line and a PARTIAL result, and the token use for the attempt
 // (attempt.recordReceive). (3) HN-8b: the time log rows of such a run (trackActivity.launchedRows, appended by
-// cli/tracks.mjs). The event lines are the ones the events.js tests use; no client runs, no process starts.
+// cli/tracks.mjs). (4) CLIENT-USAGE-1: the same reading from the finish and event file of a run lib/clientRunner.js had,
+// written here by the real runner with the process and git played. The event lines are the ones the events.js tests use; no client runs, no process starts.
 // =============================================================
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -23,6 +24,8 @@ const CX = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/in
 const AG = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js');
 const AGE = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/events.js');
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
+const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js');
+const CM = require('../../../../plugin/scripts/orchestrator/lib/costMeasures.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOW = Date.parse('2026-12-19T12:00:00.000Z');
@@ -506,6 +509,134 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
     expect(typeof CL.clientFor('antigravity').readOutput).toBe('function');
     expect(CL.clientFor('claude').readOutput).toBeUndefined();
     expect(CX.readOutput(jsonl(CX_CLEAN)).usage).toEqual({ input: 1200, output: 300, cached: 200 });
+  });
+});
+
+describe('CLIENT-USAGE-1: receive reads the finish and event file of a run our own runner started', () => {
+  const DONE = { line: 'RESULT status=DONE branch=queue/T', status: 'DONE', branch: 'queue/T', extra: {} };
+  const AG_DENIED = [...AG_CLEAN.slice(0, 2), { type: 'result', status: 'ok', result: 'RESULT status=DONE', denied_actions: [{ action: 'command', display_name: 'Bash' }] }];
+
+  /** One run through the real runner and the real client adapter: only the process and git are played. */
+  async function ran(client: string, stream: object[], id = 'a1') {
+    const dir = tmp();
+    const report = path.join(dir, 'track-result.md');
+    const files = CR.runFiles(report, id);
+    const payload = {
+      mode: 'local', role: 'track', task_id: 'T', track_id: 'T', attempt_id: id, client, class: 'K', delivery: 'code', model: null, effort: 'medium',
+      branch: 'queue/T', base_branch: 'main', root: dir, worktree: dir, prompt_file: path.join(dir, 'prompt-T.md'), report_file: report, scratchpad: dir,
+    };
+    const transport = ({ onEvent }: { onEvent: (e: object) => void }) => ({
+      start: async () => (fs.writeFileSync(report, `${DONE.line}\n`), 4711),
+      finish: async () => (stream.forEach(onEvent), { code: 0, signal: null }),
+      stop: () => {},
+      permission: () => ({ allow: false }),
+    });
+    fs.writeFileSync(payload.prompt_file, 'the mission'); // Codex gets its text on stdin
+    const { outcome } = await CR.runBuilder(payload, {
+      adapter: CL.clientFor(client), program: { command: 'fake', pre: [] }, transport,
+      tipOf: () => 'a'.repeat(40), newCommits: () => 1, commitWork: () => 0, uncommitted: () => false,
+    });
+    expect(outcome).toBe(stream === AG_DENIED ? 'denied-tool' : 'done');
+    // As the task has it: output_file is named at the launch, but only a launch program of the user writes that file.
+    const launched = { at: OLD, pid: 5, heartbeat_file: files.beat, report_file: report, output_file: path.join(dir, `client-output-${id}.jsonl`) };
+    return { t: task(launched, { id, client }), files };
+  }
+  function receive(t: unknown, o: Row = {}) {
+    const lines: string[] = [];
+    return { r: TA.outputResult(t, { ...DONE }, { log: (l: string) => lines.push(l), ravenseat: 'rs', ...o }), lines };
+  }
+  const change = (file: string, more: object) => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ...more }));
+
+  it.each([
+    ['codex', CX_CLEAN, { input: 1200, output: 300, cached: 200 }],
+    ['antigravity', AG_CLEAN, { input: 100, output: 25, cached: 40 }],
+  ] as const)('acceptance 1: the token use of a %s builder goes on its attempt', async (client, stream, usage) => {
+    const { t } = await ran(client, [...stream]);
+    const { r, lines } = receive(t);
+    expect(r).toMatchObject({ status: 'DONE', client_usage: { ...usage, source: 'client-events' } });
+    expect(lines).toEqual([`USAGE T: ${client} reported ${usage.input} input (${usage.cached} cached) and ${usage.output} output tokens.`]);
+    const attempts = AT.recordReceive(t.attempts, { outcome: 'delivered', now: OLD, usage: r.client_usage });
+    expect(CM.recordedUsage({ attempts })).toEqual({ ...usage, attempts: 1 });
+  });
+
+  it('acceptance 2: a denied tool in the finish file is a SOFT DENIED line and PARTIAL, as for an own launch program', async () => {
+    const { t, files } = await ran('antigravity', AG_DENIED);
+    const { r, lines } = receive(t);
+    expect(lines[0]).toBe(
+      'SOFT DENIED T: the launched antigravity run (attempt a1) had a tool refused while it went on ("Denied in headless mode: command (Bash)"). ' +
+        `The delivery counts as PARTIAL. Read its output ${files.finish} before rs resume T.`,
+    );
+    expect(r).toMatchObject({ status: 'PARTIAL', downgraded_from: 'DONE', client_usage: { input: 100 } });
+    const own = AG.readOutput(jsonl(AG_DENIED), { attemptId: 'a1' });
+    expect(r.client_output.denials).toEqual(own.denials);
+  });
+
+  it('acceptance 2: a refusal only the event file names counts too, also when the finish file is gone or says something else', async () => {
+    const { t, files } = await ran('antigravity', AG_DENIED);
+    change(files.finish, { outcome: 'timed-out', error_tail: null });
+    expect(receive(t).r).toMatchObject({ status: 'PARTIAL', client_output: { denials: [CR.FAILURES['denied-tool']] } });
+    fs.rmSync(files.finish);
+    expect(receive(t).r.status).toBe('PARTIAL');
+  });
+
+  it('no line prints the other words of the error text (it can hold what the client wrote on stderr)', async () => {
+    const { t, files } = await ran('antigravity', AG_DENIED);
+    change(files.finish, { error_tail: 'PRIVATE WORDS\nmore of them' });
+    const { r, lines } = receive(t);
+    expect(r.status).toBe('PARTIAL');
+    expect(lines.join('\n')).not.toContain('PRIVATE WORDS');
+  });
+
+  it('acceptance 3: a run with no usage in its file still says that no token use was reported', async () => {
+    const { t } = await ran('codex', [...CX_CLEAN.slice(0, 3), { type: 'turn.completed' }]);
+    const { r, lines } = receive(t);
+    expect(r.status).toBe('DONE');
+    expect(r).not.toHaveProperty('client_usage');
+    expect(lines).toEqual([]);
+    const attempts = AT.recordReceive(t.attempts, { outcome: 'delivered', now: OLD, usage: r.client_usage });
+    expect(CM.notMeasuredText('codex', CM.recordedUsage({ attempts }))).toBe('not measured (client codex reports no token use)');
+  });
+
+  it('a missing finish file: no usage, no line, and receive goes on with the result as it was', async () => {
+    const { t, files } = await ran('codex', CX_CLEAN);
+    fs.rmSync(files.finish);
+    expect(receive(t)).toEqual({ r: DONE, lines: [] });
+  });
+
+  it('a broken or too large finish file: no usage, receive goes on, and a NOTE says it was not read', async () => {
+    const { t, files } = await ran('codex', CX_CLEAN);
+    const note = /^NOTE T: the launched codex run \(attempt a1\) has an output file that could not be read \(/;
+    const big = receive(t, { sizeOf: (f: string) => fs.statSync(f).size + TA.MAX_OUTPUT_BYTES });
+    expect(big.r).toEqual(DONE);
+    expect(big.lines[0]).toMatch(note);
+    for (const text of ['{"usage":', 'null', '[]']) {
+      fs.writeFileSync(files.finish, text);
+      const { r, lines } = receive(t);
+      expect(r).toEqual(DONE);
+      expect(lines, text).toHaveLength(1);
+      expect(lines[0]).toMatch(note);
+    }
+  });
+
+  it('the finish file of an earlier attempt or another task is not used', async () => {
+    const { t, files } = await ran('codex', CX_CLEAN);
+    // a2 reports in the same folder: a1's file lies there under its own name.
+    const next = { ...t, attempts: [t.attempts[0], { ...t.attempts[0], id: 'a2', launched: { ...t.attempts[0].launched, heartbeat_file: CR.runFiles(files.finish, 'a2').beat } }] };
+    expect(receive(next)).toEqual({ r: DONE, lines: [] });
+    for (const other of [{ attempt_id: 'a0' }, { task_id: 'U' }, { schema: 'other' }]) {
+      const mine = await ran('codex', CX_CLEAN);
+      change(mine.files.finish, other);
+      const { r, lines } = receive(mine.t);
+      expect(r).toEqual(DONE);
+      expect(lines[0]).toContain('not the finish file of this attempt');
+    }
+  });
+
+  it('a launch program of the user (another heartbeat file) and a Claude builder are read as before', async () => {
+    const { t, files } = await ran('codex', CX_CLEAN);
+    const own = { ...t.attempts[0], launched: { ...t.attempts[0].launched, heartbeat_file: `${files.beat}.own` } };
+    expect(receive({ ...t, attempts: [own] })).toEqual({ r: DONE, lines: [] });
+    expect(receive({ ...t, attempts: [{ ...t.attempts[0], client: 'claude' }] })).toEqual({ r: DONE, lines: [] });
   });
 });
 
