@@ -1,1 +1,1 @@
-Fixed: an Antigravity run whose tools were denied no longer counts as finished, and its token use includes what it read from the cache.
+Changed: Antigravity builds and reviews with the same full access as Claude Code, started as a command; a run whose tools were denied no longer counts as finished, and its token use includes what it read from the cache.

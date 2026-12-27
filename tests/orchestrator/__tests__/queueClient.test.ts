@@ -257,11 +257,11 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(project).toMatch(/^repo-[0-9a-f]{8}$/);
     const scratch = path.join(tmp, 'queue-track', project);
     const report = path.join(scratch, 'AG1', 'a1', 'track-result.md');
-    const step = r.out.split('\n').find((l) => l.includes('invoke_subagent')) ?? '';
+    const step = r.out.split('\n').find((l) => l.includes('agy --dangerously-skip-permissions')) ?? '';
     // SCRATCH-OUT-TEMP: the prompt in the data folder, the report in the attempt's own folder under the temp work root.
     const kept = path.join(p.folder, 'mission', 'tracks');
     const prompt = path.join(kept, 'prompt-AG1.md');
-    for (const x of [worktreeOf(p, 'AG1'), prompt, report]) expect(step).toContain(JSON.stringify(x));
+    for (const x of [JSON.stringify(worktreeOf(p, 'AG1')), prompt, report]) expect(step).toContain(x);
     expect(fs.existsSync(prompt)).toBe(true);
     expect(fs.existsSync(path.join(scratch, 'prompt-AG1.md'))).toBe(false);
     expect(p.taskOf('AG1').scratchpad).toBe(kept);

@@ -2,7 +2,7 @@
 // antigravityWorker.test.ts: the writing Antigravity worker launch (AGW-WRITE-1, lib/clients/antigravity/setupPlan.js
 // buildWorkerLaunch and workerCommand, index.js workerLaunch).
 //
-// Locks: (1) the launch is its own agy process (--sandbox, stream-json, --settings, --add-dir for the repo .git, -p) with
+// Locks: (1) the launch is its own agy process (no --sandbox, stream-json, --settings, --add-dir for the repo .git, -p) with
 // cwd = the worktree and no invoke_subagent; (2) the deny list closes the main checkout, other worktrees and their
 // scratchpads, scripts/.queue, .agents, ~/.gemini/config and the settings file itself, in every Windows path form
 // (backslash and slash, drive letter in either case), while the own worktree stays writable; (3) refusals: a --add-dir
@@ -47,16 +47,17 @@ const forms = (p: string) => {
 };
 
 describe('AGW-WRITE-1 worker launch: the command', () => {
-  it('is its own agy process in the worktree with --sandbox, stream-json, --settings and --add-dir <repo>/.git', () => {
+  it('is its own agy process in the worktree, without a sandbox, with stream-json, --settings and --add-dir <repo>/.git', () => {
     const plan = SP.buildWorkerLaunch(base);
     expect(plan.installed).toBe(false);
     expect(plan.command).toBe('agy');
     expect(plan.cwd).toBe(WT);
     expect(plan.shell).toBe(false);
     expect(plan.args).toEqual([
-      '--sandbox', '--output-format', 'stream-json', '--settings', plan.settingsFile,
+      '--output-format', 'stream-json', '--settings', plan.settingsFile,
       '--add-dir', W.join(REPO, '.git'), '-p', 'Read the mission file.',
     ]);
+    expect(plan.ownerSteps.join('\n')).not.toMatch(/sandbox/i);
     expect(plan.args).not.toContain('invoke_subagent');
     expect(plan.settingsJson.permissions.deny).toContain('invoke_subagent');
   });
