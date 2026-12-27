@@ -131,9 +131,13 @@ The adapter (`lib/clients/codex/`) builds text and an argument list. Only its wa
 test project without a remote): the takeover, two builders at the same time, waiting, receive, review, one fix round, merge, and new
 sessions that took over while a builder worked. A push without the owner's word was refused in a `codex exec` session.
 In a terminal opened with `ravenseat open-codex`, two deliveries and their four reviews woke the session with nothing typed.
+In a second round the same day the leading `codex exec` session was stopped by force, once while two builders worked and once during a
+receive: the builders went on, and a new session took over both times without starting a builder twice. A session that was compacted
+once between two steps went on with the right one.
 
-**What was not tried:** `setup --client codex --apply` with its own hook file and `/hooks`, your own "push" that opens a push, a session
-that is stopped by force, a long session that is compacted, and more than two builders.
+**What was not tried:** the hook file of `setup --client codex --apply` in a signed-in Codex with `/hooks`, your own "push" that opens a
+push, a session compacted many times, a PC that stops, and more than two builders at the same time (free memory allowed two, then the
+Codex usage limit was reached). The token use of a Codex builder is in its run file, but not yet shown on its task.
 
 - A builder that Ravenseat starts: `codex exec --json --sandbox danger-full-access -c approval_policy=never --cd <worktree> -`, with
   the mission on stdin. It edits, tests and commits itself. Full access because Codex's own `workspace-write` sandbox closes
