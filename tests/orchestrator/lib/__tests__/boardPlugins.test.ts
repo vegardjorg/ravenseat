@@ -335,11 +335,42 @@ describe('the Routing tab', () => {
     expect(file).toBe(NONE);
   });
 
-  it('build takes a model only; two agents can do the adversarial review', async () => {
+  it('ROUTE-BUILD-CLIENT-1: Build and Investigate show, set and take back a client, with the company named', async () => {
+    looks.claude.models = ['opus', 'sonnet'];
     await open();
-    expect(it$('routing-client-build')).toBeNull();
+    for (const kind of ['build', 'investigate']) {
+      // The client that leads is the standard, so it is there once.
+      expect(options(`routing-client-${kind}`)).toEqual([['Standard (Claude)', false], ['Codex', false], ['Antigravity: it is not installed', true]]);
+      await choose(`routing-client-${kind}`, 'codex');
+      expect(posts.at(-1)).toEqual({ type: 'route-set', kind, client: 'codex' });
+      expect(it$(`routing-client-${kind}`).value).toBe('codex');
+      expect(text(row(kind).lastElementChild)).toBe('OpenAI');
+      await choose(`routing-model-${kind}`, 'gpt-5');
+      expect(posts.at(-1)).toEqual({ type: 'route-set', kind, client: 'codex', model: 'gpt-5' });
+      expect(it$(`routing-model-${kind}`).value).toBe('gpt-5');
+      await choose(`routing-model-${kind}`, '');
+      expect(JSON.parse(file).clientRoutes[kind]).toBe('codex');
+      await choose(`routing-client-${kind}`, 'standard');
+      expect(text(row(kind).lastElementChild)).toBe('Anthropic');
+      expect(JSON.parse(file)).toEqual({ baseBranch: 'main' });
+    }
+  });
+
+  it('ROUTE-BUILD-CLIENT-1: a chosen client that cannot run has its name alone in the closed list, and the row says why', async () => {
+    Object.assign(looks.codex, { why: 'it is not signed in', out: true });
+    file = JSON.stringify({ clientRoutes: { build: 'codex' } });
+    await open();
+    expect(text(it$('routing-client-build').selectedOptions[0])).toBe('Codex');
+    expect(options('routing-client-investigate')).toContainEqual(['Codex: it is not signed in', true]);
+    expect(text(row('build'))).toContain('Codex cannot do this now: it is not signed in. Claude does it until then.');
+    expect(text(row('build').lastElementChild)).toBe('Anthropic: Claude does it now');
+  });
+
+  it('a model alone is no choice of client for build; two agents can do the adversarial review', async () => {
+    await open();
     expect(it$('routing-reset').disabled).toBe(true);
     await choose('routing-model-build', 'opus');
+    expect(it$('routing-client-build').value).toBe('standard');
     await choose('routing-client-adversarial', 'claude,codex');
     expect(JSON.parse(file)).toMatchObject({ models: { byClass: { K: 'opus', D: 'opus', 'D+': 'opus' } }, adversarialReview: { agents: ['claude', 'codex'] } });
     expect(text(row('adversarial').lastElementChild)).toBe('Anthropic and OpenAI');

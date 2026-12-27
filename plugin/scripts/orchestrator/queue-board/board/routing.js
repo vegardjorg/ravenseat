@@ -154,9 +154,10 @@ function routingRow(r, d, locked) {
 
 /** The clients of one row: the standard first, then each client; one that cannot be chosen says why. */
 function routingClient(r, d, refused, locked, nameOf) {
-  const now = r.set ? r.clients.join(',') : 'standard';
-  const why = (id) => refused[id] ?? (routing.looks || id === d.host ? null : routing.looksError ? 'not known if it can be used' : 'checking …');
-  const ids = d.companies.map((c) => c.id);
+  // For tasks the client that leads is the standard itself; a model alone (`set`) does not make it a choice of client.
+  const now = r.set && !(r.ofTasks && r.clients[0] === d.host) ? r.clients.join(',') : 'standard';
+  const why =(id) => refused[id] ?? (routing.looks || id === d.host ? null : routing.looksError ? 'not known if it can be used' : 'checking …');
+  const ids = d.companies.map((c) => c.id).filter((id) => !r.ofTasks || id !== d.host);
   const free = ids.filter((id) => !why(id));
   // The adversarial review also takes two: every pair that can run, and the one that is set.
   const pairs = r.kind === 'adversarial' ? free.flatMap((a, i) => free.slice(i + 1).map((b) => `${a},${b}`)) : [];
@@ -166,7 +167,8 @@ function routingClient(r, d, refused, locked, nameOf) {
     'select',
     { id: `routing-client-${r.kind}`, 'aria-label': `Client for ${r.title}`, disabled: locked },
     el('option', { value: 'standard', selected: isNow('standard'), text: r.standard }),
-    ids.map((id) => el('option', { value: id, selected: isNow(id), disabled: !!why(id), text: why(id) ? `${nameOf(id)}: ${why(id)}` : nameOf(id) })),
+    // The closed list shows the chosen one and cuts a long text, so that one has its name only; its reason stands under the row's title.
+    ids.map((id) => el('option', { value: id, selected: isNow(id), disabled: !!why(id), text: why(id) && !isNow(id) ?`${nameOf(id)}: ${why(id)}` : nameOf(id) })),
     pairs.map((p) => el('option', { value: p, selected: isNow(p), text: p.split(',').map(nameOf).join(' and ') })),
   );
   select.addEventListener('change', () => routingSave(r.kind, { type: 'route-set', kind: r.kind, client: select.value }, `${r.title}: ${select.selectedOptions[0].textContent}`));
@@ -176,13 +178,13 @@ function routingClient(r, d, refused, locked, nameOf) {
 /** The model of one row: a list for a client whose names are known, else a field. A row on its standard has no model of its own. */
 function routingModel(r, d, locked) {
   const id = `routing-model-${r.kind}`;
-  const client = r.takesClient ? r.set?.client : d.host;
+  const client = r.set?.client ?? (r.ofTasks ? d.host : undefined);
   const known = r.models ?? routing.looks?.models[client] ?? [];
   const why = client ? r.mixed : 'Choose a client first.';
   const attr = { id, 'aria-label': `Model for ${r.title}`, 'aria-describedby': why ? `${id}-why` : null, disabled: locked || !client };
   const save = (model) => {
-    // A task class has no client to name: without a model it is back to its standard.
-    const back = !r.takesClient && !model;
+    // Tasks of the client that leads have no client to name: without a model they are back to the standard.
+    const back = r.ofTasks && client === d.host && !model;
     routingSave(r.kind, { type: 'route-set', kind: r.kind, client: back ? 'standard' : client, ...(model ? { model } : {}) }, `${r.title}: ${model || 'its usual model'}`);
   };
   if (client && !known.length) {

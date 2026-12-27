@@ -20,7 +20,9 @@
 // Step 2 (buildsHere): the host's own client needs no setting and no setting stops it, since it is who the queue runs on.
 // Another client on a host without agents of its own needs none either (the task would wait for ever), but autoLaunch false
 // turns it off. A host with agents of its own (Claude Code) keeps step 2 for every other client, and step 1 for its own.
-// A task that names no client belongs to the host.
+// A task that names no client belongs to the host, or to the client the owner chose for its kind of work (clientRoutes.build and
+// .investigate, ROUTE-BUILD-CLIENT-1). That choice is the yes of step 2. A task says it itself (lib/taskFields.js clientChoice);
+// a mission descriptor names its client, so cli/run.mjs marks it `routed`, which no task field can set.
 // A failed launch rolls the task back to waiting and closes the attempt as launch-failed (applyLaunchFailed), as for
 // tracks.launch (cli/run.mjs launchDescriptors, HL-0 / C1).
 //
@@ -131,20 +133,24 @@ function runnerCfg(cfg, builder) {
  * `agent` is true for a task the host starts as its own agent (not this module's business).
  * @param {{ client?: string|null, runner?: string|null, class?: string }} o a task or a mission descriptor
  * @param {object} cfg the queue config
- * @param {{ clients?: object, hostId?: string|null }} [deps] the registry (tests inject one) and the host id
+ * @param {{ clients?: object, hostId?: string|null, asked?: boolean, out?: object }} [deps] the registry (tests inject one) and
+ *   the host id; asked: clientRoutes chose this client; out: as for lib/taskFields.js clientChoice
  * @returns {{ ok: boolean, why: string|null, agent?: boolean, client?: string, cfg?: object }}
  */
-function launchable(o, cfg, { clients = registry(), hostId = null } = {}) {
+function launchable(o, cfg, { clients = registry(), hostId = null, asked = false, out } = {}) {
   let adapter;
+  let chosen = asked;
   try {
-    adapter = clients.clientFor(require('./taskFields.js').clientOf(o) ?? (hostId || clients.currentHost?.()));
+    const choice = require('./taskFields.js').clientChoice(o, { cfg, clients, hostId, out });
+    chosen ||= choice.by === 'route' || choice.by === 'start';
+    adapter = clients.clientFor(choice.client ?? (hostId || clients.currentHost?.()));
   } catch {
     return { ok: false, why: 'unknown client' };
   }
   const id = adapter.id;
   if (clients.runsAsAgent(id, hostId)) return { ok: false, agent: true, why: `${id} runs as an agent here` };
   const builds = buildHost(adapter, clients, hostId);
-  if (!buildsHere(cfg, id, builds, clients)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
+  if (!chosen && !buildsHere(cfg, id, builds, clients)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
   if (builds) {
     if ((o?.role ?? 'track') !== 'track') return { ok: false, why: `${id} is started as a builder only here` };
   } else {
@@ -199,14 +205,14 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
   if (noLaunch) {
     const held = [];
     const agent = [];
-    for (const d of list) (launchable(d, cfg, { ...(clients ? { clients } : {}), hostId }).ok ? held : agent).push(d);
+    for (const d of list) (launchable(d, cfg, { ...(clients ? { clients } : {}), hostId, asked: d?.routed === true }).ok ? held : agent).push(d);
     return { launch: [], agent, held };
   }
   const all = require('./trackLauncher.js').isEnabled(cfg, 'track');
   const launch = [];
   const agent = [];
   for (const d of list) {
-    const c = launchable(d, cfg, { ...(clients ? { clients } : {}), hostId });
+    const c = launchable(d, cfg, { ...(clients ? { clients } : {}), hostId, asked: d?.routed === true });
     if (c.ok) launch.push({ d, cfg: c.cfg, client: c.client, ...(runsInCommand(c.cfg, clients ?? registry(), hostId) ? { inCommand: true } : {}) });
     // CLIENT-AUDIT-FIX-1: only a task the host runs as its own agent. One launchable refused (autoLaunch off, a writing
     // class on a read-only client, a bad launcher) stays refused, also when resume or fill --only-rounds brings it.
@@ -224,7 +230,11 @@ function runsInCommand(cfg, clients, hostId) {
   } catch {
     return false; // error-ignored: no usable host, so the launch goes as it always did
   }
-  if (host?.runsEndWithCommand !== true) return false;
+  return host?.runsEndWithCommand === true && ownLauncher(cfg);
+}
+
+/** Is the launcher of this config (launchable().cfg) Ravenseat's own, client-runner.mjs? A user's may start its track elsewhere. */
+function ownLauncher(cfg) {
   const argv = require('./trackLauncher.js').launchConfig(cfg).argv ?? [];
   const own = require('node:path').resolve(require('./clientRunner.js').RUNNER);
   return argv.some((x) => require('node:path').resolve(x) === own);
@@ -453,6 +463,7 @@ module.exports = {
   readyFor,
   launcherCfg,
   launchable,
+  ownLauncher,
   fillWait,
   plan,
   markPrepared,

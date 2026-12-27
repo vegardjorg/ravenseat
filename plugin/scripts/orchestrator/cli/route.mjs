@@ -25,13 +25,13 @@ function show(host, refusals, out) {
   const rows = RT.rowsOf({ cfg, host });
   console.log('Who does what:');
   for (const row of rows) {
-    for (const line of RT.rowLines(row, refusals, host, out))console.log(`  ${line}`);
+    for (const line of RT.rowLines(row, refusals, host, out)) console.log(`  ${line}`);
   }
   for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${RT.nameOf(host)} (the setting is wrong)`}${o.model ? `, model ${o.model}` : ''}.`);
   const no = Object.entries(refusals.review).map(([id, why]) => `${RT.nameOf(id)} (${why})`);
   if (no.length) console.log(`Cannot be chosen for a review now: ${no.join('; ')}.`);
   for (const note of RT.notesOf()) console.log(note);
-  console.log(`Change one:${CLI} route <kind> <client> [model]. Set all back: ${CLI} route reset.`);
+  console.log(`Change one: ${CLI} route <kind> <client> [model]. Set all back: ${CLI} route reset.`);
 }
 
 export async function cmdRoute() {
@@ -72,6 +72,6 @@ export async function cmdRoute() {
   const row = RT.rowsOf({ cfg: KK.config({ fresh: true }), host }).find((r) => r.kind === kind);
   const [line, ...more] = RT.rowLines(row, refusals, host, out);
   // A row that names a reviewer's client says again what that client can read.
-  const notes = row.takesClient ? RT.notesOf(row.clients) : [];
+  const notes = row.takesClient && !row.ofTasks ? RT.notesOf(row.clients) : [];
   console.log([`${line} ${saved}`, ...more, ...notes.map((n) => `  ${n}`)].join('\n'));
 }

@@ -316,7 +316,7 @@ const READINESS = Object.freeze({
 });
 
 /** ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here. There is no reviewRun yet, so it may not. */
-const reviewReady = () => ({ ok: false, reason: 'antigravity is not tried in a real session yet, so it gets no code' });
+const reviewReady = () => ({ ok: false, reason: 'antigravity is not tried in a real session yet' });
 
 /** The program: `agy` on PATH, else the file in the folder its installer puts it in (lib/clientPresence.js), else `agy`. */
 function programPath(o) {
