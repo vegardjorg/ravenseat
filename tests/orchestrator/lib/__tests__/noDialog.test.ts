@@ -22,6 +22,8 @@ const ND = {
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const SW = require('../../../../plugin/scripts/orchestrator/lib/approval/shellWrites.js');
 
 const HOOKS = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
 const LONG_REASON =
@@ -56,7 +58,31 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
       expect(q(rule), rule).not.toMatch(/[\r\n]/);
   });
 
-  it('PUSH-WORD-ONLY-1: a held push asks nothing (no question mark, no "Ask the owner"), for every push-family rule', () => {
+  it('HELD-TEXT-RECORD-1: a held write to the owner records or a control file names a way that works, never --owner-said', () => {
+    const q = (rule: string) => ND.held('ask', 'push-guard: something.', { cfg: {}, rule }).reason;
+    for (const rule of ['owner-record-write', 'override-control-file', 'control-file']) {
+      // No guard reads --owner-said for these: the same call is held again after the owner's yes.
+      expect(q(rule), rule).not.toContain('--owner-said');
+      expect(q(rule), rule).toContain('a yes in the chat does not open it');
+      expect(q(rule), rule).toContain('in their own terminal');
+    }
+    expect(q('owner-record-write')).toMatch(/plain form \(the text in a file, one command per call\)/);
+    expect(q('override-control-file')).not.toContain('plain form'); // a file tool's write has no other form
+    expect(q('x')).toContain('--owner-said'); // the other held steps keep it
+  });
+
+  it('HELD-TEXT-RECORD-1: the way out works: the held line passes in the plain form, and stays held with --owner-said', () => {
+    const repo = path.resolve('/work/repo');
+    const tmp = path.resolve('/tmp-fake');
+    const where = { transcript: null, folderOf: () => path.join(repo, 'scripts', '.queue'), cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+    const line = 'git commit -m "$(eval x)" -- a.js';
+    const rule = (command: string) => SW.ownerRecordShellFinding(command, where)?.rule ?? null;
+    expect(rule(line)).toBe('owner-record-write');
+    expect(rule(`${line} --owner-said "yes"`)).toBe('owner-record-write');
+    expect(rule('git commit -F msg.txt -- a.js')).toBeNull();
+  });
+
+  it('PUSH-WORD-ONLY-1: a held push asks nothing(no question mark, no "Ask the owner"), for every push-family rule', () => {
     const asks = ['push.mode is owner: main goes out. Say yes only if you asked for this push (push.mode).', '3 of 5 merged tasks; push anyway?', 'base is red at abc1234; push anyway?'];
     for (const rule of ['push-questions', 'push-verdict', 'push-tag', 'other-branch'])
       for (const reason of asks) {
