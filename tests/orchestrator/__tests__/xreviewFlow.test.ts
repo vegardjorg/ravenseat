@@ -103,12 +103,18 @@ function setup() {
   return { run, runIn, runWith, pushCheck, script, rows, task, folder, tip, g };
 }
 
-/** A stand-in for the Codex program with this code, and the PATH that finds it first. */
-function putCodex(folder: string, code: string) {
+/**
+ * A stand-in for the Codex program with this code for `codex exec`, and the PATH that finds it first. `sandbox`: what `codex
+ * sandbox` says as it fails (clients/codex/index.js sandboxDown); empty: that sandbox works.
+ */
+function putCodex(folder: string, code: string, sandbox = '') {
   const bin = path.join(folder, 'bin');
   const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
   fs.mkdirSync(path.dirname(script), { recursive: true });
-  const body = `#!/usr/bin/env node\n${code}`;
+  const body = `#!/usr/bin/env node
+if (process.argv[2] === '--version') { require('fs').writeSync(1, 'codex-cli 0.179.0\\n'); process.exit(0); }
+if (process.argv[2] === 'sandbox') { require('fs').writeSync(2, ${JSON.stringify(`${sandbox}\n`)}); process.exit(${sandbox ? 1 : 0}); }
+${code}`;
   fs.writeFileSync(script, body);
   fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
   if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
@@ -530,6 +536,33 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\. .*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. One more helper checks .*\n$/m);
     expect(p.run('pulse-check').out).toMatch(/^XREVIEW CHECK AR-2: /m);
   }, 90_000);
+
+  it('CDX-XREVIEW-SANDBOX-1: with only Codex on the machine, and its sandbox down, Codex reads the package with full access and the texts say it', async () => {
+    const p = withCommits();
+    const all = putCodex(p.folder, `const fs = require('fs');
+const args = process.argv.slice(2);
+if (!args.includes('--output-last-message')) process.exit(1); // the helper that checks the findings: not this test's matter
+const mode = args[args.indexOf('--sandbox') + 1];
+const row = { severity: 'M', class: 'unchecked-error', file: 'one.ts', line: 1, summary: mode + ', told ' + /full access and no sandbox.* change nothing/.test(args.at(-1)) };
+fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(row));
+`, 'windows sandbox failed: orchestrator_helper_launch_failed: setup refresh failed to launch helper: helper=C:\\x.exe, error=no path. (os error 3)');
+    const PATH = all.split(path.delimiter).filter((dir) => !['claude', 'claude.exe', 'claude.cmd'].some((f) => fs.existsSync(path.join(dir, f)))).join(path.delimiter);
+    const only = { PATH, RAVENSEAT_HOST: 'codex' };
+    const down = process.platform === 'win32'; // the fault is one of Windows, and is asked about only there
+    const r = p.runWith(only, 'xreview', 'now', '--agents', 'codex');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(down ? /^codex: .*without Codex's read-only sandbox, since .*told to change nothing/m : /^codex: .*The read-only sandbox can also read/m);
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
+    await vi.waitFor(() => expect(state().running.agents.codex.state).toBe('answered'), { timeout: 40_000, interval: 250 });
+    let said = '';
+    await vi.waitFor(() => {
+      said += p.runWith(only, 'pulse-check').out;
+      expect(said).toMatch(/^XREVIEW IN AR-1: /m);
+    }, { timeout: 60_000, interval: 500 });
+    expect(p.rows()[0]).toMatchObject({ caught_by: 'review:external:codex', excerpt: down ? 'danger-full-access, told true' : 'read-only, told false' });
+    const how = /codex ran without Codex's read-only sandbox, since .*, and was told to change nothing\./;
+    for (const text of [said, fs.readFileSync(state().result.file, 'utf8')]) expect(how.test(text)).toBe(down);
+  }, 120_000);
 });
 
 describe('ADV-VERIFY-1: the findings of an adversarial review are checked by one helper, through the CLI', () => {

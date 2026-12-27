@@ -815,6 +815,7 @@ describe('AGY-WAIT-REST-1: a review by another client on a host that ends a run 
     const body = `#!/usr/bin/env node
 const fs = require('fs');
 const args = process.argv.slice(2);
+if (args[0] !== 'exec') process.exit(0); // the question if its sandbox starts (clients/codex/index.js sandboxDown) is no run
 fs.appendFileSync(${JSON.stringify(runs)}, 'run ');
 const row = { severity: 'M', class: 'unchecked-error', file: 'one.ts', line: 1, summary: 'a finding' };
 const t = setInterval(() => {

@@ -15,7 +15,7 @@ const ADV_TITLE = 'Adversarial review';
 /** builtIn: it runs in the session itself, so there is no client to install. */
 const ADV_AGENTS = {
   claude: { name: 'Claude', builtIn: true, where: 'The code stays with the provider of your session.' },
-  codex: { name: 'Codex', where: 'The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine, .env files and privatePaths too.' },
+  codex: { name: 'Codex', where: 'The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine, .env files and privatePaths too. Where that sandbox does not start, Codex runs without it and is told to change nothing.' },
   antigravity: { name: 'Antigravity', where: 'The code is sent to Google.' },
 };
 const ADV_ORDER = Object.keys(ADV_AGENTS);

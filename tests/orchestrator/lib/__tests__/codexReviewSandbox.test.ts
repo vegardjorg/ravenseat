@@ -3,7 +3,8 @@
 //
 // Locks: (1) when the probe says so, the reviewer runs with full access and the start lines, its note and its report say it;
 // (2) when the sandbox works, or the probe gives no clear answer, the arguments are what they were; (3) one probe per Codex
-// version and path; (4) doctor has the fault and what helps in one line.
+// version and path; (4) doctor has the fault and what helps in one line; (5) CDX-XREVIEW-SANDBOX-1: `ravenseat xreview` with
+// Codex does the same (through the CLI, for a user who has only Codex: ../../__tests__/xreviewFlow.test.ts).
 // No process is started: `codex` below stands in for every start of the program, and the reviewer's run is a fake transport.
 // =============================================================
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +18,7 @@ const CL = require(`${LIB}/clients/index.js`) as any;
 const REV = require(`${LIB}/reviewerStart.js`) as any;
 const CP = require(`${LIB}/clientPresence.js`) as any;
 const L = require(`${LIB}/queueLogic.js`) as any;
+const AR = require(`${LIB}/advReview.js`) as any;
 const { blockedReason } = require(`${LIB}/findingLine.js`) as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -273,6 +275,65 @@ describe('acceptance 3: one probe per Codex version and path', () => {
     receive(s.probe, { roles: ['reviewer', 'reviewer-security'] });
     expect(s.probes()).toHaveLength(1);
     expect(fs.existsSync(s.file)).toBe(false);
+  });
+});
+
+describe('CDX-XREVIEW-SANDBOX-1: the outside review by Codex', () => {
+  /** One run of codex in a review that is under way. `ends`: how the program ends, with `text` as its answer. */
+  async function review(sandbox: object, { ends = {}, text = 'an answer' as string | null, found = true, over = {} } = {}) {
+    const at = folder();
+    fs.mkdirSync(path.join(at, 'adv-review', 'AR-1'), { recursive: true });
+    fs.writeFileSync(path.join(at, 'adv-review.json'), JSON.stringify({ seq: 1, running: { id: 'AR-1', status: 'running', agents: { codex: { state: 'waiting' } } } }));
+    const s = standIn(sandbox);
+    const program = newProgram();
+    let args: string[] = [];
+    const d = {
+      folder: at, base: 'main', now: () => Date.now(), clients, probe: { ...s.probe, ...over }, resolve: () => (found ? program : null),
+      exec: async (_command: string, a: string[]) => {
+        args = a;
+        if (text !== null) fs.writeFileSync(a[a.indexOf('--output-last-message') + 1], text);
+        return { code: 0, tail: '', timedOut: false, ...ends };
+      },
+    };
+    const note = AR.noteOf(d, 'codex') as string;
+    await AR.runAgent(d, 'AR-1', 'codex');
+    return { args, note, calls: s.calls, agent: AR.readState(at).running.agents.codex };
+  }
+  /** The arguments without what differs between two folders. */
+  const plain = (args: string[]) => args.map((a, i) => (['--cd', '--output-last-message'].includes(args[i - 1]) || i === args.length - 1 ? '*' : a));
+
+  it('down: full access, the prompt says to change nothing, and the note and the stored answer say how it ran', async () => {
+    const r = await review(DOWN);
+    expect(mode(r.args)).toBe('danger-full-access');
+    const [message, , told] = r.args.at(-1)!.split('\n');
+    expect(message).toMatch(/assignment-codex\.md and follow it\. Adversarial review AR-1 of main, read-only\.$/);
+    expect(told).toMatch(/full access and no sandbox.*change nothing/);
+    expect(r.note).toMatch(SAID);
+    expect(r.note).toMatch(/sent to OpenAI.*told to change nothing, but nothing stops it.*other files on this machine, \.env files and privatePaths/);
+    expect(r.agent).toMatchObject({ state: 'answered', unsandboxed: expect.stringMatching(SAID) });
+  });
+
+  it('down: a run that failed says it in its reason; one that sent nothing does not', async () => {
+    expect((await review(DOWN, { ends: { code: 1 }, text: null })).agent.reason).toMatch(/^it ended with exit code 1; it ran without Codex's read-only sandbox/);
+    expect((await review(DOWN, { text: null })).agent.reason).toMatch(/^it ended with no answer; it ran without/);
+    expect((await review(DOWN, { ends: { code: 1, tail: 'Not logged in' }, text: null })).agent.reason).toBe('codex is not signed in; sign in with codex login');
+  });
+
+  it('a sandbox that works, or no clear answer: the arguments, the note and the answer are as before', async () => {
+    const works = await review(WORKS);
+    expect(plain((await review(DOWN)).args).map((a) => (a === 'danger-full-access' ? 'read-only' : a))).toEqual(plain(works.args));
+    for (const r of [works, await review({ status: 1, stdout: '', stderr: 'busy' }), await review(DOWN, { over: { platform: 'linux' } })]) {
+      expect(mode(r.args)).toBe('read-only');
+      expect(r.args.at(-1)).toMatch(/read-only\.$/);
+      expect(r.note).toBe(codexClient.reviewNote);
+      expect(r.agent).not.toHaveProperty('unsandboxed');
+    }
+  });
+
+  it('Codex is not installed: nothing is probed, and the reason is the old one', async () => {
+    const r = await review(DOWN, { found: false });
+    expect(r.calls).toEqual([]);
+    expect(r.agent.reason).toMatch(/^codex is not installed \(no codex to start on PATH\)$/);
   });
 });
 
