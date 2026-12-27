@@ -15,6 +15,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, runNode } from './helpers/runNode';
 import { OK_GATE, project as surfaceProject, registerTempCleanup } from './helpers/gitSurfaceProject';
+import { reviewersReported } from './helpers/reviewerReport';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -633,6 +634,7 @@ describe('a failed git call is never read as no changes (FAULT-MERGE-1)', () => 
     p.report(`${RES}\n\n# Report A\n`);
     const first = p.run('receive', 'A');
     expect(first.code, first.error + first.out).toBe(0);
+    reviewersReported(p.folder);
     const file = path.join(p.folder, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8')) as Queue;
     expect(q.tasks[0].review_sha).toBe(p.g(['rev-parse', 'queue/A']));

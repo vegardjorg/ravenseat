@@ -5,6 +5,7 @@
 //   - a queue write moves the old done and cancelled tasks to the archive (one file per month) and keeps their ids in
 //     queue.archived;
 //   - info and explain find an archived task read-only and say so; undo says a change to one cannot be undone;
+//   - info --discussion gives the same entries as the board's /api/task (lib/taskDiscussion.js);
 //   - a new task that depends on an archived task brings it back, and its dependency counts as done;
 //   - an archived id is never given out again, and an explicit one is refused;
 //   - the owner log stays consistent: archiving records nothing and nothing it moved makes a check stop;
@@ -123,6 +124,44 @@ describe('the archive of done tasks through the CLI', () => {
     expect(why.out).not.toMatch(/unknown OLD|waiting on OLD/);
     // Restoring records no owner row for it as new (its rows were never written by this write).
     expect(OL.check(folder(), q, 'T-002').missing).toEqual([]);
+  });
+
+  it('info --discussion --json and the board\'s /api/task give the same entries, for a task in the queue and an archived one', async () => {
+    const said = (id: string) => done(id, {
+      mission: 'Do the thing.',
+      review_items: [{
+        key: 'reviewer#1:M1', severity: 'M', file: 'src/a.js', line: 4, text: `Lost${String.fromCharCode(27)}[2J error`, reviewer: 'reviewer', round: 1,
+        added: ago(103), status: 'closed', disposition: { kind: 'rejected', ref: 'wont-fix', note: 'The caller logs it.' }, closed: ago(102),
+      }],
+    });
+    seed([said('EX-1')], {
+      archived: { FAR: 'done' },
+      question: { 'EX-1.a': { type: 'question', text: 'Keep the name?', added_at: ago(110) } },
+      resolved: ['EX-1.a'],
+      resolutions: { 'EX-1.a': { time: ago(109), answer: 'Yes', by: 'owner', logged: true } },
+    });
+    fs.writeFileSync(archiveFile(), `${JSON.stringify({ version: 1, tasks: [{ ...said('FAR'), archived_at: ago(70) }] })}\n`);
+    const { taskRoutes } = await import('../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs');
+    for (const [id, kinds] of [['EX-1', ['plan', 'question', 'answer', 'finding']], ['FAR', ['plan', 'finding']]] as const) {
+      const cli = await ravenseat(['info', id, '--discussion', '--json']);
+      expect(cli.code, cli.err).toBe(0);
+      const got = JSON.parse(cli.out);
+      expect(got.entries.map((e: { kind: string }) => e.kind)).toEqual(kinds);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const answers: any[] = [];
+      taskRoutes({
+        FILE: queueFile(), FOLDER: folder(), json: (_res: unknown, _code: number, body: unknown) => answers.push(body),
+        branchFor: () => 'queue/x', branchInfo: () => ({}), historyFor: () => null, missionFor: () => null,
+      }).getTask({}, {}, new URL(`http://x/api/task?id=${id}`));
+      expect(answers[0].discussion).toEqual(got);
+    }
+    const text = await ravenseat(['info', 'EX-1', '--discussion']);
+    expect(text.code, text.err).toBe(0);
+    expect(text.out).toMatch(/-> rejected as wont-fix on \d{4}-\d\d-\d\d: The caller logs it\./);
+    expect(text.out).not.toContain(String.fromCharCode(27));
+    const none = await ravenseat(['info', 'NOPE', '--discussion']);
+    expect(none.code).not.toBe(0);
+    expect(none.err).toContain('--discussion is for tasks');
   });
 
   it('ARCHIVE-SHARDS-1: a write splits the old archive; info and cost say the same, and info names the month file', async () => {

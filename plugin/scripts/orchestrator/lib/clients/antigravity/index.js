@@ -30,8 +30,8 @@
 // (./bridge.cjs), the stream reducer (./events.js), the work kinds (./work.js) and the setup plan (./setupPlan.js) ride
 // along as data for build plan B4-B9. CLIENT-EVENTS-1: readOutput runs a launched run's output file through ./events.js;
 // receive calls it through lib/trackActivity.js outputResult (tested in lib/__tests__/clientEvents.test.ts).
-// Setup installs the hooks in the main checkout and a builder works in its worktree. Whether they also apply there is not
-// measured yet; the live round (SELF-LIVE-AGY) checks it, and the lines that start a builder say so (HOOKS_NOTE).
+// Setup installs the hooks in the main checkout (.agents/) and a builder works in its worktree. Measured (SELF-LIVE-AGY, agy
+// 1.6.4): they fire there only when the worktree has .agents too; the lines that start a builder say so (HOOKS_NOTE).
 // =============================================================
 'use strict';
 
@@ -307,12 +307,11 @@ function scheduleLines(l) {
 const READINESS = Object.freeze({
   installed: false,
   nativeSubagentWorkspaceVerified: false,
-  subagentHookInheritanceVerified: false,
+  subagentHookInheritanceVerified: true, // SELF-LIVE-AGY: a subagent's push was refused by the hook
   cliFlagsCheckedAgainstHelp: Boolean(facts.SOURCE.checkedAgainstHelp),
   transcriptCompatibility: false,
-  automaticWakeupVerified: false,
-  // `builder`: until a builder Ravenseat started itself has delivered.
-  writingWorkerVerified: false,
+  automaticWakeupVerified: false, // seen in `agy -p` only, not in the window
+  writingWorkerVerified: true, // SELF-LIVE-AGY: builders Ravenseat started delivered and were merged
 });
 
 /** ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here. There is no reviewRun yet, so it may not. */
@@ -333,7 +332,20 @@ const PROGRAM = {
 };
 
 /** Said where a builder's start is printed (commandLine, and lib/clientRunner.js startNote). */
-const HOOKS_NOTE = 'it is not measured yet whether the Ravenseat hooks also apply in its worktree, the live round checks it';
+const HOOKS_NOTE = 'the Ravenseat hooks apply in its worktree only when that folder has .agents too';
+
+/**
+ * Said once when an Antigravity session takes over the queue (cli/orchestrator.mjs hostTakeoverLines): which guards it and its
+ * builders do not have yet. Information only, nothing is refused for it.
+ * @param {{ hooks: boolean|null }} o lib/clientPresence.js hooksSetUp; null: could not be read
+ * @returns {string[]}
+ */
+function takeoverLines({ hooks: setUp }) {
+  const left = "have their instructions and git's own check of a push, but no hook that checks file writes, shell commands or reads of private files.";
+  if (setUp === false) return [`Good to know: Ravenseat's hooks are not set up for Antigravity here. This session and its builders ${left}`];
+  const lead = setUp ? '' : "whether Ravenseat's hooks are set up for Antigravity could not be read. ";
+  return [`Good to know: ${lead}${lead ? 'They' : "Ravenseat's hooks"} reach a builder only when its worktree has .agents too (when .agents is committed). Without it, builders ${left}`];
+}
 
 /**
  * SELF-AGY-1: agy started as a command, as a builder (lib/clientRunner.js), in the task's worktree. The prompt names the mission
@@ -507,6 +519,7 @@ function forExecution(execution) {
     // HN-5: the wakeup after `ravenseat wait` and the rescue pulse schedule, as text.
     wakeLines,
     scheduleLines,
+    takeoverLines,
     // As the host: fill and receive print one command per run instead of starting it (lib/clientLaunch.js, lib/reviewerStart.js).
     runsEndWithCommand: facts.RUNS_END_WITH_COMMAND,
     missionAddendum,
@@ -516,6 +529,7 @@ function forExecution(execution) {
     readiness: READINESS,
     forExecution,
     readOutput,
+    quota: (o) => require('./quota.js').read(o),
     reviewReady,
   };
 

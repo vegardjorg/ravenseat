@@ -238,7 +238,7 @@ describe('push.mode as the owner\'s standing word (SELF-AUTOPUSH-1)', () => {
     const [zeros, was] = ['0'.repeat(40), 'b2'.repeat(20)];
     const noRef = (ids: (string | null)[] = ['A-1']) => waitingGit({ tip: SHA, ids, first: true });
     expect(lets({ mode: 'threshold' }, { git: noRef(), was })).toEqual({ ok: false, why: expect.stringContaining('1 of 10 merged tasks') });
-    expect(lets(PER_MERGE, { git: noRef([null, 'A-1']), was })).toEqual({ ok: false, why: expect.stringMatching(/not from the queue|external commit/) });
+    expect(lets(PER_MERGE, { git: noRef([null, 'A-1']), was })).toEqual({ ok: false, why: expect.stringMatching(/not from the queue/) });
     expect(lets(PER_MERGE, { git: noRef(), was })).toEqual({ ok: true });
     expect(lets({ mode: 'threshold' }, { was: zeros })).toEqual({ ok: true });
     expect(lets({ mode: 'threshold' }, { was: zeros, files: health('red') })).toEqual({ ok: false, why: expect.stringContaining('base is red') });
@@ -257,7 +257,7 @@ describe('push.mode as the owner\'s standing word (SELF-AUTOPUSH-1)', () => {
       ['no gate, and one is required', { cfg: { gates: { full: ['npm test'] } } }, /gate/],
       ['an unreadable record', { files: { 'base-health.json': '{' } }, /could not be read/],
       ['an unreadable CI record', { files: { [CI]: '{' } }, /could not be read/],
-      ['a commit from outside', { git: waitingGit({ tip: SHA, ids: [null, 'A-1'] }) }, /1 commit not from the queue|1 external commit/],
+      ['a commit from outside', { git: waitingGit({ tip: SHA, ids: [null, 'A-1'] }) }, /^Commit not from the queue waits/],
       ['a remote that is ahead', { git: waitingGit({ tip: SHA, behind: 2 }) }, /2 commit\(s\) not in/],
       ['no git', { git: () => null }, /\w/],
     ];

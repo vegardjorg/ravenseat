@@ -290,7 +290,21 @@ leads the queue:
 - When that client is not installed, not signed in or cannot build, the client that leads the queue does the task, and `fill` and
   `start` say why in one line.
 - **What is sent:** the mission and the code the task works on, to the company behind that client.
-- `client_routes` on a task does not take these two names: use `client`.
+- `client_routes` on a task does not take these names, nor `spare`: use `client`.
+
+**A spare for when the quota is almost used:** `ravenseat route spare codex` (or the Spare row on the Routing tab) sets
+`"clientRoutes": { "spare": "codex" }`. Not set, which is the default, nothing changes.
+
+- When the client that would take a new task has used 90 % of its 5-hour window or its week, the task starts with the spare. `fill`
+  and `start` say so in one line: `Claude has used 93 % of its 5-hour window (resets ...): 3 new tasks go to Codex, your spare.`
+- Only new tasks move. One that names a client, and one that has started, keep theirs. Reviews follow their own rows.
+- When the spare is low too, not installed, not signed in or cannot build, the tasks start as before, and the line says why.
+  When it can take only some of them, the line also says how many stay and why.
+- A client whose quota cannot be read is never counted as low. A spare like that is used, and the line says so
+  (`ravenseat capacity` shows what each client tells).
+- The quota cap of `fill` is about the client that leads, so it does not hold back a task that goes to the spare. The limit
+  of `capacity.providerCommand` still counts for all.
+- The spare runs by itself with full access to your machine, and the mission and the code go to the company behind it.
 
 ### Board and advice
 
@@ -565,7 +579,7 @@ with `ravenseat helpers on|off triage`.
 | `qa.auto` | `offer` | What a merge and the pulse do with waiting auto evidence: `offer` names `qa auto --run` in one line, `auto` runs it after a merge (one entry at a time, once the merge lock is back), `off` says and runs nothing | Advanced |
 | `qa.evidenceLabels` | `["visual"]` | Labels for which `receive` warns when the `EVIDENCE` line is missing | Advanced |
 | `receiveChecks.claims` | `true` | At receive, the RESULT line's `gates=OK` (no green quick or full gate run on the tip), `probe=red→green` (no red gate run) and the round's added tests (no gate run after them) are held against the track's gate rows in the time log; the orchestrator's own runs do not count. The answers in judgement.json are held against the acceptance criteria and bonus lines too: no answer, or MET on a file the branch did not change. Each mismatch is one WARN line in the output and the review package, never a stop, 0 tokens | Advanced |
-| `receiveChecks.fixRoundLimits` | `true` | At receive of a fix round, its own diff (the delta review's range) is held to hard limits: quick gates green (no line when none are set), only the task's owned files, no protected path the task does not own (a contract change) and at most 200 changed lines. With no clean delta (the base merged in, history rewritten) only the gate part runs and one NOTE says why. Each breach is one WARN line in the output and the review package, never a stop, 0 tokens | Advanced |
+| `receiveChecks.fixRoundLimits` | `true` | At receive of a fix round, its own diff (the commits since the last package) is held to hard limits: quick gates green (no line when none are set), only the task's owned files, no protected path the task does not own (a contract change) and at most 200 changed lines. With no clean delta (a base merge git cannot take apart, history rewritten) only the gate part runs and one NOTE says why. Each breach is one WARN line in the output and the review package, never a stop, 0 tokens | Advanced |
 | `gates.runner` | `worktree` | [The clean copy](limits-and-safety.md#the-clean-copy): `worktree` = the full gate before merge runs in the track's worktree, where untracked and ignored files and the shared node_modules can change the result; `clean` = it runs in a fresh copy of the exact commit, about 2 s more with linked dependencies, and can turn red when tests need an ignored local file. Off by default since it can stop work | Advanced |
 | `gates.clean.dependencies` | `link` | `link` = the `sharedLinks` folders linked into the copy (about 2 s); `install` = a frozen install from the commit's lockfile (npm ci, pnpm, yarn or bun; 25 to 60 s, runs install scripts); `auto` = install only when the commit's lockfile differs from the linked folder's | Advanced |
 | `gates.clean.copy` | `worktree` | `worktree` = `git worktree add --detach` (keeps `.git`, Git LFS works); `archive` = `git archive`, no `.git` | Advanced |

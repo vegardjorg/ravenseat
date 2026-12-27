@@ -282,7 +282,13 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const own = p.ownCommit('hand2.txt');
     // A push sends the whole branch, so the gated merge below it waits too. A green on the own commit is no merge's green.
     health(p, [second, 'green'], [own, 'green']);
-    const text = '1 commit not from the queue on top of the last gated merge: it goes out with the next merge that passes its gate, or push by hand';
+    // FLOW-OWNWORDS-1: by its author when the local git user is someone else, and as yours when it is the same one.
+    const words = (who: string) => `${who} goes out with the next merge that passes its gate, or with a push by hand: ${own.slice(0, 8)} fix by hand hand2.txt`;
+    git(p.repo, ['config', 'user.name', 'Kari']);
+    git(p.repo, ['config', 'user.email', 'kari@example.invalid']);
+    expect(run()).toMatchObject({ status: 'blocked', reason: 'external-commits', error: words('Commit by queue-test, not from the queue,') });
+    git(p.repo, ['config', 'user.email', 'queue-test@example.invalid']);
+    const text = words('Your commit');
     expect(run()).toMatchObject({ status: 'blocked', reason: 'external-commits', error: text });
     expect(statusLineOf(readStatus(p.folder))).toBe(`Push: held: ${text}`);
     expect(p.remoteHead()).toBe(first);
@@ -300,10 +306,10 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     const run = (cfg: Cfg) => runAutoPush({ root: p.repo, folder: p.folder, cfg: { ...p.cfg, ...cfg }, scan: clean, ciWatch: () => false }).last;
     for (const rows of [[], [[own, 'green']], [['f'.repeat(40), 'green']], [[tip, 'green'], [tip, 'unverified']]] as [string, string][][]) {
       health(p, ...rows);
-      expect(run(GATED), JSON.stringify(rows)).toMatchObject({ status: 'blocked', reason: 'external-commits', error: expect.stringContaining('the merge after it has no green gate result') });
+      expect(run(GATED), JSON.stringify(rows)).toMatchObject({ status: 'blocked', reason: 'external-commits', error: expect.stringContaining('the merge on top has no green gate result') });
     }
     // Without a base gate no merge ever leaves a green: the line says so.
-    expect(run({}).error).toBe('1 commit not from the queue: the base gate is off, so no merge can take it along; push by hand');
+    expect(run({}).error).toContain(' waits for a push by hand (the base gate is off, so no merge can take it along): ');
     expect(p.remoteHead()).toBe(before);
     // The owner pushes by hand; the next merge goes out on its own again.
     git(p.repo, ['push', '-q', 'origin', 'develop']);
@@ -336,9 +342,9 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     git(p.repo, ['switch', '-q', 'develop']);
     git(p.repo, ['merge', '-q', '--no-ff', '--no-edit', 'feature']);
     const cfg = { ...p.cfg, ...GATED };
-    expect(externalAhead({ root: p.repo, folder: p.folder, cfg, from: before, to: p.head() })).toEqual({ held: 1, why: 'on-top' });
+    expect(externalAhead({ root: p.repo, folder: p.folder, cfg, from: before, to: p.head() })).toMatchObject({ held: 1, why: 'on-top', own: [{ sha: p.head(), author: 'queue-test' }] });
     const run = () => runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false }).last;
-    expect(run()).toMatchObject({ status: 'blocked', reason: 'external-commits', error: expect.stringMatching(/^1 commit not from the queue .*or push by hand$/) });
+    expect(run()).toMatchObject({ status: 'blocked', reason: 'external-commits', error: expect.stringMatching(/ommit .*goes out with .*or with a push by hand: [0-9a-f]{8} Merge branch 'feature'/) });
     expect(p.remoteHead()).toBe(before);
     // It goes along under a gated merge as an own commit does.
     const tip = p.commit();

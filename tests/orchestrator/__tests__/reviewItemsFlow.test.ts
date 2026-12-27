@@ -1100,7 +1100,7 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     // not run in this round, never the one it does not name.
     expect(p.promptOf('reviewer')).toContain('`FIXED: <key>, <key>`');
     reopenAs(p, 'reviewer#1:M1', ['reviewer-tests#1:M1', 'reviewer-tests#1:M2'], { reviewer: 'reviewer-tests', class: 'test-weakening' });
-    p.reviewer('rev2', 'reviewer', 'FIXED: reviewer-tests#1:M1\nFINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
+    p.reviewer('rev2', 'reviewer', 'FIXED: reviewer-tests#1:M1\nChecked reviewer#1:L1 not fixed: still there\nFINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
     const l = p.run(['review-item', 'A']);
     expect(l.code, l.all).toBe(0);
     const tests = (code: string) => p.find().review_items?.find((x) => x.key === `reviewer-tests#1:${code}`);
@@ -1109,7 +1109,7 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     const m1 = p.find().review_items?.find((x) => x.key === 'reviewer#1:M1');
     expect(m1?.status).toBe('closed');
     expect(m1?.disposition).toMatchObject({ kind: 'fixed', ref: fix });
-    // The LOWs are not the delta review's to judge: they stay open.
+    // REVIEW-CLOSE-SHORT-1: the commit names the LOW, but the review says it is not fixed, so it stays open.
     expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.status).toBe('open');
   });
 

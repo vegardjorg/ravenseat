@@ -508,7 +508,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const held = (await own.hook('git push origin main'))?.permissionDecisionReason;
     expect(held).toContain('1 commit not from the queue');
     const waits = await own.pushCheck();
-    expect(waits.out).toContain('BLOCKED (1 commit not from the queue');
+    expect(waits.out).toMatch(/BLOCKED \(Your commit waits for .*: [0-9a-f]{8} fix by hand/);
     // FLOW-OWNWORK-1: the developer's commit by name, with the verdict and the exit code as before.
     expect(waits.code).toBe(2);
     expect(waits.out).toContain(`Your commit waits before it is pushed: ${byHand.slice(0, 8)} fix by hand`);
@@ -1092,7 +1092,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.code).toBe(2);
     expect(c.out).toContain('Your commit is in this push and waits for your answer:');
     expect(c.out).toContain(`  ${held.slice(0, 8)}  `);
-    expect(c.out).toContain('Verdict: BLOCKED (1 external commit(s): ask the owner first).');
+    expect(c.out).toContain(`Verdict: BLOCKED (Your commit waits, ask the owner first: ${held.slice(0, 8)} docs: from another session).`);
     t.commit('y.txt', 'docs: one more by hand', '');
     c = (await t.pushCheck());
     expect(c.code).toBe(2);
@@ -1104,7 +1104,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.code).toBe(2);
     expect(c.out).toContain('3 commits not from the queue are in this push and wait for your answer, oldest first:');
     expect(c.out).toMatch(/docs: one more by hand \(yours\)\n[\s\S]*docs: by Kari \(by Kari\)\n/);
-    expect(c.out).toContain('Verdict: BLOCKED (3 external commit(s): ask the owner first).');
+    expect(c.out).toMatch(/Verdict: BLOCKED \(3 commits not from the queue wait, ask the owner first: .*\(yours\), .*\(yours\), [0-9a-f]{8} docs: by Kari \(by Kari\)\)\./);
     q.g(['reset', '-q', '--hard', 'HEAD~1']);
     byKari(q);
     c = (await q.pushCheck());

@@ -4,7 +4,9 @@ node scripts/orchestrator/queue.mjs capacity [--json]            (weeklyQuota: u
                                                                pace per day, when the quota runs out, and how many
                                                                concurrent tracks last until the next reset; the reset
                                                                comes from the reading unless config().capacity sets
-                                                               resetDay)
+                                                               resetDay). Without --json also one line per client on
+                                                               this machine: how much of its quota is used, or that
+                                                               it cannot be read (lib/clientQuota.js)
 node scripts/orchestrator/queue.mjs capacity --calibrate <percent> [--time <ISO>]   (the percentage Claude shows now, or
                                                                at --time: corrects the constant usd_per_100 in queue.json)
 node scripts/orchestrator/queue.mjs capacity --mode notice|cap|off   (fill: only a notice (default), a cap on new tracks

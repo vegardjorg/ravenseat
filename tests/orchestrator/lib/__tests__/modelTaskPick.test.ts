@@ -280,8 +280,8 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
   const QUIET = [
     'applyFeatures', 'drawLogo', 'drawUpdateBanner', 'drawDemoBanner', 'landingView', 'tlHeld', 'getCloudQueue', 'getTimeline', 'drawFilter',
     'drawWaitingButton', 'drawDecisionsTab', 'drawChecksTab', 'routeFirstState', 'drawStale', 'drawStatus', 'markable', 'closePanel', 'project',
-    'missionSummary', 'placementFacts', 'list2', 'areaTitle', 'cloudFacts', 'historySection', 'xreviewFold', 'xreviewSection', 'blockersSection',
-    'panelMeta', 'toggletip', 'icon', 'missionFold', 'showPanel', 'selectChain', 'syncRoute', 'undoToast', 'message', 'cliChip',
+    'missionSummary', 'placementFacts', 'list2', 'areaTitle', 'cloudFacts', 'discussionSection', 'historySection', 'xreviewFold', 'xreviewSection', 'blockersSection',
+    'splitFacts', 'panelMeta', 'toggletip', 'icon', 'missionFold', 'showPanel', 'selectChain', 'syncRoute', 'undoToast', 'message', 'cliChip',
   ];
 
   /**

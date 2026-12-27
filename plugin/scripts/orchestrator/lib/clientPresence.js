@@ -10,7 +10,8 @@
 // its hooks, its open tasks, what its adapter says it can do (factsOf), the setup commands as text, and why a launch
 // cannot work yet. presenceStates adds installed, restart, missing or unknown without blocking the server.
 //
-// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, setup.mjs clientSetup (hostSetupHold).
+// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, setup.mjs clientSetup (hostSetupHold),
+// cli/orchestrator.mjs hostTakeoverLines (hooksSetUp).
 // Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts and boardClients.test.ts.
 // =============================================================
 'use strict';
@@ -150,14 +151,15 @@ function presence(client, { env = process.env, platform = process.platform, save
 
 /**
  * doctor's row for one client (never WARN or FAIL: another client is optional). `fault` is what its adapter says is wrong
- * with an installed one, with what helps, in one line (CDX-REVIEW-SANDBOX-1: Codex's sandbox does not start).
+ * with an installed one, with what helps, in one line (CDX-REVIEW-SANDBOX-1: Codex's sandbox does not start). `o.fault`:
+ * that answer when doctorRows has it already, since asking can start the program.
  */
 function doctorRow(client, o = {}) {
   const p = presence(client, o);
   const row = (status, message, fix = null) => ({ status, name: 'clients', message, fix });
   if (p.where === 'path') {
     const on = `${p.bin} is on PATH (client ${client})`;
-    const fault = PROGRAMS[client].fault?.(o);
+    const fault = o.fault ?? PROGRAMS[client].fault?.(o);
     return fault ? row('INFO', `${on}, but ${fault}`) : row('OK', on);
   }
   if (p.where === 'saved') return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir}, on the saved user PATH)`, 'restart Claude Code and its terminal');
@@ -180,14 +182,17 @@ function clientsInUse(tasks, config) {
 
 /**
  * doctor's rows: one per client in use, and for a client that only a route names (the setting clientRoutes, or an open
- * task's client_routes) one when it has a fault: its reviewers meet that fault too.
+ * task's client_routes), or that leads the queue (`host`), one when it has a fault: its reviewers meet that fault too.
  */
-function doctorRows(tasks, config, o = {}) {
+function doctorRows(tasks, config, { host = require('./clients/index.js').currentHost(), ...o } = {}) {
   const used = clientsInUse(tasks, config);
   const maps = [config?.clientRoutes, ...(tasks ?? []).filter((t) => t && t.status !== 'done' && t.status !== 'cancelled').map((t) => t.client_routes)];
-  const routed = new Set(maps.flatMap((m) => Object.values(m ?? {})).map((v) => String(v?.client ?? v).trim().toLowerCase()));
-  const only = Object.keys(PROGRAMS).filter((c) => routed.has(c) && !used.includes(c) && PROGRAMS[c].fault?.(o));
-  return [...used, ...only].map((c) => doctorRow(c, o));
+  const routed = new Set([host, ...maps.flatMap((m) => Object.values(m ?? {})).map((v) => String(v?.client ?? v).trim().toLowerCase())]);
+  const only = Object.keys(PROGRAMS)
+    .filter((c) => routed.has(c) && !used.includes(c))
+    .map((c) => [c, PROGRAMS[c].fault?.(o)])
+    .filter(([, fault]) => fault);
+  return [...used.map((c) => doctorRow(c, o)), ...only.map(([c, fault]) => doctorRow(c, { ...o, fault }))];
 }
 
 /**
@@ -326,4 +331,4 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hostSetupHold, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hooksSetUp, hostSetupHold, clientRows };

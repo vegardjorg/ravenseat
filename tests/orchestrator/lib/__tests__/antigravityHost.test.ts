@@ -405,6 +405,14 @@ describe('AGY-PUSH-CHAT-1: an ordinary push from the Antigravity chat', () => {
     for (const [what, rows] of without) await refused(what, WAY, line, chat(rows));
   });
 
+  it('PL-FINDING-513: with approvals.ask on, neither "push" nor a yes in the chat opens a push in a project with gates', async () => {
+    settings.approvals = { ask: true };
+    for (const said of [[AG.says('push')], [AG.asks(QUESTION), AG.says('yes')]]) await refused(JSON.stringify(said.at(-1)), /approvals\.ask is on/, line, chat(said));
+    // What push.mode lets through needs no word, so it still goes.
+    settings.push = { mode: 'per-merge' };
+    expect(await send(line, chat([AG.asks('Two tasks are merged.')]), { made: waitingGit({ tip: TIP, ids: ['A-1', 'A-2'] }) })).toEqual({});
+  });
+
   it('AC1: the "push" of another conversation opens nothing, and that chat does not count as one nobody can read', async () => {
     await refused('another conversation', WAY, line, chat([AG.says('push')], { conversation: AG.OTHER }));
   });

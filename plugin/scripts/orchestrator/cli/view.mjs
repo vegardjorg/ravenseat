@@ -444,13 +444,22 @@ export function infoJson(o, { cli = CLI } = {}) {
 export function cmdInfo() {
   // ---- Fixed lookups instead of `node -e` against queue.json ----
   const id = positional(1, ['--field'])[0];
-  if (!id) die('info <id> [--field <name>] [--json [--full]] [--history]');
+  if (!id) die('info <id> [--field <name>] [--json [--full]] [--history | --discussion]');
   // An archived task (lib/queueArchive.js, history.archiveDoneAfterDays) is shown read-only, with a line that says so.
   const infoQueue = qa().withArchive(read(), FOLDER);
   const o = infoQueue.tasks.find((x) => x.id === id);
+  if (!o && a.includes('--discussion')) die(`--discussion is for tasks, and ${id} is not a task.`);
   // No task: a plan entry or a finding is shown as `plan get` shows it, any other id is unknown (cli/plans.mjs, loaded
   // only here so show and state do not pay for it). The caller need not wait: nothing else runs after it.
   if (!o) return import('./plans.mjs').then((m) => m.infoPlanEntry(id));
+  if (a.includes('--discussion')) {
+    // What was said about the task and what came of it (lib/taskDiscussion.js), the same list as the board's Discussion.
+    const TD = require('./lib/taskDiscussion.js');
+    const d = TD.taskDiscussion({ task: o, queue: infoQueue, readFindings: () => flog().read(null, { includeArchive: true }).rows });
+    if (a.includes('--json')) console.log(JSON.stringify(d, null, 2));
+    else for (const l of TD.discussionLines(d)) console.log(l);
+    return;
+  }
   if (a.includes('--history')) {
     // J5: what happened with the task, oldest first (lib/taskHistory.js); --json gives the steps as data.
     const h = historyOf(o, infoQueue);

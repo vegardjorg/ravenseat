@@ -374,6 +374,23 @@ describe('the verdict', () => {
     // An external commit still stops it, as in threshold mode (the background push never takes one along unasked).
     expect(PB.blockedTexts({ external: 1, mode: 'per-merge' })).toHaveLength(1);
   });
+  it('FLOW-OWNWORDS-1: the threshold verdict calls your commit yours and names another author; the verdict is BLOCKED either way', () => {
+    const setup = PB.pushSetup({ push: { mode: 'threshold' } });
+    const verdict = (external: number, own?: object[]) => PB.batchVerdict({ batch: fake(12), setup, blocked: PB.blockedTexts({ external, own, mode: 'threshold' }), now });
+    const [mine, kari, nobody] = [{ mine: true, author: 'Ola' }, { mine: false, author: 'Kari' }, { mine: false, author: null }].map((c, i) => ({ sha: `${i + 1}`.repeat(40), subject: 'fix', ...c }));
+    const cases: [ReturnType<typeof verdict>, string][] = [
+      [verdict(1, [mine]), 'Your commit waits, ask the owner first: 11111111 fix'],
+      [verdict(1, [kari]), 'Commit by Kari, not from the queue, waits, ask the owner first: 22222222 fix'],
+      [verdict(2, [mine, kari]), '2 commits not from the queue wait, ask the owner first: 11111111 fix (yours), 22222222 fix (by Kari)'],
+      [verdict(1, [nobody]), 'Commit not from the queue waits, ask the owner first: 33333333 fix'],
+      // The caller did not read who made them, or not for all of them.
+      [verdict(1), '1 commit not from the queue waits, ask the owner first'],
+      [verdict(2, [mine]), '2 commits not from the queue wait, ask the owner first'],
+    ];
+    for (const [got, reason] of cases) expect(got).toEqual({ verdict: 'BLOCKED', reason });
+    // At most three are named.
+    expect(verdict(5, Array(5).fill(mine)).reason).toMatch(/^Your 5 commits wait, .*: (?:11111111 fix, ){3}\.\.\. and 2 more/);
+  });
   it('the board text', async () => {
     expect(PB.boardBatch({ batch: fake(4), setup: SETUP, now })?.text).toBe('4 of 10 tasks, NOT YET');
     expect(PB.boardBatch({ batch: fake(0), setup: SETUP, now })?.text).toBe('nothing to push');
@@ -496,7 +513,7 @@ describe('the guard question', () => {
       // and the background push read it (lib/autoPush.js heldExternal).
       fs.rmSync(GE.storeFile(folder));
       line.push(['p', 'o', '1', 'fix by hand', '']);
-      expect(board.pushBatchNow()).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('1 commit not from the queue') });
+      expect(board.pushBatchNow()).toMatchObject({ verdict: 'BLOCKED', reason: expect.stringContaining('Commit not from the queue waits') });
       fs.writeFileSync(path.join(folder, 'base-health.json'), JSON.stringify({ current: { tip, status: 'green' }, history: [] }));
       expect(board.pushBatchNow()).toMatchObject({ verdict: 'READY' });
     } finally {

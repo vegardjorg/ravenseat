@@ -170,9 +170,14 @@ describe('receiveLines: an item the branch already holds (FR-246)', () => {
         const r = run(auth, tip, base);
         expect(r.ids).toEqual([]);
         expect(r.out).toHaveLength(1);
-        expect(r.out[0]).toMatch(/^WIRE IN BRANCH W1: .*more than once/);
+        expect(r.out[0]).toMatch(/^WIRE IN BRANCH W1: .*away from its anchor/);
         expect(r.out[0]).toContain('ravenseat wiring A W1 --done "already in the branch"');
       }
+      // The only one in the file, but on route A (KS-S84 reviewer-security#1:L1 and #2:L1): the same.
+      const one = run(auth, file(AUTH, '', ''), file('', '', ''));
+      expect(one.ids).toEqual([]);
+      expect(one.out).toHaveLength(1);
+      expect(one.out[0]).toMatch(/^WIRE IN BRANCH W1: .*away from its anchor.*then close: ravenseat wiring A W1 --done "/);
       // At its anchor it is closed, however often the file has it.
       expect(run(auth, file(AUTH, AUTH, AUTH), file(AUTH, '', AUTH)).ids).toEqual(['W1']);
       // Beside an item that is closed, only the unsure one keeps a command.
@@ -180,6 +185,20 @@ describe('receiveLines: an item the branch already holds (FR-246)', () => {
       expect(both.ids).toEqual(['W1']);
       expect(both.out).toHaveLength(2);
       expect(both.out[1]).toContain('ravenseat wiring A W2 --done "');
+    });
+
+    it('only blank and comment lines may stand between the anchor and the line for receive to close it', () => {
+      const ids = (gap: string, name = 'src/a.ts', base = 'const a = 1;\n') =>
+        run(itemsOf(good.replace('src/a.ts', name)), reader({ [name]: `const a = 1;\n${gap}\nconst b = 2;\n` }), reader({ [name]: base })).ids;
+      for (const gap of ['', '// why', '\n  // why\n\n/* and why */', '<!-- why -->']) expect(ids(gap), gap).toEqual(['W1']);
+      expect(ids('# why', 'src/a.py')).toEqual(['W1']);
+      // Code, code between two comments, a comment that is still open (the line is then in it), and "# " where it is no comment.
+      for (const gap of ['let z;', '/* x */ let z; /* y */', '/*', '// why\nlet z;', '# why']) expect(ids(gap), gap).toEqual([]);
+      expect(ids('# A heading', 'docs/a.md')).toEqual([]);
+      // Before the anchor too.
+      const before = itemsOf('WIRE src/b.ts | before `x();`: `y();`');
+      expect(run(before, reader({ 'src/b.ts': 'y();\n// why\nx();\n' }), reader({ 'src/b.ts': 'x();\n' })).ids).toEqual(['W1']);
+      expect(run(before, reader({ 'src/b.ts': 'y();\nz();\nx();\n' }), reader({ 'src/b.ts': 'z();\nx();\n' })).ids).toEqual([]);
     });
 
     it('one added line does not close two items that ask for it, and a line of only signs proves nothing', () => {

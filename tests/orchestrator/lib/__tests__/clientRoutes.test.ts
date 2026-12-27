@@ -115,6 +115,45 @@ describe('clientChoice: which client builds a task (ROUTE-BUILD-CLIENT-1)', () =
     expect(CR.routeProblems({ build: 'codex' }, 'client_routes').join()).toMatch(/read by nothing: name the client .* in its field client/);
   });
 
+  // SPARE-CLIENT-1: `out` holds { spare } for a client that is low (lib/routeTable.js startLook).
+  describe('the spare of a client that is low', () => {
+    const lowWith = (id: string, spare: object | null = { client: 'codex', model: null }) => ({ out: { [id]: { spare } } });
+
+    it('a task that names no client goes to the spare as a routed one, and so does a build choice that is low', () => {
+      expect(choice({ class: 'D' }, {}, {}, lowWith('claude'))).toEqual({ client: 'codex', by: 'route', model: null, problem: null, away: null, low: 'claude' });
+      expect(choice({ class: 'U' }, {}, {}, lowWith('claude', { client: 'codex', model: 'gpt-5' }))).toMatchObject({ client: 'codex', model: 'gpt-5' });
+      expect(choice({ class: 'D' }, { build: 'codex' }, {}, lowWith('codex', { client: 'claude', model: null }))).toMatchObject({ client: 'claude', by: 'route', low: 'codex' });
+      // Only the one that is low: the other kind of work stays where it was.
+      expect(choice({ class: 'U' }, { build: 'codex' }, {}, lowWith('codex', { client: 'antigravity', model: null }))).toEqual({ client: null, by: null, model: null, problem: null, away: null });
+    });
+
+    it('acceptance 4: a task with its own client, and one that has started, keep their client', () => {
+      expect(choice({ class: 'D', client: 'claude' }, {}, {}, lowWith('claude'))).toEqual({ client: 'claude', by: 'task', model: null, problem: null, away: null });
+      expect(choice({ class: 'D', status: 'running', started: 'x', attempts: [{ id: 'a1', client: 'claude' }] }, {}, {}, lowWith('claude'))).toMatchObject({ client: null, by: null });
+      expect(choice({ class: 'D', status: 'waiting', ...routed() }, {}, {}, lowWith('codex', { client: 'claude', model: null }))).toMatchObject({ client: 'codex', by: 'start' });
+    });
+
+    it('no spare to use, or one that cannot do this task: the answer is the one without it, and says who is low', () => {
+      expect(choice({ class: 'D' }, {}, {}, lowWith('claude', null))).toMatchObject({ client: null, by: null, low: 'claude' });
+      const reads = { ...require(`${LIB}/clients/index.js`), canDeliver: (_id: string, what: string) => what === 'report' }; // eslint-disable-line @typescript-eslint/no-require-imports
+      expect(choice({ class: 'D' }, {}, {}, { ...lowWith('claude'), clients: reads })).toMatchObject({ client: null, low: 'claude' });
+      expect(choice({ class: 'U' }, {}, {}, { ...lowWith('claude'), clients: reads })).toMatchObject({ client: 'codex', low: 'claude' });
+    });
+
+    it('a chosen client that is signed out leaves the task to the leader, whose spare then takes it; the reason stays', () => {
+      const out = { codex: 'it is not signed in', claude: { spare: { client: 'antigravity', model: null } } };
+      expect(choice({ class: 'D' }, { build: 'codex' }, {}, { out })).toMatchObject({ client: 'antigravity', low: 'claude', away: 'codex', problem: 'it is not signed in' });
+    });
+
+    it('the name is for the setting only, and with a spare set a task keeps the name of the client that leads', () => {
+      expect(CR.setupProblems({ spare: 'codex' })).toEqual([]);
+      expect(CR.setupProblems({ spare: 'codexx' }).join()).toContain('clientRoutes.spare names the unknown client');
+      expect(CR.routeProblems({ spare: 'codex' }, 'client_routes').join()).toMatch(/read by nothing/);
+      expect(CR.choosesTasks({ clientRoutes: { spare: 'codex' } })).toBe(true);
+      expect(CR.routeFor(null, { kind: 'spare', cfg: { clientRoutes: { review: 'codex' } } })).toBeNull();
+    });
+  });
+
   it('a pack does not get the choice written on it, and one that names the client that leads keeps that name', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-pack-'));
     const was = process.env.QUEUE_CONFIG;

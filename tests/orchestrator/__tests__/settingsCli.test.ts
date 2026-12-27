@@ -768,7 +768,7 @@ describe('push-check in push mode per-merge (general-RV62)', () => {
 
     g('commit', '-q', '--allow-empty', '-m', 'docs: my own note');
     const held = pushCheck();
-    expect(held.out).toContain('1 commit not from the queue on top of the last gated merge: it goes out with the next merge that passes its gate');
+    expect(held.out).toMatch(/BLOCKED \(Your commit goes out with the next merge that passes its gate, or with a push by hand: [0-9a-f]{8} docs: my own note/);
     expect(held.out).toContain('1 of them hold the push');
     expect(held.out).not.toMatch(/ask the owner/i);
     expect(held.code).toBe(2);

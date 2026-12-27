@@ -1646,6 +1646,172 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
   });
 });
 
+// REVIEW-CLOSE-SHORT-1 (FR-258): fix agents write "L1: ..." in the commit message, never the whole key. git's answers are given.
+describe('a commit that names a finding by its short code (REVIEW-CLOSE-SHORT-1)', () => {
+  const cli = () => import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+  const REVIEWED = '2'.repeat(40);
+  const FIX = '3'.repeat(40);
+  const LAST = '4'.repeat(40);
+  const L1 = 'reviewer#1:L1';
+  const item = (key: string, over: object = {}) => ({
+    key, code: key.split(':')[1], severity: key.split(':')[1][0], mark: 'defer', class: 'other', file: 'lib/a.ts', line: 3, sha: REVIEWED,
+    text: 't', status: 'open', disposition: null, reviewer: key.split('#')[0], round: 1, ...over,
+  });
+  /** One line of history: REVIEWED, FIX, LAST. `messages` and `files` per commit. */
+  const history = (messages: Record<string, string>, files: Record<string, string[]> = {}) => {
+    const line = [LAST, FIX];
+    const run = (args: string[]): string | null => {
+      if (args[0] === 'merge-base') return [args[1], args[2]].sort()[0];
+      if (args[0] === 'rev-list') return line.join('\n');
+      if (args[0] === 'log') return line.map((s) => `${s}\n${messages[s] ?? ''}\n`).join('\0');
+      if (args[0] === 'diff-tree') return '';
+      throw new Error(`not asked for: ${args.join(' ')}`);
+    };
+    const facts = (sha: string, over: object = {}) => ({ sha, full: sha, inBase: false, inBranch: true, onBranch: true, branch: 'queue/A', touched: files[sha] ?? ['lib/a.ts'], message: messages[sha] ?? '', base: 'main', ...over });
+    return { run, facts };
+  };
+  const checked = async (items: object[], message: string, { x = items[0], facts = {}, files = ['lib/a.ts'], sha = FIX }: { x?: object; facts?: object; files?: string[]; sha?: string } = {}) => {
+    const { checkCommit } = await cli();
+    const h = history({ [sha]: message }, { [sha]: files });
+    return checkCommit({ id: 'A', review_items: items }, x, sha, null, { facts: h.facts(sha, facts), run: h.run, filesAt: () => [] });
+  };
+
+  it('acceptance 1: "L1: ..." in a commit on the branch that changes the file of the finding closes it', async () => {
+    for (const message of ['fix(A): the check\n\nL1: the check is there', 'fix: M2: x. L1: y', 'fix(A): the check (L1)', 'M2, L1: one cause', 'Fixes L1, M2.'])
+      expect(await checked([item(L1), item('reviewer#1:M2')], message), message).toEqual({ full: FIX, note: null });
+  });
+
+  it('acceptance 1: two items with the same short code, open or closed, still need the whole key', async () => {
+    for (const other of [item('reviewer-tests#1:L1'), item('reviewer#2:L1', { status: 'closed' }), item('reviewer#1:M3', { also: ['reviewer-gap#1:codex-L1'] })]) {
+      const items = [item(L1), other];
+      expect((await checked(items, 'L1: fixed')).error).toMatch(/L1 is the code of 2 findings.*name the whole key/);
+      expect(await checked(items, `${L1}: fixed`)).toEqual({ full: FIX, note: null });
+    }
+  });
+
+  it('a commit that does not change the file, is not newer than the review or is not on the branch closes nothing', async () => {
+    const items = [item(L1)];
+    expect(await checked(items, 'L1: fixed', { files: ['lib/b.ts'] })).toHaveProperty('error');
+    expect(await checked(items, 'L1: fixed', { sha: REVIEWED })).toHaveProperty('error');
+    expect(await checked(items, 'L1: fixed', { facts: { inBase: true, inBranch: false, onBranch: false } })).toHaveProperty('error');
+    // After the merge the commit is on the base too, and still on the branch.
+    expect(await checked(items, 'L1: fixed', { facts: { inBase: true, inBranch: false } })).toEqual({ full: FIX, note: null });
+    expect(await checked([item(L1, { sha: null })], 'L1: fixed')).toHaveProperty('error');
+  });
+
+  it('a code in other words, in another key, or said not to be fixed names nothing', () => {
+    expect(R.shortCodes('M1/L2: a\nCloses: L3')).toEqual(['M1', 'L2', 'L3']);
+    for (const message of ['the L1 cache is read twice', 'reviewer-security#2:L1: fixed', 'codex-L1: fixed', 'L10: fixed', 'a.js:L1:3', 'L1:20 in the file', 'L1: not fixed, needs a schema', 'L1: deferred to B', 'M1, L1: left as it is', 'l1: x', null])
+      expect(R.shortCodes(message).filter((c: string) => c === 'L1'), String(message)).toEqual([]);
+    // The words that say it is not fixed count in any case; the code itself only in upper case.
+    const notDone = ['L1: Not fixed', 'L1: Deferred to B', 'L1: DEFERRED', 'L1: Still open', 'L1: wontfix', 'L1: Wontfix', "L1: won't fix", "L1: Won't fix", 'L1: WON’T FIX', 'L1: wont-fix', '(L1): Not fixed'];
+    expect(notDone.filter((message) => R.shortCodes(message).length > 0)).toEqual([]);
+    expect(R.shortCodes('L1: Notes are kept\n(M1): Fixed\nl2: Fixed')).toEqual(['L1', 'M1']);
+  });
+
+  describe('--round <n> --commit <tip>', () => {
+    const round = async (o: { review_items: object[] }, h: ReturnType<typeof history>, run = h.run) => {
+      const { checkCommit, checkRound, commitsSince } = await cli();
+      return o.review_items.map((x) =>
+        checkRound(x, LAST, {
+          check: (sha: string, how: object = {}) => checkCommit(o, x, sha, null, { ...how, facts: h.facts(sha), run: h.run, filesAt: () => ['lib/a.ts'] }),
+          since: (from: string, to: string) => commitsSince(from, to, { run }),
+        }),
+      );
+    };
+
+    it('acceptance 2: a finding fixed in an earlier commit of the round closes with that commit, one no commit names stays open', async () => {
+      const o = { id: 'A', review_items: [item(L1), item('reviewer#1:M1'), item('reviewer#1:L2')] };
+      const [a, b, c] = await round(o, history({ [FIX]: 'L1: the check', [LAST]: 'M1: the rest' }));
+      expect(a).toEqual({ full: FIX, note: null });
+      expect(b).toEqual({ full: LAST, note: null });
+      expect(c.error).toMatch(/^not named in the commit message: 444444444444/);
+    });
+
+    it('a docs change in an earlier commit that names no finding closes nothing: it can be gone at the tip', async () => {
+      const o = { id: 'A', review_items: [item(L1, { text: 'the flag is undocumented' })] };
+      const files = { [FIX]: ['README.md'] };
+      expect((await round(o, history({ [FIX]: 'docs' }, files)))[0]).toHaveProperty('error');
+      expect((await round(o, history({ [FIX]: `docs: ${L1}` }, files)))[0]).toMatchObject({ full: FIX, note: expect.stringContaining('docs') });
+    });
+
+    it('git gives no list of the commits: only the tip counts, and the answer says so', async () => {
+      const h = history({ [FIX]: 'L1: the check' });
+      const o = { id: 'A', review_items: [item(L1)] };
+      for (const step of ['rev-list', 'log', 'merge-base']) {
+        const [r] = await round(o, h, (args) => (args[0] === step ? null : h.run(args)));
+        expect(r.error, step).toMatch(/only 444444444444 was looked at/);
+      }
+    });
+
+    it('commitsSince: the branch\'s own commits after the reviewed one, newest first, without merges; none for the reviewed commit itself', async () => {
+      const { commitsSince } = await cli();
+      const h = history({ [FIX]: 'one', [LAST]: 'two' });
+      const asked: string[][] = [];
+      const list = commitsSince(REVIEWED, LAST, { run: (args: string[]) => (asked.push(args), h.run(args)) });
+      expect(list?.map((c: { sha: string }) => c.sha)).toEqual([LAST, FIX]);
+      expect(asked.filter((x) => x[0] !== 'merge-base').every((x) => x.includes('--first-parent') && x.includes('--no-merges') && x.includes(`${REVIEWED}..${LAST}`))).toBe(true);
+      expect(commitsSince(LAST, LAST, { run: h.run })).toEqual([]);
+      expect(commitsSince(null, LAST, { run: h.run })).toBeNull();
+    });
+  });
+
+  describe('after a green delta review (merge and set done)', () => {
+    const GREEN = 'FINDINGS H=0 M=0 L=0';
+    const task = (items: object[], over: object = {}) => ({
+      id: 'A', review_items: items, review_sha: LAST, review_at: '2026-11-16T09:00:00.000Z', review_reviewers: ['reviewer'],
+      resumed: [{ reason: 'fix', time: '2026-11-16T08:00:00.000Z' }], ...over,
+    });
+    const rep = async (type: string, answer: string, over: object = {}) => {
+      const { fixedKeys, fixedNames, notFixedNames } = await cli();
+      return { type, time: '2026-11-16T12:00:00.000Z', bound: { sha: LAST, round: 2 }, report: { ...RES.reportFindings(answer), fixed: fixedKeys(answer), names: fixedNames(answer), notFixed: notFixedNames(answer) }, ...over };
+    };
+    const close = async (o: ReturnType<typeof task>, reports: object[], message = 'L1: the check', files = ['lib/a.ts']) => {
+      const { closeByDelta, fixCommitsOf } = await cli();
+      const h = history({ [FIX]: message }, { [FIX]: files });
+      const copy = structuredClone(o);
+      closeByDelta(copy, reports, reports, '2026-11-16T14:00:00.000Z', fixCommitsOf(o, { run: h.run, facts: (_o: object, sha: string) => h.facts(sha) }));
+      return copy.review_items.filter((x) => (x as { status: string }).status === 'closed') as { key: string; disposition: object }[];
+    };
+
+    it('a LOW that a commit of the fix round names closes with that commit, by its short code or its whole key', async () => {
+      for (const message of ['L1: the check', `FIXES ${L1}`]) {
+        const r = await close(task([item(L1), item('reviewer#1:L2')]), [await rep('reviewer', GREEN)], message);
+        expect(r.map((x) => x.key), message).toEqual([L1]);
+        expect(r[0].disposition).toMatchObject({ kind: 'fixed', ref: FIX, note: 'named in the commit, and the delta review is green (round 2)' });
+      }
+    });
+
+    it('it stays open when the review is not green, a chosen reviewer is missing, or a reviewer says it is not fixed', async () => {
+      const M = 'FINDINGS H=0 M=1 L=0\nFINDING M1 M mechanical other @ lib/b.ts:9 | another thing';
+      const green = await rep('reviewer', GREEN);
+      const o = task([item(L1)]);
+      expect(await close(o, [await rep('reviewer', M)])).toEqual([]);
+      expect(await close(o, [green, await rep('reviewer-gap', M)])).toEqual([]);
+      expect(await close(task([item(L1)], { review_reviewers: ['reviewer', 'reviewer-gap'] }), [green])).toEqual([]);
+      expect(await close(o, [await rep('reviewer', GREEN, { bound: { sha: FIX, round: 2 } })])).toEqual([]);
+      for (const line of [`Checked ${L1} not fixed: the check is gone`, 'Checked L1 not fixed: no', 'FIXED: L1 (partly)', `FIXED: ${L1} (I assume)`])
+        expect(await close(o, [await rep('reviewer', `${GREEN}\n${line}`)]), line).toEqual([]);
+      // The light review is advice: without its answer the rest still closes.
+      expect(await close(task([item(L1)], { review_reviewers: ['reviewer', 'reviewer-light'] }), [green])).toHaveLength(1);
+    });
+
+    it('it stays open when the code is not the only one, the commit leaves its file alone, or the finding is a HIGH or was found again', async () => {
+      const green = [await rep('reviewer', GREEN)];
+      expect(await close(task([item(L1), item('reviewer#2:L1', { round: 2 })]), green)).toEqual([]);
+      expect(await close(task([item(L1)]), green, 'L1: the check', ['lib/b.ts'])).toEqual([]);
+      expect(await close(task([item(L1, { also: ['reviewer#2:L4'] })]), green)).toEqual([]);
+      expect(await close(task([item('reviewer-gap#1:H1')]), green, 'H1: the check')).toEqual([]);
+      expect(await close(task([item(L1, { invalid: 'no @' })]), green)).toEqual([]);
+    });
+
+    it('git gives no answer: nothing closes', async () => {
+      const { fixCommitsOf } = await cli();
+      expect(fixCommitsOf(task([item(L1)]), { run: () => null, facts: () => { throw new Error('not asked for'); } })).toEqual([]);
+    });
+  });
+});
+
 // FR-149 (first half): an unparsed finding (kind X, 'no @ after the class') that was fixed closes as fixed with
 // --commit <sha> --fixed-elsewhere "<why>", the chain cli/reviewItem.mjs close() runs: allowedKinds, commitCheck,
 // closeEvidence, evidenceNote, closeItem. Pure: the git facts are values.

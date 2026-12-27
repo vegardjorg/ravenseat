@@ -32,6 +32,7 @@ const QARCH = require('../../lib/queueArchive.js');
 const QT = require('../../lib/queueTimeline.js');
 const SF = require('../../lib/stateFile.js');
 const SHIP = require('../../lib/shipState.js');
+const TD = require('../../lib/taskDiscussion.js');
 const T = require('../../lib/queueBoard.js');
 const TE = require('../../lib/queueTaskEdit.js');
 const TL = require('../../lib/trackLauncher.js');
@@ -342,6 +343,7 @@ function getTask(ctx, req, res, url) {
   const mission = missionFor(o);
   const branch = branchFor(o);
   const archived = o.archived_at ? { archived: true, archived_at: o.archived_at, task: o } : {};
+  const withQuestions = QARCH.withArchivedQuestions(queue, ctx.FOLDER);
   // The description (or null) and the task's own sources ({ path, anchor, role }), drawn as text by the panel.
   return json(res, 200, {
     ok: true,
@@ -350,7 +352,9 @@ function getTask(ctx, req, res, url) {
     ...DESC.panelFields(o),
     ...archived,
     // J5: the card's History (lib/taskHistory.js), ids, codes, counts and times only; null = could not be built.
-    history: historyFor(o, QARCH.withArchivedQuestions(queue, ctx.FOLDER)),
+    history: historyFor(o, withQuestions),
+    // What was said about the task (lib/taskDiscussion.js), as `ravenseat info <id> --discussion --json`; null as above.
+    discussion: discussionFor(o, withQuestions),
     // XR-1: the task's reviews run by hand (lib/xreview.js runs), or null without a pack or import; read-only.
     xreview: xreviewFor(o),
     // The model and effort: the Edit form's start values and choices, and the card's "Runs with" line.
@@ -386,6 +390,15 @@ export function runView(o) {
     efforts: [...MR.EFFORT_LEVELS],
     text: TE.runsWith(o, config.models, start, choice.by === 'route' ? modelFor(o, { cfg: config }) : null),
   };
+}
+
+/** The discussion about one task, null when it cannot be built (the panel says so; the rest of the answer is unchanged). */
+function discussionFor(task, queue) {
+  try {
+    return TD.taskDiscussion({ task, queue, readFindings: () => FLOG.read(null, { includeArchive: true }).rows });
+  } catch {
+    return null; // error-ignored: null is what the panel shows as "could not be read"
+  }
 }
 
 /** The task's xreview runs with the finding log's sources and verdicts, null when there is none or it cannot be read. */

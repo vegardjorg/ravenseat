@@ -775,6 +775,45 @@ function findItem(o, ref) {
   return { error: `${o?.id ?? '?'} has no review item ${ref}${list.length ? ` (it has ${list.slice(0, 8).map((x) => x.key).join(', ')}${list.length > 8 ? ', …' : ''})` : ''}` };
 }
 
+// REVIEW-CLOSE-SHORT-1 (FR-258): how fix agents name findings in a commit message. `L1: ...` and `M1, L2: ...`, `(M1, L1)`,
+// and a line `Fixes L1, M2`. A code in running text ("the L1 cache"), in a whole key or before "not fixed" names nothing.
+const CODES = '([HML]\\d+(?:\\s*(?:[,/&]|\\band\\b)\\s*[HML]\\d+)*)';
+// The words count in any case, letter by letter: an i flag on the whole pattern would also take `l1` as a code.
+const NOT_DONE = '\\s*(?:is\\s+|still\\s+|was\\s+)*(?:not|left|open|deferred|skipped|later|rejected|partly|partially|won.?t(?:.?fix)?)\\b'.replace(
+  /(?<!\\)[a-z]/g,
+  (c) => `[${c}${c.toUpperCase()}]`,
+);
+const SHORT_CODES_RE = new RegExp(
+  `(?<![\\w#:/.-])${CODES}\\s*:(?!\\d)(?!${NOT_DONE})|\\(\\s*${CODES}\\s*\\)(?!\\s*:${NOT_DONE})|^[ \\t]*(?:[-*][ \\t]+)?(?:[Ff]ix(?:es|ed)|FIX(?:ES|ED)|[Cc]loses|CLOSES):?[ \\t]+${CODES}(?![\\w:#-])`,
+  'gm',
+);
+
+/** The short codes a commit message names as fixed. Pure. @param {string|null|undefined} message @returns {string[]} */
+function shortCodes(message) {
+  const out = new Set();
+  for (const m of String(message ?? '').matchAll(SHORT_CODES_RE)) for (const c of (m[1] ?? m[2] ?? m[3]).match(/[HML]\d+/g)) out.add(c);
+  return [...out];
+}
+
+/** The short codes that can mean the item: its own and those of the findings that joined it, also behind a client (codex-L1). */
+const codesOf = (x) =>
+  new Set([x?.code, x?.key, ...(x?.also ?? [])].map((k) => /(?:^|[:-])([HML]\d+)$/i.exec(String(k ?? ''))?.[1].toUpperCase()).filter(Boolean));
+
+/**
+ * The short code by which a commit message names the item, and how many of the task's items, open or closed, it can mean.
+ * Only a `count` of 1 names the item. The caller checks that the commit is on the task's branch, newer than the review and
+ * changes the item's file. Null when the message has no code of the item. Pure.
+ * @returns {{ code: string, count: number } | null}
+ */
+function shortCodeFor(o, x, message) {
+  const own = codesOf(x);
+  const items = Array.isArray(o?.review_items) ? o.review_items : [];
+  const said = shortCodes(message)
+    .filter((c) => own.has(c))
+    .map((code) => ({ code, count: items.filter((y) => codesOf(y).has(code)).length }));
+  return said.find((s) => s.count === 1) ?? said[0] ?? null;
+}
+
 /** A sha as the user may type it: 4 to 40 hex characters, nothing else (so it can never be read as a git option). */
 const SHA = /^[0-9a-f]{4,40}$/i;
 
@@ -986,12 +1025,13 @@ const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?
  * FINDINGS-VALIDATE-1: a newest report without all three counts (`incomplete`, readReport) is missing, and `unread` says
  * what is wrong; so does an answer with no FINDINGS line. Its H still goes in `high`: a merge may pass on a warning when a
  * reviewer is only missing (lib/mergeGuard.js reviewGateSoft), and an H must never pass that way.
+ * `advisory`: the reviewers it does not wait for (reviewAnswered waits for the light one when it was the only one).
  */
-function reviewGate({ required, since, reports, sha, round, tip }) {
+function reviewGate({ required, since, reports, sha, round, tip, advisory = ADVISORY_REVIEWERS }) {
   const bind = sha !== undefined;
   const from = Date.parse(since ?? '');
   const out = { missing: [], high: [], stale: null, noSince: false, sha: bind ? (sha ?? null) : null, round: bind ? (round ?? null) : null };
-  const types = (Array.isArray(required) ? required : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
+  const types = (Array.isArray(required) ? required : []).filter((t) => !advisory.includes(t));
   if (!types.length) return out;
   if (tip !== undefined && (!tip || tip !== sha)) out.stale = { sha: sha ?? null, tip: tip || null };
   if (!Number.isFinite(from)) {
@@ -1108,6 +1148,72 @@ function reviewComplete(o, reports) {
   }
   const types = (Array.isArray(o?.review_reviewers) ? o.review_reviewers : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
   return types.length > 0 && !g.noSince && !g.missing.length && !g.high.length;
+}
+
+/**
+ * DELTA-UNSEEN-1: did every reviewer in `required` give a report that counts (reviewGate) for commit `sha` and round
+ * `round`? Findings do not matter, open or not: the question is only who has read the commits. `unread`: one answered, but
+ * its report does not count. `noted`: the reviewers whose answer noteAnswered kept, so their report may be gone.
+ */
+function reviewAnswered(reports, { required, since, sha, round, noted = [] }) {
+  const types = Array.isArray(required) ? required : [];
+  if (!types.length) return { all: false, unread: false };
+  const advisory = types.every((t) => ADVISORY_REVIEWERS.includes(t)) ? [] : ADVISORY_REVIEWERS;
+  const g = reviewGate({ required: types, since, reports, sha: sha ?? null, round, advisory });
+  // Not the gate's own `unread`: a late report of an earlier review hides that one.
+  const unread = reports.some((r) => r?.problem && types.includes(r.type) && boundTo(r, sha, round));
+  return { all: !g.noSince && g.missing.every((t) => noted.includes(t)), unread };
+}
+
+/** A report bound to an earlier review names its commit and round, so it needs no receive time to be told from an older one. */
+const ANY_TIME = new Date(0).toISOString();
+/** The reviewers an entry of review_rounds says answered it (noteAnswered). */
+const answeredIn = (x) => (Array.isArray(x?.answered) ? x.answered : []);
+
+/**
+ * DELTA-UNSEEN-1: keeps in `review_rounds` which reviewers answered a noted review in a file of another client
+ * (`answered`), before receive replaces the package folder those files are in: a receive that stops on a red gate replaces
+ * it too, and review_sha stays. Only files: a transcript outlives the folder. Mutates o; true when it added one.
+ */
+function noteAnswered(o, reports) {
+  if (!Array.isArray(reports)) return false;
+  noteReview(o);
+  const files = reports.filter((r) => r?.file && r.type);
+  const last = gateOf(o);
+  let added = false;
+  const list = (Array.isArray(o.review_rounds) ? o.review_rounds : []).map((x) => {
+    if (!x?.sha || !Number.isInteger(x.round)) return x;
+    const since = x.sha === last.sha && x.round === last.round ? last.since : ANY_TIME;
+    const types = [...new Set(files.map((r) => r.type))].filter(
+      (t) => !answeredIn(x).includes(t) && reviewAnswered(files, { required: [t], since, sha: x.sha, round: x.round }).all,
+    );
+    if (!types.length) return x;
+    added = true;
+    return { ...x, answered: [...answeredIn(x), ...types] };
+  });
+  if (added) o.review_rounds = list;
+  return added;
+}
+
+/**
+ * DELTA-UNSEEN-1: where the review of a task got to, for the next delta package (lib/deltaReview.js deltaScope).
+ * answered: every chosen reviewer reported on the recorded review. If not, `earlier` is the newest noted review
+ * (noteReview) that each of `required` reported on, or null. Its own list of reviewers is not noted, so the caller gives
+ * the last chosen ones and those that run now. `reports` null: they could not be read, so nothing is answered.
+ * @returns {{ answered: boolean, unread: boolean, earlier: { sha: string, round: number }|null }}
+ */
+function lastAnswered(o, reports, required) {
+  if (!Array.isArray(reports)) return { answered: false, unread: true, earlier: null };
+  const last = gateOf(o);
+  const rounds = (Array.isArray(o?.review_rounds) ? o.review_rounds : []).filter((x) => x?.sha && Number.isInteger(x.round));
+  const isLast = (x) => x.sha === last.sha && x.round === last.round;
+  const { all, unread } = reviewAnswered(reports, { ...last, noted: answeredIn(rounds.find(isLast)) });
+  if (all || unread) return { answered: all, unread, earlier: null };
+  const earlier = rounds
+    .filter((x) => !isLast(x))
+    .reverse()
+    .find((x) => reviewAnswered(reports, { required, since: ANY_TIME, sha: x.sha, round: x.round, noted: answeredIn(x) }).all);
+  return { answered: false, unread: false, earlier: earlier ? { sha: earlier.sha, round: earlier.round } : null };
 }
 
 /**
@@ -1661,12 +1767,16 @@ module.exports = {
   itemsFromReport,
   reviewedSha,
   noteReview,
+  noteAnswered,
   reportItems,
   strayLine,
   lineChanged,
   parseCommitFixes,
   commitsFromLog,
   commitFixClaims,
+  shortCodes,
+  shortCodeFor,
+  ADVISORY_REVIEWERS,
   recordClaims,
   claimLines,
   deltaCloseOn,
@@ -1699,6 +1809,7 @@ module.exports = {
   doneGate,
   highsClosed,
   reviewComplete,
+  lastAnswered,
   progress,
   reportProblem,
   reportsOf,

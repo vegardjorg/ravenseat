@@ -45,7 +45,7 @@ export { createAgentTailCache };
  * @returns {{ verdict: string|null, reason?: string, tasks?: number, minTasks?: number, text: string|null, next?: string,
  *   mergeHold?: object }|null} null = no batch and no merge hold
  */
-export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknown', proof = null, external = 0, externalWhy = null, behind = 0, remote = 'origin', base = 'main', now = Date.now() }) {
+export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknown', proof = null, external = 0, externalWhy = null, own = [], behind = 0, remote = 'origin', base = 'main', now = Date.now() }) {
   // `queue` (tests) stands in for <folder>/queue.json; the server always reads the file.
   let queue = given ?? null;
   if (given === undefined)
@@ -61,7 +61,7 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
   const ciBlock = BH.ciPushBlockIn(folder);
   const prepush = PE.check({ cfg, folder, sha: batch.tip, proof });
   const blocked = [
-    ...PB.blockedTexts({ external, externalWhy, behind, from: `${remote}/${base}`, to: base, mode: setup.mode, mergeHolds: PB.openMergeHolds(queue) }),
+    ...PB.blockedTexts({ external, externalWhy, own, behind, from: `${remote}/${base}`, to: base, mode: setup.mode, mergeHolds: PB.openMergeHolds(queue) }),
     // null: git could not read or count them, which is never 0 (push-check stops on it too).
     ...(external === null && setup.mode !== 'owner' ? [`could not count the commits outside the queue in ${remote}/${base}..${base}: run push-check again`] : []),
     ...(behind === null ? [G.behindUncounted(`${remote}/${base}`, base)] : []),
@@ -473,14 +473,15 @@ export function tracksData(ctx) {
     const raw = G.readFirstParents(gitRead, { from, to });
     const commits = G.classify(gitRead, raw ?? [], { from });
     // PL-FINDING-480: in per-merge only the own commits no gated merge on top takes along, as push-check counts them.
+    const AP = require('../../lib/autoPush.js');
     const outside =
       PB.pushSetup(cfg).mode === 'per-merge'
-        ? require('../../lib/autoPush.js').heldExternal(commits, BH.readState(path.join(ctx.FOLDER, 'base-health.json')), cfg)
+        ? AP.heldExternal(commits, BH.readState(path.join(ctx.FOLDER, 'base-health.json')), cfg)
         : { held: commits.filter((c) => c.source === 'external').length, why: null };
     const behind = G.countCommits(gitRead, `${to}..${from}`);
     // dp1 r1 #10: the push proof push-check reads (a full run on the tip, or a delta proof), so the board agrees.
     const proof = require('../../lib/gateEvidence.js').pushProof({ folder: ctx.FOLDER, sha: batch.tip, cfg, git: gitRead });
-    return { external: raw === null ? null : outside.held, externalWhy: outside.why, behind, proof };
+    return { external: raw === null ? null : outside.held, externalWhy: outside.why, own: AP.heldCommits({ git: gitRead, commits, held: outside.held, from, to }), behind, proof };
   }
   /**
    * The Push: line (pushVerdict) or null (no remote ref yet and no merge hold, or git failed). git is read at most once a
@@ -509,14 +510,14 @@ export function tracksData(ctx) {
         const batch = PB.readBatch(gitRead, { from, to, prefix: BRANCH_PREFIX, withCommits: false });
         pushBatchCache = { time: Date.now(), evidence, batch, ...pushFacts(from, to, batch, cfg) };
       }
-      const { batch, external, externalWhy, behind, proof } = pushBatchCache;
+      const { batch, external, externalWhy, own, behind, proof } = pushBatchCache;
       // The state is asked for on every poll: the files are only read again when one of them, the push setup, the git
       // facts or the minute (a merge hold ends by itself) changed.
       const key = JSON.stringify([folder, pushBatchCache.time, evidence, cfg.push ?? null, Math.floor(Date.now() / 60_000), ...['queue.json', BH.CI_FILE, PE.FILE, 'base-health.json'].map(stamp)]);
       if (verdictCache.key === key) return verdictCache.value;
       // The health as push-check reads it: base-health.json's verdict for exactly the tip (red blocks).
       const health = batch?.tip ? BH.verdict(BH.readState(path.join(folder, 'base-health.json')), batch.tip) : 'unknown';
-      const value = pushVerdict({ batch, cfg, folder, health, proof, external, externalWhy, behind, remote: REMOTE, base: BASE });
+      const value = pushVerdict({ batch, cfg, folder, health, proof, external, externalWhy, own, behind, remote: REMOTE, base: BASE });
       verdictCache = { key, value };
       return value;
     } catch {

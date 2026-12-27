@@ -373,7 +373,8 @@ function branchHolders(list, branch) {
  *   ended?: Iterable<string|{ session_id: string, client?: string|null }>,
  *   cursor?: { session_id?: string, session_id_time?: number, host?: string }|null, now: number, quietMin: number,
  *   launch?: { pid?: number|null, pidDead?: boolean, heartbeat?: boolean, beatMs?: number|null, atMs?: number|null,
- *     outMs?: number|null, delivered?: boolean }|null, run?: { fresh: boolean, why: string|null }|null }} x
+ *     outMs?: number|null, delivered?: boolean }|null, run?: { fresh: boolean, why: string|null, sync?: boolean }|null }} x
+ *   sync (also returned, MACH-COUNT-1): the work may still be on another machine, so goneLine names machines sync
  * @returns {null | { agent: string|null, quietMs: number, sign: 'session-ended'|'new-session'|'launched-dead'|'builder-ended',
  *   by?: 'pid'|'heartbeat', pid?: number, why?: string }}
  */
@@ -389,11 +390,11 @@ function goneAgent({ attempt, transcript, lastRowMs = null, ended = [], cursor =
     .filter((t) => t != null)
     .map(Number)
     .filter(Number.isFinite);
-  if (run?.why) return { agent: attempt.session_id ?? null, quietMs: times.length ? Math.max(0, now - Math.max(...times)) : 0, sign: 'builder-ended', why: run.why };
+  if (run?.why) return { agent: attempt.session_id ?? null, quietMs: times.length ? Math.max(0, now - Math.max(...times)) : 0, sign: 'builder-ended', why: run.why, ...(run.sync ? { sync: true } : {}) };
   if (!times.length) return null;
   const last = Math.max(...times);
   if (now - last < quietMin * 60_000) return null;
-  const base = { agent: attempt.session_id ?? null, quietMs: now - last };
+  const base = { agent: attempt.session_id ?? null, quietMs: now - last, ...(attempt.launched?.machine ? { sync: true } : {}) };
   // HN-8: the session signs compare ids within the attempt's own client only. An ended entry is a session id of the
   // legacy client (a string) or { session_id, client }; the cursor's session belongs to its `host`. A client no adapter
   // knows compares nothing, so only the launch sign can speak for it.
@@ -421,9 +422,17 @@ function goneWhy(x) {
   return 'it shows no sign of life';
 }
 
+/**
+ * MACH-COUNT-1: the next step for a run on another machine that is lost or not home (here and in clientRunner.js
+ * builderItems). A new round here would be a second agent beside the one that may still run there.
+ */
+const syncStep = (taskId, ravenseat) => `${ravenseat} machines sync ${taskId} (its work may still be on the other machine: this follows it again and brings it home)`;
+
 /** The one line for a gone agent, with the command that recovers the track (`ravenseat` is the command word). */
 function goneLine(taskId, x, ravenseat, ageText) {
-  const next = `Next: ${ravenseat} resume ${taskId} --reason context (ends the attempt and saves uncommitted work as one WIP commit)`;
+  const next = x.sync
+    ? `Next: ${syncStep(taskId, ravenseat)}`
+    : `Next: ${ravenseat} resume ${taskId} --reason context (ends the attempt and saves uncommitted work as one WIP commit)`;
   if (x.sign === 'builder-ended') return `GONE ${taskId}: attempt ${x.attempt}'s builder has ended: ${goneWhy(x)}. ${next}`;
   const cause = x.sign === 'launched-dead' ? 'the launched track stopped' : 'the app closed or restarted';
   return (
@@ -678,10 +687,11 @@ function applyOutput(result, r) {
  * Stores launched { at, pid, external_id, mode, role, heartbeat_file } for liveness checks. CLIENT-EVENTS-1 adds, each
  * only when known (an older attempt has none and reads as before): pid_started (the launched pid's own start time, the
  * pid-reuse check in lib/trackActivity.js launchedLife), output_file (the client run's event stream) and report_file.
+ * MACH-COUNT-1: machine, the other machine the agent runs on (pid and files are then the follower's, on this machine).
  */
 function markLaunched(
   attempts,
-  { attemptId = null, now, sessionId = null, pid = null, mode = 'local', role = 'track', heartbeatFile = null, account = null, pidStarted = null, outputFile = null, reportFile = null } = {},
+  { attemptId = null, now, sessionId = null, pid = null, mode = 'local', role = 'track', heartbeatFile = null, account = null, pidStarted = null, outputFile = null, reportFile = null, machine = null } = {},
 ) {
   const list = attempts ?? [];
   if (!list.length) return list;
@@ -704,6 +714,7 @@ function markLaunched(
       ...(Number.isInteger(pid) && pid > 0 && typeof pidStarted === 'string' && pidStarted ? { pid_started: pidStarted } : {}),
       ...(typeof outputFile === 'string' && outputFile ? { output_file: outputFile } : {}),
       ...(typeof reportFile === 'string' && reportFile ? { report_file: reportFile } : {}),
+      ...(typeof machine === 'string' && machine ? { machine } : {}),
     },
   };
   return [...list.slice(0, idx), next, ...list.slice(idx + 1)];
@@ -748,6 +759,7 @@ module.exports = {
   agentRow,
   sessionEndRow,
   goneLine,
+  syncStep,
   goneWhy,
   porcelainPaths,
   reportMissingLines,

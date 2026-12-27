@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A typo-size change you ask for (one place, known fix, easy to undo, a free and unprotected file) is fixed in the session at once, without a question and without a track.
 - `ravenseat issues import` and its `--dry` preview say when an issue's description is not kept, and that `--with-body` keeps it as reference data.
 - After the base branch is merged into a task's branch, the reviewers read only the task's new commits and the conflict solutions, not the whole task again.
+- When commits you made yourself hold a push, the push verdict and the automatic push line call them yours, and name the author of anyone else's.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -67,6 +68,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board no longer offers Run now for an adversarial review that Antigravity has yet to run, and a review that ends with the automatic review off names no next try
 - A Codex reviewer can read the code also on a Windows machine where Codex's own sandbox does not start: it then runs without that sandbox, and the start, the review and `ravenseat doctor` say so.
 - `ravenseat xreview` with Codex also works on a Windows machine where Codex's read-only sandbox does not start: Codex then runs with full access, is told to change nothing, and the start and the list say so.
+- A fix round started before the reviewers reported no longer leaves commits unreviewed: the next review package starts at the last commit every reviewer reported on, or holds the whole track.
+- `doctor` tests Codex's read-only sandbox again after it once failed, so a fix is seen and reviewers use the sandbox again; it also shows the fault when Codex leads the queue. `receive` closes a WIRE item by itself only when the line stands at its anchor.
+- On macOS, a gate command that works hard without output should no longer look stuck: its CPU time is now read there too (not yet tried on a real Mac).
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
@@ -85,6 +89,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board says in one line how many tasks are being built, wait for tests, can merge, need you or can start, and a focus shows what was planned, done, left, added and removed since it was set.
 - Push-check lists the merged tasks by feature with what is still open there, the task panel links a partly delivered task and its rest, and the pulse says once when staged files will stop a merge.
 - Keep the agents out of files you work in yourself: `ravenseat pick --area "src/auth/**" --until tomorrow` makes ready tasks there wait until the time is over or you release it, and push-check now names your own commits in plain words.
+- `ravenseat capacity` shows how much of its quota each client on your machine has used (Claude, Codex and Antigravity), when it resets, and which client cannot tell.
+- Read the whole discussion about a task in one place, with the plan, the review findings, what was decided and why: the Discussion fold in the task panel, or `ravenseat info <id> --discussion`.
+- Name a spare client with `ravenseat route spare codex` or on the Routing tab, and new tasks go to it when the client that would take them has used 90 % of its quota. Off until you name one.
+- Antigravity can lead the queue: in a live round with agy 1.6.4 as the only client it ran a small queue from takeover to merge, with a fix round and a restart (installing its hooks is still behind clients.hostSetup). When it takes over, one line says which guards its builders do not have yet. With approvals.ask on, a "push" in its chat no longer opens a push, as in Codex.
+- A task that runs on another machine takes no slot or memory here, and when contact with it is lost the queue says `ravenseat machines sync <id>` instead of starting a second agent.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
