@@ -26,8 +26,9 @@
 //
 // The main folder (HOST-PUSH-1): while a client other than Claude Code is the recorded orchestrator, a second marker
 // (HOST_MARKER, in the common git dir, written and removed by syncHost when the cursor is written) makes the
-// block run lib/hostPush.cjs, which lets a push through only from the owner's own terminal. Without that marker the block
-// starts nothing new: the one git call is the one it always made.
+// block run lib/hostPush.cjs, which lets a push through from the owner's own terminal, and with Codex as the host also on the
+// owner's word in its chat or as push.mode allows. Without that marker the block starts nothing new: the one git call is the
+// one it always made.
 //
 // An earlier version's block (OLD_BLOCKS) is still known: install() puts BLOCK in its place, and hookHash, stripBlock and
 // remove() treat it as the block.
@@ -71,14 +72,32 @@ const TRACK_STOP = [
  * project needs no `ravenseat surface accept` after an update. Never change or drop one: a project may still have it.
  */
 const OLD_BLOCKS = Object.freeze([
+  [
+    BEGIN,
+    'ravenseat_git="$(git rev-parse --absolute-git-dir 2>/dev/null)" || ravenseat_git=',
+    'if [ -f "$ravenseat_git/ravenseat-track" ]; then',
+    ...TRACK_STOP,
+    'ravenseat_host="$ravenseat_git/ravenseat-host"',
+    'if [ -f "$ravenseat_git/commondir" ]; then ravenseat_host="$ravenseat_git/../../ravenseat-host"; fi',
+    'if [ -e "$ravenseat_host" ]; then',
+    '  ravenseat_check=',
+    '  read -r ravenseat_check < "$ravenseat_host" || :',
+    '  if [ "$(node "$ravenseat_check" "$ravenseat_host" </dev/null)" != "ravenseat: push allowed" ]; then',
+    '    echo "push stopped: a client other than Claude Code is the recorded orchestrator, so a push goes only from your own terminal (agentPushBlock). No reason above means the check could not run: ravenseat orchestrator pulse sets it up again." >&2',
+    '    exit 1',
+    '  fi',
+    'fi',
+    END,
+    '',
+  ].join('\n'),
   [BEGIN, 'if [ -f "$(git rev-parse --absolute-git-dir 2>/dev/null)/ravenseat-track" ]; then', ...TRACK_STOP, END, ''].join('\n'),
 ]);
 /**
  * The block, with its own line ending. Static text: the git surface recognises exactly this. When you change it, put the
  * old text in OLD_BLOCKS, else it shows as a hook change in every project that has it.
- * It goes into the user's own script, so: no read of stdin (their part gets the refs git sends), nothing that ends the
- * script under `sh -eu`, and variable names of its own. A linked worktree's git dir has a commondir file and lies two
- * folders under the common one.
+ * It goes into the user's own script, so: nothing that ends the script under `sh -eu`, and variable names of its own. Only
+ * while another client is the host is stdin read, since the check asks what is pushed (hostPush.cjs), and the refs git sent are
+ * then put back for their part. A linked worktree's git dir has a commondir file and lies two folders under the common one.
  */
 const BLOCK = [
   BEGIN,
@@ -90,9 +109,17 @@ const BLOCK = [
   'if [ -e "$ravenseat_host" ]; then',
   '  ravenseat_check=',
   '  read -r ravenseat_check < "$ravenseat_host" || :',
-  '  if [ "$(node "$ravenseat_check" "$ravenseat_host" </dev/null)" != "ravenseat: push allowed" ]; then',
-  '    echo "push stopped: a client other than Claude Code is the recorded orchestrator, so a push goes only from your own terminal (agentPushBlock). No reason above means the check could not run: ravenseat orchestrator pulse sets it up again." >&2',
+  '  ravenseat_refs="$(cat)" || ravenseat_refs=',
+  '  if [ "$(printf \'%s\\n\' "$ravenseat_refs" | node "$ravenseat_check" "$ravenseat_host" "${1:-}")" != "ravenseat: push allowed" ]; then',
+  '    echo "push stopped: a client other than Claude Code is the recorded orchestrator, so a push goes from your own terminal, and with Codex also on your word in its chat or as push.mode allows (agentPushBlock). No reason above means the check could not run: ravenseat orchestrator pulse sets it up again." >&2',
   '    exit 1',
+  '  fi',
+  '  if [ -n "$ravenseat_refs" ]; then',
+  '    exec <<RAVENSEAT_REFS',
+  '$ravenseat_refs',
+  'RAVENSEAT_REFS',
+  '  else',
+  '    exec </dev/null',
   '  fi',
   'fi',
   END,
@@ -268,8 +295,8 @@ const UNREAD = 'a client that cannot be read';
 
 /**
  * When the cursor is written (cli/orchestrator.mjs, the pulse; cli/context.mjs pulseCursor, fill, start and the like): for
- * a host other than Claude Code, writes HOST_MARKER and installs the block, so git refuses a push that does not come from
- * the owner's own terminal; for Claude Code, takes the marker away. The marker is in the common git dir, not next to the
+ * a host other than Claude Code, writes HOST_MARKER and installs the block, so git refuses a push that hostPush.cjs does not
+ * let through; for Claude Code, takes the marker away. The marker is in the common git dir, not next to the
  * hook: core.hooksPath can name one folder per worktree, and the git surface hashes the hooks folder. Never throws.
  *
  * One marker serves every queue of the repo (a temp queue has its own QUEUE_FOLDER), with one line per queue that records

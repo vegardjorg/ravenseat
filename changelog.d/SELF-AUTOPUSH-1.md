@@ -1,0 +1,1 @@
+Fixed: with Codex as the orchestrator, `push.mode` `threshold` and `per-merge` now push by themselves as they do under Claude Code, on the same checks; before, every push waited for your word in the chat.

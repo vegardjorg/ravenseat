@@ -159,8 +159,14 @@ option later in the line. The file, its format and the rules are NOT VERIFIED in
 `git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. Any other
 branch is refused with your word too: push it from your own terminal, or name it in `push.allowBranches`, and then your "push" lets it
 through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word, or when the
-chat cannot be read, the push is refused with the reason, and you push from your own terminal. A `pre-push` does not know what is
-pushed: a push from a script that the hook does not see can go out while your word is still fresh, also to another branch.
+chat cannot be read, the push is refused with the reason, and you push from your own terminal. The `pre-push` does not compare your
+word with what is pushed: a push from a script that the hook does not see can go out while your word is still fresh, also to another
+branch.
+
+With `push.mode` `threshold` or `per-merge` the mode is your word, as in Claude Code: a push of the base branch that `ravenseat
+push-check` does not block goes out with nothing from you in the chat, in `threshold` once the batch is large enough, and with the
+CI proof on so does a `batch/` branch. Every other push still needs your word. A red gate, or a missing one that is required, or a
+config that cannot be read means the mode opens nothing.
 
 The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), except that
 your yes in the chat counts, and no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they

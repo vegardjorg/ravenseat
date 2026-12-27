@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { asks, compacted, padding, runs, says, THREAD, writeSession, type Row } from './codexSessionRows';
+import { asks, compacted, padding, runs, says, THREAD, waitingGit, writeSession, type Row } from './codexSessionRows';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/session.js');
@@ -146,6 +146,84 @@ describe('the owner\'s word for a push in a Codex session (SELF-REST-1)', () => 
     };
     expect(said(says('push'))).toBe(true);
     expect(said([ask('main'), ...says('not now')])).toBe(false);
+  });
+});
+
+describe('push.mode as the owner\'s standing word (SELF-AUTOPUSH-1)', () => {
+  const SHA = 'a1'.repeat(20);
+  const PER_MERGE = { mode: 'per-merge' };
+  let folders = 0;
+  /** Does the mode let `sha` go to `to`? `files`: what the data folder holds. */
+  const lets = (push: unknown, { git = waitingGit({ tip: SHA }), files = {}, cfg = {}, ...x }: { git?: (args: string[]) => string | null; files?: Record<string, unknown>; cfg?: Row; [more: string]: unknown } = {}) => {
+    const folder = path.join(HOME, `mode-${(folders += 1)}`);
+    fs.mkdirSync(folder, { recursive: true });
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(folder, name), typeof text === 'string' ? text : JSON.stringify(text));
+    return PB.modeLetsPush({ cfg: { baseBranch: 'main', remote: 'origin', push, ...cfg }, folder, git, sha: SHA, to: 'main', ...x });
+  };
+  const tenTasks = waitingGit({ tip: SHA, ids: Array.from({ length: 10 }, (_, i) => `A-${i + 1}`) });
+  const health = (status: string, tip = SHA) => ({ 'base-health.json': { current: { tip, status, at: new Date().toISOString() }, history: [] } });
+
+  it('per-merge lets the base go at once, and threshold when the batch is large enough', () => {
+    expect(lets(PER_MERGE)).toEqual({ ok: true });
+    expect(lets({ mode: 'threshold' }, { git: tenTasks })).toEqual({ ok: true });
+    expect(lets({ mode: 'threshold', minTasks: 1 })).toEqual({ ok: true });
+    expect(lets({ mode: 'threshold' })).toEqual({ ok: false, why: expect.stringContaining('1 of 10 merged tasks') });
+    // The first push of the base has no batch to count, as in the push guard.
+    expect(lets({ mode: 'threshold' }, { git: waitingGit({ tip: SHA, first: true }) })).toEqual({ ok: true });
+  });
+
+  it('owner, an unknown mode and a config that cannot be read let nothing go', () => {
+    for (const push of [undefined, {}, { mode: 'owner' }, { mode: 'always' }]) expect(lets(push, { git: tenTasks }), JSON.stringify(push)).toEqual({ ok: false, why: null });
+    expect(lets(PER_MERGE, { cfg: { configError: 'broken' } })).toEqual({ ok: false, why: null });
+  });
+
+  it('a red or a missing required gate, a red CI, an unreadable record, a commit from outside and a remote that is ahead hold it, in both modes', () => {
+    const CI = require('../../../../plugin/scripts/orchestrator/lib/baseHealth.js').CI_FILE;
+    const held: [string, Parameters<typeof lets>[1], RegExp][] = [
+      ['a red base', { files: health('red') }, /base is red/],
+      ['a red base at another commit', { files: health('red', 'd4'.repeat(20)) }, /newest base check was red/],
+      ['no gate, and one is required', { cfg: { gates: { full: ['npm test'] } } }, /gate/],
+      ['an unreadable record', { files: { 'base-health.json': '{' } }, /could not be read/],
+      ['an unreadable CI record', { files: { [CI]: '{' } }, /could not be read/],
+      ['a commit from outside', { git: waitingGit({ tip: SHA, ids: [null, 'A-1'] }) }, /1 commit not from the queue|1 external commit/],
+      ['a remote that is ahead', { git: waitingGit({ tip: SHA, behind: 2 }) }, /2 commit\(s\) not in/],
+      ['no git', { git: () => null }, /\w/],
+    ];
+    for (const mode of ['per-merge', 'threshold'])
+      for (const [what, x, why] of held) expect(lets({ mode, minTasks: 1, ...(what.startsWith('no gate') ? { prepush: 'npm run fast' } : {}) }, x), `${mode}: ${what}`).toEqual({ ok: false, why: expect.stringMatching(why) });
+    expect(lets(PER_MERGE, { files: health('green') })).toEqual({ ok: true });
+    // The first push too: the background push holds it for the same reasons.
+    expect(lets(PER_MERGE, { git: waitingGit({ tip: SHA, first: true }), files: health('red') })).toMatchObject({ ok: false });
+  });
+
+  it('opens the base alone: no other branch, no delete, no rewrite, and an older or a foreign commit only with a green proof', () => {
+    for (const to of ['topic', 'v1.2.3', 'batch/a']) expect(lets(PER_MERGE, { to }), to).toEqual({ ok: false, why: expect.stringContaining('main') });
+    for (const sha of ['0'.repeat(40), '', null, 'main']) expect(lets(PER_MERGE, { sha }), String(sha)).toMatchObject({ ok: false });
+    expect(lets(PER_MERGE, { was: 'e5'.repeat(20) })).toEqual({ ok: false, why: expect.stringContaining('fast-forward') });
+    for (const was of ['0'.repeat(40), 'b2'.repeat(20)]) expect(lets(PER_MERGE, { was }), was).toEqual({ ok: true });
+    expect(lets(PER_MERGE, { sha: 'e5'.repeat(20) })).toEqual({ ok: false, why: expect.stringContaining('not on the local main') });
+    const older = 'f6'.repeat(20);
+    const git = (args: string[]) => (args[0] === 'merge-base' ? '' : waitingGit({ tip: args.some((a) => a.includes(older)) ? older : SHA })(args));
+    expect(lets(PER_MERGE, { sha: older, git })).toEqual({ ok: false, why: expect.stringContaining('green proof') });
+  });
+
+  it('a batch/ branch goes only while the CI proof is on, and a green CI run counts as the proof of the base', () => {
+    const ci = { mode: 'per-merge', prepush: 'npm run fast', ciProof: true, ciProofWorkflows: ['CI'] };
+    const none = () => ({ missing: true, code: null, out: '', err: '', timedOut: false });
+    expect(lets(ci, { to: 'batch/a', gh: none })).toEqual({ ok: true });
+    expect(lets(ci, { to: 'batch/a', sha: '0'.repeat(40), gh: none })).toMatchObject({ ok: false });
+    const git = (args: string[]) => (args[0] === 'remote' ? 'https://github.com/o/r.git' : waitingGit({ tip: SHA })(args));
+    const run = { databaseId: 1, workflowDatabaseId: 7, workflowName: 'CI', headSha: SHA, status: 'completed', conclusion: 'success', event: 'push' };
+    const cfg = { gates: { full: ['npm test'] } };
+    expect(lets(ci, { git, cfg, gh: none })).toMatchObject({ ok: false });
+    expect(lets(ci, { git, cfg, gh: () => ({ missing: false, code: 0, out: JSON.stringify([run]), err: '', timedOut: false }) })).toEqual({ ok: true });
+  });
+
+  it('is no word in the chat: what the owner wrote is still read alone', () => {
+    const folder = path.join(HOME, 'mode-chat');
+    fs.mkdirSync(folder, { recursive: true });
+    const cfg = { baseBranch: 'main', push: PER_MERGE };
+    expect(PB.chatLetsPush({ cfg, transcript: writeSession(HOME, [asks('Done.')]), folder, git: waitingGit({ tip: SHA }) })).toMatchObject({ ok: false });
   });
 });
 

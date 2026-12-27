@@ -77,6 +77,8 @@ says: most answers name the exact next command.
   `git push <remote> <branch>` alone on its line, never with `--no-verify`. Without their word a push is refused.
   Their word opens a push of the base branch, a tag on it or the `batch/` branch push-check prints. Any other branch is refused
   with their word too, unless `push.allowBranches` names it: they push it from their own terminal.
+  With `push.mode` `threshold` the mode is their word for the base branch: push it when `ravenseat push-check` says READY or
+  LARGE. With `per-merge` the queue pushes after each merge, and you never push, ask or wait.
 
 ## After a restart or a compaction
 
