@@ -102,10 +102,10 @@ function existingWorktreeMap(locked = new Set()) {
   return byBranch;
 }
 
-/** Ensures a worktree exists for an externally launched track with a bounded git timeout. */
-function ensureLaunchWorktree(d, worktreeMap = null) {
+/** Ensures a worktree exists for an externally launched track with a bounded git timeout. `cfg`: the config it is launched with. */
+function ensureLaunchWorktree(d, worktreeMap = null, cfg = CONFIG) {
   const wt = d.worktree ?? TL.worktreePathFor(GIT_ROOT, d.task_id);
-  if (!TL.launchConfig(CONFIG).prepareWorktree) return { worktree: wt, error: null };
+  if (!TL.launchConfig(cfg).prepareWorktree) return { worktree: wt, error: null };
   const branch = d.branch ?? branchFor(d.task_id);
   const byBranch = worktreeMap ?? existingWorktreeMap();
   const existing = byBranch.get(branch);
@@ -158,7 +158,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     plan.launch = plan.launch.filter((x) => !x.inCommand);
   }
   // PLUGIN-DECIDE-2: the picked plugin does not start these tracks; one line says why.
-  const notPlugin = descriptors.length && !a.includes('--no-launch') ? TL.launchConfig(CONFIG).line : null;
+  const notPlugin = descriptors.some((d) => !d.machine) && !a.includes('--no-launch') ? TL.launchConfig(CONFIG).line : null;
   if (notPlugin) console.log(notPlugin);
   if (!plan.launch.length) return { unlaunched: plan.agent, failed: 0, launched: [] };
   const unlaunched = plan.agent;
@@ -194,7 +194,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     };
     let prep;
     try {
-      prep = ensureLaunchWorktree(d, worktreeMap);
+      prep = ensureLaunchWorktree(d, worktreeMap, d.machine ? launchCfg : CONFIG);
     } catch (e) {
       prep = { error: `the worktree could not be made: ${e?.message ?? e}` };
     }
@@ -253,18 +253,23 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
         const now = new Date().toISOString();
         if (stays && !CLN.keepTaken(t, d.attempt_id, { now })) throw new Error(`attempt ${d.attempt_id} was given up while this command prepared it`);
         marked = { was: t.launcher_started };
+        if (d.machine) t.attempts = CLN.markMachine(t.attempts, { attemptId: d.attempt_id, machine: d.machine, now });
         return TL.markStarted(t, { now, mode: 'local' });
       });
-      res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: own });
+      // MACH-START-1: never through a client adapter's own launch, which would start it here.
+      res = (d.machine ? TL.launchTrack : CL.launchThroughClient)(payload, launchCfg, { root: GIT_ROOT, launchDir: own });
     } catch (e) {
       res = { ok: false, error: `the launch stopped: ${e?.message ?? e}` };
     }
     if (!res.ok) {
-      if (res.ran !== true && marked)
+      // The other machine's name stays only when nobody knows whether the run started there (a time-out).
+      const notThere = Boolean(d.machine) && res.unclear !== true;
+      if (marked && (res.ran !== true || notThere))
         edit((queue) => {
           const t = queue.tasks.find((x) => x.id === d.task_id);
           if (!t) return null;
-          unmark(t);
+          if (res.ran !== true) unmark(t);
+          if (notThere) t.attempts = CLN.markMachine(t.attempts, { attemptId: d.attempt_id });
           return t;
         });
       failTask(res.error ?? 'launch failed', res.ran === true);
@@ -523,11 +528,54 @@ function pluginModels(queue, ids, { launches = true } = {}) {
   return stored;
 }
 
+/**
+ * MACH-START-1: the task runs on another machine and its run there has not ended here (no finish file, or one that says the
+ * work did not come home), so nothing may start for it here. Null: it does not, or it is over.
+ */
+function sentAway(o) {
+  const x = AT.current(o);
+  if (!['running', 'review'].includes(o.status) || !x?.launched?.machine || x.state === 'ended') return null;
+  const CR = require('./lib/clientRunner.js');
+  const run = CR.builderRuns({ tasks: [o] }).find((r) => r.attempt === x.id);
+  if (run?.state === 'finished' && !CR.awaitsSync(run)) return null;
+  return (
+    `${o.id} was sent to ${x.launched.machine}, and its run there has not ended here. Next: ${AT.syncStep(o.id, CLI)}. ` +
+    `Only when that machine is gone for good: ${CLI} attempt close ${o.id} --outcome interrupted.`
+  );
+}
+
+/**
+ * The mission file of a task that goes to another machine, next to its other files: the usual prompt is for a track here
+ * (setup line, report command, paths of this machine). Returns its path.
+ */
+function machineMission(o, queue, dir) {
+  const file = missionFile(o);
+  const text = file ? fs.readFileSync(file, 'utf8') : String(o.mission ?? '');
+  const out = path.join(dir, `machine-${o.id}.md`);
+  const pack = require('./lib/logic/cloud.js').machinePackage;
+  fs.writeFileSync(out, `${pack(o, queue, { text, ownPath: file ? String(o.mission) : null, roots: [MAIN_TREE, GIT_ROOT, FOLDER] })}\n`);
+  return out;
+}
+
+/**
+ * MACH-START-1: why this task cannot start on that machine, or null. Asked under the lock, and --force does not pass it: none
+ * of these is a limit the owner can lift.
+ */
+function machineRefusal(queue, o, machine) {
+  if (o.status !== 'waiting') return `${o.id} has status ${o.status}, and only a waiting task can be sent to another machine.`;
+  if (o.migr_block || L.migrTens(o) > 0) return `${o.id} has migrations, and those are only made here. Start it without --machine.`;
+  if (CLN.hostEndsRuns()) return `${CL.currentHost()} ends every run when its command ends, so nothing would follow ${o.id} on ${machine}. Start it from another client, or without --machine.`;
+  const busy = queue.tasks.find((x) => x.id !== o.id && x.status === 'running' && x.machine === machine);
+  return busy ? `${machine} already has ${busy.id}, and a machine takes one task at a time. Next: wait for ${busy.id}, or name another machine.` : null;
+}
+
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
 export function cmdStart() {
   const id = a[1];
   if (!id) die('start <id>');
   if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));
+  if (a.includes('--machine') && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(val('--machine') ?? ''))
+    die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
   // ROUTE-BUILD-CLIENT-1: is the client chosen for this work here now? Asked before the lock, and only when there is one to ask.
@@ -547,6 +595,7 @@ function startTask(id, { away, spare }) {
   const usage = dailyUsageFor(pre);
   const uncommitted = uncommittedForStart();
   const load = a.includes('--force') ? null : measureLoad();
+  const machine = a.includes('--machine') ? val('--machine') : null;
   // One load row per start (cli/events.mjs), before the guards can stop it, so a stop (exit 7) is recorded too.
   logLoad({ command: 'start', queue: pre, load });
   logQueueSession({ kind: 'active', command: 'start', queue: pre }); // AW-5: opens a queue session once
@@ -555,6 +604,12 @@ function startTask(id, { away, spare }) {
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
+    // MACH-START-1: set before selectNext is asked (it leaves such a task out of the slots); a refusal below writes nothing.
+    // A name an earlier start left is not this one's.
+    const no = sentAway(o) ?? (machine ? machineRefusal(queue, o, machine) : null);
+    if (no) die(`${no} Nothing was started.`);
+    if (machine) o.machine = machine;
+    else delete o.machine;
     const h = require('./lib/logic/conflicts.js').forcedBlockers(o, queue.tasks, queue.resolved, { force: a.includes('--force') });
     if (h.length) die(`${id} cannot be started: ${h.join(' · ')}`);
     // CX-0a: a task for another client is never started as an agent here, not even with --force.
@@ -567,7 +622,7 @@ function startTask(id, { away, spare }) {
     const guard = L.startGuard(queue, usage, {
       force: a.includes('--force'),
       cursor: readCursor(),
-      load,
+      load: machine ? null : load, // its work is not done here; the free-disk floor is in selectNext, which gets the load
       baseFix: L.fixesRedBase(o),
     });
     if (guard?.code === 7) guard.message += topProcessLines();
@@ -625,7 +680,7 @@ function startTask(id, { away, spare }) {
     adapterFor(o);
     // Last, after the other guards (wind-down, night, load, batch, focus), so their answer comes first.
     if (!a.includes('--force') && CLN.launchable(o, CONFIG, { out: away }).ok && !scratchpadFor()) die(id + ' is launched from its mission file, and that needs a scratchpad. Nothing was started. Run: ravenseat fill --ids ' + id + ' --scratchpad <dir>');
-    const head = baseCommitOrDie({ lenient: true });
+    const head = baseCommitOrDie({ lenient: !machine });
     choice = choiceOf(o, away);
     return markStarted(queue, o, {
       away,
@@ -637,7 +692,7 @@ function startTask(id, { away, spare }) {
   });
   logStart(r);
   for (const l of [RT.standInLine(id, choice, CL.currentHost()), RT.spareLine(spare, [choice], CL.currentHost())].filter(Boolean)) console.log(l);
-  const scratch = a.includes('--force') || CLN.launchable(r, CONFIG).ok ? scratchpadFor(r.scratchpad) : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
+  const scratch = a.includes('--force') || machine || CLN.launchable(r, CONFIG).ok ? scratchpadFor(r.scratchpad) : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
   const launches = Boolean(scratch && r.head_start);
   const routed = pluginModels({ tasks: [r], projects: pre.projects }, [id], { launches }).at(0) ?? r;
   for (const l of require('./lib/logic/conflicts.js').forcedReadLines(r, read().tasks, { force: a.includes('--force') })) console.log(l);
@@ -722,7 +777,7 @@ export function roundDescriptor(o, { client, trackId, branch, promptFile, baseSh
 function fillOnlyRounds(scratch) {
   if (values('--ids').length) die('fill --only-rounds takes no --ids: it lists every prepared round without an agent.');
   const queue = read();
-  const rounds = findWithoutAgent(queue).filter((x) => x.prepared);
+  const rounds = findWithoutAgent(queue).filter((x) => x.prepared && !sentAway(queue.tasks.find((y) => y.id === x.id)));
   if (!rounds.length) {
     console.log('No prepared rounds without an agent.');
     return;
@@ -863,6 +918,8 @@ export async function cmdFill() {
     autoCleanFocus(queue, 'fill');
     require('./lib/ownArea.js').closeOver(queue); // areas whose time is over hold nothing already: off the list too
     reclaimed = L.reclaimReady(queue);
+    // MACH-START-1: fill sends no task to another machine, so a name left on a waiting one does not count.
+    for (const w of queue.tasks) if (w.status === 'waiting') delete w.machine;
     for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
     const triage = triageState(queue, { uncommitted });
@@ -875,6 +932,8 @@ export async function cmdFill() {
         if (!o) die(`Unknown task ${id}. Nothing was started.`);
         // CX-0a: a task for another client never gets an agent line or a prompt from fill, whatever its status.
         refuseOtherClient(o);
+        const away = sentAway(o);
+        if (away) die(`${away} Nothing was started.`);
         if (o.status === 'running') out.push({ o, new: false });
         else if (o.status === 'waiting' && triage.skip.has(id))
           die(
@@ -1248,9 +1307,11 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   const descriptors = selected.map((v) => {
     const o = taskOf(v);
     const route = RT.modelFor(o, { cfg: CONFIG });
-    return descriptorOf(o, {
+    const dir = scratchpadFor(o.scratchpad);
+    const machine = v.new && o.machine ? o.machine : null; // MACH-START-1: only this start, never a later round
+    const d = descriptorOf(o, {
       client: adapterFor(o).id,
-      promptFile: path.join(scratchpadFor(o.scratchpad), `prompt-${o.id}.md`),
+      promptFile: machine ? machineMission(o, queue, dir) : path.join(dir, `prompt-${o.id}.md`),
       baseSha: head,
       attemptId: AT.current(o)?.id,
       model: route.model,
@@ -1259,6 +1320,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
       isNew: v.new,
       warning: withWarning.includes(o.id),
     });
+    return machine ? { ...d, machine } : d;
   });
   const track = descriptors.map((d) => CL.worker(d.client).fillEntry(d));
   const jsonFile = path.join(scratch, 'queue-fill.json');
@@ -1277,12 +1339,13 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   };
   for (const d of descriptors)
     console.log(
-      `${d.task_id}  ${CL.worker(d.client).agentLabel(d)}  migr ${d.migr_block ?? '-'}${d.new ? '' : '  (was already running)'}` +
+      `${d.task_id}  ${d.machine ? `on ${d.machine}` : CL.worker(d.client).agentLabel(d)}  migr ${d.migr_block ?? '-'}${d.new ? '' : '  (was already running)'}` +
         `${d.warning ? '  NB: files it owns changed since it was added (the track is told to read the diff)' : ''}` +
         `  (${fillEstimate(d.task_id)})`,
     );
   // FILL-CONT: a branch with commits ahead of the base gets the continue start (the prompt is adjusted in place).
-  for (const l of continueExistingBranches(descriptors, head)) console.log(l);
+  // The mission for another machine has no setup line, and says itself to build on the commits that are there.
+  for (const l of continueExistingBranches(descriptors.filter((d) => !d.machine), head)) console.log(l);
   // The catalog excerpt's size per track, from the heading in each mission (lib/catalogExcerpt.js, bolk B4 of the scope
   // drift plan), so its cost can be measured. No line without a catalog.
   {
@@ -1902,6 +1965,8 @@ export function cmdResume() {
   if (!o) die(`Unknown task ${id}`);
   if (!['running', 'review'].includes(o.status))
     die(`${id} has status ${o.status}; resume applies to running and review (a new start is fill or start).`);
+  const notHome = sentAway(o);
+  if (notHome) die(notHome);
   // PARTIAL-RELEASE-1: an idle merged partial released its file claims (conflicts.js idlePartial), so another task may own
   // one of them now. The new round claims them again only when they are free: never steals, changes nothing on a refusal.
   // CLAIM-SSOT-1: a cheap early refusal here; the check that counts runs again inside the locked edit below (claimRefusal),
@@ -2335,6 +2400,7 @@ export function cmdResume() {
       const refused = claimRefusal(x, q.tasks);
       if (refused) die(refused);
       liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
+      delete x.machine; // MACH-START-1: this round runs here
       // The report that exists now has been dealt with; the continued agent's next report is the new delivery.
       if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
       if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
@@ -2459,6 +2525,7 @@ export function cmdResume() {
     const refused = claimRefusal(x, q.tasks);
     if (refused) die(refused);
     liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
+    delete x.machine; // MACH-START-1: this round runs here
     if (dead) {
       // The gone agent wrote no stop row: end its attempt here, as `attempt close --outcome interrupted` would.
       syncAttempts(x, attemptLog);
