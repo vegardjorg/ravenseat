@@ -72,7 +72,8 @@
 //
 // No gates (lib/controls.js, push.controlsWarning): the same plain push asks when the project has no gates, with how many
 // commits. Also on a first push, which is what a new user does. Never a deny. No CI config is no question here: push-check
-// says it. `ravenseat controls dismiss` stops the question for this project (queue.json controlsDismissed).
+// says it. `ravenseat controls dismiss` stops the question for this project (queue.json controlsDismissed). In Codex and
+// Antigravity, where no person can answer it, a push the owner's word covers goes on with one line instead (ctx.noGates).
 //
 // Time (HOLE-1, HOOK-TIMEOUT): one 25 s budget for the whole run, under the hook's 30 s in hooks/hooks.json (10 s was
 // too short on a machine loaded by gates: every timeout blocked a harmless call). git, gh and the secret scan each get
@@ -493,7 +494,7 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli, reading: chat.reading ?? null });
   // PUSH-CHAT-2 (cicd-RV89): no intent sentence here, on purpose: the word did not count, so this push is asked as
   // before and nothing is recorded; only a counted word's line (pushBatch.js chatWordLine) carries the intent sentence.
-  // PUSH-WORD-HOLD-1: `held` gets what would let the word count ({ reading, waiting }; a null reading: only a new word),
+  // PUSH-WORD-HOLD-1: `held` gets what would let the word count ({ reading, waiting }; a null reading: only a new word) and why it did not,
   // `named` the owner lines after it that this push named as read.
   if (!word.skip) {
     // TAG-YES-1: the owner's yes to the one question that names this push counts as the word, for this tip, once.
@@ -502,8 +503,9 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
       chat.said(yes.line, yes.commit, `${question} (Your yes did not count: its use could not be recorded.)`);
       return null;
     }
-    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true });
-    return `${question} (Your chat "push" did not count: ${word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
+    const why = `(Your chat "push" did not count: ${word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
+    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true, why });
+    return `${question} ${why}`;
   }
   if (word.read) chat.named?.(word.read);
   // Fix round 3: with no way to record the use, the question stays (fail closed).
@@ -657,20 +659,20 @@ function trackingDeny(cwd, k, branch, src = null, pushRemote = null) {
 
 /**
  * The question for a push from a project with no gates (lib/controls.js), or null. Any error: null. No CI config is not
- * asked about here (PUSH-HOLDS-CUT-1): setup, doctor and push-check say it.
+ * asked about here (PUSH-HOLDS-CUT-1): setup, doctor and push-check say it. `readGit`: the seam the tests run it with.
  */
-function controlsQuestion(cwd, k, sent = null) {
+export function controlsQuestion(cwd, k, sent = null, readGit = git) {
   try {
     if (k.push?.controlsWarning === false || require('./lib/guidance.js').readQuiet(dataFolder())) return null;
     const C = require('./lib/controls.js');
     if (C.hasGates(k)) return null;
     // Dismissed for this project (`ravenseat controls dismiss`) while the gates were missing: quiet.
     if (C.covers(C.readDismissal(dataFolder()), ['no gates'])) return null;
-    const head = baseCommit(cwd, k, sent) ?? `refs/heads/${k.baseBranch}`;
+    const head = baseCommit(cwd, k, sent, readGit) ?? `refs/heads/${k.baseBranch}`;
     const remote = `refs/remotes/${k.remote}/${k.baseBranch}`;
     // A first push has no remote ref: everything on the branch goes.
-    const range = git(cwd, ['rev-parse', '-q', '--verify', remote]) ? `${remote}..${head}` : head;
-    return C.question({ commits: Number(git(cwd, ['rev-list', '--count', range])) || 0, cli: require('./lib/projectRoot.js').cliCommand() });
+    const range = readGit(cwd, ['rev-parse', '-q', '--verify', remote]) ? `${remote}..${head}` : head;
+    return C.question({ commits: Number(readGit(cwd, ['rev-list', '--count', range])) || 0, cli: require('./lib/projectRoot.js').cliCommand() });
   } catch {
     return null;
   }
@@ -1145,6 +1147,21 @@ export function decideShell(p, ctx = {}) {
     else releaseAskable = yes.ask;
     return yes;
   };
+  /** The question about the owner's word for a push of the base (null: none); a word that counts gives its line and its use. */
+  let wordCounted = false;
+  const askWord = (sent, cfg, held) =>
+    Q.ownerPushQuestion(cwd, cfg, { sent, transcript: p.transcript, reading, command: pushLine, held, named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((wordCounted = true), (chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
+  /**
+   * The question `asked`, or null when the owner's word counts for this push. Only push.mode owner has read the word by now, so
+   * another mode reads it here; a word that does not count is held as in owner mode (wordHeld: the way on), with the reason.
+   */
+  const unlessWord = (asked, sent) => {
+    if (wordCounted) return null;
+    if (require('./lib/pushBatch.js').ownerAskOn(k)) return asked; // the owner question beside it has the reason
+    askWord(sent, { ...k, push: { ...k.push, mode: 'owner' } }, (h) => (wordHeld = h));
+    if (wordCounted) return null;
+    return wordHeld?.why ? `${asked} ${wordHeld.why}` : asked;
+  };
   let answer = assess(pushLine, {
     get branch() {
       const branch = branchOf();
@@ -1213,7 +1230,15 @@ export function decideShell(p, ctx = {}) {
     // Q-U2 (push.otherBranches, "ask" by default): the main session's plain push of another branch asks; "deny" denies.
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: (src, remote) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat(remote === (k.remote || 'origin'))),
-    controlsQuestion: (sent) => Q.controlsQuestion(cwd, k, sent),
+    // PUSH-WORD-NO-GATES-1: a host where no person can answer a question here (ctx.noGates: policyAntigravity.js ownerPush, for
+    // Codex too) says it as a line when the owner's word covers this push. Claude Code never passes noGates: it asks.
+    controlsQuestion: (sent) => {
+      const asked = Q.controlsQuestion(cwd, k, sent);
+      if (!asked || typeof c.noGates !== 'function') return asked;
+      const held = unlessWord(asked, sent);
+      if (!held) c.noGates();
+      return held;
+    },
     trackingDeny: (name, src, remote) => Q.trackingDeny(cwd, k, name, src, remote),
     mainSession,
     // pg2 R2: the PowerShell tool's expression statements are no call (main session only, lib/pushGuard.js).
@@ -1247,7 +1272,7 @@ export function decideShell(p, ctx = {}) {
     // PUSH-CHAT-1: the owner's chat word may stand in for the owner-mode question; its line goes out with the answer.
     ownerPushQuestion: mainSession
       ? (sent) => {
-          const asked = Q.ownerPushQuestion(cwd, k, { sent, transcript: p.transcript, reading, command: pushLine, held: (h) => (wordHeld = h), named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
+          const asked = askWord(sent, k, (h) => (wordHeld = h));
           if (asked) wordHeld ??= { reading: null, waiting: false }; // push.chatWord off: only a new answer settles it
           return asked;
         }
