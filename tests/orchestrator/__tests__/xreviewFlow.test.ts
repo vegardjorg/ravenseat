@@ -306,7 +306,7 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
 
   it('on: the pulse counts from the tip, and starts one at the set number', () => {
     const p = withCommits();
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2 } }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2, agents: ['claude'] } }));
     expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
     for (const n of ['three', 'four']) p.g('commit', '-q', '--allow-empty', '-m', n);
     fs.writeFileSync(path.join(p.folder, 'repo', 'five.ts'), 'export const five = 5;\n');
@@ -338,7 +338,7 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
 
   it('a run --once tick shows the start line and claims nothing; the event pulse gives it once', () => {
     const p = withCommits();
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 1 } }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 1, agents: ['claude'] } }));
     expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
     fs.writeFileSync(path.join(p.folder, 'repo', 'three.ts'), 'export const three = 3;\n');
     p.g('add', '--', 'three.ts');
@@ -378,9 +378,10 @@ console.log('ANSWER ' + JSON.stringify({ run, git }));
 
   it('ADV-TRIGGERS-1: a plan and a push start one through the CLI part, the second waits, and the next pulse gives the start line', () => {
     const p = withCommits();
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes/'] }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes/'], adversarialReview: { agents: ['claude'] } }));
     const set = p.run('settings', 'set', 'adversarialReview.starts', 'push,plan');
     expect(set.code, set.error + set.out).toBe(0);
+    expect(set.out).toContain('claude reads the code for the adversarial review: it goes to Anthropic.');
     const plan = path.join(p.folder, 'repo', 'plan.md');
     fs.writeFileSync(plan, `Change one.ts, then two.ts.\nkey ${FAKE_KEY}\n`);
     const url = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'advReview.mjs')).href;
@@ -592,41 +593,54 @@ fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify
     for (const text of [said, fs.readFileSync(state().result.file, 'utf8')]) expect(how.test(text)).toBe(down);
   }, 120_000);
 
-  it('XREVIEW-DEFAULT-1: with Codex leading, no claude on the PATH and no agent chosen, now starts Codex; a chosen agent is never replaced; a leader that cannot be read is claude', async () => {
+  it('XREVIEW-OTHER-MODEL-1: none chosen: Codex does not read its own code, a chosen one is used as chosen, and turning it on names the reader and the company before anything is sent', async () => {
     const p = withCommits();
-    const review = (own: object) => fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, ...own } }));
+    const config = path.join(p.folder, 'queue.config.json');
+    const review = (own: object) => fs.writeFileSync(config, JSON.stringify({ baseBranch: 'develop', adversarialReview: own }));
     const all = putCodex(p.folder, `const args = process.argv.slice(2);
 if (args.includes('--output-last-message')) require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], 'NONE');
 `);
-    const PATH = all.split(path.delimiter).filter((dir) => !['claude', 'claude.exe', 'claude.cmd'].some((f) => fs.existsSync(path.join(dir, f)))).join(path.delimiter);
-    const leads = (host: string) => ({ PATH, RAVENSEAT_HOST: host });
+    // Only the stand-in: no claude or agy on the PATH, none in the folder of agy's installer, and no Codex home of this machine.
+    const names = ['claude', 'claude.exe', 'claude.cmd', 'agy', 'agy.exe', 'agy.cmd'];
+    const PATH = all.split(path.delimiter).filter((dir) => !names.some((f) => fs.existsSync(path.join(dir, f)))).join(path.delimiter);
+    const leads = (host: string) => ({ PATH, RAVENSEAT_HOST: host, LOCALAPPDATA: p.folder, HOME: p.folder, CODEX_HOME: path.join(p.folder, 'codex-home') });
+    const stateFile = path.join(p.folder, 'adv-review.json');
+    const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 
+    review({ enabled: true });
+    const none = p.runWith(leads('codex'), 'xreview', 'now');
+    expect(none.code).not.toBe(0);
+    expect(none.error + none.out).toMatch(/Nothing was started: the review needs a second provider/);
+    expect(p.runWith(leads('codex'), 'xreview', 'status').out).toMatch(/^No review starts now: the review needs a second provider/m);
+
+    review({ enabled: true, agents: ['codex'] });
+    const own = p.runWith(leads('codex'), 'xreview', 'now');
+    expect(own.code, own.error + own.out).toBe(0);
+    expect(own.out).toMatch(/^AR-1: codex on /);
+    await vi.waitFor(() => expect(state().running.agents.codex.state).toBe('answered'), { timeout: 40_000, interval: 250 });
+
+    fs.rmSync(stateFile);
+    review({ enabled: true, agents: ['claude'] });
+    const gone = p.runWith(leads('codex'), 'xreview', 'now');
+    expect(gone.code).not.toBe(0);
+    expect(gone.error + gone.out).toMatch(/Nothing was started: claude .*not installed.*codex can do it here \(the code goes to OpenAI\)/);
+
+    // Claude leads and none is chosen: turning it on says who and where, and only then can that one be started.
     review({});
-    const now = p.runWith(leads('codex'), 'xreview', 'now');
+    const on = p.runWith(leads('claude'), 'settings', 'set', 'adversarialReview.enabled', 'on');
+    expect(on.code, on.error + on.out).toBe(0);
+    expect(on.out).toContain('codex reads the code for the adversarial review: it goes to OpenAI.');
+    expect(state()).toMatchObject({ reader: { name: 'codex' } });
+    expect(state().running ?? null).toBeNull();
+    const now = p.runWith(leads('claude'), 'xreview', 'now');
     expect(now.code, now.error + now.out).toBe(0);
     expect(now.out).toMatch(/^AR-1: codex on /);
-    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
     await vi.waitFor(() => expect(state().running.agents.codex.state).toBe('answered'), { timeout: 40_000, interval: 250 });
-    expect(Object.keys(state().running.agents)).toEqual(['codex']);
-
-    fs.rmSync(path.join(p.folder, 'adv-review.json'));
-    review({ agents: ['claude'] });
-    const chosen = p.runWith(leads('codex'), 'xreview', 'now');
-    expect(chosen.code).not.toBe(0);
-    expect(chosen.error + chosen.out).toMatch(/Nothing was started: claude reviews only in a queue it leads, and codex leads this one; codex can do it here \(the code goes to OpenAI\): \S.* xreview now --agents codex\./);
-
-    // The leader as the takeover recorded it, then a record that cannot be read.
-    review({ enabled: false, starts: ['plan'] });
-    const cursor = path.join(p.folder, 'orchestrator.json');
-    for (const [text, agent] of [[JSON.stringify({ host: 'codex' }), 'codex'], ['{ half', 'claude']]) {
-      fs.writeFileSync(cursor, text);
-      expect(p.runWith({ PATH, RAVENSEAT_HOST: '' }, 'xreview', 'status').out).toContain(`Other starts: plan. Agents: ${agent}.`);
-    }
   }, 120_000);
 
-  it('AGY-XREVIEW-RUN-1: with only Antigravity and no agent chosen, now starts agy and a pulse brings its findings; an answer that is cut off is a failed review', () => {
+  it('AGY-XREVIEW-RUN-1: with only Antigravity, chosen by name, now starts agy and a pulse brings its findings; an answer that is cut off is a failed review', () => {
     const p = withCommits();
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true } }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, agents: ['antigravity'] } }));
     const mode = path.join(p.folder, 'mode');
     // Its whole answer is one line longer than the tail of the output that is kept to say why a run failed.
     const only = putAgy(p.folder, `const fs = require('fs');
@@ -668,9 +682,9 @@ fs.writeSync(1, fs.readFileSync(${JSON.stringify(mode)}, 'utf8') === 'cut' ? all
     expect(fs.readdirSync(path.join(p.folder, 'adv-review')).filter((f) => f.endsWith('.out'))).toEqual([]);
   }, 120_000);
 
-  it('XREVIEW-AGY-AUTO-1: with Antigravity leading, a review starts at the count, the pulse prints the command that checks its findings, and a confirmed one is a proposal that does not start', () => {
+  it('XREVIEW-AGY-AUTO-1: with Antigravity leading and chosen by name, a review starts at the count, the pulse prints the command that checks its findings, and a confirmed one is a proposal that does not start', () => {
     const p = withCommits();
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2 }, tracks: { launchEnvPass: ['NODE_OPTIONS'] } }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2, agents: ['antigravity'] }, tracks: { launchEnvPass: ['NODE_OPTIONS'] } }));
     const rows = ['one', 'two'].map((n) => JSON.stringify({ severity: 'M', class: 'unchecked-error', file: `${n}.ts`, line: 1, summary: `The ${n} case.` })).join('\n');
     const verdicts = 'VERDICT 1 | confirmed | M | none | one.ts:1 | It is wrong | A wrong value | build: small\nVERDICT 2 | false | L | none | two.ts:1 | It is right | None | drop: no fault';
     const agy = putAgy(p.folder, `const told = process.argv[process.argv.indexOf('-p') + 1];

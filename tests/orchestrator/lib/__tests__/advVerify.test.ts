@@ -165,6 +165,28 @@ describe('acceptance 1: one read-only helper gets the joint list and answers for
     expect(AV.otherModel('codex', { finders: { codex: null }, root: os.tmpdir() })).toBeNull();
   });
 
+  it('XREVIEW-OTHER-MODEL-1: when the leader wrote findings and has no second model, one that built some of it and found nothing checks them', () => {
+    const route = (answers: Record<string, string[]>, { host = 'codex', built = ['codex', 'claude'], more = {} }: { host?: string; built?: string[]; more?: object } = {}) => {
+      const w = world(answers);
+      w.pulse({
+        clients: { ...CLIENTS, currentHost: () => host, runsAsAgent: (n: string) => n === host && n === 'claude' },
+        builders: () => built,
+        resolve: () => ({ command: 'x', pre: [] }),
+        ...more,
+      });
+      return w.started[0]?.cfg?.clientRoutes?.findings ?? null;
+    };
+    expect(route({ codex: [finding()] })).toBe('claude');
+    // It built nothing here, so its company has not had this code: the leader checks.
+    expect(route({ codex: [finding()] }, { built: ['codex'] })).toBeNull();
+    expect(route({ codex: [finding()], claude: [finding({ line: 3 })] })).toBeNull();
+    expect(route({ antigravity: [finding()] })).toBeNull();
+    // Claude has a second model of its own, and a route is the user's choice.
+    expect(route({ claude: [finding()] }, { host: 'claude', built: ['claude', 'codex'] })).toBeNull();
+    expect(route({ codex: [finding()] }, { more: { config: { clientRoutes: { findings: 'codex' } } } })).toBeNull();
+    expect(route({ codex: [finding()] }, { more: { resolve: () => null } })).toBeNull();
+  });
+
   it('a review with no finding in the asked form, and a caller without a helper, get the list as before', () => {
     const none = world({ claude: ['NONE'] });
     expect(none.pulse().items).toEqual([expect.stringMatching(/^XREVIEW IN AR-1: 0 finding/)]);

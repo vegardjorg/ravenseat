@@ -1209,6 +1209,29 @@ describe('XREVIEW-OTHER-MODEL-1: with no agent chosen another provider than the 
   });
 });
 
+describe('XREVIEW-OTHER-MODEL-1: Claude as the reviewer in a queue that another client leads', () => {
+  const claude = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/index.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+
+  it('it runs with read tools only, at medium effort or higher, and a chosen model goes with it', () => {
+    const { command, args } = claude.reviewRun({ prompt: 'P', model: null });
+    const after = (flag: string) => args[args.indexOf(flag) + 1];
+    expect(command).toBe('claude');
+    expect(after('-p')).toBe('P');
+    expect(after('--permission-mode')).toBe('dontAsk');
+    expect(after('--tools')).not.toMatch(/Bash|Edit|Write|Agent|Web/);
+    expect(args).toContain('--strict-mcp-config');
+    expect(args.join(' ')).not.toMatch(/--effort low|skip-permissions/);
+    expect(claude.reviewRun({ prompt: 'P', model: 'sonnet' }).args.join(' ')).toContain('--model sonnet');
+  });
+
+  it('its answer is the final message; an output with no result is a failed run', () => {
+    const result = (more: object) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'NONE', session_id: 's', ...more });
+    expect(claude.reviewAnswer(`not json\n${result({})}\n`)).toMatchObject({ text: 'NONE', failure: null });
+    expect(claude.reviewAnswer(result({ result: '' }))).toMatchObject({ text: '', failure: 'no-final-message' });
+    for (const cut of ['', null, result({}).slice(0, -5)]) expect(claude.reviewAnswer(cut)).toMatchObject({ text: '', failure: 'no-result' });
+  });
+});
+
 describe('XREVIEW-DEFAULT-1: a chosen agent is never replaced', () => {
   const merged = (own: object) => CFG.merge(CFG.STANDARD, { adversarialReview: own });
   const agents = (own: object) => AR.settingsOf(merged(own)).agents;
