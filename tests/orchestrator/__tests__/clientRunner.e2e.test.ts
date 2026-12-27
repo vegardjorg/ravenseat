@@ -339,13 +339,14 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1\n');
     const at = new Date(Date.now() - 600_000).toISOString();
     fs.writeFileSync(files.beat, JSON.stringify({ beatAt: at }));
-    seedQueue(dir, {
+    const seed = (file: string, more: object = {}) => seedQueue(dir, {
       projects: {},
-      tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['fix.txt'], added_by: 'owner', added_at: at }],
+      tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['fix.txt'], added_by: 'owner', added_at: at, ...more }],
       after: (queue) => {
-        queue.tasks[0].attempts = [{ id: 'a2', client: 'claude', role: 'track', state: 'running', round: 1, reserved: at, started: at, artifacts: { report, handover: null }, launched: { at, mode: 'local', heartbeat_file: files.beat, report_file: report } }];
+        queue.tasks[0].attempts = [{ id: 'a2', client: 'claude', role: 'track', state: 'running', round: 1, reserved: at, started: at, artifacts: { report: file, handover: null }, launched: { at, mode: 'local', heartbeat_file: CR.runFiles(file, 'a2').beat, report_file: file } }];
       },
     });
+    seed(report);
     const node = (script: string, ...a: string[]) => spawnSync(process.execPath, [script, ...a], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
     const says = async (uncommitted: boolean) => {
       fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'T1', attempt_id: 'a2', done: false, outcome: 'crashed', exit_code: 1, commits: 0, ahead: 1, uncommitted, report_status: 'DONE', finished_at: at }));
@@ -373,13 +374,7 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     fs.mkdirSync(kept, { recursive: true });
     fs.renameSync(path.dirname(report), path.join(kept, 'T1-r1'));
     for (const f of Object.values(CR.runFiles(path.join(kept, 'T1-r1', 'track-result.md'), 'a2')) as string[]) fs.rmSync(f, { force: true });
-    const queueFile = path.join(dir, 'queue.json');
-    const queue = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
-    const [task] = queue.tasks;
-    task.scratchpad = kept;
-    Object.assign(task.attempts[0], { artifacts: { report: cleared, handover: null } });
-    Object.assign(task.attempts[0].launched, { report_file: cleared, heartbeat_file: CR.runFiles(cleared, 'a2').beat });
-    fs.writeFileSync(queueFile, JSON.stringify(queue));
+    seed(cleared, { scratchpad: kept });
     expect(node(RAVENSEAT, 'deliveries').stdout).toContain('receive T1');
     await breathe();
     const t = node(path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json');
