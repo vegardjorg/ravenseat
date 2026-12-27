@@ -1,3 +1,4 @@
+/* e2e-ok: git itself is what is tested (its object check, its hooks, its refs and its fast-forward), between two real repositories */
 // =============================================================
 // machinesHome.test.ts: plugin/docs/queue/hooks-examples/machines/home.mjs (MACH-RETURN-1), the border where work from another
 // machine enters main's repo.
