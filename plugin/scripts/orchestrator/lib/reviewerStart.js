@@ -24,7 +24,9 @@
 // CDX-REVIEW-FORM-1: a review answer the queue cannot read whole (formProblem) is asked for once more, in a second read-only
 // run with the finding contract and the earlier answer. Before that run the first answer is saved as the report, as it is,
 // when the queue can read anything of it (tally): a missing review may only warn at the merge, and its findings must not go
-// with it. The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
+// with it. While the second run goes, only its HIGH counts, and its findings become review items only when a new receive ends
+// that run, or a merge or set done has passed its review gate (runningReports, REVIEW-COUNT-1).
+// The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
 // (else `fewer-findings`).
 //
 // It fails closed: every report, also a first answer in the wrong form, comes from a run with a clean exit, a success event, a session
@@ -367,6 +369,7 @@ function helperRun(id, kind, prompt, { now, isAlive, clients }) {
     id, kind, role, client, before, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true },
     kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answers that do not count
     saved: fs.existsSync(report), // of a review that is not done: an answer in the wrong form
+    marked: mine?.outcome === 'running', // its state was read and says that it runs
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) {
     const takeOver = HOST_TAKES_OVER.has(mine.outcome) && !run.saved ? hostStart(p, { id, kind, role, prompt, client, clients }) : null;
@@ -401,6 +404,16 @@ function helperRuns(queue, { scratch = null, now = Date.now(), isAlive = require
     if (t?.triage_asked && scratch) out.push(helperRun(t.id, 'triage', path.join(scratch, `triage-${t.id}.md`), { now, isAlive, clients }));
   }
   return out.filter(Boolean);
+}
+
+/**
+ * REVIEW-COUNT-1: the report files in a review folder whose reviewer still runs, by name: such a file is a first answer in
+ * the wrong form, which a second run is writing again. A run whose state cannot be read, or whose process is gone, gives none.
+ * @returns {Set<string>}
+ */
+function runningReports(folder, deps = {}) {
+  const runs = helperRuns({ tasks: [{ id: '', status: 'review', review_package: folder }] }, deps);
+  return new Set(runs.filter((r) => r.state === 'live' && r.marked).map((r) => path.basename(r.report)));
 }
 
 /** The reviewers of one task that Ravenseat started itself (helperRuns). They have no row in the time log. */
@@ -468,19 +481,46 @@ function formProblem(text) {
   return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
 }
 
+const SEVERITY_WORDS = new Map([['h', 'H'], ['high', 'H'], ['m', 'M'], ['medium', 'M'], ['l', 'L'], ['low', 'L']]);
+
 /**
- * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Of its
- * FINDINGS line and its FINDING lines the higher number counts, and a line neither gives a severity is a MEDIUM, as the
- * item it becomes. Null when it has neither: the queue can read nothing of it.
+ * The severity (H, M or L) that a FINDING line which could not be read names itself, or null: the letter or the word in its
+ * first field, or in the one after a code (`1`, `F2`), else the letter of the code (`H1:`), with any punctuation or bold
+ * around it. A word further on is the reviewer's prose ("the timeout is too low").
+ */
+function wordOf(x) {
+  const [first, second] = x.text.split('|')[0].toLowerCase().split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean);
+  const places = /^[a-z]?\d+$/.test(first ?? '') ? [second, first[0]] : [first];
+  return places.map((w) => SEVERITY_WORDS.get(w)).find(Boolean) ?? null;
+}
+
+/**
+ * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Null
+ * when the queue can read nothing of it. REVIEW-COUNT-1:
+ *   - every FINDING line reads: the lines count, so a wrong FINDINGS line can be corrected. Only when its total is above
+ *     the number of lines is a finding left out: then a HIGH or MEDIUM of which there is no line counts too, at most as
+ *     many as are left out;
+ *   - else the higher number of the two counts, and a line neither gives a severity has that of its severity word, or is a
+ *     MEDIUM, as the item it becomes.
  */
 function tally(text) {
   const { reportFindings } = require('./logic/results.js');
   const r = reportFindings(text);
   if (!r) return null;
   const said = r.line ? reportFindings(r.line).counts : r.counts;
-  const [H, M, L] = ['H', 'M', 'L'].map((k) => Math.max(r.counts[k], said[k]));
-  const medium = M + Math.max(0, r.lines - H - M - L);
-  return [H, H + medium, H + medium + L];
+  const unread = r.items.filter((x) => x.invalid);
+  let leftOut = Math.max(0, said.H + said.M + said.L - r.lines);
+  const [H, M, L] = ['H', 'M', 'L'].map((k) => {
+    if (unread.length) return Math.max(r.counts[k], said[k]);
+    const extra = k === 'L' || r.counts[k] ? 0 : Math.min(leftOut, said[k]);
+    leftOut -= extra;
+    return r.counts[k] + extra;
+  });
+  const rest = Math.max(0, r.lines - H - M - L);
+  const words = unread.filter((x) => !x.severity).map(wordOf);
+  const high = Math.min(rest, words.filter((w) => w === 'H').length);
+  const low = Math.min(rest - high, words.filter((w) => w === 'L').length);
+  return [H + high, H + M + rest - low, H + M + L + rest];
 }
 
 /** The prompt of the second run: the answer again in the right form, not a new review. */
@@ -670,7 +710,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
   return record;
 }
 
-module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, helperRuns, reviewRuns, reviewStarted, helperItems, runHelper };
+module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, helperRuns, reviewRuns, reviewStarted, runningReports, helperItems, runHelper };
 
 if (require.main === module) {
   require('./hideWindows.cjs').installHideDefault();

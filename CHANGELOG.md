@@ -45,6 +45,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Reading your new answers (`ravenseat resolutions --unlogged <ids>` or `--all`) and marking them as logged no longer raise a permission question.
 - A review of new commits also lists serious findings closed since the last review, and the reviewer sees every open minor finding, so a fixed one can be closed.
 - A PowerShell line that only reads, such as one that builds a table from a queue file, is no longer held as a possible write to the owner records.
+- A review answer that only counted its findings wrong is corrected without starting every reviewer again, a HIGH that only the FINDINGS line counts stops the merge, and an answer that is still being corrected gives review items only when a new receive replaces it, or when a merge or set done has passed the review gate.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

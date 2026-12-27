@@ -191,8 +191,12 @@ function newerReview(o, bound) {
  * A HIGH of an earlier review that only now comes in carries `late` (greenDeltaCloses reads it).
  * REOPEN-SAME-ROUND-1: a finding of a bound report that is not stray carries `newerThan` (newerReview) for mergeItems,
  * which never stores it.
+ * REVIEW-COUNT-1: a `running` report (fileReportsOf) gives none, since an item stays open beside the corrected finding.
+ * `last`: this may be the last read of it (a new receive, or past the review gate: cli/reviewItem.mjs registerRunning), so
+ * its findings go on the task as they are.
  */
-function reportItems(o, r) {
+function reportItems(o, r, { last = false } = {}) {
+  if (r?.running && !last) return [];
   const why = strayOf(o, r);
   const newerThan = why ? null : newerReview(o, r?.bound);
   const items = itemsFromReport(r?.report, { reviewer: r?.type, round: reportRound(o, r), sha: reviewedSha(o, r?.time, r?.bound) }).map(
@@ -1059,9 +1063,11 @@ function highsClosed(o, type, round) {
  * report before this gate; reportItems keeps such a report's HIGH from counting there too.
  */
 function stillHigh(o, gate, reports) {
-  const found = (reports ?? []).filter((r) => r?.report && boundTo(r, gate.sha, gate.round)).flatMap((r) => reportItems(o, r));
-  const now = { ...o, review_items: mergeItems(o?.review_items, found).items };
-  return gate.high.filter((h) => !highsClosed(now, h.type, gate.round));
+  const mine = (reports ?? []).filter((r) => r?.report && boundTo(r, gate.sha, gate.round));
+  const now = { ...o, review_items: mergeItems(o?.review_items, mine.flatMap((r) => reportItems(o, r))).items };
+  // REVIEW-COUNT-1: the HIGH of an answer that is being written again has no item yet, so no closed item answers for it.
+  const going = new Set(mine.filter((r) => r.running && r.report.counts.H > 0).map((r) => r.type));
+  return gate.high.filter((h) => going.has(h.type) || !highsClosed(now, h.type, gate.round));
 }
 
 /**
@@ -1120,14 +1126,31 @@ function progress({ required, since, reports, sha, round }) {
 
 // ---- The report check (FINDINGS-VALIDATE-1) ------------------------------------------------------------------------
 
+/** The counts of the report's own FINDINGS line, null for each it does not give. */
+const saidCounts = (report) => require('./findingLine.js').countsOfLine(String(report.line ?? '').replace(/^FINDINGS:?/, ''));
+
 /**
  * The severities the report's FINDINGS line gives no number for: all three without the line. A report object without a
  * `line` field (not from reportFindings) says nothing about it: none.
  */
 function missingCounts(report) {
   if (!report || report.line === undefined) return [];
-  const c = require('./findingLine.js').countsOfLine(String(report.line ?? '').replace(/^FINDINGS:?/, ''));
+  const c = saidCounts(report);
   return SEVERITY_ORDER.filter((k) => c[k] == null);
+}
+
+/**
+ * REVIEW-COUNT-1: a report with the HIGH number of its FINDINGS line when that is higher than its lines', so a HIGH no
+ * line describes stops the merge (reviewGate). It is an item too, or nothing could close that stop: a line that could not
+ * be read gets the worst severity counted (itemsFromReport), and without one this adds an item. MEDIUM and LOW: the lines.
+ */
+function withCountedHigh(report) {
+  const H = saidCounts(report).H ?? 0;
+  if (!report.lines || H <= report.counts.H) return report;
+  const text = `the FINDINGS line counts H=${H} and the FINDING lines have H=${report.counts.H}; read the report`;
+  const code = `X${report.items.filter((x) => x.invalid).length + 1}`;
+  const items = report.items.some((x) => !x.severity) ? report.items : [...report.items, { code, severity: 'H', text, invalid: 'no line' }];
+  return { ...report, counts: { ...report.counts, H }, items };
 }
 
 /** What the FINDINGS line lacks, or null when it has all three counts. */
@@ -1157,8 +1180,9 @@ function reportProblem(report) {
  * three counts. Its note says it too, since that is what auto-defer stops on (lib/autonomy.js deferDoubt).
  */
 function readReport(answer, logic) {
-  const report = logic.reportFindings(answer);
-  if (!report) return { report, ...(answer ? { problem: countsProblem(null) } : {}) };
+  const parsed = logic.reportFindings(answer);
+  if (!parsed) return { report: parsed, ...(answer ? { problem: countsProblem(null) } : {}) };
+  const report = withCountedHigh(parsed);
   if (!missingCounts(report).length) return { report };
   const problem = countsProblem(report);
   return { report: { ...report, note: report.note ? `${problem}; ${report.note}` : problem }, problem, incomplete: true };
@@ -1222,6 +1246,9 @@ function fileReportName(name, clients) {
  * `file` (the name): `files` are { name, text, time } (time: the file's last write, ISO), read by the caller. A name
  * fileReportName refuses, or a type neither known nor chosen, is left out, as reportsOf leaves out such a transcript.
  * The binding is read from the whole file (two lines that disagree are none, bindingOf). Pure: no file access.
+ * REVIEW-COUNT-1: a file with `running` (cli/tracks.mjs reviewFiles) is a first answer its reviewer is writing again. It
+ * does not count, and reportItems gives its items only to a caller that may be its last reader (`last`). Its counts stay: a missing
+ * review may only warn at the merge, and its HIGH must stop it.
  */
 function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
   const want = new Set(Array.isArray(chosen) ? chosen : []);
@@ -1234,6 +1261,10 @@ function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
     const read = readReport(text, logic);
     // The client goes on the report too, so every reader of the items (itemsFromReport) gives its findings their own keys.
     if (read.report) read.report = { ...read.report, client: n.client };
+    if (read.report && f.running === true) {
+      const problem = 'it answered in the wrong form, and its second run is still going';
+      Object.assign(read, { report: { ...read.report, note: problem }, problem, incomplete: true, running: true });
+    }
     out.push({ type: n.type, time: f.time ?? null, ...read, bound: bindingOf(text), client: n.client, file: f.name });
   }
   return out;

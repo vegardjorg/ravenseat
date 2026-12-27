@@ -22,7 +22,7 @@ import {
   restoreArchived, PLUGIN_BY, SF, ROOT, MAIN_TREE,
 } from './context.mjs';
 import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, reviewReportsFor, saveMeasurement, turnWarningLines } from './tracks.mjs';
-import { registerReviewItems } from './reviewItem.mjs';
+import { registerReviewItems, registerRunning } from './reviewItem.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { keepAsNotBuilding, keepRefused, remarkReason } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
@@ -181,6 +181,9 @@ function reviewForDone(id) {
       const t = Date.parse(r?.time ?? '');
       return r?.track === id && r?.event === 'unreviewed-overridden' && Number.isFinite(t) && t >= since;
     });
+  // REVIEW-COUNT-1: no step after done reads a first answer whose second run still goes, so when the gate below lets it through.
+  const gate = RI.doneGate(o, { reports });
+  if (overridden || require('./lib/mergeGuard.js').reviewGateSoft(gate, CONFIG) || !RI.gateLines(id, gate, { step: 'done' })) registerRunning(id, reports);
   return { reports, overridden };
 }
 
