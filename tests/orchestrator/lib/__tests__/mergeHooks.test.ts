@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const MH = require('../../../../plugin/scripts/orchestrator/lib/mergeHooks.js');
 const OE = require('../../../../plugin/scripts/orchestrator/lib/outsideEnv.js');
+const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEnv.js');
 const ML = require('../../../../plugin/scripts/orchestrator/lib/logic/merge.js');
 const GL = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const MON = require('../../../../plugin/scripts/orchestrator/lib/logic/monitor.js');
@@ -71,6 +72,14 @@ describe('lib/outsideEnv.js & lib/mergeHooks.js config hardening (SEAM-4)', () =
     for (const leaked of ['RAVENSEAT_CLOUD_TOKEN', 'RAVENSEAT_CLOUD_TOKEN_ALT', 'RAVENSEAT_TRACK', 'RAVENSEAT_GUARD_META', 'QUEUE_FOLDER', 'GITHUB_TOKEN', 'GIT_DIR', 'ANTHROPIC_API_KEY']) {
       expect(env[leaked], leaked).toBeUndefined();
     }
+  });
+
+  // CDX-AUTO-RECEIVE-1: a builder and the receive after it run the gates in this environment, so the tools must be found.
+  it('keeps the plain tool names the gates keep, and only names the gates do not count as secret', () => {
+    const names = ['CI', 'JAVA_HOME', 'ProgramData', 'SystemDrive', 'ProgramFiles(x86)', 'CommonProgramFiles(x86)', 'GOPATH', 'DOTNET_ROOT'];
+    const from = Object.fromEntries(names.map((n) => [n, 'x']));
+    expect(OE.outsideEnv({ from: { ...from, NPM_TOKEN: 'fake-token', JAVA_HOME_TOKEN: 'fake-token', MY_TOOL_HOME: 'x' } })).toEqual(from);
+    for (const n of OE.TOOL_ALLOWLIST) expect(GE.dropReason(n, 'x'), n).toBeNull();
   });
 
   it('registers merge-hold in BLOCK_CODES and audits command-bearing config keys outside CLI', () => {

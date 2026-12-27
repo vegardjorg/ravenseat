@@ -6,7 +6,8 @@
 //   node client-runner.mjs                      the launcher, run by lib/trackLauncher.js with RAVENSEAT_LAUNCH_FILE set: prints
 //                                               one JSON line { pid, heartbeat_file, note } and exits 0, else says why on
 //                                               stderr and exits 1. Works as tracks.launch or clients.<id>.launch too.
-//   node client-runner.mjs --run <start file>   the detached runner (started by the launcher only)
+//   node client-runner.mjs --run <start file>   the detached runner (started by the launcher only). A run that is done starts
+//                                               its own receive when autonomy.transitions is on (lib/autoReceiveStart.js)
 //   node client-runner.mjs --stop <start file>  asks that runner to stop its client; <start file> is run-start-<attempt>.json
 //                                               next to the report
 //
@@ -28,7 +29,10 @@ try {
     const onStop = (stop) => {
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop);
     };
-    await CR.runStarted(file, { onStop });
+    const record = await CR.runStarted(file, { onStop });
+    // The finish file is written, so what happens here changes nothing about the run (it never throws).
+    const { started, reason } = require('./lib/autoReceiveStart.js').autoReceiveFromRun(record);
+    CR.appendEvent(record.events_file, 'auto_receive', { started, reason });
   } else if (mode === '--stop') {
     CR.requestStop(file);
     console.log('Stop asked for; the finish file says when it has ended.');

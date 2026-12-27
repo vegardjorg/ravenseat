@@ -11,6 +11,8 @@ import { autoReceiveArgs, autoReceiveFromStop, autoReceiveIdOf, receiveLockHeld,
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SCR = require('../../../../plugin/scripts/orchestrator/lib/scratchRoots.js');
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+const AR = require('../../../../plugin/scripts/orchestrator/lib/autoReceiveStart.js');
+const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const DONE = 'RESULT status=DONE branch=queue/T1 head=abc1234 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-';
@@ -155,6 +157,64 @@ describe('autoReceiveFromStop (RECEIVE-STOP-1)', () => {
 
   it('logs under the source subagent-stop', () => {
     expect(RECEIVE_SOURCE).toBe('subagent-stop');
+  });
+});
+
+// CDX-AUTO-RECEIVE-1: the runner of a builder Ravenseat starts itself asks the same function as the hook.
+describe('autoReceiveFromRun: the end of a run by client-runner.mjs', () => {
+  const run = (outcome: string) => ({ done: outcome === 'done', outcome, task_id: 'T1' });
+
+  it('a done run starts one receive, in the main checkout', () => {
+    const { d, calls } = deps();
+    expect(AR.autoReceiveFromRun(run('done'), { deps: { ...d, main: () => '/repo' } }).started).toBe(true);
+    expect(calls.start).toEqual([{ id: 'T1', scratchpad: path.dirname(path.join('/s', 'T1')), cwd: '/repo' }]);
+  });
+
+  it('every other outcome (stopped, crashed, partial and the rest) starts none and reads no queue, also with a DONE report', () => {
+    const others = Object.keys(CR.OUTCOMES).filter((o) => o !== 'done');
+    expect(others).toEqual(expect.arrayContaining(['stopped', 'crashed', 'partial']));
+    for (const o of others) {
+      const { d, calls } = deps();
+      expect(AR.autoReceiveFromRun(run(o), { deps: d }), o).toMatchObject({ started: false, reason: `the run is not done (${o})` });
+      expect(calls).toEqual({ start: [], queue: 0 });
+    }
+    expect(AR.autoReceiveFromRun(null).started).toBe(false);
+  });
+
+  it('the hook\'s own checks hold for it: the lock, a receive that runs, automatic steps off, a held task', () => {
+    for (const o of [{ lockHeld: true }, { receiving: ['T1'] }, { mode: 'off' }, { held: true }] as Over[]) {
+      const { d, calls } = deps(o);
+      expect(AR.autoReceiveFromRun(run('done'), { deps: d }).started).toBe(false);
+      expect(calls.start).toHaveLength(0);
+    }
+  });
+
+  it('a start that fails is a reason, never a throw', () => {
+    const { d } = deps();
+    const start = () => {
+      throw new Error('no runs folder');
+    };
+    expect(AR.autoReceiveFromRun(run('done'), { deps: { ...d, start } })).toEqual({ start: false, reason: 'error: no runs folder', started: false });
+  });
+
+  it('the report an attempt names is the one read, and the receive gets the scratchpad above the task folder', () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'run-report-')));
+    try {
+      const own = path.join(dir, 'T1-r2', 'a2', 'track-result.md');
+      fs.mkdirSync(path.dirname(own), { recursive: true });
+      fs.writeFileSync(own, DONE);
+      const task = { id: 'T1', status: 'running', scratchpad: dir, attempts: [{ id: 'a2', artifacts: { report: own, handover: null } }] };
+      const { d, calls } = deps();
+      const real = AR.stopReceiveDeps();
+      expect(AR.autoReceiveFromRun(run('done'), { deps: { ...d, queue: () => ({ tasks: [task] }), report: real.report } }).started).toBe(true);
+      expect(calls.start).toEqual([expect.objectContaining({ id: 'T1', scratchpad: dir })]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('hook-time.mjs exports the same functions, so there is one rule', () => {
+    expect([autoReceiveFromStop, stopReceiveDecision, startAutoReceive]).toEqual([AR.autoReceiveFromStop, AR.stopReceiveDecision, AR.startAutoReceive]);
   });
 });
 
