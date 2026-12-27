@@ -730,7 +730,7 @@ describe.concurrent('the launcher', { timeout: TEST_MS }, () => {
     await w.free();
   });
 
-  it('the real entries:launch() says in one line why it cannot send, and the follower program ends when its machine is gone', async () => {
+  it('the real entries: launch() says in one line why it cannot send, and the follower program ends when its machine is gone', async () => {
     const w = world(['success']);
     const file = w.at('launch.json');
     fs.writeFileSync(file, JSON.stringify(w.payload));
