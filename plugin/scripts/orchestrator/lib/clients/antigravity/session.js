@@ -16,10 +16,12 @@
 // Who wrote a row is Antigravity's word, never the text's: type USER_INPUT with source USER_EXPLICIT is the person's. Any other row
 // that is not the model's or the system's, and one that does not parse, has a writer nobody knows: then no older line counts
 // either. A system message is not the owner's and takes the question before it away. The client may put the text in <USER_REQUEST>
-// tags, and may add blocks in tags of its own (an attached file). With that frame only the text in it is read, else what stands
-// outside every block, whatever the name of its tag. The row is unclear when the blocks cannot be told apart: a tag with no
-// partner, a second frame, text beside the frame, or text between two blocks of one name, which a file that holds the closing
-// tag would give. So a tag the person types without its partner makes that row unclear too.
+// tags, and may add blocks in tags of its own (an attached file). One rule: with that frame the text in it is read, else the whole
+// content, and of either only what stands before the first block and after the last, whatever the name of a tag. Text between two
+// blocks is never read: a file that holds its own closing tag would put its text there. A self-closing tag is an empty block.
+// The row is unclear with a second frame (a file that names the tag counts), a closing tag with no partner, text beside the frame,
+// or a tag that opens before the frame and closes after it, since the frame may then stand in a file. An opening tag with no
+// partner is typed text in the frame (`fix the <Button>`), and makes a row without a frame unclear.
 //
 // ownFile: Antigravity gives each command its conversation's id (ANTIGRAVITY_CONVERSATION_ID, in the conversations skill it
 // ships). A caller can write another id there, so ranHere asks for the command in that very conversation, after the owner's
@@ -48,10 +50,11 @@ const { ID, UNKNOWN, rowsOf, plain } = require('../codex/session.js');
 const APPS = Object.freeze(['antigravity', 'antigravity-cli']);
 /** The names of the transcript, the whole one first. */
 const NAMES = Object.freeze(['transcript_full.jsonl', 'transcript.jsonl']);
-/** The tag round the person's own text. */
-const FRAME = 'USER_REQUEST';
-/** An opening tag (its name first; not the `<T>` of `Array<T>`, and not `<br/>`), or a closing one. */
-const TAG = /(?<!\w)<([A-Za-z_][\w:.-]*)(?:\s[^<>]*)?(?<!\/)>|<\/[A-Za-z_][\w:.-]*\s*>/g;
+/** Each tag of the frame round the person's own text, in any form, and a row with that frame: before it, in it, after it. */
+const FRAME_TAG = /<\/?USER_REQUEST\b/g;
+const FRAMED = /^([^]*)<USER_REQUEST>([^]*)<\/USER_REQUEST>([^]*)$/;
+/** Any tag: "/" when it is a closing one, and its name. A self-closing one ends in "/>". */
+const TAG = /<(\/?)([A-Za-z_][\w:.-]*)(?:\s[^<>]*)?\/?>/g;
 
 const logsOf = (home, app, id) => path.join(home, '.gemini', app, 'brain', id, '.system_generated', 'logs');
 
@@ -80,41 +83,46 @@ function inRecords(file, home = os.userInfo().homedir) {
 }
 
 /**
- * A text as its tagged blocks, in order, and the text round them (one piece more than the blocks). A tag inside a block is that
- * block's text. Null when a tag has no partner.
+ * The pieces of a text that stand outside its tagged blocks, in order: one more than the blocks. A tag inside a block is that
+ * block's text, and a self-closing tag is a block with nothing in it. Null when a closing tag has no partner, or an opening one
+ * has none; with `typed` that opening tag is plain text, and so is always the `<T>` of `Array<T>`.
  */
-function blocksOf(text) {
-  const blocks = [];
-  const beside = [];
+function outside(text, typed = false) {
+  const pieces = [];
   let at = 0;
-  for (const { 0: tag, 1: name, index } of text.matchAll(TAG)) {
+  for (const { 0: tag, 1: closing, 2: name, index } of text.matchAll(TAG)) {
     if (index < at) continue; // inside the block before it
-    const close = `</${name}>`;
-    const end = name ? text.indexOf(close, index + tag.length) : -1;
-    if (end < 0) return null;
-    beside.push(text.slice(at, index));
-    blocks.push({ name, text: text.slice(index + tag.length, end) });
+    if (closing) return null;
+    const from = index + tag.length;
+    const close = tag.endsWith('/>') ? '' : `</${name}>`;
+    const end = text.indexOf(close, from);
+    if (end < 0) {
+      if (typed || /\w/.test(text[index - 1] ?? '')) continue;
+      return null;
+    }
+    pieces.push(text.slice(at, index));
     at = end + close.length;
   }
-  return { blocks, beside: [...beside, text.slice(at)] };
+  return [...pieces, text.slice(at)];
 }
+
+/** What stands before the first block and after the last one, or null: a file can put its own text between two blocks. */
+const ends = (pieces) => (pieces && pieces.length > 1 ? `${pieces[0]} ${pieces.at(-1)}`.trim() || null : pieces && pieces[0]);
+
+/** The names of the opening tags in a text, or of the closing ones, also of those inside a block. */
+const namesIn = (text, closing) => [...text.matchAll(TAG)].filter((tag) => Boolean(tag[1]) === closing).map((tag) => tag[2]);
 
 /** The person's words in a row's content, or null when it is not clear which they are (see the header). */
 function wordsOf(content) {
-  const read = typeof content === 'string' ? blocksOf(content) : null;
-  if (!read) return null;
-  const { blocks, beside } = read;
-  if (!blocks.length) return content;
-  const names = blocks.map((b) => b.name);
-  /** Do blocks of one name stand on both sides: before block `i`, and from block `j` on? */
-  const between = (i, j) => names.slice(0, i).some((name) => names.includes(name, j));
-  const frame = names.indexOf(FRAME);
-  if (frame >= 0) {
-    if (names.includes(FRAME, frame + 1) || between(frame, frame + 1) || beside.some((text) => text.trim())) return null;
-    return wordsOf(blocks[frame].text)?.trim() || null;
-  }
-  if (beside.some((text, i) => text.trim() && between(i, i))) return null;
-  return beside.join(' ').trim() || null;
+  if (typeof content !== 'string') return null;
+  const tags = content.match(FRAME_TAG);
+  if (!tags) return ends(outside(content));
+  const [, before, typed, after] = (tags.length === 2 && content.match(FRAMED)) || [];
+  if (typed === undefined) return null;
+  if ([before, after].some((text) => outside(text)?.some((piece) => piece.trim()) ?? true)) return null;
+  const opened = namesIn(before, false);
+  if (namesIn(after, true).some((name) => opened.includes(name))) return null; // the frame may stand inside a file
+  return ends(outside(typed, true))?.trim() || null;
 }
 
 /** One row as Claude Code writes it, or null for one that says nothing about the owner's line. */
