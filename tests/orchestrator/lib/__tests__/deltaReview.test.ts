@@ -71,6 +71,98 @@ describe('deltaScope', () => {
   });
 });
 
+// BASE-SYNC-DELTA-1: the base merged into the branch since the review. The real git side (what the package holds) is in
+// __tests__/queueFixContinue.test.ts; here git is a table of answers.
+describe('deltaScope after the base was merged in', () => {
+  const [FROM, TIP, OLD, NEW, FIX, MERGE] = ['a', 'c', 'b', 'd', 'e', 'f'].map((x) => x.repeat(40));
+  const task = { ...o, review_sha: FROM, review_base: OLD };
+  const CONFLICT = 'diff --git a/src/x.ts b/src/x.ts\nremerge CONFLICT (content): Merge conflict in src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1 +1 @@\n-<<<<<<< a\n+x\n';
+  type Answers = { inBase?: string | null; oldBase?: string | null; list?: string | null; merge?: string | null };
+  const git = ({ inBase = OLD, oldBase = OLD, list = `${FIX} ${FROM}\n${MERGE} ${FIX} ${NEW}\n`, merge = '' }: Answers = {}) => (args: string[]) => {
+    if (args[0] === 'merge-base') return args[1] === FROM ? inBase : oldBase;
+    if (args[0] === 'rev-list') return list;
+    if (args[0] === 'show') return merge;
+    throw new Error(`not expected: git ${args.join(' ')}`);
+  };
+  const scope = (answers: Answers = {}, over: object = {}) =>
+    DR.deltaScope({ o: task, tip: TIP, mergeBase: NEW, isAncestor: yes, reviewers: R, baseSync: (x: object) => DR.readBaseSync({ ...x, git: git(answers) }), ...over });
+
+  it('gives a delta that names the merge and what it changed itself, in a fix round and after a done review', () => {
+    expect(scope({ merge: CONFLICT })).toEqual({
+      delta: { from: FROM, to: TIP, round: 1, findings: 'scratch/findings-A-r1.md', sync: { base: NEW, own: 1, merges: [{ sha: MERGE, files: ['src/x.ts'] }] } },
+      why: null,
+    });
+    const settled = scope({ list: `${MERGE} ${FROM} ${NEW}\n` }, { o: { ...task, resumed: [] }, reviewed: true });
+    expect(settled.delta).toMatchObject({ stale: true, sync: { base: NEW, own: 0, merges: [{ sha: MERGE, files: [] }] } });
+    // The other rules still decide: a new reviewer, or a last review that is not done, gives the whole package.
+    expect(scope({}, { reviewers: [...R, 'reviewer-security'] }).delta).toBeNull();
+    expect(scope({}, { o: { ...task, resumed: [] }, reviewed: false }).delta).toBeNull();
+  });
+
+  it('every case git cannot answer gives the whole package, with the reason', () => {
+    const cases: [Answers, RegExp][] = [
+      [{ merge: null }, /git could not redo merge ffffffffffff/],
+      [{ list: null }, /git could not list the commits/],
+      [{ list: 'not a commit list\n' }, /git could not list the commits/],
+      [{ list: `${MERGE} ${FROM} ${NEW} ${FIX}\n` }, /merges more than two branches/],
+      [{ list: `${FIX}\n${MERGE} ${FROM} ${NEW}\n` }, /has no parent/],
+      [{ list: `${FIX} ${FROM}\n` }, /no merge commit brought it in/],
+      [{ list: '' }, /no merge commit brought it in/],
+      [{ inBase: FROM }, /the reviewed commit is in the base already/],
+      [{ inBase: null }, /git could not compare the reviewed commit with the base/],
+      [{ oldBase: null }, /the base history was rewritten/],
+      [{ oldBase: FIX }, /the base history was rewritten/],
+    ];
+    for (const [answers, why] of cases) {
+      const r = scope(answers);
+      expect(r.delta, JSON.stringify(answers)).toBeNull();
+      expect(r.why).toMatch(/^the base was merged into the branch since the last review/);
+      expect(r.why).toMatch(why);
+    }
+    // No merge base, no saved one, a rebase, a caller that cannot ask git, and an answer without merges.
+    expect(scope({}, { mergeBase: null }).delta).toBeNull();
+    expect(scope({}, { o: { ...task, review_base: undefined } }).delta).toBeNull();
+    expect(scope({}, { isAncestor: () => false })).toMatchObject({ delta: null, why: expect.stringMatching(/not an ancestor/) });
+    expect(scope({}, { baseSync: undefined }).delta).toBeNull();
+    expect(scope({}, { baseSync: () => null }).delta).toBeNull();
+  });
+
+  it('readDelta: one text git cannot read is no delta; a file has one status, and a conflict file is always listed', () => {
+    const sync = { base: NEW, own: 1, merges: [{ sha: MERGE, files: ['src/x.ts', 'bin.dat'] }] };
+    const d = { from: FROM, to: TIP, sync };
+    const answer = (args: string[]) => (args.includes('--name-status') ? 'A\tsrc/new.ts\nM\tsrc/x.ts\nM\tsrc/gone.ts\nM\tsrc/new.ts\nD\tsrc/gone.ts\n' : 'text');
+    expect(DR.readDelta(d, answer)).toEqual({ names: 'A\tsrc/new.ts\nM\tsrc/x.ts\nD\tsrc/gone.ts\nM\tbin.dat\n', counts: 'text', stat: 'text', diff: 'text' });
+    for (const flag of ['--name-status', '--numstat', '--stat', '-p'])
+      expect(DR.readDelta(d, (args: string[]) => (args.includes(flag) ? null : 'text')), flag).toBeNull();
+    // Without a merged base the plain diff is read, as before.
+    const asked: string[] = [];
+    expect(DR.readDelta({ from: 'a', to: 'c' }, (args: string[]) => (asked.push(args.join(' ')), 'M\tx\n'))).toMatchObject({ names: 'M\tx\n' });
+    expect(asked).toEqual(['diff --name-status --no-renames a..c', 'diff --numstat --no-renames a..c', 'diff --stat a..c', 'diff a..c'].map((x) => `-c core.quotepath=off ${x}`));
+    // The changed lines, over every commit of the delta; a binary file and a failed read count as none.
+    expect(DR.deltaLines(d, () => '2\t1\tsrc/x.ts\n-\t-\tbin.dat\n1\t0\tsrc/x.ts\n')).toBe(4);
+    expect(DR.deltaLines(d, () => null)).toBe(0);
+  });
+
+  it('the package section and the reviewer line say what the merge changed, or that no conflict was solved', () => {
+    const merged = (files: string[], own = 1, over: object = {}) => ({ from: FROM, to: TIP, round: 1, findings: 'f.md', sync: { base: NEW, own, merges: [{ sha: MERGE, files }] }, ...over });
+    for (const over of [{}, { stale: true, round: null, findings: null }]) {
+      const solved = DR.packageSection(merged(['src/x.ts'], 1, over)).join('\n');
+      expect(solved).toMatch(/none of the base's changes/);
+      expect(solved).toMatch(/merge `ffffffffffff`: .*`src\/x\.ts`/i);
+      expect(solved).not.toMatch(/no conflict was solved/);
+      expect(DR.reviewerLine(merged(['src/x.ts'], 1, over))).toMatch(/none of the base's changes.*solved in the merge \(1 file\)/);
+      const clean = DR.packageSection(merged([], 0, over)).join('\n');
+      expect(clean).toMatch(/merge `ffffffffffff`: no conflict was solved/i);
+      expect(clean).toMatch(/no other new commit: diff\.patch is empty/);
+      expect(DR.reviewerLine(merged([], 0, over))).toMatch(/no conflict was solved.*no other new commit/);
+      expect(DR.packageSection(merged([], 2, over)).join('\n')).not.toMatch(/diff\.patch is empty/);
+    }
+    // No merged base: not a word of it.
+    const plain = { from: FROM, to: TIP, round: 1, findings: null };
+    expect(DR.packageSection(plain).join('\n') + DR.reviewerLine(plain)).not.toMatch(/conflict|the base's changes/);
+  });
+});
+
 // REVIEW-SHA-1 acceptance 3: commits after a done review (merge said "review stale") get a delta of only the new commits.
 describe('deltaScope after a stale review', () => {
   const noFix = { ...o, resumed: [] };
