@@ -26,7 +26,8 @@
 // counted a second time, and what is pushed is not compared with it.
 //
 // A session that cannot be read (CDX-OWNER-NOTE-1, owner decision 27.12): with push.mode owner an ordinary push goes on, with
-// UNCHECKED on stderr. One that can be read and holds no word is refused, and so is a push that overwrites or deletes something.
+// UNCHECKED on stderr, unless the base it sends is red. A session that can be read and holds no word lets nothing through. A push
+// that overwrites or deletes something is refused in both cases, also with the owner's word: that one goes from their own terminal.
 //
 // Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it, a program
 // can write another session's id in CODEX_THREAD_ID, or none (the session then cannot be read), git does not tell a pre-push that
@@ -44,7 +45,8 @@ const ALLOWED = 'ravenseat: push allowed';
 /** The one line for a push that goes on although the Codex chat could not be read. */
 const UNCHECKED = 'ravenseat: this push goes on. The Codex chat could not be read here, so your word for it could not be checked ("A push from Codex" in the clients doc says how that works).';
 const OTHER_SETTINGS = "the settings read are not the project's own (QUEUE_CONFIG or QUEUE_ROOT is set)";
-const NO_REFS = 'the pre-push does not say what is pushed (one from an earlier version never does; the next "ravenseat orchestrator pulse" renews it)';
+const OVERWRITES = 'it overwrites or deletes something on the remote, or git cannot compare the two';
+const NO_REFS ='the pre-push does not say what is pushed (one from an earlier version never does; the next "ravenseat orchestrator pulse" renews it)';
 
 /**
  * Why the push is refused, or null. Pure.
@@ -108,24 +110,28 @@ function ownSettings(cwd) {
 }
 
 /**
+ * The data folder whose checks count: the settings' own when a queue runs there (another queue of the repo may have written the
+ * marker last), else the cursor's.
+ */
+function checksFolder(cursor, cwd, cfg) {
+  const own = path.join(require('./projectRoot.js').resolveRoots({ cwd, env: {} }).main, cfg.dataFolder);
+  return fs.existsSync(path.join(own, path.basename(cursor))) ? own : path.dirname(cursor);
+}
+
+/**
  * SELF-AUTOPUSH-1: why push.mode does not let this push through (see the header); null when it does, '' when the mode is owner
  * or its settings cannot be read, so only the owner's word counts.
  */
 function modeWhy(cursor, { cwd, refs, remote }) {
-  const PR = require('./projectRoot.js');
-  const Q = require('./queueConfig.js');
-  const cfg = Q.config();
+  const cfg = require('./queueConfig.js').config();
   const PB = require('./pushBatch.js');
   if (cfg.configError || PB.wordNeeded(cfg)) return '';
   const why = () => {
-    const { main } = PR.resolveRoots({ cwd, env: {} });
     if (!ownSettings(cwd)) return OTHER_SETTINGS;
     if (!refs) return NO_REFS;
     if (remote !== (cfg.remote || 'origin')) return `it opens a push to ${cfg.remote || 'origin'} alone`;
     const git = require('./queueGit.js').makeGit(cwd);
-    // The settings' own data folder when a queue runs there: another queue of the repo may have written the marker last.
-    const own = path.join(main, cfg.dataFolder);
-    const folder = fs.existsSync(path.join(own, path.basename(cursor))) ? own : path.dirname(cursor);
+    const folder = checksFolder(cursor, cwd, cfg);
     for (const { sha, ref, was } of refs) {
       const head = /^refs\/heads\/(.+)$/.exec(ref);
       const mode = head ? PB.modeLetsPush({ cfg, folder, git, sha, to: head[1], was }) : { ok: false, why: `it opens no push of ${ref}` };
@@ -137,25 +143,43 @@ function modeWhy(cursor, { cwd, refs, remote }) {
   return text === null ? null : `push.mode ${PB.pushSetup(cfg).mode} does not let it through: ${text}.`;
 }
 
-/**
- * CDX-OWNER-NOTE-1: why a push is held although only the unread chat stands in its way; null when it is an ordinary push. Ordinary:
- * each ref is new on the remote, or a branch that moves forward. What git cannot compare is not.
- */
-function unreadWhy({ cfg, cwd, refs, git }) {
+/** Is each ref new on the remote, or a branch that moves forward? What git cannot compare is not. */
+function ordinary(refs, git) {
+  const none = /^0+$/;
+  const forward = ({ sha, ref, was }) => none.test(was) || (ref.startsWith('refs/heads/') && git(['merge-base', '--is-ancestor', was, sha]) !== null);
+  return refs.every((r) => !none.test(r.sha) && forward(r));
+}
+
+/** What is red for the base branch this push sends (push-check's BLOCKED for a red or unread check), or '' (also for no base). */
+function redBase({ cfg, folder, refs, git }) {
+  const sha = refs.find((r) => r.ref === `refs/heads/${cfg.baseBranch || 'main'}`)?.sha;
+  if (!sha) return '';
+  const BH = require('./baseHealth.js');
+  const proof = require('./gateEvidence.js').pushProof({ folder, sha, cfg, git: (args) => git(args)?.trim() ?? null });
+  const at = sha.slice(0, 7);
+  return [
+    BH.ciPushBlockIn(folder)?.text,
+    BH.verdict(BH.readState(path.join(folder, 'base-health.json')), sha) === 'red' && `base is red at ${at}`,
+    proof.verdict === 'red' && `the full gate is red at ${at}`,
+    ...require('./pushBatch.js').pushHolds({ cfg, folder, tip: sha, proof }),
+  ].filter(Boolean).join('; ');
+}
+
+/** CDX-OWNER-NOTE-1: what holds a push whose chat cannot be read; null when an ordinary push lacks the owner's word alone. */
+function unreadWhy({ cfg, cwd, refs, git, cursor }) {
   if (!require('./pushBatch.js').chatWordOn(cfg) || require('./approvalAsk.js').setupOf(cfg).ask) return 'your settings let no word in a chat open a push';
   if (!ownSettings(cwd)) return OTHER_SETTINGS;
   if (!refs) return NO_REFS;
-  const none = /^0+$/;
-  const forward = ({ sha, ref, was }) => none.test(was) || (ref.startsWith('refs/heads/') && git(['merge-base', '--is-ancestor', was, sha]) !== null);
-  return refs.every((r) => !none.test(r.sha) && forward(r)) ? null : 'it overwrites or deletes something on the remote, or git cannot compare the two';
+  if (!ordinary(refs, git)) return OVERWRITES;
+  return redBase({ cfg, folder: checksFolder(cursor, cwd, cfg), refs, git }) || null;
 }
 
 /**
  * SELF-REST-1: do the owner's words in the Codex session this push runs in let it through? `text`: why not, or what to tell the
- * owner about a push that goes on. When the session cannot be read, an ordinary push goes on with UNCHECKED (owner decision
- * 27.12), but only where the word was all it lacked (`onlyWord`).
+ * owner about a push that goes on. A word opens no push that overwrites or deletes something. When the session cannot be read, an
+ * ordinary push goes on with UNCHECKED (owner decision 27.12), unless something else holds it (`onlyWord` false, or unreadWhy).
  */
-function wordSays(folder, { env, home, cwd, refs, onlyWord }) {
+function wordSays(cursor, { env, home, cwd, refs, onlyWord }) {
   const no = (why) => ({ ok: false, text: `${why} Without it, push from your own terminal.` });
   try {
     const cfg = require('./queueConfig.js').config();
@@ -164,11 +188,13 @@ function wordSays(folder, { env, home, cwd, refs, onlyWord }) {
     const session = require('./clients/codex/session.js');
     const transcript = session.ownFile({ env, home });
     if (!transcript || !session.isSession(transcript)) {
-      const why = onlyWord ? unreadWhy({ cfg, cwd, refs, git }) : '';
+      const why = onlyWord ? unreadWhy({ cfg, cwd, refs, git, cursor }) : '';
       return why === null ? { ok: true, text: UNCHECKED } : no(`The Codex session it runs in cannot be read, so nothing shows your word for it${why && `, and ${why}`}.`);
     }
-    const said = require('./pushBatch.js').chatLetsPush({ cfg, transcript, folder, git });
-    return said.ok ? { ok: true, text: '' } : no(`Your newest words in the Codex chat do not let it through: ${said.why}.`);
+    const said = require('./pushBatch.js').chatLetsPush({ cfg, transcript, folder: path.dirname(cursor), git });
+    if (!said.ok) return no(`Your newest words in the Codex chat do not let it through: ${said.why}.`);
+    if (refs && !ordinary(refs, git)) return { ok: false, text: `Your word in the Codex chat does not open this push: ${OVERWRITES}. Push it from your own terminal.` };
+    return { ok: true, text: '' };
   } catch (e) {
     return no(`Your word in the Codex chat could not be checked (${e?.code ?? e?.message ?? 'error'}).`);
   }
@@ -197,7 +223,7 @@ function codexSays(marker, above, { refs = null, remote = '', env = process.env,
   if (mode === null) return { ok: true, text: '' };
   // An unread chat is Codex's only when the push shows that it comes from Codex.
   const onlyWord = mode === '' && (above.clients.includes('codex') || Boolean(env.CODEX_THREAD_ID));
-  const word = wordSays(path.dirname(queue.cursor), { env, home, cwd, refs, onlyWord });
+  const word = wordSays(queue.cursor, { env, home, cwd, refs, onlyWord });
   return word.ok ? word : { ok: false, text: [mode, word.text].filter(Boolean).join(' ') };
 }
 

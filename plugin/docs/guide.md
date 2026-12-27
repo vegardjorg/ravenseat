@@ -580,7 +580,8 @@ What Ravenseat checks for you:
   command. It chains to a shell `pre-push` you already have, and never counts as a change to the git baseline
   (`agentPushBlock.enabled`). It leaves the main checkout alone while Claude Code is the orchestrator; while another
   client is, a push from there goes from your own terminal, and with Codex also on your word in its chat or as `push.mode`
-  allows. `git push --no-verify` skips it, like any hook.
+  allows. When the Codex chat cannot be read and `push.mode` is `owner`, an ordinary push goes through with one line that says so,
+  unless the base is red. `git push --no-verify` skips it, like any hook.
 - File ownership: a path in one task's `shared_patch` that another active task owns in `owned_files` counts as a
   shared file, so the second task waits, and a merge that changes such a path stops with exit 4
   (`ownership.sharedPatchCollides`; turning it off is a weakened guard).

@@ -1,1 +1,1 @@
-Changed: with Codex as the orchestrator, git's own check lets an ordinary push through with one line of information when the Codex chat cannot be read, and the Codex setup and docs say how your yes is recognised.
+Changed: with Codex as the orchestrator, git's own check lets an ordinary push through with one line of information when the Codex chat cannot be read and the base is not red, never one that overwrites or deletes something, and the Codex setup and docs say how your yes is recognised.

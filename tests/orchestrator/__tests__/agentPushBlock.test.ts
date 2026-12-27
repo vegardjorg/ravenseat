@@ -554,7 +554,26 @@ describe('a push from the main folder while another client is the recorded orche
     expect(p.push(p.repo, 'new-branch', { ...noFile(), ...PLACES }).all).toMatch(UNCHECKED);
   });
 
-  it('CDX-OWNER-NOTE-1: a push that overwrites or deletes something is refused, whether the Codex session can be read or not', () => {
+  it('CDX-OWNER-NOTE-1: a red base stops the push also when the Codex session cannot be read, and only while it is red', () => {
+    const p = automatic({ mode: 'owner' });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const health = path.join(p.folder, 'base-health.json');
+    const cases = [[RED(p.tip()), 'base is red at'], [RED(before), 'the newest base check was red'], ['{', 'could not be read, so a red check may be hidden']];
+    for (const [state, reason] of cases) {
+      fs.writeFileSync(health, state);
+      const r = p.silent();
+      expect(r.code, reason).not.toBe(0);
+      expect(r.all).toContain(reason);
+    }
+    expect(p.onRemote()).toBe(before);
+    fs.writeFileSync(health, RED(p.tip()).replace('"red"', '"green"'));
+    const green = p.silent();
+    expect(green.code, green.all).toBe(0);
+    expect(green.all).toMatch(UNCHECKED);
+  });
+
+  it('CDX-OWNER-NOTE-1: a push that overwrites or deletes something is refused, with no word, with a fresh "push", and when the Codex session cannot be read', () => {
     const p = automatic({ mode: 'owner' });
     p.g(['tag', 'v1']);
     p.g(['push', '-q', '--no-verify', 'origin', 'v1']);
@@ -564,7 +583,7 @@ describe('a push from the main folder while another client is the recorded orche
     p.g(['commit', '-q', '--allow-empty', '-m', 'another history']);
     const refs = () => p.g(['for-each-ref'], p.remote);
     const before = refs();
-    for (const [rows, reason] of [[null, 'overwrites or deletes'], [[asks('The build is green.')], 'Your newest words in the Codex chat do not let it through']] as const)
+    for (const [rows, reason] of [[null, 'overwrites or deletes'], [says('push'), 'overwrites or deletes'], [[asks('The build is green.')], 'Your newest words in the Codex chat do not let it through']] as const)
       for (const args of [[FORCE, 'origin', 'fresh:develop'], ['origin', '+fresh:develop'], [FORCE, 'origin', 'v1'], ['origin', '--delete', 'develop'], ['origin', 'develop:refs/heads/more', '+fresh:develop']]) {
         const r = spawnSync('git', ['-C', p.repo, 'push', ...args], { encoding: 'utf8', env: { ...p.env, ...codexChat(p, rows as Row[] | null), ...PLACES } });
         expect(r.status, args.join(' ')).not.toBe(0);

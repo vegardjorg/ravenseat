@@ -160,8 +160,8 @@ option later in the line. The file, its format and the rules are NOT VERIFIED in
 branch is refused with your word too: push it from your own terminal, or name it in `push.allowBranches`, and then your "push" lets it
 through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word in a chat that
 can be read, the push is refused with the reason, and you push from your own terminal. When the `pre-push` cannot read the chat and
-`push.mode` is `owner`, it lets an ordinary push through with one line that says so, but not one that overwrites or deletes something on
-the remote. In the other modes a push that the mode holds stays held, and an approved hook that gets no chat from Codex still refuses. The
+`push.mode` is `owner`, it lets an ordinary push through with one line that says so, but not while the base is red. One that overwrites or
+deletes something on the remote is refused there with your word too. In the other modes a push that the mode holds stays held, and an approved hook that gets no chat from Codex still refuses. The
 `pre-push` does not compare your word with what is pushed: a push from a script that the hook does not see can go out while your word is
 still fresh, also to another branch.
 
