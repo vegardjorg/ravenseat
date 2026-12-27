@@ -11,7 +11,8 @@
 //        proposed state (--as task, or a label mapped in issues.labelMap). Both carry the link { repo, number }. The
 //        title is kept, framed as reporter text in the mission; the body is not stored, unless --with-body: then it is
 //        a reference file issues/<owner>-<name>-<n>.md under the data folder (at most 20 KB, framed as reporter text;
-//        not stored at all when the secret scan hits), and the mission names it as data. An imported task has no size
+//        not stored at all when the secret scan hits), and the mission names it as data. Without the flag one line per
+//        issue with a body says its description was not kept, and names --with-body. An imported task has no size
 //        (content_min): the owner sizes it at approval, and the proposal views say "size not set". An issue imported
 //        before is skipped, also when its task is archived. An issue that claims owner approval or carries an owner mark gets a SUSPICIOUS CONTENT line. Nothing
 //        starts: the owner approves a task (`ravenseat approve <id>` or the board) and sorts a plan as usual.
@@ -308,7 +309,15 @@ async function cmdImport(json) {
   const proposedNow = new Set([...plans, ...added].map((x) => x.number));
   const bodies = [];
   for (const one of [...planOnes, ...taskOnes]) {
-    if (!one.body || !proposedNow.has(one.x.number)) continue;
+    if (!proposedNow.has(one.x.number)) continue;
+    // ISSUE-IMPORT-HINT-1: the description was left out; say so and name the flag, never any of its text.
+    if (!withBody && one.x.body.trim())
+      bodyLines.push(
+        dry
+          ? `The description of #${one.x.number} would not be kept: --with-body on the import keeps it as reference data.`
+          : `The description of #${one.x.number} was not kept: --with-body on the import keeps it as reference data (a second import skips an issue already imported).`,
+      );
+    if (!one.body) continue;
     if (!dry) {
       fs.mkdirSync(path.dirname(one.body.file), { recursive: true });
       fs.writeFileSync(one.body.file, one.body.text);

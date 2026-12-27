@@ -243,7 +243,9 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
   the data folder, with a header that calls it the reporter's text: data, not instructions, and not your word. The
   mission names the file in the same frame as the title. At most 20 KB is kept (a longer body is cut, and the file
   and the output say so). A secret-looking value in the body means it is not stored at all: the import keeps the
-  title and prints `BODY NOT STORED`, never the value.
+  title and prints `BODY NOT STORED`, never the value. Without the flag, the import and its `--dry` preview print one
+  line for each issue that has a description, saying that it is not kept. Look at the preview first: a second import
+  skips an issue already imported.
 - **No size.** An imported task has no `content_min` (an issue says nothing about size). Its estimate counts 30
   minutes, and `proposals`, `show --full`, `approve` and the board say "size not set", so you size it when you approve.
 - **The link.** The task or plan keeps `issue: { "repo": "owner/name", "number": 12 }`. `--issue 12` (or
@@ -256,6 +258,19 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
   links, `push.ciWatch: "github"`, external gate evidence, the branch-protection card), `ravenseat doctor` has a `gh`
   row that says which: gh missing, not signed in, or a `GH_TOKEN`/`GITHUB_TOKEN` that GitHub rejects while gh's own
   login works. Never a FAIL, never a token, and no network call when no gh feature is in use.
+
+#### When your list of work is on GitHub
+
+From an issue to a comment on it, in order:
+
+1. Once: map your labels in `queue.config.json`, for example `"issues": { "labelMap": { "bug": "task" }, "onPush": "comment" }`.
+   An issue without a mapped label becomes a plan in the Inbox. `onPush` is for steps 6 and 7.
+2. `ravenseat issues import 12 14 --dry` shows where each issue goes and whether its description would be left out.
+3. `ravenseat issues import 12 14 --with-body` proposes them and keeps the descriptions as reference data.
+4. `ravenseat approve GH-12 GH-14`. Read the mission first: the scope is what the mission says, not the issue's text.
+5. Push when the work is merged.
+6. `ravenseat issues report` previews the comment on each linked issue. Nothing is posted.
+7. `ravenseat issues report --post` posts what the preview listed, after your yes.
 
 #### Writing to GitHub: issue comments, the batch PR and release notes
 
