@@ -410,9 +410,9 @@ console.log('ANSWER ' + JSON.stringify(${JSON.stringify(asks)}.map((x) => advRev
     expect(p.run('xreview', 'status').out).toMatch(/Other starts: push, plan\.[\s\S]*Running: AR-1 .*plan PL-1[\s\S]*Waiting: commits to push\./);
   }, 60_000);
 
-  /** The settings of a project with these starts on. */
+  /** The settings of a project with these starts on. The gate is git: an npm install of codex is in node's own folder, which is then not on the PATH. */
   const withStarts = (p: ReturnType<typeof setup>, starts: string[], agents = ['claude']) =>
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes/'], gates: { quick: ['node -v'] }, adversarialReview: { starts, agents } }));
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', privatePaths: ['notes/'], gates: { quick: ['git --version'] }, adversarialReview: { starts, agents } }));
 
   it('ADV-TRIGGERS-2: push-check with the switch off prints no word of it, starts one with it on, and says why one is not possible', () => {
     const p = withCommits();
