@@ -8,8 +8,8 @@
 // with the user's own Codex hook file and writes only with --apply. The plan registers SessionStart (compact re-injection runs there) and not PostCompact, so the
 // context is not injected twice. requiredChecks lists what must be tried on a real Codex before the plan is trusted.
 //
-// NOT VERIFIED (build plan A4, B6): the config shape (`hooks.<Event>[].hooks[] { type, command, timeout,
-// additionalContextLimit }`) and the event names come from the prototype's reading of the Codex hook docs (7 Dec 2026).
+// The config shape (`hooks.<Event>[].hooks[] { type, command, timeout, additionalContextLimit }`) and the event names come
+// from the Codex hook docs (7 Dec 2026). What a real Codex has run since, and what not: ./setupApply.js UNVERIFIED.
 // CX-INT-1b: a Windows path with $ or backtick is refused (PowerShell), and so is a bridge or policy path inside one
 // of the listed worktrees (./bridge.cjs judges its policy by real path, but cannot tell that it runs from a worktree).
 // CX-SEC-1: a Windows UNC or device path and a path with a trailing backslash are refused too.

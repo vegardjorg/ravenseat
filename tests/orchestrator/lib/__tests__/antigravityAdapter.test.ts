@@ -730,12 +730,12 @@ describe('antigravity setup plan (data only)', () => {
     expect(() => buildHookPlan({ node: 'C:\\rs\\n', bridge: 'C:\\rs\\b', policy: 'C:\\rs\\p', platform: 'linux' })).toThrow(/Absolute/);
   });
 
-  it('plugin plan with the version the caller gives, 13 skills and 14 agents', () => {
+  it('plugin plan with the version the caller gives, 14 skills and 14 agents', () => {
     const hookPlan = buildHookPlan({ node: abs('node'), bridge: abs('bridge.cjs'), policy: abs('policy.cjs') });
     const plan = buildPluginPlan({ hookPlan, version: '1.2.3', cliPath: abs('ravenseat.mjs') });
     expect(plan.installed).toBe(false);
     expect(plan.files['plugin.json']).toMatchObject({ name: 'ravenseat', version: '1.2.3' });
-    expect(plan.files.skills).toHaveLength(13);
+    expect(plan.files.skills).toHaveLength(14);
     expect(plan.files.agents).toHaveLength(14);
     expect(() => buildPluginPlan({ hookPlan, cliPath: abs('ravenseat.mjs') })).toThrow(/version/);
     expect(() => buildPluginPlan({ hookPlan, version: '1.2.3', cliPath: 'ravenseat.mjs' })).toThrow(/cliPath/);

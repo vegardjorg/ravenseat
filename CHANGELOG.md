@@ -75,6 +75,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When you have chosen no agent for the adversarial review, the client that leads the queue does it, so with only Codex it no longer asks for Claude Code; an agent that cannot run is refused with the reason and the name of one that can and the company that gets the code
 - A short yes to a merge question is enough when the printed `--reading` is written with bash single quotes, so you are not asked twice.
 - After a fix round, a reviewer whose own answer lacks a count no longer counts as done because of a report file from another client, so the next review covers the whole change.
+- `ravenseat setup --client codex --apply` says what it wrote instead of printing a plan, and what was tried in a real Codex; `--client antigravity` also works in a project where `scripts/install.mjs` put the files.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

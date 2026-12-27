@@ -24,8 +24,8 @@
 // between the read and the write, an undo whose file changed since the apply or whose backup does not match its record. The written file is the same JSON with two-space indent: the
 // user's entries keep their values, not their spacing (the backup keeps the exact bytes).
 //
-// NOT VERIFIED (facts.js HOOKS.verified false): the folder, the files, their shape and how Codex reads the rules. A JSON key written twice in the
-// user's file reads as its last value (JSON.parse), so the earlier one would be dropped from the merged file; the
+// What was tried in a real Codex and what was not: UNVERIFIED below (facts.js HOOKS.verified stays false until this setup's
+// own files are). A JSON key written twice in the user's file reads as its last value (JSON.parse), so the earlier one would be dropped from the merged file; the
 // backup keeps it.
 // Tested in tests/orchestrator/lib/__tests__/codexSetupApply.test.ts (temp folders, no real Codex).
 // =============================================================
@@ -83,7 +83,9 @@ const OWNER_NOTE =
   'If a yes of yours is not recognised, answer on the board, or push from your own terminal.';
 
 const UNVERIFIED =
-  'NOT VERIFIED: the Codex hook file, its format and the event names come from a reading of the Codex docs, not from a real Codex run; check that Codex runs the hooks after an apply. Codex may also need hooks switched on in its own config; Ravenseat does not change that.';
+  "Tried in a real Codex (0.179.0 on Windows, 2026-12-27): the hooks ran when they were given on Codex's command line, and one Ravenseat hook line in a hooks.json stopped a command. " +
+  'Not tried: the whole hooks.json and the rule file this setup writes, your approval with /hooks, and macOS and Linux. So check that Codex runs the hooks after an apply. ' +
+  'Codex may also need hooks switched on in its own config; Ravenseat does not change that.';
 
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const stamp = (now) => new Date(now ?? Date.now()).toISOString().replace(/[:.]/g, '-');
@@ -574,6 +576,22 @@ const USAGE = 'Use: ravenseat setup --client codex [--apply], or ravenseat setup
 /** Is this `setup --client` call the Codex one? The adapter answers, so setup.mjs never compares the client name. */
 const handles = (args) => Array.isArray(args) && args.includes('--client') && args[args.indexOf('--client') + 1] === 'codex';
 
+/** What applyHooks would change in the Codex folder, or did (its answer's applied), as lines for the user. */
+function changeLines(r) {
+  const [dry, add, remove, write, first] = r.applied ? ['', 'added', 'removed', 'wrote', ''] : ['[DRY] ', 'would add', 'would remove', 'would write', ' first'];
+  const how = (existed, what) => (existed ? ` (your own ${what}; the old file is backed up${first})` : ' (a new file)');
+  const lines = [];
+  if (r.added.length) lines.push(`${dry}${r.file}: ${add} ${r.added.length} hook entries${how(r.existed, 'entries stay')}:`);
+  for (const a of r.added) lines.push(`  ${a.event}: ${a.command}`);
+  if (r.removed.length) lines.push(`${dry}${r.file}: ${remove} ${r.removed.length} hook entries of an earlier Ravenseat:`);
+  for (const command of new Set(r.removed.map((x) => x.command))) lines.push(`  ${command}`);
+  for (const c of r.changes) {
+    if (c.name === 'rules') lines.push(`${dry}${c.file}: ${write} the command rules:`, ...RULES.lines.filter((l) => !l.startsWith('#')).map((l) => `  ${l}`));
+    else if (c.name !== 'hooks') lines.push(`${dry}${c.file}: ${write} the queue instructions in a block of their own${how(c.existed, 'text stays')}. Codex reads them in every project.`);
+  }
+  return lines;
+}
+
 /**
  * `ravenseat setup --client codex`: lists the hook entries an apply would add to the Codex hook file (nothing written);
  * --apply writes them (backup first), --undo <id> puts the old file back (with --apply). Returns the exit code (0 ok,
@@ -635,16 +653,10 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
         return 0;
       }
     }
-    if (own) out(`[DRY] would write the project files: ${own.names().join(', ')}`);
-    if (r.added.length) out(`[DRY] ${r.file}: would add ${r.added.length} hook entries${r.existed ? ' (your own entries stay; the old file is backed up first)' : ' (a new file)'}:`);
-    for (const a of r.added) out(`  ${a.event}: ${a.command}`);
-    if (r.removed.length) out(`[DRY] ${r.file}: would remove ${r.removed.length} hook entries of an earlier Ravenseat:`);
-    for (const command of new Set(r.removed.map((x) => x.command))) out(`  ${command}`);
-    for (const c of r.changes) {
-      if (c.name === 'rules') out(`[DRY] ${c.file}: would write the command rules:\n${RULES.lines.filter((l) => !l.startsWith('#')).map((l) => `  ${l}`).join('\n')}`);
-      else if (c.name !== 'hooks') out(`[DRY] ${c.file}: would write the queue instructions in a block of their own${c.existed ? ' (your own text stays; the old file is backed up first)' : ' (a new file)'}. Codex reads them in every project.`);
-    }
+    const names = own?.names().join(', ');
     if (!apply) {
+      if (own) out(`[DRY] would write the project files: ${names}`);
+      for (const l of changeLines(r)) out(l);
       out('Nothing written. Add --apply to write them.');
       out(APPROVE);
       out(OWNER_NOTE);
@@ -665,6 +677,9 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
       if (project) takeBack(projectRoot, project, e.backupLeft ? data : null);
       throw e;
     }
+    // Said only now: an apply that failed above has written nothing.
+    if (own) out(`Wrote the project files: ${names}`);
+    for (const l of changeLines(w)) out(l);
     const wrote = [...w.changes.map((c) => c.file), ...(project ? [`${project.files.length} queue files in ${projectRoot}`] : [])];
     out(`Wrote ${wrote.join(', ')}${w.changes.some((c) => c.existed) ? ` (backup ${w.backup})` : ''}. Undo: ravenseat setup --client codex --undo ${w.id} --apply`);
     out(APPROVE);
