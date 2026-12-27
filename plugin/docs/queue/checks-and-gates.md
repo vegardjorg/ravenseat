@@ -262,7 +262,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   - `push`: `push-check` starts one on the commits to push, after its report. It waits for the answer for at most 30
     minutes and then goes on with one line. When the review ends sooner it goes on at once and names the list. It does not
     wait when the session must start the Claude agent first (the start line comes in the next pulse), and it says so. Not
-    with `--json`, and not in push mode `per-merge`, where no `push-check` runs.
+    with `--json`, and not in push mode `per-merge`, where no `push-check` runs. The verdict printed above the wait is
+    final. With this start on, run `push-check` in the background: a foreground call can end before the 30 minutes.
   - `plan`: `plan new` and `plan edit`, when the title, the summary, the sources or the document of the plan changed. A
     change in the document alone is seen at the next `plan edit` of a plan that has had a review. Only a registered `.md`
     or `.txt` source inside the project is sent.
