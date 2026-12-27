@@ -721,6 +721,78 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     for (const text of (await unreadPush(main, { git })).texts) expect(text).toMatch(/2 of 3 merged tasks/);
   });
 
+  // PUSH-WORD-NO-GATES-1: config() has no gates, and here the question about that is the real one, for a push of 3 commits.
+  describe('PUSH-WORD-NO-GATES-1: in a project with no gates', () => {
+    const LINE = 'ravenseat: this push goes on. This project has no gates, so no gate has checked this code.';
+    const NO_GATES = /3 commit\(s\) with no gates/;
+    const said = () => chat(says('push'));
+    const silent = () => chat([asks('The build is green.')]);
+    const three = (args: string[]) => (args[0] === 'rev-list' ? '3' : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? 'a1'.repeat(20) : null);
+    const ask = async (line: string, file: string | null, more: Row = {}, git: (args: string[]) => string | null = three) => {
+      const { controlsQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+      const real = (cwd: string, k: object, sent: null) => controlsQuestion(cwd, k, sent, (_cwd: string, args: string[]) => git(args));
+      return unreadPush(line, { file, git, more: { controlsQuestion: real, ...more } });
+    };
+
+    it('AC1: after the owner\'s "push", or their yes to the question that names it, an ordinary push goes on both events, with one line', async () => {
+      for (const rows of [says('push'), [asks('Should I push main at a1a1a1a?'), ...says('yes')]]) expect(await ask(main, chat(rows)), JSON.stringify(rows.at(-1))).toEqual({ texts: [null, null], note: LINE });
+    });
+
+    it('with gates there is no such line', async () => {
+      settings.gates = { quick: ['npm test'] };
+      expect(await ask(main, said())).toEqual({ texts: [null, null], note: '' });
+    });
+
+    it('AC2: without the word it is refused with the same question, and so is one whose chat cannot be read', async () => {
+      const { texts, note } = await ask(main, silent());
+      expect(texts[0]).toMatch(NO_GATES);
+      for (const text of texts) expect(text).toMatch(/owner's own "push" in this chat/);
+      expect(note).toBe('');
+      const unread = await ask(main, null);
+      expect(unread.texts[0]).toMatch(NO_GATES);
+      expect(unread.note).toBe('');
+    });
+
+    it('AC3: a forced push, a delete, a secret, a private file and a red run are refused with the word too, and the line is not said', async () => {
+      const held: [string, Row, RegExp][] = [
+        [`${push} ${FORCE} origin main`, {}, /push/i],
+        [`${push} origin +main`, {}, /push/i],
+        [`${push} origin --delete main`, {}, /push/i],
+        [main, { secretQuestion: () => 'made: a secret in this push' }, /a secret in this push/],
+        [main, { trackingDeny: () => 'made: a private file' }, /a private file/],
+        [main, { pushVerdict: () => 'made: base is red at a1a1a1a' }, /base is red at a1a1a1a/],
+      ];
+      for (const [line, more, why] of held) {
+        const { texts, note } = await ask(line, said(), more);
+        expect(texts[0], line).toMatch(why);
+        expect(texts[0], line).not.toMatch(NO_GATES);
+        expect(note, line).toBe('');
+      }
+    });
+
+    it('with push.mode threshold the word opens it as well, and a push without one is held as before', async () => {
+      settings.push = { mode: 'threshold', minTasks: 2 };
+      const waiting = waitingGit({ tip: 'a1'.repeat(20), ids: ['A-1', 'A-2'] });
+      const git = (args: string[]) => (args[0] === 'rev-list' && args.at(-1)?.startsWith('refs/remotes/') ? '3' : waiting(args));
+      expect(await ask(main, said(), {}, git)).toEqual({ texts: [null, null], note: LINE });
+      const { texts, note } = await ask(main, silent(), {}, git);
+      expect(texts[0]).toMatch(NO_GATES);
+      expect(note).toBe('');
+    });
+
+    it('AC4: the same call in Claude Code, which can ask, gets the question also with the word', async () => {
+      const { decideShell, controlsQuestion, ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+      const none = () => null;
+      const git = (_cwd: string, args: string[]) => three(args);
+      const questions = { pushVerdict: none, secretQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, controlsQuestion: (cwd: string, k: object, sent: null) => controlsQuestion(cwd, k, sent, git), ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git) };
+      const payload = { cwd: root, permissionMode: 'default', transcript: said(), agent: { id: null, type: null }, tool: { name: 'Bash', input: { command: main } } };
+      const answer = decideShell(payload, { k: config(), git, questions, readEnvironment: none, dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') });
+      expect(answer).toMatchObject({ decision: 'ask', rule: 'push-questions' });
+      expect(answer.reason).toMatch(NO_GATES);
+      expect(answer.reason).not.toContain(LINE);
+    });
+  });
+
   it('it never opens a push that is not plain, a write of queue.json, a closed path or the setup of the hooks', async () => {
     for (const [said, command] of [['push it', push], ['write queue.json', 'echo x > data/queue.json'], ['read ops/a.txt', 'cat ops/a.txt'], ['run the setup', 'ravenseat setup --client codex --apply']])
       for (const text of await answers(command, chat([asks(`May I run ${command}?`), ...says(`yes, ${said}`)]))) expect(text, command).toMatch(/guard/i);

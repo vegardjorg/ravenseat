@@ -142,6 +142,8 @@ const PUSH_DENY = Object.freeze({
 });
 /** The way on for a held push where the chat opens one (ownerChat true). */
 const PUSH_CHAT = 'The owner\'s own "push" in this chat, or their yes to your one question that names this push, lets one plain "git push <remote> <name>" alone on its line through, for the base branch, a tag whose commit is on it, or a batch/ branch of the CI proof. Every other push, and one without their word, the owner makes from their own terminal.';
+/** The line for a push that goes on by the owner's word in a project with no gates (lib/controls.js), where Claude Code asks. */
+const NO_GATES = 'ravenseat: this push goes on. This project has no gates, so no gate has checked this code.';
 /** The same for a branch that is none of those: Claude Code asks in a dialog there (push.otherBranches), and here no dialog reaches a person. */
 const PUSH_BRANCH = 'No word in this chat opens it: the owner pushes this branch from their own terminal, or names it in push.allowBranches in queue.config.json, and then their "push" lets it through.';
 const PUSH_CHAT_DENY = Object.freeze({ ...PUSH_DENY, reason: `push-guard: this line pushes, or runs a git command the guard cannot read (an alias?), and it is not one plain push that can be checked against the owner's word. ${PUSH_CHAT}` });
@@ -565,7 +567,7 @@ function mainControlAsk(p, reads) {
  *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
  *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
  *   readings, startedIn: see HERE; ownerChat ('steps', true or false): what the owner's yes in the session's chat opens (see the header);
- *   onNote: gets the one line about a push that goes on although that chat could not be read (ownerPush)
+ *   onNote: gets the one line about a push that goes on although that chat could not be read, or the project has no gates (ownerPush)
  */
 function createHost({
   reads = projectReads,
@@ -638,13 +640,15 @@ function createHost({
       return { k, questions: { ...shellContext.questions, ownerPushQuestion: () => null, pushVerdict: verdict } };
     };
     let answer = PASS;
+    let noGates = false; // the owner's word covers the push, so missing gates are said and hold nothing (hook-push-guard.mjs decideShell)
     if (free || input.useYes) {
       const p = { ...payloadOf(input, { agentType: null }, { name: 'Bash', input: { command: line } }, cwd), transcript: input.transcript };
-      const r = decideShell(p, { ...shellContext, k: cfg, logSecretRead, ...(free ? withoutWord() : {}) });
+      const r = decideShell(p, { ...shellContext, k: cfg, logSecretRead, noGates: () => (noGates = true), ...(free ? withoutWord() : {}) });
       // A lone tag whose commit is on the remote base: that question is about the word and nothing else.
       const onlyWord = free && r.decision === 'ask' && r.rule === 'push-tag';
       if (!onlyWord && answerOf(r, 'push').kind !== 'pass') answer = held([r.reason, r.push?.way].filter(Boolean).join(' '), r.rule);
       else if (free) onNote(HP.uncheckedLine(note));
+      else if (noGates) onNote(NO_GATES);
     }
     if (!free && answer === PASS && (unread || !input.useYes)) {
       const yes = PB.saidPush({ cfg, transcript: input.transcript, folder: reads.dataFolder(), command: line, git, layer: 'approval' });
