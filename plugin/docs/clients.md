@@ -221,34 +221,11 @@ registers a hook or writes a file.
   - an owner value (`--by owner`, `--set-by owner`) or an override (`--allow-guard`, `--i-understand`) without your yes to that
     step in the chat (see "How your yes is recognised in Antigravity" below), and a `ravenseat` call of a builder, reviewer or subagent with a word only known when it runs (a variable, a substitution). The session you lead the queue from is not refused that, also not `--by $W`, so there the hook is no proof that you answered. A text with a `$` goes in single quotes;
   - a write or a redirect into the queue's own files (`queue.json`, `gate-evidence.json`, the owner log and the like) or a
-    control file, and the reads named under "Private files" below;
-  - any other command that names one of the queue's own files. Read them with `cat`, `type`, `head`, `tail`, `less`, `wc`,
-    `ls`, `dir`, `stat`, `grep`, `rg`, `findstr`, `jq`, `Get-Content`, `Select-String`, `Get-Item`, `Test-Path`, or `git diff`,
-    `log`, `show` and `status`, as one plain command: the reader is the first word, and its output goes only to `head`, `tail`,
-    `wc`, `grep`, `sort`, `uniq`, `jq`, `Select-Object`, `Select-String`, `Measure-Object`, `ConvertFrom-Json`, `Format-List`,
-    `Format-Table` or a file of your own. `python`, `node`, `sed` and the rest are denied there, also when they only read.
-    So is a reader written with a path or `.exe` (`/usr/bin/grep`, `rg.exe`), `Git` with a capital, and git with a
-    global option other than `-C`, `-P` and `--no-pager`: write the plain name.
-    So is a read inside a substitution (`N=$(jq length data/queue.json)`), parentheses, a block or a loop, and any such line with
-    a variable, an assignment, an alias or a comment on it, or with a quote that bash and PowerShell end in different places.
-    A name that is only text is no use of the file: the `-m` message of `git commit`, `tag`, `merge` or `stash`, the text of a
-    `ravenseat` call, the `-t` of a `vitest` or `jest` run, and the pattern of a search by its plain name (`rg "queue.json" src`).
-    - The run may stand behind `timeout`, a variable, `node`, or `npx`, `npm`, `pnpm`, `yarn` or `bun` with a folder or workspace
-      flag (`pnpm --filter web`, `npm --prefix web`, `yarn workspace web`), a common flag without a value (`npx -y`, `pnpm -r`), one
-      `exec`, `run`, `dlx` or `x`, and `cross-env`. In any other form (`npx dotenv vitest`, `yarn workspaces foreach`, `node --import`,
-      `npx --cache x vitest`: write it as `--cache=x`; so may `--loglevel`, `--reporter`, `--color` and the folder, workspace
-      and package flags, but no other flag with a `=`, such as `--script-shell=x`) a `-t` that names one is refused. So it is after `-p x`, and
-      `--package x` for `pnpm`, `yarn` and `bun`, when `x` is not `vitest` or `jest`; `npx -p x` is fine. The word `vitest` or
-      `ravenseat` later in another program's line changes nothing.
-    - The search may have plain flags, such as `-l`, `-n`, `-i`, `-r` for grep (`-rn` too), `/i` for findstr and `-SimpleMatch` for
-      Select-String, and these with a value: `-m`, `-A`, `-B` and `-C` with a number (`grep`, `rg`, `git grep`), `-g`, `--glob`, `-t` and
-      `--type` (`rg`), `--include` and `--exclude` (`grep`). The value is no pattern, so one that names a queue file counts. With any
-      other flag, before or after the pattern (`-e`, `--file=x`, `-nA1`, `/c:x`), every word counts, so it passes only as a plain
-      read (`grep -e "queue.json" a.md | sort`, not into `xargs`).
+    control file, and the reads named under "Private files" below.
 
-    What `ravenseat bisect --cmd` runs is no text. A text with an escaped quote in it passes only in a plain
-    `git commit` or `ravenseat` call, with no `git -c`, variable or other program in front. Put such a text in single quotes:
-    a backtick or a `$` in double quotes is refused there.
+  Reading one of the queue's own files is fine, by any program (`cat`, `jq`, `python`, `node`), also in a pipe, a loop or a
+  substitution, and so is naming one in a text or a search. A command that copies, moves or removes files counts as a write
+  whichever side names the queue file: for a copy, write `cat data/queue.json > copy.json`.
 
   A line run through `ravenseat heavy` is judged by the command it runs. A subagent gets these denies too, on top of a queue
   agent's rules.
@@ -257,14 +234,9 @@ registers a hook or writes a file.
   program or target file is a variable (`$f.Name` as a command, `> $file`): do that step from your own terminal or on the
   board. `guards.unreadCommand` is followed as you set it. A "push" in the Antigravity chat opens no push: push
   from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
-  from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
-  line (a glob of only stars such as `*.json`, a glob outside a search, a script file, a list of names saved in a file). Some lines that name one can pass too: a commit message or
-  `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash; a text in single quotes run
-  by `cmd`, which does not read them as quotes; a message or text whose command prints it into a pipe
-  (`git commit -m "..." | xargs ...`); a search with a pattern flag, or another word before the file, that is only known when
-  the line runs (a variable, a substitution, a brace list, an unquoted `*`), or with a long dash, which PowerShell reads as a plain
-  one, so that the file is taken for the pattern; and a program or an npm script of your own that is called
-  `vitest` or `jest`.
+  from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file that the line does not
+  show: its name is not there (a glob such as `*.json`, a script file, a list of names saved in a file), or a program of your
+  own does the writing (`python fix.py data/queue.json`).
 - **How your yes is recognised in Antigravity:** Ravenseat takes your yes from what you type in the Antigravity chat, in the
   desktop app or the terminal, read from Antigravity's own file of the conversation the command runs in. It opens the step it
   answers, never a push. Builders, reviewers and subagents never count as you, and a yes in another conversation opens nothing

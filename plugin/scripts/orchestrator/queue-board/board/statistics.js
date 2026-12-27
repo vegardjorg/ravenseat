@@ -1701,13 +1701,14 @@ function thinkingCard(roles, o = {}) {
       },
     });
     extra.push(go, cancel);
-    confirmBox.replaceChildren?.(
+    const parts = [
       el('p', { class: 'graph-remark', text: `This sets ${thinkingWhat(plan.change)}.` }),
       plan.good.length
         ? el('p', { class: 'graph-remark', text: `Left out, the value is already good: ${plan.good.map((r) => `${r.name} (${counts(r.pct)} %)`).join(', ')}.` })
         : null,
       el('div', { class: 'thinking-confirm-buttons' }, go, cancel),
-    );
+    ];
+    confirmBox.replaceChildren?.(...parts.filter(Boolean)); // replaceChildren turns null into the text "null"
     go.focus?.();
     return { go, cancel };
   };
