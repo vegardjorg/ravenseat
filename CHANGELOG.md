@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - In a Codex chat the owner's own yes now opens a held step, as in Claude Code, and Codex and Antigravity sessions run ordinary commands that were refused only there; a push, protected files, private paths and queue.json are guarded as before, and Antigravity still takes the owner's answers on the board.
 - With Codex as the orchestrator, your "push" or your yes in the Codex chat now lets one plain push of the base branch, a tag on it or a `batch/` proof branch through; without it, and for any other branch, the push is refused with the reason and goes from your own terminal. Already set up? Run `ravenseat setup --client codex --apply` again: the old rule file forbids every push.
 - A `clients.codex.autoLaunch` you already saved as on now starts Codex tasks of every class with full access to your machine, not only read-only class U tasks; turn it off if you do not want that.
+- A gap that both a track and its reviewer report gives you one question at a time: the track's own question comes first, without a second ANSWER card, and the question about the finding is registered at once and shown when you have answered the first.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.

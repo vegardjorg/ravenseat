@@ -922,6 +922,15 @@ function inbox(
         }
       : null;
   };
+  // ASK-ONCE-1 (FR-235): a track that registered every question it asked needs no second card: each open one is a card in
+  // `question` already. Free text left over, or an open question without a card (hidden, or gone), keeps the track's own.
+  const ownCards = new Set(question.filter((x) => x.text).map((x) => x.sp));
+  const askedOnce = (k) => {
+    const s = stopInfo(k);
+    if (s?.code !== 'track-question' || Number(s.unfilled) > 0) return false;
+    const open = (s.registered ?? []).filter((sp) => !resolved.has(sp));
+    return open.length > 0 && open.every((sp) => ownCards.has(sp));
+  };
   // Marked running with no agent (queueLogic.startedWithoutAgent, found by the caller, since it takes git).
   const noAgent = new Map(withoutAgent.map((x) => [x.id, x]));
   // Silent for so long that the owner should know (shorter stops stay with the orchestrator: ravenseat show, pulse).
@@ -948,6 +957,8 @@ function inbox(
       (k) =>
         onApproval.has(k.id) || onTrouble.has(k.id) || noAgent.has(k.id) || longSilent.has(k.id) || longSpinning.has(k.id) || longInReview(k) || (k.status === 'picked' && k.old) || stopInfo(k),
     )
+    // A permission prompt or refused tools is another matter, with its own card (queueDecisions.js stuckItem).
+    .filter((k) => onApproval.has(k.id) || onTrouble.has(k.id) || !askedOnce(k))
     .map((k) => ({
       id: k.id,
       title: k.title,

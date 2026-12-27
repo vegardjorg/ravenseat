@@ -225,9 +225,22 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     const p3 = fs.readFileSync(path.join(scratch, `prompt-A-r${round}.md`), 'utf8');
     expect(p3).toContain('Use the cache, not a retry.');
     expect(p3).toContain('fail line 59');
-    // The architecture finding is still open, so the next fix round needs a new answer (A.fixcap3).
-    expect(run('resume', 'A', '--reason', 'fix').code).toBe(8);
+    // The architecture finding is still open, so the next fix round needs a new answer (A.fixcap3). ASK-ONCE-1: while the
+    // track's own question is open it is registered but not shown, and the answer to that one shows it.
+    const asks = queue();
+    asks.question = { ...asks.question, 'Q-OWN': { type: 'question', text: 'Keep the boundary?', track: 'A', added_at: new Date().toISOString() } };
+    writeQueue(asks);
+    const held = run('resume', 'A', '--reason', 'fix');
+    expect(held.code).toBe(8);
+    expect(held.out).toContain("Do not ask A.fixcap3 yet: the task's own track asks first (Q-OWN)");
+    expect(held.out).not.toContain('Ask the owner at the end of the round');
     expect(queue().question?.['A.fixcap3']).toBeTruthy();
+    expect(run('question').out).toContain('open, shown when Q-OWN is answered');
+    const decideIds = () => JSON.parse(run('decide', '--json').out).items.map((x: { id: string }) => x.id);
+    expect(decideIds()).toContain('Q-OWN');
+    expect(decideIds()).not.toContain('A.fixcap3');
+    expect(run('resolve', 'Q-OWN', '--answer', 'Keep it.').code).toBe(0);
+    expect(decideIds()).toContain('A.fixcap3');
     // The owner settled the design call: the finding is closed, so it no longer holds the merge.
     const settled = queue();
     settled.tasks[0].review_items = [];

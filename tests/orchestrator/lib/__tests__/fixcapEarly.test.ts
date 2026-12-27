@@ -128,6 +128,100 @@ describe('askCapQuestion: the one way to register it', () => {
   });
 });
 
+// ASK-ONCE-1 (FR-235): the owner got the track's own question and a fix round question about the same gap. The second is
+// registered at once and shown when the first is answered (logic/questions.js questionHidden, trackAsksFirst).
+describe("a fix round question about a design finding is shown after the track's own question", () => {
+  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js');
+  const D = require('../../../../plugin/scripts/orchestrator/lib/queueDecisions.js');
+  const OW = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js');
+  const NOW = Date.parse('2026-12-26T02:00:00.000Z');
+  const OWN = { type: 'question', text: 'Accept the gap?', track: 'T-1', added_at: '2026-12-26T01:40:00.000Z' };
+  const ANSWERED = { resolved: ['Q-OWN'], resolutions: { 'Q-OWN': { answer: 'Accept it', by: 'owner', time: '2026-12-26T01:50:00.000Z' } } };
+  const CAP = 'T-1.fixcap0';
+  /** Task T-1 with the fix round question registered early beside `question`. */
+  const asked = (question: Any, { cls = 'security-design', more = {} as Any, cfg = {} as Any } = {}) => {
+    const o = task({ review_items: [finding(cls)], ...more }) as Any;
+    const queue = queueOf(o, { question: { ...question } });
+    expect(DC.askCapQuestion(queue, o, capOf(o, { queue, cfg }), { early: true }).error).toEqual([]);
+    expect(queue.question[CAP]).toBeTruthy();
+    return { o, queue };
+  };
+  /** The question ids decide, the board, and the pulse show. */
+  const shown = async (queue: Any) => {
+    const { ownerLine } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/format.mjs');
+    const box = B.board(queue, { now: NOW }).inbox;
+    const board = box.question.map((x: Any) => x.sp).sort();
+    expect(D.decisions(box).filter((x: Any) => x.verb === 'decide').map((x: Any) => x.id).sort()).toEqual(board);
+    expect(OW.waitingOnYouLine(queue).split('\n')[0]).toContain(`${board.length} waiting on you: `);
+    for (const id of [CAP, 'Q-OWN']) expect(OW.waitingOnYouLine(queue).includes(id), id).toBe(board.includes(id));
+    expect(ownerLine(queue, [])).toContain(`${board.length} open question(s)`);
+    return board;
+  };
+
+  it.each(['security-design', 'architecture'])('a %s finding: registered at once, shown by itself once the first is answered', async (cls) => {
+    const { o, queue } = asked({ 'Q-OWN': OWN }, { cls });
+    expect(o.waiting_on).toEqual([CAP]);
+    expect(await shown(queue)).toEqual(['Q-OWN']);
+    expect(DC.capQuestionLines(queue, CAP)).toEqual([
+      `OWNER QUESTION ${CAP} is registered. Do not ask ${CAP} yet: the task's own track asks first (Q-OWN). It is shown by itself when that is answered.`,
+    ]);
+    // Only the answer: no other call opens it.
+    expect(Q.resolve(queue, ['Q-OWN'], { answer: 'Accept it', by: 'owner' }).error).toEqual([]);
+    expect(await shown(queue)).toEqual([CAP]);
+    expect(DC.capQuestionLines(queue, CAP).join('\n')).toContain('Ask the owner once');
+  });
+
+  it('the orchestrator cannot close the finding around it while it waits (reviewer-security#1:M1)', () => {
+    // Also in the first review-item call, before any line about it is printed (reviewer-security#2:L1).
+    const { o, queue } = asked({ 'Q-OWN': OWN });
+    expect(queue.question[CAP]).not.toHaveProperty('early');
+    o.review_items = [finding('security-design', { status: 'rejected' })];
+    expect(DC.capNotNeeded(queue, o)).toBe(false);
+    o.review_items = [finding('security-design', { status: 'closed', disposition: { kind: 'fixed', ref: SHA } })];
+    expect(DC.capNotNeeded(queue, o)).toBe(true);
+  });
+
+  it.each(['H', 'M'])('a finding with severity %s stays open meanwhile, and the merge names it', (severity) => {
+    const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
+    const MG = require('../../../../plugin/scripts/orchestrator/lib/mergeGuard.js');
+    const { o, queue } = asked({ 'Q-OWN': OWN }, { more: { review_items: [finding('security-design', { severity })] } });
+    for (const more of [{}, ANSWERED]) {
+      Object.assign(queue, more);
+      expect(RI.refusalLines(o).join('\n')).toContain(`reviewer#1:M1 ${severity} fix-round`);
+      // By default an open M is a warning at merge that names it, and an H is the stop above.
+      if (severity === 'M') expect(MG.reviewItemsSoft(o, {})).toContain('(reviewer#1:M1)');
+      else expect(MG.reviewItemsSoft(o, {})).toBeNull();
+      expect(DC.fixCap(o, queue, {}, { causes: ER.resumeCauses(o) }).allowed).toBe(false);
+    }
+  });
+
+  it("only an open question of type question from this task's own track hides it, from any round", () => {
+    const attempts = [
+      { id: 'a1', role: 'track', round: 0, state: 'ended', reserved: '2026-12-26T00:00:00.000Z' },
+      { id: 'a2', role: 'track', round: 1, state: 'ended', reserved: '2026-12-26T01:30:00.000Z' },
+    ];
+    const hidden = (question: Any, more: Any = { attempts, review_items: [finding('security-design', { round: 1 })] }) => Q.questionHidden(asked(question, { more }).queue, CAP);
+    expect(hidden({ 'Q-OWN': OWN })).toBe(true);
+    // Asked in round 0 and still open: resume does not wait for it, so decide still shows it (reviewer#2:H1).
+    expect(hidden({ 'Q-OWN': { ...OWN, added_at: '2026-12-26T01:00:00.000Z' } })).toBe(true);
+    const others: Any[] = [
+      {}, { 'Q-OWN': null }, { 'Q-2': { ...OWN, track: 'T-2' } }, { 'Q-3': { ...OWN, track: undefined } }, { 'CP-1': { ...OWN, after: ['T-9'] } },
+      ...['condition', 'lawyer', 'owner-task'].map((type) => ({ 'Q-OWN': { ...OWN, type } })),
+    ];
+    for (const question of others) expect(hidden(question), JSON.stringify(question)).toBe(false);
+  });
+
+  it('another question is never hidden: the hard limit for code findings, a plateau, a list that cannot be read', () => {
+    const cfg = { maxFixRounds: 0, errorRoute: { mode: 'ask' } };
+    expect(Q.questionHidden(asked({ 'Q-OWN': OWN }, { cls: 'correctness', cfg }).queue, CAP)).toBe(false);
+    const { queue } = asked({ 'Q-OWN': OWN });
+    queue.question['T-1.plateau0'] = { type: 'question', text: 'Stuck?', source: 'fix-round plateau (T-1)' };
+    for (const id of ['T-1.plateau0', 'Q-OWN', 'Q-GONE']) expect(Q.questionHidden(queue, id), id).toBe(false);
+    for (const question of [undefined, null, 'damaged']) expect(Q.questionHidden({ ...queue, question }, CAP)).toBe(false);
+    expect(Q.questionHidden({ ...queue, tasks: undefined }, CAP)).toBe(false);
+  });
+});
+
 describe('capNotNeeded: the question goes away with the finding it asked about', () => {
   const asked = () => {
     const o = task() as Any;

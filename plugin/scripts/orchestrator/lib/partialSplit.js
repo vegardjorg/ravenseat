@@ -183,6 +183,7 @@ function answersUnder(text, heading, known = [], done = false) {
  * The questions under a report's "Owner questions" heading: `ids`, the question ids an item starts with (`isId`: is it a
  * question in the queue); `matched`, those that are the item's whole question ("Q-1", "Q-1, Q-2", "Q-1: which format?");
  * `free`, how many other items ask something. An id further into an item is only a mention, never the question itself.
+ * Also for cli/merge/receive.mjs openQuestion.
  */
 function listedQuestions(text, isId) {
   const ids = new Set();
@@ -502,6 +503,7 @@ module.exports = {
   restSection,
   ownerPoints,
   openPoints,
+  listedQuestions,
   requiredFor,
   restOwned,
   restMission,

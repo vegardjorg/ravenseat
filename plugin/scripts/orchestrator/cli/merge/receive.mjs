@@ -262,8 +262,15 @@ export function receiveIntake() {
   // `ravenseat question`. What is beyond them was free text, so the card is marked "Not filled in by the agent" and one
   // NOTE line is printed. A complete delivery never gets here with free text while receiveChecks.unregisteredQuestions
   // is on (receiveChecks.mjs unregisteredQuestionStop sends it back first); this is the no-commit, PARTIAL and off path.
+  // ASK-ONCE-1: only this round's questions count, so an earlier round's never stands in for a new free-text one. One from
+  // an earlier round that is still open and listed by its id in the report is a card already, so it is no free text.
   const openQuestion = (queue, o, asked, file) => {
-    const reg = L.registeredQuestions(queue, o.id, asked.count);
+    const all = L.registeredQuestions(queue, o.id, asked.count).registered;
+    const { mine } = roundQuestions(queue, o, all);
+    const listed = require('./lib/partialSplit.js').listedQuestions(asked.text ?? '', (q) => all.includes(q));
+    const older = [...listed.matched].filter((q) => !mine.includes(q) && !(queue.resolved ?? []).includes(q));
+    const left = Math.max(0, (Number(asked.count) || 0) - mine.length);
+    const reg = { registered: [...mine, ...older], unfilled: Math.max(left - older.length, Math.min(left, listed.free)) };
     const note = L.registeredQuestionNote(o.id, reg, CLI);
     if (note) console.log(note);
     const opened = L.openBlock(o, 'track-question', { note: asked.note });
@@ -606,7 +613,7 @@ function noDelivery({ verdict = null, reportMs = null, handover = null, id, o0, 
       const o = queue.tasks.find((x) => x.id === id);
       o.result = said;
       openQuestion(queue, o, asked, file);
-      waitsOn = waitOnOwner(queue, o, asked.count ?? null);
+      waitsOn = waitOnOwner(queue, o);
     });
   }
   // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
@@ -642,25 +649,20 @@ function noDelivery({ verdict = null, reportMs = null, handover = null, id, o0, 
  * asked only in free text (unfilled) has no id to wait on, so that task stays running for `resume --answer` as before.
  * Fix round 1 (M1): questions the owner resolved before receive ran (the 14.12 order) close the block at once and the
  * task goes to waiting with nothing open, so fill can start it with the answer.
- * Fix round 2 (M1): only this round's questions count (roundQuestions). One from an earlier round, already answered,
- * no longer stands in for a new free-text question: the block's registered and unfilled are set to this round's, so the
- * decide card asks for the free text and the task stays running.
- * @param {number|null} count the questions the track says it asked (ownerQuestions), or null when it did not say
+ * Fix round 2 (M1): openQuestion, just before, put only the questions this report asks on the block, so one from an earlier
+ * round, already answered, does not stand in for a new free-text question: the decide card asks for the free text and the
+ * task stays running.
  * @returns {{ open: string[], answered: string[] }|null} the questions it waits on and the ones already answered, or null
  *   when the task was left as it was
  */
-function waitOnOwner(queue, o, count = null) {
+function waitOnOwner(queue, o) {
   const block = L.openBlockOf(o);
   if (!o || o.status !== 'running' || block?.code !== 'track-question') return null;
   const registered = Array.isArray(block.registered) ? block.registered : [];
-  const n = Number(count);
-  const total = count != null && Number.isFinite(n) ? n : registered.length + (Number(block.unfilled) || 0);
-  const { mine, open, answered } = roundQuestions(queue, o, registered);
-  if (mine.length !== registered.length) {
-    block.registered = mine;
-    block.unfilled = Math.max(0, total - mine.length);
-  }
-  if (Number(block.unfilled) > 0 || !mine.length) return null;
+  if (Number(block.unfilled) > 0 || !registered.length) return null;
+  const resolved = new Set(queue.resolved ?? []);
+  const open = registered.filter((q) => !resolved.has(q));
+  const answered = registered.filter((q) => resolved.has(q));
   const now = new Date().toISOString();
   const s = L.setStatus(o, 'waiting', now);
   if (s?.error) return null;
@@ -669,27 +671,8 @@ function waitOnOwner(queue, o, count = null) {
   return { open, answered };
 }
 
-/**
- * TRACK-ENDQ-1 fix round 2: the registered questions of the task's current round, split into open and answered. A question
- * counts for the round when it was added (added_at) or resolved (resolutions[q].time) at or after the current attempt's
- * start (reserved, else started, else the task's started); L.registeredQuestions returns every question with the track id,
- * also the ones an earlier round asked. No start time: every question counts (as before). One helper for receive and the
- * pulse-check ENDED line (cli/pulseCheck.mjs endedItems), so the two cannot drift.
- * @returns {{ mine: string[], open: string[], answered: string[] }}
- */
-export function roundQuestions(queue, o, registered) {
-  const at = AT.current(o);
-  const from = Date.parse(at?.reserved ?? at?.started ?? o?.started ?? '');
-  const after = (t) => {
-    const ms = Date.parse(t ?? '');
-    return Number.isFinite(ms) && ms >= from;
-  };
-  const inRound = (q) =>
-    !Number.isFinite(from) || after(queue?.question?.[q]?.added_at) || after(queue?.resolutions?.[q]?.time);
-  const resolved = new Set(queue?.resolved ?? []);
-  const mine = (registered ?? []).filter(inRound);
-  return { mine, open: mine.filter((q) => !resolved.has(q)), answered: mine.filter((q) => resolved.has(q)) };
-}
+/** The questions of the task's current round (lib/logic/questions.js), also for cli/pulse/collect.mjs. */
+export const { roundQuestions } = require('./lib/logic/questions.js');
 
 /**
  * IN-16 (lib/logic/attempt.js reportMissingLines): the REPORT MISSING and UNCOMMITTED lines. The worktree is the one

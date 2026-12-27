@@ -114,6 +114,40 @@ describe('FRIC-CARDS-1: a gate-red stop is the orchestrator\'s, not the owner\'s
   });
 });
 
+describe('ASK-ONCE-1: a track question that is registered has one card, its own', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard') as any;
+  const from = '2026-12-24T02:00:00Z';
+  const Q = (more = {}) => ({ type: 'question', text: 'Accept the gap?', track: 'T-1', ...more });
+  const keysOf = ({ block = {}, question = { 'Q-1': Q() } as unknown, resolved = [] as string[], tasks = [] as object[], option = {} } = {}) => {
+    const t = { id: 'T-1', title: 'T', class: 'K', status: 'review', started: from, blocks: [{ code: 'track-question', from, note: 'n', unfilled: 0, registered: ['Q-1'], ...block }] };
+    const box = B.board({ tasks: [t, ...tasks], question, resolved }, { now: Date.parse('2026-12-24T03:00:00Z'), ...option }).inbox;
+    const keys = D.decisions(box).map((x: any) => x.key).sort();
+    expect(box.count, 'the count is the number of cards').toBe(keys.length);
+    return keys;
+  };
+
+  it('no ANSWER card beside it, also when one of two is answered already', () => {
+    expect(keysOf()).toEqual(['decide:Q-1']);
+    expect(keysOf({ block: { registered: ['Q-1', 'Q-2'] }, question: { 'Q-1': Q(), 'Q-2': Q() }, resolved: ['Q-1'] })).toEqual(['decide:Q-2']);
+  });
+
+  it('the ANSWER card stays for free text, and when a registered question has no card of its own', () => {
+    expect(keysOf({ block: { unfilled: 1 } })).toEqual(['decide:Q-1', 'unstick:T-1']);
+    expect(keysOf({ block: { registered: [] } })).toEqual(['decide:Q-1', 'unstick:T-1']);
+    expect(keysOf({ block: { registered: undefined } })).toEqual(['decide:Q-1', 'unstick:T-1']);
+    for (const question of [null, {}]) expect(keysOf({ question }), JSON.stringify(question)).toEqual(['unstick:T-1']);
+    // Every registered question is answered and the block is still open: something is left to do.
+    expect(keysOf({ resolved: ['Q-1'] })).toEqual(['unstick:T-1']);
+    // Hidden until its stage is done.
+    expect(keysOf({ question: { 'Q-1': Q({ after: ['T-9'] }) }, tasks: [{ id: 'T-9', title: 'x', class: 'K', status: 'proposed' }] })).toContain('unstick:T-1');
+  });
+
+  it('a permission prompt of the same task keeps its own card', () => {
+    expect(keysOf({ option: { approval: [{ id: 'T-1', tool: 'Bash', since: from }] } })).toEqual(['decide:Q-1', 'unstick:T-1']);
+  });
+});
+
 describe('sorting and grouping', () => {
   const item = (key: string, verb: string, impact: object) => ({
     key,

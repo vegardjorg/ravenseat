@@ -166,13 +166,38 @@ describe('queue.mjs receive with owner questions', () => {
   });
 
   it('every question registered: no NOTE, and the card lists them', () => {
-    const m = setup(1, { 'Q-X': { type: 'question', text: 'Archived rows?', track: 'A', category: 'product' } });
+    const m = setup(1, { 'Q-X': { type: 'question', text: 'Archived rows?', track: 'A', category: 'product', added_at: '2026-01-01T01:00:00.000Z' } });
     const r = m.receive();
     expect(r.status).toBe(0);
     expect(r.stdout).not.toContain('as free text');
     expect(block(m.task0())).toMatchObject({ unfilled: 0, registered: ['Q-X'] });
     // IN-9 #61: the reminder line the orchestrator repeats in the chat, for every open owner question.
     expect(r.stdout).toContain('1 waiting on you: Q-X');
+  });
+
+  // ASK-ONCE-1 (reviewer#1:M2): with the older one counted, unfilled was 0 and the free text had no card.
+  it("a question from an earlier round does not stand in for this round's free text", () => {
+    const m = setup(1, { 'Q-OLD': { type: 'question', text: 'An older one?', track: 'A', category: 'product', added_at: '2025-12-01T00:00:00.000Z' } });
+    const r = m.receive();
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(block(m.task0())).toMatchObject({ unfilled: 1, registered: [] });
+  });
+
+  // ASK-ONCE-1 (reviewer-challenger#2:L1): the older question counted in ownerQuestions=<n> got a second card.
+  it.each([
+    ['listed alone', 1, '- Q-OLD (still open)', 0],
+    ['listed beside this round\'s own', 2, '- Q-NEW: Which format?\n- Q-OLD: An older one?', 0],
+    ['listed, but only new free text is counted', 1, '- Q-OLD (still open)\n- Should it cover PowerShell?', 1],
+  ])('a still-open question from an earlier round, %s', (_name, asked, list, unfilled) => {
+    const q = (added_at: string) => ({ type: 'question', text: 'Which one?', track: 'A', category: 'product', added_at });
+    const own = asked === 2 ? { 'Q-NEW': q('2026-01-01T01:00:00.000Z') } : {};
+    const m = setup(asked, { 'Q-OLD': q('2025-12-01T00:00:00.000Z'), ...own });
+    const file = path.join(m.scratch, 'A', 'track-result.md');
+    fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8').split('\n')[0]}\n\n## Owner questions\n\n${list}\n`);
+    const r = m.receive();
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout.includes('as free text')).toBe(unfilled > 0);
+    expect(block(m.task0())).toMatchObject({ unfilled, registered: [...Object.keys(own), 'Q-OLD'] });
   });
 
   it('no open owner question: no reminder line', () => {

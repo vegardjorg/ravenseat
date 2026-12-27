@@ -354,14 +354,15 @@ describe('ravenseat decide --apply-recommended (IN-17)', () => {
       });
     const DESIGN = { type: 'question', text: 'Keep the launch key?', recommendation: 'Keep it', choices: ['Drop it', 'Keep it'] };
 
-    it('applies the question and counts the notice as Seen', () => {
+    // ASK-ONCE-1 (FR-235): the registered question is the only card, so there is no notice to count as Seen.
+    it('shows the registered question alone, and applies it', () => {
       seedBoth(DESIGN);
       const kinds = JSON.parse(run('decide', '--json')).items.filter((x: any) => x.id === 'T-20').map((x: any) => x.verb);
-      expect(kinds).toEqual(['unstick', 'decide']);
+      expect(kinds).toEqual(['decide']);
       const r = tryRun('decide', '--apply-recommended', '--ids', 'T-20,T-5');
       expect(r.code, r.out).toBe(0);
       expect(queue().resolutions['T-20'].answer).toBe('Keep it');
-      expect(r.out).toContain('Seen T-20: its delivery notice');
+      expect(r.out).not.toContain('Seen T-20');
       expect(approved('T-5')).toBe('owner');
       expect(JSON.parse(run('decide', '--json')).items.some((x: any) => x.id === 'T-20')).toBe(false);
     });
