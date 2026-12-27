@@ -9,6 +9,7 @@
 // The run files are planted (this process is the live runner), so no process starts. The same rules with the real CLI, the
 // real runner and a call that is killed are in __tests__/waitModeFlow.test.ts.
 // =============================================================
+/* e2e-ok: seeds the builders' queue file with seedQueue and waits in real time on planted run files; no process is started */
 import { afterAll, describe, expect, it } from 'vitest';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
