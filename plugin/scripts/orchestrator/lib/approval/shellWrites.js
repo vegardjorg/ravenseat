@@ -51,7 +51,8 @@ const SURE_QUOTES = /^(?:'[^']*'|"[^"\\$`]*"|\\'|[^'"\\$`#<(])*$/;
 
 /**
  * PERM-12B r4: a small shell lexer for what a line writes: [{ words, targets }], each word { text, unread } (unread:
- * part only known at run time). Here-document bodies are skipped. Never throws. shell 'bash': SURE_QUOTES applies.
+ * part only known at run time, quoted: how many of its characters came from quotes). Here-document bodies are skipped.
+ * Never throws. shell 'bash': SURE_QUOTES applies.
  */
 function shellCommands(text, shell = null) {
   const sure = shell === 'bash' && SURE_QUOTES.test(text);
@@ -130,7 +131,9 @@ function shellCommands(text, shell = null) {
     if ((ch === "'" || ch === '"') && !w?.text.includes('=')) word().splitName = true;
     if (ch === "'") {
       const q = text.indexOf("'", i + 1);
-      word().text += text.slice(i + 1, q < 0 ? n : q);
+      const s = text.slice(i + 1, q < 0 ? n : q);
+      word().text += s;
+      w.quoted = (w.quoted ?? 0) + s.length;
       i = q < 0 ? n : q + 1;
       continue;
     }
@@ -146,6 +149,7 @@ function shellCommands(text, shell = null) {
         s += text[j];
       }
       word().text += s;
+      w.quoted = (w.quoted ?? 0) + s.length;
       i = j + 1;
       continue;
     }
@@ -1319,8 +1323,10 @@ function readLine(text, ctx, depth, subs) {
     if (run.inner > 0) {
       const rest = words.slice(run.inner + 1).map((x) => x.text).join(' ');
       // GUARD-BONUS-TEXT-1 (FR-266): bash hands one quoted word over as it stands (codeFromText takes only a literal one), so
-      // PowerShell runs just that text. From PowerShell itself the inner quotes can be lost: read as before.
-      const psWord = !!run.ps && ctx.shell === 'bash' && words.length === run.inner + 2 && SURE_QUOTES.test(text);
+      // PowerShell runs just that text. From PowerShell itself the inner quotes can be lost: read as before. Fix round 1 (M1):
+      // so is a word with any character outside quotes (bash can make several words of it) and a command xargs adds words to.
+      const script = words[run.inner + 1];
+      const psWord = !!run.ps && ctx.shell === 'bash' && !head.fed && words.length === run.inner + 2 && script.quoted === script.text.length && SURE_QUOTES.test(text);
       const r = shellWriteReach(rest, { ...here, lost, inner: run.ps, shell: null, psWord }, depth + 1, subs);
       if (r) return r;
     }

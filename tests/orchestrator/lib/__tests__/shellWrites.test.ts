@@ -904,6 +904,20 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
       expect(finding(c, 'Bash'), c).toMatchObject(ASKS);
   });
 
+  // Fix round 1 (M1): bash makes several words, or other words, of what stands outside the quotes.
+  it.each([
+    ['a brace list with a delete', `powershell -c '$o; { '"'"{x,"; }; Remove-Item scripts/.queue -Recurse #'"}`],
+    ['a brace list after the quotes', `powershell -c '${FREE}'{a,b}`],
+    ['a glob after the quotes', `powershell -c '${FREE}'*`],
+    ['a glob between the quotes', `powershell -c '$o; Get-Content '*' -Raw'`],
+    ['a plain letter beside the quotes', `powershell -c '${FREE}'x`],
+    ['words from xargs', `cat list.txt | xargs powershell -c '${FREE}'`],
+    ['words from xargs in the script', `cat list.txt | xargs -I% pwsh -c '$o; Get-Content %'`],
+    ['words from xargs after a lead word', `cat list.txt | sudo xargs -n 1 powershell -c '${FREE}'`],
+  ])('a script word that is not quoted whole, or that a pipe adds words to, is held as before: %s', (_name, c) => {
+    expect(finding(c, 'Bash'), c).toMatchObject(ASKS);
+  });
+
   it('a long line that fails at its end is read fast', () => {
     for (const line of [`${row(`${'Id= $_.id; '.repeat(3000)}N= 1`)} | Foo-Bar`, `Get-Content ${'a '.repeat(20000)}"`, `${'('.repeat(20000)}`]) {
       const from = performance.now();
