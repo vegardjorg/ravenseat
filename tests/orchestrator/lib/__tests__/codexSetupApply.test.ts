@@ -292,6 +292,21 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     expect(setup(['--apply'], { plan, now: NOW + 1000 }).text).toMatch(/Nothing written/);
   });
 
+  it('QUOTA-PAUSE-REST-1: on Windows a second setup changes nothing when only the case of the drive letter differs', () => {
+    writeHooks(USER);
+    const run = (drive: string, now: number) =>
+      setup(['--apply'], { plan: undefined, platform: 'win32', policyReady: () => true, now, pluginRoot: `${drive}:\\Users\\me\\ravenseat`, node: `${drive}:\\Program Files\\nodejs\\node.exe` });
+    const first = run('C', NOW);
+    expect(first.code, first.text).toBe(0);
+    expect(JSON.parse(fs.readFileSync(hookFile(), 'utf8')).hooks.SessionStart).toHaveLength(1);
+    const snap = snapshot(tmp);
+    for (const [i, drive] of ['c', 'C'].entries()) {
+      expect(run(drive, NOW + 1000 * (i + 1)).text).toMatch(/Nothing written/);
+      expect(snapshot(tmp)).toEqual(snap);
+    }
+    expect(first.text).not.toMatch(/"c:/);
+  });
+
   it("a hook of the user's own that only ends in our command, or runs it with more, is kept", () => {
     const at = (v: string) => `/p/${v}/lib/clients/codex`;
     const plan = (v: string, node = '/n') => buildHookPlan({ node, bridge: `${at(v)}/bridge.cjs`, policy: `${at(v)}/policyCodex.js`, platform: 'linux' }).hooks;

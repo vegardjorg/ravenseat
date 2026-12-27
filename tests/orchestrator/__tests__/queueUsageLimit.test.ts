@@ -295,6 +295,7 @@ function project(config: Record<string, unknown> = {}) {
     QUEUE_SCRATCHPAD: path.join(folder, 'pad'),
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SESSION;
+  delete env.RAVENSEAT_HOST; // the leader comes from the project's own orchestrator.json
   const run = (...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: folder });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
@@ -362,6 +363,16 @@ describe('the hook', () => {
     );
     expect(p.hook({ hook_event_name: 'StopFailure', session_id: 'orch-1', error: 'rate_limit', transcript_path: transcript }).status).toBe(0);
     expect(fs.existsSync(p.file)).toBe(true);
+  });
+
+  it.each([['codex', false], ['antigravity', false], ['claude', true]])('QUOTA-PAUSE-REST-1: with %s leading, a Claude Code track at its limit pauses the queue: %s', (host, pauses) => {
+    const p = project();
+    const transcript = path.join(p.folder, 'track.jsonl');
+    fs.writeFileSync(transcript, tail(limitEntry({ quotaLimits: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 3600, rateLimitType: 'five_hour' }, apiErrorParams: undefined })));
+    fs.writeFileSync(path.join(p.folder, 'orchestrator.json'), JSON.stringify({ session_id: 'orch-1', host, updated: new Date().toISOString(), event: 'pulse' }));
+    const cwd = path.join(p.folder, '.claude', 'worktrees', 'queue-RUN');
+    expect(p.hook({ hook_event_name: 'StopFailure', session_id: 'track-1', cwd, error: 'rate_limit', transcript_path: transcript }).status).toBe(0);
+    expect(fs.existsSync(p.file)).toBe(pauses);
   });
 
   it('usageLimit.pause false turns it off', () => {

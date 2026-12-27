@@ -234,6 +234,18 @@ function fromRunText(text, { windows = [], now = Date.now() } = {}) {
 }
 
 /**
+ * Is a limit that `client` hit saved? Only the leading client's: another client's limit does not stop the leader. With
+ * usageLimit.scope "account" the limit of a named account is saved too: it pauses no start, and the launcher reads it.
+ * @param {string} client
+ * @param {{ folder?: string, host?: string, cfg?: object, account?: string|null }} [o] host: the leading client (default:
+ *   the recorded one); account: accountForSession
+ */
+function savesLimit(client, { folder, host, cfg, account = null } = {}) {
+  if (client === (host ?? require('./clients/index.js').currentHost({ folder }))) return true;
+  return accountOf(account) !== null && scopeOf(cfg) === 'account';
+}
+
+/**
  * Saves the pause after a run that ended without quota, and gives the time it ends, for the run's own file and its next step.
  * Null: no pause (another client than the leader, a run on another machine, usageLimit.pause false, or fromRunText gives none).
  * Never throws. A pause that could not be saved still gives its time.
@@ -245,7 +257,7 @@ async function pauseAfterRun({ client, text, machine = null }, { folder, cfg, ho
   if (machine) return null;
   try {
     const at = folder ?? require('./queueConfig.js').dataFolder();
-    if (client !== (host ?? require('./clients/index.js').currentHost({ folder: at }))) return null;
+    if (!savesLimit(client, { folder: at, host })) return null;
     if ((cfg ?? require('./queueConfig.js').config()).usageLimit?.pause === false) return null;
     let reading = null;
     try {
@@ -635,7 +647,7 @@ function pauseLines(folder, { tasks, cfg, stopNow, cli }) {
 
 module.exports = {
   FILE, DEFAULT_PAUSE_MS, EXIT_CODE, CURSOR_EXPIRY_MS,
-  fromRunText, pauseAfterRun, waitsUntil, afterReset, pauseLines,
+  fromRunText, savesLimit, pauseAfterRun, waitsUntil, afterReset, pauseLines,
   readCursor, belongsToQueue, fromEntry, fromTranscriptTail, readTail, decide, isActive, merge, read, write, clear, whenText, guard, runningAtLimit,
   accountOf, scopeOf, accountForSession, recordFor, pausedAccounts, effective, liftedBy, observedFor, dropLifted, liftText,
 };

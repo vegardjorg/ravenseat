@@ -182,6 +182,24 @@ describe('which account a session belongs to', () => {
   });
 });
 
+describe('QUOTA-PAUSE-REST-1: whose limit is saved', () => {
+  const saves = (client: string, host: string, scope?: string, account?: string) => UL.savesLimit(client, { host, cfg: { usageLimit: { scope } }, account });
+
+  it("only the leading client's limit pauses the queue", () => {
+    expect(saves('claude', 'claude')).toBe(true);
+    for (const host of ['codex', 'antigravity']) {
+      expect(saves('claude', host)).toBe(false);
+      expect(saves('claude', host, 'queue', 'work-2')).toBe(false);
+      expect(saves('claude', host, 'account')).toBe(false);
+    }
+  });
+
+  it("with scope account a named account's limit is still saved for the launcher, and pauses no start", () => {
+    expect(saves('claude', 'codex', 'account', 'work-2')).toBe(true);
+    expect(UL.effective(UL.recordFor(null, limit(3), 'work-2', NOW), 'account', NOW)).toBeNull();
+  });
+});
+
 describe('the launcher contract', () => {
   it('reads account from the launcher stdout and stores it on the attempt', () => {
     const out = TL.parseLaunchStdout('starting\n{"sessionId":"ext-1","pid":123,"account":"work-2"}\n');

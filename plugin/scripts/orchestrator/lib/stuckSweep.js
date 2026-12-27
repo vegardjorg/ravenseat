@@ -742,7 +742,8 @@ function plan(findings, { setup = setupFrom({}), memory = {}, mode = 'pulse', pu
  *   deps.log(row)                              one time-log row
  * An action that throws, or a sync command that exits non-zero, is one STUCK item, never a stop and never in
  * `acted` (only the actions that succeeded are). Each acted key is recorded in memory.done (the once-rule), except when
- * the error has `notStarted: true`: nothing was tried, so the next sweep names the same command again.
+ * the error has `notStarted: true` (nothing was tried, so the next sweep names the same command again) or the usage limit
+ * pause refused the resume (held without a line until the reset).
  * @returns {{ items: string[], lines: string[], acted: object[], memory: object }}
  */
 function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravenseat', liveReceives = 0 } = {}) {
@@ -754,6 +755,7 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
   const label = (f) => `${f.state}${f.task ? ` ${f.task}` : ''}`;
   // GL-2b: receives already running (liveReceiveCount) count against the cap, so a sweep never starts a second one.
   let receives = Math.max(0, Number(liveReceives) || 0);
+  let paused = false; // a resume was refused by the usage limit pause
   for (const f of planned) {
     const row = ROW[f.state] ?? {};
     const push = (text, item) => (item ? items : lines).push(text);
@@ -790,7 +792,14 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
         deps.spawn(a.args);
         what = `started ${cli} ${a.args.join(' ')} in the background`;
       } else if (a.kind === 'sync') {
+        if (paused) continue;
         const r = deps.runSync(a.args) ?? {};
+        // The usage limit pause refused the resume before it did anything: not marked done and no line (the pulse has the
+        // pause's own), so the first sweep after the reset does it. The other resumes of this sweep would get the same answer.
+        if (r.code === require('./usageLimit.js').EXIT_CODE) {
+          paused = true;
+          continue;
+        }
         const outLines = String(r.out ?? '').trim().split(/\r?\n/).filter(Boolean);
         const tailLines = outLines.slice(-3);
         const promptLine = outLines.find((l) => /^(?:AGENT:|RESUME\b)/.test(l.trim()));
