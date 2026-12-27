@@ -18,7 +18,7 @@
 //                    or denies, or one of a class not listed here (a project's own) whose sentence has a guard and allow
 //                    or deny in it.
 //                    Neither of these two when the finding is a MEDIUM marked mechanical with no tag: that is code
-//                    (mechanicalFix).
+//                    (mechanicalFix). The same for any finding of reviewer-tests with no tag: it asks for a test (testGap).
 //   unknown          anything else. Routed like code, but it keeps its name in the notes, so it can be counted.
 // A finding's class is normalized to the taxonomy by lib/findingLine.js (an unknown id becomes `other`), so the tag in
 // the sentence is the reliable way for a reviewer to ask for an owner call.
@@ -105,12 +105,21 @@ function setup(cfg = {}) {
  * exact MEDIUM (the one severity with that mark, lib/findingLine.js MARKS) without an owner tag. An item another report
  * joined (`also`, lib/reviewItems.js mergeItems) keeps only the first report's words, so its tag may be missing: it asks.
  */
-const mechanicalFix = (x) => x.mark === 'mechanical' && x.severity === 'M' && !x.also?.length && !TAG.test(String(x.text ?? ''));
+const mechanicalFix = (x) => x.mark === 'mechanical' && x.severity === 'M' && asksNothing(x);
 
-/** The class of one finding `{ class|kind, text, mark, severity, also }`: the one rule every caller below goes through. */
+/**
+ * TEST-GAP-NO-ASK-1 (FR-244): reviewer-tests judges only the tests, so its finding asks for a test, also when it takes the
+ * class of the guard under test.
+ */
+const testGap = (x) => x.reviewer === 'reviewer-tests' && asksNothing(x);
+
+/** No owner tag, and no joined report whose tag could be missing here. */
+const asksNothing = (x) => !x.also?.length && !TAG.test(String(x.text ?? ''));
+
+/** The class of one finding `{ class|kind, text, mark, severity, also, reviewer }`: the one rule every caller below goes through. */
 function classifyFinding(x) {
   const cls = kindClass(x.class ?? x.kind, x.text);
-  return route(cls) === 'owner' && mechanicalFix(x) ? 'code' : cls;
+  return route(cls) === 'owner' && (mechanicalFix(x) || testGap(x)) ? 'code' : cls;
 }
 
 function kindClass(kind, text) {
@@ -169,7 +178,7 @@ function causesOf(o) {
   if (o?.done_check && o.done_check.ok === false) out.push({ source: 'done_when' });
   const open = (Array.isArray(o?.blocks) ? o.blocks : []).filter((b) => b && !b.to);
   if (open.some((b) => b.code === 'gate-red')) out.push({ source: 'gate' });
-  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text, mark: x.mark, severity: x.severity, also: x.also });
+  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text, mark: x.mark, severity: x.severity, also: x.also, reviewer: x.reviewer });
   return out;
 }
 

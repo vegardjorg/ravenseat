@@ -26,7 +26,9 @@
 //
 // Done is judged here and fails closed (verdict): a clean exit, a success event, a fresh report with RESULT status=DONE,
 // and at least one new commit unless the task hands in a report only. Everything else is "not done" with its outcome.
-// After a done run client-runner.mjs starts its receive when autonomy.transitions is on (lib/autoReceiveStart.js).
+// After a done run client-runner.mjs starts its receive when autonomy.transitions is on (lib/autoReceiveStart.js), but not
+// for a run a command stays with: a start file with `command_pid` (AGY-FOREGROUND-1, `ravenseat start <id> --run <attempt>`).
+// Such a run stops when that command is gone, and what it left running would end with the command (followRun).
 // The finish file wakes the orchestrator; it is not evidence. The builder can write in its own scratch folder, so
 // receive, the gates and merge stay the boundary for its work.
 //
@@ -669,7 +671,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     }
     onStop(() => end('stopped'));
     timers.push(setTimeout(() => end('timed-out'), limitMs));
-    timers.push(setInterval(() => fs.existsSync(files.stop) && end('stopped'), pollMs));
+    timers.push(setInterval(() => (fs.existsSync(files.stop) || commandGone(p.command_pid)) && end('stopped'), pollMs));
     ({ code, signal } = await Promise.race([line.finish(), new Promise((r) => (giveUp = r))]));
   } catch (e) {
     if (e?.startError) startError = true;
@@ -806,6 +808,39 @@ async function runStarted(startFile, o = {}) {
   return runBuilder(p, { ...programFor(p), ...o });
 }
 
+/** Has the command that stays with this run (`command_pid`) ended before it? Never for a run without one. */
+const commandGone = (pid, isAlive = require('./pidIdentity.js').holderAlive) => Number.isInteger(pid) && pid > 0 && !isAlive({ pid });
+
+/**
+ * AGY-FOREGROUND-1: stays until a run has ended, for a command that must not end before it (`ravenseat start <id> --run`).
+ * The run itself is the same detached runner. When this command is asked to stop, or whoever started it is gone (a killed
+ * `ravenseat` leaves the process it started), the run is asked to stop, and its end is still waited for.
+ * @param {{ live: () => boolean, stop: () => void, onStop?: (ask: () => void) => void, parent?: number, parentNow?: () => number,
+ *   isAlive?: Function, pollMs?: number }} o live: does the run still go; stop: asks it to stop
+ */
+async function followRun({ live, stop, onStop = stopSignals, parent = process.ppid, parentNow = () => process.ppid, isAlive, pollMs = POLL_MS }) {
+  let asked = false;
+  const ask = () => {
+    if (asked) return;
+    try {
+      stop();
+      asked = true;
+    } catch {
+      /* error-ignored: asked again at the next look */
+    }
+  };
+  onStop(ask);
+  while (live()) {
+    if (parentNow() !== parent || commandGone(parent, isAlive)) ask();
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/** Calls `stop` when this process is told to end. */
+const stopSignals = (stop) => {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop);
+};
+
 /** Asks the runner of a start file to stop. Only that runner reads the request, and it ends only its own client. */
 function requestStop(startFile) {
   const p = readObject(startFile);
@@ -923,12 +958,13 @@ function goneReason(r) {
  * uncommitted work? The one rule for what receive is offered: cli/tracks.mjs findDeliveries (the pulse, wait, the sweep,
  * the automatic receive) and queue-takeover.mjs. A run that cannot be read or found says nothing, so its report counts:
  * after the temp folder is cleared, the copy kept in the data folder is the delivery. An attempt closed by hand is not read.
+ * Never with the GONE check off (limits.silentMin 0): no GONE line comes then, so a hidden report would leave no line at all.
  * @param {object} task
- * @param {object} [o] as in builderRuns
+ * @param {object} [o] as in builderRuns, and `limits`: the queue's limits
  */
-function endedWithoutDelivery(task, o) {
+function endedWithoutDelivery(task, { limits, ...o } = {}) {
   try {
-    return builderRuns({ tasks: [task] }, o).some((r) => r.state === 'finished' && r.uncommitted && goneReason(r) !== null);
+    return builderRuns({ tasks: [task], limits }, o).some((r) => r.state === 'finished' && !r.goneOff && r.uncommitted && goneReason(r) !== null);
   } catch {
     return false; // error-ignored: the report is then judged alone
   }
@@ -983,8 +1019,12 @@ module.exports = {
   launchRun,
   startNote,
   runStarted,
+  commandGone,
+  followRun,
+  stopSignals,
   requestStop,
   builderRuns,
+  endText,
   goneReason,
   endedWithoutDelivery,
   builderItems,

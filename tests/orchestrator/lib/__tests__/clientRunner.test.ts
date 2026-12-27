@@ -841,6 +841,9 @@ describe('what ravenseat wait reads', () => {
     expect(line.includes('uncommitted work in its worktree')).toBe(resumes);
     if (resumes) expect(CR.goneReason(runs[0])).toContain('uncommitted work in its worktree');
     else expect(CR.goneReason(runs[0])).toBeNull();
+    // The report is held back only when a GONE line comes: never with limits.silentMin 0.
+    const held = (limits?: object) => CR.endedWithoutDelivery(q.tasks[0], { limits, isAlive: () => false, sleeps: () => [] });
+    expect([held(), held({ silentMin: 20 }), held({ silentMin: 0 })]).toEqual([resumes, resumes, false]);
   });
 
   it('uncommitted work is what git status lists, new files too, with no file monitor; a git that fails is no answer', () => {
@@ -871,5 +874,50 @@ describe('what ravenseat wait reads', () => {
     q.tasks[0].attempts[0].launched.heartbeat_file = path.join(p.dir, 'own-beat.json');
     expect(read(q, false)).toEqual([]);
     expect(read({ tasks: [{ id: 'A', attempts: [{ id: 'a1', state: 'running' }] }, { id: 'B' }] }, false)).toEqual([]);
+  });
+});
+
+describe('AGY-FOREGROUND-1: a command that stays with its run (followRun)', () => {
+  /** Follows a run that goes on for `looks` looks, or until it has been asked to stop. Returns how often it was asked. */
+  async function follow(more: object, { looks = 6, stop = () => {} } = {}) {
+    let asked = 0;
+    let seen = 0;
+    await CR.followRun({
+      live: () => (seen += 1) <= looks,
+      stop: () => {
+        asked += 1;
+        stop();
+      },
+      onStop: () => {}, parent: 5, parentNow: () => 5, isAlive: () => true, pollMs: 1, ...more,
+    });
+    return { asked, seen };
+  }
+
+  it('stays until the run has ended, and asks nothing of it while its own parent is there', async () => {
+    expect(await follow({})).toEqual({ asked: 0, seen: 7 });
+  });
+
+  it('told to end, or left by its parent, it asks the run to stop once and still waits for its end', async () => {
+    for (const more of [{ onStop: (ask: () => void) => [ask(), ask()] }, { parentNow: () => 1 }, { isAlive: ({ pid }: { pid: number }) => pid !== 5 }])
+      expect(await follow(more)).toEqual({ asked: 1, seen: 7 });
+  });
+
+  it('a request that could not be written is made again at the next look', async () => {
+    let fails = 2;
+    const stop = () => {
+      if (fails-- > 0) throw new Error('EBUSY');
+    };
+    expect(await follow({ parentNow: () => 1 }, { stop })).toEqual({ asked: 3, seen: 7 });
+  });
+
+  it('the signals that tell it to end are SIGINT, SIGTERM and SIGHUP', () => {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const stop = () => {};
+    try {
+      CR.stopSignals(stop);
+      expect(signals.filter((s) => process.listeners(s).includes(stop))).toEqual(signals);
+    } finally {
+      for (const s of signals) process.removeListener(s, stop);
+    }
   });
 });

@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After an owner answer, `ravenseat wait` names the answered questions and `ravenseat resolutions <id>` prints only those; `resolutions --unlogged` prints the newest 10 in short form, `--all` every one.
 - More tasks run at once: `add` and `edit` no longer advise `depends_on` for a file two tasks may share, a fix round frees its slot as soon as it delivers, and `receive` and `merge --without-fill` end with a line when a slot is free and a task is ready.
 - Antigravity takes tasks that write code, with the full access Claude Code has: `pick` prints the command, and `fill` starts it with `clients.antigravity.autoLaunch` on (not tried in a real queue run yet). A run whose tools were denied no longer counts as finished, and its token use includes what it read from the cache.
+- With Codex, an ordinary push to the configured remote also passes the approved hook when the chat cannot be read, with one line that says so, and a recorded red `ravenseat prepush` run now stops such a push.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -43,6 +44,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A finding closes by itself when its own reviewer names its whole key as fixed in a later complete review, also when the finding could not be parsed or the key has a flag in brackets after it (FIXED: reviewer#1:M1 (leading --owner-said)).
 - A held write to the owner records or a control file now names a way that works; before, it said to repeat the call with `--owner-said`, which was refused again.
 - Reading your new answers (`ravenseat resolutions --unlogged <ids>` or `--all`) and marking them as logged no longer raise a permission question.
+- A review of new commits also lists serious findings closed since the last review, and the reviewer sees every open minor finding, so a fixed one can be closed.
+- A PowerShell line that only reads, such as one that builds a table from a queue file, is no longer held as a possible write to the owner records.
+- A review answer that only counted its findings wrong is corrected without starting every reviewer again, a HIGH that only the FINDINGS line counts stops the merge, and an answer that is still being corrected gives review items only when a new receive replaces it, or when a merge or set done has passed the review gate.
+- `receive` no longer asks for a fix round for a WIRE line the branch already holds; it prints `WIRE IN BRANCH` with the command that closes it.
+- With Antigravity as the orchestrator, builders and reviewers live until they are done: `fill` and `receive` print one command per run, and the end of each command wakes the orchestrator.
+- A fix round that the queue started by itself after a park is no longer announced as one you must start, and the Statistics page no longer prints the word "null" when you try a lighter model for all roles.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
@@ -50,6 +57,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Codex can build and review: a builder runs with full access in its own worktree and commits its work, and a reviewer reads and answers. A run without a final message, a sign-in or quota left is never taken as done.
 - With automatic steps on, a builder that Ravenseat runs itself (for Codex or Antigravity) is received as soon as it is done, as in Claude Code.
 - A review or the triage can run on another client or model than the one that leads the queue, for all tasks (`clientRoutes`) or for one (`client_routes`); when that client cannot run, the leading one does it.
+- Your yes in the Antigravity chat, in the desktop app or the terminal, now opens the step it answers, as in Codex.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

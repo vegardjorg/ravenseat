@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as AG from './antigravitySessionRows';
 import { asks, runs, says, THREAD, writeSession } from './codexSessionRows';
 
 const require = createRequire(import.meta.url);
@@ -278,6 +279,61 @@ describe("SELF-ACCESS-1: the owner's yes in the Codex chat, read by the command 
       ['merge-track queue/A-1 --allow-guard', `${node} "${queue}" merge A-1`],
     ])
       expect(step(command, cmd), cmd).toMatch(/runs under "codex"/);
+  });
+});
+
+describe("AGY-OWNER-APP-1: the owner's yes in the Antigravity chat, read by the command itself", () => {
+  const HOME = path.join(TMP, 'agy-home');
+  const FOLDER = path.join(TMP, 'agy-data');
+  fs.mkdirSync(FOLDER, { recursive: true });
+  const text = 'approve A-1 --by owner';
+  const YES = [AG.asks('May I approve A-1?'), AG.says('yes')];
+  const ran = AG.runs(`ravenseat ${text}`);
+  type Opts = { rows?: (AG.Row | string)[]; app?: string; conversation?: string; env?: object; config?: object };
+  /** The refusal of a command that runs in conversation CONV, or null. */
+  const run = (command: string, { rows, app, conversation, env = {}, config = {} }: Opts = {}): string | null => {
+    fs.rmSync(HOME, { recursive: true, force: true });
+    if (rows) AG.writeTranscript(HOME, rows, { app, conversation });
+    const own = { ANTIGRAVITY_CONVERSATION_ID: AG.CONV, ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.CONV, ...env };
+    return HO.check({ ...line(command), config }, { list: () => AGY, host: 'antigravity', board: () => null, pid: 100, folder: FOLDER, env: own, home: HOME, cwd: TMP, argv: command.split(' ') });
+  };
+
+  it('opens the step the owner said yes to, in the desktop app and in the terminal', () => {
+    for (const app of [AG.APP, AG.CLI]) expect(run(text, { rows: [...YES, ran], app }), app).toBeNull();
+    expect(run('away on --by owner', { rows: [AG.asks('May I turn away on?'), AG.says('yes'), AG.runs('ravenseat away on --by owner')] })).toBeNull();
+  });
+
+  it('opens nothing for a run Ravenseat started or a subagent, also when its first row is the prompt it was given', () => {
+    const rows = [AG.says('approve A-1'), ran];
+    expect(run(text, { rows })).toBeNull();
+    for (const env of [{ RAVENSEAT_TASK_ID: 'B-1' }, { RAVENSEAT_HELPER_RUN: '1' }, { ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.OTHER }])
+      expect(run(text, { rows, env }), JSON.stringify(env)).toMatch(/runs under "antigravity"/);
+  });
+
+  it('opens nothing on a yes from another conversation, without a transcript, or on a line that is not the owner own', () => {
+    const none: Record<string, Opts> = {
+      'no transcript': {},
+      'an unknown folder': { rows: [...YES, ran], app: 'antigravity-next' },
+      'a yes in another conversation': { rows: [...YES, ran], conversation: AG.OTHER },
+      'the id of a conversation that did not run it': { rows: YES },
+      'a call from before the yes': { rows: [AG.runs(`ravenseat ${text}`, Date.now() - 8000), ...YES] },
+      'no conversation id': { rows: [...YES, ran], env: { ANTIGRAVITY_CONVERSATION_ID: undefined } },
+      'a system message': { rows: [YES[0], AG.system('yes, approve A-1'), ran] },
+      'a tool result': { rows: [YES[0], AG.toolResult('yes, approve A-1'), ran] },
+      'an unknown writer': { rows: [YES[0], AG.says('yes', { source: 'USER_IMPLICIT' }), ran] },
+      'an unreadable row': { rows: [...YES, '{"type":', ran] },
+      'a yes to something else': { rows: [AG.asks('May I tidy the docs?'), AG.says('yes'), ran] },
+    };
+    for (const [what, o] of Object.entries(none)) expect(run(text, o), what).toMatch(/runs under "antigravity"/);
+    const setup = 'setup --client antigravity --apply';
+    expect(run(setup, { rows: [AG.asks(`May I run ${setup}?`), AG.says('yes'), AG.runs(`ravenseat ${setup}`)] })).toMatch(/runs under "antigravity"/);
+  });
+
+  it('names its own chat in the refusal, and none with approvals.ask on', () => {
+    expect(run(text)).toMatch(/In an Antigravity chat of the desktop app or the terminal the owner's own yes/);
+    const held = run(text, { rows: [...YES, ran], config: { approvals: { ask: true } } });
+    expect(held).toMatch(/runs under "antigravity"/);
+    expect(held).not.toMatch(/ chat /);
   });
 });
 

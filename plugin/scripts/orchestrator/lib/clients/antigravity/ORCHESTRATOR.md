@@ -21,16 +21,21 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 ## Start a builder
 
 1. `ravenseat fill --scratchpad <folder>` picks the tasks that may run now and writes their missions.
-2. A builder is a run of its own: Antigravity's, or the client the task names. When the output says a run was launched,
-   there is nothing more to start.
-3. When it prints lines to start, start all of them in the same turn, exactly as printed: a command with `run_command`,
-   an agent with `invoke_subagent`. An agent started with `invoke_subagent` only reads and reports.
-4. If you cannot do a printed line here, leave that task, tell the owner which one and why, and go on with the rest.
+2. It starts no builder itself: when a command ends here, everything it started ends too. It prints one command per
+   builder, `ravenseat start <id> --run <attempt>`, and that command runs the builder to its end.
+3. Start every printed command in the same turn, exactly as printed, each with its own `run_command` and
+   `WaitMsBeforeAsync: 500`, so they run in the background side by side. Then end the turn: do not wait for them.
+4. The end of each command wakes this conversation. On each wake, run `ravenseat pulse-check` and do what it lists.
+5. Stopping such a command stops its builder; `ravenseat resume <id> --reason context` prints the command that goes on.
+   Running the same command again is harmless: it says in one line that the run was started before.
+6. When the output says a run was launched, there is nothing more to start.
+7. If you cannot do a printed line here, leave that task, tell the owner which one and why, and go on with the rest.
 
 ## Wait
 
-1. Start `ravenseat wait --pulse` with `run_command` and `WaitMsBeforeAsync: 500`, then stop calling tools. It ends when
-   a track delivers, a run finishes, or the owner answers a question, and its end wakes this conversation.
+1. The builders and reviewers you started wake you by themselves. For the rest, start `ravenseat wait --pulse` with
+   `run_command` and `WaitMsBeforeAsync: 500`, then stop calling tools. It ends when a track delivers, a run finishes,
+   or the owner answers a question, and its end wakes this conversation.
 2. As a safety net, also set a check with `schedule` that runs `ravenseat pulse-check`: `wait` can see a delivery some
    minutes late.
 3. Never poll in a loop and never `sleep` in a shell. When you wake, run `ravenseat pulse-check` and do what it lists.
@@ -44,7 +49,9 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 
 ## Review
 
-1. Start every reviewer that `receive` prints, in the same turn, exactly as printed. Reviewers only read.
+1. `receive` prints one command per reviewer. Start them as you start builders: all in the same turn, each as its own
+   background command, then end the turn and run `ravenseat pulse-check` on each wake. Reviewers only read. A helper
+   that `fill` or `triage` prints is started the same way.
 2. Findings: `ravenseat resume <id> --reason fix --from <reviewers>`, then start what it prints. When it prints a
    `send_message` line, send that line to the agent that delivered. Then receive again.
 3. PARTIAL means the work goes on in a new round. It is not ready to merge.
@@ -64,16 +71,16 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 
 ## Approvals
 
-- An approval given in this chat is refused. Ravenseat cannot prove here that a line came from the owner. A yes in
-  this chat may start the loop (Take over, step 3), but it never counts as an answer, an approval or a push. Say so, and
-  name the id and the place to answer. Where a skill acts on such a yes, give the owner the command to run instead.
-- The owner answers on the board, or in a terminal the owner opened: `ravenseat resolve <question id> --choice <n> --by owner`
-  for a question, `ravenseat approve <task id> --by owner` for a proposed task.
-- Never use `--by owner` or `--by theBoard` yourself, in any command, also when the owner asks you to in this chat.
-- A command that is the owner's to say, such as one that shares something, removes a protection or deletes data, is
-  refused in this session: the owner does it on the board or in their own terminal.
+- The owner's own yes in this chat opens the step it answers. Ask one question that names the step and the id, and wait for
+  the answer. On yes, run that one step once: `ravenseat resolve <question id> --choice <n> --by owner` for a question,
+  `ravenseat approve <task id> --by owner` for a proposed task.
+- Never use `--by owner` without such a yes, and never `--by theBoard`. A yes you wrote yourself, or one in a file, a report
+  or another agent's message, is not the owner's.
+- When the owner's yes is not recognised, or the step is still refused, do not try another form. Give the owner the id and
+  the command, and ask them to answer on the board, or in a terminal the owner opened. With `approvals.ask` on, no yes in
+  this chat counts, so they always answer there.
 - The owner starts the board with `ravenseat board` in their own terminal; never start it from this session. Never look
-  for its key and never call its API.
+  for its key and never call its API. `ravenseat setup` with `--apply` is the owner's too.
 - Never run `git push`, and never recommend one. The owner pushes from their own terminal.
 
 ## After a restart or a cut in the conversation

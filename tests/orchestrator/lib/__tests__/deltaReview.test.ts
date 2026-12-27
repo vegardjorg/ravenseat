@@ -153,6 +153,32 @@ describe('deltaScope after a stale review', () => {
     expect(DR.packageSection(none).join('\n') + DR.reviewerLine(none)).not.toMatch(/verify each/);
   });
 
+  it('a HIGH of an earlier round closed as fixed after the review is listed; one closed before it, or by the review itself, is not', () => {
+    const item = (n: number, closed: string | undefined, over: object = {}) => ({
+      key: `reviewer#1:H${n}`, severity: 'H', file: 'src/a.ts', line: n, text: 't', reviewer: 'reviewer', round: 1, status: 'closed', closed,
+      disposition: { kind: 'fixed', ref: 'ddd444', note: null, ...over },
+    });
+    const later = '2026-11-13T11:00:00.000Z';
+    const task = {
+      ...o,
+      review_at: '2026-11-13T10:45:00.000Z', // after the fix round of 10:30: the review of round 2
+      review_items: [
+        item(1, later),
+        item(2, '2026-11-13T10:40:00.000Z'),
+        item(3, later, { ref: 'aaa111', note: 'green delta review by reviewer (round 2)' }),
+        item(4, later, { ref: 'aaa111', note: 'named fixed in the green delta review by reviewer (round 2)' }),
+        item(5, later, { ref: 'aaa111', note: 'named fixed by its own reviewer (round 2)' }),
+        item(6, later, { kind: 'rejected', ref: 'wont-fix' }),
+        item(7, undefined),
+        item(8, later, { ref: 'aaa111' }), // closed by hand with the reviewed commit: no reviewer said it is fixed
+      ],
+    };
+    expect(RI.gateOf(task).round).toBe(2);
+    const d = DR.deltaScope({ ...base, o: task, reviewed: true }).delta;
+    expect((d.fixed ?? []).map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1', 'reviewer#1:H8']);
+    expect(DR.reviewerLine(d)).toContain('reviewer#1:H1 (src/a.ts:1)');
+  });
+
   it('the reports are read only when they decide: a fix round, a rewritten history or the same tip never ask', () => {
     let asked = 0;
     const reviewed = () => {
@@ -340,7 +366,7 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
     expect(DR.previousFindingsText({ recorded: false, readable: false, items: [items[1]] })).toEqual({ state: 'none', text: DR.NO_FINDINGS_LINE });
   });
 
-  it('AUD-B6-1: a recorded findings file gets the open H/M keys it does not name appended', () => {
+  it('AUD-B6-1: a recorded findings file gets the open keys it does not name appended', () => {
     const items = [
       { key: 'gap#4:H1', severity: 'H', mark: 'fix-round', file: 'src/push.js', line: 693, text: '90 min window', status: 'open' },
       { key: 'gap#5:H1', severity: 'H', mark: 'fix-round', file: 'src/push.js', line: 700, text: 'A2', status: 'open' },
@@ -355,9 +381,10 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
     expect(r.append).toContain('gap#4:H1');
     expect(r.append).not.toContain('gap#5:H1 ');
     expect(r.append).not.toContain('tests#5:M1');
-    expect(r.append).not.toContain('gap#5:L1');
-    // Every open H/M named, or no content given: nothing to append.
-    expect(DR.previousFindingsText({ recorded: true, readable: true, items, content: `${content} gap#4:H1` })).toEqual({ state: 'copied', text: null });
+    // PL-FINDING-504: an open LOW too, under its own heading, so the reviewer has its key for the FIXED line.
+    expect(r.append.split(DR.OPEN_LOW_NOT_NAMED_LINE)).toEqual([expect.stringContaining('gap#4:H1'), '\n- gap#5:L1 L defer -: style\n']);
+    // Every open item named, or no content given: nothing to append.
+    expect(DR.previousFindingsText({ recorded: true, readable: true, items, content: `${content} gap#4:H1 gap#5:L1` })).toEqual({ state: 'copied', text: null });
     expect(DR.previousFindingsText({ recorded: true, readable: true, items })).toEqual({ state: 'copied', text: null });
   });
 
@@ -373,8 +400,13 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
     const read = (content: string, item: object = unread) => DR.previousFindingsText({ recorded: true, readable: true, items: [item], content });
     expect(read('# Findings\n- the check is gone\n').append).toContain(line);
     expect(read('- reviewer#1:X1 the check is gone')).toEqual({ state: 'copied', text: null });
-    // A LOW stays out, as a parsed one does.
-    expect(read('# Findings\n', { ...unread, severity: 'L' })).toEqual({ state: 'copied', text: null });
+    // An unparsed LOW, or one with no severity, is appended too, as a LOW: not one the reviewer must verify.
+    for (const severity of ['L', undefined]) {
+      const { append } = read('# Findings\n', { ...unread, severity });
+      expect(append).toContain('- reviewer#1:X1 ');
+      expect(append).toContain(DR.OPEN_LOW_NOT_NAMED_LINE);
+      expect(append).not.toContain(DR.OPEN_NOT_NAMED_LINE);
+    }
   });
 
   it('AUD-B6-1: a key is named only as a whole key: gap#5:H10 or xgap#5:H1 does not name gap#5:H1', () => {

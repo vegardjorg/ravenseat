@@ -31,8 +31,9 @@
 // text is applied. batchWiring says whether `merge --batch` may take a task with open items (all exact text, none a guard
 // change, none on a protected path); applyToTree makes them on the batch's merge tree before the gate (lib/batchMerge.js
 // packFrom), and the done step closes them with the task's merge commit. receiveLines warns at receive, per item that is
-// not exact text or that --apply would refuse on the merged files (WIRE-EXACT-FORM-1), so a fix round can rewrite it. A
-// `ravenseat guards ...` item is never applied by the batch.
+// not exact text or that --apply would refuse on the merged files (WIRE-EXACT-FORM-1), so a fix round can rewrite it;
+// one the branch already holds gets WIRE IN BRANCH with its close command instead. A `ravenseat guards ...` item is never
+// applied by the batch.
 //
 // Also path fixes (GUARD-PATH-AUTO-1, owner 18.12): an item on .ravenseat/guards.json that only swaps or drops a path the
 // same merge deleted or renamed is made by autoWireStep in every autonomy mode, through the same staging copy and gate. The
@@ -380,11 +381,46 @@ function batchWiring({ items, reportText = null, isProtected = () => false }) {
 }
 
 /**
+ * Whether a text already holds an edit's result (FR-246: a fix round made the change on its own branch). A replacement:
+ * the new text is there and the old one is nowhere outside it (an empty new text proves nothing). An added line: it is
+ * next to a line with the anchor, with at most other items' added lines (`added`, trimmed) between them. Pure.
+ */
+function holdsEdit(content, edit, added = new Set()) {
+  const c = String(content ?? '');
+  if (edit.kind === 'replace') return Boolean(edit.line.trim()) && c.includes(edit.line) && !c.split(edit.line).join('\u0000').includes(edit.anchor);
+  const rows = c.split(/\r?\n/);
+  const want = edit.line.trim();
+  const step = edit.kind === 'before' ? -1 : 1;
+  return rows.some((row, i) => {
+    if (!row.includes(edit.anchor)) return false;
+    let k = i + step;
+    while (rows[k] !== undefined && rows[k].trim() !== want && added.has(rows[k].trim())) k += step;
+    return rows[k]?.trim() === want;
+  });
+}
+
+/**
+ * The exact items (`{ x, edit }`) whose result `readFile` already shows, by holdsEdit. Pure.
+ * @returns {object[]}
+ */
+function itemsHeld(exact, readFile) {
+  return exact
+    .filter(({ x, edit }) => {
+      const added = new Set(exact.filter((o) => o.x.file === x.file && o.edit.kind !== 'replace').map((o) => o.edit.line.trim()));
+      const text = readFile(x.file);
+      return text != null && holdsEdit(text, edit, added);
+    })
+    .map(({ x }) => x);
+}
+
+/**
  * Receive's lines for the open items `merge --batch` cannot apply (WIRE-BATCH-1 point 1): one per item that is a guard
  * change, has no valid file, or is not exact text, naming the forms, so a fix round can rewrite it before the merge.
  * WIRE-EXACT-FORM-1: with `readers` (() => one planApply `readFile` per version of the files: the trial merge, or the base
  * and the tip), each exact item is judged by planApply too, and one that every version refuses is named: --apply refused
- * such a line only after the merge. A reader that throws means not checked, never fine. `fixCmd` adds the fix-round line.
+ * such a line only after the merge. A reader that throws means not checked, never fine. `fixCmd` (`<cli> resume <task> ...`)
+ * adds the fix-round line. An item the last reader (the merge or the tip) already holds is on one WIRE IN BRANCH line with
+ * the command that closes it, and in no fix round (FR-246).
  * Empty when every item can be applied. Pure.
  * @returns {string[]}
  */
@@ -407,19 +443,30 @@ function receiveLines(items, { reportText = null, readers = null, fixCmd = null 
           'A fix round can rewrite it; until then merge --batch leaves the task out (it merges solo).',
       );
       fix.push(x.id);
-    } else exact.push(x);
+    } else exact.push({ x, edit });
   }
   if (readers && exact.length) {
     let refused = [];
+    let held = [];
     try {
-      const plans = readers().map((readFile) => planApply({ items: exact, reportText, readFile }));
-      if (!plans.length) throw new Error('git gave no commit to read them from');
+      const versions = readers();
+      if (!versions.length) throw new Error('git gave no commit to read them from');
+      const there = itemsHeld(exact, versions.at(-1));
+      const items = exact.map(({ x }) => x).filter((x) => !there.includes(x));
+      const plans = versions.map((readFile) => planApply({ items, reportText, readFile }));
       refused = plans[0].failures.filter((f) => plans.every((p) => p.failures.some((g) => g.id === f.id)));
+      held = there;
     } catch (e) {
-      lines.push(`WIRE NOT CHECKED ${exact.map((x) => x.id).join(', ')}: the target files could not be read (${e?.message ?? e}), so whether --apply takes them is not known.`);
+      lines.push(`WIRE NOT CHECKED ${exact.map(({ x }) => x.id).join(', ')}: the target files could not be read (${e?.message ?? e}), so whether --apply takes them is not known.`);
+    }
+    if (held.length) {
+      const ids = held.map((x) => x.id);
+      // The caller gives the task only inside fixCmd, so the close command is made from it.
+      const wiring = fixCmd ? fixCmd.replace(/ resume (\S+).*$/, ' wiring $1') : 'ravenseat wiring <task>';
+      lines.push(`WIRE IN BRANCH ${ids.join(', ')}: the new text is already in the target file, so there is nothing to apply and no fix round. Close: ${wiring} ${ids.join(',')} --done "already in the branch"`);
     }
     for (const f of refused) {
-      const { file } = exact.find((x) => x.id === f.id);
+      const { file } = exact.find(({ x }) => x.id === f.id).x;
       const hint = f.error === `${file} does not exist` ? ' on the base or the branch: the track writes a new file itself, on its own branch, with no WIRE line' : '';
       lines.push(`WIRE NOT APPLICABLE ${f.id} (${file}): ${f.error}${hint}. wiring --apply would refuse it after the merge.`);
       fix.push(f.id);

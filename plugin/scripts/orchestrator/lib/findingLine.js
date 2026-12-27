@@ -12,7 +12,7 @@
 //   mark      fix-round (H always), mechanical (M only), defer or before-merge (L only).
 //   class     an id from the taxonomy (lib/failureClasses.js); unknown or "-" is `other`.
 //   place     path, path:line or "-"; a path is checked like a WIRE path (lib/wiringItems.js checkPath).
-//   sentence  cut to 500 characters and masked with the secret rules (lib/secretScan.js matchLine).
+//   sentence  cut to 900 characters and masked with the secret rules (lib/secretScan.js matchLine).
 //
 // Optional last segment (GF-3): ` | catchable_by: gate|probe|test|instruction|no`, what could have caught the finding
 // before review. It becomes the item's `catchable_by` (lib/findingLog.js CATCHABLE); missing or unknown is no field and
@@ -39,7 +39,7 @@ const FC = require('./failureClasses.js');
 /** At most this many FINDING lines are read from one report; more give one summary item. */
 const MAX_LINES = 20;
 /** The sentence is cut to this many characters (after masking): as lib/reviewItems.js plain, so an item keeps it whole. */
-const MAX_TEXT = 500;
+const MAX_TEXT = 900;
 /** A free-text GATE title longer than this is cut (knownBugGate cuts the task title further). */
 const MAX_TITLE = 1000;
 
@@ -396,7 +396,7 @@ function contractLines(classes = FC.coreClasses()) {
     '(code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.',
     `${FC.promptLine(classes)})`,
     // ERR-ROUTE-1 (lib/errorRoute.js): these two go to the owner; every other class goes straight to a fix round.
-    'Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence. A MEDIUM marked mechanical asks the owner only with the tag.',
+    'Owner call: class architecture (a design change) or security-design (the fix changes what a guard allows or denies, not a bug fix), or the tag [architecture] or [security-design] in the sentence. A missing test takes the class test-weakening, never security-design. A MEDIUM marked mechanical, and any finding of reviewer-tests, asks the owner only with the tag.',
     // REVIEW-COST-1: a deferred LOW becomes a small task of its own, which costs more than most of them are worth.
     'A LOW is only for something a user or the next developer will really meet. Leave out a theoretical case, a style remark or a nice-to-have test; no LOW is a good answer.',
     // B8-1: one filled line and the slips that made reports unreadable, plus the count rule.

@@ -162,6 +162,17 @@ gates with the short environment above, so a variable of your own that a gate ne
 absolute path of the file. It refuses a project Ravenseat is copied into, and a worktree whose client settings are not as in
 the main checkout or on the base branch.
 
+**An orchestrator that cannot leave a run behind.** Antigravity ends everything a command started when that command ends. When
+it leads the queue, `fill`, `start`, `resume`, `receive` and `triage` start no builder or reviewer themselves. They prepare each
+run and print one command for it: `ravenseat start <id> --run <attempt>` for a builder, `--run <reviewer>` for a reviewer and
+`--run triage --scratchpad "<folder>"` for a triage helper. Start them all in the same turn as background commands. Each stays
+until its run has ended, and its end wakes the orchestrator, which then runs `ravenseat pulse-check`. The run is the usual one,
+with the same files beside its report; only the automatic receive step is left out, since it would end with the command. Stopping
+the command stops the run, and `ravenseat resume` goes on. The same command run again starts nothing and says so. A builder whose
+command was never started is named by `ravenseat pulse-check` as `NO AGENT`. When a command ended before it had started its
+builder, `resume` (a round) or `fill --ids <id>` (a first start) gives a new attempt once a minute has passed. A launcher of your
+own is started as always. You can run a printed command by hand in a terminal, whichever client the run is for.
+
 **The launch file.** Before each launch Ravenseat writes `launch-<track id>.json` (schema `ravenseat.launch.v1`) in the
 scratchpad folder and passes its path in `RAVENSEAT_LAUNCH_FILE`. It holds `mode` (`local` or `cloud`), `role`,
 `reason`, `task_id`, `track_id`, `attempt_id`, `client`, `class`, `model`, `effort`, `branch`, `base_branch`,

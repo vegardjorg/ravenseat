@@ -24,8 +24,14 @@
 // CDX-REVIEW-FORM-1: a review answer the queue cannot read whole (formProblem) is asked for once more, in a second read-only
 // run with the finding contract and the earlier answer. Before that run the first answer is saved as the report, as it is,
 // when the queue can read anything of it (tally): a missing review may only warn at the merge, and its findings must not go
-// with it. The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
+// with it. While the second run goes, only its HIGH counts, and its findings become review items only when a new receive ends
+// that run, or a merge or set done has passed its review gate (runningReports, REVIEW-COUNT-1).
+// The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
 // (else `fewer-findings`).
+//
+// AGY-FOREGROUND-1: a host whose adapter says `runsEndWithCommand` ends all a command started when the command ends. There
+// receive and triage only write the run file (`prepared`) and print one `ravenseat start <id> --run <name>` per helper.
+// That command starts the same process and stays until it has ended (runPrepared). <name>.stop.json asks it to stop.
 //
 // It fails closed: every report, also a first answer in the wrong form, comes from a run with a clean exit, a success event, a session
 // that gave the proofs its client can give (`helper.proves`: agent = it runs as this agent, readOnly = it has reading tools
@@ -123,11 +129,11 @@ function starterFor({ clients = registry(), hostId = null, x = null, cfg = {}, r
 
 // ---- The start (receive, triage) --------------------------------------------------------------------------------------------
 
-/** Starts this file detached for one run file. */
-function spawnRunner(runFile, { root, env }) {
-  const child = require('node:child_process').spawn(
+/** Starts this file detached for one run file (main). `commandPid`: the command that stays with the run (runPrepared); `spawn`: tests. */
+function spawnRunner(runFile, { root, env, commandPid = null, spawn = require('node:child_process').spawn }) {
+  const child = spawn(
     process.execPath,
-    [__filename, '--run', runFile],
+    [__filename, '--run', runFile, ...(commandPid ? [String(commandPid)] : [])],
     require('./hideWindows.cjs').hiddenStart({ cwd: root, env, detached: true, stdio: 'ignore' }),
   );
   child.on('error', () => {}); // error-ignored: no state file comes, which is said as not started
@@ -160,8 +166,18 @@ function fallbackOf(x, host, { root, review }) {
 const inputOf = (x, h) => `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${h.note ?? NOTE}`;
 const reportOf = (x, client, review) => (review ? reviewFile(x.prompt, roleOf(x), client) : besides(x.prompt, 'answer.md'));
 
-/** Writes the run file of one helper and starts its process. Throws why it cannot. `host`: who does it when this one cannot. */
-function startOne(x, { adapter, host = null, root, cfg, review }, d) {
+/** The environment of a run: the allowlist, with the sign-in names of its client and of the one that takes over. */
+function envOf(p, cfg, clients) {
+  const pass = Array.isArray(cfg?.tracks?.launchEnvPass) ? cfg.tracks.launchEnvPass : [];
+  const of = (id) => clients.clientFor(id).helper?.envPass ?? [];
+  return require('./outsideEnv.js').outsideEnv({ allowPass: [...pass, ...of(p.client), ...(p.fallback ? of(p.fallback.client) : [])] });
+}
+
+/**
+ * Writes the run file of one helper and starts its process. Throws why it cannot. `host`: who does it when this one cannot;
+ * `inCommand`: only written, as `prepared`; `ravenseat start <id> --run <name>` starts it (runPrepared).
+ */
+function startOne(x, { adapter, host = null, root, cfg, review, clients, inCommand = false }, d) {
   const role = roleOf(x);
   const h = adapter.helper;
   // Before the files below are removed: a report saved by hand is the only one such a host gets.
@@ -169,7 +185,7 @@ function startOne(x, { adapter, host = null, root, cfg, review }, d) {
   const report = reportOf(x, adapter.id, review);
   const files = { run: besides(x.prompt, 'run.json'), state: besides(x.prompt, 'state.json') };
   // What an earlier run left must never pass for this one's.
-  for (const f of [report, besides(x.prompt, 'answer.md'), files.run, files.state]) fs.rmSync(f, { force: true });
+  for (const f of [report, besides(x.prompt, 'answer.md'), files.run, files.state, besides(x.prompt, 'stop.json')]) fs.rmSync(f, { force: true });
   const bound = RI().bindingOf(x.message);
   if (!d.findProgram(h.program, { script: h.script })) throw new Error(`${adapter.id} is not installed (no ${h.program} to start on PATH)`);
   const fallback = host && fallbackOf(x, host, { root, review });
@@ -190,12 +206,10 @@ function startOne(x, { adapter, host = null, root, cfg, review }, d) {
     report_file: report,
     state_file: files.state,
     ...(fallback ? { fallback } : {}),
+    ...(inCommand ? { prepared: true } : {}),
   };
   writeObject(files.run, p);
-  const pass = Array.isArray(cfg?.tracks?.launchEnvPass) ? cfg.tracks.launchEnvPass : [];
-  const allowPass = [...pass, ...(h.envPass ?? []), ...(fallback ? host.helper.envPass ?? [] : [])];
-  const child = d.spawnRunner(files.run, { root, env: require('./outsideEnv.js').outsideEnv({ allowPass }) });
-  return { p, files, child };
+  return { p, files, child: inCommand ? null : d.spawnRunner(files.run, { root, env: envOf(p, cfg, clients) }) };
 }
 
 /**
@@ -203,17 +217,17 @@ function startOne(x, { adapter, host = null, root, cfg, review }, d) {
  * @param {{ x: object, adapter: object, host?: object|null, instead?: string|null }[]} list
  * @returns {{ x: object, client: string, role: string, id: string|null, report: string|null, state: string|null, why: string|null, instead: string|null }[]}
  */
-function startAll(list, { root, cfg, review }, d) {
+function startAll(list, { root, cfg, review, clients, inCommand }, d) {
   const runs = list.map(({ x, adapter, host = null, instead = null }) => {
     const run = { x, client: adapter.id, role: roleOf(x), id: x.id ?? null, report: null, state: null, why: null, instead };
     try {
-      const s = startOne(x, { adapter, host, root, cfg, review }, d);
-      return { ...run, report: s.p.report_file, state: s.files.state, s };
+      const s = startOne(x, { adapter, host, root, cfg, review, clients, inCommand }, d);
+      return { ...run, report: s.p.report_file, state: s.files.state, ...(inCommand ? { inCommand } : {}), s };
     } catch (e) {
       return { ...run, why: String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 300) };
     }
   });
-  const waits = () => runs.filter((r) => r.s && readObject(r.state)?.run !== r.s.p.run);
+  const waits = () => runs.filter((r) => r.s?.child && readObject(r.state)?.run !== r.s.p.run);
   for (const until = Date.now() + d.readyMs; waits().length && Date.now() < until; ) require('./stateFile.js').sleepMs(50);
   for (const r of waits()) {
     fs.rmSync(r.s.files.run, { force: true }); // a runner that comes late finds nothing to run
@@ -237,7 +251,8 @@ function startHelpers(agents, { root, cfg = {}, review = true }, deps = {}) {
   const host = agents?.length ? hostOf(deps) : null;
   if (!host) return null;
   const clients = deps.clients ?? registry();
-  const ctx = { root, cfg, review };
+  // AGY-FOREGROUND-1: such a host ends what a command started when the command ends, so receive only prepares the runs.
+  const ctx = { root, cfg, review, clients, inCommand: host.runsEndWithCommand === true };
   const d = { spawnRunner, findProgram: require('./advReview.js').findProgram, readyMs: READY_MS, ...deps };
   const hostRuns = !startsOwn(clients, host);
   const plan = agents.map((given) => {
@@ -278,11 +293,14 @@ function startHelpers(agents, { root, cfg = {}, review = true }, deps = {}) {
 }
 
 /** The first line of a block: with no run started there is nothing to wait for, and it says so. */
-function headLine(r, name, some, none) {
+function headLine(r, name, some, none, cli) {
   const who = `(${[...new Set(r.runs.map((x) => x.client))].join(', ')}, read only)`;
+  if (r.runs.some((x) => x.inCommand)) return `${name} PREPARED by Ravenseat ${who}. ${require('./clientLaunch.js').IN_COMMANDS} ${cli} pulse-check then:`;
   return r.runs.some((x) => !x.why) ? `${name} STARTED by Ravenseat ${who}. ${some}:` : `${name} NOT STARTED by Ravenseat ${who}. ${none}:`;
 }
-const runLine = (r, name, what) => `  ${name}: ${r.why ? `NOT STARTED: ${r.why}` : `${what} ${r.report}`}${r.instead ? ` (${r.instead}, so it runs on ${r.client} instead)` : ''}`;
+/** One run. `command`: what starts it, when it is prepared; the rest of that line is a comment to every shell but cmd. */
+const runLine = (r, name, what, command) =>
+  `  ${r.inCommand ? `${command}  # ${what}` : `${name}: ${r.why ? `NOT STARTED: ${r.why}` : what}`}${r.why ? '' : ` ${r.report}`}${r.instead ? ` (${r.instead}, so it runs on ${r.client} instead)` : ''}`;
 
 /** The lines of a start: the notes, the block of the runs Ravenseat started, and last the block of the host's own agents. */
 const startLines = (r, block, clients = registry()) => [...r.notes, ...(r.runs.length ? block : []), ...(r.own.length ? clients.sameTurnLines([], r.own, { hostAdapter: r.host }) : [])];
@@ -293,8 +311,8 @@ function reviewerLines(agents, { id, root, cfg = {}, cli = 'ravenseat' }, deps) 
   if (!r) return null;
   const merge = cfg?.review?.missingStop === true ? `${cli} merge ${id} stops on it` : `${cli} merge ${id} only warns about it (review.missingStop true makes it a stop), so look for the reports before you merge`;
   return startLines(r, [
-    headLine(r, 'REVIEWERS', 'Do not start them yourself', 'No report comes until they are started again'),
-    ...r.runs.map((x) => runLine(x, x.role, 'its report comes in')),
+    headLine(r, 'REVIEWERS', 'Do not start them yourself', 'No report comes until they are started again', cli),
+    ...r.runs.map((x) => runLine(x, x.role, 'its report comes in', `${cli} start ${id} --run ${x.role}`)),
     `A reviewer without its report file has NOT reviewed: the review is missing, never an approval, and ${merge}. ` +
       `reviewer-<type>.state.json beside the reports says how each run ended, and ${cli} wait wakes you for each. To start them all again: ${cli} receive ${id}.`,
   ], deps?.clients);
@@ -302,7 +320,8 @@ function reviewerLines(agents, { id, root, cfg = {}, cli = 'ravenseat' }, deps) 
 
 /**
  * The block reviewerLines wrote, when it is what `lines` ends with; else null. lib/autonomy.js liftReceiveLines reads an
- * automatic receive's output with it. Every line must have its exact form.
+ * automatic receive's output with it. Every line must have its exact form. A PREPARED block is not one: it says that
+ * nothing runs, so the orchestrator is sent to that output, which has the commands.
  */
 function startedBlock(lines) {
   let i = lines.length - 1;
@@ -324,8 +343,8 @@ function triageLines(agents, { root, cfg = {}, cli = 'ravenseat' }, deps) {
   const r = startHelpers(agents, { root, cfg, review: false }, deps);
   if (!r) return null;
   return startLines(r, [
-    headLine(r, 'TRIAGE', 'Do not start it yourself', 'No answer comes until it is started again'),
-    ...r.runs.map((x) => runLine(x, x.id ?? x.role, 'its answer comes in')),
+    headLine(r, 'TRIAGE', 'Do not start it yourself', 'No answer comes until it is started again', cli),
+    ...r.runs.map((x) => runLine(x, x.id ?? x.role, 'its answer comes in', `${cli} start ${x.id} --run triage --scratchpad "${path.dirname(x.x.prompt)}"`)),
     `No answer file is no verdict. The answer is data: read it, then record it with ${cli} triage as said above. triage-<id>.state.json beside it says how the run ended, and ${cli} wait with the same --scratchpad wakes you for it.`,
   ], deps?.clients);
 }
@@ -367,11 +386,13 @@ function helperRun(id, kind, prompt, { now, isAlive, clients }) {
     id, kind, role, client, before, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true },
     kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answers that do not count
     saved: fs.existsSync(report), // of a review that is not done: an answer in the wrong form
+    marked: mine?.outcome === 'running', // its state was read and says that it runs
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) {
     const takeOver = HOST_TAKES_OVER.has(mine.outcome) && !run.saved ? hostStart(p, { id, kind, role, prompt, client, clients }) : null;
     return { ...run, state: 'ended', outcome: mine.outcome, takeOver };
   }
+  if (p.prepared && !mine) return { ...run, state: 'prepared', outcome: null };
   // It says that it runs, or nothing yet. Past the longest run, a live pid is another program's.
   const from = Date.parse(mine?.started_at ?? '');
   const started = Number.isFinite(from) ? from : fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? now;
@@ -403,11 +424,58 @@ function helperRuns(queue, { scratch = null, now = Date.now(), isAlive = require
   return out.filter(Boolean);
 }
 
+/**
+ * REVIEW-COUNT-1: the report files in a review folder whose reviewer still runs, by name: such a file is a first answer in
+ * the wrong form, which a second run is writing again. A run whose state cannot be read, or whose process is gone, gives none.
+ * @returns {Set<string>}
+ */
+function runningReports(folder, deps = {}) {
+  const runs = helperRuns({ tasks: [{ id: '', status: 'review', review_package: folder }] }, deps);
+  return new Set(runs.filter((r) => r.state === 'live' && r.marked).map((r) => path.basename(r.report)));
+}
+
 /** The reviewers of one task that Ravenseat started itself (helperRuns). They have no row in the time log. */
 const reviewRuns = (task, o = {}) => helperRuns({ tasks: [task] }, o);
 
-/** Did Ravenseat start a reviewer of this review, live or ended? One that has ended is said by helperItems. */
-const reviewStarted = (task) => reviewRuns(task).length > 0;
+/** Was a reviewer of this review started, live or ended? One that has ended is said by helperItems; `prepared` is not started. */
+const reviewStarted = (task) => reviewRuns(task).some((r) => r.state !== 'prepared');
+
+/**
+ * AGY-FOREGROUND-1: what `ravenseat start <id> --run <name>` does with a run that receive or triage prepared: starts its
+ * process, as startAll does, and stays until it has ended. The state file is made here first, and only once, so the same
+ * command again starts nothing.
+ * @param {string} prompt the prompt file its run file lies beside
+ * @param {{ id: string, kind: 'review'|'triage', cfg?: object }} o
+ * @returns {Promise<{ ok: boolean, line: string }>} ok: the run is done, or was started before. Throws when none is prepared.
+ */
+async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(), spawnRunner: spawnIt = spawnRunner, spawn, readyMs = READY_MS, isAlive = require('./pidIdentity.js').holderAlive, ...follow } = {}) {
+  const files = { run: besides(prompt, 'run.json'), state: besides(prompt, 'state.json'), stop: besides(prompt, 'stop.json') };
+  const p = readObject(files.run);
+  if (p?.schema !== SCHEMA || !p.run) throw new Error(`no reviewer or triage helper is prepared for this (no ${files.run})`);
+  const look = () => helperRun(id, kind, prompt, { now: Date.now(), isAlive, clients });
+  const name = kind === 'triage' ? `${id} triage` : `${id} ${look()?.role}`;
+  const claim = { schema: SCHEMA, run: p.run, role: p.role, client: p.client, outcome: 'running', pid: process.pid, started_at: new Date().toISOString() };
+  try {
+    if (!p.prepared) throw Object.assign(new Error('started by Ravenseat'), { code: 'EEXIST' });
+    fs.writeFileSync(files.state, `${JSON.stringify(claim, null, 2)}\n`, { flag: 'wx' });
+  } catch (e) {
+    if (e?.code !== 'EEXIST') throw e;
+    const r = look();
+    return { ok: true, line: `${name} was started before, and ${r?.state === 'ended' ? `has ended (${OUTCOMES[r.outcome]})` : 'runs'}. Nothing new was started.` };
+  }
+  const what = kind === 'triage' ? 'TRIAGE' : 'REVIEWER';
+  const child = spawnIt(files.run, { root: p.root, env: envOf(p, cfg, clients), commandPid: process.pid, spawn });
+  const up = () => child.pid > 0 && readObject(files.state)?.pid === child.pid;
+  for (const until = Date.now() + readyMs; !up() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
+  if (!up()) {
+    if (child.pid > 0) require('./treeRun.js').killTree(child.pid);
+    writeObject(files.state, { ...claim, outcome: 'runner-error' });
+    return { ok: false, line: `${what} NOT DONE ${name}: its process did not start.` };
+  }
+  await require('./clientRunner.js').followRun({ live: () => look()?.state === 'live', stop: () => writeObject(files.stop, { at: new Date().toISOString() }), isAlive, ...follow });
+  const outcome = look()?.outcome ?? 'replaced'; // its folder can be gone by then
+  return { ok: outcome === 'done', line: `${what} ${outcome === 'done' ? 'DONE' : 'NOT DONE'} ${name}: ${OUTCOMES[outcome]}.` };
+}
 
 /** The flags that record a triage helper's answer, by the parts it was asked for (lib/planReview.js planOnlyLines). */
 function recordFlags({ triage, plan }) {
@@ -468,19 +536,46 @@ function formProblem(text) {
   return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
 }
 
+const SEVERITY_WORDS = new Map([['h', 'H'], ['high', 'H'], ['m', 'M'], ['medium', 'M'], ['l', 'L'], ['low', 'L']]);
+
 /**
- * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Of its
- * FINDINGS line and its FINDING lines the higher number counts, and a line neither gives a severity is a MEDIUM, as the
- * item it becomes. Null when it has neither: the queue can read nothing of it.
+ * The severity (H, M or L) that a FINDING line which could not be read names itself, or null: the letter or the word in its
+ * first field: of a code its letter (`H1:`, as severityFromCode reads it), else the word after it (`1`, `F2`), with any
+ * punctuation or bold around it. A word further on is the reviewer's prose ("the timeout is too low").
+ */
+function wordOf(x) {
+  const [first, second] = x.text.split('|')[0].toLowerCase().split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean);
+  const places = /^[a-z]?\d+$/.test(first ?? '') ? [first[0], second] : [first];
+  return places.map((w) => SEVERITY_WORDS.get(w)).find(Boolean) ?? null;
+}
+
+/**
+ * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Null
+ * when the queue can read nothing of it. REVIEW-COUNT-1:
+ *   - every FINDING line reads: the lines count, so a wrong FINDINGS line can be corrected. Only when its total is above
+ *     the number of lines is a finding left out: then a HIGH or MEDIUM of which there is no line counts too, at most as
+ *     many as are left out;
+ *   - else the higher number of the two counts, and a line neither gives a severity has that of its severity word, or is a
+ *     MEDIUM, as the item it becomes.
  */
 function tally(text) {
   const { reportFindings } = require('./logic/results.js');
   const r = reportFindings(text);
   if (!r) return null;
   const said = r.line ? reportFindings(r.line).counts : r.counts;
-  const [H, M, L] = ['H', 'M', 'L'].map((k) => Math.max(r.counts[k], said[k]));
-  const medium = M + Math.max(0, r.lines - H - M - L);
-  return [H, H + medium, H + medium + L];
+  const unread = r.items.filter((x) => x.invalid);
+  let leftOut = Math.max(0, said.H + said.M + said.L - r.lines);
+  const [H, M, L] = ['H', 'M', 'L'].map((k) => {
+    if (unread.length) return Math.max(r.counts[k], said[k]);
+    const extra = k === 'L' || r.counts[k] ? 0 : Math.min(leftOut, said[k]);
+    leftOut -= extra;
+    return r.counts[k] + extra;
+  });
+  const rest = Math.max(0, r.lines - H - M - L);
+  const words = unread.filter((x) => !x.severity).map(wordOf);
+  const high = Math.min(rest, words.filter((w) => w === 'H').length);
+  const low = Math.min(rest - high, words.filter((w) => w === 'L').length);
+  return [H + high, H + M + rest - low, H + M + L + rest];
 }
 
 /** The prompt of the second run: the answer again in the right form, not a new review. */
@@ -507,7 +602,7 @@ function againInput(p, answer, problem, note) {
  * Starts the client once and follows it to its end. Never throws for what the client does.
  * @param {object} p the run file, with the input of this run
  * @param {{ runFile: string, adapter: object, transport: Function, program?: object|null, until: number, pollMs: number,
- *   stop: { asked: boolean, now: () => void }, record: object, without: string[] }} o until: when its time is out; record:
+ *   stop: { asked: boolean, now: () => void, look: () => boolean }, record: object, without: string[] }} o until: when its time is out; record:
  *   gets the session and cost; without: the environment names this client does not get
  * @returns {Promise<object>} what verdict reads
  */
@@ -545,6 +640,8 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
   const poll = () => {
     const now = readObject(runFile);
     gone = now ? 0 : gone + 1;
+    if (stop.look()) stop.asked = true;
+    if (stop.asked) end('stopped');
     if (gone >= GONE_POLLS || (now && now.run !== p.run)) end('replaced');
   };
 
@@ -584,10 +681,12 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
  * could not run at all hands over to the run file's `fallback`, the host's own, once (ROUTE-HELPERS-1).
  * Never throws for what the client does.
  * @param {string} runFile
- * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function }} [o] tests
+ * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function,
+ *   commandPid?: number|null, isAlive?: Function }} [o] commandPid: the command that stays with the run (runPrepared); when it
+ *   is gone the run stops. The rest: tests
  * @returns {Promise<object>} the state record
  */
-async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {} } = {}) {
+async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, commandPid = null, isAlive } = {}) {
   let p = readObject(runFile);
   if (p?.schema !== SCHEMA || !p.run || p.state_file !== besides(p.prompt_file ?? '', 'state.json')) throw new Error('not a run file of a helper');
   let adapter = clients.clientFor(p.client);
@@ -611,7 +710,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     writeText(p.report_file, `${text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
     return true;
   };
-  const stop = { asked: false, now: () => {} };
+  const stop = { asked: false, now: () => {}, look: () => fs.existsSync(besides(p.prompt_file, 'stop.json')) || require('./clientRunner.js').commandGone(commandPid, isAlive) };
   onStop(() => {
     stop.asked = true;
     stop.now();
@@ -670,15 +769,17 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
   return record;
 }
 
-module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, helperRuns, reviewRuns, reviewStarted, helperItems, runHelper };
+/** This file as a process: `--run <run file> [<pid of the command that stays with it>]`, as spawnRunner starts it. `o`: runHelper's. */
+async function main([mode, file, command], o = {}) {
+  if (mode !== '--run' || !file) throw new Error('use --run <run file>');
+  return runHelper(file, { commandPid: Number(command) || null, ...o });
+}
+
+module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, runPrepared, helperRuns, reviewRuns, reviewStarted, runningReports, helperItems, runHelper, main };
 
 if (require.main === module) {
   require('./hideWindows.cjs').installHideDefault();
-  const [mode, file] = process.argv.slice(2);
-  const onStop = (stop) => {
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop);
-  };
-  (mode === '--run' && file ? runHelper(file, { onStop }) : Promise.reject(new Error('use --run <run file>'))).then(
+  main(process.argv.slice(2), { onStop: require('./clientRunner.js').stopSignals }).then(
     () => process.exit(0),
     (e) => {
       console.error(e?.message ?? String(e));

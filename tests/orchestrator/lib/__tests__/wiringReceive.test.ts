@@ -24,7 +24,7 @@ describe('receiveLines with the files: what --apply would refuse', () => {
 
   it('a missing anchor, an anchor there twice and a line already there are each named, with one fix-round line', () => {
     const items = itemsOf(good, 'WIRE src/b.ts | before `x();`: `y();`', 'WIRE src/c.ts | after `one`: `two`');
-    const out = lines(items, reader({ 'src/a.ts': 'let z;\n', 'src/b.ts': 'x();\nx();\n', 'src/c.ts': 'one\ntwo\n' }));
+    const out = lines(items, reader({ 'src/a.ts': 'let z;\n', 'src/b.ts': 'x();\nx();\n', 'src/c.ts': 'one\nx\ntwo\n' }));
     expect(out).toHaveLength(4);
     expect(out[0]).toContain('WIRE NOT APPLICABLE W1 (src/a.ts): the anchor `const a = 1;` is not in src/a.ts');
     expect(out[1]).toContain('WIRE NOT APPLICABLE W2 (src/b.ts): the anchor `x();` is in src/b.ts 2 times');
@@ -70,5 +70,58 @@ describe('receiveLines with the files: what --apply would refuse', () => {
       expect(out[0]).toContain('bad object');
     }
     expect(lines(itemsOf(good))[0]).toContain('WIRE NOT CHECKED W1');
+  });
+});
+
+describe('receiveLines: an item the branch already holds (FR-246)', () => {
+  const swap = 'WIRE src/r.ts | replace `const r = [];` with `const r = [A];`';
+  const IN = /^WIRE IN BRANCH /;
+
+  it('a replace item and an added-line item give one WIRE IN BRANCH line with the close command, and no fix round', () => {
+    const items = itemsOf(swap, good, 'WIRE src/b.ts | before `x();`: `y();`');
+    const out = lines(items, reader({ 'src/r.ts': 'const r = [A];\n', 'src/a.ts': '  const a = 1;\r\n  const b = 2;\r\n', 'src/b.ts': 'y();\nx();\n' }));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatch(/^WIRE IN BRANCH W1, W2, W3: /);
+    expect(out[0]).toContain('ravenseat wiring A W1,W2,W3 --done "');
+  });
+
+  it('a missing anchor with no new text there still gives WIRE NOT APPLICABLE and WIRE FIX ROUND', () => {
+    const out = lines(itemsOf(swap, good), reader({ 'src/r.ts': 'const q = [];\n', 'src/a.ts': 'const b = 2;\n' }));
+    expect(out).toHaveLength(3);
+    expect(out[0]).toContain('WIRE NOT APPLICABLE W1');
+    expect(out[1]).toContain('WIRE NOT APPLICABLE W2');
+    expect(out[2]).toMatch(/^WIRE FIX ROUND: W1, W2 /);
+  });
+
+  it('a mixed delivery: only the item that is not there goes to the fix round', () => {
+    const out = lines(itemsOf(swap, good), reader({ 'src/r.ts': 'const r = [A];\n', 'src/a.ts': 'let z;\n' }));
+    expect(out[0]).toMatch(/^WIRE IN BRANCH W1: /);
+    expect(out[1]).toContain('WIRE NOT APPLICABLE W2');
+    expect(out[2]).toMatch(/^WIRE FIX ROUND: W2 /);
+  });
+
+  it('a new text that holds the old one is seen as made, and an old text left elsewhere is not', () => {
+    const grow = itemsOf('WIRE src/r.ts | replace `A` with `A, B`');
+    expect(lines(grow, reader({ 'src/r.ts': '[A, B]\n' }))[0]).toMatch(IN);
+    expect(lines(grow, reader({ 'src/r.ts': '[A, B]\n[A]\n' })).join('\n')).not.toContain('WIRE IN BRANCH');
+  });
+
+  it('two lines added at the same anchor are both seen, in either order', () => {
+    const two = itemsOf(good, 'WIRE src/a.ts | after `const a = 1;`: `const c = 3;`');
+    for (const mid of ['const b = 2;\nconst c = 3;', 'const c = 3;\nconst b = 2;'])
+      expect(lines(two, reader({ 'src/a.ts': `const a = 1;\n${mid}\n` }))[0]).toMatch(/^WIRE IN BRANCH W1, W2: /);
+  });
+
+  it('a replacement with nothing proves nothing, so a missing old text is still named', () => {
+    const out = lines(itemsOf('WIRE src/r.ts | replace `gone` with ` `'), reader({ 'src/r.ts': 'a b\n' }));
+    expect(out.join('\n')).not.toContain('WIRE IN BRANCH');
+    expect(out[0]).toContain('WIRE NOT APPLICABLE W1');
+  });
+
+  it('two readers (a merge conflict): the tip, the last one, decides', () => {
+    const base = reader({ 'src/r.ts': 'const r = [];\n' });
+    const tip = reader({ 'src/r.ts': 'const r = [A];\n' });
+    expect(lines(itemsOf(swap), base, tip)[0]).toMatch(IN);
+    expect(lines(itemsOf(swap), tip, base)).toEqual([]);
   });
 });

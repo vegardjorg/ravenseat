@@ -99,10 +99,10 @@ describe('parseFindingLines: a valid line', () => {
     }
   });
   it('the filled example in the contract parses as a valid item', () => {
-    // REVIEW-COST-1: a LOW costs a follow-up task, and a mechanical MEDIUM asks the owner only with the tag.
+    // REVIEW-COST-1: a LOW costs a follow-up task, and a mechanical MEDIUM or a reviewer-tests finding (errorRoute.js testGap) asks the owner only with the tag.
     const lines = F.contractLines() as string[];
     expect(lines.filter((l) => /^A LOW is only for something a user or the next developer will really meet\..*no LOW is a good answer\.$/.test(l))).toHaveLength(1);
-    expect(lines.find((l) => l.startsWith('Owner call: '))).toMatch(/A MEDIUM marked mechanical asks the owner only with the tag\.$/);
+    expect(lines.find((l) => l.startsWith('Owner call: '))).toMatch(/ A missing test takes the class test-weakening, never security-design\. A MEDIUM marked mechanical, and any finding of reviewer-tests, asks the owner only with the tag\.$/);
     const ex = F.contractLines().find((l: string) => l.startsWith('Example: '));
     const x = one(ex.slice('Example: '.length));
     expect(x).toMatchObject({ code: 'M1', severity: 'M', mark: 'fix-round', class: 'contract-drift', file: 'src/a.js', line: 12 });
@@ -189,12 +189,12 @@ describe('parseFindingLines: a malformed line is still an item, without a file, 
 });
 
 describe('parseFindingLines: the text is data', () => {
-  it('the sentence is one line of at most 500 characters: 400 are stored whole', () => {
-    const whole = 'word '.repeat(80).trim().padEnd(400, 'x');
+  it('the sentence is one line of at most 900 characters: 800 are stored whole', () => {
+    const whole = 'word '.repeat(160).trim().padEnd(800, 'x');
     expect(one(`FINDING L1 L defer - @ - | ${whole}`).text).toBe(whole);
-    const cut = one(`FINDING L1 L defer - @ - | ${'word '.repeat(150)}`).text;
-    expect(cut.length).toBeLessThanOrEqual(500);
-    expect(cut.length).toBeGreaterThan(400);
+    const cut = one(`FINDING L1 L defer - @ - | ${'word '.repeat(250)}`).text;
+    expect(cut.length).toBeLessThanOrEqual(900);
+    expect(cut.length).toBeGreaterThan(800);
     expect(cut.endsWith('…')).toBe(true);
   });
   it('a key in the sentence is masked, never stored', () => {
