@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+import * as AG from './antigravitySessionRows';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
@@ -130,8 +131,8 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     }
   });
 
-  // The transcript of Antigravity is not known to show who wrote a line, so the shipped host reads none (ownerChat).
-  it('an owner value with a yes in the transcript, in the format Claude Code writes', async () => {
+  // Only the transcript of the call's own conversation, in Antigravity's folder, is read (AGY-OWNER-APP-1, below).
+  it('an owner value with a yes in a file of another folder, in the format Claude Code writes', async () => {
     const file = path.join(path.dirname(root), 'claude-shaped.jsonl');
     fs.writeFileSync(file, `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid: 'u1', timestamp: new Date().toISOString(), message: { content: 'yes, approve A-1' } })}\n`);
     const answer = await shell({ conversationId: TOP }, `ravenseat approve A-1 ${byOwner} --owner-said "yes, approve A-1"`, hostWith(), { transcriptPath: file });
@@ -260,6 +261,58 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     settings.approvals = { ask: true, dialog: 'on' };
     await denied(['write_file', { TargetFile: path.join(root, 'CLAUDE.md') }], /guard/i);
     await lines([`ravenseat approve A-1 ${byOwner}`, push], /./);
+  });
+});
+
+describe("AGY-OWNER-APP-1: the owner's yes in the conversation's own transcript", () => {
+  const approve = `ravenseat approve A-1 ${byOwner}`;
+  let home = '';
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(path.dirname(root), 'home-'));
+  });
+  const rows = (question = 'May I approve A-1?') => [AG.asks(question), AG.says('yes')];
+  const ask = (line: string, transcriptPath: string | null, { ids = { conversationId: AG.CONV }, host = hostWith() }: { ids?: Row; host?: ReturnType<typeof hostWith> } = {}) => shell(ids, line, host, { transcriptPath });
+
+  it('opens the step it answers, in the desktop app and in the terminal; without a yes the refusal says how to ask', async () => {
+    for (const app of [AG.APP, AG.CLI]) {
+      expect(await ask(approve, AG.writeTranscript(home, rows(), { app })), app).toEqual({});
+      const { decision, reason } = await ask(approve, AG.writeTranscript(home, [rows()[0]], { app }));
+      expect(decision, app).toBe('deny');
+      expect(reason).toMatch(/The owner's own yes in this chat opens it, for one step/);
+    }
+  });
+
+  it('is used once for a file grant, and given back when the call is refused after all', async () => {
+    settings.protectedPaths = ['db/'];
+    const file = AG.writeTranscript(home, rows('May I give A-1 the file db/x.sql?'));
+    const grant = `ravenseat edit A-1 --add-files db/x.sql ${byOwner}`;
+    expect((await ask(grant, file, { host: hostWith({}, { elapsed: () => BUDGET_MS }) })).decision).toBe('deny');
+    expect(await ask(grant, file)).toEqual({});
+    expect((await ask(grant, file)).decision).toBe('deny');
+  });
+
+  it('opens nothing from another conversation, for a subagent or a run Ravenseat started, or from a row that is not the owner own', async () => {
+    const file = AG.writeTranscript(home, rows());
+    const other = AG.writeTranscript(home, rows(), { conversation: AG.OTHER });
+    const refused = async (what: string, ...args: Parameters<typeof ask>) => expect((await ask(...args)).decision, what).toBe('deny');
+    await refused('another conversation', approve, other);
+    await refused('a subagent', approve, file, { ids: { conversationId: AG.CONV, rootConversationId: AG.OTHER } });
+    for (const env of [{ RAVENSEAT_TASK_ID: 'B-1' }, { RAVENSEAT_HELPER_RUN: '1' }]) await refused(JSON.stringify(env), approve, file, { host: hostWith({}, { env }) });
+    await refused('no transcript', approve, null);
+    await refused('another step', `ravenseat approve A-2 ${byOwner}`, file);
+    await refused('beside another command', `${approve}; ls`, file);
+    settings.approvals = { ask: true };
+    await refused('approvals.ask on', approve, file);
+    settings.approvals = {};
+    expect(await ask(approve, file)).toEqual({}); // none of them used the yes up
+    for (const last of [AG.system('yes'), AG.says('yes', { source: 'USER_IMPLICIT' }), '{"type":']) await refused(JSON.stringify(last), approve, AG.writeTranscript(home, [rows()[0], last]));
+  });
+
+  it('opens no push and no setup', async () => {
+    const line = `${push} origin main`;
+    const setup = 'ravenseat setup --client antigravity --apply';
+    expect((await ask(line, AG.writeTranscript(home, [AG.asks(`May I run ${line}?`), AG.says('push')]))).reason).toMatch(/An Antigravity session never pushes/);
+    expect((await ask(setup, AG.writeTranscript(home, rows(`May I run ${setup}?`)))).reason).toMatch(/setup-guard/);
   });
 });
 

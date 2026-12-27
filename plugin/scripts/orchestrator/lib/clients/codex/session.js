@@ -154,4 +154,5 @@ function ranHere(file, args, at) {
   });
 }
 
-module.exports = { WAKE_TEXT, isSession, readTail, ownFile, ranHere };
+// ID, UNKNOWN, rowsOf and plain: for ../antigravity/session.js, which reads its own rows by the same rules.
+module.exports = { WAKE_TEXT, isSession, readTail, ownFile, ranHere, ID: THREAD_ID, UNKNOWN, rowsOf, plain };
