@@ -1288,7 +1288,8 @@ function registerCapQuestion(queue, o, cap, { lastFailure = null } = {}) {
  * opened by hand keeps its own hold: the answer or the withdrawal of this question never closes it (`ravenseat unblock`
  * does), and one that is open for another question keeps its note. Mutates `queue` and `o`, its task.
  *
- * `early` on the question: it came from the findings alone, so it goes away with them (capNotNeeded). `early` on the
+ * `early` on the question: it came from the findings alone, so it goes away with them (capNotNeeded); left out while the
+ * task's own track asks first (questions.js trackAsksFirst), since the owner cannot see it go. `early` on the
  * blocker: nobody has seen it yet, so it is no act of anybody (lib/reportJoin.js actedSince, capQuestionSeen). Resume
  * asks the owner: both marks go (setQuestion keeps only its own fields).
  * @returns {{ set: string[], error: string[] }} setQuestion's answer; with an error nothing else is written
@@ -1305,7 +1306,9 @@ function askCapQuestion(queue, o, cap, { lastFailure = null, early = false } = {
   const waited = (o.waiting_on ?? []).filter((q) => q !== id && queue.question?.[q] && !rounds.includes(q) && !(queue.resolved ?? []).includes(q));
   const s = registerCapQuestion(queue, o, cap, { lastFailure });
   if (s.error.length) return s;
-  if (early && (!before || before.early)) queue.question[id].early = true;
+  // ASK-ONCE-1: one that waits for the track's own question is not shown, so it stays for the owner as a printed one does.
+  const waits = require('./logic/questions.js').trackAsksFirst(queue, id).length > 0;
+  if (early && !waits && (!before || before.early)) queue.question[id].early = true;
   if (!(o.waiting_on ?? []).includes(id)) o.waiting_on = [...(o.waiting_on ?? []), id];
   if (early && open && open.code !== 'owner-question') return s;
   const kept = open?.code === 'owner-question' ? open : null;
@@ -1373,9 +1376,10 @@ function roundHasFinding(o, reports) {
 /**
  * FIXCAP-EARLY-1: are the task's open round questions about nothing any more? For an early one the findings it names are
  * closed or no longer the owner's, or one that names none (the hard limit) is left without any cause. FR-213: one resume
- * asked, or one about findings that was printed (capQuestionSeen), goes away only when every finding it names is closed
- * as fixed (a commit, --done, a green delta review): the orchestrator's own --reject or --task never answers for the
- * owner. A plateau question and an answered one stay. Pure.
+ * asked, or one about findings that was printed (capQuestionSeen) or registered while the track's own question was open
+ * (askCapQuestion), goes away only when every finding it names is closed as fixed (a commit, --done, a green delta
+ * review): the orchestrator's own --reject or --task never answers for the owner. A plateau question and an answered one
+ * stay. Pure.
  */
 function capNotNeeded(queue, o) {
   const ER = require('./errorRoute.js');

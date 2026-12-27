@@ -150,6 +150,23 @@ describe('a track that ends with 0 commits and only owner questions (TRACK-ENDQ-
     expect(p.run(['pulse-check']).out).not.toContain('The owner has answered');
   });
 
+  it('a still-open question from an earlier round that the report lists: the task waits on it, and the answer closes the block (ASK-ONCE-1)', () => {
+    const p = endedWithQuestion();
+    const q = JSON.parse(fs.readFileSync(p.file, 'utf8'));
+    q.question['Q-A1'].added_at = new Date(Date.now() - 3_600_000).toISOString();
+    const reserved = new Date(Date.now() - 600_000).toISOString();
+    q.tasks.find((x: { id: string }) => x.id === 'A').attempts = [
+      { id: 'a2', client: 'claude', role: 'track', round: 1, state: 'ended', reserved, ended: reserved, outcome: 'stopped' },
+    ];
+    fs.writeFileSync(p.file, JSON.stringify(q));
+    const r = p.run(['receive', 'A']);
+    expect(r.error).toContain('now waits on you');
+    expect(r.out).not.toContain('as free text');
+    expect(p.find('A')).toMatchObject({ status: 'waiting', waiting_on: ['Q-A1'] });
+    expect(p.run(['resolve', 'Q-A1', '--choice', '1', '--by', 'owner']).code).toBe(0);
+    expect((p.find('A').blocks as { to?: string }[]).some((b) => !b.to)).toBe(false);
+  });
+
   // AUD-B6-5 (verify-A 1.4): the pulse saves report_seen = the report's mtime when it lists a delivery, so receive must
   // not read report_seen as "dealt with".
   const reportSeen = (p: ReturnType<typeof endedWithQuestion>, fields: string[]) => {

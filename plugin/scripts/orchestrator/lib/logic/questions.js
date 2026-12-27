@@ -592,21 +592,21 @@ function questionPending(queue, sp) {
 }
 
 /**
- * ASK-ONCE-1 (FR-235): the open questions a task's own track asked this round, when `sp` is that task's fix-round question
- * about an architecture or security-design finding. A track and its reviewer often report the same gap, so the owner sees
- * one question at a time: the fix-round question is registered at once (nobody can close the finding around it) and shows
- * by itself when these are answered. The texts are not compared. Only type question counts, and never a checkpoint
- * (`after`). Empty, so `sp` shows, for any other question and for a list that cannot be read. Pure.
+ * ASK-ONCE-1 (FR-235): the open questions a task's own track asked, in any round (a new round does not wait for an older
+ * question), when `sp` is that task's fix-round question about an architecture or security-design finding. A track and its
+ * reviewer often report the same gap, so the owner sees one question at a time: the fix-round question is registered at
+ * once and shows by itself when these are answered. While it waits, --reject or --task on the finding does not take it
+ * away (doneCheck.js askCapQuestion leaves out `early`). The texts are not compared. Only type question counts, and never
+ * a checkpoint (`after`). Empty, so `sp` shows, for any other question and for a list that cannot be read. Pure.
  * @returns {string[]} their ids
  */
 function trackAsksFirst(queue, sp) {
   const list = queue?.question ?? {};
   const q = Object.hasOwn(list, sp) ? list[sp] : null;
   const id = /^fix-round cap \((.+)\)$/.exec(q?.source ?? '')?.[1];
-  const o = id ? (queue.tasks ?? []).find((x) => x?.id === id) : null;
-  if (!o || !require('../doneCheck.js').askedAbout(q).length) return [];
-  const { open } = roundQuestions(queue, o, registeredQuestions(queue, id, 0).registered);
-  return open.filter((x) => (list[x].type ?? 'question') === 'question' && !list[x].after);
+  if (!id || !(queue.tasks ?? []).some((x) => x?.id === id) || !require('../doneCheck.js').askedAbout(q).length) return [];
+  const resolved = new Set(queue.resolved ?? []);
+  return registeredQuestions(queue, id, 0).registered.filter((x) => !resolved.has(x) && (list[x].type ?? 'question') === 'question' && !list[x].after);
 }
 
 /**
@@ -657,7 +657,7 @@ function registeredQuestions(queue, trackId, count) {
  * counts for the round when it was added (added_at) or resolved (resolutions[q].time) at or after the current attempt's
  * start (reserved, else started, else the task's started); registeredQuestions returns every question with the track id,
  * also the ones an earlier round asked. No start time: every question counts (as before). One helper for receive
- * (cli/merge/receive.mjs), the pulse-check ENDED line (cli/pulse/collect.mjs endedItems) and trackAsksFirst.
+ * (cli/merge/receive.mjs) and the pulse-check ENDED line (cli/pulse/collect.mjs endedItems).
  * @returns {{ mine: string[], open: string[], answered: string[] }}
  */
 function roundQuestions(queue, o, registered) {

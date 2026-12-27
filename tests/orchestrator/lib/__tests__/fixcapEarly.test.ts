@@ -172,10 +172,13 @@ describe("a fix round question about a design finding is shown after the track's
   });
 
   it('the orchestrator cannot close the finding around it while it waits (reviewer-security#1:M1)', () => {
+    // Also in the first review-item call, before any line about it is printed (reviewer-security#2:L1).
     const { o, queue } = asked({ 'Q-OWN': OWN });
-    DC.capQuestionSeen(queue, o, CAP); // review-item has printed its line
+    expect(queue.question[CAP]).not.toHaveProperty('early');
     o.review_items = [finding('security-design', { status: 'rejected' })];
     expect(DC.capNotNeeded(queue, o)).toBe(false);
+    o.review_items = [finding('security-design', { status: 'closed', disposition: { kind: 'fixed', ref: SHA } })];
+    expect(DC.capNotNeeded(queue, o)).toBe(true);
   });
 
   it.each(['H', 'M'])('a finding with severity %s stays open meanwhile, and the merge names it', (severity) => {
@@ -192,16 +195,17 @@ describe("a fix round question about a design finding is shown after the track's
     }
   });
 
-  it("only an open question of type question from this task's current round hides it", () => {
+  it("only an open question of type question from this task's own track hides it, from any round", () => {
     const attempts = [
       { id: 'a1', role: 'track', round: 0, state: 'ended', reserved: '2026-12-26T00:00:00.000Z' },
       { id: 'a2', role: 'track', round: 1, state: 'ended', reserved: '2026-12-26T01:30:00.000Z' },
     ];
     const hidden = (question: Any, more: Any = { attempts, review_items: [finding('security-design', { round: 1 })] }) => Q.questionHidden(asked(question, { more }).queue, CAP);
     expect(hidden({ 'Q-OWN': OWN })).toBe(true);
-    const old = { ...OWN, added_at: '2026-12-26T01:00:00.000Z' };
+    // Asked in round 0 and still open: resume does not wait for it, so decide still shows it (reviewer#2:H1).
+    expect(hidden({ 'Q-OWN': { ...OWN, added_at: '2026-12-26T01:00:00.000Z' } })).toBe(true);
     const others: Any[] = [
-      {}, { 'Q-OWN': null }, { 'Q-OWN': old }, { 'Q-2': { ...OWN, track: 'T-2' } }, { 'Q-3': { ...OWN, track: undefined } }, { 'CP-1': { ...OWN, after: ['T-9'] } },
+      {}, { 'Q-OWN': null }, { 'Q-2': { ...OWN, track: 'T-2' } }, { 'Q-3': { ...OWN, track: undefined } }, { 'CP-1': { ...OWN, after: ['T-9'] } },
       ...['condition', 'lawyer', 'owner-task'].map((type) => ({ 'Q-OWN': { ...OWN, type } })),
     ];
     for (const question of others) expect(hidden(question), JSON.stringify(question)).toBe(false);

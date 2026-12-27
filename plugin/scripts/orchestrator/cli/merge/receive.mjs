@@ -262,10 +262,15 @@ export function receiveIntake() {
   // `ravenseat question`. What is beyond them was free text, so the card is marked "Not filled in by the agent" and one
   // NOTE line is printed. A complete delivery never gets here with free text while receiveChecks.unregisteredQuestions
   // is on (receiveChecks.mjs unregisteredQuestionStop sends it back first); this is the no-commit, PARTIAL and off path.
-  // ASK-ONCE-1: only this round's questions count, so an earlier round's never stands in for a new free-text one.
+  // ASK-ONCE-1: only this round's questions count, so an earlier round's never stands in for a new free-text one. One from
+  // an earlier round that is still open and listed by its id in the report is a card already, so it is no free text.
   const openQuestion = (queue, o, asked, file) => {
-    const { mine } = roundQuestions(queue, o, L.registeredQuestions(queue, o.id, asked.count).registered);
-    const reg = { registered: mine, unfilled: Math.max(0, (Number(asked.count) || 0) - mine.length) };
+    const all = L.registeredQuestions(queue, o.id, asked.count).registered;
+    const { mine } = roundQuestions(queue, o, all);
+    const listed = require('./lib/partialSplit.js').listedQuestions(asked.text ?? '', (q) => all.includes(q));
+    const older = [...listed.matched].filter((q) => !mine.includes(q) && !(queue.resolved ?? []).includes(q));
+    const left = Math.max(0, (Number(asked.count) || 0) - mine.length);
+    const reg = { registered: [...mine, ...older], unfilled: Math.max(left - older.length, Math.min(left, listed.free)) };
     const note = L.registeredQuestionNote(o.id, reg, CLI);
     if (note) console.log(note);
     const opened = L.openBlock(o, 'track-question', { note: asked.note });
@@ -608,7 +613,7 @@ function noDelivery({ verdict = null, reportMs = null, handover = null, id, o0, 
       const o = queue.tasks.find((x) => x.id === id);
       o.result = said;
       openQuestion(queue, o, asked, file);
-      waitsOn = waitOnOwner(queue, o, asked.count ?? null);
+      waitsOn = waitOnOwner(queue, o);
     });
   }
   // TRACK-ENDQ-1: the track ended with no commits and only registered owner questions, so the task waits on the owner
@@ -644,25 +649,20 @@ function noDelivery({ verdict = null, reportMs = null, handover = null, id, o0, 
  * asked only in free text (unfilled) has no id to wait on, so that task stays running for `resume --answer` as before.
  * Fix round 1 (M1): questions the owner resolved before receive ran (the 14.12 order) close the block at once and the
  * task goes to waiting with nothing open, so fill can start it with the answer.
- * Fix round 2 (M1): only this round's questions count (roundQuestions). One from an earlier round, already answered,
- * no longer stands in for a new free-text question: the block's registered and unfilled are set to this round's, so the
- * decide card asks for the free text and the task stays running.
- * @param {number|null} count the questions the track says it asked (ownerQuestions), or null when it did not say
+ * Fix round 2 (M1): openQuestion, just before, put only the questions this report asks on the block, so one from an earlier
+ * round, already answered, does not stand in for a new free-text question: the decide card asks for the free text and the
+ * task stays running.
  * @returns {{ open: string[], answered: string[] }|null} the questions it waits on and the ones already answered, or null
  *   when the task was left as it was
  */
-function waitOnOwner(queue, o, count = null) {
+function waitOnOwner(queue, o) {
   const block = L.openBlockOf(o);
   if (!o || o.status !== 'running' || block?.code !== 'track-question') return null;
   const registered = Array.isArray(block.registered) ? block.registered : [];
-  const n = Number(count);
-  const total = count != null && Number.isFinite(n) ? n : registered.length + (Number(block.unfilled) || 0);
-  const { mine, open, answered } = roundQuestions(queue, o, registered);
-  if (mine.length !== registered.length) {
-    block.registered = mine;
-    block.unfilled = Math.max(0, total - mine.length);
-  }
-  if (Number(block.unfilled) > 0 || !mine.length) return null;
+  if (Number(block.unfilled) > 0 || !registered.length) return null;
+  const resolved = new Set(queue.resolved ?? []);
+  const open = registered.filter((q) => !resolved.has(q));
+  const answered = registered.filter((q) => resolved.has(q));
   const now = new Date().toISOString();
   const s = L.setStatus(o, 'waiting', now);
   if (s?.error) return null;
