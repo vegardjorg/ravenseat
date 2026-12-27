@@ -138,6 +138,70 @@ describe('deltaScope when a fix round started before the reviewers reported', ()
     }
   });
 
+  it('starts at the newest of two earlier reviews they all reported on', () => {
+    // Round 1 reviewed 999000, round 2 aaa111, round 3 is the package of bbb111 that nobody answered.
+    const three = {
+      ...task,
+      review_at: '2026-11-13T12:00:00.000Z',
+      resumed: [...task.resumed, { round: 3, reason: 'fix', time: '2026-11-13T12:30:00.000Z', findings: 'scratch/findings-A-r3.md' }],
+      review_rounds: [{ sha: '999000', round: 1 }, { sha: 'aaa111', round: 2 }, { sha: 'bbb111', round: 3 }],
+    };
+    const old = both('999000', 1);
+    expect(scope([...old, ...both('aaa111', 2)], { o: three }).delta).toMatchObject({ from: 'aaa111', round: 3, unanswered: 'bbb111' });
+    expect(scope([...old, said('reviewer', 'aaa111', 2)], { o: three }).delta).toMatchObject({ from: '999000', unanswered: 'bbb111' });
+  });
+
+  it('after a red gate, the earlier start keeps the gate brief apart from the findings of the review before it', () => {
+    const red = { round: 2, reason: 'fix', cause: 'gate-red', time: '2026-11-13T11:30:00.000Z', findings: 'scratch/gate-A-r2.md' };
+    const { delta, sinceLast } = scope(both('aaa111', 1), { o: { ...task, resumed: [...o.resumed, red] } });
+    expect(delta).toEqual({
+      from: 'aaa111', to: 'ccc333', round: 2, unanswered: 'bbb111', findings: 'scratch/findings-A-r1.md', gate: 'scratch/gate-A-r2.md',
+    });
+    expect(sinceLast).toEqual(FROM_LAST);
+    const text = DR.packageSection(delta, { previousFindings: true, previousGate: true }).join('\n');
+    expect(text).toMatch(/Not every reviewer reported on the package of commit `bbb111`[\s\S]*`previous-findings\.md`[\s\S]*`previous-gate\.md`/);
+  });
+
+  // Fix round 1 (M1): a receive that stops on a red gate deletes the package folder with the file reports of other clients.
+  it('a review answered in files counts when the files are gone, as the last one and as the earlier one', () => {
+    const files = (reports: object[]) => reports.map((r) => ({ ...r, file: 'review-x-codex.md' }));
+    const noted = (reports: unknown) => {
+      const x = { ...task };
+      const changed = RI.noteAnswered(x, reports);
+      return { o: x, changed };
+    };
+    const last = noted(files(both('bbb111', 2)));
+    expect(last.changed).toBe(true);
+    expect(task.review_rounds[1]).toEqual({ sha: 'bbb111', round: 2 });
+    expect(scope([], last)).toMatchObject({ delta: { ...FROM_LAST, round: 2 }, why: null });
+    expect(RI.noteAnswered(last.o, files(both('bbb111', 2)))).toBe(false);
+    expect(scope([], noted(files(both('aaa111', 1)))).delta).toMatchObject({ from: 'aaa111', unanswered: 'bbb111' });
+    // One in a file, the other in a transcript; and one that never answered.
+    const one = noted(files([said('reviewer', 'bbb111', 2)]));
+    expect(scope([said('reviewer-tests', 'bbb111', 2)], one).delta).toMatchObject(FROM_LAST);
+    expect(scope([], one).delta).toBeNull();
+    // Reports that cannot be read still give the whole package.
+    expect(scope(null, last)).toMatchObject({ delta: null, why: 'the reports of the last review could not be read' });
+  });
+
+  it('notes no answer for a transcript, a report that does not count, or reports that cannot be read', () => {
+    const inFile = { ...said('reviewer', 'bbb111', 2), file: 'review-reviewer-codex.md' };
+    const cases: [string, unknown][] = [
+      ['a transcript stays where it is', both('bbb111', 2)],
+      ['a count is missing', [{ ...inFile, incomplete: true, problem: 'no M, L count' }]],
+      ['no FINDINGS line', [{ ...inFile, report: null, problem: 'no FINDINGS line' }]],
+      ['no binding', [{ ...inFile, bound: null }]],
+      ['another round', [{ ...inFile, bound: { sha: 'bbb111', round: 1 } }]],
+      ['before the package', [{ ...inFile, time: '2026-11-13T10:59:00.000Z' }]],
+      ['not read', null],
+    ];
+    for (const [name, reports] of cases) {
+      const x = { ...task };
+      expect(RI.noteAnswered(x, reports), name).toBe(false);
+      expect(x.review_rounds, name).toEqual(task.review_rounds);
+    }
+  });
+
   it('leaves the base out when it was merged in after that earlier review, and waits for the light reviewer when it is alone', () => {
     const asked: object[] = [];
     const baseSync = (x: object) => (asked.push(x), { own: 2, merges: [] });

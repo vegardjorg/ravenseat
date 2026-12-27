@@ -406,12 +406,27 @@ export function receiveIntake() {
    * we made ourselves) by the first step that records this delivery: receivePackage after its pin check, or a red
    * gate, done command or question stop in receiveEvidence. Never here, so a receive that stops with "Nothing changed"
    * (a moved pin, no worktree for the gates) leaves the last package as it was. Runs once.
+   * DELTA-UNSEEN-1: gives the reports on the last package, for receivePackage's deltaScope, null when they were not read
+   * (then: the whole package). Read before the folder goes, since a reviewer in another client reports in a file there;
+   * who answered in one is kept on the task, for the receive after a red one.
    */
   let freshDone = false;
+  let lastReports = null;
   const freshPackage = () => {
-    if (freshDone) return;
+    if (freshDone) return lastReports;
     freshDone = true;
+    try {
+      if (o0.review_sha) lastReports = reviewReportsFor(o0);
+    } catch (err) {
+      console.log(`WARN ${id}: the review reports could not be read (${String(err?.message ?? err).slice(0, 200)}).`);
+    }
     Object.assign(o0, registerBeforeReceive(o0)); // REVIEW-GATE-GRANT-1: reports finished since the last receive, before their folder goes and a new review is recorded
+    const RI = require('./lib/reviewItems.js');
+    if (RI.noteAnswered(o0, lastReports))
+      edit((queue) => {
+        const o = queue.tasks.find((x) => x.id === id);
+        if (o) RI.noteAnswered(o, lastReports);
+      });
     fs.rmSync(folder, { recursive: true, force: true });
     fs.mkdirSync(path.join(folder, 'files'), { recursive: true });
     if (trackReply) {
@@ -428,6 +443,7 @@ export function receiveIntake() {
         files[n] = true;
       }
     }
+    return lastReports;
   };
   const asked = L.trackQuestion({ result, reportText, reply: trackReply });
   // Owner claims without this mission's owner mark (lib/ownerMark.js, roadmap 0æ N4): a line and a package section.
@@ -978,16 +994,9 @@ export function receivePackage({
   // RECEIVE-SNAPSHOT-1: still the pinned delivery before the first write of this step (helpers, signals, grants); every
   // read below is by the pinned commits, so a commit after this point cannot mix into the package (the record checks again).
   stopOnMovedPin(id, pin);
-  // DELTA-UNSEEN-1: who reported on the last package, for deltaScope below. Read before the folder goes, since a reviewer
-  // in another client reports in a file there. null: not read, so the whole package.
-  let reports = null;
-  try {
-    if (o0.review_sha) reports = reviewReportsFor(o0);
-  } catch (err) {
-    console.log(`WARN ${id}: the review reports could not be read (${String(err?.message ?? err).slice(0, 200)}).`);
-  }
-  // AUD-B6-5: the package folder is replaced only now, after the pin check (receiveIntake freshPackage).
-  freshPackage?.();
+  // AUD-B6-5: the package folder is replaced only now, after the pin check (receiveIntake freshPackage, which reads the
+  // reports in the old one first: DELTA-UNSEEN-1, for deltaScope below).
+  const reports = freshPackage?.() ?? null;
   const tipRev = pin?.tip ?? branch;
   // Nothing automatic looked at this delivery (lib/controls.js). A warning, never a stop; a PARTIAL track runs nothing anyway.
   if (result?.status !== 'PARTIAL' && !CONTROLS.commandsOf(CONFIG.gates?.quick).length && !doneCheck)

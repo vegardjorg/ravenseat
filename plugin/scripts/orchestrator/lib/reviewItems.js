@@ -1114,16 +1114,46 @@ function reviewComplete(o, reports) {
 /**
  * DELTA-UNSEEN-1: did every reviewer in `required` give a report that counts (reviewGate) for commit `sha` and round
  * `round`? Findings do not matter, open or not: the question is only who has read the commits. `unread`: one answered, but
- * its report does not count.
+ * its report does not count. `noted`: the reviewers whose answer noteAnswered kept, so their report may be gone.
  */
-function reviewAnswered(reports, { required, since, sha, round }) {
+function reviewAnswered(reports, { required, since, sha, round, noted = [] }) {
   const types = Array.isArray(required) ? required : [];
   if (!types.length) return { all: false, unread: false };
   const advisory = types.every((t) => ADVISORY_REVIEWERS.includes(t)) ? [] : ADVISORY_REVIEWERS;
   const g = reviewGate({ required: types, since, reports, sha: sha ?? null, round, advisory });
   // Not the gate's own `unread`: a late report of an earlier review hides that one.
   const unread = reports.some((r) => r?.problem && types.includes(r.type) && boundTo(r, sha, round));
-  return { all: !g.noSince && !g.missing.length, unread };
+  return { all: !g.noSince && g.missing.every((t) => noted.includes(t)), unread };
+}
+
+/** A report bound to an earlier review names its commit and round, so it needs no receive time to be told from an older one. */
+const ANY_TIME = new Date(0).toISOString();
+/** The reviewers an entry of review_rounds says answered it (noteAnswered). */
+const answeredIn = (x) => (Array.isArray(x?.answered) ? x.answered : []);
+
+/**
+ * DELTA-UNSEEN-1: keeps in `review_rounds` which reviewers answered a noted review in a file of another client
+ * (`answered`), before receive replaces the package folder those files are in: a receive that stops on a red gate replaces
+ * it too, and review_sha stays. Only files: a transcript outlives the folder. Mutates o; true when it added one.
+ */
+function noteAnswered(o, reports) {
+  if (!Array.isArray(reports)) return false;
+  noteReview(o);
+  const files = reports.filter((r) => r?.file && r.type);
+  const last = gateOf(o);
+  let added = false;
+  const list = (Array.isArray(o.review_rounds) ? o.review_rounds : []).map((x) => {
+    if (!x?.sha || !Number.isInteger(x.round)) return x;
+    const since = x.sha === last.sha && x.round === last.round ? last.since : ANY_TIME;
+    const types = [...new Set(files.map((r) => r.type))].filter(
+      (t) => !answeredIn(x).includes(t) && reviewAnswered(files, { required: [t], since, sha: x.sha, round: x.round }).all,
+    );
+    if (!types.length) return x;
+    added = true;
+    return { ...x, answered: [...answeredIn(x), ...types] };
+  });
+  if (added) o.review_rounds = list;
+  return added;
 }
 
 /**
@@ -1136,14 +1166,14 @@ function reviewAnswered(reports, { required, since, sha, round }) {
 function lastAnswered(o, reports, required) {
   if (!Array.isArray(reports)) return { answered: false, unread: true, earlier: null };
   const last = gateOf(o);
-  const { all, unread } = reviewAnswered(reports, last);
+  const rounds = (Array.isArray(o?.review_rounds) ? o.review_rounds : []).filter((x) => x?.sha && Number.isInteger(x.round));
+  const isLast = (x) => x.sha === last.sha && x.round === last.round;
+  const { all, unread } = reviewAnswered(reports, { ...last, noted: answeredIn(rounds.find(isLast)) });
   if (all || unread) return { answered: all, unread, earlier: null };
-  // A bound report names its commit and round, so it needs no receive time to be told from an older one.
-  const since = new Date(0).toISOString();
-  const noted = (Array.isArray(o?.review_rounds) ? o.review_rounds : []).filter(
-    (x) => x?.sha && Number.isInteger(x.round) && !(x.sha === last.sha && x.round === last.round),
-  );
-  const earlier = noted.reverse().find((x) => reviewAnswered(reports, { required, since, sha: x.sha, round: x.round }).all);
+  const earlier = rounds
+    .filter((x) => !isLast(x))
+    .reverse()
+    .find((x) => reviewAnswered(reports, { required, since: ANY_TIME, sha: x.sha, round: x.round, noted: answeredIn(x) }).all);
   return { answered: false, unread: false, earlier: earlier ? { sha: earlier.sha, round: earlier.round } : null };
 }
 
@@ -1698,6 +1728,7 @@ module.exports = {
   itemsFromReport,
   reviewedSha,
   noteReview,
+  noteAnswered,
   reportItems,
   strayLine,
   lineChanged,

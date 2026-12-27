@@ -308,7 +308,7 @@ describe('receive after the base was merged into the branch', () => {
     for (const k of ['QUEUE_SCRATCHPAD', 'QUEUE_SESSION']) delete env[k];
     let round = 0;
     /** One delivery: the report, a fix round on the task (from the second on), the receive, and the reviewers' reports. */
-    const receive = async ({ reported = true, client = '' } = {}) => {
+    const receive = async ({ reported = true, client = '', red = false } = {}) => {
       seed(round);
       const report = path.join(scratch, 'A', 'track-result.md');
       fs.writeFileSync(report, `${RES}\n\n# Report A, round ${round}\n`);
@@ -317,14 +317,13 @@ describe('receive after the base was merged into the branch', () => {
       round += 1;
       await loopTurn();
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], { encoding: 'utf8', env, windowsHide: true });
-      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+      expect(red ? [1, 8] : [0], `${r.stdout}${r.stderr}`).toContain(r.status);
       if (reported) reviewersReported(folder, { client });
       return r.stdout;
     };
     const packed = (...name: string[]) => path.join(scratch, 'rev-A', ...name);
     const text = (name: string) => fs.readFileSync(packed(name), 'utf8');
-    // The first review ran in Codex: its report is a file in the package folder, which the next receive makes anew.
-    await receive({ client: 'codex' });
+    await receive();
 
     // 1. A fix, and the base merged in with a conflict in shared.ts.
     commit(repo, 'shared.ts', '1\ntwo base\n3\n');
@@ -384,8 +383,31 @@ describe('receive after the base was merged into the branch', () => {
     // 5. The reports are gone: the whole package, never the small one.
     fs.rmSync(path.join(folder, 'transcripts'), { recursive: true });
     commit(wt, 'src/b.ts', 'export const b = 5;\n');
-    expect(await receive()).toMatch(/Whole review package: not every reviewer reported on the last package, and there is no earlier review/);
+    // This review and the next run in Codex: the report is a file in the package folder, which the next receive makes anew.
+    expect(await receive({ client: 'codex' })).toMatch(/Whole review package: not every reviewer reported on the last package, and there is no earlier review/);
     for (const f of ['src/a.ts', 'src/unseen.ts', 'src/b.ts']) expect(text('diff.patch')).toContain(f);
+    commit(wt, 'src/six.ts', 'export const six = 6;\n');
+    expect(await receive({ client: 'codex' })).not.toMatch(/Whole review package|not every reviewer reported/);
+    expect(text('diff.patch')).toMatch(/src\/six\.ts/);
+    expect(text('diff.patch')).not.toMatch(/src\/(?:a|b|unseen)\.ts/);
+
+    // 6. Fix round 1 (M1): a red gate at receive replaces that folder too. The answered review still counts after it, so
+    // the fix gets the small delta: the commit of the red delivery and the fix, not the whole track.
+    const answeredTip = g(wt, 'rev-parse', 'HEAD').out;
+    const open = JSON.parse(fs.readFileSync(config, 'utf8'));
+    fs.writeFileSync(config, JSON.stringify({ ...open, maxFixRounds: 99, gates: { quick: ['node -e "process.exit(1)"'] } }));
+    commit(wt, 'src/red.ts', 'export const red = 1;\n');
+    expect(await receive({ reported: false, red: true })).toMatch(/A's quick gate run .*is red; no review and no merge/);
+    expect(fs.existsSync(packed('review-reviewer-codex.md'))).toBe(false);
+    fs.writeFileSync(config, JSON.stringify(open));
+    // The red receive started a fix round for a new agent and freed the branch for it (git switch --detach).
+    expect(g(wt, 'switch', '-q', 'queue/A').code).toBe(0);
+    commit(wt, 'src/fixed.ts', 'export const fixed = 1;\n');
+    const afterRed = await receive({ reported: false });
+    expect(afterRed).not.toMatch(/Whole review package|not every reviewer reported/);
+    expect(text('00-package.md')).toContain(`git diff ${answeredTip.slice(0, 12)}..`);
+    expect(text('diff.patch')).toMatch(/src\/fixed\.ts[\s\S]*src\/red\.ts/);
+    expect(text('diff.patch')).not.toMatch(/src\/(?:a|b|unseen|six)\.ts/);
   }, 240_000);
 });
 
