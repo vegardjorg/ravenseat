@@ -55,6 +55,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Text that may be printed: of the control characters only newline and tab stay. */
 export const plain = (text) => String(text ?? '').replace(/[^\P{Cc}\n\t]/gu, '');
 
+/** A report with a note of ours below its RESULT line, which stays as it is. Without such a line the note is at the top. */
+const withNote = (report, text) => {
+  const line = /^RESULT\s.*$/m.exec(report);
+  if (!line) return `Note: ${text}\n\n${report}`;
+  const end = line.index + line[0].length;
+  return `${report.slice(0, end)}\n\nNote: ${text}${report.slice(end)}`;
+};
+
 /** A module of Ravenseat's own, from the folder of the command line that runs this plugin. */
 export function core(name) {
   if (!process.env.RAVENSEAT_CLI) throw new Error('RAVENSEAT_CLI is not set: this script is started by ravenseat.');
@@ -451,6 +459,12 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
       await sleep(times.pause * i);
     }
   };
+  const filesLeft = () => ended.uncommitted !== false || Boolean(ended.problem);
+  const leftWords = () => {
+    const files = filesLeft();
+    const what = ended.uncommitted ? 'files that were not committed are' : files ? 'files that may not be committed are' : 'its work is';
+    return `${what} left on ${p.machine} (to throw ${files ? 'them' : 'it'} away: ravenseat machines sync ${p.task_id} --discard)`;
+  };
   const notHome = (why) => ({ home: 'not-home', outcome: 'not-home', why });
   const comeHome = async () => {
     if (ended.tip === null && !ended.problem) return { home: 'refused', outcome: 'refused-work', why: `the branch ${p.branch} is gone on ${p.machine}` };
@@ -464,7 +478,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     if (!r.ok) return { home: r.outcome === 'refused-work' ? 'refused' : 'not-home', outcome: r.outcome, why: r.why };
     if (r.note) note(r.note);
     if (report.found && report.text) {
-      const saved = await saveReport(Buffer.from(String(report.text)), p.report_file);
+      const saved = await saveReport(Buffer.from(filesLeft() ? withNote(String(report.text), leftWords()) : String(report.text)), p.report_file);
       if (!saved.ok) return notHome(saved.why);
       if (report.cut || saved.note) note('the report was over 1 MB, so only the first part of it is saved');
     }
@@ -474,10 +488,8 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   /** Marks a run that must stay over there, since something in it is not here, and says so in `why`. */
   const leave = (how) => {
     if (how.home === 'not-home') return how; // tried again
-    const files = ended.uncommitted !== false || Boolean(ended.problem);
-    if (!files && (how.home === 'home' || (how.home === 'closed' && ended.tip === sent))) return how;
-    const what = ended.uncommitted ? 'files that were not committed are' : files ? 'files that may not be committed are' : 'its work is';
-    const text = `${what} left on ${p.machine} (to throw ${files ? 'them' : 'it'} away: ravenseat machines sync ${p.task_id} --discard)`;
+    if (!filesLeft() && (how.home === 'home' || (how.home === 'closed' && ended.tip === sent))) return how;
+    const text = leftWords();
     return { ...how, left: true, why: how.why ? `${how.why}; ${text}` : text };
   };
   const settle = async (feed) => {

@@ -153,12 +153,14 @@ async function whatIsThere(state, root) {
   const parts = [];
   if (state.uncommitted) parts.push('files that were not committed');
   else if (state.uncommitted !== false || state.problem) parts.push('files that may not be committed');
-  if (state.tip !== state.base) {
+  // With a problem the branch does not tell which commits were made there.
+  if (!state.problem && state.tip !== state.base) {
     const known = /^[0-9a-f]{40,64}$/.test(state.tip ?? '');
     const here = known && (await git(root, ['for-each-ref', '--count=1', '--contains', state.tip, 'refs/heads']));
     parts.push(here && here.code === 0 && here.out ? 'its commits (they are here too)' : 'its commits (NOT on a branch here)');
   }
-  return `${[...parts, 'its report'].join(', ')} and its log`;
+  const problem = state.problem ? `. The run ended with a problem (${state.problem}), so there may be commits there that are NOT here` : '';
+  return `${[...parts, 'its report'].join(', ')} and its log${problem}`;
 }
 
 /** Removes one run of a task that ended and was left on the other machine. Resolves to the exit code. */

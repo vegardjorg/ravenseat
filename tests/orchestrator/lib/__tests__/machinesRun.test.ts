@@ -127,7 +127,7 @@ export const linkOf = (box) => (name) => {
 
 /**
  * The client. A step a line on stdin: say <text>, big <kilobytes>, wait <file in the box>, write <file>, commit <file>, detach
- * (leaves the branch), report, success, exit <code>. It notes each start and what it was called with.
+ * (leaves the branch), report [text], success, exit <code>. It notes each start and what it was called with.
  */
 const CLIENT = `
 const fs = require('node:fs');
@@ -149,7 +149,7 @@ const steps = fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean);
     if (what === 'write' || what === 'commit') fs.writeFileSync(value, 'made there');
     if (what === 'commit') { cp.execFileSync('git', ['add', '-A'], { windowsHide: true }); cp.execFileSync('git', ['commit', '-q', '-m', 'work ' + value], { windowsHide: true }); }
     if (what === 'detach') cp.execFileSync('git', ['checkout', '-q', '--detach'], { windowsHide: true });
-    if (what === 'report') fs.writeFileSync(variable.slice('RVS_REPORT_FILE='.length), ${JSON.stringify(DONE)});
+    if (what === 'report') fs.writeFileSync(variable.slice('RVS_REPORT_FILE='.length), value || ${JSON.stringify(DONE)});
     if (what === 'success') out({ type: 'result', subtype: 'success', is_error: false, result: 'It is made.', session_id: 's-1' });
     if (what === 'exit') process.exit(Number(value));
   }
@@ -546,13 +546,34 @@ describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
   it.each([
     ['after a commit', ['commit made.txt', 'write left.txt', 'report', 'success'], { outcome: 'done', commits: 1 }],
     ['when the end has a problem', ['commit made.txt', 'detach', 'commit away.txt', 'write left.txt', 'exit 1'], { outcome: 'crashed', commits: 1, error_tail: expect.stringContaining('not on the branch') }],
-  ])('files that were not committed stay on the worker %s, and the reason says so', async (_when, steps, end) => {
+    ['when the only commit is not on the branch', ['detach', 'commit away.txt', 'write left.txt', 'exit 1'], { outcome: 'crashed', commits: 0, error_tail: expect.stringContaining('not on the branch') }],
+  ])('files that were not committed stay on the worker %s, and the reason, the report and --discard say so', async (_when, steps, end) => {
     const w = world(steps);
     await w.launch();
     expect(await w.finished()).toMatchObject(end);
     await w.free();
     expect(fs.existsSync(path.join(runThere(w), 'tree', 'left.txt'))).toBe(true);
-    expect(readJson(w.remote)?.why).toContain(`files that were not committed are left on box1 (to throw them away: ${DISCARD})`);
+    const left = `files that were not committed are left on box1 (to throw them away: ${DISCARD})`;
+    expect(readJson(w.remote)?.why).toContain(left);
+    const [result, ...rest] = DONE.split('\n');
+    if (steps.includes('report')) expect(fs.readFileSync(w.report, 'utf8')).toBe([result, '', `Note: ${left}`, ...rest].join('\n'));
+
+    expect(await C.sync(['T-1', '--discard'], w.control())).toBe(0);
+    const said = w.printed.join('\n');
+    if (end.outcome === 'done') expect(said).toContain('its commits (they are here too)');
+    else {
+      expect(said).toContain('the worktree is not on the branch of the task');
+      expect(said).toContain('there may be commits there that are NOT here');
+      expect(said).not.toContain('they are here too');
+    }
+  });
+
+  it('a report without a RESULT line gets the line about files that are left at its top', async () => {
+    const w = world(['commit made.txt', 'write left.txt', 'report Only words.', 'success']);
+    await w.launch();
+    await w.finished();
+    await w.free();
+    expect(fs.readFileSync(w.report, 'utf8')).toBe(`Note: files that were not committed are left on box1 (to throw them away: ${DISCARD})\n\nOnly words.`);
   });
 
   it('files that were not committed stay on the worker when the attempt was closed here', async () => {
