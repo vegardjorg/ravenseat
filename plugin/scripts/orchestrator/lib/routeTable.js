@@ -239,7 +239,7 @@ function nowOf(k, { cfg, host, clients }) {
   if (k.agents) {
     const AR = require('./advReview.js');
     const { agents } = AR.settingsOf(cfg, { host });
-    const standard = agents.join(',') === AR.agentsOf({}, { host }).join(',');
+    const standard = agents.join(',') === AR.reviewAgentsOf({}, { host }).join(',');
     return agents.length ? { ...leader, clients: agents, set: standard ? null : { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;
@@ -253,7 +253,7 @@ function nowOf(k, { cfg, host, clients }) {
 
 /** What a row does without a choice of its own. */
 function standardOf(k, { cfg, host, clients }) {
-  if (k.agents) return `Standard (${both(require('./advReview.js').agentsOf({}, { host }).map(nameOf))})`;
+  if (k.agents) return `Standard (${both(require('./advReview.js').reviewAgentsOf({}, { host }).map(nameOf))})`;
   if (k.kind === 'security') {
     const r = CR.routeFor('review', { cfg, clients });
     if (r?.client) return `Same as Review (${nameOf(r.client)})`;

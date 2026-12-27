@@ -130,10 +130,9 @@ function noneChosen(config) {
 
 /**
  * XREVIEW-DEFAULT-1: the agents of the setting, else the client that leads the queue (`host`): a user may have only that one. A
- * leader that cannot be read, or is no review agent, gives claude, as before. (cli/ask.mjs has an agentsOf too: the agents that
- * worked on a task, from the time log.)
+ * leader that cannot be read, or is no review agent, gives claude, as before.
  */
-function agentsOf(config, { host = null } = {}) {
+function reviewAgentsOf(config, { host = null } = {}) {
   if (!noneChosen(config)) return listOf(config.adversarialReview.agents).map(String);
   const leader = host ?? clientsOf().currentHost();
   return [AGENTS.includes(leader) ? leader : AGENTS[0]];
@@ -141,7 +140,7 @@ function agentsOf(config, { host = null } = {}) {
 
 /**
  * The settings, with the default for a value that cannot be used (`badEvery`: that value, which status names). `agents`: who
- * gets the code (agentsOf). A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
+ * gets the code (reviewAgentsOf). A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
  * that is wrong names nobody (`problem`), so nothing is sent.
  */
 function settingsOf(config, { host = null } = {}) {
@@ -156,7 +155,7 @@ function settingsOf(config, { host = null } = {}) {
     every: ok ? n : 20,
     badEvery: ok || n === undefined ? null : JSON.stringify(n),
     starts: STARTS.filter((k) => startOn(config, k)),
-    agents: route ? [route.client].filter(Boolean) : agentsOf(config, { host }),
+    agents: route ? [route.client].filter(Boolean) : reviewAgentsOf(config, { host }),
     model: (used ? used(route.model) : route?.model) ?? null,
     problem: route?.problem ?? null,
   };
@@ -1736,6 +1735,6 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, STARTS, REVIEWER, agentsOf, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, STARTS, REVIEWER, reviewAgentsOf, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun, noteOf, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

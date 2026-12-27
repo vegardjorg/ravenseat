@@ -8,7 +8,7 @@
 // paths: Codex missing or not signed in, both failed, an answer in the wrong form, a session that restarts.
 // Git, the secret scan, the starts and the clock are passed in; only the state files are real (a temporary folder).
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +22,7 @@ const RJ = require('../../../../plugin/scripts/orchestrator/lib/reportJoin.js') 
 const XR = require('../../../../plugin/scripts/orchestrator/lib/xreview.js') as any;
 const RS = require('../../../../plugin/scripts/orchestrator/lib/repoSecretScan.js') as any;
 const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+const UF = require('../../../../plugin/scripts/orchestrator/lib/upgradeFlow.js') as any;
 const REG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
 const CLIENTS =require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
 
@@ -1060,6 +1061,30 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
     const config = merged({ agents: ['codex'] });
     expect(SV.valueOf(row, { config })).toEqual(['codex']);
     expect(SV.valueOf(row, { config: merged({}) })).toEqual(SV.standardOf(row, { config }));
+  });
+
+  // The default follows the leader, so a removed choice would send the code to another company once the leader changes.
+  it('settings prune, doctor and the upgrade line leave a chosen agent alone, also when it is the client that leads now', () => {
+    const row = REG.rowFor('adversarialReview.agents');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-prune-'));
+    temporary.push(root);
+    const file = path.join(root, 'queue.config.json');
+    vi.stubEnv('QUEUE_CONFIG', file);
+    vi.stubEnv('RAVENSEAT_HOST', 'codex');
+    try {
+      expect(SV.standardOf(row)).toEqual(['codex']);
+      const own = { largeFileMb: CFG.STANDARD.largeFileMb, adversarialReview: { agents: ['codex'] } };
+      fs.writeFileSync(file, JSON.stringify(own));
+      const config = CFG.config({ root });
+      const set = SV.internalSet({ config, own });
+      expect(set.find((s: any) => s.key === row.key)).toMatchObject({ keep: true, why: 'never' });
+      expect(set.filter((s: any) => !s.keep).map((s: any) => s.key)).toEqual(['largeFileMb']);
+      expect(SV.internalLine({ config, own }).message).not.toContain(row.key);
+      expect(UF.pruneLine(root)).toMatch(/^prune: 1 setting/);
+      expect(SV.detailLines(row.key, { config, own }).join('\n')).toContain('settings prune keeps it');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
