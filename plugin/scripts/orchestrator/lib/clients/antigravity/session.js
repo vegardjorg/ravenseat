@@ -18,10 +18,10 @@
 // either. A system message is not the owner's and takes the question before it away. The client may put the text in <USER_REQUEST>
 // tags, and may add blocks in tags of its own (an attached file). One rule: with that frame the text in it is read, else the whole
 // content, and of either only what stands before the first block and after the last, whatever the name of a tag. Text between two
-// blocks is never read: a file that holds its own closing tag would put its text there. A self-closing tag is an empty block.
-// The row is unclear with a second frame (a file that names the tag counts), a closing tag with no partner, text beside the frame,
-// or a tag that opens before the frame and closes after it, since the frame may then stand in a file. An opening tag with no
-// partner is typed text in the frame (`fix the <Button>`), and makes a row without a frame unclear.
+// blocks makes the row unclear, so the owner is asked again: it can be theirs (a "no"), or that of a file that holds its own
+// closing tag. A self-closing tag is an empty block. The row is also unclear with a second frame (a file that names the tag
+// counts), a closing tag with no partner, text beside the frame, or blocks on both sides of it, since files can then have made the
+// frame. An opening tag with no partner is typed text in the frame (`fix the <Button>`), and makes a row without a frame unclear.
 //
 // ownFile: Antigravity gives each command its conversation's id (ANTIGRAVITY_CONVERSATION_ID, in the conversations skill it
 // ships). A caller can write another id there, so ranHere asks for the command in that very conversation, after the owner's
@@ -106,11 +106,12 @@ function outside(text, typed = false) {
   return [...pieces, text.slice(at)];
 }
 
-/** What stands before the first block and after the last one, or null: a file can put its own text between two blocks. */
-const ends = (pieces) => (pieces && pieces.length > 1 ? `${pieces[0]} ${pieces.at(-1)}`.trim() || null : pieces && pieces[0]);
-
-/** The names of the opening tags in a text, or of the closing ones, also of those inside a block. */
-const namesIn = (text, closing) => [...text.matchAll(TAG)].filter((tag) => Boolean(tag[1]) === closing).map((tag) => tag[2]);
+/** What stands before the first block and after the last one. Null with text between two blocks: a file can put it there, and so can the owner (a "no"). */
+function ends(pieces) {
+  if (!pieces || pieces.length === 1) return pieces && pieces[0];
+  if (pieces.slice(1, -1).some((piece) => piece.trim())) return null;
+  return `${pieces[0]} ${pieces.at(-1)}`.trim() || null;
+}
 
 /** The person's words in a row's content, or null when it is not clear which they are (see the header). */
 function wordsOf(content) {
@@ -119,9 +120,8 @@ function wordsOf(content) {
   if (!tags) return ends(outside(content));
   const [, before, typed, after] = (tags.length === 2 && content.match(FRAMED)) || [];
   if (typed === undefined) return null;
+  if (before.trim() && after.trim()) return null; // one file, or two together, can make a frame between them
   if ([before, after].some((text) => outside(text)?.some((piece) => piece.trim()) ?? true)) return null;
-  const opened = namesIn(before, false);
-  if (namesIn(after, true).some((name) => opened.includes(name))) return null; // the frame may stand inside a file
   return ends(outside(typed, true))?.trim() || null;
 }
 

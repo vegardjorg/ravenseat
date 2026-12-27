@@ -248,7 +248,8 @@ registers a hook or writes a file.
   desktop app or the terminal, read from Antigravity's own file of the conversation the command runs in. It opens the step it
   answers. Builders, reviewers and subagents never count as you, and a yes in another conversation opens nothing
   here. Text in a tagged block that Antigravity adds to your message, such as an attached file, is never yours; what you typed
-  before the first block and after the last is, and text between two blocks is not read. When the file cannot be read or does not show who wrote a line, answer on the board or in your own terminal, as before.
+  before the first block and after the last is. With text between two blocks, or blocks on both sides of the frame Antigravity
+  puts around your text, the message gives no answer and you are asked again: write it in a message of its own. When the file cannot be read or does not show who wrote a line, answer on the board or in your own terminal, as before.
   With the hooks installed, the file tools do not write in the folder that file lies in (`.system_generated`); the rest of the
   conversation's folder is free. It is not a proof of identity: a program with an open shell can edit that file, and a
   conversation an agent starts on its own with `agy -p` counts the prompt it was given as typed text. The same holds for a
