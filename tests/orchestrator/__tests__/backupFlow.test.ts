@@ -86,7 +86,7 @@ describe('ravenseat backup on, off, now, status', () => {
     expect(r.code, r.out).toBe(0);
     expect(p.choice()).toMatchObject({ on: true, everyHours: 6, confirmedHost: null });
     expect(p.commits()).toBe(1);
-    expect(p.git('config', 'gc.auto')).toBe('256');
+    expect(p.git('config', '--local', 'gc.auto')).toBe('256');
     const own = `projects/${p.choice().project}/${p.choice().machine}`;
     const man = JSON.parse(p.git('show', `main:${own}/manifest.json`));
     expect(man).toMatchObject({ project: p.choice().project, machine: p.choice().machine, complete: true, counts: { tasks: 1 } });
