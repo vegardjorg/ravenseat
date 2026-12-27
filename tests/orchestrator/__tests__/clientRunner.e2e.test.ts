@@ -333,15 +333,16 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
       GIT_CONFIG_GLOBAL: '/dev/null', QUEUE_FOLDER: dir, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo,
       QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'), QUEUE_SCRATCHPAD: path.join(dir, 'scratch'),
     });
-    const report = path.join(dir, 'scratch', 'T1-r1', 'track-result.md'); // the takeover looks in no attempt's own folder
+    const report = path.join(dir, 'scratch', 'T1', 'a2', 'track-result.md'); // TAKEOVER-ATTEMPT-1: the attempt's own folder
     const files = CR.runFiles(report, 'a2');
     fs.mkdirSync(path.dirname(report), { recursive: true });
     fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1\n');
     const at = new Date(Date.now() - 600_000).toISOString();
     fs.writeFileSync(files.beat, JSON.stringify({ beatAt: at }));
+    const task = { id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['fix.txt'], added_by: 'owner', added_at: at };
     const seed = (file: string, more: object = {}) => seedQueue(dir, {
       projects: {},
-      tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['fix.txt'], added_by: 'owner', added_at: at, ...more }],
+      tasks: [{ ...task, ...more }],
       after: (queue) => {
         queue.tasks[0].attempts = [{ id: 'a2', client: 'claude', role: 'track', state: 'running', round: 1, reserved: at, started: at, artifacts: { report: file, handover: null }, launched: { at, mode: 'local', heartbeat_file: CR.runFiles(file, 'a2').beat, report_file: file } }];
       },
@@ -367,6 +368,20 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     expect(clean.one).toMatchObject({ assessment: expect.stringMatching(/^DELIVERED \(track-result\.md DONE/), report: { path: report } });
     expect(clean.gone).toEqual([]);
     expect(clean.deliveries).toContain('receive T1');
+
+    // TAKEOVER-ATTEMPT-1: an attempt that names no report file (an agent in the chat) has it in the task's ordinary folder.
+    const ordinary = path.join(dir, 'scratch', 'T1', 'track-result.md');
+    fs.writeFileSync(ordinary, 'RESULT status=DONE branch=queue/T1 commits=1\n');
+    seedQueue(dir, {
+      projects: {},
+      tasks: [task],
+      after: (queue) => {
+        queue.tasks[0].attempts = [{ id: 'a1', client: 'claude', role: 'track', state: 'running', round: 0, reserved: at, started: at, artifacts: { report: null, handover: null } }];
+      },
+    });
+    const usual = node(path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json');
+    expect(JSON.parse(usual.stdout).activeOnes[0]).toMatchObject({ assessment: expect.stringMatching(/^DELIVERED \(track-result\.md DONE/), report: { path: ordinary } });
+    await breathe();
 
     // reviewer#2:M1: the temp folder was cleared, so the run cannot be found; the copy kept in the data folder is the delivery.
     const kept = path.join(dir, 'mission', 'tracks');

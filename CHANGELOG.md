@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With Codex or Antigravity as the orchestrator, a task without a client is shown, packed and edited as that client's task, and a task you set to Claude Code stays with Claude Code.
 - A builder that Ravenseat starts itself is received also when it wrote something above its RESULT line, one that ended without a final message is named as that, and a crashed fix round with uncommitted work is resumed instead of received.
 - With Codex as the orchestrator, `push.mode` `threshold` and `per-merge` now push by themselves as they do under Claude Code, on the same checks; before, every push waited for your word in the chat.
+- A new session that takes over the queue sees a finished Codex or Antigravity run as delivered; before, it looked only in the task's ordinary folder and missed the report.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
