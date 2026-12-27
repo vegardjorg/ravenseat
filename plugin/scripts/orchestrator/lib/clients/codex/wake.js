@@ -6,7 +6,7 @@
 //
 //   openSession(o)   `ravenseat open-codex` (cli/codexHost.mjs): the server on a free port of 127.0.0.1, the terminal connected to it,
 //                    and the server stopped when the terminal ends. No server: one line, and Codex starts without it.
-//   wakeFor(env)     for cli/wait.mjs: { ok, why, send, watch }. send waits until the session is idle and sends WAKE_TEXT once;
+//   wakeFor(env)     for cli/wait.mjs: { ok, why, send, watch }. send waits until the session is idle and sends WAKE_TEXT;
 //                    watch says when the server is gone, so a wait does not outlive its session.
 //
 // The token: random, made for each start, and handed on only in the environment (ENV.auth). The server gets its SHA-256 on the
@@ -14,8 +14,9 @@
 // ravenseat.mjs takes it out of its own environment first (takeAuth), so no agent, gate, hook or plugin it starts gets it.
 //
 // Idle: the last turn row in the session's own file (./session.js ownFile) says the turn ended. A message during a running turn is
-// not measured, so none is sent then. Known gap: a turn that starts between that look and the send. A send is never tried again: a
-// second one could give two turns.
+// not measured, so none is sent then. Known gap: a turn that starts between that look and the send. A send that fails is
+// tried again (CDX-WAKE-RETRY-1): the session has ended its turn by then, so nobody reads that it failed. A second message after
+// one that did arrive is harmless: the pulse-check it asks for finds nothing new. No program or no session file: no new try.
 //
 // The stop ends the server alone, never the tree below it: the session's commands run there, and a merge or receive in flight must
 // outlive Codex. It is a kill of the program openSession started. On POSIX that is SIGTERM: npm's codex.js has become the server
@@ -43,12 +44,16 @@ const SEND_MS = 60_000;
 /** How long an ended wait stays for a turn that still runs: a turn can hold a whole merge. */
 const IDLE_MS = 60 * 60_000;
 const POLL_MS = 1000;
+/** How many times a message that `codex queue` could not send is tried, and the pause between two tries. */
+const SENDS = 3;
+const RETRY_MS = 5000;
 /** How often a wait looks whether its session's server is still there. */
 const WATCH_MS = 2000;
 /** The end of the session file that is read; what follows a turn's end is short. */
 const TAIL = 1024 * 1024;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const reasonOf = (e) => e?.code ?? 'an error';
 const findCodex = (env) => {
   const { program, script } = require('./index.js').builder;
   return require('../../advReview.js').findProgram(program, { script, env });
@@ -124,24 +129,29 @@ function isRefused(port) {
 /**
  * The wake-up of the session a `ravenseat wait` runs in.
  *   ok     a message can be tried; why says why not
- *   send   waits for the turn to end, sends once, and says how it went in one line through `say`. Never throws.
+ *   send   waits for the turn to end, sends (again when that failed, SENDS times in all), and says how it went in one
+ *          line through `say`. Never throws.
  *   watch  calls `end` once, with one line, when the server is gone (two looks in a row): the session is over then, and a wait
  *          that stayed would hold the wait lock against the next session's
  * @param {object} env the environment the wait was started with
- * @param {object} [o] for the tests: ownFile, idle, find, spawn, kill, refused, idleMs, pollMs, limitMs, watchMs
+ * @param {object} [o] for the tests: ownFile, idle, find, spawn, kill, refused, idleMs, pollMs, retryMs, limitMs, watchMs
  */
 function wakeFor(env = process.env, o = {}) {
   const target = targetOf(env);
   if (target.why) return { ok: false, why: target.why, send: async () => {}, watch: () => {} };
-  const d = { ownFile: require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, refused: isRefused, idleMs: IDLE_MS, pollMs: POLL_MS, limitMs: SEND_MS, watchMs: WATCH_MS, ...o };
+  const d = { ownFile: require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, refused: isRefused, idleMs: IDLE_MS, pollMs: POLL_MS, retryMs: RETRY_MS, limitMs: SEND_MS, watchMs: WATCH_MS, ...o };
   const attempt = async () => {
     const program = d.find(env);
     if (!program) return 'no codex program on PATH';
     const file = d.ownFile({ env });
     if (!file) return 'the file of this Codex session was not found, so it is not known when a turn ends';
-    for (const until = Date.now() + d.idleMs; !d.idle(file); await sleep(d.pollMs))
-      if (Date.now() >= until) return `the turn did not end within ${d.idleMs / 60_000} min`;
-    return queueMessage(target, { ...d, env, program });
+    for (let tries = 1; ; tries++) {
+      for (const until = Date.now() + d.idleMs; !d.idle(file); await sleep(d.pollMs))
+        if (Date.now() >= until) return `the turn did not end within ${d.idleMs / 60_000} min`;
+      const why = await queueMessage(target, { ...d, env, program }).catch(reasonOf);
+      if (why === null || tries >= SENDS) return why;
+      await sleep(d.retryMs);
+    }
   };
   return {
     ok: true,
@@ -152,7 +162,7 @@ function wakeFor(env = process.env, o = {}) {
       try {
         why = await attempt();
       } catch (e) {
-        why = e?.code ?? 'an error';
+        why = reasonOf(e);
       }
       say(why === null ? 'Wakeup: the message was sent.' : `Wakeup: no wake message (${why}). Run ravenseat pulse-check yourself, and keep the turn open while you wait.`);
     },

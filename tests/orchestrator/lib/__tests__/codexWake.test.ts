@@ -45,7 +45,7 @@ describe('the wake message', () => {
     const p = programs(play);
     const killed: number[] = [];
     const lines: string[] = [];
-    const wake = W.wakeFor(env, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, kill: (pid: number) => killed.push(pid), pollMs: 1, idleMs: 50, limitMs: 1000, ...o });
+    const wake = W.wakeFor(env, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, kill: (pid: number) => killed.push(pid), pollMs: 1, retryMs: 1, idleMs: 50, limitMs: 1000, ...o });
     await wake.send((l: string) => lines.push(l));
     return { wake, calls: p.calls, killed, last: lines.at(-1), lines };
   };
@@ -80,16 +80,76 @@ describe('the wake message', () => {
     }
   });
 
-  it('acceptance 3: a send that fails or hangs is said and never tried again', async () => {
+  it('CDX-WAKE-RETRY-1 acceptance 1: a send that fails once and then works reaches the session, and the wait ends after it', async () => {
+    const { leaver } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    const codes = [1, 0];
+    const p = programs((c) => ends(codes.shift()!)(c));
+    let looks = 0;
+    const idle = () => (looks += 1) > 0;
+    const wake = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle, spawn: p.spawn, retryMs: 1 });
+    const lines: string[] = [];
+    const code = await new Promise((exit) => leaver({ wake, hold: () => {}, say: (l: string) => lines.push(l), exit })(0));
+    expect(p.calls).toHaveLength(2);
+    expect(p.calls[1].args).toEqual(p.calls[0].args);
+    expect(looks).toBe(2); // each try waits for the turn to end
+    expect(lines).toEqual(['Wakeup: end the turn now. The wake message comes when it has ended.', 'Wakeup: the message was sent.']);
+    expect(code).toBe(0);
+  });
+
+  it('CDX-WAKE-RETRY-1 acceptance 2: a send that fails or hangs every time is tried three times, and one line says why', async () => {
     const failed = await send({}, SESSION, ends(1));
-    expect(failed.calls).toHaveLength(1);
-    expect(failed.last).toContain('codex queue ended with exit code 1');
+    expect(failed.calls).toHaveLength(3);
+    expect(failed.lines).toHaveLength(2);
+    expect(failed.last).toBe('Wakeup: no wake message (codex queue ended with exit code 1). Run ravenseat pulse-check yourself, and keep the turn open while you wait.');
     const gone = await send({}, SESSION, (c) => c.child.emit('error', Object.assign(new Error('x'), { code: 'ENOENT' })));
     expect(gone.last).toContain('codex queue did not start (ENOENT)');
     const hung = await send({ limitMs: 20 }, SESSION, () => {});
-    expect(hung.calls).toHaveLength(1);
-    expect(hung.killed).toEqual([100]);
+    expect(hung.killed).toEqual([100, 101, 102]);
     expect(hung.last).toContain('codex queue did not end within');
+    let throws = 0;
+    const thrown = await send({ spawn: () => { throws += 1; throw Object.assign(new Error('x'), { code: 'EBUSY' }); } });
+    expect([throws, thrown.lines.length]).toEqual([3, 2]);
+    expect(thrown.last).toContain('no wake message (EBUSY)');
+  });
+
+  it('CDX-WAKE-RETRY-1: a server that ends between two tries ends the wait', async () => {
+    const { leaver, sessionOver } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    const p = programs(ends(1));
+    const refused = async () => p.calls.length > 0;
+    const wake = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, refused, watchMs: 1, retryMs: 3000 });
+    const lines: string[] = [];
+    const o = { hold: () => {}, say: (l: string) => lines.push(l), step: async () => {} };
+    const code = await new Promise((exit) => {
+      wake.watch(sessionOver({ ...o, exit }));
+      leaver({ ...o, wake, exit })(5);
+    });
+    expect([code, p.calls.length]).toEqual([0, 1]);
+    expect(lines.at(-1)).toContain('the local Codex server has ended');
+  });
+
+  it('CDX-WAKE-RETRY-1 acceptance 3: when the server ends, the wait ends after the step that holds the lock, or when the lock is stale', async () => {
+    const { endStep, sessionOver, stepHoldsLock } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    const over = (staleMs: number) => {
+      const seen: any = { lines: [], held: 0, codes: [], step: { pid: 41, kill: vi.fn() } };
+      const holds = () => stepHoldsLock({ pid: 41, read: () => JSON.stringify({ pid: 41 }) });
+      const say = (l: string) => seen.lines.push(l);
+      const step = () => endStep(new Promise(() => {}), { child: () => seen.step, holds, graceMs: 1, staleMs, lookMs: 1, say });
+      seen.done = sessionOver({ hold: () => (seen.held += 1), say, exit: (c: number) => seen.codes.push(c), step })('over');
+      return seen;
+    };
+    const live = over(60_000);
+    const { kill } = live.step;
+    await new Promise((r) => setTimeout(r, 50));
+    expect([live.held, live.lines, live.codes]).toEqual([1, ['over'], []]);
+    live.step = null; // the step has ended
+    await live.done;
+    expect([live.codes, live.lines]).toEqual([[0], ['over']]);
+    expect(kill).not.toHaveBeenCalled();
+    const stale = over(20);
+    await stale.done;
+    expect(stale.codes).toEqual([0]);
+    expect(stale.step.kill).toHaveBeenCalledTimes(1);
+    expect(stale.lines[1]).toContain('a pulse step was still running and was ended');
   });
 
   it('acceptance 3: a session without the local server, or without an id, has no wake', async () => {
@@ -144,7 +204,7 @@ describe('the wake message', () => {
     expect(advice[0]).toContain('keep the turn open');
     expect(advice[0]).toContain('No wake message here: this session was not started with ravenseat open-codex.');
     const p = programs(ends(1));
-    const failing = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn });
+    const failing = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, retryMs: 1 });
     for (const [wake, said, holds] of [[none, [], 0], [failing, ['Wakeup: end the turn now.', 'Wakeup: no wake message (codex queue ended with exit code 1).'], 1]] as const) {
       const lines: string[] = [];
       const hold = vi.fn();
