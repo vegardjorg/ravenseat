@@ -118,7 +118,7 @@ describe('the wake message', () => {
     const refused = async () => p.calls.length > 0;
     const wake = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, refused, watchMs: 1, retryMs: 3000 });
     const lines: string[] = [];
-    const o = { hold: () => {}, say: (l: string) => lines.push(l), step: async () => {} };
+    const o = { hold: () => {}, free: () => {}, say: (l: string) => lines.push(l), step: async () => {} };
     const code = await new Promise((exit) => {
       wake.watch(sessionOver({ ...o, exit }));
       leaver({ ...o, wake, exit })(5);
@@ -134,7 +134,7 @@ describe('the wake message', () => {
       const holds = () => stepHoldsLock({ pid: 41, read: () => JSON.stringify({ pid: 41 }) });
       const say = (l: string) => seen.lines.push(l);
       const step = () => endStep(new Promise(() => {}), { child: () => seen.step, holds, graceMs: 1, staleMs, lookMs: 1, say });
-      seen.done = sessionOver({ hold: () => (seen.held += 1), say, exit: (c: number) => seen.codes.push(c), step })('over');
+      seen.done = sessionOver({ hold: () => (seen.held += 1), free: () => {}, say, exit: (c: number) => seen.codes.push(c), step })('over');
       return seen;
     };
     const live = over(60_000);
@@ -150,6 +150,40 @@ describe('the wake message', () => {
     expect(stale.codes).toEqual([0]);
     expect(stale.step.kill).toHaveBeenCalledTimes(1);
     expect(stale.lines[1]).toContain('a pulse step was still running and was ended');
+  });
+
+  it('CDX-WAKE-RETRY-1: when the server ends, the next wait can take the lock while the old one still waits for its step', async () => {
+    const { giveBack, sessionOver } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    const QL = require(`${LIB}/queueLock.js`) as any;
+    const lockDir = path.join(dir, '.waitLock');
+    const heartbeatFile = path.join(dir, 'wait-heartbeat.json');
+    const take = () => QL.acquire(lockDir, { waitMs: 0, isAlive: () => true });
+    const { me } = take();
+    const beat = vi.fn(() => fs.writeFileSync(heartbeatFile, JSON.stringify({ pid: process.pid })));
+    beat();
+    const beats = setInterval(beat, 5);
+    const free = () => giveBack({ me, beats, lockDir, heartbeatFile });
+    const codes: number[] = [];
+    let stepEnds = () => {};
+    const step = () => new Promise<void>((r) => (stepEnds = r));
+    try {
+      expect(take().ok).toBe(false);
+      const done = sessionOver({ hold: () => {}, free, say: () => {}, step, exit: (c: number) => codes.push(c) })('over');
+      const next = take();
+      expect([next.ok, fs.existsSync(heartbeatFile), codes]).toEqual([true, false, []]);
+      const before = beat.mock.calls.length;
+      await new Promise((r) => setTimeout(r, 30));
+      expect(beat).toHaveBeenCalledTimes(before);
+      stepEnds();
+      await done;
+      expect(codes).toEqual([0]);
+      // The exit of the old waiter gives back once more: the new waiter's lock and heartbeat stay.
+      fs.writeFileSync(heartbeatFile, JSON.stringify({ pid: process.pid + 1 }));
+      free();
+      expect([QL.isHeld(lockDir, next.me), fs.existsSync(heartbeatFile)]).toEqual([true, true]);
+    } finally {
+      clearInterval(beats);
+    }
   });
 
   it('acceptance 3: a session without the local server, or without an id, has no wake', async () => {

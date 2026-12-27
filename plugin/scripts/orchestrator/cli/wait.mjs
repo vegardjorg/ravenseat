@@ -65,8 +65,8 @@
 // A host adapter with `wake` (CDX-WAKE-1: Codex, in a session started with `ravenseat open-codex`) sends its session one message
 // when this command has ended by itself: it waits until the session is idle, sends, says in one line how it went and then
 // exits (leaver). A stopped waiter, a hand-over and ALREADY WAITING send none. The lock and the heartbeat stay until then.
-// When that session is over (its server is gone), the waiter ends within seconds, so the next session's wait gets the lock. A pulse
-// step that holds the auto-transitions lock finishes first (endStep, as after an owner action).
+// When that session is over (its server is gone), the waiter gives the lock and the heartbeat back at once (giveBack), so the next
+// session's wait can start. The process ends when a pulse step that holds the auto-transitions lock has finished (endStep).
 //
 // One waiter at a time: <dataFolder>/.waitLock (a lib/queueLock.js lock, token with pid and startedAt). A second
 // `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n) as <mode>: <next step>" and exits 0 (HF-FLOW-A:
@@ -83,7 +83,7 @@
 //
 // Used by: queue.mjs (dispatch).
 // Tested in: lib/__tests__/ownerWait.test.ts, lib/__tests__/waitMode.test.ts (heartbeat, stepHoldsLock),
-// lib/__tests__/codexWake.test.ts (leaver, sessionOver, endStep),
+// lib/__tests__/codexWake.test.ts (leaver, sessionOver, giveBack, endStep),
 // __tests__/waitModeFlow.test.ts (the event pulse).
 // =============================================================
 
@@ -409,11 +409,13 @@ function runWakeStep(scratch) {
 
 /**
  * The end of a wait whose session is over (its server is gone): no wake message, since nobody would get it. `hold` stops the
- * wait's own looks, and `step` (endStep) lets the pulse step that runs now finish first. Exported for tests.
+ * wait's own looks, `free` (giveBack) lets the next session's wait start at once, and `step` (endStep) lets the pulse step that
+ * runs now finish before the process ends. Exported for tests.
  */
-export function sessionOver({ hold, step, say, exit }) {
+export function sessionOver({ hold, free, step, say, exit }) {
   return async (line) => {
     hold();
+    free();
     say(line);
     await step();
     exit(0);
@@ -452,6 +454,16 @@ function removeOwn(file) {
 }
 
 /**
+ * Ends this waiter's hold on the wait: no more beats, then its heartbeat file and its lock go, so another waiter can start.
+ * Safe to call again (the exit does, after sessionOver): only what is this waiter's own is removed. Exported for tests.
+ */
+export function giveBack({ me, beats, lockDir = LOCK_DIR, heartbeatFile = HEARTBEAT }) {
+  clearInterval(beats); // first: a beat without the lock says HANDED OVER and exits
+  removeOwn(heartbeatFile);
+  QL.release(lockDir, me);
+}
+
+/**
  * The questions the owner just answered, as words for the run line (" Q12 Q14"), so only the new answers are printed.
  * Empty when none was answered, or when an id needs shell quoting (an id may hold spaces or signs): the plain
  * --unlogged then prints the newest ones. Pure.
@@ -482,10 +494,9 @@ export async function cmdWait() {
     console.log(alreadyWaitingLine(held, { pulse }));
     process.exit(0);
   }
-  process.on('exit', () => {
-    removeOwn(HEARTBEAT);
-    QL.release(LOCK_DIR, me); // only this waiter's own token (a waiter that took over must not lose it to the old one)
-  });
+  let beats = null;
+  const free = () => giveBack({ me, beats });
+  process.on('exit', free);
   // process.exit runs the exit handler above; 128 + the signal number, as a shell reports it.
   process.on('SIGINT', () => process.exit(130));
   process.on('SIGTERM', () => process.exit(143));
@@ -524,7 +535,7 @@ export async function cmdWait() {
     process.exit(0);
   };
   beat();
-  setInterval(beat, BEAT_MS);
+  beats = setInterval(beat, BEAT_MS);
   console.log(
     `Waiting for the owner (pid ${process.pid}, after changelog no. ${base.nr}, ` +
       `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h${pulse ? `, pulse every ${checkMs / 60_000} min` : ''}).`,
@@ -548,7 +559,7 @@ export async function cmdWait() {
   let pulseAgain = false;
   const ending = { hold: () => (acting = true), say: (line) => console.log(line), exit: (code) => process.exit(code) };
   const leave = leaver({ wake, ...ending });
-  wake?.watch(sessionOver({ ...ending, step: () => endStep(pulsing) }));
+  wake?.watch(sessionOver({ ...ending, free, step: () => endStep(pulsing) }));
   const finish = async () => {
     await endStep(pulsing);
     const now = readQueue() ?? queue;

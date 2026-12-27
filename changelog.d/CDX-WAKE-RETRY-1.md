@@ -1,1 +1,1 @@
-Fixed: a wake message to a Codex session that fails is tried again, up to three times, so the queue does not sleep until you write; and when Codex closes, a queue step that is under way finishes first.
+Fixed: a wake message to a Codex session that fails is tried again, up to three times, so the queue does not sleep until you write; and when Codex closes, a queue step that is under way finishes first, while a new session can start its own wait at once.
