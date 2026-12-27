@@ -142,7 +142,10 @@ const CATEGORIES = Object.freeze([
 // In STANDARD so doctor does not call it unknown; edited in queue.config.json directly, no board UI row needed.
 // gates.guardDir (WEEKEND-REVIEW-1): the folder for a gate task's new test file (lib/knownBugGate.js gateTestFile). Set
 // once per project, in the file only, so no row.
+// clientRoutes (ROUTE-HELPERS-1): a map from a role to a client (lib/clientRoutes.js). It says which company gets code to
+// review, so it is written in the file by hand and checked by doctor; no row.
 const INTERNAL = Object.freeze([
+  'clientRoutes',
   'board.updateCheck',
   'modules',
   'projectModuleSuggestion',

@@ -456,6 +456,10 @@
         }
       }
     },
+    "clientRoutes": {
+      "default": {},
+      "type": "object"
+    },
     "clients": {
       "type": "object",
       "properties": {

@@ -149,6 +149,8 @@ function foldBlockers(item, host, tasks = [], { resolved = [], scoreOf = null, d
   const ci = clientOf(item) ?? defaultClient;
   const ch = clientOf(host) ?? defaultClient;
   if (ci !== ch) add('runner', `client ${ci ?? '(default)'} against ${ch ?? '(default)'}`);
+  // client_routes names who gets this task's code for review, so it never covers another task's (ROUTE-HELPERS-1).
+  for (const o of [item, host]) if (Object.keys(o.client_routes ?? {}).length) add('runner', `${o.id} names the clients of its own reviews`);
   if (cloudFit(item) !== cloudFit(host)) add('runner', 'one can run in the cloud, the other cannot');
   if (hasMigr(item) && hasMigr(host)) add('runner', 'both have migrations (a second migration)');
   if (list(item.hotspot_patch).length && list(host.hotspot_patch).length) add('runner', 'both patch a hotspot (a second hotspot patch)');

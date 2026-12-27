@@ -248,6 +248,26 @@ it with the chat. Back to `owner` needs no line. A track can never change it.
 
 <!-- settings-table:public-review:end -->
 
+#### Reviews and triage on another client
+
+`clientRoutes` (default `{}`, written in the file by hand) says which client runs a review or the triage when it is not the one that
+leads the queue:
+
+```json
+"clientRoutes": { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
+```
+
+- A name is a reviewer type, `review` (every reviewer without a line of its own) or `triage`. A model is optional.
+- `client_routes` on a task is the same map for that task only, and comes before the setting. A track cannot set it with `edit`, and
+  such a task is not packed or folded with others.
+- **What is sent:** a review sends the task's diff, its mission and the files the reviewer reads to the company behind that client
+  (OpenAI for Codex, Anthropic for Claude Code), and only a client you name here or on a task gets them
+  ([what each client can read](../clients.md#before-you-use-another-client)).
+- When that client is not installed, not signed in or out of quota, one line says so and the client that leads the queue does it. It
+  never goes to a third one.
+- An unknown client is refused in a task, and named by `ravenseat doctor` in the setting; nothing is sent then.
+- An investigation (class U) goes to another client with `client` on the task.
+
 ### Board and advice
 
 <!-- settings-table:public-board:start -->
