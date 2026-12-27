@@ -61,6 +61,41 @@ describe('the ownership check and a reserved area', () => {
     expect(softLockLines(task('W', ['src/auth/login.js']), [mine])).toEqual([]);
   });
 
+  it('a shared patch or a hotspot patch in the area is held too, unless shared patches never collide', () => {
+    const mine = areaRow(['src/auth/'], HOUR);
+    const patch = task('P', [], { shared_patch: ['src/auth/login.js'] });
+    expect(L.blockers(patch, [patch, mine])).toEqual([expect.stringMatching(/^you work in src\/auth\/\*\* until /)]);
+    expect(L.conflict(patch, mine, { sharedPatchCollides: false })).toBeNull();
+    const hotspot = task('H', [], { hotspot_patch: ['src/auth/routes.js'] });
+    expect(L.blockers(hotspot, [hotspot, mine])).toEqual([expect.stringMatching(/^you work in src\/auth\/\*\* until /)]);
+  });
+
+  it('a proposed task in the area has the conflict too, so an approval shows it', () => {
+    expect(L.conflict(task('IDEA', ['src/auth/idea.js'], { status: 'proposed' }), areaRow(['src/auth/'], HOUR))).toMatch(/^you work in src\/auth\/\*\* until /);
+  });
+
+  // Review M1: the field alone made a row an area, so a running task with it held nothing.
+  it('a task with an `area` field is no area: it keeps its locks, and release does not end it', () => {
+    const { softLockLines, claimOf } = require(`${ORCH}/lib/logic/conflicts.js`);
+    const stray = { paths: ['x/'], until: new Date(Date.now() - 1000).toISOString(), by: null };
+    for (const value of ['auth', stray]) {
+      const run = task('RUN', ['package.json', 'src/a.js'], { status: 'running', owner_db: ['orders'], hotspot_patch: ['src/routes.js'], area: value });
+      expect(L.conflict(task('A', ['package.json']), run)).toBe('file package.json is owned by RUN');
+      expect(L.conflict(task('B', [], { owner_db: ['orders'] }), run)).toBe('DB function orders is owned by RUN');
+      expect(L.conflict(task('C', [], { hotspot_patch: ['src/routes.js'] }), run)).toBe('hotspot src/routes.js is being changed by RUN');
+      expect(softLockLines(task('D', ['src/a.js']), [run])).toEqual([expect.stringContaining('SOFT LOCK: src/a.js')]);
+      expect(claimOf(run)).toEqual(['package.json', 'src/a.js']);
+      expect(area().release({ tasks: [run] }, 'RUN')).toBeNull();
+      expect(area().closeOver({ tasks: [run] })).toEqual([]);
+    }
+  });
+
+  it('an area whose time is over claims no file, one that lasts claims its own', () => {
+    const { claimOf } = require(`${ORCH}/lib/logic/conflicts.js`);
+    expect(claimOf(areaRow(['src/auth/'], -1000))).toEqual([]);
+    expect(claimOf(areaRow(['src/auth/'], HOUR))).toEqual(['src/auth/']);
+  });
+
   it('a plain record outside the queue keeps its own rule and words', () => {
     const plain = task('external-kari', ['package.json'], { status: 'external', external: true, external_name: 'kari' });
     expect(L.conflict(task('A', ['package.json']), plain)).toBe('file package.json is owned by external-kari (work outside the queue: kari)');
@@ -116,9 +151,41 @@ describe('the end of an area', () => {
     expect(area().areaUntil(text, NOW)).toEqual({ at });
   });
 
+  it('is shown with its year only when that is another one', () => {
+    const at = new Date(2026, 11, 28, 9, 5).toISOString();
+    expect(area().untilText(at, NOW)).toBe('28 Dec 09:05');
+    expect(area().untilText(at, new Date(2027, 0, 2).getTime())).toBe('28 Dec 2026 09:05');
+    expect(area().untilText('garbled', NOW)).toBe('it is released');
+  });
+
   it('a time that has passed or cannot be read is refused, never guessed', () => {
     expect(area().areaUntil('2026-12-26', NOW).error).toContain('has passed');
     for (const bad of ['next week', '25:00', '2026-13-40', 'tomorrow 25:00', '']) expect(area().areaUntil(bad, NOW).error, bad).toContain('tomorrow');
+  });
+});
+
+describe('the lines push-check names your commits with (logic/external.js ownCommitLines)', () => {
+  const lines = (n: number, subject = 'fix by hand') => {
+    const commits = Array.from({ length: n }, (_, i) => ({ sha: `${String(i + 1).padStart(8, '0')}abcdef`, subject }));
+    return require(`${ORCH}/lib/logic/external.js`).ownCommitLines(commits, { one: 'goes along', more: 'go along' }) as string[];
+  };
+
+  it('none: no line. One: on the line itself. Two: a list, in the order given', () => {
+    expect(lines(0)).toEqual([]);
+    expect(lines(1)).toEqual(['Your commit goes along: 00000001 fix by hand']);
+    expect(lines(2)).toEqual(['Your 2 commits go along:', '  00000001 fix by hand', '  00000002 fix by hand']);
+  });
+
+  it('twelve: ten by name and how many more there are', () => {
+    const out = lines(12);
+    expect(out).toHaveLength(12);
+    expect(out[0]).toBe('Your 12 commits go along:');
+    expect(out[10]).toBe('  00000010 fix by hand');
+    expect(out[11]).toBe('  ... and 2 more (ravenseat external lists them)');
+  });
+
+  it('a subject over 100 characters is cut there', () => {
+    expect(lines(1, 'x'.repeat(130))).toEqual([`Your commit goes along: 00000001 ${'x'.repeat(100)}`]);
   });
 });
 
@@ -171,7 +238,12 @@ describe('reserving and releasing', () => {
     expect(again.fresh).toBe(false);
     expect(again.row).toBe(first.row);
     expect(again.row.area.until).toBe(new Date(2026, 11, 27, 23, 59, 59, 999).toISOString());
-    expect(reserve(q, { paths: ['docs/**'] }).row.id).not.toBe(first.row.id);
+    const docs = reserve(q, { paths: ['docs/**'], until: 'today' }).row;
+    expect(docs.id).not.toBe(first.row.id);
+    // Same person, same end: the names differ, so `external done "<name>"` ends the right one.
+    expect([docs.external_name, first.row.external_name]).toEqual(['your area docs/** until 27 Dec 23:59', 'your area src/auth/** until 27 Dec 23:59']);
+    expect(L.externalDone(q, first.row.external_name).row).toBe(first.row);
+    expect(docs.status).toBe('external');
   });
 
   it('refuses a bad path or time and changes nothing', () => {

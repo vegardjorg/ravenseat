@@ -72,6 +72,8 @@ const WRITTEN = [
   'launcher_started',
   // FIXCAP-EARLY-1: the ids of the round questions taken away unanswered (lib/doneCheck.js withdrawRoundQuestions).
   'withdrawn_questions',
+  // FLOW-OWNWORK-1: the paths and the end time of an area a developer keeps, on a record outside the queue (lib/ownArea.js).
+  'area',
 ];
 
 /**
@@ -103,6 +105,8 @@ const QUEUE_OWNED = Object.freeze({
       'plugin_model', 'review_choice',
       // It holds the task out of the automatic merges (lib/trackLauncher.js launcherHold), so no edit takes it off.
       'launcher_started',
+      // Only `pick --area` and `release` write it (FLOW-OWNWORK-1).
+      'area',
     ].map((f) => [f, 'command']),
   ),
   // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items and the reviews they come from, the

@@ -1090,6 +1090,10 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.out).toContain('Your commit is in this push and waits for your answer:');
     expect(c.out).toContain(`  ${held.slice(0, 8)}  `);
     expect(c.out).toContain('Verdict: BLOCKED (1 external commit(s): ask the owner first).');
+    t.commit('y.txt', 'docs: one more by hand', '');
+    c = (await t.pushCheck());
+    expect(c.code).toBe(2);
+    expect(c.out).toContain('Your 2 commits are in this push and wait for your answer, oldest first:');
   }, 240_000);
 });
 

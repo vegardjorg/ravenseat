@@ -154,6 +154,7 @@ until 28 Dec 23:59`. The answer says how many ready tasks wait and how many are 
 - **`--by "<name>"`** names someone else in the reason: `Kari works in src/auth/** until …`.
 - **What it does not hold:** a task that already runs, is in review or is picked goes on (the answer names it and its
   files there), a task that only reads there, and a task that lists no files, since the queue cannot tell where it works.
+  A task that already runs can also still add a file in the area to its own (`edit <id> --add-files`).
 
 It uses the ownership check, not a lock of its own, and stands under "outside the queue" in `ravenseat show`. Your own
 commits go out with the next push as before; `ravenseat push-check` names them.

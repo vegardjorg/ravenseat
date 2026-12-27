@@ -123,11 +123,12 @@ function areaOver(row, now = Date.now()) {
 
 /**
  * The conflict between a task and an area (the shape of conflicts.js conflictPart), or null: only for a task that has not
- * started, on a file it would change. `sharedPatch`: its shared_patch counts too (ownership.sharedPatchCollides).
+ * started, on a file it would change: its owned files, its hotspot_patch, and with `sharedPatch` its shared_patch
+ * (ownership.sharedPatchCollides).
  */
 function areaPart(candidate, row, { now = Date.now(), sharedPatch = true } = {}) {
   if (!['waiting', 'proposed'].includes(candidate.status) || areaOver(row, now)) return null;
-  for (const f of [...(candidate.owned_files ?? []), ...(sharedPatch ? (candidate.shared_patch ?? []) : [])]) {
+  for (const f of [...(candidate.owned_files ?? []), ...(candidate.hotspot_patch ?? []), ...(sharedPatch ? (candidate.shared_patch ?? []) : [])]) {
     const hit = areaHit(f, row.area.paths);
     if (!hit) continue;
     const who = row.area.by ? `${row.area.by} works` : 'you work';
@@ -137,7 +138,7 @@ function areaPart(candidate, row, { now = Date.now(), sharedPatch = true } = {})
 }
 
 /** The areas not closed yet, in queue order. */
-const openAreas = (queue) => (queue?.tasks ?? []).filter((o) => o.area && o.status === 'external');
+const openAreas = (queue) => (queue?.tasks ?? []).filter((o) => conflicts().isArea(o) && o.status === 'external');
 
 const samePaths = (a, b) => a.length === b.length && a.every((p) => b.includes(p));
 
@@ -180,7 +181,8 @@ function reserve(queue, { paths, until, by = null, now = Date.now(), files = nul
     row.mission = 'Kept with ravenseat pick --area. Not a task: no ready task that would change these files starts before the end time or ravenseat release.';
   }
   row.area = { paths: p.paths, until: new Date(end.at).toISOString(), by: who };
-  row.external_name = `${who ?? 'your'} area until ${untilText(row.area.until, now)}`;
+  // With the paths: `external done "<name>"` ends the first row with the name, and two areas can have the same end.
+  row.external_name = `${who ?? 'your'} area ${shownAll(p.paths)} until ${untilText(row.area.until, now)}`;
 
   const C = conflicts();
   const tasks = queue.tasks.filter((o) => o !== row && o.external !== true);
@@ -195,7 +197,7 @@ function reserve(queue, { paths, until, by = null, now = Date.now(), files = nul
     row, fresh, going,
     held: held.map((o) => o.id),
     free: free.length,
-    unlisted: free.filter((o) => !o.owned_files?.length && !o.shared_patch?.length).length,
+    unlisted: free.filter((o) => !o.owned_files?.length && !o.shared_patch?.length && !o.hotspot_patch?.length).length,
     matches: files ? files.filter((f) => areaHit(f, p.paths)).length : null,
   };
 }
@@ -225,7 +227,7 @@ function answerLines(r, { cli = 'ravenseat', now = Date.now() } = {}) {
  */
 function release(queue, idOrPath, now = Date.now()) {
   const x = String(idOrPath ?? '').trim();
-  const byId = (queue?.tasks ?? []).find((o) => o.area && o.id === x);
+  const byId = (queue?.tasks ?? []).find((o) => conflicts().isArea(o) && o.id === x);
   if (byId) return byId.status === 'external' ? close(queue, byId, now) : { error: `${x} has already ended: the agents can work there.` };
   const paths = areaPaths([x]).paths;
   const found = paths ? openAreas(queue).filter((o) => samePaths(o.area.paths, paths)) : [];

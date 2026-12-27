@@ -710,7 +710,16 @@ describe('against a temporary git repo', () => {
     expect(bad.code).toBe(1);
     expect(bad.out).toContain('--until "someday" is not a time the queue can read');
 
-    const row = JSON.parse(fs.readFileSync(file, 'utf8')).tasks.find((x: { area?: unknown }) => x.area);
+    const rows = () => JSON.parse(fs.readFileSync(file, 'utf8')).tasks.filter((x: { area?: unknown }) => x.area);
+    const [row] = rows();
+    expect(queue('show', '--full').out).toContain('an area kept with pick --area: ravenseat release <id>');
+    // fill takes an area whose time is over off the list; the one that lasts stays.
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks.push({ ...row, id: 'external-old-area', external_name: 'old', area: { ...row.area, paths: ['docs/'], until: LONG_SINCE } });
+    fs.writeFileSync(file, JSON.stringify(q));
+    queue('fill', '--max', '0', '--scratchpad', folder);
+    expect(rows().map((x: Task) => [x.id, x.status])).toEqual([[row.id, 'external'], ['external-old-area', 'done']]);
+
     const free = queue('release', row.id);
     expect(free.out).toContain('src/auth/** is free for the agents again');
     expect(free.code).toBe(0);

@@ -715,7 +715,7 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
       // Never mixed: the automatic packing makes a package of each kind.
       separate: ['delivery', 'model', 'fixes'],
       // A task that has one is left out of a pack: it is held, blocked, or has run before (a branch, spent fix rounds).
-      leftOut: ['hold', 'parked', 'blocks', 'started', 'branch', 'resumed', 'fix_rounds', 'cloud', 'external', 'external_name', 'picked_at', 'picked_by', 'pack_undone', 'folded_into', 'client_routes'],
+      leftOut: ['hold', 'parked', 'blocks', 'started', 'branch', 'resumed', 'fix_rounds', 'cloud', 'external', 'external_name', 'area', 'picked_at', 'picked_by', 'pack_undone', 'folded_into', 'client_routes'],
       // Read from the parts by the intake triage (lib/queueTriage.js needsTriage), never copied: an approval or a verdict of one part is none for the pack.
       triage: ['triage', 'approved', 'edited_at'],
       // Records of a run, texts for people, or grants a pack must ask for again.
