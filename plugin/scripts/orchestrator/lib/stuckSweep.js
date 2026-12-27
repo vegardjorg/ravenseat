@@ -12,7 +12,8 @@
 // a row that only reports):
 //   delivered     track-result.md with RESULT not received for stuck.receiveAfterMin: start `receive` as a wait-mode run;
 //                 with a receive already running (or claimed), only a line after twice the limit (GUARD-FOLD-B2)
-//   unverified    the base gate stopped only by its time budget (JAM-1): rerun the full gate once with no budget (heavy)
+//   unverified    the base gate stopped only by its time budget (JAM-1) or never ran: rerun the full gate once with no
+//                 budget (heavy); after a merge that reused a green gate only a line with that reason (BASE-REUSE-1)
 //   ciGreen       base red set by the CI watch: run the watch again for that commit; a green rerun clears it (CIW-1)
 //   fixFirst      base red, its fix task waiting without the unblock rule: label it `unblock` (JAM-3: jumps the slots)
 //   silent        silent past limits.silentMin with no gate run of its own: `resume --reason context` once, then ask;
@@ -366,12 +367,23 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
 
   // base: unverified, red from the CI watch, red with a fix task that does not jump the slots
   const base = isObject(facts.base) ? facts.base : null;
-  if (base?.status === 'unverified' && base.timed_out !== false) {
+  const why = base?.status === 'unverified' && base.timed_out !== false ? require('./baseHealth.js').unverifiedWhy(base) : null;
+  if (why?.kind === 'reused') {
+    // BASE-REUSE-1: the reason only, no wake and no gate run: the track's own gate was green, and a push has its own gate.
     out.push({
       state: 'unverified',
       task: null,
       key: `unverified:${base.tip}`,
-      text: `base unverified at ${short(base.tip)}: stopped only by its time budget`,
+      text: `base unverified at ${short(base.tip)}: ${why.text}`,
+      next: 'nothing now; the gate before a push or CI decides',
+      item: false,
+    });
+  } else if (why) {
+    out.push({
+      state: 'unverified',
+      task: null,
+      key: `unverified:${base.tip}`,
+      text: `base unverified at ${short(base.tip)}: ${why.text}`,
       next: `${cli} gates --full --evidence --timeout-sec 0 (in the main checkout; the gate queue still applies)`,
       action: { kind: 'run', command: 'gates', args: ['--full', '--evidence', '--timeout-sec', '0'] },
     });
@@ -746,7 +758,7 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
     const row = ROW[f.state] ?? {};
     const push = (text, item) => (item ? items : lines).push(text);
     if (f.step === 'line') {
-      push(`STUCK ${label(f)}: ${f.text}${f.why ? ` (${f.why})` : ''}. Next: ${f.next}`, row.item);
+      push(`STUCK ${label(f)}: ${f.text}${f.why ? ` (${f.why})` : ''}. Next: ${f.next}`, f.item ?? row.item);
       continue;
     }
     if (f.step === 'off') {
