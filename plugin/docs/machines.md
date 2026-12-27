@@ -111,7 +111,7 @@ ravenseat machines remove mac-mini
 ```
 
 It is refused while a task runs there or its work is not home. Then it deletes our folder and our key line there, and the key and the
-settings here. If the machine cannot be reached, the local side is removed and it prints what is left for you to delete there. Remove
+settings here. Our folder also holds ended runs whose work was refused when it came home: that work is deleted with it. If the machine cannot be reached, the local side is removed and it prints what is left for you to delete there. Remove
 your machines before you remove the plugin itself: their settings are in `~/.ravenseat/machines/`, not in the project.
 
 ## What is not tried
