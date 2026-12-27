@@ -57,7 +57,7 @@ test task that passed.
 |---|---|
 | `ravenseat start <id> --machine <name>` | starts a task there |
 | `ravenseat machines status` | the tasks that run on another machine, and the last contact |
-| `ravenseat machines stop <id>` | stops a task there and brings home what it committed |
+| `ravenseat machines stop <id>` | stops a task there, with what it started, and brings home what it committed |
 | `ravenseat machines sync` | follows a task again after a restart, and brings its work home |
 | `ravenseat machines list` | the machines you have added, and which are ready |
 
@@ -78,6 +78,7 @@ The task goes on when this computer sleeps or loses the network. The plugin's ti
 | is not signed in over SSH | The line has the sign-in command for that client. A key in a variable, such as `GEMINI_API_KEY` with `modelProvider`, or `CLAUDE_CODE_OAUTH_TOKEN`, can work although a status command says no: then the test task decides |
 | ended when the connection dropped | Linux: `sudo loginctl enable-linger <user>`. If that is not enough: `KillUserProcesses=no` in `/etc/systemd/logind.conf` |
 | The identity has changed | A new system on it, or another machine. If you know why: `remove`, then `add` |
+| the disk there is full | The client has ended, but how it ended cannot be written. Make space there yourself: we delete nothing. Then `ravenseat machines sync`, or wait for the timer. A task that was done is then shown as crashed, since how it ended is lost |
 
 ## What is protected, and what is not
 
@@ -111,8 +112,11 @@ Read the terms of the client you use. We draw no conclusion about what your plan
 ravenseat machines remove mac-mini
 ```
 
-It is refused while a task runs there or its work is not home. Then it deletes our folder and our key line there, and the key and the
-settings here. Our folder also holds ended runs whose work was refused when it came home: that work is deleted with it. If the machine cannot be reached, the local side is removed and it prints what is left for you to delete there.
+It is refused while a task runs there or its work is not home. When a task still runs there that this computer no longer knows, it prints
+the command that stops it: `ravenseat machines stop <run id> --machine <name>`. That command says what work is left there, and brings
+nothing home. Then run `remove` again. It deletes our folder and our key line there, and the key and the
+settings here. Our folder can also hold ended runs with work that is not home. `remove` names each of them and then deletes it, without a question.
+If the machine cannot be reached, the local side is removed and it prints what is left for you to delete there.
 
 **The clients' own session logs in that account stay, and can hold parts of your code.** They are in the client's folder there, such as
 `~/.claude/projects` (Claude Code), `~/.codex/sessions` (Codex) and `~/.gemini/antigravity-cli` (Antigravity). Delete them there yourself
@@ -124,7 +128,9 @@ Remove your machines before you remove the plugin itself: their settings are in 
 
 - a real Mac or Linux machine, with any of the three clients
 - macOS at all: its tests run only in a weekly job, and until that job is green a Mac is not a proven worker
-- whether a real client leaves something running after `stop`. A process it starts in a session of its own is not ended
+- whether a real client leaves something running after `stop`. `stop` and the time limit of 4 hours also end what the client started in a
+  session of its own. Not ended: a process in its own session whose parent had already ended, since nothing shows that it is from the task,
+  and what a client leaves behind when it ends by itself
 - whether a client that is signed in at the screen of a Mac is signed in over SSH too
 - the `enable-linger` advice. It is from general knowledge of systemd
 - Windows as the other machine is not supported

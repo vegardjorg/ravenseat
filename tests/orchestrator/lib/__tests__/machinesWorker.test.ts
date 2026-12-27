@@ -473,7 +473,7 @@ describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process grou
 
   it.each([
     ['stop', {}],
-    ['the time limit', { limitMs: 3000 }],
+    ['the time limit', { limitMs: 8000 }],
   ])('%s ends a process the client started in a session of its own, and leaves one that is not of the run', async (how, over) => {
     const m = machine();
     await m.ready();

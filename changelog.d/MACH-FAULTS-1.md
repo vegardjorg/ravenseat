@@ -1,0 +1,1 @@
+Fixed: tasks on another machine: a full disk there is named instead of shown as running, `machines stop` also ends what the client started in a session of its own, and `machines remove` names a run that still goes there and the command that stops it.
