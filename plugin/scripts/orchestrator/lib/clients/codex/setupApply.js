@@ -353,10 +353,14 @@ function dropFolders(root, folders) {
   }
 }
 
-/** Takes project files that were just written back: the old bytes, or none, and the folders made for them. */
-function takeBack(root, { files, folders }) {
+/**
+ * Takes project files that were just written back: the old bytes, or none, and the folders made for them. data: the data
+ * folder (relative, forward slashes) when a backup with copies of the user's Codex files stays in it, so git goes on ignoring it.
+ */
+function takeBack(root, { files, folders }, data = null) {
   for (const f of files) {
-    if (f.before) fs.writeFileSync(path.join(root, f.file), f.before);
+    const { bytes } = data && f.file === '.gitignore' ? keepIgnored(f.after, f.before, data) : { bytes: f.before };
+    if (bytes) fs.writeFileSync(path.join(root, f.file), bytes);
     else fs.rmSync(path.join(root, f.file), { force: true });
   }
   dropFolders(root, folders);
@@ -369,6 +373,14 @@ function takeBack(root, { files, folders }) {
 function dataFolderLines(now, before, data) {
   const old = new Set(String(before ?? '').split(/\r?\n/));
   return String(now).split(/\r?\n/).filter((l) => !old.has(l) && l.replace(/^!/, '').startsWith(`${data}/`));
+}
+
+/** The .gitignore from before setup (bytes, null: none) with those lines after it: { bytes, lines }. */
+function keepIgnored(now, before, data) {
+  const lines = dataFolderLines(now, before, data);
+  if (!lines.length) return { bytes: before, lines };
+  const gap = before?.length && !before.toString('latin1').endsWith('\n') ? '\n' : '';
+  return { bytes: Buffer.concat([before ?? Buffer.alloc(0), Buffer.from(`${gap}${lines.join('\n')}\n`)]), lines };
 }
 
 /**
@@ -390,9 +402,8 @@ function projectSteps(record, root, backup) {
     if (sha(now) !== f.appliedSha256) return void keep.push(f.file);
     const bytes = f.existed ? fs.readFileSync(path.join(backup, projectCopy(i))) : null;
     if (bytes && sha(bytes) !== f.previousSha256) throw new Error(`The backup does not match its record: nothing was changed (${backup})`);
-    const lines = f.file === '.gitignore' ? dataFolderLines(now, bytes, path.relative(root, path.resolve(backup, '..', '..', '..')).split(path.sep).join('/')) : [];
-    const gap = bytes?.length && !bytes.toString('latin1').endsWith('\n') ? '\n' : '';
-    steps.push({ file: f.file, full, bytes: lines.length ? Buffer.concat([bytes ?? Buffer.alloc(0), Buffer.from(`${gap}${lines.join('\n')}\n`)]) : bytes, lines });
+    const kept = f.file === '.gitignore' ? keepIgnored(now, bytes, path.relative(root, path.resolve(backup, '..', '..', '..')).split(path.sep).join('/')) : { bytes, lines: [] };
+    steps.push({ file: f.file, full, ...kept });
   });
   return { steps, keep, folders };
 }
@@ -400,7 +411,7 @@ function projectSteps(record, root, backup) {
 /**
  * Without apply: { applied: false, file, existed, added, removed, changes, backup, id } and nothing is written. With apply and
  * something to change: a backup of each file, then the atomic writes, then the record; a failure on the way puts every
- * file back. Nothing to change: nothing is written either way.
+ * file back and removes the backup (the error's backupLeft: it is still there). Nothing to change: nothing is written either way.
  * @param {{ plan: { hooks: object }, home: string, backupRoot: string, apply?: boolean, now?: number, extras?: object[], project?: object|null }} o
  *   home: the Codex folder; backupRoot: <data folder>/codex/backups (backupRootOf); extras: the changes beside the hook
  *   file (instructionsChange, rulesChange); project: the project files setup wrote just before ({ files, folders },
@@ -422,16 +433,29 @@ function applyHooks({ plan, home, backupRoot, apply = false, now, extras = [], p
   if (fs.existsSync(backup)) throw new Error(`A backup with this id exists already, so nothing was written: ${backup}`);
   const hooks = changesHooks ? [{ name: 'hooks', file, bytes: current.bytes, text: Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, 'utf8') }] : [];
   const changes = [...hooks, ...fresh];
-  fs.mkdirSync(backup, { recursive: true });
-  for (const c of changes.filter((x) => x.bytes)) {
-    const copy = path.join(backup, COPIES[c.name]);
-    fs.writeFileSync(copy, c.bytes, { flag: 'wx' });
-    if (!fs.readFileSync(copy).equals(c.bytes)) throw new Error('The backup is not a full copy, so nothing was written');
+  /** The error of an apply that failed with every file as it was: the copies are not needed, so they go. */
+  const failed = (message) => {
+    try {
+      fs.rmSync(backup, { recursive: true, force: true });
+    } catch {
+      // error-ignored: a copy that is held open stays, and backupLeft says so
+    }
+    return Object.assign(new Error(message), { backupLeft: fs.existsSync(backup) });
+  };
+  try {
+    fs.mkdirSync(backup, { recursive: true });
+    for (const c of changes.filter((x) => x.bytes)) {
+      const copy = path.join(backup, COPIES[c.name]);
+      fs.writeFileSync(copy, c.bytes, { flag: 'wx' });
+      if (!fs.readFileSync(copy).equals(c.bytes)) throw new Error('The backup is not a full copy, so nothing was written');
+    }
+    project?.files.forEach((f, i) => {
+      if (f.before) fs.writeFileSync(path.join(backup, projectCopy(i)), f.before, { flag: 'wx' });
+    });
+    for (const c of changes) if (!unchanged(c.file, c.bytes)) throw new Error(`The Codex ${LABELS[c.name]} changed while setup ran, so nothing was written; run it again`);
+  } catch (e) {
+    throw failed(e.message);
   }
-  project?.files.forEach((f, i) => {
-    if (f.before) fs.writeFileSync(path.join(backup, projectCopy(i)), f.before, { flag: 'wx' });
-  });
-  for (const c of changes) if (!unchanged(c.file, c.bytes)) throw new Error(`The Codex ${LABELS[c.name]} changed while setup ran, so nothing was written; run it again`);
   const written = [];
   try {
     for (const c of changes) {
@@ -453,8 +477,8 @@ function applyHooks({ plan, home, backupRoot, apply = false, now, extras = [], p
         left.push(c.file); // error-ignored: named in the error below, and the other files still go back
       }
     }
-    if (left.length) throw new Error(`The apply stopped halfway (${e.message}), and these files could not be put back: ${left.join(', ')}. Their old bytes are in ${backup}`);
-    throw new Error(`The apply could not be finished, so the old hook file was put back: ${e.message}`);
+    if (left.length) throw Object.assign(new Error(`The apply stopped halfway (${e.message}), and these files could not be put back: ${left.join(', ')}. Their old bytes are in ${backup}`), { backupLeft: true });
+    throw failed(`The apply could not be finished, so the old hook file was put back: ${e.message}`);
   }
   return { ...preview, applied: true };
 }
@@ -626,7 +650,8 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     try {
       w = applyHooks({ ...plannedChanges, apply: true, project });
     } catch (e) {
-      if (project) takeBack(projectRoot, project);
+      const data = path.relative(projectRoot, path.resolve(projectRoot, dataFolder)).split(path.sep).join('/');
+      if (project) takeBack(projectRoot, project, e.backupLeft ? data : null);
       throw e;
     }
     const wrote = [...w.changes.map((c) => c.file), ...(project ? [`${project.files.length} queue files in ${projectRoot}`] : [])];

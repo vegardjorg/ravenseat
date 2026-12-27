@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `finding show <id>`, `finding get <id>`, `plan show <id>` and `info <id>` print a plan entry or finding, and a one-word finding title is refused instead of recorded.
 - A mission file the queue may not read now stops add and edit with the reason, and a Python project starts with no node_modules link, a ruff gate that changes no files and its pytest line
 - A conflict check where git failed is tried again on the next run, so an old error no longer stays after its cause is gone.
+- A task's changelog line goes in the changelog your project already has, and no standard precheck runs on your PC when the quick gate runs in a container
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
