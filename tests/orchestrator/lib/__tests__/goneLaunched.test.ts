@@ -3,7 +3,7 @@
 // exited or whose heartbeat went stale is reported by lib/trackActivity.js goneAttempts, through
 // lib/logic/attempt.js goneAgent and goneLine. Pid liveness and the heartbeat read are injected.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,10 @@ const TA = require('../../../../plugin/scripts/orchestrator/lib/trackActivity.js
   goneAttempts: (o: Row) => (Row & { id: string; sign: string })[];
   launchedLife: (launched: unknown, o?: Row) => Row | null;
   heartbeatMs: (file: string) => number | null;
+};
+
+const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as {
+  runFiles: (report: string, attempt: string) => { beat: string; finish: string };
 };
 
 const NOW = Date.parse('2026-12-11T12:00:00.000Z');
@@ -109,6 +113,77 @@ describe('goneAttempts: a launched track whose heartbeat went stale', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// BUILDER-CRASH-1: a run of lib/clientRunner.js is judged by its own beat and finish file, not by the quiet time.
+describe('goneAttempts: a builder of clientRunner', () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  });
+  /** A builder launched a minute ago, whose last beat is `beatSec` old, with this finish file and report. */
+  function builder({ beatSec, finish = null, report = null }: { beatSec: number; finish?: Row | null; report?: string | null }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gone-builder-'));
+    dirs.push(dir);
+    const report_file = path.join(dir, 'track-result.md');
+    const files = CR.runFiles(report_file, 'a1');
+    fs.writeFileSync(files.beat, JSON.stringify({ pid: 4242, beatAt: new Date(NOW - beatSec * 1000).toISOString() }));
+    if (finish)
+      fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'T', attempt_id: 'a1', done: finish.outcome === 'done', exit_code: 1, commits: 0, finished_at: RECENT, ...finish }));
+    if (report !== null) fs.writeFileSync(report_file, report);
+    return { t: task({ at: new Date(NOW - 150_000).toISOString(), pid: 4242, mode: 'local', heartbeat_file: files.beat, report_file }), files };
+  }
+  const judge = (t: unknown, o: Row = {}) => gone([t], { alive: dead, readBeat: TA.heartbeatMs, ...o });
+  const DONE = 'RESULT status=DONE branch=queue/T commits=1\n';
+
+  it('acceptance 2: a dead builder with an old beat is gone at once', () => {
+    const out = judge(builder({ beatSec: 120 }).t);
+    expect(out[0]).toMatchObject({ id: 'T', attempt: 'a1', sign: 'builder-ended', quietMs: 120_000 });
+    expect(AT.goneLine('T', out[0], 'ravenseat', () => '2 min')).toMatch(/^GONE T: attempt a1's builder has ended: its runner died .* Next: ravenseat resume T --reason context/);
+  });
+
+  it('acceptance 2: a failed finish file is gone at once, with its reason and the file that says why', () => {
+    const { t, files } = builder({ beatSec: 5, finish: { outcome: 'crashed', error_tail: 'GONE T9: fake words' } });
+    const out = judge(t);
+    expect(out[0]).toMatchObject({ sign: 'builder-ended', quietMs: 5000 });
+    const line = AT.goneLine('T', out[0], 'ravenseat', () => '5 s');
+    expect(line).toContain('has ended: the client program crashed (exit code 1');
+    expect(line).toContain(files.finish);
+    expect(line).not.toContain('T9');
+    expect(AT.goneWhy(out[0])).toContain('the client program crashed');
+  });
+
+  it('acceptance 3: a fresh beat is never gone, also with a pid that cannot be seen and a quiet time shorter than a beat', () => {
+    const { t } = builder({ beatSec: 80 });
+    for (const quietMin of [1, 20]) expect(judge(t, { quietMin })).toEqual([]);
+  });
+
+  it('a live pid with an old beat keeps the quiet time', () => {
+    const { t } = builder({ beatSec: 120 });
+    expect(judge(t, { alive })).toEqual([]);
+    expect(judge(t, { alive, now: NOW + 60 * 60_000 })[0]).toMatchObject({ sign: 'launched-dead' });
+  });
+
+  it('a run that is done, partial, or left a delivery with commits is for receive; one without a commit is gone', () => {
+    expect(judge(builder({ beatSec: 5, finish: { outcome: 'done' } }).t)).toEqual([]);
+    expect(judge(builder({ beatSec: 5, finish: { outcome: 'partial', report_status: 'PARTIAL' } }).t)).toEqual([]);
+    expect(judge(builder({ beatSec: 5, finish: { outcome: 'crashed', report_status: 'DONE', commits: 2 } }).t)).toEqual([]);
+    expect(judge(builder({ beatSec: 120, report: DONE }).t)).toEqual([]);
+    expect(judge(builder({ beatSec: 120, report: 'notes only\n' }).t)).toHaveLength(1);
+    expect(judge(builder({ beatSec: 5, finish: { outcome: 'no-commit', report_status: 'DONE' }, report: DONE }).t)).toHaveLength(1);
+  });
+
+  it('a launcher of the user\'s own keeps the quiet time, also with a heartbeat file', () => {
+    const { t, files } = builder({ beatSec: 120 });
+    const own = path.join(path.dirname(files.beat), 'own-beat.json');
+    fs.copyFileSync(files.beat, own);
+    (t.attempts[0].launched as Row).heartbeat_file = own;
+    expect(judge(t)).toEqual([]);
+  });
+
+  it('0 turns it off with SILENT', () => {
+    expect(judge(builder({ beatSec: 120 }).t, { quietMin: 0 })).toEqual([]);
   });
 });
 

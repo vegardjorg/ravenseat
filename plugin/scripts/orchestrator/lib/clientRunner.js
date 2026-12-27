@@ -17,7 +17,9 @@
 //                               the client's own transcript has that
 //   run-beat-<attempt>.json     { pid, beatAt }, every 30 s while the runner lives
 //   run-stop-<attempt>.json     a request to stop (client-runner.mjs --stop <start file>), looked for every second
-//   run-finish-<attempt>.json   the result record (ravenseat.run.v1), written last. An unknown value is null
+//   run-finish-<attempt>.json   the result record (ravenseat.run.v1), written last. An unknown value is null. error_tail is the
+//                               end of the client's last error event and of its stderr when the run is not done, with
+//                               secrets taken out (errorTail). It is for a person to read: no line prints it, only the file's path
 //
 // Done is judged here and fails closed (verdict): a clean exit, a success event, a fresh report with RESULT status=DONE,
 // and at least one new commit unless the task hands in a report only. Everything else is "not done" with its outcome.
@@ -35,13 +37,15 @@
 //
 // What a client needs: an adapter with `builder` ({ program, script, envPass, settings, nestedSettings, proves, command(payload),
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not), `work` (its own turn),
-// `finished` and `success`, and may give `failure` (a word of FAILURES) and `text` (the final message: the report, when the
-// client wrote none). `proves` lists the proofs its stream can give; without it `guarded` is demanded (SELF-CORE-1).
+// `finished` and `success`, and may give `failure` (a word of FAILURES), `error` (its own words for what went wrong) and
+// `text` (the final message: the report, when the client wrote none). `proves` lists the proofs its stream can give; without
+// it `guarded` is demanded (SELF-CORE-1).
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
 //
-// Used by client-runner.mjs, lib/clientLaunch.js (RUNNER) and cli/wait.mjs (builderRuns, builderItems).
+// Used by client-runner.mjs, lib/clientLaunch.js (RUNNER), cli/wait.mjs (builderRuns, builderItems) and lib/trackActivity.js
+// (builderRuns, goneReason: the pulse's GONE line).
 // Tested in lib/__tests__/clientRunner.test.ts and __tests__/clientRunner.e2e.test.ts.
 // =============================================================
 'use strict';
@@ -70,6 +74,12 @@ const STOP_WAIT_MS = 20_000;
 /** A longer line is dropped; the events file stops growing at its cap (the last events are always written). */
 const MAX_LINE = 4 * 1024 * 1024;
 const MAX_EVENTS = 20_000;
+/**
+ * How much of an error text the finish file keeps (its end), and how much is held while the client runs. The second is much
+ * larger because secrets are taken out before the cut: a secret the cut had split would no longer be recognised.
+ */
+const ERROR_CHARS = 1000;
+const ERROR_HELD = 64 * 1024;
 
 /** An id that may go into a file name. */
 const isPlainId = (v) => typeof v === 'string' && v.length <= 80 && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(v);
@@ -369,7 +379,8 @@ function checkStart(p, deps = {}) {
  * @param {{ command: string, args: string[], cwd: string, env?: object, onEvent: (raw: object) => void, spawn?: Function,
  *   killTree?: (pid: number) => void, platform?: string }} o
  * @returns {{ start: (x: { input: string }) => Promise<number>, permission: Function, stop: () => void,
- *   finish: () => Promise<{ code: number|null, signal: string|null }> }}
+ *   errorText: () => string, finish: () => Promise<{ code: number|null, signal: string|null }> }} errorText: the end of its
+ *   stderr as it was written, so it can hold anything: only errorTail may store it
  */
 function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = require('node:child_process').spawn, killTree = require('./treeRun.js').killTree, platform = process.platform }) {
   let child = null;
@@ -377,7 +388,10 @@ function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = req
   let resolveEnd;
   const ended = new Promise((r) => (resolveEnd = r));
 
-  const decoder = new (require('node:string_decoder').StringDecoder)('utf8');
+  const { StringDecoder } = require('node:string_decoder');
+  const decoder = new StringDecoder('utf8');
+  const errDecoder = new StringDecoder('utf8');
+  let errText = '';
   let rest = '';
   let tooLong = false;
   const line = (text) => {
@@ -424,7 +438,7 @@ function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = req
         });
         child.stdout.on('data', (chunk) => feed(decoder.write(chunk)));
         child.stdout.on('error', () => {}); // error-ignored: the exit code and the missing success event say it
-        child.stderr.on('data', () => {}); // read, so the pipe never fills; not stored (it can hold anything)
+        child.stderr.on('data', (chunk) => (errText = (errText + errDecoder.write(chunk)).slice(-ERROR_HELD)));
         child.stderr.on('error', () => {}); // error-ignored: as above
         child.stdin.on('error', () => {}); // error-ignored: a program that ends before it reads; its exit code says it
         child.on('spawn', () => {
@@ -438,8 +452,26 @@ function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = req
     stop() {
       if (child?.pid > 0 && !exited) killTree(child.pid);
     },
+    errorText: () => errText,
     finish: () => ended,
   };
+}
+
+/**
+ * The end of each text a failed client left, for the finish file: without colour codes (they can split a secret), with
+ * secrets taken out as `ravenseat ask` does it, then cut. Null for no text, and when the redaction fails: never the raw text.
+ * @param {(string|null|undefined)[]} texts
+ * @returns {string|null}
+ */
+function errorTail(texts) {
+  try {
+    const { redact } = require('./askBundle.js');
+    const { stripVTControlCharacters } = require('node:util');
+    const end = (t) => redact(stripVTControlCharacters(String(t ?? '').slice(-ERROR_HELD))).text.trim().slice(-ERROR_CHARS).trim();
+    return texts.map(end).filter(Boolean).join('\n') || null;
+  } catch {
+    return null; // error-ignored: a text that could not be redacted is not kept
+  }
 }
 
 // ---- One run -------------------------------------------------------------------------------------------------------------
@@ -542,7 +574,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     }
   };
 
-  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false, failure: null, text: null, shown: false };
+  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false, failure: null, error: null, text: null, shown: false };
   let ended = null;
   let startError = false;
   let runnerError = false;
@@ -569,7 +601,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
       return;
     }
     log('client_event', e.log, false);
-    for (const k of ['model', 'session', 'cost', 'usage', 'denials']) if (e[k] != null) seen[k] = e[k];
+    for (const k of ['model', 'session', 'cost', 'usage', 'denials', 'error']) if (e[k] != null) seen[k] = e[k];
     if (e.permission) log('permission', line.permission(e.permission));
     // Fails closed: the session must have given its client's proofs before its first own turn, and before any success.
     if (proves.every((x) => e[x] === true)) seen.shown = true;
@@ -593,7 +625,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
       const pid = await line.start({ input: c.input });
       log('prompt_sent', { pid, prompt_file: p.prompt_file, bytes: Buffer.byteLength(c.input) });
     } catch (e) {
-      throw Object.assign(new Error(String(e?.code ?? 'start')), { startError: true });
+      throw Object.assign(new Error(String(e?.message ?? 'start')), { startError: true });
     }
     onStop(() => end('stopped'));
     timers.push(setTimeout(() => end('timed-out'), limitMs));
@@ -605,6 +637,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
       runnerError = true;
       line?.stop(); // a runner that cannot follow its client leaves none behind
     }
+    seen.error ??= str(e?.message);
     log('error', { what: e?.startError ? 'start' : 'runner', code: str(e?.code) });
   } finally {
     for (const t of timers) clearTimeout(t); // clears intervals too
@@ -638,6 +671,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     done: outcome === 'done',
     outcome,
     detail: OUTCOMES[outcome],
+    error_tail: outcome === 'done' ? null : errorTail([seen.error, line?.errorText?.()]),
     exit_code: code,
     signal,
     started_at: startedAt,
@@ -738,14 +772,33 @@ function readFinish(file, taskId, attemptId) {
   const fits =
     r?.schema === RUN_SCHEMA && r.task_id === taskId && r.attempt_id === attemptId && Object.hasOwn(OUTCOMES, String(r.outcome)) && r.done === (r.outcome === 'done');
   if (!fits) return { done: false, outcome: 'unreadable', code: null, commits: null, at: stampOf(file) };
-  return { done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at) };
+  return {
+    done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at),
+    reported: DELIVERED.includes(r.report_status), says: str(r.error_tail) !== null, // only that there is a text, never the text
+  };
+}
+
+/** The RESULT statuses the pulse reads as a delivery (its RECEIVE line). */
+const DELIVERED = ['DONE', 'PARTIAL'];
+
+/** Did a run without a finish file leave a report that is a delivery, written since its launch? */
+function leftReport(l) {
+  try {
+    const at = Date.parse(l.at ?? '');
+    if (Number.isFinite(at) && fs.statSync(l.report_file).mtimeMs < at) return false;
+    return DELIVERED.includes(reportStatus(l.report_file, null));
+  } catch {
+    return false; // error-ignored: no report that can be read is no delivery
+  }
 }
 
 /**
  * The open attempts this runner has, from the queue (read only). An attempt is one of ours when its heartbeat file is the
- * runner's own name next to its report; a user's own launcher is left alone.
+ * runner's own name next to its report; a user's own launcher is left alone. The one rule for "has this builder ended", for
+ * `wait` and for the pulse (goneReason). A fresh beat wins over a pid that is not seen: a sandbox can hide the process list.
  * @param {{ tasks?: object[] }} queue
- * @returns {{ id: string, attempt: string, state: 'live'|'finished'|'dead', done: boolean, outcome: string|null }[]}
+ * @returns {{ id: string, attempt: string, state: 'live'|'finished'|'dead', done: boolean, outcome: string|null,
+ *   fresh?: boolean, reported?: boolean }[]} fresh: a live run with a fresh beat; reported: an ended one left a report that is a delivery
  */
 function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive } = {}) {
   const out = [];
@@ -762,14 +815,33 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
         // The runner exits right after it wrote the file. Until then the run has not ended: the line for a run that is not
         // done says to close the attempt. The beat ends with the run, so a live pid with an old beat is another program's
         // (Windows and macOS cannot tell, pidIdentity.js), and the finish file counts.
-        if (fresh && alive()) out.push({ ...run, state: 'live', done: false, outcome: null });
+        if (fresh && alive()) out.push({ ...run, state: 'live', fresh, done: false, outcome: null });
         else out.push({ ...run, state: 'finished', ...readFinish(files.finish, t.id, x.id) });
         continue;
       }
-      if (fresh || alive()) out.push({ ...run, state: 'live', done: false, outcome: null });
-      else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at) });
+      if (fresh || alive()) out.push({ ...run, state: 'live', fresh, done: false, outcome: null });
+      else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at), reported: leftReport(l) });
     }
   return out;
+}
+
+/** How an ended run ended, in our own words, with the file its error text is in. */
+function endText(r) {
+  const more = [
+    r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null,
+    r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null,
+    r.says ? `its error text: error_tail in ${r.file}` : null,
+  ].filter(Boolean);
+  return `${OUTCOMES[r.outcome]}${more.length ? ` (${more.join(', ')})` : ''}`;
+}
+
+/**
+ * Why this run (of builderRuns) is gone, or null: it lives, it is done, or it left something receive takes (a PARTIAL
+ * report, or a report that is a delivery on a branch that may have new commits: the pulse has its RECEIVE line).
+ */
+function goneReason(r) {
+  if (!r || r.state === 'live' || r.done || r.outcome === 'partial' || (r.reported && r.commits !== 0)) return null;
+  return endText(r);
 }
 
 /**
@@ -780,7 +852,6 @@ function builderItems(runs, { cli, scratch = null }) {
   return runs
     .filter((r) => r.state !== 'live')
     .map((r) => {
-      const more = [r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null, r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null].filter(Boolean);
       // A PARTIAL report goes through receive too: it reads what is left and prints the way on.
       // Any other end leaves the attempt running in the queue, and resume refuses a running one, so it is closed first.
       const at = scratch ? ` --scratchpad ${scratch}` : '';
@@ -788,7 +859,7 @@ function builderItems(runs, { cli, scratch = null }) {
       return {
         id: r.id,
         key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}`,
-        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${OUTCOMES[r.outcome]}${more.length ? ` (${more.join(', ')})` : ''}. Next: ${cli} ${next}`,
+        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${endText(r)}. Next: ${cli} ${next}`,
       };
     });
 }
@@ -812,5 +883,6 @@ module.exports = {
   runStarted,
   requestStop,
   builderRuns,
+  goneReason,
   builderItems,
 };

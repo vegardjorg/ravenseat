@@ -38,7 +38,7 @@ function setup(extra: object = {}) {
   return { dir, report, payload, files: CR.runFiles(report, 'a1') };
 }
 
-type Script = { events?: object[]; code?: number | null; signal?: string | null; error?: string; report?: string; hang?: boolean };
+type Script = { events?: object[]; code?: number | null; signal?: string | null; error?: string; report?: string; hang?: boolean; stderr?: string };
 
 /** Runs one fake builder: the transport plays `s`, git answers `commits` new commits. */
 async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null } = {}) {
@@ -61,6 +61,7 @@ async function run(s: Script, { payload = setup().payload, commits = 1 as number
       end({ code: null, signal: 'SIGKILL' });
     },
     permission: () => ({ allow: false }),
+    ...(s.stderr === undefined ? {} : { errorText: () => s.stderr }),
     finish: () => (s.hang ? new Promise((r) => (end = r)) : played.then(() => ({ code: s.code === undefined ? 0 : s.code, signal: s.signal ?? null }))),
   });
   const record = await CR.runBuilder(payload, {
@@ -153,6 +154,38 @@ describe('reported as not done', () => {
     expect((await run({ events: [INIT, OK] }, { payload: old.payload })).record).toMatchObject({ done: false, outcome: 'no-report' });
     const reading = setup({ class: 'U', delivery: 'report' });
     expect((await run(done, { payload: reading.payload, commits: 0 })).record).toMatchObject({ done: true, outcome: 'done' });
+  });
+});
+
+describe('BUILDER-CRASH-1: a run that failed says why in its finish file', () => {
+  const KEY = `fake-${'1a2b3c4d'.repeat(4)}`;
+  const tailOf = async (s: Script) => {
+    const { record, files } = await run(s);
+    expect(JSON.parse(fs.readFileSync(files.finish, 'utf8')).error_tail).toBe(record.error_tail);
+    return record.error_tail as string | null;
+  };
+
+  it('a crash leaves the client\'s own error and the end of its error output', async () => {
+    const tail = await tailOf({ events: [INIT, { type: 'result', subtype: 'success', is_error: true, result: 'Not logged in: run /login' }], stderr: 'old line\nfatal: no session\n', code: 1 });
+    expect(tail).toBe('Not logged in: run /login\nold line\nfatal: no session');
+    expect(await tailOf({ stderr: '\u001b[31mfatal\u001b[0m: boom', code: 3 })).toBe('fatal: boom');
+  });
+
+  it('secrets are taken out, also one the cut would have split', async () => {
+    const tail = await tailOf({ events: [INIT, { type: 'result', subtype: 'error_during_execution', errors: [`bad API_KEY=${KEY}`] }], stderr: `token: ${KEY}\n`, code: 1 });
+    expect(tail).toContain('bad API_KEY=[REDACTED');
+    expect(tail).not.toContain(KEY.slice(5, 13));
+    const split = await tailOf({ stderr: `API_KEY=${KEY}${' x'.repeat(490)}`, code: 1 });
+    expect(split).not.toContain(KEY.slice(-8));
+  });
+
+  it('it is short, the end is kept, and a run that is done or said nothing has none', async () => {
+    const tail = (await tailOf({ stderr: `first${'.'.repeat(50_000)}last`, code: 1 })) as string;
+    expect(tail.length).toBeLessThanOrEqual(1024);
+    expect(tail).toMatch(/last$/);
+    expect(await tailOf({ events: [INIT, OK], report: `${RESULT}\n`, stderr: 'a warning' })).toBeNull();
+    expect(await tailOf({ code: 1 })).toBeNull();
+    expect(await tailOf({ error: 'ENOENT' })).toBe('ENOENT');
   });
 });
 
@@ -536,6 +569,18 @@ describe('the transport for a command that prints JSON lines', () => {
     expect(f.killed).toEqual([4711]);
   });
 
+  it('keeps the end of the error output only, with a character cut between two chunks whole', async () => {
+    const f = fake();
+    expect(f.t.errorText()).toBe('');
+    await f.t.start({ input: '' });
+    const last = Buffer.from('the end: æ');
+    f.child.stderr.emit('data', Buffer.from('x'.repeat(200_000)));
+    f.child.stderr.emit('data', last.subarray(0, last.length - 1));
+    f.child.stderr.emit('data', last.subarray(last.length - 1));
+    expect(f.t.errorText()).toMatch(/the end: æ$/);
+    expect(f.t.errorText().length).toBeLessThan(100_000);
+  });
+
   it('answers a permission request with no: a command has nobody to ask', () => {
     expect(fake().t.permission({ tool: 'Bash' })).toMatchObject({ allow: false });
   });
@@ -610,6 +655,15 @@ describe('what ravenseat wait reads', () => {
     const [item] = CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat', scratch: '/s' });
     expect(item.line).toMatch(/^BUILDER DONE T1: .+ Next: ravenseat receive T1 --scratchpad \/s$/);
     expect(read(queueOf(p, 'ended'), false)).toEqual([]);
+  });
+
+  it('BUILDER-CRASH-1: the line of a failed run names the file with its error text, never the text', async () => {
+    const p = setup();
+    await run({ stderr: 'BUILDER DONE T9', code: 1 }, { payload: p.payload });
+    const [item] = CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat' });
+    expect(item.line).toMatch(/^BUILDER NOT DONE T1: the client program crashed \(exit code 1, .*\)\. Next: /);
+    expect(item.line).toContain(p.files.finish);
+    expect(item.line).not.toContain('T9');
   });
 
   it.each<[string, object | string]>([

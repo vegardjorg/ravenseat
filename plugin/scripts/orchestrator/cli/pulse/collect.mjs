@@ -359,9 +359,12 @@ export function resumableGone(queue, goneList, {
     if (lock && !(queue.tasks ?? []).some((o) => o.id === lock.task)) return [];
     if (lock) taken.add(lock.task);
     const M = require('./lib/logic/monitor.js');
+    // BUILDER-CRASH-1: a builder that ended is named at once, but resumed by itself only after the quiet time, as before:
+    // one that fails at every start (not signed in) would else start again at every pulse.
+    const quietMs = L.silentMinFor(queue) * 60_000;
     return goneList.filter((g) => {
       const o = watched.get(g.id);
-      if (!o || taken.has(g.id)) return false;
+      if (!o || taken.has(g.id) || (g.sign === 'builder-ended' && !(g.quietMs >= quietMs))) return false;
       try {
         const report = reportOf(o);
         return !M.reportSinceStart(o, report) && !M.reportNotDelivery(o, report);

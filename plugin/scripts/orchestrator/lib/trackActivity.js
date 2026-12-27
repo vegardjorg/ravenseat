@@ -413,6 +413,21 @@ function outputSign(file, sizeOf = null) {
 }
 
 /**
+ * BUILDER-CRASH-1: the `run` input of goneAgent for an attempt our own runner has: is its beat fresh, and why is it gone
+ * (`why`, null: it is not). The rule is `ravenseat wait`'s (lib/clientRunner.js builderRuns). Null for every other attempt,
+ * and when it cannot be judged: then the quiet time counts, as for a launcher of the user's own.
+ */
+function builderRun(id, attempt, { now, alive }) {
+  try {
+    const CR = require('./clientRunner.js');
+    const [run] = CR.builderRuns({ tasks: [{ id, attempts: [attempt] }] }, { now, ...(alive ? { isAlive: alive } : {}) });
+    return run ? { fresh: run.fresh === true, why: CR.goneReason(run) } : null;
+  } catch {
+    return null; // error-ignored: the quiet time still finds it
+  }
+}
+
+/**
  * The running attempts whose agent is gone (IN-16, lib/logic/attempt.js goneAgent): per task in running or review, the
  * current attempt after the rows, its agent's transcript (mtime and session), the agent's newest row, the sessions with a
  * SessionEnd row and the orchestrator cursor. An attempt started by tracks.launch (GONE-LAUNCHED: markLaunched stored
@@ -485,7 +500,8 @@ function goneReading({
           .filter((r) => r?.agent_id === x.session_id && (own == null || AT.clientIdOf(r) === own))
           .reduce((m, r) => Math.max(m, Date.parse(r.time ?? '') || -Infinity), -Infinity)
       : null;
-    const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch });
+    const run = launch ? builderRun(o.id, x, { now, alive }) : null;
+    const gone = AT.goneAgent({ attempt: x, transcript, lastRowMs, ended, cursor, now, quietMin, launch, run });
     if (gone) out.push({ id: o.id, attempt: x.id, ...gone });
     else if (!tr) unknown.push({ id: o.id, attempt: x.id, agent: x.session_id ?? null, client: x.client ?? null, why: 'no-transcript' });
   }
