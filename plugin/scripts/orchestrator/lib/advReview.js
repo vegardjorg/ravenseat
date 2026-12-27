@@ -1097,8 +1097,9 @@ const PUSH_LOOK_MS = 10_000;
  * push-check's start: the review of the commits after `from` up to `to`, and the wait for it. Nothing it finds is a reason to
  * stop the push. An agent that this session must start first is not waited for: the session is busy with push-check.
  * @param {{ folder: string, now: () => number, sleep: (ms: number) => Promise<void>, begin: (ask: object) => object,
- *   step: () => unknown, say: (line: string) => void }} d begin and step: cli/advReview.mjs advReviewBegin and advReviewStep
- *   (one pulse step: it settles the running review; what it would say comes again in the next pulse)
+ *   step: (o: object) => unknown, say: (line: string) => void }} d begin and step: cli/advReview.mjs advReviewBegin and
+ *   advReviewStep (one pulse step: it settles the running review; what it would say comes in the next pulse, which also
+ *   starts the check of the findings, lib/advVerify.js: it is not waited for)
  */
 async function pushReview(d, { from, to }) {
   const about = `XREVIEW ${TITLES.push()}:`;
@@ -1108,6 +1109,7 @@ async function pushReview(d, { from, to }) {
     let id = r.id ?? null;
     let seen = r.state === 'started' || r.state === 'waiting';
     const mine = (w) => w?.kind === 'push' && w.from === from && w.to === to;
+    const checks = (x, s) => s.result?.id === x && AV().isOpen(s.result.check);
     /** Why there is nothing to wait for, or null while there is. */
     const over = () => {
       const s = readState(d.folder);
@@ -1119,9 +1121,13 @@ async function pushReview(d, { from, to }) {
       if (id && s.running?.id !== id) {
         const file = path.join(dirOf(d.folder), `${id}-list.md`);
         if (!fs.existsSync(file)) return `${id} ended with no list, and a pulse says why. push-check goes on without it.`;
-        return `${id} is in${s.result?.id === id ? `, ${s.result.count}` : ''}. The list: ${file}. Check each finding against the code, and show the owner a HIGH that holds. It stops no push.`;
+        const next = checks(id, s) ? 'One more helper checks each finding against the code first, and the checked list comes in a pulse.' : 'Check each finding against the code, and show the owner a HIGH that holds.';
+        return `${id} is in${s.result?.id === id ? `, ${s.result.count}` : ''}. The list: ${file}. ${next} It stops no push.`;
       }
       if (!id && !listOf(s.waiting).some(mine)) return 'its start was dropped, and a pulse says why. push-check goes on without it.';
+      // No review starts or ends while the findings of the one before are checked, and only a pulse starts that check.
+      const before = s.result?.check;
+      if (before?.state === 'due' || (before?.state === 'agent' && !before.told)) return `push-check does not wait for it: the findings of ${s.result.id} are checked first, and that starts in the next pulse. The list comes in a pulse.`;
       const [name, a] = ofSession(s.running) ?? [];
       if (a?.state === 'waiting' && !a.told) return `push-check does not wait for it: the ${name} agent of ${s.running.id} is started by this session, from the start line in the next pulse. The list comes in a pulse.`;
       return null;
@@ -1130,7 +1136,7 @@ async function pushReview(d, { from, to }) {
     if (why !== null) return d.say([r.line, why].filter(Boolean).join(' '));
     d.say(`${r.line} push-check waits for it, at most ${PUSH_WAIT_MIN} minutes.`);
     for (;;) {
-      d.step();
+      d.step({ show: false });
       why = over();
       if (why !== null) return d.say(`${about} ${why}`);
       const left = end - d.now();

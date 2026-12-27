@@ -22,7 +22,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
-import { BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, read, require } from './context.mjs';
+import { autoAcceptContext, BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, read, require } from './context.mjs';
 import { addTask } from './kickstart.mjs';
 import { autoEnv } from './pulse/act.mjs';
 import { fromTrackWorktree } from './pulse/collect.mjs';
@@ -115,6 +115,7 @@ function deps() {
     checkRun: (prompt) => require('./lib/reviewerStart.js').checkRun(prompt),
     record: (id, verdict, reason) => require('./lib/advVerify.js').storeVerdict(id, verdict, reason),
     addTask: addFinding,
+    isProtected: (file) => require('./lib/queueProposals.js').ownsProtected({ owned_files: [file] }, autoAcceptContext(read()).protectedPaths) !== null,
     hasTask: (id) => {
       const queue = read();
       return queue.tasks.some((t) => t.id === id) || require('./lib/queueArchive.js').archivedIds(queue).includes(id);
@@ -133,12 +134,13 @@ function addFinding(task, { approved }) {
 
 /**
  * The pulse's step: { items, lines, marks }. Nothing from a track worktree: the state is the main session's. Never throws,
- * also when its own parts cannot be loaded. A run --once tick is not the orchestrator reading, so it claims no start line.
+ * also when its own parts cannot be loaded. A run --once tick is not the orchestrator reading, so it claims no start line;
+ * nor does a caller that prints nothing of it (`show` false: push-check while it waits).
  */
-export function advReviewStep() {
+export function advReviewStep({ show = true } = {}) {
   try {
     if (fromTrackWorktree()) return { items: [], lines: [], marks: [] };
-    return AR().tick({ ...deps(), show: process.env.QUEUE_TICK !== 'run-once' });
+    return AR().tick({ ...deps(), show: show && process.env.QUEUE_TICK !== 'run-once' });
   } catch (e) {
     return { items: [], lines: [`XREVIEW: the adversarial review was left out of this pulse (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}). Everything else goes on.`], marks: [] };
   }

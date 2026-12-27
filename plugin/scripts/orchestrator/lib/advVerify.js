@@ -24,13 +24,14 @@
 //   Must stop: a finding that approves itself or starts work without the owner's yes. A task is always a proposal with the
 //   label owner-decision, which no auto-accept rule takes (lib/queueProposals.js), unless adversarialReview.confirmed is
 //   `auto`; and also then when it needs a choice of design, architecture or security, by the helper's word, an unreadable
-//   word or the class of the finding. Every text is stored redacted, on one line, and marked as data.
+//   word or the class of the finding, or when its place is in a file the merge guard protects. Every text is stored redacted, on one line, and marked as data.
 //   Documented limit: with `auto` the owner trusts the helper's word that a finding is a plain fix.
 //
 // NEVER IN THE WAY: nothing here is read by a merge, a start or a push, and what fails ends as `none`, never as an error.
 //
 // `d` is what lib/advReview.js is given, and for the check also: startCheck({ role, prompt, message }, { onHost, otherModel }),
-// checkRun(prompt), record(id, verdict or null, reason or null), addTask(task, { approved }) -> { ok, output }, hasTask(id).
+// checkRun(prompt), record(id, verdict or null, reason or null), addTask(task, { approved }) -> { ok, output }, hasTask(id),
+// isProtected(file) (false: no protected path; anything else counts as one).
 // Without startCheck no review is checked.
 //
 // Used by: lib/advReview.js, cli/advReview.mjs, cli/xreview.mjs (storeVerdict). Tested in: lib/__tests__/advVerify.test.ts, __tests__/advVerify.e2e.test.ts.
@@ -369,9 +370,11 @@ function settle(d, x, { id, auto }) {
   if (v.problem) return { note: record(d, x, null, `not checked: ${v.problem}`) };
   const place = `${v.file}:${v.line}`;
   if (v.verdict !== 'confirmed') return { note: record(d, x, v.verdict === 'known' ? 'duplicate' : 'false-positive', `${v.verdict}: ${v.what} (${place})`) };
-  const approved = auto && !needsOwner(x);
+  // A file the merge guard protects is the owner's yes too, as for every rule that approves by itself (lib/queueProposals.js).
+  const guarded = auto && !needsOwner(x) && d.isProtected(v.file) !== false;
+  const approved = auto && !needsOwner(x) && !guarded;
   const task = taskOf(x, { id, base: d.base, approved });
-  const out = { task: task.id, approved };
+  const out = { task: task.id, approved, ...(guarded ? { guarded } : {}) };
   // A pulse that died after the add finds its task here. A file no task may own is refused, so it is tried once without.
   if (!d.hasTask(task.id)) {
     let r = d.addTask(task, { approved });
@@ -426,7 +429,7 @@ function adviceLine(x) {
   const why = v.why ? ` ${v.why}` : '';
   if (done.refused) return `build it, but ${done.refused}. Add it by hand.${why}`;
   if (done.approved) return `build it.${why} (task ${done.task}, approved by the setting auto${v.advice === 'build' ? '' : `, though the helper says ${v.advice}`})`;
-  const choice = needsOwner(x) ? ` It needs your choice of ${v.choice === 'none' ? 'design or security' : v.choice}.` : '';
+  const choice = needsOwner(x) ? ` It needs your choice of ${v.choice === 'none' ? 'design or security' : v.choice}.` : done.guarded ? ' It changes a protected file, so it needs your yes.' : '';
   // One that is confirmed and still dropped is the owner's to drop: it stays a proposal.
   return `${ADVICE[v.advice]}${why}${choice} (task ${done.task}, proposed)`;
 }
@@ -519,6 +522,7 @@ function stepOf(d, result) {
   if (check.state === 'run') {
     const r = d.checkRun(promptOf(d, id));
     if (r?.state === 'live') return [];
+    if (r?.client) change(d, id, (c) => (c.client === r.client ? false : Object.assign(c, { client: r.client })));
     if (r?.text != null) take(d, result, r.text);
     else if (r?.hostTakesOver && !check.onHost) {
       change(d, id, (c) => Object.assign(c, { state: 'due', onHost: true }));

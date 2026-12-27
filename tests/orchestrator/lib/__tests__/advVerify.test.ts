@@ -88,6 +88,7 @@ function world(answers: Record<string, string[]> = { claude: [finding()] }, { mo
       return { ok: true, output: '' };
     },
     hasTask: (id: string) => w.tasks.some((t: any) => t.id === id),
+    isProtected: (file: string) => file === w.guarded,
   };
   /** One pulse whose lines were printed. */
   w.pulse = (more = {}) => {
@@ -224,6 +225,14 @@ describe('acceptance 3: with auto a confirmed finding becomes an approved task w
     expect(w.tasks[0].labels).toContain('owner-decision');
     expect(w.list()).toMatch(/It needs your choice of /);
     expect(r.items[0]).toMatch(/--ids "ADV-F-1"/);
+  });
+
+  it('one in a file the merge guard protects is not approved by itself either, and the list says why', () => {
+    const w = world(undefined, { mode: 'auto' });
+    w.guarded = 'src/a.ts';
+    w.checked(verdict(1, 'confirmed'));
+    expect(w.tasks).toMatchObject([{ status: 'proposed', approved: false, class: 'K', labels: expect.arrayContaining(['owner-decision']) }]);
+    expect(w.list()).toMatch(/It changes a protected file, so it needs your yes\. \(task ADV-F-1, proposed\)/);
   });
 });
 
@@ -423,6 +432,13 @@ describe('a helper on another client, and a pulse that dies', () => {
     expect(quota.pulse().lines).toEqual([expect.stringMatching(/codex could not check the findings \(its quota is used up\), so the client that leads does it/)]);
     expect(quota.pulse().items).toEqual([expect.stringMatching(/^XREVIEW CHECK AR-1/)]);
     expect(quota.started.map((x: any) => x.onHost)).toEqual([false, true]);
+
+    // The leader went on in the same run: the list names the client that did it.
+    const same = world();
+    same.start = { client: 'claude', notes: [] };
+    same.pulse();
+    same.run = { state: 'ended', client: 'codex', text: verdict(1, 'false'), why: 'it answered', hostTakesOver: false };
+    expect(same.pulse().items[0]).toMatch(/checked by codex: 0 confirmed/);
   });
 
   it.each([[{ state: 'ended', text: null, why: 'the client program crashed', hostTakesOver: false }, /codex: the client program crashed/], [null, /its run is gone/]])('a run that failed gives the list as before', (run, why) => {

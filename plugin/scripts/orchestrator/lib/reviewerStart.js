@@ -379,8 +379,8 @@ function startCheck(x, { root, cfg = {}, onHost = false, otherModel = () => null
 }
 
 /**
- * How that run is doing, by its prompt: { state: 'live'|'ended', why, text, hostTakesOver }, or null when there is none.
- * text: its answer, when it is done. hostTakesOver: its client could not run at all, and the host has agents of its own.
+ * How that run is doing, by its prompt: { state: 'live'|'ended', client, why, text, hostTakesOver }, or null when there is
+ * none. client: the one that ran, which can be the host for one that could not. text: its answer, when it is done. hostTakesOver: its client could not run at all, and the host has agents of its own.
  */
 function checkRun(prompt, { clients = registry(), hostId = null, isAlive = require('./pidIdentity.js').holderAlive, now = Date.now() } = {}) {
   const r = helperRun('', 'findings', prompt, { now, isAlive, clients });
@@ -388,6 +388,7 @@ function checkRun(prompt, { clients = registry(), hostId = null, isAlive = requi
   const host = hostOf({ clients, hostId });
   return {
     state: r.state,
+    client: r.client,
     why: OUTCOMES[r.outcome] ?? null,
     text: r.outcome === 'done' && r.saved ? fs.readFileSync(r.report, 'utf8') : null,
     hostTakesOver: HOST_TAKES_OVER.has(r.outcome) && Boolean(host) && host.id !== r.client && startsOwn(clients, host),

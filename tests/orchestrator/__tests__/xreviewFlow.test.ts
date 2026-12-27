@@ -498,8 +498,14 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
     await vi.waitFor(() => expect(state().running.agents.codex.state).not.toBe('waiting'), { timeout: 40_000, interval: 250 });
     expect(state().running.agents.codex).toMatchObject({ state: 'answered' });
+    // ADV-VERIFY-1: one helper checks the findings first. It never answers here, so the leader gets the list and the reason.
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW CHECK AR-1: .*reviewer-challenger/m);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    const late = state();
+    late.result.check.told = new Date(Date.now() - 31 * 60_000).toISOString();
+    fs.writeFileSync(path.join(p.folder, 'adv-review.json'), JSON.stringify(late));
     const pulse = p.run('pulse-check');
-    expect(pulse.out).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\) \(H 0, M 1, L 0\) from codex/m);
+    expect(pulse.out).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\) \(H 0, M 1, L 0\) from codex.*gave nothing to use \(no answer within 30 minutes\)/m);
     expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
     expect(p.rows()).toMatchObject([{ id: 'F-1', caught_by: 'review:external:codex', excerpt: 'args exec --sandbox read-only, queue names 0' }]);
     expect(p.run('xreview', 'judge', 'F-1', 'accepted', '--reason', 'x').code).not.toBe(0);
@@ -507,7 +513,7 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     expect(p.rows()).toHaveLength(1);
     expect(p.run('xreview', 'judge', 'F-1', 'false-positive', '--reason', 'the value is a constant').code).toBe(0);
     expect(p.rows().slice(1)).toMatchObject([{ update: 'outcome', evidence: 'the value is a constant' }, { update: 'verdict', verdict: 'false-positive' }]);
-    // ADV-TRIGGERS-2: push-check waits for such an agent, goes on when its list is in, and the next pulse still brings it.
+    // ADV-TRIGGERS-2: push-check waits for such an agent, goes on when its list is in, and the next pulse starts its check.
     fs.writeFileSync(path.join(p.folder, 'repo', 'three.ts'), 'export const three = 3;\n');
     p.g('add', '--', 'three.ts');
     p.g('commit', '-q', '-m', 'three');
@@ -515,8 +521,8 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     withStarts(p, ['push'], ['codex']);
     const push = p.pushCheck({ PATH });
     expect(push.code, push.error + push.out).toBe(0);
-    expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\. .*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. .*\n$/m);
-    expect(p.run('pulse-check').out).toMatch(/^XREVIEW IN AR-2/m);
+    expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\. .*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. One more helper checks .*\n$/m);
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW CHECK AR-2: /m);
   }, 90_000);
 });
 

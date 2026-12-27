@@ -1034,6 +1034,85 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     expect(missing(none)).toHaveLength(1);
   });
 
+  describe('ADV-VERIFY-1: the one helper that checks the findings of an adversarial review (startCheck, checkRun)', () => {
+    const VERDICT = 'VERDICT 1 | false | L | none | src/a.js:3 | The caller checks it | None | drop: it is wrong';
+    /** `usual`: the model otherModel names for a client. */
+    function check(clients: any, { routes, onHost, usual = {}, installed = () => true, says }: { routes?: object; onHost?: boolean; usual?: Record<string, string>; installed?: (p: string) => boolean; says?: () => boolean } = {}) {
+      const { folder } = review([]);
+      const prompt = path.join(folder, 'findings-check.md');
+      fs.writeFileSync(prompt, 'Check these.\n');
+      const s = starter(says);
+      const x = { role: 'reviewer-challenger', prompt, message: `Read ${prompt} and follow it.` };
+      const r = RS.startCheck(x, { root: folder, cfg: { clientRoutes: routes }, onHost, otherModel: (c: string) => usual[c] ?? null }, { ...s.deps, clients, findProgram: (p: string) => (installed(p) ? PROGRAM : null) });
+      const state = (o: object = {}) => RS.checkRun(prompt, { clients, isAlive: () => true, ...o });
+      return { r, prompt, started: s.started, state };
+    }
+
+    it('with no route the leading client starts it as its own agent, read only, with another model when one is asked for', () => {
+      const own = check(claudeLeads);
+      expect(own.r).toEqual({ client: 'claude', line: expect.stringContaining(`subagent_type=${agentRef('reviewer-challenger')}`), notes: [] });
+      expect(own.r.line).toContain(`Read ${own.prompt} and follow it.`);
+      expect(own.r.line).not.toMatch(/\n/);
+      expect(check(claudeLeads, { usual: { claude: 'sonnet' } }).r.line).toContain('model=sonnet');
+      expect([own.started, own.state()]).toEqual([[], null]);
+    });
+
+    it('the route findings moves it, and only that route: a review route leaves it where it was', () => {
+      const away = check(claudeLeads, { routes: { findings: 'codex' }, usual: { claude: 'sonnet' } });
+      expect(away.r).toEqual({ client: 'codex', notes: [] });
+      expect(away.started.map((s) => [s.run.client, s.run.role, s.run.model, s.run.review])).toEqual([['codex', 'reviewer-challenger', 'codex-model', false]]);
+      expect(check(claudeLeads, { routes: { findings: 'codex' }, usual: { codex: 'm-2' } }).started[0].run.model).toBe('m-2');
+      // A model the owner chose stands.
+      expect(check(claudeLeads, { routes: { findings: { client: 'codex', model: 'm-9' } }, usual: { codex: 'm-2' } }).started[0].run.model).toBe('m-9');
+      const other = check(claudeLeads, { routes: { review: 'codex', triage: 'codex' } });
+      expect([other.r.client, other.started]).toEqual(['claude', []]);
+    });
+
+    it('a client that is not installed gives one line and the leader checks, with its own other model', () => {
+      const { r, started } = check(claudeLeads, { routes: { findings: 'codex' }, usual: { claude: 'sonnet' }, installed: () => false });
+      expect(started).toEqual([]);
+      expect(r).toMatchObject({ client: 'claude', line: expect.stringContaining('model=sonnet') });
+      expect(r.notes).toEqual([`ROUTE reviewer-challenger: ${MISSING}.`]);
+      const back = check(claudeLeads, { routes: { findings: 'codex' }, onHost: true });
+      expect([back.r.client, back.started, back.r.notes]).toEqual(['claude', [], []]);
+    });
+
+    it('with a leader that starts no agents Ravenseat runs it there; what cannot run says why', () => {
+      const plain = check(codexLeads);
+      expect(plain.r).toEqual({ client: 'codex', notes: [] });
+      expect(plain.started).toHaveLength(1);
+      expect(check(codexLeads, { installed: () => false }).r.why).toMatch(/^codex: codex is not installed/);
+      expect(check(codexLeads, { says: () => false }).r.why).toBe('codex: its process did not start');
+      const ends = { ...codexLeads, host: () => ({ ...codex, runsEndWithCommand: true }) };
+      const inCommand = check(ends);
+      expect([inCommand.r, inCommand.started]).toEqual([{ why: 'codex cannot leave a helper running' }, []]);
+      const nobody = { ...claudeLeads, host: () => { throw new Error('none'); } };
+      expect(check(nobody).r).toEqual({ why: 'no client leads the queue here' });
+    });
+
+    it('its run is live, then its answer is read; one that is gone or crashed has none', async () => {
+      const c = check(claudeLeads, { routes: { findings: 'codex' } });
+      expect(c.state()).toMatchObject({ state: 'live', client: 'codex', text: null, hostTakesOver: false });
+      expect(c.state({ isAlive: () => false })).toMatchObject({ state: 'ended', text: null, hostTakesOver: false });
+      await run(c.started[0], claudeLeads, { codex: good(VERDICT) });
+      const done = c.state();
+      expect(done).toMatchObject({ state: 'ended', client: 'codex', hostTakesOver: false });
+      expect(done.text.trim()).toBe(VERDICT);
+      const crashed = check(claudeLeads, { routes: { findings: 'codex' } });
+      await run(crashed.started[0], claudeLeads, { codex: failed('other') });
+      expect(crashed.state()).toMatchObject({ state: 'ended', text: null, hostTakesOver: false });
+    });
+
+    it.each(REASONS)('%s: a leader with agents of its own takes over, one without has gone on in the same run', async (why) => {
+      const c = check(claudeLeads, { routes: { findings: 'codex' } });
+      await run(c.started[0], claudeLeads, { codex: failed(why) });
+      expect(c.state()).toMatchObject({ state: 'ended', client: 'codex', why: RS.OUTCOMES[why], text: null, hostTakesOver: true });
+      const plain = check(codexLeads, { routes: { findings: 'claude' } });
+      await run(plain.started[0], codexLeads, { claude: failed(why), codex: good(VERDICT) });
+      expect(plain.state()).toMatchObject({ state: 'ended', client: 'codex', text: expect.stringContaining(VERDICT), hostTakesOver: false });
+    });
+  });
+
   it('when the host cannot either it ends there, and a run that fails for another reason stays with its client', async () => {
     const both = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
     const { state, calls } = await run(both.started[0], codexLeads, { claude: failed('quota'), codex: failed('not-signed-in') });
