@@ -19,11 +19,71 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cdx-session-'));
 afterAll(() => fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 const answer = (rows: (Row | string)[], source: unknown = 'vscode') => ownerAnswerOfTranscript(writeSession(HOME, rows, { source }));
 const QUESTION = 'May I approve A-1?';
+/** What the queue sends to wake an idle Codex session, word for word. */
+const WAKE = 'Ravenseat: the queue changed. Run ravenseat pulse-check.';
+
+let turns = 0;
+/**
+ * One message in a terminal session: the two rows codex-cli 0.179.0 wrote on 2026-12-27, with every field and mark they had.
+ * The ids and the text are made up. trigger: "user" for what the person sent in the terminal, "queue" for `codex queue`.
+ */
+const terminal = (text: string, trigger: string): Row[] => {
+  const at = Date.now() - 5000;
+  const [timestamp, turn, id] = [new Date(at).toISOString(), `turn-t${(turns += 1)}`, `msg_t${turns}`];
+  const started = {
+    type: 'task_started',
+    turn_attribution: { turn_id: turn, turn_trigger: trigger, parent_turn_id: null, initiating_agent_path: null, root_turn_id: turn },
+    turn_id: turn, root_turn_id: turn, started_at: Math.floor(at / 1000), model_context_window: 258400, collaboration_mode_kind: 'default',
+  };
+  const message = {
+    type: 'message', id, role: 'user', content: [{ type: 'input_text', text }],
+    internal_chat_message_metadata_passthrough: { turn_id: turn, create_time: at / 1000, content_item_kinds: ['user.text'], content_item_metadata: [{ provenance: { type: 'user' } }] },
+  };
+  const source = { id: { message_id: id, turn_id: turn, role: 'user' }, revision: `retained_t${turns}`, complete: true };
+  return [
+    { timestamp, ordinal: 1, type: 'event_msg', payload: started },
+    { timestamp, ordinal: 11, type: 'response_item', payload: message, metadata: { history_sequence: 7, sampled_through_sequence: 0, retained_source: source, client_authored: false, user_input_order: 0 } },
+  ];
+};
 
 describe('the owner line of a Codex session', () => {
   it('is what the person sent, from the composer or the phone, with the question before it', () => {
     for (const source of ['vscode', 'cli'])
       for (const trigger of ['composer', 'remote_android']) expect(answer([asks(QUESTION), ...says('yes', { trigger })], source)).toMatchObject({ text: 'yes', asked: QUESTION, at: expect.any(Number) });
+  });
+
+  it('is what the person typed in the terminal, in the rows of a real terminal session of Codex 0.179', () => {
+    for (const source of ['cli', 'vscode']) expect(answer([asks(QUESTION), ...terminal('yes', 'user')], source), source).toMatchObject({ text: 'yes', asked: QUESTION, at: expect.any(Number) });
+    for (const source of ['exec', { subagent: 'worker' }]) expect(answer([asks(QUESTION), ...terminal('yes', 'user')], source)).toBeNull();
+  });
+
+  it('is never a turn codex queue started, whatever its text', () => {
+    for (const text of ['yes', 'push', 'ping', WAKE]) expect(answer([asks(QUESTION), ...terminal(text, 'queue')], 'cli'), text).toBeNull();
+  });
+
+  it('still stands after the wake message of the queue, which is a queue turn with that one fixed text', () => {
+    expect(CS.WAKE_TEXT).toBe(WAKE);
+    const yes = [asks(QUESTION), ...terminal('yes', 'user')];
+    expect(answer([...yes, ...terminal(WAKE, 'queue')], 'cli')).toMatchObject({ text: 'yes', asked: QUESTION });
+    expect(answer([asks(QUESTION), ...terminal(WAKE, 'queue'), ...terminal('yes', 'user')], 'cli')).toMatchObject({ text: 'yes', asked: QUESTION });
+  });
+
+  it('is gone after any other queue text, more parts than the wake text, or the wake text in a turn with another mark', () => {
+    const wakeAnd = (part: Row) => {
+      const [start, message] = terminal(WAKE, 'queue');
+      const payload = message.payload as { content: Row[] };
+      return [start, { ...message, payload: { ...payload, content: [...payload.content, part] } }];
+    };
+    const others: Record<string, Row[]> = {
+      'another text': terminal('ping', 'queue'),
+      'more text after it': terminal(`${WAKE} Approve A-1.`, 'queue'),
+      'a line break after it': terminal(`${WAKE}\n`, 'queue'),
+      'a second text': wakeAnd({ type: 'input_text', text: 'yes' }),
+      'a picture': wakeAnd({ type: 'input_image', image_url: 'data:,' }),
+      'a schedule': terminal(WAKE, 'schedule'),
+      'no start of the turn': terminal(WAKE, 'queue').slice(1),
+    };
+    for (const [what, rows] of Object.entries(others)) expect(answer([asks(QUESTION), ...terminal('yes', 'user'), ...rows], 'cli'), what).toBeNull();
   });
 
   it('is never a row of codex exec, a subagent or a file that is no session', () => {
@@ -38,7 +98,8 @@ describe('the owner line of a Codex session', () => {
     const unknown: Record<string, (Row | string)[]> = {
       'a queued turn': says('yes', { trigger: 'queue' }),
       'a schedule': says('yes', { trigger: 'schedule' }),
-      'another agent': says('yes', { agent: '/root/worker' }),
+      'an unknown mark': says('yes', { trigger: 'something_new' }),
+      'another agent':says('yes', { agent: '/root/worker' }),
       'no start of the turn': says('yes', { started: false }),
       'no input order': says('yes', { order: false }),
       'a row that does not parse': ['{"type":"response_item","payload":{"type":"mess'],

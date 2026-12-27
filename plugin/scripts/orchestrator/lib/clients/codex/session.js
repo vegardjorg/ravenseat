@@ -9,19 +9,23 @@
 //   ranHere(file, args, at) did that session itself ask for this command, at or after the time `at`?
 //
 // Who wrote a user row is Codex's word, never the text's: every part has provenance "user", the row has an input order, and its
-// turn was started from the composer or the phone. Anything else that says "user" (a turn `codex queue` or a schedule started, a
-// turn whose start is not in the part read, a row that does not parse) is a row nobody knows the writer of: then no older line
-// counts either. Text Codex adds itself is not the owner's, and takes away the question before it.
+// turn was started from the terminal, the desktop composer or the phone (TYPED). Anything else that says "user" (a turn
+// `codex queue` or a schedule started, a turn whose start is not in the part read, a row that does not parse) is a row nobody
+// knows the writer of: then no older line counts either. One exception: a `codex queue` turn that is WAKE_TEXT and nothing else
+// is the queue's own wake message. It is left out, so it is no owner line and takes none away. Text Codex adds itself is not the
+// owner's, and takes away the question before it.
 //
 // ownFile: Codex gives each command its thread id (CODEX_THREAD_ID). A caller can write another id there, so ranHere asks for the
 // command in that very session, after the owner's line: another session's yes, or a made-up id, opens nothing. The home folder is
 // the operating system's answer and CODEX_HOME is not read, since both variables are the caller's words; with Codex's folder
 // elsewhere there is no file, and the owner answers on the board.
 //
-// Limits: a layer, not a wall: an agent with an open shell can write a file into the sessions folder. Measured on desktop
-// sessions of Codex 0.179 (field names only): that a terminal session names its turns "composer" too, that the thread id
-// reaches a command, and that the call is in the file before the command starts are not tried in a real run. Each of them wrong
-// means no line, so the board stays.
+// Limits: a layer, not a wall: an agent with an open shell can write a file into the sessions folder. Measured in session files
+// of Codex 0.179: a desktop turn is "composer", a turn the person started in the terminal is "user" (source cli, and vscode for a
+// terminal on a shared server), and one `codex queue` sent to an idle session is "queue". Not known: whether a first message
+// given on the command line (`codex "<text>"`) is told apart from a typed one, and which mark a message has that `codex queue`
+// sends while a turn runs. Not tried in a real run: that the thread id reaches a command, and that the call is in the file before
+// the command starts; either of them wrong means no line, so the board stays.
 // Used by: approval/transcript.js, approval/hostOwner.js. Tested in: tests/orchestrator/lib/__tests__/codexSession.test.ts.
 // =============================================================
 'use strict';
@@ -35,8 +39,10 @@ const TAIL = 8 * 1024 * 1024;
 const HEAD = 1024 * 1024;
 /** The sessions a person writes in; codex exec is "exec", and a subagent's source is an object. */
 const PERSON = new Set(['vscode', 'cli']);
-/** What starts a turn when the person sends the message. */
-const TYPED = new Set(['composer', 'remote_android']);
+/** What starts a turn when the person sends the message: in the terminal, on the desktop, on the phone. */
+const TYPED = new Set(['user', 'composer', 'remote_android']);
+/** The one message the queue sends with `codex queue` to wake an idle session. Its sender uses this constant: any other text hides the owner's line. */
+const WAKE_TEXT = 'Ravenseat: the queue changed. Run ravenseat pulse-check.';
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** A human row whose text approval/transcript.js reads as "not known who wrote it" (its hand-back text). */
@@ -78,7 +84,7 @@ function rowsOf(file) {
 
 const textOf = (content, type) => (Array.isArray(content) ? content : []).filter((c) => c?.type === type && typeof c.text === 'string').map((c) => ({ type: 'text', text: c.text }));
 
-/** One user message as a transcript row, or null when it is the folder and instruction text Codex adds to a turn. */
+/** One user message as a transcript row, or null for the folder and instruction text Codex adds to a turn and for the queue's wake message. */
 function userRow(row, turns) {
   const { payload } = row;
   const meta = payload.internal_chat_message_metadata_passthrough ?? {};
@@ -89,6 +95,7 @@ function userRow(row, turns) {
     return setting ? null : { type: 'user', timestamp: row.timestamp, message: { content: textOf(payload.content, 'input_text') } };
   }
   const turn = turns.get(meta.turn_id);
+  if (turn?.turn_trigger === 'queue' && payload.content?.length === 1 && textOf(payload.content, 'input_text')[0]?.text === WAKE_TEXT) return null;
   const typed =
     from.length > 0 && from.length === payload.content?.length && from.every((type) => type === 'user') &&
     row.metadata?.user_input_order !== undefined && turn !== undefined && TYPED.has(turn.turn_trigger) && turn.initiating_agent_path === null;
@@ -147,4 +154,4 @@ function ranHere(file, args, at) {
   });
 }
 
-module.exports = { isSession, readTail, ownFile, ranHere };
+module.exports = { WAKE_TEXT, isSession, readTail, ownFile, ranHere };
