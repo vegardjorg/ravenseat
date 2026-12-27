@@ -116,14 +116,15 @@ const testGap = (x) => x.reviewer === 'reviewer-tests' && asksNothing(x);
 
 /**
  * ERR-ROUTE-LOW-1 (FR-249): a LOW is never worth an owner question, whatever its kind or tag. A joined report cannot hide
- * more: the item takes the highest severity of the two (lib/reviewItems.js raiseToJoined). No readable severity: it asks.
+ * more: the item takes the highest severity of the two (lib/reviewItems.js raiseToJoined). No readable severity: it asks,
+ * and so does an item with `invalid` set: its L may be the worst one its report counts, not its own (itemsFromReport).
  */
-const lowFinding = (x) => x.severity === 'L';
+const lowFinding = (x) => x.severity === 'L' && !x.invalid;
 
 /** No owner tag, and no joined report whose tag could be missing here. */
 const asksNothing = (x) => !x.also?.length && !TAG.test(String(x.text ?? ''));
 
-/** The class of one finding `{ class|kind, text, mark, severity, also, reviewer }`: the one rule every caller below goes through. */
+/** The class of one finding `{ class|kind, text, mark, severity, also, reviewer, invalid }`: the one rule every caller below goes through. */
 function classifyFinding(x) {
   const cls = kindClass(x.class ?? x.kind, x.text);
   return route(cls) === 'owner' && (lowFinding(x) || mechanicalFix(x) || testGap(x)) ? 'code' : cls;
@@ -185,7 +186,7 @@ function causesOf(o) {
   if (o?.done_check && o.done_check.ok === false) out.push({ source: 'done_when' });
   const open = (Array.isArray(o?.blocks) ? o.blocks : []).filter((b) => b && !b.to);
   if (open.some((b) => b.code === 'gate-red')) out.push({ source: 'gate' });
-  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text, mark: x.mark, severity: x.severity, also: x.also, reviewer: x.reviewer });
+  for (const x of openFindings(o)) out.push({ source: 'finding', class: x.class, text: x.text, mark: x.mark, severity: x.severity, also: x.also, reviewer: x.reviewer, invalid: x.invalid });
   return out;
 }
 

@@ -367,6 +367,21 @@ describe('a LOW finding is no owner call', () => {
     }
   });
 
+  // The item of a line nobody could read takes the worst severity the report counts (lib/reviewItems.js itemsFromReport).
+  it('a line that could not be read, with an owner tag beside one LOW, is stored as L and still asks', async () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { parseFindingLines } = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js') as { parseFindingLines: (text: string) => object };
+    const { itemsFromReport } = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js') as { itemsFromReport: (r: object, x: object) => { invalid?: string }[] };
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const report = parseFindingLines(
+      'FINDING SEC-1 MEDIUM fix-round security-design @ a.js:3 | [security-design] Lets the guard allow a push.\n' +
+        'FINDING L1 L before-merge correctness @ b.js:4 | The list line should show more text.',
+    );
+    const items = itemsFromReport(report, { reviewer: 'reviewer-security', round: 1 });
+    expect(items).toMatchObject([{ key: 'reviewer-security#1:X1', severity: 'L', invalid: expect.stringContaining('no such severity') }, { severity: 'L' }]);
+    expect(await said(items)).toMatchObject({ resume: 'owner', calls: ['reviewer-security#1:X1'] });
+  });
+
   it('a LOW FINDING line is code; an unknown class keeps its name', () => {
     expect(ER.classify('FINDING L1 L before-merge security-design @ a.js:3 | The list line should show more text.')).toBe('code');
     expect(ER.classify('FINDING L1 L before-merge made-up-kind @ a.js:3 | x')).toBe('unknown');
