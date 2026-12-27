@@ -223,6 +223,16 @@ describe("SELF-ACCESS-1: the owner's yes in the Codex chat, read by the command 
     }
   });
 
+  it('GUARD-CMD-TEXT-1: a --reading must name what the owner was asked, also when the call is given a command text', () => {
+    const reading = 'T-9: the owner said ja';
+    const answer = (head: string, asked: string) =>
+      run(head, { argv: [...head.split(' '), '--reading', reading], session: [asks(asked), ...says('ja'), runs(`ravenseat ${head} --reading "${reading}"`)] });
+    for (const head of ['add --id T-9 --by owner', 'add --id T-9 --done x --by owner']) {
+      expect(answer(head, 'Skal jeg legge til T-9?'), head).toBeNull();
+      expect(answer(head, 'Skal jeg rydde i docs?'), head).toMatch(/runs under "codex"/);
+    }
+  });
+
   it('opens nothing without a file, for another thread, for a call that session did not make, or for a line that is not the owner own', () => {
     const none: Record<string, Opts> = {
       'no file': {},

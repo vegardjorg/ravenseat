@@ -3088,6 +3088,25 @@ describe('GUARD-CMD-TEXT-1: the command text of bisect --cmd, add --done and set
   it('criterion 1: the same with an apostrophe in the text', () => denied(BISECT, APOSTROPHE));
   it('criterion 2: the same in add --done and settings set gates.*', () => denied(STORED, [...PLAIN, CARET, ...APOSTROPHE]));
 
+  // Fix round 1: a wrapper kept only the first word of the text, and a flag before the command name hid the call.
+  const WRAPPED = ['timeout 900', 'ravenseat heavy --', 'ravenseat heavy -- timeout 900', 'timeout 900 ravenseat heavy --'].map(
+    (w) => (v: string) => `${w} ravenseat bisect --cmd ${v}`,
+  );
+  const FLAG_FIRST = [`--owner-said 'yes do it'`, '--owner-said=yes', `--reading 'T-1: yes'`, `--owner-said yes --reading 'T-1: yes'`].map(
+    (f) => (v: string) => `ravenseat ${f} bisect --cmd ${v}`,
+  );
+  it('criterion 1: the same behind timeout and heavy', () => denied(WRAPPED, [...PLAIN, CARET, ...APOSTROPHE]));
+  it('criterion 1: the same with --owner-said or --reading before the command name', () => denied(FLAG_FIRST, [...PLAIN, CARET, ...APOSTROPHE]));
+  it('criterion 3: behind a wrapper and after such a flag an ordinary command passes, and a title or an answer is no command', () => {
+    for (const place of [...WRAPPED, ...FLAG_FIRST])
+      for (const v of [`'npm test'`, '"npm run lint && npm test"', `'echo it'\\''s fine'`]) for (const tool of TOOLS) expect(rule(place(v), { ...MAIN, tool }), `${tool}: ${place(v)}`).toBeNull();
+    for (const c of [`ravenseat bisect --good 'Stop ${FORCED}' --cmd 'npm test'`, `ravenseat add --title 'Stop ${FORCED}' --done 'npm test'`, `ravenseat resume T-1 --answer 'Stop ${FORCED}'`])
+      for (const w of ['timeout 900', 'ravenseat heavy --']) expect(rule(`${w} ${c}`, { ...MAIN, tool: 'Bash' }), `${w} ${c}`).toBeNull();
+    // The words of any other program are read as before, and heavy's one quoted word is still a whole line.
+    for (const c of [`timeout 900 ${FORCED}`, `ravenseat heavy -- ${FORCED}`, `ravenseat heavy -- '${FORCED}'`, `ravenseat heavy -- "ravenseat bisect --cmd '${FORCED}'"`])
+      expect(rule(c, { ...MAIN, tool: 'Bash' }), c).toBe('deny force-push');
+  });
+
   it('criterion 3: an ordinary command in the same places passes', () => {
     for (const place of [...BISECT, ...STORED.slice(0, 2)])
       for (const v of [`'npm test'`, '"npm run lint && npm test"', `'node -e "process.exit(0)"'`, `'echo it'\\''s fine'`, `'["npm test"]'`])
