@@ -10,7 +10,7 @@
 //   - it ends by itself at `until`. The check reads the time, so nothing has to run for it; closeOver tidies the row.
 //
 // Used by: logic/conflicts.js, cli/run.mjs (pick --area, fill), cli/merge/blocks.mjs (release).
-// Tested in: tests/orchestrator/lib/__tests__/ownArea.test.ts and ownAreaCli.test.ts.
+// Tested in: tests/orchestrator/lib/__tests__/ownArea.test.ts and queueExternal.test.ts (the command).
 // =============================================================
 
 const USAGE = 'pick --area "src/auth/**" [--until tomorrow] [--by "<who>"]';

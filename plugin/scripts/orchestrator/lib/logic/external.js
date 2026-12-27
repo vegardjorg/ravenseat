@@ -303,6 +303,24 @@ function externalAccept(queue, id, sha, { mentioned = true, now = new Date().toI
 }
 
 /**
+ * The commits of a push that no task made, as the developer's own work (push-check): one commit on the line itself, more
+ * as a list, oldest first. `does`: what they do, in the singular and the plural.
+ * @param {{ sha: string, subject?: string }[]} commits
+ * @param {{ one: string, more: string }} does
+ * @returns {string[]}
+ */
+function ownCommitLines(commits, { one, more }, { max = 10 } = {}) {
+  const named = (c) => `${String(c.sha).slice(0, 8)} ${String(c.subject ?? '').slice(0, 100)}`;
+  if (!commits.length) return [];
+  if (commits.length === 1) return [`Your commit ${one}: ${named(commits[0])}`];
+  return [
+    `Your ${commits.length} commits ${more}:`,
+    ...commits.slice(0, max).map((c) => `  ${named(c)}`),
+    ...(commits.length > max ? [`  ... and ${commits.length - max} more (ravenseat external lists them)`] : []),
+  ];
+}
+
+/**
  * Tasks in work (proposed, waiting, running, picked, review) that are missing a project (land in without-project, only
  * when the register has projects) or feature. New tasks should have both (add-to-queue); another session that adds
  * without them becomes visible here and in `add`.
@@ -432,6 +450,7 @@ module.exports = {
   externalAdd,
   externalDone,
   externalAccept,
+  ownCommitLines,
   missingProject,
   trackBlock,
 };

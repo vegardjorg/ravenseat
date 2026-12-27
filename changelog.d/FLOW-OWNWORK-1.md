@@ -1,0 +1,1 @@
+Added: keep the agents out of files you work in yourself: `ravenseat pick --area "src/auth/**" --until tomorrow` makes ready tasks there wait until the time is over or you release it, and push-check now names your own commits in plain words.

@@ -140,6 +140,24 @@ of Antigravity has not been tried in a real run through Ravenseat yet.
 The Codex flags were checked against codex-cli 0.179.0; with another version, check `codex exec --help` first (see
 [clients.md](../clients.md)).
 
+### Files you work in yourself
+
+`ravenseat pick --area "src/auth/**" --until tomorrow` keeps those files for you. No agent and no mission come with it: a
+ready task that would change a file there waits, and `next`, `show` and `start` give the reason `you work in src/auth/**
+until 28 Dec 23:59`. The answer says how many ready tasks wait and how many are not affected.
+
+- **Paths:** a folder (`src/auth/**` or `src/auth`), a file, or a glob (`src/**/*.test.ts`). Quote them, or the shell may
+  expand them first. More than one path is fine. When nothing matches yet, the area is kept and the answer says so.
+- **`--until`:** `today`, `tomorrow`, `"tomorrow 12:00"`, `15:00` (the next one), `2026-12-30` (that whole day) or an ISO
+  time. Without it: the end of today. The area ends by itself then; `ravenseat release <id>` (or `release "src/auth/**"`)
+  ends it sooner. The same `pick --area` again moves the end.
+- **`--by "<name>"`** names someone else in the reason: `Kari works in src/auth/** until …`.
+- **What it does not hold:** a task that already runs, is in review or is picked goes on (the answer names it and its
+  files there), a task that only reads there, and a task that lists no files, since the queue cannot tell where it works.
+
+It uses the ownership check, not a lock of its own, and stands under "outside the queue" in `ravenseat show`. Your own
+commits go out with the next push as before; `ravenseat push-check` names them.
+
 ### Task links
 
 A task's reading material is its plan entry's sources (`plan`, roles `plan`, `investigation`, `spec` and `decision`) and its own

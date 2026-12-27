@@ -69,7 +69,7 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
       'With push in adversarialReview.starts, the text form also starts an adversarial review of these commits and waits for',
       'it, at most 30 minutes, after the report is printed. What it finds stops nothing.',
       '',
-      'Exit: 0 checked, 1 error, 2 the owner decides first (commits outside the queue in mode threshold, changed git hooks',
+      'Exit: 0 checked, 1 error, 2 the owner decides first (commits of your own in mode threshold, changed git hooks',
       'or config, or a pre-push stop).',
     ].join('\n'),
   );
@@ -418,8 +418,9 @@ function textReport() {
   if (PREPUSH.text) out.push(PREPUSH.text);
   out.push(
     `Push-check ${FROM} (${summary(fromSha)})..${TO} (${summary(toSha)}): ${plan.total} commit(s) on the first-parent line ` +
-      `(${total === null ? 'could not count the total' : `${total} in total`}): ${plan.queue} from the queue, ${plan.orchestrator} from the orchestrator, ${plan.externalOnes.length} outside the queue.`,
+      `(${total === null ? 'could not count the total' : `${total} in total`}): ${plan.queue} from the queue, ${plan.orchestrator} from the orchestrator, ${plan.externalOnes.length} of your own.`,
   );
+  const { ownCommitLines } = require('./lib/logic/external.js');
   if (back === null) out.push(`NB: ${G.behindUncounted(FROM, TO)}.`);
   if (back)
     out.push(
@@ -433,23 +434,20 @@ function textReport() {
   else if (!plan.externalOnes.length)
     out.push(
       SETUP.mode === 'threshold'
-        ? 'No external commits: everything belongs to the queue and the orchestrator. Push mode threshold: push when the verdict below is READY or LARGE, never BLOCKED.'
-        : 'No external commits: everything belongs to the queue and the orchestrator. Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
+        ? 'Everything belongs to the queue and the orchestrator. Push mode threshold: push when the verdict below is READY or LARGE, never BLOCKED.'
+        : 'Everything belongs to the queue and the orchestrator. Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
     );
-  else if (SETUP.mode === 'owner')
-    out.push(
-      `${plan.externalOnes.length} commit(s) outside the queue go along with the next push (ravenseat external lists them).` +
-        (plan.cutPoint && pushWord() ? ` To leave them out: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}` : '') +
-        ' Push only when the owner has said "push". A plain yes to the one question that names this push counts too.',
-    );
-  else if (SETUP.mode === 'per-merge')
-    out.push(
-      `${plan.externalOnes.length} commit(s) outside the queue (ravenseat external lists them); ` +
-        (OUTSIDE.held ? `${OUTSIDE.held} of them hold the push, the verdict below says what for.` : 'a later merge passed its gate with them in, so they go out with it.'),
-    );
-  else {
+  else if (SETUP.mode === 'owner') {
+    out.push(...ownCommitLines(plan.externalOnes, { one: 'goes along with the next push', more: 'go along with the next push' }));
+    if (plan.cutPoint && pushWord()) out.push(`To leave them out: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}`);
+    out.push('Push only when the owner has said "push". A plain yes to the one question that names this push counts too.');
+  } else if (SETUP.mode === 'per-merge') {
+    // One held commit holds the whole push, so then they all wait.
+    out.push(...ownCommitLines(plan.externalOnes, OUTSIDE.held ? { one: 'waits before it is pushed', more: 'wait before they are pushed' } : { one: 'goes along with this push', more: 'go along with this push' }));
+    out.push(OUTSIDE.held ? 'The verdict below says what for.' : 'A later merge passed its gate with your work in it.');
+  } else {
     out.push('');
-    out.push('EXTERNAL COMMITS (not from the queue and without the trailer "Queue: orchestrator"), oldest first:');
+    out.push(plan.externalOnes.length === 1 ? 'Your commit is in this push and waits for your answer:' : `Your ${plan.externalOnes.length} commits are in this push and wait for your answer, oldest first:`);
     for (const c of plan.externalOnes) {
       out.push(`  ${summary(c.sha)}  ${c.date.slice(0, 16).replace('T', ' ')}  ${c.subject}`);
       out.push(`            files: ${fileText(c.files)}`);
@@ -466,17 +464,17 @@ function textReport() {
     if (plan.cutPoint) {
       out.push(`safe cut point: ${summary(plan.cutPoint)} (${plan.cutPoint})`);
       out.push(
-        `  All external commits come after the cut point. The queue's part (${plan.ownForCut} commit(s) on the first-parent line) can ` +
+        `  Your own commits all come after the cut point. The queue's part (${plan.ownForCut} commit(s) on the first-parent line) can ` +
           `be pushed alone with: git push ${K.remote} ${plan.cutPoint}:${K.baseBranch}`,
       );
     } else if (plan.merged) {
       out.push(
-        'No safe cut point: external commits are merged in between the queue commits, and cannot be held back without rewriting.',
+        'No safe cut point: your own commits lie between the queue commits, and cannot be held back without rewriting.',
       );
       out.push('  History is never rewritten. The choices are to include everything or to wait.');
     } else {
       out.push(
-        'No safe cut point: everything not pushed is external (the queue has nothing to push alone).',
+        'No safe cut point: everything not pushed is your own work (the queue has nothing to push alone).',
       );
     }
     out.push('');

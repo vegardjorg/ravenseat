@@ -500,14 +500,20 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(secret?.permissionDecisionReason).not.toContain('full gate');
     // PL-FINDING-480: an own commit holds only until a merge on top of it passed its gate, with push-check's words.
     const own = project({ mode: 'per-merge' });
-    own.commit('own.txt', 'fix by hand', '');
+    const byHand = own.commit('own.txt', 'fix by hand', '');
     const merged = own.queueMerge('A-1');
     const held = (await own.hook('git push origin main'))?.permissionDecisionReason;
     expect(held).toContain('1 commit not from the queue');
-    expect((await own.pushCheck()).out).toContain('BLOCKED (1 commit not from the queue');
+    const waits = await own.pushCheck();
+    expect(waits.out).toContain('BLOCKED (1 commit not from the queue');
+    // FLOW-OWNWORK-1: the developer's commit by name, with the verdict and the exit code as before.
+    expect(waits.code).toBe(2);
+    expect(waits.out).toContain(`Your commit waits before it is pushed: ${byHand.slice(0, 8)} fix by hand`);
     fs.writeFileSync(path.join(own.data, 'base-health.json'), JSON.stringify({ current: { tip: merged, status: 'green' }, history: [] }));
     expect(await own.hook('git push origin main')).toBeNull();
-    expect((await own.pushCheck()).out).toContain('Verdict: READY');
+    const goes = await own.pushCheck();
+    expect(goes.out).toContain('Verdict: READY');
+    expect(goes.out).toContain(`Your commit goes along with this push: ${byHand.slice(0, 8)} fix by hand`);
   }, 240_000);
   it('denies a queue agent a command that could forge gate evidence; the orchestrator and plain gate runs are free', async () => {
     const p = project({ minTasks: 1 });
@@ -1070,16 +1076,19 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.out).toContain('Push only when the owner has said "push".');
     const q = project({ mode: 'owner', minTasks: 1 });
     q.queueMerge('A-1');
-    q.commit('x.txt', 'docs: from another session', '');
+    const own = q.commit('x.txt', 'docs: from another session', '');
     c = (await q.pushCheck());
     expect(c.code).toBe(0);
-    expect(c.out).toContain('1 commit(s) outside the queue go along with the next push');
+    expect(c.out).toContain(`Your commit goes along with the next push: ${own.slice(0, 8)} docs: from another session`);
+    expect(c.out).not.toMatch(/external commit/i);
     expect(c.out).not.toContain('BLOCKED');
     const t = project({ minTasks: 1, mode: 'threshold' });
     t.queueMerge('A-1');
-    t.commit('x.txt', 'docs: from another session', '');
+    const held = t.commit('x.txt', 'docs: from another session', '');
     c = (await t.pushCheck());
     expect(c.code).toBe(2);
+    expect(c.out).toContain('Your commit is in this push and waits for your answer:');
+    expect(c.out).toContain(`  ${held.slice(0, 8)}  `);
     expect(c.out).toContain('Verdict: BLOCKED (1 external commit(s): ask the owner first).');
   }, 240_000);
 });

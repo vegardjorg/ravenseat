@@ -1,7 +1,7 @@
 // =============================================================
 // Tests for lib/ownArea.js: an area of files a developer keeps for their own work (ravenseat pick --area), and for the
 // ownership check that reads it (lib/logic/conflicts.js). Pure: no process, no git; the time is passed in.
-// The command itself: ownAreaCli.test.ts.
+// The command itself: queueExternal.test.ts (one smoke test).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
