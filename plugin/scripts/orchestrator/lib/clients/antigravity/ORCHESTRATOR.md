@@ -33,8 +33,9 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 
 ## Wait
 
-1. The builders and reviewers you started wake you by themselves. For the rest, start `ravenseat wait --pulse` with `run_command` and `WaitMsBeforeAsync: 500`, then stop calling tools. It ends when
-   a track delivers, a run finishes, or the owner answers a question, and its end wakes this conversation.
+1. The builders and reviewers you started wake you by themselves. For the rest, start `ravenseat wait --pulse` with
+   `run_command` and `WaitMsBeforeAsync: 500`, then stop calling tools. It ends when a track delivers, a run finishes,
+   or the owner answers a question, and its end wakes this conversation.
 2. As a safety net, also set a check with `schedule` that runs `ravenseat pulse-check`: `wait` can see a delivery some
    minutes late.
 3. Never poll in a loop and never `sleep` in a shell. When you wake, run `ravenseat pulse-check` and do what it lists.
