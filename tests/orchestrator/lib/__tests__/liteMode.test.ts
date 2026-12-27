@@ -258,6 +258,29 @@ describe('ravenseat init and the base branch', () => {
   });
 });
 
+// CODEX-ONLY-START-1. The other cases of the line are in clientPresence.test.ts (initNext).
+describe('ravenseat init and the next step', () => {
+  const codexHooks = () => {
+    env.CODEX_HOME = path.join(root, 'codex-home');
+    fs.mkdirSync(env.CODEX_HOME);
+    fs.writeFileSync(path.join(env.CODEX_HOME, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node /p/clients/codex/bridge.cjs' }] }] } }));
+  };
+
+  it('in a Codex project: ravenseat open-codex, and no slash command', async () => {
+    codexHooks();
+    const init = await ravenseat('init');
+    expect(init.status, init.stderr).toBe(0);
+    expect(init.stdout).toMatch(/^Next: ravenseat add ".*", then start Codex with ravenseat open-codex and ask it to take over the queue\.$/m);
+    expect(init.stdout).not.toContain('/ravenseat:');
+  });
+
+  it('in a project set up for Claude Code: still /ravenseat:queue, also with Codex set up for the user', async () => {
+    codexHooks();
+    fs.writeFileSync(path.join(root, 'CLAUDE.md'), '# Mine\n\n@CLAUDE.queue.md\n');
+    expect((await ravenseat('init')).stdout).toMatch(/^Next: ravenseat add ".*", then \/ravenseat:queue \(or ravenseat fill\) to start it\./m);
+  });
+});
+
 describe('ravenseat init, add, help and mode', () => {
   it('a fresh init is lite; add takes a title, refuses nothing for its size, keeps owner questions', async () => {
     const init = await ravenseat('init');

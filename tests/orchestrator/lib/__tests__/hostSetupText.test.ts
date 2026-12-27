@@ -95,6 +95,49 @@ describe('--apply says what it did', () => {
   });
 });
 
+describe('--apply ends with the real next step for that client (CODEX-ONLY-START-1)', () => {
+  const START = { codex: 'start Codex with ravenseat open-codex', antigravity: 'start agy in the project' };
+  const miniRoot = () => {
+    const root = path.join(tmp, 'rs');
+    write(root, { '.claude-plugin/plugin.json': '{"name":"ravenseat","version":"9.9.9"}', 'skills/queue/SKILL.md': skill('queue'), 'agents/track.md': agent('track'), [`${AG}/ORCHESTRATOR.md`]: '# Rules\n' });
+    return root;
+  };
+  const apply = (client: string) => setup(client, ['--apply'], client === 'codex' ? PLUGIN_ROOT : miniRoot());
+  const last = (text: string) => text.split('\n').at(-1) ?? '';
+
+  it.each(Object.entries(START))('%s: init when the project has no queue, then the start, also when it is run again', (client, start) => {
+    for (const r of [apply(client), apply(client)]) {
+      expect(r.code, r.text).toBe(0);
+      expect(last(r.text)).toMatch(/^Next: .*run ravenseat init/);
+      expect(last(r.text)).toContain(`${start} and ask it to take over the queue.`);
+      expect(r.text).not.toContain('/ravenseat:');
+    }
+  });
+
+  it.each(Object.entries(START))('%s: a project that has a queue is not told to run init', (client, start) => {
+    write(project, { 'queue.config.json': '{}\n', 'scripts/.queue/queue.json': '{"tasks":[]}\n' });
+    expect(last(apply(client).text)).toBe(`Next: ${start} and ask it to take over the queue.`);
+  });
+
+  it.each(Object.keys(START))('%s: an apply that fails, a dry run and an undo print no next step', (client) => {
+    expect(setup(client, [], client === 'codex' ? PLUGIN_ROOT : miniRoot()).text).not.toContain('Next:');
+    const done = apply(client);
+    const undo = /--undo (\S+) --apply/.exec(done.text)?.[1] ?? '';
+    expect(setup(client, ['--undo', undo, '--apply']).text).not.toContain('Next:');
+    // A file where a folder goes: the write fails.
+    if (client === 'codex') {
+      fs.rmSync(path.join(tmp, 'codex'), { recursive: true, force: true });
+      write(tmp, { 'codex/rules': 'a file where the rules folder goes' });
+    } else {
+      fs.rmSync(path.join(project, '.agents'), { recursive: true, force: true });
+      write(project, { '.agents': 'a file where the plugins folder goes' });
+    }
+    const failed = apply(client);
+    expect(failed.code, failed.text).toBe(1);
+    expect(failed.text).not.toContain('Next:');
+  });
+});
+
 it('the Codex text says what was tried in a real Codex and what was not', () => {
   const { text } = setup('codex', []);
   expect(text).not.toMatch(/NOT VERIFIED|not from a real Codex run/);
