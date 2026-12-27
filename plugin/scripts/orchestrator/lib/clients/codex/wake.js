@@ -140,7 +140,7 @@ function isRefused(port) {
 function wakeFor(env = process.env, o = {}) {
   const target = targetOf(env);
   if (target.why) return { ok: false, why: target.why, send: async () => {}, watch: () => {} };
-  const d = { pausedUntil: () => require('../../logic/guards.js').usageLimitGuard()?.until ?? null, ownFile:require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, refused: isRefused, idleMs: IDLE_MS, pollMs: POLL_MS, retryMs: RETRY_MS, limitMs: SEND_MS, watchMs: WATCH_MS, ...o };
+  const d = { pausedUntil: () => require('../../logic/guards.js').usageLimitGuard()?.until ?? null, ownFile: require('./session.js').ownFile, idle: isIdle, find: findCodex, spawn: require('node:child_process').spawn, kill: killTree, refused: isRefused, idleMs: IDLE_MS, pollMs: POLL_MS, retryMs: RETRY_MS, limitMs: SEND_MS, watchMs: WATCH_MS, ...o };
   const attempt = async () => {
     const program = d.find(env);
     if (!program) return 'no codex program on PATH';

@@ -681,7 +681,7 @@ function pulseRound(args, ciRecheckLine) {
   // may start nothing, a push that is due is an item with its command.
   const push = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
   const limit = usageLimitSaid(live, { skip: process.env.QUEUE_TICK === 'run-once' });
-  const allItems = [...limit.look, ...keptItems,...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
+  const allItems = [...limit.look, ...keptItems, ...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
   // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
