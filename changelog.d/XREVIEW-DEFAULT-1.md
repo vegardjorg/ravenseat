@@ -1,1 +1,1 @@
-Fixed: when you have chosen no agent for the adversarial review, the client that leads the queue does it, so with only Codex it no longer asks for Claude Code; an agent that cannot run is refused with the reason and the name of one that can
+Fixed: when you have chosen no agent for the adversarial review, the client that leads the queue does it, so with only Codex it no longer asks for Claude Code; an agent that cannot run is refused with the reason and the name of one that can and the company that gets the code

@@ -423,4 +423,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf, companyOf };

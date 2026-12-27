@@ -1001,6 +1001,27 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
     expect(AR.settingsOf(CFG.merge(CFG.STANDARD, { clientRoutes: { adversarial: 'codex' } }), { host: 'claude' }).agents).toEqual(['codex']);
   });
 
+  it('a config that was copied through JSON still tells none chosen from a chosen claude: the file is asked', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-copied-'));
+    temporary.push(root);
+    const file = path.join(root, 'queue.config.json');
+    const before = process.env.QUEUE_CONFIG;
+    process.env.QUEUE_CONFIG = file;
+    try {
+      const copied = (text: string) => {
+        fs.writeFileSync(file, text);
+        return AR.settingsOf(JSON.parse(JSON.stringify(CFG.config({ root }))), { host: 'codex' }).agents;
+      };
+      expect(copied('{ "adversarialReview": { "enabled": true } }')).toEqual(['codex']);
+      expect(copied('{ "adversarialReview": { "agents": ["claude"] } }')).toEqual(['claude']);
+      // A file that cannot be read says nothing about the choice, so the copy counts as chosen.
+      expect(copied('{ half')).toEqual(['claude']);
+    } finally {
+      if (before === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = before;
+    }
+  });
+
   /** The registry with this leader, where Antigravity has a review run too: a stand-in, its adapter has none yet. */
   const standIn = (host: string) => ({
     currentHost: () => host,
@@ -1029,8 +1050,8 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
       expect(w.launched).toEqual([]);
       return r.reason;
     };
-    expect(said('codex', { agents: ['claude'] }, ['codex'])).toBe('claude reviews only in a queue it leads, and codex leads this one; codex can do it here: ravenseat xreview now --agents codex');
-    expect(said('claude', { agents: ['codex'] }, [])).toBe('codex is not installed; claude can do it here: ravenseat xreview now --agents claude');
+    expect(said('codex', { agents: ['claude'] }, ['codex'])).toBe('claude reviews only in a queue it leads, and codex leads this one; codex can do it here (the code goes to OpenAI): ravenseat xreview now --agents codex');
+    expect(said('claude', { agents: ['codex'] }, [])).toBe('codex is not installed; claude can do it here (the code goes to Anthropic): ravenseat xreview now --agents claude');
     expect(said('antigravity', { agents: ['codex'] }, [])).toBe('codex is not installed');
   });
 

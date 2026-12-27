@@ -585,13 +585,13 @@ if (args.includes('--output-last-message')) require('fs').writeFileSync(args[arg
     review({ agents: ['claude'] });
     const chosen = p.runWith(leads('codex'), 'xreview', 'now');
     expect(chosen.code).not.toBe(0);
-    expect(chosen.error + chosen.out).toMatch(/Nothing was started: claude reviews only in a queue it leads, and codex leads this one; codex can do it here: \S.* xreview now --agents codex\./);
+    expect(chosen.error + chosen.out).toMatch(/Nothing was started: claude reviews only in a queue it leads, and codex leads this one; codex can do it here \(the code goes to OpenAI\): \S.* xreview now --agents codex\./);
 
     review({});
     // Its own adapter still refuses Antigravity: the leader is asked, and the line names the one that is there.
     const agy = p.runWith(leads('antigravity'), 'xreview', 'now');
     expect(agy.code).not.toBe(0);
-    expect(agy.error + agy.out).toMatch(/Nothing was started: antigravity is not tried in a real session yet; codex can do it here: /);
+    expect(agy.error + agy.out).toMatch(/Nothing was started: antigravity is not tried in a real session yet; codex can do it here \(the code goes to OpenAI\): /);
 
     // The leader as the takeover recorded it, then a record that cannot be read.
     review({ enabled: false, starts: ['plan'] });

@@ -114,13 +114,27 @@ const startOn = (config, kind) => listOf(config?.adversarialReview?.starts).incl
 const clientsOf = (d) => d?.clients ?? require('./clients/index.js');
 
 /**
+ * Is no agent chosen: the key is left out of queue.config.json, so the list is STANDARD's own object (queueConfig.js merge keeps
+ * it). A copied config (JSON) has lost that object: when its list says the same as STANDARD's, the file of its `root` is asked.
+ * Without a root, or with a file that cannot be read, the list counts as chosen.
+ */
+function noneChosen(config) {
+  const own = config?.adversarialReview?.agents;
+  const QC = require('./queueConfig.js');
+  const standard = QC.STANDARD.adversarialReview.agents;
+  if (own === undefined || own === standard) return true;
+  if (!config.root || JSON.stringify(own) !== JSON.stringify(standard)) return false;
+  const file = QC.readConfigFile(QC.configFile(config.root));
+  return !file.error && file.own.adversarialReview?.agents === undefined;
+}
+
+/**
  * XREVIEW-DEFAULT-1: the agents of the setting, else the client that leads the queue (`host`): a user may have only that one. A
- * leader that cannot be read, or is no review agent, gives claude, as before. Nothing chosen is the key left out, so the list is
- * STANDARD's own object (queueConfig.js merge keeps it); a list from the file is another one, also when it says the same.
+ * leader that cannot be read, or is no review agent, gives claude, as before. (cli/ask.mjs has an agentsOf too: the agents that
+ * worked on a task, from the time log.)
  */
 function agentsOf(config, { host = null } = {}) {
-  const own = config?.adversarialReview?.agents;
-  if (own !== undefined && own !== require('./queueConfig.js').STANDARD.adversarialReview.agents) return listOf(own).map(String);
+  if (!noneChosen(config)) return listOf(config.adversarialReview.agents).map(String);
   const leader = host ?? clientsOf().currentHost();
   return [AGENTS.includes(leader) ? leader : AGENTS[0]];
 }
@@ -945,13 +959,13 @@ function installed(d, name) {
   return program && d.resolve ? Boolean(d.resolve(program, script)) : null;
 }
 
-/** The end of a refusal: another agent that can read the code here, with its command, or '' when there is none. It is only named. */
+/** The end of a refusal: another agent that can read the code here, the company that gets it and the command, or ''. It is only named. */
 function anotherOne(d, names) {
   const other = AGENTS.filter((n) => !names.includes(n)).find((n) => {
     const { ok, session } = agentCheck(n, clientsOf(d));
     return ok && (session || installed(d, n));
   });
-  return other ? `; ${other} can do it here: ${d.cli} xreview now --agents ${other}` : '';
+  return other ? `; ${other} can do it here (the code goes to ${require('./routeTable.js').companyOf(other)}): ${d.cli} xreview now --agents ${other}` : '';
 }
 
 /** The agents for a start: chooseAgents, without one whose program is not installed. With none left, the error names one that is there. */
