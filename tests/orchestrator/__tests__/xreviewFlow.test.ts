@@ -606,7 +606,10 @@ describe('ADV-VERIFY-1: the findings of an adversarial review are checked by one
     const { p, out, tasks } = await checked('auto', 'VERDICT 3 | confirmed | L | none | lib/a.ts:40 | The script in `package.json:1` is wrong | None | build: fix it');
     expect(out).toMatch(/Approved by the setting auto: ADV-F-1\..*--ids "ADV-F-2,ADV-F-3"/);
     expect(tasks()).toEqual([['ADV-F-1', 'waiting', 'K'], ['ADV-F-2', 'proposed', 'D'], ['ADV-F-3', 'proposed', 'K']]);
-    expect(JSON.parse(p.run('info', 'ADV-F-1', '--json', '--full').out)).toMatchObject({ labels: ['adversarial-review', 'severity-low'] });
+    expect(JSON.parse(p.run('info', 'ADV-F-1', '--json', '--full').out)).toMatchObject({
+      labels: ['adversarial-review', 'severity-low'],
+      added_by: 'adversarial review agent', source: 'adversarial review AR-1, F-1', // how a later pulse knows it as its own
+    });
   }, 120_000);
 });
 

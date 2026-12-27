@@ -295,7 +295,7 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   `XREVIEW CHECK` line. When that client wrote findings with its usual model, another of its models checks them; Codex has
   no list of models here, so it uses its usual one.
 - **The verdicts.** For each finding the helper says confirmed, exaggerated (real, but rare or harmless), false or known, its
-  own severity and a file and line as evidence. A place that is not on the base branch does not count. The verdicts are
+  own severity and a file and line as evidence. A place that is not in the last commit reviewed does not count. The verdicts are
   stored as `ravenseat xreview judge` stores them (accepted; false-positive for false and exaggerated; duplicate for
   known), so `xreview list --sources` shows how often each source is right. One without evidence gets no verdict: its
   reason is stored, and the list gives it to the orchestrator to check.
@@ -304,7 +304,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   `adversarialReview.confirmed` set to `auto` approves it at once instead, with the helper's severity, except one that
   needs a choice of design, architecture or security, that names a protected path (`protectedPaths`) in its place or
   text, or that the queue refuses with its file. A confirmed one the helper would wait with or drop makes no task: it is on
-  the list with the reason, and you ask for a task of it when you want one. At most five tasks are made in one pulse; the
+  the list with the reason, and you ask for a task of it when you want one. One that is confirmed in a delivered task whose
+  branch is not merged (the start `dplus`) makes no new task: the list says it is fixed in that task. At most five tasks are made in one pulse; the
   rest follow in the next.
 - **What you get.** One `XREVIEW IN` line and one numbered list: what is wrong, the evidence, the effect and what to do
   (build it, wait or drop it). "As recommended" takes all of it. One that was closed or called exaggerated also shows how
