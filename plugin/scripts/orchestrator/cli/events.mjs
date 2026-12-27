@@ -62,17 +62,26 @@ function slotsFullNow(queue) {
   }
 }
 
+/** What limitHeldLine reads of the machine and the project; a test gives its own. */
+const HELD_READS = {
+  load: () => measureLoad(),
+  usage: (queue) => dailyUsageFor(queue),
+  cursor: () => readCursor(),
+  uncommitted: () => (CONFIG.start?.uncommittedCheck === false ? [] : uncommittedPaths()),
+  skip: (queue, o) => triageState(queue, o).skip,
+};
+
 /**
  * DOMAIN-CAP-REVIEW-1: lib/logic/explain.js limitWaitLine for this round, or null. `limited`: the round's LOAD line was
  * printed, so the load is measured again for the free slots. Git and the triage are read only when a line would come.
  */
-function limitHeldLine(queue, { limited, now }) {
+function limitHeldLine(queue, { limited, now, reads }) {
   try {
-    const io = { L, now, load: limited ? measureLoad() : null, usage: dailyUsageFor(queue), cursor: readCursor() };
+    const io = { L, now, load: limited ? reads.load() : null, usage: reads.usage(queue), cursor: reads.cursor() };
     const line = (more) => require('./lib/logic/explain.js').limitWaitLine(queue, { ...io, ...more });
     if (!line()) return null;
-    const uncommitted = CONFIG.start?.uncommittedCheck === false ? [] : uncommittedPaths();
-    return line({ uncommitted, skip: triageState(queue, { now, uncommitted }).skip });
+    const uncommitted = reads.uncommitted();
+    return line({ uncommitted, skip: reads.skip(queue, { now, uncommitted }) });
   } catch {
     return null; // error-ignored: a hint only; the round goes on without it
   }
@@ -83,16 +92,16 @@ function limitHeldLine(queue, { limited, now }) {
  * (`printed`, which already carries the memory commands when the memory limit cut slots): the maxConcurrent line when
  * every slot is taken while a ready task waits, the task a limit holds while a slot is free, and the over-time hint when a ceiling held work back in K of the last
  * N rounds (the time log of the last window). Each ceiling's commands once per round. Never throws.
- * @param {{ queue: object, printed?: string|null, now?: number }} x
+ * @param {{ queue: object, printed?: string|null, now?: number, reads?: typeof HELD_READS }} x
  * @returns {string[]}
  */
-export function roundHintLines({ queue, printed = null, now = Date.now() }) {
+export function roundHintLines({ queue, printed = null, now = Date.now(), reads = HELD_READS }) {
+  const out = [];
   try {
-    const out = [];
     const done = [];
     if (LH().hasChangeLines(printed)) done.push('memory');
     if (slotsFullNow(queue)) out.push(...LH().fullLines(L.spaceUse(queue).limits.maxConcurrent));
-    const held = limitHeldLine(queue, { limited: Boolean(printed), now });
+    const held = limitHeldLine(queue, { limited: Boolean(printed), now, reads });
     if (held) out.push(held);
     const from = now - LH().DEFAULTS.windowMin * 60_000;
     // AUD-B1-4: the hint counts only rows inside the window (lib/limitHint.js lastInWindow), so no margin: the current
@@ -103,7 +112,7 @@ export function roundHintLines({ queue, printed = null, now = Date.now() }) {
     if (hint) out.push(...hint.lines);
     return out;
   } catch {
-    return []; // never let the hint stop a command
+    return out; // never let the hint stop a command; without a time log yet the lines before the over-time hint stand
   }
 }
 

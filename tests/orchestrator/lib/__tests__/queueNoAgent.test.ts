@@ -305,6 +305,16 @@ describe('fillExcerpt in merge', () => {
     expect(L.fillExcerpt([none, ...plan].join('\n'))).toEqual([`fill: ${none}`, ...plan]);
   });
 
+  it('the task a limit holds is kept when fill starts no track, with and without helpers to start', () => {
+    const none = 'Nothing can start now (see show and state).';
+    const held = 'HELD BY A LIMIT N1: a slot is free, but 2 task(s) in the domain core run already (limit maxPerDomain 2).';
+    expect(L.fillExcerpt([none, held, 'In the batch queue: C.'].join('\n'))).toEqual([`fill: ${none}`, held, 'In the batch queue: C.']);
+    expect(L.fillExcerpt([none, held].join('\n'))).toEqual([`fill: ${none}`, held]);
+    const helpers = ['TRIAGE 1 task(s) first (they do not start until they have a verdict):', '  A: added by an agent.'];
+    expect(L.fillExcerpt([none, held, ...helpers].join('\n'))).toEqual([`fill: ${none}`, held, ...helpers]);
+    expect(L.fillExcerpt([none, ...helpers, held].join('\n'))).toEqual([`fill: ${none}`, held, ...helpers]);
+  });
+
   // fill records these lines as said (cli/context.mjs parallelWarning), so merge must show them, or no pulse does.
   it('the lines about a parked dependency that fill printed are kept, also when it started nothing or failed', () => {
     const D = require('../../../../plugin/scripts/orchestrator/lib/queueDiagnose.js');

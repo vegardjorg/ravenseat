@@ -265,6 +265,19 @@ describe('DOMAIN-CAP-REVIEW-1: maxPerDomain counts the tasks that take a slot', 
     expect(both(false)).toEqual([1, 1]);
   });
 
+  it('a running task whose agent the pulse marked gone does not count; a live one does', () => {
+    const at = new Date(T0).toISOString();
+    const run = (id: string, gone?: Record<string, unknown>) =>
+      inCore(id, { status: 'running', started: at, attempts: [{ id: 'a1', state: 'running', reserved: at, ...(gone ? { gone } : {}) }] });
+    const one = { ...limits, maxPerDomain: 1 };
+    const dead = queueOf([run('A', { at, sign: 'launched-dead' }), inCore('NEW')], one);
+    expect(count(dead)).toBe(0);
+    expect(starts(dead)).toEqual(['NEW']);
+    const live = queueOf([run('A'), inCore('NEW')], one);
+    expect(count(live)).toBe(1);
+    expect(starts(live)).toEqual([]);
+  });
+
   it('a picked task still counts, and maxDb still counts a task set aside', () => {
     const q = queueOf([inCore('P', { status: 'picked', picked_by: 'Kari' } as Partial<Task>), inCore('R1', { status: 'review', migr_tens: 1 } as Partial<Task>)], limits);
     expect(count(q)).toBe(1);
@@ -302,6 +315,23 @@ describe('DOMAIN-CAP-REVIEW-1: the line for a ready task only a limit holds', ()
     // A task that can start is not held.
     expect(line(q({ domain: 'other' }))).toBeNull();
     if (!darwin) expect(line(q({}, { minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 }), { load: { freeMemoryPct: 11 } })).toBeNull();
+  });
+
+  // The round printed its LOAD line, so the free slots are the ones the load leaves (cli/events.mjs limitHeldLine).
+  it.skipIf(darwin)('after a printed LOAD line the load is measured again: held only while it leaves a slot free', async () => {
+    const { roundHintLines } = (await import('../../../../plugin/scripts/orchestrator/cli/events.mjs')) as unknown as {
+      roundHintLines: (x: { queue: Queue; printed?: string | null; reads: Record<string, () => unknown> }) => string[];
+    };
+    const q = queueOf([run('A'), run('B'), task('N', { domain: 'core', added_at: new Date().toISOString() } as Partial<Task>)], { ...limits, maxPerDomain: 2, minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 });
+    let measured = 0;
+    const held = (printed: string | null, freeMemoryPct: number) => {
+      const load = () => { measured += 1; return { freeMemoryPct }; };
+      const lines = roundHintLines({ queue: q, printed, reads: { load, usage: () => 0, cursor: () => null, uncommitted: () => [], skip: () => null } });
+      return lines.some((l) => l.startsWith('HELD BY A LIMIT N:'));
+    };
+    expect([held(null, 11), measured]).toEqual([true, 0]);
+    expect([held('LOAD: 2 of 5 slots', 11), measured]).toEqual([false, 1]);
+    expect([held('LOAD: 4 of 5 slots', 90), measured]).toEqual([true, 2]);
   });
 });
 

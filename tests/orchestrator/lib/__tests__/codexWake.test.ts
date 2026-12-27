@@ -220,7 +220,8 @@ describe('the wake message', () => {
     try {
       await expect(import('../../../../plugin/scripts/orchestrator/ravenseat.mjs')).rejects.toThrow('exit 0');
       expect(process.env).not.toHaveProperty(W.ENV.auth);
-      expect(W.wakeEnv(process.env)[W.ENV.auth]).toBe('fake-token');
+      // The module ravenseat itself got: the one loaded at the top is another when something emptied the cache since then.
+      expect((require(`${LIB}/clients/codex/wake.js`) as any).wakeEnv(process.env)[W.ENV.auth]).toBe('fake-token');
     } finally {
       Object.assign(process, { argv, exit });
       console.log = log;

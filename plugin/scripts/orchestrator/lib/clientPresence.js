@@ -22,19 +22,34 @@ const { execFile, execFileSync } = require('node:child_process');
 const { parseJson } = require('./stateFile.js');
 const { onPath } = require('./userHooks.js');
 
-/** Does the user's Codex hook file run Ravenseat's bridge? */
-function codexHooks({ env, home }) {
+/** The commands in the user's Codex hook file that run Ravenseat's bridge. */
+function bridgeCommands({ env, home }) {
   const file = path.join(require('./clients/codex/setupApply.js').codexHome({ env, home }), require('./clients/codex/facts.js').HOOKS.file);
-  if (!fs.existsSync(file)) return false;
-  const hooks = JSON.stringify(parseJson(fs.readFileSync(file, 'utf8'))?.hooks ?? {});
-  return hooks.replace(/\\+/g, '/').includes('/clients/codex/bridge.cjs');
+  if (!fs.existsSync(file)) return [];
+  const list = (x) => (Array.isArray(x) ? x : []);
+  return Object.values(parseJson(fs.readFileSync(file, 'utf8'))?.hooks ?? {})
+    .flatMap(list)
+    .flatMap((group) => list(group?.hooks))
+    .map((h) => String(h?.command ?? ''))
+    .filter((c) => c.replace(/\\+/g, '/').includes('/clients/codex/bridge.cjs'));
 }
 
 /**
- * Is another part of the Codex setup still there: its rule file, or its block in an instruction file? An undo puts the
- * hook file back first (setupApply.js undoApply), so one that stopped halfway leaves these without the hooks.
+ * Does the user's Codex hook file run Ravenseat's bridge? On Windows a line that starts with a quoted path is a text in
+ * PowerShell and starts nothing (clients/codex/setupPlan.js buildHookPlan), so one such line means the guards are not set up.
+ */
+function codexHooks({ env, home, platform = process.platform }) {
+  const commands = bridgeCommands({ env, home });
+  return commands.length > 0 && !(platform === 'win32' && commands.some((c) => /^\s*["']/.test(c)));
+}
+
+/**
+ * Is a part of the Codex setup still there: a hook line of ours that starts nothing, its rule file, or its block in an
+ * instruction file? An undo puts the hook file back first (setupApply.js undoApply), so one that stopped halfway leaves
+ * the last two without the hooks.
  */
 function codexLeft({ env, home }) {
+  if (bridgeCommands({ env, home }).length) return true;
   const { codexHome, RULES, INSTRUCTIONS, BLOCK } = require('./clients/codex/setupApply.js');
   const dir = codexHome({ env, home });
   if (fs.existsSync(path.join(dir, ...RULES.file))) return true;
@@ -209,9 +224,9 @@ function refusalsOf(client) {
 }
 
 /** Are Ravenseat's hooks set up for the client: true, false, or null when that cannot be read. */
-function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoot }) {
+function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoot, platform }) {
   try {
-    return PROGRAMS[client].hooks({ env, home, projectRoot });
+    return PROGRAMS[client].hooks({ env, home, projectRoot, platform });
   } catch {
     return null; // error-ignored: a broken hook file; the board says it could not be read
   }
@@ -254,14 +269,14 @@ function hostSetupHold(args, config) {
  * each one is installed. The commands are text to copy: nothing here or on the board runs them. For a client that
  * clients.hostSetup holds, only the undo is sent.
  * @param {{ tasks: object[], config: object, projectRoot: string, cli: string, configFile: string, states?: object|null,
- *   env?: NodeJS.ProcessEnv, home?: string }} o
+ *   env?: NodeJS.ProcessEnv, home?: string, platform?: string }} o
  */
-function clientRows({ tasks, config, projectRoot, cli, configFile, states = null, env, home }) {
+function clientRows({ tasks, config, projectRoot, cli, configFile, states = null, env, home, platform }) {
   const inUse = clientsInUse(tasks, config);
   return Object.entries(PROGRAMS).map(([id, p]) => {
     const on = { ...config, clients: { ...config?.clients, [id]: { ...config?.clients?.[id], autoLaunch: true } } };
     const setup = `${cli} setup --client ${id}`;
-    const hooks = hooksSetUp(id, { env, home, projectRoot });
+    const hooks = hooksSetUp(id, { env, home, projectRoot, platform });
     return {
       id,
       name: p.name,

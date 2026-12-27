@@ -542,8 +542,22 @@ describe('Settings: Adversarial review', () => {
     expect(byId('panel').querySelector('[data-adv-count]')!.textContent).toBe('6 of 30 commits since the last review.');
   });
 
+  it('a client set by hand (clientRoutes.adversarial) is the one that is ticked, and a tick beside it saves both', async () => {
+    show({ config: { ...configWith(), clientRoutes: { adversarial: 'codex' } } });
+    openSettings(settings());
+    expect(['claude', 'codex'].map((id) => byId(`adv-agent-${id}`).checked)).toEqual([false, true]);
+    expect(byId('adv-agent-claude').disabled).toBe(false);
+    byId('adv-agent-claude').click();
+    await flush();
+    expect(posts).toEqual([{ type: 'adv-review-agents', agents: ['claude', 'codex'] }]);
+    // An answer from an older server names no agents: the list of the setting.
+    delete t.data.advReview.agents;
+    openSettings(settings());
+    expect(['claude', 'codex'].map((id) => byId(`adv-agent-${id}`).checked)).toEqual([true, false]);
+  });
+
   it('every agent box is off while a save is under way, also when the clients land meanwhile', async () => {
-    show({});
+    show({ config: configWith({ agents: ['claude', 'codex'] }) });
     const d = settings({ agents: ['claude', 'codex'] });
     openSettings(d);
     let done = () => {};
@@ -594,7 +608,7 @@ describe('Settings: Adversarial review', () => {
   });
 
   it('an agent that goes missing after it was chosen is kept, marked as not ready, and can be taken away', async () => {
-    show({});
+    show({ config: configWith({ agents: ['claude', 'codex'] }) });
     const d = settings({ agents: ['claude', 'codex'] }, { pending: true, list: [{ id: 'codex', state: null }] });
     openSettings(d);
     expect(agent('codex').textContent).not.toContain('Not ready');

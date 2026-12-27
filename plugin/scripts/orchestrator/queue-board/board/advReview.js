@@ -157,11 +157,13 @@ function advSettingField(row) {
 /**
  * The agents: one or two boxes to tick. One that is not ready shows why and cannot be ticked; when it is chosen already
  * the setting is kept, it is marked Not ready and it can be taken away. While a save is under way every box is off: each
- * one sends the whole list as it was drawn. `problem`: why the last save was refused.
+ * one sends the whole list as it was drawn. `problem`: why the last save was refused. Ticked are the agents that get the code
+ * (`agents` of the state): a client set by hand in clientRoutes.adversarial comes before the setting, and a save replaces it.
  */
 function advAgentsField(row, d, problem = '') {
   const v = t.data.advReview;
-  const chosen = ADV_ORDER.filter((x) => Array.isArray(row.value) && row.value.includes(x));
+  const inForce = [v.agents, row.value].find(Array.isArray) ?? [];
+  const chosen = ADV_ORDER.filter((x) => inForce.includes(x));
   const one = (id) => {
     const on = chosen.includes(id);
     const why = advAgentWhy(id, v, d.clients);

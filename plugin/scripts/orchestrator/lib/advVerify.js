@@ -412,11 +412,16 @@ function isGuarded(d, x) {
   }
 }
 
-/** The task whose branch was reviewed, while its commits are not on the base branch (also when git cannot say); else null. */
+/**
+ * The task whose branch was reviewed, while its commits are not on the base branch (also when git cannot say); else null.
+ * After a squash merge and later commits git no longer finds them there, so a task the queue has as merged and done counts too.
+ */
 function unmergedTask(d, { what, to }) {
   if (what?.kind !== 'dplus') return null;
   const read = (args) => d.git(args, { timeoutMs: GIT_MS });
-  return require('./batchMerge.js').containsVia(read, to, `refs/heads/${d.base}`, d.config ?? null) ? null : what.id;
+  if (require('./batchMerge.js').containsVia(read, to, `refs/heads/${d.base}`, d.config ?? null)) return null;
+  const o = d.hasTask(what.id);
+  return o?.status === 'done' && o.merge_commit ? null : what.id;
 }
 
 /**
@@ -437,7 +442,7 @@ function settle(d, x, { id, auto, branch }) {
     if (v.advice !== 'build') held = 'The helper gave no clear advice, so it needs your yes.';
     // As for every rule that approves by itself (lib/queueProposals.js).
     else if (isGuarded(d, x)) held = 'It names a protected path, so it needs your yes.';
-  }
+  } else if (isGuarded(d, x)) held = 'It names a protected path, so read it before you say yes.'; // a proposal anyway
   const approved = auto && !needsOwner(x) && !held;
   const task = taskOf(x, { id, base: d.base, approved });
   const out = { task: task.id, approved, held };
