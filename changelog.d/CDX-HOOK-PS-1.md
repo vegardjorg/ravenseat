@@ -1,0 +1,1 @@
+Fixed: the hooks `ravenseat setup --client codex` writes run on Windows; before, every one failed in PowerShell and nothing guarded the Codex session. Run the setup again with `--apply` (it replaces the old lines), then approve the hooks once more in Codex.
