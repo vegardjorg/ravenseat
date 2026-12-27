@@ -285,8 +285,8 @@ describe('the spare', () => {
     };
     const ready = { find: () => ({ command: 'codex', pre: [] }), states: async () => ({ codex: { state: 'installed' }, antigravity: { state: 'installed' } }), signedIn: async () => true };
     const { away, spare } = await RT.startLook(tasks, { cfg, host, quotaOf, now: NOW, tz: 'UTC', ...ready, ...deps });
-    const choices = tasks.map((task: object) => TF.clientChoice(task, { cfg, hostId: host, out: away }));
-    return { away, spare, asked, clients: choices.map((c: any) => c.client), line: RT.spareLine(spare, choices, host) };
+    const choices = tasks.map((task: object) => TF.clientChoice(task, { cfg, hostId: host, out: away, clients: deps.clients }));
+    return { away, spare, asked, clients: choices.map((c: any) => c.client), line: RT.spareLine(spare, choices, host), pastCap: choices.map((c: any) => RT.pastLeaderCap(c, spare, host)) };
   }
 
   it('acceptance 1: the leading client is low and the spare is ready: new tasks go there, in one line', async () => {
@@ -298,8 +298,8 @@ describe('the spare', () => {
   });
 
   it('acceptance 2: without a spare no quota is asked for and nothing is in the way', async () => {
-    expect(await look({}, { claude: quota(99) })).toEqual({ away: {}, spare: null, asked: [], clients: [null], line: null });
-    expect(await look({ build: 'codex', review: 'claude' }, { codex: quota(99) })).toEqual({ away: {}, spare: null, asked: [], clients: ['codex'], line: null });
+    expect(await look({}, { claude: quota(99) })).toEqual({ away: {}, spare: null, asked: [], clients: [null], line: null, pastCap: [false] });
+    expect(await look({ build: 'codex', review: 'claude' }, { codex: quota(99) })).toEqual({ away: {}, spare: null, asked: [], clients: ['codex'], line: null, pastCap: [false] });
   });
 
   it('acceptance 3: a build choice that is low goes to the spare, and the line names both and the percentage', async () => {
@@ -357,6 +357,23 @@ describe('the spare', () => {
     expect(RT.withinCaps(ids, { ...o, max: 1, leaderMax: 0 })).toEqual(['S1']);
     expect(RT.withinCaps(ids, { ...o, max: 3, leaderMax: Infinity })).toEqual(['a', 'S1', 'b']);
     expect(RT.withinCaps(ids, { ...o, max: 0, leaderMax: Infinity })).toEqual([]);
+  });
+
+  it('acceptance 6: a task that goes to the client that leads, as the spare of another, still counts in its own cap', async () => {
+    const leads = await look({ build: 'codex', spare: 'claude' }, { codex: quota(95), claude: quota(10) });
+    expect(leads).toMatchObject({ clients: ['claude'], pastCap: [false] });
+    const other = await look({ spare: 'codex' }, { claude: quota(95), codex: quota(10) }, { tasks: [T('A'), T('MINE', { client: 'claude' })] });
+    expect(other).toMatchObject({ clients: ['codex', 'claude'], pastCap: [true, false] });
+  });
+
+  it('a spare that can take only some of the tasks: the line also says how many stay, with whom and why', async () => {
+    const clients = { ...(require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any), canDeliver: (_id: string, what: string) => what === 'report' };
+    const quotas = { claude: quota(93), codex: quota(20) };
+    const one = await look({ spare: 'codex' }, quotas, { clients, tasks: [T('A'), T('B', { class: 'U' })] });
+    expect(one.clients).toEqual([null, 'codex']);
+    expect(one.line).toBe('Claude has used 93 % of its 5-hour window (resets sunday 27.12 at 18.40): 1 new task goes to Codex, your spare. 1 stays with Claude: codex only writes reports here, so it cannot build.');
+    const two = await look({ spare: 'codex' }, { ...quotas, codex: UNKNOWN }, { clients, tasks: [T('A'), T('B', { class: 'U' }), T('C')] });
+    expect(two.line).toMatch(/your spare\. How much quota Codex has left cannot be read\. 2 stay with Claude: codex only writes/);
   });
 
   it('acceptance 7: the command sets the row and takes it away, and the row says which company gets the code', () => {

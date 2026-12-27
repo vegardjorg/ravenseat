@@ -237,10 +237,10 @@ const notStarted = (task) => [undefined, null, 'waiting', 'proposed'].includes(t
  * @param {{ cfg?: object, clients?: object, hostId?: string|null, out?: Record<string, string|{ spare: { client: string, model: string|null }|null }> }} [o]
  *   out: the clients that should get no new task now: the reason one cannot run, or for one that is almost out of quota the
  *   spare that takes its tasks (null: none can). Asked once at a start (lib/routeTable.js startLook), never here
- * @returns {{ client: string|null, by: 'task'|'start'|'route'|null, model: string|null, problem: string|null, away: string|null, low?: string }}
+ * @returns {{ client: string|null, by: 'task'|'start'|'route'|null, model: string|null, problem: string|null, away: string|null, low?: string, stays?: string }}
  *   client: null is the client that leads the queue. model: the choice's own. problem: why the choice is not followed.
  *   away: the chosen client, when that problem is only that it cannot run now. low: the client that would take the task and is
- *   almost out of quota; the spare is then in `client`, when it can do this task
+ *   almost out of quota; the spare is then in `client`, when it can do this task. stays: why it cannot
  */
 function clientChoice(task, { cfg, clients = require('./clients/index.js'), hostId = null, out = {} } = {}) {
   const none = { client: null, by: null, model: null, problem: null, away: null };
@@ -257,7 +257,9 @@ function clientChoice(task, { cfg, clients = require('./clients/index.js'), host
   const low = choice.client ?? (hostId || clients.currentHost());
   if (!out[low] || typeof out[low] === 'string') return choice;
   const { spare } = out[low];
-  if (!spare || cannotStart(task, spare.client, o)) return { ...choice, low };
+  if (!spare) return { ...choice, low };
+  const stays = cannotStart(task, spare.client, o);
+  if (stays) return { ...choice, low, stays };
   return { ...choice, client: spare.client, by: 'route', model: spare.model, low };
 }
 

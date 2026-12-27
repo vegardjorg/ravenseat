@@ -299,6 +299,7 @@ leads the queue:
   and `start` say so in one line: `Claude has used 93 % of its 5-hour window (resets ...): 3 new tasks go to Codex, your spare.`
 - Only new tasks move. One that names a client, and one that has started, keep theirs. Reviews follow their own rows.
 - When the spare is low too, not installed, not signed in or cannot build, the tasks start as before, and the line says why.
+  When it can take only some of them, the line also says how many stay and why.
 - A client whose quota cannot be read is never counted as low. A spare like that is used, and the line says so
   (`ravenseat capacity` shows what each client tells).
 - The quota cap of `fill` is about the client that leads, so it does not hold back a task that goes to the spare. The limit

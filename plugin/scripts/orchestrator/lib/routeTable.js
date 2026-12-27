@@ -234,6 +234,12 @@ async function startLook(tasks, { cfg, folder, clients = registry(), host = clie
 const wentToSpare = (choice, spare) => Boolean(spare?.client && choice.low && choice.client === spare.client);
 
 /**
+ * Is this task outside the forecast cap of the client that leads (withinCaps' onSpare)? Only when it went to a spare that is
+ * another client: the one that leads can be the spare of a build choice, and those tasks use its own quota.
+ */
+const pastLeaderCap = (choice, spare, host) => spare?.client !== host && wentToSpare(choice, spare);
+
+/**
  * The one line of a start for the tasks whose client is almost out of quota, or null when there are none.
  * @param {object|null} spare startLook's @param {object[]} choices clientChoice's answer for each new task @param {string} host
  */
@@ -241,14 +247,17 @@ function spareLine(spare, choices, host) {
   const hit = choices.filter((c) => c.low);
   if (!spare || !hit.length) return null;
   const moved = hit.filter((c) => wentToSpare(c, spare));
-  const from = spare.low.filter((x) => (moved.length ? moved : hit).some((c) => c.low === x.id));
+  const from = spare.low.filter((x) => hit.some((c) => c.low === x.id));
   const name = spare.client && nameOf(spare.client);
+  const doers = (list) => both([...new Set(list.map((c) => nameOf(c.client ?? host)))]);
   if (moved.length) {
     const unread = spare.state === 'unknown' ? ` How much quota ${name} has left cannot be read.` : '';
-    return `${both(from.map((x) => `${nameOf(x.id)} has used ${x.text}`))}: ${moved.length === 1 ? '1 new task goes' : `${moved.length} new tasks go`} to ${name}, your spare.${unread}`;
+    const left = hit.filter((c) => !wentToSpare(c, spare));
+    const stays = left.length ? ` ${left.length} ${left.length === 1 ? 'stays' : 'stay'} with ${doers(left)}: ${both([...new Set(left.map((c) => c.stays))])}.` : '';
+    return `${both(from.map((x) => `${nameOf(x.id)} has used ${x.text}`))}: ${moved.length === 1 ? '1 new task goes' : `${moved.length} new tasks go`} to ${name}, your spare.${unread}${stays}`;
   }
   const lows = both(from.map((x) => `${nameOf(x.id)} is low (${x.percent})`));
-  const stay = `ew tasks start with ${both([...new Set(hit.map((c) => nameOf(c.client ?? host)))])} as before.`;
+  const stay = `ew tasks start with ${doers(hit)} as before.`;
   if (spare.percent) return `${lows} and so is your spare ${name} (${spare.percent}): n${stay}`;
   if (!name) return `${lows}, and the spare on the Routing tab is wrong: ${spare.why}. N${stay}`;
   return `${lows}, and your spare ${name} cannot take new tasks: ${spare.why ?? 'it cannot do this kind of work'}. N${stay}`;
@@ -521,4 +530,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, wentToSpare, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf };

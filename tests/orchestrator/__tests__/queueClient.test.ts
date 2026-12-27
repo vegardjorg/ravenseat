@@ -449,7 +449,8 @@ require('module').syncBuiltinESMExports();
     const r = doctor({ [key]: `${bin}${path.delimiter}${process.env[key]}` });
     expect(r.code, r.error + r.out).toBe(0);
     expect(r.out).toContain(`node "${path.join(ROOT, 'scripts', 'orchestrator', 'ravenseat.mjs')}" <command>`);
-    expect(r.out).toMatch(/^OK +clients +codex is on PATH/m);
+    // INFO on a machine where the sandbox of a real Codex does not start: the row then names that fault too.
+    expect(r.out).toMatch(/^(?:OK|INFO) +clients +codex is on PATH/m);
     expect(r.out).not.toContain('antigravity');
   });
 

@@ -966,7 +966,7 @@ export async function cmdFill() {
       // V2 (review P1-5): under a soft stop, baseFixPass's own selection (only the fix tasks were candidates), never a
       // new selectNext over every task, where a normal task could push the fix task out again.
       const can = (pass ? pass.startable : L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip })).map((v) => queue.tasks.find((x) => x.id === v.id));
-      const onSpare = (o) => spare?.client !== host && RT.wentToSpare(choiceOf(o, away), spare);
+      const onSpare = (o) => RT.pastLeaderCap(choiceOf(o, away), spare, host);
       for (const o of RT.withinCaps(can, { max: Math.min(max, providerMax), leaderMax: quotaMax, onSpare })) out.push({ o, new: true });
       // The triage steps: the first few that were not asked for recently (maxPerFill), in ranked order.
       const now = new Date().toISOString();
