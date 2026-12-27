@@ -138,6 +138,7 @@ export const ELSEWHERE = {
   'findings.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']], 'log.jsonl': ['inside an audit run folder (family audit)', ['cli/audit.mjs']],
   'report.md': ['inside an audit run folder (cli/audit.mjs) or a track scratchpad (lib/logic/resume.js), or its copy inside mission/tracks/<id>/ (family missions, lib/scratchRoots.js)', ['cli/audit.mjs', 'lib/logic/resume.js', 'lib/scratchRoots.js']],
   'sealed.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']], 'notes.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']],
+  'findings-check.md': ['inside adv-review/<id>/ (family adv-review)', ['lib/advVerify.js']],
   'costs.jsonl': ['inside xreview/ (family xreview)', ['cli/xreview.mjs']], 'tasks.json': ['a folder of cli/issues.mjs', ['cli/issues.mjs']], 'poll.json': ['inside issues/ (family issues, ISSUES-POLL-1)', ['lib/githubIssues.js']],'index.json': ["the demo board's own data folder (lib/demoMode.js)", ['lib/demoMode.js']],
   'progress.json': ['a gate queue slot in the temp folder (lib/gateQueue.js)', ['lib/gateQueue.js']], 'question.json': ['a temp folder (lib/awayMode.js registerQuestion)', ['lib/awayMode.js']],
   'task.json': ['a temp folder (cli/kickstart.mjs, cli/reviewItem.mjs)', ['cli/kickstart.mjs', 'cli/reviewItem.mjs']], 'results.json': ["vitest's cache under node_modules/.vite (lib/deltaClass.js)", ['lib/deltaClass.js']],

@@ -57,6 +57,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A wake message to a Codex session that fails is tried again, up to three times, so the queue does not sleep until you write; and when Codex closes, a queue step that is under way finishes first, while a new session can start its own wait at once.
 - A choice for the adversarial review on the Routing tab, in Settings or with `ravenseat route` now also replaces a client set by hand in `clientRoutes.adversarial`, and the tab has a check box for each of the review's other starts.
 - A LOW review finding no longer stops a fix round to ask you, whatever its kind; a MEDIUM or HIGH about architecture or a guard's rules still asks.
+- With Antigravity as orchestrator, the automatic push after a merge runs to its end inside the merge command, and a review by another client is started with a printed command, so neither is cut off when a command ends.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
@@ -72,9 +73,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Your "push" in the Antigravity chat, or `push.mode`, lets an ordinary push through as in Codex, and a file attached to your message no longer hides your answer; a forced push, a secret or a red run stops it as before.
 - An adversarial review can start by itself before a push (`push-check` waits at most 30 minutes for it), on a plan whose text changed, on an investigation report and on a delivered class D+ task; each has its own switch in `adversarialReview.starts`, all are off by default, and a finding never stops a push.
 - Choose which client builds and investigates by default, on the Routing tab or with `ravenseat route build codex`; a client named on the task still comes first.
+- The board says in one line how many tasks are being built, wait for tests, can merge, need you or can start, and a focus shows what was planned, done, left, added and removed since it was set.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
+- With Codex as the host, a push from a builder, a reviewer or a linked worktree never goes out on your word in the chat or because the chat cannot be read; your own session in the main folder pushes as before.
 
 ## 0.35.1 (2026-12-26)
 

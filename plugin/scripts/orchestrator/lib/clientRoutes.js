@@ -6,6 +6,7 @@
 //   { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
 // A role is a reviewer type, `review` for every reviewer without a line of its own, `triage`, or `adversarial`
 // (ADV-TRIGGERS-1: the adversarial review, lib/advReview.js; only from the setting, before adversarialReview.agents), or
+// `findings` (ADV-VERIFY-1: the helper that checks its findings, lib/advVerify.js; only from the setting), or
 // `build` and `investigate` (ROUTE-BUILD-CLIENT-1: a task that names no client, lib/taskFields.js clientChoice; only from the setting).
 //
 // Why a map a person writes: a route sends code to the company behind that client. So nothing here ever chooses a client
@@ -47,7 +48,7 @@ function readTarget(value, at, clients) {
 /**
  * The client and model for one helper, or null when nothing names one: the host runs it.
  * @param {string} role the reviewer type (not read for the other kinds)
- * @param {{ kind?: 'review'|'triage'|'adversarial'|'build'|'investigate', routes?: object|null, cfg?: object, clients?: object }} o routes: the task's client_routes
+ * @param {{ kind?: 'review'|'triage'|'adversarial'|'findings'|'build'|'investigate', routes?: object|null, cfg?: object, clients?: object }} o routes: the task's client_routes
  * @returns {{ client: string|null, model: string|null, problem: string|null }|null} problem: why it names no client
  */
 function routeFor(role, { kind = 'review', routes = null, cfg = {}, clients = require('./clients/index.js') } = {}) {
@@ -63,7 +64,7 @@ function routeProblems(map, label, clients = require('./clients/index.js')) {
   if (map == null) return [];
   if (!isObject(map)) return [`${label} must be an object, such as { "review": "<client>" }`];
   return Object.entries(map).flatMap(([name, value]) => {
-    if (!ROLE.test(name)) return [`${label}: ${JSON.stringify(name.slice(0, 40))} is no reviewer type, review, triage, adversarial, build or investigate (lower case letters, digits and dashes)`];
+    if (!ROLE.test(name)) return [`${label}: ${JSON.stringify(name.slice(0, 40))} is no reviewer type, review, triage, adversarial, findings, build or investigate (lower case letters, digits and dashes)`];
     if (label === 'client_routes' && TASK_KINDS.includes(name)) return [`${label}.${name} is read by nothing: name the client that builds this task in its field client`];
     return readTarget(value, `${label}.${name}`, clients).problem ?? [];
   });

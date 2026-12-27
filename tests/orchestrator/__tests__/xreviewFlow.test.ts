@@ -6,7 +6,9 @@
 // and otherwise appends review:external:<name> rows with stage review and the package's sha; without a package it
 // refuses; (3) list shows the runs and the verdicts, judge records a verdict; (4) the fix-round file holds plain
 // file:line findings, never the source; (5) pack, import and judge refuse inside a track worktree; (6) ADV-REVIEW-1: now,
-// status, the background start of an agent (a stand-in program on PATH), its list in the pulse, and the reason in judge.
+// status, the background start of an agent (a stand-in program on PATH), its list in the pulse, and the reason in judge; (7) ADV-VERIFY-1:
+// the check of its findings, with the helper's answer from the time log and a transcript, the verdicts, the tasks through
+// `ravenseat add` and one answer that takes them all.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -99,6 +101,18 @@ function setup() {
       : [];
   const task = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
   return { run, runIn, runWith, pushCheck, script, rows, task, folder, tip, g };
+}
+
+/** A stand-in for the Codex program with this code, and the PATH that finds it first. */
+function putCodex(folder: string, code: string) {
+  const bin = path.join(folder, 'bin');
+  const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  const body = `#!/usr/bin/env node\n${code}`;
+  fs.writeFileSync(script, body);
+  fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
+  if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
+  return [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
 }
 
 const answer = (rows: Record<string, unknown>[]) => rows.map((r) => JSON.stringify(r)).join('\n');
@@ -479,27 +493,25 @@ M._load = function (name, ...rest) {
   it('an agent outside the session is started by itself, and the next pulse brings its list; judge keeps the reason', async () => {
     const p = withCommits();
     // A stand-in for the program: it writes one finding where it was told to, and its environment has no QUEUE_ name.
-    const bin = path.join(p.folder, 'bin');
-    const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-    fs.mkdirSync(path.dirname(script), { recursive: true });
-    const body = `#!/usr/bin/env node
-const args = process.argv.slice(2);
+    const PATH = putCodex(p.folder, `const args = process.argv.slice(2);
 const seen = Object.keys(process.env).filter((k) => k.startsWith('QUEUE_')).length;
 const row = { severity: 'M', class: 'unchecked-error', file: 'one.ts', line: 1, summary: 'args ' + args.slice(0, 3).join(' ') + ', queue names ' + seen };
 require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(row));
-`;
-    fs.writeFileSync(script, body);
-    fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
-    if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
-    const PATH = [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
+`);
     const r = p.runWith({ PATH }, 'xreview', 'now', '--agents', 'codex');
     expect(r.code, r.error + r.out).toBe(0);
     expect(r.out).toMatch(/codex: .*OpenAI.*can also read other files on this machine/);
     const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
     await vi.waitFor(() => expect(state().running.agents.codex.state).not.toBe('waiting'), { timeout: 40_000, interval: 250 });
     expect(state().running.agents.codex).toMatchObject({ state: 'answered' });
+    // ADV-VERIFY-1: one helper checks the findings first. It never answers here, so the leader gets the list and the reason.
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW CHECK AR-1: .*reviewer-challenger/m);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    const late = state();
+    late.result.check.told = new Date(Date.now() - 31 * 60_000).toISOString();
+    fs.writeFileSync(path.join(p.folder, 'adv-review.json'), JSON.stringify(late));
     const pulse = p.run('pulse-check');
-    expect(pulse.out).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\) \(H 0, M 1, L 0\) from codex/m);
+    expect(pulse.out).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\) \(H 0, M 1, L 0\) from codex.*gave nothing to use \(no answer within 30 minutes\)/m);
     expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
     expect(p.rows()).toMatchObject([{ id: 'F-1', caught_by: 'review:external:codex', excerpt: 'args exec --sandbox read-only, queue names 0' }]);
     expect(p.run('xreview', 'judge', 'F-1', 'accepted', '--reason', 'x').code).not.toBe(0);
@@ -507,7 +519,7 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     expect(p.rows()).toHaveLength(1);
     expect(p.run('xreview', 'judge', 'F-1', 'false-positive', '--reason', 'the value is a constant').code).toBe(0);
     expect(p.rows().slice(1)).toMatchObject([{ update: 'outcome', evidence: 'the value is a constant' }, { update: 'verdict', verdict: 'false-positive' }]);
-    // ADV-TRIGGERS-2: push-check waits for such an agent, goes on when its list is in, and the next pulse still brings it.
+    // ADV-TRIGGERS-2: push-check waits for such an agent, goes on when its list is in, and the next pulse starts its check.
     fs.writeFileSync(path.join(p.folder, 'repo', 'three.ts'), 'export const three = 3;\n');
     p.g('add', '--', 'three.ts');
     p.g('commit', '-q', '-m', 'three');
@@ -515,9 +527,90 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSO
     withStarts(p, ['push'], ['codex']);
     const push = p.pushCheck({ PATH });
     expect(push.code, push.error + push.out).toBe(0);
-    expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\. .*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. .*\n$/m);
-    expect(p.run('pulse-check').out).toMatch(/^XREVIEW IN AR-2/m);
+    expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\. .*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. One more helper checks .*\n$/m);
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW CHECK AR-2: /m);
   }, 90_000);
+});
+
+describe('ADV-VERIFY-1: the findings of an adversarial review are checked by one helper, through the CLI', () => {
+  const FINDINGS = [
+    { severity: 'H', class: 'unchecked-error', file: 'lib/a.ts', line: 1, summary: 'The save result is not checked.' },
+    { severity: 'M', class: 'unchecked-error', file: 'lib/a.ts', line: 20, summary: 'Two stores hold the same value.' },
+    { severity: 'L', class: 'unchecked-error', file: 'lib/a.ts', line: 40, summary: 'The loop never ends.' },
+  ];
+  const PLAIN = 'VERDICT 1 | confirmed | L | none | lib/a.ts:1 | A failed save is silent | The text is lost | build: it is a small fix';
+  const CHOICE = 'VERDICT 2 | confirmed | M | design | lib/a.ts:20 | Two stores can disagree | A wrong value is shown | build: choose one store';
+
+  /** The helper the start line asked for: its rows in the time log and its transcript, as the client writes them. */
+  function helperAnswers(folder: string, message: string, text: string) {
+    const time = new Date(Date.now() + 1000).toISOString();
+    const row = (event: string) => JSON.stringify({ time, wave: 'queue', event, agent_id: 'a1', agent_type: 'reviewer-challenger' });
+    fs.appendFileSync(path.join(folder, 'times.jsonl'), `${row('start')}\n${row('done')}\n`);
+    const dir = path.join(folder, 'transcripts', 'sess-1', 'subagents');
+    fs.mkdirSync(dir, { recursive: true });
+    const said = [
+      { type: 'user', timestamp: time, message: { role: 'user', content: message } },
+      { type: 'assistant', timestamp: time, message: { id: 'm-a1', role: 'assistant', model: 'claude-sonnet-5', content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } } },
+    ];
+    fs.writeFileSync(path.join(dir, 'agent-a1.jsonl'), `${said.map((x) => JSON.stringify(x)).join('\n')}\n`);
+  }
+
+  /** From `xreview now` to the pulse that brings the checked list. `third`: what the helper says of the third finding. */
+  async function checked(mode: string, third: string) {
+    const p = setup();
+    const repo = path.join(p.folder, 'repo');
+    fs.mkdirSync(path.join(repo, 'lib'));
+    fs.writeFileSync(path.join(repo, 'lib', 'a.ts'), 'export const a = 1;\n'.repeat(50));
+    fs.writeFileSync(path.join(repo, 'package.json'), '{}\n');
+    p.g('add', '--', 'lib/a.ts', 'package.json');
+    p.g('commit', '-q', '-m', 'a');
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { confirmed: mode } }));
+    const answers = FINDINGS.map((x) => JSON.stringify(x)).join('\n');
+    const PATH = putCodex(p.folder, `require('fs').writeFileSync(process.argv[process.argv.indexOf('--output-last-message') + 1], ${JSON.stringify(answers)});\n`);
+    const now = p.runWith({ PATH }, 'xreview', 'now', '--agents', 'codex');
+    expect(now.code, now.error + now.out).toBe(0);
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
+    await vi.waitFor(() => expect(state().running.agents.codex.state).toBe('answered'), { timeout: 40_000, interval: 250 });
+    const start = p.run('pulse-check').out;
+    expect(start).toMatch(/^XREVIEW CHECK AR-1: start this agent now, .*reviewer-challenger/m);
+    expect(start).not.toMatch(/XREVIEW IN/);
+    const message = /Read \S+findings-check\.md and follow it\. Check of the findings of AR-1, read-only\./.exec(start)?.[0];
+    expect(message, start).toBeTruthy();
+    helperAnswers(p.folder, message!, [PLAIN, CHOICE, third].join('\n'));
+    const { out } = p.run('pulse-check');
+    const tasks = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).tasks.slice(1).map((t: { id: string; status: string; class: string }) => [t.id, t.status, t.class]);
+    return { p, out, tasks };
+  }
+
+  it('the confirmed ones are proposed tasks, the false one is closed, and one answer approves the list', async () => {
+    const { p, out, tasks } = await checked('propose', 'VERDICT 3 | false | L | none | lib/a.ts:40 | The loop has an end | None | drop: it is wrong');
+    expect(out).toMatch(/^XREVIEW IN AR-1: 3 finding\(s\) .* from codex, checked by claude: 2 confirmed, 0 exaggerated, 1 false, 0 known\./m);
+    expect(tasks()).toEqual([['ADV-F-1', 'proposed', 'K'], ['ADV-F-2', 'proposed', 'D']]);
+    expect(p.rows().filter((r) => r.update).map((r) => [r.item, r.update, r.verdict ?? r.evidence])).toEqual([
+      ['F-1', 'verdict', 'accepted'],
+      ['F-2', 'verdict', 'accepted'],
+      ['F-3', 'outcome', 'false: The loop has an end (lib/a.ts:40)'],
+      ['F-3', 'verdict', 'false-positive'],
+    ]);
+    const list = fs.readFileSync(path.join(p.folder, 'adv-review', 'AR-1-owner.md'), 'utf8');
+    expect(list).toMatch(/^1\. \[LOW\] A failed save is silent$/m);
+    expect(list).toMatch(/^2\. \[MEDIUM\] Two stores can disagree$/m);
+    const ids = /decide --apply-recommended --ids "([^"]+)"/.exec(out)?.[1];
+    expect(ids).toBe('ADV-F-1,ADV-F-2');
+    const yes = p.run('decide', '--apply-recommended', '--ids', ids!);
+    expect(yes.code, yes.error + yes.out).toBe(0);
+    expect(tasks().map((t: string[]) => t[1])).not.toContain('proposed');
+  }, 120_000);
+
+  it('with auto the plain fix is approved with the severity of the helper; a design choice and a protected file in the text wait for the owner', async () => {
+    const { p, out, tasks } = await checked('auto', 'VERDICT 3 | confirmed | L | none | lib/a.ts:40 | The script in `package.json:1` is wrong | None | build: fix it');
+    expect(out).toMatch(/Approved by the setting auto: ADV-F-1\..*--ids "ADV-F-2,ADV-F-3"/);
+    expect(tasks()).toEqual([['ADV-F-1', 'waiting', 'K'], ['ADV-F-2', 'proposed', 'D'], ['ADV-F-3', 'proposed', 'K']]);
+    expect(JSON.parse(p.run('info', 'ADV-F-1', '--json', '--full').out)).toMatchObject({
+      labels: ['adversarial-review', 'severity-low'],
+      added_by: 'adversarial review agent', source: 'adversarial review AR-1, F-1', // how a later pulse knows it as its own
+    });
+  }, 120_000);
 });
 
 describe('inside a track worktree', () => {
