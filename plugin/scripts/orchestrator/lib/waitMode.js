@@ -19,7 +19,8 @@
 //     or whose runner started before the last boot, is lost (frees its key) even when its pid now belongs to another
 //     process (lib/pidIdentity.js).
 //   - Off: wait.blockSec 0, QUEUE_WAIT=off (the runner sets it for the command it runs, so nothing nests), or a terminal
-//     (a person at a terminal waits as before). `--wait <id>` always works.
+//     (a person at a terminal waits as before). `--wait <id>` always works. `merge X --wait` and `receive X --wait`, with
+//     no run id, start or join the run for X (CLI-FRICTION-2, bareWait).
 //   - TOKEN-3: `--until-done` (with `--wait <id>` or on the first call) is the form for Bash `run_in_background`: it
 //     waits past blockSec until the run ends and prints its result once (one notification, not a restart every 280 s).
 //     It still ends early, never green (exit 75): when the run printed nothing for wait.stallSec (a stall), or on an
@@ -957,16 +958,32 @@ function guardEnv(o) {
  *   env: where waitsToEnd reads the builder's task id (default process.env; a test passes its own).
  *   signals: where SIGNALS are listened for (default process; an EventEmitter in a test).
  */
+/** CLI-FRICTION-2: the flags of receive and merge that take a value (cli/merge/mergeFlags.mjs, usage/receive.txt): never a task id. */
+const VALUE_FLAGS = new Set(['--scratchpad', '--done-cwd', '--result', '--by', '--session', '--max', '--skip', '--owner-said']);
+
+/**
+ * CLI-FRICTION-2: `merge X --wait` and `receive X --wait` (the form the pulse and the batch texts print): one --wait with
+ * no value, beside a task id. It means the same as the command without it. Any other --wait names a run to look up. Pure.
+ */
+function bareWait(command, args) {
+  if (!TRACK_COMMANDS.has(command)) return false;
+  const at = args.indexOf('--wait');
+  if (at < 0 || at !== args.lastIndexOf('--wait')) return false;
+  if (args[at + 1] !== undefined && !args[at + 1].startsWith('--')) return false;
+  return args.some((a, i) => /^[A-Za-z0-9]/.test(a) && !VALUE_FLAGS.has(args[i - 1]));
+}
+
 /**
  * TOKEN-3: --until-done is the wait's own flag: it is taken out of the arguments (so out of the run key and the RUNNING
- * line) and out of the command the runner starts. Pure.
+ * line) and out of the command the runner starts. So is a --wait without a value (bareWait). Pure.
  * @returns {{ untilDone: boolean, args: string[], childArgv: string[] }}
  */
-function waitArgs({ args = [], childArgv = [] } = {}) {
+function waitArgs({ command = null, args = [], childArgv = [] } = {}) {
+  const bare = bareWait(command, ownWords(args));
   // Only before `--`: after it the word belongs to the command heavy runs.
   const strip = (list) => {
     const own = ownWords(list);
-    return [...own.filter((a) => a !== UNTIL_DONE), ...list.slice(own.length)];
+    return [...own.filter((a) => a !== UNTIL_DONE && !(bare && a === '--wait')), ...list.slice(own.length)];
   };
   return { untilDone: ownWords(args).includes(UNTIL_DONE), args: strip(args), childArgv: strip(childArgv ?? []) };
 }
