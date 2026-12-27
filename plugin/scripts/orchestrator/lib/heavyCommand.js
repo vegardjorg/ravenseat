@@ -111,6 +111,7 @@ function heavyMatch(command) {
   }
   if (wrapped(command)) return null;
   for (const c of read.commands) {
+    if (c.given) continue; // the text of bisect --cmd, add --done or a gates setting: no run of this line (GUARD-CMD-TEXT-1)
     const label = matchOne(c.t, c.i0);
     if (label) return { label };
   }

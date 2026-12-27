@@ -3040,8 +3040,81 @@ describe('GUARD-APOSTROPHE-1: a lone queue CLI or git commit call of the Bash to
       expect(run('Bash', `ravenseat resume X --answer ${TEXT}`)).toBeNull();
       expect(run('PowerShell', `ravenseat resume X --answer ${TEXT}`)).not.toBeNull();
       expect(run('Bash', `ravenseat resume X --answer ${TEXT}; ${FORCED}`)).toBe('deny');
+      // GUARD-CMD-TEXT-1, through the same hook: the text a queue call runs is read, an ordinary one passes.
+      expect(run('Bash', `ravenseat bisect --cmd 'echo it'\\''s; ${FORCED}'`)).toBe('deny');
+      expect(run('Bash', `ravenseat bisect --cmd 'npm test'`)).toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+// GUARD-CMD-TEXT-1 (PL-FINDING-496): bisect --cmd runs its text at once, and add --done and settings set gates.* store text
+// a later gate run executes. The guard read only the text of `ravenseat heavy --`.
+describe('GUARD-CMD-TEXT-1: the command text of bisect --cmd, add --done and settings set gates.* is read', () => {
+  const FORCED = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+  const MAIN = { mainSession: true, branch: 'main', approvals: { ask: true, boardPort: 2000 }, ownerPushQuestion: () => 'the owner says when' };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', trackTaskIds: () => [] };
+  const TOOLS = ['Bash', 'PowerShell', undefined];
+  const rule = (c: string, context: object) => {
+    const r = assess(c, { ...STD, ...context });
+    return r ? `${r.decision} ${r.rule}` : null;
+  };
+  const BISECT = [
+    (v: string) => `ravenseat bisect --cmd ${v}`,
+    (v: string) => `ravenseat bisect --good v1 --cmd ${v} --json`,
+    (v: string) => `node plugin/scripts/orchestrator/queue.mjs bisect --cmd ${v}`,
+    (v: string) => `ravenseat bisect --owner-said --cmd ${v}`,
+  ];
+  const STORED = [
+    (v: string) => `ravenseat add --file t.json --done ${v}`,
+    (v: string) => `ravenseat settings set gates.quick ${v}`,
+    (v: string) => `ravenseat settings set --owner-said 'yes do it' gates.full ${v} --by owner`,
+  ];
+  const PLAIN = [`'${FORCED}'`, `"${FORCED}"`, `'npm test && ${FORCED}'`, `'bash -c "${FORCED}"'`];
+  const APOSTROPHE = [
+    `'echo it'\\''s; ${FORCED}'`,
+    `"echo it's & ${FORCED}"`, // cmd.exe, the shell on Windows, reads ' as an ordinary character
+    `'echo it'\\''s; ${FORCED}; echo '\\'''`,
+    `'echo it\\'\\''s; ${FORCED}'`,
+  ];
+  const CARET = `'${FORCED.replace('git', 'g^it')}'`; // cmd.exe drops the caret
+
+  const denied = (places: ((v: string) => string)[], values: string[]) => {
+    for (const place of places)
+      for (const v of values) for (const tool of TOOLS) expect(rule(place(v), { ...MAIN, tool }), `${tool}: ${place(v)}`).toBe('deny force-push');
+  };
+  it('criterion 1: a forced push in bisect --cmd is denied in the main session, without an apostrophe', () => denied(BISECT, [...PLAIN, CARET]));
+  it('criterion 1: the same with an apostrophe in the text', () => denied(BISECT, APOSTROPHE));
+  it('criterion 2: the same in add --done and settings set gates.*', () => denied(STORED, [...PLAIN, CARET, ...APOSTROPHE]));
+
+  it('criterion 3: an ordinary command in the same places passes', () => {
+    for (const place of [...BISECT, ...STORED.slice(0, 2)])
+      for (const v of [`'npm test'`, '"npm run lint && npm test"', `'node -e "process.exit(0)"'`, `'echo it'\\''s fine'`, `'["npm test"]'`])
+        for (const tool of TOOLS) expect(rule(place(v), { ...MAIN, tool }), `${tool}: ${place(v)}`).toBeNull();
+  });
+  it('criterion 3: text that is no command gives no new stop, in these calls and in others', () => {
+    const note = `'It'\\''s agreed. The ${FORCED} waits. The rest is as before.'`;
+    for (const c of [
+      `ravenseat add --title 'Stop ${FORCED}' --mission 'a; ${FORCED}' --done 'npm test'`,
+      `ravenseat add --title ${note} --done 'npm test'`,
+      `ravenseat add --title ${note}`,
+      `ravenseat bisect --good 'a; ${FORCED}' --cmd 'npm test'`,
+      `ravenseat bisect --cmd 'npm test' --reading ${note}`,
+      `ravenseat settings set gates.failFast on --via ${note}`,
+      `ravenseat settings set project.name 'a; ${FORCED}'`,
+      `ravenseat settings gates.quick 'a; ${FORCED}'`,
+      `ravenseat review-item T-1 M1 --done 'a; ${FORCED}'`,
+      `ravenseat wiring T-1 1 --done 'a; ${FORCED}'`,
+      `ravenseat resume T-1 --answer 'a; ${FORCED}'`,
+      'ravenseat bisect --cmd',
+      'ravenseat settings set gates.quick',
+    ])
+      expect(rule(c, { ...MAIN, tool: 'Bash' }), c).toBeNull();
+  });
+  it('the queue call itself keeps its rules: a queue agent is denied as before', () => {
+    for (const c of [`ravenseat bisect --cmd 'npm test'`, `ravenseat settings set gates.quick 'npm test'`, `ravenseat add --file t.json --approved --done 'npm test'`])
+      expect(rule(c, { ...TRACK, tool: 'Bash' }), c).toBe('deny queue-command');
+    expect(rule(`ravenseat add --file t.json --done 'cd plugin && npm test'`, { ...TRACK, tool: 'Bash' })).toBeNull();
+  });
 });
