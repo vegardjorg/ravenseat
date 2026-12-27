@@ -581,6 +581,15 @@ describe('ravenseat route', () => {
     expect((await ravenseat(['route', 'reset'])).code).toBe(0);
     expect(saved()).toEqual({ mode: 'full' });
   });
+
+  // ROUTE-ADV-SAVE-1: also the way Settings on the board saves (adv-review-agents). The review reads the client set by hand first.
+  // e2e-ok: the file the command writes is the subject
+  it('settings set adversarialReview.agents takes clientRoutes.adversarial away, also when the list itself is the same', async () => {
+    fs.writeFileSync(configFile(), JSON.stringify({ mode: 'full', clientRoutes: { adversarial: 'codex', review: 'codex' }, adversarialReview: { agents: ['claude'] } }, null, 2));
+    const set = await ravenseat(['settings', 'set', 'adversarialReview.agents', 'claude']);
+    expect(set.code, set.err).toBe(0);
+    expect(JSON.parse(fs.readFileSync(configFile(), 'utf8'))).toEqual({ mode: 'full', clientRoutes: { review: 'codex' }, adversarialReview: { agents: ['claude'] } });
+  });
 });
 
 // ST-1: the fit check. Read only: it lists the rows whose value differs from the advice for this machine and project,
