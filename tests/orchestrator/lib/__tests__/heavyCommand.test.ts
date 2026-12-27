@@ -75,6 +75,13 @@ describe('heavyMatch', () => {
     expect(H.heavyMatch('node plugin/scripts/orchestrator/queue.mjs heavy -- npx vitest run')).toBe(null);
   });
 
+  it('GUARD-CMD-TEXT-1: the text a queue call is given is no run of the line; a run beside it is', () => {
+    for (const c of [`ravenseat bisect --cmd 'npm test'`, `ravenseat add --file t.json --done 'npm test'`, `ravenseat settings set gates.quick 'npm test'`]) {
+      expect(H.heavyMatch(c), c).toBe(null);
+      expect(H.heavyMatch(`${c}; npm test`), c).toMatchObject({ label: 'npm test' });
+    }
+  });
+
   it('names what it found', () => {
     expect(H.heavyMatch('npx vitest run')).toMatchObject({ label: 'vitest' });
     expect(H.heavyMatch('npm run redteam')).toMatchObject({ label: 'npm run redteam' });

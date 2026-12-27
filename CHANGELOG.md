@@ -34,6 +34,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An orchestrator other than Claude Code can start its own client as builder, reviewer and triage helper, with no Claude Code program on the machine, once that client's adapter says how it is started (without that, receive and triage say so and start no other client); a task without a client belongs to the orchestrator's own client, and work a builder leaves uncommitted in the task's files is committed for it.
 - Codex can build and review: a builder runs with full access in its own worktree and commits its work, and a reviewer reads and answers. A run without a final message, a sign-in or quota left is never taken as done.
 
+### Hardened
+- The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
+
 ## 0.35.1 (2026-12-26)
 
 ### Fixed

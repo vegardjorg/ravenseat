@@ -14,6 +14,7 @@
 //     `$( … )` and backticks inside a double-quoted word, and a git shell alias (`-c alias.x=!…`); an unquoted
 //     `$( … )` is read on its own and leaves a variable word in the outer command (liftSubstitutions), so a
 //     substitution as the command word or the git subcommand counts as unread;
+//   - the text the queue's own CLI runs: heavy -- (innerCommand), bisect --cmd, add --done, settings set gates.* (givenCommand);
 //   - quotes inside a word and a backslash in a command word are read as the shell does (`g"i"t`, `g\it`, `git pu"s"h`);
 //   - a brace list outside quotes (`{git,push}`, `git {push,-f}`) is expanded by the shell, so the line counts as unread;
 //   - a command the reading cannot see into is marked `opaque` with a reason: an encoded PowerShell command, a
@@ -438,7 +439,7 @@ const ENCODED_FLAG = /^(--?|\/)(e|ec|en|enc|enco|encod|encode|encoded|encodedc|e
 
 /**
  * What a simple command runs inside itself: { text } (a command line to read too), { opaque } (a reason the reading
- * cannot see into it) or null (an ordinary command).
+ * cannot see into it) or null (an ordinary command). words: the words of a runner's text before they were joined.
  * @param {string[]} t tokens, @param {number} i0 the command word's index, @param {boolean} afterPipe
  */
 function innerCommand(t, i0, afterPipe) {
@@ -548,7 +549,7 @@ function innerCommand(t, i0, afterPipe) {
     let j = i0 + 1;
     while (j < t.length && (t[j].startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(t[j]))) j++;
     if (word === 'chroot') j++; // the new root
-    return j < t.length ? { text: t.slice(j).join(' ') } : null;
+    return j < t.length ? { text: t.slice(j).join(' '), words: t.slice(j) } : null;
   }
   // The queue's own runner (cli/heavy.mjs, roadmap 0s V10): `ravenseat heavy -- <command>` runs <command> through the
   // shell once a machine queue slot is free, so the words after `--` are read as a command line of their own.
@@ -556,7 +557,7 @@ function innerCommand(t, i0, afterPipe) {
   if (queue?.name === 'heavy') {
     const at = queue.args.indexOf('--');
     const rest = at >= 0 ? queue.args.slice(at + 1) : [];
-    return rest.length ? { text: rest.join(' ') } : null;
+    return rest.length ? { text: rest.join(' '), words: rest } : null;
   }
   if (OPAQUE_RUNNERS.has(word)) return { opaque: `${raw} runs a command built at run time` };
   // pg3: .NET's process start is Start-Process by another name (`[Diagnostics.Process]::Start('git', '…')`,
@@ -573,6 +574,37 @@ function innerCommand(t, i0, afterPipe) {
     if (runs) return { opaque: runs };
   }
   return null;
+}
+
+/**
+ * GUARD-CMD-TEXT-1: the text a queue call runs as a command beside its own work, or null: bisect --cmd (at once, through a
+ * shell), and add --done and settings set gates.<key>, which store it for a later gate run. The value is found as the CLI
+ * finds it (cli/context.mjs val, cli/settings.mjs setSetting), so a title, an answer or --owner-said is never read. A
+ * gates value of one plain word (on, 900) is no command. Not in innerCommand: its text takes the place of the call, and
+ * these calls keep rules of their own (a queue agent's allow-list, the owner's flags).
+ * @param {string[]} t @param {number} i0
+ */
+function givenCommand(t, i0) {
+  // The CLI takes --owner-said and --reading out before it finds the command name, so they may also stand before it.
+  const q = queueCall(require('./approval/ownerSaid.js').ownerSaidSplit(t.slice(i0)).args, 0);
+  if (!['bisect', 'add', 'settings'].includes(q?.name)) return null;
+  const { args } = q;
+  if (q.name === 'settings') return args[0] === 'set' && /^gates\./.test(args[1] ?? '') && !/^\w+$/.test(args[2] ?? '') ? (args[2] ?? null) : null;
+  const at = args.indexOf(q.name === 'bisect' ? '--cmd' : '--done');
+  return at >= 0 ? (args[at + 1] ?? null) : null;
+}
+
+/**
+ * givenCommand for a queue call behind a runner (`timeout 900 ravenseat …`, `ravenseat heavy -- ravenseat …`), found in the
+ * words themselves: the joined text has lost the quotes round it. The rest of that call is read from the joined text as before,
+ * since a yes to an owner call must not count behind a runner (approvalAsk.test.ts "behind heavy --").
+ * @param {string[]|undefined} words
+ */
+function givenBehind(words) {
+  if (!(words?.length > 1)) return null; // one word is a whole line of its own, read with its quotes
+  const t = [...words]; // firstWordIndex may change the list
+  const i0 = firstWordIndex(t);
+  return i0 < t.length ? (givenCommand(t, i0) ?? givenBehind(innerCommand(t, i0, false)?.words)) : null;
 }
 
 /** The long options that make git run a program of the caller's choice (fetch, pull, ls-remote, push, archive …). */
@@ -844,6 +876,7 @@ const LIST_MEMO_MAX = 32;
  * and has no `$`, backtick, `<`, `>` or line break anywhere, quoted or not? Only then is the PowerShell reading left out.
  * An allow rule on purpose: the POSIX reading is not exact elsewhere (a quoted `>`, `"$@"`), and another program may run
  * its text later (trap, alias, su, flock). A call that runs a command of its own (`ravenseat heavy -- …`) is two commands.
+ * The text of bisect --cmd, add --done or a gates setting (givenCommand) still gets every reading of its own.
  * Outside quotes only plain words and `\'` or `\"`: no separator, bracket, brace, `%` (`--%`), `#` or other backslash.
  */
 const ONE_BASH_CALL = new RegExp(
@@ -1287,16 +1320,23 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
   // keepPs: a substitution's text is PowerShell too; the text of eval, a shell or a runner is read strictly.
   // gh1 fix round 2 (item 2): a command read inside another one (`bash -c "…"`, `$( … )`, eval) is marked nested, so
   // it never stands in for a top-level line (lib/pushGuard.js lostCalls); the heavy runner's command is top level.
-  const nested = (text, keepPs = false, fresh = false, top = false) => {
+  // GUARD-CMD-TEXT-1: given marks a command read from the text a queue call is given (givenCommand).
+  const nested = (text, keepPs = false, fresh = false, top = false, given = false) => {
     if (depth >= MAX_DEPTH) {
       out.unsure.push(`nested more than ${MAX_DEPTH} levels`);
       return;
     }
     const r = commandList(text, depth + 1, { powershell: ps && keepPs, root, fresh });
     if (!top) for (const c of r.all) c.nested = true;
+    if (given) for (const c of r.all) c.given = true;
     out.commands.push(...r.commands);
     out.all.push(...r.all);
     out.unsure.push(...r.unsure);
+  };
+  // GUARD-CMD-TEXT-1: on Windows cmd.exe runs the given text, where ' is an ordinary character and ^ escapes the next one, so
+  // it is also read without them.
+  const readGiven = (given) => {
+    if (given) for (const text of new Set([given, given.replace(/['^]/g, '')])) nested(text, false, false, false, true);
   };
   const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
   for (const inner of lifted.inners) if (inner.trim()) nested(inner, true);
@@ -1350,6 +1390,7 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
     let inner = innerCommand(t, i0, seg.afterPipe);
     if (inner && inner.text != null) {
       nested(inner.text, false, false, queueCall(t, i0)?.name === 'heavy');
+      readGiven(givenBehind(inner.words));
       // pg3 fix round 2: a script or stdin path before the here-string or -c text (`bash a.sh <<< '…'`) stays
       // unread too, under the same written-on-the-line rule as below.
       const a = inner.also;
@@ -1391,6 +1432,7 @@ function readCommands(command, depth, escapes, ps = false, rc = {}) {
     };
     out.commands.push(entry);
     out.all.push(entry);
+    readGiven(givenCommand(t, i0)); // after the call, so a `cd` in the text never moves the call itself
   }
   return out;
 }

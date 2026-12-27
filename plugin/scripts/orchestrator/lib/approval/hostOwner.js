@@ -255,9 +255,9 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool }
   return named || AA.overrideFinding(command, { ...rules, tool })?.rule === 'plugin-power' || yesToAll(chat.ownerLine(), command);
 }
 
-/** The queue call of a line that is one command, or null. */
+/** The queue call of a line that is one command, or null. The text the call is given (shellCommands givenCommand) is no second one. */
 function onlyCall(command) {
-  const { commands } = require('../shellCommands.js').commandList(command);
+  const commands = require('../shellCommands.js').commandList(command).commands.filter((c) => !c.given);
   return commands.length === 1 ? callAt(commands[0].t, commands[0].i0) : null;
 }
 

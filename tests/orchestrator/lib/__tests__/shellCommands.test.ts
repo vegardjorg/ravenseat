@@ -501,6 +501,23 @@ describe('GUARD-APOSTROPHE-1: commandList opts.bash', () => {
   });
 });
 
+describe('GUARD-CMD-TEXT-1: commandList lists the text a queue call runs beside the call', () => {
+  const list = (c: string) => SC.commandList(c).commands.map((x: { t: string[]; nested?: boolean; given?: boolean }) => [x.t.join(' '), Boolean(x.nested), Boolean(x.given)]);
+  it('the call stays first and top level; its command is nested and marked given', () => {
+    expect(list(`ravenseat bisect --cmd 'npm test'`)).toEqual([['ravenseat bisect --cmd npm test', false, false], ['npm test', true, true]]);
+    expect(list(`ravenseat add --done 'npm test' --title 'a; ls'`)).toEqual([['ravenseat add --done npm test --title a; ls', false, false], ['npm test', true, true]]);
+    expect(list(`ravenseat settings set gates.full 'npm test'`)).toEqual([['ravenseat settings set gates.full npm test', false, false], ['npm test', true, true]]);
+  });
+  it('behind timeout or heavy the whole text is given too; the words of another call are read as before', () => {
+    for (const w of ['timeout 900', 'ravenseat heavy --', 'ravenseat heavy -- timeout 900', 'timeout 900 ravenseat heavy --'])
+      expect(list(`${w} ravenseat bisect --cmd 'npm test'`), w).toContainEqual(['npm test', true, true]);
+    expect(list(`timeout 900 ravenseat resume T-1 --answer 'npm test'`)).toEqual([['ravenseat resume T-1 --answer npm test', true, false]]);
+  });
+  it('an on/off or number value of a gates setting is no command', () => {
+    for (const c of ['ravenseat settings set gates.failFast on', 'ravenseat settings set gates.timeoutSec 900']) expect(list(c), c).toHaveLength(1);
+  });
+});
+
 // H6 (review 17.12 21:38, B8-5): node options whose value is a separate word, and a -c that is such a value, must not
 // hide a queue call: node runs the script after them.
 describe('H6: queueCall reads node value options as node does', () => {
