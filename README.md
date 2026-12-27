@@ -7,20 +7,22 @@
 
 <h1 align="center">Ravenseat</h1>
 <p align="center"><a href="https://github.com/vegardjorg/ravenseat/actions/workflows/ci.yml"><img src="https://github.com/vegardjorg/ravenseat/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI: tests on Linux and Windows"></a></p>
-<p align="center"><strong>Good old software engineering for Claude Code.</strong></p>
+<p align="center"><strong>Good old software engineering for Claude Code, Codex and Antigravity.</strong></p>
 
-- Does Claude forget what you agreed on after context compaction?
-- Does it sometimes overlook rules in `CLAUDE.md`, skills or memory?
+- Does your agent forget what you agreed on after context compaction?
+- Does it sometimes overlook rules in `CLAUDE.md`, `AGENTS.md`, skills or memory?
 - Does your project drift away from the plan, one small change at a time?
 - Does your usage allowance disappear during long coding sessions?
 
-**Ravenseat is a local-first Claude Code plugin that keeps track of your project, coordinates parallel agents and verifies their work.** Your plans, tasks and decisions live in project files, so a new conversation can pick up where the last one ended.
+**Ravenseat is a local-first work queue that keeps track of your project, coordinates parallel agents and verifies their work.** Your plans, tasks and decisions live in project files, so a new conversation can pick up where the last one ended.
 
-**The conversation is the interface. The board is optional.** Tell Claude what to build, what to leave alone and when to ask you. Start with one bug fix or manage a whole project from the same chat.
+**Claude Code, Codex and Antigravity can each run the whole queue alone, from the first task to the merge.** If you have more than one, they can share the work: one builds, and a different model reviews. Start with [Claude Code](#quick-start), [only Codex](#start-with-only-codex) or [only Antigravity](#start-with-only-antigravity).
+
+**The conversation is the interface. The board is optional.** Tell your agent what to build, what to leave alone and when to ask you. Start with one bug fix or manage a whole project from the same chat.
 
 Under the hood, agents work in separate Git worktrees. Ravenseat runs your checks on each delivery, sends failures back for repair and merges passing changes locally once the required approvals are in place.
 
-[Quick start](#quick-start) · [Try the demo](#try-the-demo) · [Plain English examples](#manage-the-project-in-plain-english) · [Plugins](#build-your-own-plugins) · [Verification](#what-a-green-check-means) · [Token usage](#where-the-tokens-go) · [Architecture](ARCHITECTURE.md)
+[Quick start](#quick-start) · [Try the demo](#try-the-demo) · [Plain English examples](#manage-the-project-in-plain-english) · [Plugins](#build-your-own-plugins) · [Several machines](#agent-multiplexer-one-queue-several-machines) · [Verification](#what-a-green-check-means) · [Token usage](#where-the-tokens-go) · [Architecture](ARCHITECTURE.md)
 
 Free and open source (MIT) · No Ravenseat telemetry · [15+ bundled plugins](plugin/docs/queue/plugins.md#the-catalog) · [Build your own](#hook-in-your-own-code)
 
@@ -80,11 +82,13 @@ The [project catalog](plugin/docs/catalog.md#the-excerpt-in-the-mission-and-the-
 
 Ravenseat is useful as soon as a project spans several conversations, even with one agent. Start with the checks you already have, improve them over time and run independent tasks in parallel when you're ready.
 
-For a quick script, an isolated idea or one small edit, a regular Claude Code conversation may be all you need.
+For a quick script, an isolated idea or one small edit, a regular conversation with your coding agent may be all you need.
 
 ## Quick start
 
-Use Claude Code in a Git repository with at least one commit. You'll need Node.js 20+ and Git 2.38+ for the full merge safeguards. Tested on Windows and Linux. macOS is untested.
+You need a Git repository with at least one commit, Node.js 20+ and Git 2.38+ for the full merge safeguards. Tested on Windows and Linux. macOS is untested.
+
+Steps 1 and 2 are for Claude Code. No Claude Code? Start with [only Codex](#start-with-only-codex) or [only Antigravity](#start-with-only-antigravity). Both are new and have been tried in small projects on Windows.
 
 ### 1. Install in your project
 
@@ -134,6 +138,43 @@ Pick a bug you can reproduce. Here's how you might describe one in the trial pro
 ### 4. Start the queue
 
 Say **“Start the queue.”** Claude shows you the proposed work and asks for confirmation. By default, changes merge locally and pushing requires your request.
+
+### Start with only Codex
+
+Run these in your own terminal, not inside Codex. Install once per machine:
+
+```sh
+git clone https://github.com/vegardjorg/ravenseat.git
+node ravenseat/scripts/install.mjs --user
+```
+
+Then open a new terminal in your project. Commit the files that setup adds before you run `init`.
+
+```sh
+ravenseat setup --client codex --apply
+ravenseat init
+ravenseat open-codex
+```
+
+In Codex, approve the Ravenseat hooks with `/hooks`, say **“Take over the queue”** and go on with [step 3](#3-queue-one-small-change). Until you approve them, no hook guards the session. [Codex guide](plugin/docs/clients.md#start-with-only-codex)
+
+### Start with only Antigravity
+
+Install with the same two commands as for Codex. Then open a new terminal in your project and run the commands below. Commit what `init` changed before you start `agy`; git ignores the files that `setup` adds.
+
+```sh
+ravenseat setup --client antigravity --apply
+ravenseat init
+agy
+```
+
+Say **“Take over the queue”** and go on with [step 3](#3-queue-one-small-change). Tried with the `agy` program, not yet in the Antigravity window. [Antigravity guide](plugin/docs/clients.md#start-with-only-antigravity)
+
+### Choose who builds and who reviews
+
+All of this is optional. With one client, it builds and reviews by itself. If you have more than one, another can build or review, so a different model checks the work. For example, `ravenseat route review codex` sends reviews to Codex, and `ravenseat xreview now --agents antigravity` asks Antigravity to look for faults in the new commits on your base branch.
+
+The code then goes to the company behind that client, and a builder has full access to your machine. Not every mix has been tried yet. [What each client can do](plugin/docs/clients.md) · [Choose a reviewer](plugin/docs/queue/configuration.md#reviews-and-triage-on-another-client)
 
 ## Manage the project in plain English
 
@@ -312,9 +353,21 @@ If a check fails, the agent can submit a repair on the same branch. The default 
 
 </details>
 
+## Agent multiplexer: one queue, several machines
+
+Run coding agents on your other Mac and Linux machines over SSH, all from one queue. The bundled `machines` plugin sends a task to a machine you own, follows it there and brings the commits home. The queue, the board and the merge stay on this computer, and the task goes on when this computer sleeps. The plugin is new: so far it has been tried against a Linux container, not a real second machine.
+
+```sh
+ravenseat plugins enable machines
+ravenseat machines add mac-mini ola@192.168.1.20
+ravenseat start BILL-3 --machine mac-mini
+```
+
+`add` first shows the machine's fingerprint for you to approve, then runs a small test task. Your code is copied to that machine, and the agent has full access to its account there, so a separate user account is recommended. [Set up a machine](plugin/docs/machines.md)
+
 ## What runs where
 
-Ravenseat runs Node.js scripts, Git and your configured checks locally. The optional board listens on `127.0.0.1`. Ravenseat collects no telemetry. Claude Code still uses its configured model service.
+Ravenseat runs Node.js scripts, Git and your configured checks locally. The optional board listens on `127.0.0.1`. Ravenseat collects no telemetry. Each coding client still uses its own model service.
 
 GitHub features use your own `gh` login. Optional cloud tasks send task text to the Anthropic trigger you configure. Plugins can send data to the external services they connect to.
 
@@ -327,6 +380,7 @@ Public since October 2026. Developed on Windows and tested on Windows and Linux.
 ## Documentation
 
 - [Installation and daily use](plugin/docs/guide.md) · [Commands](plugin/docs/commands.md) · [Board tour](plugin/docs/board.md)
+- [Codex and Antigravity](plugin/docs/clients.md) · [Tasks on another machine](plugin/docs/machines.md)
 - [Plans](plugin/docs/plan-register.md) · [Project catalog](plugin/docs/catalog.md) · [Checks and CI](plugin/docs/queue/checks-and-gates.md)
 - [Orchestration](plugin/docs/orchestration.md) · [Custom launchers and automation](plugin/docs/headless.md) · [Architecture](ARCHITECTURE.md)
 - [Why I built Ravenseat](plugin/docs/why-i-built-it.md) · [Release history](CHANGELOG.md)
