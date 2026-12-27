@@ -634,7 +634,7 @@ describe('what ravenseat wait reads', () => {
   const queueOf = (p: { payload: any; files: any }, state = 'running') => ({
     tasks: [{ id: 'T1', status: 'running', attempts: [{ id: 'a1', state, launched: { at: '2026-12-24T10:00:00.000Z', pid: 99, heartbeat_file: p.files.beat, report_file: p.payload.report_file } }] }],
   });
-  const read = (q: object, alive: boolean, now = Date.parse('2026-12-24T10:10:00.000Z')) => CR.builderRuns(q, { now, isAlive: () => alive });
+  const read = (q: object, alive: boolean, now = Date.parse('2026-12-24T10:10:00.000Z')) => CR.builderRuns(q, { now, isAlive: () => alive, sleeps: () => [] });
 
   it('a done run, a run that is not done, a live one and one whose runner died', async () => {
     const p = setup();
@@ -664,6 +664,18 @@ describe('what ravenseat wait reads', () => {
     expect(item.line).toMatch(/^BUILDER NOT DONE T1: the client program crashed \(exit code 1, .*\)\. Next: /);
     expect(item.line).toContain(p.files.finish);
     expect(item.line).not.toContain('T9');
+  });
+
+  it('a crash after a delivery goes to receive, as the pulse says; a code task without a commit does not', async () => {
+    const p = setup({ class: 'U' });
+    await run({ events: [INIT], report: `${RESULT}\n`, code: 1 }, { payload: p.payload, commits: 0 });
+    const next = (cls: string) => {
+      const q = queueOf(p) as any;
+      q.tasks[0].class = cls;
+      return CR.builderItems(read(q, false), { cli: 'ravenseat' })[0].line as string;
+    };
+    expect(next('U')).toMatch(/^BUILDER NOT DONE T1: the client program crashed .* Next: ravenseat receive T1$/);
+    expect(next('D')).toMatch(/ Next: ravenseat attempt close T1 /);
   });
 
   it.each<[string, object | string]>([

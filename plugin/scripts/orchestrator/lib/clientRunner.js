@@ -774,19 +774,20 @@ function readFinish(file, taskId, attemptId) {
   if (!fits) return { done: false, outcome: 'unreadable', code: null, commits: null, at: stampOf(file) };
   return {
     done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at),
-    reported: DELIVERED.includes(r.report_status), says: str(r.error_tail) !== null, // only that there is a text, never the text
+    wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
   };
 }
 
-/** The RESULT statuses the pulse reads as a delivery (its RECEIVE line). */
-const DELIVERED = ['DONE', 'PARTIAL'];
-
-/** Did a run without a finish file leave a report that is a delivery, written since its launch? */
-function leftReport(l) {
+/**
+ * Did this run leave a report the pulse has a RECEIVE line for? The pulse's own rule (logic/resume.js deliverySignal: the
+ * FIRST line is RESULT status=DONE or PARTIAL), so a run never gets neither line. `wrote`: the finish file says the report
+ * is this run's; otherwise it must be written since the launch.
+ */
+function leftReport(l, wrote = false) {
   try {
     const at = Date.parse(l.at ?? '');
-    if (Number.isFinite(at) && fs.statSync(l.report_file).mtimeMs < at) return false;
-    return DELIVERED.includes(reportStatus(l.report_file, null));
+    if (!wrote && Number.isFinite(at) && fs.statSync(l.report_file).mtimeMs < at) return false;
+    return require('./logic/resume.js').deliverySignal(fs.readFileSync(l.report_file, 'utf8')) !== null;
   } catch {
     return false; // error-ignored: no report that can be read is no delivery
   }
@@ -796,12 +797,16 @@ function leftReport(l) {
  * The open attempts this runner has, from the queue (read only). An attempt is one of ours when its heartbeat file is the
  * runner's own name next to its report; a user's own launcher is left alone. The one rule for "has this builder ended", for
  * `wait` and for the pulse (goneReason). A fresh beat wins over a pid that is not seen: a sandbox can hide the process list.
+ * A machine that slept beat nothing, so the proven sleep is taken off the beat's age before a run is called dead.
  * @param {{ tasks?: object[] }} queue
+ * @param {{ now?: number, isAlive?: Function, sleeps?: () => object[] }} [o] sleeps: the proven stretches (sleepGap.js)
  * @returns {{ id: string, attempt: string, state: 'live'|'finished'|'dead', done: boolean, outcome: string|null,
- *   fresh?: boolean, reported?: boolean }[]} fresh: a live run with a fresh beat; reported: an ended one left a report that is a delivery
+ *   fresh?: boolean, reported?: boolean, readsOnly?: boolean }[]} fresh: a live run with a fresh beat; reported: an ended one
+ *   left a report that is a delivery (leftReport); readsOnly: the task hands in a report only
  */
-function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive } = {}) {
+function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive, sleeps = require('./sleepGap.js').provenSleeps } = {}) {
   const out = [];
+  const readsOnly = (t) => require('./taskFields.js').deliveryOf(t) === 'report';
   for (const t of queue?.tasks ?? [])
     for (const x of t?.attempts ?? []) {
       const l = x?.state === 'running' ? x.launched : null;
@@ -816,11 +821,16 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
         // done says to close the attempt. The beat ends with the run, so a live pid with an old beat is another program's
         // (Windows and macOS cannot tell, pidIdentity.js), and the finish file counts.
         if (fresh && alive()) out.push({ ...run, state: 'live', fresh, done: false, outcome: null });
-        else out.push({ ...run, state: 'finished', ...readFinish(files.finish, t.id, x.id) });
+        else {
+          const end = readFinish(files.finish, t.id, x.id);
+          out.push({ ...run, state: 'finished', ...end, reported: leftReport(l, end.wrote), readsOnly: readsOnly(t) });
+        }
         continue;
       }
+      const slept = () => at < now && now - at - require('./sleepGap.js').overlapMs(sleeps(), at, now) <= BEAT_STALE_MS;
       if (fresh || alive()) out.push({ ...run, state: 'live', fresh, done: false, outcome: null });
-      else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at), reported: leftReport(l) });
+      else if (slept()) out.push({ ...run, state: 'live', fresh: true, done: false, outcome: null });
+      else out.push({ ...run, state: 'dead', done: false, outcome: 'runner-gone', code: null, commits: null, at: str(l.at), reported: leftReport(l), readsOnly: readsOnly(t) });
     }
   return out;
 }
@@ -836,12 +846,14 @@ function endText(r) {
 }
 
 /**
- * Why this run (of builderRuns) is gone, or null: it lives, it is done, or it left something receive takes (a PARTIAL
- * report, or a report that is a delivery on a branch that may have new commits: the pulse has its RECEIVE line).
+ * Is what this ended run left for receive? Only a report the pulse has its RECEIVE line for, and then not a code task's
+ * failed run without a commit: receive has nothing to take there. A report-only task's delivery is the report itself.
  */
+const forReceive = (r) => r.reported && (r.done || r.outcome === 'partial' || r.readsOnly || r.commits !== 0);
+
+/** Why this run (of builderRuns) is gone, or null: it lives, or what it left is for receive. */
 function goneReason(r) {
-  if (!r || r.state === 'live' || r.done || r.outcome === 'partial' || (r.reported && r.commits !== 0)) return null;
-  return endText(r);
+  return !r || r.state === 'live' || forReceive(r) ? null : endText(r);
 }
 
 /**
@@ -852,10 +864,11 @@ function builderItems(runs, { cli, scratch = null }) {
   return runs
     .filter((r) => r.state !== 'live')
     .map((r) => {
-      // A PARTIAL report goes through receive too: it reads what is left and prints the way on.
+      // A report that does not say DONE goes through receive too: it reads what is left and prints the way on. So does a
+      // failed run that left a delivery (the pulse says RECEIVE for it as well).
       // Any other end leaves the attempt running in the queue, and resume refuses a running one, so it is closed first.
       const at = scratch ? ` --scratchpad ${scratch}` : '';
-      const next = r.done || r.outcome === 'partial' ? `receive ${r.id}${at}` : `attempt close ${r.id} --outcome interrupted, then ${cli} resume ${r.id} --reason context${at}`;
+      const next = r.done || r.outcome === 'partial' || forReceive(r) ?`receive ${r.id}${at}` : `attempt close ${r.id} --outcome interrupted, then ${cli} resume ${r.id} --reason context${at}`;
       return {
         id: r.id,
         key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}`,

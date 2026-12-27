@@ -134,7 +134,7 @@ describe('goneAttempts: a builder of clientRunner', () => {
     if (report !== null) fs.writeFileSync(report_file, report);
     return { t: task({ at: new Date(NOW - 150_000).toISOString(), pid: 4242, mode: 'local', heartbeat_file: files.beat, report_file }), files };
   }
-  const judge = (t: unknown, o: Row = {}) => gone([t], { alive: dead, readBeat: TA.heartbeatMs, ...o });
+  const judge = (t: unknown, o: Row = {}) => gone([t], { alive: dead, readBeat: TA.heartbeatMs, sleeps: () => [], ...o });
   const DONE = 'RESULT status=DONE branch=queue/T commits=1\n';
 
   it('acceptance 2: a dead builder with an old beat is gone at once', () => {
@@ -166,12 +166,43 @@ describe('goneAttempts: a builder of clientRunner', () => {
   });
 
   it('a run that is done, partial, or left a delivery with commits is for receive; one without a commit is gone', () => {
-    expect(judge(builder({ beatSec: 5, finish: { outcome: 'done' } }).t)).toEqual([]);
-    expect(judge(builder({ beatSec: 5, finish: { outcome: 'partial', report_status: 'PARTIAL' } }).t)).toEqual([]);
-    expect(judge(builder({ beatSec: 5, finish: { outcome: 'crashed', report_status: 'DONE', commits: 2 } }).t)).toEqual([]);
+    expect(judge(builder({ beatSec: 5, finish: { outcome: 'done', report_status: 'DONE', commits: 1 }, report: DONE }).t)).toEqual([]);
+    expect(judge(builder({ beatSec: 5, finish: { outcome: 'partial', report_status: 'PARTIAL' }, report: DONE.replace('DONE', 'PARTIAL') }).t)).toEqual([]);
+    expect(judge(builder({ beatSec: 5, finish: { outcome: 'crashed', report_status: 'DONE', commits: 2 }, report: DONE }).t)).toEqual([]);
     expect(judge(builder({ beatSec: 120, report: DONE }).t)).toEqual([]);
     expect(judge(builder({ beatSec: 120, report: 'notes only\n' }).t)).toHaveLength(1);
     expect(judge(builder({ beatSec: 5, finish: { outcome: 'no-commit', report_status: 'DONE' }, report: DONE }).t)).toHaveLength(1);
+  });
+
+  // reviewer#1:H1: the pulse has a RECEIVE line only for a report whose first line is RESULT status=DONE or PARTIAL.
+  it.each<[string, Row | null, string]>([
+    ['a run whose report says BLOCKED', { outcome: 'partial', report_status: 'BLOCKED', commits: 1 }, DONE.replace('DONE', 'BLOCKED')],
+    ['a crash with commits and a heading above RESULT', { outcome: 'crashed', report_status: 'DONE', commits: 2 }, `# My report\n\n${DONE}`],
+    ['a clean end with a heading above RESULT', { outcome: 'done', report_status: 'DONE', commits: 2 }, `# My report\n\n${DONE}`],
+    ['a dead runner with a heading above RESULT', null, `# My report\n\n${DONE}`],
+  ])('%s gets no RECEIVE line, so it is gone at once', (_what, finish, report) => {
+    expect(judge(builder({ beatSec: 120, finish, report }).t)).toMatchObject([{ id: 'T', sign: 'builder-ended' }]);
+  });
+
+  // reviewer-challenger#1:M2: receive takes a report-only task's report without a commit; resume would end the attempt.
+  it.each<[string, Row, number]>([
+    ['class U', { class: 'U' }, 0],
+    ['delivery report', { class: 'D', delivery: 'report' }, 0],
+    ['class U that hands in code', { class: 'U', delivery: 'code' }, 1],
+    ['class D', { class: 'D' }, 1],
+  ])('a crash after RESULT DONE without a commit, %s: %o gives %i GONE', (_what, extra, count) => {
+    const finish = { outcome: 'crashed', report_status: 'DONE', commits: 0 };
+    expect(judge({ ...builder({ beatSec: 5, finish, report: DONE }).t, ...extra })).toHaveLength(count);
+    expect(judge({ ...builder({ beatSec: 5, finish }).t, ...extra })).toHaveLength(1); // no report: gone, whatever it hands in
+  });
+
+  // reviewer#1:M1: a machine that slept beat nothing, so a builder whose pid cannot be seen is not dead for it.
+  it('proven sleep is no missing beat; a beat that stays away after the wake is', () => {
+    const { t } = builder({ beatSec: 7200 });
+    const until = (awakeSec: number) => () => [{ start: new Date(NOW - 7190_000).toISOString(), end: new Date(NOW - awakeSec * 1000).toISOString() }];
+    expect(judge(t, { sleeps: until(20) })).toEqual([]);
+    expect(judge(t, { sleeps: until(100) })).toMatchObject([{ sign: 'builder-ended' }]);
+    expect(judge(t)).toMatchObject([{ sign: 'builder-ended' }]);
   });
 
   it('a launcher of the user\'s own keeps the quiet time, also with a heartbeat file', () => {
