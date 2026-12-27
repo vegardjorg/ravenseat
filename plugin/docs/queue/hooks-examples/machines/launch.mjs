@@ -459,11 +459,13 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
       await sleep(times.pause * i);
     }
   };
-  const filesLeft = () => ended.uncommitted !== false || Boolean(ended.problem);
+  const mustStay = () => ended.uncommitted !== false || Boolean(ended.problem);
+  /** What is left over there and why, on one line: also the note in the saved report, which is what receive reads. */
   const leftWords = () => {
-    const files = filesLeft();
-    const what = ended.uncommitted ? 'files that were not committed are' : files ? 'files that may not be committed are' : 'its work is';
-    return `${what} left on ${p.machine} (to throw ${files ? 'them' : 'it'} away: ravenseat machines sync ${p.task_id} --discard)`;
+    const files = ended.uncommitted !== false;
+    const what = ended.uncommitted ? 'files that were not committed are' : files ? 'files that may not be committed are' : ended.problem ? 'the run is' : 'its work is';
+    const problem = ended.problem ? `${plain(ended.problem).replace(/\s+/g, ' ')}; ` : '';
+    return `${problem}${what} left on ${p.machine} (to throw ${files ? 'them' : 'it'} away: ravenseat machines sync ${p.task_id} --discard)`;
   };
   const notHome = (why) => ({ home: 'not-home', outcome: 'not-home', why });
   const comeHome = async () => {
@@ -478,17 +480,17 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     if (!r.ok) return { home: r.outcome === 'refused-work' ? 'refused' : 'not-home', outcome: r.outcome, why: r.why };
     if (r.note) note(r.note);
     if (report.found && report.text) {
-      const saved = await saveReport(Buffer.from(filesLeft() ? withNote(String(report.text), leftWords()) : String(report.text)), p.report_file);
+      const saved = await saveReport(Buffer.from(mustStay() ? withNote(String(report.text), leftWords()) : String(report.text)), p.report_file);
       if (!saved.ok) return notHome(saved.why);
       if (report.cut || saved.note) note('the report was over 1 MB, so only the first part of it is saved');
     }
     const late = ended.reason === 'timeout' || (ended.reason === 'stopped' && wanted === 'timed-out');
-    return { home: 'home', outcome: late ? 'timed-out' : null, why: over ? `it wrote more than ${Math.round(eventsMax / 1024 / 1024)} MB of events, so it was stopped` : (ended.problem ?? null) };
+    return { home: 'home', outcome: late ? 'timed-out' : null, why: over ? `it wrote more than ${Math.round(eventsMax / 1024 / 1024)} MB of events, so it was stopped` : null }; // `leave` adds the problem
   };
   /** Marks a run that must stay over there, since something in it is not here, and says so in `why`. */
   const leave = (how) => {
     if (how.home === 'not-home') return how; // tried again
-    if (!filesLeft() && (how.home === 'home' || (how.home === 'closed' && ended.tip === sent))) return how;
+    if (!mustStay() && (how.home === 'home' || (how.home === 'closed' && ended.tip === sent))) return how;
     const text = leftWords();
     return { ...how, left: true, why: how.why ? `${how.why}; ${text}` : text };
   };

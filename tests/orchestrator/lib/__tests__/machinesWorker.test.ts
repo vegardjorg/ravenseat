@@ -64,7 +64,7 @@ async function until<T>(look: () => T, what: string): Promise<NonNullable<T>> {
 
 /**
  * The stand-in client. It does the steps it gets as arguments, in order: say=<text> writes an event, fill=<n> one with n letters
- * of two bytes, mission one with what came on stdin, wait=<name> waits for the file <name> beside the worktree, write=<file> leaves an uncommitted file, commit, child starts a process in its
+ * of two bytes, mission one with what came on stdin, wait=<name> waits for the file <name> beside the worktree, write=<file> leaves an uncommitted file, commit, git=<arguments>, child starts a process in its
  * group that ignores the soft signal, exit=<code>.
  */
 const CLIENT = `
@@ -80,6 +80,7 @@ const say = (o) => fs.writeSync(1, JSON.stringify(o) + '\\n');
     if (what === 'wait') while (!fs.existsSync('../' + value)) await new Promise((r) => setTimeout(r, 20));
     if (what === 'write') fs.writeFileSync(value, 'half done');
     if (what === 'commit') cp.execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'work'], { windowsHide: true });
+    if (what === 'git') cp.execFileSync('git', value.split(' '), { windowsHide: true });
     if (what === 'child') {
       const hold = "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync('../child.pid', String(process.pid)); setInterval(() => {}, 1000)";
       cp.spawn(process.execPath, ['-e', hold], { stdio: 'ignore', windowsHide: true });
@@ -303,6 +304,35 @@ describe('the end of a run', () => {
     expect(m.git(m.repo, 'for-each-ref')).toBe('');
     await m.one('start', 'T-1-a2', m.input('write=half.txt', 'exit=0'));
     expect(await m.ended('T-1-a2')).toMatchObject({ reason: 'done', uncommitted: true, tip: m.base });
+  }, TEST_MS);
+
+  it('commits on another branch or on no branch are named as a problem; those of another run, or from before, are not', async () => {
+    const m = machine();
+    await m.ready();
+    m.git(m.src, 'push', '-q', m.repo, `${m.base}:refs/heads/old`);
+    await m.one('start', 'T-2-a1', { ...m.input('commit', 'wait=go', 'exit=0'), branch: 'queue/T-2' });
+    m.procs('T-2-a1');
+    await until(() => m.git(m.repo, 'rev-parse', 'queue/T-2') !== m.base, 'the commit of the other run');
+
+    await m.one('start', 'T-1-a1', m.input('commit', 'exit=0'));
+    expect((await m.ended('T-1-a1')).problem).toBeUndefined();
+    expect(await m.one('clean', 'T-1-a1')).toMatchObject({ removed: true });
+
+    await m.one('start', 'T-1-a2', m.input('commit', 'git=checkout -q --detach', 'commit', 'exit=0'));
+    expect(await m.ended('T-1-a2')).toMatchObject({ reason: 'done', problem: "commits that are not on the task's branch: no branch (1)" });
+    m.release('T-2-a1');
+    expect((await m.ended('T-2-a1')).problem).toBeUndefined();
+    await m.one('start', 'T-3-a1', { ...m.input('commit', 'git=checkout -q -b side', 'commit', 'commit', 'exit=0'), branch: 'queue/T-3' });
+    expect(await m.ended('T-3-a1')).toMatchObject({ reason: 'done', problem: "commits that are not on the task's branch: side (2)" });
+  }, TEST_MS);
+
+  it('work left in git stash is named as a problem; a stash from before the start is not', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'write=half.txt', 'git=stash push -q -u', 'exit=0'));
+    expect(await m.ended('T-1-a1')).toMatchObject({ reason: 'done', uncommitted: false, problem: "commits that are not on the task's branch: git stash" });
+    await m.one('start', 'T-2-a1', { ...m.input('commit', 'exit=0'), branch: 'queue/T-2' });
+    expect((await m.ended('T-2-a1')).problem).toBeUndefined();
   }, TEST_MS);
 
   it('the machine restarted: no process and no end is ended, crashed, with the work saved', async () => {

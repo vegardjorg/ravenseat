@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// A stand-in for Claude Code in the test container. It calls no model and has no login.
+//
+//   claude --version, claude auth status    what worker.mjs `check` asks
+//   claude -p ...                           reads the mission on stdin and prints events in the form of stream-json
+//
+// The mission is the test task of `ravenseat machines add` (it runs that script), or one step on each line:
+//   say <text>        an event with a text
+//   wait <file>       waits for the file in the home folder
+//   write <file>      a file that is not committed
+//   commit <file>     a file, and a commit with it
+//   detach            leaves the branch: HEAD is on the commit itself
+//   branch <name>     makes a branch and goes to it
+//   unrelated         moves the task's branch to a new commit without a parent
+//   daemon <file>     starts a process in a session of its own that writes its pid and then the time to files in the home folder
+//   fill <file>       writes until the disk is full, and says the error
+//   report            the report, where RVS_REPORT_FILE says
+//   success           the last event of a run that went well
+//   exit <code>
+// Lines it does not know are skipped.
+'use strict';
+const cp = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('2.0.0 (stand-in)');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log('{"loggedIn": true, "authMethod": "stand-in"}');
+  process.exit(0);
+}
+
+const home = (file) => path.join(os.homedir(), file);
+const out = (event) => fs.writeSync(1, `${JSON.stringify(event)}\n`);
+const say = (text) => out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+const success = () => out({ type: 'result', subtype: 'success', is_error: false, result: 'It is made.', session_id: 'stand-in' });
+const git = (...a) => cp.execFileSync('git', a, { encoding: 'utf8' }).trim();
+const commit = (file) => {
+  fs.writeFileSync(file, 'made there\n');
+  git('add', '--', file);
+  git('commit', '-q', '-m', `work ${file}`);
+};
+
+const STEPS = {
+  say,
+  async wait(file) {
+    while (!fs.existsSync(home(file))) await new Promise((r) => setTimeout(r, 100));
+  },
+  write: (file) => fs.writeFileSync(file, 'half done\n'),
+  commit,
+  detach: () => git('checkout', '-q', '--detach'),
+  branch: (name) => git('checkout', '-q', '-b', name),
+  unrelated: () => git('update-ref', git('symbolic-ref', 'HEAD'), git('commit-tree', '-m', 'not built on what was sent', 'HEAD^{tree}')),
+  daemon(file) {
+    const work = `echo $$ > "$HOME/${file}.pid"; while :; do date +%s > "$HOME/${file}.beat"; sleep 1; done`;
+    cp.spawn('sh', ['-c', work], { detached: true, stdio: 'ignore' }).unref();
+  },
+  fill(file) {
+    const fd = fs.openSync(file, 'w');
+    try {
+      for (;;) fs.writeSync(fd, Buffer.alloc(64 * 1024, 'x'));
+    } catch (e) {
+      say(`the disk: ${e.code}`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  },
+  report: () => fs.writeFileSync(process.env.RVS_REPORT_FILE, `RESULT status=DONE branch=${git('rev-parse', '--abbrev-ref', 'HEAD')} commits=1 gates=TARGETED\n\nMade by the stand-in.\n`),
+  success,
+  exit: (code) => process.exit(Number(code)),
+};
+
+(async () => {
+  const mission = fs.readFileSync(0, 'utf8');
+  out({ type: 'system', subtype: 'init', session_id: 'stand-in', model: 'stand-in' });
+  if (mission.includes('sh test-task.sh')) {
+    cp.execFileSync('sh', ['test-task.sh'], { stdio: 'ignore' });
+    say('done');
+    return success();
+  }
+  for (const line of mission.split(/\r?\n/)) {
+    const [name, ...rest] = line.split(' ');
+    if (Object.hasOwn(STEPS, name)) await STEPS[name](rest.join(' '));
+  }
+})();
