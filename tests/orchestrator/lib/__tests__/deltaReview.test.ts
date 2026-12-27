@@ -29,10 +29,19 @@ const o = {
 };
 const yes = () => true;
 const R = ['reviewer', 'reviewer-tests'];
+/** A report of reviewer `type` for commit `sha` and review round `round`, as reviewReportsFor gives it. */
+const said = (type: string, sha: string | null, round: number, text = 'FINDINGS H=0 M=0 L=0') => ({
+  type, time: '2026-11-13T23:00:00.000Z', report: RES.reportFindings(text), bound: { sha, round },
+});
+/** deltaScope as receive asks it: each reviewer of the last package reported on it, unless the test gives `reports`. */
+const scopeOf = (x: { o: { review_reviewers?: string[] } } & Record<string, unknown>) => {
+  const { sha, round } = RI.gateOf(x.o);
+  return DR.deltaScope({ reports: (x.o.review_reviewers ?? []).map((type) => said(type, sha, round)), ...x });
+};
 
 describe('deltaScope', () => {
   it('a fix round after a review on the same base gives the delta from the reviewed commit to the tip', () => {
-    expect(DR.deltaScope({ o, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R })).toEqual({
+    expect(scopeOf({ o, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R })).toEqual({
       delta: { from: 'aaa111', to: 'ccc333', round: 1, findings: 'scratch/findings-A-r1.md' },
       why: null,
     });
@@ -56,7 +65,7 @@ describe('deltaScope', () => {
       [{ reviewers: [] }, /no reviewers run now/],
     ];
     for (const [change, why] of cases) {
-      const r = DR.deltaScope({ o, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R, ...change });
+      const r = scopeOf({ o, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R, ...change });
       expect(r.delta, JSON.stringify(change)).toBeNull();
       expect(r.why).toMatch(why);
     }
@@ -67,7 +76,147 @@ describe('deltaScope', () => {
       ...o,
       resumed: [...o.resumed, { round: 2, reason: 'fix', time: '2026-11-13T11:00:00.000Z' }],
     };
-    expect(DR.deltaScope({ o: two, tip: 'c', mergeBase: 'bbb222', isAncestor: yes, reviewers: R }).delta).toMatchObject({ round: 2, findings: null });
+    expect(scopeOf({ o: two, tip: 'c', mergeBase: 'bbb222', isAncestor: yes, reviewers: R }).delta).toMatchObject({ round: 2, findings: null });
+  });
+});
+
+// DELTA-UNSEEN-1: receive saves review_sha when it makes the package, so a fix round may start before anyone has read it.
+// The whole way through receive is in __tests__/reviewItemsFlow.test.ts and __tests__/queueFixContinue.test.ts.
+describe('deltaScope when a fix round started before the reviewers reported', () => {
+  // Round 1 reviewed aaa111, fix round 1, the package of bbb111 (round 2), fix round 2.
+  const task = {
+    ...o,
+    review_sha: 'bbb111',
+    review_at: '2026-11-13T11:00:00.000Z',
+    resumed: [...o.resumed, { round: 2, reason: 'fix', time: '2026-11-13T11:30:00.000Z', findings: 'scratch/findings-A-r2.md' }],
+    review_rounds: [{ sha: 'aaa111', round: 1 }, { sha: 'bbb111', round: 2 }],
+  };
+  const both = (sha: string, round: number, text?: string) => R.map((type) => said(type, sha, round, text));
+  const scope = (reports: unknown, over: Record<string, unknown> = {}) =>
+    scopeOf({ o: task, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R, forkOf: () => 'bbb222', reports, ...over });
+  const FROM_LAST = { from: 'bbb111', to: 'ccc333' };
+
+  it('starts at the last commit every reviewer reported on, so the unreviewed commits are in it too', () => {
+    const r2 = { round: 2, findings: 'scratch/findings-A-r2.md' };
+    const expected = { delta: { from: 'aaa111', to: 'ccc333', unanswered: 'bbb111', ...r2 }, why: null, sinceLast: FROM_LAST };
+    expect(scope(both('aaa111', 1))).toEqual(expected);
+    // One of two reported on the last package: the other has not read its commits.
+    expect(scope([...both('aaa111', 1), said('reviewer', 'bbb111', 2)])).toEqual(expected);
+    const text = DR.packageSection(expected.delta).join('\n');
+    expect(text).toContain('`git diff aaa111..ccc333`');
+    expect(text).toMatch(/Not every reviewer reported on the package of commit `bbb111`.*review them all/);
+  });
+
+  it('gives the small delta when they all reported, open findings or not', () => {
+    const small = { delta: { ...FROM_LAST, round: 2, findings: 'scratch/findings-A-r2.md' }, why: null };
+    expect(scope(both('bbb111', 2))).toEqual(small);
+    expect(scope(both('bbb111', 2, 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.ts:3 | no check'))).toEqual(small);
+    expect(DR.packageSection(small.delta).join('\n')).not.toMatch(/Not every reviewer/);
+  });
+
+  it('gives the whole package without an earlier review by them all, or when it cannot start there', () => {
+    const cases: [string, unknown, Record<string, unknown>, RegExp][] = [
+      ['nobody ever reported', [], {}, /not every reviewer reported on the last package, and there is no earlier review/],
+      ['one never reported', [said('reviewer', 'aaa111', 1)], {}, /no earlier review/],
+      ['a report with no binding', both('aaa111', 1).map((r) => ({ ...r, bound: null })), {}, /no earlier review/],
+      ['no noted review', both('aaa111', 1), { o: { ...task, review_rounds: undefined } }, /no earlier review/],
+      ['the commit is gone', both('aaa111', 1), { isAncestor: (a: string) => a !== 'aaa111' }, /not an ancestor of the tip/],
+      ['git gives no fork point', both('aaa111', 1), { forkOf: () => null }, /the base was merged into the branch/],
+    ];
+    for (const [name, reports, over, why] of cases) {
+      const r = scope(reports, over);
+      expect(r, name).toMatchObject({ delta: null, why: expect.stringMatching(why), sinceLast: FROM_LAST });
+    }
+  });
+
+  it('gives the whole package when the reports cannot be read, never a smaller one', () => {
+    const noCounts = { ...said('reviewer', 'bbb111', 2, 'FINDINGS H=0'), incomplete: true, problem: 'no M, L count' };
+    const noFindings = { ...said('reviewer', 'bbb111', 2), report: null, problem: 'no FINDINGS line' };
+    for (const reports of [null, undefined, 'broken', [...both('aaa111', 1), noCounts], [...both('aaa111', 1), noFindings]]) {
+      const r = DR.deltaScope({ o: task, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R, forkOf: () => 'bbb222', reports });
+      expect(r, JSON.stringify(reports)).toMatchObject({ delta: null, why: 'the reports of the last review could not be read' });
+    }
+  });
+
+  it('starts at the newest of two earlier reviews they all reported on', () => {
+    // Round 1 reviewed 999000, round 2 aaa111, round 3 is the package of bbb111 that nobody answered.
+    const three = {
+      ...task,
+      review_at: '2026-11-13T12:00:00.000Z',
+      resumed: [...task.resumed, { round: 3, reason: 'fix', time: '2026-11-13T12:30:00.000Z', findings: 'scratch/findings-A-r3.md' }],
+      review_rounds: [{ sha: '999000', round: 1 }, { sha: 'aaa111', round: 2 }, { sha: 'bbb111', round: 3 }],
+    };
+    const old = both('999000', 1);
+    expect(scope([...old, ...both('aaa111', 2)], { o: three }).delta).toMatchObject({ from: 'aaa111', round: 3, unanswered: 'bbb111' });
+    expect(scope([...old, said('reviewer', 'aaa111', 2)], { o: three }).delta).toMatchObject({ from: '999000', unanswered: 'bbb111' });
+  });
+
+  it('after a red gate, the earlier start keeps the gate brief apart from the findings of the review before it', () => {
+    const red = { round: 2, reason: 'fix', cause: 'gate-red', time: '2026-11-13T11:30:00.000Z', findings: 'scratch/gate-A-r2.md' };
+    const { delta, sinceLast } = scope(both('aaa111', 1), { o: { ...task, resumed: [...o.resumed, red] } });
+    expect(delta).toEqual({
+      from: 'aaa111', to: 'ccc333', round: 2, unanswered: 'bbb111', findings: 'scratch/findings-A-r1.md', gate: 'scratch/gate-A-r2.md',
+    });
+    expect(sinceLast).toEqual(FROM_LAST);
+    const text = DR.packageSection(delta, { previousFindings: true, previousGate: true }).join('\n');
+    expect(text).toMatch(/Not every reviewer reported on the package of commit `bbb111`[\s\S]*`previous-findings\.md`[\s\S]*`previous-gate\.md`/);
+  });
+
+  // Fix round 1 (M1): a receive that stops on a red gate deletes the package folder with the file reports of other clients.
+  it('a review answered in files counts when the files are gone, as the last one and as the earlier one', () => {
+    const files = (reports: object[]) => reports.map((r) => ({ ...r, file: 'review-x-codex.md' }));
+    const noted = (reports: unknown) => {
+      const x = { ...task };
+      const changed = RI.noteAnswered(x, reports);
+      return { o: x, changed };
+    };
+    const last = noted(files(both('bbb111', 2)));
+    expect(last.changed).toBe(true);
+    expect(task.review_rounds[1]).toEqual({ sha: 'bbb111', round: 2 });
+    expect(scope([], last)).toMatchObject({ delta: { ...FROM_LAST, round: 2 }, why: null });
+    expect(RI.noteAnswered(last.o, files(both('bbb111', 2)))).toBe(false);
+    expect(scope([], noted(files(both('aaa111', 1)))).delta).toMatchObject({ from: 'aaa111', unanswered: 'bbb111' });
+    // One in a file, the other in a transcript; and one that never answered.
+    const one = noted(files([said('reviewer', 'bbb111', 2)]));
+    expect(scope([said('reviewer-tests', 'bbb111', 2)], one).delta).toMatchObject(FROM_LAST);
+    expect(scope([], one).delta).toBeNull();
+    // Reports that cannot be read still give the whole package.
+    expect(scope(null, last)).toMatchObject({ delta: null, why: 'the reports of the last review could not be read' });
+  });
+
+  it('notes no answer for a transcript, a report that does not count, or reports that cannot be read', () => {
+    const inFile = { ...said('reviewer', 'bbb111', 2), file: 'review-reviewer-codex.md' };
+    const cases: [string, unknown][] = [
+      ['a transcript stays where it is', both('bbb111', 2)],
+      ['a count is missing', [{ ...inFile, incomplete: true, problem: 'no M, L count' }]],
+      ['no FINDINGS line', [{ ...inFile, report: null, problem: 'no FINDINGS line' }]],
+      ['no binding', [{ ...inFile, bound: null }]],
+      ['another round', [{ ...inFile, bound: { sha: 'bbb111', round: 1 } }]],
+      ['before the package', [{ ...inFile, time: '2026-11-13T10:59:00.000Z' }]],
+      ['not read', null],
+    ];
+    for (const [name, reports] of cases) {
+      const x = { ...task };
+      expect(RI.noteAnswered(x, reports), name).toBe(false);
+      expect(x.review_rounds, name).toEqual(task.review_rounds);
+    }
+  });
+
+  it('leaves the base out when it was merged in after that earlier review, and waits for the light reviewer when it is alone', () => {
+    const asked: object[] = [];
+    const baseSync = (x: object) => (asked.push(x), { own: 2, merges: [] });
+    expect(scope(both('aaa111', 1), { forkOf: () => 'old000', baseSync }).delta).toMatchObject({ from: 'aaa111', sync: { base: 'bbb222', own: 2 } });
+    expect(asked).toEqual([{ from: 'aaa111', to: 'ccc333', base: 'bbb222', reviewedBase: 'old000' }]);
+    const light = ['reviewer-light'];
+    const alone = { o: { ...task, review_reviewers: light }, reviewers: light };
+    expect(scope([], alone).delta).toBeNull();
+    expect(scope([said('reviewer-light', 'bbb111', 2)], alone).delta).toMatchObject(FROM_LAST);
+  });
+
+  it('a commit without a fix round after an unanswered package starts at the earlier review too', () => {
+    const noFix = { o: { ...task, resumed: o.resumed } };
+    expect(scope(both('aaa111', 1), noFix).delta).toMatchObject({ from: 'aaa111', round: 1, unanswered: 'bbb111' });
+    expect(scope([], noFix)).toEqual({ delta: null, why: expect.stringMatching(/the last review is not done/) });
   });
 });
 
@@ -85,7 +234,7 @@ describe('deltaScope after the base was merged in', () => {
     throw new Error(`not expected: git ${args.join(' ')}`);
   };
   const scope = (answers: Answers = {}, over: object = {}) =>
-    DR.deltaScope({ o: task, tip: TIP, mergeBase: NEW, isAncestor: yes, reviewers: R, baseSync: (x: object) => DR.readBaseSync({ ...x, git: git(answers) }), ...over });
+    scopeOf({ o: task, tip: TIP, mergeBase: NEW, isAncestor: yes, reviewers: R, baseSync: (x: object) => DR.readBaseSync({ ...x, git: git(answers) }), ...over });
 
   it('gives a delta that names the merge and what it changed itself, in a fix round and after a done review', () => {
     expect(scope({ merge: CONFLICT })).toEqual({
@@ -143,6 +292,16 @@ describe('deltaScope after the base was merged in', () => {
     expect(DR.deltaLines(d, () => null)).toBe(0);
   });
 
+  it('deltaNames keeps the old path of a file renamed in one commit and edited, renamed or deleted in a later one', () => {
+    const d = { from: FROM, to: TIP, sync: { base: NEW, own: 2, merges: [] } };
+    const names = (...lines: string[]) => DR.deltaNames(d, ['-M'], () => `${lines.join('\n')}\n`);
+    expect(names('R100\ta.ts\tb.ts', 'M\tb.ts')).toBe('R100\ta.ts\tb.ts\n');
+    expect(names('R100\ta.ts\tb.ts', 'R090\tb.ts\tc.ts')).toBe('R100\ta.ts\tb.ts\nR090\tb.ts\tc.ts\n');
+    expect(names('R100\ta.ts\tb.ts', 'D\tb.ts').split('\n').filter(Boolean).sort()).toEqual(['D\ta.ts', 'D\tb.ts']);
+    // A new file at the old path keeps its own line.
+    expect(names('R100\ta.ts\tb.ts', 'A\ta.ts', 'D\tb.ts')).toBe('D\tb.ts\nA\ta.ts\n');
+  });
+
   it('the package section and the reviewer line say what the merge changed, or that no conflict was solved', () => {
     const merged = (files: string[], own = 1, over: object = {}) => ({ from: FROM, to: TIP, round: 1, findings: 'f.md', sync: { base: NEW, own, merges: [{ sha: MERGE, files }] }, ...over });
     for (const over of [{}, { stale: true, round: null, findings: null }]) {
@@ -169,16 +328,16 @@ describe('deltaScope after a stale review', () => {
   const base = { o: noFix, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: R };
 
   it('a done review and commits after it, with no fix round: the delta covers only the new commits', () => {
-    expect(DR.deltaScope({ ...base, reviewed: () => true })).toEqual({
+    expect(scopeOf({ ...base, reviewed: () => true })).toEqual({
       delta: { from: 'aaa111', to: 'ccc333', round: null, findings: null, stale: true },
       why: null,
     });
-    expect(DR.deltaScope({ ...base, reviewed: true }).delta).toMatchObject({ stale: true });
+    expect(scopeOf({ ...base, reviewed: true }).delta).toMatchObject({ stale: true });
   });
 
   it('a review that is not done gives the whole package, so the commits before it are reviewed too', () => {
     for (const reviewed of [undefined, false, () => false]) {
-      const r = DR.deltaScope({ ...base, reviewed });
+      const r = scopeOf({ ...base, reviewed });
       expect(r.delta).toBeNull();
       expect(r.why).toMatch(/no fix round since the last review, and the last review is not done/);
     }
@@ -187,14 +346,13 @@ describe('deltaScope after a stale review', () => {
   // REVIEW-DELTA-RULED-1 (FR-236): asked the way receive asks, with the real reviewComplete on the task and its reports.
   it('a HIGH closed as a review item gives a delta; an open one, a missing reviewer or unreadable items the whole package', () => {
     const bound = { sha: 'aaa111', round: 1 };
-    const said = (type: string, text: string) => ({ type, time: '2026-11-13T10:10:00.000Z', report: RES.reportFindings(text), bound });
-    const high = said('reviewer', 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.ts:3 | no check');
-    const reports = [high, said('reviewer-tests', 'FINDINGS H=0 M=0 L=0')];
+    const high = said('reviewer', bound.sha, bound.round, 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ src/a.ts:3 | no check');
+    const reports = [high, said('reviewer-tests', bound.sha, bound.round)];
     const open = RI.itemsFromReport(high.report, { reviewer: 'reviewer', round: 1, sha: 'aaa111' });
     const closed = open.map((x: object) => ({ ...x, status: 'closed', disposition: { kind: 'rejected', ref: 'wont-fix', note: 'the owner said so' } }));
     const scope = (review_items: unknown, got = reports) => {
       const task = { ...noFix, review_items };
-      return DR.deltaScope({ ...base, o: task, reviewed: () => RI.reviewComplete(task, got) });
+      return scopeOf({ ...base, o: task, reviewed: () => RI.reviewComplete(task, got) });
     };
     expect(scope(closed)).toEqual({ delta: { from: 'aaa111', to: 'ccc333', round: null, findings: null, stale: true }, why: null });
     for (const whole of [scope(open), scope(closed, [high]), scope(undefined), scope('broken')]) {
@@ -226,7 +384,7 @@ describe('deltaScope after a stale review', () => {
       it1('reviewer#0:H1'),
       it1('reviewer#0:H4', { also: ['reviewer#1:H4'] }),
     ];
-    const d = DR.deltaScope({ ...base, o: { ...noFix, review_items }, reviewed: true }).delta;
+    const d = scopeOf({ ...base, o: { ...noFix, review_items }, reviewed: true }).delta;
     expect(d.fixed.map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1', 'reviewer#0:H4']);
     const section = DR.packageSection(d).join('\n');
     expect(section).toMatch(/closed as fixed: verify each is fixed/);
@@ -240,7 +398,7 @@ describe('deltaScope after a stale review', () => {
     const task = { id: 'A', class: 'K', title: 'T', branch: 'queue/A' };
     expect(L.reviewerPrompt({ o: task, type: 'reviewer', folder: 'scratch/rev-A', delta: d })).toContain(line);
     // Nothing closed as fixed: no field and the text as before.
-    const none = DR.deltaScope({ ...base, o: { ...noFix, review_items: review_items.slice(1, 5) }, reviewed: true }).delta;
+    const none = scopeOf({ ...base, o: { ...noFix, review_items: review_items.slice(1, 5) }, reviewed: true }).delta;
     expect(none.fixed).toBeUndefined();
     expect(DR.packageSection(none).join('\n') + DR.reviewerLine(none)).not.toMatch(/verify each/);
   });
@@ -266,7 +424,7 @@ describe('deltaScope after a stale review', () => {
       ],
     };
     expect(RI.gateOf(task).round).toBe(2);
-    const d = DR.deltaScope({ ...base, o: task, reviewed: true }).delta;
+    const d = scopeOf({ ...base, o: task, reviewed: true }).delta;
     expect((d.fixed ?? []).map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1', 'reviewer#1:H8']);
     expect(DR.reviewerLine(d)).toContain('reviewer#1:H1 (src/a.ts:1)');
   });
@@ -277,9 +435,9 @@ describe('deltaScope after a stale review', () => {
       asked += 1;
       return true;
     };
-    expect(DR.deltaScope({ ...base, o, reviewed }).delta).toMatchObject({ round: 1 });
-    expect(DR.deltaScope({ ...base, isAncestor: () => false, reviewed }).delta).toBeNull();
-    expect(DR.deltaScope({ ...base, tip: 'aaa111', reviewed }).delta).toBeNull();
+    expect(scopeOf({ ...base, o, reviewed }).delta).toMatchObject({ round: 1 });
+    expect(scopeOf({ ...base, isAncestor: () => false, reviewed }).delta).toBeNull();
+    expect(scopeOf({ ...base, tip: 'aaa111', reviewed }).delta).toBeNull();
     expect(asked).toBe(0);
   });
 
@@ -320,7 +478,7 @@ describe('reviewRecord, packageSection and the reviewer prompt', () => {
   });
 
   it('a round where a subset of the earlier reviewers runs still gets the delta', () => {
-    expect(DR.deltaScope({ o, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: ['reviewer'] }).delta).not.toBeNull();
+    expect(scopeOf({ o, tip: 'ccc333', mergeBase: 'bbb222', isAncestor: yes, reviewers: ['reviewer'] }).delta).not.toBeNull();
   });
 
   it('no reviewer ran: there is no record, so the next round is not a delta of an unreviewed one', () => {
@@ -383,7 +541,7 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
 
   it('a delta after a gate-red round gets the review findings of the round before it, and the gate brief on its own', () => {
     // The review round came before review_at: the receive that ended in the red gate saved a new review record.
-    expect(DR.deltaScope({ ...args, o: { ...o, resumed: [review, gate] } }).delta).toEqual({
+    expect(scopeOf({ ...args, o: { ...o, resumed: [review, gate] } }).delta).toEqual({
       from: 'aaa111',
       to: 'ccc333',
       round: 2,
@@ -391,18 +549,18 @@ describe('TOKEN-19: the delta after a gate-red round, no findings, and the packa
       gate: 'scratch/findings-A-r2.md',
     });
     const infra = { ...gate, cause: 'gate-infra' };
-    expect(DR.deltaScope({ ...args, o: { ...o, resumed: [review, infra] } }).delta).toMatchObject({ findings: 'scratch/findings-A-r1.md' });
+    expect(scopeOf({ ...args, o: { ...o, resumed: [review, infra] } }).delta).toMatchObject({ findings: 'scratch/findings-A-r1.md' });
   });
 
   it('a gate-red round with no review round before it has no findings, never the gate log', () => {
-    const d = DR.deltaScope({ ...args, o: { ...o, resumed: [gate] } }).delta;
+    const d = scopeOf({ ...args, o: { ...o, resumed: [gate] } }).delta;
     expect(d.findings).toBeNull();
     expect(d.gate).toBe('scratch/findings-A-r2.md');
   });
 
   it('a review round after the gate round, and rounds without a cause, keep their own findings', () => {
     const later = { ...review, round: 3, time: '2026-11-13T11:00:00.000Z', findings: 'scratch/findings-A-r3.md' };
-    expect(DR.deltaScope({ ...args, o: { ...o, resumed: [gate, later] } }).delta).toEqual({
+    expect(scopeOf({ ...args, o: { ...o, resumed: [gate, later] } }).delta).toEqual({
       from: 'aaa111', to: 'ccc333', round: 3, findings: 'scratch/findings-A-r3.md',
     });
     expect(DR.isGateRound({ cause: undefined })).toBe(false);

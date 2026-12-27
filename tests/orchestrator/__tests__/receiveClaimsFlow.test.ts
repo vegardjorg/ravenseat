@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
 import { cleanEnvNoGit, runNode } from './helpers/runNode';
+import { reviewersReported } from './helpers/reviewerReport';
 import { seedQueue } from './helpers/seedQueue';
 
 type Task = Record<string, unknown> & { id: string; status: string };
@@ -169,6 +170,7 @@ describe('receive: claims and fix round limits, wired', () => {
     expect(draft.error).toMatch(/Warning: bonus line 1 has no answer/);
 
     await loopTurn();
+    reviewersReported(path.dirname(scratch));
     // 3. A fix round, the base merged into the branch (the documented conflict path), then the fix itself.
     fs.writeFileSync(path.join(scratch, 'findings.md'), 'FINDINGS H=1 M=0 L=0\n- H1 src/a.ts:1 the value');
     const res = run('resume', 'A', '--reason', 'fix', '--findings-file', path.join(scratch, 'findings.md'), '--new-agent');

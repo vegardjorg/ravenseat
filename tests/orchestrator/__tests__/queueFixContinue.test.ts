@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { reviewersReported } from './helpers/reviewerReport';
 import { seedQueue } from './helpers/seedQueue';
 
 type Task =Record<string, unknown> & { id: string; status: string };
@@ -144,6 +145,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
       path.join(folder, 'orchestrator.json'),
       JSON.stringify({ session: 'orchestrator', updated: new Date().toISOString(), event: 'x', session_id: 'sess-1' }),
     );
+    reviewersReported(folder);
 
     // 1. resume --reason fix: continuation of the same agent.
     await loopTurn();
@@ -266,7 +268,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
 // BASE-SYNC-DELTA-1: the base merged into the branch since the review. The rules are unit tested in
 // lib/__tests__/deltaReview.test.ts; this is receive itself with a real git.
 describe('receive after the base was merged into the branch', () => {
-  it('packs only the new commits and the conflict solution, says when no conflict was solved, and packs all after an octopus merge', async () => {
+  it('packs only the new commits and the conflict solution, says when no conflict was solved, packs all after an octopus merge, and never leaves out a commit no reviewer reported on', async () => {
     const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-basesync-')));
     temporary.push(folder);
     const [repo, wt, scratch] = ['repo', 'wt-A', 'scratch'].map((n) => path.join(folder, n));
@@ -305,8 +307,8 @@ describe('receive after the base was merged into the branch', () => {
     };
     for (const k of ['QUEUE_SCRATCHPAD', 'QUEUE_SESSION']) delete env[k];
     let round = 0;
-    /** One delivery: the report, a fix round on the task (from the second on) and the receive. */
-    const receive = async () => {
+    /** One delivery: the report, a fix round on the task (from the second on), the receive, and the reviewers' reports. */
+    const receive = async ({ reported = true, client = '', red = false } = {}) => {
       seed(round);
       const report = path.join(scratch, 'A', 'track-result.md');
       fs.writeFileSync(report, `${RES}\n\n# Report A, round ${round}\n`);
@@ -315,7 +317,8 @@ describe('receive after the base was merged into the branch', () => {
       round += 1;
       await loopTurn();
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], { encoding: 'utf8', env, windowsHide: true });
-      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+      expect(red ? [1, 8] : [0], `${r.stdout}${r.stderr}`).toContain(r.status);
+      if (reported) reviewersReported(folder, { client });
       return r.stdout;
     };
     const packed = (...name: string[]) => path.join(scratch, 'rev-A', ...name);
@@ -361,7 +364,51 @@ describe('receive after the base was merged into the branch', () => {
     expect(octopus).toMatch(/NOTE fix round \(A\): no clean diff of the round's own \(the base was merged into the branch/);
     expect(text('00-package.md')).not.toContain('Delta review');
     expect(text('diff.patch')).toContain('src/a.ts');
-  }, 180_000);
+
+    // 4. DELTA-UNSEEN-1: the review of the whole package was answered, so the next one is small. Nobody reports on it before
+    // the next fix round, so the one after holds its commit too, and the round's own limits still see one commit.
+    const reviewedTip = g(wt, 'rev-parse', 'HEAD').out;
+    commit(wt, 'src/unseen.ts', 'export const unseen = 1;\n');
+    expect(await receive({ reported: false })).not.toMatch(/not every reviewer reported/);
+    expect(text('diff.patch')).toMatch(/src\/unseen\.ts/);
+    expect(text('diff.patch')).not.toMatch(/src\/[ab]\.ts/);
+    commit(wt, 'src/b.ts', 'export const b = 4;\n');
+    const unseen = await receive({ reported: false });
+    expect(unseen).toContain(`starts at ${reviewedTip.slice(0, 12)}, the last commit they all reported on`);
+    expect(unseen).not.toMatch(/fix round \(A\).*unseen\.ts/);
+    expect(text('diff.patch')).toMatch(/src\/b\.ts[\s\S]*src\/unseen\.ts/);
+    expect(text('diff.patch')).not.toMatch(/src\/a\.ts/);
+    expect(text('00-package.md')).toMatch(/Not every reviewer reported on the package of commit/);
+
+    // 5. The reports are gone: the whole package, never the small one.
+    fs.rmSync(path.join(folder, 'transcripts'), { recursive: true });
+    commit(wt, 'src/b.ts', 'export const b = 5;\n');
+    // This review and the next run in Codex: the report is a file in the package folder, which the next receive makes anew.
+    expect(await receive({ client: 'codex' })).toMatch(/Whole review package: not every reviewer reported on the last package, and there is no earlier review/);
+    for (const f of ['src/a.ts', 'src/unseen.ts', 'src/b.ts']) expect(text('diff.patch')).toContain(f);
+    commit(wt, 'src/six.ts', 'export const six = 6;\n');
+    expect(await receive({ client: 'codex' })).not.toMatch(/Whole review package|not every reviewer reported/);
+    expect(text('diff.patch')).toMatch(/src\/six\.ts/);
+    expect(text('diff.patch')).not.toMatch(/src\/(?:a|b|unseen)\.ts/);
+
+    // 6. Fix round 1 (M1): a red gate at receive replaces that folder too. The answered review still counts after it, so
+    // the fix gets the small delta: the commit of the red delivery and the fix, not the whole track.
+    const answeredTip = g(wt, 'rev-parse', 'HEAD').out;
+    const open = JSON.parse(fs.readFileSync(config, 'utf8'));
+    fs.writeFileSync(config, JSON.stringify({ ...open, maxFixRounds: 99, gates: { quick: ['node -e "process.exit(1)"'] } }));
+    commit(wt, 'src/red.ts', 'export const red = 1;\n');
+    expect(await receive({ reported: false, red: true })).toMatch(/A's quick gate run .*is red; no review and no merge/);
+    expect(fs.existsSync(packed('review-reviewer-codex.md'))).toBe(false);
+    fs.writeFileSync(config, JSON.stringify(open));
+    // The red receive started a fix round for a new agent and freed the branch for it (git switch --detach).
+    expect(g(wt, 'switch', '-q', 'queue/A').code).toBe(0);
+    commit(wt, 'src/fixed.ts', 'export const fixed = 1;\n');
+    const afterRed = await receive({ reported: false });
+    expect(afterRed).not.toMatch(/Whole review package|not every reviewer reported/);
+    expect(text('00-package.md')).toContain(`git diff ${answeredTip.slice(0, 12)}..`);
+    expect(text('diff.patch')).toMatch(/src\/fixed\.ts[\s\S]*src\/red\.ts/);
+    expect(text('diff.patch')).not.toMatch(/src\/(?:a|b|unseen|six)\.ts/);
+  }, 240_000);
 });
 
 // FRIC-RESUME-1: the rules are unit tested in lib/__tests__/doneCheck.test.ts (ownerSpoke, textOnlyCauses).
