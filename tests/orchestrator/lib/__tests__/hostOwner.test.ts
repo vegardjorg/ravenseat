@@ -346,7 +346,7 @@ describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Cod
   const QUESTION = `May I run \`ravenseat ${post}\`?`;
   const node = 'node.exe';
   let n = 0;
-  type Opts = { asked?: string; said?: string; hook?: boolean; list?: Row[] | null; env?: object; config?: object; ran?: string; source?: unknown };
+  type Opts = { asked?: string; said?: string; hook?: boolean; list?: Row[] | null; env?: object; config?: object; ran?: string; source?: unknown; shown?: number };
   /** One session of each client: the data folder and the file of its chat. */
   const SESSIONS = {
     codex: {
@@ -375,7 +375,7 @@ describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Cod
     const hook = () => HO.saidYes(`ravenseat ${command}`, { transcript, folder, config, use: true });
     if (o.hook !== false) hook();
     const list = o.list === undefined ? under(client, `ravenseat ${command}`) : o.list;
-    const at = { list: () => list, host: client, board: () => null, pid: 100, folder, env: { ...SESSIONS[client].env, ...o.env }, home, cwd: TMP, argv: command.split(' ') };
+    const at = { list: () => list, host: client, board: () => null, pid: 100, folder, env: { ...SESSIONS[client].env, ...o.env }, home, cwd: TMP, argv: command.split(' '), shown: 'shown' in o ? o.shown : Date.now() - 10_000 };
     const c = { ...line(command), config };
     return { hook, check: () => HO.check(c, at) as string | null, last: () => HO.postRefusal(list, c, at) as string | null | undefined };
   };
@@ -417,6 +417,53 @@ describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Cod
     }
   });
 
+  const tag = (t: string) => `release-notes --github --tag ${t} ${P}`;
+  const opens = (asked: string, command: string) => session('codex', command, { asked, hook: false }).hook();
+
+  it('the question may hold the whole command in backticks, in quotes or in plain words', () => {
+    for (const [asked, command] of [
+      [`May I run "ravenseat ${tag('v2')}"?`, tag('v2')],
+      [`May I run “${tag('v2')}”?`, tag('v2')],
+      [`Shall I run 'ravenseat pr --name b ${P}'?`, `pr --name b ${P}`],
+      [`Kan jeg kjøre ravenseat ${post} nå?`, post],
+      [`May I run **ravenseat ${tag('v1.2')}** (a draft)?`, tag('v1.2')],
+      [`May I run \`ravenseat ${post}\` and \`ravenseat issues report ${P}\`?`, post],
+    ])
+      expect(opens(asked, command), asked).toBe(true);
+  });
+
+  it('a question with the words of the command, but not the command as one sequence, opens nothing', () => {
+    const opened: string[] = [];
+    for (const [asked, command] of [
+      [`May I post tag v2 as we did v1, with ravenseat ${tag('v1')}?`, tag('v2')],
+      [`May I post tag v2 as we did v1, with \`ravenseat ${tag('v1')}\`?`, tag('v2')],
+      [`Shall I ${P} the pr?`, post],
+      [`May I run ravenseat ${tag('v2')} v1?`, tag('v2')],
+      [`May I run ravenseat ${post} --name b?`, post],
+      [`May I run ravenseat ${post} with --name b?`, post],
+      [`May I run \`ravenseat ${post}\` with --name b?`, post],
+      [`May I run X=1 ravenseat ${post}?`, post],
+      [`May I run \`X=1 ravenseat ${post}\`?`, post],
+      [`May I run ravenseat ${post}s?`, post],
+      [`May I run the-post-asked-about?`, post],
+    ])
+      if (opens(asked, command)) opened.push(asked);
+    expect(opened).toEqual([]);
+  });
+
+  it.each(CLIENTS)('%s: a preview first made after the yes, or with no time, posts nothing', (client) => {
+    for (const shown of [Date.now(), NaN, undefined]) expect(session(client, post, { shown }).last(), String(shown)).toMatch(/first previewed after your newest line/);
+  });
+
+  // macOS and Linux: bash -c gives its own process to the last command, so no line stands between the client and the command.
+  it.each(CLIENTS)("%s: with the client right above the command, the hook's mark for this yes stands in for the line", (client) => {
+    const list = chain(SESSIONS[client].shell, 'WindowsTerminal.exe');
+    const s = session(client, post, { list });
+    expect(s.last()).toBeNull();
+    expect(s.last()).toMatch(/no unused yes/);
+    for (const o of [{ hook: false }, { hook: false, ran: SPLIT }, { said: 'no' }]) expect(session(client, post, { list, ...o }).last(), JSON.stringify(o)).toMatch(/no unused yes/);
+  });
+
   it('a line that is not the plain command alone gets no yes from the hook, in either shell', () => {
     const cmd = `ravenseat ${post}`;
     const forms = [SPLIT, `X=1 ${cmd}`, `x=pr; ravenseat $x ${P}`, `ravenseat $x ${P}`, `ls; ${cmd}`, `echo "${cmd}" | bash`, `bash <<EOF\n${cmd}\nEOF`, `bash <<'EOF'\n${cmd}\nEOF`, `f() { ${cmd}; }; f`, `alias r=ravenseat; r ${post}`, `$env:X = 1; ${cmd}`, `Set-Alias r ravenseat; r ${post}`, `$c = @'\n${cmd}\n'@; iex $c`];
@@ -436,7 +483,7 @@ describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Cod
       'a longer word': [under(client, `ravenseat pr ${P}s`), /one literal word/],
       'built in the line, whole in a shell below it': [under(client, SPLIT, ['bash.exe', `bash -c "ravenseat ${post}"`]), /one literal word/],
       'a script file': [under(client, './x.ps1'), /one literal word/],
-      'no shell below the client': [chain(SESSIONS[client].shell, 'WindowsTerminal.exe'), /could not be read/],
+      'a shell whose line is hidden': [chain(['bash.exe', ''], SESSIONS[client].shell, 'WindowsTerminal.exe'), /could not be read\. Run it in your own terminal/],
       'a builder of the same client': [chain(['bash.exe', `bash -c "ravenseat ${post}"`], SESSIONS[client].shell, [node, 'node client-runner.mjs'], ['bash.exe', 'bash -c "ravenseat fill"'], SESSIONS[client].shell), /one literal word/],
       'a Claude Code builder': [chain(['bash.exe', `bash -c "ravenseat ${post}"`], 'claude.exe', [node, 'node client-runner.mjs'], SESSIONS[client].shell), /another client/],
       'under another client': [chain(['bash.exe', `bash -c "ravenseat ${post}"`], SESSIONS[client].shell, ['bash.exe', `bash -c "x ${P}"`], other), /another client/],

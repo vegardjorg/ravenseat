@@ -1,1 +1,1 @@
-Added: With your yes in the chat, a session led by Codex or Antigravity posts an issue report, draft pull request or draft release to GitHub itself, one post per yes.
+Added: With your yes in the chat, a session led by Codex or Antigravity posts an issue report, draft pull request or draft release to GitHub itself, one post per yes. This needs a session whose programs Ravenseat can see; a sandbox can hide them, and you then post from your own terminal.

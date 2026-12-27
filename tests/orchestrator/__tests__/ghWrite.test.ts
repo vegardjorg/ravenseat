@@ -490,12 +490,12 @@ describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the 
     codex: {
       program: 'codex.exe',
       env: { CODEX_THREAD_ID: CX.THREAD },
-      chat: (home: string, said: string) => CX.writeSession(home, [CX.asks(QUESTION), ...CX.says(said), CX.runs(text)]),
+      chat: (home: string, said: string, at: number) => CX.writeSession(home, [CX.asks(QUESTION, at), ...CX.says(said, { at: at + 1 }), CX.runs(text, at + 2)]),
     },
     antigravity: {
       program: 'agy.exe',
       env: { ANTIGRAVITY_CONVERSATION_ID: AG.CONV, ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.CONV },
-      chat: (home: string, said: string) => AG.writeTranscript(home, [AG.asks(QUESTION), AG.says(said), AG.runs(text)]),
+      chat: (home: string, said: string, at: number) => AG.writeTranscript(home, [AG.asks(QUESTION, at), AG.says(said, { at: at + 1 }), AG.runs(text, at + 2)]),
     },
   };
   /** A project with one issue to report, in a session of the client: `post` runs the command below a shell with that line. */
@@ -504,10 +504,14 @@ describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the 
     const p = setup({ issues: { onPush: 'comment' } });
     const sha = p.merge('A-1');
     p.pushed();
-    p.writeQueue([done('A-1', sha, { issue: { repo: 'acme/tool', number: 12 } })]);
-    expect(p.rs(['issues', 'report']).code).toBe(0);
+    /** The preview, of the task with this title. */
+    const preview = (title = 'Task A-1') => {
+      p.writeQueue([done('A-1', sha, { title, issue: { repo: 'acme/tool', number: 12 } })]);
+      expect(p.rs(['issues', 'report']).code).toBe(0);
+    };
+    preview();
     const home = path.join(p.folder, 'home');
-    const transcript = chat(home, said);
+    const transcript = chat(home, said, Date.now());
     // What the client's hook does before the call runs.
     if (hook) HO.saidYes(text, { transcript, folder: p.folder, use: true });
     const own = path.join(p.folder, 'home.cjs');
@@ -523,9 +527,10 @@ describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the 
       const more = { ...env, QUEUE_POST_PROCESSES: file, TEST_PROGRAMS_ABOVE: `powershell.exe,${program},WindowsTerminal.exe`, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require "${slash(own)}"`.trim() };
       return p.rs(command, { more });
     };
-    return { ...p, post };
+    return { ...p, post, preview };
   };
 
+  // e2e-ok: only the real command shows that the chat file, the hook's mark, the process list, the saved preview and gh fit together
   it.each(['codex', 'antigravity'] as const)('%s: the post goes out once; a word built in the line, and a list nobody can read, post nothing', (client) => {
     const p = project(client);
     for (const [r, why] of [[p.post('a=--po; x ${a}st'), /one literal word/], [p.post(text, false), /process tree could not be read/]] as const) {
@@ -533,7 +538,10 @@ describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the 
       expect(r.out).toMatch(why);
       expect(r.out).toMatch(/own terminal.*Nothing posted/s);
       expect(p.writes()).toEqual([]);
+      // Where the programs are hidden, neither a new yes nor another way to write the line helps.
+      if (String(why).includes('tree')) expect(r.out).not.toMatch(/dialog|tool line|ask one question/);
     }
+    p.preview(); // the same preview again keeps the yes
     const r = p.post(text);
     expect(r.code, r.out).toBe(0);
     expect(p.writes().length).toBe(1);
@@ -542,11 +550,18 @@ describe("CLIENT-GH-POST-1: a session Codex or Antigravity leads posts with the 
     expect(p.writes().length).toBe(1);
   });
 
-  it('without the yes, or with one no hook has checked, nothing is posted', () => {
-    for (const p of [project('codex', 'no'), project('antigravity', 'yes', { hook: false })]) {
+  // e2e-ok: that nothing reaches gh, and that the command hands the time of its own saved preview on, shows only in the command
+  it('without the yes, with one no hook has checked, or with a preview that changed after it, nothing is posted', () => {
+    const changed = project('codex');
+    changed.preview('Another title');
+    for (const [p, why] of [
+      [project('codex', 'no'), /is the owner's to say.*own terminal/s],
+      [project('antigravity', 'yes', { hook: false }), /is the owner's to say.*own terminal/s],
+      [changed, /first previewed after your newest line.*Nothing posted/s],
+    ] as const) {
       const r = p.post(text);
       expect(r.code, r.out).toBe(1);
-      expect(r.out).toMatch(/is the owner's to say.*own terminal/s);
+      expect(r.out).toMatch(why);
       expect(p.writes()).toEqual([]);
     }
   });
