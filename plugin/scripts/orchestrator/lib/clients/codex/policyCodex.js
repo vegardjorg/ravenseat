@@ -316,7 +316,9 @@ function createHost(opts = {}) {
     forms?.add(p);
     return (opts.readings ?? PK.localPaths)(p, base);
   };
-  const shared = AG.createHost({ ...opts, readings, ownerChat: true });
+  /** The line about a push this call lets go on although the chat could not be read (CDX-HOOK-UNREAD-1), or ''. */
+  let note = '';
+  const shared = AG.createHost({ ...opts, readings, ownerChat: true, onNote: (line) => (note = line) });
   const env = opts.env ?? process.env;
   /** Did the queue start this run itself? */
   const isMarked = () => OW.isHelperRun(env) || Boolean(env.RAVENSEAT_TASK_ID);
@@ -431,8 +433,10 @@ function createHost(opts = {}) {
     },
     async decide(input, context) {
       if (!TOOL_CALLS.has(input.event)) return PASS;
+      note = '';
       const answer = await judge(input, context);
       require('../../approvalAsk.js').settleOwnerSpends(answer.kind === 'pass' ? 'allow' : 'deny'); // a refused call gives the yes back
+      if (note && answer.kind === 'pass' && input.event === 'PreToolUse') return { kind: 'context', text: note };
       return answer;
     },
   };

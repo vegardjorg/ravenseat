@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After an owner answer, `ravenseat wait` names the answered questions and `ravenseat resolutions <id>` prints only those; `resolutions --unlogged` prints the newest 10 in short form, `--all` every one.
 - More tasks run at once: `add` and `edit` no longer advise `depends_on` for a file two tasks may share, a fix round frees its slot as soon as it delivers, and `receive` and `merge --without-fill` end with a line when a slot is free and a task is ready.
 - Antigravity takes tasks that write code, with the full access Claude Code has: `pick` prints the command, and `fill` starts it with `clients.antigravity.autoLaunch` on (not tried in a real queue run yet). A run whose tools were denied no longer counts as finished, and its token use includes what it read from the cache.
+- With Codex, an ordinary push to the configured remote also passes the approved hook when the chat cannot be read, with one line that says so, and a recorded red `ravenseat prepush` run now stops such a push.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
