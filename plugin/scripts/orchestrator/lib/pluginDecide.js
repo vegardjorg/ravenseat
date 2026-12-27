@@ -426,7 +426,7 @@ function chooseModels(queue, ids, o) {
   if (!asked) return got;
   const MR = require('./modelRouting.js');
   const CL = require('./clients/index.js');
-  const clientOf = (t) => CL.clientFor(require('./taskFields.js').clientOf(t)).id;
+  const clientOf = (t) => CL.worker(require('./taskFields.js').clientOf(t)).id;
   // Only the first client has a list of names (as the board's model picker); the others get the name as it is.
   const namesOf = (t) => (!o.launched && clientOf(t) === CL.clientIds()[0] ? require('./logic/agents.js').AGENT_MODELS : null);
   const tasks = open.map((t) => {

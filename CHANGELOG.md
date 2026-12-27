@@ -9,6 +9,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Your own "push" in the chat now also sends a release tag whose commit is already on the remote main, with no question first, and a `cd` into the project's main folder in front of the push no longer holds it.
 - Your yes in the chat is now enough to publish the GitHub release of a tag that is already out; other GitHub posts ask as before.
 - In a Codex chat the owner's own yes now opens a held step, as in Claude Code, and Codex and Antigravity sessions run ordinary commands that were refused only there; a push, protected files, private paths and queue.json are guarded as before, and Antigravity still takes the owner's answers on the board.
+- With Codex as the orchestrator, your "push" or your yes in the Codex chat now lets one plain push of the base branch, a tag on it or a `batch/` proof branch through; without it, and for any other branch, the push is refused with the reason and goes from your own terminal. Already set up? Run `ravenseat setup --client codex --apply` again: the old rule file forbids every push.
+- A `clients.codex.autoLaunch` you already saved as on now starts Codex tasks of every class with full access to your machine, not only read-only class U tasks; turn it off if you do not want that.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -19,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A conflict check where git failed is tried again on the next run, so an old error no longer stays after its cause is gone.
 - A task's changelog line goes in the changelog your project already has, and no standard precheck runs on your PC when the quick gate runs in a container
 - A builder Ravenseat started that crashes or dies is named by the pulse at once, and its finish file keeps a short error text with secrets taken out
+- With Codex or Antigravity as the orchestrator, a task without a client is shown, packed and edited as that client's task, and a task you set to Claude Code stays with Claude Code.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

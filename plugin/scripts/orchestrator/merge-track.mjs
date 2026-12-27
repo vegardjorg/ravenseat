@@ -126,7 +126,7 @@ if (!branch) {
 }
 // HOST-OWNER-1: an override from under Codex or Antigravity is refused, as in queue.mjs (this script also runs on its own).
 {
-  const refused = require('./lib/approval/hostOwner.js').check({ name: 'merge-track', args });
+  const refused = require('./lib/approval/hostOwner.js').check({ name: 'merge-track', args, config: K });
   if (refused) {
     console.error(refused);
     process.exit(1);

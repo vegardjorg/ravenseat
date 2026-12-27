@@ -13,6 +13,8 @@ const require = createRequire(import.meta.url);
 const CS = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/session.js');
 const { ownerAnswerOfTranscript } = require('../../../../plugin/scripts/orchestrator/lib/approval/transcript.js');
 
+const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
+
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cdx-session-'));
 afterAll(() => fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 const answer = (rows: (Row | string)[], source: unknown = 'vscode') => ownerAnswerOfTranscript(writeSession(HOME, rows, { source }));
@@ -62,6 +64,88 @@ describe('the owner line of a Codex session', () => {
     const [start, text] = says('yes');
     expect(answer([padding(), asks(QUESTION), start, text])).toMatchObject({ text: 'yes', asked: QUESTION });
     expect(answer([asks(QUESTION), start, padding(), text])).toBeNull();
+  });
+});
+
+describe('the owner\'s word for a push in a Codex session (SELF-REST-1)', () => {
+  const SHA = 'a1'.repeat(20);
+  const GIT_DIR = path.join(HOME, 'git');
+  const git = (args: string[]) => {
+    if (args[0] === 'for-each-ref') return 'v1.2.3\nnightly\n';
+    if (args.includes('--git-common-dir')) return GIT_DIR;
+    return args.includes('refs/tags/v1.2.3') || args.at(-1)?.endsWith('^{commit}') ? SHA : null;
+  };
+  let folders = 0;
+  /** What git's own check says to this chat; each call has a data folder of its own, unless it is given one. */
+  const lets = (rows: (Row | string)[], { cfg = {}, source = 'vscode' as unknown, folder = path.join(HOME, `data-${(folders += 1)}`) } = {}) => {
+    fs.mkdirSync(folder, { recursive: true });
+    return PB.chatLetsPush({ cfg, transcript: writeSession(HOME, rows, { source }), folder, git });
+  };
+  const ask = (what: string) => asks(`Should I push ${what} at ${SHA.slice(0, 7)}?`);
+
+  it('the word "push", and a yes or an order for the base, a batch/ branch or a tag, let it go, also a second time', () => {
+    // The order names no commit, so the tag must stand where it did when it was given: this one is an hour old.
+    const tag = path.join(GIT_DIR, 'refs', 'tags', 'v1.2.3');
+    fs.mkdirSync(path.dirname(tag), { recursive: true });
+    fs.writeFileSync(tag, SHA);
+    fs.utimesSync(tag, Date.now() / 1000 - 3600, Date.now() / 1000 - 3600);
+    const order = [asks('The tag v1.2.3 is ready.'), ...says('Oppdater tag på github')];
+    const folder = path.join(HOME, 'data-again');
+    for (const rows of [order, says('push'), [ask('main'), ...says('yes')], [ask('main to batch/'), ...says('ja')], [ask('tag v1.2.3'), ...says('yes')]])
+      for (const again of [1, 2]) expect(lets(rows, { folder }), `${JSON.stringify(rows.at(-1))} ${again}`).toEqual({ ok: true });
+  });
+
+  it('a "push" the guard used up on a tag still lets that push go, and a newer line of the owner ends it', () => {
+    const folder = path.join(HOME, 'data-tag');
+    const rows = [asks('The release is ready.'), ...says('push')];
+    fs.mkdirSync(folder, { recursive: true });
+    const used = PB.pushYesCheck({ transcript: writeSession(HOME, rows), folderOf: () => folder, command: 'git push origin nightly', kind: 'tag', name: 'nightly', tip: SHA, git });
+    expect([used.ok, used.ok && used.commit()]).toEqual([true, true]);
+    expect(lets(rows, { folder })).toEqual({ ok: true });
+    expect(lets([...rows, ...says('stop')], { folder })).toMatchObject({ ok: false, why: expect.stringContaining('let a tag through') });
+  });
+
+  it('a yes or a "push" the shell hook used up on this push still lets it go in git\'s own check, which comes after', () => {
+    const yes = [ask('main'), ...says('yes')];
+    const inHook = (folder: string) => PB.pushYesCheck({ transcript: writeSession(HOME, yes), folderOf: () => folder, command: 'git push origin main', kind: 'base', name: 'main', tip: SHA, git });
+    const word = says('push');
+    const uses: [Row[], string, (folder: string) => { commit: () => unknown }][] = [
+      [yes, 'data-yes-used', inHook],
+      [word, 'data-word-used', (folder) => PB.chatWordCheck({ cfg: {}, transcript: writeSession(HOME, word), folder, tip: SHA })],
+    ];
+    for (const [rows, name, use] of uses) {
+      const folder = path.join(HOME, name);
+      fs.mkdirSync(folder, { recursive: true });
+      expect(use(folder).commit(), name).toBe(true);
+      expect(lets(rows, { folder }), name).toEqual({ ok: true });
+    }
+    // The hook itself lets no second push go on that yes.
+    expect(inHook(path.join(HOME, 'data-yes-used'))).toMatchObject({ ok: false, why: expect.stringContaining('already let one push through') });
+  });
+
+  it('no word, a no, a yes to something else, an agent\'s session or a row nobody knows the writer of let nothing go', () => {
+    const no: [string, { ok: boolean }][] = [
+      ['no line', lets([ask('main')])],
+      ['a no', lets([ask('main'), ...says('no, wait')])],
+      ['a yes to another question', lets([asks('May I merge A-1?'), ...says('yes')])],
+      ['a yes to leaving it out', lets([asks('Should I skip the push of main?'), ...says('yes')])],
+      ['another commit', lets([asks('Should I push main at b2b2b2b?'), ...says('yes')])],
+      ['an old yes', lets([ask('main'), ...says('yes', { at: Date.now() - 31 * 60_000 })])],
+      ['codex exec', lets(says('push'), { source: 'exec' })],
+      ['a schedule', lets(says('push', { trigger: 'schedule' }))],
+      ['an unreadable row', lets([...says('push'), '{"type":"resp'])],
+      ['approvals.ask', lets(says('push'), { cfg: { approvals: { ask: true } } })],
+    ];
+    for (const [what, r] of no) expect(r, what).toEqual({ ok: false, why: expect.stringMatching(/\w/) });
+  });
+
+  it('push-check reads the session it runs in: with "push" there it may show the push step, and not without it', () => {
+    const said = (rows: Row[]) => {
+      writeSession(HOME, rows);
+      return PB.ownerSaidPush({ env: { CODEX_THREAD_ID: THREAD }, home: HOME, folder: HOME });
+    };
+    expect(said(says('push'))).toBe(true);
+    expect(said([ask('main'), ...says('not now')])).toBe(false);
   });
 });
 

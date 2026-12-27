@@ -136,10 +136,11 @@ function doctorRow(client, o = {}) {
   return row('INFO', `${p.bin} (client ${client}) is not found on PATH, and tasks name that client`, `install ${client}, or give the tasks another client`);
 }
 
-/** How many unfinished tasks name the client. */
+/** How many unfinished tasks are the client's: they name it, or name none while it is the host. */
 function openTasks(client, tasks) {
   const { clientOf } = require('./taskFields.js');
-  return (tasks ?? []).filter((o) => o && o.status !== 'done' && o.status !== 'cancelled' && clientOf(o) === client).length;
+  const host = require('./clients/index.js').currentHost();
+  return (tasks ?? []).filter((o) => o && o.status !== 'done' && o.status !== 'cancelled' && (clientOf(o) ?? host) === client).length;
 }
 
 /** The hand-run clients in use: an unfinished task names it, or its autoLaunch is on. */

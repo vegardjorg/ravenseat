@@ -53,7 +53,8 @@ const BLOCK = Object.freeze({ begin: '<!-- ravenseat:begin -->', end: '<!-- rave
  * Our own rule file in the Codex folder. A prefix rule matches every command that starts with its words, whatever comes
  * after them, so `ravenseat` allows every subcommand with every argument, outside the sandbox: the two that run any program
  * on their line ask (also as `ravenseat queue <name>`, the same command), and the rest is the hook's to judge
- * (./policyCodex.js: --by owner, an override, a run the queue started itself). A push written in another way (`git -C x push`) is not matched here either; the hook refuses it.
+ * (./policyCodex.js: --by owner, an override, a run the queue started itself). So is a push: the hook reads the owner's word for it
+ * (SELF-REST-1). Only one that starts with `git push --no-verify` is forbidden here; the hook refuses the same option elsewhere.
  */
 const RULES = Object.freeze({
   file: ['rules', 'ravenseat.rules'],
@@ -65,14 +66,14 @@ const RULES = Object.freeze({
     'prefix_rule(pattern=["ravenseat", "bisect"], decision="prompt")',
     'prefix_rule(pattern=["ravenseat", "queue", "heavy"], decision="prompt")',
     'prefix_rule(pattern=["ravenseat", "queue", "bisect"], decision="prompt")',
-    '# The owner pushes, from their own terminal.',
-    'prefix_rule(pattern=["git", "push"], decision="forbidden")',
+    '# A push is for the hooks to judge: the owner\'s "push" or yes in the chat lets it through. This one would skip git\'s own check.',
+    'prefix_rule(pattern=["git", "push", "--no-verify"], decision="forbidden")',
   ],
 });
 const RULES_NOTE =
   'The command rules are experimental in Codex and may change with it. They let every ravenseat command run outside the sandbox, and the hooks are what guards those commands.';
 /** The one step setup cannot do; every run says it at its end. */
-const APPROVE = 'In Codex: approve each Ravenseat hook (/hooks), and again after a change. Codex runs no hook you have not approved, and until then nothing guards the session.';
+const APPROVE = 'In Codex: approve each Ravenseat hook (/hooks), and again after a change. Codex runs no hook you have not approved, and until then nothing guards the session: the rule file stops only a push that starts with "git push --no-verify", not one with that option later in the line.';
 
 const UNVERIFIED =
   'NOT VERIFIED: the Codex hook file, its format and the event names come from a reading of the Codex docs, not from a real Codex run; check that Codex runs the hooks after an apply. Codex may also need hooks switched on in its own config; Ravenseat does not change that.';

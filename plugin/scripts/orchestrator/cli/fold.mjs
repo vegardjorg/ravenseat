@@ -123,7 +123,7 @@ export async function cmdFold() {
   };
   let defaultClient = null;
   try {
-    defaultClient = require('./lib/clients/index.js').clientIds()[0] ?? null;
+    defaultClient = require('./lib/clients/index.js').currentHost();
   } catch {
     defaultClient = null; // error-ignored: tasks without a client then compare as equal
   }

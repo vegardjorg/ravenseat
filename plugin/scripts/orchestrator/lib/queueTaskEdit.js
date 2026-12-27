@@ -101,14 +101,14 @@ function flagText(value) {
 }
 
 /**
- * The client a board form names (Add task and Edit), as stored: a known id, or null for the default client (an empty
- * value or its own id), so a task for it looks as before.
+ * The client a board form names (Add task and Edit), as stored: a known id, or null for the host's client (an empty
+ * value or its own id), so a task for it looks as before. Claude Code named on another host is a real choice and is kept.
  * @returns {{ error: string[], value: string|null }}
  */
 function clientValue(raw) {
   const id = String(raw ?? '').trim().toLowerCase();
   const error = clientErrors({ client: id });
-  return { error, value: error.length || !id || id === require('./clients/index.js').clientIds()[0] ? null : id };
+  return { error, value: error.length || !id || id === require('./clients/index.js').currentHost() ? null : id };
 }
 
 /**
@@ -209,9 +209,9 @@ function editPlan(queue, id, form) {
   const r = editFields(form);
   if (r.error.length) return { error: r.error };
   const field = {};
-  // The client is compared by what the task names (also with the old alias `runner`), the default one as none.
+  // The client is compared by what the task names (also with the old alias `runner`), the host's own as none.
   const own = clientOf(o);
-  const now = { ...o, client: own === require('./clients/index.js').clientIds()[0] ? null : own };
+  const now = { ...o, client: own === require('./clients/index.js').currentHost() ? null : own };
   for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(now[k], v)) field[k] = v;
   if (!Object.keys(field).length) return { error: ['nothing changed'] };
   const fresh = { ...o, ...field };

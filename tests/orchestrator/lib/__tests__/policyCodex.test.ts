@@ -11,7 +11,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { asks, says, writeSession } from './codexSessionRows';
-
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
 const { createHost } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/policyCodex.js');
@@ -501,7 +500,72 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     for (const other of [`ravenseat approve A-2 ${byOwner}`, push]) for (const text of await answers(`${approve} ; ${other}`, file)) expect(text, other).toMatch(/owner|push/i);
   });
 
-  it('it never opens a push, a write of queue.json, a closed path or the setup of the hooks', async () => {
+  /** Makes hosts whose checks of what is sent find nothing (they have their own tests); the question about the owner's word is the real one. */
+  const pushHost = async (tipIn = (_cwd: string) => 'a1'.repeat(20)) => {
+    // null: no list of commits, so the word is always asked for, and no tag of that name
+    const git = (cwd: string, args: string[]) => (args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? tipIn(cwd) : null);
+    const files = { dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };
+    const none = () => null;
+    const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git) };
+    return () => hostWith({}, { shellContext: { get k() { return config(); }, git, questions, readEnvironment: none, ...files } });
+  };
+
+  it('SELF-REST-1: a push of another branch is refused also with the owner\'s word, and the refusal names their own terminal; one in push.allowBranches goes on "push"', async () => {
+    const host = await pushHost();
+    for (const said of [says('push'), [asks('Should I push topic at a1a1a1a?'), ...says('yes')]]) {
+      const [text] = await answers(`${push} origin topic`, chat(said), TOP, host()); // before the call; Codex asks nothing after a refusal
+      expect(text).toMatch(/Push of topic: not the base branch.*No word in this chat opens it.*their own terminal/);
+      expect(text).not.toMatch(/Say yes|own "push" in this chat/);
+    }
+    settings.push = { allowBranches: ['topic'] };
+    expect(await answers(`${push} origin topic`, chat(says('push')), TOP, host())).toEqual([null, null]);
+  });
+
+  it('SELF-REST-1: a push with a workdir is judged once, in that folder, so one yes is enough and another commit there is refused', async () => {
+    const src = path.join(root, 'src');
+    const inSrc = async (tips?: (cwd: string) => string) => {
+      const host = await pushHost(tips);
+      const ids = { ...TOP, transcript_path: chat([asks('Should I push main at a1a1a1a?'), ...says('yes')]) };
+      return refusal(await call('PreToolUse', ids, 'Bash', { command: `${push} origin main`, workdir: 'src' }, host()));
+    };
+    expect(await inSrc()).toBeNull();
+    const at = (sha: string) => (cwd: string) => (path.resolve(cwd) === src ? sha : 'c3').repeat(20);
+    expect(await inSrc(at('b2'))).toMatch(/owner's own "push" in this chat/);
+    expect(await inSrc(at('a1'))).toBeNull();
+  });
+
+  it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
+    const host = await pushHost();
+    for (const said of [says('push'), [asks('Should I push main at a1a1a1a?'), ...says('yes')]])
+      expect(await answers(`${push} origin main`, chat(said), TOP, host()), JSON.stringify(said.at(-1))).toEqual([null, null]);
+    const way = expect.stringMatching(/owner's own "push" in this chat/);
+    for (const said of [[asks('Should I push main at a1a1a1a?')], [asks('Should I push main at a1a1a1a?'), ...says('no')], [asks('Should I push main at b2b2b2b?'), ...says('yes')]])
+      expect(await answers(`${push} origin main`, chat(said), TOP, host()), JSON.stringify(said.at(-1))).toEqual([way, way]);
+  });
+
+  it('SELF-REST-1: a push without that word is refused, and so is one an agent, a marked run, another line or a chat nobody can read stands behind', async () => {
+    const line = `${push} origin main`;
+    const word = () => chat(says('push'));
+    const no: [string, () => Promise<(string | null)[]>][] = [
+      ['no line', () => answers(line, chat([asks('May I push main?')]))],
+      ['a no', () => answers(line, chat([asks('May I push main?'), ...says('no, wait')]))],
+      ['a tool wrote it', () => answers(line, chat(says('push', { from: 'harness', kind: 'additional_content.page', order: false })))],
+      ['a schedule', () => answers(line, chat(says('push', { trigger: 'schedule' })))],
+      ['codex exec', () => answers(line, chat(says('push'), 'exec'))],
+      ['no file', () => answers(line, null)],
+      ['a file that is not there', () => answers(line, path.join(data, 'none.jsonl'))],
+      ['an unreadable row after it', () => answers(line, chat([...says('push'), '{"type":"resp']))],
+      ['an agent it started', () => answers(line, word(), CALLERS[1][1])],
+      ['a run the queue started', () => answers(line, word(), TOP, hostWith({}, { env: { CODEX_HOME: codexHome(), RAVENSEAT_TASK_ID: 'A-1' } }))],
+      ...[push, `${push} --force origin main`, `${push} --no-verify origin main`, `${push} origin main ; ls`, `cd src && ${line}`, `bash -lc "${line}"`].map((other): [string, () => Promise<(string | null)[]>] => [other, () => answers(other, word())]),
+    ];
+    for (const [what, ask] of no) for (const text of await ask()) expect(text, what).toMatch(/push/i);
+    settings.approvals = { ask: true };
+    for (const text of await answers(line, word())) expect(text).toMatch(/push/i);
+  });
+
+  it('it never opens a push that is not plain, a write of queue.json, a closed path or the setup of the hooks', async () => {
     for (const [said, command] of [['push it', push], ['write queue.json', 'echo x > data/queue.json'], ['read ops/a.txt', 'cat ops/a.txt'], ['run the setup', 'ravenseat setup --client codex --apply']])
       for (const text of await answers(command, chat([asks(`May I run ${command}?`), ...says(`yes, ${said}`)]))) expect(text, command).toMatch(/guard/i);
   });

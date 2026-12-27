@@ -1146,7 +1146,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   const at = Date.parse(word.at ?? '');
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
   if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
-  if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: 'your "push" was the answer that let a tag through, and no earlier "push" counts after it: this push needs a new "push"' };
+  if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: TAG_TOOK_WORD };
   if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
   if (mark) {
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
@@ -1165,6 +1165,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   return { skip: true, word, repush: false };
 }
 
+const TAG_TOOK_WORD = 'your "push" was the answer that let a tag through, and no earlier "push" counts after it: this push needs a new "push"';
 /** The marker that cannot be read: chatWordDecision asks. */
 const CHAT_WORD_BAD_MARK = Symbol('bad-mark');
 
@@ -1261,6 +1262,19 @@ function rowsFrom(fs, file, from, to) {
   return { text: buf.toString('utf8'), start };
 }
 
+/**
+ * The rows of a Codex session file as Claude Code writes them (clients/codex/session.js, the reader approval/hostOwner.js
+ * uses too), or null for Claude Code's own transcript. There a turn says what started it, so no older part is searched for
+ * scheduled prompts. Throws for a session no person writes in (codex exec, a subagent): no word counts there.
+ */
+function codexRows(file) {
+  const CS = require('./clients/codex/session.js');
+  if (!CS.isSession(file)) return null;
+  const tail = CS.readTail(file);
+  if (!tail) throw new Error('no person writes in this session');
+  return { text: tail.text, start: 0 };
+}
+
 /** How much of the transcript scheduledBefore holds in memory at a time. */
 const SCHEDULE_STEP = 8 * 1024 * 1024;
 
@@ -1316,7 +1330,7 @@ function wordRowAt(fs, file, offset, size, active) {
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
  *   now?: number, cli?: string, fsImpl?: object, reading?: string|null }} x  reading: pushReadingOf the push line
- * @returns {{ skip: true, line: string, commit: () => true|string|false, read?: string } |
+ * @returns {{ skip: true, line: string, at: string, commit: () => true|string|false, read?: string } |
  *   { skip: false, why: string, reading?: string, waiting?: true }}
  *   `reading`: the text that would let the word count, when only that is missing (chatWordDecision). `read`: the owner
  *   lines after the word that the push named. `commit` records the use (call it only
@@ -1345,7 +1359,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     let from = Math.max(0, size - CHAT_WORD_TAIL);
     const at = active?.wordOffset;
     if (active && active.transcript === own && Number.isInteger(at) && at < from && size - at <= CHAT_WORD_REGION_MAX && wordRowAt(fs, own, at, size, active)) from = at;
-    const rows = rowsFrom(fs, own, from, size);
+    const rows = codexRows(own) ?? rowsFrom(fs, own, from, size);
     let scan = chatWordScan(rows.text, [], null, now);
     // The rest of the file is read only when there is a word it could change.
     const earlier = scan.word && rows.start > 0 ? scheduledBefore(fs, own, rows.start) : null;
@@ -1428,7 +1442,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
         return false; // error-ignored: no marker, so the hook asks the owner question (fail closed)
       }
     };
-    return { skip: true, line: chatWordLine(decision.word, cli, decision.read), commit, ...(decision.read ? { read: decision.read } : {}) };
+    return { skip: true, line: chatWordLine(decision.word, cli, decision.read), at: decision.word.at, commit, ...(decision.read ? { read: decision.read } : {}) };
   } catch (e) {
     return { skip: false, why: `the chat word could not be checked (${e?.code ?? 'error'})` };
   }
@@ -1836,17 +1850,17 @@ function mainCdOf(command, git, powershell) {
   return at.length === 1 && PK.key(path.join(at[0], '.git')) === PK.key(common) ? { rest: m[4], folder: at[0] } : null;
 }
 
-/** The remote and the source of a command that is one plain push of one named target and nothing else (no option, second refspec or command), else null. */
+/** The remote, the source and the target of a command that is one plain push of one named target and nothing else (no option, second refspec or command), else null. */
 function pushAlone(command) {
-  const m = /^git[ \t]+push[ \t]+([\w.-]+)[ \t]+(?:tag[ \t]+)?(\w[\w./+@-]*)(?::\w[\w./+@-]*)?(?:[ \t]+2>&1)?$/.exec(String(command ?? '').trim());
-  return m ? { remote: m[1], src: m[2] } : null;
+  const m = /^git[ \t]+push[ \t]+([\w.-]+)[ \t]+(?:tag[ \t]+)?(\w[\w./+@-]*)(?::(\w[\w./+@-]*))?(?:[ \t]+2>&1)?$/.exec(String(command ?? '').trim());
+  return m ? { remote: m[1], src: m[2], dst: m[3] ?? m[2] } : null;
 }
 
 /** When the session asked `question` before `until` (ms), from the transcript's own rows; NaN when it is not found. */
 function askedAt(transcript, question, until) {
   const fs = require('node:fs');
   const size = fs.statSync(transcript).size;
-  const lines = rowsFrom(fs, transcript, Math.max(0, size - CHAT_WORD_TAIL), size).text.split('\n');
+  const lines = (codexRows(transcript) ?? rowsFrom(fs, transcript, Math.max(0, size - CHAT_WORD_TAIL), size)).text.split('\n');
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     if (!lines[i].includes('"assistant"')) continue;
     let e;
@@ -1953,10 +1967,10 @@ const onChatLine = (text, question) =>
  * `ask`: a yes to a question can let this push through, so the held line may say how to ask (lib/noDialog.js).
  * @param {{ cfg?: object, transcript?: string|null, folderOf?: () => string|null, command?: string, powershell?: boolean,
  *   kind: 'tag'|'batch'|'base', name: string, tip?: string|null, git?: (args: string[]) => string|null, now?: number }} x
- *   tip: the commit that goes out; powershell: the line is for the PowerShell tool
- * @returns {{ ok: true, line: string, commit: () => boolean } | { ok: false, why: string|null, ask: boolean }}  why null: no such line
+ *   tip: the commit that goes out; powershell: the line is for the PowerShell tool; layer: who checks (saidPush), each once
+ * @returns {{ ok: true, line: string, at: number, commit: () => boolean } | { ok: false, why: string|null, ask: boolean }}  why null: no such line
  */
-function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = '', powershell = false, kind, name, tip = null, git = () => null, now = Date.now() }) {
+function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = '', powershell = false, kind, name, tip = null, git = () => null, now = Date.now(), layer = 'push' }) {
   let ask = false;
   const no = (why = null) => ({ ok: false, why, ask });
   try {
@@ -1986,7 +2000,7 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
         return no('it named no commit, and what goes out may have moved since; ask again with the commit named');
     }
     const spend = require('./approval/spend.js');
-    const key = `${answer.key}\u0000push`;
+    const key = `${answer.key}\u0000${layer}`;
     if (spend.ownerLineUnspentWhy(folderOf?.() ?? null, key, { atOf: () => answer.at, now }) !== true) return no('that line has already let one push through, or its record cannot be read');
     const what = kind === 'tag' ? `tag ${name}` : name;
     // "push main and tag v1" names the base itself, so there the word still counts for it. So does a bare "push" to a
@@ -1999,11 +2013,67 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     return {
       ok: true,
       line: `I pushed ${what} (${String(tip ?? '').slice(0, 7)}) ${onChatLine(answer.text, question?.text)}. It counts for this one push only.`,
+      at: answer.at,
       commit: () => (!wordToo || spendChatWord(folderOf?.() ?? null, answer.key, now)) && spend.ownerAnswerOptions(transcript, folderOf).ownerSpend(key) === true,
     };
   } catch {
     return no('the owner line could not be checked'); // error-ignored: the push asks (fail closed)
   }
+}
+
+/**
+ * SELF-REST-1: did the owner say "push", or yes to the question that names this push, in the Codex session `transcript`? For the
+ * places that see a push beside the push guard: Codex's approval event (policyAntigravity.js) and git's own pre-push
+ * (chatLetsPush). They come after the guard has used the yes up, so each has a `layer` of its own to read it on.
+ * A line reads and counts as for Claude Code (chatWordCheck, pushYesCheck); approvals.ask on: no yes in a chat counts.
+ * @param {{ cfg: object, transcript: string, folder: string, command: string, git: (args: string[]) => string|null,
+ *   layer: string, timeLog?: string|null, now?: number }} x
+ * @returns {{ ok: true, at: number, commit: () => true|string|false } | { ok: false, why: string }}  at: when the owner said it
+ */
+function saidPush({ cfg, transcript, folder, command, git, layer, timeLog = null, now = Date.now() }) {
+  const no = (why) => ({ ok: false, why });
+  if (require('./approvalAsk.js').setupOf(cfg).ask) return no('approvals.ask is on, so a yes in the chat does not count');
+  const read = pushReadingOf(command);
+  const line = read?.push ?? command;
+  const alone = pushAlone(line);
+  if (!alone) return no('it is not one plain "git push <remote> <branch or tag>", alone on its line');
+  const to = alone.dst.replace(/^refs\/heads\//, '');
+  const base = cfg.baseBranch || 'main';
+  const kind = to === base ? 'base' : to.startsWith('batch/') ? 'batch' : git(['rev-parse', '-q', '--verify', `refs/tags/${alone.src}`]) ? 'tag' : null;
+  const tip = git(['rev-parse', '-q', '--verify', `${alone.src}^{commit}`])?.trim() || null;
+  // A tag goes on its own reading of the line, as in the push guard, so one "push" never sends a tag and the base.
+  const word = kind === 'tag' ? { skip: false, why: 'no line of yours lets this tag through' } : chatWordCheck({ cfg, transcript, folder, tip, timeLog, now, reading: read?.reading ?? null });
+  if (word.skip) {
+    const at = Date.parse(word.at);
+    return Number.isFinite(at) ? { ok: true, at, commit: word.commit } : no('your "push" has no readable time');
+  }
+  if (!kind) return no(word.why);
+  const yes = pushYesCheck({ cfg, transcript, folderOf: () => folder, command: line, kind, name: to, tip, git, now, layer });
+  return yes.ok ? { ok: true, at: yes.at, commit: yes.commit } : no(yes.why ?? word.why);
+}
+
+/**
+ * SELF-REST-1: do the owner's newest words in the Codex session `transcript` let a push go? For git's own pre-push
+ * (hostPush.cjs), which is not told what is pushed: it is enough that they let the base go, or a tag or a batch/ branch that
+ * they or the question before them name. The push guard has judged the push itself and used the yes up, so nothing is
+ * counted here. Never throws for what it reads in the session (fail closed).
+ * @param {{ cfg: object, transcript: string, folder: string, git: (args: string[]) => string|null, now?: number }} x
+ * @returns {{ ok: true } | { ok: false, why: string }}
+ */
+function chatLetsPush({ cfg, transcript, folder, git, now = Date.now() }) {
+  const base = cfg.baseBranch || 'main';
+  const remote = cfg.remote || 'origin';
+  const reads = (refs) => saidPush({ cfg, transcript, folder, git, now, layer: 'pre-push', command: `git push ${remote} ${refs}` });
+  const first = reads(base);
+  const newest = first.ok || require('./approvalAsk.js').setupOf(cfg).ask ? null : newestAnswer(cfg, transcript);
+  if (!newest) return first.ok ? { ok: true } : first;
+  // The guard let a tag go on this very line, and marked its "push" as used for the base.
+  if (isPushWord(newest.answer.text) && chatWordCheck({ cfg, transcript, folder, now }).why === TAG_TOOK_WORD) return { ok: true };
+  const tags = new Set(String(git(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/tags/']) ?? '').split(/\r?\n/).filter(Boolean));
+  const named = new Set([newest.answer.text, ...newest.lately].flatMap(askWords).map((w) => w.replace(`${remote}/`, '')));
+  // A question may say only "batch/": the branch gets its name at the push.
+  const refs = [...named].flatMap((w) => (w.startsWith('batch/') ? [`${base}:${w === 'batch/' ? 'batch/proof' : w}`] : tags.has(w) ? [w] : []));
+  return refs.some((r) => reads(r).ok) ? { ok: true } : first;
 }
 
 // ---- RELEASE-YES-1 (owner 26.12): a yes to a question that names the GitHub release of a tag that is out -----------------
@@ -2205,11 +2275,11 @@ function newestMainTranscript(dir, fsImpl = null) {
  * PUSH-WORD-ONLY-1: may push-check print push commands and push steps? True in mode threshold, else only when the
  * owner's word counts in the main session's transcript (the newest .jsonl in `dir`, the project's transcripts folder;
  * `transcript` names one instead). Display only: it never records a use (the push guard does, at the push), and the
- * guard checks the word again on its own.
+ * guard checks the word again on its own. In a Codex session its own file is read (`env`, `home`: clients/codex/session.js ownFile).
  */
-function ownerSaidPush({ cfg = {}, dir = null, transcript = null, folder = null, timeLog = null, now = Date.now(), fsImpl = null } = {}) {
+function ownerSaidPush({ cfg = {}, dir = null, transcript = null, folder = null, timeLog = null, now = Date.now(), fsImpl = null, env, home } = {}) {
   if (!wordNeeded(cfg)) return true;
-  const file = transcript ?? (dir ? newestMainTranscript(dir, fsImpl) : null);
+  const file = transcript ?? require('./clients/codex/session.js').ownFile({ env, home }) ?? (dir ? newestMainTranscript(dir, fsImpl) : null);
   return proofWordCheck({ cfg, transcript: file, folder, timeLog, now, fsImpl }).deny === null;
 }
 
@@ -2279,6 +2349,8 @@ module.exports = {
   proofWordDenyText,
   pushYesCheck,
   pushAlone,
+  saidPush,
+  chatLetsPush,
   mainCdOf,
   releaseYesCheck,
   remoteTagCommit,

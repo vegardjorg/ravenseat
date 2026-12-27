@@ -297,7 +297,9 @@ function clientsView(ctx, queue, config, states = null) {
     const place = ctx.demoOn
       ? { projectRoot: ctx.DEMO_PATHS.root, configFile: ctx.DEMO_PATHS.config, home: ctx.DEMO_PATHS.root, env: {} }
       : { projectRoot: ctx.MAIN_TREE, configFile: KK.configFile() };
-    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }) };
+    const host = CL.currentHost();
+    // Another client as the host: the form's default choice is that client (board/clients.js clientField).
+    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }), ...(host === CL.clientIds()[0] ? {} : { host }) };
   } catch (e) {
     return { list: [], error: `Could not read the other clients (${e?.code ?? e?.message ?? 'unknown error'}).` };
   }
@@ -363,7 +365,7 @@ function getSettings(ctx, req, res, url) {
         queue,
         host: CL.currentHost(),
         defaultHost: CL.clientIds()[0],
-        dispatch: (x) => CL.clientFor(x.client).dispatch(x),
+        dispatch: (x) => CL.worker(x.client).dispatch(x),
       }),
       guidance: require('../../lib/guidance.js').modeOf(queue),
       checksPanel: require('../../lib/guidance.js').checksPanelOn(queue),

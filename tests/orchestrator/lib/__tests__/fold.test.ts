@@ -244,6 +244,16 @@ describe('fold --suggest (cli/fold.mjs against a copy of the queue)', () => {
     expect(bare.stderr + bare.stdout).toMatch(/fold --suggest/);
   });
 
+  it('a task without a client folds into one for the client that hosts the orchestrator, and not into another\'s', () => {
+    const file = join(folder, 'queue.json');
+    const queue = JSON.parse(readFileSync(file, 'utf8'));
+    queue.tasks.find((t: { id: string }) => t.id === 'VA-2').client = 'codex';
+    writeFileSync(file, JSON.stringify(queue));
+    const hostOf = (env: Record<string, string>) =>
+      JSON.parse(run(['--suggest', '--json', '--no-pick'], { QUEUE_ROOT: folder, ...env }).stdout).rows.find((x: { id: string }) => x.id === 'VA-1').host ?? null;
+    expect([hostOf({ RAVENSEAT_HOST: 'codex' }), hostOf({})]).toEqual(['VA-2', null]);
+  });
+
   it('the test pick comes from scripts/test-changed.mjs in this repo (and is off in a repo without it)', () => {
     const code =
       `const m = await import(${JSON.stringify(CLI)});` +

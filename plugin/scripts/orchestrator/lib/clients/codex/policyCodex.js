@@ -26,7 +26,8 @@
 //     agent: it would take its own guards away. A shell line that names one, judged by the path it leads to (setupIn), only
 //     reads, one named file at a time; LOGIN_DENY: the folder itself or a glob in it would print the login;
 //   - spawn_agent from an agent that was started: runs nobody counts. The session itself starts as many as it likes;
-//   - PUSH_TOOL: a push through a tool that is no shell: work leaves the machine without the owner's word;
+//   - PUSH_TOOL: a push through a tool that is no shell: work leaves the machine without a check of the owner's word, which only
+//     a plain `git push` in the shell gets (policyAntigravity.js ownerPush, SELF-REST-1);
 //   - MARKED_DENY: a run the queue started outside the project has no owner to ask, so it runs no queue command;
 //   - the paths in an unknown tool are tried as writes: a protected file changed by a tool the guards do not know by name.
 // Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen, and neither is a file name
@@ -367,7 +368,7 @@ function createHost(opts = {}) {
     if (SPAWN.test(name)) return ask(input, context, 'invoke_subagent', { Role: 'agent' });
     if (TALK.has(name)) return PASS;
     const tool = name.split(/__|\./).at(-1);
-    if (PUSH_TOOL.test(tool)) return deny('push-guard: this tool pushes. A Codex session never pushes: the owner does it from their own terminal.');
+    if (PUSH_TOOL.test(tool)) return deny('push-guard: this tool pushes, and the owner\'s word for a push is checked only for one plain "git push <remote> <branch or tag>" in the shell. Push that way, or the owner does it from their own terminal.');
     forms = new Set();
     const read = await ask(input, context, 'read_resource', args);
     const files = new Set([...forms].map(pathIn).filter(Boolean).flatMap((file) => PK.localPaths(file, input.cwd)));
