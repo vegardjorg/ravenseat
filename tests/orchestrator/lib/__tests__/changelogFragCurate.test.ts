@@ -9,6 +9,43 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const CF = require('../../../../plugin/scripts/orchestrator/lib/changelogFrag.js');
 
+describe("ownChangelog: the project's own changelog instead of a fragment", () => {
+  /** git's answer per question: the files of the last commit that touched a changelog, and the last one in changelog.d. */
+  const git = (last: string | null, fragment: string | null = '') => (...args: string[]) => (args.at(-1) === 'changelog.d' ? fragment : last);
+  const pick = (files: string[], folders: string[] = [], ask = git('')) => CF.ownChangelog({ files, folders, git: ask });
+
+  it.each(['CHANGES.rst', 'CHANGES.md', 'CHANGELOG.md', 'Changelog.txt', 'CHANGES'])('%s is named', (name) => {
+    expect(pick(['README.md', name])).toEqual({ name });
+  });
+  it('.changeset is named, before the CHANGELOG.md its release writes in the same commit', () => {
+    expect(pick(['CHANGELOG.md'], ['.changeset'], git('CHANGELOG.md\n.changeset/a.md\n'))).toEqual({ name: '.changeset' });
+  });
+  it('several: the one git changed last, else the first', () => {
+    expect(pick(['CHANGELOG.md', 'CHANGES.rst'], [], git('CHANGES.rst\n'))).toEqual({ name: 'CHANGES.rst' });
+    expect(pick(['CHANGES.rst', 'CHANGELOG.md'])).toEqual({ name: 'CHANGELOG.md' });
+  });
+  it('fragments as before: no changelog, a changelog.d folder, or one that merge emptied into CHANGELOG.md', () => {
+    expect(pick(['README.md', 'changes.js'])).toEqual({ name: null });
+    expect(pick(['CHANGES.rst'], ['changelog.d'])).toEqual({ name: null });
+    expect(pick(['CHANGELOG.md'], [], git('', 'abc123\n'))).toEqual({ name: null });
+    // Merge folds into CHANGELOG.md only, so an old fragment says nothing about another file.
+    expect(pick(['CHANGES.rst'], [], git('', 'abc123\n'))).toEqual({ name: 'CHANGES.rst' });
+  });
+  it('git failed: the text stays as it is, and the answer says so', () => {
+    expect(pick(['CHANGELOG.md', 'CHANGES.rst'], [], git(null))).toEqual({ name: null, failed: true });
+    expect(pick(['CHANGELOG.md'], [], git('', null))).toEqual({ name: null, failed: true });
+  });
+  it('the mission rule names the file in the long and the short form, and leaves the lines around it', () => {
+    const text = '- Before.\n- Changelog: only `changelog.d/<ID>.md`.\n<!-- /when -->\n- Changelog: write `changelog.d/<ID>.md`;\n  CHANGELOG.md: merge folds it in.\n- After.\n';
+    const own = CF.missionRule(text, 'CHANGES.rst');
+    expect(own).not.toMatch(/changelog\.d|CHANGELOG\.md/);
+    expect(own.match(/^- Changelog: .*`CHANGES\.rst`/gm)).toHaveLength(2);
+    expect(own).toMatch(/^- Before\.\n[^]*\n<!-- \/when -->\n[^]*\n- After\.\n$/);
+    expect(CF.missionRule(text, '.changeset')).toMatch(/new file in `\.changeset\/`/);
+    expect(CF.missionRule(text, null)).toBe(text);
+  });
+});
+
 describe('CHANGELOG-FRAG-2: curate a fragment before the fold', () => {
   it('stripIds takes out a leading id, a bracketed id or id list, and keeps the sentence', () => {
     expect(CF.stripIds('CHANGELOG-FRAG-1: merge folds the changelog line.')).toBe('Merge folds the changelog line.');

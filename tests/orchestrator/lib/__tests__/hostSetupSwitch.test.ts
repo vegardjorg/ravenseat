@@ -207,6 +207,37 @@ describe('setup --client codex needs no switch', () => {
     expect(fs.existsSync(inProject('docs'))).toBe(false);
   });
 
+  describe('an apply that fails once its backups are written', () => {
+    const now = Date.parse('2026-12-27T10:00:00Z');
+    const id = '2026-12-27T10-00-00-000Z';
+    /** A temp file of this name is in the way of the write of `file` with this id. */
+    const block = (file: string, tag = id) => fs.writeFileSync(path.join(home, '.codex', `.${file}.ravenseat-${tag}.tmp`), '');
+    beforeEach(() => {
+      fs.writeFileSync(inProject('.gitignore'), 'dist/');
+      fs.writeFileSync(path.join(home, '.codex', 'hooks.json'), '{"hooks":{}}\n');
+      block('AGENTS.md'); // the hook file is written first, then this one stops
+    });
+
+    it('puts every file back and leaves no copy of them in the project', () => {
+      const before = files();
+      const r = setup('codex', ['--apply'], {}, { now });
+      expect(r.code).toBe(1);
+      expect(r.text).toMatch(/could not be finished/);
+      expect(files()).toEqual(before);
+      expect(fs.existsSync(inProject(DATA, 'codex', 'backups', id))).toBe(false);
+    });
+
+    it('keeps the backup when a file could not be put back, and git still ignores it', () => {
+      block('hooks.json', `${id}-back`);
+      const r = setup('codex', ['--apply'], {}, { now });
+      expect(r.code).toBe(1);
+      expect(r.text).toMatch(/could not be put back: .*hooks\.json.*Their old bytes are in/);
+      expect(fs.readFileSync(inProject(DATA, 'codex', 'backups', id, 'previous'), 'utf8')).toBe('{"hooks":{}}\n');
+      expect(fs.readFileSync(inProject('.gitignore'), 'utf8')).toBe(`dist/\n${DATA}/\n`);
+      expect(fs.existsSync(inProject('queue.config.json'))).toBe(false);
+    });
+  });
+
   it('an apply that cannot write the Codex folder or the backups stops before it writes a project file', () => {
     fs.writeFileSync(path.join(home, '.codex', 'rules'), 'a file where the rules folder goes');
     const before = files();

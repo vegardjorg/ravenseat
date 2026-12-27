@@ -24,7 +24,8 @@
 // .js/.mjs/.cjs, `tsc --noEmit` when tsconfig.json and a local tsc exist, eslint on the changed files when an eslint
 // config and a local eslint exist, and the tests related to the changed files (vitest related / jest
 // --findRelatedTests) when a local vitest or jest exists. `[]` turns the precheck off (exit 0, PRECHECK OFF).
-// The standard checks use only local tools (node_modules/.bin), so npx never fetches from the network.
+// The standard checks use only local tools (node_modules/.bin), so npx never fetches from the network. They are left out
+// when the quick gate runs in a container (containerGate): that project's code is not to run on this machine.
 //
 // Pure logic: the caller (gates.mjs) gives the changed files, an `exists` function and a `run` function, so the order,
 // the stop, the expansion, the skips and the budget are tested without real long runs (lib/__tests__/gatePrecheck.test.ts).
@@ -119,16 +120,47 @@ function standardPlan(exists, { hasTool = null, platform = process.platform } = 
   return out;
 }
 
+/** What can stand before the program in a command: a variable, a wrapper, an option of one. */
+const BEFORE_PROGRAM = /^(?:\w+=.*|sudo|env|cross-env|time|timeout|\d+[smh]?|winpty|wsl|(?:ba|z)?sh|cmd(?:\.exe)?|\/c|-\S+)$/i;
+const CONTAINER_TOOL = /(?:^|[\\/])(?:docker|podman)(?:-compose)?(?:\.exe)?$/i;
+
+/**
+ * Does the command run something in a container and wait for it: docker or podman (also compose) run, exec or up? One started
+ * with a leading -d is a service beside the checks (a database), not the place they run. A script that starts the container
+ * (npm run test:docker) cannot be seen here. Pure.
+ */
+function runsInContainer(command) {
+  return String(command ?? '').split(/&&|\|\||[;|\n]/).some((part) => {
+    const words = (part.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).map((w) => w.replace(/["']/g, ''));
+    const at = words.findIndex((w) => !BEFORE_PROGRAM.test(w));
+    if (at < 0) return false;
+    if (/^-\w*c$/.test(words[at - 1] ?? '') && words[at].includes(' ')) return runsInContainer(words[at]); // bash -c "docker run ..."
+    if (!CONTAINER_TOOL.test(words[at])) return false;
+    const verb = words.findIndex((w, i) => i > at && /^(?:run|exec|up)$/.test(w));
+    if (verb < 0) return false;
+    for (let i = verb + 1; words[i]?.startsWith('-'); i++) if (/^(?:--detach|-[a-z]*d[a-z]*)$/i.test(words[i])) return false;
+    return true;
+  });
+}
+
+/** Does a command of the quick gate run in a container? Then nothing the user did not set runs the project's code here. */
+const containerGate = (gates) => Array.isArray(gates?.quick) && gates.quick.some(runsInContainer);
+
 /**
  * The checks to run: gates.precheck from the config (strings or objects), or the standard checks when it is not a
- * list. Elements without a command are dropped.
- * @param {{ precheck?: unknown, precheckBudgetSec?: unknown } | undefined} gates  config().gates
+ * list. Elements without a command are dropped. With the quick gate in a container (containerGate) the standard checks
+ * are one row that is always skipped, with the reason.
+ * @param {{ precheck?: unknown, precheckBudgetSec?: unknown, quick?: unknown } | undefined} gates  config().gates
  * @param {(relPath: string) => boolean} exists
  */
 function checksFrom(gates, exists, opts = {}) {
   const own = gates?.precheck;
   const budget = Number(gates?.precheckBudgetSec) > 0 ? Number(gates.precheckBudgetSec) : BUDGET_SEC;
   const standard = !Array.isArray(own);
+  if (standard && containerGate(gates)) {
+    const skip = 'the quick gate runs in a container, so nothing runs on this machine; put container commands in gates.precheck for a precheck';
+    return [{ name: 'standard checks', command: 'standard checks', files: undefined, budgetSec: budget, skip }];
+  }
   const list = standard ? standardPlan(exists, opts) : own;
   const out = [];
   for (const e of list) {
@@ -151,11 +183,13 @@ const quote = (f) => `"${String(f).replace(/"/g, '\\"')}"`;
 /**
  * What one check runs for these changed files: { skip: reason } or { commands: string[] }.
  * {changed} gives one command with all relevant files; {file} one command per file.
- * @param {{ command: string, files?: string[], missing?: string }} check  missing: its tool is not on PATH (standardPlan)
+ * @param {{ command: string, files?: string[], missing?: string, skip?: string }} check  missing: its tool is not on PATH
+ *   (standardPlan); skip: why it never runs (checksFrom)
  * @param {string[]} changed the changed files, relative to the folder the gates run in, with "/"
  */
 function planCheck(check, changed) {
   if (changed.length === 0) return { skip: 'nothing changed against the base branch' };
+  if (check.skip) return { skip: check.skip };
   const usesFile = check.command.includes('{file}');
   const usesChanged = check.command.includes('{changed}');
   const relevant = check.files ? changed.filter((f) => matchesAny(f, check.files)) : [...changed];
@@ -398,6 +432,7 @@ function rowErrors(results) {
 module.exports = {
   BUDGET_SEC,
   standardChecks,
+  containerGate,
   checksFrom,
   planCheck,
   errorLines,

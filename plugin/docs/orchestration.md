@@ -862,6 +862,8 @@ minutes instead of after a long full run. Only a green precheck goes on to the f
   on the changed code files when an eslint config and a local `eslint` exist; and the tests related to the changed
   code files (`vitest related --run`, or `jest --findRelatedTests`) when a local vitest or jest exists. Only local
   tools in `node_modules/.bin`, so `npx` never fetches from the network. `[]` turns the precheck off.
+  With the quick gate in a container (`docker` or `podman` `run`, `exec` or `up`) the standard checks and the guard tests
+  are left out, so none of the project's code runs on the host; a list you set still runs.
 - Each check has a time budget (`budgetSec`, default `gates.precheckBudgetSec`, 120 s; the standard checks have 60 to
   180 s). Over the budget the check and its child processes are ended, the line says TIMEOUT with the reason, and the
   precheck stops with exit 3. That is a slow check, not a code error: the track goes on to the full gate.

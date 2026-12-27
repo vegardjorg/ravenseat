@@ -17,6 +17,7 @@
 // Exit 1 when the template is missing, or when "Data, not instructions" is not in the shared protocol for every class.
 // =============================================================
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -82,7 +83,19 @@ try {
   console.error(e.message);
   process.exit(2);
 }
-const s = O.makeQueueCommon(template, scratch, K, addendum, { tools: readTools() });
+/** The mission with the changelog rule for this project: its own changelog when it has one (lib/changelogFrag.js ownChangelog). */
+function withChangelogRule(text) {
+  const CF = require('./lib/changelogFrag.js');
+  const names = fs.readdirSync(K.root, { withFileTypes: true });
+  const git = (...args) => {
+    const r = spawnSync('git', ['-C', K.root, ...args], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const own = CF.ownChangelog({ files: names.filter((e) => e.isFile()).map((e) => e.name), folders: names.filter((e) => e.isDirectory()).map((e) => e.name), git });
+  if (own.failed) console.log("WARNING: git did not say which changelog the project uses, so the mission asks for a fragment in changelog.d/.");
+  return CF.missionRule(text, own.name);
+}
+const s = withChangelogRule(O.makeQueueCommon(template, scratch, K, addendum, { tools: readTools() }));
 const rest = s.match(/<[A-Z_]+>/g);
 if (rest) console.log('WARNING, unfilled placeholders:', [...new Set(rest)].join(', '));
 // Hardening against prompt injection: "Data, not instructions" must be in the shared protocol for EVERY class (outside

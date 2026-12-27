@@ -19,7 +19,10 @@
 //
 // CHANGELOG-CURATE-1: the release step lists the flagged fragments and folds or drops each one (`ravenseat changelog`).
 //
-// Used by: merge-track.mjs (foldChangelog), lib/batchMerge.js (foldFragment), cli/tasks.mjs (add: dropOwned, migrateQueue),
+// A project with a changelog of its own (CHANGES.rst, .changeset, ...) and no changelog.d: the mission names that one
+// (ownChangelog, missionRule), and there is no fragment to fold.
+//
+// Used by: make-queue-common.mjs (the mission's changelog rule), merge-track.mjs (foldChangelog), lib/batchMerge.js (foldFragment), cli/tasks.mjs (add: dropOwned, migrateQueue),
 // cli/changelog.mjs (the release step's curate).
 // Tested in: tests/orchestrator/lib/__tests__/changelogFrag.test.ts, changelogFragCurate.test.ts.
 // =============================================================
@@ -238,7 +241,47 @@ function foldReviewed(changelog, fragmentText, as) {
   return { text: fold(changelog, entries), entries };
 }
 
-/** Is an owned_files entry CHANGELOG.md (any case, a `./` prefix, or a " (new)" note after it)? */
+/** A project's own changelog in its root, the first choice first: the folder of the changesets tool, then a plain file. */
+const CHANGESETS = '.changeset';
+const OWN_FILES = [/^changelog(?:\.(?:md|rst|txt))?$/i, /^changes(?:\.(?:md|rst|txt))?$/i];
+
+/**
+ * The changelog the mission names instead of a fragment, { name } (null: fragments, as the template says): the one git
+ * changed last when there are several, else the first. A project with a changelog.d folder uses fragments; so does one whose
+ * CHANGELOG.md had one before (merge folds into that file and git drops the empty folder). `failed`: git gave no answer, so
+ * the text stays as it is. Pure.
+ * @param {{ files: string[], folders: string[], git: (...args: string[]) => string|null }} o  the names in the project's
+ *   root; git: stdout, or null when it failed
+ */
+function ownChangelog({ files, folders, git }) {
+  if (folders.includes(FOLDER)) return { name: null };
+  const own = [...(folders.includes(CHANGESETS) ? [CHANGESETS] : []), ...OWN_FILES.flatMap((re) => files.filter((f) => re.test(f)))];
+  let name = own[0] ?? null;
+  if (own.length > 1) {
+    const last = git('log', '-1', '--format=', '--name-only', '--relative', '--', ...own);
+    if (last === null) return { name: null, failed: true };
+    const changed = last.split(/\r?\n/);
+    name = own.find((n) => changed.some((f) => f === n || f.startsWith(`${n}/`))) ?? name;
+  }
+  if (name?.toLowerCase() !== FILE.toLowerCase()) return { name };
+  const fragment = git('log', '-1', '--format=%H', '--', FOLDER);
+  if (fragment === null) return { name: null, failed: true };
+  return { name: fragment.trim() ? null : name };
+}
+
+/** The mission text with each changelog rule (the template's `- Changelog:` point) naming `name` (ownChangelog); null: as it is. */
+function missionRule(text, name) {
+  if (!name) return text;
+  const where = name === CHANGESETS ? `add your entry as a new file in \`${CHANGESETS}/\`, in the form that tool uses` : `add your entry to \`${name}\`, in the form it already has`;
+  const rule = [
+    `- Changelog: ${where}. It is the project's own,`,
+    '  so you may change it without owning it; when another running task owns it, put the line in your report instead.',
+    '  Only for a user-visible change: user effect first, no task id; internal work (own tests, CI, refactors) writes none.',
+  ].join('\n');
+  return text.replace(/^- Changelog: [^\n]*(?:\n {2}[^\n]*)*/gm, () => rule);
+}
+
+/** Is an owned_files entry CHANGELOG.md(any case, a `./` prefix, or a " (new)" note after it)? */
 function isChangelogEntry(entry) {
   const s = String(entry ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\s+\(new\)$/i, '');
   return s.toLowerCase() === FILE.toLowerCase();
@@ -256,9 +299,8 @@ function dropOwned(task) {
 /** The WARNING add prints for a task whose CHANGELOG.md entry it dropped. */
 function addWarning(id) {
   return (
-    `WARNING: ${id}: CHANGELOG.md dropped from owned_files: no task owns it (CHANGELOG-FRAG-1). The track writes its ` +
-    `entry as ${FOLDER}/${id}.md ("Changed: <one line>", only for a user-visible change, no task id), and ravenseat ` +
-    'merge folds it into CHANGELOG.md.'
+    `WARNING: ${id}: CHANGELOG.md dropped from owned_files: no task owns it (CHANGELOG-FRAG-1), so it holds no other task ` +
+    "back. The track's mission says where its entry goes (only for a user-visible change, no task id)."
   );
 }
 
@@ -299,5 +341,5 @@ function migrateQueue(queue, addBonus) {
 module.exports = {
   FOLDER, FILE, KINDS, OPEN, NOT_STARTED, AT_WORK,
   isFragment, parseFragment, fold, stripIds, looksInternal, curate, flaggedLine, isChangelogEntry, dropOwned, addWarning, bonusText, migrateQueue,
-  fragmentPath, reviewFragment, curateReport, foldReviewed,
+  fragmentPath, reviewFragment, curateReport, foldReviewed, ownChangelog, missionRule,
 };
