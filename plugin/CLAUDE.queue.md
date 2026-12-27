@@ -9,7 +9,7 @@
   board, or when a track never started or went silent; exit 0 both; `ravenseat show` says what to do; no token cost).
 - Owner first: answer the owner before the next queue step; a stopped queue stays stopped. Reply in text; the step goes
   in a new message (the hook misses text in the same message). No tables in chat; silent on routine
-  substeps (pulse `SILENT`: stop); one merge line a round; numbered questions with `Rec:` and `Reply:`.
+  substeps (pulse `SILENT`: stop, never write the word); one merge line a round; numbered questions with `Rec:` and `Reply:`.
 - `docs/queue/` holds the mission template; a plugin install keeps the other docs in the plugin.
 
 ## Orchestrator rules

@@ -18,7 +18,7 @@
 // Why: a repeated pulse (a scheduled or looped prompt, for example overnight) used to run `orchestrator pulse`, `state`
 // and maybe `next` on every tick, each a turn with the whole context, also when nothing needed doing. This command
 // gathers what needs the orchestrator into one answer:
-//   SILENT                       (one line, exit 0): nothing to do; the session answers one line and stops.
+//   SILENT                       (one line, exit 0): nothing to do; the session stops and never shows the word.
 //   ACTION: <n>                  (exit 13), then one line per item: what, and the exact next command.
 // The items, each from the same check the other commands use (nothing is measured a second way here):
 //   RECEIVE <id>   a track delivered (track-result.md with a RESULT line, not received yet; cli/tracks.mjs findDeliveries);
