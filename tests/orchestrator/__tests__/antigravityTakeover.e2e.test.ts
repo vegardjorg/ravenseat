@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
 import { cleanEnvNoGit } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
@@ -18,9 +19,8 @@ afterAll(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }
 it('the takeover line comes once per session, only for Antigravity, and follows whether the hooks are set up', { timeout: 180_000 }, () => {
   const repo = path.join(folder, 'repo');
   const home = path.join(folder, 'home');
-  fs.mkdirSync(repo);
+  copyRepo(repo);
   fs.mkdirSync(home);
-  execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { env: cleanEnvNoGit(), stdio: 'ignore' });
   seedQueue(folder, {});
   const config = path.join(folder, 'queue.config.json');
   fs.writeFileSync(config, JSON.stringify({ gateEvidence: { mode: 'off' }, baseGate: { enabled: false }, gitSurface: 'off' }));

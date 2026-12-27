@@ -317,7 +317,7 @@ export function cmdOrchestrator() {
     // HOST-PUSH-1: under another host git refuses a push that is not from the owner's own terminal (lib/agentPushBlock.js).
     const pushWarning = require('./lib/agentPushBlock.js').syncHost(GIT_ROOT, m.host, CURSOR);
     if (pushWarning) console.log(pushWarning);
-    for (const l of hostTakeoverLines(previous, m,{ projectRoot: require('./lib/projectRoot.js').roots().main })) console.log(l);
+    for (const l of hostTakeoverLines(previous, m, { projectRoot: require('./lib/projectRoot.js').roots().main })) console.log(l);
     const by = L.windDownGuard(m);
     if (by.stop)
       console.log(

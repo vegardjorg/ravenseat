@@ -348,7 +348,7 @@ function takeoverLines({ hooks: setUp }) {
 }
 
 /**
- * SELF-AGY-1: agy started as a command, as a builder(lib/clientRunner.js), in the task's worktree. The prompt names the mission
+ * SELF-AGY-1: agy started as a command, as a builder (lib/clientRunner.js), in the task's worktree. The prompt names the mission
  * file, since agy reads no prompt on stdin. `settings`: the folders agy reads project settings and hooks from.
  */
 const builder = Object.freeze({
