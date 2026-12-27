@@ -216,12 +216,14 @@ function roleText(role, { root = '', bare = false } = {}) {
 /** CDX-REVIEW-FORM-1: said last to a reviewer, since its instructions and task ask for lines. The form: ./review.schema.json. */
 const REVIEW_FORM =
   'The form of your last message: one JSON object that follows the schema of this run, also where the text above asks for lines. ' +
-  'Ravenseat writes the lines from it (FINDINGS, FINDING, the criteria, FIXED, Unverified, Door, Blast radius), so the rules above for what they say still hold.';
+  'Ravenseat writes the lines from it (REVIEW BLOCKED when `reviewed` is false, FINDINGS, FINDING, the criteria, FIXED, Unverified, Door, Blast radius), so the rules above for what they say still hold.';
 
 /**
  * A reviewer's JSON answer as the lines the queue reads (lib/findingLine.js contractLines, FIXED in lib/deltaReview.js).
  * Each value is put on one line, so no text in it can add a line of its own. A value that does not fit is written as it is:
  * the reader then says what is wrong. An answer that is not such an object is returned unchanged, to be read as text.
+ * REVIEW-BLOCKED-1: `reviewed` false and no finding gives the REVIEW BLOCKED line and no counts, verdicts or FIXED lines,
+ * since nothing was read. An answer without the field is read as one that did review.
  */
 function reviewText(text) {
   let a;
@@ -241,6 +243,10 @@ function reviewText(text) {
     const place = file ? `${file}${Number.isInteger(f.line) && f.line > 0 && !/:\d+$/.test(file) ? `:${f.line}` : ''}` : '-';
     return `FINDING ${severity}${counts[severity]} ${severity} ${one(f.mark)} ${/^[a-z][a-z0-9-]*$/.test(f.class) ? f.class : '-'} @ ${place} | ${one(f.text)}`;
   });
+  const [unverified, notes] = [a.unverified, a.notes].map((v) => list(v).map(one).filter(Boolean));
+  const unread = unverified.map((u) => `Unverified: ${u}`);
+  const other = notes.map((n) => `Note: ${n}`);
+  if (a.reviewed === false && !findings.length) return [`REVIEW BLOCKED: ${unverified[0] ?? notes[0] ?? 'it gave no reason'}`, ...unread, ...other].join('\n');
   const previous = list(a.previous).map((p) => ({ key: one(p.key), fixed: p.fixed === true, evidence: one(p.evidence) }));
   // A key that is also said not to be fixed is not named as fixed.
   const open = new Set(previous.filter((p) => !p.fixed).map((p) => p.key.toLowerCase()));
@@ -251,10 +257,10 @@ function reviewText(text) {
     // One line per key: a key in a form of its own then spoils no other.
     ...previous.filter((p) => p.fixed && !open.has(p.key.toLowerCase())).map((p) => `FIXED: ${p.key}`),
     ...previous.map((p) => `Checked ${p.key} ${p.fixed ? 'fixed' : 'not fixed'}: ${p.evidence}`),
-    ...list(a.unverified).map((u) => `Unverified: ${one(u)}`),
+    ...unread,
     ...(a.door ? [`Door: ${one(a.door)}`] : []),
     ...(a.blast ? [`Blast radius: ${one(a.blast)}`] : []),
-    ...list(a.notes).map((n) => `Note: ${one(n)}`),
+    ...other,
   ].join('\n');
 }
 

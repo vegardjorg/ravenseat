@@ -2,8 +2,12 @@
   "type": "object",
   "description": "One review of one delivered track.",
   "additionalProperties": false,
-  "required": ["findings", "criteria", "previous", "unverified", "door", "blast", "notes"],
+  "required": ["reviewed", "findings", "criteria", "previous", "unverified", "door", "blast", "notes"],
   "properties": {
+    "reviewed": {
+      "type": "boolean",
+      "description": "true when you read the change. false only when you could not read it at all, for example because no command could start: then the first entry of unverified says why. For a single point you could not check: true, and the point in unverified."
+    },
     "findings": {
       "type": "array",
       "description": "Every finding, LOW too. Empty when there is none.",

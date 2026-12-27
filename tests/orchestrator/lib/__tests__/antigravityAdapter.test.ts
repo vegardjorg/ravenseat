@@ -23,6 +23,8 @@ const { targets } = require('../../../../plugin/scripts/orchestrator/lib/clients
 const { buildHookPlan, buildPluginPlan } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/setupPlan.js');
 const turnTools = require('../../../../plugin/scripts/orchestrator/lib/turnTools.js');
 const FACTS = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js');
+const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
+const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const FIX = path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'antigravity');
@@ -615,6 +617,18 @@ describe('antigravity events of a run that is followed live', () => {
       log: { kind: 'result' }, finished: true, success: true, session: 'c-1', text: 'RESULT status=DONE', failure: null,
       usage: { input: 27780, output: 530, cached: 11370 },
     });
+  });
+
+  it('REVIEW-BLOCKED-1: a reviewer whose final message says REVIEW BLOCKED is no review, with its reason', () => {
+    const said = (response: string) => {
+      const run = { review: true };
+      const text = [INIT, STEP, result({ response })].map((e) => AG.helper.readEvent(e, run)).at(-1).text;
+      return RI.fileReportsOf([{ name: 'review-reviewer-antigravity.md', time: '2026-12-27T11:00:00.000Z', text }], ['reviewer'], QL, { clients: ['antigravity'] })[0];
+    };
+    expect(said('REVIEW BLOCKED: no file could be opened\nFINDINGS H=0 M=0 L=0')).toMatchObject({
+      report: null, problem: 'it could not read the change (REVIEW BLOCKED: no file could be opened)',
+    });
+    expect(said('FINDINGS H=0 M=0 L=0\nUnverified: one point, because no server.')).toMatchObject({ report: { counts: { H: 0, M: 0, L: 0 } } });
   });
 
   it('readEvent: not signed in, no quota left and an empty answer are named, never a success', () => {

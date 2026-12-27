@@ -152,15 +152,26 @@ function countsLine(text) {
 }
 
 /**
+ * REVIEW-BLOCKED-1: does this answer say that the review did not happen (findingLine.js blockedReason)? Then it is no
+ * report, also with zero counts under it. One that still gives a finding did read something, so its findings count.
+ */
+function reviewBlocked(text, head) {
+  const FL = require('../findingLine.js');
+  return FL.blockedReason(text) !== null && !FL.findingsOf(text, { counts: head }).items.length;
+}
+
+/**
  * The reviewer's findings. The FINDINGS counts line comes first (`FINDINGS H=0 M=1 L=2`), then one FINDING line per
  * finding (lib/findingLine.js). With FINDING lines, the lines count: H/M/L are counted from them, `deferrable` is the
  * codes marked `defer`, and `note` says when the counts line differs. Without them (an old report) the counts line and
- * its `deferrable=` list are read as before, with exactly the old shape. No counts line and no FINDING lines: null.
+ * its `deferrable=` list are read as before, with exactly the old shape. No counts line and no FINDING lines, or a
+ * blocked review (reviewBlocked): null.
  * `reviewer` (the agent type) is kept on the result, so batchFindings keys the codes per reviewer.
  * @returns {null | { line: string|null, H: number, M: number, L: number, deferrable: string[], note?: string, reviewer?: string }}
  */
 function parseFindings(text, { reviewer = null, classes } = {}) {
   const head = countsLine(text);
+  if (reviewBlocked(text, head)) return null;
   const FL = require('../findingLine.js');
   const opts = classes ? { classes } : {};
   if (!FL.parseFindingLines(text, opts).lines) return head ? { ...head, ...(reviewer ? { reviewer } : {}) } : null;
@@ -178,11 +189,13 @@ function parseFindings(text, { reviewer = null, classes } = {}) {
 /**
  * The findings of one review report, item by item (for the review items on the task, the next step of the finding
  * format): the counts, the items (lib/findingLine.js; counts with no FINDING lines give one summary item), the
- * deferrable codes and the note. null when the report has neither a counts line nor FINDING lines.
+ * deferrable codes and the note. null when the report has neither a counts line nor FINDING lines, or says that the review
+ * was blocked (reviewBlocked).
  * @returns {null | { reviewer: string|null, round: number|null, counts: object, items: object[], deferrable: string[], note: string|null }}
  */
 function reportFindings(text, { reviewer = null, round = null, classes } = {}) {
   const head = countsLine(text);
+  if (reviewBlocked(text, head)) return null;
   const FL = require('../findingLine.js');
   const f = FL.findingsOf(text, { counts: head, ...(classes ? { classes } : {}) });
   if (!head && !f.lines) return null;

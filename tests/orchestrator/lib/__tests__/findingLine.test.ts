@@ -108,6 +108,17 @@ describe('parseFindingLines: a valid line', () => {
     expect(x).toMatchObject({ code: 'M1', severity: 'M', mark: 'fix-round', class: 'contract-drift', file: 'src/a.js', line: 12 });
     expect(x.invalid).toBeUndefined();
   });
+  it('REVIEW-BLOCKED-1: the contract tells a reviewer that could not read the change to say so, and the reader knows that line', () => {
+    const lines = F.contractLines() as string[];
+    expect(lines.filter((l) => l.includes('`REVIEW BLOCKED: <why>`') && l.includes('no FINDINGS line'))).toHaveLength(1);
+    expect(F.blockedReason('REVIEW BLOCKED: no command could start')).toBe('no command could start');
+    expect(F.blockedReason('\n> - **REVIEW BLOCKED**: no shell\nmore')).toBe('no shell');
+    expect(F.blockedReason('`REVIEW BLOCKED: no shell`')).toBe('no shell');
+    expect(F.blockedReason('REVIEW BLOCKED')).toBe('it gave no reason');
+    expect(F.blockedReason('Review binding: commit x, review round 1\n\nREVIEW BLOCKED: no shell')).toBe('no shell');
+    expect(F.blockedReason(`REVIEW BLOCKED: ${'x '.repeat(400)}`).length).toBeLessThanOrEqual(300);
+    for (const no of ['', null, 'FINDINGS H=0 M=0 L=0\nREVIEW BLOCKED: x', 'Review blocked: x', 'REVIEW BLOCKEDX: x', 'The REVIEW BLOCKED line']) expect(F.blockedReason(no), String(no)).toBeNull();
+  });
   it('prose "finding", a heading, FINDINGS and "FINDING none" are no line', () => {
     const r = F.parseFindingLines(['finding M1 M mechanical - @ - | x', 'Finding: a thing', 'FINDINGS H=0 M=1 L=0', 'FINDING none', 'The FINDING below'].join('\n'));
     expect(r.items).toEqual([]);

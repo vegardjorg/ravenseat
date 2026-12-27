@@ -88,6 +88,26 @@ describe('reportFindings: the findings of one report', () => {
   });
 });
 
+// REVIEW-BLOCKED-1: a reviewer that could not read the change is no report, whatever counts it writes below.
+describe('an answer that starts with REVIEW BLOCKED', () => {
+  const both = (text: string) => [RES.reportFindings(text), RES.parseFindings(text, { reviewer: 'reviewer' })];
+  it.each([
+    'REVIEW BLOCKED: no command could start',
+    'REVIEW BLOCKED: no command could start\nFINDINGS H=0 M=0 L=0\nUnverified: all of it, because no command could start.',
+    '\n**REVIEW BLOCKED:** no command could start\n\nFINDINGS H=0 M=0 L=0',
+  ])('gives no findings, also with zero counts under it: %j', (text) => {
+    expect(both(text)).toEqual([null, null]);
+  });
+  it('a finding in it is kept and counted, since something was read', () => {
+    for (const r of both(`REVIEW BLOCKED: half of it\n${NEW}`)) expect(r).toMatchObject({ deferrable: ['L1'] });
+    expect(RES.reportFindings('REVIEW BLOCKED: half of it\nFINDINGS H=1 M=0 L=0').counts.H).toBe(1);
+  });
+  it('acceptance 3: an Unverified line, or the words further down, is a review as before', () => {
+    for (const more of ['Unverified: the live run, because there is no server.', 'Note: Review blocked for one file.', 'REVIEW BLOCKED: quoted from the task'])
+      for (const r of both(`FINDINGS H=0 M=0 L=0\n${more}`)) expect(r).toMatchObject({ line: 'FINDINGS H=0 M=0 L=0' });
+  });
+});
+
 // cicd-RV73 (B8-1 review tests#2 L2): the markdown forms findingLine.js does not strip stay no FINDING line, so a
 // counts line that claims them stops auto-defer instead of reading a half-stripped body.
 describe('FINDING lines in markdown forms that are not stripped', () => {

@@ -63,6 +63,7 @@ A LOW is only for something a user or the next developer will really meet. Leave
 Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
 A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
 The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
+Could not read the change at all? Then the first line is `REVIEW BLOCKED: <why>`, with no FINDINGS line and no zero counts. A single point you could not check is an Unverified line.
 
 The sentence gives the claim you tested, what you found, and what must change (no file: `@ -`). HIGH means the conclusion or the fix is wrong, or a central claim rests on a single unchecked source. A claim
 you tried hard to refute and could not is not a finding; list at most three of those under "Held up" with one line
