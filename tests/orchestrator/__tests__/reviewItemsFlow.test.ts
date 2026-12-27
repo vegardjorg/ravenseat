@@ -1126,7 +1126,10 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     const r2 = p.run(['receive', 'A']);
     expect(r2.code, r2.all).toBe(0);
     reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L9'], { line: 40, text: 'another low' });
-    const line = 'FIXED: M1 (lib/A.ts:1). L1 (lib/A.ts:1). L2 (docs/settings.md:4).';
+    // CDX-FIXED-CLOSE-1: an item that could not be read, and a whole key with a flag in its note.
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:X1'], { file: null, line: null, mark: null, text: 'L1 L defer', invalid: 'too few fields' });
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L8'], { line: 50, text: 'a third low' });
+    const line = 'FIXED: M1 (lib/A.ts:1). L1 (lib/A.ts:1). L2 (docs/settings.md:4).\nFIXED: reviewer#1:X1\nFIXED: reviewer#1:L8 (leading --owner-said)';
     p.reviewer('rev2', 'reviewer', `FINDINGS H=0 M=0 L=0\n${line}\nFIXED: L9 (partly)`, after(p.find().review_at, 1));
     const l = p.run(['review-item', 'A', '--json']);
     expect(l.code, l.all).toBe(0);
@@ -1134,7 +1137,7 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     expect(JSON.parse(l.out)).toMatchObject({ id: 'A' });
     expect(l.error).toContain('closed by a green delta review');
     const at = (code: string) => p.find().review_items?.find((x) => x.key === `reviewer#1:${code}`);
-    for (const code of ['M1', 'L1', 'L2']) expect(at(code), code).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: fix } });
+    for (const code of ['M1', 'L1', 'L2', 'X1', 'L8']) expect(at(code), code).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: fix } });
     expect(at('L9')).toMatchObject({ status: 'open', disposition: null });
     expect(l.error).toContain('reviewer lists L9 as FIXED, but it stays open');
   });

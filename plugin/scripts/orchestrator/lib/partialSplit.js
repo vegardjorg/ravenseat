@@ -182,13 +182,18 @@ function answersUnder(text, heading, known = [], done = false) {
 /**
  * The questions under a report's "Owner questions" heading: `ids`, the question ids an item starts with (`isId`: is it a
  * question in the queue); `matched`, those that are the item's whole question ("Q-1", "Q-1, Q-2", "Q-1: which format?");
- * `free`, how many other items ask something. An id further into an item is only a mention, never the question itself.
- * Also for cli/merge/receive.mjs openQuestion.
+ * `free`, how many other items ask something; `unnamed`, how many items start with no such id: one with a "?", and else one
+ * at the outer level of the list (a paragraph when the text has no list), never an option or a line indented under
+ * another, an intro that ends in ":" or a "none". An id further into an item is only a mention, never the question itself.
+ * Also for cli/merge/receive.mjs askedInReport, which counts `unnamed`.
  */
 function listedQuestions(text, isId) {
   const ids = new Set();
   const matched = new Set();
   let free = 0;
+  let unnamed = 0;
+  const outer = /^ ?(?:[-*]|\d+[.)])\s/m.test(text) ? /^ ?(?:[-*]|\d+[.)])\s/ : /^ ?\S/;
+  const listed = (item) => outer.test(item) &&!/:\s*$/.test(item) && !nothing(item.trim());
   for (const item of text.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+[.)])\s)/)) {
     // A bullet, a number or a heading mark goes, and the brackets round a leading id ("### Q-1", "[Q-1] ...").
     let left = item.replace(/^\s*(?:(?:[-*]|\d+[.)]|#{1,6})\s+)?/, '').replace(/^\[([^\]\n]*)\](?!\()/, '$1:');
@@ -203,8 +208,9 @@ function listedQuestions(text, isId) {
     first.forEach((id) => ids.add(id));
     if (first.length && /^[\s*_`"]*(?:$|[:.,;()–—-])/.test(left)) first.forEach((id) => matched.add(id));
     else if (item.includes('?')) free += 1;
+    if (!first.length && (item.includes('?') || listed(item))) unnamed += 1;
   }
-  return { ids, matched, free };
+  return { ids, matched, free, unnamed };
 }
 
 /**

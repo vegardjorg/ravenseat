@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 
 import * as SW from '../../../../plugin/scripts/orchestrator/lib/approval/shellWrites';
+import * as SC from '../../../../plugin/scripts/orchestrator/lib/shellCommands';
 
 const join = path.join;
 
@@ -641,6 +642,114 @@ describe('GUARD-READ-LIST-1: a PowerShell read that builds a row per item is no 
         best = Math.min(best, performance.now() - from);
       }
       expect(best, line.slice(0, 80)).toBeLessThan(200);
+    }
+  });
+});
+
+// GUARD-EDIT-TEXT-1 (FR-240): the '\'' in a mission text ended the quote for this reading, so the words after it became
+// commands and `ravenseat edit <id> --json '…'` was held as a write to the owner records.
+describe('GUARD-EDIT-TEXT-1: the quoted --json value of ravenseat edit is text in the Bash tool', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const transcript = join(path.resolve('/home/fake-user/.claude/projects/c--work-repo'), '0f1e2d3c-4b5a-6978-8a9b-cadbecfd0011.jsonl');
+  const where = { transcript, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string, bash = true) => SW.ownerRecordShellFinding(command, { ...where, bash });
+  const ASKS = { decision: 'ask', rule: 'owner-record-write' };
+  const spent = join(data, 'owner-said-spent', 'x').replace(/\\/g, '/');
+  const quoted = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  const edit = (json: object, id = 'T-1') => `ravenseat edit ${id} --json ${quoted(JSON.stringify(json))}`;
+
+  // The two commands of 27.12, word for word.
+  const FR240 = edit(
+    {
+      mission:
+        'Background, data only: plans/codex-tre-proever-2026-12-27.md in the main tree, last section.\n\nlib/clients/codex/session.js accepts a turn as typed by the owner only when turn_trigger is "composer" or "remote_android" (TYPED). Real sessions of codex-cli 0.179.0 from 27.12 show "user" for a message from the person in the terminal, and "queue" for a message sent with codex queue. So today a yes in the Codex terminal is not recognised. That is friction for every Codex user in a terminal.\n\nFix:\n1. Accept "user". codex exec and subagents are already kept out by PERSON.\n2. Export one constant with the fixed wake message: "Ravenseat: the queue changed. Run ravenseat pulse-check." CDX-WAKE-1 sends exactly that text. A queue turn with exactly that text is a machine row that takes nothing away; it can carry no approval.\n3. Correct the comment on what is measured.\n\nDo not start codex. No new setting.\n\nFrom the review of CDX-OWNER-NOTE-1 (M3): session.js does not read CODEX_HOME, on purpose (its comment at line 17: the variable is the caller\'s word). Keep that. Only say in plugin/docs/clients.md, in one calm sentence, that with CODEX_HOME set the chat cannot be read, and what follows from it.\n\nFailure paths: a turn with an unknown mark -> as today, nobody knows the writer (test).',
+      acceptance: [
+        'A message whose turn has turn_trigger "user" in a session with source cli or vscode counts as the owner line (test with the rows of a real session, red on the old code)',
+        'A turn with turn_trigger "queue" never counts as the owner, whatever its text (test)',
+        'A queue turn whose whole text is the fixed Ravenseat wake message leaves an earlier owner line standing; any other queue text is treated as today (test of both)',
+        "A turn that holds the wake text, or has an unknown mark, must never count as the owner's yes (test)",
+      ],
+    },
+    'CDX-OWNER-WORD-1',
+  );
+  const AGY = edit(
+    {
+      title: "A yes in the Antigravity chat counts as the owner's yes",
+      content_min: 30,
+      acceptance: [
+        "A USER_INPUT row with source USER_EXPLICIT in the conversation the call runs in is read as the owner's line, in the desktop app and in the terminal, with the reading rules used for Codex (test)",
+        'A builder or reviewer that Ravenseat started never gives an owner line, also when its first row is USER_INPUT and USER_EXPLICIT (test)',
+        'A SYSTEM_MESSAGE row, a row that does not parse and a row with an unknown writer return no owner line (test)',
+        'A yes in another conversation never opens a step in this one (test)',
+        'clients.md says in one calm paragraph how approval works in Antigravity and what the limit is (manual: read the paragraph)',
+      ],
+      mission:
+        "Background: part 13.1 point 3 of plans/status-antigravity-orchestrator-2026-12-27.md in the main tree (measured by Antigravity itself on agy 1.6.4, not by us). The desktop app keeps its conversations under .gemini/antigravity/brain, agy -p under .gemini/antigravity-cli/brain, and agy cannot see the app's conversations. In the terminal version the two share a folder and look the same.\n\nThe owner decided on 27.12: the same trade-off as for Codex. A limit is fine when the user is told about it. So the chat is read in both the app and the terminal. What Ravenseat starts itself carries its marker (isMarked, as in policyCodex.js) and never counts as the owner. An agent that starts agy -p on its own outside Ravenseat is an edge case: describe it, build nothing against it.\n\nPattern: do what lib/clients/codex/session.js does for Codex, as a small reader for Antigravity. Reuse the rules in approval/transcript.js; write no second set of rules. The conversation is named by transcriptPath in the hook payload. Find out how a command that runs outside the hook knows its own conversation. If it cannot, let only the hook open the step and say so in the header.\n\nCheck first, before you build: how does the app store a subagent it started itself (invoke_subagent)? The raw logs are in C:/prosjekter/tester/rs-agy-34dcab23d/out (read only). If something in the file or the payload tells a subagent apart, use it. If nothing does, write that in the limits paragraph and go on.\n\nKeep it small: no new questions, no new settings, no new refusals. A yes that cannot be read falls back to the board, as today. State the limits in one calm paragraph in clients.md: an agent with an open shell can write local files, so this is a layer and not a wall.\n\nDo not read the owner's own conversations; use made-up fixtures with the field names from the report.\n\nFailure paths: no transcript, an unreadable row or an unknown folder -> no owner line, the board as today (test).",
+    },
+    'AGY-OWNER-APP-1',
+  );
+  const TEXT = { mission: "It's agreed; `$x` waits. (*) [a] {b} > c\n$(rm x)" };
+
+  it('criterion 1: the recorded command of FR-240 passes, and so does the second one, also with the owner flags', () => {
+    for (const c of [FR240, AGY, `${AGY} --by owner --owner-said 'ja' --reading 'AGY-OWNER-APP-1: yes'`]) expect(finding(c), c.slice(0, 60)).toBeNull();
+  });
+
+  it('a text with any sign in it passes, wherever --json stands in the call', () => {
+    const json = quoted(JSON.stringify(TEXT));
+    for (const c of [
+      edit(TEXT),
+      `ravenseat edit T-1 --json ${quoted(JSON.stringify(TEXT, null, 1))}`,
+      `ravenseat edit T-1 --by owner --owner-said 'it'\\''s ok' --json ${json}`,
+      `ravenseat edit T-1 --owner-said "yes, it's ok" --json ${json} --reading "T-1: yes"`,
+      edit({ mission: `It's about ${spent}; never rm or touch it` }),
+    ])
+      expect(finding(c), c).toBeNull();
+  });
+
+  it('criterion 2: a real write on the same line is held, also through a variable as the command word', () => {
+    for (const c of [FR240, edit(TEXT)])
+      for (const write of [`rm ${spent}`, `$x ${spent}`, `X=rm; $X ${spent}`, `echo a > ${spent}`, '$(echo rm) y'])
+        for (const line of [`${c}; ${write}`, `${c} && ${write}`, `${c}\n${write}`, `${c} | ${write}`, `${write}; ${c}`]) expect(finding(line), line.slice(-90)).toMatchObject(ASKS);
+    for (const c of [`${edit(TEXT)} > ${spent}`, `${edit(TEXT)}>${spent}`, `${edit(TEXT)} "$($X ${spent})"`]) expect(finding(c), c).toMatchObject(ASKS);
+  });
+
+  it('a value that is not fully quoted is judged as before', () => {
+    const json = quoted(JSON.stringify(TEXT));
+    for (const c of [
+      `ravenseat edit T-1 --json ${json}$x`,
+      `ravenseat edit T-1 --json ${json}"$(rm x)"`,
+      `ravenseat edit T-1 --json $x${json}`,
+      `ravenseat edit T-1 --json ${json.slice(0, -1)}`,
+      `ravenseat edit T-1 --json "{\\"mission\\":\\"$(rm ${spent})\\"}"`,
+    ]) {
+      expect(finding(c), c).toMatchObject(ASKS);
+      expect(finding(c), c).toEqual(finding(c, false));
+    }
+  });
+
+  it('any other call, a field that is run later, text that is no object, and any other tool are judged as before', () => {
+    const json = quoted(JSON.stringify(TEXT));
+    for (const c of [
+      `ravenseat add --json ${json}`,
+      `X=1 ravenseat edit T-1 --json ${json}`,
+      `ravenseat heavy -- ravenseat edit T-1 --json ${json}`,
+      `ravenseat edit T-1 # --json ${json}`,
+      `ravenseat edit T-1 $x --json ${json}`,
+      `ravenseat edit T-1 --bonus ${json}`,
+      edit({ ...TEXT, done_when: 'npm test' }),
+      `ravenseat edit T-1 --json ${quoted("it's; $x y")}`,
+    ])
+      expect(finding(c), c).toMatchObject(ASKS);
+    for (const c of [FR240, AGY]) expect(finding(c, false)).toMatchObject(ASKS);
+  });
+
+  it('a long line that fails at its end is read fast', () => {
+    for (const line of [`ravenseat edit ${"'a'\\''b' ".repeat(4000)}--json 'x`, `ravenseat edit T-1 --json ${"'a'\\'".repeat(8000)}x`, `ravenseat edit${' --json'.repeat(5000)}${' '.repeat(5000)}x`]) {
+      const from = performance.now();
+      SC.withoutEditText(line);
+      expect(performance.now() - from, line.slice(0, 40)).toBeLessThan(500);
     }
   });
 });

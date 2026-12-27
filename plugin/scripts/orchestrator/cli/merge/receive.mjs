@@ -204,6 +204,25 @@ export function printQuestion(asked, say = (t) => console.log(t)) {
   printTrackText(asked.text ?? "  (no \"Owner questions\" section: read the track's report and answer)", say);
 }
 
+/**
+ * What a track asked, for its card (openQuestion below): `registered`, the questions with a card of their own, and
+ * `unfilled`, how many it asked in free text.
+ * ASK-ONCE-1: only this round's questions count, so an earlier round's never stands in for a new free-text one. One from
+ * an earlier round that is still open and listed by its id in the report is a card already, so it is no free text.
+ * CLI-QUESTION-READ-1: every listed item that starts with no registered id is free text, with or without a "?", read from
+ * the whole section (asked.text is cut for the screen).
+ * @param {{ count: number, whole: string|null }} asked L.trackQuestion's answer
+ * @returns {{ registered: string[], unfilled: number }}
+ */
+export function askedInReport(queue, o, asked) {
+  const all = L.registeredQuestions(queue, o.id, asked.count).registered;
+  const { mine } = roundQuestions(queue, o, all);
+  const listed = require('./lib/partialSplit.js').listedQuestions(asked.whole ?? '',(q) => all.includes(q));
+  const older = [...listed.matched].filter((q) => !mine.includes(q) && !(queue.resolved ?? []).includes(q));
+  const left = Math.max(0, (Number(asked.count) || 0) - mine.length);
+  return { registered: [...mine, ...older], unfilled: Math.max(left - older.length, Math.min(left, listed.unnamed)) };
+}
+
 /** For tests: forget the tap of this process (the CLI never calls it). */
 export function resetSummary() {
   summaryTap = null;
@@ -262,15 +281,8 @@ export function receiveIntake() {
   // `ravenseat question`. What is beyond them was free text, so the card is marked "Not filled in by the agent" and one
   // NOTE line is printed. A complete delivery never gets here with free text while receiveChecks.unregisteredQuestions
   // is on (receiveChecks.mjs unregisteredQuestionStop sends it back first); this is the no-commit, PARTIAL and off path.
-  // ASK-ONCE-1: only this round's questions count, so an earlier round's never stands in for a new free-text one. One from
-  // an earlier round that is still open and listed by its id in the report is a card already, so it is no free text.
   const openQuestion = (queue, o, asked, file) => {
-    const all = L.registeredQuestions(queue, o.id, asked.count).registered;
-    const { mine } = roundQuestions(queue, o, all);
-    const listed = require('./lib/partialSplit.js').listedQuestions(asked.text ?? '', (q) => all.includes(q));
-    const older = [...listed.matched].filter((q) => !mine.includes(q) && !(queue.resolved ?? []).includes(q));
-    const left = Math.max(0, (Number(asked.count) || 0) - mine.length);
-    const reg = { registered: [...mine, ...older], unfilled: Math.max(left - older.length, Math.min(left, listed.free)) };
+    const reg = askedInReport(queue, o, asked);
     const note = L.registeredQuestionNote(o.id, reg, CLI);
     if (note) console.log(note);
     const opened = L.openBlock(o, 'track-question', { note: asked.note });

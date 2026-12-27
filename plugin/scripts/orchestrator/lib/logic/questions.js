@@ -571,6 +571,21 @@ function questionOverview(queue) {
     );
 }
 
+/**
+ * CLI-QUESTION-READ-1: one question for `ravenseat question <id>`: its row as in questionOverview, the stored fields (null
+ * when it has no text registered) and its resolution (null when there is none). null for an id nothing in the queue
+ * knows: no question, no answer, and no task waits on it. Pure.
+ * @returns {{ row: object, stored: object|null, resolution: object|null }|null}
+ */
+function lookupQuestion(queue, id) {
+  const own = (o) => (Object.hasOwn(o ?? {}, id) ? (o[id] ?? null) : null);
+  const stored = own(queue.question);
+  const resolution = own(queue.resolutions);
+  const resolved = !!resolution || (queue.resolved ?? []).includes(id);
+  const row = questionOverview(stored || !resolved ? queue : { ...queue, question: { ...queue.question, [id]: null } }).find((r) => r.sp === id);
+  return row ? { row: { ...row, resolved }, stored, resolution } : null;
+}
+
 /** A stage task counts as finished when done or cancelled, or when it is no longer in the list (archived). */
 const FINISHED = new Set(['done', 'cancelled']);
 
@@ -597,16 +612,18 @@ function questionPending(queue, sp) {
  * reviewer often report the same gap, so the owner sees one question at a time: the fix-round question is registered at
  * once and shows by itself when these are answered. While it waits, --reject or --task on the finding does not take it
  * away (doneCheck.js askCapQuestion leaves out `early`). The texts are not compared. Only type question counts, and never
- * a checkpoint (`after`). Empty, so `sp` shows, for any other question and for a list that cannot be read. Pure.
+ * a checkpoint (`after`) or one of the task's round questions (`sp` too: with the task's id as its track it waited for
+ * itself, and nobody saw it). Empty, so `sp` shows, for any other question and for a list that cannot be read. Pure.
  * @returns {string[]} their ids
  */
 function trackAsksFirst(queue, sp) {
   const list = queue?.question ?? {};
   const q = Object.hasOwn(list, sp) ? list[sp] : null;
   const id = /^fix-round cap \((.+)\)$/.exec(q?.source ?? '')?.[1];
-  if (!id || !(queue.tasks ?? []).some((x) => x?.id === id) || !require('../doneCheck.js').askedAbout(q).length) return [];
-  const resolved = new Set(queue.resolved ?? []);
-  return registeredQuestions(queue, id, 0).registered.filter((x) => !resolved.has(x) && (list[x].type ?? 'question') === 'question' && !list[x].after);
+  const DC = require('../doneCheck.js');
+  if (!id || !(queue.tasks ?? []).some((x) => x?.id === id) || !DC.askedAbout(q).length) return [];
+  const leave = new Set([...(queue.resolved ?? []), ...DC.roundQuestionIds(queue, id)]);
+  return registeredQuestions(queue, id, 0).registered.filter((x) => !leave.has(x) &&(list[x].type ?? 'question') === 'question' && !list[x].after);
 }
 
 /**
@@ -937,6 +954,7 @@ module.exports = {
   questionPending,
   questionHidden,
   trackAsksFirst,
+  lookupQuestion,
   AFTER_MAX,
   QUESTION_ID_PATTERN,
   questionRegistered,

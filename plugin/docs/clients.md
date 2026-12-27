@@ -161,13 +161,17 @@ option later in the line. The file, its format and the rules are NOT VERIFIED in
 branch is refused with your word too: push it from your own terminal, or name it in `push.allowBranches`, and then your "push" lets it
 through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word in a chat that
 can be read, the push is refused with the reason, and you push from your own terminal. When the `pre-push` cannot read the chat and
-`push.mode` is `owner`, it lets an ordinary push through with one line that says so, but not while the base is red. One that overwrites or
+`push.mode` is `owner`, it lets an ordinary push through with one line that says so, but not while the base is red. With
+`CODEX_HOME` set to another folder that is every time, since Ravenseat looks for the chat only in `~/.codex`: the `pre-push` then
+lets an ordinary push out even after your "no" in the chat, and from a `codex exec` session too. One that overwrites or
 deletes something on the remote is refused there with your word too. In the other modes a push that the mode holds stays held, and an approved hook that gets no chat from Codex still refuses. The
 `pre-push` does not compare your word with what is pushed: a push from a script that the hook does not see can go out while your word is
 still fresh, also to another branch.
 
-**How your yes is recognised in Codex:** Ravenseat takes your yes from what you type in the Codex chat, read from Codex's own session
-file, and that covers normal use. It is not a proof of identity: a program that types in your terminal or edits that file could look
+**How your yes is recognised in Codex:** Ravenseat takes your yes from what you type in the Codex chat (terminal, desktop or phone), read from Codex's own session
+file, and that covers normal use. A prompt given on the command line (`codex "<text>"`) counts like typed text, also when a program
+gives it. A message sent with `codex queue` to an idle session does not count as yours, and after one your earlier yes no longer counts
+either, except after the queue's own fixed wake message; for one sent while a turn runs this is not measured. It is not a proof of identity: a program that types in your terminal or edits that file could look
 like you. When git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does
 not. Until you have approved the hooks once, a Codex agent can also push without your word. If a yes of yours is not recognised, answer
 on the board, or push from your own terminal.
