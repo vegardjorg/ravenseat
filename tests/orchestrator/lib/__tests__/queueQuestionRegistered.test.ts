@@ -7,6 +7,7 @@
 // `ravenseat question` command (audit gap 1, receiveChecks.unregisteredQuestions); off, the card is marked as before.
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
+import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -92,6 +93,48 @@ const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.i
 const temporary: string[] = [];
 afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
+});
+
+// CLI-QUESTION-READ-1 (FR-237): the real command; its output and refusals in detail are in questionShow.test.ts.
+describe('queue.mjs question <id>', () => {
+  const Q1 = { type: 'question', text: 'Which format?', category: 'product', context: 'The export needs one.', choices: ['CSV', 'JSON'], recommendation: 'CSV', if_yes: 'CSV.', if_no: 'JSON.' };
+  const ANSWER = { time: '2026-12-27T06:00:00.000Z', answer: 'CSV', by: 'owner' };
+  const setup = () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-qread-'));
+    temporary.push(folder);
+    seedQueue(folder, { tasks: [], extra: { question: { 'Q-1': Q1, 'Q-2': Q1 }, resolved: ['Q-1'], resolutions: { 'Q-1': ANSWER } } });
+    const file = path.join(folder, 'queue.json');
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'question', ...args], {
+        encoding: 'utf8', windowsHide: true, env: cleanGitEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }),
+      });
+    return { file, run, text: () => fs.readFileSync(file, 'utf8') };
+  };
+
+  it('with only an id, with or without --json, prints the question with its answer and leaves queue.json unchanged', () => {
+    const { file, run, text } = setup();
+    const before = text();
+    const plain = run('Q-1');
+    expect(text()).toBe(before);
+    expect(plain.stdout).toContain('answer: CSV (by owner, ');
+    const json = run('Q-1', '--json');
+    expect(text()).toBe(before);
+    expect(JSON.parse(json.stdout)).toMatchObject({ id: 'Q-1', ...Q1, resolution: ANSWER });
+    expect(run('Q-GONE')).toMatchObject({ status: 1, stdout: '', stderr: 'Unknown question Q-GONE\n' });
+    expect(text()).toBe(before);
+    fs.writeFileSync(file, '{ broken');
+    const broken = run('Q-1');
+    expect(broken.status).toBe(1);
+    expect(broken.stderr).toContain('queue.json does not parse');
+  });
+
+  it('with a field it writes as before, also beside --json', () => {
+    const { run, text } = setup();
+    const r = run('Q-2', '--text', 'Which formats?', '--json');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Question set (1): Q-2');
+    expect(JSON.parse(text()).question['Q-2']).toMatchObject({ ...Q1, text: 'Which formats?' });
+  });
 });
 
 describe('queue.mjs receive with owner questions', () => {
