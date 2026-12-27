@@ -15,6 +15,8 @@ import { CLIENT } from './boardClient';
 const ORCH = path.join(CLIENT, '..');
 const collect = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs')) as any;
 const pulse = (await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs')) as any;
+const { board } = (await import('../../../../plugin/scripts/orchestrator/lib/queueBoard.js')) as any;
+const { applySplit } = (await import('../../../../plugin/scripts/orchestrator/lib/partialSplit.js')) as any;
 
 const source = (file: string) => fs.readFileSync(path.join(ORCH, file), 'utf8').replace(/\r\n/g, '\n');
 const OLD = new Date(Date.now() - 3 * 3_600_000).toISOString();
@@ -61,6 +63,16 @@ describe('the side panel of a split delivery', () => {
     expect(rows([card('A-REST', 'done', 'A'), card('A-REST2', 'running', 'A-REST')], 'A-REST')).toEqual([
       'Split', 'Partly delivered, the rest is [A-REST2]', 'Split', 'The rest of [A]',
     ]);
+  });
+
+  it('has the link in the card data the board serves for a real split', () => {
+    const queue = { tasks: [task('A', 'done', { done: OLD }), task('B', 'waiting')] };
+    expect(applySplit(queue, { id: 'A', rest: 'A-REST', mission: 'm', owned_files: ['lib/A.ts'], text: '' })?.rest).toBe('A-REST');
+    const cards = Object.values(board(queue, {}).columns).flat() as any[];
+    expect(rows(cards, 'A')).toEqual(['Split', 'Partly delivered, the rest is [A-REST]']);
+    expect(rows(cards, 'A-REST')).toEqual(['Split', 'The rest of [A]']);
+    // A card that was never split does not grow.
+    expect(cards.find((k) => k.id === 'B')).not.toHaveProperty('split_from');
   });
 });
 
