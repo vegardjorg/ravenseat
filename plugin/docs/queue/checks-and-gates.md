@@ -271,7 +271,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   - `investigation`: `receive` of a class U task: its report.
   - `dplus`: `receive` of a class D+ task: its commits.
   - A fix round and a PARTIAL delivery start none. The same text or commits are not sent twice to the same agent.
-- **Who.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`. The orchestrator starts the
+- **Who.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`. When you have chosen none, it is the client that leads the
+  queue. One that cannot run here is refused with the reason, and the line names another one that can and the company that gets the code. The orchestrator starts the
   Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. Codex is started in the background with
   `codex exec --sandbox read-only`, or with full access where that sandbox does not start (below). Antigravity is refused until it has been tried in a real session.
 - **What is sent.** Every agent gets the same package and never the other's answer. Files under `privatePaths` are left

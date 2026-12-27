@@ -343,8 +343,9 @@ function nowOf(k, { cfg, host, clients }) {
     };
   }
   if (k.agents) {
-    const { agents } = require('./advReview.js').settingsOf(cfg);
-    const standard = agents.join(',') === require('./queueConfig.js').STANDARD.adversarialReview.agents.join(',');
+    const AR = require('./advReview.js');
+    const { agents } = AR.settingsOf(cfg, { host });
+    const standard = agents.join(',') === AR.reviewAgentsOf({}, { host }).join(',');
     return agents.length ? { ...leader, clients: agents, set: standard ? null : { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;
@@ -359,7 +360,7 @@ function nowOf(k, { cfg, host, clients }) {
 /** What a row does without a choice of its own. */
 function standardOf(k, { cfg, host, clients }) {
   if (k.kind === 'spare') return 'None';
-  if (k.agents) return `Standard (${both(require('./queueConfig.js').STANDARD.adversarialReview.agents.map(nameOf))})`;
+  if (k.agents) return `Standard (${both(require('./advReview.js').reviewAgentsOf({}, { host }).map(nameOf))})`;
   if (k.kind === 'security') {
     const r = CR.routeFor('review', { cfg, clients });
     if (r?.client) return `Same as Review (${nameOf(r.client)})`;
@@ -530,4 +531,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf, companyOf };
