@@ -573,6 +573,24 @@ describe('a push from the main folder while another client is the recorded orche
     expect(green.all).toMatch(UNCHECKED);
   });
 
+  it('CDX-HOOK-UNREAD-1: a recorded red pre-push run stops the push when the Codex session cannot be read; a missing one is only said in the line', () => {
+    const p = automatic({ mode: 'owner', ciProof: true, ciProofWorkflows: ['ci.yml'], prepush: 'npm run fast' });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const file = path.join(p.folder, 'prepush-evidence.json');
+    fs.writeFileSync(file, JSON.stringify({ v: 1, sha: p.tip(), ok: false, exit: 1, command: 'npm run fast' }));
+    const red = p.silent();
+    expect(red.code).not.toBe(0);
+    expect(red.all).toContain('was red (exit 1)');
+    expect(p.onRemote()).toBe(before);
+    fs.rmSync(file);
+    const missing = p.silent();
+    expect(missing.code, missing.all).toBe(0);
+    expect(missing.all).toMatch(UNCHECKED);
+    expect(missing.all).toContain(`No pre-push run is recorded for ${p.tip().slice(0, 7)}`);
+    expect(p.onRemote()).toBe(p.tip());
+  });
+
   it('CDX-OWNER-NOTE-1: a push that overwrites or deletes something is refused, with no word, with a fresh "push", and when the Codex session cannot be read', () => {
     const p = automatic({ mode: 'owner' });
     p.g(['tag', 'v1']);

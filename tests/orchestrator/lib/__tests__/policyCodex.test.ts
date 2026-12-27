@@ -17,6 +17,7 @@ const { createHost } = require('../../../../plugin/scripts/orchestrator/lib/clie
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/bridge.cjs');
 const { HOOK_TIMEOUT_SEC } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/setupPlan.js');
 const { BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
+const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 type Row = Record<string, unknown>;
@@ -501,14 +502,14 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
   });
 
   /** Makes hosts whose checks of what is sent find nothing (they have their own tests); the question about the owner's word is the real one. */
-  const pushHost = async (tipIn = (_cwd: string) => 'a1'.repeat(20), made: ((args: string[]) => string | null) | null = null) => {
+  const pushHost = async (tipIn = (_cwd: string) => 'a1'.repeat(20), made: ((args: string[]) => string | null) | null = null, more: Row = {}) => {
     // null: no list of commits, so the word is always asked for, and no tag of that name
     const git = (cwd: string, args: string[]) => (made ? made(args) : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? tipIn(cwd) : null);
     const files = { dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };
     const none = () => null;
     const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
-    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git) };
-    return () => hostWith({}, { shellContext: { get k() { return config(); }, git, questions, readEnvironment: none, ...files } });
+    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git), ...more };
+    return (extra: Row = {}) => hostWith({}, { ...extra, shellContext: { get k() { return config(); }, git, questions, readEnvironment: none, ...files } });
   };
 
   it('SELF-REST-1: a push of another branch is refused also with the owner\'s word, and the refusal names their own terminal; one in push.allowBranches goes on "push"', async () => {
@@ -544,7 +545,7 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       expect(await answers(`${push} origin main`, chat(said), TOP, host()), JSON.stringify(said.at(-1))).toEqual([way, way]);
   });
 
-  it('SELF-REST-1: a push without that word is refused, and so is one an agent, a marked run, another line or a chat nobody can read stands behind', async () => {
+  it('SELF-REST-1: a push without that word is refused, and so is one an agent, a marked run, another line or a chat with an unreadable row stands behind', async () => {
     const line = `${push} origin main`;
     const word = () => chat(says('push'));
     const no: [string, () => Promise<(string | null)[]>][] = [
@@ -553,8 +554,6 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       ['a tool wrote it', () => answers(line, chat(says('push', { from: 'harness', kind: 'additional_content.page', order: false })))],
       ['a schedule', () => answers(line, chat(says('push', { trigger: 'schedule' })))],
       ['codex exec', () => answers(line, chat(says('push'), 'exec'))],
-      ['no file', () => answers(line, null)],
-      ['a file that is not there', () => answers(line, path.join(data, 'none.jsonl'))],
       ['an unreadable row after it', () => answers(line, chat([...says('push'), '{"type":"resp']))],
       ['an agent it started', () => answers(line, word(), CALLERS[1][1])],
       ['a run the queue started', () => answers(line, word(), TOP, hostWith({}, { env: { CODEX_HOME: codexHome(), RAVENSEAT_TASK_ID: 'A-1' } }))],
@@ -582,6 +581,110 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     for (const line of [`${push} origin topic`, `${push} other main`, `${push} --force origin main`, `${push} origin main ; ls`])
       expect((await ask({ mode: 'per-merge' }, line)).at(-1), line).toMatch(/push/i);
     for (const text of await ask({ mode: 'owner', minTasks: 1 })) expect(text).toMatch(/owner's own "push" in this chat/);
+  });
+
+  // CDX-HOOK-UNREAD-1: a chat that cannot be read, by the rule of git's own pre-push (hostPush.cjs).
+  const damaged = () => {
+    const file = chat(says('push'));
+    fs.writeFileSync(file, '{"type":"sess');
+    return file;
+  };
+  const UNREAD: [string, () => string | null][] = [['no file', () => null], ['a file that is not there', () => path.join(data, 'none.jsonl')], ['a damaged file', damaged]];
+  const GOES = /^ravenseat: this push goes on\. [^\n]*could not be checked[^\n]*$/;
+  /** The answers to a push with an unread chat on both events, and the line about it. */
+  const unreadPush = async (line: string, { file = null, more = {}, git = null, ids = TOP }: { file?: string | null; more?: Row; git?: ((args: string[]) => string | null) | null; ids?: Row } = {}) => {
+    const notes: string[] = [];
+    const host = (await pushHost(undefined, git, more))({ onNote: (text: string) => notes.push(text) });
+    const texts: (string | null)[] = [];
+    for (const event of EVENTS) {
+      const answer = await call(event, { ...ids, transcript_path: file }, 'Bash', { command: line }, host);
+      const said = (answer.hookSpecificOutput as Row | undefined)?.additionalContext;
+      if (said) notes.push(String(said));
+      texts.push(refusal(answer));
+    }
+    return { texts, note: notes.at(-1) ?? '' };
+  };
+  const main = `${push} origin main`;
+  const FORCE = ['--', 'force'].join('');
+
+  it.each(UNREAD)('CDX-HOOK-UNREAD-1: with push.mode owner an ordinary push goes on with one line: %s', async (_, file) => {
+    const { texts, note } = await unreadPush(main, { file: file() });
+    expect(texts).toEqual([null, null]);
+    expect(note).toMatch(GOES);
+  });
+
+  it('CDX-HOOK-UNREAD-1: a lone tag on the base, and a batch/ branch of the CI proof, lack only the word too', async () => {
+    settings.push = { ciProof: true, ciProofWorkflows: ['ci.yml'] };
+    for (const line of [`${push} origin v1`, `${push} origin main:batch/x`]) {
+      const { texts, note } = await unreadPush(line, { more: { tagOnBase: (_cwd: string, _k: object, name: string) => (name === 'v1' ? 'a1a1a1a' : null) } });
+      expect(texts, line).toEqual([null, null]);
+      expect(note, line).toMatch(GOES);
+    }
+  });
+
+  it('CDX-HOOK-UNREAD-1: a chat that can be read and holds no word still refuses the push', async () => {
+    const { texts, note } = await unreadPush(main, { file: chat([asks('The build is green.')]) });
+    for (const text of texts) expect(text).toMatch(/owner's own "push" in this chat/);
+    expect(note).toBe('');
+  });
+
+  it('CDX-HOOK-UNREAD-1: a forced push, one that is not plain and one of an agent are refused also with an unread chat', async () => {
+    for (const [, file] of UNREAD)
+      for (const line of [`${push} ${FORCE} origin main`, `${push} origin +main`, `${push} origin --delete main`, `${push} --no-verify origin main`, push, `${main} ; ls`]) {
+        const { texts, note } = await unreadPush(line, { file: file() });
+        for (const text of texts) expect(text, line).toMatch(/push/i);
+        expect(note, line).toBe('');
+      }
+    for (const text of (await unreadPush(main, { ids: CALLERS[1][1] })).texts) expect(text).toMatch(/push/i);
+  });
+
+  it('CDX-HOOK-UNREAD-1: the secret scan, the private files and the branch rules hold it as before', async () => {
+    const found = () => 'made: a secret in this push';
+    settings.push = { ciProof: true, ciProofWorkflows: ['ci.yml'] };
+    for (const line of [main, `${push} origin main:batch/x`]) {
+      for (const text of (await unreadPush(line, { more: { secretQuestion: found } })).texts) expect(text, line).toMatch(/a secret in this push/);
+      for (const text of (await unreadPush(line, { more: { trackingDeny: () => 'made: a private file' } })).texts) expect(text, line).toMatch(/a private file/);
+    }
+    for (const text of (await unreadPush(`${push} origin topic`)).texts) expect(text).toMatch(/Push of topic: not the base branch/);
+    for (const text of (await unreadPush(`${push} origin topic:main`, { more: { pushVerdict: () => 'made: it sends topic' } })).texts) expect(text).toMatch(/it sends topic/);
+  });
+
+  it('CDX-HOOK-UNREAD-1: a red base and a recorded red pre-push run hold it; a missing run is only said in the line', async () => {
+    const tip = 'a1'.repeat(20);
+    const files = ['base-health.json', PE.FILE].map((name) => path.join(data, name));
+    const clean = () => files.forEach((file) => fs.rmSync(file, { force: true }));
+    settings.push = { ciProof: true, ciProofWorkflows: ['ci.yml'], prepush: 'npm run fast' };
+    try {
+      const missing = await unreadPush(main);
+      expect(missing.texts).toEqual([null, null]);
+      expect(missing.note).toMatch(GOES);
+      expect(missing.note).toContain('No pre-push run is recorded for a1a1a1a');
+      PE.write(data, { sha: tip, ok: false, exit: 1, command: 'npm run fast' });
+      for (const text of (await unreadPush(main)).texts) expect(text).toMatch(/the run on a1a1a1a1 was red/);
+      fs.writeFileSync(files[1], '{');
+      for (const text of (await unreadPush(main)).texts) expect(text).toMatch(/pre-push record could not be read/);
+      PE.write(data, { sha: tip, ok: true, exit: 0, command: 'npm run fast' });
+      const green = await unreadPush(main);
+      expect(green.texts).toEqual([null, null]);
+      expect(green.note).not.toContain('No pre-push run');
+      fs.writeFileSync(files[0], JSON.stringify({ current: { tip, status: 'red', at: new Date().toISOString() }, history: [] }));
+      for (const text of (await unreadPush(main)).texts) expect(text).toMatch(/base is red at a1a1a1a/);
+    } finally {
+      clean();
+    }
+  });
+
+  it('CDX-HOOK-UNREAD-1: settings that let no word open a push hold it, and another push.mode lets through only what it allows', async () => {
+    for (const own of [{ push: { chatWord: 'off' } }, { approvals: { ask: true } }]) {
+      settings = own;
+      for (const text of (await unreadPush(main)).texts) expect(text, JSON.stringify(own)).toMatch(/push/i);
+    }
+    const git = waitingGit({ tip: 'a1'.repeat(20), ids: ['A-1', 'A-2'] });
+    settings = { push: { mode: 'threshold', minTasks: 2, allowBranches: ['topic'] } };
+    expect((await unreadPush(main, { git })).texts).toEqual([null, null]);
+    for (const text of (await unreadPush(`${push} origin topic`, { git })).texts) expect(text).toMatch(/push/i);
+    settings = { push: { mode: 'threshold', minTasks: 3 } };
+    for (const text of (await unreadPush(main, { git })).texts) expect(text).toMatch(/2 of 3 merged tasks/);
   });
 
   it('it never opens a push that is not plain, a write of queue.json, a closed path or the setup of the hooks', async () => {

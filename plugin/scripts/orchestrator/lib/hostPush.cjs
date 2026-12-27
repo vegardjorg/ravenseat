@@ -26,7 +26,8 @@
 // counted a second time, and what is pushed is not compared with it.
 //
 // A session that cannot be read (CDX-OWNER-NOTE-1, owner decision 27.12): with push.mode owner an ordinary push goes on, with
-// UNCHECKED on stderr, unless the base it sends is red. A session that can be read and holds no word lets nothing through. A push
+// UNCHECKED on stderr, unless the base it sends is red (the pre-push run too; a missing one is only said). Codex's hook has the
+// same rule (policyAntigravity.js ownerPush). A session that can be read and holds no word lets nothing through. A push
 // that overwrites or deletes something is refused in both cases, also with the owner's word: that one goes from their own terminal.
 //
 // Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it, a program
@@ -150,34 +151,51 @@ function ordinary(refs, git) {
   return refs.every((r) => !none.test(r.sha) && forward(r));
 }
 
-/** What is red for the base branch this push sends (push-check's BLOCKED for a red or unread check), or '' (also for no base). */
-function redBase({ cfg, folder, refs, git }) {
-  const sha = refs.find((r) => r.ref === `refs/heads/${cfg.baseBranch || 'main'}`)?.sha;
-  if (!sha) return '';
+/**
+ * The checks of commit `sha` on the base branch, for a push whose chat cannot be read; Codex's hook asks it too (policyAntigravity.js).
+ * red: what push-check calls BLOCKED for a red or unread check, the pre-push run with it, or ''. note: a pre-push run that push-check
+ * asks for and nobody has recorded, or ''. That one holds nothing here (owner decision 27.12): it is said in the line of the push.
+ */
+function baseChecks({ cfg, folder, sha, git }) {
   const BH = require('./baseHealth.js');
+  const PE = require('./prepushEvidence.js');
   const proof = require('./gateEvidence.js').pushProof({ folder, sha, cfg, git: (args) => git(args)?.trim() ?? null });
   const at = sha.slice(0, 7);
-  return [
+  // Only a green proof covers the pre-push run here: a missing one stops nothing, so it must not hide a red run.
+  const prepush = PE.check({ cfg, folder, sha, proof: proof.verdict === 'green' ? proof : null });
+  const broken = prepush.state === 'missing' && fs.existsSync(PE.fileIn(folder));
+  const red = [
     BH.ciPushBlockIn(folder)?.text,
     BH.verdict(BH.readState(path.join(folder, 'base-health.json')), sha) === 'red' && `base is red at ${at}`,
     proof.verdict === 'red' && `the full gate is red at ${at}`,
+    prepush.state === 'red' && prepush.text,
+    broken && 'the pre-push record could not be read, so a red run may be hidden',
     ...require('./pushBatch.js').pushHolds({ cfg, folder, tip: sha, proof }),
   ].filter(Boolean).join('; ');
+  return { red, note: ['missing', 'stale'].includes(prepush.state) ? `No pre-push run is recorded for ${at} ("${PE.RUN}" makes one).` : '' };
 }
 
-/** CDX-OWNER-NOTE-1: what holds a push whose chat cannot be read; null when an ordinary push lacks the owner's word alone. */
-function unreadWhy({ cfg, cwd, refs, git, cursor }) {
-  if (!require('./pushBatch.js').chatWordOn(cfg) || require('./approvalAsk.js').setupOf(cfg).ask) return 'your settings let no word in a chat open a push';
-  if (!ownSettings(cwd)) return OTHER_SETTINGS;
-  if (!refs) return NO_REFS;
-  if (!ordinary(refs, git)) return OVERWRITES;
-  return redBase({ cfg, folder: checksFolder(cursor, cwd, cfg), refs, git }) || null;
+/** The line for a push that goes on although the chat could not be read, with the note of baseChecks. Pure. */
+const uncheckedLine = (note) => [UNCHECKED, note].filter(Boolean).join(' ');
+
+/** Do the settings let a word in the chat open a push at all? If not, an unread chat opens none either. */
+const wordCounts = (cfg) => require('./pushBatch.js').chatWordOn(cfg) && !require('./approvalAsk.js').setupOf(cfg).ask;
+
+/** CDX-OWNER-NOTE-1: a push whose chat cannot be read: { why } what holds it, or { why: null, note } when it lacks the owner's word alone. */
+function unreadSays({ cfg, cwd, refs, git, cursor }) {
+  if (!wordCounts(cfg)) return { why: 'your settings let no word in a chat open a push' };
+  if (!ownSettings(cwd)) return { why: OTHER_SETTINGS };
+  if (!refs) return { why: NO_REFS };
+  if (!ordinary(refs, git)) return { why: OVERWRITES };
+  const sha = refs.find((r) => r.ref === `refs/heads/${cfg.baseBranch || 'main'}`)?.sha;
+  const { red, note } = sha ? baseChecks({ cfg, folder: checksFolder(cursor, cwd, cfg), sha, git }) : { red: '', note: '' };
+  return { why: red || null, note };
 }
 
 /**
  * SELF-REST-1: do the owner's words in the Codex session this push runs in let it through? `text`: why not, or what to tell the
  * owner about a push that goes on. A word opens no push that overwrites or deletes something. When the session cannot be read, an
- * ordinary push goes on with UNCHECKED (owner decision 27.12), unless something else holds it (`onlyWord` false, or unreadWhy).
+ * ordinary push goes on with UNCHECKED (owner decision 27.12), unless something else holds it (`onlyWord` false, or unreadSays).
  */
 function wordSays(cursor, { env, home, cwd, refs, onlyWord }) {
   const no = (why) => ({ ok: false, text: `${why} Without it, push from your own terminal.` });
@@ -188,8 +206,8 @@ function wordSays(cursor, { env, home, cwd, refs, onlyWord }) {
     const session = require('./clients/codex/session.js');
     const transcript = session.ownFile({ env, home });
     if (!transcript || !session.isSession(transcript)) {
-      const why = onlyWord ? unreadWhy({ cfg, cwd, refs, git, cursor }) : '';
-      return why === null ? { ok: true, text: UNCHECKED } : no(`The Codex session it runs in cannot be read, so nothing shows your word for it${why && `, and ${why}`}.`);
+      const { why, note } = onlyWord ? unreadSays({ cfg, cwd, refs, git, cursor }) : { why: '' };
+      return why === null ? { ok: true, text: uncheckedLine(note) } : no(`The Codex session it runs in cannot be read, so nothing shows your word for it${why && `, and ${why}`}.`);
     }
     const said = require('./pushBatch.js').chatLetsPush({ cfg, transcript, folder: path.dirname(cursor), git });
     if (!said.ok) return no(`Your newest words in the Codex chat do not let it through: ${said.why}.`);
@@ -249,4 +267,4 @@ if (require.main === module) {
   else process.exitCode = 1;
 }
 
-module.exports = { ALLOWED, refusal, hostIn };
+module.exports = { ALLOWED, refusal, hostIn, baseChecks, uncheckedLine, wordCounts };
