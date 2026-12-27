@@ -1629,23 +1629,15 @@ function projectFiles(root) {
 
 /**
  * `setup --client codex|antigravity`: the client's own setup, a dry run unless --apply (CODEX-HOST-SETUP-1: Codex gets
- * its hook file in the user's Codex folder, and a new project its queue files, projectFiles). While clients.hostSetup holds
- * a client (Antigravity) an --apply writes nothing (exit 1) and a dry run ends with why; the setting never stops an undo
- * (lib/clientPresence.js hostSetupHold). An --apply is the owner's: the command line asks lib/approval/hostOwner.js first.
- * Returns the exit code.
+ * its hook file in the user's Codex folder, and a new project its queue files, projectFiles; AGY-HOST-SETUP-1: Antigravity gets
+ * its plugin in the project's .agents). No setting comes first. An --apply is the owner's: the command line asks
+ * lib/approval/hostOwner.js first. Returns the exit code.
  */
-export function clientSetup({ args, config, out = console.log, err = console.error, ...o }) {
-  const hold = require('./lib/clientPresence.js').hostSetupHold(args, config);
-  if (hold?.stop) {
-    err(hold.line);
-    return 1;
-  }
+export function clientSetup({ args, out = console.log, err = console.error, ...o }) {
   const CXS = require('./lib/clients/codex/setupApply.js');
-  const code = CXS.handles(args)
+  return CXS.handles(args)
     ? CXS.cli({ args, out, err, projectFiles, ...o })
     : require('./lib/clients/antigravity/packageBuild.js').cli({ args, out, err, ...o });
-  if (hold && code === 0) out(hold.line);
-  return code;
 }
 
 /**
@@ -1685,7 +1677,7 @@ if (isMain) {
     const projectRoot = PRc.roots().main;
     const gitIn = (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8', cwd: projectRoot, windowsHide: true });
     const QC = require('./lib/queueConfig.js');
-    process.exit(clientSetup({ args, config: QC.config(), pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: QC.dataFolder(), git: gitIn }));
+    process.exit(clientSetup({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: QC.dataFolder(), git: gitIn }));
   }
   // PUSH-AUTO-SETUP-1: the push question, or its answer; nothing else of setup runs with it.
   if (flags.has('--push')) {
@@ -1770,7 +1762,7 @@ if (isMain) {
   }
   const PR = require('./lib/projectRoot.js');
   if (i < 0 && PR.noProjectFolder() && flags.has('--dry')) { console.log('[DRY] ' + (gitPrechecks(process.cwd()).line ?? 'Nothing to set up here yet.')); process.exit(0); } else if (i < 0 && PR.noProjectFolder()) {
-    console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: ask Claude to run "git init" and make a first commit, then run setup again.');
+    console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: run "git init" and make a first commit, then run setup again.');
     process.exit(2);
   }
   const target = i >= 0 ? path.resolve(args[i + 1]) : PR.roots().main;

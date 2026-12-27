@@ -13,13 +13,15 @@
 //     the hook runs from the installed copy.
 // (3) The user install (scripts/install.mjs --user, SELF-SETUP-1) in an empty home folder: a new shell finds ravenseat and
 //     sets up an ESM project for Codex, with no Claude Code folder anywhere. This machine's own PATH is never changed.
+// (4) An Antigravity builder gets the hook files in its worktree (AGY-HOST-SETUP-1). Here for the count of E2E files; the cases
+//     are in lib/__tests__/antigravityWorktreeHooks.test.ts.
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { copyRepo } from './fixtures/gitTemplate';
+import { cleanGitEnv, copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
 // @ts-expect-error: a plain .mjs module without types
 import { editWindowsPath, placesOf, userInstall } from '../../../scripts/userInstall.mjs';
 
@@ -43,7 +45,7 @@ function run(project: string, script: string, args: string[] = [], input = '') {
     input,
     encoding: 'utf8',
     timeout: 30000,
-    env: { ...process.env, QUEUE_ROOT: project, CLAUDE_PROJECT_DIR: project },
+    env: cleanGitEnv({ QUEUE_ROOT: project, CLAUDE_PROJECT_DIR: project }),
   });
 }
 
@@ -180,9 +182,62 @@ describe('the user install on a machine with only Codex', () => {
   });
 });
 
+describe('a machine with only Antigravity', () => {
+  // e2e-ok: what git says in a real linked worktree, and that the launcher places the files before the program starts.
+  it('a builder started in a worktree finds the hook files there, and git shows none of them, there or in the main checkout', () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-agy-only-')));
+    dirs.push(dir);
+    const [repo, worktree, bin, scratch] = ['repo', 'wt', 'bin', 'scratch'].map((d) => path.join(dir, d));
+    for (const d of [bin, path.join(scratch, 'T1', 'a1')]) fs.mkdirSync(d, { recursive: true });
+    const own = '{"name":"ravenseat","ours":true}\n';
+    const plugin = '.agents/plugins/ravenseat';
+    copyRepoWithWorktree(repo, worktree, { extraBranch: { name: 'queue/T1', files: { [`${plugin}/plugin.json`]: own }, message: 'the project has a part of it' } });
+    // The stand-in for agy ends at once with an error: node takes none of agy's flags. What matters is that it was started.
+    if (process.platform === 'win32') fs.copyFileSync(process.execPath, path.join(bin, 'agy.exe'));
+    else fs.writeFileSync(path.join(bin, 'agy'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+    const report = path.join(scratch, 'T1', 'a1', 'track-result.md');
+    const prompt = path.join(scratch, 'prompt-T1.md');
+    const start = path.join(scratch, 'launch.json');
+    fs.writeFileSync(prompt, 'Do it.\n');
+    fs.writeFileSync(start, JSON.stringify({
+      schema: 'ravenseat.launch.v1', mode: 'local', role: 'track', task_id: 'T1', track_id: 'T1', attempt_id: 'a1', client: 'antigravity', class: 'K', delivery: 'code', model: null, effort: null,
+      branch: 'queue/T1', base_branch: 'main', root: repo, worktree, prompt_file: prompt, report_file: report, scratchpad: scratch,
+    }));
+    const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const withAgy = `${bin}${path.delimiter}${process.env[pathKey]}`;
+    const env = cleanGitEnv({ [pathKey]: withAgy, GIT_CONFIG_GLOBAL: '/dev/null', QUEUE_FOLDER: dir, QUEUE_ROOT: repo, QUEUE_GIT: repo, RAVENSEAT_LAUNCH_FILE: start });
+    const git = (cwd: string, ...args: string[]) => {
+      const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    git(repo, 'merge', '--ff-only', 'queue/T1'); // the base branch has that part too, or the start is refused
+    for (const [f, text] of [['hooks.json', '{"hooks":{}}\n'], ['plugin.json', '{"name":"ravenseat"}\n']]) fs.writeFileSync(path.join(repo, plugin, f), text);
+    const mainBefore = git(repo, 'status', '--porcelain', '-uall');
+
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'client-runner.mjs')], { cwd: repo, env, encoding: 'utf8', timeout: 60000, windowsHide: true });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout).note).toBe('builder antigravity; the Ravenseat hooks are in its worktree');
+    expect(fs.readFileSync(path.join(worktree, plugin, 'hooks.json'), 'utf8')).toBe('{"hooks":{}}\n');
+    expect(fs.readFileSync(path.join(worktree, plugin, 'plugin.json'), 'utf8')).toBe(own);
+
+    expect(git(worktree, 'status', '--porcelain', '-uall')).toBe('');
+    git(worktree, 'add', '--all');
+    expect(git(worktree, 'diff', '--cached', '--name-only')).toBe('');
+    expect(mainBefore).toContain(`${plugin}/hooks.json`);
+    expect(git(repo, 'status', '--porcelain', '-uall')).toBe(mainBefore);
+    const finish = path.join(path.dirname(report), 'run-finish-a1.json');
+    for (const end = Date.now() + 60000; !fs.existsSync(finish) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    expect(JSON.parse(fs.readFileSync(finish, 'utf8'))).toMatchObject({ client: 'antigravity', done: false });
+    git(repo, 'worktree', 'remove', worktree); // the ignored files hold nothing back
+    expect(fs.existsSync(worktree)).toBe(false);
+  }, 150_000);
+});
+
 describe('the vendored install into an ESM project', () => {
   const install = (target: string, ...flags: string[]) =>
-    spawnSync(process.execPath, [path.join(REPO, 'scripts', 'install.mjs'), target, ...flags], { encoding: 'utf8', timeout: 60000 });
+    spawnSync(process.execPath, [path.join(REPO, 'scripts', 'install.mjs'), target, ...flags], { env: cleanGitEnv(), encoding: 'utf8', timeout: 60000 });
   const copied = (out: string) => Number(/copied: (\d+)/.exec(out)?.[1]);
   /** Where install.mjs puts the plugin's docs. */
   const DOCS = 'scripts/orchestrator/docs';
@@ -296,5 +351,19 @@ describe('the vendored install into an ESM project', () => {
     const cli = run(project, path.join(scripts, 'ravenseat.mjs'), ['help']);
     expect(cli.stderr).not.toMatch(/ES module scope/);
     expect(cli.status).toBe(0);
+  });
+
+  // e2e-ok: only the real install shows where the files are and that the installed setup.mjs finds them (HOST-SETUP-TEXT-1).
+  it.each([['antigravity', '.agents/plugins/ravenseat/skills/parallel-wave/SKILL.md'], ['codex', 'home/.codex/hooks.json']])('setup --client %s --apply runs there, and no line reads as a plan', (client, made) => {
+    if (!fs.existsSync(path.join(project, '.git'))) copyRepo(project); // setup needs a git project
+    const home = path.join(project, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const r = spawnSync(process.execPath, [path.join('scripts', 'orchestrator', 'setup.mjs'), '--client', client, '--apply'], {
+      cwd: project, encoding: 'utf8', timeout: 60000, windowsHide: true,
+      env: cleanGitEnv({ HOME: home, USERPROFILE: home, CODEX_HOME: undefined, CLAUDE_PROJECT_DIR: undefined }),
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout + r.stderr).not.toMatch(/ENOENT|plugin\.json|version is unknown|\bDRY\b|would (?:add|remove|write)/);
+    expect(fs.existsSync(path.join(project, made))).toBe(true);
   });
 });

@@ -685,6 +685,74 @@ describe('a helper on another client, and a pulse that dies', () => {
   });
 });
 
+describe('XREVIEW-AGY-AUTO-1: a host that ends a run with its command, so the check is only prepared', () => {
+  const LEFT = { why: 'antigravity cannot leave a helper running' };
+  const prepared = () => {
+    const w = world({ antigravity: [finding()] });
+    w.start = LEFT;
+    w.run = { state: 'prepared', client: 'antigravity', text: null, why: null, hostTakesOver: false };
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    return w;
+  };
+  const UNCHECKED = /^XREVIEW IN AR-1: 1 finding\(s\) .*Next: read .*AR-1-list\.md, and check each finding .* gave nothing to use \((.*)\), so this list is not checked\.$/;
+
+  it('the command is there to print until it runs, and its answer gives the verdicts and the proposed task', () => {
+    const w = prepared();
+    expect(AV.toRun(w.deps, w.state().result)).toBe('AR-1');
+    expect(AR.statusLines(w.deps).at(-1)).toMatch(/run ravenseat xreview run AR-1 check/);
+    w.run = { ...w.run, state: 'live' };
+    expect(w.pulse().items).toEqual([]);
+    expect(AV.toRun(w.deps, w.state().result)).toBeNull();
+    w.run = { ...w.run, state: 'ended', text: verdict(1, 'confirmed'), why: 'it answered' };
+    expect(w.pulse().items[0]).toMatch(/checked by antigravity: 1 confirmed/);
+    expect(w.tasks).toMatchObject([{ id: 'ADV-F-1', status: 'proposed', approved: false }]);
+    expect(w.started).toHaveLength(1);
+  });
+
+  it('a finding that is not confirmed makes no task', () => {
+    const w = prepared();
+    w.run = { ...w.run, state: 'ended', text: verdict(1, 'false'), why: 'it answered' };
+    expect(w.pulse().items[0]).toMatch(/0 confirmed, 0 exaggerated, 1 false/);
+    expect(w.tasks).toEqual([]);
+  });
+
+  it.each([
+    ['no answer', { text: null, why: 'its answer was empty' }, 'antigravity: its answer was empty'],
+    ['another form', { text: 'All fine.', why: 'it answered' }, 'its answer is not in the asked form; it is in .*AR-1-check\\.md'],
+  ])('the check gives %s: the list comes unchecked with the reason', (_name, o, why) => {
+    const w = prepared();
+    w.run = { ...w.run, state: 'ended', ...o };
+    const [line] = w.pulse().items;
+    expect(UNCHECKED.exec(line)?.[1], line).toMatch(new RegExp(`^${why}$`));
+    expect(w.tasks).toEqual([]);
+  });
+
+  it('a command nobody runs is given up after 3 hours: the list comes unchecked, once', () => {
+    const w = prepared();
+    w.clock += 179 * MIN;
+    expect(w.pulse().items).toEqual([]);
+    expect(AV.toRun(w.deps, w.state().result)).toBe('AR-1');
+    w.clock += 2 * MIN;
+    const [line] = w.pulse().items;
+    expect(UNCHECKED.exec(line)?.[1], line).toBe('its command was not run within 3 hours');
+    expect(AV.toRun(w.deps, w.state().result)).toBeNull();
+    expect(w.pulse().items).toEqual([]);
+  });
+
+  it('the command runs only the check that waits for it, and starts nothing after it was given up', async () => {
+    const w = prepared();
+    const ran: any[] = [];
+    const runPrepared = async (...args: any[]) => (ran.push(args), { ok: true, line: 'done' });
+    await expect(AV.runCheck(w.deps, 'AR-2', { runPrepared })).rejects.toThrow('the findings of AR-2 do not wait for a check');
+    expect(await AV.runCheck(w.deps, 'AR-1', { runPrepared })).toEqual({ ok: true, line: 'done' });
+    expect(ran).toEqual([[w.started[0].prompt, { id: 'AR-1', kind: 'findings', cfg: w.deps.config }]]);
+    w.clock += 181 * MIN;
+    w.pulse();
+    await expect(AV.runCheck(w.deps, 'AR-1', { runPrepared })).rejects.toThrow(/do not wait/);
+    expect(ran).toHaveLength(1);
+  });
+});
+
 describe('the answer of the leader\'s own helper', () => {
   const START = 'Read C:\\q\\adv-review\\AR-1\\findings-check.md and follow it. Check of the findings of AR-1, read-only.';
   const at = '2026-12-27T10:00:00.000Z';

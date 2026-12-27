@@ -21,6 +21,22 @@ describe('the "no checks" warning at receive (noChecksLine)', () => {
   });
 });
 
+describe('the way to get checks (addChecks)', () => {
+  const lines = (o?: { cli: string }) => [
+    C.noChecksLine('A', o),
+    C.verificationLine({ status: 'unverified', checks: [] }, o),
+    C.verificationLine({ status: 'audited', checks: ['agent review'] }, o),
+  ];
+  it('names the command first and the slash command for Claude Code, with the CLI as the user runs it', () => {
+    for (const line of lines()) expect(line).toContain('. ravenseat kickstart shows the next check to add, one step at a time (in Claude Code: /ravenseat:kickstart).');
+    const cli = 'node scripts/orchestrator/queue.mjs';
+    for (const line of lines({ cli })) {
+      expect(line).toContain(`. ${cli} kickstart shows`);
+      expect(line).not.toContain('ravenseat kickstart');
+    }
+  });
+});
+
 describe('gates.testCovers (a GATE line whose place the delivery tests)', () => {
   it('is always on (gates.testCovers retired in SETTINGS-CUT-B); a leftover false changes nothing', () => {
     expect(KB.testCoversOn({})).toBe(true);

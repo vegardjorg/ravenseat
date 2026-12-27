@@ -10,6 +10,7 @@
 //                                   session, started by launch below; not for people. On a host that ends a run with
 //                                   its command (AGY-WAIT-REST-1) launch starts nothing, and the command that asked for
 //                                   the review and every pulse name this one for the orchestrator (runLines)
+//   xreviewRun(id, 'check')         the same for the helper that checks the findings, on such a host (XREVIEW-AGY-AUTO-1)
 //
 // An agent outside the session is started without a shell, with an argument list, a time limit and an environment that
 // is an allowlist (lib/outsideEnv.js), so no token of this session reaches it.
@@ -21,6 +22,7 @@
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { autoAcceptContext, BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, read, require } from './context.mjs';
@@ -38,8 +40,14 @@ const TAIL = 4_000;
 /** AGY-WAIT-REST-1: does the host end what a command started when the command ends (lib/waitMode.js)? Then launch starts nothing. */
 const endsHere = () => require('./lib/waitMode.js').endsWithCommand(FOLDER);
 
-/** On such a host: one line with its command for each agent of the running review that nothing runs yet. Else []. */
+/** The lines with a command the session must run: agentLines, and one for a check of the findings that is only prepared. */
 function runLines() {
+  const id = require('./lib/advVerify.js').toRun(deps(), AR().readState(FOLDER).result);
+  return [...agentLines(), ...(id ? [`XREVIEW RUN ${id} check: nothing checks its findings yet. Next, as a background command: ${CLI} xreview run ${id} check`] : [])];
+}
+
+/** On such a host: one line with its command for each agent of the running review that nothing runs yet. Else []. */
+function agentLines() {
   if (!endsHere()) return [];
   const { running } = AR().readState(FOLDER);
   if (running?.status !== 'running') return [];
@@ -51,12 +59,12 @@ function runLines() {
 const dropped = (reason) => ({ state: 'missing', unsent: true, reason });
 
 /**
- * Before the agents nothing runs yet are looked at (a tick) or named (runLines). The time each has to start counts from the last
+ * Before the agents nothing runs yet are looked at (a tick) or named (agentLines). The time each has to start counts from the last
  * pulse, which names its command again: the orchestrator may be in a receive that takes longer than lib/advReview.js
  * PREPARE_MIN. Once its command is not to be run any more (lib/advReview.js notRun), it is missing.
  */
 function keepUnrun() {
-  if (!runLines().length) return;
+  if (!agentLines().length) return;
   AR().update(FOLDER, (s) => {
     const now = Date.now();
     for (const [name, a] of Object.entries(s.running?.agents ?? {}).filter(([, x]) => AR().unrun(x))) {
@@ -89,9 +97,13 @@ export function gitText(args, { timeoutMs } = {}) {
   return r.error || r.status !== 0 ? null : r.stdout;
 }
 
-/** Runs a program to its end or the time limit: { code, tail, timedOut }. Never throws. */
-export function exec(command, args, { cwd, timeoutMs, envPass }) {
+/**
+ * Runs a program to its end or the time limit: { code, tail, timedOut }. `outFile`: a file that gets all of its stdout, which is then
+ * not in the tail. Throws only when that file cannot be opened.
+ */
+export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null }) {
   return new Promise((resolve) => {
+    const out = outFile ? fs.openSync(outFile, 'w') : null;
     // The mark tells the hooks in that program that its prompt is not the owner's (lib/ownerWait.js isHelperRun).
     const extra = { [require('./lib/ownerWait.js').HELPER_RUN_ENV]: '1' };
     const env = HW.hiddenWindowsEnv(require('./lib/outsideEnv.js').outsideEnv({ extra, allowPass: envPass }));
@@ -103,7 +115,12 @@ export function exec(command, args, { cwd, timeoutMs, envPass }) {
       resolve({ code, tail, timedOut });
     };
     // POSIX: its own process group, so killTree ends what it started too.
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    let child;
+    try {
+      child = spawn(command, args, { cwd, env, stdio: ['ignore', out ?? 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    } finally {
+      if (out !== null) fs.closeSync(out); // the program has its own handle
+    }
     for (const s of [child.stdout, child.stderr]) s?.setEncoding('utf8').on('data', (x) => (tail = (tail + x).slice(-TAIL)));
     child.on('error', (e) => {
       tail += `\n${e?.message ?? e}`;
@@ -201,7 +218,7 @@ export function advReviewBegin(ask) {
     const r = AR().begin(deps(), ask);
     if (!['started', 'waiting', 'sent'].includes(r.state) || !endsHere()) return r;
     const runs = runLines();
-    if (r.state === 'sent' && !runs.length) return r; // sent before: it is over, or a command runs it now
+    if (r.state === 'sent' && !agentLines().length) return r; // sent before: it is over, or a command runs it now
     const push = ask?.kind === 'push';
     return { ...r, ...(push ? { state: 'named' } : {}), line: [r.line, ...(push ? ['push-check does not wait for it: its list comes in a pulse.'] : []), ...runs].join(' ') };
   } catch (e) {
@@ -251,7 +268,7 @@ export function xreviewNow({ agents, from }) {
   const set = AR().settingsOf(CONFIG);
   const named = agents === undefined ? null : String(agents).split(',').map((x) => x.trim()).filter(Boolean);
   if (!named && !set.enabled)
-    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google.`);
+    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google, and runs with full access and is told to change nothing.`);
   const list = named ?? set.agents;
   const { model, problem } = named ? { model: null, problem: null } : set; // --agents comes before the route
   const pick = problem ? { error: problem } : AR().chooseAgents(list);
@@ -312,6 +329,12 @@ async function joinRun(id, agent) {
 export async function xreviewRun(id, agent) {
   refuseInTrack('run');
   if (!id || !agent) die(`${CLI} xreview run is started by the review itself; use ${CLI} xreview now.`);
+  if (agent === 'check') {
+    const done = await require('./lib/advVerify.js').runCheck(deps(), id).catch((e) => die(`Not run: ${String(e?.message ?? e).split('\n')[0]}.`));
+    console.log(done.line);
+    console.log(`Next: ${CLI} pulse-check (it reads the answer and gives the checked list).`);
+    return;
+  }
   let off = null;
   AR().update(FOLDER, (s) => {
     const a = s.running?.id === id ? s.running.agents[agent] : null;

@@ -1,0 +1,790 @@
+// =============================================================
+// launch.mjs: sends one task to another machine and follows it there (plugin `machines`, MACH-RUN-1).
+//
+//   launch()            the launcher (`ravenseat start <id> --machine <name>`): checks, starts the follower, prints one JSON line
+//   follow(startFile)   the follower: `node launch.mjs --follow <start file>`, one process for one run, detached
+//
+// THE FOLLOWER stands in for the agent. It writes the same run files as Ravenseat's own runner (lib/clientRunner.js runBuilder
+// does it, with a transport that talks to worker.mjs), so the queue needs no rule of its own for alive, stop and done. The pid in
+// those files is the follower's, on this machine.
+//
+// ITS OWN FILES, next to the run files:
+//   run-remote-<attempt>.json      where it is: position in the stream, last contact, stop, and whether the work is home. `full`:
+//                                  why the end cannot be written over there, for as long as the disk is full
+//   run-output-<attempt>.jsonl     the client's raw events, when the launch file names no output_file. Its size is the position,
+//                                  so a new follower reads this file first and then goes on over there: nothing lost or repeated
+//   run-follow-<attempt>-<n>.json  who follows. A new follower makes the next number, and only one can make it
+// and run.json in the machine's folder, from the launch until the run is off the machine: one run at a time.
+//
+// `home` in run-remote: null (not ended), not-home (try again), home, refused, closed (the attempt was closed here, so nothing is
+// brought into its branch) and none (it never started, or is gone over there).
+//
+// WHAT IS SENT: one commit with its history to one branch, the mission, the client's arguments and the name for the commits.
+// Tested in tests/orchestrator/lib/__tests__/machinesRun.test.ts.
+// =============================================================
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+import { bringHome, saveReport } from './home.mjs';
+import * as ssh from './ssh.mjs';
+
+const SELF = fileURLToPath(import.meta.url);
+const require = createRequire(import.meta.url);
+
+const EVENTS_MAX = 64 * 1024 * 1024;
+const LINE_MAX = 4 * 1024 * 1024;
+const RUN_ID = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$/;
+const MINUTE = 60_000;
+/** The worker ends a client after 4 hours. This is for one that does not. */
+const LATE_MS = 4.5 * 60 * MINUTE;
+/** runBuilder's own look for a stop and its time limit are off (the follower has them): the longest time a timer can have. */
+const NEVER_MS = 2 ** 31 - 1;
+/** After this a follower that seems to live must show a new beat: the computer has slept, or the pid is another program's. */
+const BEAT_OLD_MS = 10 * MINUTE;
+const TIMES = Object.freeze({ poll: 1000, pause: 1000, pauseMax: MINUTE, stopTry: MINUTE, sendTry: 5 * MINUTE, look: 30_000, beatWait: 35_000 });
+
+/** Codes that come from the connection and not from worker.mjs. */
+const LINK_CODES = new Set(['no-link', 'no-program', 'identity-changed', 'sign-in', 'unreachable', 'no-node', 'no-worker', 'no-answer', 'bad-answer', 'stopped']);
+/** Those that a new try right now cannot help. disk-full is worker.mjs's: the client has ended, and the plugin's timer tries again. */
+const STUCK = new Set(['no-link', 'identity-changed', 'no-worker', 'input', 'disk-full']);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Text that may be printed: of the control characters only newline and tab stay. */
+export const plain = (text) => String(text ?? '').replace(/[^\P{Cc}\n\t]/gu, '');
+
+/** A report with a note of ours below its RESULT line, which stays as it is. Without such a line the note is at the top. */
+const withNote = (report, text) => {
+  const line = /^RESULT\s.*$/m.exec(report);
+  if (!line) return `Note: ${text}\n\n${report}`;
+  const end = line.index + line[0].length;
+  return `${report.slice(0, end)}\n\nNote: ${text}${report.slice(end)}`;
+};
+
+/** A module of Ravenseat's own, from the folder of the command line that runs this plugin. */
+export function core(name) {
+  if (!process.env.RAVENSEAT_CLI) throw new Error('RAVENSEAT_CLI is not set: this script is started by ravenseat.');
+  return require(path.join(path.dirname(process.env.RAVENSEAT_CLI), 'lib', name));
+}
+export const readObject = (file) => core('clientRunner.js').readObject(file);
+const writeObject = (file, value) => core('store/fileBackend.js').writeJson(file, value);
+
+/** The link to a machine as it is used here, or null: { name, dir, link, run, remote, gitEnv }. The tests give another one. */
+export function linkOf(name) {
+  const link = ssh.readLink(name);
+  return link && { name, dir: link.dir, link, run: (verb, run, input, o) => ssh.run(link, verb, run, input, o), remote: (repo) => `${ssh.ALIAS}:${repo}`, gitEnv: ssh.gitEnv(link) };
+}
+
+// ---- The files ----------------------------------------------------------------------------------------------------------------
+
+/** The run files of a start file, with ours. Null when it is no start file of a run on another machine. */
+export function filesOf(p) {
+  const files = p?.remote && core('clientRunner.js').runFiles(p.report_file, p.attempt_id);
+  if (!files) return null;
+  const at = (name) => path.join(path.dirname(files.start), name);
+  return { ...files, remote: at(`run-remote-${p.attempt_id}.json`), raw: p.output_file ?? at(`run-output-${p.attempt_id}.jsonl`), follow: (n) => at(`run-follow-${p.attempt_id}-${n}.json`) };
+}
+
+const runFile = (dir) => path.join(dir, 'run.json');
+/** The run that is on a machine, { run, task, start, root, at }, or null. */
+export const runOn = (dir) => readObject(runFile(dir));
+
+export function release(dir, run) {
+  if (runOn(dir)?.run === run) fs.rmSync(runFile(dir), { force: true });
+}
+
+/** The newest follower of a run: { n, holder }. n is 0 when there was none; holder is null when its file cannot be read. */
+function newest(files) {
+  let n = 0;
+  while (fs.existsSync(files.follow(n + 1))) n += 1;
+  return { n, holder: n ? readObject(files.follow(n)) : null };
+}
+
+/** The pid of the follower that lives (-1: it has not said its pid yet), or null. */
+export async function followerOf(files, { beatWait = TIMES.beatWait } = {}) {
+  const { n, holder } = newest(files);
+  if (!n) return null;
+  if (!holder) return Date.now() - (fs.statSync(files.follow(n), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 10_000 ? -1 : null;
+  const alive = () => core('pidIdentity.js').holderAlive(holder);
+  if (!alive()) return null;
+  const beat = () => readObject(files.beat)?.beatAt ?? holder.started;
+  const seen = beat();
+  const at = Date.parse(seen);
+  if (Number.isFinite(at) && Date.now() - at < BEAT_OLD_MS) return holder.pid;
+  await sleep(beatWait); // a follower beats every 30 s
+  return beat() !== seen && alive() ? holder.pid : null;
+}
+
+/** Makes this process the follower. False when there is one. */
+async function takeFollow(files, times) {
+  const { n } = newest(files);
+  if ((await followerOf(files, times)) !== null) return false;
+  try {
+    fs.writeFileSync(files.follow(n + 1), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }), { flag: 'wx' });
+    return true;
+  } catch (e) {
+    if (e.code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
+/** The queue here, or null when it cannot be read. */
+export function readQueue() {
+  const queue = core('hookQueueRead.js').queueOf(core('queueConfig.js').dataFolder());
+  return Array.isArray(queue?.tasks) ? queue : null;
+}
+
+/** Is the attempt still open in the queue? null when that cannot be read. */
+function attemptOpen(p) {
+  try {
+    const queue = readQueue();
+    if (!queue) return null;
+    const attempt = core('hookQueueRead.js').taskOf(queue, p.task_id)?.attempts?.find((x) => x.id === p.attempt_id);
+    return attempt !== undefined && attempt.state !== 'ended'; // a task that was removed or archived has no open attempt
+  } catch {
+    return null; // error-ignored: not known, and the caller then brings nothing home
+  }
+}
+
+// ---- git here -------------------------------------------------------------------------------------------------------------------
+
+/** Runs git in a folder of ours, with no hook, no file monitor and no prompt. Never throws: { code, out, err }. */
+export function git(cwd, args, extra = {}) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
+  const safe = ['-c', `core.hooksPath=${SELF}`, '-c', 'hook.pre-push.enabled=false', '-c', 'core.fsmonitor=false', '-c', 'push.gpgSign=false', '-c', 'push.followTags=false'];
+  return new Promise((resolve) => {
+    execFile('git', ['-C', cwd, ...safe, ...args], { env: { ...env, ...extra, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, windowsHide: true, timeout: 30 * MINUTE, maxBuffer: 256 * 1024 * 1024 }, (e, out, err) =>
+      resolve({ code: e ? (typeof e.code === 'number' ? e.code : null) : 0, out: out.trim(), err: plain(err).trim().slice(-600) }),
+    ).stdin?.end();
+  });
+}
+
+async function mustGit(cwd, ...args) {
+  const r = await git(cwd, args);
+  if (r.code !== 0) throw new Error(`git ${args[0]} did not work: ${r.err || 'no reason given'}`);
+  return r.out;
+}
+
+/** The branch's tip, or null. runBuilder asks for it and does not wait for a promise. */
+function tipOf(dir, branch) {
+  try {
+    return execFileSync('git', ['-C', dir, 'rev-parse', '--verify', `refs/heads/${branch}`], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null; // error-ignored: the record then has no tip
+  }
+}
+
+/** Why this commit cannot be sent, or null. */
+async function notSendable(cwd, sha) {
+  const tree = await mustGit(cwd, 'ls-tree', '-r', sha);
+  if (/^160000 /m.test(tree)) return 'the project has git submodules, and those are not sent to another machine. Start it without --machine.';
+  const lfs = await git(cwd, ['grep', '-l', '-E', 'filter=lfs', sha, '--', ':(glob)**/.gitattributes']);
+  if (lfs.code === 1) return null;
+  return lfs.code === 0 ? 'the project uses Git LFS, and those files are not sent to another machine. Start it without --machine.' : `git could not look for Git LFS: ${lfs.err}`;
+}
+
+// ---- The client over there -------------------------------------------------------------------------------------------------------
+
+/** Stands for the run's folder on the worker in the client's arguments; the transport puts the path in. */
+const RUN_DIR = '@RUN-DIR@';
+
+/**
+ * The client's command for the worker: full access, and no path of this machine. Model and effort are taken from the arguments
+ * the client's own adapter makes for a builder here.
+ */
+function commandThere(base, p) {
+  const own = base.builder.command(p).args;
+  const pair = (flag) => (own.includes(flag) ? own.slice(own.indexOf(flag), own.indexOf(flag) + 2) : []);
+  if (base.id === 'claude') return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions', ...pair('--effort'), ...pair('--model')];
+  if (base.id === 'codex') {
+    const effort = own.find((x) => x.startsWith('model_reasoning_effort='));
+    return ['codex', 'exec', '--json', '--sandbox', 'danger-full-access', '-c', 'approval_policy=never', ...(effort ? ['-c', effort] : []), ...pair('--model'), '-'];
+  }
+  if (base.id === 'antigravity')
+    return ['agy', '--dangerously-skip-permissions', '--add-dir', RUN_DIR, '--output-format', 'stream-json', ...pair('--model'), '-p', `Read the whole file ${RUN_DIR}/mission.md first. It is your task: do what it says, in this folder.`];
+  throw new Error(`${base.id} cannot be started on another machine.`);
+}
+
+/**
+ * The adapter for runBuilder: the client's own reader without the proof of guards, since none run over there. `onFinal` gets the
+ * client's final message, or null when it did not end well.
+ */
+function adapterFor(p, onFinal) {
+  const base = core('clients/index.js').clientFor(p.client);
+  return {
+    id: base.id,
+    builder: {
+      proves: [],
+      command: () => ({ args: commandThere(base, p), input: fs.readFileSync(p.prompt_file, 'utf8') }),
+      readEvent(raw) {
+        try {
+          const { guarded: _guarded, ...e } = base.builder.readEvent(raw, p);
+          if (e.finished) onFinal(e.success === true && typeof e.text === 'string' ? e.text : null);
+          return e;
+        } catch {
+          return { log: { kind: 'unreadable' } }; // error-ignored: a run without an end that can be read is not done
+        }
+      },
+    },
+  };
+}
+
+/** Splits the raw stream into its JSON lines. Call it with `end` after the last piece. */
+function lineReader(onEvent) {
+  const decoder = new StringDecoder('utf8');
+  let rest = '';
+  let tooLong = false;
+  const line = (text) => {
+    let raw = null;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      // error-ignored: a line that is not JSON is no event
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) onEvent(raw);
+  };
+  return (bytes, end = false) => {
+    const parts = (rest + (end ? decoder.end() : decoder.write(bytes))).split('\n');
+    rest = end ? '' : parts.pop();
+    for (const l of parts) {
+      if (!tooLong) line(l);
+      tooLong = false;
+    }
+    if (rest.length > LINE_MAX) [rest, tooLong] = ['', true];
+  };
+}
+
+// ---- The follower ---------------------------------------------------------------------------------------------------------------
+
+/** One run from here: its state, and the transport runBuilder uses. */
+function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
+  const { run, sent, project, author } = p.remote;
+  const state = { v: 1, run, machine: p.machine, position: 0, contact_at: null, started_at: null, asked: false, repo: null, stop: null, home: null, outcome: null, why: null, tip: null, left: false, full: null, ...readObject(files.remote) };
+  const note = (text) => core('clientRunner.js').appendEvent(files.events, 'note', { text });
+  let savedAt = 0;
+  const save = (more = {}) => {
+    Object.assign(state, more);
+    savedAt = Date.now();
+    writeObject(files.remote, state);
+  };
+  const contact = () => {
+    state.contact_at = new Date().toISOString();
+    if (Date.now() - savedAt < 2000) return;
+    try {
+      save();
+    } catch {
+      /* error-ignored: the next contact saves it; the position itself is the size of the raw file */
+    }
+  };
+  /** One verb over there. An answer from the worker, a refusal too, is a contact. */
+  const call = async (verb, input = {}, o = {}) => {
+    const r = await link.run(verb, verb === 'prepare' ? undefined : run, input, o);
+    if (r.ok || !LINK_CODES.has(r.code)) contact();
+    if (r.code === 'disk-full') save({ full: r.why });
+    else if (r.ok && state.full) save({ full: null });
+    return r;
+  };
+
+  let position = 0;
+  let ended = null; // how the client ended, as the worker says it
+  let lost = null; // why the work is not home
+  let wanted = null; // why the client is to end: stopped, timed-out, closed
+  let confirmed = null; // its state after a stop
+  let asking = false;
+  let over = false; // it wrote more events than we take
+  let result = null;
+  let final = null; // the client's final message, after a success
+  let ring = () => {};
+  let reading = new AbortController();
+  /** A pause that ends when something has happened. */
+  const nap = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      ring = () => {
+        clearTimeout(t);
+        resolve();
+      };
+    });
+  const lose = (why) => {
+    lost ??= why;
+    reading.abort();
+    ring();
+  };
+
+  // -- The stream
+  /** One answer of `read`: only what goes on from our position is taken. */
+  const take = (a, feed) => {
+    if (typeof a.data !== 'string' || a.at !== position || over || lost) return;
+    const bytes = Buffer.from(a.data, 'base64');
+    if (position + bytes.length > eventsMax) {
+      over = true;
+      want('stopped');
+      reading.abort();
+      return;
+    }
+    try {
+      fs.appendFileSync(files.raw, bytes);
+    } catch (e) {
+      lose(`its events could not be saved on this computer (${e.code})`);
+      return;
+    }
+    position += bytes.length;
+    state.position = position;
+    feed(bytes);
+  };
+  /** Reads until the worker says that the run has ended, over as many connections as it takes. */
+  const stream = async (feed) => {
+    for (let pause = times.pause; !lost; ) {
+      if (over) {
+        if (confirmed) return confirmed;
+        await nap(times.poll);
+        continue;
+      }
+      let heard = false;
+      reading = new AbortController();
+      const onAnswer = (a) => {
+        heard = true;
+        contact();
+        take(a, feed);
+      };
+      const r = await call('read', { from: position }, { signal: reading.signal, onAnswer });
+      if (lost || over) continue;
+      if (r.ok && r.end && r.next === position) return r.state;
+      if (r.code === 'no-run') return { gone: true };
+      if (r.code === 'position') lose('its stream over there is shorter than what was read before');
+      else if (STUCK.has(r.code)) lose(r.why);
+      if (lost) return null;
+      if (heard) pause = times.pause;
+      await nap(pause);
+      pause = Math.min(pause * 2, times.pauseMax);
+    }
+    return null;
+  };
+
+  // -- The stop
+  function want(why) {
+    wanted ??= why;
+    if (asking || confirmed || lost || !state.asked) return; // not asked for yet: `send` looks at `wanted` before it starts it
+    asking = true;
+    askStop().catch((e) => lose(`the stop failed here: ${e.message}`));
+  }
+  async function askStop() {
+    save({ stop: 'asked' });
+    for (const since = Date.now(); !lost; await sleep(Math.min(times.pause * 2, 5000))) {
+      const ran = Boolean(state.started_at);
+      const r = await call('stop', {}, { limitMs: 2 * MINUTE });
+      if (r.code === 'no-run' && !ran && state.started_at) continue; // the client started while this was asked
+      if (r.ok || r.code === 'no-run') {
+        confirmed = r.ok ? r.state : { gone: true };
+        save({ stop: 'confirmed' });
+        ring();
+        return;
+      }
+      if (r.code === 'disk-full') {
+        save({ stop: 'confirmed' }); // the client has ended; only its end is not written
+        return lose(r.why);
+      }
+      // At the time limit it is asked for as long as it takes: the machine can be away, and its own limit ends the client.
+      if (STUCK.has(r.code) || (wanted !== 'timed-out' && Date.now() - since >= times.stopTry)) {
+        save({ stop: 'unconfirmed' });
+        lose(`the stop is not confirmed: ${r.why}`);
+      }
+    }
+  }
+  let lookedAt = Date.now();
+  /** Every second: is there a reason to end it? */
+  const look = () => {
+    if (wanted) return want(wanted);
+    if (fs.existsSync(files.stop)) return want('stopped');
+    const began = Date.parse(state.started_at ?? '');
+    if (Number.isFinite(began) && Date.now() - began > LATE_MS) return want('timed-out');
+    if (Date.now() - lookedAt < times.look) return undefined;
+    lookedAt = Date.now();
+    return isOpen(p) === false ? want('closed') : undefined;
+  };
+
+  // -- The start
+  const push = async (repo) => {
+    const r = await git(p.worktree, ['push', '--quiet', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', link.remote(repo), `${sent}:refs/heads/${p.branch}`], link.gitEnv);
+    return r.code === 0 ? null : `the commits could not be sent to ${p.machine}: ${r.err || 'git gave no reason'}`;
+  };
+  const notWanted = () => {
+    if (wanted) throw new Error('it was stopped before it was started');
+    const open = isOpen(p); // asked now: `look` asks only now and then
+    if (open === null) throw new Error('the queue could not be read, so it is not known whether the attempt is still open, and nothing was started');
+    if (open) return;
+    wanted = 'closed';
+    throw new Error('the attempt was closed here before it was started');
+  };
+  /** Makes the repo there, sends the commits and starts the client. Gives the worker's answer; throws when nothing can start. */
+  const begin = async (args, mission) => {
+    const ready = await call('prepare', { project });
+    if (!ready.ok) return ready;
+    if (![ready.repo, ready.runs].every((v) => typeof v === 'string' && v !== '' && !/^-|\p{Cc}/u.test(v))) throw new Error(`${p.machine} gave no usable folder`);
+    const failed = await push(ready.repo);
+    if (failed) throw new Error(failed);
+    notWanted();
+    const dir = `${ready.runs}/${run}`;
+    save({ repo: ready.repo, asked: true });
+    const r = await call('start', { project, branch: p.branch, base: sent, mission, author, program: 'env', args: [`RVS_REPORT_FILE=${dir}/report.md`, ...args.map((a) => a.replaceAll(RUN_DIR, dir))] });
+    if (r.ok || LINK_CODES.has(r.code) || r.code === 'exists' || r.code === 'disk-full') return r; // disk-full: it ran, and has ended already
+    save({ asked: false });
+    throw new Error(`${p.machine} did not start it: ${r.why}`);
+  };
+  /** Starts the client over there once. Resolves when it runs, or when nobody can say (`lost`); throws when it certainly does not. */
+  const send = async (args, mission) => {
+    const since = Date.now();
+    const started = () => {
+      save({ asked: true, started_at: state.started_at ?? new Date().toISOString() });
+      if (!confirmed?.gone) return;
+      // A stop got there before the start and found no run. The next look asks again.
+      confirmed = null;
+      asking = false;
+      save({ stop: null });
+    };
+    for (let pause = times.pause; !lost; pause = Math.min(pause * 2, times.pauseMax)) {
+      // Asked first each time: an answer to `start` that was lost, or a follower that was killed, may have left it running.
+      let r = await call('state');
+      if (r.ok) return started();
+      if (r.code === 'no-run') {
+        if (state.started_at) return undefined; // it ran there and is gone: never started again, and `read` says so
+        notWanted();
+        r = await begin(args, mission);
+        if (r.ok) return started();
+      }
+      const stuck = STUCK.has(r.code);
+      if (!state.asked && (stuck || !LINK_CODES.has(r.code) || Date.now() - since > times.sendTry)) throw new Error(r.why);
+      if (stuck) return lose(r.why);
+      await nap(pause);
+    }
+    return undefined;
+  };
+
+  // -- The end
+  const tries = async (work) => {
+    for (let i = 1; ; i++) {
+      const r = await work();
+      if (r.ok || i === 3 || r.outcome === 'refused-work' || STUCK.has(r.code)) return r;
+      await sleep(times.pause * i);
+    }
+  };
+  const mustStay = () => ended.uncommitted !== false || Boolean(ended.problem);
+  /** What is left over there and why, on one line: also the note in the saved report, which is what receive reads. */
+  const leftWords = () => {
+    const files = ended.uncommitted !== false;
+    const what = ended.uncommitted ? 'files that were not committed are' : files ? 'files that may not be committed are' : ended.problem ? 'the run is' : 'its work is';
+    const problem = ended.problem ? `${plain(ended.problem).replace(/\s+/g, ' ')}; ` : '';
+    return `${problem}${what} left on ${p.machine} (to throw ${files ? 'them' : 'it'} away: ravenseat machines sync ${p.task_id} --discard)`;
+  };
+  /** The final message when runBuilder will save it as the report (publishReport), or null. */
+  const finalReport = () => (ended.reason === 'done' && final?.split(/\r?\n/).some((l) => core('logic/results.js').parseResult(l)?.status) ? final : null);
+  const notHome = (why) => ({ home: 'not-home', outcome: 'not-home', why });
+  const comeHome = async () => {
+    if (ended.tip === null && !ended.problem) return { home: 'refused', outcome: 'refused-work', why: `the branch ${p.branch} is gone on ${p.machine}` };
+    // Read first and saved last, so a report never lies here for work that was refused.
+    const report = await tries(() => call('report'));
+    if (!report.ok) return notHome(`its report could not be read: ${report.why}`);
+    const open = isOpen(p);
+    if (open === null) return notHome('the queue could not be read, so it is not known whether the attempt is still open');
+    if (!open) return { home: 'closed', outcome: 'stopped', why: 'the attempt was closed here in the meantime, so nothing was brought into its branch' };
+    const r = await tries(() => bringHome({ worktree: p.worktree, branch: p.branch, sentSha: sent, remoteUrl: link.remote(state.repo), remoteBranch: p.branch, runId: run, gitEnv: link.gitEnv }));
+    if (!r.ok) return { home: r.outcome === 'refused-work' ? 'refused' : 'not-home', outcome: r.outcome, why: r.why };
+    if (r.note) note(r.note);
+    // Without a report file runBuilder saves the final message. It knows no note, so with one it is saved here.
+    const text = report.found && report.text ? String(report.text) : mustStay() ? finalReport() : null;
+    if (text) {
+      const saved = await saveReport(Buffer.from(mustStay() ? withNote(text, leftWords()) : text), p.report_file);
+      if (!saved.ok) return notHome(saved.why);
+      if (report.cut || saved.note) note('the report was over 1 MB, so only the first part of it is saved');
+    }
+    const late = ended.reason === 'timeout' || (ended.reason === 'stopped' && wanted === 'timed-out');
+    return { home: 'home', outcome: late ? 'timed-out' : null, why: over ? `it wrote more than ${Math.round(eventsMax / 1024 / 1024)} MB of events, so it was stopped` : null }; // `leave` adds the problem
+  };
+  /** Marks a run that must stay over there, since something in it is not here, and says so in `why`. */
+  const leave = (how) => {
+    if (how.home === 'not-home') return how; // tried again
+    if (!mustStay() && (how.home === 'home' || (how.home === 'closed' && ended.tip === sent))) return how;
+    const text = leftWords();
+    return { ...how, left: true, why: how.why ? `${how.why}; ${text}` : text };
+  };
+  const settle = async (feed) => {
+    let how;
+    try {
+      ended = await stream(feed);
+      feed(null, true);
+      if (lost) how = notHome(lost);
+      else if (ended.gone) how = { home: 'none', outcome: 'crashed', why: `the run is not on ${p.machine} any more` };
+      else how = leave(await comeHome());
+    } catch (e) {
+      how = notHome(e.message);
+    }
+    save({ ...how, tip: ended?.tip ?? null });
+    const home = how.home === 'home';
+    return { code: home ? ended.exit_code : null, signal: home ? ended.signal : null, stopped: how.outcome === 'stopped' || (home && !how.outcome && ended.reason === 'stopped') };
+  };
+
+  let stopRunner = () => {};
+  const transport = ({ args, onEvent }) => ({
+    async start({ input }) {
+      const feed = lineReader(onEvent);
+      if (fs.existsSync(files.raw)) {
+        for await (const piece of fs.createReadStream(files.raw)) {
+          position += piece.length;
+          feed(piece);
+        }
+      } else fs.writeFileSync(files.raw, '');
+      state.position = position;
+      try {
+        await send(args, input);
+      } catch (e) {
+        save({ home: 'none', outcome: wanted ? 'stopped' : null, why: e.message });
+        throw e;
+      }
+      result = settle(feed);
+      return process.pid;
+    },
+    permission: () => ({ allow: false, why: 'nobody can be asked on another machine' }),
+    stop() {}, // the follower stops the client itself, and first brings home what it had committed
+    errorText: () => state.why ?? '',
+    async finish() {
+      const r = await result;
+      if (r.stopped) stopRunner();
+      return r;
+    },
+  });
+  return { state, save, call, note, transport, look, ended: () => ended, onFinal: (text) => (final = text), onStop: (stop) => (stopRunner = stop) };
+}
+
+/**
+ * After the end: takes the run off the worker when nothing there is needed any more, and gives the machine free. A clean that
+ * fails is a note, and is tried again at the next sync or launch.
+ */
+async function tidy(p, link, r) {
+  const { state } = r;
+  if (state.home === 'not-home') return;
+  if (state.left) r.note(`the run ${p.remote.run} is not removed: ${state.why}`);
+  else if (state.home !== 'none') {
+    const done = await r.call('clean');
+    if (!done.ok) return r.note(`the run could not be removed on ${p.machine}: ${done.why}`);
+  }
+  release(link.dir, p.remote.run);
+}
+
+/** Has this run ended here for good, so that only the clean-up can be left? */
+export const isOver = (state, finish) => Boolean(finish) && ['home', 'refused', 'closed', 'none'].includes(state?.home);
+
+/**
+ * Follows one run to its end and brings it home. Safe to call at any time: with a follower that lives it does nothing, and after
+ * one that was killed, or whose work is not home, it goes on with the same run.
+ * @param {string} startFile run-start-<attempt>.json
+ * @param {{ linkOf?: Function, isOpen?: Function, times?: object, eventsMax?: number }} [o] for the tests
+ * @returns {Promise<{ followed: true } | { record: object }>} followed: another process does it
+ */
+export async function follow(startFile, o = {}) {
+  const CR = core('clientRunner.js');
+  const times = { ...TIMES, ...o.times };
+  const p = readObject(startFile);
+  const files = filesOf(p);
+  if (!files || path.resolve(files.start) !== path.resolve(startFile)) throw new Error('not a start file of a run on another machine');
+  const link = (o.linkOf ?? linkOf)(p.machine);
+  if (!link) throw new Error(`there is no machine ${p.machine} on this computer`);
+  if (!(await takeFollow(files, times))) return { followed: true };
+
+  const r = remoteRun(p, files, link, { times, isOpen: o.isOpen ?? attemptOpen, eventsMax: o.eventsMax ?? EVENTS_MAX });
+  const { state } = r;
+  /** runBuilder does not know the ends of a run on another machine, so its record gets the right one here. */
+  const complete = (record) => {
+    if (!state.outcome || record.outcome === state.outcome) return record;
+    const out = { ...record, done: false, outcome: state.outcome, detail: CR.OUTCOMES[state.outcome] };
+    writeObject(files.finish, out);
+    return out;
+  };
+  const before = readObject(files.finish);
+  if (isOver(state, before)) {
+    const record = complete(before); // the follower before this one was killed after the work was home, or could not clean
+    await tidy(p, link, r);
+    return { record };
+  }
+  const last = { home: state.home, why: state.why };
+  r.save({ home: null, outcome: null, why: null, left: false });
+  fs.rmSync(files.finish, { force: true });
+  fs.rmSync(files.events, { force: true }); // written again from the raw events, so none is there twice
+
+  const watch = setInterval(r.look, times.poll);
+  let first = true;
+  let record;
+  try {
+    record = await CR.runBuilder(p, {
+      adapter: adapterFor(p, r.onFinal),
+      program: { command: 'env', pre: [] },
+      transport: r.transport,
+      onStop: r.onStop,
+      pollMs: NEVER_MS, // it waits 20 s for an end after a stop, and the way home can take longer
+      limitMs: NEVER_MS,
+      // Its first question is where the branch was at the start. After a follower that was killed the branch may have moved.
+      tipOf(dir, branch) {
+        const start = first;
+        first = false;
+        return start ? p.remote.sent : tipOf(dir, branch);
+      },
+      commitWork: () => 0,
+      uncommitted: () => r.ended()?.uncommitted ?? null,
+    });
+  } finally {
+    clearInterval(watch);
+  }
+  record = complete(record);
+  if (state.home === 'not-home' && last.home === 'not-home' && last.why === state.why && before?.finished_at) {
+    // Nothing new: with the same time the queue does not wake anybody for it again.
+    record = { ...record, finished_at: before.finished_at };
+    writeObject(files.finish, record);
+  }
+  await tidy(p, link, r);
+  return { record };
+}
+
+/** The follower's variables: without those that would make its commands count as the plugin's. */
+export const followerEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.toUpperCase().startsWith('RAVENSEAT_PLUGIN')));
+
+/** Starts a follower for a start file, detached. */
+export function startFollower(startFile, root) {
+  const child = spawn(process.execPath, [SELF, '--follow', startFile], core('hideWindows.cjs').hiddenStart({ cwd: root, detached: true, stdio: 'ignore', env: followerEnv() }));
+  child.on('error', () => {}); // error-ignored: without a pid or a beat the caller says that it did not start
+  return child;
+}
+
+/** Waits for the follower's own beat. False when it ended first or the time is up. */
+export async function hasBeat(child, files, limitMs) {
+  for (const until = Date.now() + limitMs; ; await sleep(100)) {
+    if (readObject(files.beat)?.pid === child.pid) return true;
+    if (child.exitCode !== null || child.signalCode !== null || !child.pid || Date.now() > until) return false;
+  }
+}
+
+// ---- The launcher ----------------------------------------------------------------------------------------------------------------
+
+/** How long the queue lets the launcher run. */
+function launcherLimit() {
+  try {
+    return core('trackLauncher.js').launchConfig(core('queueConfig.js').config()).timeoutSec * 1000;
+  } catch {
+    return MINUTE; // error-ignored: the queue's own default
+  }
+}
+
+/** What the test task proved on this machine (setup.mjs readyOf), or null. */
+async function readyOf({ link }) {
+  if (!fs.existsSync(path.join(path.dirname(SELF), 'setup.mjs'))) return null;
+  return (await import(new URL('./setup.mjs', import.meta.url).href)).readyOf(link);
+}
+
+/** The checks that need no connection. Gives what the start file adds; throws why the task cannot be sent. */
+async function checkHere(p) {
+  const CR = core('clientRunner.js');
+  if (p?.schema !== 'ravenseat.launch.v1' || p.role !== 'track' || p.mode !== 'local') throw new Error('this is no launch file for a track');
+  if (!p.machine) throw new Error('the plugin machines only starts a task that names a machine: ravenseat start <id> --machine <name>');
+  const run = `${p.task_id}-${p.attempt_id}`;
+  if (!RUN_ID.test(run)) throw new Error(`the task id ${plain(p.task_id)} is too long or has characters that cannot be used on another machine`);
+  if (!CR.runFiles(p.report_file, p.attempt_id)) throw new Error('the launch file has no usable report path');
+  for (const k of ['root', 'worktree', 'prompt_file']) if (!path.isAbsolute(String(p[k])) || !fs.existsSync(p[k])) throw new Error(`the launch file has no usable ${k}`);
+  const real = (f) => fs.realpathSync.native(f);
+  if (real(await mustGit(p.worktree, 'rev-parse', '--show-toplevel')) !== real(p.worktree) || real(p.worktree) === real(p.root)) throw new Error('the worktree of the task is not one of its own');
+  const detached = CR.takeBranch(p);
+  if (detached) throw new Error(detached);
+  if ((await mustGit(p.worktree, 'symbolic-ref', '--short', 'HEAD')) !== p.branch) throw new Error(`the worktree is not on ${p.branch}`);
+  const sent = await mustGit(p.worktree, 'rev-parse', '--verify', 'HEAD^{commit}');
+  const why = await notSendable(p.worktree, sent);
+  if (why) throw new Error(why);
+  const setting = async (key) => (await git(p.worktree, ['config', '--get', key])).out.replace(/[<>\p{Cc}]/gu, '').trim();
+  const author = { name: await setting('user.name'), email: await setting('user.email') };
+  if (!author.name || !author.email) throw new Error('git has no user.name and user.email here, and the commits over there are made with them');
+  const root = real(p.root);
+  const project = `${path.basename(root).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 40) || 'project'}-${createHash('sha256').update(root).digest('hex').slice(0, 12)}`;
+  return { run, sent, project, author };
+}
+
+/** Does the machine answer, and has it what the task needs? Throws why not. */
+async function checkThere(p, link, ready, limitMs) {
+  const add = `Next: ravenseat machines add ${p.machine} <user@host>`;
+  if (!ready) throw new Error(`${p.machine} is not ready: no test task has come home from it. ${add}`);
+  if (!ready.clients?.includes(p.client)) throw new Error(`${p.client} is not tested on ${p.machine}: sign in there, then add the machine again. ${add}`);
+  const r = await link.run('check', undefined, {}, { limitMs });
+  if (!r.ok) throw new Error(r.why);
+  if (!r.git) throw new Error(`git was not found on ${p.machine}`);
+  const client = r.clients?.[p.client];
+  if (client?.found !== 'yes') throw new Error(`${p.client} was not found on ${p.machine}`);
+  if (client.signed_in === 'no') throw new Error(`${p.client} is not signed in on ${p.machine}. Sign in there, as the same user, and start the task again.`);
+}
+
+/** Takes the machine for this run. Throws when another run has it. */
+async function claim(p, link, run, startFile, o) {
+  const other = runOn(link.dir);
+  const files = other && filesOf(readObject(other.start));
+  // Over, but not cleaned: that is tried again now.
+  if (files && isOver(readObject(files.remote), readObject(files.finish))) await follow(other.start, o);
+  try {
+    fs.writeFileSync(runFile(link.dir), `${JSON.stringify({ v: 1, run, task: p.task_id, start: startFile, root: p.root, at: new Date().toISOString() })}\n`, { flag: 'wx' });
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    throw new Error(`${p.machine} still has ${plain(runOn(link.dir)?.run ?? 'another run')}. Next: ravenseat machines sync`);
+  }
+}
+
+/**
+ * The launcher's work: { pid, heartbeat_file, note }, or it throws why nothing was started. When the follower does not answer in
+ * time it is ended, and the machine is asked to stop the run, before the task goes back to waiting.
+ */
+export async function launchFile(file, o = {}) {
+  const limitMs = o.limitMs ?? launcherLimit();
+  const until = Date.now() + limitMs * 0.7; // the rest is for the stop
+  const p = readObject(file);
+  const remote = await checkHere(p);
+  const start = { ...p, remote };
+  const files = filesOf(start);
+  const again = `attempt ${p.attempt_id} was started before`;
+  if (fs.existsSync(files.start)) throw new Error(again);
+  const link = (o.linkOf ?? linkOf)(p.machine);
+  if (!link) throw new Error(`there is no machine named ${p.machine}. Next: ravenseat machines add ${p.machine} <user@host>`);
+  await checkThere(p, link, await (o.readyOf ?? readyOf)(link), Math.max(1000, (until - Date.now()) * 0.8));
+  await claim(p, link, remote.run, files.start, o);
+  try {
+    fs.mkdirSync(path.dirname(files.start), { recursive: true });
+    fs.writeFileSync(files.start, `${JSON.stringify(start, null, 2)}\n`, { flag: 'wx' });
+  } catch (e) {
+    release(link.dir, remote.run);
+    throw new Error(e.code === 'EEXIST' ? again : `the start file could not be written (${e.code})`);
+  }
+  const child = (o.startFollower ?? startFollower)(files.start, p.root);
+  if (await hasBeat(child, files, Math.max(limitMs / 12, until - Date.now()))) {
+    child.unref();
+    return { pid: child.pid, heartbeat_file: files.beat, note: `on ${p.machine}` };
+  }
+  if (child.pid) core('treeRun.js').killTree(child.pid);
+  // run.json stays: the next sync sees that the attempt is closed, and makes sure that nothing runs there.
+  const r = await link.run('stop', remote.run, {}, { limitMs: Math.max(1000, limitMs * 0.15) });
+  throw new Error(
+    r.ok || r.code === 'no-run'
+      ? `the follower did not start, and nothing runs on ${p.machine}. Next: ravenseat machines sync`
+      : `the follower did not start, and ${p.machine} could not be asked to stop the run, so it may still go there. Next: ravenseat machines sync`,
+  );
+}
+
+/** The plugin's answer to the point `launch`: one JSON line, or one line that says why not. Resolves to the exit code. */
+export async function launch() {
+  try {
+    console.log(JSON.stringify(await launchFile(process.env.RAVENSEAT_LAUNCH_FILE)));
+    return 0;
+  } catch (e) {
+    console.error(plain(e.message));
+    return 1;
+  }
+}
+
+if (process.argv[2] === '--follow' && process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF))
+  follow(process.argv[3]).then(
+    () => process.exit(0),
+    () => process.exit(1), // error-ignored: nobody reads its output; without a finish file the queue says that it is gone
+  );

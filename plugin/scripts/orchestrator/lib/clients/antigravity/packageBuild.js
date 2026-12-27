@@ -19,8 +19,8 @@
 //                  setup.mjs by a WIRE line (the task does not own setup.mjs). --apply refuses to install while the
 //                  bridge cannot load a policy host (policyHostReady; owner decision 18.12); build and dry run still work
 // The hooks in hooks.json run ./bridge.cjs from the Ravenseat plugin itself (the bridge trusts only a policy in its own
-// folder, so it is never copied). FORMAT UNVERIFIED: the layout, the hook format and the front matter follow facts.js
-// (2026-12-07) and stay unverified until AGW-3's real run; PORT-NOTES.md says so at the top.
+// folder, so it is never copied). What was seen in a real run and what was not: UNVERIFIED below, also at the top of
+// PORT-NOTES.md.
 // Tested in tests/orchestrator/lib/__tests__/antigravityPackage.test.ts (temp folders, no process).
 // =============================================================
 'use strict';
@@ -30,15 +30,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
-const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
+const { buildHookPlan, buildPluginPlan, isVersion } = require('./setupPlan.js');
 const PK = require('../../pathKey.js');
 const { parseJson, renameWithRetry } =require('../../stateFile.js');
 const { HOST_NOTE, HOST_WORDS, checkSize, needsHostNote, replaceWords } = require('../hostInstructions.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
-  'Format unverified: the layout, the hook format and the skill and agent front matter follow the setup plan ' +
-  '(facts.js, 2026-12-07) and stay unverified until the first real agy run (AGW-3).';
+  'The hooks were seen at work in one real builder run (agy 1.6.4 on Windows, 2026-12-27). The front matter of the skills and ' +
+  'agents follows the setup plan (facts.js, 2026-12-07) and is not checked in agy yet.';
 
 /** Claude Code tool names and their Antigravity names (each one in facts.js TOOLS; the unit test checks it). */
 const TOOL_MAP = Object.freeze({
@@ -161,12 +161,31 @@ function listFiles(dir, base = dir) {
 }
 
 /**
- * The names the plugin has on disk (skill folders, agent files without .md), and per kind the entries that are neither
- * (`other`: a loose file or a linked folder under skills/, an agent entry that is no .md file).
+ * Where this Ravenseat keeps its parts. A plugin has them in its own folder. In a project where scripts/install.mjs copied
+ * the files, root is the project: the skills and agents are in .claude/, beside the project's own (`shared`), and the version
+ * is in ravenseat-version.json next to the scripts. version is null when it cannot be read.
  */
-function onDisk(pluginRoot) {
-  const skillsDir = path.join(pluginRoot, 'skills');
-  const agentsDir = path.join(pluginRoot, 'agents');
+function installOf(root) {
+  const manifest = path.join(root, '.claude-plugin', 'plugin.json');
+  const copied = path.join(root, 'scripts', 'orchestrator', 'ravenseat-version.json');
+  // The version file first: the project can be a plugin of its own, with another manifest.
+  const shared = fs.existsSync(copied) || !fs.existsSync(manifest);
+  let version = null;
+  try {
+    version = parseJson(fs.readFileSync(shared ? copied : manifest, 'utf8'))?.version;
+  } catch {
+    // error-ignored: cli says that the version is unknown, and the setup goes on
+  }
+  return { parts: shared ? path.join(root, '.claude') : root, shared, version: isVersion(version) ? version : null };
+}
+
+/**
+ * The names in the folder with skills/ and agents/ (skill folders, agent files without .md), and per kind the entries that
+ * are neither (`other`: a loose file or a linked folder under skills/, an agent entry that is no .md file).
+ */
+function onDisk(parts) {
+  const skillsDir = path.join(parts, 'skills');
+  const agentsDir = path.join(parts, 'agents');
   const inSkills = isDir(skillsDir) ? fs.readdirSync(skillsDir).sort() : [];
   const inAgents = isDir(agentsDir) ? fs.readdirSync(agentsDir).sort() : [];
   const isSkill = (n) => isDir(path.join(skillsDir, n));
@@ -185,7 +204,8 @@ function hashesOf(dir, files) {
 
 /**
  * The package as files (relative path to text) and notes. Every skill folder and agent file on disk is ported; a name
- * the plan lists that the plugin lacks, a skill without SKILL.md, and a name the plan does not list each get a note.
+ * the plan lists that the plugin lacks, a skill without SKILL.md, and a name the plan does not list each get a note. Beside
+ * the project's own (installOf `shared`) only the names in the plan are ported.
  * @param {{ plan: object, pluginRoot: string, rulesSource?: string }} o plan: buildPluginPlan()'s answer
  */
 function planPackage({ plan, pluginRoot, rulesSource }) {
@@ -194,10 +214,17 @@ function planPackage({ plan, pluginRoot, rulesSource }) {
   const files = {};
   const notes = [];
   const planned = { skill: plan.files[PLUGIN_LAYOUT.skillsDir] ?? [], agent: plan.files[PLUGIN_LAYOUT.agentsDir] ?? [] };
-  const disk = onDisk(pluginRoot);
+  const { parts, shared } = installOf(pluginRoot);
+  const disk = onDisk(parts);
+  const isOwn = (kind, name) => {
+    if (!shared || planned[kind].includes(name)) return false;
+    notes.push(note(kind, name, 'not one of Ravenseat\'s, so it is yours: not ported'));
+    return true;
+  };
 
   for (const name of disk.skills) {
-    const dir = path.join(pluginRoot, 'skills', name);
+    if (isOwn('skill', name)) continue;
+    const dir = path.join(parts, 'skills', name);
     if (!fs.existsSync(path.join(dir, 'SKILL.md'))) {
       notes.push(note('skill', name, 'no SKILL.md in the skill folder: not ported, check by hand'));
       continue;
@@ -211,8 +238,9 @@ function planPackage({ plan, pluginRoot, rulesSource }) {
     }
   }
   for (const name of disk.agents) {
+    if (isOwn('agent', name)) continue;
     if (!planned.agent.includes(name)) notes.push(note('agent', name, 'not in the plan\'s agent list (setupPlan.js AGENTS): ported anyway'));
-    const ported = portMarkdown(fs.readFileSync(path.join(pluginRoot, 'agents', `${name}.md`), 'utf8'), { kind: 'agent', name, pluginRoot });
+    const ported = portMarkdown(fs.readFileSync(path.join(parts, 'agents', `${name}.md`), 'utf8'), { kind: 'agent', name, pluginRoot });
     files[`${PLUGIN_LAYOUT.agentsDir}/${name}.md`] = ported.text;
     notes.push(...ported.notes);
   }
@@ -538,7 +566,8 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
     }
     const pluginName = 'ravenseat';
     const orch = path.join(pluginRoot, 'scripts', 'orchestrator');
-    const version = JSON.parse(fs.readFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+    const { version } = installOf(pluginRoot);
+    if (version === null) out('The Ravenseat version is unknown (its version file is missing or cannot be read). The setup goes on without it.');
     const policy = path.join(orch, 'lib', 'clients', 'antigravity', 'policyAntigravity.js');
     const hookPlan = buildHookPlan({
       node: process.execPath,
@@ -567,6 +596,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
       return 0;
     }
     out(`Installed to ${target}${r.replaces ? ` (backup ${r.backup})` : ''}. Undo: ravenseat setup --client antigravity --undo ${r.id} --apply`);
+    out(require('../../clientPresence.js').setupNext('antigravity', { data }));
     return 0;
   } catch (e) {
     err(`setup --client antigravity: ${e.message}`);

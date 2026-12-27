@@ -1173,7 +1173,8 @@ const answeredIn = (x) => (Array.isArray(x?.answered) ? x.answered : []);
 /**
  * DELTA-UNSEEN-1: keeps in `review_rounds` which reviewers answered a noted review in a file of another client
  * (`answered`), before receive replaces the package folder those files are in: a receive that stops on a red gate replaces
- * it too, and review_sha stays. Only files: a transcript outlives the folder. Mutates o; true when it added one.
+ * it too, and review_sha stays. Only reviewers with a file: a transcript outlives the folder. All `reports` decide whether
+ * it counts, as in reviewGate: a file never stands in for a transcript that does not. Mutates o; true when it added one.
  */
 function noteAnswered(o, reports) {
   if (!Array.isArray(reports)) return false;
@@ -1185,7 +1186,7 @@ function noteAnswered(o, reports) {
     if (!x?.sha || !Number.isInteger(x.round)) return x;
     const since = x.sha === last.sha && x.round === last.round ? last.since : ANY_TIME;
     const types = [...new Set(files.map((r) => r.type))].filter(
-      (t) => !answeredIn(x).includes(t) && reviewAnswered(files, { required: [t], since, sha: x.sha, round: x.round }).all,
+      (t) => !answeredIn(x).includes(t) && reviewAnswered(reports, { required: [t], since, sha: x.sha, round: x.round }).all,
     );
     if (!types.length) return x;
     added = true;

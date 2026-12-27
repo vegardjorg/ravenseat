@@ -234,6 +234,26 @@ describe('wait mode for long calls', () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/no run gates-nosuchrun/);
   }, 30_000);
+
+  it('CLI-FRICTION-2: merge X --wait and receive X --wait run the command for X; merge --wait <run id> collects that run', () => {
+    const p = project([fakeGate('ran.txt', 50)]);
+    // No such task here: the command's own refusal of X shows that it ran, and that --wait never reached it.
+    const said = (command: string, args: string[]) => p.run([command, ...args], { QUEUE_WAIT_BLOCK_SEC: '30' });
+    for (const command of ['merge', 'receive']) {
+      const plain = said(command, ['NO-TASK']);
+      const waited = said(command, ['NO-TASK', '--wait']);
+      expect(waited.err, command).not.toMatch(/no run/);
+      expect(`${plain.out}${plain.err}`, command).toContain('NO-TASK');
+      expect(waited, command).toMatchObject({ code: plain.code, out: plain.out, err: plain.err });
+    }
+    const id = fs.readdirSync(path.join(p.folder, 'runs')).map((f) => /^(merge-[a-z0-9]+)\.done\.json$/.exec(f)?.[1]).find(Boolean) ?? '';
+    const collected = said('merge', ['--wait', id]);
+    expect(collected.err).not.toMatch(/no run/);
+    expect(collected.code).toBe(JSON.parse(fs.readFileSync(path.join(p.folder, 'runs', `${id}.done.json`), 'utf8')).exit);
+    const unknown = said('merge', ['--wait', 'merge-nosuchrun']);
+    expect(unknown.code).toBe(2);
+    expect(unknown.err).toMatch(/no run merge-nosuchrun/);
+  }, 120_000);
 });
 
 // GATE-WRAPPERS-1: the node processes in a row around one precheck (each 20 to 25 MB that only waits), counted on a real
@@ -875,7 +895,8 @@ const t = setInterval(() => {
     expect([await first.done, await second.done], first.out + second.out).toEqual([0, 0]);
     for (const r of [first, second]) expect(r.out).toMatch(/AR-1 codex: answered\nNext: \S.* pulse-check/);
     expect(p.ran()).toBe('run ');
-    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW IN AR-1: 1 finding/m);
+    // XREVIEW-AGY-AUTO-1: the finding is in, and its check is the next command.
+    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW RUN AR-1 check: /m);
   }, 180_000);
 
   it('a run that was killed never reads as answered, and a command nobody ran for 3 hours ends the wait', async () => {

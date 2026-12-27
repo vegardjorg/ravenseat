@@ -122,10 +122,8 @@ describe('what the board says about a client (factsOf, clientRows)', () => {
 
   it('hooks: not set up without the files, set up with them, unknown when the file is broken', () => {
     const home = dirWith('home');
-    const rows = () => CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home });
-    const hooks = () => rows().map((r) => r.hooks);
+    const hooks = () => CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home }).map((r) => r.hooks);
     expect(hooks()).toEqual([false, false]);
-    expect(rows().map((r) => r.setupLeft)).toEqual([false, false]);
     const file = path.join(dirWith(path.join('home', '.codex')), 'hooks.json');
     fs.writeFileSync(file, JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node "C:\\p\\clients\\codex\\bridge.cjs"' }] }] } }));
     expect(hooks()[0]).toBe(true);
@@ -133,22 +131,66 @@ describe('what the board says about a client (factsOf, clientRows)', () => {
     expect(hooks()[0]).toBe(false);
     fs.writeFileSync(file, '{ broken');
     expect(hooks()[0]).toBeNull();
-    expect(rows()[0].setupLeft).toBe(true); // it may be there, so the undo is shown
   });
 
-  it('a Codex hook line from before the call operator guards nothing on Windows: not set up, and still there to undo', () => {
+  it('a Codex hook line from before the call operator guards nothing on Windows: not set up', () => {
     const home = dirWith('home-old');
     const file = path.join(dirWith(path.join('home-old', '.codex')), 'hooks.json');
     const own = '"C:\\n\\node.exe" "C:\\p\\clients\\codex\\bridge.cjs" --policy "C:\\p\\clients\\codex\\policyCodex.js"';
     const row = (platform: string, ...commands: string[]) => {
       fs.writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } }));
       const [r] = CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home, platform });
-      return [r.hooks, r.setupLeft];
+      return r.hooks;
     };
-    expect(row('win32', own)).toEqual([false, true]);
-    expect(row('win32', `& ${own}`, own)).toEqual([false, true]); // half replaced: that event has no guard
-    expect(row('win32', `& ${own}`)).toEqual([true, true]);
-    expect(row('linux', own)).toEqual([true, true]);
+    expect(row('win32', own)).toBe(false);
+    expect(row('win32', `& ${own}`, own)).toBe(false); // half replaced: that event has no guard
+    expect(row('win32', `& ${own}`)).toBe(true);
+    expect(row('linux', own)).toBe(true);
+  });
+});
+
+describe('the next step init prints (initNext)', () => {
+  const CODEX = 'start Codex with ravenseat open-codex';
+  const AGY = 'start agy in the project';
+  const QUEUE = 'then /ravenseat:queue (or ravenseat fill) to start it.';
+  let n = 0;
+  const next = (files: Record<string, string>, lite = true) => {
+    const base = dirWith(`next-${(n += 1)}`);
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(base, rel)), { recursive: true });
+      fs.writeFileSync(path.join(base, rel), text);
+    }
+    return CP.initNext({ cli: 'ravenseat', lite, env: {} as NodeJS.ProcessEnv, home: path.join(base, 'home'), projectRoot: path.join(base, 'p') });
+  };
+  const codex = { 'home/.codex/hooks.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node /p/clients/codex/bridge.cjs' }] }] } }) };
+  const agy = { 'p/.agents/plugins/ravenseat/hooks.json': '{}' };
+
+  it('names the client that is set up, or both, and nothing of Claude Code', () => {
+    expect(next(codex)).toContain(`then ${CODEX} and ask it to take over the queue.`);
+    expect(next(agy)).toContain(`then ${AGY} and ask it to take over the queue.`);
+    expect(next({ ...codex, ...agy })).toContain(`then ${CODEX}, or ${AGY}, and ask it to take over the queue.`);
+    for (const files of [codex, agy, { ...codex, ...agy }]) expect(next(files)).not.toContain('/ravenseat:');
+  });
+
+  it('no client set up, or a Codex hook file that cannot be read: the line as before', () => {
+    expect(next({})).toBe(`Next: ravenseat add "<what you want done>", ${QUEUE}`);
+    expect(next({ 'home/.codex/hooks.json': '{ broken' })).toContain(QUEUE);
+  });
+
+  it.each([
+    ['p/CLAUDE.md', '@CLAUDE.queue.md\n'],
+    ['p/CLAUDE.local.md', '@CLAUDE.queue.md\n'],
+    ['p/.claude/settings.local.json', '{"permissions":{"allow":["Bash(ravenseat show:*)"]}}'],
+    ['p/.claude/settings.json', '{"hooks":"node scripts/orchestrator/hook-push-guard.mjs"}'],
+  ])('Claude Code set up in %s keeps its line, with the other client as the second way', (file, text) => {
+    expect(next({ [file]: text })).toBe(`Next: ravenseat add "<what you want done>", ${QUEUE}`);
+    expect(next({ ...codex, [file]: text })).toBe(`Next: ravenseat add "<what you want done>", ${QUEUE} Or ${CODEX} and ask it to take over the queue.`);
+  });
+
+  it('a CLAUDE.md without the import is no setup, and full mode has the line only for another client', () => {
+    expect(next({ ...codex, 'p/CLAUDE.md': '# Mine\n', 'p/.claude/settings.json': '{}' })).not.toContain('/ravenseat:');
+    expect(next({}, false)).toBeNull();
+    expect(next(codex, false)).toBe(`Next: ${CODEX} and ask it to take over the queue.`);
   });
 });
 

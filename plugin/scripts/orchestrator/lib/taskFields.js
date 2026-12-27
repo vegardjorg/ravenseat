@@ -70,6 +70,8 @@ const WRITTEN = [
   'plugin_model', 'review_choice',
   // The same task: a launcher ran for it and no launched attempt says so (lib/trackLauncher.js markStarted).
   'launcher_started',
+  // MACH-START-1: the other machine this start runs on (start --machine); taken off when the start fails and by resume.
+  'machine',
   // FIXCAP-EARLY-1: the ids of the round questions taken away unanswered (lib/doneCheck.js withdrawRoundQuestions).
   'withdrawn_questions',
   // FLOW-OWNWORK-1: the paths and the end time of an area a developer keeps, on a record outside the queue (lib/ownArea.js).
@@ -105,6 +107,8 @@ const QUEUE_OWNED = Object.freeze({
       'plugin_model', 'review_choice',
       // It holds the task out of the automatic merges (lib/trackLauncher.js launcherHold), so no edit takes it off.
       'launcher_started',
+      // It takes the task past the load guard and the slot limit (logic/projects.js hasMachine): only start --machine sets it.
+      'machine',
       // Only `pick --area` and `release` write it (FLOW-OWNWORK-1).
       'area',
     ].map((f) => [f, 'command']),

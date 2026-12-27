@@ -1926,6 +1926,33 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} stats comms --transcript /c/t/a.jsonl --days 3`, `${R} setup --dry --claude-md local --target /c/p`])
       expect(answer(c), c).toBeNull();
   });
+  it('CLI-FRICTION-2: setup --client antigravity|codex is free only with --dry; --apply, --undo, no --dry and another value are denied', () => {
+    const agents = [TRACK, { ...TRACK, agentType: 'researcher' }, { ...TRACK, tool: 'PowerShell' }];
+    for (const v of ['antigravity', 'codex']) {
+      for (const c of [`${R} setup --client ${v} --dry`, `${R} setup --dry --client ${v}`])
+        for (const ctx of agents) expect(answer(c, ctx), c).toBeNull();
+      for (const c of [
+        `${R} setup --client ${v}`,
+        `${R} setup --client ${v} --apply`,
+        `${R} setup --client ${v} --dry --apply`,
+        `${R} setup --client ${v} --undo a1 --dry`,
+        `${R} setup --client=${v} --dry`,
+        `${R} setup --client ${v}x --dry`,
+        `${R} setup --client ${v.toUpperCase()} --dry`,
+        `${R} setup --client ${v} --dry=false`,
+        `${R} setup --client ${v} --d`,
+        `${R} setup --client --dry ${v}`,
+        ...hidden(v).map((h) => `${R} setup --client ${h} --dry`),
+        ...hidden('--client').map((h) => `${R} setup ${h} ${v} --dry`),
+        ...hidden('--dry').map((h) => `${R} setup --client ${v} ${h}`),
+        `${R} setup --client ${v} --dry; ${R} setup --client ${v} --apply`,
+      ])
+        for (const ctx of agents) expect(answer(c, ctx) ?? 'allowed', c).toMatch(/^deny /);
+    }
+    for (const c of [`${R} setup --client claude --dry`, `${R} setup --client --dry`, `${R} setup --dry --client`, `${R} setup --dry codex`])
+      for (const ctx of agents) expect(answer(c, ctx), c).toBe('deny queue-command');
+    expect(assess(`${R} setup --client codex --apply`, { ...STD, ...TRACK })?.reason).toContain('setup --dry [--client antigravity|codex]');
+  });
   it('fix round 1 item 2: an escaped --by owner or override flag is denied to a queue agent', () => {
     const cases = [
       ...hidden('owner').map((h) => `${R} finding x --by ${h}`),

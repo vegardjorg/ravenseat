@@ -102,7 +102,9 @@ describe('ravenseat controls dismiss', () => {
     expect(reason(p)).toMatch(/push\.mode is owner/);
     expect(reason(p)).not.toContain('no CI config');
     expect(p.pushCheck()).toContain('Controls: no CI config, so nothing automatic checks this push');
-    expect(p.ravenseat('controls').out).toContain('A push does not ask about it');
+    const status = p.ravenseat('controls').out;
+    expect(status).toContain('A push does not ask about it');
+    expect(status).toMatch(/ kickstart shows the next check to add, .*\(in Claude Code: \/ravenseat:kickstart\)\./);
     const d = p.ravenseat('controls', 'dismiss');
     expect(d.code).toBe(0);
     expect(d.out).toContain('no CI config');

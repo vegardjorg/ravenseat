@@ -3,6 +3,7 @@
 //
 // isCloud, cloudReferences, cloudSuitable (which tasks can run without local resources), the cloud package and bundles
 // (cloudPackage, cloudBundleCap, cloudBundlePackage, cloudBundles), and cloudSessions, cloudStart, cloudDone, cloudCancel.
+// machinePackage: the same mission for a track on another machine of the owner's (start --machine, cli/run.mjs).
 //
 // Part of the queueLogic.js split: lib/queueLogic.js re-exports every name, so callers keep requiring queueLogic.js.
 // Used by queueLogic.js (the facade) only.
@@ -200,15 +201,17 @@ function cloudRules() {
 const CLOUD_BUNDLE_MAX = 4;
 const CLOUD_BUNDLE_MIN = 120;
 
+/** The project's own quick gates (config().gates.quick), each as code. */
+const quickGates = () =>
+  (Array.isArray(cfg().gates?.quick) ? cfg().gates.quick : []).filter((g) => typeof g === 'string' && g.trim()).map((g) => `\`${g.trim()}\``);
+
 /**
  * What the session runs before it pushes. The plugin is not installed in a cloud session, so the package names the
  * project's own commands (config().gates.quick) and never a ravenseat command. These runs help the session; the evidence is
  * the run at home (ravenseat receive), since agents do not grade their own homework.
  */
 function cloudGates() {
-  const quick = (Array.isArray(cfg().gates?.quick) ? cfg().gates.quick : [])
-    .filter((g) => typeof g === 'string' && g.trim())
-    .map((g) => `\`${g.trim()}\``);
+  const quick = quickGates();
   return (
     'install what the project needs (npm install in a Node project); the tests for the new/changed files; and at the end, before push, ' +
     `${quick.length ? `the project's quick gates: ${quick.join(', ')}` : 'whatever checks the project has'}. ` +
@@ -268,7 +271,7 @@ function cloudMarker(message, id) {
 }
 
 /** "Files the cloud does not see …" for all the parts in the package, or null. */
-function hiddenLine(parts) {
+function hiddenLine(parts, who = 'the cloud') {
   const paths = [
     ...new Set(
       parts.flatMap((d) =>
@@ -277,7 +280,7 @@ function hiddenLine(parts) {
     ),
   ];
   return paths.length
-    ? `Files the cloud does not see (gitignored or untracked): ${paths.join(', ')}. Everything binding is in the mission ` +
+    ? `Files ${who} does not see (gitignored or untracked): ${paths.join(', ')}. Everything binding is in the mission ` +
         'below; ignore these references.'
     : null;
 }
@@ -311,6 +314,77 @@ function cloudPackage(o, queue, { text, ownPath = null } = {}) {
     '',
     trackBlock(o, queue, { text, cloud: true }),
   ].join('\n');
+}
+
+/**
+ * What trackBlock says about commands and files that exist only at home, in words that hold on the other machine. Only the
+ * sentences Ravenseat writes itself: the author's own words stay, and the rules below cover a command they name.
+ */
+const HOME_WORDS = [
+  ['and `ravenseat edit` refuses to change them from your worktree. Each one is', 'and they are not changed on the way. Each one is'],
+  ['wrong or impossible: say so in the report (or SendMessage); never', 'wrong or impossible: say so in the report; never'],
+  ['is unfolded by `ravenseat receive` into a waiting task', 'becomes a waiting task'],
+  ['(binding; from `ravenseat resolve`, entered', '(binding; entered'],
+  ['say in track-result.md how', 'say in the report how'],
+  ['In track-result.md write', 'In the report write'],
+];
+
+/** `text` with the paths into these folders made relative, whichever slash they are written with. */
+function relativePaths(text, roots) {
+  const list = [...new Set(roots.filter((r) => typeof r === 'string' && r).map((r) => r.replace(/[\\/]+$/, '')))].filter(Boolean).sort((x, y) => y.length - x.length);
+  let out = text;
+  for (const r of list) {
+    const root = r.split(/[\\/]+/).map(regexSafe).join('[\\\\/]+');
+    out = out.replace(new RegExp(`(?<![\\w.-])${root}(?:[\\\\/]+|(?![\\w-]|\\.\\w))`, 'gi'), (m) => (/[\\/]$/.test(m) ? '' : 'the project folder'));
+  }
+  return out;
+}
+
+/**
+ * The mission for a track on another machine (start --machine, MACH-START-1): the cloud package without its branch rule, its
+ * push and its finish marker. The program there has the branch checked out and takes the commits and the report home itself.
+ * @param {{ text: string, ownPath?: string|null, roots?: string[] }} v text: the mission text; roots: the folders here whose
+ *   paths do not exist there
+ */
+function machinePackage(o, queue, { text, ownPath = null, roots = [] } = {}) {
+  const id = o.id;
+  const hidden = hiddenLine([{ o, text, ownPath }], 'this machine');
+  const quick = quickGates();
+  let block = trackBlock(o, queue, { text, cloud: true, addendum: () => ({ reportOutside: 'if you need to, stop and say in the report what is needed.' }) });
+  for (const [home, there] of HOME_WORDS) block = block.replaceAll(home, there);
+  const own = Array.isArray(cfg().architectureRules) ? cfg().architectureRules.map(String).filter((r) => r.trim()) : [];
+  return relativePaths(
+    [
+      `# TRACK ${id} ON ANOTHER MACHINE (class ${o.class}, approx. ${estimate(o)} min)`,
+      '',
+      `Branch: ${queueBranch(id)} is checked out in this folder. Work and commit there; it may have commits from an earlier round, so build on them. ` +
+        'Nothing is pushed, and no other branch is made or changed: the program that started you brings your commits home.',
+      `Tests: install what the project needs, run the tests for the new and changed files, and at the end ${quick.length ? `the project's quick gates: ${quick.join(', ')}` : 'whatever checks the project has'}. ` +
+        'The orchestrator runs the gates again at home, and only that run counts as evidence. If one is red because of this machine and not the task, say so in the report.',
+      CLOUD_LOCK,
+      commitLine(id),
+      ...(hidden ? [hidden] : []),
+      '',
+      'Rules (the ones that apply to this track):',
+      ...[
+        'Ravenseat is not installed on this machine: run none of its commands, also when the mission names one.',
+        'No migrations and no database. If the task needs one, stop and say so in the report.',
+        "Follow the project's CLAUDE.md; the rules here are the most important ones for the track.",
+        'No personal data or secrets in logs, error messages or commits. No dev server or preview.',
+        'Commit only the files you own (git add -- <files>); do not touch files outside the ownership list.',
+        ...own,
+      ].map((r) => `- ${r}`),
+      '',
+      'Report: the last thing you do is to write the report to the path in the environment variable RVS_REPORT_FILE, outside the project and never committed. Its first line is',
+      `\`RESULT status=DONE|PARTIAL branch=${queueBranch(id)} head=<sha> commits=<n> migr=- gates=TARGETED|RED probe=- ownerQuestions=<n> edge=-\``,
+      '(PARTIAL: the task is not finished, and the report says why). Then what you did, the files, the test results (red first, then green), and what you assumed or could not do.',
+      '',
+      '## The mission',
+      '',
+      block,
+    ].join('\n'),
+    roots,
+  );
 }
 
 /**
@@ -528,6 +602,7 @@ module.exports = {
   CLOUD_BUNDLE_MAX,
   CLOUD_BUNDLE_MIN,
   cloudPackage,
+  machinePackage,
   cloudBundleCap,
   cloudBundleMax,
   cloudBundlePackage,

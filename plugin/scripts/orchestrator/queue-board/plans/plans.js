@@ -1644,7 +1644,7 @@
         text: `Deadline ${p.deadline}${band === 'overdue' ? ' (overdue)' : ''}`,
       });
     }
-    if (p.active) out.push({ k: 'active', draw: '◉', text: 'Being worked on in Claude Code' });
+    if (p.active) out.push({ k: 'active', draw: '◉', text: 'Being worked on now' });
     return out;
   }
 
@@ -1815,7 +1815,7 @@
           p.active
             ? el('span', {
                 class: 'badge plans-active',
-                text: 'Being worked on in Claude Code',
+                text: 'Being worked on now',
                 title: `Pulse ${date(p.active.at)} (${p.active.by})`,
               })
             : null,

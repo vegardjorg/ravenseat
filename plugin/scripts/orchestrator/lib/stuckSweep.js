@@ -12,7 +12,8 @@
 // a row that only reports):
 //   delivered     track-result.md with RESULT not received for stuck.receiveAfterMin: start `receive` as a wait-mode run;
 //                 with a receive already running (or claimed), only a line after twice the limit (GUARD-FOLD-B2)
-//   unverified    the base gate stopped only by its time budget (JAM-1): rerun the full gate once with no budget (heavy)
+//   unverified    the base gate stopped only by its time budget (JAM-1) or never ran: rerun the full gate once with no
+//                 budget (heavy); after a merge that reused a green gate only a line with that reason (BASE-REUSE-1)
 //   ciGreen       base red set by the CI watch: run the watch again for that commit; a green rerun clears it (CIW-1)
 //   fixFirst      base red, its fix task waiting without the unblock rule: label it `unblock` (JAM-3: jumps the slots)
 //   silent        silent past limits.silentMin with no gate run of its own: `resume --reason context` once, then ask;
@@ -366,12 +367,23 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
 
   // base: unverified, red from the CI watch, red with a fix task that does not jump the slots
   const base = isObject(facts.base) ? facts.base : null;
-  if (base?.status === 'unverified' && base.timed_out !== false) {
+  const why = base?.status === 'unverified' && base.timed_out !== false ? require('./baseHealth.js').unverifiedWhy(base) : null;
+  if (why?.kind === 'reused') {
+    // BASE-REUSE-1: the reason only, no wake and no gate run: the track's own gate was green, and a push has its own gate.
     out.push({
       state: 'unverified',
       task: null,
       key: `unverified:${base.tip}`,
-      text: `base unverified at ${short(base.tip)}: stopped only by its time budget`,
+      text: `base unverified at ${short(base.tip)}: ${why.text}`,
+      next: 'nothing now; the gate before a push or CI decides',
+      item: false,
+    });
+  } else if (why) {
+    out.push({
+      state: 'unverified',
+      task: null,
+      key: `unverified:${base.tip}`,
+      text: `base unverified at ${short(base.tip)}: ${why.text}`,
       next: `${cli} gates --full --evidence --timeout-sec 0 (in the main checkout; the gate queue still applies)`,
       action: { kind: 'run', command: 'gates', args: ['--full', '--evidence', '--timeout-sec', '0'] },
     });
@@ -730,7 +742,8 @@ function plan(findings, { setup = setupFrom({}), memory = {}, mode = 'pulse', pu
  *   deps.log(row)                              one time-log row
  * An action that throws, or a sync command that exits non-zero, is one STUCK item, never a stop and never in
  * `acted` (only the actions that succeeded are). Each acted key is recorded in memory.done (the once-rule), except when
- * the error has `notStarted: true`: nothing was tried, so the next sweep names the same command again.
+ * the error has `notStarted: true` (nothing was tried, so the next sweep names the same command again) or the usage limit
+ * pause refused the resume (held without a line until the reset).
  * @returns {{ items: string[], lines: string[], acted: object[], memory: object }}
  */
 function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravenseat', liveReceives = 0 } = {}) {
@@ -742,11 +755,12 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
   const label = (f) => `${f.state}${f.task ? ` ${f.task}` : ''}`;
   // GL-2b: receives already running (liveReceiveCount) count against the cap, so a sweep never starts a second one.
   let receives = Math.max(0, Number(liveReceives) || 0);
+  let paused = false; // a resume was refused by the usage limit pause
   for (const f of planned) {
     const row = ROW[f.state] ?? {};
     const push = (text, item) => (item ? items : lines).push(text);
     if (f.step === 'line') {
-      push(`STUCK ${label(f)}: ${f.text}${f.why ? ` (${f.why})` : ''}. Next: ${f.next}`, row.item);
+      push(`STUCK ${label(f)}: ${f.text}${f.why ? ` (${f.why})` : ''}. Next: ${f.next}`, f.item ?? row.item);
       continue;
     }
     if (f.step === 'off') {
@@ -778,7 +792,14 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
         deps.spawn(a.args);
         what = `started ${cli} ${a.args.join(' ')} in the background`;
       } else if (a.kind === 'sync') {
+        if (paused) continue;
         const r = deps.runSync(a.args) ?? {};
+        // The usage limit pause refused the resume before it did anything: not marked done and no line (the pulse has the
+        // pause's own), so the first sweep after the reset does it. The other resumes of this sweep would get the same answer.
+        if (r.code === require('./usageLimit.js').EXIT_CODE) {
+          paused = true;
+          continue;
+        }
         const outLines = String(r.out ?? '').trim().split(/\r?\n/).filter(Boolean);
         const tailLines = outLines.slice(-3);
         const promptLine = outLines.find((l) => /^(?:AGENT:|RESUME\b)/.test(l.trim()));

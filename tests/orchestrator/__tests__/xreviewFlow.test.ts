@@ -121,6 +121,34 @@ ${code}`;
   return [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
 }
 
+/** The PATH without the folders that hold one of these files. */
+const without = (names: string[]) =>
+  (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter((dir) => !names.some((f) => fs.existsSync(path.join(dir, f)))).join(path.delimiter);
+
+/**
+ * A stand-in for Antigravity's program with this code, as the only client on the PATH and the leader. Windows starts only a real
+ * agy.exe without a shell, so there a preload puts node and the script in its place at the spawn itself.
+ */
+function putAgy(folder: string, code: string): Record<string, string> {
+  const bin = path.join(folder, 'agy-bin');
+  fs.mkdirSync(bin);
+  const env = { PATH: [bin, without(['claude', 'claude.exe', 'claude.cmd', 'codex', 'codex.exe', 'codex.cmd'])].join(path.delimiter), RAVENSEAT_HOST: 'antigravity' };
+  if (process.platform !== 'win32') {
+    fs.writeFileSync(path.join(bin, 'agy'), `#!/usr/bin/env node\n${code}`, { mode: 0o755 });
+    return env;
+  }
+  fs.writeFileSync(path.join(bin, 'agy.exe'), '');
+  const script = path.join(folder, 'agy.cjs');
+  fs.writeFileSync(script, code);
+  const preload = path.join(folder, 'agy-preload.cjs');
+  fs.writeFileSync(preload, `const cp = require('node:child_process');
+const { spawn } = cp;
+cp.spawn = (command, ...rest) => (command === ${JSON.stringify(path.join(bin, 'agy.exe'))} ? spawn(process.execPath, [${JSON.stringify(script)}, ...rest[0]], ...rest.slice(1)) : spawn(command, ...rest));
+require('node:module').syncBuiltinESMExports();
+`);
+  return { ...env, NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` };
+}
+
 const answer = (rows: Record<string, unknown>[]) => rows.map((r) => JSON.stringify(r)).join('\n');
 const good = { severity: 'M', class: 'unchecked-error', file: 'src/a.ts', line: 1, summary: 'the result is ignored', fix_hint: 'check it', catchable_by: 'test' };
 
@@ -263,9 +291,9 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
       expect(r.code, from).not.toBe(0);
       expect(r.error + r.out).toMatch(/--from/);
     }
-    const refused = p.run('xreview', 'now', '--agents', 'antigravity');
+    const refused = p.run('xreview', 'now', '--agents', 'gemini');
     expect(refused.code).not.toBe(0);
-    expect(refused.error + refused.out).toMatch(/not tried in a real session/);
+    expect(refused.error + refused.out).toMatch(/unknown review agent gemini/);
     expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
     expect(fs.existsSync(path.join(p.folder, 'adv-review.json'))).toBe(false);
     fs.writeFileSync(path.join(p.folder, 'adv-review.json'), '{ half');
@@ -384,10 +412,10 @@ console.log('ANSWER ' + JSON.stringify(${JSON.stringify(asks)}.map((x) => advRev
     withStarts(p, ['plan', 'investigation', 'dplus']);
     const off = p.pushCheck();
     expect(off.out + off.error).not.toMatch(/XREVIEW/);
-    withStarts(p, ['push'], ['antigravity']);
-    const none = p.pushCheck();
+    withStarts(p, ['push'], ['codex']);
+    const none = p.pushCheck({ PATH: without(['codex', 'codex.exe', 'codex.cmd']) });
     expect(none.out).toBe(`${off.out}${none.out.slice(off.out.length)}`);
-    expect(none.out.slice(off.out.length)).toMatch(/^XREVIEW commits to push: .*not tried in a real session.*\n$/);
+    expect(none.out.slice(off.out.length)).toMatch(/^XREVIEW commits to push: codex is not installed.*\n$/);
     expect(none.code).toBe(off.code);
     withStarts(p, ['push']);
     expect(p.pushCheck({}, '--json').out).not.toMatch(/XREVIEW/);
@@ -587,12 +615,6 @@ if (args.includes('--output-last-message')) require('fs').writeFileSync(args[arg
     expect(chosen.code).not.toBe(0);
     expect(chosen.error + chosen.out).toMatch(/Nothing was started: claude reviews only in a queue it leads, and codex leads this one; codex can do it here \(the code goes to OpenAI\): \S.* xreview now --agents codex\./);
 
-    review({});
-    // Its own adapter still refuses Antigravity: the leader is asked, and the line names the one that is there.
-    const agy = p.runWith(leads('antigravity'), 'xreview', 'now');
-    expect(agy.code).not.toBe(0);
-    expect(agy.error + agy.out).toMatch(/Nothing was started: antigravity is not tried in a real session yet; codex can do it here \(the code goes to OpenAI\): /);
-
     // The leader as the takeover recorded it, then a record that cannot be read.
     review({ enabled: false, starts: ['plan'] });
     const cursor = path.join(p.folder, 'orchestrator.json');
@@ -601,6 +623,98 @@ if (args.includes('--output-last-message')) require('fs').writeFileSync(args[arg
       expect(p.runWith({ PATH, RAVENSEAT_HOST: '' }, 'xreview', 'status').out).toContain(`Other starts: plan. Agents: ${agent}.`);
     }
   }, 120_000);
+
+  it('AGY-XREVIEW-RUN-1: with only Antigravity and no agent chosen, now starts agy and a pulse brings its findings; an answer that is cut off is a failed review', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true } }));
+    const mode = path.join(p.folder, 'mode');
+    // Its whole answer is one line longer than the tail of the output that is kept to say why a run failed.
+    const only = putAgy(p.folder, `const fs = require('fs');
+const args = process.argv.slice(2);
+const told = args[args.indexOf('-p') + 1];
+const seen = [args.includes('--dangerously-skip-permissions'), args.includes('stream-json'), /assignment-antigravity\\.md[^]*change no file/.test(told), process.env.RAVENSEAT_HELPER_RUN === '1',
+  !Object.keys(process.env).some((k) => k.startsWith('QUEUE_')), fs.existsSync('package-1.md')];
+const rows = Array.from({ length: 40 }, (_, i) => JSON.stringify({ severity: 'M', class: 'unchecked-error', file: 'one.ts', line: 1 + i * 10, summary: 'finding ' + i + ' ' + seen.join() }));
+const out = (event, body) => JSON.stringify({ event, conversation_id: 'c-1', [event]: { conversation_id: 'c-1', ...body } }) + '\\n';
+const all = out('init', {}) + out('step_update', { text: 'NONE' }) + out('result', { status: 'SUCCESS', response: rows.join('\\n'), denied_actions: [] });
+fs.writeSync(1, fs.readFileSync(${JSON.stringify(mode)}, 'utf8') === 'cut' ? all.slice(0, -40) : all);
+`);
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
+    const review = (id: string, how: string) => {
+      fs.writeFileSync(mode, how);
+      const now = p.runWith(only, 'xreview', 'now');
+      expect(now.code, now.error + now.out).toBe(0);
+      expect(now.out).toMatch(new RegExp(`^${id}: antigravity on `));
+      expect(now.out).toMatch(/^antigravity: the code is sent to Google\. It runs with full access and is told to change nothing/m);
+      expect(now.out).toMatch(new RegExp(`^XREVIEW RUN ${id} antigravity: .* xreview run ${id} antigravity$`, 'm'));
+      return p.runWith(only, 'xreview', 'run', id, 'antigravity').out;
+    };
+
+    expect(review('AR-1', 'cut')).toMatch(/^AR-1 antigravity: missing \(its output has no result that can be read\)$/m);
+    const failed = p.runWith(only, 'pulse-check').out;
+    expect(failed).toMatch(/^XREVIEW AR-1: no agent answered: antigravity \(its output has no result that can be read\)/m);
+    expect(failed).not.toMatch(/XREVIEW IN/);
+    // The count stands at the commit before the two, so the next review reads them again.
+    expect(state().last).toBe(p.g('rev-parse', 'develop~2'));
+    expect(p.rows()).toEqual([]);
+
+    expect(review('AR-2', 'whole')).toMatch(/^AR-2 antigravity: answered$/m);
+    // XREVIEW-AGY-AUTO-1: the findings are in, and their check waits for its command.
+    expect(p.runWith(only, 'pulse-check').out).toMatch(/^XREVIEW RUN AR-2 check: /m);
+    expect(state().result.count).toBe('40 finding(s) (H 0, M 40, L 0)');
+    expect(p.rows()).toHaveLength(40);
+    expect(p.rows()[0]).toMatchObject({ caught_by: 'review:external:antigravity', excerpt: `finding 0 ${Array(6).fill(true).join()}` });
+    expect(state().last).toBe(p.g('rev-parse', 'develop'));
+    expect(fs.readdirSync(path.join(p.folder, 'adv-review')).filter((f) => f.endsWith('.out'))).toEqual([]);
+  }, 120_000);
+
+  it('XREVIEW-AGY-AUTO-1: with Antigravity leading, a review starts at the count, the pulse prints the command that checks its findings, and a confirmed one is a proposal that does not start', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2 }, tracks: { launchEnvPass: ['NODE_OPTIONS'] } }));
+    const rows = ['one', 'two'].map((n) => JSON.stringify({ severity: 'M', class: 'unchecked-error', file: `${n}.ts`, line: 1, summary: `The ${n} case.` })).join('\n');
+    const verdicts = 'VERDICT 1 | confirmed | M | none | one.ts:1 | It is wrong | A wrong value | build: small\nVERDICT 2 | false | L | none | two.ts:1 | It is right | None | drop: no fault';
+    const agy = putAgy(p.folder, `const told = process.argv[process.argv.indexOf('-p') + 1];
+const out = (event, body) => JSON.stringify({ event, conversation_id: 'c-1', [event]: { conversation_id: 'c-1', ...body } }) + '\\n';
+require('fs').writeSync(1, out('init', {}) + out('result', { status: 'SUCCESS', response: told.includes('findings-check') ? ${JSON.stringify(verdicts)} : ${JSON.stringify(rows)}, denied_actions: [] }));
+`);
+    const run = (...args: string[]) => p.runWith(agy, ...args);
+    expect(run('pulse-check').out).not.toMatch(/XREVIEW/);
+    for (const n of ['three', 'four']) {
+      fs.writeFileSync(path.join(p.folder, 'repo', `${n}.ts`), `export const ${n} = 1;\n`);
+      p.g('add', '--', `${n}.ts`);
+      p.g('commit', '-q', '-m', n);
+    }
+    expect(run('pulse-check').out).toMatch(/^XREVIEW RUN AR-1 antigravity: .* xreview run AR-1 antigravity$/m);
+    expect(run('xreview', 'run', 'AR-1', 'antigravity').out).toMatch(/^AR-1 antigravity: answered$/m);
+
+    const COMMAND = /^XREVIEW RUN AR-1 check: .* xreview run AR-1 check$/m;
+    for (let i = 0; i < 2; i += 1) {
+      const { out } = run('pulse-check');
+      expect(out).toMatch(COMMAND); // each pulse, until it is run
+      expect(out).not.toMatch(/XREVIEW IN/);
+    }
+    expect(run('xreview', 'status').out).toMatch(/^The findings of AR-1 wait for their check: run .* xreview run AR-1 check/m);
+    const other = run('xreview', 'run', 'AR-9', 'check');
+    expect(other.code).not.toBe(0);
+    expect(other.error + other.out).toMatch(/Not run: the findings of AR-9 do not wait for a check/);
+
+    const check = run('xreview', 'run', 'AR-1', 'check');
+    expect(check.code, check.error + check.out).toBe(0);
+    expect(check.out).toMatch(/DONE AR-1 findings: it answered\.\nNext: .* pulse-check/);
+    const { out } = run('pulse-check');
+    expect(out).toMatch(/^XREVIEW IN AR-1: 2 finding\(s\) .* from antigravity, checked by antigravity: 1 confirmed, 0 exaggerated, 1 false, 0 known\./m);
+    expect(out).not.toMatch(COMMAND);
+
+    const tasks = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).tasks.slice(1).map((t: { id: string; status: string }) => [t.id, t.status]);
+    expect(tasks()).toEqual([['ADV-F-1', 'proposed']]);
+    const fill = run('fill', '--ids', 'ADV-F-1', '--over-load', '--scratchpad', path.join(p.folder, 'scratch'));
+    expect(fill.code, fill.out).not.toBe(0);
+    expect(fill.error + fill.out).toMatch(/ADV-F-1.*proposed/);
+    expect(tasks()).toEqual([['ADV-F-1', 'proposed']]);
+    const yes = run('decide', '--apply-recommended', '--ids', 'ADV-F-1');
+    expect(yes.code, yes.error + yes.out).toBe(0);
+    expect(tasks()).toEqual([['ADV-F-1', 'waiting']]);
+  }, 180_000);
 });
 
 describe('ADV-VERIFY-1: the findings of an adversarial review are checked by one helper, through the CLI', () => {

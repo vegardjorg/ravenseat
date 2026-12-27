@@ -154,6 +154,9 @@ function gateInputsChanged({ quick, packageJson = null, packageJsonBase = null, 
 const DISMISS = (cli = 'ravenseat') => `${cli} controls dismiss`;
 const RESTORE = (cli = 'ravenseat') => `${cli} controls restore`;
 
+/** How to get checks, for every client: the command first, the slash command for Claude Code. */
+const addChecks = (cli = 'ravenseat') => `${cli} kickstart shows the next check to add, one step at a time (in Claude Code: /ravenseat:kickstart)`;
+
 /**
  * The push guard's question for a project with no gates, or null when nothing is pushed. Never blocks: it is an "ask".
  * No CI config is no question at a push (PUSH-HOLDS-CUT-1): setup, doctor and push-check say it.
@@ -162,7 +165,7 @@ function question({ commits, cli = 'ravenseat' }) {
   if (!commits) return null;
   return (
     `this push sends ${commits} commit(s) with no gates, so no gate of this project has checked this code. ` +
-    '/ravenseat:kickstart adds checks one step at a time. ' +
+    `${addChecks(cli)}. ` +
     `${DISMISS(cli)} stops this question for this project (undo: ${RESTORE(cli)}); ` +
     '"push": { "controlsWarning": false } in queue.config.json turns it off for everyone. ' +
     'Push anyway?'
@@ -210,13 +213,13 @@ function verification({ quickGates, doneCommand, reviewed, noVerdict = null }) {
 }
 
 /** The line ravenseat merge prints for a verification. Quiet guidance (lib/guidance.js) keeps the fact and drops the advice. */
-function verificationLine({ status, checks, noVerdict = null }, { quiet = false } = {}) {
+function verificationLine({ status, checks, noVerdict = null }, { quiet = false, cli } = {}) {
   if (noVerdict) return `MERGED, NOT VERIFIED: the quick gates gave no verdict: ${noVerdict}.${checks.length ? ` Passed: ${checks.join(', ')}.` : ''}`;
   if (quiet && status === 'audited') return 'Audited, not verified: an agent reviewed this change, but no check ran.';
   if (quiet && status === 'unverified') return 'Not verified: no gates, done command or agent review ran.';
   if (status === 'verified') return `Verified: your checks passed (${checks.join(', ')}). The code can still be wrong.`;
-  if (status === 'audited') return 'AUDITED, not verified: an agent reviewed this change, but no check ran. /ravenseat:kickstart adds checks one step at a time.';
-  return 'MERGED, NOT VERIFIED: no gates, no done command and no agent review ran. /ravenseat:kickstart adds checks one step at a time.';
+  if (status === 'audited') return `AUDITED, not verified: an agent reviewed this change, but no check ran. ${addChecks(cli)}.`;
+  return `MERGED, NOT VERIFIED: no gates, no done command and no agent review ran. ${addChecks(cli)}.`;
 }
 
 /**
@@ -233,7 +236,7 @@ function lightReviewLine(reasons, cli = 'ravenseat') {
     'a quick gate or done command that passed still makes it VERIFIED, even one that checks nothing (a known gap). ' +
     "VERIFIED needs a check that ran and passed: the quick gates (gates.quick) or the task's done command. " +
     'AUDITED shows as "Audited" on the board, and the push guard asks before a push while the project has no gates; push-check names all that is missing. ' +
-    '/ravenseat:kickstart adds checks one step at a time; the next merge after that is VERIFIED. ' +
+    `${addChecks(cli)}; the next merge after that is VERIFIED. ` +
     `${cli} helpers shows what it has cost; ${cli} helpers off reviewer-light turns it off.`
   );
 }
@@ -250,8 +253,8 @@ const lightReviewSkippedLine = (id, testsSeen, run = null) =>
     : "this delivery's quick gate.");
 
 /** The line ravenseat receive prints when neither a gate nor a done command ran on the delivery. */
-const noChecksLine = (id, { quiet = false } = {}) =>
-  quiet ? `${id}: no checks ran.` : `${id}: NO CHECKS RAN: gates.quick is empty and the task has no done command. /ravenseat:kickstart adds checks one step at a time.`;
+const noChecksLine = (id, { quiet = false, cli } = {}) =>
+  quiet ? `${id}: no checks ran.` : `${id}: NO CHECKS RAN: gates.quick is empty and the task has no done command. ${addChecks(cli)}.`;
 
 module.exports = {
   CI_FILES,
@@ -262,6 +265,7 @@ module.exports = {
   lightReviewReasons,
   DISMISS,
   RESTORE,
+  addChecks,
   question,
   dismissalOf,
   readDismissal,

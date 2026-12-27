@@ -54,6 +54,11 @@ Three different things can be taken, and freeing one does not free the others:
   limit was hit, shows a new percentage below 100 % for the same window (the quota was reset early); the pulse says so
   once. Another session's reading, or an old percentage shown again, does not count, and a new orchestrator session
   lifts it at its first change. An account's own pause is not lifted this way.
+  A builder or reviewer that Ravenseat runs itself, for a queue led by Codex or Antigravity, starts the same pause when it
+  ends at the limit of the client that leads. The client's own quota reading is asked
+  first: a full window that has not reset starts the pause and gives the reset time. Without one, the words of its message do.
+  Another client's limit does not pause the queue this way. `pulse-check` shows the pause, `wait --pulse` ends when it is
+  over, and the wake message to a Codex session is held until then.
   After the reset the pulse names the tracks that were running once;
   `resume <id> --reason context` gives a stopped one a new agent without counting a fix round. `limit usageLimit clear`
   lifts the pause, `start --force` starts one task anyway, and `usageLimit.pause: false` turns it off. Ravenseat does not
@@ -251,7 +256,9 @@ run or CI decides.`) and a `merged-unverified` time log row; nobody is asked. A 
 gates after it, that only timed out records the base as `unverified` (`ravenseat show`: `BASE main: unverified at <sha>
 (time budget)`): no fix task, nothing frozen, later merges go on and the tip is not checked again; the next green run
 replaces it. A failed test or a red command in the same run is red as before, a tampered run stays an owner stop, and
-an unverified run on a base already known red keeps it red.
+an unverified run on a base already known red keeps it red. After a merge that reused the track's green gate the line
+says `(reused gate)` instead, and no new run is needed for it. A green `ravenseat gates --full --evidence` on the same
+commit clears either line.
 
 ### The temp folder
 

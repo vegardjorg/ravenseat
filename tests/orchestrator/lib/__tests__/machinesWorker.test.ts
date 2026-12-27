@@ -1,0 +1,617 @@
+/* e2e-ok: runs worker.mjs, a stand-in client and git as real processes in a temporary folder; a client that lives on without its parent, process groups and reused pids are the operating system's own behaviour */
+// =============================================================
+// machinesWorker.test.ts:the script on another machine (MACH-WORKER-1), hooks-examples/machines/worker.mjs.
+//
+// Locks: (1) a client goes on when the session that started it is killed; (2) `read` from a saved position gives exactly
+// the rest, also after a cut line; (3) `stop` ends the run's process group and nothing else, never a pid that belongs to
+// another program now; (4) work that is not committed becomes one WIP commit after a run that failed, was stopped or
+// crashed, and is only named after a clean one; (5) `check` gives no value of a file, a variable or a client; (6) a start
+// that fails leaves nothing that blocks the next; (7) a second start and a clean of a live run are refused.
+//
+// Real processes and real git: what is tested is what the operating system does. The client is a script of this test. The
+// tests that need a process group are skipped on Windows, which has none; CI runs them on Linux and macOS.
+// =============================================================
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterAll, describe, expect, it } from 'vitest';
+import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { VERBS, bornOf, endRun, familyOf, makeContext, psProcesses, start } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
+import { pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
+
+const SOURCE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines', 'worker.mjs');
+const WINDOWS = process.platform === 'win32';
+const CEILING_MS = 60_000;
+const TEST_MS = 120_000;
+
+type Answer = Record<string, unknown> & { ok: boolean; code?: string; why?: string; state?: State; next?: number; data?: string; end?: boolean };
+type State = { status: string; reason: string | null; exit_code: number | null; signal: string | null; tip: string | null; uncommitted: boolean | null; problem?: string };
+type Procs = { supervisor: { pid: number }; client: { pid: number; born: string } };
+
+const temps: string[] = [];
+const pids = new Set<number>();
+const alive = (pid: number) => {
+  if (!pidAlive(pid)) return false;
+  if (process.platform !== 'linux') return true;
+  try {
+    return !/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); // one that has ended but is not collected yet still answers
+  } catch {
+    return false; // it ended just now
+  }
+};
+const end = (pid: number) => {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // it has ended
+  }
+};
+afterAll(() => {
+  for (const pid of pids) end(pid);
+  for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+async function until<T>(look: () => T, what: string): Promise<NonNullable<T>> {
+  for (const stop = Date.now() + CEILING_MS; Date.now() < stop; await new Promise((r) => setTimeout(r, 25))) {
+    const v = look();
+    if (v) return v;
+  }
+  throw new Error(`waited too long for: ${what}`);
+}
+
+/**
+ * The stand-in client. It does the steps it gets as arguments, in order: say=<text> writes an event, fill=<n> one with n letters
+ * of two bytes, mission one with what came on stdin, wait=<name> waits for the file <name> beside the worktree, write=<file> leaves an uncommitted file, commit, git=<arguments>, child starts a process in its
+ * group that ignores the soft signal, daemon one in a session of its own (its pid in daemon.pid), exit=<code>.
+ */
+const CLIENT = `
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const say = (o) => fs.writeSync(1, JSON.stringify(o) + '\\n');
+(async () => {
+  for (const step of process.argv.slice(2)) {
+    const [what, value] = step.split('=');
+    if (what === 'say') say({ text: value });
+    if (what === 'fill') say({ text: 'å'.repeat(Number(value)) });
+    if (what === 'mission') say({ mission: fs.readFileSync(0, 'utf8') });
+    if (what === 'wait') while (!fs.existsSync('../' + value)) await new Promise((r) => setTimeout(r, 20));
+    if (what === 'write') fs.writeFileSync(value, 'half done');
+    if (what === 'commit') cp.execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'work'], { windowsHide: true });
+    if (what === 'git') cp.execFileSync('git', value.split(' '), { windowsHide: true });
+    if (what === 'child') {
+      const hold = "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync('../child.pid', String(process.pid)); setInterval(() => {}, 1000)";
+      cp.spawn(process.execPath, ['-e', hold], { stdio: 'ignore', windowsHide: true });
+    }
+    if (what === 'daemon') cp.spawn(process.execPath, ['-e', "require('node:fs').writeFileSync('../daemon.pid', String(process.pid)); setInterval(() => {}, 1000)"], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    if (what === 'exit') process.exit(Number(value));
+  }
+})();
+`;
+
+/** A worker's folder with the project pushed to it. */
+function machine() {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'mach-')));
+  temps.push(home);
+  const root = path.join(home, '.ravenseat-worker', 'main1');
+  fs.mkdirSync(root, { recursive: true });
+  const self = path.join(root, 'worker.mjs');
+  fs.copyFileSync(SOURCE, self);
+  const client = path.join(home, 'client.cjs');
+  fs.writeFileSync(client, CLIENT);
+  const env = cleanEnvNoGit({ HOME: home });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: cleanGitEnv(), windowsHide: true }).trim();
+
+  /** A verb through the real entry. */
+  const call = (verb: string, run?: string, input: object = {}) => {
+    const child = spawn(process.execPath, [self, verb, ...(run ? [run] : [])], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+    child.stdin.end(JSON.stringify(input));
+    let text = '';
+    child.stdout.setEncoding('utf8').on('data', (d: string) => (text += d));
+    const ended = new Promise<number | null>((resolve) => child.once('close', resolve));
+    return { child, ended, text: () => text };
+  };
+  const answers = (text: string) =>
+    text
+      .split('\n')
+      .slice(0, -1) // what comes after the last line end is a line that was cut
+      .map((l) => (expect(l.startsWith('RVS1 ')).toBe(true), JSON.parse(l.slice(5)) as Answer));
+  const ask = async (verb: string, run?: string, input: object = {}) => {
+    const c = call(verb, run, input);
+    await c.ended;
+    return answers(c.text());
+  };
+  const one = async (verb: string, run?: string, input: object = {}) => (await ask(verb, run, input))[0];
+
+  const src = path.join(home, 'src');
+  copyRepo(src);
+  const base = git(src, 'rev-parse', 'HEAD');
+  const repo = path.join(root, 'repos', 'demo.git');
+  const input = (...steps: string[]) => ({
+    project: 'demo',
+    branch: 'queue/T-1',
+    base,
+    mission: 'do it: æøå\n',
+    program: process.execPath,
+    args: [client, ...steps],
+    author: { name: 'Main User', email: 'main@example.invalid' },
+  });
+  const dir = (run: string) => path.join(root, 'runs', run);
+  const procs = (run: string) => {
+    const p = JSON.parse(fs.readFileSync(path.join(dir(run), 'procs.json'), 'utf8')) as Procs;
+    pids.add(p.supervisor.pid).add(p.client.pid);
+    return p;
+  };
+  const release = (run: string, name = 'go') => fs.writeFileSync(path.join(dir(run), name), '');
+  const events = (run: string) => fs.readFileSync(path.join(dir(run), 'events.jsonl'));
+  const ended = (run: string) =>
+    until(() => {
+      const s = JSON.parse(fs.readFileSync(path.join(dir(run), 'state.json'), 'utf8')) as State;
+      return s.status === 'ended' && s;
+    }, `the end of ${run}`);
+  const ready = async () => {
+    expect(await one('prepare', undefined, { project: 'demo' })).toEqual({ ok: true, repo, runs: path.join(root, 'runs') });
+    git(src, 'push', '-q', repo, `${base}:refs/heads/queue/T-1`);
+  };
+  const context = (over: object = {}) => makeContext({ self, home, env, say: async () => {}, ...over });
+  return { home, root, src, repo, base, env, git, call, answers, ask, one, input, dir, procs, release, events, ended, ready, context };
+}
+
+describe('start', () => {
+  it('a client goes on to its end after the session that started it is killed', async () => {
+    const m = machine();
+    await m.ready();
+    // The session: a process that runs `start` and stays, as sshd's shell does, and leads a group that is killed whole.
+    const session = spawn(
+      process.execPath,
+      ['-e', "const c = require('node:child_process').spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', windowsHide: true }); c.on('exit', () => {}); setInterval(() => {}, 1000)", path.join(m.root, 'worker.mjs'), 'start', 'T-1-a1'],
+      { env: m.env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] },
+    ) as ChildProcess;
+    session.on('error', () => {});
+    pids.add(session.pid as number);
+    let text = '';
+    session.stdout!.on('data', (d) => (text += d));
+    session.stdin!.end(JSON.stringify(m.input('mission', 'wait=go', 'say=after', 'exit=0')));
+    await until(() => text.includes('\n'), 'the answer of start');
+    expect(m.answers(text)[0]).toMatchObject({ ok: true, state: { status: 'running', run: 'T-1-a1', base: m.base } });
+    m.procs('T-1-a1');
+
+    const gone = new Promise((resolve) => session.once('exit', resolve));
+    process.kill(WINDOWS ? (session.pid as number) : -(session.pid as number), 'SIGKILL');
+    await gone;
+    m.release('T-1-a1');
+
+    expect(await m.ended('T-1-a1')).toMatchObject({ reason: 'done', exit_code: 0, uncommitted: false, tip: m.base });
+    expect(m.events('T-1-a1').toString()).toBe(`${JSON.stringify({ mission: 'do it: æøå\n' })}\n${JSON.stringify({ text: 'after' })}\n`);
+  }, TEST_MS);
+
+  it('a second start for the same run starts nothing and says so', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('wait=go', 'exit=0'));
+    const before = m.procs('T-1-a1');
+    expect(await m.one('start', 'T-1-a1', m.input('exit=0'))).toMatchObject({ ok: false, code: 'exists' });
+    expect(m.procs('T-1-a1')).toEqual(before);
+    m.release('T-1-a1');
+    await m.ended('T-1-a1');
+    expect(await m.one('start', 'T-1-a1', m.input('exit=0'))).toMatchObject({ ok: false, code: 'exists' });
+  }, TEST_MS);
+
+  it('a full disk: the system\'s words, no half run, and a new try works', async () => {
+    const m = machine();
+    await m.ready();
+    const full = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    const real = m.context();
+    // At each write of start itself, and in git's own.
+    for (const at of ['start.json', 'mission.md', 'procs.json']) {
+      const write = (file: string, text: string) => {
+        if (path.basename(file) === at) throw full();
+        real.write(file, text);
+      };
+      await expect(start(m.context({ write }), 'T-1-a1', m.input('exit=0')), at).rejects.toThrow('no space left on device');
+      expect(fs.readdirSync(path.join(m.root, 'runs')), at).toEqual([]);
+    }
+    const git = (cwd: string, args: string[], author: object) => {
+      const r = real.git(cwd, args, author);
+      return args[1] === 'add' ? { status: 128, out: '', err: 'fatal: write error: No space left on device' } : r;
+    };
+    await expect(start(m.context({ git }), 'T-1-a1', m.input('exit=0'))).rejects.toThrow('No space left on device');
+    expect(fs.readdirSync(path.join(m.root, 'runs'))).toEqual([]);
+    expect(m.git(m.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+
+    expect(await m.one('start', 'T-1-a1', m.input('exit=0'))).toMatchObject({ ok: true });
+    expect(await m.ended('T-1-a1')).toMatchObject({ reason: 'done' });
+  }, TEST_MS);
+
+  it('a start that was cut off before the client began does not block, and a missing program leaves nothing', async () => {
+    const m = machine();
+    await m.ready();
+    fs.mkdirSync(m.dir('T-1-a1'), { recursive: true });
+    fs.writeFileSync(path.join(m.dir('T-1-a1'), 'start.json'), JSON.stringify({ project: 'demo', branch: 'queue/T-1', base: m.base, before: m.base, starter: { pid: 999_999_999, born: 'x' } }));
+    const missing = await m.one('start', 'T-1-a1', { ...m.input(), program: 'no-such-client-here' });
+    expect(missing).toMatchObject({ ok: false, code: 'failed', why: expect.stringContaining('ENOENT') });
+    expect(fs.existsSync(m.dir('T-1-a1'))).toBe(false);
+    expect(m.git(m.repo, 'rev-parse', 'queue/T-1')).toBe(m.base);
+  }, TEST_MS);
+
+  it('refuses names, commits and branches that are not right, before anything is made', async () => {
+    const m = machine();
+    await m.ready();
+    const ctx = m.context();
+    const bad = (over: object, run = 'T-1-a1') => start(ctx, run, { ...m.input('exit=0'), ...over });
+    for (const run of ['../x', '-x', '.x', '', 'a/b', 'a'.repeat(81)]) await expect(bad({}, run), run).rejects.toMatchObject({ code: 'input' });
+    for (const over of [{ project: '../x' }, { branch: '-f' }, { base: 'HEAD' }, { mission: '' }, { program: '--x' }, { args: 'x' }, { author: { name: 'x' } }]) {
+      await expect(bad(over), JSON.stringify(over)).rejects.toMatchObject({ code: 'input' });
+    }
+    await expect(bad({ project: 'other' })).rejects.toMatchObject({ code: 'not-prepared' });
+    await expect(bad({ base: '1'.repeat(40) })).rejects.toMatchObject({ code: 'no-commit' });
+    m.git(m.src, '-c', 'user.name=x', '-c', 'user.email=x@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'not home yet');
+    m.git(m.src, 'push', '-q', m.repo, 'HEAD:refs/heads/queue/T-1');
+    await expect(bad({})).rejects.toMatchObject({ code: 'branch' });
+    expect(fs.readdirSync(path.join(m.root, 'runs'))).toEqual([]);
+    expect(() => makeContext({ self: SOURCE })).toThrow('.ravenseat-worker');
+  }, TEST_MS);
+});
+
+describe('read', () => {
+  const bytes = (list: Answer[]) => Buffer.concat(list.filter((a) => a.data !== undefined).map((a) => Buffer.from(a.data as string, 'base64')));
+
+  it('gives exactly the rest from a saved position, also when a line was cut and the client went on meanwhile', async () => {
+    const m = machine();
+    await m.ready();
+    expect(await m.one('start', 'T-1-a1', m.input('say=første', 'wait=go', 'say=andre', 'fill=60000', 'exit=0'))).toMatchObject({ ok: true });
+    m.procs('T-1-a1');
+    const first = m.call('read', 'T-1-a1', { from: 0 });
+    await until(() => first.text().includes('\n'), 'the first piece');
+    // The connection drops, and the last answer line was cut in the middle.
+    first.child.kill('SIGKILL');
+    await first.ended;
+    const kept = m.answers(`${first.text()}RVS1 {"ok":true,"at":12,"ne`);
+    const saved = kept.at(-1)!.next as number;
+    expect(saved).toBe(bytes(kept).length);
+    m.release('T-1-a1');
+
+    const second = await m.ask('read', 'T-1-a1', { from: saved });
+    await m.ended('T-1-a1');
+    const all = m.events('T-1-a1');
+    expect(Buffer.concat([bytes(kept), bytes(second)]).equals(all)).toBe(true);
+    expect(second.at(-1)).toMatchObject({ ok: true, end: true, next: all.length, state: { status: 'ended', reason: 'done' } });
+
+    // From every kind of place: in the middle of a letter, across a piece, at the end; past the end is refused.
+    for (const from of [all.indexOf('ø') + 1, 50_001, all.length]) {
+      const rest = await m.ask('read', 'T-1-a1', { from });
+      expect(bytes(rest).equals(all.subarray(from)), `from ${from}`).toBe(true);
+    }
+    expect(await m.one('read', 'T-1-a1', { from: all.length + 1 })).toMatchObject({ ok: false, code: 'position' });
+  }, TEST_MS);
+});
+
+describe('the end of a run', () => {
+  it('a failed run: what was not committed becomes one WIP commit by the author main gave; a clean run only names it', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'write=half.txt', 'exit=3'));
+    const failed = await m.ended('T-1-a1');
+    expect(failed).toMatchObject({ reason: 'failed', exit_code: 3, uncommitted: false });
+    expect(m.git(m.repo, 'log', '--format=%s|%an|%ce', `${m.base}..queue/T-1`)).toBe(
+      'WIP: T-1-a1 (failed)|Main User|main@example.invalid\nwork|Main User|main@example.invalid',
+    );
+    expect(failed.tip).toBe(m.git(m.repo, 'rev-parse', 'queue/T-1'));
+    expect(m.git(m.repo, 'show', 'queue/T-1:half.txt')).toBe('half done');
+
+    expect(await m.one('clean', 'T-1-a1')).toEqual({ ok: true, removed: true });
+    expect(m.git(m.repo, 'for-each-ref')).toBe('');
+    await m.one('start', 'T-1-a2', m.input('write=half.txt', 'exit=0'));
+    expect(await m.ended('T-1-a2')).toMatchObject({ reason: 'done', uncommitted: true, tip: m.base });
+  }, TEST_MS);
+
+  it('commits on another branch or on no branch are named as a problem; those of another run, or from before, are not', async () => {
+    const m = machine();
+    await m.ready();
+    m.git(m.src, 'push', '-q', m.repo, `${m.base}:refs/heads/old`);
+    await m.one('start', 'T-2-a1', { ...m.input('commit', 'wait=go', 'exit=0'), branch: 'queue/T-2' });
+    m.procs('T-2-a1');
+    await until(() => m.git(m.repo, 'rev-parse', 'queue/T-2') !== m.base, 'the commit of the other run');
+
+    await m.one('start', 'T-1-a1', m.input('commit', 'exit=0'));
+    expect((await m.ended('T-1-a1')).problem).toBeUndefined();
+    expect(await m.one('clean', 'T-1-a1')).toMatchObject({ removed: true });
+
+    await m.one('start', 'T-1-a2', m.input('commit', 'git=checkout -q --detach', 'commit', 'exit=0'));
+    expect(await m.ended('T-1-a2')).toMatchObject({ reason: 'done', problem: "commits that are not on the task's branch: no branch (1)" });
+    m.release('T-2-a1');
+    expect((await m.ended('T-2-a1')).problem).toBeUndefined();
+    await m.one('start', 'T-3-a1', { ...m.input('commit', 'git=checkout -q -b side', 'commit', 'commit', 'exit=0'), branch: 'queue/T-3' });
+    expect(await m.ended('T-3-a1')).toMatchObject({ reason: 'done', problem: "commits that are not on the task's branch: side (2)" });
+  }, TEST_MS);
+
+  it('work left in git stash is named as a problem; a stash from before the start is not', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'write=half.txt', 'git=stash push -q -u', 'exit=0'));
+    expect(await m.ended('T-1-a1')).toMatchObject({ reason: 'done', uncommitted: false, problem: "commits that are not on the task's branch: git stash" });
+    await m.one('start', 'T-2-a1', { ...m.input('commit', 'exit=0'), branch: 'queue/T-2' });
+    expect((await m.ended('T-2-a1')).problem).toBeUndefined();
+  }, TEST_MS);
+
+  it('the machine restarted: no process and no end is ended, crashed, with the work saved', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('write=half.txt', 'say=written', 'wait=never'));
+    const { supervisor, client } = m.procs('T-1-a1');
+    await until(() => m.events('T-1-a1').length, 'the file');
+    end(supervisor.pid);
+    end(client.pid);
+    await until(() => !alive(supervisor.pid) && !alive(client.pid), 'the end of both');
+    // Two at once: one of them writes the end, and there is one commit.
+    const [a, b] = await Promise.all([m.one('state', 'T-1-a1'), m.one('state', 'T-1-a1')]);
+    expect(a).toMatchObject({ ok: true, state: { status: 'ended', reason: 'crashed', exit_code: null, uncommitted: false } });
+    expect(b).toEqual(a);
+    expect(m.git(m.repo, 'log', '--format=%s', `${m.base}..queue/T-1`)).toBe('WIP: T-1-a1 (crashed)');
+  }, TEST_MS);
+
+  it('the disk is full when the client ends: named as full, not running, and the end is written when there is space', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'write=half.txt', 'say=written', 'wait=never'));
+    const { supervisor, client } = m.procs('T-1-a1');
+    await until(() => m.events('T-1-a1').length, 'the file');
+    end(supervisor.pid); // as the supervisor that could not write the end: it is gone, and state.json still says running
+    end(client.pid);
+    await until(() => !alive(supervisor.pid) && !alive(client.pid), 'the end of both');
+
+    const real = m.context();
+    const write = (file: string, text: string) => {
+      if (path.basename(file) === 'state.json') throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      real.write(file, text);
+    };
+    const git = (cwd: string, args: string[], author: object) => (args[0] === 'commit' ? { status: 128, out: '', err: 'error: unable to write file: No space left on device' } : real.git(cwd, args, author));
+    const full = { code: 'disk-full', message: expect.stringMatching(/the disk there is full, so the end of T-1-a1 cannot be written\. Its client has ended.*Make space/) };
+    for (const over of [{ git }, { write }]) {
+      const ctx = m.context(over);
+      for (const verb of ['state', 'read', 'clean', 'uninstall'] as const) await expect((VERBS[verb] as (...a: unknown[]) => unknown)(ctx, 'T-1-a1', {}), verb).rejects.toMatchObject(full);
+      expect(fs.existsSync(path.join(m.dir('T-1-a1'), 'end.lock'))).toBe(false);
+    }
+
+    expect(await m.one('state', 'T-1-a1')).toMatchObject({ ok: true, state: { status: 'ended', reason: 'crashed', uncommitted: false } });
+    expect(m.git(m.repo, 'show', 'queue/T-1:half.txt')).toBe('half done');
+  }, TEST_MS);
+
+  it('the time limit ends the run', async () => {
+    const m = machine();
+    await m.ready();
+    await start(m.context({ limitMs: 200 }), 'T-1-a1', m.input('wait=never'));
+    m.procs('T-1-a1');
+    expect(await m.ended('T-1-a1')).toMatchObject({ reason: 'timeout' });
+    expect(fs.readFileSync(SOURCE, 'utf8')).toContain('const LIMIT_MS = 4 * 60 * 60 * 1000;');
+  }, TEST_MS);
+});
+
+describe('what a stop ends', () => {
+  const p = (pid: number, ppid: number, pgid: number, born = `b${pid}`) => ({ pid, ppid, pgid, born });
+  const client = { pid: 100, born: 'b100' };
+  // 100 the client, 101 its child, 200 in a session of its own with 201 below it, 202 in that group without a parent.
+  const RUN = [p(100, 50, 100), p(101, 100, 100), p(200, 101, 200), p(201, 200, 200), p(202, 1, 200)];
+  const OTHERS = [p(50, 1, 50), p(300, 1, 300), p(301, 300, 300), p(302, 50, 302)];
+  const pidsOf = (list: { pid: number }[]) => list.map((x) => x.pid).sort((a, b) => a - b);
+
+  it('finds the client, all that comes from it and their groups, and nothing of the supervisor or another program', () => {
+    expect(pidsOf(familyOf([client], [...OTHERS, ...RUN]))).toEqual([100, 101, 200, 201, 202]);
+  });
+
+  it('a pid that was reused by another process, or whose birth is not known, gives nothing', () => {
+    const reused = [p(100, 1, 100, 'later'), p(101, 100, 100), ...OTHERS];
+    expect(familyOf([client], reused)).toEqual([]);
+    expect(familyOf([{ pid: 300, born: null }], OTHERS)).toEqual([]);
+  });
+
+  /** endRun on processes that are only in a list. `stubborn` groups end only by SIGKILL. */
+  const play = async (all: ReturnType<typeof p>[], { stubborn = [] as number[], also = [] as object[], list = null as null | (() => never) } = {}) => {
+    const sent: [number, unknown][] = [];
+    let now = all;
+    let seen = {};
+    const signal = (group: number, s: string | number) => {
+      if (!now.some((x) => x.pgid === group)) return false;
+      if (s === 0) return true;
+      sent.push([group, s]);
+      if (s === 'SIGKILL' || !stubborn.includes(group)) now = now.filter((x) => x.pgid !== group);
+      return true;
+    };
+    const unseen = await endRun(client, 250, { also, before: (x) => (seen = { ...x, sent: sent.length }), list: list ?? (() => now), signal });
+    return { sent, seen, unseen, left: pidsOf(now) };
+  };
+
+  it('the process in its own session is found before the first signal, asked first, and ended by force after the grace', async () => {
+    const r = await play([...RUN, ...OTHERS], { stubborn: [200] });
+    expect(r.seen).toEqual({ started: expect.arrayContaining(RUN.map(({ pid, born }) => ({ pid, born }))), unseen: null, sent: 0 });
+    expect(r.sent).toEqual([[100, 'SIGTERM'], [200, 'SIGTERM'], [200, 'SIGKILL']]);
+    expect(r.left).toEqual(pidsOf(OTHERS));
+  });
+
+  it('a pid from the note of a stop that was reused is not signalled, and one that is still ours is', async () => {
+    const r = await play([p(200, 1, 200), p(300, 1, 300, 'later')], { also: [{ pid: 200, born: 'b200' }, { pid: 300, born: 'b300' }] });
+    expect(r.sent).toEqual([[200, 'SIGTERM']]);
+    expect(r.left).toEqual([300]);
+  });
+
+  it('when the processes cannot be listed, the client is ended all the same, and why is told', async () => {
+    const r = await play(RUN, { list: () => { throw new Error('ps is not here'); } });
+    expect(r).toMatchObject({ sent: [[100, 'SIGTERM']], unseen: 'ps is not here', seen: { unseen: 'ps is not here' } });
+  });
+
+  it('reads the lines of ps, and leaves out one that has ended', () => {
+    expect(psProcesses('  100    50   100 Ss   Sat Dec  6 09:01:02 2026    \n  101   100   100 Z    Sat Dec  6 09:01:03 2026\n\n')).toEqual([p(100, 50, 100, 'Sat Dec  6 09:01:02 2026')]);
+  });
+});
+
+describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process groups, and is no worker)', () => {
+  it('ends the client and what it started, also what ignores the soft signal, and nothing else; the work is one WIP commit', async () => {
+    const m = machine();
+    await m.ready();
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
+    other.on('error', () => {});
+    pids.add(other.pid as number);
+    await m.one('start', 'T-1-a1', m.input('write=a.txt', 'write=b.txt', 'child', 'wait=never'));
+    await m.one('start', 'T-2-a1', { ...m.input('wait=go', 'exit=0'), branch: 'queue/T-2' });
+    const { client } = m.procs('T-1-a1');
+    const second = m.procs('T-2-a1');
+    const child = Number(await until(() => fs.existsSync(path.join(m.dir('T-1-a1'), 'child.pid')) && fs.readFileSync(path.join(m.dir('T-1-a1'), 'child.pid'), 'utf8'), 'the child'));
+    pids.add(child);
+
+    expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true, state: { status: 'ended', reason: 'stopped', signal: 'SIGTERM', uncommitted: false } });
+    await until(() => !alive(client.pid) && !alive(child), 'the end of the group');
+    expect([other.pid as number, second.client.pid, second.supervisor.pid].map(alive)).toEqual([true, true, true]);
+    expect(m.git(m.repo, 'log', '--format=%s', `${m.base}..queue/T-1`)).toBe('WIP: T-1-a1 (stopped)');
+    expect(m.git(m.repo, 'show', '--format=', '--name-only', 'queue/T-1')).toBe('a.txt\nb.txt');
+
+    expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: false });
+    m.release('T-2-a1');
+    expect(await m.ended('T-2-a1')).toMatchObject({ reason: 'done' });
+  }, TEST_MS);
+
+  it.each([
+    ['stop', {}],
+    ['the time limit', { limitMs: 8000 }],
+  ])('%s ends a process the client started in a session of its own, and leaves one that is not of the run', async (how, over) => {
+    const m = machine();
+    await m.ready();
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
+    other.on('error', () => {});
+    pids.add(other.pid as number);
+    await start(m.context(over), 'T-1-a1', m.input('daemon', 'wait=never'));
+    m.procs('T-1-a1');
+    const file = path.join(m.dir('T-1-a1'), 'daemon.pid');
+    const daemon = Number(await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8'), 'the process in its own session'));
+    pids.add(daemon);
+    expect(alive(daemon)).toBe(true);
+    if (how === 'stop') expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true });
+    const state = await m.ended('T-1-a1');
+    expect(state.reason).toBe(how === 'stop' ? 'stopped' : 'timeout');
+    expect(state.problem).toBeUndefined();
+    expect(alive(daemon)).toBe(false);
+    expect(alive(other.pid as number)).toBe(true);
+  }, TEST_MS);
+
+  it('a process is known by its pid and its birth (/proc on Linux, ps on macOS), and one that has ended has none', async () => {
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanEnvNoGit() });
+    const pid = other.pid as number;
+    pids.add(pid);
+    const born = bornOf(pid);
+    expect(born).toMatch(/\d/);
+    expect(bornOf(pid)).toBe(born);
+    const gone = new Promise((resolve) => other.once('exit', resolve));
+    end(pid);
+    await gone;
+    expect(bornOf(pid)).toBeNull();
+  }, TEST_MS);
+
+  it('a pid that belongs to another program now: nothing is ended', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('wait=never'));
+    const real = m.procs('T-1-a1');
+    end(real.supervisor.pid);
+    end(real.client.pid);
+    await until(() => !alive(real.supervisor.pid) && !alive(real.client.pid), 'the end of both');
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
+    other.on('error', () => {});
+    pids.add(other.pid as number);
+    // The same pid, but born at another time than the run's client.
+    fs.writeFileSync(path.join(m.dir('T-1-a1'), 'procs.json'), JSON.stringify({ supervisor: real.supervisor, client: { ...real.client, pid: other.pid } }));
+    expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: false, state: { status: 'ended', reason: 'crashed' } });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(alive(other.pid as number)).toBe(true);
+  }, TEST_MS);
+});
+
+describe('clean, report and uninstall', () => {
+  it('a run that is still going is not removed; one that has ended is, and then the folder', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('wait=go', 'exit=0'));
+    m.procs('T-1-a1');
+    expect(await m.one('clean', 'T-1-a1')).toMatchObject({ ok: false, code: 'running' });
+    expect(await m.one('uninstall')).toMatchObject({ ok: false, code: 'running' });
+    expect(fs.existsSync(path.join(m.dir('T-1-a1'), 'tree', 'README.md'))).toBe(true);
+
+    expect(await m.one('report', 'T-1-a1')).toEqual({ ok: true, found: false });
+    fs.writeFileSync(path.join(m.dir('T-1-a1'), 'report.md'), 'RESULT æ');
+    expect(await m.one('report', 'T-1-a1')).toEqual({ ok: true, found: true, text: 'RESULT æ', cut: false });
+    m.release('T-1-a1');
+    await m.ended('T-1-a1');
+    await until(() => !alive(m.procs('T-1-a1').supervisor.pid), 'the end of the supervisor');
+
+    expect(await m.one('clean', 'T-1-a1')).toEqual({ ok: true, removed: true });
+    expect(await m.one('clean', 'T-1-a1')).toEqual({ ok: true, removed: false });
+    expect(await m.one('state', 'T-1-a1')).toMatchObject({ ok: false, code: 'no-run' });
+    expect(await m.one('uninstall')).toEqual({ ok: true, removed: true });
+    expect(fs.existsSync(path.join(m.home, '.ravenseat-worker'))).toBe(false);
+    expect(fs.existsSync(path.join(m.home, 'client.cjs'))).toBe(true);
+  }, TEST_MS);
+
+  it('uninstall names a run that ended with work in it before anything is deleted', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'exit=0'));
+    await m.ended('T-1-a1');
+    await until(() => !alive(m.procs('T-1-a1').supervisor.pid), 'the end of the supervisor');
+    expect(await m.one('uninstall')).toMatchObject({ ok: false, code: 'left', runs: [{ run: 'T-1-a1', state: { reason: 'done', uncommitted: false } }] });
+    expect(await m.one('uninstall', undefined, { known: ['T-2-a1'] })).toMatchObject({ code: 'left' });
+    expect(fs.existsSync(m.dir('T-1-a1'))).toBe(true);
+    expect(await m.one('uninstall', undefined, { known: ['T-1-a1'] })).toEqual({ ok: true, removed: true });
+  }, TEST_MS);
+
+  it.skipIf(WINDOWS)('a report that is a link is not followed (skipped on Windows: a link needs extra rights there)', async () => {
+    const m = machine();
+    fs.mkdirSync(m.dir('T-1-a1'), { recursive: true });
+    fs.symlinkSync(path.join(m.home, 'client.cjs'), path.join(m.dir('T-1-a1'), 'report.md'));
+    expect(() => VERBS.report(m.context(), 'T-1-a1')).toThrow('not an ordinary file');
+  });
+});
+
+describe('check', () => {
+  it('gives names, versions and yes or no: no token, key or content of a file', () => {
+    const m = machine();
+    const secret = 'fake-secret-value';
+    fs.mkdirSync(path.join(m.home, '.ssh'));
+    fs.writeFileSync(path.join(m.home, '.ssh', 'id_ed25519'), `${secret}-key`);
+    fs.mkdirSync(path.join(m.home, '.config', 'gh'), { recursive: true });
+    fs.writeFileSync(path.join(m.home, '.config', 'gh', 'hosts.yml'), `oauth_token: ${secret}-gh`);
+    const none = { stdout: '', stderr: '', status: null, error: Object.assign(new Error('x'), { code: 'ENOENT' }) };
+    const says = (over: Record<string, { stdout?: string; stderr?: string; status: number }>) => (program: string, args: string[]) => {
+      const hit = over[`${program} ${args.join(' ')}`];
+      return hit ? { stdout: '', stderr: '', ...hit } : none;
+    };
+    const run = says({
+      'git --version': { stdout: `git version 2.51.0 (${secret})`, status: 0 },
+      'claude --version': { stdout: `2.1.337 ${secret}`, status: 0 },
+      'claude auth status': { stdout: `{"loggedIn": true, "email": "${secret}@example.invalid"}`, status: 0 },
+      'codex --version': { stdout: 'codex-cli 0.179.0', status: 0 },
+      'codex login status': { stderr: `Not logged in ${secret}`, status: 1 },
+    });
+    const look = (env: object = {}) => VERBS.check(m.context({ run, env: { PATH: '/usr/bin', ...env } }));
+    const answer = look();
+    expect(answer).toEqual({
+      git: '2.51.0',
+      node: process.versions.node,
+      clients: { claude: { found: 'yes', version: '2.1.337', signed_in: 'yes' }, codex: { found: 'yes', version: '0.179.0', signed_in: 'no' }, antigravity: { found: 'no' } },
+      account: os.userInfo().username,
+      platform: process.platform,
+      path: '/usr/bin',
+      signs: { ssh_keys: 'yes', github_login: 'yes' },
+    });
+    const withToken = look({ CLAUDE_CODE_OAUTH_TOKEN: `${secret}-env` });
+    expect(withToken).toMatchObject({ clients: { claude: { signed_in: 'unknown' } } });
+    expect(JSON.stringify([answer, withToken])).not.toContain(secret);
+  });
+
+  it('through the real entry: one answer line, and stdin that is not JSON is not repeated', async () => {
+    const m = machine();
+    expect(await m.ask('check')).toMatchObject([{ ok: true, node: process.versions.node, signs: { ssh_keys: 'no', github_login: 'no' } }]);
+    const c = m.call('nothing');
+    await c.ended;
+    expect(m.answers(c.text())).toMatchObject([{ ok: false, code: 'input' }]);
+  }, TEST_MS);
+});

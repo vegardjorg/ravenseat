@@ -27,6 +27,8 @@ import {
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const QARCH = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js') as { archiveFile: (folder: string) => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { WRITE_INTERVAL_MS } = require('../../../../plugin/scripts/orchestrator/lib/rateLimits.js') as { WRITE_INTERVAL_MS: number };
 
 const made: string[] = [];
 afterAll(() => {
@@ -379,6 +381,141 @@ describe('statisticsPart: the last result at once, a fresh one in the background
     const p = await st.statisticsPart(14, 'flow');
     expect(p.updating).toBe(false);
     expect(p.data.windowDays).toBe(14);
+  });
+});
+
+// CODEX-COMPACT-1: a client that leads without a status line has its quota in the tile, from lib/clientQuota.js.
+describe('the quota of a leading client without a status line', () => {
+  const HOUR = 3_600_000;
+  type Quota = { windows: { minutes: number; used: number; resetsAt: number | null }[]; measured: number | null; state: string };
+  const reading = (used: number): Quota => ({
+    state: 'ok',
+    measured: Date.now() - 60_000,
+    windows: [
+      { minutes: 300, used, resetsAt: Date.now() + 2 * HOUR },
+      { minutes: 10_080, used: 40, resetsAt: Date.now() + 90 * HOUR },
+    ],
+  });
+  /** A builder on a project led by `host`, as takeover records it; `quotaOf` counts what it is asked. */
+  function led(host: string, quotaOf: (id: string) => Promise<Quota>, extra: object = {}) {
+    const { file } = build();
+    writeFileSync(join(dirname(file), 'orchestrator.json'), JSON.stringify({ host }));
+    const asked: string[] = [];
+    const st = statisticsData({ ...ctxOf(file), QUOTA_OF: (id: string) => (asked.push(id), quotaOf(id)), ...extra });
+    return { st, asked, file };
+  }
+  const topOf = async (st: any) => (await st.statisticsPart(14, 'summary')).data.sections.top;
+
+  it('Codex leads: both windows are in the first answer, in the worker and on this thread', async () => {
+    for (const STAT_WORKER of [false, undefined]) {
+      const { st, asked } = led('codex', async () => reading(62), { STAT_WORKER });
+      const top = await topOf(st);
+      expect(top.fiveHour).toMatchObject({ state: 'ok', used_pct: 62 });
+      expect(top.quota).toMatchObject({ used_pct: 40 });
+      expect(asked).toEqual(['codex']);
+      // Asked once, and nothing is built again while the reading holds.
+      expect(st.statisticsPart(14, 'summary').updating).toBe(false);
+      expect(asked).toEqual(['codex']);
+      st.resetStatistics();
+    }
+  });
+
+  it("the real reader: Codex's own session file gives the figure", async () => {
+    const { st, file } = led('codex', async () => reading(1), { QUOTA_OF: undefined });
+    const home = join(dirname(file), 'codex-home');
+    const day = join(home, 'sessions', '2026', '12', '27');
+    mkdirSync(day, { recursive: true });
+    const rate_limits = { limit_id: 'codex', primary: { used_percent: 55, window_minutes: 300, resets_at: Math.round((Date.now() + HOUR) / 1000) }, secondary: null };
+    writeFileSync(join(day, 'rollout-a.jsonl'), `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'token_count', rate_limits } })}\n`);
+    const before = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      const top = await topOf(st);
+      expect(top.fiveHour).toMatchObject({ state: 'ok', used_pct: 55 });
+      expect(top.quota).toBeNull(); // no weekly window in that row
+    } finally {
+      if (before === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = before;
+      st.resetStatistics();
+    }
+  });
+
+  it('a slow reader (Antigravity) holds nothing back: the tile gets the quota when it comes', async () => {
+    let give: (q: Quota) => void = () => {};
+    const { st } = led('antigravity', () => new Promise<Quota>((r) => (give = r)), { STAT_WORKER: false });
+    expect((await topOf(st)).quota).toBeNull();
+    give(reading(30));
+    await new Promise((r) => setImmediate(r));
+    expect(st.statisticsPart(14, 'summary').updating).toBe(true);
+    await st.statisticsSettled();
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 30 });
+  });
+
+  it('a reader that fails or has nothing: no quota, so the tile keeps the text it has today', async () => {
+    const none: Quota = { windows: [], measured: null, state: 'unknown' };
+    for (const quotaOf of [() => Promise.reject(new Error('unreadable')), () => { throw new Error('unreadable'); }, async () => none]) {
+      const top = await topOf(led('codex', quotaOf as () => Promise<Quota>, { STAT_WORKER: false }).st);
+      expect(top.quota).toBeNull();
+      expect(top.fiveHour).toEqual({ state: 'empty', line: null });
+    }
+  });
+
+  /** A reader answered by hand, and a clock moved by hand: `give[n]` answers ask number n. */
+  function byHand(host: string) {
+    const give: ((q: Quota) => void)[] = [];
+    const clock = { now: Date.now() };
+    const l = led(host, () => new Promise<Quota>((r) => give.push(r)), { STAT_WORKER: false, QUOTA_NOW: () => clock.now });
+    /** Answers ask number n, and waits for the build that takes it in. */
+    const answer = async (n: number, used: number) => {
+      give[n](reading(used));
+      await new Promise((r) => setImmediate(r));
+      l.st.statisticsPart(14, 'summary');
+      await l.st.statisticsSettled();
+    };
+    return { ...l, clock, answer };
+  }
+
+  it('asked again only when the interval has passed, and the last reading stays while the new one is on its way', async () => {
+    const { st, asked, clock, answer } = byHand('codex');
+    await topOf(st);
+    await answer(0, 62);
+    clock.now += WRITE_INTERVAL_MS - 1;
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 62 });
+    expect(asked).toEqual(['codex']);
+    clock.now += 1;
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 62 });
+    expect(asked).toEqual(['codex', 'codex']);
+    // Still on its way an interval later: not asked a third time.
+    clock.now += WRITE_INTERVAL_MS;
+    expect(st.statisticsPart(14, 'summary')).toMatchObject({ updating: false });
+    expect(asked).toHaveLength(2);
+    await answer(1, 70);
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 70 });
+  });
+
+  it('another client takes over: it is asked at once, the old figure goes, and a late answer of the old one is not used', async () => {
+    const { st, asked, clock, answer, file } = byHand('codex');
+    await topOf(st);
+    await answer(0, 62);
+    clock.now += WRITE_INTERVAL_MS;
+    await topOf(st); // Codex is asked again, and has not answered when Antigravity takes over
+    writeFileSync(join(dirname(file), 'orchestrator.json'), JSON.stringify({ host: 'antigravity' }));
+    st.statisticsPart(14, 'summary');
+    await st.statisticsSettled();
+    expect(asked).toEqual(['codex', 'codex', 'antigravity']);
+    expect((await topOf(st)).quota).toBeNull();
+    await answer(1, 70);
+    expect((await topOf(st)).quota).toBeNull();
+    await answer(2, 30);
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 30 });
+  });
+
+  it('Claude Code leads: its status line is the reading, and no other reader is asked', async () => {
+    const { st, asked, file } = led('claude', async () => reading(62), { STAT_WORKER: false });
+    const at = Date.now();
+    writeFileSync(join(dirname(file), 'rate-limits.json'), JSON.stringify({ time: new Date(at).toISOString(), client: 'claude', five_hour: { used_percentage: 7, resets_at: (at + HOUR) / 1000 } }));
+    expect((await topOf(st)).fiveHour).toMatchObject({ used_pct: 7 });
+    expect(asked).toEqual([]);
   });
 });
 

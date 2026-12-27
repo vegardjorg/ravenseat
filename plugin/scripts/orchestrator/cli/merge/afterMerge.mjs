@@ -389,7 +389,7 @@ export function afterMerge({
   tidyAfterMerge(branch, { resume: resume || (keepReview && !keepTrack), start: o.head_start, keepTrack });
   console.log(`Full log: ${logFile}`);
   printBase();
-  console.log(CONTROLS.verificationLine(verified, { quiet: GUIDANCE.isQuiet(read()) }));
+  console.log(CONTROLS.verificationLine(verified, { quiet: GUIDANCE.isQuiet(read()), cli: CLI }));
   if (split) {
     console.log(PS.splitLine(id, split.rest, { done: splitDone?.ok === true }));
     if (split.moved.length) console.log(`SPLIT ${id}: depends_on moved to ${split.rest} (the report names the rest as needed): ${split.moved.join(', ')}.`);

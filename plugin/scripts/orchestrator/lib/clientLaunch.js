@@ -32,6 +32,9 @@
 // (markPrepared) and prints one `ravenseat start <id> --run <attempt>` per builder (commandLines). That command takes the
 // attempt once (takePrepared), launches it as fill does and stays until the runner has ended (clientRunner.js followRun).
 //
+// MACH-START-1: a descriptor with `machine` (start --machine) goes to the shipped plugin `machines` and nowhere else
+// (machineCfg): not to the host's own agent, not to a launcher of the user's own. Off or missing, the launch fails.
+//
 // Used by cli/run.mjs launchDescriptors (plan, applyLaunchFailed) and by the fill sites only through fillWait (select.js
 // selectNext and its blocked reasons, run.mjs clientWaitLines and refuseOtherClient). select.js clientWait itself stays
 // as it is, so cloud routing (logic/cloud.js, cloudAutoSend.js), pick and resume never treat a launchable task as an
@@ -187,6 +190,25 @@ function fillWait(o, cfg, clientWait, deps) {
   return launchable(o, cfg, deps).ok ? null : why;
 }
 
+/** The config a start on another machine is launched with: the shipped plugin `machines`, whatever else starts tracks here. */
+const machineCfg = (cfg) => ({
+  ...(cfg ?? {}),
+  pluginDecides: { ...(cfg?.pluginDecides ?? {}), launch: 'machines' },
+  tracks: { ...(cfg?.tracks ?? {}), launch: null, launchRoles: ['track'], launchPrepareWorktree: true },
+});
+
+/**
+ * The attempts with the other machine's name on this one before its launcher runs: a launcher that times out may have
+ * started the run there, and the merge then still asks about work built on another machine. Without `machine`: taken off.
+ * @param {object[]} attempts @param {{ attemptId: string, machine?: string|null, now?: string }} o
+ */
+const markMachine = (attempts, { attemptId, machine = null, now }) =>
+  (attempts ?? []).map((x) => {
+    if (x.id !== attemptId) return x;
+    const { launched, ...rest } = x;
+    return machine ? { ...x, launched: { at: now, mode: 'local', role: 'track', machine } } : rest;
+  });
+
 /**
  * Splits a fill's mission descriptors: `launch` gets each one launched now with the config its launch uses, `agent`
  * the rest, for the same-turn Agent lines. A launchable client task is launched with its own config; with tracks.launch
@@ -205,13 +227,17 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
   if (noLaunch) {
     const held = [];
     const agent = [];
-    for (const d of list) (launchable(d, cfg, { ...(clients ? { clients } : {}), hostId, asked: d?.routed === true }).ok ? held : agent).push(d);
+    for (const d of list) (d?.machine || launchable(d, cfg, { ...(clients ? { clients } : {}), hostId, asked: d?.routed === true }).ok ? held : agent).push(d);
     return { launch: [], agent, held };
   }
   const all = require('./trackLauncher.js').isEnabled(cfg, 'track');
   const launch = [];
   const agent = [];
   for (const d of list) {
+    if (d?.machine) {
+      launch.push({ d, cfg: machineCfg(cfg), client: d.client ?? null });
+      continue;
+    }
     const c = launchable(d, cfg, { ...(clients ? { clients } : {}), hostId, asked: d?.routed === true });
     if (c.ok) launch.push({ d, cfg: c.cfg, client: c.client, ...(runsInCommand(c.cfg, clients ?? registry(), hostId) ? { inCommand: true } : {}) });
     // CLIENT-AUDIT-FIX-1: only a task the host runs as its own agent. One launchable refused (autoLaunch off, a writing
@@ -223,14 +249,15 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
 }
 
 /** Must this launch stay in a command of its own: does the host end all a command started, and is the launcher Ravenseat's own? */
-function runsInCommand(cfg, clients, hostId) {
-  let host = null;
+const runsInCommand = (cfg, clients, hostId) => hostEndsRuns(clients, hostId) && ownLauncher(cfg);
+
+/** Does the host end all a command started when that command ends (its adapter's `runsEndWithCommand`)? */
+function hostEndsRuns(clients = registry(), hostId = null) {
   try {
-    host = typeof clients.host === 'function' ? clients.host(hostId || clients.currentHost()) : null;
+    return typeof clients.host === 'function' && clients.host(hostId || clients.currentHost())?.runsEndWithCommand === true;
   } catch {
     return false; // error-ignored: no usable host, so the launch goes as it always did
   }
-  return host?.runsEndWithCommand === true && ownLauncher(cfg);
 }
 
 /** Is the launcher of this config (launchable().cfg) Ravenseat's own, client-runner.mjs? A user's may start its track elsewhere. */
@@ -305,7 +332,11 @@ function releaseHeld(held, edit, { now = new Date().toISOString(), log = console
   const list = Array.isArray(held) ? held : [];
   for (const d of list) {
     const next = d.new === false ? `Start the round with ravenseat resume ${d.task_id} without --no-launch.` : 'It waits for the next fill.';
-    log(`NOT LAUNCHED ${d.task_id}: --no-launch, and its client ${d.client ?? '(unknown)'} does not run as an agent here. ${next}`);
+    log(
+      d.machine
+        ? `NOT LAUNCHED ${d.task_id}: --no-launch, so it was not sent to ${d.machine}. It waits.`
+        : `NOT LAUNCHED ${d.task_id}: --no-launch, and its client ${d.client ?? '(unknown)'} does not run as an agent here. ${next}`,
+    );
     edit((queue) => {
       const t = (queue?.tasks ?? []).find((x) => x.id === d.task_id);
       if (!t) return null;
@@ -333,6 +364,7 @@ function applyLaunchFailed(t, { attemptId = null, now, rollback = true, ran = fa
     t.status = 'waiting';
     delete t.started;
   }
+  if (rollback) delete t.machine; // the next start is a local one, unless it names a machine itself
   return t;
 }
 
@@ -345,7 +377,7 @@ function applyLaunchFailed(t, { attemptId = null, now, rollback = true, ran = fa
 const rollsBack = (cfg, { isNew, wanted }) => require('./pluginDecide.js').pickOf(cfg, 'launch') !== null || (wanted && isNew);
 
 /**
- * Config problems for doctor: clients.hostSetup and clients.<id>.autoLaunch must be booleans, clients.<id>.launch an argv list.
+ * Config problems for doctor: clients.<id>.autoLaunch must be a boolean, clients.<id>.launch an argv list.
  * @param {object} clientsCfg the clients block
  * @returns {string[]}
  */
@@ -354,12 +386,8 @@ function setupProblems(clientsCfg) {
   if (typeof clientsCfg !== 'object' || Array.isArray(clientsCfg)) return ['clients must be an object'];
   const problems = [];
   for (const [id, s] of Object.entries(clientsCfg)) {
-    if (s == null) continue;
-    // A switch for all clients (lib/clientPresence.js hostSetupOn), not the block of one.
-    if (id === 'hostSetup') {
-      if (typeof s !== 'boolean') problems.push('clients.hostSetup must be true or false');
-      continue;
-    }
+    // hostSetup is no client: a setting that is no longer used (queueConfig.js RETIRED_SETTINGS), ignored with any value.
+    if (s == null || id === 'hostSetup') continue;
     if (typeof s !== 'object' || Array.isArray(s)) {
       problems.push(`clients.${id} must be an object`);
       continue;
@@ -411,7 +439,8 @@ function withOutputFile(payload, deps) {
  * @param {{ mode?: string, output_file?: string|null, report_file?: string|null }} payload
  * @param {{ pid?: unknown }} res the launcher's answer (trackLauncher.launchTrack)
  * @param {{ startTimeOf?: (pid: number) => number }} [o]
- * @returns {{ pidStarted: string|null, outputFile: string|null, reportFile: string|null }}
+ * @returns {{ pidStarted: string|null, outputFile: string|null, reportFile: string|null, machine: string|null }} machine: the
+ *   other machine it runs on
  */
 function launchFacts(payload, res, { startTimeOf = (pid) => require('./pidIdentity.js').processStartMs(pid) } = {}) {
   const pid = Number.isInteger(res?.pid) && res.pid > 0 && payload?.mode !== 'cloud' ? res.pid : null;
@@ -426,6 +455,7 @@ function launchFacts(payload, res, { startTimeOf = (pid) => require('./pidIdenti
     pidStarted: Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null,
     outputFile: str(payload?.output_file),
     reportFile: str(payload?.report_file),
+    ...(str(payload?.machine) ? { machine: payload.machine } : {}),
   };
 }
 
@@ -466,6 +496,8 @@ module.exports = {
   ownLauncher,
   fillWait,
   plan,
+  markMachine,
+  hostEndsRuns,
   markPrepared,
   takePrepared,
   keepTaken,

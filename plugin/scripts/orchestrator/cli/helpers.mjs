@@ -81,7 +81,7 @@ export function cmdControls() {
   else
     console.log(
       `Controls: ${missing.join(', ')}, so nothing automatic checks a push.${off || ` ${asks}`} ` +
-        `${C.DISMISS(CLI)} makes it one quiet line for this project; /ravenseat:kickstart adds checks one step at a time.`,
+        `${C.DISMISS(CLI)} makes it one quiet line for this project; ${C.addChecks(CLI)}.`,
     );
 }
 

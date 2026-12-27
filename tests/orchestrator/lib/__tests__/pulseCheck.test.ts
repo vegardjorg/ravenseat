@@ -716,6 +716,51 @@ describe('CDX-STATUS-1: pulse-check names a reviewer run that has ended, and wai
   });
 });
 
+describe('CODEX-QUOTA-PAUSE-1 acceptance 3: the usage limit pause in pulse-check, and the end of a wait --pulse', () => {
+  const UL = require('../../../../plugin/scripts/orchestrator/lib/usageLimit.js') as any;
+  let folder = '';
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-limit-'));
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const save = (ms: number) => {
+    const rec = { until: new Date(Date.now() + ms).toISOString(), at: new Date(Date.now() - 7200_000).toISOString(), type: null, source: 'client' };
+    UL.write(folder, rec);
+    return UL.whenText(rec);
+  };
+  const running = [task('RUN-1', { status: 'running', started: '2026-01-01T00:00:00.000Z' })];
+  const said = async (tasks: object[], o: object = {}) => {
+    const { usageLimitSaid } = (await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs')) as any;
+    return usageLimitSaid({ tasks }, { folder, cfg: {}, stopNow: () => UL.guard(UL.read(folder)), ...o }) as { look: string[]; lines: string[] };
+  };
+
+  it('shows the pause with its end and the running tracks, as a line to read', async () => {
+    const when = save(3600_000);
+    expect(await said(running)).toEqual({ look: [], lines: [expect.stringContaining(`is reached until ${when}`), 'Running when it hit: RUN-1.'] });
+    expect(UL.read(folder)).not.toBeNull();
+  });
+
+  it('after the reset the running tracks are an item with their next step, once; with none it is only a line', async () => {
+    save(-1000);
+    expect(await said(running, { skip: true })).toEqual({ look: [], lines: [] }); // a run --once tick leaves it
+    expect(await said(running)).toEqual({ look: [expect.stringMatching(/^The usage limit has reset\. .*RUN-1\. .*resume <id> --reason context/)], lines: [] });
+    expect(await said(running)).toEqual({ look: [], lines: [] });
+    save(-1000);
+    expect(await said([])).toEqual({ look: [], lines: ['The usage limit has reset.'] });
+  });
+
+  it('a wait ends once when a pause it saw is over, and never for one that was over before it started', async () => {
+    const { pauseEnd } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    let on = false;
+    const over = pauseEnd(() => (on ? { code: 12 } : null));
+    expect(over()).toBe(false);
+    on = true;
+    expect([over(), over()]).toEqual([false, false]);
+    on = false;
+    expect([over(), over()]).toEqual([true, false]);
+  });
+});
+
 // AUD-B5-1: the sweep's drop set comes from the actions that succeeded, and it filters the GONE lines too.
 const { goneLines, sweepDrop } = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
 const SWP = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;

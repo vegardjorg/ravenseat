@@ -3,6 +3,7 @@
   "files": {
     "plugin/scripts/orchestrator/lib/store/memoryBackend.js": { "count": 1, "why": "the in-memory fs defines renameSync itself; it renames nothing on disk" },
     "plugin/scripts/orchestrator/lib/stateFile.js": { "count": 1, "why": "renameWithRetry itself" },
+    "plugin/docs/queue/hooks-examples/machines/worker.mjs": { "count": 2, "why": "runs alone on a macOS or Linux machine without the plugin, so it cannot load stateFile.js: writeWhole retries by itself, and in start the rename is the atomic claim of the run (a second start must fail at once)" },
     "scripts/test-changed.mjs": { "count": 1, "why": "the test-pick scan cache (TC-CACHE-1): a failed rename only skips this run's cache write, the pick never depends on it; scripts/ does not import the plugin" },
     "plugin/scripts/orchestrator/lib/gateQueue.js": { "count": 2, "why": "taking over a stale gate slot: the rename aside is the atomic claim (a second taker must fail at once); a failed claim is looked at again next round by design" }
   }

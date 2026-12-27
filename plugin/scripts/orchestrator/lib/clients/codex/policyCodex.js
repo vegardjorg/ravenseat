@@ -10,7 +10,9 @@
 //   Bash, and any argument that holds a command line (command, cmd, script, chars)   a shell line, from every folder it names
 //   spawn_agent               a subagent call: an agent that was started starts none
 //   any other tool            its texts are tried as paths to read, and to write unless it is a known read tool (READS)
-// PreToolUse and PermissionRequest get the same answer; the other events pass without a look at the queue.
+// PreToolUse and PermissionRequest get the same answer. SessionStart with source `compact` gives the leading session the line
+// about `ravenseat takeover` (../antigravity/takeoverReminder.js TEXT); a payload or a lookup that fails gives nothing
+// (CODEX-COMPACT-1). Every other event passes without a look at the queue.
 // Who is it? A payload with an agent_id is an agent the session started, so never the orchestrator. A Codex run the queue
 // started is known by its worktree, or by the mark in its environment (isMarked): the helper mark of cli/advReview.mjs, or
 // the task id a launched track gets. It is a helper, also in a folder outside the project.
@@ -67,6 +69,8 @@ const CALLS = require('../../approval/calls.js');
 
 const PASS = Object.freeze({ kind: 'pass' });
 const TOOL_CALLS = new Set(['PreToolUse', 'PermissionRequest']);
+/** Is this the start of a session after a compaction? */
+const isCompacted = (event, source) => event === 'SessionStart' && source === 'compact';
 const deny = (reason) => ({ kind: 'deny', reason });
 const FAILED = 'Ravenseat: the checks of this call failed, so it was not run. Run it again; if it keeps failing, the owner looks at the queue in their own terminal (ravenseat doctor).';
 const LATE = deny('Ravenseat: the checks of this call ran out of time, so it was not run. Run it again, in smaller parts if the line is long.');
@@ -424,7 +428,7 @@ function createHost(opts = {}) {
   return {
     async resolveContext(raw) {
       const own = { client: 'codex', session: raw?.session_id, agent: raw?.agent_id ?? null };
-      if (!TOOL_CALLS.has(raw?.hook_event_name)) return { ...own, role: 'track', shared: null };
+      if (!TOOL_CALLS.has(raw?.hook_event_name) && !isCompacted(raw?.hook_event_name, raw?.source)) return { ...own, role: 'track', shared: null };
       try {
         return await policy.resolveContext(raw);
       } catch {
@@ -432,6 +436,10 @@ function createHost(opts = {}) {
       }
     },
     async decide(input, context) {
+      if (isCompacted(input.event, input.source)) {
+        const leads = context.role === 'orchestrator' && context.shared?.inQueue && !context.shared.refusal;
+        return leads ? { kind: 'context', text: require('../antigravity/takeoverReminder.js').TEXT.compaction } : PASS;
+      }
       if (!TOOL_CALLS.has(input.event)) return PASS;
       note = '';
       const answer = await judge(input, context);

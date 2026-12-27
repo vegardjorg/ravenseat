@@ -2,6 +2,7 @@
 // codexHostProject.ts: a queue of its own with a fake codex program first on PATH (CDX-WAKE-1), for the `ravenseat open-codex` and
 // wake message cases in ../clientRunner.e2e.test.ts. The fake's server, its terminal and `codex queue` each write what they
 // were given to a log. No real codex runs, and nothing outside the project's own folder is read or written.
+// codexOnlyProject is a project with no queue yet and a fake `codex exec` that builds and reviews (CODEX-PATH-TEST-1).
 // =============================================================
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -59,6 +60,19 @@ if (args[0] === 'app-server' && !process.env.FAKE_INNER) {
 }
 `;
 
+/** Makes `bin` a folder with this program as codex, the way an npm install leaves it. */
+function putCodex(bin: string, program: string) {
+  if (process.platform === 'win32') {
+    const js = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    fs.mkdirSync(path.dirname(js), { recursive: true });
+    fs.writeFileSync(js, program);
+    fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
+  } else {
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'codex'), program, { mode: 0o755 });
+  }
+}
+
 type Seed = NonNullable<Parameters<typeof seedQueue>[1]>;
 /** `folder` is the caller's own temp folder. `run` is one ravenseat call, `rows` what the fake codex was given so far. */
 export function codexHostProject(folder: string, tasks: object[] = [], after?: Seed['after']) {
@@ -67,15 +81,7 @@ export function codexHostProject(folder: string, tasks: object[] = [], after?: S
   fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] } }));
   seedQueue(folder, { projects: {}, tasks, after } as Seed);
   const bin = path.join(folder, 'bin');
-  if (process.platform === 'win32') {
-    const js = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-    fs.mkdirSync(path.dirname(js), { recursive: true });
-    fs.writeFileSync(js, FAKE);
-    fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
-  } else {
-    fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, 'codex'), FAKE, { mode: 0o755 });
-  }
+  putCodex(bin, FAKE);
   // A home folder of its own, with the file of a session whose last turn has ended.
   const home = path.join(folder, 'home');
   writeSession(home, [{ type: 'event_msg', payload: { type: 'task_started' } }, { type: 'event_msg', payload: { type: 'task_complete' } }]);
@@ -113,6 +119,95 @@ export function codexHostProject(folder: string, tasks: object[] = [], after?: S
   /** What the wait that was left running below the server has printed so far. */
   const leftOut = () => fs.readFileSync(`${log}.left`, 'utf8');
   return { run, rows, leftOut };
+}
+
+/**
+ * The fake codex as `codex exec` (CODEX-PATH-TEST-1). Builder: a commit in the file its task owns, `first` in round one and
+ * `fixed` after it. Reviewer: one finding until the branch has `fixed`, as the JSON the review schema asks for. While the file
+ * `limit` is there (the reset, in Unix seconds) a builder ends without quota, with the usage row Codex leaves in its session file.
+ */
+const execFake = (folder: string) => `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const at = (name) => path.join(${JSON.stringify(folder)}, name);
+const say = (o) => console.log(JSON.stringify(o));
+const git = (...a) => execFileSync('git', a, { encoding: 'utf8', windowsHide: true });
+const log = (o) => fs.appendFileSync(at('codex.jsonl'), JSON.stringify(o) + '\\n');
+process.on('uncaughtException', (e) => { log({ as: 'crash', error: e.message }); process.exit(1); });
+if (args[0] === '--version') console.log('codex-cli 0.0.0');
+else if (args[0] === 'exec') {
+  const input = fs.readFileSync(0, 'utf8');
+  const end = (text) => {
+    say({ type: 'item.completed', item: { type: 'agent_message', text } });
+    say({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } });
+  };
+  say({ type: 'thread.started', thread_id: 'fake-' + process.pid });
+  say({ type: 'turn.started' });
+  const role = /^Your role is (\\S+)\\./.exec(input)?.[1];
+  if (role) {
+    const id = /\\b(?:queue\\/|rev-)(T\\d)\\b/.exec(input)[1];
+    const fixed = git('show', 'queue/' + id + ':' + id + '.txt').includes('fixed');
+    log({ as: role, id, fixed });
+    end(JSON.stringify({
+      reviewed: true, criteria: [], previous: [], unverified: [], door: null, blast: null, notes: [],
+      findings: fixed ? [] : [{ severity: 'M', mark: 'fix-round', class: 'other', file: id + '.txt', line: 1, text: 'The file says first only; add the line fixed.' }],
+    }));
+  } else if (fs.existsSync(at('limit'))) {
+    const resets_at = Number(fs.readFileSync(at('limit'), 'utf8'));
+    log({ as: 'limit', id: process.env.RAVENSEAT_TASK_ID });
+    const day = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '27');
+    fs.mkdirSync(day, { recursive: true });
+    const rate_limits = { limit_id: 'codex', primary: { used_percent: 100, window_minutes: 300, resets_at }, secondary: null };
+    fs.writeFileSync(path.join(day, 'rollout-limit.jsonl'), JSON.stringify({ timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits } }) + '\\n');
+    const message = "You've hit your usage limit.";
+    say({ type: 'error', message });
+    say({ type: 'turn.failed', error: { message } });
+    process.exitCode = 1;
+  } else {
+    const id = process.env.RAVENSEAT_TASK_ID, file = id + '.txt';
+    fs.appendFileSync(file, fs.existsSync(file) ? 'fixed\\n' : 'first\\n');
+    git('add', '--', file);
+    git('commit', '-q', '-m', 'work on ' + id, '--', file);
+    log({ as: 'builder', id });
+    end('RESULT status=DONE branch=' + process.env.RAVENSEAT_BRANCH + ' commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-');
+  }
+}
+`;
+
+/**
+ * A git repo with no queue yet, for a user who has only Codex: the fake above is on PATH, and no folder with claude, agy or a
+ * real codex is. The home folder is its own and no QUEUE_ or RAVENSEAT_ variable is set, so setup, init and takeover are the real first steps.
+ */
+export function codexOnlyProject(folder: string) {
+  const [repo, home, bin] = ['repo', 'home', 'bin'].map((n) => path.join(folder, n));
+  copyRepo(repo, { gitConfig: { 'user.name': 'Path Owner', 'user.email': 'owner@codex-path.dev', 'core.autocrlf': 'false' } });
+  fs.mkdirSync(home);
+  putCodex(bin, execFake(folder));
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  const clients = ['claude', 'agy', 'codex'].flatMap((n) => [n, `${n}.exe`, `${n}.cmd`]);
+  const others = String(process.env[pathKey]).split(path.delimiter).filter((d) => d && !clients.some((f) => fs.existsSync(path.join(d, f))));
+  const env = cleanGitEnv({ [pathKey]: [bin, ...others].join(path.delimiter), HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home, CODEX_HOME: path.join(home, '.codex'), GIT_CONFIG_GLOBAL: '/dev/null' });
+  for (const name of Object.keys(env)) if (/^(?:CLAUDE|CODEX_(?!HOME$)|ANTIGRAVITY)/i.test(name)) delete env[name];
+  let printed = '';
+  /** One command, as the user or the Codex session runs it. Everything it prints is kept in said(). */
+  const start = (...args: string[]) => {
+    const child = spawn(process.execPath, [RAVENSEAT, ...args], { env, cwd: repo, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (out += String(d)));
+    const ended = new Promise<{ code: number | null; out: string }>((resolve) =>
+      child.on('close', (code) => {
+        printed += `$ ravenseat ${args.join(' ')}\n${out}\n`;
+        resolve({ code, out });
+      }),
+    );
+    return { ended, out: () => out, kill: () => child.kill('SIGKILL') };
+  };
+  const run = (...args: string[]) => start(...args).ended;
+  const log = path.join(folder, 'codex.jsonl');
+  const runs = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  const data = path.join(repo, 'scripts', '.queue');
+  return { repo, env, data, start, run, runs, said: () => printed, limit: path.join(folder, 'limit') };
 }
 
 /** Does the fake server at this address still answer? */

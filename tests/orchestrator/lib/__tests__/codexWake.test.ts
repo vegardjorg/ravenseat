@@ -13,6 +13,7 @@ import path from 'node:path';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
 const W = require(`${LIB}/clients/codex/wake.js`) as any;
+const UL = require(`${LIB}/usageLimit.js`) as any;
 const { handRunEnds } = require(`${LIB}/pulseRuns.js`) as any;
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-wake-'));
@@ -45,7 +46,7 @@ describe('the wake message', () => {
     const p = programs(play);
     const killed: number[] = [];
     const lines: string[] = [];
-    const wake = W.wakeFor(env, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, kill: (pid: number) => killed.push(pid), pollMs: 1, retryMs: 1, idleMs: 50, limitMs: 1000, ...o });
+    const wake = W.wakeFor(env, { pausedUntil: () => null, find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, kill: (pid: number) => killed.push(pid), pollMs: 1, retryMs: 1, idleMs: 50, limitMs: 1000, ...o });
     await wake.send((l: string) => lines.push(l));
     return { wake, calls: p.calls, killed, last: lines.at(-1), lines };
   };
@@ -64,6 +65,21 @@ describe('the wake message', () => {
     const p = await send({ idle: () => answers.shift() });
     expect(answers).toEqual([]);
     expect(p.calls).toHaveLength(1);
+  });
+
+  it('CODEX-QUOTA-PAUSE-1 acceptance 4: is not sent before the usage limit resets, and the time for the turn counts from then', async () => {
+    const until = '2026-12-27T21:53:59.000Z';
+    let pauses = 40; // looks at 1 ms each: longer than idleMs below
+    const sentAt: number[] = [];
+    const idleAt: number[] = [];
+    const r = await send({
+      pausedUntil: () => (pauses > 0 ? (pauses--, until) : null),
+      idleMs: 5,
+      idle: () => { idleAt.push(pauses); return true; },
+    }, SESSION, (c) => { sentAt.push(pauses); ends(0)(c); });
+    expect([idleAt, sentAt]).toEqual([[0], [0]]); // no look at the turn and no send while the pause was on
+    expect(r.calls).toHaveLength(1);
+    expect(r.lines).toEqual([`Wakeup: end the turn now. The wake message comes after the usage limit resets (${UL.whenText({ until })}).`, 'Wakeup: the message was sent.']);
   });
 
   it('acceptance 3: a turn that never ends, no session file, no program: none is sent, and one line says so', async () => {
@@ -86,7 +102,7 @@ describe('the wake message', () => {
     const p = programs((c) => ends(codes.shift()!)(c));
     let looks = 0;
     const idle = () => (looks += 1) > 0;
-    const wake = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle, spawn: p.spawn, retryMs: 1 });
+    const wake = W.wakeFor(SESSION, { pausedUntil: () => null, find: () => PROGRAM, ownFile: () => 'the session file', idle, spawn: p.spawn, retryMs: 1 });
     const lines: string[] = [];
     const code = await new Promise((exit) => leaver({ wake, hold: () => {}, say: (l: string) => lines.push(l), exit })(0));
     expect(p.calls).toHaveLength(2);
@@ -116,7 +132,7 @@ describe('the wake message', () => {
     const { leaver, sessionOver } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
     const p = programs(ends(1));
     const refused = async () => p.calls.length > 0;
-    const wake = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, refused, watchMs: 1, retryMs: 3000 });
+    const wake = W.wakeFor(SESSION, { pausedUntil: () => null, find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, refused, watchMs: 1, retryMs: 3000 });
     const lines: string[] = [];
     const o = { hold: () => {}, free: () => {}, say: (l: string) => lines.push(l), step: async () => {} };
     const code = await new Promise((exit) => {
@@ -239,7 +255,7 @@ describe('the wake message', () => {
     expect(advice[0]).toContain('keep the turn open');
     expect(advice[0]).toContain('No wake message here: this session was not started with ravenseat open-codex.');
     const p = programs(ends(1));
-    const failing = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, retryMs: 1 });
+    const failing = W.wakeFor(SESSION, { pausedUntil: () => null, find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, retryMs: 1 });
     for (const [wake, said, holds] of [[none, [], 0], [failing, ['Wakeup: end the turn now.', 'Wakeup: no wake message (codex queue ended with exit code 1).'], 1]] as const) {
       const lines: string[] = [];
       const hold = vi.fn();
@@ -254,7 +270,7 @@ describe('the wake message', () => {
     const { leaver } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
     let idle = false;
     const p = programs(ends(0));
-    const wake = W.wakeFor(SESSION, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => idle, spawn: p.spawn, pollMs: 1 });
+    const wake = W.wakeFor(SESSION, { pausedUntil: () => null, find: () => PROGRAM, ownFile: () => 'the session file', idle: () => idle, spawn: p.spawn, pollMs: 1 });
     const codes: number[] = [];
     await new Promise<void>((resolve) => {
       const exit = (code: number) => {

@@ -202,6 +202,23 @@ describe('deltaScope when a fix round started before the reviewers reported', ()
     }
   });
 
+  it('a file does not answer for a reviewer whose own transcript does not count, as in the merge gate', () => {
+    const inFile = { ...said('reviewer', 'bbb111', 2), file: 'review-reviewer-codex.md' };
+    const noCounts = { ...said('reviewer', 'bbb111', 2, 'FINDINGS H=0'), incomplete: true, problem: 'no M, L count' };
+    const tests = said('reviewer-tests', 'bbb111', 2);
+    const x = { ...task };
+    expect(RI.reviewGate({ ...RI.gateOf(x), reports: [noCounts, inFile, tests] }).missing).toEqual(['reviewer']);
+    expect(RI.noteAnswered(x, [noCounts, inFile, tests])).toBe(false);
+    // The folder with the file is gone at the next receive: the whole package, not the small one.
+    expect(scope([noCounts, tests], { o: x }).delta).toBeNull();
+    // A transcript that counts, or one of the review before, takes nothing from the file.
+    for (const other of [said('reviewer', 'bbb111', 2), said('reviewer', 'aaa111', 1)]) {
+      const y = { ...task };
+      expect(RI.noteAnswered(y, [other, inFile, tests])).toBe(true);
+      expect(y.review_rounds[1]).toEqual({ sha: 'bbb111', round: 2, answered: ['reviewer'] });
+    }
+  });
+
   it('leaves the base out when it was merged in after that earlier review, and waits for the light reviewer when it is alone', () => {
     const asked: object[] = [];
     const baseSync = (x: object) => (asked.push(x), { own: 2, merges: [] });

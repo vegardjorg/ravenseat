@@ -45,7 +45,9 @@
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not), `work` (its own turn),
 // `finished` and `success`, and may give `failure` (a word of FAILURES), `error` (its own words for what went wrong) and
 // `text` (the final message: the report, with its RESULT line first, when the client wrote none). `proves` lists the proofs its stream can give; without
-// it `guarded` is demanded (SELF-CORE-1). `startNote` (optional) is said in the line that the builder was launched.
+// it `guarded` is demanded (SELF-CORE-1). `place(p, ask)` (optional) puts the client's own files in the worktree before a start and
+// gives what the line that the builder was launched says about them; `placed` (path -> exact text) names the files settingsWhy
+// lets through there though the main checkout has none (AGY-HOST-SETUP-1).
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
@@ -248,10 +250,11 @@ function ownedFiles(p) {
  * those only when it works in a folder there); and, when git cannot read the base branch, a nested settings folder that
  * is gone from the worktree.
  * @param {object} p the start file
- * @param {{ settings?: string[], nestedSettings?: string[] }} builder the adapter's: paths from the top folder, and names
- *   (lower case) the client also loads settings from in any folder below it
+ * @param {{ settings?: string[], nestedSettings?: string[], placed?: Record<string, string> }} builder the adapter's: paths from
+ *   the top folder, names (lower case) the client also loads settings from in any folder below it, and the files Ravenseat
+ *   itself places there (path -> its exact text)
  */
-function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
+function settingsWhy(p, { settings = [], nestedSettings = [], placed = {} }, deps = {}) {
   const d = { git, ownedFiles, lstat: fs.lstatSync, readdir: fs.readdirSync, readFile: fs.readFileSync, platform: process.platform, ...deps };
   const base = (deps.baseFiles ?? baseFiles)(p, d.git);
   if (typeof base === 'string') return base;
@@ -285,6 +288,7 @@ function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
       if (!d.lstat(path.join(p.root, file), { throwIfNoEntry: false }) || (base && !base.has(file))) return true;
     } else {
       if (base && isBlob(mine, base.get(file))) return true;
+      if (Object.hasOwn(placed, file) && mine.bytes.equals(Buffer.from(placed[file]))) return true;
       const theirs = fileAt(p.root, file, d);
       if (theirs && mine.exec === theirs.exec && mine.text.equals(theirs.text)) return true;
     }
@@ -593,10 +597,12 @@ function appendEvent(file, type, more = {}) {
  * Runs the builder of one start file to its end and writes the finish file. Never throws for what the client does.
  * @param {object} p the start file, checked (checkStart)
  * @param {{ adapter: object, program: { command: string, pre: string[] }|null, transport?: Function, limitMs?: number,
- *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, uncommitted?: Function, onStop?: (stop: () => void) => void }} o
+ *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, uncommitted?: Function, onStop?: (stop: () => void) => void,
+ *   onQuota?: (run: { client: string, text: string|null, machine?: string|null }) => Promise<string|null> }} o onQuota: saves the
+ *   queue's pause when the client had no quota left, and gives its end (lib/usageLimit.js pauseAfterRun; runStarted hands it in)
  * @returns {Promise<object>} the result record
  */
-async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, ...deps }) {
+async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, onQuota = async () => null, ...deps }) {
   const d = { tipOf, newCommits, commitWork, uncommitted, ...deps };
   const proves = adapter.builder.proves ?? ['guarded'];
   const files = runFiles(p.report_file, p.attempt_id);
@@ -712,6 +718,8 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     outcome = 'runner-error'; // error-ignored: said as the outcome, and never done
     seen.error = str(e?.message) ?? seen.error; // such as a report that could not be written
   }
+  // Before the finish file: whoever reads that the run is over finds the pause on.
+  const limitUntil = outcome === 'quota' ? await onQuota({ client: adapter.id, text: seen.error ?? line?.errorText?.() ?? null, machine: p.machine ?? null }) : null;
   const record = {
     schema: RUN_SCHEMA,
     task_id: p.task_id,
@@ -722,6 +730,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     outcome,
     detail: OUTCOMES[outcome],
     error_tail: outcome === 'done' ? null : errorTail([seen.error, line?.errorText?.()]),
+    ...(limitUntil ? { limit_until: limitUntil } : {}),
     exit_code: code,
     signal,
     started_at: startedAt,
@@ -770,7 +779,10 @@ async function launchRun(launchFile) {
   if (place) throw new Error(place);
   const { adapter, program } = programFor(p);
   if (!program) throw new Error(`${adapter.id} is not installed (no ${adapter.builder.program} to start on PATH)`);
-  const why = takeBranch(p) ?? checkStart(p);
+  const detached = takeBranch(p);
+  if (detached) throw new Error(detached);
+  const note = placeFiles(p, adapter); // before checkStart, which judges what it placed too
+  const why = checkStart(p);
   if (why) throw new Error(why);
   const files = runFiles(p.report_file, p.attempt_id);
   fs.mkdirSync(path.dirname(files.start), { recursive: true });
@@ -795,11 +807,23 @@ async function launchRun(launchFile) {
     throw new Error('the runner did not start');
   }
   child.unref();
-  return { pid: child.pid, heartbeat_file: files.beat, note: startNote(adapter) };
+  return { pid: child.pid, heartbeat_file: files.beat, note };
 }
 
-/** What the line that says a builder was launched adds: the client, and what its adapter wants said there (`builder.startNote`). */
-const startNote = (adapter) => [`builder ${adapter.id}`, adapter.builder.startNote].filter(Boolean).join('; ');
+/**
+ * Lets the client's adapter put its own files in the worktree before a start (`builder.place`), and gives what the line that says
+ * a builder was launched adds: the client, and what the adapter wants said there. It never stops a start.
+ */
+function placeFiles(p, adapter, deps = {}) {
+  const ask = (args) => (deps.git ?? git)(p.worktree, [...NO_HOOKS, ...args]);
+  let said = null;
+  try {
+    said = adapter.builder.place?.(p, ask);
+  } catch {
+    /* error-ignored: the adapter says itself what it could not place; checkStart judges what is in the worktree */
+  }
+  return [`builder ${adapter.id}`, str(said)].filter(Boolean).join('; ');
+}
 
 /** The detached half: runs the start file `launchRun` left and writes its finish file. */
 async function runStarted(startFile, o = {}) {
@@ -808,7 +832,7 @@ async function runStarted(startFile, o = {}) {
   if (!files || !sameDir(files.start, startFile)) throw new Error('not a run-start file of this runner');
   const why = checkStart(p);
   if (why) throw new Error(why);
-  return runBuilder(p, { ...programFor(p), ...o });
+  return runBuilder(p, { ...programFor(p), onQuota: require('./usageLimit.js').pauseAfterRun, ...o });
 }
 
 /** Has the command that stays with this run (`command_pid`) ended before it? Never for a run without one. */
@@ -863,6 +887,7 @@ function readFinish(file, taskId, attemptId) {
   return {
     done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at),
     ahead: num(r.ahead), uncommitted: r.uncommitted === true, wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
+    ...(r.outcome === 'quota' && str(r.limit_until) ? { limitUntil: r.limit_until } : {}), // judged as a time only (usageLimit.js waitsUntil)
   };
 }
 
@@ -931,8 +956,11 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
 }
 
 /** How an ended run ended, in our own words, with the file its error text is in. */
-function endText(r) {
+function endText(r, now = Date.now()) {
+  const UL = require('./usageLimit.js');
+  const limit = UL.waitsUntil(r.limitUntil, now);
   const more = [
+    limit === null ? null : `the usage limit resets ${UL.whenText({ until: limit })}, and no new round starts before that`,
     r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null,
     r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null,
     r.uncommitted ? 'uncommitted work in its worktree' : null,
@@ -980,10 +1008,12 @@ function endedWithoutDelivery(task, { limits, ...o } = {}) {
 }
 
 /**
- * The wake lines for the runs that have ended, each with its next command and the key that says it once.
+ * The wake lines for the runs that have ended, each with its next command and the key that says it once. A run that ended
+ * at the usage limit is said twice: when it ended, with the time to wait for, and after the reset (its key changes then).
  * @returns {{ id: string, key: string, line: string }[]}
  */
-function builderItems(runs, { cli, scratch = null }) {
+function builderItems(runs, { cli, scratch = null, now = Date.now() }) {
+  const UL = require('./usageLimit.js');
   return runs
     .filter((r) => r.state !== 'live')
     .map((r) => {
@@ -994,17 +1024,16 @@ function builderItems(runs, { cli, scratch = null }) {
       // resume refuses the running attempt, so there it is closed first.
       const at = scratch ? ` --scratchpad ${scratch}` : '';
       const resume = `${cli} resume ${r.id} --reason context${at}`;
-      const next = awaitsSync(r)
-        ? require('./logic/attempt.js').syncStep(r.id, cli)
-        : r.done || r.outcome === 'partial' || forReceive(r)
-          ? `${cli} receive ${r.id}${at}`
-          : r.goneOff
-            ? `commit what is left in its worktree, then ${cli} attempt close ${r.id} --outcome interrupted, then ${resume}`
-            : `${resume} (it ends the attempt, saves uncommitted work as one WIP commit and goes on)`;
+      const again = r.goneOff
+        ? `commit what is left in its worktree, then ${cli} attempt close ${r.id} --outcome interrupted, then ${resume}`
+        : `${resume} (it ends the attempt, saves uncommitted work as one WIP commit and goes on)`;
+      const receives = r.done || r.outcome === 'partial' || forReceive(r); // starts nothing, so it waits for no reset
+      const next = awaitsSync(r) ? require('./logic/attempt.js').syncStep(r.id, cli) : receives ? `${cli} receive ${r.id}${at}` : UL.afterReset(again, r.limitUntil, now);
+      const reset = r.limitUntil && !receives && UL.waitsUntil(r.limitUntil, now) === null;
       return {
         id: r.id,
-        key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}`,
-        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${endText(r)}. Next: ${next}`,
+        key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}${reset ? ' reset' : ''}`,
+        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${endText(r, now)}. Next: ${next}`,
       };
     });
 }
@@ -1027,7 +1056,7 @@ module.exports = {
   verdict,
   runBuilder,
   launchRun,
-  startNote,
+  placeFiles,
   runStarted,
   commandGone,
   followRun,

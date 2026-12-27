@@ -147,6 +147,8 @@ function buildLaunchPayload(
     work_folder: scratchpad && trackId ? path.join(scratchpad, trackId) : null,
     // Accounts at their usage limit (UL-2): [{ account, until }]; the launcher starts this work on another one or later.
     paused_accounts: (pausedAccounts ?? []).map((x) => ({ account: x.account, until: x.until })),
+    // MACH-START-1: the other machine the plugin `machines` runs it on (start --machine). Every other launch has no such field.
+    ...(descriptor.machine ? { machine: descriptor.machine } : {}),
   };
 }
 
@@ -222,6 +224,13 @@ function parseLaunchStdout(stdout) {
   return { pid: null, sessionId: null, sessionUrl: null, externalId: null, heartbeatFile: null, note: null, account: null };
 }
 
+/** Why a start on another machine cannot go: the plugin's own reason, without the words that another way is used, and the command that turns it on. */
+function machinesOff(c) {
+  const why = String(c.line ?? '').replace(/^.*? is used\. The plugin /, 'the plugin ') || 'the plugin machines cannot be used.';
+  const enable = 'ravenseat plugins enable machines';
+  return `${why}${why.includes(enable) ? '' : ` Next: ${enable}`}`;
+}
+
 /**
  * Invokes tracks.launch with RAVENSEAT_LAUNCH_FILE, allowlisted env, argv-only spawn and bounded timeout.
  * `ran`: the program's process started, so its agent may run whatever it answered (markStarted). `unclear`: it ended without
@@ -231,7 +240,7 @@ function launchTrack(payload, cfg, { root = process.cwd(), launchDir = null, env
   const c = launchConfig(cfg);
   const notRun = (error, launchFile = null) => ({ ok: false, code: 1, error, timedOut: false, ran: false, unclear: false, launchFile });
   if (c.error) return notRun(c.error);
-  if (!c.argv) return notRun('tracks.launch is not configured');
+  if (!c.argv) return notRun(payload.machine ? machinesOff(c) : 'tracks.launch is not configured');
   let launchFile;
   try {
     launchFile = writeLaunchFile(payload, launchDir);
@@ -287,10 +296,15 @@ function markStarted(task, { now, mode }) {
 /**
  * The one rule for every automatic merge (run --once --auto-merge, the pulse's batch and its merge of one): why this task
  * waits for a merge by hand, or null. Held when any launcher (tracks.launch, a plugin, clients.<id>.launch) started one of
- * its rounds, whatever the config starts now, unless tracks.autoMerge is exactly true. A merge by hand never asks.
+ * its rounds, whatever the config starts now, unless tracks.autoMerge is exactly true. A merge by hand never asks about that.
+ * MACH-MERGE-1: a task built on another machine waits for the owner's yes first, also with tracks.autoMerge on
+ * (lib/machineHold.js mergeStop, which a merge by hand asks too). Without `queue` no yes can be read, so it is held.
  * @param {object|null} config @param {{ attempts?: { launched?: object }[], launcher_started?: object }|null} task
+ * @param {object|null} [queue] the queue with the owner's answers
  */
-function launcherHold(config, task) {
+function launcherHold(config, task, queue = null) {
+  const machine = require('./machineHold.js').mergeStop(task, queue);
+  if (machine) return machine;
   if (config?.tracks?.autoMerge === true) return null;
   if (!task?.launcher_started && !(task?.attempts ?? []).some((x) => x?.launched)) return null;
   return 'a launcher started it, so it ran without the agent guards, and tracks.autoMerge is off: merge it by hand after a look';

@@ -4,6 +4,9 @@ node scripts/orchestrator/queue.mjs start <id> [--agent <name>] [--force]   (mar
                                                                the load guard; with --scratchpad it also writes
                                                                prompt-<id>.md and the SAME turn agent line, as
                                                                fill --ids does)
+node scripts/orchestrator/queue.mjs start <id> --machine <name>   (sends this one task to another machine through the plugin
+                                                               machines; the load guard and the number of tracks do not
+                                                               stop it, every other check does; a later round runs here)
 node scripts/orchestrator/queue.mjs start <id> --run <attempt|reviewer|triage> [--scratchpad <dir>]
                                                               (runs one prepared builder, reviewer or triage helper to its
                                                                end; fill, resume, receive and triage print this command

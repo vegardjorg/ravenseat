@@ -1,0 +1,136 @@
+# Tasks on another machine of yours
+
+The plugin `machines` runs a task on another Mac or Linux machine you own, over SSH, and brings the work home as commits on the task's
+branch. Your queue, your board and the merge stay on this computer. Nothing is installed there except one small script in a folder of
+its own.
+
+**Not tried on a real machine yet.** It is tried against a Linux container with a real SSH server and a stand-in client. See [What is not tried](#what-is-not-tried).
+
+## Before you start
+
+Two facts, which `add` also prints every time:
+
+- **Your code and its git history will be on that machine.** They are copied there for each task.
+- **An agent there can read and change everything its account can.** It runs with full access, since nobody can answer a question there,
+  and without the guards you have here.
+
+So a separate user account on that machine is recommended: one without your SSH keys, your GitHub sign-in and your files. When the
+account looks like your normal one, `add` says so. It does not stop you.
+
+For this mode the Claude Code docs ask for a container, a virtual machine or the sandbox. A separate account is less than that: it
+keeps your own files apart, and does not limit the network or the rest of the machine. Claude Code with full access must not run as root.
+
+You need:
+
+- this computer: `ssh`, `ssh-keygen` and `git`
+- the other machine: macOS or Linux with an SSH server, `git`, `node` 20 or newer, and at least one of Claude Code, Codex and
+  Antigravity, signed in as that user
+
+## Set up
+
+```bash
+ravenseat plugins enable machines
+ravenseat machines add mac-mini ola@192.168.1.20
+```
+
+The first `add` stores nothing and sends nothing. It shows the machine's fingerprint, a command that shows the same fingerprint on the
+machine itself, and the full command that approves it. **Compare the two.** Only you can know that they are the same, and it is what
+keeps your code from going to another machine. When they are the same, run the last line it printed: the same command, with
+`--fingerprint` and the value after it. An assistant on this computer can run that command too, and Ravenseat cannot tell who compared
+the fingerprint.
+
+That is the only thing you are asked to approve. Then `add`:
+
+1. makes an SSH key for this machine only, and adds its line there. If your own SSH sign-in works without a password, it does this itself.
+   Otherwise it prints one line for you to paste on that machine
+2. copies `worker.mjs` to `~/.ravenseat-worker/` there
+3. checks git, node and each client, with one line for each
+4. runs one small test task with each client it can use. **This is one very small model call per client, with that machine's own login.**
+   It drops the connection on purpose, connects again, and brings the commit home
+
+The machine is ready only after step 4, and only for the clients whose test task came home. You can run `add` again at any point: it goes on from where it was, and does not repeat a
+test task that passed.
+
+## Daily use
+
+| Command | What it does |
+|---|---|
+| `ravenseat start <id> --machine <name>` | starts a task there |
+| `ravenseat machines status` | the tasks that run on another machine, and the last contact |
+| `ravenseat machines stop <id>` | stops a task there, with what it started, and brings home what it committed |
+| `ravenseat machines sync` | follows a task again after a restart, and brings its work home |
+| `ravenseat machines list` | the machines you have added, and which are ready |
+
+The task goes on when this computer sleeps or loses the network. The plugin's timer follows it again, at the latest after five minutes.
+
+## When something is wrong
+
+`add` prints one line that says what to do. The most common ones:
+
+| What you see | What helps |
+|---|---|
+| Connection refused | No SSH server. Mac: System Settings > General > Sharing > Remote Login. Debian or Ubuntu: `sudo apt install openssh-server` |
+| did not answer in time | The machine is asleep, off or on another network |
+| NOT the fingerprint you gave | Stop. Find out why before you approve another one |
+| does not let us in yet | Paste the line it prints on that machine, then run `add` again |
+| was not found over SSH | Add the program's folder to `PATH` in `~/.zshrc` (zsh) or `~/.bashrc` (bash) there. The line shows the `PATH` we saw |
+| node is too old | Install node 20 or newer there |
+| is not signed in over SSH | The line has the sign-in command for that client. A key in a variable, such as `GEMINI_API_KEY` with `modelProvider`, or `CLAUDE_CODE_OAUTH_TOKEN`, can work although a status command says no: then the test task decides |
+| ended when the connection dropped | Linux: `sudo loginctl enable-linger <user>`. If that is not enough: `KillUserProcesses=no` in `/etc/systemd/logind.conf` |
+| The identity has changed | A new system on it, or another machine. If you know why: `remove`, then `add` |
+| the disk there is full | The client has ended, but how it ended cannot be written. Make space there yourself: we delete nothing. Then `ravenseat machines sync`, or wait for the timer. A task that was done is then shown as crashed, since how it ended is lost |
+
+## What is protected, and what is not
+
+Protected:
+
+- Each call goes only to a machine with the fingerprint you approved.
+- The key works only for that machine, and its line there turns off forwarding.
+- Work that comes home is checked as commits on the task's own branch, and waits for your yes before it is merged.
+
+Not protected:
+
+- What the agent does there: it can use the network, and every file and login of its account.
+- Your code there, from anyone who can read that account.
+- The key on this computer has no password. Who can read your home folder can sign in there as that user.
+- The yes is asked for the tip of the work that came home. An older commit you merge by hand, or work that is rebased, is not recognised
+  as work from another machine.
+
+## Terms
+
+Read the terms of the client you use. We draw no conclusion about what your plan allows.
+
+- Claude Code: [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance),
+  [Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [Commercial Terms](https://www.anthropic.com/legal/commercial-terms),
+  [Usage Policy](https://www.anthropic.com/legal/aup)
+- Codex: [Terms and policies](https://openai.com/policies/)
+- Antigravity: [Terms of Service](https://antigravity.google/terms)
+
+## Remove a machine
+
+```bash
+ravenseat machines remove mac-mini
+```
+
+It is refused while a task runs there or its work is not home. When a task still runs there that this computer no longer knows, it prints
+the command that stops it: `ravenseat machines stop <run id> --machine <name>`. That command says what work is left there, and brings
+nothing home. Then run `remove` again. It deletes our folder and our key line there, and the key and the
+settings here. Our folder can also hold ended runs with work that is not home. `remove` names each of them and then deletes it, without a question.
+If the machine cannot be reached, the local side is removed and it prints what is left for you to delete there.
+
+**The clients' own session logs in that account stay, and can hold parts of your code.** They are in the client's folder there, such as
+`~/.claude/projects` (Claude Code), `~/.codex/sessions` (Codex) and `~/.gemini/antigravity-cli` (Antigravity). Delete them there yourself
+if you want them gone; those folders can also hold sessions that are not from Ravenseat.
+
+Remove your machines before you remove the plugin itself: their settings are in `~/.ravenseat/machines/`, not in the project.
+
+## What is not tried
+
+- a real Mac or Linux machine, with any of the three clients
+- macOS at all: its tests run only in a weekly job, and until that job is green a Mac is not a proven worker
+- whether a real client leaves something running after `stop`. `stop` and the time limit of 4 hours also end what the client started in a
+  session of its own. Not ended: a process in its own session whose parent had already ended, since nothing shows that it is from the task,
+  and what a client leaves behind when it ends by itself
+- whether a client that is signed in at the screen of a Mac is signed in over SSH too
+- the `enable-linger` advice. It is from general knowledge of systemd
+- Windows as the other machine is not supported

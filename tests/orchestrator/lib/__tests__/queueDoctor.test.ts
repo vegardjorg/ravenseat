@@ -200,7 +200,7 @@ describe('ravenseat doctor', () => {
     fs.rmSync(path.join(p.data, 'plans.json'));
     fs.writeFileSync(path.join(p.root, 'queue.config.json'), '{}');
     r = p.run();
-    expect(r.out).toMatch(/^WARN {2}queue {6}no queue at .*\n {17}fix: type \/ravenseat:setup in Claude Code, or run ravenseat init in a terminal$/m);
+    expect(r.out).toMatch(/^WARN {2}queue {6}no queue at .*\n {17}fix: run ravenseat init in a terminal, or type \/ravenseat:setup in Claude Code$/m);
     expect(r.code).toBe(0);
   }, 60_000);
 

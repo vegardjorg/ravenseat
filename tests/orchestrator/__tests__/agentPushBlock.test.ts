@@ -1019,7 +1019,7 @@ describe('a push from the main folder while another client is the recorded orche
     const plugin = path.join(home, '.gemini', 'config', 'plugins', 'ravenseat');
     fs.mkdirSync(plugin, { recursive: true });
     fs.writeFileSync(path.join(plugin, 'hooks.json'), '{}');
-    expect(pulse('three', 'antigravity', 'agy.exe')).toContain("Good to know: Ravenseat's hooks reach a builder only when its worktree has .agents too");
+    expect(pulse('three', 'antigravity', 'agy.exe')).toContain("Good to know: When this project's .agents has Ravenseat's hooks, each builder Ravenseat starts gets them in its worktree");
   });
 
   it('ravenseat fill that records another host writes the marker too, before any pulse, and takes it away again (PL-FINDING-408)', () => {

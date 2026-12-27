@@ -21,6 +21,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat issues import` and its `--dry` preview say when an issue's description is not kept, and that `--with-body` keeps it as reference data.
 - After the base branch is merged into a task's branch, the reviewers read only the task's new commits and the conflict solutions, not the whole task again.
 - When commits you made yourself hold a push, the push verdict and the automatic push line call them yours, and name the author of anyone else's.
+- With only Antigravity, `ravenseat setup --client antigravity --apply` sets it up with no setting first, and each builder Ravenseat starts there gets the same hooks in its worktree, where git does not see them. An old `clients.hostSetup` is ignored.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -72,6 +73,19 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `doctor` tests Codex's read-only sandbox again after it once failed, so a fix is seen and reviewers use the sandbox again; it also shows the fault when Codex leads the queue. `receive` closes a WIRE item by itself only when the line stands at its anchor.
 - On macOS, a gate command that works hard without output should no longer look stuck: its CPU time is now read there too (not yet tried on a real Mac).
 - When you have chosen no agent for the adversarial review, the client that leads the queue does it, so with only Codex it no longer asks for Claude Code; an agent that cannot run is refused with the reason and the name of one that can and the company that gets the code
+- A short yes to a merge question is enough when the printed `--reading` is written with bash single quotes, so you are not asked twice.
+- After a fix round, a reviewer whose own answer lacks a count no longer counts as done because of a report file from another client, so the next review covers the whole change.
+- `ravenseat setup --client codex --apply` says what it wrote instead of printing a plan, and what was tried in a real Codex; `--client antigravity` also works in a project where `scripts/install.mjs` put the files.
+- After a merge that reused a green gate, `show`, `pulse-check` and the board give that as the reason the base is unverified, start no extra full gate for it, and a green full gate on the same commit clears the line.
+- A task built by a Codex or Antigravity builder that Ravenseat started itself now shows the builder's token use, and a tool that builder was denied makes its delivery PARTIAL at receive; before, neither was read.
+- After a forced stop, the rules for an Antigravity session now say how to go on with the builders that stopped with it.
+- `ravenseat merge <id> --wait`, the next step the pulse prints, now merges the task instead of stopping on a missing run id (`receive <id> --wait` too), and a builder may read `ravenseat setup --client antigravity|codex --dry`.
+- With only Codex or only Antigravity, setup and `ravenseat init` now end with the right next step for that client, and help, doctor and check messages no longer assume Claude Code.
+- `ravenseat controls`, receive and merge name the `kickstart` command as you run it, so the hint also works in Codex, Antigravity and a copied install.
+- Work an agent on another machine leaves outside the task's branch is named in the task's report, and the run stays there until you throw it away. A branch or stash the agent made stays in the project's repo there until you remove the machine.
+- A queue led by Codex or Antigravity now waits when that client reaches its usage limit in a builder or reviewer: it says when the limit resets, starts nothing before that, and `ravenseat wait --pulse` ends after the reset so the work goes on.
+- After a usage limit pause a stopped track is resumed by itself again, a Claude Code track at its limit no longer pauses a queue that Codex or Antigravity leads, and running the Codex setup again no longer asks you to approve the same hooks because of the case of the drive letter.
+- Tasks on another machine: a full disk there is named instead of shown as running, `machines stop` also ends what the client started in a session of its own, and `machines remove` names a run that still goes there and the command that stops it.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
@@ -97,6 +111,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A task that runs on another machine takes no slot or memory here, and when contact with it is lost the queue says `ravenseat machines sync <id>` instead of starting a second agent.
 - Codex can lead the queue: in a live round with codex-cli 0.179.0 as the only client it ran a small queue from takeover to merge, with a fix round and a restart, and the wake message of `ravenseat open-codex` woke an idle terminal. A push in another repository than the project's now needs the owner in a Codex or Antigravity session. Codex's own rule file stops only a push that starts with `git push --no-verify`; the hooks judge the others, so approve them with /hooks.
 - The connection to a second machine: it talks only to the machine whose fingerprint you approved, with a key made for that alone, and can be removed completely. The commands that use it come next.
+- Antigravity can do the adversarial review (`ravenseat xreview`), so a user with only Antigravity gets one too, and it can be chosen for the other reviews. The code goes to Google; it runs with full access and is told to change nothing. A first review that got no answer can be tried again on the same commits.
+- Work built on another machine is merged only after your own yes: receive asks once, and every merge waits for the answer, also with tracks.autoMerge on.
+- The script for a second machine (macOS or Linux): a task there goes on when the connection drops, and can be followed, stopped and cleaned up. The commands that use it come next.
+- `ravenseat start <id> --machine <name>` sends one task to another machine through the plugin `machines`; every other start works as before.
+- Groundwork for running tasks on another machine (not usable yet): returned work can only move the task's own branch, only when it is built on the commit that was sent, and only after git has checked every object.
+- `ravenseat machines add <name> <user@host>` sets up another Mac or Linux machine for your tasks: you approve its fingerprint, and a small test task proves that it works (plugin `machines`, not tried on a real machine yet)
+- A task you send to another machine runs there and brings its commits and report home by itself: the queue shows it as alive while the connection is down, `ravenseat machines status` shows the last contact, `stop` ends it there, and `sync` goes on with the same run after a restart here. Files that were not committed stay on the other machine, and the report says so, until `ravenseat machines sync <task> --discard` throws them away.
+- A Codex session that leads the queue is told to run `ravenseat takeover` after a compaction, the Codex setup asks you to approve three hooks instead of nine (run it again with `--apply` to drop the other six), and the board's quota tile shows the quota of Codex or Antigravity when that client leads.
+- When Antigravity leads, the findings of an adversarial review are checked too: the pulse prints the command that checks them, and confirmed ones become proposed tasks.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
