@@ -129,9 +129,9 @@ function starterFor({ clients = registry(), hostId = null, x = null, cfg = {}, r
 
 // ---- The start (receive, triage) --------------------------------------------------------------------------------------------
 
-/** Starts this file detached for one run file. `commandPid`: the command that stays with the run (runPrepared). */
-function spawnRunner(runFile, { root, env, commandPid = null }) {
-  const child = require('node:child_process').spawn(
+/** Starts this file detached for one run file (main). `commandPid`: the command that stays with the run (runPrepared); `spawn`: tests. */
+function spawnRunner(runFile, { root, env, commandPid = null, spawn = require('node:child_process').spawn }) {
+  const child = spawn(
     process.execPath,
     [__filename, '--run', runFile, ...(commandPid ? [String(commandPid)] : [])],
     require('./hideWindows.cjs').hiddenStart({ cwd: root, env, detached: true, stdio: 'ignore' }),
@@ -448,7 +448,7 @@ const reviewStarted = (task) => reviewRuns(task).some((r) => r.state !== 'prepar
  * @param {{ id: string, kind: 'review'|'triage', cfg?: object }} o
  * @returns {Promise<{ ok: boolean, line: string }>} ok: the run is done, or was started before. Throws when none is prepared.
  */
-async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(), spawnRunner: spawnIt = spawnRunner, readyMs = READY_MS, isAlive = require('./pidIdentity.js').holderAlive, ...follow } = {}) {
+async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(), spawnRunner: spawnIt = spawnRunner, spawn, readyMs = READY_MS, isAlive = require('./pidIdentity.js').holderAlive, ...follow } = {}) {
   const files = { run: besides(prompt, 'run.json'), state: besides(prompt, 'state.json'), stop: besides(prompt, 'stop.json') };
   const p = readObject(files.run);
   if (p?.schema !== SCHEMA || !p.run) throw new Error(`no reviewer or triage helper is prepared for this (no ${files.run})`);
@@ -464,7 +464,7 @@ async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(
     return { ok: true, line: `${name} was started before, and ${r?.state === 'ended' ? `has ended (${OUTCOMES[r.outcome]})` : 'runs'}. Nothing new was started.` };
   }
   const what = kind === 'triage' ? 'TRIAGE' : 'REVIEWER';
-  const child = spawnIt(files.run, { root: p.root, env: envOf(p, cfg, clients), commandPid: process.pid });
+  const child = spawnIt(files.run, { root: p.root, env: envOf(p, cfg, clients), commandPid: process.pid, spawn });
   const up = () => child.pid > 0 && readObject(files.state)?.pid === child.pid;
   for (const until = Date.now() + readyMs; !up() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
   if (!up()) {
@@ -769,13 +769,17 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
   return record;
 }
 
-module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, runPrepared, helperRuns, reviewRuns, reviewStarted, runningReports, helperItems, runHelper };
+/** This file as a process: `--run <run file> [<pid of the command that stays with it>]`, as spawnRunner starts it. `o`: runHelper's. */
+async function main([mode, file, command], o = {}) {
+  if (mode !== '--run' || !file) throw new Error('use --run <run file>');
+  return runHelper(file, { commandPid: Number(command) || null, ...o });
+}
+
+module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, runPrepared, helperRuns, reviewRuns, reviewStarted, runningReports, helperItems, runHelper, main };
 
 if (require.main === module) {
   require('./hideWindows.cjs').installHideDefault();
-  const [mode, file, command] = process.argv.slice(2);
-  const { stopSignals: onStop } = require('./clientRunner.js');
-  (mode === '--run' && file ? runHelper(file, { onStop, commandPid: Number(command) || null }) : Promise.reject(new Error('use --run <run file>'))).then(
+  main(process.argv.slice(2), { onStop: require('./clientRunner.js').stopSignals }).then(
     () => process.exit(0),
     (e) => {
       console.error(e?.message ?? String(e));

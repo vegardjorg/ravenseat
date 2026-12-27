@@ -709,7 +709,7 @@ function fillOnlyRounds(scratch) {
 
 /**
  * The descriptors fillOnlyRounds launches or prints: one per prepared round (findWithoutAgent) whose prompt file is
- * there, each with a ROUND line. A round without its prompt file gets the resume command instead.
+ * there, each with a ROUND line. A round without its prompt file, or whose command was already run, gets the resume command instead.
  */
 export function preparedRoundDescriptors(queue, rounds, scratch, log = console.log) {
   const descriptors = [];
@@ -720,11 +720,14 @@ export function preparedRoundDescriptors(queue, rounds, scratch, log = console.l
       .filter(Boolean)
       .map((s) => path.join(s, `prompt-${trackId}.md`))
       .find((f) => fs.existsSync(f));
-    if (!prompt) {
-      log(`${trackId}: no prompt file; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
+    const attempt = AT.current(o);
+    // AGY-FOREGROUND-1: an attempt whose command was run is never handed out again (lib/clientLaunch.js markPrepared).
+    const taken = attempt?.prepared?.taken;
+    if (!prompt || taken) {
+      const why = taken ? `its command was run ${L.ageText(x.age_ms)} ago, and no builder came` : 'no prompt file';
+      log(`${trackId}: ${why}; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
       continue;
     }
-    const attempt = AT.current(o);
     const route = MR.resolveTaskRouting(o, CONFIG.models);
     log(`ROUND ${trackId}: prepared ${L.ageText(x.age_ms)} ago, no agent; prompt ${prompt}`);
     descriptors.push(roundDescriptor(o, { client: adapterFor(o).id, trackId, branch: x.branch, promptFile: prompt, baseSha: attempt?.base_sha ?? null, attempt, route }));

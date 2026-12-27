@@ -232,13 +232,14 @@ function runsInCommand(cfg, clients, hostId) {
 
 /**
  * The attempts with this descriptor's run prepared: its command is printed and nothing runs yet, so it stays `reserved`.
- * logic/monitor.js reservedWithoutAgent names one that is never started. Prepared again (fill --only-rounds), it can be
- * taken again.
+ * logic/monitor.js reservedWithoutAgent names one that is never started. Prepared again (fill --only-rounds) before its
+ * command was run, it gets the new descriptor. One a command has taken stays taken, also while it is still `reserved`: a
+ * second command would start a second builder. When nothing came of it, resume makes the round again, as a new attempt.
  * @param {object[]} attempts
  * @param {{ d: object, now: string, reason: string, rollback: boolean }} o d: the mission descriptor, with its attempt_id
  */
 const markPrepared = (attempts, { d, now, reason, rollback }) =>
-  (attempts ?? []).map((x) => (x.id === d.attempt_id && x.state === 'reserved' ? { ...x, prepared: { at: now, d, reason, rollback } } : x));
+  (attempts ?? []).map((x) => (x.id === d.attempt_id && x.state === 'reserved' && !x.prepared?.taken ? { ...x, prepared: { at: now, d, reason, rollback } } : x));
 
 /**
  * Takes a prepared run for the command that will run it (under the queue lock): only the first command gets it.

@@ -64,8 +64,8 @@ else if (mission.startsWith('FAKE CRASHES')) {
 }
 `;
 
-/** A queue with task T1 whose attempt a1 is launched through the plan of an orchestrator on another host. */
-function launched(mission: string) {
+/** A queue with task T1 whose attempt a1 is launched through the plan of an orchestrator on another host. `more`: for its start file. */
+function launched(mission: string, more: object = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-builder-')));
   temporary.push(dir);
   const bin = path.join(dir, 'bin');
@@ -100,7 +100,7 @@ function launched(mission: string) {
   const d = { ...MD.missionDescriptor(task, { client: 'claude', promptFile, baseSha: 'abc1234', attemptId: 'a1' }), report_file: report };
   const otherHost = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
   const [entry] = CLN.plan([d], {}, { clients: otherHost }).launch;
-  const payload = TL.buildLaunchPayload(entry.d, { root: repo, scratchpad: scratch, worktree, baseBranch: 'main' });
+  const payload = { ...TL.buildLaunchPayload(entry.d, { root: repo, scratchpad: scratch, worktree, baseBranch: 'main' }), ...more };
   const start = () => CL.launchThroughClient(payload, entry.cfg, { root: repo, launchDir: scratch, envFrom: env });
   const res = start();
   expect(res.ok, res.error ?? '').toBe(true);
@@ -676,10 +676,10 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
    * A launched run whose client waits for release(). The project's own config turns the automatic steps on and names a data
    * folder outside the project: the runner has no QUEUE_ variable, so that file is its only way to the queue.
    */
-  function launchedSafe() {
+  function launchedSafe(more: object = {}) {
     const go = path.join(os.tmpdir(), `rs-go-${process.pid}-${temporary.length}`);
     temporary.push(go);
-    const t = launched(`do the work\nWAIT FOR ${go}`);
+    const t = launched(`do the work\nWAIT FOR ${go}`, more);
     fs.writeFileSync(path.join(t.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] }, autonomy: { transitions: 'safe' } }));
     const read = (name: string) => JSON.parse(fs.readFileSync(path.join(t.dir, name), 'utf8'));
     return { ...t, release: () => fs.writeFileSync(go, ''), read, status: () => read('queue.json').tasks[0].status as string };
@@ -702,6 +702,19 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout).not.toContain('receive started');
     expect(receives()).toHaveLength(1);
+    await breathe();
+  }, 120_000);
+
+  // e2e-ok: the choice is made in client-runner.mjs itself, after the run; the same settings as above, so only command_pid differs.
+  it('AGY-FOREGROUND-1: a run that a command stays with starts no receive of its own', async () => {
+    const t = launchedSafe({ command_pid: process.pid });
+    t.release();
+    await until(() => fs.existsSync(t.files.finish) && !PI.pidAlive(t.res.pid));
+    expect(JSON.parse(fs.readFileSync(t.files.finish, 'utf8'))).toMatchObject({ done: true, outcome: 'done' });
+    const events = fs.readFileSync(t.files.events, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(events.at(-1)).toMatchObject({ type: 'auto_receive', started: false, reason: expect.stringContaining('the command that stays with this run') });
+    expect(fs.existsSync(path.join(t.dir, 'auto-transitions.json')) ? t.read('auto-transitions.json').entries.filter((e: { kind: string }) => e.kind === 'auto-receive') : []).toEqual([]);
+    expect(t.status()).toBe('running');
     await breathe();
   }, 120_000);
 

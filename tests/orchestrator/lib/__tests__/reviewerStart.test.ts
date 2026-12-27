@@ -78,7 +78,7 @@ const OK = { type: 'result', subtype: 'success', is_error: false, total_cost_usd
 type Script = { events: object[]; code?: number | null; error?: boolean; hang?: boolean; during?: () => void };
 
 /** Plays the detached half with a fake client. A list has one script per run of the client, and the last one repeats. */
-async function play(started: any, scripts: Script | Script[], limitMs = 60_000, o: object = {}) {
+async function play(started: any, scripts: Script | Script[], limitMs = 60_000, o: object = {}, runs: (file: string, o: object) => Promise<any> = RS.runHelper) {
   const seen = { stops: 0, args: [] as string[], input: '', inputs: [] as string[], cwd: '', env: {} as Record<string, string> };
   const left = [scripts].flat();
   let end: (r: object) => void = () => {};
@@ -100,7 +100,7 @@ async function play(started: any, scripts: Script | Script[], limitMs = 60_000, 
       finish: () => (s.hang && !seen.stops ?new Promise((r) => (end = r)) : Promise.resolve({ code: s.code === undefined ? 0 : s.code })),
     };
   };
-  const state = await RS.runHelper(started.file, { transport, program: PROGRAM, limitMs, pollMs: 5, ...o });
+  const state = await runs(started.file, { transport, program: PROGRAM, limitMs, pollMs: 5, ...o });
   return { state, ...seen };
 }
 
@@ -726,6 +726,25 @@ describe('AGY-FOREGROUND-1: a host that ends all a command started when the comm
       expect([r.state.outcome, r.stops]).toEqual(['stopped', 1]);
       expect(fs.existsSync(prompts[0].file.replace('reviewer-reviewer.md', 'review-reviewer-claude.md'))).toBe(false);
     }
+  });
+
+  it('the process gets the pid of its command as an argument, and stops when that command is gone', async () => {
+    const { prompts, folder } = await prepared(['reviewer']);
+    const file = path.join(folder, 'reviewer-reviewer.run.json');
+    let argv: string[] = [];
+    const spawn = (_program: string, args: string[]) => {
+      argv = args;
+      const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(p.state_file, JSON.stringify({ run: p.run, pid: 77, outcome: 'done' }));
+      return { pid: 77, on() {}, unref() {} };
+    };
+    expect(await run(prompts[0].file, { spawn, isAlive: () => true })).toMatchObject({ ok: true });
+    expect(argv.slice(1)).toEqual(['--run', file, String(process.pid)]);
+    // What the process does with those arguments. Without the pid it would go on to its time limit.
+    const main = (_file: string, o: object) => RS.main(argv.slice(1), o);
+    const r = await play({ file }, { events: [init(agentRef('reviewer'))], hang: true }, 1500, { isAlive: ({ pid }: any) => pid !== process.pid }, main);
+    expect([r.state.outcome, r.stops]).toEqual(['stopped', 1]);
+    await expect(RS.main(['--other'])).rejects.toThrow('use --run <run file>');
   });
 
   it('triage: one command per helper, with the folder its prompt is in', () => {

@@ -302,6 +302,11 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
         expect(launch).toHaveLength(1);
         expect(TL.buildLaunchPayload(launch[0].d, { scratchpad: scratch, reason: 'fill:rounds' }).report_file).toBe(own);
         expect(lines.join('\n')).toContain('NO-r1: no prompt file');
+        // AGY-FOREGROUND-1: its command was run and nothing came of it; that attempt is never handed out again, so no command.
+        const taken = { tasks: [{ ...queue.tasks[0], attempts: [{ ...attempts[1], prepared: { at: 'x', taken: 'y' } }] }] };
+        lines.length = 0;
+        expect(preparedRoundDescriptors(taken, [{ ...round, id: 'CX', branch: 'queue/CX' }], scratch, (l: string) => lines.push(l))).toEqual([]);
+        expect(lines).toEqual([expect.stringMatching(/^CX-r1: its command was run .* make the round again: \S.* resume CX --reason context --scratchpad /)]);
       } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
       }
@@ -541,6 +546,19 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       expect(CLN.takePrepared(t, 'a1', { now: at })).toMatchObject({ prepared: { d: { task_id: 'T1', attempt_id: 'a1' }, reason: 'fill', rollback: true } });
       expect(t.attempts[0].state).toBe('reserved');
       expect(CLN.takePrepared(t, 'a1', { now: at })).toEqual({ said: `T1 a1 was started before (${at}). Nothing new was started.` });
+    });
+
+    it('prepared again before its command was run it is handed out as before; once its command was run it is not', () => {
+      const again = (t: { attempts: object[] }) => CLN.markPrepared(t.attempts, { d: { task_id: 'T1', attempt_id: 'a1', track_id: 'T1-r1' }, now: '2026-12-27T10:20:00.000Z', reason: 'fill:rounds', rollback: false });
+      const free = task();
+      free.attempts = again(free);
+      expect(CLN.takePrepared(free, 'a1', { now: at })).toEqual({ prepared: { d: { task_id: 'T1', attempt_id: 'a1', track_id: 'T1-r1' }, reason: 'fill:rounds', rollback: false } });
+      // Taken and not launched yet: still `reserved`, and a second command must not start it as well.
+      const t = task();
+      CLN.takePrepared(t, 'a1', { now: at });
+      t.attempts = again(t);
+      expect(t.attempts[0].state).toBe('reserved');
+      expect(CLN.takePrepared(t, 'a1', { now: '2026-12-27T10:21:00.000Z' })).toEqual({ said: `T1 a1 was started before (${at}). Nothing new was started.` });
     });
 
     it('one that was printed and never started is named by the pulse, with no start row to go by; one that runs is not', () => {
