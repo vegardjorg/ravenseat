@@ -1,6 +1,6 @@
 // =============================================================
 // queueAttempt-compat.test.ts: agents cannot edit attempts, and an old queue.json reads as before (compatibility),
-// split from queueAttempt.test.ts (TEST-SPLIT-1).
+// split from queueAttempt.test.ts (TEST-SPLIT-1). Also start --machine (MACH-START-1).
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -88,6 +88,186 @@ describe('DOMAIN-CAP-REVIEW-1: fill names the limit that holds a ready task', ()
     expect(f.out.split(/\r?\n/).filter((l) => l.includes('maxPerDomain'))).toEqual([
       'HELD BY A LIMIT N1: a slot is free, but 1 task(s) in the domain core run already (limit maxPerDomain 1). 1 more ready task(s) wait on a limit too.',
     ]);
+  });
+});
+
+// Here so that it needs no new E2E file (the e2eFiles ratchet). The rules are unit tests in lib/__tests__/machineStart.test.ts;
+// these show what a start on another machine leaves in the queue, with a small plugin that writes down what it got.
+describe('MACH-START-1: start --machine', () => {
+  type Row = Record<string, unknown>;
+  const DIR = '.ravenseat/hooks/machines';
+
+  /** A project with the plugin `machines`: it keeps each launch file and the queue as it was then; `ends` says how its next launch ends. */
+  function setUp(tasks = [task('A')], { on = true, config = {} as Row } = {}) {
+    const p = project(tasks, { ...(on ? { hooks: { 'after.merge': [{ cmd: ['node', `${DIR}/index.cjs`] }] } } : {}), ...config });
+    const dir = path.join(p.folder, ...DIR.split('/'));
+    const [seen, how, during] = ['seen.jsonl', 'how.txt', 'during.json'].map((f) => path.join(p.folder, f)) as [string, string, string];
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'ravenseat-plugin.json'),
+      JSON.stringify({ format: 1, name: 'machines', version: '1.0.0', title: 'Machines', run: ['node', 'index.cjs'], events: ['after.merge'], needs: ['decide'] }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'index.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "if (process.env.RAVENSEAT_HOOK_EVENT !== 'launch') process.exit(0);",
+        "const f = JSON.parse(fs.readFileSync(process.env.RAVENSEAT_LAUNCH_FILE, 'utf8'));",
+        `fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(f) + '\\n');`,
+        `fs.copyFileSync(${JSON.stringify(p.file)}, ${JSON.stringify(during)});`,
+        `const how = fs.existsSync(${JSON.stringify(how)}) ? fs.readFileSync(${JSON.stringify(how)}, 'utf8') : 'ok';`,
+        "if (how === 'fail') process.exit(4);",
+        "if (how === 'slow') setTimeout(() => {}, 60000);",
+        'else {',
+        '  const beat = path.join(path.dirname(f.report_file), `run-beat-${f.attempt_id}.json`);',
+        '  fs.mkdirSync(path.dirname(beat), { recursive: true });',
+        '  fs.writeFileSync(beat, JSON.stringify({ beatAt: new Date().toISOString() }));',
+        '  console.log(JSON.stringify({ heartbeat_file: beat }));',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    const sent = () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Row) : []);
+    const withEnv = (env: Record<string, string>, args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { cwd: p.folder, env: { ...p.env, ...env }, encoding: 'utf8', windowsHide: true });
+      return { code: r.status, out: r.stdout, error: r.stderr };
+    };
+    return { ...p, during, sent, withEnv, ends: (word: string) => fs.writeFileSync(how, word) };
+  }
+
+  it('sends the task to the plugin with the machine on its attempt before the launch, and nothing starts it a second time', () => {
+    const p = setUp([task('A'), task('B')]);
+    const r = p.run(['start', 'A', '--machine', 'mac-mini']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('LAUNCHED A');
+    expect(r.out).not.toContain('ravenseat:track');
+    expect(p.find('A')).toMatchObject({ status: 'running', machine: 'mac-mini', attempts: [{ state: 'running', launched: { machine: 'mac-mini' } }] });
+    const [file] = p.sent();
+    expect(file).toMatchObject({ task_id: 'A', machine: 'mac-mini', branch: 'queue/A' });
+    const mission = fs.readFileSync(String(file!.prompt_file), 'utf8');
+    expect(mission).toContain('Mission text for A.');
+    expect(mission).not.toMatch(/\bravenseat [a-z]|prepare-track/);
+    expect(mission).not.toContain(p.repo);
+
+    // The machine has a task already.
+    const busy = p.run(['start', 'B', '--machine', 'mac-mini']);
+    expect(busy.code).not.toBe(0);
+    expect(busy.error).toContain('mac-mini already has A');
+    expect(p.find('B').status).toBe('waiting');
+    expect(p.find('B')).not.toHaveProperty('machine');
+
+    // The run there may still go on.
+    for (const args of [['fill', '--ids', 'A'], ['resume', 'A', '--reason', 'context']]) {
+      const again = p.run(args);
+      expect(again.code, args[0]).not.toBe(0);
+      expect(again.error, args[0]).toContain('machines sync A');
+    }
+    expect(p.find('A').machine).toBe('mac-mini');
+
+    // The queue as it was while the launcher ran: a start that is cut off there is still known as sent away.
+    const during = JSON.parse(fs.readFileSync(p.during, 'utf8')) as { tasks: Row[] };
+    expect(during.tasks[0]).toMatchObject({ launcher_started: { mode: 'local' }, attempts: [{ id: 'a1', state: 'reserved', launched: { machine: 'mac-mini' } }] });
+    fs.copyFileSync(p.during, p.file);
+    expect(p.run(['resume', 'A', '--reason', 'context']).error).toContain('machines sync A');
+    expect(p.sent()).toHaveLength(1);
+  });
+
+  it('resume after a finished remote round starts the fix round here and leaves machine off the task', () => {
+    const p = setUp();
+    expect(p.run(['start', 'A', '--machine', 'mac-mini']).code).toBe(0);
+    const at = path.dirname(String(p.sent()[0]!.report_file));
+    fs.writeFileSync(path.join(at, 'run-beat-a1.json'), JSON.stringify({ beatAt: '2026-12-01T10:00:00.000Z' }));
+    const finish = { schema: 'ravenseat.run.v1', task_id: 'A', attempt_id: 'a1', outcome: 'crashed', done: false, exit_code: 1, commits: 0, ahead: 0, finished_at: new Date().toISOString() };
+    fs.writeFileSync(path.join(at, 'run-finish-a1.json'), JSON.stringify(finish));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('RESUME A-r1');
+    expect(r.out).toContain('ravenseat:track');
+    expect(p.find('A')).not.toHaveProperty('machine');
+    expect(p.sent()).toHaveLength(1);
+  });
+
+  it('with the plugin off, the task starts nothing here and is waiting afterwards', () => {
+    const p = setUp([task('A')], { on: false });
+    const r = p.run(['start', 'A', '--machine', 'mac-mini']);
+    expect(r.code).toBe(1);
+    expect(r.error).toContain('LAUNCH FAILED A');
+    expect(r.error).toContain('ravenseat plugins enable machines');
+    expect(`${r.out}${r.error}`).not.toMatch(/is used|ravenseat:track/);
+    const t = p.find('A');
+    expect(t).toMatchObject({ status: 'waiting', attempts: [{ outcome: 'launch-failed' }] });
+    for (const f of ['machine', 'started', 'launcher_started']) expect(t).not.toHaveProperty(f);
+    expect(t.attempts![0]).not.toHaveProperty('launched');
+    expect(p.sent()).toEqual([]);
+  });
+
+  it('a launcher that fails leaves no machine, and one that times out leaves the name on its attempt', () => {
+    const p = setUp([task('A')], { config: { tracks: { launchTimeoutSec: 3 } } });
+    for (const [end, says] of [['fail', 'the plugin machines exited 4'], ['slow', 'timed out']] as const) {
+      p.ends(end);
+      expect(p.run(['start', 'A', '--machine', 'mac-mini']).error).toContain(says);
+      expect(p.find('A')).toMatchObject({ status: 'waiting' });
+      expect(p.find('A')).not.toHaveProperty('machine');
+      const last = p.find('A').attempts!.at(-1)!;
+      expect(last.outcome).toBe('launch-failed');
+      expect((last.launched as Row | undefined)?.machine).toBe(end === 'slow' ? 'mac-mini' : undefined);
+    }
+  });
+
+  it('works while the load guard stops a local start, and a blocker and the free-disk floor still stop it', () => {
+    const p = setUp([task('A'), task('B', { depends_on: ['A'] })]);
+    const full = { QUEUE_LOAD: 'free=1,disk=100' };
+    expect(p.withEnv(full, ['start', 'A']).code).toBe(7);
+    expect(p.withEnv(full, ['start', 'B', '--machine', 'mac-mini']).error).toContain('B cannot be started');
+    const disk = p.withEnv({ QUEUE_LOAD: 'free=1,disk=1' }, ['start', 'A', '--machine', 'mac-mini']);
+    expect(disk.code).not.toBe(0);
+    expect(disk.error).toMatch(/disk/i);
+    expect(p.queue().tasks.map((t) => [t.status, t.machine])).toEqual([['waiting', undefined], ['waiting', undefined]]);
+    const there = p.withEnv(full, ['start', 'A', '--machine', 'mac-mini']);
+    expect(there.code, there.error).toBe(0);
+    expect(p.find('A')).toMatchObject({ status: 'running', machine: 'mac-mini' });
+  });
+
+  it('a bad name, a task with migrations and a host that ends every run are refused before the queue changes; add and edit do not store the field', () => {
+    const p = setUp([task('A'), task('M', { migr_tens: 1 })], { config: { migrations: { folder: 'migrations' } } });
+    const before = fs.readFileSync(p.file, 'utf8');
+    for (const name of [['../x'], [], ['--force'], ['Mac mini']]) {
+      const r = p.run(['start', 'A', '--machine', ...name]);
+      expect(r.code, name.join(' ')).not.toBe(0);
+      expect(r.error, name.join(' ')).toContain('--machine <name>');
+    }
+    expect(p.run(['start', 'M', '--machine', 'mac-mini', '--force']).error).toContain('has migrations');
+    expect(p.withEnv({ RAVENSEAT_HOST: 'antigravity' }, ['start', 'A', '--machine', 'mac-mini']).error).toContain('ends every run');
+    expect(fs.readFileSync(p.file, 'utf8')).toBe(before);
+    expect(p.sent()).toEqual([]);
+
+    p.run(['add', '--json', JSON.stringify(task('N', { machine: 'mac-mini', content_min: 120 }))]);
+    p.run(['edit', 'A', '--json', '{"machine":"mac-mini","value":7}', '--by', 'owner']);
+    expect(p.find('A').value).toBe(7);
+    for (const id of ['A', 'N']) expect(p.find(id)).not.toHaveProperty('machine');
+  });
+
+  it('without --machine the launch file, the printed lines and the queue have nothing new', () => {
+    const p = setUp([task('A'), task('B')], { config: { pluginDecides: { launch: 'machines' } } });
+    const r = p.run(['fill', '--max', '1']);
+    expect(r.code, r.error).toBe(0);
+    const [file] = p.sent();
+    expect(Object.keys(file!)).toEqual([
+      'schema', 'mode', 'role', 'reason', 'task_id', 'track_id', 'attempt_id', 'client', 'class', 'delivery', 'model', 'effort', 'branch', 'base_branch', 'base_sha',
+      'root', 'worktree', 'prompt_file', 'report_file', 'scratchpad', 'work_folder', 'paused_accounts',
+    ]);
+    expect(path.basename(String(file!.prompt_file))).toBe('prompt-A.md');
+    expect(JSON.stringify(p.queue())).not.toContain('"machine"');
+
+    const own = setUp();
+    const plain = own.run(['start', 'A']);
+    expect(plain.code, plain.error).toBe(0);
+    expect(plain.out.split('\n')[0]).toMatch(/^Started A: branch queue\/A, estimate /);
+    expect(plain.out).toContain('ravenseat:track');
+    expect(plain.out).not.toMatch(/FILLED|LAUNCHED|machine/);
+    expect(JSON.stringify(own.queue())).not.toContain('"machine"');
+    expect(own.sent()).toEqual([]);
   });
 });
 

@@ -335,7 +335,7 @@ function relativePaths(text, roots) {
   let out = text;
   for (const r of list) {
     const root = r.split(/[\\/]+/).map(regexSafe).join('[\\\\/]+');
-    out = out.replace(new RegExp(`(?<![\\w.-])${root}(?:[\\\\/]+|(?![\\w.-]))`, 'gi'), (m) => (/[\\/]$/.test(m) ? '' : 'the project folder'));
+    out = out.replace(new RegExp(`(?<![\\w.-])${root}(?:[\\\\/]+|(?![\\w-]|\\.\\w))`, 'gi'), (m) => (/[\\/]$/.test(m) ? '' : 'the project folder'));
   }
   return out;
 }
