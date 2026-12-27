@@ -89,9 +89,9 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
       const workOff = rulesFor({ switches: { ...ALL_ON, queueWork: false } }).allow;
       for (const cmd of READS) {
         expect(allowed(read, tool, cmd), cmd).toBe(true);
-        // queueWork covers every form of resolutions with an argument (RESOLUTIONS-ALLOW-1).
-        expect(allowed(readOff, tool, cmd), `${cmd} with queueRead off`).toBe(cmd.startsWith('ravenseat resolutions '));
       }
+      // queueWork covers every form of resolutions with an argument, never the bare one (RESOLUTIONS-ALLOW-1).
+      expect(READS.filter((cmd) => allowed(readOff, tool, cmd))).toEqual(['ravenseat resolutions --unlogged', 'ravenseat resolutions --unlogged *']);
       for (const cmd of PULSES) {
         expect(allowed(work, tool, cmd), cmd).toBe(true);
         expect(allowed(workOff, tool, cmd), `${cmd} with queueWork off`).toBe(false);
@@ -128,6 +128,17 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
           expect(allowed(read, tool, cmd)).toBe(false);
         },
       );
+
+      it('A3: every resolutions command the CLI prints as the next step passes with its group', () => {
+        const CLI = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli');
+        const printed = ['wait.mjs', 'owner.mjs'].flatMap((f) =>
+          [...fs.readFileSync(path.join(CLI, f), 'utf8').matchAll(/(?:run|then|older not shown): ((?:\$\{CLI\}|ravenseat) resolutions [^`\n]*)`/g)].map((m) =>
+            m[1].replace('${CLI}', 'ravenseat').replace('${answeredIds(all)}', ' Q12 Q14').replace(/\$\{toMark\b.*\}$/, 'Q12 Q14'),
+          ),
+        );
+        expect(printed).toEqual(['ravenseat resolutions --unlogged Q12 Q14', 'ravenseat resolutions --unlogged --all', 'ravenseat resolutions --mark-logged Q12 Q14']);
+        expect(printed.map((cmd) => [allowed(read, tool, cmd), allowed(work, tool, cmd)])).toEqual([[true, true], [true, true], [false, true]]);
+      });
 
       it('known limit: --mark-logged after --unlogged passes with queueRead (the rule language cannot exclude a word)', () => {
         expect(allowed(read, tool, 'ravenseat resolutions --unlogged --mark-logged Q12')).toBe(true);

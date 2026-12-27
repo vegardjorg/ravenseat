@@ -841,6 +841,9 @@ describe('what ravenseat wait reads', () => {
     expect(line.includes('uncommitted work in its worktree')).toBe(resumes);
     if (resumes) expect(CR.goneReason(runs[0])).toContain('uncommitted work in its worktree');
     else expect(CR.goneReason(runs[0])).toBeNull();
+    // The report is held back only when a GONE line comes: never with limits.silentMin 0.
+    const held = (limits?: object) => CR.endedWithoutDelivery(q.tasks[0], { limits, isAlive: () => false, sleeps: () => [] });
+    expect([held(), held({ silentMin: 20 }), held({ silentMin: 0 })]).toEqual([resumes, resumes, false]);
   });
 
   it('uncommitted work is what git status lists, new files too, with no file monitor; a git that fails is no answer', () => {
