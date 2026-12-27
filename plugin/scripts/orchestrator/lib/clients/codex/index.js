@@ -280,12 +280,15 @@ const unclear = new Set();
  * answer is kept per Codex version and path in <data folder>/codex/sandbox.json. No clear answer is false, is not kept, and
  * so changes nothing; no known text means "down" outside Windows, so nothing is asked there. Never throws.
  * @param {{ command: string, pre: string[] }|null} program lib/advReview.js findProgram
- * @param {{ root?: string, env?: NodeJS.ProcessEnv, platform?: string, run?: Function, file?: string }} [o] platform, run, file: tests
+ * `again` (doctor): a kept "down" is asked again, since a remedy can keep the version and the path; no clear answer then
+ * leaves it "down".
+ * @param {{ root?: string, env?: NodeJS.ProcessEnv, platform?: string, run?: Function, file?: string, again?: boolean }} [o] platform, run, file: tests
  */
-function sandboxDown(program, { root = process.cwd(), env = process.env, platform = process.platform, run = require('node:child_process').spawnSync, file } = {}) {
+function sandboxDown(program, { root = process.cwd(), env = process.env, platform = process.platform, run = require('node:child_process').spawnSync, file, again = false } = {}) {
   if (!program || platform !== 'win32') return false;
   const at = [program.command, ...program.pre].join(' ');
   if (unclear.has(at)) return false;
+  let wasDown = false;
   try {
     const own = require('../../outsideEnv.js').outsideEnv({ allowPass: [...PROGRAM.envPass], from: env });
     const codex = (args) => run(program.command, [...program.pre, ...args], { cwd: root, env: own, encoding: 'utf8', input: '', timeout: PROBE_MS, windowsHide: true });
@@ -295,7 +298,8 @@ function sandboxDown(program, { root = process.cwd(), env = process.env, platfor
       const key = `${version} @ ${at}`;
       const kept = file ?? require('node:path').join(require('../../queueConfig.js').dataFolder(), 'codex', 'sandbox.json');
       const answers = readAnswers(kept);
-      if (['down', 'works'].includes(answers[key])) return answers[key] === 'down';
+      wasDown = answers[key] === 'down';
+      if (answers[key] === 'works' || (wasDown && !again)) return wasDown;
       const r = codex(['sandbox', FLAGS.config, `sandbox_mode="${FLAGS.readOnly}"`, '--', 'cmd.exe', '/d', '/c', 'dir', '/b']);
       const failed = !r.error && Number.isInteger(r.status) && r.status !== 0;
       const answer = r.status === 0 ? 'works' : failed && SANDBOX_DOWN.test(String(r.stderr ?? '')) ? 'down' : null;
@@ -311,6 +315,7 @@ function sandboxDown(program, { root = process.cwd(), env = process.env, platfor
   } catch {
     /* error-ignored: no clear answer, so the sandbox is used as before */
   }
+  if (wasDown) return true;
   unclear.add(at);
   return false;
 }
@@ -329,8 +334,8 @@ const DOWN_HERE = 'does not start here (Windows does not find its helper program
 /** For doctor: the sandbox fault and what helps, in one line, or null. `o`: sandboxDown's, and `probe` for tests. */
 function sandboxFault({ env = process.env, platform, probe } = {}) {
   const program = require('../../advReview.js').findProgram(PROGRAM.program, { script: PROGRAM.script, env, platform });
-  if (!sandboxDown(program, { env, ...(platform ? { platform } : {}), ...probe })) return null;
-  return `its read-only sandbox ${DOWN_HERE}, so a Codex reviewer runs without it. What helps: install Codex in a folder with a shorter path`;
+  if (!sandboxDown(program, { env, ...(platform ? { platform } : {}), ...probe, again: true })) return null;
+  return `its read-only sandbox ${DOWN_HERE}, so a Codex reviewer runs without it. What helps: install Codex in a folder with a shorter path. After any other remedy run doctor again: it tests the sandbox anew, and reviewers then use it`;
 }
 
 /**

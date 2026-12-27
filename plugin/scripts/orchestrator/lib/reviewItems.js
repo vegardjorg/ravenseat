@@ -775,6 +775,45 @@ function findItem(o, ref) {
   return { error: `${o?.id ?? '?'} has no review item ${ref}${list.length ? ` (it has ${list.slice(0, 8).map((x) => x.key).join(', ')}${list.length > 8 ? ', …' : ''})` : ''}` };
 }
 
+// REVIEW-CLOSE-SHORT-1 (FR-258): how fix agents name findings in a commit message. `L1: ...` and `M1, L2: ...`, `(M1, L1)`,
+// and a line `Fixes L1, M2`. A code in running text ("the L1 cache"), in a whole key or before "not fixed" names nothing.
+const CODES = '([HML]\\d+(?:\\s*(?:[,/&]|\\band\\b)\\s*[HML]\\d+)*)';
+// The words count in any case, letter by letter: an i flag on the whole pattern would also take `l1` as a code.
+const NOT_DONE = '\\s*(?:is\\s+|still\\s+|was\\s+)*(?:not|left|open|deferred|skipped|later|rejected|partly|partially|won.?t(?:.?fix)?)\\b'.replace(
+  /(?<!\\)[a-z]/g,
+  (c) => `[${c}${c.toUpperCase()}]`,
+);
+const SHORT_CODES_RE = new RegExp(
+  `(?<![\\w#:/.-])${CODES}\\s*:(?!\\d)(?!${NOT_DONE})|\\(\\s*${CODES}\\s*\\)(?!\\s*:${NOT_DONE})|^[ \\t]*(?:[-*][ \\t]+)?(?:[Ff]ix(?:es|ed)|FIX(?:ES|ED)|[Cc]loses|CLOSES):?[ \\t]+${CODES}(?![\\w:#-])`,
+  'gm',
+);
+
+/** The short codes a commit message names as fixed. Pure. @param {string|null|undefined} message @returns {string[]} */
+function shortCodes(message) {
+  const out = new Set();
+  for (const m of String(message ?? '').matchAll(SHORT_CODES_RE)) for (const c of (m[1] ?? m[2] ?? m[3]).match(/[HML]\d+/g)) out.add(c);
+  return [...out];
+}
+
+/** The short codes that can mean the item: its own and those of the findings that joined it, also behind a client (codex-L1). */
+const codesOf = (x) =>
+  new Set([x?.code, x?.key, ...(x?.also ?? [])].map((k) => /(?:^|[:-])([HML]\d+)$/i.exec(String(k ?? ''))?.[1].toUpperCase()).filter(Boolean));
+
+/**
+ * The short code by which a commit message names the item, and how many of the task's items, open or closed, it can mean.
+ * Only a `count` of 1 names the item. The caller checks that the commit is on the task's branch, newer than the review and
+ * changes the item's file. Null when the message has no code of the item. Pure.
+ * @returns {{ code: string, count: number } | null}
+ */
+function shortCodeFor(o, x, message) {
+  const own = codesOf(x);
+  const items = Array.isArray(o?.review_items) ? o.review_items : [];
+  const said = shortCodes(message)
+    .filter((c) => own.has(c))
+    .map((code) => ({ code, count: items.filter((y) => codesOf(y).has(code)).length }));
+  return said.find((s) => s.count === 1) ?? said[0] ?? null;
+}
+
 /** A sha as the user may type it: 4 to 40 hex characters, nothing else (so it can never be read as a git option). */
 const SHA = /^[0-9a-f]{4,40}$/i;
 
@@ -1735,6 +1774,9 @@ module.exports = {
   parseCommitFixes,
   commitsFromLog,
   commitFixClaims,
+  shortCodes,
+  shortCodeFor,
+  ADVISORY_REVIEWERS,
   recordClaims,
   claimLines,
   deltaCloseOn,

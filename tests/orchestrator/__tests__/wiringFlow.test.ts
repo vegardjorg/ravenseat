@@ -18,6 +18,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+/* eslint-disable-next-line @typescript-eslint/no-require-imports */
+const RI = require('../../../plugin/scripts/orchestrator/lib/reviewItems.js');
 
 type Item = { id: string; file: string | null; text: string; status: string; commit?: string; reason?: string; closed?: string };
 type Task = Record<string, unknown> & { id: string; status: string; wiring?: Item[] };
@@ -31,8 +33,11 @@ afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 });
 
-/** A temporary project: a repo on develop with src/routes.ts and src/registry.ts, and a track branch queue/A in a worktree. */
-function project(config: object = {}, extra: Partial<Task> = {}) {
+/**
+ * A temporary project: a repo on develop with src/routes.ts and src/registry.ts, and a track branch queue/A in a worktree.
+ * `extra`: more task fields, or a function that gives them after its own commits in the worktree.
+ */
+function project(config: object = {}, extra: Partial<Task> | ((g: (args: string[], cwd?: string) => string, worktree: string) => Partial<Task>) = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-wiring-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -69,7 +74,7 @@ function project(config: object = {}, extra: Partial<Task> = {}) {
     branch: 'queue/A',
     migr_block: null,
     scratchpad: scratch,
-    ...extra,
+    ...(typeof extra === 'function' ? extra(g, worktree) : extra),
   };
   fs.writeFileSync(
     path.join(folder, 'queue.json'),
@@ -364,5 +369,66 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(s.all).toContain('W1 src/routes.ts');
     expect(p.find()).toMatchObject({ status: 'done', wiring: [{ id: 'W1', status: 'open' }] });
     expect(JSON.parse(p.run(['state']).out).wiring).toHaveLength(1);
+  });
+});
+
+// Here and not in reviewItemsFlow.test.ts: this file has the smallest project with a track worktree. The rules are unit
+// tested in lib/__tests__/reviewItems.test.ts; these two are the smoke tests with real git and the real command.
+describe('a commit names a review finding by its short code (REVIEW-CLOSE-SHORT-1)', () => {
+  /** Task A with a reviewed commit, then two fix commits: the first names L1, the tip names M1. No commit names L2. */
+  function fixRound(over: (tip: string) => object = () => ({})) {
+    const at = { first: '', tip: '' };
+    const p = project({}, (g, worktree) => {
+      const reviewed = g(['rev-parse', 'HEAD'], worktree);
+      const commit = (text: string, message: string) => {
+        fs.writeFileSync(path.join(worktree, 'lib', 'A.ts'), text);
+        g(['commit', '-q', '-m', message, '--', 'lib/A.ts'], worktree);
+        return g(['rev-parse', 'HEAD'], worktree);
+      };
+      at.first = commit('export const a = 2;\n', 'fix(A): fix round 1\n\nL1: a is two');
+      at.tip = commit('export const a = 3;\n', 'fix(A): the rest\n\nM1: a is three');
+      const item = (code: string) => ({
+        key: `reviewer#1:${code}`, code, severity: code[0], mark: 'defer', class: 'other', file: 'lib/A.ts', line: 1, text: 'about a',
+        status: 'open', disposition: null, reviewer: 'reviewer', round: 1, sha: reviewed,
+      });
+      return { status: 'review', review_items: [item('L1'), item('M1'), item('L2')], ...over(at.tip) };
+    });
+    const closed = () =>
+      Object.fromEntries(
+        (p.find().review_items as { key: string; status: string; disposition: { ref: string } | null }[]).filter((x) => x.status === 'closed').map((x) => [x.key, x.disposition?.ref]),
+      );
+    return { ...p, ...at, closed };
+  }
+
+  it('--round 1 with the tip sha closes a finding an earlier commit of the fix round names, each with its own commit', () => {
+    const p = fixRound();
+    const r = p.run(['review-item', 'A', '--round', '1', '--commit', p.tip]);
+    expect(r.code, r.all).toBe(0);
+    expect(p.closed(), r.all).toEqual({ 'reviewer#1:L1': p.first, 'reviewer#1:M1': p.tip });
+    expect(r.all).toMatch(/not closed: reviewer#1:L2 .*not named in the commit message/);
+    expect(r.all).toContain(`2 of 3 open item(s) of round 1 closed with ${p.tip.slice(0, 12)} and the commits before it.`);
+  });
+
+  it.each([
+    ['closes the LOW a commit names, and leaves the one no commit names', '', ['reviewer#1:L1', 'reviewer#1:M1']],
+    ['leaves the LOW a commit names when the review says it is not fixed', 'Checked reviewer#1:L1 not fixed: still two\n', ['reviewer#1:M1']],
+  ])('a green delta review %s', (_name, said, keys) => {
+    const p = fixRound((tip) => ({
+      review_sha: tip, review_at: '2026-01-01T02:00:00.000Z', review_reviewers: ['reviewer'], resumed: [{ reason: 'fix', time: '2026-01-01T01:00:00.000Z' }],
+    }));
+    const done = { time: '2026-01-01T03:00:00.000Z', wave: 'queue', track: 'A', event: 'done', agent_id: 'r2', agent_type: 'reviewer', tokens: { input: 1, output: 1 }, model: 'claude-opus-5-5' };
+    fs.writeFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify(done)}\n`);
+    const dir = path.join(p.folder, 'transcripts', 'sess-1', 'subagents');
+    fs.mkdirSync(dir, { recursive: true });
+    const mission = RI.reviewerMessage(path.join(p.folder, 'rev-A', 'reviewer-reviewer.md'), RI.bindingLine({ sha: p.tip, round: 2 }));
+    const lines = [
+      { type: 'user', message: { content: mission } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: `${said}FINDINGS H=0 M=0 L=0` }] } },
+    ];
+    fs.writeFileSync(path.join(dir, 'agent-r2.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+    const r = p.run(['review-item', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(Object.keys(p.closed()), r.all).toEqual(keys);
+    if (!said) expect(p.closed()).toEqual({ 'reviewer#1:L1': p.first, 'reviewer#1:M1': p.tip });
   });
 });

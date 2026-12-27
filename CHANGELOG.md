@@ -69,6 +69,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Codex reviewer can read the code also on a Windows machine where Codex's own sandbox does not start: it then runs without that sandbox, and the start, the review and `ravenseat doctor` say so.
 - `ravenseat xreview` with Codex also works on a Windows machine where Codex's read-only sandbox does not start: Codex then runs with full access, is told to change nothing, and the start and the list say so.
 - A fix round started before the reviewers reported no longer leaves commits unreviewed: the next review package starts at the last commit every reviewer reported on, or holds the whole track.
+- `doctor` tests Codex's read-only sandbox again after it once failed, so a fix is seen and reviewers use the sandbox again; it also shows the fault when Codex leads the queue. `receive` closes a WIRE item by itself only when the line stands at its anchor.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

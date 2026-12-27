@@ -255,7 +255,7 @@ function deltaReports(id, reports) {
     ...L,
     reportFindings: (answer) => {
       const report = L.reportFindings(answer);
-      return report && { ...report, fixed: fixedKeys(answer), names: fixedNames(answer) };
+      return report && { ...report, fixed: fixedKeys(answer), names: fixedNames(answer), notFixed: notFixedNames(answer) };
     },
   };
   return [
@@ -416,30 +416,93 @@ export function registerBeforeReceive(o) {
 }
 
 /**
+ * The names on the lines `Checked <key> not fixed: ...` that a reviewer with the JSON form gives (lib/clients/codex/index.js
+ * reviewText). A LOW that is not fixed leaves the review green, so commitDeltaCloses needs them. Pure.
+ */
+export function notFixedNames(answer) {
+  return answerLines(answer).map((l) => /^Checked (\S+) not fixed\b/i.exec(l)?.[1].toLowerCase()).filter(Boolean);
+}
+
+/**
+ * REVIEW-CLOSE-SHORT-1: the commits a delta review covered that can name an earlier finding: per reviewed commit of an open
+ * item, the branch's own commits after it up to the recorded review's, newest first. Asks git, so call it before the queue
+ * is locked. No answer from git gives none, so nothing closes.
+ * @returns {{ from: string, sha: string, message: string, touched: string[] }[]}
+ */
+export function fixCommitsOf(o, { run = git, facts = factsOf } = {}) {
+  const { sha: tip, round } = RI.gateOf(o);
+  if (!tip || !(round > 1)) return [];
+  const names = (message) => RI.shortCodes(message).length > 0 || /#\d+:/.test(message);
+  return [...new Set(RI.openItems(o).filter((x) => Number(x.round) < round && x.sha).map((x) => x.sha))].flatMap((from) =>
+    (commitsSince(from, tip, { run }) ?? [])
+      .filter((c) => names(c.message) && newerThan(c.sha, from, { run }))
+      .map((c) => ({ from, sha: c.sha, message: c.message, touched: facts(o, c.sha).touched })),
+  );
+}
+
+/**
+ * REVIEW-CLOSE-SHORT-1: the open items a commit of the fix round names (whole key, or RI.shortCodeFor's only short code)
+ * while it changes their file, after a green delta review of that commit. The commit is the track's word, so the review
+ * must stand behind it: every chosen reviewer (the light one is advice) and every other one that answered in the recorded
+ * round is green (closingReports), and none says of the item that it is not fixed or has a doubt. Never a HIGH, an item
+ * that could not be read, or one found again in this round. Pure: `commits` is fixCommitsOf's answer.
+ * @returns {{ key: string, ref: string, note: string }[]}
+ */
+export function commitDeltaCloses(o, reports, commits) {
+  const { required, round } = RI.gateOf(o);
+  if (!commits?.length || !(round > 1)) return [];
+  const green = closingReports(o, reports).filter(RI.isGreen);
+  const asked = [
+    ...(required ?? []).filter((t) => !RI.ADVISORY_REVIEWERS.includes(t)),
+    ...reports.filter((r) => r?.type && RI.reportRound(o, r) >= round).map((r) => r.type),
+  ];
+  if (!green.length || !asked.every((t) => green.some((r) => r.type === t))) return [];
+  const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
+  const out = [];
+  for (const x of RI.openItems(o)) {
+    const keys = [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase());
+    if (x.severity === 'H' || x.invalid || !x.file || !keys.every((k) => Number(/#(\d+):/.exec(k)?.[1]) < round)) continue;
+    const denied = (r) => [...(r.report.notFixed ?? []), ...(r.report.names ?? []).filter((n) => !n.clear).map((n) => n.name)];
+    if (reports.some((r) => r?.report && RI.reportRound(o, r) >= round && denied(r).some((n) => keys.some((k) => canMean(r.type, n, k))))) continue;
+    const c = commits.find(
+      (y) =>
+        y.from === x.sha &&
+        y.touched.some((p) => norm(p) === norm(x.file)) &&
+        (keys.some((k) => keyNamed(y.message, k)) || RI.shortCodeFor(o, x, y.message)?.count === 1),
+    );
+    if (c) out.push({ key: x.key, ref: c.sha, note: `named in the commit, and the delta review is green (round ${round})` });
+  }
+  return out;
+}
+
+/**
  * Closes on `o` what the green delta reviews close (greenCloses, namedDeltaCloses), then what a reviewer says of its own
  * earlier items on a FIXED line, also in a report with new findings (ownFixedKeys): else resume asked the owner about a
- * finding its own reviewer had seen fixed (OWNER-ASK-FIX-1). `left`: withShortNames' names that closed nothing.
+ * finding its own reviewer had seen fixed (OWNER-ASK-FIX-1). Last what the fix round's commits name (commitDeltaCloses,
+ * `commits` from fixCommitsOf). `left`: withShortNames' names that closed nothing.
  */
-export function closeByDelta(o, withReport, named, now) {
+export function closeByDelta(o, withReport, named, now, commits = []) {
   const closeAll = (list) => list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
   const green = closeAll(greenCloses(o, withReport));
   const { reports, left } = withShortNames(o, named);
   const byName = closeAll(namedDeltaCloses(o, reports));
   const { sha, round } = RI.gateOf(o);
   const own = closeAll(ownFixedKeys(o, reports).map((key) => ({ key, ref: sha, note: `named fixed by its own reviewer (round ${round})` })));
+  const byCommit = closeAll(commitDeltaCloses(o, reports, commits));
   const open = new Set(RI.openItems(o).map((x) => x.key));
-  return { closed: [...green, ...byName, ...own].filter(Boolean).map((x) => ({ ...x })), left: left.filter((n) => n.keys.some((k) => open.has(k))) };
+  return { closed: [...green, ...byName, ...own, ...byCommit].filter(Boolean).map((x) => ({ ...x })), left: left.filter((n) => n.keys.some((k) => open.has(k))) };
 }
 
 /**
  * FIXCAP-EARLY-1: the task's items as registerReviewItems will leave them, with what a green delta review closes, so the
  * early question is not judged on a finding that is about to close. The task is not changed. Pure.
  * @param {object} o the task @param {object[]} reports @param {object[]} named deltaReports' answer
+ * @param {object[]} [commits] fixCommitsOf's answer
  */
-export function itemsAfterReview(o, reports, named) {
+export function itemsAfterReview(o, reports, named, commits = []) {
   const now = new Date().toISOString();
   const x = { ...o, review_items: AU.itemsAfterRegistration(o, reports, { now }) };
-  if (RI.deltaCloseOn(CONFIG)) closeByDelta(x, reports.filter((r) => r.report), named, now);
+  if (RI.deltaCloseOn(CONFIG)) closeByDelta(x, reports.filter((r) => r.report), named, now, commits);
   return x.review_items;
 }
 
@@ -454,6 +517,7 @@ export function registerReviewItems(id, reports, { last = false } = {}) {
   const withReport = (reports ?? []).filter((r) => r.report);
   if (!withReport.length) return [];
   const named = deltaReports(id, withReport);
+  const commits = named.length ? fixCommitsOf(read().tasks.find((x) => x.id === id)) : [];
   let deltaClosed = [];
   let notNamed = [];
   let task = null;
@@ -471,7 +535,7 @@ export function registerReviewItems(id, reports, { last = false } = {}) {
     // (no stop, no tokens); it closes items the delta review confirmed, so the orchestrator does not run --commit per
     // item. reviewItems.deltaClose false leaves them open, as before.
     // FR-157: then the open items a green delta review names as fixed: any reviewer's from a transcript, its own from a file.
-    if (RI.deltaCloseOn(CONFIG)) ({ closed: deltaClosed, left: notNamed } = closeByDelta(o, withReport, named, now));
+    if (RI.deltaCloseOn(CONFIG)) ({ closed: deltaClosed, left: notNamed } = closeByDelta(o, withReport, named, now, commits));
     task = { ...o };
     return m.added;
   });
@@ -596,7 +660,7 @@ export function askCapEarly(id, { registered = false } = {}) {
       // Before the reports: reading them writes a reviewer that is still at work and quiet down as killed.
       if (!chosenReviewersDone(o, readTimeLog({ from: o.review_at ?? null }), reviewFiles(o))) return null;
       const all = readOnce() ?? [];
-      if (!capOf(queue, { ...o, review_items: itemsAfterReview(o, all, deltaReports(id, all.filter((r) => r.report))) }, [])) return null;
+      if (!capOf(queue, { ...o, review_items: itemsAfterReview(o, all, deltaReports(id, all.filter((r) => r.report)), fixCommitsOf(o)) }, [])) return null;
       registerQuietly(o);
       queue = read();
       o = cur(queue);
@@ -667,7 +731,8 @@ function factsOf(o, sha) {
   const inBase = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${BASE}`]) !== null;
   // The task's own branch (IN-10 #38): the fix round's commit is there until the merge, which now waits for the items.
   const branch = o.branch ?? branchFor(o.id);
-  const inBranch = !!full && !inBase && git(['merge-base', '--is-ancestor', full, `refs/heads/${branch}`]) !== null;
+  const onBranch = !!full && git(['merge-base', '--is-ancestor', full, `refs/heads/${branch}`]) !== null;
+  const inBranch = !inBase && onBranch;
   // -m: a merge commit lists what it changes against each parent; --no-renames: a rename shows both paths.
   const touched = full
     ? String(git(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', full]) ?? '')
@@ -676,7 +741,7 @@ function factsOf(o, sha) {
     : [];
   // IN-10c #2: the message, so a commit that names the finding key closes it even when it changes another file.
   const message = full ? String(git(['log', '-1', '--format=%B', full]) ?? '') : '';
-  const facts = { sha, full, inBase, inBranch, branch, touched, message, base: BASE };
+  const facts = { sha, full, inBase, inBranch, onBranch, branch, touched, message, base: BASE };
   commitFacts.set(key, facts);
   return facts;
 }
@@ -690,8 +755,11 @@ function factsOf(o, sha) {
  * than the one its review covered (newerThan), and only when the commit still has the test (keptPaths; a rename to
  * another test file keeps it): a test that was there before the review, or is gone, is not the fix. The key in the
  * message or --fixed-elsewhere still closes it. `facts`, `run` and `filesAt`: git's answers, given by the unit tests.
+ * REVIEW-CLOSE-SHORT-1: the short code (L1) in the message counts as the key when one item of the task has it
+ * (RI.shortCodeFor), and the commit changes the item's file, is on the task's branch and is newer than the review.
+ * `mustName`: only a commit that names the item closes it (checkRound).
  */
-export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts = factsOf(o, String(sha ?? '')), run = git, filesAt = repoFiles } = {}) {
+export function checkCommit(o, x, sha, elsewhere = null, { alone = false, mustName = false, facts = factsOf(o, String(sha ?? '')), run = git, filesAt = repoFiles } = {}) {
   const testPaths = CONFIG?.testWeakening?.testPaths ?? [];
   const TW = require('./lib/testWeakening.js');
   const reviewed = x.sha ?? o.review_sha ?? null;
@@ -712,6 +780,9 @@ export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts 
     if (!at) gone = p;
     return at;
   };
+  const short = x.file && (facts.touched ?? []).some((p) => norm(p) === norm(x.file)) ? RI.shortCodeFor(o, x, facts.message) : null;
+  const byCode = short?.count === 1 && Boolean(facts.onBranch ?? facts.inBranch) && newerThan(facts.full, reviewed, { run });
+  if (mustName && !byCode && ![x.key, ...(x.also ?? [])].some((k) => keyNamed(facts.message, k))) return { full: facts.full, error: `${String(sha).slice(0, 12)} does not name ${x.key}` };
   const docsCount = () => !testsFinding(x) || newer();
   const files = () => filesAt(facts.full);
   let ofFile = false;
@@ -720,6 +791,7 @@ export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts 
   const [asked, found] = first.evidence === 'docs' && !docsCount() ? [{ ...x, file: null }, { evidence: 'file' }] : [x, first];
   const c = closeEvidence(asked, found, {
     message: facts.message,
+    byCode,
     elsewhere,
     commit: String(facts.full ?? sha ?? '').slice(0, 12),
     // FIXBRIEF-EMPTY-1 (FR-145): a reviewer-tests finding ("no test for X") is fixed by a commit that adds or changes a
@@ -744,6 +816,7 @@ export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts 
   if (c.test) return { full: facts.full, note: `fixed by a test${ofFile ? ` of ${x.file}` : ''}: ${c.test}` };
   if (!c.error) return { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
   const why = [
+    ...(short?.count > 1 ? [`${short.code} is the code of ${short.count} findings of ${o.id}, so name the whole key`] : []),
     ...(gone ? [`the commit does not keep ${gone} (deleted, or git gave no answer), so add or change its test in a newer commit`] : []),
     ...(isNewer === false
       ? [
@@ -766,6 +839,41 @@ export function newerThan(full, reviewed, { run = git } = {}) {
   if (!full || !reviewed) return false;
   const base = String(run(['merge-base', full, reviewed]) ?? '').trim();
   return base === reviewed && full !== reviewed;
+}
+
+/**
+ * REVIEW-CLOSE-SHORT-1: the branch's own commits after `reviewed` up to `tip`, newest first. --first-parent and --no-merges
+ * leave out what a base merge brought in: another task's "L1: ..." or docs change is no fix here. Null when `tip` is not
+ * after the reviewed commit, none is recorded, or git gives no answer.
+ * @returns {{ sha: string, message: string }[] | null}
+ */
+export function commitsSince(reviewed, tip, { run = git } = {}) {
+  if (reviewed && reviewed === tip) return [];
+  if (!newerThan(tip, reviewed, { run })) return null;
+  const range = ['--first-parent', '--no-merges', `${reviewed}..${tip}`];
+  const shas = run(['rev-list', ...range]);
+  const log = shas == null ? null : run(['log', '-z', '--format=%H%n%B', ...range]);
+  return log == null ? null : RI.commitsFromLog(log, String(shas).split(/\s+/).filter(Boolean));
+}
+
+/**
+ * REVIEW-CLOSE-SHORT-1: --round's check of one item: the commit `tip` given, then the earlier commits of the fix round
+ * (commitsSince the item's reviewed commit), until one closes it. Else the answer for `tip`. An earlier commit must name the
+ * finding: a test or a docs change it made without naming one can be gone again at the tip.
+ * @param {object} x @param {string} tip
+ * @param {{ check: (sha: string, o?: { mustName: boolean }) => object, since?: (from: string, to: string) => object[]|null }} o check: checkCommit
+ */
+export function checkRound(x, tip, { check, since = commitsSince }) {
+  const first = check(tip);
+  if (!first.error || !first.full || !x.sha) return first;
+  const list = since(x.sha, first.full);
+  if (!list) return { ...first, error: `${first.error}; only ${first.full.slice(0, 12)} was looked at (it is not after the reviewed commit, or git did not list the commits between)` };
+  for (const c of list) {
+    if (c.sha === first.full) continue;
+    const r = check(c.sha, { mustName: true });
+    if (!r.error) return r;
+  }
+  return first;
 }
 
 /**
@@ -796,17 +904,17 @@ const TOUCH = new Set(['file', 'named-file']);
  * what closes, never what stops. Pure: the callers give the git facts as functions, asked only when needed.
  * @param {object} x the item
  * @param {{ error?: string, evidence?: string }} c commitCheck's answer
- * @param {{ message?: string, elsewhere?: string|null, commit?: string, test?: () => string|null,
+ * @param {{ message?: string, byCode?: boolean, elsewhere?: string|null, commit?: string, test?: () => string|null,
  *   isTest?: (p: string) => boolean, docs?: () => boolean }} [o]
  * @returns {{ error: string } | { evidence: string, test?: string }}
  */
-export function closeEvidence(x, c, { message = '', elsewhere = null, commit = '', test = () => null, isTest = () => false, docs = () => false } = {}) {
+export function closeEvidence(x, c, { message = '', byCode = false, elsewhere = null, commit = '', test = () => null, isTest = () => false, docs = () => false } = {}) {
   const byTest = () => {
     const p = test();
     return p ? { evidence: 'test', test: p } : null;
   };
   if (c?.error) return byTest() ?? c;
-  const named = [x?.key, ...(x?.also ?? [])].some((k) => keyNamed(message, k));
+  const named = byCode || [x?.key, ...(x?.also ?? [])].some((k) => keyNamed(message, k));
   // KS-S65 fix round (L1): lib/reviewItems.js commitCheck matches the key as a plain substring, so 'reviewer#1:M10' in
   // the message gave 'message' evidence for 'reviewer#1:M1'. Its 'message' stands only when the whole key is named.
   if (c?.evidence === 'message' && !named) return closeEvidence({ ...x, file: null }, { evidence: 'named-file' }, { message: '', elsewhere, commit, test, isTest, docs });
@@ -1393,8 +1501,8 @@ function close(id, refs) {
 
 /**
  * `ravenseat review-item <task> --round <n> --commit <sha>` (IN-10c #1): every open item of review round n that the
- * commit can close (lib/reviewItems.js commitCheck, with the evidence rules of --commit) is closed as fixed in one queue
- * write, one line each; the ones it cannot close are named with the reason and stay open. Why: a fix round fixes every
+ * commit, or an earlier one of the same fix round (checkRound), can close (lib/reviewItems.js commitCheck, with the
+ * evidence rules of --commit) is closed as fixed in one queue write, one line each; the ones it cannot close are named with the reason and stay open. Why: a fix round fixes every
  * finding of round 1 in one commit, and closing them one by one cost the orchestrator a command per item (15 to 27 per
  * track). Friction: none (no stop, no tokens); it removes commands. --fixed-elsewhere is refused here: that reason is
  * one finding's, so a whole round never closes on one blanket line. No setting: the same checks as one --commit.
@@ -1412,7 +1520,9 @@ function closeRound(id) {
     return;
   }
   const sha = val('--commit');
-  const { plan, refused } = roundSplit(open, (x) => checkCommit(o0, x, sha), { id, cli: CLI });
+  const lists = new Map(); // the items of a round share their reviewed commit: git is asked once
+  const since = (from, to) => lists.get(from) ?? lists.set(from, commitsSince(from, to)).get(from);
+  const { plan, refused } = roundSplit(open, (x) => checkRound(x, sha, { check: (c, how) => checkCommit(o0, x, c, null, how), since }), { id, cli: CLI });
   const closed = plan.length
     ? editLogged('review-item', (queue) => {
         const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
@@ -1427,7 +1537,7 @@ function closeRound(id) {
   logClosed(o0, closed);
   for (const x of closed) console.log(`${id} ${x.key} closed: fixed ${x.disposition.ref.slice(0, 12)}${x.disposition.note ? ` (${x.disposition.note})` : ''}.`);
   for (const r of refused) console.log(`${id}: not closed: ${r.x.key} (${r.why}).`);
-  console.log(`${id}: ${closed.length} of ${open.length} open item(s) of round ${n} closed with ${String(sha).slice(0, 12)}.`);
+  console.log(`${id}: ${closed.length} of ${open.length} open item(s) of round ${n} closed with ${String(sha).slice(0, 12)}${closed.some((x) => !x.disposition.ref.startsWith(String(sha).toLowerCase())) ? ' and the commits before it' : ''}.`);
   after(id);
 }
 

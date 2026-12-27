@@ -383,9 +383,10 @@ function batchWiring({ items, reportText = null, isProtected = () => false }) {
 /**
  * Whether a text already holds an edit's result (FR-246: a fix round made the change on its own branch). A replacement:
  * the new text is there and the old one is nowhere outside it (an empty new text proves nothing). An added line: it is
- * next to a line with the anchor, with at most other items' added lines (`added`, trimmed) between them. Pure.
+ * next to a line with the anchor, with at most other items' added lines (`added`, trimmed) and lines `passes` takes between
+ * them. Pure.
  */
-function holdsEdit(content, edit, added = new Set()) {
+function holdsEdit(content, edit, added = new Set(), passes = () => false) {
   const c = String(content ?? '');
   if (edit.kind === 'replace') return Boolean(edit.line.trim()) && c.includes(edit.line) && !c.split(edit.line).join('\u0000').includes(edit.anchor);
   const rows = c.split(/\r?\n/);
@@ -394,16 +395,22 @@ function holdsEdit(content, edit, added = new Set()) {
   return rows.some((row, i) => {
     if (!row.includes(edit.anchor)) return false;
     let k = i + step;
-    while (rows[k] !== undefined && rows[k].trim() !== want && added.has(rows[k].trim())) k += step;
+    while (rows[k] !== undefined && rows[k].trim() !== want && (added.has(rows[k].trim()) || passes(rows[k].trim()))) k += step;
     return rows[k]?.trim() === want;
   });
 }
 
+const HASH_COMMENTS = /\.(?:py|rb|sh|ya?ml|toml)$/i;
+/** Is a trimmed line of `file` blank or one whole comment? One that opens a block comment is not: the next line is in it. */
+const isGap = (file) => (l) =>
+  !l || /^\/\//.test(l) || /^\/\*(?:(?!\*\/).)*\*\/$/.test(l) || /^<!--(?:(?!-->).)*-->$/.test(l) || (HASH_COMMENTS.test(file) && /^#(?!!)/.test(l));
+
 /**
  * The exact items (`{ x, edit }`) whose result `readFile` already shows: by holdsEdit, or (ANSWER-WIRE-FIT-1) an added
  * line the branch put elsewhere in the file. That is a line the file has more often than on the base (`base`, a reader
- * like `readFile`), once for each item that asks for it; a line of only signs ("});") proves nothing. `sure` is false for
- * such a line when the file has it more than once: it may stand at another place than the item asks for. Pure.
+ * like `readFile`), once for each item that asks for it; a line of only signs ("});") proves nothing. `sure` is true
+ * for such a line only when blank and comment lines alone (isGap) stand between it and the anchor: else it may stand at
+ * another place than the item asks for (KS-S84: `requireAuth,` on route A for an item that asks for route B). Pure.
  * @returns {{ x: object, sure: boolean }[]}
  */
 function itemsHeld(exact, readFile, base = null) {
@@ -419,8 +426,7 @@ function itemsHeld(exact, readFile, base = null) {
     }
     const line = edit.line.trim();
     if (!base || edit.kind === 'replace' || !/[\p{L}\p{N}]/u.test(line)) continue;
-    const now = rows(text, line);
-    if (now - rows(base(x.file), line) >= adds.filter((l) => l === line).length) out.push({ x, sure: now === 1 });
+    if (rows(text, line) - rows(base(x.file), line) >= adds.filter((l) => l === line).length) out.push({ x, sure: holdsEdit(text, edit, new Set(adds), isGap(x.file)) });
   }
   return out;
 }
@@ -434,7 +440,7 @@ function itemsHeld(exact, readFile, base = null) {
  * adds the fix-round line. An item the last reader (the merge or the tip) already holds is on one WIRE IN BRANCH line with
  * the command that closes it, and in no fix round (FR-246). ANSWER-WIRE-FIT-1: `close(ids)` closes them and gives the ids it
  * closed, and then the line says so with no command; `base` (() => the base's reader) lets itemsHeld see a line the branch
- * put elsewhere in the file. When the file has that line more than once, the item stays open with its close command.
+ * put elsewhere in the file. Unless only blank and comment lines stand between it and the anchor, the item stays open with its close command.
  * Empty when every item can be applied. Pure apart from `close`.
  * @returns {string[]}
  */
@@ -482,7 +488,7 @@ function receiveLines(items, { reportText = null, readers = null, base = null, c
     const ids = idsOf(true).filter((x) => !closed.includes(x));
     if (ids.length) lines.push(`WIRE IN BRANCH ${ids.join(', ')}: the new text is already in the target file, so there is nothing to apply and no fix round. Close: ${closeCmd(ids)}`);
     const unsure = idsOf(false);
-    if (unsure.length) lines.push(`WIRE IN BRANCH ${unsure.join(', ')}: the branch added the line, but away from its anchor, and the file has it more than once. No fix round. Check that it stands where the item asks, then close: ${closeCmd(unsure)}`);
+    if (unsure.length) lines.push(`WIRE IN BRANCH ${unsure.join(', ')}: the branch added the line, but away from its anchor. No fix round. Check that it stands where the item asks, then close: ${closeCmd(unsure)}`);
     for (const f of refused) {
       const { file } = exact.find(({ x }) => x.id === f.id).x;
       const hint = f.error === `${file} does not exist` ? ' on the base or the branch: the track writes a new file itself, on its own branch, with no WIRE line' : '';
