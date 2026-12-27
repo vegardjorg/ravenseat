@@ -14,6 +14,8 @@
 // Everything is read-only and never throws: a source that cannot be read simply gives nothing.
 // CLIENT-EVENTS-1: launchedOutput and outputResult read a launched client run's output file through its adapter
 // (readOutput, the client's events.js) for receive: soft denials make the delivery PARTIAL, token use goes on the attempt.
+// CLIENT-USAGE-1: a run our own runner had (lib/clientRunner.js) has no output file; runnerOutput reads the same facts from
+// its finish and event files.
 // HN-8b: launchedRows gives the start, done and session end rows such a run's output file shows and the time log lacks.
 // =============================================================
 'use strict';
@@ -288,6 +290,82 @@ function launchedOutput(attempt, { clients = null, readText = (f) => fs.readFile
   }
 }
 
+/** The files of an attempt our own runner had (lib/clientRunner.js runFiles; its beat file is how builderRuns knows it too), or null. */
+function runnerFiles(attempt) {
+  const l = attempt?.launched;
+  if (typeof l?.heartbeat_file !== 'string' || !l.heartbeat_file) return null;
+  const files = require('./clientRunner.js').runFiles(l.report_file, attempt.id);
+  return files && path.resolve(l.heartbeat_file) === files.beat ? files : null;
+}
+
+/** The start of the one line in a run's error text that receive prints: the adapter's own words with the tools' names. */
+const DENIED_LINE = 'Denied in headless mode: ';
+
+/**
+ * CLIENT-USAGE-1: the reading of a run our own runner had (launchedOutput's form). That runner writes no output file: the
+ * token use is in its finish file, and a denied tool is that file's outcome or a `failure` in its event file. The rest of
+ * the error text is never printed: it can hold what the client wrote on stderr. A finish file that is broken, too large or
+ * another attempt's gives `unread`, never its numbers. Null for any other launch, for a client without readOutput (Claude:
+ * its transcripts have its use), and when no finish file is there and no tool was denied. Never throws.
+ * @param {string|null} taskId
+ * @param {object|null} attempt
+ * @param {object} [o] as in launchedOutput
+ */
+function runnerOutput(taskId, attempt, { clients = null, readText = (f) => fs.readFileSync(f, 'utf8'), sizeOf = (f) => fs.statSync(f).size } = {}) {
+  const files = runnerFiles(attempt);
+  if (!files) return null;
+  let adapter;
+  try {
+    adapter = (clients ?? require('./clients/index.js')).clientFor(attempt.client ?? null);
+  } catch {
+    return null; // error-ignored: as in launchedOutput
+  }
+  if (typeof adapter?.readOutput !== 'function') return null;
+  const { parseJson } = require('./stateFile.js');
+  const { FAILURES } = require('./clientRunner.js');
+  /** What `use` makes of the file's text, null when there is no file, else { unread }. */
+  const from = (file, use) => {
+    try {
+      const size = sizeOf(file);
+      return size > MAX_OUTPUT_BYTES ? { unread: `${size} bytes, over the ${MAX_OUTPUT_BYTES} byte limit` } : use(readText(file));
+    } catch (e) {
+      return e?.code === 'ENOENT' ? null : { unread: String(e?.code ?? e?.message ?? e).slice(0, 200) };
+    }
+  };
+  const end = from(files.finish, (text) => {
+    const r = parseJson(text);
+    const own = r?.schema === 'ravenseat.run.v1' && r.task_id === taskId && r.attempt_id === attempt.id;
+    return own ? { record: r } : { unread: 'it is not the finish file of this attempt' };
+  });
+  const events = from(files.events, (text) => {
+    const seen = { denied: false, bad: 0, firstError: null };
+    for (const line of text.split('\n').filter((l) => l.trim())) {
+      try {
+        if (parseJson(line)?.failure === 'denied-tool') seen.denied = true;
+      } catch (e) {
+        seen.bad += 1; // error-ignored: counted, and said in a NOTE line
+        seen.firstError ??= String(e?.message ?? e);
+      }
+    }
+    return seen;
+  });
+  const head = { client: adapter.id, attempt: attempt.id, file: files.finish };
+  const record = end?.record ?? null;
+  const denied = record?.outcome === 'denied-tool' || events?.denied === true;
+  if (!denied && !record) return end?.unread ? { ...head, unread: end.unread } : null;
+  const named = String(record?.error_tail ?? '').split('\n').find((l) => l.startsWith(DENIED_LINE));
+  return {
+    ...head,
+    file: record ? files.finish : files.events,
+    state: denied ? 'blocked' : record.done === true ? 'completed' : String(record.outcome),
+    denials: denied ? [named ?? FAILURES['denied-tool']] : [],
+    failure: null,
+    usage: record?.usage ?? null,
+    bad: events?.unread ? 1 : (events?.bad ?? 0),
+    firstError: events?.unread ?? events?.firstError ?? null,
+  };
+}
+
 /** A time in ms, -Infinity (before everything) when it is missing or no date. */
 function msOf(time) {
   const ms = Date.parse(time ?? '');
@@ -366,10 +444,10 @@ function launchedRows(
 
 /**
  * CLIENT-EVENTS-1, receive's one call (WIRE in cli/merge/receive.mjs): the task's current attempt's output read
- * (launchedOutput), its lines printed (lib/logic/attempt.js outputLines) and the RESULT receive goes on with
+ * (launchedOutput, or runnerOutput for a run our own runner had), its lines printed (lib/logic/attempt.js outputLines) and the RESULT receive goes on with
  * (applyOutput: PARTIAL on a soft denial or the stream's failure, with client_output and client_usage). A result that
  * already carries client_output was read before (the report route), so it is returned as it is and nothing is printed
- * twice. A task that was not launched with an output file: the result as it was, no line.
+ * twice. A task with neither an output file nor a finish file: the result as it was, no line.
  * @param {object} o the queue task
  * @param {object|null} result the parsed RESULT line
  * @param {{ log?: (line: string) => void, ravenseat?: string, clients?: object, readText?: (file: string) => string,
@@ -383,13 +461,14 @@ function outputResult(o, result, { log = console.log, ravenseat = 'ravenseat', .
   // Fix round 1 (review L3): one receive may ask twice for the same output (the no-commit --force route reads it for the
   // report verdict and again for the result). The reading is kept per task, attempt and file for this process, so its
   // lines print once and the second ask gets the same reading.
-  const key = `${o?.id ?? '?'}\0${x?.id ?? ''}\0${x?.launched?.output_file ?? ''}`;
+  const files = [x?.launched?.output_file, runnerFiles(x)?.finish];
+  const key = [o?.id ?? '?', x?.id ?? '', ...files.map((f) => f ?? '')].join('\0');
   // The file's size and time go with the reading, so a longer-lived process reads (and prints) a file that grew again.
-  const sign = outputSign(x?.launched?.output_file, read.sizeOf);
+  const sign = files.map((f) => outputSign(f, read.sizeOf)).join(' ');
   const kept = readings.get(key);
   let reading = kept?.sign === sign ? kept.reading : null;
   if (!reading) {
-    reading = launchedOutput(x, read);
+    reading = launchedOutput(x, read) ?? runnerOutput(o?.id ?? null, x, read);
     if (!reading) return result;
     readings.set(key, { sign, reading });
     for (const l of AT.outputLines(o?.id ?? '?', reading, ravenseat)) log(l);

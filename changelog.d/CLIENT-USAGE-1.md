@@ -1,0 +1,1 @@
+Fixed: a task built by a Codex or Antigravity builder that Ravenseat started itself now shows the builder's token use, and a tool that builder was denied makes its delivery PARTIAL at receive; before, neither was read.
