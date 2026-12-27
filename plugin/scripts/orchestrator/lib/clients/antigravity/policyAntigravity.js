@@ -654,7 +654,8 @@ function createHost({
       if (!onlyWord && answerOf(r, 'push').kind !== 'pass') answer = held([r.reason, r.push?.way].filter(Boolean).join(' '), r.rule);
       else if (free) goesLine = HP.uncheckedLine(note, ownerChat);
     }
-    if (!free && answer === PASS && (unread || !input.useYes)) {
+    // Codex asks saidPush in its approval event, which Antigravity has none of; with approvals.ask on it is asked here (PL-FINDING-513).
+    if (!free && answer === PASS && (unread || !input.useYes || require('../../approvalAsk.js').setupOf(cfg).ask)) {
       const yes = PB.saidPush({ cfg, transcript: input.transcript, folder: reads.dataFolder(), command: line, git, layer: 'approval' });
       if (!yes.ok) answer = held(`push-guard: ${yes.why}.`);
       else if (yes.commit() === false) answer = held('push-guard: the use of the owner\'s answer could not be recorded.');

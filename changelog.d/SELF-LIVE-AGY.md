@@ -1,1 +1,1 @@
-Added: Antigravity can lead the queue: in a live round with agy 1.6.4 as the only client it ran a small queue from takeover to merge, with a fix round and a restart. Installing its hooks with ravenseat setup is still behind clients.hostSetup.
+Added: Antigravity can lead the queue: in a live round with agy 1.6.4 as the only client it ran a small queue from takeover to merge, with a fix round and a restart (installing its hooks is still behind clients.hostSetup). With approvals.ask on, a "push" in its chat no longer opens a push, as in Codex.
