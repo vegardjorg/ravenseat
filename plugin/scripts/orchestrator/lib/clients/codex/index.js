@@ -213,9 +213,7 @@ function roleText(role, { root = '', bare = false } = {}) {
   throw new Error(`no instructions for the helper ${role} (${require('../../queueHelpers.js').agentFile(role)})`);
 }
 
-/** CDX-REVIEW-FORM-1: the form of a reviewer's last message, as a JSON Schema for codex. */
-const REVIEW_SCHEMA = require('node:path').join(__dirname, 'review.schema.json');
-/** Said last to a reviewer: its instructions and task ask for lines. */
+/** CDX-REVIEW-FORM-1: said last to a reviewer, since its instructions and task ask for lines. The form: ./review.schema.json. */
 const REVIEW_FORM =
   'The form of your last message: one JSON object that follows the schema of this run, also where the text above asks for lines. ' +
   'Ravenseat writes the lines from it (FINDINGS, FINDING, the criteria, FIXED, Unverified, Door, Blast radius), so the rules above for what they say still hold.';
@@ -264,7 +262,7 @@ function reviewText(text) {
  * SELF-CODEX-1: Codex started as a command, as a reviewer or the triage helper (lib/reviewerStart.js). It only reads: the
  * sandbox stops a write. Codex has no named agents, so the role's agent file goes first on stdin, before the prompt.
  * `note` is what lib/reviewerStart.js tells the helper about its tools. A reviewer (`p.review`) answers in the form of
- * REVIEW_SCHEMA, and readEvent gives its answer as lines; triage answers in text.
+ * ./review.schema.json, and readEvent gives its answer as lines; triage answers in text.
  */
 const helper = Object.freeze({
   ...PROGRAM,
@@ -280,7 +278,7 @@ const helper = Object.freeze({
       args: [
         FLAGS.exec, FLAGS.json, FLAGS.sandbox, FLAGS.readOnly,
         ...runArgs({ cwd: p.root, effort: p.effort, model: p.model }),
-        ...(p.review ? [FLAGS.outputSchema, REVIEW_SCHEMA] : []),
+        ...(p.review ? [FLAGS.outputSchema, require.resolve('./review.schema.json')] : []),
         FLAGS.stdin,
       ],
       input: `Your role is ${p.role}. Its instructions come first and your task after them. Where they name the tools Read, Grep, Glob or Bash, use your shell.\n\n${p.instructions}\n\n---\n\n${p.input}${p.review ? `\n\n${REVIEW_FORM}` : ''}`,
