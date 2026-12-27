@@ -98,6 +98,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Codex can lead the queue: in a live round with codex-cli 0.179.0 as the only client it ran a small queue from takeover to merge, with a fix round and a restart, and the wake message of `ravenseat open-codex` woke an idle terminal. A push in another repository than the project's now needs the owner in a Codex or Antigravity session. Codex's own rule file stops only a push that starts with `git push --no-verify`; the hooks judge the others, so approve them with /hooks.
 - The connection to a second machine: it talks only to the machine whose fingerprint you approved, with a key made for that alone, and can be removed completely. The commands that use it come next.
 - Antigravity can do the adversarial review (`ravenseat xreview`), so a user with only Antigravity gets one too, and it can be chosen for the other reviews. The code goes to Google; it runs with full access and is told to change nothing. A first review that got no answer can be tried again on the same commits.
+- Work built on another machine is merged only after your own yes: receive asks once, and every merge waits for the answer, also with tracks.autoMerge on.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

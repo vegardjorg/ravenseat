@@ -988,7 +988,7 @@ export function baselineRaiseLine(id, { tip, base, changedNames, cwd = GIT_ROOT,
 
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
-  assumptions, gateCheck, doneCheck, claims = [], pin, freshPackage = null,
+  assumptions, gateCheck, doneCheck, claims = [], pin, freshPackage = null, reportOnly = false,
 }) {
   const OM = require('./lib/ownerMark.js');
   // RECEIVE-SNAPSHOT-1: still the pinned delivery before the first write of this step (helpers, signals, grants); every
@@ -1119,10 +1119,17 @@ export function receivePackage({
   const signalNames = require('./lib/reviewSignals.js')
     .signalHits({ config: CONFIG, changedPaths: [...copy, ...skipped.map((h) => h.path)], diff })
     .map((h) => h.name);
+  // MACH-MERGE-1: work built on another machine asks the owner about its merge here, once (lib/machineHold.js); a report
+  // has nothing to merge. The line is there until the owner says yes.
+  let machineWait = null;
   edit((queue) => {
     const t = (queue.tasks ?? []).find((x) => x.id === id);
-    if (t) t.review_signals = { at: new Date().toISOString(), hits: signalNames };
+    if (!t) return;
+    t.review_signals = { at: new Date().toISOString(), hits: signalNames };
+    const MACHINE = require('./lib/machineHold.js');
+    if (!reportOnly && MACHINE.openIn(queue, t)) machineWait = MACHINE.mergeStop(t, queue, { cli: CLI });
   });
+  if (machineWait) console.log(`MERGE WAITS: ${machineWait}.`);
   // ---- The package's diff and files (lib/deltaReview.js): after a fix round, only the commits since the last review,
   // with the findings the fix round got and the whole diff as a context file. Otherwise the whole diff, as before.
   const DR = require('./lib/deltaReview.js');

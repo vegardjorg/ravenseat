@@ -66,12 +66,12 @@ export function autoMergeRefusal(config, autoMerge) {
  * The tasks a tick must not merge by itself, of the ones that are ready: a launcher started one of their rounds
  * (lib/trackLauncher.js launcherHold, the rule the pulse's automatic merges use too). The refusal above reads only the
  * config, so it says nothing once the launcher is unpicked.
- * @param {{ id: string }[]} tasks @param {string[]} ids
+ * @param {{ id: string }[]} tasks @param {string[]} ids @param {object|null} [queue] the queue with the owner's answers
  * @returns {string[]}
  */
-export function launchedHeld(config, tasks, ids) {
+export function launchedHeld(config, tasks, ids, queue = null) {
   const { launcherHold } = require('./lib/trackLauncher.js');
-  return (tasks ?? []).filter((o) => ids.includes(o.id) && launcherHold(config, o)).map((o) => o.id);
+  return (tasks ?? []).filter((o) => ids.includes(o.id) && launcherHold(config, o, queue)).map((o) => o.id);
 }
 
 /**
@@ -90,8 +90,9 @@ function blockStep(queue, o, block, open) {
 /**
  * Why a tick leaves one task alone, or null: the owner's hold (pulse-check --hold), a park, also one the queue made itself
  * (FAULT-HOLD-1), `pause --merges --task` (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold), a partial delivery, an open
- * blocker or an open owner question. The first that applies. Every task lib/supervisor.js findReadyToMerge leaves out has
- * a reason here (tested), so none is skipped without a line.
+ * blocker, work from another machine without the owner's yes (MACH-MERGE-1) or an open owner question. The first that
+ * applies. Every task lib/supervisor.js findReadyToMerge leaves out has a reason here (tested), so none is skipped
+ * without a line.
  */
 function holdReason(queue, o) {
   const h = holdOf(o);
@@ -103,6 +104,8 @@ function holdReason(queue, o) {
   const block = openBlockOf(o);
   const open = [...new Set([...openQuestion(o, queue.resolved), ...mergeWaitingOn(o, queue.resolved)])];
   if (block) return `open blocker ${block.code}${block.note ? ` (${cutText(block.note, 120)})` : ''}; skipped by auto-merge until ${blockStep(queue, o, block, open)}`;
+  const machine = require('./lib/machineHold.js').mergeStop(o, queue, { cli: CLI });
+  if (machine) return `${machine}; skipped by auto-merge`;
   if (open.length) return `waits for the owner's answer to ${open.join(', ')}; skipped by auto-merge until ${CLI} resolve ${open[0]} --answer "..."`;
   return null;
 }
@@ -242,7 +245,7 @@ export function cmdRunOnce() {
     if (autoMerge && !stopForOwner && !summary.mergeHold) {
       const now = read();
       const candidates = SUP.findReadyToMerge(now);
-      const launched = launchedHeld(CONFIG, now.tasks, candidates);
+      const launched = launchedHeld(CONFIG, now.tasks, candidates, now);
       // Every review task, not only the candidates: a held one is no candidate, and it gets its one line all the same.
       const one = taskHolds(now, (now.tasks ?? []).filter((o) => o.status === 'review').map((o) => o.id));
       summary.held = [
