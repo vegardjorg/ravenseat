@@ -8,6 +8,7 @@
 //
 //   shouldAutoPush  may the background push run now? { push, reason, text }; every no has its own reason
 //   heldExternal    the commits the queue did not merge that no gated merge on top takes along: they hold the push
+//   heldCommits     those commits with who made each, and heldText, the line that says it (words only)
 //   secretHeld      the text and the hold code of a push held on possible secrets
 //   coalescePlan    one push at a time: take the lock, leave a pending tip for the running push, run one more round
 //                   (at most MAX_ROUNDS), or stop
@@ -74,15 +75,52 @@ const OWN_TEXT = new Set(['rejected', 'sync-conflict', 'sync-gate', 'secret-foun
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const no = (reason) => ({ push: false, reason, text: TEXTS[reason] });
 
-/** The held line for n commits on the base the queue did not merge, and what they wait for (`why`: heldExternal, gate-off). */
-function externalText(n, why = null) {
-  const what = `${n} ${n === 1 ? 'commit' : 'commits'} not from the queue`;
-  const [it, goes, waits] = n === 1 ? ['it', 'goes', 'waits'] : ['them', 'go', 'wait'];
-  const they = n === 1 ? 'it' : 'they';
-  if (why === 'on-top') return `${what} on top of the last gated merge: ${they} ${goes} out with the next merge that passes its gate, or push by hand`;
-  if (why === 'no-green') return `${what}: the merge after ${it} has no green gate result, so ${they} ${waits} for the next merge that passes its gate, or push by hand`;
-  if (why === 'gate-off') return `${what}: the base gate is off, so no merge can take ${it} along; push by hand`;
-  return `${what}: push by hand`;
+/**
+ * The newest `held` commits the queue did not merge, oldest first, with who made each (lib/logic/external.js
+ * commitAuthors). For the words only: git that cannot say, or throws, gives commits with no author, never another count.
+ * @param {{ git: (args: string[]) => string|null, commits: object[], held: number, from: string, to: string }} x
+ *   commits: newest first, with their source, as for heldExternal
+ */
+function heldCommits({ git, commits, held, from, to }) {
+  const ones = commits.filter((c) => c.source === 'external').slice(0, held).reverse();
+  if (!ones.length) return [];
+  const { AUTHOR_FORMAT, commitAuthors } = require('./logic/external.js');
+  const read = (args) => {
+    try {
+      return git(args);
+    } catch {
+      return null; // error-ignored: no author, so neutral words
+    }
+  };
+  return commitAuthors(ones, { log: read(['log', '--first-parent', `--format=${AUTHOR_FORMAT}`, `${from}..${to}`, '--']), ident: read(['var', 'GIT_AUTHOR_IDENT']) });
+}
+
+/**
+ * One line on the n commits that hold a push: whose they are and what they do (`does`, as for ownCommitLines), at most
+ * three by name. `own`: heldCommits; without all n of them, only the count.
+ */
+function heldText(n, own, does) {
+  if (own?.length !== n) return n === 1 ? `1 commit not from the queue ${does.one}` : `${n} commits not from the queue ${does.more}`;
+  const [first, ...rest] = require('./logic/external.js').ownCommitLines(own, does, { max: 3 });
+  return rest.length ? `${first} ${rest.map((l) => l.trim()).join(', ')}` : first;
+}
+
+/** What held commits wait for, per `why` of heldExternal; null: a push by hand. */
+const HELD_FOR = Object.freeze({
+  'on-top': { one: 'goes out with the next merge that passes its gate, or with a push by hand', more: 'go out with the next merge that passes its gate, or with a push by hand' },
+  'no-green': {
+    one: 'waits for the next merge that passes its gate, or for a push by hand (the merge on top has no green gate result)',
+    more: 'wait for the next merge that passes its gate, or for a push by hand (the merge on top has no green gate result)',
+  },
+  'gate-off': {
+    one: 'waits for a push by hand (the base gate is off, so no merge can take it along)',
+    more: 'wait for a push by hand (the base gate is off, so no merge can take them along)',
+  },
+});
+
+/** The held line for n commits on the base the queue did not merge: whose they are (`own`) and what they wait for (`why`). */
+function externalText(n, why = null, own = []) {
+  return heldText(n, own, HELD_FOR[why] ?? { one: 'waits for a push by hand', more: 'wait for a push by hand' });
 }
 
 /**
@@ -143,10 +181,10 @@ const holdOn = (v) => (Array.isArray(v) ? v.length > 0 : v === true);
  * merge nor an orchestrator commit) and no gated merge on top takes along (heldExternal; `externalWhy` its why). Any, or
  * a count that could not be read, holds the push: git sends the whole branch, and nothing unchecked goes out by itself.
  * @param {{ mode?: string, mergeHold?: boolean|string[], baseHealth?: string, secretHits?: number|unknown[]|null,
- *   behind?: number|null, ahead?: number|null, external?: number|null, externalWhy?: string|null, productionIsBase?: boolean }} x
+ *   behind?: number|null, ahead?: number|null, external?: number|null, externalWhy?: string|null, own?: object[], productionIsBase?: boolean }} x  own: heldCommits, for the words
  * @returns {{ push: boolean, reason: string, text: string, production?: boolean }}
  */
-function shouldAutoPush({ mode, mergeHold = false, baseHealth = 'unknown', secretHits = null, behind = null, ahead = null, external = null, externalWhy = null, productionIsBase = false } = {}) {
+function shouldAutoPush({ mode, mergeHold = false, baseHealth = 'unknown', secretHits = null, behind = null, ahead = null, external = null, externalWhy = null, own = [], productionIsBase = false } = {}) {
   if (mode !== MODE) return no('not-per-merge');
   if (holdOn(mergeHold)) return no('merge-hold');
   if (baseHealth === 'red') return no('base-red');
@@ -159,7 +197,7 @@ function shouldAutoPush({ mode, mergeHold = false, baseHealth = 'unknown', secre
   if (!(count(ahead) > 0)) return no('nothing-to-push');
   const ext = count(external);
   if (ext == null) return no('external-unknown');
-  if (ext > 0) return { push: false, reason: 'external-commits', text: externalText(ext, externalWhy) };
+  if (ext > 0) return { push: false, reason: 'external-commits', text: externalText(ext, externalWhy, own) };
   return { push: true, reason: 'ready', text: TEXTS.ready, production: productionIsBase === true };
 }
 
@@ -363,6 +401,8 @@ module.exports = {
   MAX_BACKOFF_MS,
   TEXTS,
   HELD,
+  heldCommits,
+  heldText,
   externalText,
   heldExternal,
   secretHeld,

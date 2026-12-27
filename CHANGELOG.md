@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A typo-size change you ask for (one place, known fix, easy to undo, a free and unprotected file) is fixed in the session at once, without a question and without a track.
 - `ravenseat issues import` and its `--dry` preview say when an issue's description is not kept, and that `--with-body` keeps it as reference data.
 - After the base branch is merged into a task's branch, the reviewers read only the task's new commits and the conflict solutions, not the whole task again.
+- When commits you made yourself hold a push, the push verdict and the automatic push line call them yours, and name the author of anyone else's.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
