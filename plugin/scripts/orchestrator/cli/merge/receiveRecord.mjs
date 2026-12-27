@@ -156,9 +156,10 @@ export function wiringReaders(tip, { small = git, large = gitLarge, show = gitSh
 
 /**
  * The reviewers' lines at the end of receive: the ones the host starts them with, or, for a host that cannot run them as its
- * own agents, what Ravenseat started itself (HOST-REV-1, lib/reviewerStart.js). `deps` is for tests.
+ * own agents or sends some to another client, what Ravenseat started itself (HOST-REV-1, ROUTE-HELPERS-1,
+ * lib/reviewerStart.js). `routes`: the task's client_routes. `deps` and `cfg` are for tests.
  */
-export function reviewerBlock(id, prompts, customReviewers, deps = {}) {
+export function reviewerBlock(id, prompts, customReviewers, deps = {}, { routes = null, cfg = CONFIG } = {}) {
   // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
   // reviewer's first message binds its report however the orchestrator starts it (the file's content holds it too).
   // HN-4: neutral helper descriptors (role, prompt, message); the running host's adapter writes the lines.
@@ -167,8 +168,9 @@ export function reviewerBlock(id, prompts, customReviewers, deps = {}) {
     prompt: p.file,
     bare: customReviewers.has(p.type),
     ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
+    ...(routes ? { routes } : {}),
   }));
-  return require('./lib/reviewerStart.js').reviewerLines(agents, { id, root: MAIN_TREE, cfg: CONFIG, cli: CLI }, deps) ?? L.concurrentBlock(agents);
+  return require('./lib/reviewerStart.js').reviewerLines(agents, { id, root: MAIN_TREE, cfg, cli: CLI }, deps) ?? L.concurrentBlock(agents);
 }
 
 /** The record and the closing lines of `ravenseat receive` (the last step; everything before it is passed in). */
@@ -438,7 +440,7 @@ export function receiveRecord({
   const reviewed = prompts.length > 0 && !noReview;
   if (noReview && prompts.length) console.log(noReview);
   if (prompts.length)
-    startBlock.push(...reviewerBlock(id, prompts, customReviewers));
+    startBlock.push(...reviewerBlock(id, prompts, customReviewers, {}, { routes: r?.client_routes }));
   else
     console.log(
       noReview ??

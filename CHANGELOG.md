@@ -13,6 +13,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A `clients.codex.autoLaunch` you already saved as on now starts Codex tasks of every class with full access to your machine, not only read-only class U tasks; turn it off if you do not want that.
 - A gap that both a track and its reviewer report gives you one question at a time: the track's own question comes first, without a second ANSWER card, and the question about the finding is registered at once and shown when you have answered the first.
 - With Codex as the orchestrator, git's own check lets an ordinary push through with one line of information when the Codex chat cannot be read and the base is not red, never one that overwrites or deletes something, and the Codex setup and docs say how your yes is recognised.
+- After an owner answer, `ravenseat wait` names the answered questions and `ravenseat resolutions <id>` prints only those; `resolutions --unlogged` prints the newest 10 in short form, `--all` every one.
+- More tasks run at once: `add` and `edit` no longer advise `depends_on` for a file two tasks may share, a fix round frees its slot as soon as it delivers, and `receive` and `merge --without-fill` end with a line when a slot is free and a task is ready.
+- Antigravity takes tasks that write code, with the full access Claude Code has: `pick` prints the command, and `fill` starts it with `clients.antigravity.autoLaunch` on (not tried in a real queue run yet). A run whose tools were denied no longer counts as finished, and its token use includes what it read from the cache.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -38,12 +41,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat edit <id> --json '<text>'` is no longer held as a write to the owner records when the text has an apostrophe in it.
 - A yes you type in the Codex terminal is now recognised as yours, as in the Codex desktop app
 - A finding closes by itself when its own reviewer names its whole key as fixed in a later complete review, also when the finding could not be parsed or the key has a flag in brackets after it (FIXED: reviewer#1:M1 (leading --owner-said)).
+- A held write to the owner records or a control file now names a way that works; before, it said to repeat the call with `--owner-said`, which was refused again.
+- Reading your new answers (`ravenseat resolutions --unlogged <ids>` or `--all`) and marking them as logged no longer raise a permission question.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
 - An orchestrator other than Claude Code can start its own client as builder, reviewer and triage helper, with no Claude Code program on the machine, once that client's adapter says how it is started (without that, receive and triage say so and start no other client); a task without a client belongs to the orchestrator's own client, and work a builder leaves uncommitted in the task's files is committed for it.
 - Codex can build and review: a builder runs with full access in its own worktree and commits its work, and a reviewer reads and answers. A run without a final message, a sign-in or quota left is never taken as done.
 - With automatic steps on, a builder that Ravenseat runs itself (for Codex or Antigravity) is received as soon as it is done, as in Claude Code.
+- A review or the triage can run on another client or model than the one that leads the queue, for all tasks (`clientRoutes`) or for one (`client_routes`); when that client cannot run, the leading one does it.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

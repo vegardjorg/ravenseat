@@ -697,10 +697,12 @@ function runReason(name, r) {
 /**
  * The program to start without a shell: { command, pre } (`pre` goes before the arguments), or null when it is not on PATH.
  * Windows: `<bin>.exe`, else the script an npm install put beside `<bin>.cmd` (`script`), run with node: a .cmd file needs
- * a shell. Only absolute folders of PATH are looked in, so nothing in the working folder can take the name.
+ * a shell. Only absolute folders of PATH are looked in, so nothing in the working folder can take the name. A full path is an
+ * adapter's own find outside PATH (clients/antigravity/index.js programPath) and is taken as it is.
  */
 function findProgram(bin, { script = null, env = process.env, platform = process.platform } = {}) {
   const isFile = (f) => fs.statSync(f, { throwIfNoEntry: false })?.isFile() === true;
+  if (path.isAbsolute(bin)) return isFile(bin) ? { command: bin, pre: [] } : null;
   const folders = String(env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH')] ?? '').split(path.delimiter).filter((x) => path.isAbsolute(x));
   for (const folder of folders) {
     const at = (name) => path.join(folder, name);

@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { pinHardLocks } from './hardLocks';
 
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks.js');
 
@@ -614,7 +615,24 @@ describe('PLAN-1 / OWNED-PREFLIGHT-1: the test file of an owned source file', ()
   });
 });
 
+// PARALLEL-FREE-1: two tracks may change an ordinary (soft-locked) file at once, so sharing one is no reason to wait.
+describe('the shared files warning and the lock type', () => {
+  it('only files that may be shared: no advice to set depends_on, whatever the other task\'s status', () => {
+    const t = task({ owned_files: ['lib/a.js', 'docs/guide.md'] });
+    for (const status of ['running', 'review', 'waiting'])
+      expect(SC.sharedOwnerLine(t, [{ id: 'R1', status, value: 9, owned_files: ['lib/', 'docs/guide.md'] }, t]), status).toBeNull();
+  });
+
+  it('a file that may not be shared: the advice comes, and names only that file and that task', () => {
+    const t = task({ owned_files: ['lib/a.js', 'README.md'] });
+    const line = SC.sharedOwnerLine(t, [{ id: 'R1', status: 'running', owned_files: ['lib/a.js', 'README.md'] }, { id: 'R2', status: 'running', owned_files: ['lib/a.js'] }, t], { ravenseat: 'rs' });
+    expect(line).toContain('R1 (running: README.md) and no depends_on path');
+    expect(line).toContain(`rs edit T1 --json '{"depends_on":["R1"]}'`);
+  });
+});
+
 describe('PLAN-1: owned files shared with another task and no depends_on path', () => {
+  pinHardLocks(); // the warning is for files that may not be shared
   const others = [
     { id: 'R1', status: 'running', owned_files: ['lib/a.js'] },
     { id: 'V1', status: 'review', owned_files: ['lib/'] },

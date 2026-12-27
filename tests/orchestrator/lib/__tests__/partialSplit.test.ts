@@ -373,6 +373,12 @@ describe('buildRest and applySplit', () => {
     expect(r.remarks[0]).toMatch(/split from A after a partial merge at 0123456789ab/);
   });
 
+  it('the rest keeps the clients the task named for its reviews (ROUTE-HELPERS-1)', () => {
+    const client_routes = { review: { client: 'codex', model: 'm-9' } };
+    expect(PS.buildRest({ ...A(), client_routes }, { id: 'A-REST', mission: 'm' }).client_routes).toEqual(client_routes);
+    expect(PS.buildRest(A(), { id: 'A-REST', mission: 'm' })).not.toHaveProperty('client_routes');
+  });
+
   it('adds A-REST, moves only the dependent the rest names, puts it in the focus and clears delivered_partial', () => {
     const q = queue();
     const r = PS.applySplit(q, { id: 'A', rest: 'A-REST', mission: 'm', owned_files: ['src/b.js'], text, now: 'T', sha: 'abc', how: 'as partial-auto' });

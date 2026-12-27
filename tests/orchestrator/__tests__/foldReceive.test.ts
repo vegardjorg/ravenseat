@@ -113,6 +113,7 @@ function project(extraTasks: Task[], config: Record<string, unknown> = {}, { rai
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     QUEUE_SCRATCHPAD: undefined,
     QUEUE_SESSION: undefined,
+    QUEUE_LOAD: 'free=100', // never this machine's own load
   });
   const run = (args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
@@ -146,7 +147,9 @@ describe('receive prints the folded parts', () => {
     // The UNFOLDED line comes at the end of the output: last before receive's summary block (RECEIVE-SUMMARY-1), and
     // copied into that block as its last key line, right above the reviewer start block (OUTPUT-REPEAT-1).
     const lines = r.out.trimEnd().split(/\r?\n/);
-    expect(lines[lines.length - 1]).toBe('END SUMMARY A');
+    // Part M is ready now, so the free slots line comes after the block (PARALLEL-FREE-1).
+    expect(lines.at(-2)).toBe('END SUMMARY A');
+    expect(lines.at(-1)).toMatch(/^\d+ slots free, 1 task ready: run ravenseat fill\./);
     const last = lines.lastIndexOf('Start these in the SAME turn:') - 1;
     expect(lines[last]).toMatch(/^UNFOLDED: part A\.3/);
     const start = lines.findIndex((l) => l.startsWith('SUMMARY A ('));

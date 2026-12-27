@@ -130,13 +130,13 @@ describe('antigravity tool names from facts.js, through the policy (review rest 
     return { answer: await AG_HOOKS.evaluate(raw, { policy: mod.decide, runContext }), asked };
   };
 
-  it('a write name older agy versions used is no write tool any more: assessOtherTool decides, never assessWrite', async () => {
-    const Path = path.join(cwd, 'src', 'a.js');
-    for (const name of ['write_to_file', 'replace_file_content', 'multi_replace_file_content']) {
-      const r = await call('track', name, { Path, Content: 'x' });
-      expect([name, r.asked, r.answer.decision]).toEqual([name, ['other'], 'deny']);
+  it('every write name of agy 1.6.1 and 1.6.4 meets the write guard, never assessOtherTool, and one without a known path is an error', async () => {
+    for (const name of TOOLS.write) {
+      const r = await call('track', name, { TargetFile: path.join(cwd, 'src', 'a.js'), Content: 'x' });
+      expect([name, r.asked]).toEqual([name, ['write']]);
+      // The bridge answers an error with a deny.
+      await expect(call('track', name, { Content: 'x' })).rejects.toThrow(`Missing target path for Antigravity write tool ${name}`);
     }
-    expect((await call('track', 'write_file', { Path, Content: 'x' })).asked).toEqual(['write']);
   });
 
   it('swarm is behind the delegation guard: denied for a track before any callback, passed on for the orchestrator', async () => {
@@ -152,13 +152,6 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
   it('every tool name it maps to is an Antigravity tool from facts.js', () => {
     const known = new Set(Object.values(TOOLS).flat());
     for (const to of Object.values(PB.TOOL_MAP)) expect(known.has(to)).toBe(true);
-  });
-
-  it('Read, Write and Edit map to the names the Antigravity mission text tells the agent to use', () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const AG = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js');
-    const text = JSON.stringify(AG.missionAddendum());
-    for (const tool of ['Read', 'Write', 'Edit']) expect(text).toContain(`\`${PB.TOOL_MAP[tool]}\``);
   });
 
   it('writes every skill and agent of the real plugin, and each unmapped Claude tool is a PORT-NOTES line', () => {

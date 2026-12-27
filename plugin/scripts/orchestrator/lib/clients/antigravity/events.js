@@ -8,7 +8,10 @@
 // gates stay the check. The flat event shapes (`type`) are from the prototype (2026-12-07). HN-8b: one real read-only turn
 // of agy 1.6.1 (22 Dec 2026) wraps each event instead: { event: 'init', conversation_id, init: {...} }, then
 // { event: 'step_update', step_update: { conversation_id, ... } } and { event: 'result', result: { conversation_id,
-// status: 'SUCCESS', response, usage } }; parse unwraps it. No soft-deny or error event has been recorded yet (A1).
+// status: 'SUCCESS', response, usage } }; parse unwraps it. A run of agy 1.6.4 (27 Dec 2026) named its refused tools in
+// the result's `denied_actions` and still said SUCCESS and exited 0, so that list alone makes a run blocked. No error
+// event has been recorded yet.
+//   readEvent(raw, run)  the same reader for a run that is followed live (./index.js builder and helper)
 //   parse(line)          one NDJSON line, capped at 1 MiB, as an object with a string `type`
 //   initial(attemptId)   the state for one attempt
 //   reduce(state, event) the next state; an event after the result throws; an error is open until a result,
@@ -20,6 +23,8 @@
 // Pure; it reads no stream and starts no process. Tested in lib/__tests__/antigravityAdapter.test.ts.
 // =============================================================
 'use strict';
+
+const { FAILURES } = require('./facts.js');
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const TERMINAL_STATES = new Set(['completed', 'blocked', 'failed', 'interrupted']);
@@ -33,7 +38,11 @@ function parse(line) {
   if (typeof line !== 'string' || Buffer.byteLength(line) > MAX_LINE_BYTES) {
     throw new Error('Invalid or oversized Antigravity stream-json line');
   }
-  const raw = JSON.parse(line);
+  return unwrap(JSON.parse(line));
+}
+
+/** One event object as the flat event the reducer reads; throws when it is not one. */
+function unwrap(raw) {
   const object = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   if (object(raw) && typeof raw.type === 'string') return raw;
   if (!object(raw) || typeof raw.event !== 'string') throw new Error('Invalid Antigravity stream-json event');
@@ -42,28 +51,41 @@ function parse(line) {
   return { ...raw, ...(object(body) ? body : {}), type: raw.event };
 }
 
-/** Token use in the queue's names; throws on a negative or non-integer count, or more cached than input. */
+/**
+ * Token use in the queue's names, where `cached` is a part of `input`; throws on a negative or non-integer count. agy's own
+ * cache_read_tokens comes beside input_tokens (agy 1.6.4: a step with input 2622 and cache 11370 had a total of input plus
+ * output), so the input is the two together. In the older cached_input_tokens form it is a part of the input already, and
+ * more cached than input throws.
+ */
 function parseUsage(raw) {
   if (raw == null) return null;
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid usage object');
   const input = raw.input_tokens ?? raw.inputTokens ?? raw.promptTokenCount;
   const output = raw.output_tokens ?? raw.outputTokens ?? raw.candidatesTokenCount;
-  let cached = raw.cached_input_tokens ?? raw.cachedInputTokens ?? raw.cachedContentTokenCount;
-  if (cached == null) {
-    // HN-8b: agy 1.6.1 names it cache_read_tokens. The recorded run read 0, so whether input_tokens includes it is not
-    // known: a count over the input is not measured (null) rather than an error that would drop the result event.
-    cached = raw.cache_read_tokens ?? 0;
-    // Only over a real count: a negative input is under every cache count, and the loop below names it as the error.
-    if (Number.isSafeInteger(cached) && Number.isSafeInteger(input) && input >= 0 && cached > input) return { ...parseUsage({ input_tokens: input, output_tokens: output }), cached: null };
-  }
+  const part = raw.cached_input_tokens ?? raw.cachedInputTokens ?? raw.cachedContentTokenCount;
+  const cached = part ?? raw.cache_read_tokens ?? 0;
   for (const [label, value] of Object.entries({ input, output, cached })) {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error(`Invalid token count for ${label}`);
   }
+  if (part == null) return { input: input + cached, output, cached };
   if (cached > input) throw new Error('Cached input tokens exceed total input tokens');
   return { input, output, cached };
 }
 
+/** The tools a result says were denied, as one line, or null. A filled value that is no list counts too. */
+function deniedActions(event) {
+  const listed = [event.denied_actions, event.deniedActions].flatMap((v) => (Array.isArray(v) ? v : v ? [v] : []));
+  if (!listed.length) return null;
+  const name = (a) => {
+    const action = text(a?.action) ?? text(a) ?? 'a tool';
+    return text(a?.display_name) ? `${action} (${a.display_name})` : action;
+  };
+  return `Denied in headless mode: ${[...new Set(listed.map(name))].join(', ')}`;
+}
+
 function detectSoftDeny(event) {
+  const denied = deniedActions(event);
+  if (denied) return denied;
   if (event.soft_denied === true || event.softDenied === true || event.decision === 'soft_deny' || event.status === 'soft_denied') {
     return text(event.reason) ?? 'Tool soft-denied in headless mode';
   }
@@ -182,6 +204,53 @@ function finish(state, { exitCode, signal = null }) {
   return state;
 }
 
+/** What a failure text means, as a fixed word (./facts.js FAILURES): the only thing the log says of it. */
+const failureOf = (said) => FAILURES.find(([, re]) => re.test(said.filter((t) => typeof t === 'string').join('\n')))?.[0] ?? 'error';
+
+/** The state of each run that is read live, by its start or run file: the answer comes in an earlier event than the end. */
+const RUNS = new WeakMap();
+
+/**
+ * One event of a run as lib/clientRunner.js (a builder) and lib/reviewerStart.js (a helper) read it, in the form of
+ * ../codex/events.js readEvent: `log` for the events file (kinds, tool names and fixed words, never text), `work`, `session`,
+ * and at the result `finished`, `success`, `usage`, `text` (the final message) and `failure` (null, not-signed-in, quota,
+ * denied-tool, no-final-message or error). `error` is agy's own words, so the runner redacts it. Success needs a clean
+ * result with a final message and no denied tool; the exit code is the caller's to judge. An event that does not fit is
+ * logged as refused and changes nothing, so it can never finish a run.
+ * @param {object} raw the event @param {object} run the caller's own object for this run, the same one for every event
+ */
+function readEvent(raw, run) {
+  const log = { kind: String(raw?.event ?? raw?.type ?? 'unknown').slice(0, 40) };
+  let event;
+  let state;
+  try {
+    event = unwrap(raw);
+    const item = text(event.tool_name) ?? text(event.step_type);
+    if (item) log.item = item.slice(0, 40);
+    state = reduce(RUNS.get(run) ?? initial('run'), event);
+  } catch {
+    return { log: { ...log, refused: true } }; // error-ignored: said in the log; the run is not finished by it
+  }
+  RUNS.set(run, state);
+  const words = text(event.error) ?? text(event.error?.message) ?? (event.type === 'error' ? text(event.message) : null);
+  if (event.type === 'error') return { log: { ...log, failure: failureOf([words]) }, ...(words ? { error: words } : {}) }; // no end: agy may go on
+  if (event.type === 'init') return { log, session: state.session };
+  if (event.type !== 'result') return { log, ...(event.type === 'step_update' ? { work: true } : {}) };
+  const answered = Boolean(state.message?.trim());
+  const failure = state.state === 'blocked' ? 'denied-tool' : state.state !== 'completed' ? failureOf([words, state.error]) : answered ? null : 'no-final-message';
+  const error = words ?? (failure ? state.error : null);
+  return {
+    log: { ...log, ...(failure ? { failure } : {}) },
+    finished: true,
+    success: failure === null,
+    session: state.session,
+    usage: state.usage,
+    text: state.message,
+    failure,
+    ...(error ? { error } : {}),
+  };
+}
+
 /**
  * HN-8: the time log row an Antigravity bridge writes for this run (lib/logic/attempt.js agentRow): `agent_id` is the
  * conversationId from the init or step_update event and `client` is antigravity, so the gone reader compares it only with
@@ -198,4 +267,4 @@ function agentRow(state, { event, time, wave, track = null, agentType = 'track' 
 /** HN-8b: did the stream reach its own end (the `result` event)? A bare `error` event is not one: the run may go on. */
 const finished = (state) => ['completed', 'blocked'].includes(state?.state) || state?.failedBy === 'result';
 
-module.exports = { parse, parseUsage, initial, reduce, finish, finished, agentRow };
+module.exports = { parse, parseUsage, initial, reduce, finish, finished, readEvent, agentRow };

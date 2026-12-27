@@ -2242,7 +2242,7 @@ describe('The other coding clients', () => {
   // clients.hostSetup on, so the setup steps are drawn; one test below draws it off.
   const hostOn = KK.merge(config, { clients: { hostSetup: true } });
   const rowsFor = (tasks: object[], states: Record<string, object> | null, over: object = {}) =>
-    CP.clientRows({ tasks, config: hostOn, projectRoot: home, cli: 'ravenseat', configFile: 'C:\\p\\queue.config.json', states, env: {}, home }).map((r: object) => ({ ...r, ...over }));
+    CP.clientRows({ tasks, config: hostOn, projectRoot: home, cli: 'ravenseat', configFile: 'C:\\p\\queue.config.json', states, env: {}, home }).map((r: any) => ({ ...r, ...(typeof over === 'function' ? over(r) : over) }));
   const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: 'C:\\bin' }, antigravity: { state: antigravity, dir: 'C:\\bin' } });
 
   const flush = async () => {
@@ -2331,7 +2331,7 @@ describe('The other coding clients', () => {
       const status = (id: string) => block(id).querySelector('[data-client-status]') as HTMLElement;
       const line = status('codex');
       expect(line.textContent).toBe('Not tested in a real session');
-      expect(status('antigravity').textContent).toBe('Read-only, not tested in a real session');
+      expect(status('antigravity').textContent).toBe('Not tested in a real session');
       expect(line.closest('details, [hidden]:not([role=tabpanel]), [role=tooltip]')).toBeNull();
       expect(block('codex').textContent).toContain('No fix rounds');
       expect(block('codex').textContent).toContain('No cost figures');
@@ -2362,12 +2362,14 @@ describe('The other coding clients', () => {
 
     it('the switch writes clients.<id>.autoLaunch, says why a launch cannot work yet, and the launcher names its file', async () => {
       await openSettings();
-      const box = $('clients-codex-autoLaunch');
       expect(document.querySelectorAll('[id="clients-codex-autoLaunch"]')).toHaveLength(1);
-      expect(box.disabled).toBe(false);
-      // Ravenseat starts Codex itself, so it needs no launcher; Antigravity does.
-      expect($('clients-codex-autoLaunch-help').textContent).toContain('ready tasks for this client start by themselves');
-      expect($('clients-antigravity-autoLaunch-help').textContent).toContain('no launcher for antigravity tasks');
+      expect($('clients-codex-autoLaunch').disabled).toBe(false);
+      // Ravenseat starts both itself, so neither needs a launcher.
+      for (const id of ['codex', 'antigravity']) expect($(`clients-${id}-autoLaunch-help`).textContent).toContain('ready tasks for this client start by themselves');
+      await openSettings({ over: { launchBlock: 'no launcher for these tasks' } });
+      expect($('clients-antigravity-autoLaunch-help').textContent).toContain('no launcher for these tasks');
+      await openSettings();
+      const box = $('clients-codex-autoLaunch');
       expect(block('codex').textContent).toContain('Launcher command: not set. Change it in C:\\p\\queue.config.json, key clients.codex.launch.');
       box.click();
       await flush();
@@ -2443,9 +2445,20 @@ describe('The other coding clients', () => {
 
   describe('the client choice on a task', () => {
     const REASON = /Antigravity is read-only here, so it cannot take class K/;
+    /** No client is read-only today, so the row of one that is, is made here. */
+    const readOnly = (r: { id: string }) => (r.id === 'antigravity' ? { refuses: { byClass: { K: 'Antigravity is read-only here, so it cannot take class K.' }, byDelivery: {} } } : {});
+
+    it('Antigravity can be given a task that writes code: no reason against it is shown (SELF-AGY-1)', async () => {
+      await board({ states: states('installed', 'installed') });
+      $('add-task-button').click();
+      await flush();
+      pick($('add-task-client'), 'antigravity');
+      expect($('add-task-class').value).toBe('K');
+      expect($('add-task-client-why').textContent).toBe('');
+    });
 
     it('Add task: a task can be given a client, and a class it cannot take shows the reason', async () => {
-      await board({ states: states('installed', 'installed') });
+      await board({ states: states('installed', 'installed'), over: readOnly });
       $('add-task-button').click();
       await flush();
       const client = $('add-task-client');
@@ -2495,7 +2508,7 @@ describe('The other coding clients', () => {
     };
 
     it('the edit form: a task can be given a client, and a class it cannot take shows the reason', async () => {
-      await openEdit({ states: states('installed', 'installed') });
+      await openEdit({ states: states('installed', 'installed'), over: readOnly });
       pick($('edit-client'), 'antigravity');
       expect($('edit-client-why').textContent).toMatch(REASON);
       pick($('edit-class'), 'U');

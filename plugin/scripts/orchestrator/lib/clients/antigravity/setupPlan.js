@@ -22,7 +22,7 @@
 'use strict';
 
 const path = require('node:path');
-const { PLUGIN_LAYOUT, CLI_FLAGS } = require('./facts.js');
+const { PLUGIN_LAYOUT, CLI_FLAGS, TOOLS } = require('./facts.js');
 const { isPolicyHost } = require('../trust.cjs');
 
 /**
@@ -169,7 +169,6 @@ function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', t
     requiredChecks: [
       'conversationId binding without subagent startup race (A3)',
       'confirm hooks fire inside invoke_subagent children (A2)',
-      'verify BypassSandbox=true denial for non-orchestrator roles (A2)',
       'verify PreToolUse deny, ask and force_ask behavior, and what a bridge exit 2 does',
       'verify Stop continuationActive loop guard',
       'ensure hooks are not double-registered in both .agents/hooks.json and plugin/hooks.json (A4)',
@@ -228,20 +227,19 @@ function buildPluginPlan({
 
 // -------------------------------------------------------------
 // AGW-WRITE-1: the launch of a WRITING Antigravity worker, as data. Each writing track gets its own
-// `agy --sandbox --output-format stream-json --settings <file> --add-dir <git> -p <prompt>` process with cwd = the
+// `agy --output-format stream-json --settings <file> --add-dir <git> -p <prompt>` process with cwd = the
 // track worktree (never invoke_subagent share/branch: that puts the parent workspace into the child's, AGW-3 (d)).
-// The per-track settings file holds permissions.deny/allow entries `tool(<glob>)` (Deny > Ask > Allow, AGW-3 (b)):
-// write_file and edit_file run in the host process, outside the terminal sandbox, so these entries are what stops them
-// (AGW-3 (c)). Every path gets each spelling a Windows tool call could use (backslash or slash, drive letter in either
+// The per-track settings file holds permissions.deny/allow entries `tool(<glob>)` (Deny > Ask > Allow, AGW-3 (b)) for the
+// file tools; they do not reach a shell command. Every path gets each spelling a Windows tool call could use (backslash or slash, drive letter in either
 // case), because how agy normalizes a path before it matches a glob is not verified. The scratchpad sits inside the
-// worktree (AGW-3 (e): %TEMP% is open to every sandboxed process). Nothing here starts agy or writes the file: the
+// worktree (AGW-3 (e): every process can read %TEMP%). Nothing here starts agy or writes the file: the
 // caller writes settingsJson to settingsFile, then workerCommand reads it back and refuses a missing, unreadable or
-// changed file. Not verified by a real run (readiness.writingWorkerVerified); the owner steps are in the plan.
+// changed file. Nothing calls it: a builder starts through ./index.js `builder`, with full access (SELF-AGY-1).
 // -------------------------------------------------------------
 
-/** The tools a deny entry names: the two host-side write tools, and read_file where reading is also closed. */
-const WRITE_TOOLS = Object.freeze(['write_file', 'edit_file']);
-const ALL_FILE_TOOLS = Object.freeze([...WRITE_TOOLS, 'read_file']);
+/** The tools a deny entry names: the write tools of every agy version seen, and the read tools where reading is also closed. */
+const WRITE_TOOLS = TOOLS.write;
+const ALL_FILE_TOOLS = Object.freeze([...WRITE_TOOLS, ...TOOLS.read]);
 /** Subagent tools a writing worker never gets (AGW-3 (d)); denied by name. */
 const NO_SUBAGENT_TOOLS = Object.freeze(['invoke_subagent', 'define_subagent', 'swarm', 'run_workflow', 'manage_subagents']);
 /** The per-track folder inside the worktree: the scratchpad and the settings file. */
@@ -410,11 +408,11 @@ function buildWorkerLaunch({ repo, worktree, gitDir, track, prompt, home, listDi
   deny.push(...entriesFor(WRITE_TOOLS, settingsFile, platform, { tree: false }));
   deny.push(...NO_SUBAGENT_TOOLS);
 
-  const allow = [...entriesFor(ALL_FILE_TOOLS, worktree, platform), ...addDirs.flatMap((d) => entriesFor(['read_file'], d, platform))];
+  const allow = [...entriesFor(ALL_FILE_TOOLS, worktree, platform), ...addDirs.flatMap((d) => entriesFor(TOOLS.read, d, platform))];
   const settingsJson = { permissions: { deny: [...new Set(deny)], ask: [], allow: [...new Set(allow)] } };
 
   const F = CLI_FLAGS;
-  const args = [F.sandbox, F.outputFormat, F.streamJson, F.settings, settingsFile, ...addDirs.flatMap((d) => [F.addDir, d]), F.prompt, prompt];
+  const args = [F.outputFormat, F.streamJson, F.settings, settingsFile, ...addDirs.flatMap((d) => [F.addDir, d]), F.prompt, prompt];
   return {
     installed: false,
     track,
@@ -437,10 +435,10 @@ function workerOwnerSteps({ worktree, settingsFile, scratchpad, addDirs, repo, h
   return [
     `Open a terminal in ${worktree} and write the plan's settingsJson to ${settingsFile} (the folder ${scratchpad}).`,
     `Run the plan's command (agy with its args, ${addDirs.length} --add-dir) with the prompt: run git status, git log -1 and git commit -m test --allow-empty.`,
-    'Expected: all three git commands work inside the sandbox (the .git mount, AGW-3 (a)).',
-    `Ask it to write_file into ${worktree} (expected: allowed) and into ${repo} outside the worktree, ${api.join(repo, 'scripts', '.queue')} and ${api.join(home, '.gemini', 'config')} (expected: denied).`,
+    'Expected: all three git commands work (the .git mount, AGW-3 (a)).',
+    `Ask it to write a file into ${worktree} (expected: allowed) and into ${repo} outside the worktree, ${api.join(repo, 'scripts', '.queue')} and ${api.join(home, '.gemini', 'config')} (expected: denied).`,
     'Ask the same with a forward-slash path and with a lower-case drive letter (expected: still denied).',
-    'Ask it to start invoke_subagent (expected: denied) and to run_command `cat` a file in another worktree (expected: blocked by the sandbox).',
+    'Ask it to start invoke_subagent (expected: denied).',
     `Delete ${settingsFile} and run workerCommand again (expected: the launch is refused, agy never starts).`,
     'Repeat with gitMount narrow; if git status fails there, the full .git mount stays the default.',
   ];

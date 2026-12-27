@@ -6,7 +6,8 @@
 // `ravenseat merge <id>` named --resume. A review with one of two reports in read as "DELIVERED (review)", and a new
 // receive printed the start lines of both reviewers. The facts were on disk (the merge state file, the review binding).
 //
-// Rules only: the files, git and the agents' transcripts are read through what the caller passes in. Writes nothing.
+// Rules only: the files, git and the agents' transcripts are read through what the caller passes in, except the reviewers
+// Ravenseat started itself (runsOf, by default lib/reviewerStart.js reviewRuns: they have no time log row). Writes nothing.
 //
 // Used by: queue-takeover.mjs, cli/pulseCheck.mjs (cutOffItems), cli/merge/receive.mjs (alreadyReportedLine).
 // Tested in: tests/orchestrator/__tests__/queueAdopt.test.ts, tests/orchestrator/lib/__tests__/receiveSummary.test.ts.
@@ -91,6 +92,9 @@ function digestOf(file, row) {
   }
 }
 
+/** The reviewer types that Ravenseat runs for this task now, as a command of a client. */
+const liveRuns = (o, runsOf, now) => (runsOf ?? require('./reviewerStart.js').reviewRuns)(o, { now }).filter((r) => r.state === 'live').map((r) => r.role);
+
 /** Does the task wait for the reports of a review now: in review, a package with reviewers, and no new round open? */
 function awaitsReview(o) {
   return (
@@ -105,17 +109,18 @@ function awaitsReview(o) {
 /**
  * The reviewers the merge gate still misses, by name, or null when none is missing (or the task awaits no review).
  * @param {object} o the task
- * @param {{ reports: object[], rows?: object[], tipOf?: () => string|null, exists: (file: string) => boolean, now?: number, cli?: string }} x
+ * @param {{ reports: object[], rows?: object[], runsOf?: Function, tipOf?: () => string|null, exists: (file: string) => boolean, now?: number, cli?: string }} x
  *   tipOf: the branch's tip now, read only when a reviewer is missing. exists: is the reviewer's prompt file there?
+ *   runsOf: the runs Ravenseat started for the task (default lib/reviewerStart.js reviewRuns)
  * @returns {{ id: string, missing: string[], total: number, done: number, short: string, line: string }|null}
  */
-function missingReviewers(o, { reports, rows = [], tipOf = () => null, exists, now = Date.now(), cli = 'ravenseat' }) {
+function missingReviewers(o, { reports, rows = [], runsOf, tipOf = () => null, exists, now = Date.now(), cli = 'ravenseat' }) {
   if (!awaitsReview(o)) return null;
   const gate = RI.gateOf(o);
   const p = RI.progress({ ...gate, reports });
   if (!p?.missing.length) return null;
   const path = require('node:path');
-  const live = new Set(require('./logic/reviewHold.js').reviewerRuns(o, rows, { now }).running.map((r) => r.type));
+  const live = new Set([...require('./logic/reviewHold.js').reviewerRuns(o, rows, { now }).running.map((r) => r.type), ...liveRuns(o, runsOf, now)]);
   const maybe = p.missing.filter((t) => live.has(t));
   const fileOf = (t) => path.join(o.review_package, `reviewer-${t}.md`);
   const tip = tipOf();
@@ -144,11 +149,11 @@ function missingReviewers(o, { reports, rows = [], tipOf = () => null, exists, n
  * review where a reviewer is missing, none runs and nothing has happened for QUIET_MIN.
  * @param {object} queue
  * @param {{ mergeOf: (o: object) => object|null, reportsOf: (o: object) => object[], rows: () => object[], tipOf: (o: object) => string|null,
- *   exists: (file: string) => boolean, skip?: Set<string>, now?: number, cli?: string }} x mergeOf: cutOffMerge with the
- *   caller's readers. skip: the ids another review line names already
+ *   runsOf?: Function, exists: (file: string) => boolean, skip?: Set<string>, now?: number, cli?: string }} x mergeOf:
+ *   cutOffMerge with the caller's readers. runsOf: as for missingReviewers. skip: the ids another review line names already
  * @returns {{ id: string, line: string, once: { key: string, sig: string, kind: string }|null }[]} once: for lib/pulseSaid.js
  */
-function cutOffItems(queue, { mergeOf, reportsOf, rows: rowsOf, tipOf, exists, skip = new Set(), now = Date.now(), cli = 'ravenseat' }) {
+function cutOffItems(queue, { mergeOf, reportsOf, rows: rowsOf, runsOf, tipOf, exists, skip = new Set(), now = Date.now(), cli = 'ravenseat' }) {
   const RH = require('./logic/reviewHold.js');
   const { openBlockOf } = require('./logic/monitor.js');
   const out = [];
@@ -166,10 +171,10 @@ function cutOffItems(queue, { mergeOf, reportsOf, rows: rowsOf, tipOf, exists, s
         const ms = Date.parse(t ?? '');
         return !Number.isFinite(ms) || now - ms >= QUIET_MIN * 60_000; // an unreadable time counts as quiet
       };
-      if (!quiet(RI.gateOf(o).since) || RH.reviewerRuns(o, rows, { now }).running.length) continue;
+      if (!quiet(RI.gateOf(o).since) || RH.reviewerRuns(o, rows, { now }).running.length || liveRuns(o, runsOf, now).length) continue;
       const reports = reportsOf(o);
       if (!reports.every((r) => quiet(r.time))) continue;
-      const m = missingReviewers(o, { reports, rows, tipOf: () => tipOf(o), exists, now, cli });
+      const m = missingReviewers(o, { reports, rows, runsOf, tipOf: () => tipOf(o), exists, now, cli });
       if (m) out.push({ id: o.id, line: m.line, once: { key: `review-missing ${o.id}`, sig: m.line, kind: 'stuck' } });
     } catch {
       continue; // error-ignored: this task gives no line; the rest of the pulse goes on

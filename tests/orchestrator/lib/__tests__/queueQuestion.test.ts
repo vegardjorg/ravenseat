@@ -451,6 +451,62 @@ describe('queue.mjs: question, resolve --answer, resolutions and add with { task
     expect(run(['resolutions']).out).toContain('[logged]');
   });
 
+  /** `n` unlogged answers Q-01, Q-02, ... one minute apart (the last is the newest), each with a long registered question. */
+  const seedAnswers = (n: number) => {
+    const ids = Array.from({ length: n }, (_, i) => `Q-${String(i + 1).padStart(2, '0')}`);
+    const resolutions = Object.fromEntries(
+      ids.map((id, i) => [id, { time: new Date(Date.parse(T1) + i * 60_000).toISOString(), answer: `answer of ${id} ${'x'.repeat(400)} end`, by: 'owner', logged: false }]),
+    );
+    const question = Object.fromEntries(ids.map((id) => [id, { type: 'question', text: `text of ${id}`, source: 'plan § 2' }]));
+    seedQueue(folder, { extra: { ...readQueue(), resolved: ids, resolutions, question } });
+    return ids;
+  };
+  /** The ids that have a row in the output, in the order printed. */
+  const rowsOf = (out: string) => [...out.matchAll(/^(Q-\d+) {2}\d{4}-/gm)].map((m) => m[1]);
+  const markLine = (out: string) => /--mark-logged (.*)$/m.exec(out)?.[1].trim().split(' ') ?? [];
+
+  it('A1: with 50 unlogged answers, --unlogged prints the newest 10 in short form and how many older there are; --all prints all', () => {
+    const ids = seedAnswers(50);
+    const short = run(['resolutions', '--unlogged']);
+    expect(short.code).toBe(0);
+    expect(rowsOf(short.out)).toEqual(ids.slice(-10));
+    expect(short.out.match(/^40 older .*ravenseat resolutions --unlogged --all/gm)).toHaveLength(1);
+    expect(short.out).toContain('answer: answer of Q-50');
+    expect(short.out).not.toContain(' end');
+    expect(markLine(short.out)).toEqual(ids.slice(-10));
+
+    const all = run(['resolutions', '--unlogged', '--all']);
+    expect(rowsOf(all.out)).toEqual(ids);
+    expect(all.out.match(/ end$/gm)).toHaveLength(50);
+    expect(all.out).not.toMatch(/^\d+ older/m);
+    expect(markLine(all.out)).toEqual(ids);
+    // --json has never had a form of its own here: it still prints every row in full.
+    expect(run(['resolutions', '--unlogged', '--json']).out).toBe(all.out);
+    expect(rowsOf(run(['resolutions']).out)).toEqual(ids);
+  });
+
+  it('A2: resolutions with ids prints only those, in full; an unknown id is named with exit 1 and the known ones still come', () => {
+    seedAnswers(50);
+    const two = run(['resolutions', '--unlogged', 'Q-03', 'Q-50', 'Q-03']);
+    expect(two.code).toBe(0);
+    expect(rowsOf(two.out)).toEqual(['Q-03', 'Q-50']);
+    expect(two.out.match(/ end$/gm)).toHaveLength(2);
+    expect(two.out).not.toContain('older');
+    expect(markLine(two.out)).toEqual(['Q-03', 'Q-50']);
+
+    const mixed = run(['resolutions', 'Q-03', 'NOPE']);
+    expect(mixed.code).toBe(1);
+    expect(rowsOf(mixed.out)).toEqual(['Q-03']);
+    expect(mixed.error).toContain('NOPE: no answer');
+    expect(markLine(mixed.out)).toEqual(['Q-03']);
+
+    // An answer already logged is shown when asked for, but not offered for marking again.
+    expect(run(['resolutions', '--mark-logged', 'Q-03']).code).toBe(0);
+    const logged = run(['resolutions', '--unlogged', 'Q-03']);
+    expect(logged.out).toContain('[logged]');
+    expect(logged.out).not.toContain('--mark-logged');
+  });
+
   it('resolve without --answer on an answered question works as before (marked met, the resolution kept); --answer "" stops and changes nothing', () => {
     // An answered question that is missing in resolved (the resolved-blocks repair): a bare resolve marks it again.
     const seeded = readQueue();

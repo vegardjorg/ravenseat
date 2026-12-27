@@ -34,10 +34,10 @@ afterAll(() => {
 
 const READ = ['show', 'info', 'state', 'since', 'stats', 'cost', 'doctor', 'checks', 'explain', 'forecast', 'blockers', 'decide',
   'catalog', 'plan', 'pulse-check', 'machine', 'capacity', 'conflicts', 'deliveries', 'help', 'takeover', 'projects'];
-/** Read-only forms of commands that also have a form that writes: these bodies and no other (PERM-QUEUE-1). */
+/** Read forms of commands that also have a form that writes: these bodies and no other (PERM-QUEUE-1). */
 const READ_EXACT = ['ravenseat mode', 'ravenseat external', 'ravenseat external --all', 'ravenseat resolutions',
-  'ravenseat resolutions --unlogged', 'ravenseat push-check', 'ravenseat push-check --json'];
-const WORK_EXACT = ['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *'];
+  'ravenseat resolutions --unlogged', 'ravenseat resolutions --unlogged *', 'ravenseat push-check', 'ravenseat push-check --json'];
+const WORK_EXACT = ['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *', 'ravenseat resolutions *'];
 /** Claude Code's matcher: `*` is any run of characters, the rest is literal. */
 const matches = (rule: string, tool: string, cmd: string) => {
   if (!rule.startsWith(`${tool}(`)) return false;
@@ -89,7 +89,8 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
       const workOff = rulesFor({ switches: { ...ALL_ON, queueWork: false } }).allow;
       for (const cmd of READS) {
         expect(allowed(read, tool, cmd), cmd).toBe(true);
-        expect(allowed(readOff, tool, cmd), `${cmd} with queueRead off`).toBe(false);
+        // queueWork covers every form of resolutions with an argument (RESOLUTIONS-ALLOW-1).
+        expect(allowed(readOff, tool, cmd), `${cmd} with queueRead off`).toBe(cmd.startsWith('ravenseat resolutions '));
       }
       for (const cmd of PULSES) {
         expect(allowed(work, tool, cmd), cmd).toBe(true);
@@ -100,16 +101,37 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
     it.each([
       'ravenseat mode lite', 'ravenseat mode full', 'ravenseat mode full --i-understand --by owner',
       'ravenseat external add --name x --files a', 'ravenseat external done x', 'ravenseat external accept T-1 abc123',
-      'ravenseat external --all accept T-1 abc123', 'ravenseat resolutions --mark-logged', 'ravenseat resolutions --mark-logged S1',
-      'ravenseat resolutions --unlogged --mark-logged S1', 'ravenseat push-check --watch-ci', 'ravenseat push-check --ci-recheck',
+      'ravenseat external --all accept T-1 abc123', 'ravenseat push-check --watch-ci', 'ravenseat push-check --ci-recheck',
       'ravenseat push-check --json --watch-ci', 'ravenseat push-check --json --ci-recheck', 'ravenseat orchestrator stop',
       'ravenseat orchestrator --session x stop', 'ravenseat project X --delete',
       // A flag that is not listed asks, also on a form that only reads.
-      'ravenseat mode --json', 'ravenseat external --since 3', 'ravenseat external --json', 'ravenseat resolutions --json',
+      'ravenseat mode --json', 'ravenseat external --since 3', 'ravenseat external --json',
       'ravenseat push-check --since x', 'ravenseat push-check --from origin/main',
     ])('%s matches no allow rule with every group on, in both shells', (cmd) => {
       const { allow } = rulesFor({ switches: ALL_ON, gates: { quick: ['npm run lint'], full: ['npm test'] } });
       for (const tool of ['Bash', 'PowerShell']) expect(allow.filter((r) => matches(r, tool, cmd)), tool).toEqual([]);
+    });
+
+    describe.each(['Bash', 'PowerShell'])('RESOLUTIONS-ALLOW-1, %s: resolutions', (tool) => {
+      const read = rulesFor({ switches: only('queueRead') }).allow;
+      const work = rulesFor({ switches: only('queueWork') }).allow;
+
+      it.each(['ravenseat resolutions --unlogged Q12 Q14', 'ravenseat resolutions --unlogged --all'])('A1: %s passes with queueRead', (cmd) => {
+        expect(allowed(read, tool, cmd)).toBe(true);
+      });
+
+      // `resolutions <id>` cannot be told from the marking form by a prefix rule, so it needs queueWork too.
+      it.each(['ravenseat resolutions --mark-logged Q12', 'ravenseat resolutions --mark-logged Q12 Q14', 'ravenseat resolutions Q12'])(
+        'A2: %s passes with queueWork and not with queueRead alone',
+        (cmd) => {
+          expect(allowed(work, tool, cmd)).toBe(true);
+          expect(allowed(read, tool, cmd)).toBe(false);
+        },
+      );
+
+      it('known limit: --mark-logged after --unlogged passes with queueRead (the rule language cannot exclude a word)', () => {
+        expect(allowed(read, tool, 'ravenseat resolutions --unlogged --mark-logged Q12')).toBe(true);
+      });
     });
 
     // cli/orchestrator.mjs takes the first word as the subcommand, so what follows pulse never becomes stop.

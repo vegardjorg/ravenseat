@@ -98,8 +98,8 @@ marker (the same update `orchestrator pulse` makes) and its shown-lines memory, 
 anything unless you turned on the automatic steps (`autonomy.transitions`, off by default). `--agent` is for a model's prompt: `ACTION` exits 0 there, so a tick with work is not shown as a failed call;
 the status is always the first line. A script leaves `--agent` out and keeps exit 13 on `ACTION`.
 
-- `SILENT` (one line, exit 0): nothing needs the orchestrator. Answer with one line and stop: no status text, no other
-  command. Each tick then costs one short turn.
+- `SILENT` (one line, exit 0): nothing needs the orchestrator. Stop there: no status text, no other command, and never
+  show the word `SILENT` to the owner. If the host needs a last line, say how many tracks run. Each tick then costs one short turn.
 - `ACTION: <n>` (exit 13), then one line per item with the exact next command: `RECEIVE <id>` (a delivered track),
   `NO AGENT <id>` and `SILENT <id>` (the same checks and `silentMin` limit as `show`), `START` (free slots and tasks that
   can start after the start guards: budget, night pause, wind-down, load, usage limit), `RUN <id>` (a wait-mode run that

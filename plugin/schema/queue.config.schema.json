@@ -456,6 +456,10 @@
         }
       }
     },
+    "clientRoutes": {
+      "default": {},
+      "type": "object"
+    },
     "clients": {
       "type": "object",
       "properties": {
@@ -463,7 +467,7 @@
           "type": "object",
           "properties": {
             "autoLaunch": {
-              "description": "Launch Antigravity tasks in the background. Off (default): an Antigravity task waits for a hand run. On: fill launches a ready Antigravity task (read-only, class U only) through clients.antigravity.launch or tracks.launch.",
+              "description": "Launch Antigravity tasks in the background. Off (default): an Antigravity task waits for a hand run (ravenseat pick). On: fill starts a ready Antigravity task of any class itself, with full access to your machine; clients.antigravity.launch or tracks.launch is used instead when set. Not tried in a real queue run yet.",
               "default": false,
               "type": "boolean"
             },

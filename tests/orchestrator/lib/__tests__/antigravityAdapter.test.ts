@@ -4,11 +4,13 @@
 // The registered (native) form meets the contract in lib/__tests__/clientContract.test.ts; this file checks the cli
 // form against it, then the adapter's own behaviour: native and CLI dispatch, continueLine's quoting, the stream-json
 // reducer (a soft-deny with exit 0 is blocked, a result without a status fails, neither completes), the work kinds, the
-// tool paths and the setup plan (data only, the shell it names on Windows). Ported from the prototype's
-// test/connection.test.cjs (node:test). Offline: no process, no network, no file written.
+// tool paths and the setup plan (data only, the shell it names on Windows). SELF-AGY-1: the builder and the helper, through
+// lib/reviewerStart.js with a fake client, and that no text holds the session back. Ported from the prototype's
+// test/connection.test.cjs (node:test). Offline: no process and no network; files only in a temp folder.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -73,13 +75,10 @@ describe('antigravity adapter: registry and the cli form', () => {
     expect(Object.keys(AG.missionAddendum().template).sort()).toEqual(Object.keys(CL.clientFor().missionAddendum({}).template).sort());
   });
 
-  it('capabilities claim no hook guard and no usage until they are wired and verified', () => {
-    for (const adapter of [AG, cli]) {
-      expect(adapter.capabilities.hooks).toBe(false);
-      expect(adapter.capabilities.usage).toBe(false);
-    }
-    expect(AG.capabilities).toMatchObject({ sandbox: false, resume: true });
-    expect(cli.capabilities).toMatchObject({ sandbox: true, resume: false });
+  it('capabilities claim no hook guard, no usage and no sandbox', () => {
+    for (const adapter of [AG, cli]) expect(adapter.capabilities).toMatchObject({ hooks: false, usage: false, sandbox: false });
+    expect(AG.capabilities.resume).toBe(true);
+    expect(cli.capabilities.resume).toBe(false);
     expect(() => AG.forExecution('shell')).toThrow(/native or cli/);
   });
 
@@ -88,10 +87,10 @@ describe('antigravity adapter: registry and the cli form', () => {
     expect(typeof AG.facts.docs).toBe('string');
     // AGW-2, AGW-3: CLI_FLAGS were checked against `agy --help` (1.6.1, 2026-12-19); hook events and models still wait.
     expect(AG.facts.checkedAgainstHelp).toBe('agy 1.6.1, 2026-12-19 (CLI_FLAGS only)');
-    // AGY-HOST-1: the web docs read again. What they do not say stays null.
-    expect(AG.facts.date).toBe('2026-12-24');
     expect(FACTS.HOOK_RULES).toEqual({ failOpen: true, defaultTimeoutSec: 30, subagentField: 'rootConversationId', compactionEvent: null });
-    expect(FACTS.WAKE).toEqual({ timer: true, message: true, finishedCommand: null });
+    // SELF-AGY-1: seen in the recorded runs of 27 Dec 2026.
+    expect(AG.facts.seenInRuns).toMatch(/^agy 1\.6\.4, 2026-12-27/);
+    expect(FACTS.WAKE).toEqual({ timer: true, message: true, finishedCommand: true });
   });
 
   it('the prompt follows -p and never starts with a dash, so agy cannot read it as a flag', () => {
@@ -108,7 +107,8 @@ describe('antigravity adapter: registry and the cli form', () => {
       prompt: '-p',
       outputFormat: '--output-format',
       streamJson: 'stream-json',
-      sandbox: '--sandbox',
+      skipPermissions: '--dangerously-skip-permissions',
+      model: '--model',
       agent: '--agent',
       addDir: '--add-dir',
       jsonSchema: '--json-schema',
@@ -120,7 +120,7 @@ describe('antigravity adapter: registry and the cli form', () => {
   });
 
   it('the help flags the queue does not use are facts only: no dispatch names them (AG-READINESS-SYNC-1)', () => {
-    expect(FACTS.CLI_FLAGS_NOT_USED).toEqual(['--print-timeout', '--dangerously-skip-permissions']);
+    expect(FACTS.CLI_FLAGS_NOT_USED).toEqual(['--print-timeout', '--sandbox']);
     const used = Object.values(FACTS.CLI_FLAGS as Record<string, string | string[]>).flat();
     const args: string[] = cli.dispatch(fixture()).args;
     for (const flag of FACTS.CLI_FLAGS_NOT_USED) {
@@ -137,24 +137,22 @@ describe('antigravity adapter: registry and the cli form', () => {
     for (const name of [...FACTS.TOOLS.write, ...FACTS.TOOLS.shell]) expect(FACTS.READ_ONLY_SUBAGENT_TOOLS.tools).not.toContain(name);
   });
 
-  it('TOOLS are exactly the 17 tools agy 1.6.1 declares; the old doc names are gone (AGW-FIX-1)', () => {
-    const { TOOLS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
-    const all: string[] = Object.values(TOOLS as Record<string, string[]>).flat();
+  // The guards key on these groups. agy 1.6.1 and 1.6.4 name their file tools differently, so both sets are here.
+  it('TOOLS: the 17 tools of agy 1.6.1 and the file, search and wait tools a run of 1.6.4 named, each in one group', () => {
+    const all: string[] = Object.values(FACTS.TOOLS as Record<string, string[]>).flat();
     expect(new Set(all).size).toBe(all.length);
-    expect([...all].sort()).toEqual(
-      [
-        'read_file', 'write_file', 'edit_file', 'run_command', 'manage_task', 'update_steps', 'invoke_subagent',
-        'define_subagent', 'manage_subagents', 'send_message', 'schedule', 'run_workflow', 'swarm', 'ask_question',
-        'search_web', 'list_resources', 'read_resource',
-      ].sort(),
-    );
-    const gone = ['grep_search', 'find_by_name', 'list_dir', 'write_to_file', 'replace_file_content', 'multi_replace_file_content',
-      'view_file', 'view_file_outline', 'view_code_item', 'update_focus'];
-    for (const name of gone) expect(all).not.toContain(name);
-    // The guards key on these groups: both file write tools are write tools, swarm is behind the delegation guard.
-    expect(TOOLS.write).toEqual(['write_file', 'edit_file']);
-    expect(TOOLS.subagent).toContain('swarm');
-    expect(JSON.stringify(AG.missionAddendum())).not.toMatch(new RegExp(gone.join('|')));
+    expect(FACTS.TOOLS).toEqual({
+      shell: ['run_command'],
+      taskControl: ['manage_task', 'send_command_input'],
+      write: ['write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file', 'notebook_edit'],
+      read: ['read_file', 'view_file', 'list_dir', 'grep_search', 'find_by_name'],
+      subagent: ['define_subagent', 'invoke_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'swarm'],
+      bookkeeping: ['update_steps'],
+      wait: ['schedule', 'ask_question', 'wait', 'wait_5_seconds', 'command_status'],
+      other: ['search_web', 'list_resources', 'read_resource'],
+    });
+    // The mission text names no file tool, since the two versions do not agree on the name.
+    expect(JSON.stringify(AG.missionAddendum())).not.toMatch(new RegExp([...FACTS.TOOLS.write, ...FACTS.TOOLS.read].join('|')));
   });
 });
 
@@ -199,20 +197,29 @@ describe('antigravity dispatch', () => {
     expect(AG.forExecution('cli').dispatch({ ...d, role: 'reviewer' }).message).not.toContain('Your tools here');
   });
 
-  it('the native hand-run line (write tools off for every role) carries the tools too; the cli line does not', () => {
-    for (const line of [AG.startLine(d), AG.resumeLine(d)]) expect(line).toContain('Your tools here are only read_file, ');
-    expect(AG.forExecution('cli').startLine(d)).not.toContain('Your tools here');
+  it('cli: full access and stream-json as an argument list, no shell, no sandbox whatever the descriptor says', () => {
+    const cli = AG.forExecution('cli');
+    for (const sandbox of [undefined, false, true, 'workspace-write']) {
+      const x = cli.dispatch({ ...d, sandbox });
+      expect(x).toMatchObject({ kind: 'antigravity.cli', command: 'agy', shell: false, cwd: d.worktree });
+      expect(x.args).toEqual([
+        '--dangerously-skip-permissions', '--add-dir', path.dirname(d.prompt_file), '--output-format', 'stream-json', '-p', x.message,
+      ]);
+    }
+    expect(() => cli.dispatch({ ...d, attempt_id: null })).toThrow(/attempt_id/);
   });
 
-  it('cli: an argument list with --sandbox and stream-json, no shell, and refuses unsafe input', () => {
+  it('cli: the report folder is added when it is outside the mission folder, and only a model agy can know is named', () => {
     const cli = AG.forExecution('cli');
-    const x = cli.dispatch(d);
-    expect(x.kind).toBe('antigravity.cli');
-    expect(x.command).toBe('agy');
-    expect(x.shell).toBe(false);
-    for (const a of ['--sandbox', 'stream-json', '-p']) expect(x.args).toContain(a);
-    expect(() => cli.dispatch({ ...d, sandbox: false })).toThrow(/sandbox/);
-    expect(() => cli.dispatch({ ...d, attempt_id: null })).toThrow(/attempt_id/);
+    const added = (over: object) => cli.dispatch({ ...d, ...over }).args.flatMap((a: string, i: number, all: string[]) => (a === '--add-dir' ? [all[i + 1]] : []));
+    const scratch = path.dirname(d.prompt_file);
+    expect(added({ report_file: path.join(scratch, 'AG', 'a1', 'track-result.md') })).toEqual([scratch]);
+    const other = path.resolve('/kept/AG/a1');
+    expect(added({ report_file: path.join(other, 'track-result.md') })).toEqual([scratch, other]);
+    const model = (m: string | null) => /--model (\S+)/.exec(cli.dispatch({ ...d, model: m }).args.join(' '))?.[1];
+    expect(model('gemini-4-carbon-medium')).toBe('gemini-4-carbon-medium');
+    // Claude Code's names (the queue's defaults) and the tiers only invoke_subagent takes.
+    for (const m of [null, 'opus', 'claude-opus-5', 'inherit', 'pro', 'flash']) expect(model(m), String(m)).toBeUndefined();
   });
 
   it('cli refuses a relative worktree or mission file; any form refuses an unsafe id or another client', () => {
@@ -234,14 +241,6 @@ describe('antigravity dispatch', () => {
     }
     expect(AG.dispatch({ ...d, role: 'ask' }).requirements.enableWriteTools).toBe(false);
   });
-
-  it('cli takes the descriptor sandbox as a string (missionDescriptor types it so), and refuses a "none" word', () => {
-    const cli = AG.forExecution('cli');
-    expect(cli.dispatch({ ...d, sandbox: 'workspace-write' }).args).toContain('--sandbox');
-    for (const sandbox of [undefined, null, '', 'none', 'off', 'false', false]) {
-      expect(() => cli.dispatch({ ...d, sandbox })).toThrow(/sandbox/);
-    }
-  });
 });
 
 describe('antigravity dispatch on the descriptors the core builds (reviewer M1)', () => {
@@ -261,7 +260,7 @@ describe('antigravity dispatch on the descriptors the core builds (reviewer M1)'
     expect(x.cwd).toBe('.claude/worktrees/queue-AG9');
     expect(x.report).toMatch(new RegExp(`${desc.track_id}[\\\\/]track-result\\.md$`));
     expect(x.subagent.Workspace).toBe('share');
-    expect(AG.startLine(desc)).toContain('invoke_subagent');
+    expect(AG.startLine(desc)).toContain('agy --dangerously-skip-permissions');
     expect(AG.resumeLine(desc)).toContain(desc.track_id);
     expect(AG.fillEntry(desc)).toMatchObject(MD.fillRecord(desc));
     expect(CL.clientFor().sameTurnBlock).toBeTypeOf('function');
@@ -275,63 +274,48 @@ describe('antigravity dispatch on the descriptors the core builds (reviewer M1)'
   });
 });
 
-// AGW-1: the hand-run line is an instruction a person follows, not the raw intent JSON; the adapter is read-only here.
-describe('antigravity hand-run line and read-only (AGW-1)', () => {
+// AGW-1, SELF-AGY-1: the line pick and resume print is one command with full access, not the raw intent JSON.
+describe('antigravity: the printed command (AGW-1)', () => {
   const task = { id: 'AG9', class: 'K', branch: 'queue/AG9', migr_block: null };
   const SHA = '0123456789abcdef0123456789abcdef01234567';
   const pick = (over: object = {}) =>
     MD.missionDescriptor(task, { client: 'antigravity', worktree: '.claude/worktrees/queue-AG9', promptFile: '<scratch>/prompt-AG9.md', baseSha: SHA, ...over });
 
-  it('pick and resume print role, model, workspace, worktree, mission file and report on one line, no JSON object', () => {
+  it('pick and resume print the whole command on one line: full access, the worktree, the mission file and the report', () => {
     const d = pick();
-    const x = AG.dispatch(d);
-    for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
-      expect(line).not.toMatch(/dispatch intent|\{"/);
-      expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
-      expect(line).toContain(`invoke_subagent with TypeName ${x.subagent.TypeName}, Role "Ravenseat track AG9", Model ${x.model}, Workspace inherit, write tools off`);
-      expect(line).toContain('and follow it, read-only (no file changes, no commits)');
-      expect(line).toContain('in the worktree ".claude/worktrees/queue-AG9"');
-      expect(line).toContain('read the mission file "<scratch>/prompt-AG9.md"');
-      expect(line).toContain(`Save the final reply as ${JSON.stringify(x.report)}`);
-      expect(line).toMatch(/Read-only here until build plan B6/);
-      expect(line).not.toMatch(/attempt=/);
+    for (const line of [AG.startLine(d), AG.resumeLine(d), AG.forExecution('cli').startLine(d)]) {
+      expect(line).not.toMatch(/dispatch intent|\{"|[\r\n\u2028\u2029]/);
+      expect(line).toContain("agy --dangerously-skip-permissions --add-dir '<scratch>' --output-format stream-json -p 'Ravenseat task AG9, track AG9, role track. ");
+      expect(line).toContain('in the folder ".claude/worktrees/queue-AG9"');
+      expect(line).toContain('not measured yet whether the Ravenseat hooks also apply in its worktree');
+      expect(line).toContain('Read the mission file <scratch>/prompt-AG9.md before working');
+      expect(line).toContain('<scratch>/AG9/track-result.md');
+      expect(line).toContain('change the files, run the checks and commit on your branch yourself');
+      expect(line).not.toMatch(/attempt=|read-only|--sandbox|invoke_subagent/i);
     }
-    expect(AG.startLine(d)).toMatch(/^Antigravity, run AG9 by hand \(native; not an agent of this session\): /);
-    expect(AG.resumeLine(d)).toMatch(/^Antigravity, run the fix round AG9 by hand/);
+    expect(AG.startLine(d)).toMatch(/^Antigravity, one command \(full access; a run of its own, not an agent of this session\)/);
+    expect(AG.resumeLine(d)).toMatch(/^Antigravity takes each round as a new run; start AG9 /);
   });
 
-  it('read-only for every task until B6 (fix round 1, M1): a writing role or an asked-for share workspace still prints inherit', () => {
-    for (const over of [{ role: 'track-d' }, { role: 'researcher' }, { workspaceMode: 'share' }, { role: 'triage' }]) {
-      const d = { ...pick(), ...over };
-      for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
-        expect(line).toMatch(/Workspace inherit, write tools off/);
-        expect(line).not.toMatch(/Workspace (share|branch)/);
-      }
-    }
-    // The intent the orchestrator's own lines carry is unchanged (B4 decides the writing form there).
-    expect(AG.dispatch(pick()).subagent.Workspace).toBe('share');
+  it('the prompt is one shell word: no quote, dollar or backtick of its own', () => {
+    for (const role of ['track', 'track-d', 'reviewer'])
+      expect(AG.forExecution('cli').dispatch({ ...fixture(), role }).message, role).not.toMatch(/['"$`\u2018-\u201F\r\n]/);
   });
 
   it('carries the attempt and its base, and refuses an attempt id that is not a plain word', () => {
     const line = AG.startLine(pick({ attemptId: 'a2' }));
-    expect(line).toContain(`and add attempt=a2 to it (attempt a2 from base ${SHA})`);
+    expect(line).toContain(`This run is attempt a2 from base ${SHA}: add attempt=a2 to the RESULT line.`);
     expect(AG.startLine(pick({ attemptId: 'a2', baseSha: 'not-a-sha' }))).not.toContain('from base');
     expect(() => AG.startLine(pick({ attemptId: 'a2" x' }))).toThrow(/attempt_id/);
   });
 
-  it('a path with a quote stays one quoted field', () => {
-    const line = AG.startLine(pick({ worktree: 'C:\\w "x"\\queue-AG9' }));
-    expect(line).toContain('in the worktree "C:\\\\w \\"x\\"\\\\queue-AG9"');
-  });
-
-  it('the cli form names the agy command, the prompt by its mission file', () => {
-    const cli = AG.forExecution('cli');
-    const d = fixture();
-    const line = cli.startLine(d);
-    const x = cli.dispatch(d);
-    expect(line).toContain(`in a terminal run ${x.command} ${x.args.slice(0, -1).join(' ')} <the prompt>`);
-    expect(line).toContain(`read the mission file ${JSON.stringify(d.prompt_file)}`);
-    expect(line).not.toMatch(/\{"|\n/);
+  it('a path no shell quotes the same way gives the argument list instead of a command', () => {
+    for (const folder of ["C:\\it's", 'C:\\w "x"']) {
+      const line = AG.startLine(pick({ promptFile: `${folder}\\prompt-AG9.md` }));
+      const args = JSON.parse(/ agy with the arguments (\[.*\])$/.exec(line)![1]);
+      expect(args[2]).toBe(folder);
+      expect(args.at(-1)).toContain(`${folder}\\prompt-AG9.md`);
+    }
   });
 
   it('the same-turn block keeps the intent JSON the queue reads back (lib/autonomy.js AGENT_LINE)', () => {
@@ -339,14 +323,191 @@ describe('antigravity hand-run line and read-only (AGW-1)', () => {
     expect(AG.sameTurnBlock([x])[0]).toBe(`Antigravity dispatch intent ${JSON.stringify(x)}`);
   });
 
-  it('readOnlyOnly: add and edit warn on writing work, not on class U', () => {
+  it('it takes writing work: add and edit warn about no class', () => {
     const F = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js'); // eslint-disable-line @typescript-eslint/no-require-imports
-    expect(AG.readOnlyOnly).toBe(true);
-    expect(AG.forExecution('cli').readOnlyOnly).toBe(true);
-    expect(CL.readOnlyOnly('antigravity')).toBe(true);
-    for (const cls of ['K', 'D', 'D+'])
-      expect(F.clientWarning({ id: 'A', class: cls, client: 'antigravity' })).toMatch(/^WARNING: A: client antigravity only runs read-only here/);
-    expect(F.clientWarning({ id: 'A', class: 'U', client: 'antigravity' })).toBeNull();
+    expect(CL.readOnlyOnly('antigravity')).toBe(false);
+    for (const cls of ['K', 'D', 'D+', 'U']) expect(F.clientWarning({ id: 'A', class: cls, client: 'antigravity' }), cls).toBeNull();
+  });
+});
+
+// SELF-AGY-1: agy started as a command by lib/clientRunner.js (builder) and lib/reviewerStart.js (helper).
+describe('antigravity as a builder and a helper (SELF-AGY-1)', () => {
+  const RS = require('../../../../plugin/scripts/orchestrator/lib/reviewerStart.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+  const temps: string[] = [];
+  afterAll(() => temps.forEach((x) => fs.rmSync(x, { recursive: true, force: true, maxRetries: 5 })));
+  const folder = () => {
+    const x = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agy-')));
+    temps.push(x);
+    return x;
+  };
+  const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+  it('a writing task: agy -p with full access and stream-json for its worktree, no sandbox, and the mission file in the prompt', () => {
+    const { client: _client, ...p } = { ...fixture(), model: 'opus', effort: 'high' };
+    const { args, input } = AG.builder.command(p);
+    expect(args).toEqual([
+      '--dangerously-skip-permissions', '--add-dir', path.dirname(p.prompt_file), '--output-format', 'stream-json', '-p', expect.stringMatching(/^Ravenseat task AG7/),
+    ]);
+    for (const part of [p.worktree, p.prompt_file, 'attempt=a1', 'commit on your branch yourself']) expect(args.at(-1)).toContain(part);
+    expect(args.join(' ')).not.toMatch(/sandbox|read-only/i);
+    expect(input).toBe('');
+    expect(AG.builder.settings).toEqual(['.agents', '.gemini']);
+    expect(AG.builder.proves).toEqual([]);
+  });
+
+  /** One reviewer through lib/reviewerStart.js, with a fake start and a fake client that says `last`. */
+  async function review(last: object, { input = 'Review T1.', role = 'reviewer', review: isReview = true } = {}) {
+    const dir = folder();
+    const prompt = path.join(dir, isReview ? `reviewer-${role}.md` : 'triage-T1.md');
+    fs.writeFileSync(prompt, input);
+    const clients = { ...CL, currentHost: () => 'antigravity', host: () => AG, runsAsAgent: () => false, execution: (id: string) => ({ ...CL.execution(id), agentOf: [] }) };
+    let run = '';
+    const spawnRunner = (file: string) => {
+      run = file;
+      const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(p.state_file, JSON.stringify({ run: p.run }));
+      return { pid: 0 };
+    };
+    const started = RS.startHelpers([{ role, prompt }], { root: dir, review: isReview }, { clients, spawnRunner, findProgram: () => ({ command: 'fake', pre: [] }), readyMs: 200 });
+    const seen = { args: [] as string[], cwd: '' };
+    const transport = (t: { args: string[]; cwd: string; onEvent: (e: object) => void }) => {
+      Object.assign(seen, { args: t.args, cwd: t.cwd });
+      return {
+        start: async () => [{ event: 'init', conversation_id: 'c-1', init: {} }, last].forEach((e) => t.onEvent(e)),
+        stop() {},
+        finish: async () => ({ code: 0 }),
+      };
+    };
+    const state = await RS.runHelper(run, { transport, program: { command: 'fake', pre: [] }, pollMs: 5 });
+    const report = started.runs[0].report;
+    return { ...seen, state, run, dir, prompt, report, saved: fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : null };
+  }
+  const result = (over: object) => ({ event: 'result', result: { conversation_id: 'c-1', status: 'SUCCESS', response: 'FINDINGS H=0 M=0 L=0', denied_actions: [], ...over } });
+
+  it.each([['reviewer', true], ['reviewer-security', true], ['triage', false]])('%s: the same command with the role text and a read-only instruction, and its answer is saved', async (role, isReview) => {
+    const r = await review(result({}), { role, review: isReview });
+    expect(r.args.slice(0, -1)).toEqual(['--dangerously-skip-permissions', '--add-dir', r.dir, '--output-format', 'stream-json', '-p']);
+    expect(r.cwd).toBe(r.dir);
+    const said = r.args.at(-1)!;
+    const text = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'agents', `${role}.md`), 'utf8').split(/^---$/m).slice(2).join('---').replace(/\r\n/g, '\n').trim();
+    expect(said.startsWith(`Your role is ${role}. `)).toBe(true);
+    expect(said).toContain(text);
+    expect(said).toContain('Review T1.');
+    expect(said).toMatch(/you only read: change no file, commit nothing/);
+    expect(r.state.outcome).toBe('done');
+    expect(r.saved).toBe('FINDINGS H=0 M=0 L=0\n');
+    if (isReview) expect(path.basename(r.report)).toBe(`review-${role}-antigravity.md`);
+  });
+
+  it('a denied tool, no sign-in, no quota and an empty answer save no review, also with exit 0', async () => {
+    const cases: [object, string][] = [
+      [{ denied_actions: [{ action: 'command', display_name: 'Bash' }] }, 'denied-tool'],
+      [{ status: 'ERROR', error: 'UNAUTHENTICATED: you are not signed in' }, 'not-signed-in'],
+      [{ status: 'ERROR', error: 'RESOURCE_EXHAUSTED: quota exceeded' }, 'quota'],
+      [{ response: ' ' }, 'no-final-message'],
+    ];
+    for (const [over, why] of cases) {
+      const r = await review(result(over));
+      expect(r.saved, why).toBeNull();
+      expect(r.state.outcome).toBe(why);
+      expect(Object.keys(RS.OUTCOMES)).toContain(why);
+    }
+  });
+
+  it('a text too long for a Windows command line is read from the run file', async () => {
+    const r = await review(result({}), { input: `Review "T1".\n${'x'.repeat(30_000)}` });
+    const said = r.args.at(-1)!;
+    expect(said.length).toBeLessThan(2000);
+    expect(said).toContain(r.run);
+    expect(said).toMatch(/^Your role is reviewer\. .*you only read: change no file/);
+    const run = JSON.parse(fs.readFileSync(r.run, 'utf8'));
+    expect(run.input).toContain('x'.repeat(30_000));
+    expect(run.instructions.length).toBeGreaterThan(100);
+  });
+
+  it('the program is agy on PATH, and in its installer folder when PATH does not have it', () => {
+    const dir = folder();
+    const bin = path.join(dir, 'agy', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'agy.exe'), '');
+    const at = (env: object, platform = 'win32') => AG.programPath({ env, platform, savedPath: () => null });
+    expect(at({ PATH: bin, PATHEXT: '.EXE' })).toBe('agy');
+    expect(at({ PATH: '', PATHEXT: '.EXE', LOCALAPPDATA: dir })).toBe(path.join(bin, 'agy.exe'));
+    expect(at({ PATH: '', PATHEXT: '.EXE', LOCALAPPDATA: path.join(dir, 'none') })).toBe('agy');
+    for (const x of [AG.builder, AG.helper]) expect(x.program).toMatch(/agy(?:\.exe)?$/);
+  });
+});
+
+describe('antigravity hooks: a run Ravenseat started is never the orchestrator (SELF-AGY-1)', () => {
+  let root = '';
+  beforeAll(() => {
+    root = path.join(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agy-'))), 'project');
+    for (const dir of ['.git', 'data']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: 'data' }));
+  });
+  afterAll(() => fs.rmSync(path.dirname(root), { recursive: true, force: true, maxRetries: 5 }));
+
+  /** The role and the answer of one tool call in the main checkout, for a top conversation with this environment. */
+  async function ask(env: Record<string, string>, name: string, args: object) {
+    const { createHost } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const config = () => ({ root, baseBranch: 'main', branchPrefix: 'queue/', approvals: {}, controlFiles: {} });
+    const files = { config, configFile: () => path.join(root, 'queue.config.json'), dataFolder: () => path.join(root, 'data') };
+    const host = createHost({
+      reads: { ...files, queue: () => null, logText: () => '' },
+      shellContext: { k: config(), git: () => null, readEnvironment: () => null, dataFolder: files.dataFolder, configFile: files.configFile },
+      env, enter: () => undefined, elapsed: () => 0, record: () => undefined,
+    });
+    const raw = { hookEventName: 'PreToolUse', conversationId: 'c-1', cwd: root, workspacePaths: [root], transcriptPath: null, toolCall: { id: 't1', name, args } };
+    const runContext = await host.resolveContext(raw);
+    return { role: runContext?.role, decision: (await hooks.evaluate(raw, { policy: host.decide, runContext })).decision };
+  }
+
+  it('a reviewer in the main checkout has the role reviewer and changes no file, and neither it nor a run with a task approves', async () => {
+    const approve = { CommandLine: 'ravenseat approve A-1 --by orchestrator', Cwd: root };
+    const write = { TargetFile: path.join(root, 'src', 'a.js'), Content: 'x' };
+    expect(await ask({}, 'run_command', approve)).toMatchObject({ role: 'orchestrator', decision: undefined });
+    const { HELPER_RUN_ENV } = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    for (const [env, role] of [[{ [HELPER_RUN_ENV]: '1' }, 'reviewer'], [{ RAVENSEAT_TASK_ID: 'A-1' }, 'helper']] as const) {
+      expect(await ask(env, 'run_command', approve), role).toMatchObject({ decision: 'deny' });
+      expect((await ask(env, 'write_to_file', write)).decision, role).toBe(role === 'reviewer' ? 'deny' : undefined);
+      expect((await ask(env, 'run_command', { CommandLine: 'git log -1', Cwd: root })).role, role).toBe(role);
+    }
+  });
+});
+
+describe('no text for an Antigravity session or builder holds it back (SELF-AGY-1)', () => {
+  const ORCHESTRATOR = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin/scripts/orchestrator/lib/clients/antigravity/ORCHESTRATOR.md'), 'utf8');
+
+  it('none says that it stays in a sandbox, needs Claude Code or is not woken by a finished command', () => {
+    const d = fixture();
+    const cli = AG.forExecution('cli');
+    const loop = { prompt: 'run the pulse' };
+    const texts: Record<string, string> = {
+      orchestrator: ORCHESTRATOR,
+      addendum: JSON.stringify(AG.missionAddendum()),
+      wake: [...AG.wakeLines({ command: 'ravenseat wait --pulse' }), ...AG.scheduleLines(loop).start].join('\n'),
+      helper: AG.helper.note,
+      'builder start': AG.builder.startNote,
+    };
+    // The hooks' own texts: every line of their code, the comments left out.
+    for (const file of ['policy.js', 'policyAntigravity.js']) {
+      const code = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin/scripts/orchestrator/lib/clients/antigravity', file), 'utf8');
+      texts[file] = code.split(/\r?\n/).filter((l) => !/^\s*(?:\/\/|\/\*|\*)/.test(l)).map((l) => l.replace(/\s\/\/ .*$/, '')).join('\n');
+      expect(texts[file], file).toContain("kind: 'deny'");
+    }
+    for (const role of ['track', 'track-d', 'researcher', 'reviewer', 'triage']) {
+      texts[`native ${role}`] = AG.dispatch({ ...d, role }).message;
+      texts[`cli ${role}`] = cli.dispatch({ ...d, role }).message;
+      texts[`line ${role}`] = [AG.startLine({ ...d, role }), AG.resumeLine({ ...d, role })].join('\n');
+    }
+    for (const [name, text] of Object.entries(texts)) {
+      expect(text, name).not.toMatch(/sandbox/i);
+      expect(text, name).not.toMatch(/Claude Code/i);
+      expect(text, name).not.toMatch(/not proven|do(?:es)? not say that a finished command|no write tools|build plan/i);
+    }
+    expect(texts.wake).toMatch(/a finished background command wakes this conversation/);
+    expect(ORCHESTRATOR).toMatch(/its end wakes this conversation/);
   });
 });
 
@@ -403,6 +564,76 @@ describe('antigravity stream-json reducer', () => {
     // An error or a soft-deny still says what happened, status or not.
     expect(run([{ type: 'init' }, { type: 'result', error: 'boom' }]).error).toBe('boom');
     expect(run([{ type: 'init' }, { type: 'result', soft_denied: true }]).state).toBe('blocked');
+  });
+});
+
+// Short lines from a real run of agy 1.6.4 (27 Dec 2026): two tools were denied, and it still said SUCCESS and exited 0.
+describe('antigravity events of a run that is followed live', () => {
+  const INIT = { event: 'init', conversation_id: 'c-1', init: { model: 'm', cwd, tools: ['run_command'], permission_mode: 'request-review' } };
+  const STEP = {
+    event: 'step_update',
+    step_update: {
+      conversation_id: 'c-1', step_index: 3, state: 'DONE', step_type: 'agent_response',
+      usage: { input_tokens: 2622, output_tokens: 349, thinking_tokens: 210, cache_read_tokens: 11370, total_tokens: 2971 },
+    },
+  };
+  const TOOL = { event: 'step_update', step_update: { conversation_id: 'c-1', step_index: 4, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command' } };
+  const DENIED = {
+    event: 'result',
+    result: {
+      conversation_id: 'c-1', status: 'SUCCESS', response: '', num_turns: 1,
+      usage: { input_tokens: 16410, output_tokens: 530, thinking_tokens: 272, cache_read_tokens: 11370, total_tokens: 16940 },
+      denied_actions: [{ action: 'command', display_name: 'Bash' }],
+    },
+  };
+  const result = (over: object) => ({ event: 'result', result: { ...DENIED.result, response: 'RESULT status=DONE', denied_actions: [], ...over } });
+  const read = (...list: object[]) => {
+    const one = {};
+    return list.map((e) => events.readEvent(e, one)).at(-1);
+  };
+  const whole = (last: object) => [INIT, STEP, last].reduce((s, ev) => events.reduce(s, events.parse(JSON.stringify(ev))), events.initial('a1'));
+
+  it('a result with denied actions is never completed, also with SUCCESS and exit 0', () => {
+    for (const response of ['', 'RESULT status=DONE']) {
+      const state = whole({ event: 'result', result: { ...DENIED.result, response } });
+      expect(state.state).toBe('blocked');
+      expect(events.finish(state, { exitCode: 0 })).toMatchObject({ state: 'blocked', error: 'Denied in headless mode: command (Bash)' });
+    }
+    expect(whole(result({ denied_actions: { action: 'command' } })).state).toBe('blocked');
+    for (const denied_actions of [[], null, undefined]) expect(whole(result({ denied_actions })).state).toBe('completed');
+  });
+
+  it('readEvent: a denied tool ends the run without success and says which one', () => {
+    expect(read(INIT, STEP, TOOL, DENIED)).toMatchObject({
+      finished: true, success: false, failure: 'denied-tool', error: 'Denied in headless mode: command (Bash)', session: 'c-1',
+      usage: { input: 27780, output: 530, cached: 11370 },
+    });
+  });
+
+  it('readEvent: a clean run gives its session, its work and its last message, and no text in the log', () => {
+    expect(read(INIT)).toEqual({ log: { kind: 'init' }, session: 'c-1' });
+    expect(read(INIT, TOOL)).toEqual({ log: { kind: 'step_update', item: 'run_command' }, work: true });
+    expect(read(INIT, STEP, result({}))).toEqual({
+      log: { kind: 'result' }, finished: true, success: true, session: 'c-1', text: 'RESULT status=DONE', failure: null,
+      usage: { input: 27780, output: 530, cached: 11370 },
+    });
+  });
+
+  it('readEvent: not signed in, no quota left and an empty answer are named, never a success', () => {
+    const cases: [object, string][] = [
+      [result({ status: 'ERROR', error: 'UNAUTHENTICATED: you are not signed in' }), 'not-signed-in'],
+      [result({ status: 'ERROR', error: { message: 'RESOURCE_EXHAUSTED: quota exceeded' } }), 'quota'],
+      [result({ status: 'ERROR', error: 'something else' }), 'error'],
+      [result({ response: ' ' }), 'no-final-message'],
+    ];
+    for (const [last, failure] of cases) expect(read(INIT, last), failure).toMatchObject({ finished: true, success: false, failure, log: { failure } });
+    const bare = read(INIT, { event: 'error', error: { message: 'not logged in' } });
+    expect(bare).toEqual({ log: { kind: 'error', failure: 'not-signed-in' }, error: 'not logged in' });
+  });
+
+  it('readEvent: an event that does not fit is logged as refused and ends nothing', () => {
+    for (const odd of [result({}), { nothing: 1 }, null]) expect(read(odd as object)).toEqual({ log: { kind: expect.any(String), refused: true } });
+    expect(read(INIT, result({}), TOOL)).toEqual({ log: { kind: 'step_update', item: 'run_command', refused: true } });
   });
 });
 

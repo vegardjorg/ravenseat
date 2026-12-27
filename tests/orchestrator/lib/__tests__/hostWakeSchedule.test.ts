@@ -5,8 +5,8 @@
 // Locks:
 //   - each adapter (claude, codex, antigravity) has wakeLines and scheduleLines; the Claude schedule lines are the
 //     /loop and CronCreate lines `rescue on` printed before the split, byte for byte;
-//   - Codex claims no wake method and no schedule tool (unknown until a real run); Antigravity names its documented
-//     tools (run_command with WaitMsBeforeAsync, schedule) and says they are not tried in a real run;
+//   - Codex claims no wake method and no schedule tool (unknown until a real run); Antigravity says that a finished background
+//     command wakes the conversation (seen in a run, SELF-AGY-1), with a timer from its schedule tool as a safety net;
 //   - no readiness flag turned true with this text (a flag flips only with a recorded real run).
 // Pure: no process, no CLI. The CLI wiring (cli/wait.mjs, cli/rescuePulse.mjs) is in __tests__/waitModeFlow.test.ts (HN-5 block).
 // =============================================================
@@ -76,14 +76,13 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     for (const id of ['claude', 'antigravity']) expect(REG.clientFor(id).wake).toBeUndefined();
   });
 
-  it('antigravity: the documented tools, said as not tried in a real run', () => {
+  it('antigravity: a finished background command wakes the conversation, and a timer is the safety net', () => {
     const g = REG.clientFor('antigravity');
     const w = g.wakeLines(ctx).join(' ');
     expect(w).toContain('start ravenseat wait --pulse with run_command and WaitMsBeforeAsync 500');
-    // AGY-HOST-1: the turn ends with a timer, and no promise that a finished command wakes the conversation.
-    expect(w).toContain('set a one-time timer with the schedule tool, with the instruction to run ravenseat pulse-check, and end the turn');
-    expect(w).toContain('the docs do not say that a finished command does');
-    expect(w).toContain('not tried in a real run');
+    expect(w).toContain('end the turn: a finished background command wakes this conversation');
+    expect(w).toContain('set a one-time timer with the schedule tool, with the instruction to run ravenseat pulse-check');
+    expect(w).not.toMatch(/not tried|do not say/);
     const s = g.scheduleLines(loop);
     expect(s.start[0]).toContain('schedule tool');
     expect(s.start[0]).toContain('not tried in a real run');

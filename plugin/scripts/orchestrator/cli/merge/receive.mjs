@@ -18,6 +18,7 @@ import path from 'node:path';
 
 import { a, BASE, branchFor, branchInfo, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
 import { attemptRows, gitLarge, gitShowAt, keepResult, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport, withWorkRoot } from '../tracks.mjs';
+import { printFreeSlotsLast } from '../freeSlots.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
 import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
 import {
@@ -1466,6 +1467,7 @@ export function receivePackage({
     // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
     return { type, file, binding };
   });
+  printFreeSlotsLast(); // PARALLEL-FREE-1: after the summary, and only when the record is written (exit 0)
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,
     customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase, fixKind, catalogCheck, wiringRead,
