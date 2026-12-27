@@ -776,6 +776,7 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
     `$q = ${QUEUE}; $q.tasks[0].id; "count $($q.tasks.Count)"`,
     `$q = ${QUEUE}\nforeach ($t in $q.tasks) { if ($t.id -eq 'A') { [pscustomobject]@{Id=$t.id;N=[int]($t.n / 2)} } else { $t.title } }`,
     `Get-ChildItem ${spent} | % { [pscustomobject]@{ N= $_.Name; KB= $_.Length/1KB } }`,
+    `$q = ${QUEUE}\r\n$q.tasks | % { [pscustomobject]@{ Id= $_.id; Odd= $_.n % 2 } }\r\n`,
   ];
 
   it.each(READS)('A1: a PowerShell read passes in the PowerShell tool: %s', (command) => {
@@ -828,6 +829,11 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
     `$q = ${QUEUE}; $q.Attributes = 'Normal'`,
     `Write-Output a\`b (Remove-Item scripts/.queue -Recurse) c\`d`,
     `Write-Output "\\" $(Remove-Item scripts/.queue -Recurse) "\\"`,
+    // Fix round 1: a lone CR ends a statement, --% changes the quoting, % 'Delete' calls a method, > between backticks writes.
+    `${READ}; Write-Output a\rRemove-Item scripts/.queue -Recurse`,
+    `${READ}; Write-Output --% ' | Remove-Item scripts/.queue -Recurse '`,
+    `$q = ${QUEUE}; $q.id; Get-ChildItem scripts/.queue | % 'Delete'`,
+    'Write-Output a`b >$c d`e',
   ])('A2: a PowerShell line that writes, or that the guard cannot read, is held in its tool: %s', (command) => {
     expect(finding(command), command).toMatchObject(ASKS);
   });

@@ -433,9 +433,9 @@ const psQuotes = (s) => s.replace(/[‘’‚‛]/g, "'").replace(/[“”„]/g
 function substitutionScan(raw, mode, after = 'max', escapes = false) {
   const out = [];
   // escapes: a backtick is only PowerShell's escape, so the text after one runs nothing by itself. Text that holds a
-  // group, a block or a new command is still read, since the lexer may have taken it as one word (fail closed).
+  // group, a block, a redirect or a new command is still read, since the lexer may have taken it as one word (fail closed).
   const pair = (body) => {
-    if (!escapes || /[(){};|&\n]/.test(body)) out.push(body);
+    if (!escapes || /[(){};|&<>\r\n]/.test(body)) out.push(body);
   };
   const text = mode === 'ps' ? psQuotes(raw) : raw;
   const n = text.length;
@@ -1159,6 +1159,7 @@ const PS_TOKENS = {
  * starts a command (line start, after ; | = ( { and after a block) must hold a value or a listed command. Pure.
  */
 function psReadOnly(text) {
+  if (/\r(?!\n)/.test(text)) return false; // PowerShell ends a statement at a lone CR
   const open = [];
   let i = 0;
   let prev = 'start'; // the kind of the token before
@@ -1178,6 +1179,7 @@ function psReadOnly(text) {
     const joined = i === from; // no blank before this token
     const ch = text[i];
     if (next && ch !== next) return false;
+    if (text.startsWith('--%', i)) return false; // the rest of the line is raw text, its quotes too
     next = null;
     const isKey = command && open.at(-1) === '@{' && (prev === 'open' || prev === 'end');
     if (ch === '\n' || ch === ';' || ch === '|') {
@@ -1224,6 +1226,8 @@ function psReadOnly(text) {
       i++;
       prev = 'word';
       next = '{';
+    } else if (command && ch === '%') {
+      return false; // ForEach-Object without a block: a string or word after it names a method to call
     } else if (take('number')) {
       prev = 'value';
       command = false;
