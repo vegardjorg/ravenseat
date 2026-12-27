@@ -51,7 +51,17 @@ file changed since stays (`ravenseat init` changes `queue.config.json`), and so 
 with the line in `.gitignore` that keeps that folder out of git.
 
 ## Start with only Antigravity
-You need git, Node.js, Antigravity (the agy program, signed in) and a copy of the Ravenseat repo. No Claude Code. Install Ravenseat as in step 1 for Codex above. Then open a new terminal in your project, a git repo with a commit, and run ravenseat setup --client antigravity --apply. It puts Ravenseat's plugin with its hooks in the project's .agents folder. Run ravenseat init, which makes the queue and queue.config.json (without that file the hooks stay off), and commit what it changes. Then start agy in the project and ask it to take over the queue. To take the plugin away, run the --undo line that setup printed.
+
+You need git, Node.js, Antigravity (the `agy` program, signed in) and a copy of the Ravenseat repo. No Claude Code. Run these in your own terminal, not inside Antigravity:
+
+1. Install Ravenseat as in step 1 for [Codex](#start-with-only-codex).
+2. Open a new terminal in your project, a git repo with a commit: `ravenseat setup --client antigravity --apply`. It puts Ravenseat's plugin
+   with its hooks in the project's `.agents` folder.
+3. `ravenseat init`. It makes the queue and `queue.config.json`; without that file the hooks stay off. Then commit what the two commands changed.
+4. Start `agy` in the project and ask it to take over the queue.
+
+To take the plugin away: the `--undo` line that setup printed.
+
 ## Codex or Antigravity as the orchestrator
 
 Both are set up with one command and no setting: `ravenseat setup --client codex --apply` or
