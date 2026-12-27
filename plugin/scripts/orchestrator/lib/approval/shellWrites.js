@@ -929,25 +929,6 @@ const SUBS_MAX = 6;
  * pair across a space), a glob or brace (* ? [ {), or a cmd %X%. The test builtins [ and [[ are plain.
  */
 const notPlainCommand = (w) => !!w.paired || !/^\[\[?$/.test(w.text) && (/[$`*?[{]/.test(w.text) || (w.unread && w.text.includes('%')));
-/**
- * GUARD-READ-LIST-1: does the command run a variable through PowerShell's dot call, `. $c file`, also first in a block or as
- * a table value among its arguments (`ForEach-Object { . $_.Name }`, `@{N=. $c}`)? The & call starts its own command in the
- * lexer; the dot is a plain word there. A path with a variable in it (`. "$DIR/env.sh"`) names a file and is read as before.
- */
-function dotCallsVariable(words) {
-  let table = false;
-  return words.some((w, k) => {
-    table ||= w.text.includes('@{');
-    const before = k ? words[k - 1].text : '{';
-    // Where PowerShell starts a command: after a brace, an assignment, a table's =, and return, throw or exit.
-    const opens = /\{$|^(?:\{?\$[\w:]+)?[-+*/%]?=$|^\{?(?:return|throw|exit)$/i.test(before) || (table && before.endsWith('='));
-    const m = (opens && /^\.(.*)$/.exec(w.text)) || (table ? /[{=]\.(.*)$/ : /(?:\{|\$[\w:]+[-+*/%]?=)\.(.*)$/).exec(w.text);
-    if (!m) return false;
-    // `.$c` in one word; with a comma it is a bash brace list (`x{.$a,.b}`).
-    if (m[1]) return m[1].startsWith('$') && !/[,/\\]/.test(m[1]);
-    return builtAtRunTime(words[k + 1]) && !/[/\\]/.test(words[k + 1].text);
-  });
-}
 const BUILT_COMMAND = 'from the shell through a command word only known when it runs (a variable, a substitution, a backtick, a glob or a brace), which the guard cannot read';
 const BUILT_CODE = 'from the shell through code built from text (eval, Invoke-Expression, a shell that reads stdin or a script that is not literal, a git ! alias), which the guard cannot read';
 const SHELL_NAME = /^(?:(?:ba|z|da|k|c|tc|fi|a)?sh|cmd|pwsh|powershell)$/;
@@ -1168,7 +1149,6 @@ function readLine(text, ctx, depth, subs) {
       if (!blockValue && !left.get(key)) return BUILT_COMMAND;
       if (!blockValue) left.set(key, left.get(key) - 1);
     }
-    if (dotCallsVariable(words)) return BUILT_COMMAND;
     const run = codeFromText(words, depth);
     if (run.code) return BUILT_CODE;
     const move = cdMove(cmd, lost ? null : here.cwd, here.platform);

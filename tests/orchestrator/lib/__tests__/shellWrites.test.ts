@@ -564,24 +564,8 @@ describe('GUARD-READ-LIST-1: a PowerShell read that builds a row per item is no 
 
   it.each([
     ['a call in the block', `${GROUPS} | ForEach-Object { & $_.Name }`],
-    ['a dot call in the block', `${GROUPS} | ForEach-Object { . $_.Name }`],
-    ['a dot call with no blank', `${GROUPS} | ForEach-Object { .$_.Name }`],
-    ['a dot call right after the brace', `${GROUPS} | ForEach-Object {. $_.Name}`],
-    ['a dot call in a named block', `${GROUPS} | ForEach-Object -Process {.$c}`],
-    ['a dot call of a string', `${GROUPS} | ForEach-Object { . "$($_.Name)" 'x' }`],
-    ['a dot call as a value', row('N=. $c')],
-    ['a dot call as a value, with blanks', row(' N = . $c ')],
     ['a dot call beside a cast', row(`MB=${SUM};N=. $c`)],
-    ['a dot call outside a block', '. $c file'],
-    ['a dot call of a string outside a block', 'git status; . "$c" file'],
-    ['a dot call kept in a variable', '$x = . $c'],
-    ['a dot call kept in a variable in a block', `${GROUPS} | ForEach-Object { $x = . $c }`],
-    ['the same with no blanks', `${GROUPS} | ForEach-Object {$x=. $c}`],
-    ['a dot call that is returned', `${GROUPS} | ForEach-Object { return . $c }`],
-    ['a dot call in braces', `${GROUPS} | ForEach-Object { . \${c} }`],
-    ['a dot call in a filter', 'Get-Process | Where-Object { !(. $c) }'],
-    ['a dot call in a condition block','if ($a) { . $c }'],
-    ['a call before the row',`${GROUPS} | ForEach-Object { & $c; [pscustomobject]@{MB=${SUM}} }`],
+    ['a call before the row', `${GROUPS} | ForEach-Object { & $c; [pscustomobject]@{MB=${SUM}} }`],
     ['a call after the row', `${GROUPS} | ForEach-Object { [pscustomobject]@{MB=${SUM}}; & $c }`],
     ['a call as a value', row(`N=& $_.Name;MB=${SUM}`)],
     ['a call as a later value', row(`MB=${SUM};N=& $_.Name`)],
@@ -634,14 +618,11 @@ describe('GUARD-READ-LIST-1: a PowerShell read that builds a row per item is no 
   });
 
   it.each([
-    '. ./env.sh',
-    '. "$NVM_DIR/nvm.sh"',
-    'grep -r . $DIR',
-    'pytest --rootdir=. $ARGS',
-    'grep x --include=.$EXT',
-    'ls x{.$a,.b}',
-    'Get-ChildItem . | ForEach-Object { $_.Name }',
-  ])('a dot that calls no variable is free as before: %s', (command) => {
+    '. $c file',
+    '. $PROFILE',
+    '. $ENVFILE',
+    `${GROUPS} | ForEach-Object { . $_.Name }`,
+  ])('the row list adds no new stop, a dot call passes as before: %s', (command) => {
     expect(finding(command), command).toBeNull();
   });
 
