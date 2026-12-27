@@ -68,8 +68,9 @@ function infoValueText(v) {
  * `fixedBy` (lib/fixLinks.fixedBy) lists the fix tasks that name this one in `fixes`. `costEstimate` (lib/costEstimate.js
  * calibratedCost) adds the line "estimate: 39 min · ~$2.4 (measured, class+size, n=7)".
  * `minutes` (lib/queueSchedule.js shownMinutes) is the measured time for it; without it the plain estimate.
+ * `delivery` (lib/shipState.js deliveryNow) is how far a finished task has come: merged here, on GitHub, CI passed.
  */
-function infoView(o, { fixedBy = [], costEstimate = null, minutes = null } = {}) {
+function infoView(o, { fixedBy = [], costEstimate = null, minutes = null, delivery = null } = {}) {
   const out = [];
   const min = minutes ?? estimate(o);
   // The human summary right after the title, and the links (plan, sources with roles and anchors, the origin
@@ -121,6 +122,7 @@ function infoView(o, { fixedBy = [], costEstimate = null, minutes = null } = {})
     for (const l of WI.itemLines(o)) out.push(`  ${l}`);
   }
   if (o.result?.line) out.push(`result: ${o.result.line}`);
+  if (delivery) out.push(`delivery: ${delivery}`);
   if (o.plugin_model || o.review_choice) out.push(...require('../pluginDecide.js').choiceLines(o));
   if (unmeasured && (o.cost || o.status === 'done' || recorded)) out.push(`cost: ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (o.cost)

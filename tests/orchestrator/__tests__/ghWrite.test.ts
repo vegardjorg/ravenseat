@@ -8,7 +8,7 @@
 // task not yet on the remote is not reported; a gh failure is reported and nothing is recorded; (3) --post refuses when
 // the approval dialog is off and no terminal can ask (approvals.ask false, not a TTY); (4) GH-4 needs the batch branch
 // in push.allowBranches, makes the local branch, prints the push for the main session (the push guard judges it) and
-// after that push opens ONE draft pull request with the fixed body; an open one is not opened again; (5) GH-5 drafts
+// after that push opens ONE draft pull request with the fixed body; an open one is not opened again, and --name gives a second delivery of the day its own branch; (5) GH-5 drafts
 // the notes grouped by the CHANGELOG's groups since a tag with no gh call, --save writes them under the data folder,
 // and --github --post creates a DRAFT release, never a published one, only for pushed work.
 // gh is replaced by a module (QUEUE_GH) that answers from a JSON file the test writes and logs every call. Never the
@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { done, setup } from './ghWriteFixture';
 import * as GE from '../../../plugin/scripts/orchestrator/lib/gateEvidence';
+import * as SHIP from '../../../plugin/scripts/orchestrator/lib/shipState';
 
 describe('GH-3: issues report after a push', () => {
   it('is off by default: one line, no gh call', () => {
@@ -223,6 +224,91 @@ describe('GH-4: one draft pull request per batch', () => {
     expect(r.out).toMatch(/already open/);
     expect(p.rs(['pr', '--post']).out).toMatch(/already open/);
     expect(p.writes()).toEqual([]);
+  });
+
+  // FLOW-SHIP-1. The day is cut from the branch, so a run across midnight UTC compares names only.
+  it('--name: a second delivery the same day gets its own branch, and the preview says it contains the first one', () => {
+    const p = setup({ push: { allowBranches: ['ravenseat/batch-*'] } });
+    const one = p.merge('A-1');
+    p.writeQueue([done('A-1', one)]);
+    const branchIn = (out: string) => /git push origin (ravenseat\/batch-[\w-]+)/.exec(out)?.[1] ?? out;
+    const first = p.rs(['pr', '--name', 'Login-page']);
+    expect(first.code, first.out).toBe(0);
+    const login = branchIn(first.out);
+    expect(login).toMatch(/^ravenseat\/batch-\d{4}-\d{2}-\d{2}-login-page$/);
+    expect(first.out).toMatch(/title: Ravenseat batch \d{4}-\d{2}-\d{2}, login page: 1 task\(s\)/);
+    expect(first.out).toMatch(/pr --name login-page --post/);
+    expect(first.out).not.toMatch(/also contains/);
+
+    p.g(['update-ref', `refs/remotes/origin/${login}`, one]);
+    const two = p.merge('A-2');
+    p.writeQueue([done('A-1', one), done('A-2', two)]);
+    const open = { number: 5, url: 'https://github.com/acme/tool/pull/5', headRefName: login, headRefOid: one };
+    p.setGh({ prs: [open] });
+    const second = p.rs(['pr', '--name', 'export']);
+    expect(second.code, second.out).toBe(0);
+    expect(branchIn(second.out)).toMatch(/-export$/);
+    expect(p.g(['rev-parse', `refs/heads/${login}`])).toBe(one);
+    // A-1's merge and its one commit.
+    expect(second.out).toContain(`this branch also contains 2 commit(s) of the open pull request #5 (${login}), so merging this one merges those too`);
+
+    // A pull request whose commits are not here is said too, and so is a gh that fails.
+    const away = { ...open, headRefOid: 'c'.repeat(40) };
+    p.setGh({ prs: [{ ...away, headRefName: 'ravenseat/batch-2026-01-01-gone' }, { ...away, number: 6, headRefName: 'someone' }] });
+    const unsure = p.rs(['pr', '--name', 'export']).out;
+    expect(unsure).toMatch(/pull request #5 could not be compared/);
+    expect(unsure).toMatch(/not fetched here: the open pull request\(s\) #6/);
+    p.setGh({ fail: true });
+    expect(p.rs(['pr', '--name', 'export']).out).toMatch(/open pull requests could not be read/);
+    expect(p.writes()).toEqual([]);
+  });
+
+  it('--name with a wrong or missing value stops with exit 2, and makes no branch', () => {
+    const p = setup({ push: { allowBranches: ['ravenseat/batch-*'] } });
+    p.writeQueue([done('A-1', p.merge('A-1'))]);
+    for (const args of [['--name', 'a/b'], ['--name'], ['--name', '--json']]) {
+      const r = p.rs(['pr', ...args]);
+      expect([r.code, r.out]).toEqual([2, expect.stringMatching(/letters, digits and "-"/)]);
+    }
+    expect(p.g(['branch', '--list', 'ravenseat/*'])).toBe('');
+    expect(p.ghCalls()).toEqual([]);
+  });
+
+  // FLOW-SHIP-1: lib/shipState.js deliveryNow on real git, and the board's /api/task with it (the rules: shipState.test.ts).
+  it('how far a task has come: on GitHub and CI passed only with the commit that proves it, and the board says the same', async () => {
+    const p = setup();
+    const one = p.merge('A-1');
+    p.pushed();
+    const two = p.merge('A-2');
+    const tasks = [done('A-1', one), done('A-2', two), done('A-3', two, { status: 'running' })];
+    p.writeQueue(tasks);
+    const row = { event: 'ciWatch', sha: one, verdict: 'green', time: new Date().toISOString() };
+    const timeLog = path.join(p.folder, 'ci-times.jsonl');
+    fs.writeFileSync(timeLog, `not json "ciWatch"\n${JSON.stringify(row)}\n`);
+    const where = { folder: p.folder, root: p.repo, base: 'main', remote: 'origin' };
+    const says = (i: number, over: object = {}) => SHIP.deliveryNow(tasks[i], { ...where, timeLog, ...over });
+    const short = (sha: string) => sha.slice(0, 7);
+    const pushed = `merged here (${short(one)}), on GitHub (in origin/main as last fetched), CI passed (run on ${short(one)}), published: not known`;
+    const local = `merged here (${short(two)}), not on GitHub yet (origin/main as last fetched), CI not known, published: not known`;
+    expect([says(0), says(1), says(2)]).toEqual([pushed, local, null]);
+    expect(says(0, { timeLog: path.join(p.folder, 'none.jsonl') })).toMatch(/, CI not known, /);
+    expect(p.rs(['info', 'A-2']).out).toContain(`delivery: ${local}`);
+
+    const { taskRoutes } = await import('../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs');
+    const answers: { delivery: string | null }[] = [];
+    const routes = taskRoutes({
+      FILE: path.join(p.folder, 'queue.json'), FOLDER: p.folder, GIT_ROOT: p.repo, BASE: 'main', REMOTE: 'origin',
+      timeLogRows: () => ({ events: [row] }), json: (_r: unknown, _c: number, body: { delivery: string | null }) => answers.push(body),
+      branchFor: () => 'queue/A', branchInfo: () => ({}), historyFor: () => null, missionFor: () => null,
+    } as never) as unknown as { getTask: (...x: unknown[]) => void };
+    for (const t of tasks) routes.getTask({}, {}, new URL(`http://x/api/task?id=${t.id}`));
+    expect(answers.map((x) => x.delivery)).toEqual([pushed, local, null]);
+
+    // The remote base has the same work in another commit (a squash merge or a rebase on GitHub), or was never fetched.
+    p.g(['update-ref', 'refs/remotes/origin/main', p.g(['commit-tree', `${two}^{tree}`, '-m', 'squashed'])]);
+    expect(says(0)).toMatch(/^merged here \([0-9a-f]{7}\), GitHub not known, /);
+    p.g(['update-ref', '-d', 'refs/remotes/origin/main']);
+    expect(says(0)).toMatch(/^merged here \([0-9a-f]{7}\), GitHub not known, /);
   });
 });
 

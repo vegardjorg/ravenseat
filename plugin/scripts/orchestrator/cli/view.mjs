@@ -468,6 +468,7 @@ export function cmdInfo() {
   else
     for (const l of L.infoView(o, {
       fixedBy: FX.fixedBy(id, infoQueue.tasks),
+      delivery: require('./lib/shipState.js').deliveryNow(o, { folder: FOLDER, timeLog: TIME_LOG }),
       // The minute estimate and the calibrated cost estimate (lib/costEstimate.js); not for records outside the queue.
       costEstimate: L.isExternalRow(o) ? null : CE.calibratedCost(o, CE.costModel(infoQueue)),
       minutes: L.isExternalRow(o) ? null : require('./lib/queueSchedule.js').shownMinutes(infoQueue)(o),

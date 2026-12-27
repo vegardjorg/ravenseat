@@ -146,6 +146,37 @@ describe('the setups', () => {
     expect(GO.batchBranch(new Date('2026-11-21T23:30:00Z'))).toBe('ravenseat/batch-2026-11-21');
   });
 
+  it('two names on the same day give two branches, both under ravenseat/batch-', () => {
+    const day = new Date('2026-11-21T23:30:00Z');
+    expect(GO.batchBranch(day, 'login-page')).toBe('ravenseat/batch-2026-11-21-login-page');
+    expect(GO.batchBranch(day, 'export')).toBe('ravenseat/batch-2026-11-21-export');
+    // Lower case: two branches that differ only in case are one file on Windows and macOS.
+    expect(GO.batchBranch(day, 'Login-Page')).toBe('ravenseat/batch-2026-11-21-login-page');
+  });
+
+  it('a batch name is letters, digits and "-", and nothing else makes a branch', () => {
+    expect(GO.batchName('V2')).toBe('v2');
+    for (const bad of [undefined, null, '', '-x', 'x-', '--post', 'a b', 'a/b', 'a..b', 'a.lock', 'å', 'x\ny', 'x\n', 'y'.repeat(41)]) {
+      expect(GO.batchName(bad), String(bad)).toBeNull();
+      if (bad != null) expect(() => GO.batchBranch(new Date(), bad), String(bad)).toThrow(/batch name/);
+    }
+  });
+
+  it('the title says the name in plain words, and is as before without one', () => {
+    const day = new Date('2026-11-21T23:30:00Z');
+    expect(GO.prTitle(GO.batchBranch(day), null, 3)).toBe('Ravenseat batch 2026-11-21: 3 task(s)');
+    expect(GO.prTitle(GO.batchBranch(day, 'login-page'), 'login-page', 2)).toBe('Ravenseat batch 2026-11-21, login page: 2 task(s)');
+  });
+
+  it('a pull request that is already open: how to update it, and what else its branch holds now', () => {
+    const o = { label: 'PR', branch: 'ravenseat/batch-2026-11-21-login', url: 'https://github.com/acme/tool/pull/5', remote: 'origin' };
+    const push = 'PR: a pull request for ravenseat/batch-2026-11-21-login is already open (https://github.com/acme/tool/pull/5). Push the branch to update it: git push origin ravenseat/batch-2026-11-21-login Nothing posted.';
+    expect(GO.openPrLines({ ...o, pushed: false })).toEqual([push]);
+    expect(GO.openPrLines({ ...o, pushed: true })).toEqual([push.replace(/Push the branch.*login Nothing/, 'It has the batch. Nothing')]);
+    const shared = 'this branch also contains 2 commit(s) of the open pull request #6, so merging this one merges those too';
+    expect(GO.openPrLines({ ...o, pushed: false, caveats: [shared] })).toEqual([push, `  Note: ${shared}.`]);
+  });
+
   it('a refusal outside the main session: a queue branch or a linked worktree', () => {
     expect(GO.mainSessionRefusal({ queueBranch: 'A-1', inWorktree: true })).toMatch(/A-1/);
     expect(GO.mainSessionRefusal({ queueBranch: null, inWorktree: true })).toMatch(/main checkout/);

@@ -341,6 +341,22 @@ describe('FLOW-SHOW-1: what the owner sees of a push and of staged files (the ru
     expect(groups).toHaveLength(4);
     expect(groups[0]).toEqual({ group: 'board', tasks: ['A-1', 'A-2'], open: ['A-3'] });
 
+    // FLOW-SHIP-1: --feature puts its answer on top, and the rest, the verdict and the exit code are the ordinary ones.
+    const ages = (s: string) => s.replace(/oldest .*? old/g, 'oldest X old');
+    const asked = check('--feature', 'Board');
+    expect(asked.out, asked.err).toMatch(
+      /^Feature board: not done, 1 of 3 task\(s\) still open: A-3 \(waiting\)\.\n {2}In this push: A-1, A-2\n {2}Goes along: app 1 task\(s\), login 1 task\(s\), other 1 task\(s\), 1 commit\(s\) not from the queue\..*\n\n/,
+    );
+    expect(ages(asked.out.slice(asked.out.indexOf('\n\n') + 2))).toBe(ages(text.out));
+    expect(asked.code).toBe(text.code);
+    const { feature, ...json } = JSON.parse(check('--feature', 'board', '--json').out);
+    expect(feature).toMatchObject({ name: 'board', done: false, in_push: ['A-1', 'A-2'] });
+    expect(json).toEqual(JSON.parse(check('--json').out));
+    const wrong = check('--feature', 'bord');
+    expect([wrong.code, wrong.out]).toEqual([1, '']);
+    expect(wrong.err).toMatch(/no task has the feature "bord"\. The features: app, board, login\./);
+    expect(check('--feature').code).toBe(1);
+
     // queue.json cannot be read: everything as before, only without the list.
     fs.writeFileSync(path.join(p.folder, 'queue.json'), '{');
     const bare = check();
@@ -350,6 +366,9 @@ describe('FLOW-SHOW-1: what the owner sees of a push and of staged files (the ru
     expect(verdict(bare.out)).toEqual(verdict(text.out));
     expect([text.code, bare.code]).toEqual([2, 2]);
     expect(JSON.parse(check('--json').out).batch).toEqual(rest);
+    const blind = check('--feature', 'board');
+    expect(blind.out).toMatch(/^Feature board: not known, the queue could not be read\.\n/);
+    expect([blind.code, verdict(blind.out)]).toEqual([bare.code, verdict(bare.out)]);
   });
 
   // e2e-ok: two real pulses share the memory file, and the pulse's other lines must not drop this key from it

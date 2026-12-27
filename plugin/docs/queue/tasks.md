@@ -248,7 +248,7 @@ Reading is all it does unless you turn on one of the writes below, and each writ
 ravenseat issues list [--label bug] [--limit 30]   # open issues and where an import would put each; writes nothing
 ravenseat issues import 12 14 [--as task] [--with-body] [--dry]  # proposes each one: a plan in the Inbox, or a proposed task
 ravenseat issues report [--post]                   # after a push: comment on or close the linked issues (issues.onPush)
-ravenseat pr [--post]                              # one draft pull request for the batch (push.pr)
+ravenseat pr [--name <short-name>] [--post]        # one draft pull request for the batch (push.pr)
 ravenseat release-notes [<from-tag>] [--save] [--github --tag <tag> [--post]]   # notes since a tag; a draft release
 ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name>  # before tagging: curate flagged fragments
 ```
@@ -314,6 +314,18 @@ One comment on a linked issue, from start to finish:
   `"ravenseat/batch-*"` must be in `push.allowBranches`. Once the branch is on the remote, `pr --post` opens one draft
   pull request for the whole batch: the tasks, the checks, the base health, any recorded caveats. Never one per track,
   and an open one is not opened twice.
+  For a second delivery the same day, `pr --name login-page` uses the branch `ravenseat/batch-<date>-login-page` and a
+  pull request of its own. It is not a selection: the branch holds everything merged so far, and the preview says when
+  that includes the commits of another open pull request. So does a new run while its own pull request is open.
+- **Shipping one feature.** `ravenseat push-check --feature login` says whether the feature is done, which of its tasks are
+  open, and what else a push sends now: other features, and commits not from the queue. The verdict is that of the plain
+  push-check, and a push always sends everything on the base branch.
+- **How far a task has come.** A finished task's panel on the board has a Delivery row, and `ravenseat info <id>`
+  the same line: merged here, on GitHub (the merge
+  commit is in the remote base as last fetched), CI passed (a recorded green run on a commit that contains it). What no
+  commit proves is "not known", also after a squash or rebase on GitHub, and for a task that was merged
+  here before `sync` brought in newer commits from the remote. Ravenseat does not follow deployment, so
+  "published" is always not known.
 - **`release-notes` (GH-5, no setting).** Writes a local draft of what was merged since a tag (the latest by default),
   grouped Added, Changed, Fixed and Hardened by the task's labels and kind, with Changed when nothing says otherwise.
   Investigations and unfinished tasks are left out. `--save` writes it to `release-notes/` in the data folder. `--github --tag v2.0.0` previews a draft release, and `--post` creates it as a draft: never published, never
