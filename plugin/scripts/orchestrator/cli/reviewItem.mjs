@@ -494,8 +494,10 @@ export function registerReviewItems(id, reports, { last = false } = {}) {
 }
 
 /**
- * REVIEW-COUNT-1: a merge or set done that its review gate lets through does not read the reports again, so the findings
- * of a first answer whose second run still goes are recorded now. A step the gate stops leaves them for the next read.
+ * REVIEW-COUNT-1: past its review gate, a merge or set done records the findings of a first answer whose second run still
+ * goes. A step that gate stops leaves them for the next read. A merge does it before it lands, not first in its own set
+ * done: the open-items stop reads the items, and must stop the merge before it lands, not at done with the merge in. So
+ * when a later check stops that merge, the items stay on the task beside those of the second answer.
  */
 export function registerRunning(id, reports) {
   const running = (reports ?? []).filter((r) => r.running);

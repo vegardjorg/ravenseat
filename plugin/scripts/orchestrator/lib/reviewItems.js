@@ -192,7 +192,8 @@ function newerReview(o, bound) {
  * REOPEN-SAME-ROUND-1: a finding of a bound report that is not stray carries `newerThan` (newerReview) for mergeItems,
  * which never stores it.
  * REVIEW-COUNT-1: a `running` report (fileReportsOf) gives none, since an item stays open beside the corrected finding.
- * `last`: the caller will not read it again, so its findings go on the task as they are.
+ * `last`: this may be the last read of it (a new receive, or past the review gate: cli/reviewItem.mjs registerRunning), so
+ * its findings go on the task as they are.
  */
 function reportItems(o, r, { last = false } = {}) {
   if (r?.running && !last) return [];
@@ -1246,7 +1247,7 @@ function fileReportName(name, clients) {
  * fileReportName refuses, or a type neither known nor chosen, is left out, as reportsOf leaves out such a transcript.
  * The binding is read from the whole file (two lines that disagree are none, bindingOf). Pure: no file access.
  * REVIEW-COUNT-1: a file with `running` (cli/tracks.mjs reviewFiles) is a first answer its reviewer is writing again. It
- * does not count, and reportItems gives its items only to a caller that will not read it again. Its counts stay: a missing
+ * does not count, and reportItems gives its items only to a caller that may be its last reader (`last`). Its counts stay: a missing
  * review may only warn at the merge, and its HIGH must stop it.
  */
 function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {

@@ -2215,7 +2215,7 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
   });
 
   // e2e-ok: which command reads the report again is decided in each one (review-item, receive, merge), so only the real ones prove that no finding is lost
-  it('REVIEW-COUNT-1: a first answer whose second run is still going becomes an item only in a step that does not read it again', () => {
+  it('REVIEW-COUNT-1: a first answer whose second run is still going becomes an item only at a new receive, or past the review gate', () => {
     const { p, binding, answer } = received({}); // the default config: a missing review only warns
     const going = (text: string) => {
       const beside = (ext: string, value: object) => fs.writeFileSync(path.join(String(p.find().review_package), `reviewer-reviewer.${ext}.json`), JSON.stringify(value));
@@ -2238,7 +2238,7 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
     expect(done.code, done.all).toBe(0);
     expect(keys()).toEqual(['reviewer#1:codex-M1', 'reviewer#1:codex-L1']);
     fs.writeFileSync(file, before);
-    const m =p.run(['merge', 'A', '--without-fill']);
+    const m = p.run(['merge', 'A', '--without-fill']);
     expect(m.code, m.all).toBe(0);
     expect(m.all).toMatch(/WARNING review: no FINDINGS report after the last receive from reviewer/);
     expect(m.all).toMatch(/WARNING review items: A has 2 open review item/); // recorded before the merge, not only at its done step

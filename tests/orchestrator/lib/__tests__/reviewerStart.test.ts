@@ -339,6 +339,9 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     ['the severity word high, now MEDIUM', FIRSTS[5][1], FIXED_FORM],
     ['the severity word low dropped', 'FINDING low src/a.js', 'FINDINGS H=0 M=0 L=0'],
     ['the severity word HIGH, now LOW, and "low" in its prose', 'FINDING HIGH: src/a.js the timeout is too low', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['the letter H and no code, now MEDIUM', 'FINDING H fix-round access-control @ src/a.js:3 | No check.', FIXED_FORM],
+    ['the letter M and no code, now LOW', 'FINDING M fix-round other @ src/a.js:3 | No check.', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['the letter H only in the code, now MEDIUM', 'FINDING H1: src/a.js | No check.', FIXED_FORM],
     ['a severity word only in the prose, now LOW', 'FINDING src/a.js low timeout', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['one LOW less than a wrong count over the 20 lines that are read', `FINDINGS H=0 M=0 L=22\n${lows(21)}`, `FINDINGS H=0 M=0 L=21\n${lows(21)}`],
   ])('a second answer with %s is not done: the first stays the report, and both are kept', async (_name, first, second) => {
@@ -371,6 +374,8 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     ['a LOW in the counts that no line has', `FINDINGS H=0 M=1 L=1\n${M_LINE}`, FIXED_FORM],
     ['the severity word low and no FINDINGS line', 'FINDING low src/a.js', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['the severity word low in bold after a code', 'FINDING 1 **Low:** src/a.js the load is high', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['the letter L and no code', 'FINDING L defer other @ src/a.js:3 | A small thing.', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['a MEDIUM line counted as a HIGH', `FINDINGS H=1 M=0 L=0\n${M_LINE}`, FIXED_FORM],
     ['a LOW line counted as a MEDIUM', `FINDINGS H=0 M=1 L=0\n${L_LINE}`, `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['a LOW line counted as a MEDIUM, which it was', `FINDINGS H=0 M=1 L=0\n${L_LINE}`, FIXED_FORM],
     ['one finding left out and another counted wrong', `FINDINGS H=1 M=1 L=0\n${L_LINE}`, `FINDINGS H=1 M=0 L=1\n${H_LINE}\n${L_LINE}`],

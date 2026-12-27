@@ -1106,7 +1106,7 @@ export async function mergeChecks() {
         console.log(`WARNING: --allow-unreviewed: merging ${id} past the review gate (${what}); logged as "unreviewed-overridden".`);
       }
     }
-    registerRunning(id, reports);
+    registerRunning(id, reports); // before the stop below, which reads the items; a later check may still stop the merge
     // IN-10 #38/#41: the open review items stop the merge HERE, before any git step, instead of in the done step after
     // the merge. Friction: this is the stop done always had (reviewItems.stop, off in lite), moved earlier so the order
     // is fix or place, then merge; no new stop and no new setting. The list also goes into merge-<id>.log.

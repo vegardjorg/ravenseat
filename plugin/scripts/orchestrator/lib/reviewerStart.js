@@ -24,8 +24,8 @@
 // CDX-REVIEW-FORM-1: a review answer the queue cannot read whole (formProblem) is asked for once more, in a second read-only
 // run with the finding contract and the earlier answer. Before that run the first answer is saved as the report, as it is,
 // when the queue can read anything of it (tally): a missing review may only warn at the merge, and its findings must not go
-// with it. While the second run goes, only its HIGH counts, and its findings become review items only in a step that will not
-// read it again (runningReports, REVIEW-COUNT-1).
+// with it. While the second run goes, only its HIGH counts, and its findings become review items only when a new receive ends
+// that run, or a merge or set done has passed its review gate (runningReports, REVIEW-COUNT-1).
 // The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
 // (else `fewer-findings`).
 //
@@ -481,14 +481,17 @@ function formProblem(text) {
   return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
 }
 
+const SEVERITY_WORDS = new Map([['h', 'H'], ['high', 'H'], ['m', 'M'], ['medium', 'M'], ['l', 'L'], ['low', 'L']]);
+
 /**
- * The severity word of a FINDING line that could not be read, or null: its first field, or the one after a code (`1`, `F2`),
- * with any punctuation or bold around it. A word further on is the reviewer's prose ("the timeout is too low").
+ * The severity (H, M or L) that a FINDING line which could not be read names itself, or null: the letter or the word in its
+ * first field, or in the one after a code (`1`, `F2`), else the letter of the code (`H1:`), with any punctuation or bold
+ * around it. A word further on is the reviewer's prose ("the timeout is too low").
  */
 function wordOf(x) {
   const [first, second] = x.text.split('|')[0].toLowerCase().split(/\s+/).map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')).filter(Boolean);
-  const word = /^[a-z]?\d+$/.test(first ?? '') ? second : first;
-  return ['high', 'medium', 'low'].includes(word) ? word : null;
+  const places = /^[a-z]?\d+$/.test(first ?? '') ? [second, first[0]] : [first];
+  return places.map((w) => SEVERITY_WORDS.get(w)).find(Boolean) ?? null;
 }
 
 /**
@@ -515,8 +518,8 @@ function tally(text) {
   });
   const rest = Math.max(0, r.lines - H - M - L);
   const words = unread.filter((x) => !x.severity).map(wordOf);
-  const high = Math.min(rest, words.filter((w) => w === 'high').length);
-  const low = Math.min(rest - high, words.filter((w) => w === 'low').length);
+  const high = Math.min(rest, words.filter((w) => w === 'H').length);
+  const low = Math.min(rest - high, words.filter((w) => w === 'L').length);
   return [H + high, H + M + rest - low, H + M + L + rest];
 }
 
