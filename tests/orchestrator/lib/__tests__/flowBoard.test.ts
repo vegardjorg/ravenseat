@@ -172,6 +172,23 @@ describe('how a focus moved since it was set', () => {
     expect(figures(queue)).toEqual([1, 0, 1, 1, 0]);
   });
 
+  it('an undo of focus add and of focus clean still works, and the figures follow', () => {
+    const queue = setUp([task('EX-1'), task('OT-1')]);
+    F.addFocusStep(queue, 'project:ot', { by: 'test', now: LATER });
+    expect(figures(queue)).toEqual([1, 0, 1, 1, 0]);
+    expect(L.undoEntry(queue, { by: 'test' }).error).toEqual([]);
+    expect(queue.focus.order).toEqual(['project:ex']);
+    expect(figures(queue)).toEqual([1, 0, 1, 0, 0]);
+    F.addFocusStep(queue, 'project:ot', { by: 'test', now: LATER });
+    queue.tasks.push(task('EX-2', { ...done, added_at: LATER }));
+    Object.assign(byId(queue, 'EX-1'), done);
+    F.cleanFocus(queue, { by: 'test', now: LATER });
+    expect(queue.focus.order).toEqual(['project:ot']);
+    expect(L.undoEntry(queue, { by: 'test' }).error).toEqual([]);
+    expect(queue.focus.order).toEqual(['project:ex', 'project:ot']);
+    expect(figures(queue)).toEqual([1, 1, 0, 2, 0]);
+  });
+
   it('no task is held back and no question is asked because of the figures', () => {
     const queue = setUp([task('EX-1'), task('OT-1')]);
     queue.tasks.push(task('EX-2', { added_at: LATER }), task('EX-3', { ...running, added_at: LATER }));
