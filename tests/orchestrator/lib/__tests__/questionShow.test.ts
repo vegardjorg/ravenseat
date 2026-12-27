@@ -1,3 +1,4 @@
+/* e2e-ok: every test runs the real command, since the claim is that queue.json on disk keeps its bytes */
 // CLI-QUESTION-READ-1 (FR-237): two reviewers looked up a question with `ravenseat question <id> --json`, and the queue
 // was saved. With only an id the command is a lookup: it prints the stored question with its answer and writes nothing.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
