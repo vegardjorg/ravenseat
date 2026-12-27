@@ -43,6 +43,19 @@ const temp = (prefix: string) => {
 };
 
 /**
+ * Loaded into each worker process. While the file `full` is in the box, state.json cannot be written, as on a full disk.
+ */
+const FULL = `
+const fs = require('node:fs');
+const path = require('node:path');
+const open = fs.openSync;
+fs.openSync = (file, ...a) => {
+  if (/state\\.json\\.\\d+\\.tmp$/.test(String(file)) && fs.existsSync(path.join(process.env.HOME, 'full'))) throw Object.assign(new Error('ENOSPC: no space left on device, open'), { code: 'ENOSPC' });
+  return open(file, ...a);
+};
+`;
+
+/**
  * The link. Files in the box steer it: `away` (no answer), `changed` (another host key), `drops` (how many times `read` loses its
  * connection after an answer), `hold-start` (the start goes out first when the file is gone) and `hold-stop` (the answer to a stop
  * comes first when the file is gone).
@@ -63,7 +76,7 @@ export const linkOf = (box) => (name) => {
   const verb1 = (verb, run, input, { onAnswer, signal } = {}) =>
     new Promise((resolve) => {
       if (down()) return resolve(down());
-      const child = spawn(process.execPath, [self, verb, ...(run ? [run] : [])], { env: { ...process.env, HOME: box }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      const child = spawn(process.execPath, [self, verb, ...(run ? [run] : [])], { env: { ...process.env, HOME: box, NODE_OPTIONS: '--require "' + path.join(box, 'full.cjs').replaceAll('\\\\', '/') + '"' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
       let last = { ok: false, code: 'no-answer', why: 'box1 gave no answer' };
       let rest = '';
       const cut = (r) => { last = r; child.kill('SIGKILL'); clearInterval(look); resolve(r); };
@@ -104,7 +117,7 @@ export const linkOf = (box) => (name) => {
   return {
     name,
     dir: path.join(box, '.ravenseat', 'machines', name),
-    link: { name },
+    link: { name, main: 'main1' },
     remote: (repo) => (has('away') ? path.join(box, 'nowhere') : repo),
     gitEnv: {},
     async run(verb, run, input = {}, o = {}) {
@@ -127,7 +140,8 @@ export const linkOf = (box) => (name) => {
 
 /**
  * The client. A step a line on stdin: say <text>, big <kilobytes>, wait <file in the box>, write <file>, commit <file>, detach
- * (leaves the branch), report [text], success, exit <code>. It notes each start and what it was called with.
+ * (leaves the branch), branch <name>, report [text], success, codex <final message, | for a line break> (the events of
+ * a Codex run that went well), exit <code>. It notes each start and what it was called with.
  */
 const CLIENT = `
 const fs = require('node:fs');
@@ -148,9 +162,14 @@ const steps = fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean);
     if (what === 'wait') while (!fs.existsSync(at(value))) await new Promise((r) => setTimeout(r, 20));
     if (what === 'write' || what === 'commit') fs.writeFileSync(value, 'made there');
     if (what === 'commit') { cp.execFileSync('git', ['add', '-A'], { windowsHide: true }); cp.execFileSync('git', ['commit', '-q', '-m', 'work ' + value], { windowsHide: true }); }
+    if (what === 'branch') cp.execFileSync('git', ['checkout', '-q', '-b', value], { windowsHide: true });
     if (what === 'detach') cp.execFileSync('git', ['checkout', '-q', '--detach'], { windowsHide: true });
     if (what === 'report') fs.writeFileSync(variable.slice('RVS_REPORT_FILE='.length), value || ${JSON.stringify(DONE)});
     if (what === 'success') out({ type: 'result', subtype: 'success', is_error: false, result: 'It is made.', session_id: 's-1' });
+    if (what === 'codex') {
+      const item = { type: 'agent_message', text: value.replaceAll('|', '\\n') };
+      for (const e of [{ type: 'thread.started', thread_id: 's-1' }, { type: 'turn.started' }, { type: 'item.completed', item }, { type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }]) out(e);
+    }
     if (what === 'exit') process.exit(Number(value));
   }
 })();
@@ -224,6 +243,7 @@ function world(steps: string[], { files = {}, follow = {}, look = 100 }: { files
   fs.mkdirSync(workerRoot, { recursive: true });
   fs.copyFileSync(path.join(MACHINES, 'worker.mjs'), path.join(workerRoot, 'worker.mjs'));
   fs.writeFileSync(at('client.cjs'), CLIENT);
+  fs.writeFileSync(at('full.cjs'), FULL);
   const machineDir = at('.ravenseat', 'machines', 'box1');
   fs.mkdirSync(machineDir, { recursive: true });
   const times = { poll: 50, pause: 50, pauseMax: 200, stopTry: 1500, sendTry: 1500, look, beatWait: 100 };
@@ -586,6 +606,106 @@ describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
     expect(fs.readFileSync(w.report, 'utf8')).toBe([result, '', `Note: ${left}`, ...rest].join('\n'));
     expect(readJson(w.remote)?.why).toBe(left);
     expect(fs.existsSync(runThere(w))).toBe(true);
+  });
+
+  /** Codex gives its final message, and Claude Code does not. The link's own check has no Codex. */
+  const launchCodex = (w: ReturnType<typeof world>) => {
+    const linkOf = (name: string) => {
+      const link = makeLink(w.box)(name) as Obj;
+      const check = { ok: true, git: '2.40.0', clients: { codex: { found: 'yes', signed_in: 'yes' } } };
+      return { ...link, run: (verb: string, ...a: unknown[]) => (verb === 'check' ? check : link.run(verb, ...a)) };
+    };
+    return w.launch({ client: 'codex' }, { linkOf, readyOf: () => ({ clients: ['codex'] }) });
+  };
+
+  it.each([
+    ['first', 'RESULT status=DONE commits=1|All is made.', (note: string) => `RESULT status=DONE commits=1\n\nNote: ${note}\nAll is made.`],
+    ['last', 'All is made.|RESULT status=DONE commits=1', (note: string) => `RESULT status=DONE commits=1\n\nAll is made.\n\nNote: ${note}`],
+  ])('without a report file the note is in the final message that is saved as the report, with the RESULT line %s', async (_where, message, saved) => {
+    const w = world(['commit made.txt', 'detach', 'commit away.txt', `codex ${message}`]);
+    await launchCodex(w);
+    expect(await w.finished()).toMatchObject({ outcome: 'done', report_status: 'DONE' });
+    await w.free();
+    const left = `commits that are not on the task's branch: no branch (1); the run is left on box1 (to throw it away: ${DISCARD})`;
+    expect(fs.readFileSync(w.report, 'utf8').trim()).toBe(saved(left));
+  });
+
+  it('a final message without a RESULT line is no report, also when work is left there', async () => {
+    const w = world(['commit made.txt', 'write left.txt', 'codex All is made.']);
+    await launchCodex(w);
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'no-report' });
+    expect(fs.existsSync(w.report)).toBe(false);
+  });
+
+  it('--discard of a run with only stray commits says which are thrown away, and that a branch stays in the repo there', async () => {
+    const w = world(['commit made.txt', 'branch side', 'commit side.txt', 'detach', 'commit away.txt', 'report', 'success']);
+    await w.launch();
+    await w.finished();
+    await w.free();
+    expect(await C.sync(['T-1', '--discard'], w.control())).toBe(0);
+    expect(w.printed[0]).toMatch(
+      /: throwing away commits that are not on the task's branch: no branch \(2\), its commits \(they are here too\), its report and its log\. NOT thrown away, it stays in the project's repo there: side \(1\)\.$/,
+    );
+    expect(w.printed[0]).not.toContain('files');
+    expect(w.git(path.join(w.workerRoot, 'repos', fs.readdirSync(path.join(w.workerRoot, 'repos'))[0]), 'branch', '--list', 'side')).toContain('side');
+  });
+
+  it.each([['sync'], ['stop']])('a full disk over there when the client ends: status and %s name it and do not say running, and the run comes home when there is space', async (verb) => {
+    const w = world(['commit made.txt', 'say ready', 'wait go', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the commit over there');
+    w.put('full');
+    if (verb === 'sync') w.put('go');
+    else expect(await C.stop(['T-1'], w.control())).toBe(1);
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'not-home', error_tail: expect.stringContaining('the disk there is full') });
+    if (verb === 'stop') expect(w.printed.at(-1)).toMatch(/it is stopped, but its work is not home yet \(the disk there is full/);
+    await C.status([], w.control());
+    expect(w.printed.at(-1)).toMatch(/^T-1 on box1: not home, last contact .*the disk there is full.*Its client has ended.*Make space on that machine/);
+    expect(await C.sync([], w.control())).toBe(0);
+    expect(w.printed.at(-1)).toMatch(/^T-1 on box1: not home, .*the disk there is full/);
+    expect(w.printed.join('\n')).not.toMatch(/running|may still run/);
+    expect(fs.existsSync(path.join(runThere(w), 'tree', 'made.txt'))).toBe(true);
+
+    w.drop('full');
+    expect(await C.sync([], w.control())).toBe(0);
+    expect(await w.finished()).toMatchObject({ outcome: verb === 'stop' ? 'stopped' : 'crashed', commits: 1 }); // how it ended was lost with the write
+    await w.free();
+    expect(w.git(w.worktree, 'log', '-1', '--format=%s', 'queue/T-1')).toBe('work made.txt');
+    expect(readJson(w.remote)?.full).toBeNull();
+  });
+
+  it('a run whose run.json was deleted here is stopped by its own id, and what it left there is named', async () => {
+    const w = world(['commit made.txt', 'write left.txt', 'say ready', 'wait never']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the work over there');
+    const stop = (...args: string[]) => C.stop(args, w.control());
+    const runJson = path.join(w.machineDir, 'run.json');
+    const held = fs.readFileSync(runJson, 'utf8');
+    fs.writeFileSync(runJson, JSON.stringify({ ...JSON.parse(held), root: w.box }));
+    expect(await stop('T-1-a1', '--machine', 'box1')).toBe(1);
+    expect(w.printed.at(-1)).toContain('a task of another project');
+
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    fs.rmSync(runJson);
+    expect(await stop('T-1')).toBe(1);
+    for (const wrong of [['T-1-a1', 'box1'], ['T-1-a1', '--machine'], ['--machine', 'box1']]) {
+      expect(await stop(...wrong), wrong.join(' ')).toBe(1);
+      expect(w.printed.at(-1)).toContain('Usage: ravenseat machines stop');
+    }
+    w.put('away');
+    expect(await stop('T-1-a1', '--machine', 'box1')).toBe(1);
+    expect(w.printed.at(-1)).toMatch(/not confirmed.*box1 does not answer/);
+    w.drop('away');
+
+    expect(await stop('T-1-a1', '--machine=box1')).toBe(0);
+    expect(w.printed.at(-2)).toMatch(/^T-1-a1 on box1: ended \(stopped\)\. Left there: its commits \(NOT on a branch here\), its report and its log\.$/);
+    expect(w.printed.at(-1)).toContain('~/.ravenseat-worker/main1/runs/T-1-a1 on that machine. This deletes it: ravenseat machines remove box1');
+    expect(readJson(path.join(runThere(w), 'state.json'))).toMatchObject({ status: 'ended', reason: 'stopped' });
+    expect(await stop('T-9-a1', '--machine', 'box1')).toBe(0);
+    expect(w.printed.at(-1)).toContain('There is no run T-9-a1 on box1');
   });
 
   it('files that were not committed stay on the worker when the attempt was closed here', async () => {

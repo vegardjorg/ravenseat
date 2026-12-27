@@ -3,6 +3,7 @@
 //
 //   status(args)            what runs where, who follows it, and when the machine last answered
 //   stop([<task id>])       ends the client over there; work it had committed comes home
+//   stop([<run id>, '--machine', <name>])   ends a run this computer has no run.json of any more, which `remove` names; its work stays there
 //   sync([<task id>], o)    follows again each run that nobody follows. Safe at any time: the plugin's timer calls it too
 //   sync([<task id>, '--discard'])   removes one run that ended and was left over there, and says first what is thrown away
 //
@@ -65,9 +66,11 @@ async function describe({ machine, on, files }, times) {
   const last = contact ? `last contact ${contact} ago (${state.contact_at})` : 'no contact yet';
   const sync = `Next: ravenseat machines sync ${on.task}`;
   const why = state?.why ? `: ${state.why}` : '';
-  const stop = state?.stop === 'unconfirmed' ? 'the stop is not confirmed, so it may still run there; ' : '';
+  const stop = state?.stop === 'unconfirmed' && !state.full ? 'the stop is not confirmed, so it may still run there; ' : '';
   if (isOver(state, finish)) return `${head}: ended (${finish.outcome})${why}.${state.left ? '' : ` It is not removed there yet. ${sync}`}`;
   const pid = await followerOf(files, times);
+  // With a full disk over there the client has ended, also while a follower tries again.
+  if (state?.full) return `${head}: not home, ${last}: ${state.full}. ${sync}`;
   if (finish && pid === null) return `${head}: not home, ${stop}${last}${why}. ${sync}`;
   const parts = [`running ${ago(state?.started_at ?? on.at) ?? 'for an unknown time'}`];
   parts.push(pid === null ? 'NOT followed' : pid > 0 ? `followed by pid ${pid}` : 'followed');
@@ -108,11 +111,43 @@ async function settled({ dir, on, files }, limitMs, times) {
   }
 }
 
+/** Ends a run by its own id on a machine, when run.json is gone here. Says what it left there, and brings nothing home. */
+async function stopThere(run, machine, o, times, say) {
+  const link = (o.linkOf ?? linkOf)(machine);
+  const r = await askThere(link, machine, 'stop', run, times);
+  if (r.code === 'no-run') {
+    say(`There is no run ${run} on ${machine}. Next: ravenseat machines remove ${machine}`);
+    return 0;
+  }
+  if (!r.ok) {
+    say(`${run} on ${machine}: ${r.code === 'disk-full' ? '' : 'the stop is not confirmed, so it may still run there: '}${r.why}`);
+    return 1;
+  }
+  const root = o.root ?? core('projectRoot.js').roots().main;
+  say(`${run} on ${machine}: ended (${r.state.reason}). Left there: ${await whatIsThere(r.state, root)}.`);
+  say(`To keep any of it, copy it first from ~/.ravenseat-worker/${link.link.main}/runs/${run} on that machine. This deletes it: ravenseat machines remove ${machine}`);
+  return 0;
+}
+
 /** Asks the other machine to end the client of a task. Exit 0 only when it has. */
 export async function stop(args = [], o = {}) {
   const times = { ...TIMES, ...o.times };
   const say = printer(o);
-  const id = args[0];
+  let [id] = args;
+  if (args.length > 1) {
+    const [run, flag, machine] = args.flatMap((a) => (a.startsWith('--machine=') ? ['--machine', a.slice(10)] : [a]));
+    if (flag !== '--machine' || !machine || run.startsWith('-')) {
+      say('Usage: ravenseat machines stop <task id>, or: ravenseat machines stop <run id> --machine <name>');
+      return 1;
+    }
+    const held = allRuns(o).find((r) => r.machine === machine && r.on.run === run);
+    if (!held) return stopThere(run, machine, o, times, say);
+    if (!held.ours) {
+      say(`${run} on ${machine} is a task of another project. Stop it from there: ravenseat machines stop ${held.on.task}`);
+      return 1;
+    }
+    id = held.on.task; // it is known here, so its work can come home
+  }
   const runs = id ? ourRuns(id, o) : [];
   if (!runs.length) {
     say(id ? `${id} does not run on another machine. See: ravenseat machines status` : 'Usage: ravenseat machines stop <task id>');
@@ -132,7 +167,7 @@ export async function stop(args = [], o = {}) {
     const state = readObject(r.files.remote);
     if (isOver(state, finish)) say(`${id} on ${r.machine}: ended (${finish.outcome})${state.home === 'home' ? `, ${finish.commits ?? 0} commit(s) came home` : ''}${state.why ? `: ${state.why}` : ''}.`);
     else {
-      const what = state?.stop === 'confirmed' ? 'it is stopped, but its work is not home yet' : 'the stop is not confirmed, so it may still run there';
+      const what = state?.stop === 'confirmed' || state?.full ? 'it is stopped, but its work is not home yet' : 'the stop is not confirmed, so it may still run there';
       say(`${id} on ${r.machine}: ${what}${state?.why ? ` (${state.why})` : ''}. Next: ravenseat machines sync ${id}`);
       code = 1;
     }
@@ -148,18 +183,29 @@ async function askThere(link, machine, verb, run, times) {
   return link ? link.run(verb, run, {}, { limitMs: times.ask }) : { ok: false, code: 'no-link', why: `there is no machine ${machine} on this computer` };
 }
 
-/** What `clean` over there throws away, in words. `state` comes from the other machine. */
-async function whatIsThere(state, root) {
+/** The places worker.mjs names (strayWork) when that is the whole problem, such as `side (2)` and `git stash`; else none. */
+const strayPlaces = (problem) => /^commits that are not on the task's branch: ([^;]+)$/.exec(problem ?? '')?.[1].split(', ') ?? [];
+
+/**
+ * What a run that ended has over there, in words. `state` comes from the other machine. `clean`: only the run goes (--discard), so
+ * its other branches and its stash stay in the repo there.
+ */
+export async function whatIsThere(state, root, { clean = false } = {}) {
   const parts = [];
   if (state.uncommitted) parts.push('files that were not committed');
-  else if (state.uncommitted !== false || state.problem) parts.push('files that may not be committed');
-  // With a problem the branch does not tell which commits were made there.
-  if (!state.problem && state.tip !== state.base) {
+  else if (state.uncommitted !== false) parts.push('files that may not be committed');
+  const stray = strayPlaces(state.problem);
+  const stays = stray.filter((place) => clean && !place.startsWith('no branch ('));
+  const goes = stray.filter((place) => !stays.includes(place));
+  if (goes.length) parts.push(`commits that are not on the task's branch: ${goes.join(', ')}`);
+  // With another problem the branch does not tell which commits were made there.
+  if ((!state.problem || stray.length) && state.tip !== state.base) {
     const known = /^[0-9a-f]{40,64}$/.test(state.tip ?? '');
     const here = known && (await git(root, ['for-each-ref', '--count=1', '--contains', state.tip, 'refs/heads']));
     parts.push(here && here.code === 0 && here.out ? 'its commits (they are here too)' : 'its commits (NOT on a branch here)');
   }
-  const problem = state.problem ? `. The run ended with a problem (${state.problem}), so there may be commits there that are NOT here` : '';
+  if (stays.length) return `${[...parts, 'its report'].join(', ')} and its log. NOT thrown away, it stays in the project's repo there: ${stays.join(', ')}`;
+  const problem = state.problem && !stray.length ? `. The run ended with a problem (${state.problem}), so there may be commits there that are NOT here` : '';
   return `${[...parts, 'its report'].join(', ')} and its log${problem}`;
 }
 
@@ -203,7 +249,7 @@ async function discard(id, o, times, say) {
     else if (!/^[0-9a-f]{40,64}$/.test(seen.state.base ?? '') || (await git(root, ['cat-file', '-e', `${seen.state.base}^{commit}`])).code !== 0) no(`${name} began at a commit that is not here, so it may be of another project, and nothing is thrown away.`);
     else if (removed) say(`${name} is left too. Next: ravenseat machines sync ${id} --discard`);
     else {
-      say(`${name}, ended ${seen.state.ended_at}: throwing away ${await whatIsThere(seen.state, root)}.`);
+      say(`${name}, ended ${seen.state.ended_at}: throwing away ${await whatIsThere(seen.state, root, { clean: true })}.`);
       const done = await askThere(link, machine, 'clean', run, times); // refuses a run that is still going
       if (done.ok) {
         if (r) release(r.dir, run);

@@ -19,7 +19,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
-import { VERBS, bornOf, makeContext, start } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
+import { VERBS, bornOf, endRun, familyOf, makeContext, psProcesses, start } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
 import { pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
 
 const SOURCE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines', 'worker.mjs');
@@ -65,7 +65,7 @@ async function until<T>(look: () => T, what: string): Promise<NonNullable<T>> {
 /**
  * The stand-in client. It does the steps it gets as arguments, in order: say=<text> writes an event, fill=<n> one with n letters
  * of two bytes, mission one with what came on stdin, wait=<name> waits for the file <name> beside the worktree, write=<file> leaves an uncommitted file, commit, git=<arguments>, child starts a process in its
- * group that ignores the soft signal, exit=<code>.
+ * group that ignores the soft signal, daemon one in a session of its own (its pid in daemon.pid), exit=<code>.
  */
 const CLIENT = `
 const fs = require('node:fs');
@@ -85,6 +85,7 @@ const say = (o) => fs.writeSync(1, JSON.stringify(o) + '\\n');
       const hold = "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync('../child.pid', String(process.pid)); setInterval(() => {}, 1000)";
       cp.spawn(process.execPath, ['-e', hold], { stdio: 'ignore', windowsHide: true });
     }
+    if (what === 'daemon') cp.spawn(process.execPath, ['-e', "require('node:fs').writeFileSync('../daemon.pid', String(process.pid)); setInterval(() => {}, 1000)"], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     if (what === 'exit') process.exit(Number(value));
   }
 })();
@@ -351,6 +352,33 @@ describe('the end of a run', () => {
     expect(m.git(m.repo, 'log', '--format=%s', `${m.base}..queue/T-1`)).toBe('WIP: T-1-a1 (crashed)');
   }, TEST_MS);
 
+  it('the disk is full when the client ends: named as full, not running, and the end is written when there is space', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'write=half.txt', 'say=written', 'wait=never'));
+    const { supervisor, client } = m.procs('T-1-a1');
+    await until(() => m.events('T-1-a1').length, 'the file');
+    end(supervisor.pid); // as the supervisor that could not write the end: it is gone, and state.json still says running
+    end(client.pid);
+    await until(() => !alive(supervisor.pid) && !alive(client.pid), 'the end of both');
+
+    const real = m.context();
+    const write = (file: string, text: string) => {
+      if (path.basename(file) === 'state.json') throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      real.write(file, text);
+    };
+    const git = (cwd: string, args: string[], author: object) => (args[0] === 'commit' ? { status: 128, out: '', err: 'error: unable to write file: No space left on device' } : real.git(cwd, args, author));
+    const full = { code: 'disk-full', message: expect.stringMatching(/the disk there is full, so the end of T-1-a1 cannot be written\. Its client has ended.*Make space/) };
+    for (const over of [{ git }, { write }]) {
+      const ctx = m.context(over);
+      for (const verb of ['state', 'read', 'clean', 'uninstall'] as const) await expect((VERBS[verb] as (...a: unknown[]) => unknown)(ctx, 'T-1-a1', {}), verb).rejects.toMatchObject(full);
+      expect(fs.existsSync(path.join(m.dir('T-1-a1'), 'end.lock'))).toBe(false);
+    }
+
+    expect(await m.one('state', 'T-1-a1')).toMatchObject({ ok: true, state: { status: 'ended', reason: 'crashed', uncommitted: false } });
+    expect(m.git(m.repo, 'show', 'queue/T-1:half.txt')).toBe('half done');
+  }, TEST_MS);
+
   it('the time limit ends the run', async () => {
     const m = machine();
     await m.ready();
@@ -359,6 +387,63 @@ describe('the end of a run', () => {
     expect(await m.ended('T-1-a1')).toMatchObject({ reason: 'timeout' });
     expect(fs.readFileSync(SOURCE, 'utf8')).toContain('const LIMIT_MS = 4 * 60 * 60 * 1000;');
   }, TEST_MS);
+});
+
+describe('what a stop ends', () => {
+  const p = (pid: number, ppid: number, pgid: number, born = `b${pid}`) => ({ pid, ppid, pgid, born });
+  const client = { pid: 100, born: 'b100' };
+  // 100 the client, 101 its child, 200 in a session of its own with 201 below it, 202 in that group without a parent.
+  const RUN = [p(100, 50, 100), p(101, 100, 100), p(200, 101, 200), p(201, 200, 200), p(202, 1, 200)];
+  const OTHERS = [p(50, 1, 50), p(300, 1, 300), p(301, 300, 300), p(302, 50, 302)];
+  const pidsOf = (list: { pid: number }[]) => list.map((x) => x.pid).sort((a, b) => a - b);
+
+  it('finds the client, all that comes from it and their groups, and nothing of the supervisor or another program', () => {
+    expect(pidsOf(familyOf([client], [...OTHERS, ...RUN]))).toEqual([100, 101, 200, 201, 202]);
+  });
+
+  it('a pid that was reused by another process, or whose birth is not known, gives nothing', () => {
+    const reused = [p(100, 1, 100, 'later'), p(101, 100, 100), ...OTHERS];
+    expect(familyOf([client], reused)).toEqual([]);
+    expect(familyOf([{ pid: 300, born: null }], OTHERS)).toEqual([]);
+  });
+
+  /** endRun on processes that are only in a list. `stubborn` groups end only by SIGKILL. */
+  const play = async (all: ReturnType<typeof p>[], { stubborn = [] as number[], also = [] as object[], list = null as null | (() => never) } = {}) => {
+    const sent: [number, unknown][] = [];
+    let now = all;
+    let seen = {};
+    const signal = (group: number, s: string | number) => {
+      if (!now.some((x) => x.pgid === group)) return false;
+      if (s === 0) return true;
+      sent.push([group, s]);
+      if (s === 'SIGKILL' || !stubborn.includes(group)) now = now.filter((x) => x.pgid !== group);
+      return true;
+    };
+    const unseen = await endRun(client, 250, { also, before: (x) => (seen = { ...x, sent: sent.length }), list: list ?? (() => now), signal });
+    return { sent, seen, unseen, left: pidsOf(now) };
+  };
+
+  it('the process in its own session is found before the first signal, asked first, and ended by force after the grace', async () => {
+    const r = await play([...RUN, ...OTHERS], { stubborn: [200] });
+    expect(r.seen).toEqual({ started: expect.arrayContaining(RUN.map(({ pid, born }) => ({ pid, born }))), unseen: null, sent: 0 });
+    expect(r.sent).toEqual([[100, 'SIGTERM'], [200, 'SIGTERM'], [200, 'SIGKILL']]);
+    expect(r.left).toEqual(pidsOf(OTHERS));
+  });
+
+  it('a pid from the note of a stop that was reused is not signalled, and one that is still ours is', async () => {
+    const r = await play([p(200, 1, 200), p(300, 1, 300, 'later')], { also: [{ pid: 200, born: 'b200' }, { pid: 300, born: 'b300' }] });
+    expect(r.sent).toEqual([[200, 'SIGTERM']]);
+    expect(r.left).toEqual([300]);
+  });
+
+  it('when the processes cannot be listed, the client is ended all the same, and why is told', async () => {
+    const r = await play(RUN, { list: () => { throw new Error('ps is not here'); } });
+    expect(r).toMatchObject({ sent: [[100, 'SIGTERM']], unseen: 'ps is not here', seen: { unseen: 'ps is not here' } });
+  });
+
+  it('reads the lines of ps, and leaves out one that has ended', () => {
+    expect(psProcesses('  100    50   100 Ss   Sat Dec  6 09:01:02 2026    \n  101   100   100 Z    Sat Dec  6 09:01:03 2026\n\n')).toEqual([p(100, 50, 100, 'Sat Dec  6 09:01:02 2026')]);
+  });
 });
 
 describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process groups, and is no worker)', () => {
@@ -384,6 +469,29 @@ describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process grou
     expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: false });
     m.release('T-2-a1');
     expect(await m.ended('T-2-a1')).toMatchObject({ reason: 'done' });
+  }, TEST_MS);
+
+  it.each([
+    ['stop', {}],
+    ['the time limit', { limitMs: 3000 }],
+  ])('%s ends a process the client started in a session of its own, and leaves one that is not of the run', async (how, over) => {
+    const m = machine();
+    await m.ready();
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
+    other.on('error', () => {});
+    pids.add(other.pid as number);
+    await start(m.context(over), 'T-1-a1', m.input('daemon', 'wait=never'));
+    m.procs('T-1-a1');
+    const file = path.join(m.dir('T-1-a1'), 'daemon.pid');
+    const daemon = Number(await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8'), 'the process in its own session'));
+    pids.add(daemon);
+    expect(alive(daemon)).toBe(true);
+    if (how === 'stop') expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true });
+    const state = await m.ended('T-1-a1');
+    expect(state.reason).toBe(how === 'stop' ? 'stopped' : 'timeout');
+    expect(state.problem).toBeUndefined();
+    expect(alive(daemon)).toBe(false);
+    expect(alive(other.pid as number)).toBe(true);
   }, TEST_MS);
 
   it('a process is known by its pid and its birth (/proc on Linux, ps on macOS), and one that has ended has none', async () => {
@@ -441,6 +549,18 @@ describe('clean, report and uninstall', () => {
     expect(await m.one('uninstall')).toEqual({ ok: true, removed: true });
     expect(fs.existsSync(path.join(m.home, '.ravenseat-worker'))).toBe(false);
     expect(fs.existsSync(path.join(m.home, 'client.cjs'))).toBe(true);
+  }, TEST_MS);
+
+  it('uninstall names a run that ended with work in it before anything is deleted', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'exit=0'));
+    await m.ended('T-1-a1');
+    await until(() => !alive(m.procs('T-1-a1').supervisor.pid), 'the end of the supervisor');
+    expect(await m.one('uninstall')).toMatchObject({ ok: false, code: 'left', runs: [{ run: 'T-1-a1', state: { reason: 'done', uncommitted: false } }] });
+    expect(await m.one('uninstall', undefined, { known: ['T-2-a1'] })).toMatchObject({ code: 'left' });
+    expect(fs.existsSync(m.dir('T-1-a1'))).toBe(true);
+    expect(await m.one('uninstall', undefined, { known: ['T-1-a1'] })).toEqual({ ok: true, removed: true });
   }, TEST_MS);
 
   it.skipIf(WINDOWS)('a report that is a link is not followed (skipped on Windows: a link needs extra rights there)', async () => {
