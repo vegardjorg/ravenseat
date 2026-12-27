@@ -1045,10 +1045,17 @@ function doneGate(o, { reports }) {
 
 /**
  * Is the review receive recorded done: every chosen reviewer (light aside) reported for its commit and round, with no
- * HIGH? receive asks it before a delta package for commits after the review (lib/deltaReview.js deltaScope `reviewed`).
+ * open HIGH? receive asks it before a delta package for commits after the review (lib/deltaReview.js deltaScope `reviewed`).
+ * REVIEW-DELTA-RULED-1 (FR-236): a HIGH closed as a review item (fixed, task or rejected) is settled, as in the merge gate
+ * (stillHigh); no readable items keeps it open. It never passes a merge: a commit after the review is stale in mergeGate.
  */
 function reviewComplete(o, reports) {
-  const g = reviewGate({ ...gateOf(o), reports });
+  let g;
+  try {
+    g = doneGate(o, { reports });
+  } catch {
+    return false; // a broken entry in review_items (mergeItems throws on it): not done, so receive makes the whole package
+  }
   const types = (Array.isArray(o?.review_reviewers) ? o.review_reviewers : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
   return types.length > 0 && !g.noSince && !g.missing.length && !g.high.length;
 }
