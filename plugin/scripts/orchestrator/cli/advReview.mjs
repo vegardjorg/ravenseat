@@ -49,17 +49,34 @@ function runLines() {
 }
 
 /**
- * The time such an agent has to start counts from the last pulse, which names its command again: the orchestrator may be in a
- * receive that takes longer than lib/advReview.js PREPARE_MIN. After UNRUN_MS it is missing, and not counted as sent to.
+ * Why the settings, as they are now, send this agent nothing for a review that started by itself, or null. A command may be run
+ * long after the start, and the owner may have changed them since. A review started by command is never held to them.
+ */
+function turnedOff(run, name) {
+  if (run.by === 'command') return null;
+  const set = AR().settingsOf(CONFIG);
+  if (run.by === 'start' ? !set.starts.includes(run.what?.kind) : !set.enabled) return 'this start was turned off in the settings before its command was run';
+  return set.problem || !set.agents.includes(name) ? `${name} was taken out of the settings before its command was run` : null;
+}
+
+/** What becomes of an agent whose command is not to be run any more: it is not counted as sent to. */
+const dropped = (reason) => ({ state: 'missing', unsent: true, reason });
+
+/**
+ * Before the agents nothing runs yet are looked at (a tick) or named (runLines). The time each has to start counts from the last
+ * pulse, which names its command again: the orchestrator may be in a receive that takes longer than lib/advReview.js
+ * PREPARE_MIN. After UNRUN_MS, or once the settings send it nothing (turnedOff), it is missing.
  */
 function keepUnrun() {
   if (!runLines().length) return;
   AR().update(FOLDER, (s) => {
     const now = Date.now();
     const began = Date.parse(s.running?.at ?? '');
-    const late = !Number.isFinite(began) || now - began >= UNRUN_MS;
-    for (const a of Object.values(s.running?.agents ?? {}).filter(unrun))
-      Object.assign(a, late ? { state: 'missing', unsent: true, reason: `its command was not run within ${UNRUN_MS / 3_600_000} hours` } : { at: new Date(now).toISOString() });
+    const late = !Number.isFinite(began) || now - began >= UNRUN_MS ? `its command was not run within ${UNRUN_MS / 3_600_000} hours` : null;
+    for (const [name, a] of Object.entries(s.running?.agents ?? {}).filter(([, x]) => unrun(x))) {
+      const why = turnedOff(s.running, name) ?? late;
+      Object.assign(a, why ? dropped(why) : { at: new Date(now).toISOString() });
+    }
     return s;
   });
 }
@@ -173,6 +190,7 @@ export function advReviewStep() {
 export function advReviewBegin(ask) {
   try {
     if (fromTrackWorktree()) return { state: 'not-possible', line: 'XREVIEW: a track worktree starts no review.' };
+    if (AR().settingsOf(CONFIG).starts.includes(ask?.kind)) keepUnrun();
     const r = AR().begin(deps(), ask);
     if (!['started', 'waiting', 'sent'].includes(r.state) || !endsHere()) return r;
     const runs = runLines();
@@ -234,6 +252,7 @@ export function xreviewNow({ agents, from }) {
   stateHere();
   // A review that ended or died since the last pulse is settled first (what it says still comes in the next pulse).
   // A start that waits stays in line behind this one (next: false).
+  keepUnrun();
   AR().tick({ ...d, show: false, next: false, config: { ...CONFIG, adversarialReview: { ...CONFIG.adversarialReview, enabled: false } } });
   const r = AR().start(d, { by: 'command', agents: list, model, problem, from: startAfter(d, from) });
   if (!r.ok) die(`Nothing was started: ${r.reason.replace(/\.$/, '')}.`);
@@ -286,6 +305,15 @@ async function joinRun(id, agent) {
 export async function xreviewRun(id, agent) {
   refuseInTrack('run');
   if (!id || !agent) die(`${CLI} xreview run is started by the review itself; use ${CLI} xreview now.`);
+  let off = null;
+  AR().update(FOLDER, (s) => {
+    const a = s.running?.id === id ? s.running.agents[agent] : null;
+    off = unrun(a) ? turnedOff(s.running, agent) : null;
+    if (!off) return null;
+    Object.assign(a, dropped(off));
+    return s;
+  });
+  if (off) die(`Not run, and nothing was sent: ${off}.`);
   const own = await AR().runAgent(deps(), id, agent);
   const r = own.ok ? own : endsHere() ? await joinRun(id, agent) : null;
   if (!r) die(`Not run: ${own.reason}.`);

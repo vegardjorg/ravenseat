@@ -848,7 +848,10 @@ const t = setInterval(() => {
       fn(s.running);
       fs.writeFileSync(file, JSON.stringify(s));
     };
-    return { start, run, state, edit, go, ran: () => (fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8') : '') };
+    /** The owner changes the settings of the review. */
+    const set = (adversarialReview: object) =>
+      fs.writeFileSync(p.env.QUEUE_CONFIG!, JSON.stringify({ baseBranch: 'main', gates: { quick: ['node -v'], full: ['node -v'] }, adversarialReview }));
+    return { start, run, state, edit, set, go, ran: () => (fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8') : '') };
   }
 
   it('acceptance 2: nothing is started detached, push-check and every pulse print the command, and a second run of it joins the first', async () => {
@@ -890,4 +893,60 @@ const t = setInterval(() => {
     expect(pulse.out).toMatch(/XREVIEW AR-1.*its command was not run within 3 hours/);
     expect(p.ran()).toBe('');
   }, 120_000);
+
+  it('fix round 1: xreview now keeps a review whose command nobody has run yet, also an hour after the last pulse', async () => {
+    const p = reviewed();
+    const now = () => p.run('xreview', 'now', '--agents', 'codex', '--from', 'main~2');
+    expect((await now()).out).toMatch(RUN_LINE);
+    p.edit((r) => (r.agents.codex = { ...r.agents.codex, at: new Date(Date.now() - 3_600_000).toISOString() }));
+    expect((await now()).out).toMatch(/Nothing was started: AR-1 is still running/);
+    expect(p.state().running.agents.codex).toMatchObject({ state: 'waiting' });
+  }, 120_000);
+
+  it('fix round 1: a review that started by itself is dropped, not sent, once the owner turned its start off or took the agent out; one started by command is not', async () => {
+    const p = reviewed();
+    const PUSH = { starts: ['push'], agents: ['codex'] };
+    const OFF = 'this start was turned off in the settings before its command was run';
+    expect((await p.run('push-check')).out).toMatch(/AR-1 started with codex/);
+    p.set({ ...PUSH, starts: [] });
+    const run = await p.run('xreview', 'run', 'AR-1', 'codex');
+    expect(run.code).not.toBe(0);
+    expect(run.out).toContain(`Not run, and nothing was sent: ${OFF}.`);
+    expect((await p.run('pulse-check')).out).toMatch(new RegExp(`XREVIEW AR-1 .*codex \\(${OFF}\\)`));
+
+    // Not sent, so the same commits start again once it is on; now the pulse is the first to see the change.
+    p.set(PUSH);
+    expect((await p.run('push-check')).out).toMatch(/AR-2 started with codex/);
+    p.set({ ...PUSH, agents: ['claude'] });
+    const pulse = (await p.run('pulse-check')).out;
+    expect(pulse).toMatch(/XREVIEW AR-2 .*codex \(codex was taken out of the settings before its command was run\)/);
+    expect(pulse).not.toMatch(/XREVIEW RUN/);
+
+    // By command: the settings name nobody, and it goes on. The same review as one of the count: dropped.
+    p.set({});
+    expect((await p.run('xreview', 'now', '--agents', 'codex', '--from', 'main~2')).code).toBe(0);
+    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW RUN AR-3 codex: /m);
+    p.edit((r) => Object.assign(r, { by: 'auto' }));
+    p.set({ enabled: true, agents: ['codex'] });
+    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW RUN AR-3 codex: /m);
+    p.set({ enabled: false, agents: ['codex'] });
+    const last = (await p.run('pulse-check')).out;
+    expect(last).toMatch(new RegExp(`XREVIEW AR-3: .*codex \\(${OFF}\\)`));
+    expect(last).not.toMatch(/XREVIEW RUN/);
+    expect(p.ran()).toBe('');
+  }, 180_000);
+
+  it('fix round 1: a push that is due wakes wait --pulse once there; with Claude Code as host the wait neither wakes nor starts it', () => {
+    const p = project([], { push: { mode: 'per-merge' } });
+    const file = path.join(p.folder, 'push-async.json');
+    const failed = JSON.stringify({ status: 'failed', attempts: 1, error: 'the remote is offline', at: '2026-01-01T00:00:00.000Z' });
+    fs.writeFileSync(file, failed);
+    const wait = (host: string, timeout: string) => p.run(['wait', '--pulse', '--check-min', '0.01', '--timeout', timeout], { RAVENSEAT_HOST: host });
+    expect(wait('claude', '0.0005').out).not.toContain('PULSE ACTION');
+    const woke = wait('antigravity', '0.01');
+    expect(woke.code, woke.err).toBe(0);
+    expect(woke.out).toMatch(/^PULSE ACTION: 1\r?\nPUSH main: the last push failed \(the remote is offline\), .* Next: \S.*autoPush\.mjs"? --run$/m);
+    expect(wait('antigravity', '0.0005').out).not.toContain('PULSE ACTION');
+    expect(fs.readFileSync(file, 'utf8')).toBe(failed);
+  }, 90_000);
 });

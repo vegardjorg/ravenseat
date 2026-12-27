@@ -67,7 +67,8 @@
 //                  list when every agent has answered or is named as missing. Each is said once. A plain `XREVIEW ...`
 //                  display line says why a review did not start or gave nothing
 //   XREVIEW RUN <id> <agent>, PUSH <base>  AGY-WAIT-REST-1: only on a host that ends a run with its command: a review agent
-//                  nothing runs yet, and a per-merge push that is due, each with the one command that runs it, on every pulse
+//                  nothing runs yet, and a per-merge push that is due, each with the one command that runs it, on every pulse;
+//                  each wakes `wait --pulse` once
 //   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said).
 //                  While drained, the line "Queue drained since ..." follows the first line (display only).
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
@@ -504,6 +505,9 @@ function wakeRound(args) {
   const PW = require('./lib/pulseWake.js');
   const repeated = [...s.hungLines, ...(s.auto.items ?? []), ...(s.advReview.runs ?? [])];
   const once = new Map(repeated.map((l) => [l, PW.wakeKey(l)]));
+  // AGY-WAIT-REST-1: a push that is due wakes the session where the pulse may not start it. Elsewhere pulse-check starts it.
+  const push = require('./lib/waitMode.js').endsWithCommand(FOLDER) ? pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE }).item : null;
+  if (push) once.set(push, PW.wakeKey(push));
   for (const x of reviewJoinItems(s.live, { heldIds: s.heldIds }).items) {
     repeated.push(x.line);
     once.set(x.line, { key: `wake ${x.once.key}`, sig: x.once.sig, kind: 'wake' });
@@ -515,6 +519,7 @@ function wakeRound(args) {
     ...withoutHeld([...s.recvItems, ...s.sweep.items, ...repeated, ...s.autoFix.items, ...s.hold.items, ...s.reentryAuto.items], s.heldIds).items,
     ...(s.unblock.items ?? []),
     ...s.advReview.items,
+    ...(push ? [push] : []),
   ];
   const said = PS.apply(FOLDER, all, { cursor: readCursor(), cli: CLI, once, keep, remindMin: Infinity }); // the hourly reminder is pulse-check's
   const items = all.filter((l) => !said.hidden.has(l));

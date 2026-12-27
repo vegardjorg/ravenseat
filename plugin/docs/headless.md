@@ -173,7 +173,11 @@ command was never started is named by `ravenseat pulse-check` as `NO AGENT`. Whe
 builder, `resume` (a round) or `fill --ids <id>` (a first start) gives a new attempt once a minute has passed. A launcher of your
 own is started as always. You can run a printed command by hand in a terminal, whichever client the run is for. With
 `push.mode` `per-merge` the push runs inside the merge command, and a push that is still due is a `PUSH` line with its command in
-`pulse-check`. A review by another client is an `XREVIEW RUN` line with its command. `push-check` does not wait for that review.
+`pulse-check`. The merge prints the start lines of the tracks it filled before that push. A client that shows a command's output
+only at its end gets them when the push is over: usually soon, but a push first waits up to 10 minutes for another one, and longer
+when a gate must run again after new commits on the remote. A review by another client is an `XREVIEW RUN` line with its command.
+`push-check` does not wait for that review. One that started by itself is dropped when you turn its start off, or take the client
+out of the settings, before the command is run.
 
 **The launch file.** Before each launch Ravenseat writes `launch-<track id>.json` (schema `ravenseat.launch.v1`) in the
 scratchpad folder and passes its path in `RAVENSEAT_LAUNCH_FILE`. It holds `mode` (`local` or `cloud`), `role`,
