@@ -67,6 +67,30 @@ describe('agents cannot edit attempts', () => {
   });
 });
 
+// Not about attempts: here so that it needs no new E2E file (the e2eFiles ratchet). The rules are unit tests in
+// lib/__tests__/reviewSlots.test.ts; this shows that a real fill prints the line (cli/events.mjs roundHintLines).
+describe('DOMAIN-CAP-REVIEW-1: fill names the limit that holds a ready task', () => {
+  it('acceptance 3: one line with the task, the limit and its number, and none for an uncommitted file', () => {
+    const core = { domain: 'core' };
+    const p = project([
+      task('A', { ...core, status: 'running', started: new Date().toISOString() }),
+      task('R1', { ...core, status: 'review' }),
+      task('N1', { ...core, value: 9 }),
+      task('N2', core),
+      task('N3', { ...core, owned_files: ['README.md'] }),
+    ]);
+    fs.writeFileSync(p.file, JSON.stringify({ ...p.queue(), limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 1, maxDb: 6 } }));
+    // Another session works in N3's file, so not only the limit stops it: it is not counted in the line.
+    fs.appendFileSync(path.join(p.repo, 'README.md'), 'changed\n');
+    const f = p.run(['fill']);
+    expect(f.code, f.error).toBe(0);
+    expect(f.out).toContain('Nothing can start now');
+    expect(f.out.split(/\r?\n/).filter((l) => l.includes('maxPerDomain'))).toEqual([
+      'HELD BY A LIMIT N1: a slot is free, but 1 task(s) in the domain core run already (limit maxPerDomain 1). 1 more ready task(s) wait on a limit too.',
+    ]);
+  });
+});
+
 describe('compatibility', () => {
   const VIEWS = [['show'], ['show', '--full'], ['state'], ['info', 'A'], ['activeOnes'], ['diagnose'], ['next'], ['deliveries'], ['blockers']];
 
