@@ -6,7 +6,7 @@
 // the same path (queue lock, setting-weakened log row, permissions sync) a hand change takes.
 //
 //   PRESETS       preset -> { about, values: [{ key, value }], next: [command or hint] }. `value` is the text
-//                 `settings set` takes. `next` lines are printed, never run (the CI template and `share on` explain
+//                 `settings set` takes; { key, add } instead adds one entry to a list and keeps the rest. `next` lines are printed, never run (the CI template and `share on` explain
 //                 and ask first on their own).
 //   missingKeys   the preset keys with no registry row (the test pins it empty, so a renamed key fails the test).
 //   planPreset    per key: old value, new value and the action: write, same (already so), weakens (skipped: it weakens
@@ -26,6 +26,7 @@
 
 const R = require('./settingsRegistry.js');
 const SV = require('./settingsView.js');
+const { allowedBranch } = require('./pushGuard.js');
 
 /** The presets. solo keeps every default, so it writes nothing. */
 const PRESETS = Object.freeze({
@@ -39,6 +40,7 @@ const PRESETS = Object.freeze({
     values: Object.freeze([
       Object.freeze({ key: 'push.ciWatch', value: 'github' }),
       Object.freeze({ key: 'push.pr', value: 'draft' }),
+      Object.freeze({ key: 'push.allowBranches', add: 'ravenseat/batch-*' }), // the branch `ravenseat pr` pushes
     ]),
     next: Object.freeze([
       'ravenseat setup --ci   (the GitHub Actions template that runs your quick gate on every push)',
@@ -78,14 +80,19 @@ function planPreset(name, { config = {}, queue = {}, confirmed = false, presets 
   const p = Object.hasOwn(presets, name) ? presets[name] : null;
   if (!p) return { error: `unknown preset ${name}; use one of ${Object.keys(presets).join(', ')}` };
   const mode = config?.mode === 'lite' ? 'lite' : 'full';
-  const rows = p.values.map(({ key, value }) => {
+  const rows = p.values.map(({ key, value: fixed, add }) => {
     const row = rowFor(key);
-    if (!row) return { key, raw: value, old: null, new: value, action: 'error', weak: false, error: 'no such setting' };
+    if (!row) return { key, raw: fixed ?? add, old: null, new: fixed ?? add, action: 'error', weak: false, error: 'no such setting' };
     const now = view.valueOf(row, { config, queue });
     const old = view.valueText(row, now);
+    if (add && now != null && !Array.isArray(now))
+      return { key, raw: add, old, new: add, action: 'error', weak: false, error: `the value now is not a list; correct it in queue.config.json and add ${add}` };
+    // A pattern that already covers the entry ("ravenseat/*") is enough: nothing to add.
+    if (add && allowedBranch(add, now)) return { key, raw: add, old, new: old, action: 'same', weak: false };
+    const value = add ? JSON.stringify([...(now ?? []), add]) : fixed;
     const parsed = view.parseValue(row, value, { limits: queue?.limits });
     if ('error' in parsed) return { key, raw: value, old, new: value, action: 'error', weak: false, error: parsed.error };
-    const text = view.valueText(row, parsed.value);
+    const text = add ? [...(now?.length ? [old] : []), add].join(' + ') : view.valueText(row, parsed.value);
     if (JSON.stringify(now) === JSON.stringify(parsed.value)) return { key, raw: value, old, new: text, action: 'same', weak: false };
     const standard = view.standardOf(row, { config, mode, queue });
     const weak = view.needsConfirm(row, parsed.value, { now, standard }) === true;
@@ -142,39 +149,57 @@ const P = require('./settings/push.js');
 const PUSH_MODES = P.PUSH_MODE_RANK;
 /** Fewer pushes than this say nothing about a habit, so they give no suggestion. */
 const MIN_PUSHES = 3;
-/** At most this many commits per push on average reads as "pushes every merge". A guess (push friction report, section 5). */
+/** A median of at most this many commits per push reads as "pushes every merge". A guess (push friction report, section 5). */
 const PER_MERGE_MAX = 2;
+/** The newest pushes read: one git call each, and older habits say less. */
+const PUSHES_READ = 30;
+/** A push of more commits than this is very large. One is an exception; two or more are a habit of saving work up. */
+const LARGE_PUSH = 20;
 
 /**
- * The pushes of this clone and the commits they sent, from the local reflog of the remote base. git(args) returns the
- * output, or null when git failed (no such ref, no repo). commits: first parent, from the oldest push to the newest, so a
- * merged task counts once. Null when there is nothing to measure.
- * @returns {{ pushes: number, commits: number }|null}
+ * The newest pushes of this clone and the commits each sent on top of the push before it, from the local reflog of the
+ * remote base. git(args) returns the output, or null when git failed (no such ref, no repo). sizes: first parent, so a
+ * merged task counts once; a push that sent nothing new is left out. Null when there is nothing to measure or one count
+ * failed.
+ * @returns {{ pushes: number, sizes: number[] }|null}
  */
 function pushHistory({ git, remote = 'origin', base = 'main' }) {
   const text = git(['reflog', 'show', '-n', '200', '--format=%H%x09%gs', `refs/remotes/${remote}/${base}`, '--']);
-  const tips = String(text ?? '').split(/\r?\n/).map((l) => l.split('\t')).filter(([, what]) => what === 'update by push').map(([sha]) => sha);
+  const tips = String(text ?? '').split(/\r?\n/).map((l) => l.split('\t')).filter(([, what]) => what === 'update by push').map(([sha]) => sha).slice(0, PUSHES_READ);
   if (tips.length < MIN_PUSHES) return null;
-  const n = String(git(['rev-list', '--count', '--first-parent', `${tips[tips.length - 1]}..${tips[0]}`, '--']) ?? '').trim();
-  return /^[1-9]\d*$/.test(n) ? { pushes: tips.length, commits: Number(n) } : null;
+  const sizes = [];
+  for (let i = 0; i + 1 < tips.length; i++) {
+    const n = String(git(['rev-list', '--count', '--first-parent', `${tips[i + 1]}..${tips[i]}`, '--']) ?? '').trim();
+    if (!/^\d+$/.test(n)) return null;
+    if (Number(n) > 0) sizes.push(Number(n));
+  }
+  return sizes.length ? { pushes: tips.length, sizes } : null;
 }
 
-/** The suggested mode for a pushHistory, or null without one: { mode, why }. */
+/** The suggested mode for a pushHistory, or null without one: { mode, why }. The median, so one huge push hides no habit. */
 function suggestPush(history) {
   if (!history) return null;
-  const each = history.commits / (history.pushes - 1);
-  return {
-    mode: each <= PER_MERGE_MAX ? 'per-merge' : 'owner',
-    why: `the last ${history.pushes} pushes from this clone sent about ${Math.round(each * 10) / 10} commits each`,
-  };
+  const sorted = [...history.sizes].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const why = `the last ${history.pushes} pushes from this clone typically sent ${median} commit${median === 1 ? '' : 's'} each (the median)`;
+  if (median > PER_MERGE_MAX) return { mode: 'owner', why };
+  const large = sorted.filter((n) => n > LARGE_PUSH);
+  if (large.length > 1) return { mode: 'owner', why: `${why}, but ${large.length} of them sent more than ${LARGE_PUSH}, so you also save work up for one push` };
+  return { mode: 'per-merge', why: large.length ? `${why}; one push of ${large[0]} is left out as an exception` : why };
 }
 
-/** The question as setup prints it; the model asks it in chat. */
+/** The question as setup prints it, plain words first and the technical name on the next line; the model asks it in chat. */
 function pushQuestion({ suggestion = null, remote = 'origin', base = 'main', production = false, cli = 'ravenseat' } = {}) {
   const labels = R.rowFor('push.mode').choiceLabels;
+  const what = {
+    owner: `${base} stays on this machine until you write "push"`,
+    threshold: `${base} to ${remote}/${base} when enough tasks are merged (push.minTasks)`,
+    'per-merge': `${base} to ${remote}/${base} after every merge`,
+  };
   return [
-    `PUSH: ask the owner once: how should merged work reach ${remote}/${base}?`,
-    ...PUSH_MODES.map((m, i) => `  ${i + 1}. ${labels[m]} (${m})`),
+    `PUSH: ask the owner once: should finished work go to your remote (${remote}) by itself?`,
+    ...PUSH_MODES.flatMap((m, i) => [`  ${i + 1}. ${labels[m]}`, `     push.mode ${m}: ${what[m]}`]),
     ...(suggestion ? [`  Suggested: ${PUSH_MODES.indexOf(suggestion.mode) + 1}, because ${suggestion.why}.`] : []),
     ...(production ? [`  ${base} is also the production branch: 2 and 3 send merged work straight to production.`] : []),
     `  No answer: 1, and nothing is written. Else: ${cli} setup --push <${PUSH_MODES.join('|')}> --by owner --owner-said "<their line, word for word>"`,

@@ -712,6 +712,15 @@ describe('ravenseat setup --push against a real clone (PUSH-AUTO-SETUP-1)', () =
     expect(push()).toEqual({ mode: 'per-merge', ciWatch: 'github' });
   });
 
+  it('setup --preset team writes the batch branch beside the branches the file already allows (FLOW-FIX-1)', () => {
+    const work = path.join(root, 'work');
+    copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'queue.config.json': '{\n  "push": { "allowBranches": ["feat/*", "a b,c"] }\n}\n' } });
+    for (const k of Object.keys(env)) if (/^(QUEUE|RAVENSEAT)_/.test(k)) delete env[k];
+    const r = spawnSync(process.execPath, [path.join(path.dirname(QUEUE), 'ravenseat.mjs'), 'setup', '--preset', 'team'], { cwd: work, env, encoding: 'utf8', windowsHide: true });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(work, 'queue.config.json'), 'utf8')).push).toEqual({ allowBranches: ['feat/*', 'a b,c', 'ravenseat/batch-*'], ciWatch: 'github', pr: 'draft' });
+  });
+
   it('a plain setup asks on the first write and on a dry run, not on a later run', () => {
     const work = path.join(root, 'work');
     copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'a.txt': 'a\n' } });

@@ -262,6 +262,15 @@ describe('parseValue and needsConfirm', () => {
     expect(SV.parseValue(row('baseBranch'), 'dev').error).toMatch(/read only/);
   });
 
+  it('push.allowBranches takes names and patterns, as words or a JSON list, but never a pattern for every branch', () => {
+    const set = (v: string) => SV.parseValue(row('push.allowBranches'), v);
+    expect(set('feat/*, ravenseat/batch-*')).toEqual({ value: ['feat/*', 'ravenseat/batch-*'] });
+    expect(set('["a,b","feat/*"]')).toEqual({ value: ['a,b', 'feat/*'] });
+    expect(set('none')).toEqual({ value: [] });
+    for (const bad of ['', '*', 'feat/*,**', '["feat/*",7]', '["feat/*"', '[" "]', 'a,,b']) expect(set(bad).error, bad).toMatch(/push\.allowBranches takes .*queue\.config\.json/);
+    expect(SV.detailLines('push.allowBranches', { config: configFor({}) }).join('\n')).toContain('Change it: ravenseat settings set push.allowBranches <value>');
+  });
+
   it('a weaker value needs the confirmation; a stronger or the same value never does', () => {
     const r = row('gitSurface');
     expect(SV.needsConfirm(r, 'warn', { now: 'stop', standard: 'stop' })).toBe(true);

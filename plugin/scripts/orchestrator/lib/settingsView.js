@@ -225,7 +225,7 @@ function parseClassValue(row, route, s) {
   return MR.MODEL_PATTERN.test(s) ? { value: s } : { error: `${row.key} takes ${classModelValues()}.` };
 }
 
-/** The two lists `settings set` takes (ADV-REVIEW-2, ADV-TRIGGERS-1). Every other list is edited in its file. */
+/** The three lists `settings set` takes (ADV-REVIEW-2, ADV-TRIGGERS-1, FLOW-FIX-1). Every other list is edited in its file. */
 const REVIEW_STARTS_KEY = 'adversarialReview.starts';
 const reviewStartValues = () => `any of ${require('./advReview.js').STARTS.join(', ')}, with a comma between them, or none`;
 
@@ -247,6 +247,27 @@ function parseReviewAgents(s) {
   const ok = names.length >= 1 && names.length <= 2 && new Set(names).size === names.length && names.every((n) => AGENTS.includes(n));
   return ok ? { value: names } : { error: `${REVIEW_AGENTS_KEY} takes ${reviewAgentValues()}.` };
 }
+
+const ALLOW_BRANCHES_KEY = 'push.allowBranches';
+const ALLOW_BRANCHES_VALUES = 'branch names or patterns such as feat/*, with a comma between them or as a JSON list, or none (a pattern for every branch only by hand in queue.config.json)';
+
+/**
+ * Parses it (FLOW-FIX-1): `setup --preset team` adds the batch branch through `settings set`. The JSON form keeps a name
+ * with a comma whole. A name of only stars would open every branch, so it is not taken here.
+ */
+function parseAllowBranches(s) {
+  let names;
+  try {
+    names = s.toLowerCase() === 'none' ? [] : s.startsWith('[') ? JSON.parse(s) : s.split(',').map((x) => x.trim());
+  } catch {
+    names = null; // error-ignored: no JSON list, refused below
+  }
+  const ok = Array.isArray(names) && names.every((n) => typeof n === 'string' && n.trim() && !/^\**$/.test(n.trim()) && !/[\u0000-\u001f\u007f]/.test(n));
+  return ok ? { value: names } : { error: `${ALLOW_BRANCHES_KEY} takes ${ALLOW_BRANCHES_VALUES}.` };
+}
+
+/** The lists `settings set` takes, so `settings <key>` shows that command. */
+const SETTABLE_LISTS = Object.freeze([REVIEW_AGENTS_KEY, REVIEW_STARTS_KEY, ALLOW_BRANCHES_KEY]);
 
 /**
  * The value as parseValue takes it (CMD-HINTS-1): a choice row whose choices are true and false (baseGate.enabled:
@@ -273,6 +294,7 @@ function parseValue(row, raw, { limits } = {}) {
   if (row.key === 'helpers') return { error: 'helpers: switch one with `ravenseat helpers on|off <agent>`.' };
   if (row.key === REVIEW_AGENTS_KEY) return parseReviewAgents(s);
   if (row.key === REVIEW_STARTS_KEY) return parseReviewStarts(s);
+  if (row.key === ALLOW_BRANCHES_KEY) return parseAllowBranches(s);
   if (row.edit === 'file' || row.type === 'list' || row.type === 'object')
     return { error: `${row.key} is a ${row.type}: edit it in ${row.store === 'queue' ? 'queue.json' : 'queue.config.json'}.` };
   if (row.key.startsWith('limits.')) {
@@ -668,6 +690,7 @@ function valuesText(row) {
   if (row.type === 'number') return `a number${none}.`;
   if (row.key === REVIEW_AGENTS_KEY) return `${reviewAgentValues()}.`;
   if (row.key === REVIEW_STARTS_KEY) return `${reviewStartValues()}.`;
+  if (row.key === ALLOW_BRANCHES_KEY) return `${ALLOW_BRANCHES_VALUES}.`;
   if (row.type === 'list') return 'a list, written in the file.';
   if (row.type === 'object') return 'an object, written in the file.';
   return 'text.';
@@ -740,7 +763,7 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
       `  Internal: not listed by ${cli} settings, the board or settings advise; a value in queue.config.json still applies ` +
         `(${cli} settings prune removes it).`,
     );
-  if ((row.edit === 'set' && row.key !== 'helpers') || [REVIEW_AGENTS_KEY, REVIEW_STARTS_KEY].includes(row.key)) {
+  if ((row.edit === 'set' && row.key !== 'helpers') || SETTABLE_LISTS.includes(row.key)) {
     const options = optionsOf(row);
     out.push(`  Change it: ${cli} settings set ${row.key} ${options ? `<${options.join('|')}>` : '<value>'}`);
   } else if (row.edit === 'read') out.push(`  Change it: read only here (it is set where the project is set up).`);

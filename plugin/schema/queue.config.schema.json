@@ -2528,7 +2528,7 @@
           "deprecationMessage": "Retired: ignored, now always on in push.mode owner, off in the other modes. ravenseat settings prune removes it."
         },
         "pr": {
-          "description": "Draft PR per batch. draft: `ravenseat pr` opens one draft pull request per batch from ravenseat/batch-<date>, after a preview and your yes. The branch must be in push.allowBranches. off: the command refuses.",
+          "description": "Draft PR per batch. draft: `ravenseat pr` opens one draft pull request per batch from ravenseat/batch-<date>, after a preview and your yes, and push-check points to it. The branch must be in push.allowBranches. off: push-check does not mention it; the command still works when you ask for it.",
           "default": "off",
           "enum": [
             "off",

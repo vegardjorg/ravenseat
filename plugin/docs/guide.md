@@ -283,10 +283,27 @@ Claude offers to queue it. The slash commands below are the explicit way to do t
    is empty, the daily budget is used, or everything left waits on you.
 3. **Make the decisions.** Run `/ravenseat:decide` (or say "what is waiting on me?") to answer them in the chat, one at a
    time. Or run `/ravenseat:board` for the board and use the Decisions tab; the orchestrator picks the answers up either way.
-4. **Push when you are ready.** Merges stay local. Nothing is pushed until you say "push", and then in one batch.
-   `ravenseat push-check` counts the merged tasks since the last push and says READY, NOT YET, BLOCKED or LARGE; with
+4. **Push when you are ready.** By default merges stay local until you say "push", and then go in one batch.
+   `ravenseat push-check` counts the merged tasks since the last push and says READY, NOT YET, BLOCKED or LARGE. With
    `push.mode: "threshold"` the orchestrator pushes by itself when the batch is ready (see
-   [Batch push](orchestration.md#batch-push-the-push-threshold)).
+   [Batch push](orchestration.md#batch-push-the-push-threshold)), and with `"per-merge"` every merge is pushed at once.
+
+### Keep the way you work
+
+If you already do one of these, this is the setting or command for it:
+
+- **Push after every merge:** `push.mode: "per-merge"`; ask for it in the chat, or see the choices with `ravenseat setup --push`.
+- **Push when a feature is done:** `push.mode: "owner"` (the default), and say "push" when it is.
+- **Never push to main:** keep `push.mode: "owner"`; `ravenseat pr` makes one draft pull request per batch.
+  `ravenseat setup --preset team` turns on the hint and allows its branch.
+- **GitHub Issues as the list of work:** `ravenseat issues import <numbers>` proposes them as plans or tasks. The queue
+  stays the working list; there is no two-way sync.
+- **Conventional commits:** `git.commitStyle: "conventional"` for the merge commits. An agent's own commits inside a task are not rewritten.
+- **Squash:** `merge.strategy: "squash"` gives one commit per task.
+- **Write code yourself beside the agents:** use your own branch or worktree, or take a queued task with `/ravenseat:pick`.
+
+Not supported: a pull request per task, stacked pull requests, and GitFlow with several base branches (a queue has one
+`baseBranch`).
 
 ### Pick it up in a new chat
 

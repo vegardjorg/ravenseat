@@ -66,6 +66,42 @@ describe('preset keys', () => {
   });
 });
 
+// FLOW-FIX-1: push.pr draft without the batch branch in push.allowBranches made `ravenseat pr` stop for every team.
+describe('team lets the batch branch out (push.allowBranches)', () => {
+  const PG = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
+  const today = require('../../../../plugin/scripts/orchestrator/lib/ghOutbound.js').batchBranch();
+  const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+  const key = 'push.allowBranches';
+  const rowOf = (allowBranches: unknown) => SP.planPreset('team', { config: { push: { allowBranches } } }).rows.find((r: { key: string }) => r.key === key);
+  /** What `settings set` stores for the plan's row (the parser it uses). */
+  const stored = (allowBranches: unknown) => SV.parseValue(R.rowFor(key), rowOf(allowBranches).raw).value;
+
+  it("with the preset applied, today's batch branch is allowed", () => {
+    expect(PG.allowedBranch(today, stored([]))).toBe(true);
+    expect(rowOf([])).toMatchObject({ action: 'write', weak: false });
+    expect(SP.presetLines(SP.planPreset('team', {}))).toContain('  push.allowBranches: none -> ravenseat/batch-*');
+  });
+
+  it('entries already there are kept, in their order, also with a comma in the name', () => {
+    expect(stored(['feat/*', 'a,b', 'release'])).toEqual(['feat/*', 'a,b', 'release', 'ravenseat/batch-*']);
+    expect(rowOf(['feat/*'])).toMatchObject({ old: 'feat/*', new: 'feat/* + ravenseat/batch-*' });
+  });
+
+  it('a list that already allows the batch branch is left as it is', () => {
+    for (const list of [['ravenseat/batch-*'], ['x', 'ravenseat/*'], ['*']]) expect(rowOf(list).action, list.join()).toBe('same');
+  });
+
+  it('a value that is not a list of names is never written over: the row is skipped with the reason', () => {
+    for (const bad of ['feat/*', ['feat/*', 7], { a: 1 }]) {
+      const calls: string[] = [];
+      const plan = SP.planPreset('team', { config: { push: { allowBranches: bad } } });
+      const out = SP.applyPreset(plan, { write: (k: string) => (calls.push(k), { ok: true }) });
+      expect(calls).toEqual(['push.ciWatch', 'push.pr']);
+      expect(out.lines.join('\n')).toMatch(/push\.allowBranches: skipped \(.*queue\.config\.json/);
+    }
+  });
+});
+
 describe('weakening values', () => {
   // tracks.autoMerge on weakens a guard (its row has weakens); approvals.mode does not.
   const presets = {
