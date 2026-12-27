@@ -32,6 +32,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat status` says when a builder has delivered or ended, with the next command, and shows the same slot count as `fill`; `pulse-check` names a finished reviewer at once, and `wait` does not repeat it.
 - A HIGH closed as fixed stops the merge again when a review of a newer commit still finds it, also when no fix round came between.
 - Doctor, pulse-check and the Checks tab no longer print a stop command for another program that now has the pid of an old Ravenseat run; when the program cannot be read, the line says so.
+- A reviewer that Ravenseat starts itself and that answers in a form the queue cannot read is asked once more, its first answer stays the report unless the second is in the right form with no findings lost, and Codex reviewers now answer in a fixed form.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

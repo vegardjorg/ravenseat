@@ -380,7 +380,14 @@ describe('a made-up client as the only one (SELF-CORE-1)', () => {
     };
     const started = RVS.startHelpers([{ role: 'reviewer', prompt, message: `Read it. ${binding}` }], { root: dir }, { clients: only, spawnRunner, findProgram: () => ({ command: 'acme', pre: [] }) });
     expect(started).toMatchObject({ client: 'acme', runs: [{ role: 'reviewer', why: null }] });
-    await RVS.runHelper(file, { clients: only, program: { command: 'acme', pre: [] }, transport: transport({ said: 'FINDINGS H=0 M=0 L=0', ok: true }) });
+    // CDX-REVIEW-FORM-1: its first answer is in the wrong form, so it is asked once more, like any client.
+    const said = ['No findings.', 'FINDINGS H=0 M=0 L=0'];
+    const asked: string[] = [];
+    const twice = (t: any) => ({ start: async ({ input }: any) => (asked.push(input), t.onEvent({ said: said.shift(), ok: true })), stop: () => {}, finish: async () => ({ code: 0 }) });
+    const state = await RVS.runHelper(file, { clients: only, program: { command: 'acme', pre: [] }, transport: twice });
+    expect(state).toMatchObject({ outcome: 'done' });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toContain('No findings.');
     const { fileReportClients } = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs') as any;
     const files = fs.readdirSync(dir).map((name) => ({ name, text: fs.readFileSync(path.join(dir, name), 'utf8'), time: new Date().toISOString() }));
     expect(RI.fileReportsOf(files, ['reviewer'], L, { clients: fileReportClients(only) })).toMatchObject([{ type: 'reviewer', client: 'acme' }]);

@@ -38,7 +38,8 @@ const M = require('./mission.js');
  *   usage             false: token use is not read (no price source chosen); cost shows as not measured
  *   hooks             false: the queue does not count on its hooks in a Codex run (the owner installs them, ./setupApply.js)
  *   cloud             false: ravenseat cloud starts Claude Code sessions only
- *   structuredOutput  false: the report is the final message as text, with a RESULT line
+ *   structuredOutput  false: a builder's report is the final message as text, with a RESULT line (a reviewer's answer has a
+ *                     schema, see helper)
  */
 const capabilities = Object.freeze({
   sandbox: false,
@@ -212,10 +213,56 @@ function roleText(role, { root = '', bare = false } = {}) {
   throw new Error(`no instructions for the helper ${role} (${require('../../queueHelpers.js').agentFile(role)})`);
 }
 
+/** CDX-REVIEW-FORM-1: said last to a reviewer, since its instructions and task ask for lines. The form: ./review.schema.json. */
+const REVIEW_FORM =
+  'The form of your last message: one JSON object that follows the schema of this run, also where the text above asks for lines. ' +
+  'Ravenseat writes the lines from it (FINDINGS, FINDING, the criteria, FIXED, Unverified, Door, Blast radius), so the rules above for what they say still hold.';
+
+/**
+ * A reviewer's JSON answer as the lines the queue reads (lib/findingLine.js contractLines, FIXED in lib/deltaReview.js).
+ * Each value is put on one line, so no text in it can add a line of its own. A value that does not fit is written as it is:
+ * the reader then says what is wrong. An answer that is not such an object is returned unchanged, to be read as text.
+ */
+function reviewText(text) {
+  let a;
+  try {
+    a = JSON.parse(text);
+  } catch {
+    return text; // error-ignored: no JSON although a schema was given, so it is read as text
+  }
+  if (!Array.isArray(a?.findings)) return text;
+  const one = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const list = (v) => (Array.isArray(v) ? v : []).filter((x) => x != null);
+  const counts = { H: 0, M: 0, L: 0 };
+  const findings = list(a.findings).map((f) => {
+    const severity = one(f.severity);
+    counts[severity] = (counts[severity] ?? 0) + 1;
+    const file = one(f.file).replaceAll('|', ' ');
+    const place = file ? `${file}${Number.isInteger(f.line) && f.line > 0 && !/:\d+$/.test(file) ? `:${f.line}` : ''}` : '-';
+    return `FINDING ${severity}${counts[severity]} ${severity} ${one(f.mark)} ${/^[a-z][a-z0-9-]*$/.test(f.class) ? f.class : '-'} @ ${place} | ${one(f.text)}`;
+  });
+  const previous = list(a.previous).map((p) => ({ key: one(p.key), fixed: p.fixed === true, evidence: one(p.evidence) }));
+  // A key that is also said not to be fixed is not named as fixed.
+  const open = new Set(previous.filter((p) => !p.fixed).map((p) => p.key.toLowerCase()));
+  return [
+    `FINDINGS H=${counts.H} M=${counts.M} L=${counts.L}`,
+    ...findings,
+    ...list(a.criteria).map((c) => one(`${c.id} ${c.status} ${c.evidence}`)),
+    // One line per key: a key in a form of its own then spoils no other.
+    ...previous.filter((p) => p.fixed && !open.has(p.key.toLowerCase())).map((p) => `FIXED: ${p.key}`),
+    ...previous.map((p) => `Checked ${p.key} ${p.fixed ? 'fixed' : 'not fixed'}: ${p.evidence}`),
+    ...list(a.unverified).map((u) => `Unverified: ${one(u)}`),
+    ...(a.door ? [`Door: ${one(a.door)}`] : []),
+    ...(a.blast ? [`Blast radius: ${one(a.blast)}`] : []),
+    ...list(a.notes).map((n) => `Note: ${one(n)}`),
+  ].join('\n');
+}
+
 /**
  * SELF-CODEX-1: Codex started as a command, as a reviewer or the triage helper (lib/reviewerStart.js). It only reads: the
  * sandbox stops a write. Codex has no named agents, so the role's agent file goes first on stdin, before the prompt.
- * `note` is what lib/reviewerStart.js tells the helper about its tools.
+ * `note` is what lib/reviewerStart.js tells the helper about its tools. A reviewer (`p.review`) answers in the form of
+ * ./review.schema.json, and readEvent gives its answer as lines; triage answers in text.
  */
 const helper = Object.freeze({
   ...PROGRAM,
@@ -228,9 +275,18 @@ const helper = Object.freeze({
   /** @param {object} p the run file (lib/reviewerStart.js) @returns {{ args: string[], input: string }} */
   command(p) {
     return {
-      args: [FLAGS.exec, FLAGS.json, FLAGS.sandbox, FLAGS.readOnly, ...runArgs({ cwd: p.root, effort: p.effort, model: p.model }), FLAGS.stdin],
-      input: `Your role is ${p.role}. Its instructions come first and your task after them. Where they name the tools Read, Grep, Glob or Bash, use your shell.\n\n${p.instructions}\n\n---\n\n${p.input}`,
+      args: [
+        FLAGS.exec, FLAGS.json, FLAGS.sandbox, FLAGS.readOnly,
+        ...runArgs({ cwd: p.root, effort: p.effort, model: p.model }),
+        ...(p.review ? [FLAGS.outputSchema, require.resolve('./review.schema.json')] : []),
+        FLAGS.stdin,
+      ],
+      input: `Your role is ${p.role}. Its instructions come first and your task after them. Where they name the tools Read, Grep, Glob or Bash, use your shell.\n\n${p.instructions}\n\n---\n\n${p.input}${p.review ? `\n\n${REVIEW_FORM}` : ''}`,
     };
+  },
+  readEvent(raw, p) {
+    const e = PROGRAM.readEvent(raw, p);
+    return p.review && e.finished ? { ...e, text: reviewText(e.text) } : e;
   },
 });
 

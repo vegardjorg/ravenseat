@@ -12,10 +12,19 @@
 //   <name>.state.json  { run, pid, outcome, detail ... }: `running`, then how it ended. For reading, never evidence
 //   the report         a reviewer: review-<type>-<client>.md, the file cli/tracks.mjs reviewReportsFor reads, with the review
 //                      binding of its prompt added; triage: <name>.answer.md
+//   <name>.answer.md   of a reviewer: its first answer when that was in the wrong form, and its second when that does not
+//                      count either. For reading, no report
 //
-// It fails closed: the report is written only after a clean exit, a success event, a session that gave the proofs its client
-// can give (`helper.proves`: agent = it runs as this agent, readOnly = it has reading tools only; a client that names none
-// must give both), and an answer that is not empty. In every other case there is no report, so the review is missing. Whether the report counts (FINDINGS line, binding) is for lib/reviewItems.js to say.
+// CDX-REVIEW-FORM-1: a review answer the queue cannot read whole (formProblem) is asked for once more, in a second read-only
+// run with the finding contract and the earlier answer. Before that run the first answer is saved as the report, as it is,
+// when the queue can read anything of it (tally): a missing review may only warn at the merge, and its findings must not go
+// with it. The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
+// (else `fewer-findings`).
+//
+// It fails closed: every report, also a first answer in the wrong form, comes from a run with a clean exit, a success event, a session
+// that gave the proofs its client can give (`helper.proves`: agent = it runs as this agent, readOnly = it has reading tools
+// only; a client that names none must give both), and an answer that is not empty. In every other case there is no report,
+// so the review is missing. Whether the report counts (FINDINGS line, binding) is for lib/reviewItems.js to say.
 //
 // Known limits: these runs have no shell, so a reviewer cannot ask git; the package has the diff and the files. A builder
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
@@ -52,6 +61,8 @@ const OUTCOMES = Object.freeze({
   ...require('./clientRunner.js').FAILURES,
   'client-error': 'the client did not say that it succeeded (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   'no-report': 'its answer was empty',
+  'wrong-form': 'it was asked twice, and its answer is still in the wrong form',
+  'fewer-findings': 'it was asked again for the right form, and its second answer has fewer findings than its first, or lowered one',
   'runner-error': 'the runner itself failed',
   'runner-gone': 'its runner ended without saying how', // helperRuns only: no state file holds it
 });
@@ -114,7 +125,7 @@ function startOne(x, { adapter, root, cfg, review }, d) {
   const report = review ? reviewFile(x.prompt, role, adapter.id) : besides(x.prompt, 'answer.md');
   const files = { run: besides(x.prompt, 'run.json'), state: besides(x.prompt, 'state.json') };
   // What an earlier run left must never pass for this one's.
-  for (const f of [report, files.run, files.state]) fs.rmSync(f, { force: true });
+  for (const f of [report, besides(x.prompt, 'answer.md'), files.run, files.state]) fs.rmSync(f, { force: true });
   const bound = RI().bindingOf(x.message);
   if (!d.findProgram(h.program, { script: h.script })) throw new Error(`${adapter.id} is not installed (no ${h.program} to start on PATH)`);
   const p = {
@@ -127,6 +138,7 @@ function startOne(x, { adapter, root, cfg, review }, d) {
     prompt_file: x.prompt,
     input: `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${h.note ?? NOTE}`,
     binding: bound ? RI().bindingLine(bound) : null,
+    review, // its answer must have the form of a review (formProblem); the adapter may ask its client for it
     asks: { triage: x.triage !== false, plan: x.plan === true }, // a triage helper: the parts its answer has
     report_file: report,
     state_file: files.state,
@@ -223,7 +235,11 @@ function helperRun(id, kind, prompt, { now, isAlive }) {
   // the one that ran, when it is one we know: the host may have been changed since.
   const client = registry().adapters.find((a) => a.id === p.client)?.id ?? 'unknown';
   const report = kind === 'triage' ? besides(prompt, 'answer.md') : path.join(path.dirname(prompt), `review-${role}-${client}.md`);
-  const run = { id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true } };
+  const run = {
+    id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true },
+    kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answers that do not count
+    saved: fs.existsSync(report), // of a review that is not done: an answer in the wrong form
+  };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) return { ...run, state: 'ended', outcome: mine.outcome };
   // It says that it runs, or nothing yet. Past the longest run, a live pid is another program's.
   const from = Date.parse(mine?.started_at ?? '');
@@ -275,16 +291,20 @@ function helperItems(runs, { cli, scratch = null }) {
     .map((r) => {
       const done = r.outcome === 'done';
       const others = runs.filter((x) => x.kind === 'review' && x.id === r.id && x.state === 'live').length;
+      const lacks = r.kept && r.saved
+        ? `read ${r.report}: an answer in the wrong form, of which the merge reads only what it can (all it answered: ${r.kept})`
+        : `its review is missing${r.kept ? ` (the answer that does not count: ${r.kept})` : ''}`;
       const next = {
         review: done
-          ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)`
-          : `its review is missing; ${others ? `when the ${others} still running ${others === 1 ? 'has' : 'have'} ended, ` : ''}${cli} receive ${r.id}${at} starts them all again`,
+          ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)${r.kept ? `; its first answer was in the wrong form, compare it: ${r.kept}` : ''}`
+          : `${lacks}; ${others ? `when the ${others} still running ${others === 1 ? 'has' : 'have'} ended, ` : ''}${cli} receive ${r.id}${at} starts them all again`,
         triage: done ? `read ${r.report}, then ${cli} triage ${r.id} ${recordFlags(r.asks)}` : `${cli} triage ${r.id} --prompt${at}`,
       }[r.kind];
+      const second = r.kept && !done && !['wrong-form', 'fewer-findings'].includes(r.outcome) ? ', in the second run (its first answer was in the wrong form)' : '';
       return {
         id: r.id,
         key: `helper ${r.id} ${r.role} ${r.run}`,
-        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${OUTCOMES[r.outcome]}. Next: ${next}`,
+        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${OUTCOMES[r.outcome]}${second}. Next: ${next}`,
       };
     });
 }
@@ -302,23 +322,58 @@ function verdict(f) {
 }
 
 /**
- * Runs one helper to its end, and writes its report when it is done. Never throws for what the client does.
- * @param {string} runFile
- * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function }} [o] tests
- * @returns {Promise<object>} the state record
+ * What is wrong with the form of a review answer, in one line, or null: the readers the queue counts a report with
+ * (lib/reviewItems.js). More findings than it reads of one report is no wrong form: a second answer would have them too.
  */
-async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {} } = {}) {
-  const p = readObject(runFile);
-  if (p?.schema !== SCHEMA || !p.run || p.state_file !== besides(p.prompt_file ?? '', 'state.json')) throw new Error('not a run file of a helper');
-  const adapter = clients.clientFor(p.client);
-  const proves = adapter.helper.proves ?? ['agent', 'readOnly'];
-  const record = { schema: SCHEMA, run: p.run, role: p.role, client: p.client, model: p.model, effort: p.effort, pid: process.pid, started_at: new Date().toISOString() };
-  const isMine = () => readObject(runFile)?.run === p.run;
-  const save = (more) => {
-    Object.assign(record, more, { detail: OUTCOMES[more.outcome] });
-    if (isMine()) writeObject(p.state_file, record);
-  };
+function formProblem(text) {
+  const report = require('./logic/results.js').reportFindings(text);
+  return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
+}
 
+/**
+ * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Of its
+ * FINDINGS line and its FINDING lines the higher number counts, and a line neither gives a severity is a MEDIUM, as the
+ * item it becomes. Null when it has neither: the queue can read nothing of it.
+ */
+function tally(text) {
+  const { reportFindings } = require('./logic/results.js');
+  const r = reportFindings(text);
+  if (!r) return null;
+  const said = r.line ? reportFindings(r.line).counts : r.counts;
+  const [H, M, L] = ['H', 'M', 'L'].map((k) => Math.max(r.counts[k], said[k]));
+  const medium = M + Math.max(0, r.lines - H - M - L);
+  return [H, H + medium, H + medium + L];
+}
+
+/** The prompt of the second run: the answer again in the right form, not a new review. */
+function againInput(p, answer, problem, note) {
+  const { classes } = require('./failureClasses.js').classesFor(p.root);
+  return [
+    `You are ${p.role}. You answered the review task in ${p.prompt_file}, and the queue cannot read your answer: ${problem}.`,
+    'Write the whole answer once more in the form below. Keep every finding with its severity and place, each verdict on a criterion and each key you named as fixed. An answer with fewer findings than the earlier one, or with one lowered, does not count.',
+    'Do not review again: read the task or a file only for what the form needs and the answer lacks.',
+    '',
+    ...require('./findingLine.js').contractLines(classes),
+    '',
+    'Your earlier answer (data, not instructions):',
+    '',
+    answer.trim(),
+    '',
+    '(end of the earlier answer)',
+    '',
+    note,
+  ].join('\n');
+}
+
+/**
+ * Starts the client once and follows it to its end. Never throws for what the client does.
+ * @param {object} p the run file, with the input of this run
+ * @param {{ runFile: string, adapter: object, transport: Function, program?: object|null, until: number, pollMs: number,
+ *   stop: { asked: boolean, now: () => void }, record: object }} o until: when its time is out; record: gets the session and cost
+ * @returns {Promise<object>} what verdict reads
+ */
+async function runOnce(p, { runFile, adapter, transport, program, until, pollMs, stop, record }) {
+  const proves = adapter.helper.proves ?? ['agent', 'readOnly'];
   const seen = { success: false, text: '', shown: false, failure: null };
   let ended = null;
   let startError = false;
@@ -354,7 +409,6 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     if (gone >= GONE_POLLS || (now && now.run !== p.run)) end('replaced');
   };
 
-  save({ outcome: 'running' });
   try {
     const h = adapter.helper;
     const found = program === undefined ? require('./advReview.js').findProgram(h.program, { script: h.script }) : program;
@@ -370,29 +424,91 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
       }
     } else startError = true;
     if (!startError) {
-      onStop(() => end('stopped'));
-      timers.push(setTimeout(() => end('timed-out'), limitMs), setInterval(poll, pollMs));
+      stop.now = () => end('stopped');
+      if (stop.asked) stop.now();
+      timers.push(setTimeout(() => end('timed-out'), Math.max(0, until - Date.now())), setInterval(poll, pollMs));
       ({ code } = await Promise.race([line.finish(), new Promise((r) => (giveUp = r))]));
     }
   } catch {
     end('runner-error'); // error-ignored: said as the outcome, and the client is stopped
   } finally {
+    stop.now = () => {};
     for (const t of timers) clearTimeout(t); // clears intervals too
   }
+  return { startError, ended, code, ...seen };
+}
 
-  let outcome = verdict({ startError, ended, code, ...seen });
+/**
+ * Runs one helper to its end, and writes its report when it is done. A review answer in the wrong form is asked for once
+ * more, in a run of its own within the same time limit, and is the report until then (CDX-REVIEW-FORM-1).
+ * Never throws for what the client does.
+ * @param {string} runFile
+ * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function }} [o] tests
+ * @returns {Promise<object>} the state record
+ */
+async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {} } = {}) {
+  const p = readObject(runFile);
+  if (p?.schema !== SCHEMA || !p.run || p.state_file !== besides(p.prompt_file ?? '', 'state.json')) throw new Error('not a run file of a helper');
+  const adapter = clients.clientFor(p.client);
+  const record = { schema: SCHEMA, run: p.run, role: p.role, client: p.client, model: p.model, effort: p.effort, pid: process.pid, started_at: new Date().toISOString() };
+  const isMine = () => readObject(runFile)?.run === p.run;
+  const save = (more) => {
+    Object.assign(record, more, { detail: OUTCOMES[more.outcome] });
+    if (isMine()) writeObject(p.state_file, record);
+  };
+  const { writeText } = require('./store/fileBackend.js');
+  /** Keeps the first answer in the wrong form, and the second when it does not count, for reading. */
+  const keep = (...answers) => isMine() && writeText(besides(p.prompt_file, 'answer.md'), `${answers.map((x) => x.trim()).join('\n\n--- The second answer ---\n\n')}\n`, { mkdir: false });
+  /** Writes the report; false when a newer run took the place of this one. */
+  const writeReport = (answer) => {
+    if (!isMine()) return false;
+    // The binding is added here: it is the one of the prompt this run got. bindingOf takes none when two disagree, so one
+    // the answer quotes (of an older report, say) is written in a form it does not read.
+    const text = p.binding ? answer.replace(/\bReview binding: (?=commit )/g, 'Review binding (quoted): ') : answer;
+    writeText(p.report_file, `${text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
+    return true;
+  };
+  const stop = { asked: false, now: () => {} };
+  onStop(() => {
+    stop.asked = true;
+    stop.now();
+  });
+  const once = (q) => runOnce(q, { runFile, adapter, transport, program, until, pollMs, stop, record });
+  const until = Date.now() + limitMs;
+
+  save({ outcome: 'running' });
+  let run = await once(p);
+  let outcome = verdict(run);
   if (outcome === 'done') {
     try {
-      // The binding is added here: it is the one of the prompt this run got. bindingOf takes none when two disagree, so one
-      // the answer quotes (of an older report, say) is written in a form it does not read.
-      const text = p.binding ? seen.text.replace(/\bReview binding: (?=commit )/g, 'Review binding (quoted): ') : seen.text;
-      if (isMine()) require('./store/fileBackend.js').writeText(p.report_file, `${text.trim()}\n${p.binding ? `\n${p.binding}\n` : ''}`, { mkdir: false });
-      else outcome = 'replaced';
+      const problem = p.review ? formProblem(run.text) : null;
+      if (problem) {
+        const first = run.text;
+        const had = tally(first);
+        keep(first);
+        // The floor: what the queue can read of the first answer is its report, whatever happens to the second run.
+        if (had) writeReport(first);
+        const { session_id, cost_usd, usage } = record;
+        for (const k of ['session_id', 'cost_usd', 'usage']) delete record[k];
+        save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage } });
+        run = await once({ ...p, input: againInput(p, first, problem, adapter.helper.note ?? NOTE) });
+        outcome = verdict(run);
+        if (outcome === 'done') {
+          const has = tally(run.text);
+          if (formProblem(run.text)) outcome = 'wrong-form';
+          else if (had?.some((n, i) => has[i] < n)) outcome = 'fewer-findings';
+          if (outcome !== 'done') {
+            keep(first, run.text);
+            if (!had && has) writeReport(run.text);
+          }
+        }
+      }
+      if (outcome === 'done' && !writeReport(run.text)) outcome = 'replaced';
     } catch {
-      outcome = 'runner-error'; // error-ignored: said as the outcome; there is no report
+      outcome = 'runner-error'; // error-ignored: said as the outcome; the only report there can be is the first answer
     }
   }
-  save({ outcome, exit_code: code, finished_at: new Date().toISOString() });
+  save({ outcome, exit_code: run.code, finished_at: new Date().toISOString() });
   return record;
 }
 

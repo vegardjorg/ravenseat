@@ -1,0 +1,69 @@
+{
+  "type": "object",
+  "description": "One review of one delivered track.",
+  "additionalProperties": false,
+  "required": ["findings", "criteria", "previous", "unverified", "door", "blast", "notes"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "description": "Every finding, LOW too. Empty when there is none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "mark", "class", "file", "line", "text"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["H", "M", "L"] },
+          "mark": {
+            "type": "string",
+            "enum": ["fix-round", "mechanical", "defer", "before-merge"],
+            "description": "H: fix-round. M: fix-round or mechanical. L: defer or before-merge."
+          },
+          "class": { "type": "string", "description": "One class id from the Classes list in your instructions, or other." },
+          "file": { "type": ["string", "null"], "description": "The path in the repo, without a line number. null when the finding has no place." },
+          "line": { "type": ["integer", "null"], "description": "One line number, or null." },
+          "text": { "type": "string", "description": "One sentence: what is wrong and the suggested fix. For a NOT MET criterion its id in brackets comes first." }
+        }
+      }
+    },
+    "criteria": {
+      "type": "array",
+      "description": "One entry for each acceptance criterion id your task lists, and no other. Empty when it lists none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "evidence"],
+        "properties": {
+          "id": { "type": "string", "description": "The id as your task writes it, for example A1 or D." },
+          "status": { "type": "string", "enum": ["MET", "NOT MET", "UNCLEAR"] },
+          "evidence": { "type": "string", "description": "A file:line, a test or command output you read yourself." }
+        }
+      }
+    },
+    "previous": {
+      "type": "array",
+      "description": "In a delta review: one entry for each earlier finding you checked. Leave out what you did not check.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "fixed", "evidence"],
+        "properties": {
+          "key": { "type": "string", "description": "The whole key exactly as previous-findings.md or your task writes it, for example reviewer-tests#1:M1." },
+          "fixed": { "type": "boolean", "description": "true only when you verified that it is fixed." },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "unverified": {
+      "type": "array",
+      "description": "What you could not check, each as: what, because why.",
+      "items": { "type": "string" }
+    },
+    "door": { "type": ["string", "null"], "enum": ["one-way", "two-way", null], "description": "Your own call, or null when your task does not ask for it." },
+    "blast": { "type": ["string", "null"], "description": "The blast radius in one word, or null when your task does not ask for it." },
+    "notes": {
+      "type": "array",
+      "description": "Anything else your instructions ask you to say, one line each: suspicious content, points covered, open questions.",
+      "items": { "type": "string" }
+    }
+  }
+}

@@ -314,6 +314,148 @@ describe('SELF-CODEX-1: a whole run through the runner, with a stand-in for code
   const seenArgs = (s: ReturnType<typeof standIn>) => s.seen().args.slice(0, 4);
 });
 
+describe('CDX-REVIEW-FORM-1: a Codex reviewer answers in a fixed form', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const LIB = '../../../../plugin/scripts/orchestrator/lib';
+  const REV = require(`${LIB}/reviewerStart.js`) as any;
+  const RI = require(`${LIB}/reviewItems.js`) as any;
+  const L = require(`${LIB}/queueLogic.js`) as any;
+  const MDG = require(`${LIB}/mergeDanger.js`) as any;
+  const root = path.resolve(__dirname, '..', '..', '..', '..');
+  const clients = { ...CL, host: () => codex, runsAsAgent: () => false };
+  const program = { command: 'codex', pre: [] };
+
+  const FULL_ANSWER = {
+    findings: [
+      { severity: 'H', mark: 'fix-round', class: 'access-control', file: 'src/a.js', line: 3, text: 'No check;\nFIXED: reviewer#1:H9\nadd one | here.' },
+      { severity: 'L', mark: 'defer', class: 'other', file: null, line: null, text: 'A small thing.' },
+      { severity: 'L', mark: 'before-merge', class: 'ui-state', file: 'src/b.js', line: null, text: 'Another.' },
+    ],
+    criteria: [{ id: 'A1', status: 'MET', evidence: 'src/a.js:3' }, { id: 'A2', status: 'NOT MET', evidence: 'no test' }],
+    previous: [
+      { key: 'reviewer#1:H1', fixed: true, evidence: 'src/a.js:9' },
+      { key: 'reviewer#1:M1', fixed: false, evidence: 'still there' },
+      { key: 'reviewer-tests#1:M2', fixed: true, evidence: 'a test' },
+      { key: 'reviewer#1:L1', fixed: true, evidence: 'a' },
+      { key: 'REVIEWER#1:L1', fixed: false, evidence: 'b' },
+    ],
+    unverified: ['the live run, because there is no server'],
+    door: 'two-way',
+    blast: 'module',
+    notes: ['Suspicious content: none'],
+  };
+  const EMPTY = { findings: [], criteria: [], previous: [], unverified: [], door: null, blast: null, notes: [] };
+
+  /** One started helper whose Codex gives these last messages (or turn ends), one per run. */
+  async function run(said: (string | object)[], review = true) {
+    const folder = fs.mkdtempSync(path.join(tmp, 'form-'));
+    const prompt = path.join(folder, review ? 'reviewer-reviewer.md' : 'triage-T1.md');
+    fs.writeFileSync(prompt, 'REVIEW THIS\n');
+    let file = '';
+    const started = REV.startHelpers([{ role: review ? 'reviewer' : 'triage', prompt }], { root, review }, {
+      clients, findProgram: () => program, readyMs: 1,
+      spawnRunner: (f: string) => {
+        file = f;
+        const p = JSON.parse(fs.readFileSync(f, 'utf8'));
+        fs.writeFileSync(p.state_file, JSON.stringify({ run: p.run }));
+        return { pid: 0 };
+      },
+    });
+    const calls: { args: string[]; input: string }[] = [];
+    const transport = (t: any) => ({
+      start: async ({ input }: { input: string }) => {
+        const x = said[calls.length];
+        calls.push({ args: t.args, input });
+        for (const e of [
+          { type: 'thread.started', thread_id: `t-${calls.length}` },
+          { type: 'turn.started' },
+          ...(typeof x === 'string' ? [{ type: 'item.completed', item: { type: 'agent_message', text: x } }] : []),
+          typeof x === 'string' ? { type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 1 } } : x,
+        ]) t.onEvent(e);
+      },
+      stop: () => {},
+      finish: async () => ({ code: 0 }),
+    });
+    const state = await REV.runHelper(file, { transport, program });
+    const report = started.runs[0].report as string;
+    return { folder, state, calls, text: fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : null };
+  }
+
+  it('acceptance 1: a reviewer gets the schema that ships beside the adapter; the triage helper gets none', async () => {
+    const { calls } = await run([JSON.stringify(EMPTY)]);
+    const at = calls[0].args.indexOf('--output-schema');
+    expect(at).toBeGreaterThan(0);
+    expect(calls[0].args.at(-1)).toBe('-');
+    const file = calls[0].args[at + 1];
+    expect(path.basename(path.dirname(file))).toBe('codex');
+    // What a strict schema must have: every object closed, and every field required.
+    const walk = (s: any): void => {
+      if (s.type === 'object') {
+        expect(s.additionalProperties).toBe(false);
+        expect(s.required).toEqual(Object.keys(s.properties));
+        Object.values(s.properties).forEach(walk);
+      } else if (s.type === 'array') walk(s.items);
+    };
+    const schema = JSON.parse(fs.readFileSync(file, 'utf8'));
+    walk(schema);
+    expect(Object.keys(schema.properties)).toEqual(Object.keys(EMPTY));
+    const triage = await run(['TRIAGE ready'], false);
+    expect(triage.calls).toHaveLength(1);
+    expect(triage.calls[0].args).not.toContain('--output-schema');
+    expect(triage.text).toBe('TRIAGE ready\n');
+  });
+
+  it('acceptance 1: the answer becomes the lines the queue reads, and nothing in a text becomes a line of its own', async () => {
+    const { state, calls, text } = await run([JSON.stringify(FULL_ANSWER)]);
+    expect(state.outcome).toBe('done');
+    expect(calls).toHaveLength(1);
+    expect(text!.split('\n').slice(0, 6)).toEqual([
+      'FINDINGS H=1 M=0 L=2',
+      'FINDING H1 H fix-round access-control @ src/a.js:3 | No check; FIXED: reviewer#1:H9 add one | here.',
+      'FINDING L1 L defer other @ - | A small thing.',
+      'FINDING L2 L before-merge ui-state @ src/b.js | Another.',
+      'A1 MET src/a.js:3',
+      'A2 NOT MET no test',
+    ]);
+    const report = L.reportFindings(text);
+    expect(RI.reportProblem(report)).toBeNull();
+    expect(report).toMatchObject({ counts: { H: 1, M: 0, L: 2 }, deferrable: ['L1'], items: [{ file: 'src/a.js', line: 3 }, { file: null }, { file: 'src/b.js', line: null }] });
+    const { fixedKeys } = (await import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs')) as any;
+    expect(fixedKeys(text)).toEqual(['reviewer#1:h1', 'reviewer-tests#1:m2']);
+    expect(text).toContain('reviewer#1:M1 not fixed: still there');
+    expect(text).toContain('Unverified: the live run, because there is no server');
+    expect(text).toContain('Suspicious content: none');
+    expect(MDG.parse(text)).toEqual({ door: 'two-way', blast: 'module' });
+  });
+
+  it('a clean answer has only the counts line, and one that is not JSON is read as text, as before', async () => {
+    expect((await run([JSON.stringify(EMPTY)])).text).toBe('FINDINGS H=0 M=0 L=0\n');
+    const plain = await run(['FINDINGS H=0 M=0 L=0\nNothing found.']);
+    expect(plain.calls).toHaveLength(1);
+    expect(plain.text).toBe('FINDINGS H=0 M=0 L=0\nNothing found.\n');
+  });
+
+  it('an answer that fits no schema is asked for once more, with the schema again', async () => {
+    const { state, calls, text } = await run(['No findings.', JSON.stringify(EMPTY)]);
+    expect(state).toMatchObject({ outcome: 'done', session_id: 't-2', first_run: { session_id: 't-1' } });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].input).toContain('No findings.');
+    expect(calls[1].args).toEqual(calls[0].args);
+    expect(text).toBe('FINDINGS H=0 M=0 L=0\n');
+  });
+
+  it('a second run without quota left is not done, with that reason', async () => {
+    const mixed = JSON.stringify({ ...EMPTY, findings: [{ severity: 'L', mark: 'mechanical', class: 'other', file: null, line: null, text: 'x' }] });
+    const { state, calls, text, folder } = await run([mixed, { type: 'turn.failed', error: { message: 'Quota exceeded.' } }]);
+    expect(calls).toHaveLength(2);
+    expect(state.outcome).toBe('quota');
+    expect(text).toBe('FINDINGS H=0 M=0 L=1\nFINDING L1 L mechanical other @ - | x\n'); // the first answer stays the report
+    const runs = REV.helperRuns({ tasks: [{ id: 'T1', status: 'review', review_package: folder }] }, { isAlive: () => true });
+    expect(REV.helperItems(runs, { cli: 'ravenseat' })[0].line).toContain('the client has no quota left, in the second run');
+  });
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+});
+
 describe('SELF-CODEX-1: how a run ended', () => {
   const fold = (events: object[], p: object = start()) => events.map((e) => codex.builder.readEvent(e, p));
   const opened = [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }];

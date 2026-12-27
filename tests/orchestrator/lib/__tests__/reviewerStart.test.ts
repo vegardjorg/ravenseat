@@ -77,14 +77,17 @@ const init = (agent: string, extra: object = {}) => ({ type: 'system', subtype: 
 const OK = { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.5, result: 'FINDINGS H=0 M=0 L=0' };
 type Script = { events: object[]; code?: number | null; error?: boolean; hang?: boolean; during?: () => void };
 
-/** Plays one run of the detached half with a fake client. */
-async function play(started: any, s: Script, limitMs = 60_000) {
-  const seen = { stops: 0, args: [] as string[], input: '', cwd: '', env: {} as Record<string, string> };
+/** Plays the detached half with a fake client. A list has one script per run of the client, and the last one repeats. */
+async function play(started: any, scripts: Script | Script[], limitMs = 60_000, o: object = {}) {
+  const seen = { stops: 0, args: [] as string[], input: '', inputs: [] as string[], cwd: '', env: {} as Record<string, string> };
+  const left = [scripts].flat();
   let end: (r: object) => void = () => {};
   const transport = (t: any) => {
+    const s = left.length > 1 ? left.shift()! : left[0];
     Object.assign(seen, { args: t.args, cwd: t.cwd, env: t.env });
     return {
       async start({ input }: { input: string }) {
+        seen.inputs.push(input);
         if (s.error) throw new Error('ENOENT');
         seen.input = input;
         for (const e of s.events) t.onEvent(e);
@@ -97,7 +100,7 @@ async function play(started: any, s: Script, limitMs = 60_000) {
       finish: () => (s.hang && !seen.stops ?new Promise((r) => (end = r)) : Promise.resolve({ code: s.code === undefined ? 0 : s.code })),
     };
   };
-  const state = await RS.runHelper(started.file, { transport, program: PROGRAM, limitMs, pollMs: 5 });
+  const state = await RS.runHelper(started.file, { transport, program: PROGRAM, limitMs, pollMs: 5, ...o });
   return { state, ...seen };
 }
 
@@ -247,7 +250,178 @@ describe('a run that fails leaves the review missing and stops the merge', () =>
   it('an answer without a FINDINGS line is missing too', async () => {
     const { folder, started } = await start(['reviewer']);
     await play(started[0], { events: [init(started[0].run.agent), { ...OK, result: 'Looks fine to me.' }] });
-    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: ['reviewer'], unread: [{ type: 'reviewer' }] });
+    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: ['reviewer'] });
+  });
+});
+
+describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once more', () => {
+  const agent = agentRef('reviewer');
+  const says = (result: string): Script => ({ events: [init(agent), { ...OK, result }] });
+  const FIXED_FORM = 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round contract-drift @ src/a.js:3 | It drops the error; return it.';
+  const wait = (folder: string) =>
+    RS.helperItems(RS.helperRuns({ tasks: [{ id: 'T1', status: 'review', review_package: folder }] }, { isAlive: () => true }), { cli: 'ravenseat' })[0].line as string;
+  const names = (folder: string) => fs.readdirSync(folder).filter((n) => /answer|^review-/.test(n));
+
+  it.each([
+    ['no FINDINGS line', 'No findings.'],
+    ['a FINDING line in a form of its own', 'FINDINGS H=0 M=0 L=1\nFINDING low src/a.js'],
+    ['counts without a FINDING line', 'FINDINGS H=0 M=1 L=0\nThe check is missing.'],
+    ['a missing count', 'FINDINGS H=0 M=0'],
+  ])('acceptance 2: %s: the second run gets the contract and the earlier answer, and its answer is the one saved', async (_name, wrong) => {
+    const { folder, started } = await start(['reviewer']);
+    const { state, inputs, args } = await play(started[0], [says(wrong), says(FIXED_FORM)]);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).toContain(wrong);
+    for (const line of require(`${LIB}/findingLine.js`).contractLines()) expect(inputs[1]).toContain(line); // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(inputs[1]).toContain(started[0].run.prompt_file);
+    expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
+    expect(state).toMatchObject({ outcome: 'done', asked_again: expect.any(String), first_run: { cost_usd: 0.5, session_id: 's-1' } });
+    expect(fs.readFileSync(path.join(folder, 'review-reviewer-claude.md'), 'utf8')).toBe(`${FIXED_FORM}\n\n${BINDING}\n`);
+    // The first answer stays to compare with, and the wait line names it.
+    const kept = path.join(folder, 'reviewer-reviewer.answer.md');
+    expect(names(folder)).toEqual(['review-reviewer-claude.md', 'reviewer-reviewer.answer.md']);
+    expect(fs.readFileSync(kept, 'utf8')).toBe(`${wrong}\n`);
+    expect(wait(folder)).toBe(
+      `REVIEWER DONE T1 reviewer: it answered. Next: read ${path.join(folder, 'review-reviewer-claude.md')} (no other reviewers of T1 still running); its first answer was in the wrong form, compare it: ${kept}`,
+    );
+    expect((await gate(folder, ['reviewer'])).result.missing).toEqual([]);
+  });
+
+  const H_LINE = 'FINDING H1 H fix-round access-control @ src/a.js:3 | No check; add one.';
+  const M_LINE = 'FINDING M1 M fix-round contract-drift @ src/a.js:3 | It drops the error; return it.';
+  const report = (folder: string) => path.join(folder, 'review-reviewer-claude.md');
+  const L_LINE = 'FINDING L1 L defer other @ - | A small thing.';
+  const high = [{ type: 'reviewer', H: 1 }];
+  /** First answers in the wrong form that hold something the gate reads, and what it says of each: the same as for a single run. */
+  const FIRSTS: [string, string, object][] = [
+    ['a HIGH in the counts and no line', 'FINDINGS H=1 M=0 L=0\nThe check is missing.', { missing: [], high }],
+    ['a HIGH line and a wrong L count', `FINDINGS H=1 M=0 L=2\n${H_LINE}`, { missing: [], high }],
+    ['a HIGH line and no FINDINGS line', H_LINE, { missing: ['reviewer'], high }],
+    ['a HIGH in the counts that no line has', `FINDINGS H=1 M=1 L=0\n${M_LINE}`, { missing: [], high: [] }],
+    ['a MEDIUM line and a wrong L count', `FINDINGS H=0 M=1 L=2\n${M_LINE}\n${L_LINE}`, { missing: [], high: [] }],
+    ['a line whose severity is a word', 'FINDING high src/a.js | No check.', { missing: ['reviewer'], high: [] }],
+  ];
+  const SECONDS: [string, Script, string][] = [
+    ['is still wrong', says('No findings.'), 'wrong-form'],
+    ['does not start', { events: [], error: true }, 'failed-start'],
+    ['crashes', { ...says(FIXED_FORM), code: 3 }, 'crashed'],
+    ['has no findings', says('FINDINGS H=0 M=0 L=0'), 'fewer-findings'],
+  ];
+  it.each(FIRSTS.flatMap(([a, first, result]) => SECONDS.map(([b, second, outcome]) => [a, b, first, second, outcome, result] as const)))(
+    'a first answer with %s stays the report when the second run %s',
+    async (_a, _b, first, second, outcome, result) => {
+      const { folder, started } = await start(['reviewer']);
+      const { state } = await play(started[0], [says(first), second]);
+      expect(state.outcome).toBe(outcome);
+      expect(fs.readFileSync(report(folder), 'utf8')).toBe(`${first}\n\n${BINDING}\n`);
+      const g = await gate(folder, ['reviewer']);
+      expect(g.result).toMatchObject(result);
+      expect(g.reports[0].report.items.length).toBeGreaterThan(0); // they become review items
+      if (g.result.high.length) expect(await g.stop({})).toMatch(/^the review gate is not met/);
+      const kept = path.join(folder, 'reviewer-reviewer.answer.md');
+      expect(fs.readFileSync(kept, 'utf8')).toContain(first);
+      expect(wait(folder)).toMatch(/^REVIEWER NOT DONE T1 reviewer: /);
+      expect(wait(folder)).toContain(`Next: read ${report(folder)}: an answer in the wrong form, of which the merge reads only what it can (all it answered: ${kept}); ravenseat receive T1 starts them all again`);
+    },
+  );
+
+  it.each([
+    ['a HIGH lowered to a MEDIUM', FIRSTS[0][1], FIXED_FORM],
+    ['a MEDIUM less', 'FINDINGS H=0 M=2 L=0', FIXED_FORM],
+    ['a MEDIUM lowered to a LOW', 'FINDINGS H=0 M=1 L=0', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['a LOW less', 'FINDINGS H=0 M=0 L=2', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['a severity that could not be read, now LOW', FIRSTS[5][1], `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
+    ['a finding only the counts have', FIRSTS[3][1], FIXED_FORM],
+  ])('a second answer with %s is not done: the first stays the report, and both are kept', async (_name, first, second) => {
+    const { folder, started } = await start(['reviewer']);
+    expect((await play(started[0], [says(first), says(second)])).state.outcome).toBe('fewer-findings');
+    expect(fs.readFileSync(report(folder), 'utf8')).toBe(`${first}\n\n${BINDING}\n`);
+    expect(fs.readFileSync(path.join(folder, 'reviewer-reviewer.answer.md'), 'utf8')).toBe(`${first}\n\n--- The second answer ---\n\n${second}\n`);
+  });
+
+  it.each([
+    ['the same HIGH', FIRSTS[2][1], `FINDINGS H=1 M=0 L=0\n${H_LINE}`],
+    ['the HIGH only the counts had', FIRSTS[3][1], `FINDINGS H=1 M=1 L=0\n${H_LINE}\n${M_LINE}`],
+    ['the severity that could not be read', FIRSTS[5][1], `FINDINGS H=1 M=0 L=0\n${H_LINE}`],
+    ['a MEDIUM raised to a HIGH', 'FINDINGS H=0 M=1 L=0', `FINDINGS H=1 M=0 L=0\n${H_LINE}`],
+  ])('a second answer in the right form with %s takes the place of the first, which was the report until then', async (_name, first, second) => {
+    const { folder, started } = await start(['reviewer']);
+    let during = '';
+    const { state } = await play(started[0], [says(first), { ...says(second), during: () => (during = fs.readFileSync(report(folder), 'utf8')) }]);
+    expect(during).toBe(`${first}\n\n${BINDING}\n`);
+    expect(state.outcome).toBe('done');
+    expect(fs.readFileSync(report(folder), 'utf8')).toBe(`${second}\n\n${BINDING}\n`);
+    expect(wait(folder)).toMatch(/^REVIEWER DONE T1 reviewer: /);
+    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: [], high });
+  });
+
+  it('a second answer in the wrong form is the report when the first had nothing to read', async () => {
+    const { folder, started } = await start(['reviewer']);
+    expect((await play(started[0], [says('No findings.'), says(FIRSTS[1][1])])).state.outcome).toBe('wrong-form');
+    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ high });
+  });
+
+  it('acceptance 3: a second answer that is still wrong is not done, wait says so, and the answer is kept to read', async () => {
+    const { folder, started } = await start(['reviewer']);
+    const { state, inputs } = await play(started[0], [says('No findings.'), says('Still no findings.')]);
+    expect(inputs).toHaveLength(2);
+    expect(state.outcome).toBe('wrong-form');
+    expect(names(folder)).toEqual(['reviewer-reviewer.answer.md']);
+    const kept = path.join(folder, 'reviewer-reviewer.answer.md');
+    expect(fs.readFileSync(kept, 'utf8')).toBe('No findings.\n\n--- The second answer ---\n\nStill no findings.\n');
+    expect(wait(folder)).toBe(
+      `REVIEWER NOT DONE T1 reviewer: it was asked twice, and its answer is still in the wrong form. Next: its review is missing (the answer that does not count: ${kept}); ravenseat receive T1 starts them all again`,
+    );
+    const g = await gate(folder, ['reviewer']);
+    expect(g.result.missing).toEqual(['reviewer']);
+    expect(await g.stop({ review: { missingStop: true } })).toMatch(/^the review gate is not met/);
+    expect(DR.reviewerOutputFiles(fs.readdirSync(folder))).toEqual([]);
+  });
+
+  it.each([
+    ['a clean review', 'FINDINGS H=0 M=0 L=0\nNothing found.'],
+    ['a finding', FIXED_FORM],
+    ['more findings than are read', `FINDINGS H=0 M=0 L=21\n${Array.from({ length: 21 }, (_, i) => `FINDING L${i + 1} L defer other @ - | Point ${i + 1}.`).join('\n')}`],
+  ])('acceptance 4: %s in the right form never costs a second run', async (_name, answer) => {
+    const { folder, started } = await start(['reviewer']);
+    const { state, inputs } = await play(started[0], says(answer));
+    expect(inputs).toHaveLength(1);
+    expect(state.outcome).toBe('done');
+    expect(state).not.toHaveProperty('asked_again');
+    expect(names(folder)).toEqual(['review-reviewer-claude.md']);
+  });
+
+  it.each<[string, Script, string]>([
+    ['does not start', { events: [], error: true }, 'failed-start'],
+    ['crashes', { ...says(FIXED_FORM), code: 3 }, 'crashed'],
+    ['answers nothing', says(' '), 'no-report'],
+    ['shows a writing tool', { events: [init(agent, { tools: ['Bash'] }), { ...OK, result: FIXED_FORM }], hang: true }, 'not-read-only'],
+    ['takes the rest of the time', { events: [init(agent)], hang: true }, 'timed-out'],
+  ])('a second run that %s is not done, with the reason', async (_name, second, outcome) => {
+    const { folder, started } = await start(['reviewer']);
+    const { state } = await play(started[0], [says('No findings.'), second], outcome === 'timed-out' ? 200 : undefined);
+    expect(state.outcome).toBe(outcome);
+    expect(wait(folder)).toContain(`REVIEWER NOT DONE T1 reviewer: ${RS.OUTCOMES[outcome]}, in the second run (its first answer was in the wrong form). Next: `);
+    expect(names(folder)).toEqual(['reviewer-reviewer.answer.md']);
+  });
+
+  it('a run that is stopped or replaced while it is asked again leaves no report', async () => {
+    for (const outcome of ['stopped', 'replaced']) {
+      const { folder, started } = await start(['reviewer']);
+      let stop = () => {};
+      const during = () => (outcome === 'stopped' ? stop() : fs.writeFileSync(started[0].file, JSON.stringify({ run: 'a newer one' })));
+      const { state } = await play(started[0], [says('No findings.'), { ...says(FIXED_FORM), hang: true, during }], undefined, { onStop: (f: () => void) => (stop = f) });
+      expect(state.outcome).toBe(outcome);
+      expect(fs.existsSync(path.join(folder, 'review-reviewer-claude.md'))).toBe(false);
+    }
+  });
+
+  it('what an earlier run kept is gone when a new one starts', async () => {
+    const { folder, prompts, started } = await start(['reviewer']);
+    await play(started[0], says('No findings.'));
+    expect(names(folder)).toHaveLength(1);
+    (await record()).reviewerBlock('T1', prompts, new Set(), starter().deps);
+    expect(names(folder)).toEqual([]);
   });
 });
 
