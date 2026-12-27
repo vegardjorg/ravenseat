@@ -664,6 +664,11 @@ describe('CDX-WAKE-1: ravenseat open-codex and the wake message, with a fake cod
     expect(r.out).not.toMatch(/TIMEOUT|Wakeup/);
     expect(r.code).toBe(0);
     expect(r.sec).toBeLessThan(40);
+    // Once: the file is still there for the next wait, which looks at once too, and the item is in wait-pulse-seen.json.
+    const again = await p.run(['wait', '--pulse', '--timeout', '0.002', '--scratchpad', scratch], { RAVENSEAT_HOST: 'antigravity' });
+    expect(again.out).toContain('TIMEOUT, nothing changed');
+    expect(again.out).not.toMatch(/RECEIVE A|PULSE ACTION/);
+    expect(again.code).toBe(0);
     expect(p.rows()).toEqual([]);
   }, 90_000);
 });
