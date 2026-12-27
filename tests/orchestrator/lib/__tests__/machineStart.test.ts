@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs start, fill and resume in temporary repos with a small `machines` plugin (what a start on another machine leaves in the queue) */
 // =============================================================
 // machineStart.test.ts: `ravenseat start <id> --machine <name>` (MACH-START-1): one task goes to another machine through the
 // plugin `machines`, and every other start stays as it was.
