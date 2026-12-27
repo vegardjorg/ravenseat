@@ -2,7 +2,7 @@
 // machineHold.test.ts: MACH-MERGE-1, the merge of work built on another machine waits for the owner's own yes
 // (lib/machineHold.js) and every path that merges asks it: the automatic ones (launcherHold, the pulse's withReports, the
 // tick's launchedHeld and taskHolds) and the batch right before it lands (landingStops). Pure: no process.
-// The real entry (receive, merge, merge --batch) is in __tests__/machineMerge.e2e.test.ts.
+// The real entry (receive, merge, merge --batch) is in __tests__/queueAttemptReceive.test.ts.
 // =============================================================
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';

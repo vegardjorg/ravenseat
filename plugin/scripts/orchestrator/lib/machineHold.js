@@ -14,7 +14,7 @@
 //
 // Used by: cli/merge/receive.mjs (openIn), cli/merge/mergeChecks.mjs and cli/merge.mjs (mergeStop: merge, --dry,
 //   --resume and --batch), merge-track.mjs (the merge itself), lib/trackLauncher.js launcherHold (the automatic merges), cli/runOnce.mjs, cli/pulse/act.mjs.
-// Pure. Tested in: lib/__tests__/machineHold.test.ts, __tests__/machineMerge.e2e.test.ts.
+// Pure. Tested in: lib/__tests__/machineHold.test.ts, __tests__/queueAttemptReceive.test.ts.
 // =============================================================
 'use strict';
 
