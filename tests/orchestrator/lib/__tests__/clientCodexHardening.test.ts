@@ -189,8 +189,12 @@ describe('L4: a turn.failed may follow an error', () => {
     expect(() => events.reduce(failed, { type: 'turn.failed' })).toThrow(/terminal/);
     expect(() => events.reduce(failed, { type: 'turn.completed' })).toThrow(/terminal/);
     // CLIENT-EVENTS-RESUME-1: a running turn may complete after an error (a reconnect), once; one that never started may not.
-    const completed = events.reduce(errored, { type: 'turn.completed' });
+    const answered = events.reduce(errored, { type: 'item.completed', item: { type: 'agent_message', text: 'ok' } });
+    const completed = events.reduce(answered, { type: 'turn.completed' });
     expect(events.finish(completed, { exitCode: 0 }).state).toBe('completed');
+    // SELF-CODEX-1: the same end without a final message, or with a non-zero exit, is a failure.
+    expect(events.finish(events.reduce(errored, { type: 'turn.completed' }), { exitCode: 0 })).toMatchObject({ state: 'failed', error: events.NO_MESSAGE });
+    expect(events.finish(completed,{ exitCode: 1 }).state).toBe('failed');
     expect(() => events.reduce(completed, { type: 'turn.failed' })).toThrow(/terminal/);
     const early = feed([start[0], { type: 'error', message: 'boom' }]);
     expect(() => events.reduce(early, { type: 'turn.completed' })).toThrow(/outside a running turn/);

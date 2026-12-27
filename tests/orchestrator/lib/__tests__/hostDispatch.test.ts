@@ -105,7 +105,7 @@ describe('HN-4 acceptance 2: with a Codex host the lines come from the Codex ada
     ]);
   });
 
-  it('fill: the triage helper line is the Codex one, and a Codex track keeps its run-by-hand block', () => {
+  it('fill: the triage helper line is the Codex one, and a Codex track has a block of its own', () => {
     const lines = CL.sameTurnLines([], [triage()], { hostAdapter: codex });
     expect(lines[0]).toBe('Start these helpers in the SAME turn (Codex host):');
     expect(lines[1]).toMatch(/^ {2}role=triage · message: You are the triage helper for track TK-1/);
@@ -116,7 +116,7 @@ describe('HN-4 acceptance 2: with a Codex host the lines come from the Codex ada
       effort: 'medium', migr_block: null, new: true, warning: false,
     });
     const both = codex.sameTurnBlock([track, triage()]);
-    expect(both[0]).toBe('Run these by hand (Codex, read-only sandbox; not agents of this session):');
+    expect(both[0]).toBe('Start each of these commands in the SAME turn (Codex, full access; each is a run of its own):');
     expect(both[1]).toMatch(/^ {2}codex /);
     expect(both[2]).toBe('Start these helpers in the SAME turn (Codex host):');
   });
@@ -186,7 +186,7 @@ describe('HN-4: receive\'s summary keeps each adapter\'s own start lines, and on
 
   it('does not keep a line that only names codex or looks loosely like a helper', async () => {
     const R = await load();
-    for (const l of ['  codex said hello', '  codex exec something else', 'codex exec --sandbox read-only x', 'role=x · message: m', '  role= · message: m'])
+    for (const l of ['  codex said hello', '  codex exec something else', 'codex exec --sandbox danger-full-access x','role=x · message: m', '  role= · message: m'])
       expect(R.summaryKeeps(l)).toBe(false);
     expect(CL.dispatchAdapterOf('  codex said hello')).toBeNull();
   });

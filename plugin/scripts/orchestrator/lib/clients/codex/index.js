@@ -1,17 +1,17 @@
 // =============================================================
-// clients/codex/index.js: the Codex CLI adapter (CX-0b, owner 06.12). Pure functions only: it builds the command, it
-// never starts a process.
+// clients/codex/index.js: the Codex CLI adapter (CX-0b; SELF-CODEX-1: builder and reviewer). It builds the commands and
+// reads the events; it never starts a process.
 //
-// What it does: turns a mission descriptor (lib/logic/missionDescriptor.js) into the exact `codex exec` command for the
-// owner to run by hand, read-only first: `codex exec --sandbox read-only --cd <worktree> --output-last-message
-// <scratch>/<track>/track-result.md "<prompt>"`. The prompt (./mission.js missionPrompt) points at the mission file and
-// asks for the report as the final message, with the RESULT line first; codex writes that message to track-result.md,
-// where receive finds it. CLW-1: `pick` reserves an attempt for the run, so the line names the attempt and its base, the
-// report path is the attempt's own (<scratch>/<id>/a<N>/track-result.md, d.report_file), and the prompt asks for
-// attempt=<id> on the RESULT line; receive refuses a RESULT line that names another attempt.
-// Delivery is the existing pick, deliver and receive path, and receive reruns the gates as for
-// any track. The orchestrator (a Claude Code session) never starts a Codex task as one of its agents
-// (lib/logic/select.js clientWait); `ravenseat pick <id>` prints this command.
+// A builder is `codex exec` with full access and no approval prompts in the task's worktree (owner 27.12: no more limits than a
+// Claude Code builder has). lib/clientRunner.js starts it through `builder`, with the mission on stdin; `ravenseat pick <id>`
+// prints the same run as a command that names the mission file (dispatch). A reviewer or triage helper is `codex exec` with the
+// read-only sandbox in the main checkout, started by lib/reviewerStart.js through `helper`; its final message is the review.
+// Every run is a process of its own, never an agent of the orchestrator's session (agentOf in lib/clients/index.js is empty).
+//
+// The report starts with the RESULT line. For a printed command codex writes the final message to the report file
+// (--output-last-message), where receive finds it. CLW-1: `pick` reserves an attempt for the run, so the line names the attempt and its base, the report path is
+// the attempt's own (<scratch>/<id>/a<N>/track-result.md, d.report_file), and the prompt asks for attempt=<id> on the
+// RESULT line; receive refuses a RESULT line that names another attempt, and reruns the gates as for any track.
 //
 // The flags come from ./facts.js, checked against `codex exec --help` of the version in SOURCE.checkedAgainstHelp there.
 // Every adapter exports the contract in lib/clients/index.js; lib/__tests__/clientContract.test.ts checks this one too.
@@ -28,12 +28,12 @@
 // =============================================================
 'use strict';
 
-const { FLAGS, SOURCE } = require('./facts.js');
+const { FLAGS, EFFORTS, SOURCE } = require('./facts.js');
 const M = require('./mission.js');
 
 /**
  * What Codex gives the queue in this adapter, as data:
- *   sandbox           true: the OS sandbox (read-only here) holds the agent, not the queue's hooks
+ *   sandbox           false: a builder has full access, so no sandbox stands between it and the machine or the network
  *   resume            false: a fix round is a new run; `codex exec resume` is not used until it is checked
  *   usage             false: token use is not read (no price source chosen); cost shows as not measured
  *   hooks             false: the queue does not count on its hooks in a Codex run (the owner installs them, ./setupApply.js)
@@ -41,7 +41,7 @@ const M = require('./mission.js');
  *   structuredOutput  false: the report is the final message as text, with a RESULT line
  */
 const capabilities = Object.freeze({
-  sandbox: true,
+  sandbox: false,
   resume: false,
   usage: false,
   hooks: false,
@@ -124,24 +124,115 @@ function attemptLabel(d) {
 }
 
 /**
- * The run for a track: the program, its argument list (for a runner later), the working directory, the report file,
- * the sandbox mode, and the line to print (null when it cannot be printed safely; print `args` then).
+ * The model to name, or null for the user's own Codex default. The queue's model settings may hold Claude Code's names
+ * (models.byClass, an agent file), which Codex would refuse, so those are left out.
+ */
+const modelOf = (m) => (typeof m === 'string' && m.trim() && !/^inherit$|(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i.test(m.trim()) ? m.trim() : null);
+
+/** What every run has after its access mode: it never asks, its folder, and the effort and model when Codex knows them. */
+function runArgs({ cwd, effort, model }) {
+  const level = Object.hasOwn(EFFORTS, String(effort)) ? EFFORTS[effort] : null;
+  return [
+    FLAGS.config, FLAGS.noApprovals,
+    FLAGS.cd, cwd,
+    ...(level ? [FLAGS.config, `${FLAGS.effort}=${level}`] : []),
+    ...(modelOf(model) ? [FLAGS.model, modelOf(model)] : []),
+  ];
+}
+
+/** The builder's first line, with its attempt. */
+const lead = (d, where) => [M.missionPrompt(d, where), attemptSentence(d)].filter(Boolean).join(' ');
+
+/**
+ * The run for a track as a command to print: the program, its argument list, the working directory, the report file,
+ * the access mode, and the line to print (null when it cannot be printed safely; print `args` then).
  * @param {ReturnType<typeof import('../../logic/missionDescriptor.js').missionDescriptor>} d
  */
 function dispatch(d) {
   const { worktree, report } = places(d);
   const args = [
-    FLAGS.exec,
-    FLAGS.sandbox,
-    FLAGS.readOnly,
-    FLAGS.cd,
-    worktree,
-    FLAGS.lastMessage,
-    report,
-    [M.missionPrompt(d, { worktree, report }), attemptSentence(d)].filter(Boolean).join(' '),
+    FLAGS.exec, FLAGS.sandbox, FLAGS.fullAccess,
+    ...runArgs({ cwd: worktree, effort: d.effort, model: d.model }),
+    FLAGS.lastMessage, report,
+    lead(d, { worktree, report }),
   ];
-  return { command: FLAGS.bin, args, cwd: worktree, report, sandbox: FLAGS.readOnly, line: commandLine(FLAGS.bin, args) };
+  return { command: FLAGS.bin, args, cwd: worktree, report, sandbox: FLAGS.fullAccess, line: commandLine(FLAGS.bin, args) };
 }
+
+/** What both kinds of run share: the program, what an npm install runs behind the .cmd file on Windows, and its sign-in. */
+const PROGRAM = Object.freeze({
+  program: FLAGS.bin,
+  script: '@openai/codex/bin/codex.js',
+  envPass: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY']),
+  // Codex's events name no agent, tool list or sandbox, so there is nothing of that kind to wait for (SELF-CORE-1).
+  proves: Object.freeze([]),
+  readEvent: (raw, p) => require('./events.js').readEvent(raw, p),
+});
+
+/**
+ * SELF-CODEX-1: Codex started as a command, as a builder (lib/clientRunner.js). The same access as `dispatch`; the
+ * mission itself goes on stdin after the first line. `settings` is the folder Codex reads project settings and hooks from:
+ * the runner's rule for Claude Code's .claude holds for it too. A mission file that cannot be read throws.
+ * No --output-last-message here: it would write a short last message over the report draft-result made. The runner takes the
+ * last message (readEvent `text`) as the report only when there is none.
+ */
+const builder = Object.freeze({
+  ...PROGRAM,
+  settings: Object.freeze(['.codex']),
+  /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) @returns {{ args: string[], input: string }} */
+  command(p) {
+    const d = { expects: require('../../logic/missionDescriptor.js').EXPECTS, ...p };
+    const { worktree, report } = places(d);
+    return {
+      args: [
+        FLAGS.exec, FLAGS.json, FLAGS.sandbox, FLAGS.fullAccess,
+        ...runArgs({ cwd: worktree, effort: p.effort, model: p.model }),
+        FLAGS.stdin,
+      ],
+      input: `${lead(d, { worktree, report, inline: true })}\n\n${require('node:fs').readFileSync(p.prompt_file, 'utf8')}`,
+    };
+  },
+});
+
+/** The agent file of a role, the project's own first: its effort, and its text without the frontmatter. Throws for none. */
+function roleText(role, { root = '', bare = false } = {}) {
+  const path = require('node:path');
+  const own = path.join(root, require('../../queueHelpers.js').agentFile(role));
+  const shipped = path.resolve(__dirname, '..', '..', '..', '..', '..', 'agents', `${role}.md`);
+  for (const file of bare ? [own] : [own, shipped]) {
+    let lines;
+    try {
+      lines = require('node:fs').readFileSync(file, 'utf8').split(/\r?\n/);
+    } catch {
+      continue; // error-ignored: the next place; none at all throws below
+    }
+    const end = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+    return { effort: require('../../helperScan.js').readFrontmatter(lines).keys.effort?.value ?? null, text: lines.slice(end + 1).join('\n').trim() };
+  }
+  throw new Error(`no instructions for the helper ${role} (${require('../../queueHelpers.js').agentFile(role)})`);
+}
+
+/**
+ * SELF-CODEX-1: Codex started as a command, as a reviewer or the triage helper (lib/reviewerStart.js). It only reads: the
+ * sandbox stops a write. Codex has no named agents, so the role's agent file goes first on stdin, before the prompt.
+ * `note` is what lib/reviewerStart.js tells the helper about its tools.
+ */
+const helper = Object.freeze({
+  ...PROGRAM,
+  note: 'You run as a command in a read-only sandbox: use the shell to read and search files and to ask git, and change nothing. Your last message is your whole answer.',
+  /** The role's instructions, with the effort of its agent file. The model there is Claude Code's, so it is not used. */
+  settings(x) {
+    const own = roleText(x.role, x);
+    return { agent: x.role, model: modelOf(x.model), effort: x.effort ?? own.effort, instructions: own.text };
+  },
+  /** @param {object} p the run file (lib/reviewerStart.js) @returns {{ args: string[], input: string }} */
+  command(p) {
+    return {
+      args: [FLAGS.exec, FLAGS.json, FLAGS.sandbox, FLAGS.readOnly, ...runArgs({ cwd: p.root, effort: p.effort, model: p.model }), FLAGS.stdin],
+      input: `Your role is ${p.role}. Its instructions come first and your task after them. Where they name the tools Read, Grep, Glob or Bash, use your shell.\n\n${p.instructions}\n\n---\n\n${p.input}`,
+    };
+  },
+});
 
 /**
  * ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here, and the run it starts by itself: read-only,
@@ -157,8 +248,8 @@ const reviewReady = () => ({ ok: true, reason: null });
 const reviewNote = 'the code is sent to OpenAI. The read-only sandbox can also read other files on this machine, .env files and privatePaths too.';
 const reviewRun = ({ cwd, report, prompt }) => ({
   command: FLAGS.bin,
-  script: '@openai/codex/bin/codex.js',
-  envPass: ['CODEX_HOME', 'CODEX_API_KEY'],
+  script: PROGRAM.script,
+  envPass: [...PROGRAM.envPass],
   args: [FLAGS.exec, FLAGS.sandbox, FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd, FLAGS.lastMessage, report, prompt],
 });
 
@@ -167,7 +258,7 @@ function printable(x) {
   return x.line ?? `${x.command} with the arguments ${JSON.stringify(x.args)}`;
 }
 
-/** The queue-fill.json entry: the neutral fields and the command. (fill never writes one: a Codex task is not filled.) */
+/** The queue-fill.json entry: the neutral fields and the command. */
 function fillEntry(d) {
   const r = require('../../logic/missionDescriptor.js').fillRecord(d);
   return { ...r, client: 'codex', command: printable(dispatch(d)) };
@@ -175,18 +266,18 @@ function fillEntry(d) {
 
 /** The agent part of a track line. */
 function agentLabel() {
-  return 'client=codex (run by hand, read-only sandbox)';
+  return 'client=codex (its own codex run, full access)';
 }
 
-/** The line `pick` prints for a Codex task: the command to run by hand. */
+/** The line `pick` prints for a Codex task: the command that runs it. */
 function startLine(d) {
-  return `Codex, run by hand (${attemptLabel(d)}read-only sandbox; not an agent of this session) ${SHELLS}: ${printable(dispatch(d))}`;
+  return `Codex, one command (${attemptLabel(d)}full access; a run of its own, not an agent of this session) ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
-/** A fix round: a new read-only run with the round's mission (no resume here). */
+/** A fix round: a new run with the round's mission (no resume here). */
 function resumeLine(d) {
   const label = attemptLabel(d);
-  return `Codex has no resume here; run ${d.track_id} again by hand${label ? ` (${label.slice(0, -2)})` : ''} ${SHELLS}: ${printable(dispatch(d))}`;
+  return `Codex takes each round as a new run; start ${d.track_id}${label ? ` (${label.slice(0, -2)})` : ''} with this command ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
 /**
@@ -205,15 +296,15 @@ function helperLine(x) {
 }
 
 /**
- * The commands for one turn: one block that says they are run by hand, not started as agents. Helpers (a Codex host's
- * reviewers and triage, HN-4) get a block of their own under HELPER_HEADER.
+ * The commands for one turn: one block of runs, each a process of its own. Helpers (a Codex host's reviewers and
+ * triage, HN-4) get a block of their own under HELPER_HEADER.
  */
 function sameTurnBlock(list) {
   if (!list?.length) return [];
   const helpers = list.filter(isHelper);
   const tracks = list.filter((x) => !isHelper(x));
   return [
-    ...(tracks.length ? ['Run these by hand (Codex, read-only sandbox; not agents of this session):', ...tracks.map((x) => `  ${printable(x)}`)] : []),
+    ...(tracks.length ? ['Start each of these commands in the SAME turn (Codex, full access; each is a run of its own):', ...tracks.map((x) => `  ${printable(x)}`)] : []),
     ...(helpers.length ? [HELPER_HEADER, ...helpers.map(helperLine)] : []),
   ];
 }
@@ -225,8 +316,8 @@ function sameTurnBlock(list) {
 function isDispatchLine(line, { helper = false } = {}) {
   const l = String(line ?? '');
   if (/^ {2}role=\S+ .*· message: /.test(l)) return true;
-  // A track line is the exact command dispatch prints (`  codex exec --sandbox read-only ...`), not any line naming codex.
-  return !helper && l.startsWith(`  ${FLAGS.bin} ${FLAGS.exec} ${FLAGS.sandbox} ${FLAGS.readOnly} `);
+  // A track line is the exact command dispatch prints (`  codex exec --sandbox danger-full-access ...`), not any line naming codex.
+  return !helper && l.startsWith(`  ${FLAGS.bin} ${FLAGS.exec} ${FLAGS.sandbox} ${FLAGS.fullAccess} `);
 }
 
 /** How a running Codex track is told something: it has no message tool here, so by hand in its own session. */
@@ -289,7 +380,7 @@ const readiness = Object.freeze({
  *   worker(id)      the client a task runs on; a task without a client runs on the host
  *   source(id)      the client a log row or task came from; data without a client is the registry's default client,
  *                   whatever the host is, so old data keeps its meaning
- *   dispatch(d)     the worker's dispatch for a descriptor (for Codex: today's read-only command, unchanged)
+ *   dispatch(d)     the worker's dispatch for a descriptor
  *   handleHook(raw, options)  ./hooks.js evaluate; loaded on first use
  * An unknown client id throws (registry.clientFor).
  * @param {{ registry: { clientFor: Function }, host?: string }} opts
@@ -310,7 +401,8 @@ function createConnection({ registry, host = 'codex' } = {}) {
 /**
  * CLIENT-EVENTS-1: what a launched run's output file (the `codex exec --json` stream, lib/clientLaunch.js
  * withOutputFile) says, through ./events.js. Codex has no soft-deny event: a `turn.failed`, or an `error`
- * with no `turn.completed` after it, is the run's own word that it failed, also when the process exits 0: the `failure`. `usage` comes from
+ * with no `turn.completed` after it, is the run's own word that it failed, also when the process exits 0: the `failure`. So is a
+ * turn that ended without a final message (SELF-CODEX-1): there is no report then. `usage` comes from
  * turn.completed (null when the stream has none: not measured). The state is as the stream left it (no finish(): the
  * queue does not know the exit code of a launched run).
  * @param {string} text the output file's content
@@ -319,13 +411,15 @@ function createConnection({ registry, host = 'codex' } = {}) {
  *   bad: number, firstError: string|null }}
  */
 function readOutput(text, { attemptId = 'a0' } = {}) {
-  const r = require('../../clientLaunch.js').foldEvents(require('./events.js'), text, attemptId);
+  const EV = require('./events.js');
+  const r = require('../../clientLaunch.js').foldEvents(EV, text, attemptId);
   const s = r.state;
+  const silent = s.state === 'completed' && !EV.hasMessage(s);
   return {
     client: 'codex',
     state: s.state,
     denials: [],
-    failure: s.state === 'failed' ? (s.error ?? 'Codex reported an error') : null,
+    failure: s.state === 'failed' ? (s.error ?? 'Codex reported an error') : silent ? EV.NO_MESSAGE : null,
     usage: s.usage ?? null,
     lines: r.lines,
     bad: r.bad,
@@ -335,8 +429,8 @@ function readOutput(text, { attemptId = 'a0' } = {}) {
 
 module.exports = {
   id: 'codex',
-  // Only the read-only form exists so far (CX-0b): add/edit warn on writing work (lib/taskFields.js clientWarning).
-  readOnlyOnly: true,
+  builder,
+  helper,
   capabilities,
   facts: SOURCE,
   dispatch,

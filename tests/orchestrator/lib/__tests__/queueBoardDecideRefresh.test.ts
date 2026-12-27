@@ -2326,10 +2326,12 @@ describe('The other coding clients', () => {
       expect(block('antigravity').textContent).toContain('sent to its provider, Google.');
     });
 
-    it('the read-only line comes from the adapter and is visible without a hover', async () => {
+    it('the status line comes from the adapter and is visible without a hover', async () => {
       await openSettings();
-      const line = block('codex').querySelector('[data-client-status]') as HTMLElement;
-      expect(line.textContent).toBe('Read-only, not tested in a real session');
+      const status = (id: string) => block(id).querySelector('[data-client-status]') as HTMLElement;
+      const line = status('codex');
+      expect(line.textContent).toBe('Not tested in a real session');
+      expect(status('antigravity').textContent).toBe('Read-only, not tested in a real session');
       expect(line.closest('details, [hidden]:not([role=tabpanel]), [role=tooltip]')).toBeNull();
       expect(block('codex').textContent).toContain('No fix rounds');
       expect(block('codex').textContent).toContain('No cost figures');
@@ -2363,7 +2365,9 @@ describe('The other coding clients', () => {
       const box = $('clients-codex-autoLaunch');
       expect(document.querySelectorAll('[id="clients-codex-autoLaunch"]')).toHaveLength(1);
       expect(box.disabled).toBe(false);
-      expect($('clients-codex-autoLaunch-help').textContent).toContain('no launcher for codex tasks');
+      // Ravenseat starts Codex itself, so it needs no launcher; Antigravity does.
+      expect($('clients-codex-autoLaunch-help').textContent).toContain('ready tasks for this client start by themselves');
+      expect($('clients-antigravity-autoLaunch-help').textContent).toContain('no launcher for antigravity tasks');
       expect(block('codex').textContent).toContain('Launcher command: not set. Change it in C:\\p\\queue.config.json, key clients.codex.launch.');
       box.click();
       await flush();
@@ -2438,26 +2442,30 @@ describe('The other coding clients', () => {
   });
 
   describe('the client choice on a task', () => {
-    const REASON = /Codex is read-only here, so it cannot take class K/;
+    const REASON = /Antigravity is read-only here, so it cannot take class K/;
 
     it('Add task: a task can be given a client, and a class it cannot take shows the reason', async () => {
-      await board();
+      await board({ states: states('installed', 'installed') });
       $('add-task-button').click();
       await flush();
       const client = $('add-task-client');
-      expect([...client.options].map((x: any) => x.value)).toEqual(['', 'codex']);
+      expect([...client.options].map((x: any) => x.value)).toEqual(['', 'codex', 'antigravity']);
       expect(client.value).toBe('');
       expect($('add-task-class').closest('.field').hidden).toBe(true);
-      pick(client, 'codex');
+      pick(client, 'antigravity');
       expect($('add-task-class').closest('.field').hidden).toBe(false);
       expect($('add-task-client-why').textContent).toMatch(REASON);
       pick($('add-task-class'), 'U');
+      expect($('add-task-client-why').textContent).toBe('');
+      // Codex takes writing work (SELF-CODEX-1).
+      pick(client, 'codex');
+      pick($('add-task-class'), 'K');
       expect($('add-task-client-why').textContent).toBe('');
       $('add-task-title').value = 'Read the logs';
       $('add-task-title').dispatchEvent(new Event('input', { bubbles: true }));
       document.querySelector('.add-task-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       await flush();
-      expect(posts[0]).toMatchObject({ path: '/api/plan-to-task', body: { form: { client: 'codex', class: 'U' } } });
+      expect(posts[0]).toMatchObject({ path: '/api/plan-to-task', body: { form: { client: 'codex', class: 'K' } } });
     });
 
     it('Add task: with no other client installed or used the form is as before', async () => {
@@ -2487,12 +2495,12 @@ describe('The other coding clients', () => {
     };
 
     it('the edit form: a task can be given a client, and a class it cannot take shows the reason', async () => {
-      await openEdit({});
-      pick($('edit-client'), 'codex');
+      await openEdit({ states: states('installed', 'installed') });
+      pick($('edit-client'), 'antigravity');
       expect($('edit-client-why').textContent).toMatch(REASON);
       pick($('edit-class'), 'U');
       expect($('edit-client-why').textContent).toBe('');
-      expect(await save()).toMatchObject({ client: 'codex', class: 'U' });
+      expect(await save()).toMatchObject({ client: 'antigravity', class: 'U' });
     });
 
     it('the edit form: the client field is really gone from the page with no other client, and there with one', async () => {
@@ -2534,7 +2542,7 @@ describe('The other coding clients', () => {
     });
 
     it("a task's own delivery decides before its class", async () => {
-      await openEdit({ run: { client: 'codex', delivery: 'report' } });
+      await openEdit({ states: states('missing', 'installed'), run: { client: 'antigravity', delivery: 'report' } });
       expect($('edit-client-why').textContent).toBe('');
     });
   });

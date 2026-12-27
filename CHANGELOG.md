@@ -22,6 +22,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
 - An orchestrator other than Claude Code can start its own client as builder, reviewer and triage helper, with no Claude Code program on the machine, once that client's adapter says how it is started (without that, receive and triage say so and start no other client); a task without a client belongs to the orchestrator's own client, and work a builder leaves uncommitted in the task's files is committed for it.
+- Codex can build and review: a builder runs with full access in its own worktree and commits its work, and a reviewer reads and answers. A run without a final message, a sign-in or quota left is never taken as done.
 
 ## 0.35.1 (2026-12-26)
 
