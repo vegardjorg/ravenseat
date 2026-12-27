@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { cleanEnvNoGit } from './helpers/runNode';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pidAlive } = require('../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { pidAlive: (pid: number) => boolean };
@@ -36,7 +37,7 @@ function setup() {
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env: cleanEnvNoGit(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g('init', '-q', '-b', 'develop');
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g('add', '--', 'README.md');
@@ -408,8 +409,8 @@ console.log('ANSWER ' + JSON.stringify(${JSON.stringify(asks)}.map((x) => advRev
     const tree = path.join(p.folder, 'wt');
     p.g('worktree', 'add', '-q', '-b', 'queue/B-1', tree, 'develop');
     fs.writeFileSync(path.join(tree, 'b.ts'), 'export const b = 1;\n');
-    execFileSync('git', ['-C', tree, 'add', '--', 'b.ts'], { stdio: 'pipe' });
-    execFileSync('git', ['-C', tree, ...ID, 'commit', '-q', '-m', 'b'], { stdio: 'pipe' });
+    p.g('-C', tree, 'add', '--', 'b.ts');
+    p.g('-C', tree, 'commit', '-q', '-m', 'b');
     const scratch = path.join(p.folder, 'scratch');
     fs.mkdirSync(path.join(scratch, 'B-1'));
     const report = path.join(scratch, 'B-1', 'track-result.md');
@@ -524,7 +525,7 @@ describe('inside a track worktree', () => {
     const p = setup();
     const tree = path.join(p.folder, 'tree');
     fs.mkdirSync(tree);
-    const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { stdio: 'pipe' });
+    const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { env: cleanEnvNoGit(), stdio: 'pipe' });
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
     for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted'], ['cost', NAME, '--minutes', '5'], ['now', '--agents', 'claude'], ['run', 'AR-1', 'codex']]) {
