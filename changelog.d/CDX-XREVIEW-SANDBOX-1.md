@@ -1,0 +1,1 @@
+Fixed: `ravenseat xreview` with Codex also works on a Windows machine where Codex's read-only sandbox does not start: Codex then runs with full access, is told to change nothing, and the start and the list say so.

@@ -147,6 +147,7 @@ function deps() {
     logged: (since) => require('./lib/findingLog.js').read(null, { since }).rows,
     resolve: (bin, script) => AR().findProgram(bin, { script }),
     exec,
+    probe: { root: MAIN_TREE },
     // ADV-VERIFY-1 (lib/advVerify.js): the helper that checks the findings, their verdicts and their tasks.
     startCheck: (x, o) => require('./lib/reviewerStart.js').startCheck(x, { root: MAIN_TREE, cfg: CONFIG, ...o }),
     checkRun: (prompt) => require('./lib/reviewerStart.js').checkRun(prompt),
@@ -250,7 +251,7 @@ export function xreviewNow({ agents, from }) {
   const set = AR().settingsOf(CONFIG);
   const named = agents === undefined ? null : String(agents).split(',').map((x) => x.trim()).filter(Boolean);
   if (!named && !set.enabled)
-    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too; antigravity sends it to Google.`);
+    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google.`);
   const list = named ?? set.agents;
   const { model, problem } = named ? { model: null, problem: null } : set; // --agents comes before the route
   const pick = problem ? { error: problem } : AR().chooseAgents(list);
@@ -267,7 +268,7 @@ export function xreviewNow({ agents, from }) {
   for (const x of r.refused) console.log(`Not started: ${x.name} (${x.reason}).`);
   if (r.left.length) console.log(`Not in it, for size: ${r.left.map((x) => JSON.stringify(x)).join(', ')}.`);
   for (const name of Object.keys(running?.agents ?? {})) {
-    const note = running.agents[name].state === 'waiting' ? require('./lib/clients/index.js').clientFor(name).reviewNote : null;
+    const note = running.agents[name].state === 'waiting' ? AR().noteOf(d, name) : null;
     if (note) console.log(`${name}: ${note}`);
   }
   // Started from the board (ADV-REVIEW-2): nobody there starts an agent, so the line is left for the next pulse.

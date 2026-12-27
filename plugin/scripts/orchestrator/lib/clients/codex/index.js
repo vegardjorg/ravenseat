@@ -389,15 +389,20 @@ const helper = Object.freeze({
  * environment (lib/outsideEnv.js): where its sign-in is, or the key that stands in for it. `reviewNote`: what
  * `xreview now` says when it starts this agent. `reviewModel`: the model such a run really gets for the one in the route, null
  * for Codex's own default, so the review never names a model that was not used.
- * This run always has the read-only sandbox, also where it does not start (helper.accessFor is for the queue's reviewers only).
+ * CDX-XREVIEW-SANDBOX-1: `access` and `note` are helper.accessFor's (owner 27.12): where the sandbox does not start this run has
+ * full access too and is told to change nothing, and `openReviewNote` stands in place of `reviewNote`.
  */
 const reviewReady = () => ({ ok: true, reason: null });
 const reviewNote = 'the code is sent to OpenAI. The read-only sandbox can also read other files on this machine, .env files and privatePaths too.';
-const reviewRun = ({ cwd, report, prompt, model }) => ({
+const openReviewNote = `the code is sent to OpenAI. It runs without Codex's read-only sandbox, since that sandbox ${DOWN_HERE}. It is told to change nothing, but nothing stops it from writing, and it can also read other files on this machine, .env files and privatePaths too.`;
+const reviewRun = ({ cwd, report, prompt, model, access, note }) => ({
   command: FLAGS.bin,
   script: PROGRAM.script,
   envPass: [...PROGRAM.envPass],
-  args: [FLAGS.exec, FLAGS.sandbox, FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd, ...(modelOf(model) ? [FLAGS.model, modelOf(model)] : []), FLAGS.lastMessage, report, prompt],
+  args: [
+    FLAGS.exec, FLAGS.sandbox, access === FLAGS.fullAccess ? FLAGS.fullAccess : FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd,
+    ...(modelOf(model) ? [FLAGS.model, modelOf(model)] : []), FLAGS.lastMessage, report, note ? `${prompt}\n\n${note}` : prompt,
+  ],
 });
 
 /** The printed command, or the argument list when one argument cannot be quoted for both shells. */
@@ -614,6 +619,7 @@ module.exports = {
   readOutput,
   reviewReady,
   reviewNote,
+  openReviewNote,
   reviewModel: modelOf,
   reviewRun,
 };
