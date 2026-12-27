@@ -345,6 +345,9 @@ describe('antigravity policy binding', () => {
     // PL-FINDING-530: a line of PowerShell reads (more forms, and what is held, in policyCodex.test.ts).
     for (const line of ['(Get-FileHash AGENTS.md, "docs/x y.md" ,GEMINI.md).Hash', 'Get-Content .agents\\hooks.json | Select-Object -First 3']) expect(await shell(line), line).toEqual({});
     for (const line of ['Get-FileHash AGENTS.md; del AGENTS.md', 'Get-Content AGENTS.md >> GEMINI.md']) expect((await shell(line)).decision, line).toBe('deny');
+    // GUARD-REST-1: cmd does not know single quotes, so > < and & work inside them there.
+    for (const sign of ['>', '<', '&']) expect((await shell(`Get-Content 'x ${sign} AGENTS.md '`)).decision, sign).toBe('deny');
+    for (const line of ["Get-Content 'docs/x y.md', AGENTS.md", 'Select-String -Path AGENTS.md -Pattern "a > b"']) expect(await shell(line), line).toEqual({});
     // A long line is judged by its end too: the same reads pass, and one odd word last holds them.
     const long = `Get-FileHash AGENTS.md${' ,a.md, "b c"'.repeat(400)}`;
     expect(await shell(long)).toEqual({});
