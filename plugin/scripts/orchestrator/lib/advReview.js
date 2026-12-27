@@ -40,7 +40,7 @@
 // Everything outside is passed in as `d`: { folder, config, base, cli, now(), git(args, { timeoutMs }) -> text or null,
 // scan(from, to), launch(id, agent), sessionAnswer({ id, from, late }) -> { text } or null, alive({ pid, started }),
 // append(input) -> the finding row, logged(sinceMs) -> the rows in the finding log since then, show: false when nobody
-// reads this tick's lines (it then claims no start line), next: false to leave what waits for the next tick, root (the
+// reads this tick's lines (it then claims no start line), next: false to start nothing in this tick, root (the
 // project folder, for the private check of a plan or report), forStore (lib/storeText.js when left out), clients
 // (lib/clients/index.js when left out), resolve(bin, script) (findProgram; left out, begin does not ask if a program is
 // installed) }; for runAgent also exec(command, args, o), and for the check of the findings what lib/advVerify.js names.
@@ -770,7 +770,8 @@ function failed(d, s, id, tip, text) {
     ...s,
     running: null,
     failed: { id, tip, at: iso(d.now()) },
-    notice: withNotice(s, `XREVIEW ${id ?? 'not started'}: ${text} The next try comes after ${RETRY_COMMITS} more commits, or with ${d.cli} xreview now.`),
+    // With the count off no next try comes by itself.
+    notice: withNotice(s, `XREVIEW ${id ?? 'not started'}: ${text}${settingsOf(d.config).enabled ? ` The next try comes after ${RETRY_COMMITS} more commits, or with ${d.cli} xreview now.` : ''}`),
   };
 }
 
@@ -1423,6 +1424,29 @@ function gaveUp(a, { now, alive }) {
   return late(a.at, ANSWER_MIN + 2) ? `no answer within ${ANSWER_MIN} minutes` : null; // its own time limit did not end it
 }
 
+// AGY-WAIT-REST-1: on a host that ends a run with its command, `xreview run` is run by hand. cli/advReview.mjs (keepUnrun) and
+// the board decide by notRun if an agent it was not run for is still waited for.
+
+/** Is this agent of a review one that `xreview run` must still be run for? */
+const unrun = (a) => a?.state === 'waiting' && !a.pid && !a.session;
+
+/**
+ * Why the settings, as they are now, send this agent nothing for a review that started by itself, or null. A command may be run
+ * long after the start, and the owner may have changed them since. A review started by command is never held to them.
+ */
+function turnedOff(config, run, name) {
+  if (run.by === 'command') return null;
+  const set = settingsOf(config);
+  if (run.by === 'start' ? !set.starts.includes(run.what?.kind) : !set.enabled) return 'this start was turned off in the settings before its command was run';
+  return set.problem || !set.agents.includes(name) ? `${name} was taken out of the settings before its command was run` : null;
+}
+
+/** Why the command of an unrun agent is not to be run any more, or null: the settings, or as long a wait as TOLD_HOURS. */
+function notRun(config, run, name, now) {
+  const late = !(now - msOf(run.at) < TOLD_HOURS * 60 * MIN);
+  return turnedOff(config, run, name) ?? (late ? `its command was not run within ${TOLD_HOURS} hours` : null);
+}
+
 /** Looks at the running review: what each agent gave, and the join when all are settled. */
 function settle(d, run) {
   const now = d.now();
@@ -1492,7 +1516,7 @@ function tick(d) {
       startWaiting(d, set);
       s = readState(d.folder);
     }
-    if (set.enabled && !s.running && !(s.result && !s.result.said)) {
+    if (set.enabled && d.next !== false && !s.running && !(s.result && !s.result.said)) {
       count(d, s, set);
       s = readState(d.folder);
     }
@@ -1550,7 +1574,7 @@ function statusLines(d) {
     out.push(`Running: ${s.running.id} since ${s.running.at}, ${aboutOf(s.running)}. ${agents.join('; ') || s.running.status}`);
   } else out.push('Running: none.');
   if (listOf(s.waiting).length) out.push(`Waiting: ${s.waiting.map(titleOf).join(', ')}.`);
-  if (s.failed) out.push(`Last try: ${s.failed.id ?? 'not started'} at ${s.failed.at} gave no answer; the next one comes ${RETRY_COMMITS} commits after ${short(s.failed.tip)}, or with ${d.cli} xreview now.`);
+  if (s.failed) out.push(`Last try: ${s.failed.id ?? 'not started'} at ${s.failed.at} gave no answer${set.enabled ? `; the next one comes ${RETRY_COMMITS} commits after ${short(s.failed.tip)}, or with ${d.cli} xreview now` : ''}.`);
   if (s.result) out.push(`Last: ${s.result.id} at ${s.result.at}, ${s.result.count}${s.result.missing.length ? `; missing: ${s.result.missing.join('; ')}` : ''}. The list: ${s.result.file}`);
   const check = s.result?.check;
   if (AV().isOpen(check)) out.push(`The findings of ${s.result.id} are being checked against the code since ${check.at}${check.client ? ` by ${check.client}` : ''}; the list comes when that is done.`);
@@ -1646,5 +1670,5 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 
 module.exports = {
   AGENTS, STARTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
-  sessionAnswer, holdHandBack, gaveUp, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
+  sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun,filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

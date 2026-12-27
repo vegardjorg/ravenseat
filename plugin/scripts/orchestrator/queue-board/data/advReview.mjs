@@ -191,11 +191,14 @@ export function advReviewReader() {
       // As the command decides it (AR.gaveUp): an agent that died or ran out of time is not waited for, also before the next pulse.
       // The start time of the process is not asked for: that is a program run on Windows, and this is read every few seconds.
       const alive = o.alive ?? ((holder) => require('../../lib/pidIdentity.js').holderAlive(holder, { startTimeOf: null }));
+      // On a host that ends a run with its command, one whose command is still to be run is kept by another rule (AR.notRun).
+      const runsEnd = o.runsEnd ?? (() => require('../../lib/waitMode.js').endsWithCommand(o.folder));
+      const over = (name, a) => (AR.unrun(a) && runsEnd() ? AR.notRun(o.config, s.running, name, o.now) : AR.gaveUp(a, { now: o.now, alive }));
       out.running = {
         id: s.running.id,
         at: s.running.at,
         answered: all.filter(([, a]) => a.state === 'answered').length,
-        waiting: all.filter(([, a]) => a.state === 'waiting' && AR.gaveUp(a, { now: o.now, alive }) === null).length,
+        waiting: all.filter(([name, a]) => a.state === 'waiting' && over(name, a) === null).length,
         total: all.length, // 0 while the package is made
         missing: all.filter(([, a]) => a.state === 'missing').map(([n, a]) => `${n} (${a.reason})`),
       };
