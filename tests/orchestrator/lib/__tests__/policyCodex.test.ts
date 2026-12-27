@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { asks, says, writeSession } from './codexSessionRows';
+import { asks, says, waitingGit, writeSession } from './codexSessionRows';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
 const { createHost } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/policyCodex.js');
@@ -501,9 +501,9 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
   });
 
   /** Makes hosts whose checks of what is sent find nothing (they have their own tests); the question about the owner's word is the real one. */
-  const pushHost = async (tipIn = (_cwd: string) => 'a1'.repeat(20)) => {
+  const pushHost = async (tipIn = (_cwd: string) => 'a1'.repeat(20), made: ((args: string[]) => string | null) | null = null) => {
     // null: no list of commits, so the word is always asked for, and no tag of that name
-    const git = (cwd: string, args: string[]) => (args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? tipIn(cwd) : null);
+    const git = (cwd: string, args: string[]) => (made ? made(args) : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? tipIn(cwd) : null);
     const files = { dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };
     const none = () => null;
     const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
@@ -563,6 +563,25 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     for (const [what, ask] of no) for (const text of await ask()) expect(text, what).toMatch(/push/i);
     settings.approvals = { ask: true };
     for (const text of await answers(line, word())) expect(text).toMatch(/push/i);
+  });
+
+  it('SELF-AUTOPUSH-1: with push.mode threshold or per-merge a push the mode allows goes on both events with no word in the chat, and no other does', async () => {
+    const tip = 'a1'.repeat(20);
+    const silent = chat([asks('Two tasks are merged.')]);
+    const ask = async (push_: Row, line = `${push} origin main`, ids: (string | null)[] = ['A-1', 'A-2']) => {
+      settings.push = push_;
+      const host = await pushHost(() => tip, waitingGit({ tip, ids }));
+      return answers(line, silent, TOP, host());
+    };
+    expect(await ask({ mode: 'threshold', minTasks: 2 })).toEqual([null, null]);
+    expect(await ask({ mode: 'per-merge' })).toEqual([null, null]);
+    const [, small] = await ask({ mode: 'threshold', minTasks: 3 });
+    expect(small).toMatch(/2 of 3 merged tasks/);
+    const [, outside] = await ask({ mode: 'per-merge' }, undefined, [null, 'A-1']);
+    expect(outside).toMatch(/push/i);
+    for (const line of [`${push} origin topic`, `${push} other main`, `${push} --force origin main`, `${push} origin main ; ls`])
+      expect((await ask({ mode: 'per-merge' }, line)).at(-1), line).toMatch(/push/i);
+    for (const text of await ask({ mode: 'owner', minTasks: 1 })) expect(text).toMatch(/owner's own "push" in this chat/);
   });
 
   it('it never opens a push that is not plain, a write of queue.json, a closed path or the setup of the hooks', async () => {

@@ -2021,16 +2021,95 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
   }
 }
 
+/** gh for modeLetsPush, its answer as cli/ghRun.mjs gives it (an ES module, so not to be loaded here), with the push guard's 4 s limit. */
+function askGh(args) {
+  const r = require('node:child_process').spawnSync('gh', args, { encoding: 'utf8', timeout: 4000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  return { missing: r.error?.code === 'ENOENT', code: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? ''), timedOut: r.error?.code === 'ETIMEDOUT' || (r.status === null && r.signal != null) };
+}
+
+/**
+ * SELF-AUTOPUSH-1: does push.mode itself let commit `sha` go to branch `to` of the configured remote? In threshold and per-merge
+ * the mode is the owner's standing word (wordNeeded). For the places that see a push beside the push guard, with Codex as the
+ * orchestrator: its approval event (saidPush) and git's own pre-push (hostPush.cjs).
+ * The rules are the push guard's, in the order hook-push-guard.mjs tipState, pushVerdict and batchQuestion ask them, on the same
+ * functions: nothing goes on a BLOCKED verdict, on one that cannot be read, or below minTasks. A batch/ branch goes while the CI
+ * proof is on, and no other branch or tag on the mode alone. agentPushBlock.test.ts compares the answers of the two. A first push has no batch to count, but is held on red.
+ * @param {{ cfg: object, folder: string, git: (args: string[]) => string|null, sha: string|null, to: string, was?: string|null,
+ *   gh?: Function }} x  to: without refs/heads/; was: the commit the remote has there (all zeros: none, a first push), when git
+ *   said it, and then everything is compared with it; without it, with the tracking ref, as in the push guard
+ * @returns {{ ok: true } | { ok: false, why: string|null }}  why null: the mode is owner, or the settings could not be read
+ */
+function modeLetsPush({ cfg, folder, git, sha, to, was = null, gh = askGh }) {
+  const no = (why) => ({ ok: false, why });
+  try {
+    if (cfg.configError || wordNeeded(cfg)) return no(null);
+    const none = /^0+$/;
+    const base = cfg.baseBranch || 'main';
+    const run = (args) => git(args)?.trim() ?? null;
+    if (!/^[0-9a-f]{40,64}$/.test(sha ?? '') || none.test(sha)) return no('it does not send a commit');
+    if (was && !none.test(was) && run(['merge-base', '--is-ancestor', was, sha]) === null) return no(`it is not a fast-forward of ${to}`);
+    const proofOn = ciProofOn(cfg);
+    if (to !== base) return to.startsWith('batch/') && proofOn ? { ok: true } : no(`it opens a push of ${base} alone`);
+    const from = `${cfg.remote || 'origin'}/${base}`;
+    const tracking = `refs/remotes/${from}`;
+    const isTip = run(['rev-parse', '-q', '--verify', `refs/heads/${base}`]) === sha;
+    if (!isTip && run(['merge-base', '--is-ancestor', sha, `refs/heads/${base}`]) === null) return no(`${sha.slice(0, 7)} is not on the local ${base}`);
+    const setup = pushSetup(cfg);
+    // What git says the remote has goes before the tracking ref, which anyone who can run git here can move or delete.
+    const first = was ? none.test(was) : !run(['rev-parse', '-q', '--verify', tracking]);
+    const fromRef = was && !first ? was : tracking;
+    const asRemote = (args) => (first && args.includes(tracking) ? null : run(args.map((a) => (a === tracking ? fromRef : a))));
+    if (first && !(isTip && run(['rev-parse', '--git-dir']))) return no(`there is no ${from} to compare with`);
+    const batch = first ? { taskCount: 0, firstParent: 1, tip: sha } : readBatch(run, { from: fromRef, to: sha, prefix: cfg.branchPrefix, withCommits: false });
+    if (!batch) return no(`git could not read what ${from} lacks`);
+    if (batch.firstParent === 0) return isTip ? { ok: true } : no(`it has nothing that ${from} does not have`);
+    const BH = require('./baseHealth.js');
+    const checks = BH.readState(require('node:path').join(folder, 'base-health.json'));
+    const proof = require('./gateEvidence.js').pushProof({ folder, sha, cfg, git: asRemote, gh: cfg.push.ciProof === true ? gh : null });
+    let sides = {};
+    if (!first) {
+      const G = require('./queueGit.js');
+      const behind = Number(run(['rev-list', '--count', `${sha}..${fromRef}`]) || NaN);
+      const raw = G.readFirstParents(run, { from: fromRef, to: sha });
+      if (!Number.isFinite(behind) || raw === null) return no(`git could not compare it with ${from}`);
+      const commits = G.classify(run, raw, { from: fromRef });
+      const { held, why } = setup.mode === 'per-merge' ? require('./autoPush.js').heldExternal(commits, checks, cfg) : { held: commits.filter((c) => c.source === 'external').length, why: null };
+      sides = { behind, external: held, externalWhy: why };
+    }
+    const blocked = [...blockedTexts({ ...sides, from, to: base, mode: setup.mode }), ...require('./prepushEvidence.js').blockedTexts({ cfg, folder, sha, proof }), ...pushHolds({ cfg, folder, tip: sha, proof })];
+    const health = BH.ciPushBlockIn(folder) ? 'red' : BH.verdict(checks, sha);
+    const v = batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: proofOn });
+    if (v.verdict === 'BLOCKED' || (v.verdict === 'NOT_YET' && !first)) return no(v.reason);
+    return isTip || proof.verdict === 'green' ? { ok: true } : no(`${sha.slice(0, 7)} is not the newest commit of ${base}, and has no green proof of its own`);
+  } catch (e) {
+    return no(`it could not be checked (${e?.code ?? e?.message ?? 'error'})`); // error-ignored: the owner's word is needed (fail closed)
+  }
+}
+
+/**
+ * May this push go in Codex's approval event (policyAntigravity.js), which comes after the push guard: does push.mode let it
+ * (modeLetsPush), or else the owner's words in the chat (chatSaysPush, the same arguments and answer)?
+ */
+function saidPush(x) {
+  const { cfg, folder, command, git, now = Date.now() } = x;
+  const alone = pushAlone(pushReadingOf(command)?.push ?? command);
+  const sha = alone?.remote === (cfg.remote || 'origin') ? git(['rev-parse', '-q', '--verify', `${alone.src}^{commit}`])?.trim() : null;
+  const mode = sha ? modeLetsPush({ cfg, folder, git, sha, to: alone.dst.replace(/^refs\/heads\//, '') }) : { ok: false, why: null };
+  if (mode.ok) return { ok: true, at: now, commit: () => true };
+  const said = chatSaysPush(x);
+  return said.ok || !mode.why ? said : { ok: false, why: `${said.why}; push.mode ${pushSetup(cfg).mode} does not let it through: ${mode.why}` };
+}
+
 /**
  * SELF-REST-1: did the owner say "push", or yes to the question that names this push, in the Codex session `transcript`? For the
- * places that see a push beside the push guard: Codex's approval event (policyAntigravity.js) and git's own pre-push
+ * places that see a push beside the push guard: Codex's approval event (saidPush) and git's own pre-push
  * (chatLetsPush). They come after the guard has used the yes up, so each has a `layer` of its own to read it on.
  * A line reads and counts as for Claude Code (chatWordCheck, pushYesCheck); approvals.ask on: no yes in a chat counts.
  * @param {{ cfg: object, transcript: string, folder: string, command: string, git: (args: string[]) => string|null,
- *   layer: string, timeLog?: string|null, now?: number }} x
+ *   layer: string, timeLog?: string|null, now?: number }} x  layer: who reads the yes; each uses it up on its own
  * @returns {{ ok: true, at: number, commit: () => true|string|false } | { ok: false, why: string }}  at: when the owner said it
  */
-function saidPush({ cfg, transcript, folder, command, git, layer, timeLog = null, now = Date.now() }) {
+function chatSaysPush({ cfg, transcript, folder, command, git, layer, timeLog = null, now = Date.now() }) {
   const no = (why) => ({ ok: false, why });
   if (require('./approvalAsk.js').setupOf(cfg).ask) return no('approvals.ask is on, so a yes in the chat does not count');
   const read = pushReadingOf(command);
@@ -2054,7 +2133,7 @@ function saidPush({ cfg, transcript, folder, command, git, layer, timeLog = null
 
 /**
  * SELF-REST-1: do the owner's newest words in the Codex session `transcript` let a push go? For git's own pre-push
- * (hostPush.cjs), which is not told what is pushed: it is enough that they let the base go, or a tag or a batch/ branch that
+ * (hostPush.cjs), which does not look at what is pushed here: it is enough that they let the base go, or a tag or a batch/ branch that
  * they or the question before them name. The push guard has judged the push itself and used the yes up, so nothing is
  * counted here. Never throws for what it reads in the session (fail closed).
  * @param {{ cfg: object, transcript: string, folder: string, git: (args: string[]) => string|null, now?: number }} x
@@ -2063,7 +2142,7 @@ function saidPush({ cfg, transcript, folder, command, git, layer, timeLog = null
 function chatLetsPush({ cfg, transcript, folder, git, now = Date.now() }) {
   const base = cfg.baseBranch || 'main';
   const remote = cfg.remote || 'origin';
-  const reads = (refs) => saidPush({ cfg, transcript, folder, git, now, layer: 'pre-push', command: `git push ${remote} ${refs}` });
+  const reads = (refs) => chatSaysPush({ cfg, transcript, folder, git, now, layer: 'pre-push', command: `git push ${remote} ${refs}` });
   const first = reads(base);
   const newest = first.ok || require('./approvalAsk.js').setupOf(cfg).ask ? null : newestAnswer(cfg, transcript);
   if (!newest) return first.ok ? { ok: true } : first;
@@ -2349,6 +2428,7 @@ module.exports = {
   proofWordDenyText,
   pushYesCheck,
   pushAlone,
+  modeLetsPush,
   saidPush,
   chatLetsPush,
   mainCdOf,

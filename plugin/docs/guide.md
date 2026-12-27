@@ -579,7 +579,8 @@ What Ravenseat checks for you:
 - A git `pre-push` hook stops a push from a track's worktree in git itself, also when the push guard never saw the
   command. It chains to a shell `pre-push` you already have, and never counts as a change to the git baseline
   (`agentPushBlock.enabled`). It leaves the main checkout alone while Claude Code is the orchestrator; while another
-  client is, a push from there goes only from your own terminal. `git push --no-verify` skips it, like any hook.
+  client is, a push from there goes from your own terminal, and with Codex also on your word in its chat or as `push.mode`
+  allows. `git push --no-verify` skips it, like any hook.
 - File ownership: a path in one task's `shared_patch` that another active task owns in `owned_files` counts as a
   shared file, so the second task waits, and a merge that changes such a path stops with exit 4
   (`ownership.sharedPatchCollides`; turning it off is a weakened guard).

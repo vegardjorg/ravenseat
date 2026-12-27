@@ -269,26 +269,30 @@ describe('the earlier block text (HOST-PUSH-1)', () => {
   it('the earlier text is kept byte for byte: a changed copy would no longer be recognised', () => {
     const { OLD_BLOCKS, BLOCK } = APB();
     expect(OLD_BLOCKS.map((b: string) => crypto.createHash('sha256').update(b).digest('hex'))).toEqual([
+      '39a0f3114759cbdfb8b6b37696e0b4bb50bad6fb6e5cb238bc7523ab7909d962', // until SELF-AUTOPUSH-1
       '8ea7efb9c9870996a39183456c172fb49c2ba4dfa4b577ea84729a4e29dea543', // until HOST-PUSH-1
     ]);
     expect(OLD_BLOCKS).not.toContain(BLOCK);
   });
 
   it('hookHash is the same with the old block, the new block, both and none', () => {
-    const { hookHash, BLOCK, OLD_BLOCKS: [old] } = APB();
+    const { hookHash, BLOCK, OLD_BLOCKS } = APB();
     const none = hookHash(users(''), 'x');
-    for (const b of [old, BLOCK, old + BLOCK, BLOCK + old]) {
-      expect(hookHash(users(b), 'x')).toBe(none);
-      expect(hookHash(fresh(b), 'x')).toBeNull();
+    for (const old of OLD_BLOCKS) {
+      for (const b of [old, BLOCK, old + BLOCK, BLOCK + old]) {
+        expect(hookHash(users(b), 'x')).toBe(none);
+        expect(hookHash(fresh(b), 'x')).toBeNull();
+      }
+      expect(hookHash(users(old.replace('exit 1', 'exit 0')), 'x')).not.toBe(none);
     }
-    expect(hookHash(users(old.replace('exit 1', 'exit 0')), 'x')).not.toBe(none);
   });
 
   it('install puts the new block in the place of the old one, once, and leaves the rest of the file', () => {
     const p = project();
-    const { install, status, BLOCK, OLD_BLOCKS: [old] } = APB();
+    const { install, status, BLOCK, OLD_BLOCKS } = APB();
+    const [old] = OLD_BLOCKS;
     fs.mkdirSync(p.hooksDir(), { recursive: true });
-    for (const both of [old, BLOCK + old]) {
+    for (const both of [...OLD_BLOCKS, BLOCK + old]) {
       fs.writeFileSync(p.prePush(), `#!/bin/sh\necho above\n${both}echo below\n`);
       expect(status(p.hooksDir())).toBe('outdated');
       expect(install(p.hooksDir())).toBe('installed');
@@ -304,9 +308,9 @@ describe('the earlier block text (HOST-PUSH-1)', () => {
 
   it('remove takes out either version, and deletes a file that held only the block', () => {
     const p = project();
-    const { remove, BLOCK, OLD_BLOCKS: [old] } = APB();
+    const { remove, BLOCK, OLD_BLOCKS } = APB();
     fs.mkdirSync(p.hooksDir(), { recursive: true });
-    for (const b of [old, BLOCK, old + BLOCK]) {
+    for (const b of [...OLD_BLOCKS, BLOCK, OLD_BLOCKS[0] + BLOCK]) {
       fs.writeFileSync(p.prePush(), users(b));
       expect(remove(p.hooksDir())).toBe('removed');
       expect(fs.readFileSync(p.prePush(), 'utf8')).toBe(users(''));
@@ -456,8 +460,260 @@ describe('a push from the main folder while another client is the recorded orche
     record(p, 'antigravity');
     const agy = p.push(p.repo, 'develop', codexChat(p, says('push'), 'vscode', 'agy.exe,WindowsTerminal.exe'));
     expect(agy.code).not.toBe(0);
-    expect(agy.all).not.toContain('Codex');
+    expect(agy.all).not.toContain('Codex chat'); // the block's own last line names Codex for every host
     expect(p.remoteHas('develop')).toBe(false);
+  });
+
+  // SELF-AUTOPUSH-1: push.mode is the owner's standing word in git's own check too, as in Claude Code's push guard.
+  const PLACES = { QUEUE_CONFIG: undefined, QUEUE_ROOT: undefined }; // the project's own config file, as in a real project
+  /** A project with this push setting and develop on the remote; `merged` makes one commit per task, as a queue merge does. */
+  const automatic = (push: Record<string, unknown>, host = 'codex') => {
+    const p = project();
+    const setPush = (own: Record<string, unknown>) =>
+      fs.writeFileSync(path.join(p.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', sharedLinks: [], secretScan: { enabled: false }, push: own }));
+    setPush(push);
+    p.g(['push', '-q', 'origin', 'develop']);
+    record(p, host);
+    const merged = (...ids: string[]) => ids.forEach((id) => p.g(['commit', '-q', '--allow-empty', '-m', `merge ${id}`, '-m', `Queue-Task: ${id}`]));
+    const tip = () => p.g(['rev-parse', 'develop']);
+    const onRemote = () => p.g(['rev-parse', 'develop'], p.remote);
+    /** A push with nothing from the owner in the chat, and no Codex session to read. */
+    const silent = (to = 'develop', extra: NodeJS.ProcessEnv = {}) => p.push(p.repo, to, { ...above(p, CODEX), ...PLACES, ...extra });
+    return { ...p, setPush, merged, tip, onRemote, silent };
+  };
+  const RED = (tip: string) => JSON.stringify({ current: { tip, status: 'red', at: new Date().toISOString() }, history: [] });
+
+  it('push.mode per-merge with Codex as the host: the push after a green merge goes out to the remote', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    const env = { ...p.env, ...above(p, CODEX), ...PLACES, GIT_AUTHOR_NAME: 'queue-test', GIT_AUTHOR_EMAIL: 'queue-test@example.invalid', GIT_COMMITTER_NAME: 'queue-test', GIT_COMMITTER_EMAIL: 'queue-test@example.invalid' };
+    const worker = () => spawnSync(process.execPath, [path.join(ORCH, 'cli', 'autoPush.mjs'), '--run'], { cwd: p.repo, encoding: 'utf8', env, timeout: 90_000 });
+    const r = worker();
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'push-async.json'), 'utf8'));
+    expect(state(), `${r.stdout}${r.stderr}`).toMatchObject({ status: 'ok', sha: p.tip() });
+    expect(p.onRemote()).toBe(p.tip());
+    // The worker is detached, so the programs above it may show nobody.
+    p.merged('A-2');
+    const unclear = p.silent('develop', above(p, UNCLEAR));
+    expect(unclear.code, unclear.all).toBe(0);
+    expect(p.onRemote()).toBe(p.tip());
+  });
+
+  it('push.mode threshold with Codex as the host: a push the threshold allows goes out, and one below it does not', () => {
+    const p = automatic({ mode: 'threshold', minTasks: 2 });
+    p.merged('A-1');
+    const small = p.silent();
+    expect(small.code).not.toBe(0);
+    expect(small.all).toContain('push.mode threshold does not let it through: 1 of 2 merged tasks');
+    expect(p.onRemote()).not.toBe(p.tip());
+    p.merged('A-2');
+    const ready = p.silent();
+    expect(ready.code, ready.all).toBe(0);
+    expect(p.onRemote()).toBe(p.tip());
+  });
+
+  it('push.mode owner and no word from the owner: a push under Codex never goes out, however many tasks wait', () => {
+    const p = automatic({ mode: 'owner', minTasks: 1 });
+    const before = p.onRemote();
+    p.merged('A-1', 'A-2');
+    for (const own of [{ mode: 'owner', minTasks: 1 }, {}, { mode: 'always' }]) {
+      p.setPush(own);
+      const r = p.push(p.repo, 'develop', { ...codexChat(p, [asks('Two tasks are merged.')]), ...PLACES });
+      expect(r.code, JSON.stringify(own)).not.toBe(0);
+      expect(r.all).toContain('Your newest words in the Codex chat do not let it through');
+      expect(r.all).not.toContain('push.mode owner');
+    }
+    expect(p.onRemote()).toBe(before);
+  });
+
+  it('with Claude Code as the host nothing changes: git asks no program, whatever push.mode says', () => {
+    for (const push of [{ mode: 'threshold', minTasks: 9 }, { mode: 'owner' }]) {
+      const p = automatic(push, 'claude');
+      APB().install(p.hooksDir());
+      p.merged('A-1');
+      const fake = fakeNode(p);
+      const r = p.silent('develop', { ...above(p, 'claude.exe,WindowsTerminal.exe'), ...fake.env });
+      expect([r.code, r.all]).toEqual([0, '']);
+      expect(fs.existsSync(fake.ran)).toBe(false);
+    }
+  });
+
+  it('settings that cannot be read, or that the push itself points at, are no word: the owner\'s own is needed', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const other = path.join(p.folder, 'other.config.json');
+    fs.copyFileSync(path.join(p.repo, 'queue.config.json'), other);
+    p.setPush({ mode: 'owner' });
+    const steered = p.silent('develop', { QUEUE_CONFIG: other });
+    expect(steered.code).not.toBe(0);
+    expect(steered.all).toContain('cannot be read');
+    fs.writeFileSync(path.join(p.repo, 'queue.config.json'), '{');
+    const broken = p.silent();
+    expect(broken.code).not.toBe(0);
+    expect(broken.all).toContain('push stopped');
+    expect(p.onRemote()).toBe(before);
+  });
+
+  it('red gates, or missing ones where they are required, let nothing through in either mode', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const health = path.join(p.folder, 'base-health.json');
+    for (const mode of ['per-merge', 'threshold']) {
+      p.setPush({ mode, minTasks: 1 });
+      fs.writeFileSync(health, RED(p.tip()));
+      const red = p.silent();
+      expect(red.code, mode).not.toBe(0);
+      expect(red.all).toContain('base is red');
+      fs.rmSync(health);
+    }
+    fs.writeFileSync(path.join(p.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', gates: { full: ['npm test'] }, push: { mode: 'per-merge', prepush: 'npm run fast' } }));
+    const missing = p.silent();
+    expect(missing.code).not.toBe(0);
+    expect(missing.all).toContain('push.mode per-merge does not let it through');
+    expect(p.onRemote()).toBe(before);
+  });
+
+  it('the mode opens the base on its own remote alone: another branch, a delete, a rewrite, two refs or another remote needs the owner', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const raw = (...args: string[]) => {
+      const r = spawnSync('git', ['-C', p.repo, 'push', ...args], { encoding: 'utf8', env: { ...p.env, ...above(p, CODEX), ...PLACES } });
+      return { code: r.status, all: `${r.stdout}${r.stderr}` };
+    };
+    p.g(['remote', 'add', 'other', p.remote]);
+    p.g(['branch', 'topic']);
+    for (const args of [['origin', 'topic'], ['origin', 'develop', 'topic'], ['other', 'develop'], ['origin', '--delete', 'develop']]) {
+      const r = raw(...args);
+      expect(r.code, args.join(' ')).not.toBe(0);
+      expect(r.all, args.join(' ')).toContain('push stopped');
+    }
+    p.g(['checkout', '-q', '--orphan', 'fresh']);
+    p.g(['commit', '-q', '--allow-empty', '-m', 'merge A-2', '-m', 'Queue-Task: A-2']);
+    p.g(['branch', '-f', 'develop', 'fresh']);
+    const rewrite = raw(['--', 'force'].join(''), 'origin', 'develop');
+    expect(rewrite.code).not.toBe(0);
+    expect(rewrite.all).toContain('fast-forward');
+    expect(p.onRemote()).toBe(before);
+  });
+
+  it('what the remote has is what git says, not the tracking ref: a deleted or moved ref skips no check, and only a remote with no base is a first push', () => {
+    const p = automatic({ mode: 'threshold', minTasks: 2 });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const tracking = 'refs/remotes/origin/develop';
+    for (const change of [['update-ref', '-d', tracking], ['update-ref', tracking, 'develop']]) {
+      p.g(change);
+      const r = p.silent();
+      expect(r.code, change.join(' ')).not.toBe(0);
+      expect(r.all, change.join(' ')).toContain('1 of 2 merged tasks');
+    }
+    expect(p.onRemote()).toBe(before);
+    p.g(['update-ref', tracking, before]);
+    p.g(['update-ref', '-d', 'refs/heads/develop'], p.remote);
+    const first = p.silent();
+    expect(first.code, first.all).toBe(0);
+    expect(p.onRemote()).toBe(p.tip());
+  });
+
+  it('an up-to-date push goes through, since git names no ref for it; refs that could not be read do not count as none', () => {
+    const p = automatic({ mode: 'threshold', minTasks: 2 });
+    const block = fs.readFileSync(p.prePush(), 'utf8');
+    const sent = path.join(p.folder, 'sent.txt');
+    fs.writeFileSync(p.prePush(), `#!/bin/sh\ncat > "${sent.split(path.sep).join('/')}"\n`, { mode: 0o755 });
+    expect(p.silent().code).toBe(0);
+    expect(fs.readFileSync(sent, 'utf8')).toBe('');
+    fs.writeFileSync(p.prePush(), block, { mode: 0o755 });
+    for (const push of [{ mode: 'threshold', minTasks: 2 }, { mode: 'per-merge' }, { mode: 'owner' }]) {
+      p.setPush(push);
+      const r = p.silent();
+      expect(r.code, r.all).toBe(0);
+    }
+    p.setPush({ mode: 'per-merge' });
+    fs.writeFileSync(p.prePush(), `#!/bin/sh\ncat() { return 1; }\n${APB().BLOCK}`, { mode: 0o755 });
+    const unread = p.silent();
+    expect(unread.code).not.toBe(0);
+    expect(unread.all).toContain('does not say what is pushed');
+  });
+
+  it('a red base in the project\'s own queue holds the push, also when another queue of the repo recorded Codex last', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    fs.writeFileSync(path.join(p.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', dataFolder: 'data', push: { mode: 'per-merge' } }));
+    const own = path.join(p.repo, 'data');
+    fs.mkdirSync(own);
+    fs.writeFileSync(path.join(own, 'orchestrator.json'), JSON.stringify({ session: 's', host: 'claude' }));
+    fs.writeFileSync(path.join(own, 'base-health.json'), RED(p.tip()));
+    const r = p.silent();
+    expect(r.code).not.toBe(0);
+    expect(r.all).toContain('base is red');
+    expect(p.onRemote()).not.toBe(p.tip());
+  });
+
+  // modeLetsPush asks the guard's functions in the order of hook-push-guard.mjs tipState, pushVerdict and batchQuestion: a rule
+  // changed in one place alone fails here.
+  it('push.mode lets a push go under Codex exactly when Claude Code\'s push guard has no question about it', async () => {
+    const lib = globalThis as Record<string, unknown>;
+    lib.RAVENSEAT_HOOK_LIBRARY = true;
+    const guard = await import('../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    delete lib.RAVENSEAT_HOOK_LIBRARY;
+    const { modeLetsPush } = require('../../../plugin/scripts/orchestrator/lib/pushBatch.js');
+    const p = automatic({ mode: 'threshold' });
+    const git = require('../../../plugin/scripts/orchestrator/lib/queueGit.js').makeGit(p.repo);
+    const health = path.join(p.folder, 'base-health.json');
+    const THRESHOLD = { mode: 'threshold', minTasks: 2 };
+    const PER_MERGE = { mode: 'per-merge' };
+    let asked = 0;
+    const both = (push: Record<string, unknown>, { base = '', gates = {} }: { base?: string; gates?: Record<string, unknown> } = {}) => {
+      if (base) fs.writeFileSync(health, base);
+      else fs.rmSync(health, { force: true });
+      const cfg = { baseBranch: 'develop', branchPrefix: 'queue/', remote: 'origin', gates, push };
+      const cwd = `${p.repo}${'/.'.repeat((asked += 1))}`; // the guard's git remembers its answers per folder name
+      const seams = { gh: null, folder: () => p.folder, memo: new Map() };
+      const question = guard.pushVerdict(cwd, cfg, {}, true, seams) ?? guard.batchQuestion(cwd, cfg, null, seams);
+      const was = p.g(['rev-parse', 'refs/remotes/origin/develop']);
+      return { claude: question === null, codex: modeLetsPush({ cfg, folder: p.folder, git, sha: p.tip(), to: 'develop', was }).ok };
+    };
+    const GO = { claude: true, codex: true };
+    const HELD = { claude: false, codex: false };
+    p.merged('A-1');
+    expect(both(THRESHOLD), 'one task').toEqual(HELD);
+    expect(both(PER_MERGE), 'one task, per-merge').toEqual(GO);
+    p.merged('A-2');
+    expect(both(THRESHOLD), 'two tasks').toEqual(GO);
+    for (const push of [THRESHOLD, PER_MERGE]) {
+      expect(both(push, { base: RED(p.tip()) }), `${push.mode}: red base`).toEqual(HELD);
+      expect(both(push, { base: '{' }), `${push.mode}: unreadable base check`).toEqual(HELD);
+      expect(both({ ...push, prepush: 'npm run fast' }, { gates: { full: ['npm test'] } }), `${push.mode}: no gate`).toEqual(HELD);
+    }
+    p.g(['commit', '-q', '--allow-empty', '-m', 'by hand']);
+    for (const push of [THRESHOLD, PER_MERGE]) expect(both(push), `${push.mode}: a commit from outside`).toEqual(HELD);
+    p.merged('A-3');
+    p.g(['update-ref', 'refs/remotes/origin/develop', p.g(['commit-tree', 'develop^{tree}', '-p', 'develop~1', '-m', 'theirs'])]);
+    for (const push of [THRESHOLD, PER_MERGE]) expect(both(push), `${push.mode}: the remote is ahead`).toEqual(HELD);
+  });
+
+  it('push.mode opens nothing for Antigravity, or for another client above a Codex host', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    expect(p.silent('develop', above(p, 'codex.exe,claude.exe,WindowsTerminal.exe')).code).not.toBe(0);
+    record(p, 'antigravity');
+    expect(p.silent('develop', above(p, 'agy.exe,WindowsTerminal.exe')).code).not.toBe(0);
+    expect(p.onRemote()).not.toBe(p.tip());
+  });
+
+  it('a hook with the earlier block says nothing about what is pushed, so the owner\'s word is needed until the next pulse renews it', () => {
+    const p = automatic({ mode: 'per-merge' });
+    p.merged('A-1');
+    fs.writeFileSync(p.prePush(), `#!/bin/sh\n${APB().OLD_BLOCKS[0]}`, { mode: 0o755 });
+    const old = p.silent();
+    expect(old.code).not.toBe(0);
+    expect(old.all).toContain('does not say what is pushed (one from an earlier version never does; the next "ravenseat orchestrator pulse" renews it)');
+    record(p, 'codex');
+    expect(APB().status(p.hooksDir())).toBe('installed');
+    expect(p.silent().code).toBe(0);
   });
 
   it('a hand-made worktree of the same repo is refused too, and a track worktree is refused as before', () => {
@@ -503,7 +759,7 @@ describe('a push from the main folder while another client is the recorded orche
     expect(r.all).toBe('');
     expect(fs.existsSync(fake.ran)).toBe(false);
     const calls = (b: string) => b.match(/\$\(\w+/g);
-    expect(calls(APB().BLOCK.split('ravenseat_host=')[0])).toEqual(calls(APB().OLD_BLOCKS[0]));
+    expect(calls(APB().BLOCK.split('ravenseat_host=')[0])).toEqual(calls(APB().OLD_BLOCKS.at(-1)));
   });
 
   it('a host that is Claude Code again without a pulse (fill wrote the cursor) is let through, and the next sync takes the marker away', () => {
