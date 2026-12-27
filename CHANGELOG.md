@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat wiring <task> --apply` names the test files it changed, with the command that runs just those files.
 - Your "push" in the Antigravity chat, or `push.mode`, lets an ordinary push through as in Codex, and a file attached to your message no longer hides your answer; a forced push, a secret or a red run stops it as before.
 - An adversarial review can start by itself before a push (`push-check` waits at most 30 minutes for it), on a plan whose text changed, on an investigation report and on a delivered class D+ task; each has its own switch in `adversarialReview.starts`, all are off by default, and a finding never stops a push.
+- Choose which client builds and investigates by default, on the Routing tab or with `ravenseat route build codex`; a client named on the task still comes first.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

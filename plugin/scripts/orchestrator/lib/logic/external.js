@@ -20,7 +20,7 @@ const { COLLISION_STATUSES } = require('./commits.js');
 const { setStatus } = require('./pick.js');
 const { workAddedAt } = require('./batch.js');
 
-// The mission addendum for trackBlock is the TASK's client's (HN-4: worker(task.client), never the host's): a task
+// The mission addendum for trackBlock is the TASK's client's (HN-4: lib/taskFields.js clientOf, never the host's): a task
 // without a client is the default client (today's Claude text). An unknown client (validate names the error) falls
 // back to the host's addendum (lib/hostSession.js hostClient, HN-10), so trackBlock never throws on it; with no host
 // adapter either (an unknown host id) the addendum is empty and trackBlock uses neutral words. A caller may still
@@ -28,7 +28,7 @@ const { workAddedAt } = require('./batch.js');
 function addendumFor(o) {
   let a;
   try {
-    a = require('../clients/index.js').worker(o?.client);
+    a = require('../clients/index.js').worker(require('../taskFields.js').clientOf(o));
   } catch {
     a = require('../hostSession.js').hostClient(); // error-ignored: an unknown client gets the host's text; validate reports it
   }

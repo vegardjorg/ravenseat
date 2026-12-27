@@ -76,11 +76,16 @@ const childFailure = (e) =>
 const CONTROLS = require('./lib/controls.js');
 // The checks before a task starts (PS-1..3): the estimate of a D/D+ without a size is marked as a guess.
 const SC = require('./lib/startChecks.js');
-// SEAM-1: provider-agnostic per-task and per-class model and effort routing (lib/modelRouting.js).
-const MR = require('./lib/modelRouting.js');
 // SEAM-5: hardened external track launcher (tracks.launch, off by default).
 const TL = require('./lib/trackLauncher.js');
 const CLN = require('./lib/clientLaunch.js'); // CLIENT-LAUNCH-1: per-client launch (Codex/Antigravity next to Claude's agents)
+const RT = require('./lib/routeTable.js'); // SEAM-1 and ROUTE-BUILD-CLIENT-1: the model a task starts with, and the client chosen for its kind of work
+
+/** The mission descriptor of a task. `routed`: its client is the owner's choice for that kind of work, which is the yes to start it. */
+function descriptorOf(o, x) {
+  const routed = ['route', 'start'].includes(TF.clientChoice(o, { cfg: CONFIG }).by);
+  return { ...MD.missionDescriptor(o, x), ...(routed ? { routed: true } : {}) };
+}
 
 /** Builds a branch -> worktree map from `git worktree list --porcelain` once per batch; `locked` gets the locked branches. */
 function existingWorktreeMap(locked = new Set()) {
@@ -361,6 +366,9 @@ function adapterFor(o) {
   }
 }
 
+/** One line when the client chosen for this kind of work does not build this task and the client that leads does, else null. */
+const standInOf = (o, away) => RT.standInLine(o.id, TF.clientChoice(o, { cfg: CONFIG, out: away }), CL.currentHost());
+
 /**
  * CX-0a: a task for another client never becomes an agent of this session. start and fill --ids stop on it, also with
  * --force (the owner's word overrides the order and the limits, never the client the author chose).
@@ -522,6 +530,14 @@ export function cmdStart() {
   if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
+  // ROUTE-BUILD-CLIENT-1: is the client chosen for this work here now? Asked before the lock, and only when there is one to ask.
+  const chosen = RT.chosenFor(read().tasks.filter((x) => x.id === id), { cfg: CONFIG });
+  if (chosen.length) return void RT.awayNow(chosen).then((away) => startTask(id, away)).catch((e) => die(e?.message ?? String(e)));
+  startTask(id, {});
+}
+
+/** The start itself. `away`: the chosen clients that cannot run now, so the client that leads builds the task (lib/routeTable.js awayNow). */
+function startTask(id, away) {
   // The usage is read before the lock (the log is large enough that this should not happen with the queue file locked). The same applies to
   // git status (uncommitted files in the main tree).
   // AUD-B1-4: one read for everything before the lock (only logs and the usage read it; nothing here writes the queue).
@@ -533,6 +549,7 @@ export function cmdStart() {
   logLoad({ command: 'start', queue: pre, load });
   logQueueSession({ kind: 'active', command: 'start', queue: pre }); // AW-5: opens a queue session once
   const attemptLog = attemptRows(pre.tasks.filter((x) => x.id === id));
+  let standIn = null;
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -605,9 +622,11 @@ export function cmdStart() {
     // The client is checked before the start, so an unknown one never leaves a running task without an agent.
     adapterFor(o);
     // Last, after the other guards (wind-down, night, load, batch, focus), so their answer comes first.
-    if (!a.includes('--force') && CLN.launchable(o, CONFIG).ok && !scratchpadFor()) die(id + ' is launched from its mission file, and that needs a scratchpad. Nothing was started. Run: ravenseat fill --ids ' + id + ' --scratchpad <dir>');
+    if (!a.includes('--force') && CLN.launchable(o, CONFIG, { out: away }).ok && !scratchpadFor()) die(id + ' is launched from its mission file, and that needs a scratchpad. Nothing was started. Run: ravenseat fill --ids ' + id + ' --scratchpad <dir>');
     const head = baseCommitOrDie({ lenient: true });
+    standIn = standInOf(o, away);
     return markStarted(queue, o, {
+      away,
       agent: val('--agent'),
       head,
       scratchpad: scratchpadFor(o.scratchpad), // the folder saved on the task stays
@@ -615,6 +634,7 @@ export function cmdStart() {
     });
   });
   logStart(r);
+  if (standIn) console.log(standIn);
   const scratch = a.includes('--force') || CLN.launchable(r, CONFIG).ok ? scratchpadFor(r.scratchpad) : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
   const launches = Boolean(scratch && r.head_start);
   const routed = pluginModels({ tasks: [r], projects: pre.projects }, [id], { launches }).at(0) ?? r;
@@ -640,8 +660,8 @@ export function cmdStart() {
   for (const l of startCheckLines(r)) console.log(l);
   // The agent line from the descriptor: the effort by class (K and U medium, D and D+ high) and the adapter's agent.
   // A plain start names no model of its own; one a plugin chose is named (PLUGIN-DECIDE-2).
-  const route = routed.plugin_model ? MR.resolveTaskRouting(routed, CONFIG.models) : {};
-  const d = MD.missionDescriptor(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id, ...route });
+  const route = routed.plugin_model ? RT.modelFor(routed, { cfg: CONFIG }) : {};
+  const d = descriptorOf(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id, ...route });
   console.log(CL.worker(d.client).startLine(d));
   if (a.includes('--force') || CLN.launchable(r, CONFIG).ok)
     console.log(`Next: ravenseat fill --ids ${id} --scratchpad <dir> writes the mission prompt and the agent line.`);
@@ -677,7 +697,7 @@ export function cmdTrackFile() {
  *   attempt?: object|null, route: { model?: string|null, effort?: string|null, explicitEffort?: unknown } }} r
  */
 export function roundDescriptor(o, { client, trackId, branch, promptFile, baseSha, attempt = null, route }) {
-  return MD.missionDescriptor(o, {
+  return descriptorOf(o, {
     client,
     trackId,
     branch,
@@ -730,7 +750,7 @@ export function preparedRoundDescriptors(queue, rounds, scratch, log = console.l
       log(`${trackId}: ${why}; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
       continue;
     }
-    const route = MR.resolveTaskRouting(o, CONFIG.models);
+    const route = RT.modelFor(o, { cfg: CONFIG });
     log(`ROUND ${trackId}: prepared ${L.ageText(x.age_ms)} ago, no agent; prompt ${prompt}`);
     descriptors.push(roundDescriptor(o, { client: adapterFor(o).id, trackId, branch: x.branch, promptFile: prompt, baseSha: attempt?.base_sha ?? null, attempt, route }));
   }
@@ -828,6 +848,9 @@ export async function cmdFill() {
   const codeRows = [];
   let codeLines = [];
   let decidedLines = [];
+  // ROUTE-BUILD-CLIENT-1: asked before the lock, as above; nothing is asked without a choice for these tasks.
+  const away = await RT.awayNow(RT.chosenFor(pre.tasks.filter((x) => !ids.length || ids.includes(x.id)), { cfg: CONFIG }));
+  const standIns = [];
   const outside = ids.length ? null : await askOutside(pre, { usage, load, uncommitted });
   // Under the lock: select (selectNext, or --ids) and mark started. With --ids a task that is already running gets
   // only new prompt files (e.g. after make-mission failed); a pending one must be startable now (otherwise start --force
@@ -960,13 +983,14 @@ export async function cmdFill() {
         });
     for (const x of go) {
       if (x.new) for (const l of require('./lib/logic/foldWire.js').foldAtFill(queue, x.o.id, CONFIG, { exclude: go.map((y) => y.o.id), scoreOf: (t) => L.score(t, queue.tasks, Date.now(), queue.projects ?? {}) }).lines) console.log(l);
-      if (x.new) markStarted(queue, x.o, { head, scratchpad: scratchpadFor(x.o.scratchpad), rows: attemptLog });
+      if (x.new) standIns.push(standInOf(x.o, away));
+      if (x.new) markStarted(queue, x.o, { head, scratchpad: scratchpadFor(x.o.scratchpad), rows: attemptLog, away });
       // Already running (new prompt files, for example after make-mission failed): a live reservation is kept.
       else reserveAttempt(x.o, { head, scratch: scratchpadFor(x.o.scratchpad), rows: attemptLog });
     }
     return go.map((x) => ({ id: x.o.id, new: x.new }));
   });
-  for (const l of codeLines) console.log(l);
+  for (const l of [...codeLines, ...standIns.filter(Boolean)]) console.log(l);
   for (const row of codeRows) logEvent(row);
   // AUD-B1-4: one read after the lock for the lines below; read again only after a step that writes the queue (reentry).
   let after = read();
@@ -1218,8 +1242,8 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   // subagent_type, model and the agent message) is derived from it by the task's adapter (lib/clients/).
   const descriptors = selected.map((v) => {
     const o = taskOf(v);
-    const route = MR.resolveTaskRouting(o, CONFIG.models);
-    return MD.missionDescriptor(o, {
+    const route = RT.modelFor(o, { cfg: CONFIG });
+    return descriptorOf(o, {
       client: adapterFor(o).id,
       promptFile: path.join(scratchpadFor(o.scratchpad), `prompt-${o.id}.md`),
       baseSha: head,
@@ -1435,7 +1459,8 @@ export function cmdPick() {
   // CLW-1: a task for a hand-run client (lib/logic/select.js clientWait) gets an attempt at pick, as start gives a
   // Claude task one. Its rows, the base commit and the scratchpad are read before the lock (as fill and resume do).
   const before = read().tasks.find((x) => x.id === id);
-  const handRun = !!(before && L.clientWait(before));
+  // As picked: a person takes it, so the client chosen for this kind of work does not count (lib/taskFields.js clientChoice).
+  const handRun = !!(before && L.clientWait({ ...before, status: 'picked' }));
   // SCRATCH-OUT-TEMP: as every track, a hand run has its prompt in the scratchpad and its work folder (the attempt's report,
   // which the other client writes itself) under workRootFor: with no scratchpad named, the data folder and the temp folder.
   const scratchNow = scratchpadFor(handRun ? before.scratchpad : null);
@@ -1500,7 +1525,7 @@ export function cmdPick() {
  */
 function printHandRun(o, attempt, { wt, add, clear, scratch, head }) {
   const adapter = adapterFor(o);
-  const route = MR.resolveTaskRouting(o, CONFIG.models);
+  const route = RT.modelFor(o, { cfg: CONFIG });
   runHandSteps(o, { wt, add, clear, scratch, head });
   attemptFolderReady(attempt);
   const report = attempt.artifacts?.report ?? null;
@@ -2468,7 +2493,7 @@ export function cmdResume() {
       `${adjusted.swapped ? '' : '  WARNING: could not find the setup line to add --continue to; check the prompt'}`,
   );
   // The agent line from the round's descriptor (track id <id>-r<N>, the round prompt), in the task's client format.
-  const resumeRoute = MR.resolveTaskRouting(o, CONFIG.models);
+  const resumeRoute = RT.modelFor(o, { cfg: CONFIG });
   const d = roundDescriptor(o, { client: adapterFor(o).id, trackId, branch, promptFile: prompt, baseSha: head, attempt, route: resumeRoute });
   // If the branch is still checked out in a worktree, prepare-track --continue refuses: the old agent must be done.
   // Freed before the launch, so a client with a runner never starts the new agent's prepare-track on a held branch.
