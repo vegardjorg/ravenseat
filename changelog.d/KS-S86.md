@@ -1,0 +1,1 @@
+Fixed: `doctor` tests Codex's read-only sandbox again after it once failed, so a fix is seen and reviewers use the sandbox again; it also shows the fault when Codex leads the queue. `receive` closes a WIRE item by itself only when the line stands at its anchor.
