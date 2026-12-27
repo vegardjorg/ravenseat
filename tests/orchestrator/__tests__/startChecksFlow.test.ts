@@ -13,6 +13,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { seedQueue } from './helpers/seedQueue';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
@@ -73,7 +74,7 @@ function setup(config: Record<string, unknown> = {}, { dataInRepo = false } = {}
     spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'prepare-track.mjs'), ...args], { encoding: 'utf8', env, cwd }).stdout ?? '';
   const takeover = () =>
     JSON.parse(spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json'], { encoding: 'utf8', env, cwd: repo }).stdout) as { activeOnes: { id: string; assessment: string }[] };
-  return { run, tasks, repo, tmp, g, prepare, takeover };
+  return { run, tasks, repo, tmp, env, g, prepare, takeover };
 }
 
 const dTask = (extra: Record<string, unknown> = {}) => ({
@@ -411,6 +412,95 @@ describe('the checks before a task starts, at add and start', () => {
     const done = p.run('set', 'P2', 'cancelled');
     expect(done.out).not.toMatch(LINE);
   }, 120_000);
+
+  // PARALLEL-FREE-1. e2e-ok: only the real receive and merge show that the line is their last one, after the start lines
+  it('receive and merge --without-fill end with the free slots line; full slots, nothing ready or an unread load give none', () => {
+    const p = setup({}, { dataInRepo: true });
+    const LINE = /^(\d) slots? free, (\d) tasks? ready: run ravenseat fill\. Parallel is the standard/;
+    const lines = (out: string) => out.trimEnd().split(/\r?\n/);
+    const count = (out: string) => lines(out).filter((l) => LINE.test(l)).length;
+    for (const id of ['P1', 'P2']) {
+      const t = { id, title: `Task ${id}`, domain: id.toLowerCase(), class: 'K', value: 5, content_min: 90, mission: `Do ${id}.${FP_NONE}`, owned_files: [`src/${id}.ts`], new_files: [`src/${id}.ts`] };
+      expect(p.run('add', '--approved', '--json', JSON.stringify(t)).code).toBe(0);
+    }
+    const file = path.join(p.repo, 'scripts', '.queue', 'queue.json');
+    const change = (maxConcurrent: number, p2: Record<string, unknown>) => {
+      const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+      queue.limits = { ...queue.limits, maxConcurrent };
+      Object.assign(queue.tasks.find((t: { id: string }) => t.id === 'P2'), p2);
+      fs.writeFileSync(file, JSON.stringify(queue));
+    };
+    change(4, {});
+    expect(p.run('fill', '--ids', 'P1').code).toBe(0);
+    const wt = path.join(p.tmp, 'wt');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/P1', wt]);
+    fs.writeFileSync(path.join(wt, 'src', 'P1.ts'), 'export {};\n');
+    p.g(['-C', wt, 'add', '--', 'src/P1.ts']);
+    p.g(['-C', wt, 'commit', '-q', '-m', 'P1']);
+    const receive = (wanted: number) => {
+      const r = p.run('receive', 'P1', '--result', 'RESULT status=DONE branch=queue/P1 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-');
+      expect(r.code, r.out + r.error).toBe(0);
+      expect(r.out).toContain('END SUMMARY P1');
+      expect(count(r.out), r.out).toBe(wanted);
+      return r.out;
+    };
+
+    const out = receive(1);
+    expect(lines(out).at(-1)).toMatch(/^4 slots free, 1 task ready: run ravenseat fill\./);
+    expect(lines(out).at(-2)).toBe('END SUMMARY P1');
+    p.env.QUEUE_LOAD = 'cpu=5'; // the free memory could not be read
+    receive(0);
+    p.env.QUEUE_LOAD = 'free=100,cpu=5';
+    change(1, { status: 'running', started: new Date().toISOString() });
+    receive(0);
+    change(4, { status: 'cancelled' });
+    receive(0);
+
+    change(4, { status: 'waiting', started: null });
+    p.g(['config', 'user.name', 'Free Slots']); // merge refuses a test identity
+    p.g(['config', 'user.email', 'free-slots@test.local']);
+    const m = p.run('merge', 'P1', '--without-fill', '--allow-unreviewed');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(count(m.out), m.out).toBe(1);
+    expect(lines(m.out).at(-1)).toMatch(/^4 slots free, 1 task ready: run ravenseat fill\./);
+
+    // The last task: nothing is ready after its merge, so no line.
+    expect(p.run('fill', '--ids', 'P2').code).toBe(0);
+    const wt2 = path.join(p.tmp, 'wt2');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/P2', wt2]);
+    fs.writeFileSync(path.join(wt2, 'src', 'P2.ts'), 'export {};\n');
+    p.g(['-C', wt2, 'add', '--', 'src/P2.ts']);
+    p.g(['-C', wt2, 'commit', '-q', '-m', 'P2']);
+    expect(p.run('receive', 'P2', '--result', 'RESULT status=DONE branch=queue/P2 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-').code).toBe(0);
+    const last = p.run('merge', 'P2', '--without-fill', '--allow-unreviewed');
+    expect(last.code, last.out + last.error).toBe(0);
+    expect(count(last.out), last.out).toBe(0);
+  }, 240_000);
+
+  // e2e-ok: the line is printed as the process exits, where a stop on a broken queue would change the exit code
+  it('a queue that cannot be read gives no line and leaves the exit code alone', () => {
+    const p = setup({}, { dataInRepo: true });
+    fs.writeFileSync(path.join(p.repo, 'scripts', '.queue', 'queue.json'), '{ broken');
+    const url = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'freeSlots.mjs')).href;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { printFreeSlotsLast } from '${url}'; printFreeSlotsLast();`], { encoding: 'utf8', env: p.env, cwd: p.repo });
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, '', '']);
+  });
+
+  it('add and edit advise depends_on for a shared file only when it may not be shared', () => {
+    const p = setup();
+    const k = (id: string, value: number, owned: string[]) =>
+      JSON.stringify({ id, title: `Task ${id}`, domain: 'ui', class: 'K', value, content_min: 90, mission: `Do ${id}.${FP_NONE}`, owned_files: owned });
+    expect(p.run('add', '--approved', '--json', k('P1', 9, ['src/widgets/a.ts', 'README.md'])).code).toBe(0);
+    const added = p.run('add', '--approved', '--json', k('P2', 5, ['src/widgets/a.ts']));
+    expect(added.code, added.error).toBe(0);
+    expect(added.out + p.run('add', '--warnings', 'P2').out).not.toContain('depends_on path joins');
+    const soft = p.run('edit', 'P2', '--json', JSON.stringify({ mission: `Do more.${FP_NONE}`, owned_files: ['src/widgets/'] }));
+    expect(soft.code, soft.error).toBe(0);
+    expect(soft.out).not.toContain('depends_on path joins');
+    const hard = p.run('edit', 'P2', '--json', JSON.stringify({ mission: `Do less.${FP_NONE}`, owned_files: ['src/widgets/a.ts', 'README.md'] }));
+    expect(hard.code, hard.error).toBe(0);
+    expect(hard.out).toContain('P2 shares owned files with P1 (waiting: README.md) and no depends_on path joins them');
+  }, 60_000);
 
   // e2e-ok: draft-result, prepare-track and receive each choose the folder themselves, and prepare-track needs a real worktree
   it('with the default folder: --out never reaches another task\'s prompt, a fix round\'s context pack reads its prompt, and receive finds the plans in temp (SCRATCH-OUT-TEMP)', () => {

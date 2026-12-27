@@ -1,0 +1,1 @@
+Changed: more tasks run at once: `add` and `edit` no longer advise `depends_on` for a file two tasks may share, a fix round frees its slot as soon as it delivers, and `receive` and `merge --without-fill` end with a line when a slot is free and a task is ready.
