@@ -485,7 +485,15 @@ function keepAnswers(sp, { keep, answered }) {
   }
 }
 
-/** `ravenseat resolutions` (the usage is at the top of queue.mjs). */
+/** `resolutions --unlogged` without ids: at most this many answers (the newest), each text cut to this many characters. */
+const NEWEST = 10;
+const SHORT_TEXT = 160;
+
+/**
+ * `ravenseat resolutions` (the usage is in usage/resolutions.txt). With ids: only those answers, in full. --unlogged
+ * without ids: the newest ones in short form, since the whole list was about 150 kB after two weeks (FR-241); --all, and
+ * --json as before, print every row in full.
+ */
 export function cmdResolutions() {
   helpExit('resolutions');
   if (a.includes('--mark-logged')) {
@@ -500,12 +508,21 @@ export function cmdResolutions() {
     const queue = read();
     const onlyUnlogged = a.includes('--unlogged');
     Object.assign(queue, require('./lib/queueArchive.js').withArchivedQuestions(queue, FOLDER));
-    const rows = onlyUnlogged
+    const ids = [...new Set(positional(1))];
+    const found = onlyUnlogged && !ids.length
       ? L.unlogged(queue)
       : Object.entries(queue.resolutions ?? {})
           .map(([sp, x]) => ({ sp, ...x }))
+          .filter((x) => !ids.length || ids.includes(x.sp))
           .sort((x, y) => String(x.time).localeCompare(String(y.time)));
-    if (!rows.length)
+    const short = onlyUnlogged && !ids.length && !a.includes('--all') && !a.includes('--json');
+    const rows = short ? found.slice(-NEWEST) : found;
+    const text = (s) => (short ? cut(String(s).replace(/\s+/g, ' '), SHORT_TEXT) : s);
+    for (const id of ids.filter((x) => !found.some((r) => r.sp === x))) {
+      console.error(`${id}: no answer with this id in the queue (${CLI} question ${id} also looks in the archive)`);
+      process.exitCode = 1;
+    }
+    if (!rows.length && !ids.length)
       console.log(
         onlyUnlogged ? 'No unlogged resolutions.' : 'No resolutions with a timestamp yet.',
       );
@@ -513,15 +530,18 @@ export function cmdResolutions() {
       const q = queue.question?.[r.sp];
       const badge = r.answer == null ? 'without answer' : r.logged ? 'logged' : 'NOT LOGGED';
       console.log(`${r.sp}  ${r.time ?? '?'}  by ${r.by ?? '?'}  [${badge}]`);
-      if (q?.text) console.log(`  ${q.type ?? 'question'}: ${q.text}`);
-      for (const line of QACT.choiceActionLines(q, L.choiceLines(q))) console.log(`    ${line}`);
-      if (r.answer != null) console.log(`  answer: ${r.answer}`);
-      if (q?.source) console.log(`  source: ${q.source}`);
+      if (q?.text) console.log(`  ${q.type ?? 'question'}: ${text(q.text)}`);
+      if (!short) for (const line of QACT.choiceActionLines(q, L.choiceLines(q))) console.log(`    ${line}`);
+      if (r.answer != null) console.log(`  answer: ${text(r.answer)}`);
+      if (q?.source && !short) console.log(`  source: ${q.source}`);
     }
-    if (onlyUnlogged && rows.length)
+    if (short && rows.length) console.log(`Short form. One answer in full: ${CLI} resolutions <id>`);
+    if (found.length > rows.length) console.log(`${found.length - rows.length} older not shown: ${CLI} resolutions --unlogged --all`);
+    const toMark = rows.filter((r) => r.answer != null && r.logged !== true);
+    if ((onlyUnlogged || ids.length) && toMark.length)
       console.log(
         `\nEnter the answers in the decision log (and the plan the question is in), commit with --trailer "Queue: orchestrator", ` +
-          `then: ravenseat resolutions --mark-logged ${rows.map((r) => r.sp).join(' ')}`,
+          `then: ravenseat resolutions --mark-logged ${toMark.map((r) => r.sp).join(' ')}`,
       );
   }
 }
