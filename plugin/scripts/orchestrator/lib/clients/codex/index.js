@@ -8,8 +8,8 @@
 // read-only sandbox in the main checkout, started by lib/reviewerStart.js through `helper`; its final message is the review.
 // Every run is a process of its own, never an agent of the orchestrator's session (agentOf in lib/clients/index.js is empty).
 //
-// The builder's final message is the report, with the RESULT line first; codex writes it to the report file, where receive
-// finds it. CLW-1: `pick` reserves an attempt for the run, so the line names the attempt and its base, the report path is
+// The report starts with the RESULT line. For a printed command codex writes the final message to the report file
+// (--output-last-message), where receive finds it. CLW-1: `pick` reserves an attempt for the run, so the line names the attempt and its base, the report path is
 // the attempt's own (<scratch>/<id>/a<N>/track-result.md, d.report_file), and the prompt asks for attempt=<id> on the
 // RESULT line; receive refuses a RESULT line that names another attempt, and reruns the gates as for any track.
 //
@@ -173,6 +173,8 @@ const PROGRAM = Object.freeze({
  * SELF-CODEX-1: Codex started as a command, as a builder (lib/clientRunner.js). The same access as `dispatch`; the
  * mission itself goes on stdin after the first line. `settings` is the folder Codex reads project settings and hooks from:
  * the runner's rule for Claude Code's .claude holds for it too. A mission file that cannot be read throws.
+ * No --output-last-message here: it would write a short last message over the report draft-result made. The runner takes the
+ * last message (readEvent `text`) as the report only when there is none.
  */
 const builder = Object.freeze({
   ...PROGRAM,
@@ -185,7 +187,6 @@ const builder = Object.freeze({
       args: [
         FLAGS.exec, FLAGS.json, FLAGS.sandbox, FLAGS.fullAccess,
         ...runArgs({ cwd: worktree, effort: p.effort, model: p.model }),
-        FLAGS.lastMessage, report,
         FLAGS.stdin,
       ],
       input: `${lead(d, { worktree, report, inline: true })}\n\n${require('node:fs').readFileSync(p.prompt_file, 'utf8')}`,

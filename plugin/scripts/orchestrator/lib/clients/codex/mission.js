@@ -12,8 +12,8 @@
 //
 // The printed command names the mission file (PowerShell has no `<` redirect, and the file is often longer than a command
 // line may be). A run Ravenseat starts gets the mission itself on stdin, after this line (`inline`).
-// Why the final message is the report: codex writes it to the report file (--output-last-message), last, over what
-// draft-result wrote there. So the message must be that whole text, not the short answer the template asks for.
+// Why the final message is the whole report: for a printed command codex writes it to the report file last
+// (--output-last-message), over anything there; a run Ravenseat starts uses it when draft-result left no report.
 // The rules under GUARDS are the ones a Claude Code track has. Nothing here names AGENTS.md: that is TTM-3, later.
 // Pure, no I/O. Tested in lib/__tests__/clientCodex.test.ts.
 // =============================================================
@@ -37,7 +37,9 @@ function missionPrompt(d, { worktree, report, inline = false }) {
   ];
   if (expects.has('report'))
     parts.push(
-      `Your final message is saved as the track report (${report}) and replaces what is there. So make it the whole text of the track-result.md that draft-result wrote, also where the mission asks for a short answer.`,
+      inline
+        ? `The track report is ${report}: write it with draft-result, as the mission says. Your final message is saved there when that file is missing, so make it the whole report too.`
+        : `Your final message is saved as the track report (${report}) and replaces what is there. So make it the whole text of the track-result.md that draft-result wrote, also where the mission asks for a short answer.`,
     );
   if (expects.has('result')) parts.push('Start it with the RESULT line; status PARTIAL when anything the mission asks for is not done.');
   if (expects.has('handover')) parts.push('If you stop early, commit what is done, write handover.md as the mission says, and say in the report what is left.');

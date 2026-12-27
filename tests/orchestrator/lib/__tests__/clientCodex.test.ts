@@ -129,9 +129,9 @@ describe('SELF-CODEX-1: a builder', () => {
   it('acceptance 1: full access in its worktree, no approval prompts, the mission on stdin', () => {
     const p = start();
     const c = codex.builder.command(p);
-    expect(c.args).toEqual([
-      'exec', '--json', ...FULL, '--cd', p.worktree, '-c', 'model_reasoning_effort=high', '--output-last-message', p.report_file, '-',
-    ]);
+    // No --output-last-message: a short last message would be written over the report draft-result made.
+    expect(c.args).toEqual(['exec', '--json', ...FULL, '--cd', p.worktree, '-c', 'model_reasoning_effort=high', '-']);
+    expect(c.input).toContain(p.report_file);
     expect(c.input).toContain('MISSION TEXT with "quotes", $HOME and `ticks`');
     expect(c.input.indexOf('You are ')).toBe(0);
     expect(c.input).toContain('attempt=a2');
