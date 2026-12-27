@@ -25,7 +25,7 @@ import path from 'node:path';
 import {
   a, autoAcceptContext, autoAcceptIn, byName, checkExpect, CONFIG, CLI, die, edit, editLogged, FILE, FOLDER, FX, KK, L, lastEntry, LM, MIGR, P,
   missionMovedJson, missionMovedLine, moveLongMission, namedIds, positional, PR, queueBranchId, read, readPlans, restoreArchived, undoHint, val, values, withLock, write,
-  require, startCheckLines, readMission, pathProbes, BASE, GIT_ROOT, PLUGIN_BY, PLUGIN_STEP, SF,
+  require, startCheckLines, readMission, pathProbes, BASE, GIT_ROOT, MAIN_TREE, PLUGIN_BY, PLUGIN_STEP, SF,
 } from './context.mjs';
 import { highestMigr, logTime } from './tracks.mjs';
 import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
@@ -117,7 +117,7 @@ export function cmdInit() {
   // init (no queue yet) without a flag writes "lite" when the config has no `mode` of its own; an existing install is
   // never switched without a flag. Lite gets the project "tasks" (prefix T-) instead of "example".
   if (require('./lib/projectRoot.js').noProjectFolder())
-    die('This folder is not under git yet, so there is no project to set up. The queue needs git: ask Claude to run "git init" and make a first commit, then run init again.');
+    die('This folder is not under git yet, so there is no project to set up. The queue needs git: run "git init" and make a first commit, then run init again.');
   fs.mkdirSync(FOLDER, { recursive: true });
   const fresh = !fs.existsSync(FILE);
   const flagMode = a.includes('--lite') ? 'lite' : a.includes('--full') ? 'full' : null;
@@ -171,16 +171,19 @@ export function cmdInit() {
   withLock(() => write(queue));
   ignoreDataFolder();
   pickBaseBranch();
+  const next = require('./lib/clientPresence.js').initNext({ cli: CLI, lite: initMode === 'lite', projectRoot: MAIN_TREE });
   if (initMode === 'lite') {
     console.log(`The queue is created: ${FILE} (lite mode).`);
-    console.log(`Next: ${CLI} add "<what you want done>", then /ravenseat:queue (or ${CLI} fill) to start it.`);
+    console.log(next);
     console.log(LM.switchLine(CLI));
-  } else
+  } else {
     console.log(
       `The queue is created: ${FILE}` +
         (queue.next_migr != null ? ` (next migration block from ${queue.next_migr})` : '') +
         '. The example project "example" (prefix EX-) can be renamed with ravenseat project.',
     );
+    if (next) console.log(next);
+  }
 }
 
 /** `ravenseat mode` (the usage is at the top of queue.mjs). */

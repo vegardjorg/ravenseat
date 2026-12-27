@@ -205,7 +205,7 @@ export function cmdAsk() {
     console.log(file);
     console.log(
       `(${b.chars} characters, ${b.redactions} redacted; missing: ${b.sections.filter((s) => s.missing).map((s) => s.name).join(', ') || 'nothing'}). ` +
-        'Hand it to the read-only ask agent (/ravenseat:ask), or read it and answer from it.',
+        'Read it and answer from it, or hand it to a read-only agent (in Claude Code: /ravenseat:ask).',
     );
     return;
   }
