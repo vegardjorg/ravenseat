@@ -363,8 +363,18 @@ function takeBack(root, { files, folders }) {
 }
 
 /**
- * What undo does with the project files of a record: { file, full, bytes } per file still as setup left it (bytes null: remove
- * it), and the names of those changed since, which stay. Every place is checked before anything is changed.
+ * The lines setup added to .gitignore for the data folder. That folder stays after an undo (the queue, the backups with copies
+ * of the user's Codex files), so these lines do too, or a `git add .` would take it along.
+ */
+function dataFolderLines(now, before, data) {
+  const old = new Set(String(before ?? '').split(/\r?\n/));
+  return String(now).split(/\r?\n/).filter((l) => !old.has(l) && l.replace(/^!/, '').startsWith(`${data}/`));
+}
+
+/**
+ * What undo does with the project files of a record: { file, full, bytes, lines } per file still as setup left it (bytes null:
+ * remove it; lines: what stays in a .gitignore, dataFolderLines), and the names of those changed since, which stay. Every place
+ * is checked before anything is changed. backup: <data folder>/codex/backups/<id>.
  */
 function projectSteps(record, root, backup) {
   const steps = [];
@@ -380,7 +390,9 @@ function projectSteps(record, root, backup) {
     if (sha(now) !== f.appliedSha256) return void keep.push(f.file);
     const bytes = f.existed ? fs.readFileSync(path.join(backup, projectCopy(i))) : null;
     if (bytes && sha(bytes) !== f.previousSha256) throw new Error(`The backup does not match its record: nothing was changed (${backup})`);
-    steps.push({ file: f.file, full, bytes });
+    const lines = f.file === '.gitignore' ? dataFolderLines(now, bytes, path.relative(root, path.resolve(backup, '..', '..', '..')).split(path.sep).join('/')) : [];
+    const gap = bytes?.length && !bytes.toString('latin1').endsWith('\n') ? '\n' : '';
+    steps.push({ file: f.file, full, bytes: lines.length ? Buffer.concat([bytes ?? Buffer.alloc(0), Buffer.from(`${gap}${lines.join('\n')}\n`)]) : bytes, lines });
   });
   return { steps, keep, folders };
 }
@@ -559,7 +571,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
       const r = undoApply({ home: folder, backupRoot, id, apply, projectRoot });
       const dry = r.applied ? '' : '[DRY] ';
       for (const f of r.files) out(`${dry}${f.existed ? `restore the earlier ${LABELS[f.name]}` : `remove the ${LABELS[f.name]} the apply made`}: ${f.file}`);
-      for (const f of r.project) out(`${dry}${f.bytes ? 'restore the earlier project file' : 'remove the project file setup made'}: ${f.file}`);
+      for (const f of r.project) out(`${dry}${f.bytes ? 'restore the earlier project file' : 'remove the project file setup made'}: ${f.file}${f.lines.length ? `, but keep ${f.lines.join(' ')} in it: that folder stays` : ''}`);
       for (const f of r.kept) out(`${dry}keep, it was changed after setup: ${f}`);
       out(r.applied ? `The backups stay in ${path.posix.join(dataFolder.split(path.sep).join('/'), CODEX_DIR)}; delete that folder when you do not need them.` : 'Nothing changed. Add --apply to undo.');
       return 0;

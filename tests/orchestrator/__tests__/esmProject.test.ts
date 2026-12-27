@@ -128,7 +128,11 @@ describe('the user install on a machine with only Codex', () => {
     expect(undo.status, undo.stdout + undo.stderr).toBe(0);
     // init wrote its mode in the config, so that one was changed after setup: it stays, and the undo says so.
     expect(undo.stdout.match(/^keep, .*$/gm)).toEqual(['keep, it was changed after setup: queue.config.json']);
-    for (const rel of ['CLAUDE.queue.md', '.gitignore', 'docs']) expect(fs.existsSync(path.join(project, rel)), rel).toBe(false);
+    for (const rel of ['CLAUDE.queue.md', 'docs']) expect(fs.existsSync(path.join(project, rel)), rel).toBe(false);
+    // The queue and the copies of the Codex files are still there, and git still ignores them.
+    const untracked = spawnSync('git', ['status', '--porcelain', '-uall'], { cwd: project, encoding: 'utf8', windowsHide: true, env: envOf(home) });
+    expect(fs.existsSync(path.join(project, 'scripts', '.queue', 'queue.json'))).toBe(true);
+    expect(untracked.stdout.trim().split('\n').sort()).toEqual(['?? .gitignore', '?? queue.config.json']);
     expect(fs.readdirSync(path.join(home, '.codex'), { recursive: true, withFileTypes: true }).filter((e) => e.isFile())).toEqual([]);
     expect(install(true)).toBe(0);
     expect(fs.existsSync(path.join(home, '.ravenseat'))).toBe(false);
@@ -161,6 +165,14 @@ describe('the user install on a machine with only Codex', () => {
       expect(editWindowsPath('remove', entry, { key })).toBe('removed');
       expect(text()).toBe(before);
       expect(editWindowsPath('remove', entry, { key })).toBe('absent');
+      // The same folder with a backslash at its end counts as there; a user with no saved PATH gets one, and it goes again.
+      reg('add', `HKCU\\${key}`, '/v', 'Path', '/t', 'REG_SZ', '/d', `C:\\tools;${entry}\\`, '/f');
+      expect(editWindowsPath('add', entry, { key })).toBe('there');
+      expect(reg('delete', `HKCU\\${key}`, '/v', 'Path', '/f').status).toBe(0);
+      expect(editWindowsPath('add', entry, { key })).toBe('added');
+      expect(text().trim().endsWith(`REG_EXPAND_SZ    ${entry}`)).toBe(true);
+      expect(editWindowsPath('remove', entry, { key })).toBe('removed');
+      expect(text()).not.toContain('Path');
     } finally {
       reg('delete', `HKCU\\${key}`, '/f');
     }

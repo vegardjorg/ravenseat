@@ -132,7 +132,7 @@ describe('setup --client codex needs no switch', () => {
     expect(files()).toEqual({});
   });
 
-  it('a new project gets its queue files, and --undo gives every byte back, in the project and in the Codex folder', () => {
+  it('a new project gets its queue files, and --undo gives every byte back but for the ignore line of the data folder', () => {
     fs.writeFileSync(inProject('.gitignore'), 'dist/');
     fs.writeFileSync(path.join(home, '.codex', 'hooks.json'), '{"hooks":{}}\n');
     const before = files();
@@ -151,7 +151,9 @@ describe('setup --client codex needs no switch', () => {
     const kept = files();
     const backups = Object.keys(kept).filter((f) => f.startsWith(inProject(DATA, 'codex', 'backups')));
     for (const f of backups) delete kept[f];
-    expect(kept).toEqual(before);
+    // The queue and the backups stay in the data folder, so git still ignores it.
+    expect(kept).toEqual({ ...before, [inProject('.gitignore')]: `dist/\n${DATA}/\n` });
+    for (const text of [dry.text, undo.text]) expect(text).toMatch(/\.gitignore, but keep scripts\/\.queue\/ in it: that folder stays/);
     expect(fs.existsSync(inProject('docs'))).toBe(false);
     expect(undo.text).toContain(`${DATA}/codex`); // where the backups stay
   });
@@ -163,7 +165,8 @@ describe('setup --client codex needs no switch', () => {
     const r = setup('codex', ['--undo', id, '--apply']);
     expect(r.code, r.text).toBe(0);
     expect(r.text).toContain('keep, it was changed after setup: queue.config.json');
-    expect(installed()).toEqual([inProject('docs', 'queue', 'mine.md'), inProject('queue.config.json')]);
+    expect(installed()).toEqual([inProject('.gitignore'), inProject('docs', 'queue', 'mine.md'), inProject('queue.config.json')]);
+    expect(fs.readFileSync(inProject('.gitignore'), 'utf8')).toBe(`${DATA}/\n`); // setup made it, so only that line is left
   });
 
   it('a project that has its config keeps its files as they are: only the Codex folder is written', () => {
@@ -189,14 +192,28 @@ describe('setup --client codex needs no switch', () => {
     expect(codex()).toEqual(first);
   });
 
-  it('an apply that cannot write the Codex folder takes the project files back', () => {
+  it('an apply that fails after the project files are written takes them back, and the folders made for them', () => {
+    fs.writeFileSync(inProject('.gitignore'), 'dist/');
+    const now = Date.parse('2026-12-27T10:00:00Z');
+    const id = undoId(setup('codex', ['--apply'], {}, { now }).text);
+    setup('codex', ['--undo', id, '--apply']);
+    fs.writeFileSync(inProject('.gitignore'), 'dist/');
+    const before = files();
+    // The same time gives the same id: its backup folder is there, which the apply finds once the project files are written.
+    const r = setup('codex', ['--apply'], {}, { now });
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/A backup with this id exists already/);
+    expect(files()).toEqual(before);
+    expect(fs.existsSync(inProject('docs'))).toBe(false);
+  });
+
+  it('an apply that cannot write the Codex folder or the backups stops before it writes a project file', () => {
     fs.writeFileSync(path.join(home, '.codex', 'rules'), 'a file where the rules folder goes');
     const before = files();
     const r = setup('codex', ['--apply']);
     expect(r.code).toBe(1);
     expect(files()).toEqual(before);
     fs.rmSync(path.join(home, '.codex', 'rules'));
-    // The record's own folder cannot be made: found first after the project files are there.
     fs.mkdirSync(inProject(DATA), { recursive: true });
     fs.mkdirSync(inProject(DATA, 'codex'));
     fs.writeFileSync(inProject(DATA, 'codex', 'backups'), '');

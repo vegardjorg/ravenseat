@@ -43,7 +43,8 @@ You need git, Node.js, Codex and a copy of the Ravenseat repo. No Claude Code. R
 3. Start Codex in the project from that terminal and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session.
 
 To take it away: the `--undo` line that setup printed, then `node scripts/install.mjs --user --undo` in the Ravenseat folder. A project
-file changed since stays (`ravenseat init` changes `queue.config.json`), and so do your queue and the backups in the project's data folder.
+file changed since stays (`ravenseat init` changes `queue.config.json`), and so do your queue and the backups in the project's data folder,
+with the line in `.gitignore` that keeps that folder out of git.
 
 ## Codex or Antigravity as the orchestrator
 
@@ -142,7 +143,8 @@ only; the facts live in `lib/clients/codex/facts.js`.
   and lines in `.gitignore`. Nothing goes in `.claude/`.
 
 The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> --apply` instead of
-`--apply` puts back every byte, except in a project file that was changed after the setup: that one stays. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
+`--apply` puts back every byte, except in a project file that was changed after the setup (that one stays) and
+the data folder's line in `.gitignore`. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
 until then nothing guards the session. The file, its format and the rules are NOT VERIFIED in a real Codex run
 (`lib/clients/codex/facts.js` HOOKS).
 

@@ -101,11 +101,13 @@ function profileFiles(home, env) {
 /** The file's bytes as text that goes back byte for byte (latin1), or null when there is none. */
 const readBytes = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'latin1') : null);
 
-/** The text without our block and the line break before it. */
+/** The text without our block and the line break before it, which stays when it is all that parts two lines of the user. */
 function withoutBlock(text) {
   const from = text.indexOf(`\n${BEGIN}\n`);
   const to = text.indexOf(`\n${END}\n`, from);
-  return from < 0 || to < 0 ? text : text.slice(0, from) + text.slice(to + END.length + 2);
+  if (from < 0 || to < 0) return text;
+  const [before, after] = [text.slice(0, from), text.slice(to + END.length + 2)];
+  return before + (before && after && !before.endsWith('\n') ? '\n' : '') + after;
 }
 
 /** Puts the block in each start file. Returns the files it is in, with whether this made the file, and what failed. */
@@ -147,17 +149,17 @@ function readRecord(file) {
 const isLink = (p) => fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 
 /** Copies the plugin beside the old one and puts it in its place; when that fails the old one is back. */
-function placePlugin(source, plugin) {
+function placePlugin(source, plugin, rename) {
   const [fresh, old] = [`${plugin}.new`, `${plugin}.old`];
   for (const dir of [fresh, old]) fs.rmSync(dir, { recursive: true, force: true });
   fs.cpSync(source, fresh, { recursive: true });
   fs.chmodSync(path.join(fresh, 'bin', 'ravenseat'), 0o755);
   const had = fs.existsSync(plugin);
-  if (had) renameWithRetry(plugin, old);
+  if (had) rename(plugin, old);
   try {
-    renameWithRetry(fresh, plugin);
+    rename(fresh, plugin);
   } catch (e) {
-    if (had) renameWithRetry(old, plugin);
+    if (had) rename(old, plugin);
     throw e;
   }
   try {
@@ -180,10 +182,11 @@ function codexHooksUse(plugin, { home, env }) {
 /**
  * Installs, or with `undo` takes away, the user's own ravenseat. Returns the exit code.
  * @param {{ source: string, home: string, env?: NodeJS.ProcessEnv, platform?: string, dry?: boolean, undo?: boolean,
- *   windowsPath?: (mode: 'add'|'remove', entry: string) => string, out?: (line: string) => void, err?: (line: string) => void }} o
- *   source: the plugin folder to copy; windowsPath: editWindowsPath, or a stand-in (tests)
+ *   windowsPath?: (mode: 'add'|'remove', entry: string) => string, rename?: (from: string, to: string) => void,
+ *   out?: (line: string) => void, err?: (line: string) => void }} o
+ *   source: the plugin folder to copy; windowsPath and rename: editWindowsPath and renameWithRetry, or a stand-in (tests)
  */
-export function userInstall({ source, home, env = process.env, platform = process.platform, dry = false, undo = false, windowsPath = editWindowsPath, out = console.log, err = console.error }) {
+export function userInstall({ source, home, env = process.env, platform = process.platform, dry = false, undo = false, windowsPath = editWindowsPath, rename = renameWithRetry, out = console.log, err = console.error }) {
   const { root, plugin, bin, record: recordFile } = placesOf(home);
   const windows = platform === 'win32';
   const say = (line) => out(`${dry ? '[DRY] ' : ''}${line}`);
@@ -221,10 +224,11 @@ export function userInstall({ source, home, env = process.env, platform = proces
     if (dry) return 0;
 
     fs.mkdirSync(root, { recursive: true });
-    const now = { name: 'ravenseat', version, windowsPath: record?.windowsPath ?? false, profiles: record?.profiles ?? [] };
+    const now = { name: 'ravenseat', version: record?.version ?? version, windowsPath: record?.windowsPath ?? false, profiles: record?.profiles ?? [] };
     const save = () => fs.writeFileSync(recordFile, `${JSON.stringify(now, null, 2)}\n`);
     save(); // before the copy, so a run that stops halfway can be run again or undone
-    placePlugin(source, plugin);
+    placePlugin(source, plugin, rename);
+    now.version = version;
 
     let failed = [];
     if (windows) {
@@ -248,6 +252,8 @@ export function userInstall({ source, home, env = process.env, platform = proces
       return 1;
     }
     out('Done. Open a new terminal, and start Codex from there: a program that is open now still has the old PATH.');
+    const shell = path.posix.basename(env.SHELL ?? '');
+    if (!windows && shell && !/^(?:ba|z|da|k)?sh$/.test(shell)) out(`Your shell (${shell}) does not read these files: add ${bin} to its PATH yourself.`);
     out('Next, in your project: ravenseat setup --client codex --apply');
     out(undoLine);
     return 0;

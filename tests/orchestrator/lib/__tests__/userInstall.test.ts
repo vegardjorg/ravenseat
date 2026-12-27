@@ -158,6 +158,36 @@ describe('an older install is there', () => {
     expect(files()).toEqual({});
   });
 
+  it('a line you added after the block stays a line of its own, after a new run and after --undo', () => {
+    put('.bashrc', 'alias x=1'); // no line break at the end
+    posix();
+    fs.appendFileSync(path.join(home, '.bashrc'), 'export A=1\n');
+    posix();
+    expect(files()['.bashrc']).toMatch(/^alias x=1\nexport A=1\n\n# >>> ravenseat >>>\n/);
+    posix({ undo: true });
+    expect(files()['.bashrc']).toBe('alias x=1\nexport A=1\n');
+  });
+
+  it('a new version that cannot be put in its place leaves the old one there, and the next run works', () => {
+    install();
+    plugin('2.0.0');
+    const held = (from: string, to: string) => {
+      if (from.endsWith('.new')) throw new Error('EPERM: the folder is in use');
+      fs.cpSync(from, to, { recursive: true });
+      fs.rmSync(from, { recursive: true });
+    };
+    const r = install({ rename: held });
+    expect(r).toMatchObject({ code: 1, errors: expect.stringContaining('EPERM') });
+    expect(fs.readdirSync(placesOf(home).plugin).sort()).toEqual(['.claude-plugin', 'bin', 'only-1.0.0.txt']);
+    expect(install().text).toContain('replace Ravenseat 1.0.0 with 2.0.0');
+    expect(fs.readdirSync(placesOf(home).root).sort()).toEqual(['install.json', 'plugin']);
+  });
+
+  it('another shell, such as fish, is told which folder to add', () => {
+    expect(posix({ env: { SHELL: '/usr/bin/fish' } }).text).toContain(`Your shell (fish) does not read these files: add ${placesOf(home).bin} to its PATH yourself.`);
+    for (const SHELL of ['/bin/bash', '/usr/bin/zsh', '/bin/sh', '']) expect(posix({ env: { SHELL } }).text).not.toContain('does not read these files');
+  });
+
   it('a PATH entry that was there before the install stays after --undo', () => {
     saved = `C:\\tools;${placesOf(home).bin}`;
     install();
