@@ -14,7 +14,8 @@
 //   run-start-<attempt>.json    the start file as it was; written once, so an attempt is never run twice
 //   run-events-<attempt>.jsonl  one event per line. prompt_sent (we gave the client its prompt) and work_done (the client
 //                               said it finished) are separate. Kinds, tool names and numbers only, never message text:
-//                               the client's own transcript has that
+//                               the client's own transcript has that. auto_receive, after the finish file, says whether the
+//                               receive step was started, and why not
 //   run-beat-<attempt>.json     { pid, beatAt }, every 30 s while the runner lives
 //   run-stop-<attempt>.json     a request to stop (client-runner.mjs --stop <start file>), looked for every second
 //   run-finish-<attempt>.json   the result record (ravenseat.run.v1), written last. An unknown value is null. error_tail is the
@@ -573,6 +574,15 @@ function publishReport(file, before, text) {
   if (report !== null && report !== own) require('./store/fileBackend.js').writeText(file, `${report.trim()}\n`);
 }
 
+/** One line in a run's events file. Never throws. */
+function appendEvent(file, type, more = {}) {
+  try {
+    fs.appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), type, ...more })}\n`);
+  } catch {
+    /* error-ignored: the events are for reading later; the finish file is what counts */
+  }
+}
+
 /**
  * Runs the builder of one start file to its end and writes the finish file. Never throws for what the client does.
  * @param {object} p the start file, checked (checkStart)
@@ -590,11 +600,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
   const log = (type, more = {}, always = true) => {
     logged += 1;
     if (!always && logged > MAX_EVENTS) return;
-    try {
-      fs.appendFileSync(files.events, `${JSON.stringify({ at: new Date().toISOString(), type, ...more })}\n`);
-    } catch {
-      /* error-ignored: the events are for reading later; the finish file is what counts */
-    }
+    appendEvent(files.events, type, more);
   };
   const beat = () => {
     try {
@@ -957,6 +963,7 @@ module.exports = {
   RUNNER,
   RUN_LIMIT_MS,
   OUTCOMES,
+  appendEvent,
   FAILURES,
   failureOf,
   runFiles,

@@ -25,7 +25,19 @@ const OS_BASIC_ALLOWLIST = Object.freeze([
   'NUMBER_OF_PROCESSORS', 'PROGRAMFILES', 'ProgramFiles', 'PROGRAMFILES(X86)', 'COMMONPROGRAMFILES',
 ]);
 
-const OS_BASIC_UPPER = new Set(OS_BASIC_ALLOWLIST.map((k) => k.toUpperCase()));
+/**
+ * Plain names a build or test tool looks for, no secret (CDX-AUTO-RECEIVE-1): a builder, and the receive its runner starts,
+ * run the gates in this environment, so without them a gate could be red only there. The gates keep them too (gateEnv.js).
+ * A project's own names go through tracks.launchEnvPass. Not here: FORCE_COLOR (colours in output we read) and
+ * XDG_RUNTIME_DIR (where the user's sockets are).
+ */
+const TOOL_ALLOWLIST = Object.freeze([
+  'CI', 'TERM', 'NO_COLOR', 'OS', 'PROCESSOR_ARCHITECTURE', 'USERNAME', 'SYSTEMDRIVE',
+  'PROGRAMDATA', 'PROGRAMW6432', 'COMMONPROGRAMFILES(X86)',
+  'JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'GOROOT', 'GOPATH', 'CARGO_HOME', 'RUSTUP_HOME', 'DOTNET_ROOT',
+]);
+
+const PLAIN_UPPER = new Set([...OS_BASIC_ALLOWLIST, ...TOOL_ALLOWLIST].map((k) => k.toUpperCase()));
 
 /**
  * Passed on when it is set (PLUGIN-EVENTS-1): the names of the plugins that led to this command (lib/pluginEvents.js), so
@@ -46,7 +58,7 @@ function isAlwaysStripped(name) {
 
 /**
  * Builds a clean environment for an external command:
- *   - Platform OS basics from `from`, and RAVENSEAT_PLUGIN_CHAIN when it is set there
+ *   - Platform OS basics and plain tool names from `from`, and RAVENSEAT_PLUGIN_CHAIN when it is set there
  *   - Optional opt-in names in `allowPass` (for tracks.launchEnvPass), minus always-stripped keys
  *   - Explicit seam scalar vars in `extra` (null/undefined values are omitted)
  */
@@ -61,7 +73,7 @@ function outsideEnv({ extra = {}, allowPass = [], from = process.env } = {}) {
     if (v === undefined) continue;
     if (isAlwaysStripped(k)) continue;
     const up = k.toUpperCase();
-    if (OS_BASIC_UPPER.has(up) || up === PLUGIN_CHAIN || passUpper.has(up)) env[k] = v;
+    if (PLAIN_UPPER.has(up) || up === PLUGIN_CHAIN || passUpper.has(up)) env[k] = v;
   }
   for (const [k, v] of Object.entries(extra ?? {})) {
     if (v === undefined || v === null) continue;
@@ -102,6 +114,7 @@ function parseArgvCommand(value, name = 'command') {
 
 module.exports = {
   OS_BASIC_ALLOWLIST,
+  TOOL_ALLOWLIST,
   isAlwaysStripped,
   outsideEnv,
   parseArgvCommand,

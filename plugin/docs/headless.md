@@ -115,8 +115,8 @@ respected, not to spread work past it.
 
 Every outside command (`tracks.launch`, `merge.hooks.*`, `events.onEventCommand`, `capacity.providerCommand`) is a
 JSON list of strings: the program, then its arguments. There is no shell string, no `|`, no `&&` and no variable
-expansion. Each command gets a short allowlisted environment (no tokens and no Ravenseat guard variables) plus the
-`RAVENSEAT_*` variables named below, and each has a timeout after which it is killed.
+expansion. Each command gets a short allowlisted environment (system basics and plain tool names such as `CI` and `JAVA_HOME`, no tokens and no
+Ravenseat guard variables) plus the `RAVENSEAT_*` variables named below, and each has a timeout after which it is killed.
 
 On Windows the program must be an executable (`node`, `git`, a `.exe`). `npm` and `.cmd` or `.bat` files do not start
 without a shell, so call `node` with your script.
@@ -154,7 +154,11 @@ a local model.
 **The launcher that comes with Ravenseat.** `scripts/orchestrator/client-runner.mjs` in the plugin folder starts Claude Code
 in the task's worktree, in the background. Ravenseat uses it by itself when Claude Code builds and another client is the
 orchestrator, and `ravenseat wait` then says when a builder has ended. With `autonomy.transitions` on `safe` or `full`, a
-builder that ends done is also received by itself, as in Claude Code. To use it as `tracks.launch`, name `node` and the
+builder that ends done is also received by itself, as in Claude Code. The exception is a client that cannot commit: the
+launcher then commits the work after the report, so you run `ravenseat receive` for it. The last line of
+`run-events-<attempt>.jsonl`, next to the report, says whether the receive step was started and, if not, why; what a
+started step decided is in `runs/stop-receive-<task id>-<time>.log` in the queue's data folder. The builder and that receive run your
+gates with the short environment above, so a variable of your own that a gate needs goes in `tracks.launchEnvPass`. To use it as `tracks.launch`, name `node` and the
 absolute path of the file. It refuses a project Ravenseat is copied into, and a worktree whose client settings are not as in
 the main checkout or on the base branch.
 

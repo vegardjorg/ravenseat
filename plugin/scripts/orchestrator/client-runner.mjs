@@ -31,7 +31,8 @@ try {
     };
     const record = await CR.runStarted(file, { onStop });
     // The finish file is written, so what happens here changes nothing about the run (it never throws).
-    require('./lib/autoReceiveStart.js').autoReceiveFromRun(record);
+    const { started, reason } = require('./lib/autoReceiveStart.js').autoReceiveFromRun(record);
+    CR.appendEvent(record.events_file, 'auto_receive', { started, reason });
   } else if (mode === '--stop') {
     CR.requestStop(file);
     console.log('Stop asked for; the finish file says when it has ended.');

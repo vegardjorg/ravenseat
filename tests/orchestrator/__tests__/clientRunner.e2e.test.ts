@@ -532,6 +532,8 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
     await until(() => fs.existsSync(t.files.finish) && !PI.pidAlive(t.res.pid));
     expect(JSON.parse(fs.readFileSync(t.files.finish, 'utf8'))).toMatchObject({ done: true, outcome: 'done' });
     expect(t.status()).toBe('running');
+    const events = fs.readFileSync(t.files.events, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(events.at(-1)).toMatchObject({ type: 'auto_receive', started: false, reason: expect.stringMatching(/^error: EEXIST/) });
     fs.rmSync(path.join(t.dir, 'runs'));
     expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .* Next: .+ receive T1 --scratchpad /m);
     await breathe();
