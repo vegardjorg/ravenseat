@@ -846,17 +846,19 @@ function leftReport(l, wrote = false) {
  * @param {{ now?: number, isAlive?: Function, sleeps?: () => object[] }} [o] sleeps: the proven stretches (sleepGap.js)
  * @returns {{ id: string, attempt: string, state: 'live'|'finished'|'dead', done: boolean, outcome: string|null,
  *   fresh?: boolean, reported?: boolean, asks?: boolean, readsOnly?: boolean }[]} fresh: a live run with a fresh beat; reported:
- *   an ended one left a report that is a delivery, asks: with owner questions (leftReport); readsOnly: the task hands in a report only
+ *   an ended one left a report that is a delivery, asks: with owner questions (leftReport); readsOnly: the task hands in a report only;
+ *   goneOff (every run): limits.silentMin is 0, so resume calls no attempt gone
  */
 function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity.js').holderAlive, sleeps = require('./sleepGap.js').provenSleeps } = {}) {
   const out = [];
   const readsOnly = (t) => require('./taskFields.js').deliveryOf(t) === 'report';
+  const goneOff = require('./logic/monitor.js').silentMinFor(queue) === 0;
   for (const t of queue?.tasks ?? [])
     for (const x of t?.attempts ?? []) {
       const l = x?.state === 'running' ? x.launched : null;
       const files = l?.heartbeat_file ? runFiles(l.report_file, x.id) : null;
       if (!files || path.resolve(l.heartbeat_file) !== files.beat) continue;
-      const run = { id: t.id, attempt: x.id, file: files.finish };
+      const run = { id: t.id, attempt: x.id, file: files.finish, goneOff };
       const alive = () => isAlive({ pid: l.pid, started: l.pid_started ?? l.at ?? null });
       const at = Date.parse(readObject(files.beat)?.beatAt ?? l.at ?? '');
       const fresh = Number.isFinite(at) && Math.abs(now - at) <= BEAT_STALE_MS; // a beat that lies ahead is not fresh either
@@ -906,15 +908,16 @@ function goneReason(r) {
 }
 
 /**
- * Did this task's builder end so that its report is no delivery (goneReason)? The one rule for what receive is offered:
- * cli/tracks.mjs findDeliveries (the pulse, wait, the sweep, the automatic receive) and queue-takeover.mjs. A run that
- * cannot be read says nothing, so its report counts, as for an attempt that is not this runner's.
+ * Did this task's builder end so that its report is no delivery: gone (goneReason), with a finish file that names
+ * uncommitted work? The one rule for what receive is offered: cli/tracks.mjs findDeliveries (the pulse, wait, the sweep,
+ * the automatic receive) and queue-takeover.mjs. A run that cannot be read or found says nothing, so its report counts:
+ * after the temp folder is cleared, the copy kept in the data folder is the delivery. An attempt closed by hand is not read.
  * @param {object} task
  * @param {object} [o] as in builderRuns
  */
 function endedWithoutDelivery(task, o) {
   try {
-    return builderRuns({ tasks: [task] }, o).some((r) => goneReason(r) !== null);
+    return builderRuns({ tasks: [task] }, o).some((r) => r.state === 'finished' && r.uncommitted && goneReason(r) !== null);
   } catch {
     return false; // error-ignored: the report is then judged alone
   }
@@ -930,13 +933,21 @@ function builderItems(runs, { cli, scratch = null }) {
     .map((r) => {
       // A report that does not say DONE goes through receive too: it reads what is left and prints the way on. So does a
       // failed run that left a delivery (the pulse says RECEIVE for it as well).
-      // Any other end leaves the attempt running in the queue, and resume refuses a running one, so it is closed first.
+      // Any other end is for resume alone, as in the GONE line: it ends the attempt of a builder that is gone, and saves the
+      // uncommitted work and frees the worktree only then, never after a close. With the GONE check off (limits.silentMin 0)
+      // resume refuses the running attempt, so there it is closed first.
       const at = scratch ? ` --scratchpad ${scratch}` : '';
-      const next = r.done || r.outcome === 'partial' || forReceive(r) ?`receive ${r.id}${at}` : `attempt close ${r.id} --outcome interrupted, then ${cli} resume ${r.id} --reason context${at}`;
+      const resume = `${cli} resume ${r.id} --reason context${at}`;
+      const next =
+        r.done || r.outcome === 'partial' || forReceive(r)
+          ? `${cli} receive ${r.id}${at}`
+          : r.goneOff
+            ? `commit what is left in its worktree, then ${cli} attempt close ${r.id} --outcome interrupted, then ${resume}`
+            : `${resume} (it ends the attempt, saves uncommitted work as one WIP commit and goes on)`;
       return {
         id: r.id,
         key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}`,
-        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${endText(r)}. Next: ${cli} ${next}`,
+        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${endText(r)}. Next: ${next}`,
       };
     });
 }

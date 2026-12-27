@@ -723,10 +723,13 @@ describe('what ravenseat wait reads', () => {
     expect(read(queueOf(p), true)).toMatchObject([{ id: 'T1', state: 'live' }]);
     const gone = read(queueOf(p), false);
     expect(gone).toMatchObject([{ id: 'T1', state: 'dead', done: false, outcome: 'runner-gone' }]);
-    // resume refuses a running attempt, so the line closes it first.
+    // resume ends the attempt of a builder that is gone itself, and saves its work only then, so nothing closes it first.
     expect(CR.builderItems(gone, { cli: 'ravenseat', scratch: '/s' })[0].line).toMatch(
-      /^BUILDER NOT DONE T1: .+ Next: ravenseat attempt close T1 --outcome interrupted, then ravenseat resume T1 --reason context --scratchpad \/s$/,
+      /^BUILDER NOT DONE T1: .+ Next: ravenseat resume T1 --reason context --scratchpad \/s \(it ends the attempt, saves uncommitted work as one WIP commit and goes on\)$/,
     );
+    // With limits.silentMin 0 resume calls no attempt gone and refuses: there the close stays, after the work is committed.
+    const off = read({ ...queueOf(p), limits: { silentMin: 0 } }, false);
+    expect(CR.builderItems(off, { cli: 'ravenseat' })[0].line).toMatch(/ Next: commit what is left in its worktree, then ravenseat attempt close T1 --outcome interrupted, then ravenseat resume T1 --reason context$/);
     await run({ events: [INIT, OK], report: `${RESULT}\n` }, { payload: p.payload });
     // A finish file is not an end yet while the runner still lives, which only a fresh beat says: a live pid with an old
     // beat, or one from the future, is another program that was given the number.
@@ -757,12 +760,12 @@ describe('what ravenseat wait reads', () => {
       return CR.builderItems(read(q, false), { cli: 'ravenseat' })[0].line as string;
     };
     expect(next('U')).toMatch(/^BUILDER NOT DONE T1: the client program crashed .* Next: ravenseat receive T1$/);
-    expect(next('D')).toMatch(/ Next: ravenseat attempt close T1 /);
+    expect(next('D')).toMatch(/ Next: ravenseat resume T1 --reason context \(/);
   });
 
   // reviewer-challenger#2:M1: receive counts the branch from the base, and takes a report's owner questions without a commit.
   it.each<[string, number | null, number, RegExp]>([
-    ['nothing on the branch', 0, 0, /attempt close T1 /],
+    ['nothing on the branch', 0, 0, /^resume T1 /],
     ['work an earlier attempt committed', 3, 0, /receive T1$/],
     ['a count git could not give', null, 0, /receive T1$/],
     ['an owner question and nothing on the branch', 0, 1, /receive T1$/],
@@ -794,13 +797,13 @@ describe('what ravenseat wait reads', () => {
 
   // reviewer-challenger#3:M1: in a fix round the branch has the earlier rounds' commits, and receive would review those.
   it.each<[string, { left?: boolean | null; commits?: number | null; asked?: number; cls?: string; code?: number }, RegExp]>([
-    ['acceptance 4: a crash with uncommitted changes', { left: true }, /^attempt close T1 /],
+    ['acceptance 4: a crash with uncommitted changes', { left: true }, /^resume T1 --reason context \(it ends the attempt, saves /],
     ['acceptance 4: a crash with a clean worktree', { left: false }, /^receive T1$/],
     ['git cannot say whether it is clean', { left: null }, /^receive T1$/],
-    ['a clean end whose work git did not commit', { left: true, code: 0 }, /^attempt close T1 /],
+    ['a clean end whose work git did not commit', { left: true, code: 0 }, /^resume T1 --reason context \(it ends the attempt, saves /],
     ['a commit of its own and more left over', { left: true, commits: 1 }, /^receive T1$/],
     ['commits that could not be counted', { left: true, commits: null }, /^receive T1$/],
-    ['an owner question too: the fix is not in the commits', { left: true, asked: 1 }, /^attempt close T1 /],
+    ['an owner question too: the fix is not in the commits', { left: true, asked: 1 }, /^resume T1 --reason context \(it ends the attempt, saves /],
     ['a report-only task', { left: true, cls: 'U' }, /^receive T1$/],
   ])('a builder in a fix round that says DONE: %s', async (_name, { left = null, commits = 0, asked = 0, cls = 'D', code = 1 }, next) => {
     const p = setup({ class: cls, delivery: cls === 'U' ? 'report' : 'code' });
@@ -810,7 +813,7 @@ describe('what ravenseat wait reads', () => {
     const runs = read(q, false);
     const { line } = CR.builderItems(runs, { cli: 'ravenseat' })[0];
     expect(line.split(' Next: ravenseat ')[1]).toMatch(next);
-    const resumes = String(next).includes('close');
+    const resumes = String(next).includes('resume');
     expect(line.includes('uncommitted work in its worktree')).toBe(resumes);
     if (resumes) expect(CR.goneReason(runs[0])).toContain('uncommitted work in its worktree');
     else expect(CR.goneReason(runs[0])).toBeNull();

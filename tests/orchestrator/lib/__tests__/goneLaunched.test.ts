@@ -247,6 +247,10 @@ describe('goneAttempts: a builder of clientRunner', () => {
     expect(dirty).toMatchObject({ gone: 1, found: [], lines: [] });
     for (const finish of [{ outcome: 'crashed', uncommitted: false }, { outcome: 'crashed', uncommitted: null }, { outcome: 'done', commits: 1 }])
       expect(end(finish)).toMatchObject({ gone: 0, found: [{ id: 'T', status: 'DONE' }], lines: [expect.stringMatching(/^RECEIVE T: track-result\.md DONE/)] });
+    // reviewer#2:M1: only a finish file that names uncommitted work holds the report back.
+    const { finish } = CR.runFiles((dirty.queue.tasks[0].attempts[0].launched as Row).report_file as string, 'a1');
+    fs.rmSync(finish);
+    expect(findDeliveries(dirty.queue)).toMatchObject([{ id: 'T', status: 'DONE' }]);
     // Only a run of our own runner is judged so: the same report of any other attempt is a delivery.
     // So is it when the run cannot be read.
     const [x] = dirty.queue.tasks[0].attempts as Row[];
