@@ -1,0 +1,1 @@
+Changed: after an owner answer, `ravenseat wait` names the answered questions and `ravenseat resolutions <id>` prints only those; `resolutions --unlogged` prints the newest 10 in short form, `--all` every one.
