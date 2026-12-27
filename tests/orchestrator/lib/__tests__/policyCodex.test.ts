@@ -40,6 +40,7 @@ beforeAll(() => {
   for (const dir of [path.join(root, '.git'), path.join(root, 'src'), data]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: 'data' }));
   fs.writeFileSync(path.join(data, 'board.key'), 'fake-key');
+  (globalThis as Row).RAVENSEAT_HOOK_LIBRARY = true; // a test here can load the hook before the host does
 });
 afterAll(() => fs.rmSync(path.dirname(root), { recursive: true, force: true }));
 beforeEach(() => {

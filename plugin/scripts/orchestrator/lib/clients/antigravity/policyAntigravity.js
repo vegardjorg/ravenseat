@@ -142,7 +142,7 @@ const PUSH_DENY = Object.freeze({
 });
 /** The way on for a held push where the chat opens one (ownerChat true). */
 const PUSH_CHAT = 'The owner\'s own "push" in this chat, or their yes to your one question that names this push, lets one plain "git push <remote> <name>" alone on its line through, for the base branch, a tag whose commit is on it, or a batch/ branch of the CI proof. Every other push, and one without their word, the owner makes from their own terminal.';
-/** The line for a push that goes on by the owner's word in a project with no gates (lib/controls.js), where Claude Code asks. */
+/** The line (onNote) for a push that goes on by the owner's word in a project with no gates (lib/controls.js), where Claude Code asks. */
 const NO_GATES = 'ravenseat: this push goes on. This project has no gates, so no gate has checked this code.';
 /** The same for a branch that is none of those: Claude Code asks in a dialog there (push.otherBranches), and here no dialog reaches a person. */
 const PUSH_BRANCH = 'No word in this chat opens it: the owner pushes this branch from their own terminal, or names it in push.allowBranches in queue.config.json, and then their "push" lets it through.';
@@ -567,7 +567,7 @@ function mainControlAsk(p, reads) {
  *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
  *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
  *   readings, startedIn: see HERE; ownerChat ('steps', true or false): what the owner's yes in the session's chat opens (see the header);
- *   onNote: gets the one line about a push that goes on although that chat could not be read, or the project has no gates (ownerPush)
+ *   onNote: gets the one line about a push that goes on although that chat could not be read (ownerPush)
  */
 function createHost({
   reads = projectReads,
@@ -648,13 +648,13 @@ function createHost({
       const onlyWord = free && r.decision === 'ask' && r.rule === 'push-tag';
       if (!onlyWord && answerOf(r, 'push').kind !== 'pass') answer = held([r.reason, r.push?.way].filter(Boolean).join(' '), r.rule);
       else if (free) onNote(HP.uncheckedLine(note));
-      else if (noGates) onNote(NO_GATES);
     }
     if (!free && answer === PASS && (unread || !input.useYes)) {
       const yes = PB.saidPush({ cfg, transcript: input.transcript, folder: reads.dataFolder(), command: line, git, layer: 'approval' });
       if (!yes.ok) answer = held(`push-guard: ${yes.why}.`);
       else if (yes.commit() === false) answer = held('push-guard: the use of the owner\'s answer could not be recorded.');
     }
+    if (noGates && answer === PASS) onNote(NO_GATES);
     opened.set(key, answer);
     return answer;
   };
