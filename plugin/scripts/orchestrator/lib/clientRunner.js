@@ -2,10 +2,10 @@
 // clientRunner.js: runs a client program as a BUILDER for one attempt, detached, and says how it ended (HOST-WORK-1).
 //
 // Why: a Claude Code orchestrator starts its tracks as its own agents and is told when one ends. Another orchestrator
-// host cannot, so for it Ravenseat starts the client's own command in the task's worktree and leaves a finish file that
-// `ravenseat wait` reads. Builders only (role track); reviewers are not started here.
+// host cannot, so for it Ravenseat starts a client's own command (the host's own client, or the one the task names) in the
+// task's worktree and leaves a finish file that `ravenseat wait` reads. Builders only (role track); reviewers are not started here.
 //
-// The way in: lib/clientLaunch.js puts client-runner.mjs in as the launcher when the host is not the client's own (or the
+// The way in: lib/clientLaunch.js puts client-runner.mjs in as the launcher when the host has no agents of the client (or the
 // user names it in tracks.launch / clients.<id>.launch), and lib/trackLauncher.js launchTrack runs it with the start file
 // (RAVENSEAT_LAUNCH_FILE). launchRun checks that file, starts the runner detached, waits for its first beat and prints
 // { pid, heartbeat_file }. runBuilder is the detached half.
@@ -33,8 +33,13 @@
 // every .claude/ in the worktree, at any depth, but not in node_modules, .git or behind a link. A project's own hook and MCP
 // scripts outside .claude are NOT compared, also when the settings run them.
 //
-// What a client needs: an adapter with `builder` ({ program, script, envPass, settings, nestedSettings, command(payload),
-// readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not) and `work` (its own turn).
+// What a client needs: an adapter with `builder` ({ program, script, envPass, settings, nestedSettings, proves, command(payload),
+// readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not), `work` (its own turn),
+// `finished` and `success`, and may give `failure` (a word of FAILURES) and `text` (the final message: the report, when the
+// client wrote none). `proves` lists the proofs its stream can give; without it `guarded` is demanded (SELF-CORE-1).
+//
+// A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
+// commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
 //
 // Used by client-runner.mjs, lib/clientLaunch.js (RUNNER) and cli/wait.mjs (builderRuns, builderItems).
 // Tested in lib/__tests__/clientRunner.test.ts and __tests__/clientRunner.e2e.test.ts.
@@ -94,8 +99,8 @@ const writeObject = (file, value) => require('./store/fileBackend.js').writeJson
 // ---- git: the worktree and the commits ---------------------------------------------------------------------------------
 
 /** One git call in `cwd`: its trimmed output, or null when it failed. */
-function git(cwd, args) {
-  const r = require('node:child_process').spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }); // a whole file list fits
+function git(cwd, args, input) {
+  const r = require('node:child_process').spawnSync('git', ['-C', cwd, ...args], { input, encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }); // a whole file list fits
   return r.status === 0 && !r.error ? String(r.stdout).trim() : null;
 }
 
@@ -305,7 +310,7 @@ function checkPlace(p, deps = {}) {
 }
 
 /**
- * For the one git call here that changes a worktree: no hook and no file monitor may run, since a relative core.hooksPath
+ * For the git calls here that change a worktree or its branch: no hook and no file monitor may run, since a relative core.hooksPath
  * (husky) is a folder the builder can write. The hooks folder is this file: nothing can lie under a file.
  */
 const NO_HOOKS = ['-c', `core.hooksPath=${__filename}`, '-c', 'core.fsmonitor=false'];
@@ -322,6 +327,28 @@ function takeBranch(p, deps = {}) {
   if (d.branchOf(p.worktree) !== null) return null;
   if (d.git(p.worktree, ['rev-list', '--count', 'HEAD', `^${refOf(p.branch)}`, '--']) !== '0') return `the worktree is detached, and ${p.branch} does not have all its commits`;
   return d.git(p.worktree, [...NO_HOOKS, 'switch', '--no-guess', p.branch]) === null ? `the detached worktree could not be switched to ${p.branch}` : null;
+}
+
+/**
+ * Commits what the client left uncommitted in the task's own files, on the task's branch. Every other changed file stays as it
+ * is, and receive names it. The names go in on stdin, as they are (no pattern): a long list does not fit on a command line.
+ * @returns {number|null} how many files were committed (0: none to commit, no commit made); null when git did not do it
+ */
+function commitWork(p, deps = {}) {
+  const d = { branchOf, git, ownedFiles, ...deps };
+  if (d.branchOf(p.worktree) !== p.branch) return null;
+  const owned = d.ownedFiles(p);
+  if (!owned.length) return 0;
+  const changed = d.git(p.worktree, ['diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', 'HEAD', '--']);
+  const added = d.git(p.worktree, ['ls-files', '--others', '--exclude-standard', '-z']);
+  if (changed === null || added === null) return null;
+  const mine = (list) => list.split('\0').filter((f) => f && require('./ownedFilesAdd.js').covered(f, owned));
+  const fresh = mine(added);
+  const all = [...new Set([...mine(changed), ...fresh])];
+  if (!all.length) return 0;
+  const run = (args, files) => d.git(p.worktree, [...NO_HOOKS, '--literal-pathspecs', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], files.join('\0'));
+  if (fresh.length && run(['add'], fresh) === null) return null;
+  return run(['commit', '--quiet', '--only', '-m', `${p.task_id}: the builder's work, committed by Ravenseat`], all) === null ? null : all.length;
 }
 
 /**
@@ -417,6 +444,13 @@ function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = req
 
 // ---- One run -------------------------------------------------------------------------------------------------------------
 
+/** The reasons a client may give itself for a run that failed (`failure`), in our own words. Any other word is not used. */
+const FAILURES = Object.freeze({
+  'not-signed-in': 'the client is not signed in (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
+  quota: 'the client has no quota left',
+});
+const failureOf = (e) => (e.success !== true && Object.hasOwn(FAILURES, String(e.failure)) ? e.failure : null);
+
 /** What each outcome means, in our own words: the only text of a finish file that is ever printed (builderItems). */
 const OUTCOMES = Object.freeze({
   done: 'finished with a report and its commits',
@@ -425,6 +459,7 @@ const OUTCOMES = Object.freeze({
   'failed-start': 'the client program did not start',
   'no-guards': "the client did not show that it had loaded Ravenseat's track agent, so its guards could be off, and it was stopped",
   crashed: 'the client program crashed',
+  ...FAILURES,
   'client-error': 'the client did not say that it succeeded (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   'no-report': 'it left no report with a RESULT line',
   partial: 'its report does not say DONE',
@@ -437,13 +472,14 @@ const OUTCOMES = Object.freeze({
 
 /**
  * How the run ended: the first thing that went wrong, else done.
- * @param {{ ended: string|null, startError: boolean, code: number|null, success: boolean, reportStatus: string|null,
+ * @param {{ ended: string|null, startError: boolean, code: number|null, success: boolean, failure?: string|null, reportStatus: string|null,
  *   needsCommit: boolean, commits: number|null }} f `ended`: why the runner ended it (stopped, timed-out, no-guards ...)
  * @returns {string} a key of OUTCOMES
  */
 function verdict(f) {
   if (f.startError) return 'failed-start';
   if (f.ended) return f.ended;
+  if (f.failure) return f.failure;
   if (f.code !== 0) return 'crashed';
   if (!f.success) return 'client-error';
   if (!f.reportStatus) return 'no-report';
@@ -466,14 +502,25 @@ function reportStatus(file, before) {
 }
 
 /**
+ * Leaves the client's final message as the report, when it wrote none in this run and the message has a RESULT line. Written
+ * once, after the commit: a later change of the file reads as a new delivery.
+ */
+function publishReport(file, before, text) {
+  const now = stampOf(file);
+  if ((now && now !== before) || !str(text) || !require('./logic/results.js').parseResult(text)) return;
+  require('./store/fileBackend.js').writeText(file, `${text.trim()}\n`);
+}
+
+/**
  * Runs the builder of one start file to its end and writes the finish file. Never throws for what the client does.
  * @param {object} p the start file, checked (checkStart)
  * @param {{ adapter: object, program: { command: string, pre: string[] }|null, transport?: Function, limitMs?: number,
- *   pollMs?: number, tipOf?: Function, newCommits?: Function, onStop?: (stop: () => void) => void }} o
+ *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, onStop?: (stop: () => void) => void }} o
  * @returns {Promise<object>} the result record
  */
 async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, ...deps }) {
-  const d = { tipOf, newCommits, ...deps };
+  const d = { tipOf, newCommits, commitWork, ...deps };
+  const proves = adapter.builder.proves ?? ['guarded'];
   const files = runFiles(p.report_file, p.attempt_id);
   fs.mkdirSync(path.dirname(p.report_file), { recursive: true });
   const startedAt = new Date().toISOString();
@@ -495,7 +542,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     }
   };
 
-  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false, guarded: false };
+  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false, failure: null, text: null, shown: false };
   let ended = null;
   let startError = false;
   let runnerError = false;
@@ -524,11 +571,11 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     log('client_event', e.log, false);
     for (const k of ['model', 'session', 'cost', 'usage', 'denials']) if (e[k] != null) seen[k] = e[k];
     if (e.permission) log('permission', line.permission(e.permission));
-    // Fails closed: the session must have shown the track agent before its first own turn, and before any success.
-    if (e.guarded === true) seen.guarded = true;
-    if (e.guarded === false || (!seen.guarded && (e.work || e.success === true))) end('no-guards');
+    // Fails closed: the session must have given its client's proofs before its first own turn, and before any success.
+    if (proves.every((x) => e[x] === true)) seen.shown = true;
+    if (e.guarded === false || (!seen.shown && (e.work || e.success === true))) end('no-guards');
     if (e.finished) {
-      seen.success = e.success === true;
+      Object.assign(seen, { success: e.success === true, failure: failureOf(e), text: str(e.text) });
       if (seen.success) log('work_done');
     }
   };
@@ -567,10 +614,18 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
   let status = null;
   let commits = null;
   try {
-    status = reportStatus(p.report_file, reportBefore);
-    commits = startError ? null : num(d.newCommits({ worktree: p.worktree, branch: p.branch, before, base: p.base_branch }));
+    const count = () => num(d.newCommits({ worktree: p.worktree, branch: p.branch, before, base: p.base_branch }));
     const needsCommit = require('./taskFields.js').deliveryOf({ class: p.class, delivery: p.delivery }) !== 'report';
-    if (!runnerError) outcome = verdict({ ended, startError, code, success: seen.success, reportStatus: status, needsCommit, commits });
+    const clean = !startError && !runnerError && !ended && code === 0 && seen.success;
+    commits = startError ? null : count();
+    if (clean && needsCommit && commits === 0) {
+      const files = d.commitWork(p);
+      log('work_committed', { files }); // null: git did not do it, and the run ends without a commit
+      if (files) commits = count();
+    }
+    if (clean) publishReport(p.report_file, reportBefore, seen.text);
+    status = reportStatus(p.report_file, reportBefore);
+    if (!runnerError) outcome = verdict({ ended, startError, code, success: seen.success, failure: seen.failure, reportStatus: status, needsCommit, commits });
   } catch {
     outcome = 'runner-error'; // error-ignored: said as the outcome, and never done
   }
@@ -742,9 +797,12 @@ module.exports = {
   RUNNER,
   RUN_LIMIT_MS,
   OUTCOMES,
+  FAILURES,
+  failureOf,
   runFiles,
   settingsWhy,
   takeBranch,
+  commitWork,
   checkStart,
   readObject,
   jsonLines,

@@ -278,6 +278,33 @@ describe('currentHost and the takeover host (HN-1)', () => {
     expect(CL.runsAsAgent('claude')).toBe(false);
   });
 
+  it.each(['codex', 'antigravity'])('SELF-CORE-1: a task with no client belongs to the host (%s); one that names a client keeps it', (id) => {
+    writeCursor({ session: 's', host: id });
+    for (const none of [undefined, null, '']) {
+      expect(CL.worker(none).id).toBe(id);
+      expect(CL.commonArgs(none)).toEqual(['--client', id]);
+      expect(CL.commonFileName(none)).toBe(`queue-common-${id}.md`);
+    }
+    for (const a of adapters) expect(CL.worker(a.id)).toBe(a);
+    expect(CL.commonArgs('claude')).toEqual([]);
+    // An old row still belongs to the client that wrote it.
+    expect(CL.source({}).id).toBe('claude');
+  });
+
+  it.each(['claude', 'codex', 'antigravity'])('SELF-CORE-1: the attempt of a task with no client is the host\'s (%s), with what that client can do', async (id) => {
+    const { reserveAttempt } = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs');
+    writeCursor({ session: 's', host: id });
+    const as = (task: object) => reserveAttempt({ id: 'T1', ...task });
+    const guard = (client: string) => ({ client, guard: AT.guardFor(CL.clientFor(client).capabilities) });
+    expect(as({})).toMatchObject(guard(id));
+    expect(as({ client: null })).toMatchObject(guard(id));
+    for (const a of adapters) {
+      expect(as({ client: a.id })).toMatchObject(guard(a.id));
+      // The older field name counts too, as it does where the task is started.
+      expect(as({ runner: a.id })).toMatchObject(guard(a.id));
+    }
+  });
+
   it('the default host keeps today\'s flow: helpers join the default client, its tasks start as agents', () => {
     writeCursor({ session: 's', host: defaultId });
     const d = fixture(defaultId);
@@ -286,6 +313,79 @@ describe('currentHost and the takeover host (HN-1)', () => {
     expect(CL.runsAsAgent(undefined)).toBe(true);
     expect(CL.runsAsAgent('codex')).toBe(false);
   });
+});
+
+// SELF-CORE-1: the core asks the adapter for everything. A client Ravenseat has never heard of, as the only one and as the
+// host, starts its own builder and reviewer. No process: the start and the transport are fakes.
+describe('a made-up client as the only one (SELF-CORE-1)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const LIB = '../../../../plugin/scripts/orchestrator/lib';
+  const CLN = require(`${LIB}/clientLaunch.js`) as any;
+  const CR = require(`${LIB}/clientRunner.js`) as any;
+  const RVS = require(`${LIB}/reviewerStart.js`) as any;
+  const RI = require(`${LIB}/reviewItems.js`) as any;
+  const L = require(`${LIB}/queueLogic.js`) as any;
+  const TL = require(`${LIB}/trackLauncher.js`) as any;
+
+  /** Its stream has one row, `{ said, ok }`, and it can prove nothing about its session. */
+  const readEvent = (raw: any) => ({ log: { kind: 'row' }, work: true, finished: 'ok' in raw, success: raw.ok === true, text: raw.said });
+  const acme = {
+    id: 'acme',
+    builder: { program: 'acme', script: 'acme/cli.js', envPass: ['ACME_HOME'], proves: [], command: (p: any) => ({ args: ['build'], input: p.prompt_file }), readEvent },
+    helper: { program: 'acme', script: 'acme/cli.js', proves: [], settings: () => ({ model: 'acme-1', effort: null }), command: (p: any) => ({ args: ['read'], input: p.input }), readEvent },
+  };
+  const only = {
+    ...CL, adapters: [acme], clientIds: () => ['acme'], currentHost: () => 'acme', host: () => acme, runsAsAgent: () => false,
+    execution: () => ({ host: true, agentOf: [], legacySource: true }),
+    clientFor: (id: unknown) => {
+      if (id != null && id !== '' && id !== 'acme') throw new Error(`Unknown client "${id}"`);
+      return acme;
+    },
+  };
+  const transport = (row: object) => (t: any) => ({
+    start: async () => t.onEvent(row),
+    stop: () => {},
+    finish: async () => ({ code: 0, signal: null }),
+  });
+  let dir = '';
+  beforeEach(() => {
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acme-')));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it.each(['K', 'D', 'D+'])('builds a class %s task that names no client', async (cls) => {
+    const task = { id: 'T1', class: cls, status: 'waiting' };
+    expect(CLN.fillWait(task, {}, () => 'waits', { clients: only })).toBeNull();
+    const d = { ...MD.missionDescriptor(task, { client: only.clientFor(null).id, promptFile: path.join(dir, 'p.md'), baseSha: 'abc1234', attemptId: 'a1' }), report_file: path.join(dir, 'T1', 'a1', 'track-result.md') };
+    const { launch } = CLN.plan([d], {}, { clients: only });
+    expect(launch).toMatchObject([{ client: 'acme', cfg: { tracks: { launch: [process.execPath, CR.RUNNER], launchEnvPass: ['ACME_HOME'] } } }]);
+    const payload = TL.buildLaunchPayload(launch[0].d, { root: dir, scratchpad: dir, worktree: path.join(dir, 'wt'), baseBranch: 'main' });
+    const record = await CR.runBuilder(payload, {
+      adapter: acme, program: { command: 'acme', pre: [] }, transport: transport({ said: 'RESULT status=DONE branch=queue/T1 commits=1', ok: true }),
+      tipOf: () => 'a'.repeat(40), newCommits: () => 1, commitWork: () => 0,
+    });
+    expect(record).toMatchObject({ done: true, client: 'acme', report_status: 'DONE' });
+  });
+
+  it('reviews with it, and the review file is counted', async () => {
+    const binding = RI.bindingLine({ sha: 'a'.repeat(40), round: 1 });
+    const prompt = path.join(dir, 'reviewer-reviewer.md');
+    fs.writeFileSync(prompt, `Review it.\n${binding}\n`);
+    let file = '';
+    const spawnRunner = (f: string) => {
+      file = f;
+      const run = JSON.parse(fs.readFileSync(f, 'utf8'));
+      fs.writeFileSync(run.state_file, JSON.stringify({ run: run.run }));
+      return { pid: 0 };
+    };
+    const started = RVS.startHelpers([{ role: 'reviewer', prompt, message: `Read it. ${binding}` }], { root: dir }, { clients: only, spawnRunner, findProgram: () => ({ command: 'acme', pre: [] }) });
+    expect(started).toMatchObject({ client: 'acme', runs: [{ role: 'reviewer', why: null }] });
+    await RVS.runHelper(file, { clients: only, program: { command: 'acme', pre: [] }, transport: transport({ said: 'FINDINGS H=0 M=0 L=0', ok: true }) });
+    const { fileReportClients } = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs') as any;
+    const files = fs.readdirSync(dir).map((name) => ({ name, text: fs.readFileSync(path.join(dir, name), 'utf8'), time: new Date().toISOString() }));
+    expect(RI.fileReportsOf(files, ['reviewer'], L, { clients: fileReportClients(only) })).toMatchObject([{ type: 'reviewer', client: 'acme' }]);
+  });
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 });
 
 // HOST-ID-1 (owner decision om-901cafd0f9ea): the default client is a claim whichever way it comes, and the programs

@@ -55,7 +55,7 @@ function entry(adapter, execution) {
   });
 }
 
-/** The registry. The FIRST adapter is the default (a task or call without a client); never reorder (old data). */
+/** The registry. The FIRST adapter is the default (a call without a client; a task without one: worker); never reorder (old data). */
 const ENTRIES = Object.freeze([
   entry(require('./claude/index.js'), { host: true, agentOf: ['claude'], legacySource: true }),
   // CX-0b (owner 06.12): Codex runs tracks by hand, read-only first; never an agent of the orchestrator (agentOf empty).
@@ -73,8 +73,7 @@ function clientIds() {
 }
 
 /**
- * The adapter for a client id. A missing id (null, undefined, '') is the default client, so old tasks and calls keep
- * today's flow. An unknown id throws, so a typo in a task never starts a track in the wrong format.
+ * The adapter for a client id. A missing id (null, undefined, '') is the default client; for a task ask worker(). An unknown id throws, so a typo in a task never starts a track in the wrong format.
  * @param {string|null|undefined} [id]
  */
 function clientFor(id) {
@@ -101,7 +100,7 @@ function sameTurnLines(descriptors = [], helpers = [], { hostAdapter = null } = 
     groups.get(adapter).push(x);
   };
   for (const d of descriptors) {
-    const adapter = clientFor(d.client);
+    const adapter = worker(d.client);
     add(adapter, adapter.dispatch(d));
   }
   if (helpers.length) {
@@ -272,13 +271,14 @@ function cursorHost({ flag = null, env = process.env, previous = null, sameSessi
 }
 
 /**
- * The client that runs a track or a reviewer (B1): the task's client field (lib/taskFields.js clientOf). A missing id is
- * the default client, so every older task keeps today's flow; an unknown one throws, so a typo never runs a track in the
- * wrong format. Whether the host starts it as an agent or the owner runs it by hand is runsAsAgent.
+ * The client that runs a track or a reviewer (B1): the task's client field (lib/taskFields.js clientOf). A task that names
+ * none belongs to the host (SELF-CORE-1), so with a Claude Code host every older task keeps today's flow; an unknown one
+ * throws, so a typo never runs a track in the wrong format. Whether the host starts it as an agent is runsAsAgent.
  * @param {string|null|undefined} [id]
+ * @param {string|null|undefined} [hostId] the orchestrator's client (default currentHost())
  */
-function worker(id) {
-  return clientFor(id);
+function worker(id, hostId) {
+  return clientFor(id == null || id === '' ? hostId || currentHost() : id);
 }
 
 /**
@@ -371,15 +371,15 @@ function clientsByAgent(rows) {
 /**
  * Does the host start a task for this client as one of its own agents? Read from the worker's explicit `agentOf`
  * (never from the registry position): Claude Code tasks start as agents of a Claude Code host; Codex runs by hand
- * (CX-0b, owner 06.12). A missing task id is the default client; a missing host id is currentHost() (HN-1). An unknown
+ * (CX-0b, owner 06.12). A missing task id is the host's client; a missing host id is currentHost() (HN-1). An unknown
  * client, or a host that cannot host, is false, so a typo never starts.
  * @param {string|null|undefined} [id] the task's client
  * @param {string|null|undefined} [hostId] the orchestrator's client
  */
 function runsAsAgent(id, hostId) {
   try {
-    const w = worker(id);
     const h = host(hostId == null || hostId === '' ? currentHost() : hostId);
+    const w = worker(id, h.id);
     return execution(w.id).agentOf.includes(h.id);
   } catch {
     return false;
@@ -406,14 +406,14 @@ function canDeliver(id, delivery) {
 }
 
 /**
- * The make-queue-common.mjs arguments for a task's client: none for the default (the protocol as before), else
+ * The make-queue-common.mjs arguments for a task's client (worker): none for the default (the protocol as before), else
  * `--client <id>` so the common protocol has that client's wording. pick and resume (fix round 1, L2) use it. An
  * unknown id gives none: such a task is never picked or started (clientWait), and validate names the error.
  * @param {string|null|undefined} [id]
  */
 function commonArgs(id) {
   try {
-    const a = clientFor(id);
+    const a = worker(id);
     return a === ADAPTERS[0] ? [] : ['--client', a.id];
   } catch {
     return [];
@@ -423,14 +423,14 @@ function commonArgs(id) {
 /**
  * The file name of the common protocol a fix round (resume) writes for a task's client: queue-common-<client>.md. WHY
  * (cx0 follow-up): the protocol now depends on the client (commonArgs), and one shared queue-common.md in a scratchpad
- * let a Codex round and a Claude round overwrite each other's file. A missing or unknown id is the default client, as
- * in commonArgs. Friction: none; one more small file in the scratchpad, no setting.
+ * let a Codex round and a Claude round overwrite each other's file. A missing id is the host's client, an unknown one the
+ * default, as in commonArgs. Friction: none; one more small file in the scratchpad, no setting.
  * @param {string|null|undefined} [id]
  */
 function commonFileName(id) {
   let a = ADAPTERS[0];
   try {
-    a = clientFor(id);
+    a = worker(id);
   } catch {
     a = ADAPTERS[0];
   }
@@ -442,7 +442,7 @@ function commonFileName(id) {
  * Lazy-loads lib/trackLauncher.js so hot hooks importing lib/clients/index.js pay zero startup cost.
  */
 function launchThroughClient(payload, cfg, opts = {}) {
-  const adapter = clientFor(payload?.client);
+  const adapter = worker(payload?.client);
   if (typeof adapter.launch === 'function') return adapter.launch(payload, cfg, opts);
   return require('../trackLauncher.js').launchTrack({ ...payload, client: adapter.id }, cfg, opts);
 }

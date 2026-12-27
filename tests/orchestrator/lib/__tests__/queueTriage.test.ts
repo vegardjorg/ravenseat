@@ -721,8 +721,9 @@ describe('queue.mjs: fill, next, start, triage and resolve', () => {
     );
     const r = h.runWith({ NODE_OPTIONS: `--require "${preload.replace(/\\/g, '/')}"` }, 'triage', 'OLD', '--prompt', '--scratchpad', h.scratch);
     expect(r.error).toBe('');
-    expect(r.out).toMatch(/^TRIAGE NOT STARTED by Ravenseat \(claude, read only\)\. /m);
-    expect(r.out).toMatch(/^ {2}OLD: NOT STARTED: claude is not installed/m);
+    expect(r.out).toMatch(/^TRIAGE NOT STARTED by Ravenseat \(codex, read only\)\. /m);
+    // The first until its adapter has a helper, the second after.
+    expect(r.out).toMatch(/^ {2}OLD: NOT STARTED: codex (has no triage helper|is not installed)/m);
     expect(r.out).not.toMatch(/SAME turn|subagent_type=/);
     // The same command with Claude Code as the host gives the line for its own agent.
     expect(h.run('triage', 'OLD', '--prompt', '--scratchpad', h.scratch).out).toMatch(/subagent_type=(ravenseat:)?triage /);

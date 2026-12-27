@@ -45,7 +45,7 @@ function clientWait(o, host = CL.currentHost()) {
   } catch (e) {
     return `no task starts: ${e.message} The host comes from ${CL.HOST_ENV}, else from "host" in orchestrator.json. To change it, clear the variable or run "ravenseat orchestrator stop", which removes a recorded host.`;
   }
-  return `waiting for ${id}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`;
+  return `waiting for ${id ?? (host || CL.currentHost())}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`;
 }
 
 /** The blocker line of a held task (PULSE-HOLD-2): the owner's reason and the two ways to clear it. */
