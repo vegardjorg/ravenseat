@@ -173,6 +173,8 @@
 // WAKE-ONCE-1: an OWNER CALL, WIRING or JAMMED line whose owner question is registered and open (cli/pulse/collect.mjs
 // ownerOnlyLines) is said once and again only on change, with no 60 min reminder; the Unchanged line counts it and names
 // the ids (`N waiting on the owner (T-1: Q4)`). With no question registered yet it is said on every pulse.
+// FLOW-SHOW-1: `STAGED FILES: ...` (display) names files staged in the main checkout while a task waits to merge, since
+// they stop every merge. Once per set of files (sayStaged, the same memory), with no reminder.
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then). --agent (TOKEN-5, for a model's pulse
 // prompt): ACTION exits 0 too, the status is the first line; 2 stays the usage error. Scripts keep 13.
 //
@@ -202,7 +204,7 @@ import { noteEnded } from './wait.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
-  startItems, taskTip, wiringItems,
+  stagedFiles, startItems, taskTip, wiringItems,
 } from './pulse/collect.mjs';
 import {
   autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoPackStep, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
@@ -499,6 +501,24 @@ export function cutOffItems(queue, { skip = new Set(), folder = FOLDER, rows = (
   }
 }
 
+/** The key sayStaged keeps its memory under (lib/pulseSaid.js); the event pulse and the pulse's other lines only keep it. */
+const STAGED_KEY = 'staged files';
+
+/**
+ * FLOW-SHOW-1: the STAGED FILES line (cli/pulse/collect.mjs stagedFiles) as a list of one line or none: once per set of
+ * files, with no reminder, and again when that set was cleared in between. null (not known, or no task waits) keeps what was said.
+ */
+export function sayStaged(staged, { folder = FOLDER, cursor = null, full = false, skip = false } = {}) {
+  if (!staged) return [];
+  const lines = staged.line ? [staged.line] : [];
+  const said = PS.apply(folder, lines, {
+    cursor, full, skip, cli: CLI, remindMin: Infinity,
+    once: new Map(lines.map((l) => [l, { key: STAGED_KEY, sig: staged.files.join('\n'), kind: 'staged' }])),
+    keep: (key) => key !== STAGED_KEY,
+  });
+  return lines.filter((l) => !said.hidden.has(l));
+}
+
 /** The round of cmdWakeStep. */
 function wakeRound(args) {
   const s = automaticSteps(read(), args, scratchText(args.scratchpad));
@@ -656,6 +676,7 @@ function pulseRound(args, ciRecheckLine) {
     full: args.full,
     skip: process.env.QUEUE_TICK === 'run-once',
     cli: CLI,
+    keep: (key) => key.startsWith('wake ') || key === STAGED_KEY,
     once: new Map([...ownerOnlyLines(live, allItems), ...[...joined, ...cutOff].filter((x) => x.once).map((x) => [x.line, x.once])]), // WAKE-ONCE-1: what only waits on the owner is said once, until it changes
   });
   const items = allItems.filter((l) => !said.hidden.has(l));
@@ -671,6 +692,7 @@ function pulseRound(args, ciRecheckLine) {
   // MERGE-HOLD-1: one HOLD line while merges wait for a push proof (display only, never an item or the exit code).
   const mergeHold = L.mergeHoldLine(queue, CLI);
   if (mergeHold) lines.push(mergeHold);
+  lines.push(...sayStaged(stagedFiles(live, { found, heldIds }), { cursor: readCursor(), full: args.full, skip: process.env.QUEUE_TICK === 'run-once' }));
   // HF-FLOW-A: what waits for the hold (IDLE, JAMMED with a merge next) and the held tasks that block waiting work.
   lines.push(...joinedHeld.map((x) => x.line), ...idleShown.filter((l) => notNamed(l) && !joinedIds.has(l.split(' ')[1].replace(/:$/, ''))), ...(jammed.display ?? []), ...heldBlocks.filter((l) => !said.hidden.has(l)));
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);

@@ -591,6 +591,8 @@ function buildBoard(
       // The wiring spec's open items (lib/wiringItems.js), read-only; only when there are some. Done waits for them.
       ...(WI.openItems(o).length ? { wiring_open: WI.openItems(o).map(WI.itemLine), wiring_total: o.wiring.length } : {}),
       remarks: remarksFor(o),
+      // FLOW-SHOW-1: the original of a rest task, for the panel's Split row (board/panel.js splitFacts); only on a rest.
+      ...(typeof o.split_from === 'string' && o.split_from ? { split_from: o.split_from } : {}),
       source: o.source ?? null,
       added_by: o.added_by ?? null,
       ...(require('./knownBugGate.js').gateWithoutPlace(o) ? { gate_without_place: true } : {}),

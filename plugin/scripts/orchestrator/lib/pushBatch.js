@@ -567,6 +567,48 @@ function openMergeHolds(queue) {
   return out;
 }
 
+/** The states of an approved task that is not merged yet (a proposal is not work yet). */
+const OPEN_STATES = new Set(['waiting', 'picked', 'running', 'review']);
+
+/**
+ * FLOW-SHOW-1: the merged task `ids` (summarize) by feature, or by project for a task without one; an id `tasks` does
+ * not hold, or one with neither, is in "other", last. The largest group first. `open`: the group's tasks still to merge.
+ * `tasks` comes from the caller (push-check.mjs reads it): nothing here loads the queue. Pure, and no part of a verdict.
+ * @returns {{ group: string, tasks: string[], open: string[] }[]}
+ */
+function groupMerged(ids, tasks) {
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  const keyOf = (o) => (text(o?.feature) || text(o?.project) ? JSON.stringify([text(o.feature), text(o.project)]) : '');
+  const byId = new Map((tasks ?? []).map((o) => [String(o?.id), o]));
+  const groups = new Map();
+  for (const id of ids ?? []) {
+    const key = keyOf(byId.get(id));
+    if (!groups.has(key)) groups.set(key, { tasks: [], open: [] });
+    groups.get(key).tasks.push(id);
+  }
+  const merged = new Set(ids ?? []);
+  for (const o of byId.values()) if (OPEN_STATES.has(o?.status) && !merged.has(o.id) && keyOf(o)) groups.get(keyOf(o))?.open.push(o.id);
+  const named = [...groups].filter(([key]) => key).map(([key, g]) => ({ ...g, of: JSON.parse(key) }));
+  const label = ([feature, project]) =>
+    !feature ? project : named.some((g) => g.of[0] === feature && g.of[1] !== project) ? `${feature} (${project || 'no project'})` : feature;
+  const out = named.sort((a, b) => b.tasks.length - a.tasks.length).map((g) => ({ group: label(g.of), tasks: g.tasks, open: g.open }));
+  return groups.has('') ? [...out, { group: 'other', ...groups.get('') }] : out;
+}
+
+/** groupMerged as push-check's lines: at most 8 groups and 3 open tasks per group, with the number left out. */
+function groupLines(groups) {
+  if (!groups?.length) return [];
+  const more = (n, max) => (n > max ? ` (+${n - max} more)` : '');
+  return [
+    'Merged tasks by feature:',
+    ...groups.slice(0, 8).flatMap((g) => [
+      `  ${g.group}: ${g.tasks.length} task(s): ${g.tasks.join(', ')}`,
+      ...(g.open.length ? [`    still open: ${g.open.slice(0, 3).join(', ')}${more(g.open.length, 3)}`] : []),
+    ]),
+    ...(groups.length > 8 ? [`  +${groups.length - 8} more`] : []),
+  ];
+}
+
 /** The verdict word as printed ("NOT YET" with a space). */
 const verdictWord = (v) => (v === 'NOT_YET' ? 'NOT YET' : v);
 
@@ -2460,6 +2502,8 @@ module.exports = {
   ciProofOn,
   blockedTexts,
   openMergeHolds,
+  groupMerged,
+  groupLines,
   verdictWord,
   queueIdFromMerge,
   TASK_TRAILER_KEY,

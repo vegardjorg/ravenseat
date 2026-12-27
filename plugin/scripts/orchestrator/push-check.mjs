@@ -18,6 +18,7 @@
 // push.prepush set and required also a missing full gate while gates.full is set up), LARGE (over warnTasks: the state only)
 // or NOTHING. In push mode "threshold" the orchestrator may push on READY or LARGE by itself, never on BLOCKED; in mode
 // "owner" (the default) only on the owner's word. The verdict does not change the exit code.
+// Under the batch line: the merged tasks by feature and what is still open there (FLOW-SHOW-1; JSON: batch.groups).
 //
 // Read only: it never pushes, does not fetch and does not rewrite history (--watch-ci, the CI watch, is the exception
 // that writes: the fix task or the owner question, the CI verdict and the base health). JAM-2: an open CI red
@@ -211,10 +212,20 @@ const fullGate = PROOF.verdict;
 // GATE-COUNT-2 (W1): count a push-check verdict that leaned on CI proof as a gateLayer row (layer ciProof).
 if (PROOF.proof === 'ci') require('./lib/timeLogRows.js').logLayer(require('./lib/queueConfig.js').timeLog(), { layer: 'ciProof', source: 'push-check', sha: toSha, reason: String(PROOF.text ?? '') });
 let mergeHolds = [];
+let queueRead = null;
 try {
-  mergeHolds = PB.openMergeHolds(JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8')));
+  queueRead = require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8'));
+  mergeHolds = PB.openMergeHolds(queueRead);
 } catch {
   mergeHolds = []; // no queue: nothing held
+}
+// FLOW-SHOW-1: which tasks the push holds, by feature, and what is still open there. Information only: the verdict and
+// the exit code never read it. null without a readable queue: no list, everything else as before.
+let groups = null;
+try {
+  if (Array.isArray(queueRead?.tasks)) groups = PB.groupMerged(batch.tasks, require('./lib/queueArchive.js').withArchive(queueRead, dataFolder()).tasks);
+} catch {
+  groups = null; // error-ignored: a list for the reader, never a reason to stop the check
 }
 // CIPROOF-PREPUSH-1: the same PROOF the push guard passes, so a green full or CI proof covers the pre-push run and a
 // missing one is the only next step (never two proofs of one tip).
@@ -350,6 +361,7 @@ if (AS_JSON) {
           warnTasks: SETUP.warnTasks,
           tasks: batch.tasks,
           task_count: batch.taskCount,
+          ...(groups ? { groups } : {}),
           commits: total,
           oldest_at: batch.oldestAt,
           base_health: health,
@@ -511,6 +523,7 @@ function batchLines() {
     `Batch: ${batch.taskCount} merged task(s) / ${total === null ? 'could not count the commits' : `${total} commit(s)`} unpushed` +
       (batch.oldestAt ? `, oldest ${PB.ageText(batch.oldestAt)} old` : '') +
       `; base ${healthText}, ${gatePart} (${limits}).`,
+    ...PB.groupLines(groups),
     // rf1: a full run that was green only after a rerun of its red test files says so, naming them (that run filed a
     // finding per file): accepted, never hidden. SEC-M2: a red full run (or a delta proof's red base) whose rerun found
     // some files flaky names them as well.
