@@ -37,6 +37,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat question <id>` (also with `--json`) shows the question with its answer and changes nothing; before, it saved the queue and answered "Question set".
 - `ravenseat edit <id> --json '<text>'` is no longer held as a write to the owner records when the text has an apostrophe in it.
 - A yes you type in the Codex terminal is now recognised as yours, as in the Codex desktop app
+- A finding closes by itself when its own reviewer names its whole key as fixed in a later complete review, also when the finding could not be parsed or the key has a flag in brackets after it (FIXED: reviewer#1:M1 (leading --owner-said)).
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

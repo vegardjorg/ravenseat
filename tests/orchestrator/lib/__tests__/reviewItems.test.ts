@@ -1400,6 +1400,90 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     expect(keys(namedDeltaCloses(task(item('reviewer#1:M4', { also: [T1] })), [gap, rep('reviewer-tests', 1, 'FINDINGS H=0 M=1 L=0', [])]))).toEqual(['reviewer#1:M4']);
   });
 
+  // CDX-FIXED-CLOSE-1: closeByDelta is the path registerReviewItems takes; `names` is what fixedNames reads.
+  const answered = async (type: string, answer: string, over: object = {}) => {
+    const { fixedKeys, fixedNames } = await cli();
+    return rep(type, 2, answer, fixedKeys(answer), { ...over, report: { ...RES.reportFindings(answer), fixed: fixedKeys(answer), names: fixedNames(answer) } });
+  };
+  const RED2 = 'FINDINGS H=0 M=1 L=0\nFINDING M1 M mechanical other @ lib/b.ts:9 | another thing';
+  const X1 = 'reviewer#1:X1';
+  const unread = (over: object = {}) => item(X1, { mark: null, class: 'other', file: null, line: null, invalid: 'no " | " before the sentence', ...over });
+  const closed = async (o: { review_items: object[] }, ...reports: object[]) => {
+    const { closeByDelta } = await cli();
+    const copy = structuredClone(o);
+    const r = closeByDelta(copy, reports.filter((x) => (x as { report: object | null }).report), reports, '2026-11-16T14:00:00.000Z');
+    return { keys: keys(r.closed), left: r.left.map((x: { name: string }) => x.name), items: copy.review_items as { key: string; disposition: object | null }[] };
+  };
+
+  it('an item that could not be read closes when its own reviewer\'s later complete report names its whole key as FIXED', async () => {
+    for (const answer of [`${GREEN}\nFIXED: ${X1}`, `${RED2}\nFIXED: ${X1}`]) {
+      const r = await closed(task(unread()), await answered('reviewer', answer));
+      expect(r.keys, answer).toEqual([X1]);
+      expect(r.items[0]).toMatchObject({ status: 'closed', disposition: { kind: 'fixed', ref: 'tip2', note: 'named fixed by its own reviewer (round 2)' } });
+    }
+    // The owner is not asked about it either.
+    const { ownFixedKeys } = await cli();
+    expect(ownFixedKeys(task(unread()), [await answered('reviewer', `${RED2}\nFIXED: ${X1}`)])).toEqual([X1]);
+  });
+
+  it('failure path: an unread item stays open without its whole key, a complete report or its own reviewer', async () => {
+    const fixed = `${GREEN}\nFIXED: ${X1}`;
+    for (const [why, report] of Object.entries({
+      'a clean review that names nothing': await answered('reviewer', GREEN),
+      'a key that names no item': await answered('reviewer', `${GREEN}\nFIXED: reviewer#1:X2`),
+      'a short name': await answered('reviewer', `${GREEN}\nFIXED: X1`),
+      'a doubt': await answered('reviewer', `${fixed} (partly)`),
+      'a report without all three counts': await answered('reviewer', fixed, { incomplete: true }),
+      'another reviewer': await answered('reviewer-gap', fixed),
+      'a report of another review': await answered('reviewer', fixed, { bound: { sha: 'tip1', round: 2 } }),
+      'an unbound report': await answered('reviewer', fixed, { bound: null }),
+    }))
+      expect((await closed(task(unread()), report)).keys, why).toEqual([]);
+    expect((await closed(task(item('reviewer#2:X1', { invalid: 'no lines', round: 2 })), await answered('reviewer', `${GREEN}\nFIXED: reviewer#2:X1`))).keys, 'the same round').toEqual([]);
+  });
+
+  it('a FIXED line with a flag or a place after the whole key closes as the bare key does, also in a report with new findings', async () => {
+    const M1 = 'reviewer#1:M1';
+    for (const head of [GREEN, RED2])
+      for (const note of ['', ' (leading --owner-said)', ' (leading --owner-said or --reading)', ' (lib/a.ts:3)', ' (lib/a.ts:3 and --owner-said)'])
+        expect(await closed(task(item(M1, { severity: 'L' })), await answered('reviewer', `${head}\nFIXED: ${M1}${note}`)), `${head}${note}`).toMatchObject({ keys: [M1], left: [] });
+    // A finding that came late, and one two reviewers raised: the note changes nothing there either, and no line says it stays open.
+    expect(await closed(task(item('reviewer#1:H1', { severity: 'H', late: true })), await answered('reviewer', `${GREEN}\nFIXED: reviewer#1:H1 (lib/a.ts:3)`))).toMatchObject({ keys: ['reviewer#1:H1'], left: [] });
+    const both = [await answered('reviewer', `${GREEN}\nFIXED: ${M1} (--reading)`), await answered('reviewer-gap', `${GREEN}\nFIXED: ${M1} (--reading)`)];
+    const shared = task(item(M1, { severity: 'L', also: ['reviewer-gap#1:L4'] }));
+    expect(await closed(shared, ...both)).toMatchObject({ keys: [M1], left: [] });
+    expect(await closed(shared, both[0])).toMatchObject({ keys: [], left: [M1.toLowerCase()] });
+  });
+
+  it('a note with any doubt, a key that names no item, or a doubt under the short name closes nothing', async () => {
+    const M1 = 'reviewer#1:M1';
+    const o = task(item(M1, { severity: 'L' }));
+    const notes = ['partly', 'leading', 'looks fine', 'only --owner-said', 'leading --owner-said, I assume', '--owner-said, not --reading', '--owner-said but', '--owner-said?', 'not --reading', '--owner-said or not', 'lib/a.ts:3 or lib/b.ts:4', 'onlyCall; L1 is a sibling site'];
+    for (const head of [GREEN, RED2]) {
+      for (const note of notes) expect((await closed(o, await answered('reviewer', `${head}\nFIXED: ${M1} (${note})`))).keys, note).toEqual([]);
+      for (const line of ['FIXED: reviewer#1:M7 (--reading)', `FIXED: ${M1}\nFIXED: M1 (partly)`, `FIXED: ${M1} (--reading)\nFIXED: M1 (partly)`, `FIXED: ${M1} (--reading)\nFIXED: ${M1} (partly)`])
+        expect((await closed(o, await answered('reviewer', `${head}\n${line}`))).keys, line).toEqual([]);
+    }
+  });
+
+  it('a FIXED line from the builder never closes an item, readable or not', async () => {
+    const { ownFixedKeys } = await cli();
+    const logic = { REVIEWER_TYPES: ['reviewer'], reportFindings: RES.reportFindings, lastAnswer: (t: string) => t, firstUserMessage: (t: string) => t };
+    const text = `Review binding: commit ${'a'.repeat(40)}, review round 2\n${GREEN}\nFIXED: ${X1}, reviewer#1:M1`;
+    const row = { time: '2026-11-16T12:00:00.000Z' };
+    // Its transcript is no review report; the same text from the reviewer is one.
+    expect(R.reportsOf([{ type: 'track-d', row, text }], ['reviewer'], logic)).toEqual([]);
+    expect(R.reportsOf([{ type: 'reviewer', row, text }], ['reviewer'], logic)).toHaveLength(1);
+    // Nor does it close anything when it is read as a report of the builder's own type.
+    const o = task(unread(), item('reviewer#1:M1'));
+    expect(ownFixedKeys(o, [await answered('track-d', text)])).toEqual([]);
+    // FIXES in its commit is a claim, and no claim at all on an item without a place.
+    const c = R.commitFixClaims(o, { commits: [{ sha: 'f1', message: `FIXES ${X1}\nFIXES reviewer#1:M1` }], diffFor: () => '@@ -3 +3 @@' });
+    expect(c.claims).toEqual([{ key: 'reviewer#1:M1', sha: 'f1' }]);
+    R.recordClaims(o, c.claims, row.time);
+    expect(R.openItems(o)).toHaveLength(2);
+  });
+
   it('changedTest: a test file for a test-weakening or reviewer-tests finding, never for another finding or without a test', async () => {
     const { changedTest, closeEvidence } = await cli();
     const kept = ['lib/b.ts', 'tests/other.test.ts'];
