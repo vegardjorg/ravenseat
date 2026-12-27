@@ -35,6 +35,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Doctor, pulse-check and the Checks tab no longer print a stop command for another program that now has the pid of an old Ravenseat run; when the program cannot be read, the line says so.
 - A reviewer that Ravenseat starts itself and that answers in a form the queue cannot read is asked once more, its first answer stays the report unless the second is in the right form with no findings lost, and Codex reviewers now answer in a fixed form.
 - `ravenseat question <id>` (also with `--json`) shows the question with its answer and changes nothing; before, it saved the queue and answered "Question set".
+- `ravenseat edit <id> --json '<text>'` is no longer held as a write to the owner records when the text has an apostrophe in it.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
