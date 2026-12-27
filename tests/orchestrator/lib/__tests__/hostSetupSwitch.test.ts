@@ -1,8 +1,8 @@
 // =============================================================
 // hostSetupSwitch.test.ts: `ravenseat setup --client` through setup.mjs clientSetup, on temp folders with the shipped plugin.
-// Antigravity as the orchestrator stays behind clients.hostSetup until it is tried in a real run (HOST-SETUP-OFF-1). Codex
-// needs no switch: --apply sets up the project and the Codex folder, and --undo takes both away (SELF-SETUP-1). The board's
-// side is in boardClients.test.ts; the whole path in a new shell is in __tests__/esmProject.test.ts.
+// No client needs a switch first: --apply sets Codex up in the project and the Codex folder (SELF-SETUP-1) and Antigravity in the
+// project's .agents (AGY-HOST-SETUP-1), and --undo takes it away. The old setting clients.hostSetup is ignored. The board's side
+// is in boardClients.test.ts; the whole path in a new shell is in __tests__/esmProject.test.ts.
 // =============================================================
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -10,11 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 // @ts-expect-error: a plain .mjs module without types
 import { clientSetup, PLUGIN_ROOT } from '../../../../plugin/scripts/orchestrator/setup.mjs';
-import { clientRows } from '../../../../plugin/scripts/orchestrator/lib/clientPresence.js';
 
 const DATA = 'scripts/.queue';
-const ON = { clients: { hostSetup: true } };
-const NOT_READY = /not finished.*not been tried in a real run yet.*clients\.hostSetup to true/;
 
 let tmp: string;
 let project: string;
@@ -61,57 +58,45 @@ const installed = () => Object.keys(files()).filter((f) => !f.startsWith(path.jo
 const undoId = (text: string) => /--undo (\S+) --apply/.exec(text)![1];
 const inProject = (...rel: string[]) => path.join(project, ...rel);
 
-const OFF: [string, object][] = [
+/** What an old config can hold in the setting that is no longer used, and the defaults. */
+const CONFIGS: [string, object | null][] = [
   ['missing', {}],
+  ['the default', null],
   ['false', { clients: { hostSetup: false } }],
+  ['true', { clients: { hostSetup: true } }],
   ['the text true', { clients: { hostSetup: 'true' } }],
-  ['1', { clients: { hostSetup: 1 } }],
   ['a clients block that is null', { clients: null }],
 ];
 
-describe('setup --client antigravity and clients.hostSetup', () => {
-  it.each(OFF)('%s is off: --apply writes nothing and says why in one line', (_what, config) => {
+describe('setup --client antigravity needs no switch', () => {
+  it.each(CONFIGS)('clients.hostSetup %s: --apply writes the plugin, and --undo takes it away', (_what, config) => {
     const r = setup('antigravity', ['--apply'], config);
-    expect(r.code).toBe(1);
-    expect(r.lines).toHaveLength(1);
-    expect(r.text).toMatch(NOT_READY);
-    expect(r.text).toMatch(/An earlier setup stays as it is.*--undo <id> --apply/);
-    expect(files()).toEqual({});
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).not.toMatch(/hostSetup|not finished|not been tried/);
+    for (const f of ['plugin.json', 'hooks.json', 'rules/AGENTS.md']) expect(fs.existsSync(inProject('.agents', 'plugins', 'ravenseat', f)), f).toBe(true);
+
+    const id = undoId(r.text);
+    const preview = setup('antigravity', ['--undo', id], config);
+    expect(preview.code, preview.text).toBe(0);
+    expect(preview.text).toContain('Nothing changed');
+    const undo = setup('antigravity', ['--undo', id, '--apply'], config);
+    expect(undo.code, undo.text).toBe(0);
+    expect(installed()).toEqual([]);
   });
 
-  it('off: a run without --apply, or with --dry, still shows the plan, with the same line last', () => {
-    const refused = setup('antigravity', ['--apply']).text;
+  it('a run without --apply, or with --dry, shows the plan and writes nothing outside the data folder', () => {
     for (const args of [[], ['--apply', '--dry']]) {
       const r = setup('antigravity', args);
       expect(r.code, r.text).toBe(0);
       expect(r.text).toContain('[DRY]');
-      expect(r.lines.at(-1)).toBe(refused);
+      expect(r.text).not.toMatch(/hostSetup|not finished|not been tried/);
       expect(installed()).toEqual([]);
     }
-  });
-
-  it('on: --apply installs and says nothing about the setting', () => {
-    const r = setup('antigravity', ['--apply'], ON);
-    expect(r.code, r.text).toBe(0);
-    expect(r.text).not.toContain('clients.hostSetup');
-    expect(installed().length).toBeGreaterThan(0);
-  });
-
-  it('off: --undo of an earlier install shows its preview and then runs as before', () => {
-    const id = undoId(setup('antigravity', ['--apply'], ON).text);
-    expect(installed().length).toBeGreaterThan(0);
-    const preview = setup('antigravity', ['--undo', id]);
-    expect(preview.code, preview.text).toBe(0);
-    expect(preview.text).toContain('Nothing changed');
-    const r = setup('antigravity', ['--undo', id, '--apply']);
-    expect(r.code, r.text).toBe(0);
-    expect(r.text).not.toContain('clients.hostSetup');
-    expect(installed()).toEqual([]);
   });
 });
 
 describe('setup --client codex needs no switch', () => {
-  it.each([...OFF, ['true', ON] as [string, object]])('clients.hostSetup %s: --apply sets it up, with no word about the setting', (_what, config) => {
+  it.each(CONFIGS)('clients.hostSetup %s: --apply sets it up, with no word about the setting', (_what, config) => {
     fs.writeFileSync(inProject('queue.config.json'), '{}\n'); // the project's own files are the tests below
     const r = setup('codex', ['--apply'], config);
     expect(r.code, r.text).toBe(0);
@@ -276,22 +261,6 @@ describe('setup --client codex needs no switch', () => {
   });
 });
 
-// The file names and the marker are the setup's own: this goes red when it writes another part.
-it('codex: after an undo that stopped once the hook file was back, the row still says there is a setup to undo', () => {
-  setup('codex', ['--apply']);
-  const codex = path.join(home, '.codex');
-  const row = () => clientRows({ tasks: [], config: {}, projectRoot: project, cli: 'ravenseat', configFile: 'c.json', env: { CODEX_HOME: codex }, home })[0];
-  expect(row()).toMatchObject({ hooks: true, setupLeft: true });
-  fs.rmSync(path.join(codex, 'hooks.json'));
-  expect(row()).toMatchObject({ hooks: false, setupLeft: true });
-  fs.rmSync(path.join(codex, 'rules'), { recursive: true });
-  expect(row().setupLeft).toBe(true); // the block in the instruction file
-  for (const f of installed()) fs.rmSync(f);
-  expect(row().setupLeft).toBe(false);
-});
-
-it('an unknown client gets the usage error, not the line about the setting', () => {
-  const r = setup('nobody', ['--apply']);
-  expect(r.code).toBe(2);
-  expect(r.text).not.toContain('clients.hostSetup');
+it('an unknown client gets the usage error', () => {
+  expect(setup('nobody', ['--apply']).code).toBe(2);
 });

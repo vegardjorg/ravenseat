@@ -275,9 +275,11 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
   });
 
   it('SELF-AGY-1: the line that a builder was launched adds what its adapter wants said there', () => {
-    expect(CR.startNote(CODEX)).toBe('builder codex');
-    expect(CR.startNote(ANTIGRAVITY)).toMatch(/^builder antigravity; the Ravenseat hooks apply in its worktree only when/);
-    expect(CR.startNote(ANTIGRAVITY).length).toBeLessThanOrEqual(200); // lib/trackLauncher.js cuts the rest
+    const { payload } = setup();
+    expect(CR.placeFiles(payload, CODEX)).toBe('builder codex');
+    const said = CR.placeFiles(payload, ANTIGRAVITY); // nothing is set up here; the rest is in antigravityWorktreeHooks.test.ts
+    expect(said).toMatch(/^builder antigravity; its worktree gets no Ravenseat hooks/);
+    expect(said.length).toBeLessThanOrEqual(200); // lib/trackLauncher.js cuts the rest
   });
 
   it('a final message with a RESULT line is the report when the client wrote none, and never replaces one it wrote', async () => {

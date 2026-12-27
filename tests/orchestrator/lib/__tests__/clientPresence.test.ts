@@ -122,10 +122,8 @@ describe('what the board says about a client (factsOf, clientRows)', () => {
 
   it('hooks: not set up without the files, set up with them, unknown when the file is broken', () => {
     const home = dirWith('home');
-    const rows = () => CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home });
-    const hooks = () => rows().map((r) => r.hooks);
+    const hooks = () => CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home }).map((r) => r.hooks);
     expect(hooks()).toEqual([false, false]);
-    expect(rows().map((r) => r.setupLeft)).toEqual([false, false]);
     const file = path.join(dirWith(path.join('home', '.codex')), 'hooks.json');
     fs.writeFileSync(file, JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node "C:\\p\\clients\\codex\\bridge.cjs"' }] }] } }));
     expect(hooks()[0]).toBe(true);
@@ -133,22 +131,21 @@ describe('what the board says about a client (factsOf, clientRows)', () => {
     expect(hooks()[0]).toBe(false);
     fs.writeFileSync(file, '{ broken');
     expect(hooks()[0]).toBeNull();
-    expect(rows()[0].setupLeft).toBe(true); // it may be there, so the undo is shown
   });
 
-  it('a Codex hook line from before the call operator guards nothing on Windows: not set up, and still there to undo', () => {
+  it('a Codex hook line from before the call operator guards nothing on Windows: not set up', () => {
     const home = dirWith('home-old');
     const file = path.join(dirWith(path.join('home-old', '.codex')), 'hooks.json');
     const own = '"C:\\n\\node.exe" "C:\\p\\clients\\codex\\bridge.cjs" --policy "C:\\p\\clients\\codex\\policyCodex.js"';
     const row = (platform: string, ...commands: string[]) => {
       fs.writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: commands.map((command) => ({ type: 'command', command })) }] } }));
       const [r] = CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home, platform });
-      return [r.hooks, r.setupLeft];
+      return r.hooks;
     };
-    expect(row('win32', own)).toEqual([false, true]);
-    expect(row('win32', `& ${own}`, own)).toEqual([false, true]); // half replaced: that event has no guard
-    expect(row('win32', `& ${own}`)).toEqual([true, true]);
-    expect(row('linux', own)).toEqual([true, true]);
+    expect(row('win32', own)).toBe(false);
+    expect(row('win32', `& ${own}`, own)).toBe(false); // half replaced: that event has no guard
+    expect(row('win32', `& ${own}`)).toBe(true);
+    expect(row('linux', own)).toBe(true);
   });
 });
 

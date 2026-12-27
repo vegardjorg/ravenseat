@@ -45,7 +45,9 @@
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not), `work` (its own turn),
 // `finished` and `success`, and may give `failure` (a word of FAILURES), `error` (its own words for what went wrong) and
 // `text` (the final message: the report, with its RESULT line first, when the client wrote none). `proves` lists the proofs its stream can give; without
-// it `guarded` is demanded (SELF-CORE-1). `startNote` (optional) is said in the line that the builder was launched.
+// it `guarded` is demanded (SELF-CORE-1). `place(p, ask)` (optional) puts the client's own files in the worktree before a start and
+// gives what the line that the builder was launched says about them; `placed` (path -> exact text) names the files settingsWhy
+// lets through there though the main checkout has none (AGY-HOST-SETUP-1).
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
@@ -248,10 +250,11 @@ function ownedFiles(p) {
  * those only when it works in a folder there); and, when git cannot read the base branch, a nested settings folder that
  * is gone from the worktree.
  * @param {object} p the start file
- * @param {{ settings?: string[], nestedSettings?: string[] }} builder the adapter's: paths from the top folder, and names
- *   (lower case) the client also loads settings from in any folder below it
+ * @param {{ settings?: string[], nestedSettings?: string[], placed?: Record<string, string> }} builder the adapter's: paths from
+ *   the top folder, names (lower case) the client also loads settings from in any folder below it, and the files Ravenseat
+ *   itself places there (path -> its exact text)
  */
-function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
+function settingsWhy(p, { settings = [], nestedSettings = [], placed = {} }, deps = {}) {
   const d = { git, ownedFiles, lstat: fs.lstatSync, readdir: fs.readdirSync, readFile: fs.readFileSync, platform: process.platform, ...deps };
   const base = (deps.baseFiles ?? baseFiles)(p, d.git);
   if (typeof base === 'string') return base;
@@ -285,6 +288,7 @@ function settingsWhy(p, { settings = [], nestedSettings = [] }, deps = {}) {
       if (!d.lstat(path.join(p.root, file), { throwIfNoEntry: false }) || (base && !base.has(file))) return true;
     } else {
       if (base && isBlob(mine, base.get(file))) return true;
+      if (Object.hasOwn(placed, file) && mine.bytes.equals(Buffer.from(placed[file]))) return true;
       const theirs = fileAt(p.root, file, d);
       if (theirs && mine.exec === theirs.exec && mine.text.equals(theirs.text)) return true;
     }
@@ -770,7 +774,10 @@ async function launchRun(launchFile) {
   if (place) throw new Error(place);
   const { adapter, program } = programFor(p);
   if (!program) throw new Error(`${adapter.id} is not installed (no ${adapter.builder.program} to start on PATH)`);
-  const why = takeBranch(p) ?? checkStart(p);
+  const detached = takeBranch(p);
+  if (detached) throw new Error(detached);
+  const note = placeFiles(p, adapter); // before checkStart, which judges what it placed too
+  const why = checkStart(p);
   if (why) throw new Error(why);
   const files = runFiles(p.report_file, p.attempt_id);
   fs.mkdirSync(path.dirname(files.start), { recursive: true });
@@ -795,11 +802,23 @@ async function launchRun(launchFile) {
     throw new Error('the runner did not start');
   }
   child.unref();
-  return { pid: child.pid, heartbeat_file: files.beat, note: startNote(adapter) };
+  return { pid: child.pid, heartbeat_file: files.beat, note };
 }
 
-/** What the line that says a builder was launched adds: the client, and what its adapter wants said there (`builder.startNote`). */
-const startNote = (adapter) => [`builder ${adapter.id}`, adapter.builder.startNote].filter(Boolean).join('; ');
+/**
+ * Lets the client's adapter put its own files in the worktree before a start (`builder.place`), and gives what the line that says
+ * a builder was launched adds: the client, and what the adapter wants said there. It never stops a start.
+ */
+function placeFiles(p, adapter, deps = {}) {
+  const ask = (args) => (deps.git ?? git)(p.worktree, [...NO_HOOKS, ...args]);
+  let said = null;
+  try {
+    said = adapter.builder.place?.(p, ask);
+  } catch {
+    /* error-ignored: the adapter says itself what it could not place; checkStart judges what is in the worktree */
+  }
+  return [`builder ${adapter.id}`, str(said)].filter(Boolean).join('; ');
+}
 
 /** The detached half: runs the start file `launchRun` left and writes its finish file. */
 async function runStarted(startFile, o = {}) {
@@ -1027,7 +1046,7 @@ module.exports = {
   verdict,
   runBuilder,
   launchRun,
-  startNote,
+  placeFiles,
   runStarted,
   commandGone,
   followRun,

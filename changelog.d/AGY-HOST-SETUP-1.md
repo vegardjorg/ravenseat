@@ -1,0 +1,1 @@
+Changed: with only Antigravity, `ravenseat setup --client antigravity --apply` sets it up with no setting first, and each builder Ravenseat starts there gets the same hooks in its worktree, where git does not see them. An old `clients.hostSetup` is ignored.
