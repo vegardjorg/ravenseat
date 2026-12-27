@@ -41,7 +41,7 @@ describe('one feature in a push', () => {
     expect(SS.featureLines(f, 'main')).toEqual([
       'Feature login: not done, 2 of 4 task(s) still open: A-3 (running), A-4 (waiting). 1 proposed task(s) wait for approval and are not counted.',
       '  In this push: A-1',
-      '  Goes along: board 2 task(s), app 1 task(s), other 1 task(s), 2 commit(s) outside the queue, 1 commit(s) by the orchestrator. A push sends everything on main, never one feature alone.',
+      '  Goes along: board 2 task(s), app 1 task(s), other 1 task(s), 2 commit(s) not from the queue, 1 commit(s) by the orchestrator. A push sends everything on main, never one feature alone.',
     ]);
   });
 

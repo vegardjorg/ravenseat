@@ -292,6 +292,7 @@ describe('GH-4: one draft pull request per batch', () => {
     const local = `merged here (${short(two)}), not on GitHub yet (origin/main as last fetched), CI not known, published: not known`;
     expect([says(0), says(1), says(2)]).toEqual([pushed, local, null]);
     expect(says(0, { timeLog: path.join(p.folder, 'none.jsonl') })).toMatch(/, CI not known, /);
+    expect(p.rs(['info', 'A-2']).out).toContain(`delivery: ${local}`);
 
     const { taskRoutes } = await import('../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs');
     const answers: { delivery: string | null }[] = [];

@@ -79,7 +79,7 @@ function featureLines(f, base = 'main') {
   if (!f.along) return [...out, `  The first push sends everything on ${base}, never one feature alone.`];
   const along = [
     ...f.along.groups.map((g) => `${g.group} ${g.count} task(s)`),
-    ...(f.along.outside ? [`${f.along.outside} commit(s) outside the queue`] : []),
+    ...(f.along.outside ? [`${f.along.outside} commit(s) not from the queue`] : []),
     ...(f.along.orchestrator ? [`${f.along.orchestrator} commit(s) by the orchestrator`] : []),
   ];
   return [

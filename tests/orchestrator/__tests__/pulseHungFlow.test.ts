@@ -345,7 +345,7 @@ describe('FLOW-SHOW-1: what the owner sees of a push and of staged files (the ru
     const ages = (s: string) => s.replace(/oldest .*? old/g, 'oldest X old');
     const asked = check('--feature', 'Board');
     expect(asked.out, asked.err).toMatch(
-      /^Feature board: not done, 1 of 3 task\(s\) still open: A-3 \(waiting\)\.\n {2}In this push: A-1, A-2\n {2}Goes along: app 1 task\(s\), login 1 task\(s\), other 1 task\(s\), 1 commit\(s\) outside the queue\. .*\n\n/,
+      /^Feature board: not done, 1 of 3 task\(s\) still open: A-3 \(waiting\)\.\n {2}In this push: A-1, A-2\n {2}Goes along: app 1 task\(s\), login 1 task\(s\), other 1 task\(s\), 1 commit\(s\) not from the queue\..*\n\n/,
     );
     expect(ages(asked.out.slice(asked.out.indexOf('\n\n') + 2))).toBe(ages(text.out));
     expect(asked.code).toBe(text.code);

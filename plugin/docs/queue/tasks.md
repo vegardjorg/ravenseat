@@ -318,9 +318,10 @@ One comment on a linked issue, from start to finish:
   pull request of its own. It is not a selection: the branch holds everything merged so far, and the preview says when
   that includes the commits of another open pull request. So does a new run while its own pull request is open.
 - **Shipping one feature.** `ravenseat push-check --feature login` says whether the feature is done, which of its tasks are
-  open, and what else a push sends now: other features, and commits from outside the queue. The verdict is that of the plain
+  open, and what else a push sends now: other features, and commits not from the queue. The verdict is that of the plain
   push-check, and a push always sends everything on the base branch.
-- **How far a task has come.** A finished task's panel on the board has a Delivery row: merged here, on GitHub (the merge
+- **How far a task has come.** A finished task's panel on the board has a Delivery row, and `ravenseat info <id>`
+  the same line: merged here, on GitHub (the merge
   commit is in the remote base as last fetched), CI passed (a recorded green run on a commit that contains it). What no
   commit proves is "not known", also after a squash or rebase on GitHub, and for a task that was merged
   here before `sync` brought in newer commits from the remote. Ravenseat does not follow deployment, so
