@@ -176,7 +176,9 @@ readable chat at all, so both the hook and the `pre-push` let its ordinary push 
 file can be read is still refused. One that overwrites or
 deletes something on the remote is refused there with your word too. In the other modes a push that the mode holds stays held, in the hook too. The
 `pre-push` does not compare your word with what is pushed: a push from a script that the hook does not see can go out while your word is
-still fresh, also to another branch.
+still fresh, also to another branch. A builder or a reviewer that Ravenseat started, and any session in a linked worktree, has no chat
+of yours: with `push.mode` `owner` the `pre-push` refuses its push, also after your "push" and also from `codex exec`. So push from the
+main folder, or from your own terminal. In the other modes it still lets out a push that the mode allows.
 
 **How your yes is recognised in Codex:** Ravenseat takes your yes from what you type in the Codex chat, read from Codex's own session
 file, and that covers normal use. It is not a proof of identity: a program that types in your terminal or edits that file could look
