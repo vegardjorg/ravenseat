@@ -514,6 +514,16 @@ describe('GQ-1 item 3: a holder alive but without progress is STUCK', () => {
     expect(GQ.psTimeMs('2-00:00:01')).toBe(2 * 86_400_000 + 1000);
     expect(GQ.psTimeMs('x')).toBe(null);
   });
+
+  it('psTimeMs reads a macOS time, with a fraction of a second (MACOS-CI-1)', () => {
+    expect(GQ.psTimeMs('0:03.42')).toBe(3420);
+    expect(GQ.psTimeMs('  0:03.42 ')).toBe(3420);
+    expect(GQ.psTimeMs('123:45.07')).toBe(123 * 60_000 + 45_070);
+    expect(GQ.psTimeMs('1:00:00.5')).toBe(3_600_500);
+    // The decimal sign follows the locale.
+    expect(GQ.psTimeMs('0:03,42')).toBe(3420);
+    for (const bad of ['0:03.', '0:03.4.2', '03.42', '0:03.x']) expect(GQ.psTimeMs(bad), bad).toBe(null);
+  });
 });
 
 describe('GQ-1 item 2: the run mark', () => {

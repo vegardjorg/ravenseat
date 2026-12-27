@@ -1046,11 +1046,15 @@ function sumTree(list, rootPid) {
   return total;
 }
 
-/** `ps` cputime ([[dd-]hh:]mm:ss) in ms, or null. Pure. */
+/**
+ * `ps` cputime ([[dd-]hh:]mm:ss) in ms, or null. macOS adds a fraction of a second (0:03.42, or 0:03,42 by locale):
+ * unread, a silent command that works hard counted as 0 CPU and looked stuck. Pure.
+ */
 function psTimeMs(text) {
-  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(text ?? '').trim());
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)(?:[.,](\d+))?$/.exec(String(text ?? '').trim());
   if (!m) return null;
-  return (((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4])) * 1000;
+  const whole = ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4]);
+  return whole * 1000 + Math.round(Number(`0.${m[5] ?? 0}`) * 1000);
 }
 
 /**
