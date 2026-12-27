@@ -315,6 +315,55 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     expect(clean.line).toMatch(/ Next: ravenseat receive T1$/);
   }, 60_000);
 
+  // e2e-ok: the takeover script and the deliveries command themselves; both must follow the rule of the GONE line.
+  it('SELF-REPORT-1: a crashed fix round with uncommitted work is not DELIVERED in the takeover, nor listed by deliveries; a clean one is', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-takeover-')));
+    temporary.push(dir);
+    const repo = path.join(dir, 'repo');
+    const worktree = path.join(dir, 'wt');
+    copyRepoWithWorktree(repo, worktree, { extraBranch: { name: 'queue/T1', files: { 'old.txt': 'old\n' }, message: 'round 0' } });
+    fs.writeFileSync(path.join(worktree, 'fix.txt'), 'the fix\n');
+    const configFile = path.join(dir, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] } }));
+    const env = cleanGitEnv({
+      GIT_CONFIG_GLOBAL: '/dev/null', QUEUE_FOLDER: dir, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'), QUEUE_SCRATCHPAD: path.join(dir, 'scratch'),
+    });
+    const report = path.join(dir, 'scratch', 'T1-r1', 'track-result.md'); // the takeover looks in no attempt's own folder
+    const files = CR.runFiles(report, 'a2');
+    fs.mkdirSync(path.dirname(report), { recursive: true });
+    fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1\n');
+    const at = new Date(Date.now() - 600_000).toISOString();
+    fs.writeFileSync(files.beat, JSON.stringify({ beatAt: at }));
+    seedQueue(dir, {
+      projects: {},
+      tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['fix.txt'], added_by: 'owner', added_at: at }],
+      after: (queue) => {
+        queue.tasks[0].attempts = [{ id: 'a2', client: 'claude', role: 'track', state: 'running', round: 1, reserved: at, started: at, artifacts: { report, handover: null }, launched: { at, mode: 'local', heartbeat_file: files.beat, report_file: report } }];
+      },
+    });
+    const node = (script: string, ...a: string[]) => spawnSync(process.execPath, [script, ...a], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
+    const says = async (uncommitted: boolean) => {
+      fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'T1', attempt_id: 'a2', done: false, outcome: 'crashed', exit_code: 1, commits: 0, ahead: 1, uncommitted, report_status: 'DONE', finished_at: at }));
+      const t = node(path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json');
+      expect(t.status, t.stderr).toBe(0);
+      await breathe();
+      const d = node(RAVENSEAT, 'deliveries');
+      await breathe();
+      const { activeOnes: [one], gone } = JSON.parse(t.stdout) as { activeOnes: { assessment: string; report: object | null }[]; gone: string[] };
+      return { one, gone, deliveries: `${d.stdout}${d.stderr}` };
+    };
+    const dirty = await says(true);
+    expect(dirty.one.assessment).not.toContain('DELIVERED');
+    expect(dirty.one.report).toBeNull();
+    expect(dirty.gone).toEqual([expect.stringMatching(/^GONE T1: .*uncommitted work in its worktree.* resume T1 /)]);
+    expect(dirty.deliveries).not.toContain('receive T1');
+    const clean = await says(false);
+    expect(clean.one).toMatchObject({ assessment: expect.stringMatching(/^DELIVERED \(track-result\.md DONE/), report: { path: report } });
+    expect(clean.gone).toEqual([]);
+    expect(clean.deliveries).toContain('receive T1');
+  }, 60_000);
+
   // e2e-ok: the fill command itself, from the queue to the finish files. The shipped registry lets neither client host yet, so
   // a file each process loads first gives this one a stand-in builder and lets it host; nothing in the product is switched.
   it.each(['codex', 'antigravity'])('SELF-CORE-1: fill on a %s host starts its own client for K, D and D+, with no Claude Code on the machine', async (id) => {

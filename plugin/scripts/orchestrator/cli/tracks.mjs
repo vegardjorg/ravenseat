@@ -461,14 +461,17 @@ export const trackRoots = (o) => withWorkRoot([scratchpadFor(), o?.scratchpad ??
  * The deliveries that have not been received, each task once: an active one (running, review; not picked) with a
  * track-result.md (queueLogic.assessDelivery), and a picked one handed in with `ravenseat deliver` (lib/logic/pick.js
  * awaitingReceive), with or without a report. A fix round clears picked_by, so then only the round's own report counts.
+ * Left out: a builder of our own runner that is gone (clientRunner.js endedWithoutDelivery); its GONE line says resume.
  */
 export function findDeliveries(queue) {
   const { awaitingReceive } = require('./lib/logic/pick.js');
+  const { endedWithoutDelivery } = require('./lib/clientRunner.js');
   return queue.tasks
     .filter((o) => ['running', 'review'].includes(o.status) && (!o.picked_by || awaitingReceive(o)))
     .map((o) => {
       const { report } = trackReport(o);
-      return L.assessDelivery(o, report) ?? (o.picked_by ? handedIn(o, report) : null);
+      const d = L.assessDelivery(o, report) ?? (o.picked_by ? handedIn(o, report) : null);
+      return d && endedWithoutDelivery(o) ? null : d;
     })
     .filter(Boolean);
 }

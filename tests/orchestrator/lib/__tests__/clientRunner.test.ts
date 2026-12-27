@@ -264,9 +264,11 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
     const b = setup();
     expect((await run({ ...say(RESULT), report: `${RESULT.replace('DONE', 'PARTIAL')}\n` }, { payload: b.payload, adapter: other([]) })).record.outcome).toBe('partial');
     expect(fs.readFileSync(b.report, 'utf8')).toContain('PARTIAL');
-    const c = setup();
-    expect((await run(say('All done!'), { payload: c.payload, adapter: other([]) })).record.outcome).toBe('no-report');
-    expect(fs.existsSync(c.report)).toBe(false);
+    for (const text of ['All done!', 'Done.\n## RESULT\nAll green.']) {
+      const c = setup();
+      expect((await run(say(text), { payload: c.payload, adapter: other([]) })).record.outcome).toBe('no-report');
+      expect(fs.existsSync(c.report)).toBe(false);
+    }
   });
 
   // PL-FINDING-492: the pulse reads only a report whose first line is RESULT as a delivery.
@@ -274,7 +276,10 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
     ['a sentence above it', `All of it is in.\n\n${RESULT}\n\n## Assumptions\n- none`, `${RESULT}\n\nAll of it is in.\n\n\n## Assumptions\n- none\n`],
     ['a line in bold, with Windows line ends', `Done.\r\n**${RESULT}**\r\nMore.`, `${RESULT}\n\nDone.\nMore.\n`],
     ['two of them: the first, which is the one receive reads', `Hi.\n${RESULT}\n${RESULT.replace('DONE', 'PARTIAL')}`, `${RESULT}\n\nHi.\n${RESULT.replace('DONE', 'PARTIAL')}\n`],
-    ['nothing above it: as it is', `\n${RESULT}\nMore.\n`, `${RESULT}\nMore.\n`],
+    // reviewer-challenger#1:M2: parseResult takes a RESULT line without a status too, and that one is no delivery.
+    ['a RESULT heading above it', `Done.\n## RESULT\n${RESULT}\nMore.`, `${RESULT}\n\nDone.\n## RESULT\nMore.\n`],
+    ['RESULT with a sentence, first', `RESULT: all green\n${RESULT}`, `${RESULT}\n\nRESULT: all green\n`],
+    ['nothing above it: as it is',`\n${RESULT}\nMore.\n`, `${RESULT}\nMore.\n`],
   ])('the RESULT line comes first in the report, the other text below it: %s', async (_name, text, want) => {
     const { payload, report } = setup();
     expect((await run({ events: [{ ...ok, text }] }, { payload, adapter: other([]) })).record).toMatchObject({ done: true, report_status: 'DONE' });

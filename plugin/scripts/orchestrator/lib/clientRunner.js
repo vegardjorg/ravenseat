@@ -47,7 +47,7 @@
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
 //
 // Used by client-runner.mjs, lib/clientLaunch.js (RUNNER), cli/wait.mjs (builderRuns, builderItems) and lib/trackActivity.js
-// (builderRuns, goneReason: the pulse's GONE line).
+// (builderRuns, goneReason: the pulse's GONE line); cli/tracks.mjs and queue-takeover.mjs (endedWithoutDelivery).
 // Tested in lib/__tests__/clientRunner.test.ts and __tests__/clientRunner.e2e.test.ts.
 // =============================================================
 'use strict';
@@ -547,13 +547,14 @@ function reportStatus(file, before) {
 }
 
 /**
- * The report `text` as the pulse takes it: the RESULT line parseResult accepts first (deliverySignal reads no other line),
- * and the other text below it. The text itself when the line is first already; null when there is none.
+ * The report `text` as the pulse takes it: the first RESULT line with a status on top (deliverySignal reads no other line; a
+ * heading that only says RESULT is none), the other text below it. The text itself when the line is first already; null when
+ * there is none.
  */
 function resultFirst(text) {
   const { parseResult } = require('./logic/results.js');
   const lines = text.split(/\r?\n/);
-  const at = lines.findIndex((l) => parseResult(l));
+  const at = lines.findIndex((l) => parseResult(l)?.status);
   if (at < 0) return null;
   const rest = [...lines.slice(0, at), ...lines.slice(at + 1)].join('\n').trim();
   return lines.slice(0, at).some((l) => l.trim()) ? `${parseResult(lines[at]).line}\n\n${rest}` : text;
@@ -905,6 +906,21 @@ function goneReason(r) {
 }
 
 /**
+ * Did this task's builder end so that its report is no delivery (goneReason)? The one rule for what receive is offered:
+ * cli/tracks.mjs findDeliveries (the pulse, wait, the sweep, the automatic receive) and queue-takeover.mjs. A run that
+ * cannot be read says nothing, so its report counts, as for an attempt that is not this runner's.
+ * @param {object} task
+ * @param {object} [o] as in builderRuns
+ */
+function endedWithoutDelivery(task, o) {
+  try {
+    return builderRuns({ tasks: [task] }, o).some((r) => goneReason(r) !== null);
+  } catch {
+    return false; // error-ignored: the report is then judged alone
+  }
+}
+
+/**
  * The wake lines for the runs that have ended, each with its next command and the key that says it once.
  * @returns {{ id: string, key: string, line: string }[]}
  */
@@ -946,5 +962,6 @@ module.exports = {
   requestStop,
   builderRuns,
   goneReason,
+  endedWithoutDelivery,
   builderItems,
 };
