@@ -3,6 +3,7 @@
 // and the processes, handed to lib/advReview.js, which holds every rule.
 //
 //   advReviewStep()                 one step of the pulse (cli/pulseCheck.mjs automaticSteps): what is due, and what to say
+//   advReviewBegin(ask)             one start from a push, a plan, an investigation or a class D+ task (ADV-TRIGGERS-1)
 //   xreviewNow({ agents, from })    `ravenseat xreview now`: one review at once, also with the setting off
 //   xreviewStatus()                 `ravenseat xreview status`: the count, the running review, the last result
 //   xreviewRun(id, agent)           `ravenseat xreview run <id> <agent>`: the background process of an agent outside this
@@ -82,6 +83,7 @@ function deps() {
   const secret = CONFIG.secretScan;
   return {
     folder: FOLDER,
+    root: MAIN_TREE,
     config: CONFIG,
     base: BASE,
     cli: CLI,
@@ -116,6 +118,19 @@ export function advReviewStep() {
     return AR().tick({ ...deps(), show: process.env.QUEUE_TICK !== 'run-once' });
   } catch (e) {
     return { items: [], lines: [`XREVIEW: the adversarial review was left out of this pulse (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}). Everything else goes on.`], marks: [] };
+  }
+}
+
+/**
+ * One start of a review from a push, a plan, an investigation or a class D+ task (lib/advReview.js begin): { state, line, id? }.
+ * Never throws and never waits for the review. With its switch off it reads nothing. For ADV-TRIGGERS-2, which calls it.
+ */
+export function advReviewBegin(ask) {
+  try {
+    if (fromTrackWorktree()) return { state: 'not-possible', line: 'XREVIEW: a track worktree starts no review.' };
+    return AR().begin(deps(), ask);
+  } catch (e) {
+    return { state: 'not-possible', line: `XREVIEW: the review could not be started (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).` };
   }
 }
 
@@ -163,12 +178,14 @@ export function xreviewNow({ agents, from }) {
   if (!named && !set.enabled)
     die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too; antigravity sends it to Google.`);
   const list = named ?? set.agents;
-  const pick = AR().chooseAgents(list);
+  const { model, problem } = named ? { model: null, problem: null } : set; // --agents comes before the route
+  const pick = problem ? { error: problem } : AR().chooseAgents(list);
   if (pick.error) die(`Nothing was started: ${pick.error}.`);
   stateHere();
   // A review that ended or died since the last pulse is settled first (what it says still comes in the next pulse).
-  AR().tick({ ...d, show: false, config: { ...CONFIG, adversarialReview: { ...CONFIG.adversarialReview, enabled: false } } });
-  const r = AR().start(d, { by: 'command', agents: list, from: startAfter(d, from) });
+  // A start that waits stays in line behind this one (next: false).
+  AR().tick({ ...d, show: false, next: false, config: { ...CONFIG, adversarialReview: { ...CONFIG.adversarialReview, enabled: false } } });
+  const r = AR().start(d, { by: 'command', agents: list, model, problem, from: startAfter(d, from) });
   if (!r.ok) die(`Nothing was started: ${r.reason.replace(/\.$/, '')}.`);
   const { running } = AR().readState(FOLDER);
   console.log(`${r.id}: ${Object.keys(running?.agents ?? {}).join(' and ')} on ${String(running?.from).slice(0, 12)}..${String(running?.to).slice(0, 12)}. The joint list comes in a pulse (XREVIEW IN).`);

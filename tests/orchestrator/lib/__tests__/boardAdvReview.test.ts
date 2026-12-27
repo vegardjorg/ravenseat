@@ -491,6 +491,18 @@ describe('Settings: Adversarial review', () => {
     ]);
   });
 
+  it('ADV-TRIGGERS-1: the other starts are shown, and an answer without that row still draws', () => {
+    show({});
+    openSettings(settings({ starts: ['push', 'plan'] }));
+    expect(byId('adv-review-starts').textContent).toContain('Other starts of an adversarial review: push, plan');
+    openSettings(settings());
+    expect(byId('adv-review-starts').textContent).toContain('Other starts of an adversarial review: none');
+    const old = settings();
+    openSettings({ ...old, rows: old.rows.filter((r: any) => r.key !== 'adversarialReview.starts') });
+    expect(byId('panel').textContent).not.toContain('Other starts');
+    expect(byId('adv-agent-codex')).toBeTruthy();
+  });
+
   it('the switch and the number are followed by the counter and the line under the switch at once', async () => {
     show({ config: configWith({ enabled: false }) });
     openSettings(settings({ enabled: false }));

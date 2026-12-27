@@ -112,7 +112,21 @@ function advReviewSection(d) {
     advSettingField(on),
     el('p', { class: 'setting-meta', 'data-adv-count': '', text: advCountText(v) }),
     advSettingField(every),
+    advStartsField(registryRow(d, 'adversarialReview.starts')),
     advAgentsField(agents, d),
+  );
+}
+
+/** The other starts, read here and set in the terminal; null for an older server without the row. */
+function advStartsField(row) {
+  if (!row) return null;
+  const on = Array.isArray(row.value) && row.value.length ? row.value.join(', ') : 'none';
+  return el(
+    'div',
+    { id: advControlId(row.key), class: 'setting-field', tabindex: '-1' },
+    el('p', { class: 'registry-title', text: `${row.title}: ${on}` }),
+    el('p', { class: 'setting-explanation', text: row.explanation }),
+    el('p', { class: 'setting-meta' }, 'Change it with ', el('code', { text: `ravenseat settings set ${row.key} push,plan` }), ', or none.'),
   );
 }
 

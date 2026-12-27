@@ -1,0 +1,1 @@
+Added: The adversarial review can wait its turn, take a plan or a report as input, and use its own client and model (`clientRoutes.adversarial`); the setting `adversarialReview.starts` picks what starts one, and is empty by default.
