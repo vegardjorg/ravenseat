@@ -56,6 +56,8 @@
 //   REVIEW HELD <id>, REVIEW IN <id>  REPORT-JOIN-1 (lib/reportJoin.js pulseItems): a reviewer report held for 15 min
 //                  while another reviewer has not answered, or every report in, and nobody has acted; with the FINDINGS
 //                  line and the path of each report. Said once, again after an hour (lib/pulseSaid.js)
+//   REVIEWER DONE <id> <type>, REVIEWER NOT DONE, TRIAGE DONE, TRIAGE NOT DONE  CDX-STATUS-1 (endedHelpers): a run
+//                  Ravenseat started for a host with no agents of its own has ended. Once per session; wait then leaves it out
 //   MERGE CUT OFF <id>  RESUME-NAMES-1 (lib/cutOff.js): a merge that was killed or interrupted, with the command that goes
 //                  on (merge <id> --resume once the branch is in the base). Said on every pulse; one that stopped by itself is not
 //   REVIEW MISSING <id>  the reviewer that has not reported, by name, when none runs and the review has been quiet for
@@ -193,6 +195,7 @@ import { taskMergeHold } from './projects.mjs';
 import { pulseRetry } from './autoPush.mjs';
 import { pulseAutoSync } from './sync.mjs';
 import { findDeliveries, findGone, findSilent, readTimeLog, reviewReportsFor } from './tracks.mjs';
+import { noteEnded } from './wait.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
@@ -426,6 +429,31 @@ export function reviewJoinItems(queue, { heldIds = new Set(), folder = FOLDER, n
   }
 }
 
+/** The key prefix endedHelpers keeps its memory under (lib/pulseSaid.js); the event pulse's own keys start with `wake ` too. */
+const HELPER_KEY = 'wake helper ';
+
+/**
+ * CDX-STATUS-1: the reviewers and triage helpers Ravenseat started that have ended, as wait says them (lib/reviewerStart.js
+ * helperItems), each once per session, also when wait said it: a client that is not woken never read that. mark(), called
+ * once the lines are printed, notes them for both kinds of waiter, so wait does not name them again.
+ * @returns {{ items: { id: string, key: string, line: string }[], lines: string[], mark: () => void }} lines: display only
+ */
+export function endedHelpers(queue, { folder = FOLDER, scratch = null, heldIds = new Set(), cursor = null, full = false, skip = false, runs } = {}) {
+  try {
+    const RVS = require('./lib/reviewerStart.js');
+    const at = { cli: CLI, scratch };
+    const all = RVS.helperItems((runs ?? RVS.helperRuns)(queue, at), at).filter((x) => !heldIds.has(x.id));
+    const said = PS.apply(folder, all.map((x) => x.line), {
+      cursor, full, skip, cli: CLI, remindMin: Infinity, keep: (key) => !key.startsWith(HELPER_KEY),
+      once: new Map(all.map((x) => [x.line, { key: `wake ${x.key}`, sig: x.key, kind: 'wake' }])),
+    });
+    const items = all.filter((x) => !said.hidden.has(x.line));
+    return { items, lines: [], mark: () => (skip ? [] : [true, false]).forEach((pulse) => noteEnded(items, { pulse, folder })) };
+  } catch (e) {
+    return { items: [], lines: [`(the reviewer runs could not be read: ${e?.message ?? e})`], mark: () => {} };
+  }
+}
+
 /** The RESUME, STUCK and IDLE items (lib/reviewIdle.js); an IDLE line whose merge waits for a hold goes to `display`. */
 export function idleFor(queue, display) {
   return require('./lib/reviewIdle.js').reviewIdleItems(queue, {
@@ -480,7 +508,7 @@ function wakeRound(args) {
   }
   // This caller's own keys; a STUCK display line of the sweep is not printed here, so its memory is only kept.
   const display = new Set(s.sweep.lines.map((l) => PS.describe(l)?.key));
-  const keep = (key) => display.has(key) || !(key.startsWith('wake ') || key.startsWith('stuck '));
+  const keep = (key) => display.has(key) || key.startsWith(HELPER_KEY) || !(key.startsWith('wake ') || key.startsWith('stuck '));
   const all = [
     ...withoutHeld([...s.recvItems, ...s.sweep.items, ...repeated, ...s.autoFix.items, ...s.hold.items, ...s.reentryAuto.items], s.heldIds).items,
     ...(s.unblock.items ?? []),
@@ -523,8 +551,12 @@ function pulseRound(args, ciRecheckLine) {
     PR.runFacts(FOLDER, Date.now()),
   );
   const { items: joined, held: joinedClean } = reviewJoinItems(live, { heldIds });
+  const helpers = endedHelpers(live, {
+    heldIds, full: args.full, scratch: scratch === '<scratchpad>' ? null : scratch, cursor: readCursor(), skip: process.env.QUEUE_TICK === 'run-once',
+  });
   const head = [
     ...deliveryItems(seen, scratch, inflight.keep),
+    ...helpers.items.map((x) => x.line),
     ...joined.map((x) => x.line),
     ...hung,
     ...ended.map((x) => x.line),
@@ -619,6 +651,7 @@ function pulseRound(args, ciRecheckLine) {
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];
   if (sleepLine) lines.push(sleepLine); // SLEEP-GAP-1: display only, never an item or the exit code
   if (said.line) lines.push(said.line);
+  lines.push(...helpers.lines);
   // IN-18: while the queue is drained, one display line after the first (never an item, never the exit code), so a
   // pulse after a compaction still knows not to start new tracks. A plain SILENT is two lines only while drained.
   const drain = L.drainLine(queue, CLI);
@@ -678,6 +711,7 @@ function pulseRound(args, ciRecheckLine) {
   // AUTONOMY-FINISH-1: the lifted receive output is in the pulse now; only then is it marked read (.shown.json). A line
   // TOKEN-5 hid was printed in full before, so it counts as shown too.
   for (const mark of recvEnd.show) mark();
+  helpers.mark();
   // ADV-REVIEW-1: said now. A run --once tick is not the orchestrator reading, so its lines come again.
   if (process.env.QUEUE_TICK !== 'run-once') for (const mark of advReview.marks) mark();
   // AW-5: SILENT with no running track closes an open queue session (one queue-idle row; nothing when none is open).

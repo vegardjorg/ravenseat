@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A lone `ravenseat` or `git commit` command from the Bash tool with an apostrophe written as `'\''` and the word push in its quoted text is no longer held as a push.
 - A read-only PowerShell pipeline that builds a `[pscustomobject]` row per item with a cast such as `[int](...)` is no longer held.
 - A small commit after a review whose HIGH findings are all closed gets a review of only that commit; before, the reviewers read the whole track again.
+- `ravenseat status` says when a builder has delivered or ended, with the next command, and shows the same slot count as `fill`; `pulse-check` names a finished reviewer at once, and `wait` does not repeat it.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

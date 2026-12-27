@@ -218,8 +218,12 @@ const ACTIVE = ['running', 'picked', 'review'];
 /**
  * The agents part: each active task (running, picked, review) with where it is now: its gate slot, its place in a lane's
  * line or the evidence lock's line, its wait-mode run, or none of those. `gates` is gatesView(), `runs` runsView(). Pure.
+ * CDX-STATUS-1, from cli/status.mjs agentFacts: `delivered` (findDeliveries: the row says so, with the receive command),
+ * `ended` (clientRunner.js builderItems: a builder that ended with no delivery, with its reason and next command) and
+ * `slots` (guards.js spaceUse, the count fill uses). A task the owner holds gets no next command from these.
  */
-function agentsView(queue, gates, runs, { now = Date.now() } = {}) {
+function agentsView(queue, gates, runs, { now = Date.now(), cli = 'ravenseat', delivered = [], ended = [], slots = null } = {}) {
+  const { holdOf } = require('./logic/base.js');
   const rows = (queue?.tasks ?? [])
     .filter((o) => ACTIVE.includes(o.status))
     .map((o) => {
@@ -239,8 +243,16 @@ function agentsView(queue, gates, runs, { now = Date.now() } = {}) {
         where.push(`waits for the evidence lock, position ${lw.position} (held by ${h ? `${h.kind ?? '?'} of ${h.track ?? '?'}` : 'nobody: next in line takes it'})`);
       }
       const run = (runs?.rows ?? []).find((r) => r.track === o.id && r.state === 'running');
-      const next = run ? run.next : null;
+      let next = run ? run.next : null;
       if (run) where.push(`run ${run.id} (${run.command}) running ${clock(run.ageSec)}`);
+      const report = delivered.find((d) => d.id === o.id);
+      const end = report || o.status !== 'running' ? null : ended.find((x) => x.id === o.id);
+      if (report || end) {
+        const [why, step] = end ? end.line.slice(end.line.indexOf(': ') + 2).split('. Next: ') : [null, `${cli} receive ${o.id}`];
+        const held = Boolean(holdOf(o));
+        where.push(`${report ? `delivered (${report.status}), not received yet` : `its builder has ended: ${why}`}${held ? '; held by the owner' : ''}`);
+        if (!held) next ??= step ?? null;
+      }
       return {
         id: o.id,
         status: o.status,
@@ -250,12 +262,15 @@ function agentsView(queue, gates, runs, { now = Date.now() } = {}) {
         next,
       };
     });
-  return { rows };
+  if (!slots) return { rows };
+  return { rows, slots: { used: slots.usedSlots, max: slots.limits.maxConcurrent, free: Math.max(0, slots.available), ids: slots.slotHolderIds, unsure: slots.countUnsure } };
 }
 
 /** The agents part as lines. Pure. */
 function agentsText(v) {
   const out = [`AGENTS ${v.rows.length} active (running, picked, review)`];
+  const s = v.slots;
+  if (s) out.push(`SLOTS ${s.used} of ${s.max} in use${s.ids.length ? ` (${s.ids.join(', ')})` : ''}, ${s.free} free${s.unsure ? ' (not sure: what is being merged could not be read)' : ''}`);
   for (const r of v.rows) {
     const where = r.where.length ? r.where.join('; ') : r.status === 'review' ? 'delivered, no gate or run of its own now' : 'no gate or run of its own now';
     out.push(`${r.id}  ${r.status}  ${r.class ?? '-'}  ${clock(r.ageSec)}  ${where}${r.next ? `  Next: ${r.next}` : ''}`);
