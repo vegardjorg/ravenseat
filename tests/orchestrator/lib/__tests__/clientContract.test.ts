@@ -180,7 +180,7 @@ describe('host, worker and source (B1)', () => {
     for (const none of [undefined, null, '']) expect(CL.runsAsAgent(none)).toBe(true);
     expect(CL.runsAsAgent('claude')).toBe(true);
     expect(CL.runsAsAgent('codex')).toBe(false);
-    expect(CL.execution('codex')).toEqual({ host: false, agentOf: [], legacySource: false });
+    expect(CL.execution('codex')).toEqual({ host: true, agentOf: [], legacySource: false });
     expect(CL.commonArgs('codex')).toEqual(['--client', 'codex']);
     expect(CL.commonArgs(undefined)).toEqual([]);
   });
@@ -209,10 +209,6 @@ describe('currentHost and the takeover host (HN-1)', () => {
     restore('RAVENSEAT_HOST', saved.host);
     restore('QUEUE_FOLDER', saved.folder);
     fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it('there is a client that cannot host, to check the refusal with', () => {
-    expect(nonHosts.length).toBeGreaterThan(0);
   });
 
   it('reads the host in orchestrator.json; RAVENSEAT_HOST wins; the default otherwise', () => {
@@ -253,9 +249,9 @@ describe('currentHost and the takeover host (HN-1)', () => {
     expect(CL.host(CL.currentHost())).toBe(adapters[0]);
   });
 
-  it('never: a client without host: true is accepted as host, from the flag, the variable, the cursor or a hand edit', () => {
-    for (const a of nonHosts) {
-      const refused = new RegExp(`Client "${a.id}" cannot host the orchestrator here`);
+  it('never: a client without host: true, or an unknown one, is accepted as host, from the flag, the variable, the cursor or a hand edit', () => {
+    for (const a of [...nonHosts, { id: 'no-such-client' }]) {
+      const refused = new RegExp(`Client "${a.id}" cannot host the orchestrator here|Unknown client "${a.id}"`);
       // The takeover refuses to record it, whichever way it comes.
       expect(() => CL.cursorHost({ flag: a.id, env: {} })).toThrow(refused);
       expect(() => CL.cursorHost({ env: { RAVENSEAT_HOST: a.id } })).toThrow(refused);
@@ -435,10 +431,8 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
     expect(CL.currentHost({ env, cursor: { host: 'codex' } })).toBe('codex');
     expect(CL.currentHost({ env, cursor: { host: 'antigravity' } })).toBe('antigravity');
     expect(CL.currentHost({ env, cursor: null })).toBe('claude');
-    // The same session keeps codex, which cannot host, so nothing is recorded; not even from Claude Code itself.
-    expect(() => CL.cursorHost({ env, previous: { session: 's', host: 'codex' }, sameSession: true, above: CLAUDE_CODE })).toThrow(
-      /Client "codex" cannot host/,
-    );
+    // The same session keeps codex, also when the command runs below Claude Code.
+    expect(CL.cursorHost({ env, previous: { session: 's', host: 'codex' }, sameSession: true, above: CLAUDE_CODE })).toBe('codex');
   });
 
   it('never: a changed result for a Claude Code session, also when its chain cannot be read', () => {
@@ -469,7 +463,7 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
     expect(CL.cursorHost({ ...o, previous: null, marker: () => null })).toBe('claude'); // the owner deleted the marker after the stop
     expect(() => CL.cursorHost({ ...o, previous: null, above: up('bash.exe', 'codex.exe') })).toThrow('runs under "codex"');
     // The reason no task starts names it too, since RAVENSEAT_HOST=claude does not override a recorded host.
-    expect(clientWait({ id: 'A' }, 'codex')).toMatch(/^no task starts: Client "codex" cannot host .*run "ravenseat orchestrator stop"/);
+    expect(clientWait({ id: 'A', client: 'claude' }, 'no-such-client')).toMatch(/^no task starts: Unknown client "no-such-client".*run "ravenseat orchestrator stop"/);
   });
 });
 

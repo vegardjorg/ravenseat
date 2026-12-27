@@ -490,7 +490,7 @@ const wake = (env) => {
 
 /**
  * HN-5: how a Codex host waits for `ravenseat wait` (cli/wait.mjs). In a session started with `ravenseat open-codex` (`wake.ok`) the
- * turn ends and a message starts the next one (CDX-WAKE-1, not tried in a real run: readiness.automaticWakeupVerified). In any
+ * turn ends and a message starts the next one (CDX-WAKE-1, seen in the live round: readiness.automaticWakeupVerified). In any
  * other one Codex promises no wake-up when a command ends, so the session keeps its turn open. ./ORCHESTRATOR.md says the same.
  * @param {{ command: string, wake?: { ok: boolean, why: string|null }|null }} ctx
  * @returns {string[]}
@@ -499,7 +499,7 @@ function wakeLines({ command, wake: w = null }) {
   if (w?.ok)
     return [
       `Wakeup: leave ${command} running and end the turn. When it ends, one message starts a new turn: run ravenseat pulse-check then, do what it lists and start ${command} again. ` +
-        'Not tried in a real run yet.',
+        'It woke an idle terminal twice on 27 December 2026, with codex-cli 0.179.0 on Windows.',
     ];
   return [
     'Wakeup: Codex promises none when a command ends (from its docs, not tried in a real run), so the session waits in short steps: ' +
@@ -533,7 +533,9 @@ function scheduleLines(l) {
  *   execEventsVerified       true (CXW-2): the `codex exec --json` stream ./events.js reads matched one real read-only
  *                            turn of codex-cli 0.179.0, recorded in tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl;
  *                            the success path only (no turn.failed or error stream recorded yet)
- *   automaticWakeupVerified  the message ./wake.js sends when a wait ends is not tried in a real run (SELF-LIVE-CODEX)
+ *   automaticWakeupVerified  false on purpose: the message ./wake.js sends woke an idle terminal in the live round (SELF-LIVE-CODEX),
+ *                            but only a session of `ravenseat open-codex` gets it, and with true `ravenseat wait` prints no
+ *                            wakeLines, which every other Codex session needs
  */
 const readiness = Object.freeze({
   hookBridgeRegistered: false,

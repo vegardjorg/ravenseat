@@ -150,6 +150,7 @@ const NO_GATES = 'ravenseat: this push goes on. This project has no gates, so no
 const PUSH_BRANCH = 'No word in this chat opens it: the owner pushes this branch from their own terminal, or names it in push.allowBranches in queue.config.json, and then their "push" lets it through.';
 const PUSH_CHAT_DENY = Object.freeze({ ...PUSH_DENY, reason: `push-guard: this line pushes, or runs a git command the guard cannot read (an alias?), and it is not one plain push that can be checked against the owner's word. ${PUSH_CHAT}` });
 const PUSH_ASK_DENY = Object.freeze({ ...PUSH_CHAT_DENY, reason: PUSH_CHAT_DENY.reason.replace(PUSH_CHAT, () => PUSH_ASK) });
+const PUSH_ELSEWHERE_DENY = Object.freeze({ ...PUSH_DENY, reason: "push-guard: the workdir of this push is not in this project's repository, and the owner's word here is for this project alone. The owner pushes the other repository from their own terminal." });
 const SETUP_DENY = Object.freeze({
   kind: 'deny',
   rule: 'setup-change',
@@ -598,6 +599,15 @@ function createHost({
     runOf(conversationId, dirs, reads, env) ??
     (rootConversationId ? 'helper' : require('../../ownerWait.js').isHelperRun(env) ? 'reviewer' : env.RAVENSEAT_TASK_ID ? 'helper' : null);
 
+  /** Are all these folders, links resolved too, in the repository of the call's project (a worktree of it counts)? */
+  const inProject = ({ cwd, workspacePaths }, dirs) => {
+    const [project] = projectsOf({ cwd, workspacePaths }, env, from);
+    return Boolean(project) && dirs.flatMap(formsOf).every((dir) => {
+      const tree = PR.gitTree(dir);
+      return tree !== null && PR.samePath(tree.main, project);
+    });
+  };
+
   /**
    * A push of the user's own session (SELF-REST-1). One plain push, where the chat is read, gets the push guard's answer for
    * Claude Code's main session: the owner's word or yes, the secret scan, the tag rules. It uses the yes up, so it is asked
@@ -814,6 +824,7 @@ function createHost({
       const { workdir } = input.tool.input;
       const named = typeof workdir === 'string' && workdir.trim() ? dirs.slice(input.cwds.length) : [];
       const runsIn = new Set(named.length ? named : dirs); // never empty: a push no folder judges would pass
+      if (named.length && !context.agentType && !inProject(input, named) && [...lines].some(canPush)) return PUSH_ELSEWHERE_DENY;
       const asOwner = { opened: new Map(), runsIn, pushVerdict, logSecretRead: (_p, _k, rule) => (noted = rule) };
       for (const cwd of new Set(dirs)) {
         let answer = PASS;

@@ -69,7 +69,9 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     expect(on).toHaveLength(1);
     expect(on[0]).toContain('leave ravenseat wait --pulse running and end the turn');
     expect(on[0]).toContain('run ravenseat pulse-check then, do what it lists and start ravenseat wait --pulse again');
-    expect(on[0]).toContain('Not tried in a real run yet');
+    // SELF-LIVE-CODEX: what the live round showed, and no more.
+    expect(on[0]).toContain('It woke an idle terminal twice on 27 December 2026, with codex-cli 0.179.0 on Windows.');
+    expect(on[0]).not.toMatch(/not tried/i);
     const off = c.wakeLines({ ...ctx, wake: { ok: false, why: 'this session was not started with ravenseat open-codex' } });
     expect(off).toEqual([`${c.wakeLines(ctx)[0]} No wake message here: this session was not started with ravenseat open-codex.`]);
     // The other hosts have no wake of their own, so `ravenseat wait` ends as before for them.
@@ -90,6 +92,7 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
   });
 
   it('every readiness flag that no recorded real run or flags check turned true is false:the wake and schedule text flips nothing without a recorded real run', () => {
+    // Codex: seen in a session of open-codex only, and with true `ravenseat wait` would print no wake lines for the other sessions.
     expect(REG.clientFor('codex').readiness.automaticWakeupVerified).toBe(false);
     expect(REG.clientFor('antigravity').readiness.automaticWakeupVerified).toBe(false);
     // CXW-2: codex execEventsVerified was turned true by a recorded real run; AGW-2: agy's flags by its own --help;

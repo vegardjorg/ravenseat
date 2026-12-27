@@ -95,6 +95,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Name a spare client with `ravenseat route spare codex` or on the Routing tab, and new tasks go to it when the client that would take them has used 90 % of its quota. Off until you name one.
 - Antigravity can lead the queue: in a live round with agy 1.6.4 as the only client it ran a small queue from takeover to merge, with a fix round and a restart (installing its hooks is still behind clients.hostSetup). When it takes over, one line says which guards its builders do not have yet. With approvals.ask on, a "push" in its chat no longer opens a push, as in Codex.
 - A task that runs on another machine takes no slot or memory here, and when contact with it is lost the queue says `ravenseat machines sync <id>` instead of starting a second agent.
+- Codex can lead the queue: in a live round with codex-cli 0.179.0 as the only client it ran a small queue from takeover to merge, with a fix round and a restart, and the wake message of `ravenseat open-codex` woke an idle terminal. A push in another repository than the project's now needs the owner in a Codex or Antigravity session. Codex's own rule file stops only a push that starts with `git push --no-verify`; the hooks judge the others, so approve them with /hooks.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
