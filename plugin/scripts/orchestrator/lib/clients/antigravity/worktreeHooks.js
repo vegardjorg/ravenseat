@@ -22,6 +22,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
+const { renameWithRetry } = require('../../stateFile.js');
 
 const DIR = '.agents/plugins/ravenseat';
 const FILES = Object.freeze([PLUGIN_LAYOUT.hooks, PLUGIN_LAYOUT.manifest].map((f) => `${DIR}/${f}`));
@@ -51,12 +52,18 @@ const wayIsClear = (worktree) =>
     return !s || s.isDirectory();
   });
 
-/** A new file only: what is there goes first, so nothing is written through a hard link. */
+/** A new file that takes the place of what is there, so nothing is written through a hard link. */
 function write(worktree, rel, bytes) {
   const full = path.join(worktree, rel);
+  const temp = `${full}.${process.pid}.tmp`;
   fs.mkdirSync(path.dirname(full), { recursive: true });
-  fs.rmSync(full, { force: true });
-  fs.writeFileSync(full, bytes, { flag: 'wx' });
+  try {
+    fs.writeFileSync(temp, bytes, { flag: 'wx' });
+    renameWithRetry(temp, full);
+  } catch (e) {
+    fs.rmSync(temp, { force: true });
+    throw e;
+  }
 }
 
 /** Takes these files away, and the folders that are empty after it. */

@@ -45,7 +45,7 @@ function run(project: string, script: string, args: string[] = [], input = '') {
     input,
     encoding: 'utf8',
     timeout: 30000,
-    env: { ...process.env, QUEUE_ROOT: project, CLAUDE_PROJECT_DIR: project },
+    env: cleanGitEnv({ QUEUE_ROOT: project, CLAUDE_PROJECT_DIR: project }),
   });
 }
 
@@ -192,10 +192,6 @@ describe('a machine with only Antigravity', () => {
     const own = '{"name":"ravenseat","ours":true}\n';
     const plugin = '.agents/plugins/ravenseat';
     copyRepoWithWorktree(repo, worktree, { extraBranch: { name: 'queue/T1', files: { [`${plugin}/plugin.json`]: own }, message: 'the project has a part of it' } });
-    for (const [f, text] of [['hooks.json', '{"hooks":{}}\n'], ['plugin.json', '{"name":"ravenseat"}\n']]) {
-      fs.mkdirSync(path.join(repo, plugin), { recursive: true });
-      fs.writeFileSync(path.join(repo, plugin, f), text);
-    }
     // The stand-in for agy ends at once with an error: node takes none of agy's flags. What matters is that it was started.
     if (process.platform === 'win32') fs.copyFileSync(process.execPath, path.join(bin, 'agy.exe'));
     else fs.writeFileSync(path.join(bin, 'agy'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -209,12 +205,15 @@ describe('a machine with only Antigravity', () => {
       branch: 'queue/T1', base_branch: 'main', root: repo, worktree, prompt_file: prompt, report_file: report, scratchpad: scratch,
     }));
     const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
-    const env = cleanGitEnv({ [pathKey]: `${bin}${path.delimiter}${process.env[pathKey]}`, GIT_CONFIG_GLOBAL: '/dev/null', QUEUE_FOLDER: dir, QUEUE_ROOT: repo, QUEUE_GIT: repo, RAVENSEAT_LAUNCH_FILE: start });
+    const withAgy = `${bin}${path.delimiter}${process.env[pathKey]}`;
+    const env = cleanGitEnv({ [pathKey]: withAgy, GIT_CONFIG_GLOBAL: '/dev/null', QUEUE_FOLDER: dir, QUEUE_ROOT: repo, QUEUE_GIT: repo, RAVENSEAT_LAUNCH_FILE: start });
     const git = (cwd: string, ...args: string[]) => {
       const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true });
       expect(r.status, r.stderr).toBe(0);
       return r.stdout.trim();
     };
+    git(repo, 'merge', '--ff-only', 'queue/T1'); // the base branch has that part too, or the start is refused
+    for (const [f, text] of [['hooks.json', '{"hooks":{}}\n'], ['plugin.json', '{"name":"ravenseat"}\n']]) fs.writeFileSync(path.join(repo, plugin, f), text);
     const mainBefore = git(repo, 'status', '--porcelain', '-uall');
 
     const r = spawnSync(process.execPath, [path.join(ORCH, 'client-runner.mjs')], { cwd: repo, env, encoding: 'utf8', timeout: 60000, windowsHide: true });
@@ -238,7 +237,7 @@ describe('a machine with only Antigravity', () => {
 
 describe('the vendored install into an ESM project', () => {
   const install = (target: string, ...flags: string[]) =>
-    spawnSync(process.execPath, [path.join(REPO, 'scripts', 'install.mjs'), target, ...flags], { encoding: 'utf8', timeout: 60000 });
+    spawnSync(process.execPath, [path.join(REPO, 'scripts', 'install.mjs'), target, ...flags], { env: cleanGitEnv(), encoding: 'utf8', timeout: 60000 });
   const copied = (out: string) => Number(/copied: (\d+)/.exec(out)?.[1]);
   /** Where install.mjs puts the plugin's docs. */
   const DOCS = 'scripts/orchestrator/docs';

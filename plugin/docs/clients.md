@@ -53,7 +53,7 @@ with the line in `.gitignore` that keeps that folder out of git.
 ## Codex or Antigravity as the orchestrator
 
 Both are set up with one command and no setting: `ravenseat setup --client codex --apply` or
-`ravenseat setup --client antigravity --apply`. An old `clients.hostSetup` in your config is ignored.
+`ravenseat setup --client antigravity --apply`. `clients.hostSetup` is a retired setting: an old config may still have it, and it is ignored.
 
 **What Antigravity's hooks cover:** file writes, shell commands, pushes and reads of private files, in the session, its subagents and
 its reviewers. Each builder Ravenseat starts gets the same hook files in its worktree, where git does not see them. An `.agents` file
@@ -227,7 +227,7 @@ round, merge, and a new conversation that took over after the first one was stop
 A push without the owner's word was refused, in the session and in its subagent.
 
 **What was not tried:** the Antigravity window or desktop app as the orchestrator (the round used `agy -p`), your own "push"
-that opens a push, installing the hooks with `setup --apply`, a long session that is compacted, and more than two builders.
+that opens a push, a long session that is compacted, and more than two builders.
 
 - `pick` prints (and `resume` for a fix round) one command to run in the task's worktree, in bash or PowerShell, not cmd:
   it is `agy --dangerously-skip-permissions --add-dir <scratch> --output-format stream-json -p '<prompt>'`. The prompt names the
@@ -283,8 +283,9 @@ that opens a push, installing the hooks with `setup --apply`, a long session tha
   on, no yes in the chat counts. Not tried in a real run yet.
 - Full access, for every task. Measured with agy 1.6.4: hooks run in the session, in its subagents and in a reviewer, but in a
   builder's worktree only when that folder has `.agents` too. So before it starts a builder, Ravenseat copies the hook files of the
-  project's `.agents/plugins/ravenseat` there (`worktreeHooks.js`), with a `.gitignore` of their own that keeps them out of git. Not
-  seen in a real builder run yet. A builder is a run of its own, never a subagent. A reviewer
+  project's `.agents/plugins/ravenseat` there (`worktreeHooks.js`), with a `.gitignore` of their own that keeps them out of git.
+  Seen in one real builder run with agy 1.6.4 on Windows (27 December 2026): the hook refused its `git push`, and it committed only
+  its own work. A builder is a run of its own, never a subagent. A reviewer
   is the same command, told to only read (an instruction, not a block).
 - An agent the session starts with `invoke_subagent` has write tools off, and no search, list or shell tool: it reads files by path
   (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in
