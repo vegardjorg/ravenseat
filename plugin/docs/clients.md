@@ -235,10 +235,10 @@ project without a remote): the takeover, two builders at the same time, the wake
 round, merge, and a new conversation that took over after the first one was stopped in the middle of a build. All of it worked.
 A push without the owner's word was refused, in the session and in its subagent. The same day one `ravenseat xreview` with
 Antigravity named as the leader read a two-commit project with planted bugs: it answered in 72 seconds in the asked form, found
-them, and changed no file in the project. A second round that day, without Ravenseat's hooks, ran four builders at the same time, went on in a new session after a forced stop with two builders at work, went on after a compaction (started with /compact), and ran one xreview from inside the session.
+them, and changed no file in the project. A second round that day, without Ravenseat's hooks, ran four builders at the same time, went on in a new session after a forced stop with two builders at work, went on after a compaction (started with /compact), and ran one xreview from inside the session. A third round, on the hooks that the setup command installs, ran two builders to merge: the rule file was loaded by itself, a push, a write to queue.json and a read of a private file were refused in the session and in a builder, and the reminder came after /compact.
 
 **What was not tried:** the Antigravity window or desktop app as the orchestrator (the round used `agy -p`), your own "push"
-that opens a push, a compaction that Antigravity starts by itself, and a queue round on the hooks that the setup command installs.
+that opens a push, and a compaction that Antigravity starts by itself.
 
 - `pick` prints (and `resume` for a fix round) one command to run in the task's worktree, in bash or PowerShell, not cmd:
   it is `agy --dangerously-skip-permissions --add-dir <scratch> --output-format stream-json -p '<prompt>'`. The prompt names the
@@ -308,7 +308,7 @@ that opens a push, a compaction that Antigravity starts by itself, and a queue r
   `"read": false` and the stored board key, for the orchestrator and for queue agents, and secret files such as `.env`
   when `guards.secretReads` is `block`. A shell line that reads the board key or such a secret file is denied too; only a
   `privatePaths` entry is still open to the shell. While `queue.config.json` does not parse, these two tools read only that file,
-  since the private paths are not known. These read denials were not part of the live round. `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
+  since the private paths are not known. Seen in a live round (27 December 2026): read_file on a privatePaths entry was refused in the session and in a builder; the other read denials were not tried. `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
   nothing is closed. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
