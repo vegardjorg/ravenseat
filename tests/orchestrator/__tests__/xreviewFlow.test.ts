@@ -659,7 +659,9 @@ fs.writeSync(1, fs.readFileSync(${JSON.stringify(mode)}, 'utf8') === 'cut' ? all
     expect(p.rows()).toEqual([]);
 
     expect(review('AR-2', 'whole')).toMatch(/^AR-2 antigravity: answered$/m);
-    expect(p.runWith(only, 'pulse-check').out).toMatch(/^XREVIEW IN AR-2: 40 finding\(s\) \(H 0, M 40, L 0\) from antigravity on /m);
+    // XREVIEW-AGY-AUTO-1: the findings are in, and their check waits for its command.
+    expect(p.runWith(only, 'pulse-check').out).toMatch(/^XREVIEW RUN AR-2 check: /m);
+    expect(state().result.count).toBe('40 finding(s) (H 0, M 40, L 0)');
     expect(p.rows()).toHaveLength(40);
     expect(p.rows()[0]).toMatchObject({ caught_by: 'review:external:antigravity', excerpt: `finding 0 ${Array(6).fill(true).join()}` });
     expect(state().last).toBe(p.g('rev-parse', 'develop'));
