@@ -1467,6 +1467,11 @@ export function receivePackage({
     // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
     return { type, file, binding };
   });
+  // ADV-TRIGGERS-2: the adversarial review of a class U report or a class D+ task, when adversarialReview.starts has it. The
+  // start comes after receiveRecord, which runs before this promise goes on: a receive that stops there starts none.
+  const AR = require('./lib/advReview.js');
+  const ask = AR.deliveryAsk({ config: CONFIG, task: o0, result, report: pin?.report?.path ?? null, from: pin?.mergeBase ?? null, to: tipRev });
+  void AR.startAll(ask ? [ask] : [], { load: () => import('../advReview.mjs'), say: (l) => console.log(l) }); // never rejects
   printFreeSlotsLast(); // PARALLEL-FREE-1: after the summary, and only when the record is written (exit 0)
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,

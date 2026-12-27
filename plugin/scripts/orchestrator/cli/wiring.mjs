@@ -18,7 +18,8 @@
 // uncommitted changes. The full WIRE text comes from the task's track-result.md. One anchor missing or not unique, or a
 // line that is not exact-text, refuses the whole apply and nothing is written. --dry-run says what would change.
 // WIRING-LINT-1: the project's eslint reads the changed code files before the commit; an error puts the files back. So
-// does a gates.precheck entry of the project's own that is not green on them (FR-130, precheckProblem).
+// does a gates.precheck entry of the project's own that is not green on them (FR-130, precheckProblem). When a changed file
+// is a test file, the last line names it with the command to run (FR-247, testFilesLine); nothing runs by itself.
 //
 // Used by: queue.mjs (dispatch). Tested in: __tests__/wiringFlow.test.ts, __tests__/wiringApplyFlow.test.ts.
 // =============================================================
@@ -28,6 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { a, BASE, byName, CLI, CONFIG, die, editLogged, FOLDER, git, GIT_ROOT, positional, read, require, undoHint, val } from './context.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
+import { runLine, SAFE_FILE } from './testRun.mjs';
 import { scratchpadFor, trackReport } from './tracks.mjs';
 
 const WI = require('./lib/wiringItems.js');
@@ -78,9 +80,9 @@ function commitFacts(sha) {
 
 /**
  * Closes items in one logged change: with a commit (each checked against the facts first, and again under the lock) or a
- * reason. Prints one line of closed ids and one per failure; exit 1 when any failed.
+ * reason. Prints one line of closed ids and one per failure, and `last` as the last line; exit 1 when any failed.
  */
-function closeMany(id, itemIds, { sha = null, done: doneText = null, reason = null }) {
+function closeMany(id, itemIds, { sha = null, done: doneText = null, reason = null, last = null }) {
   const o0 = read().tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const failures = [];
   let ok = itemIds;
@@ -129,6 +131,7 @@ function closeMany(id, itemIds, { sha = null, done: doneText = null, reason = nu
   const left = WI.openItems(read().tasks.find((x) => x.id === id));
   console.log(left.length ? `${id}: ${left.length} wiring item(s) still open (${left.map((x) => x.id).join(', ')}).` : `${id}: no open wiring items; done can go on.`);
   if (closed.length && undoHint()) console.log(undoHint());
+  if (last) console.log(last);
   if (failures.length) process.exit(1);
 }
 
@@ -270,6 +273,39 @@ export function precheckProblem({ items, files, gates = CONFIG.gates, run = runP
   return null;
 }
 
+/**
+ * FR-247: the line that names the test files an apply changed, with the command that runs them; null when there are none.
+ * `runFiles` is lib/fixRound.js roundRunFiles' answer: a command, null (Vitest) or '' (no known runner: the names alone).
+ * A file only its folder makes a test (a helper), one a JS runner cannot take, or a name a shell can read as more than a
+ * name is named but left out of the command. It is only printed: nothing runs.
+ * @param {{ files: string[], runFiles: string|null, testPaths?: string[] }} x
+ * @returns {string|null}
+ */
+export function testFilesLine({ files, runFiles, testPaths = [] }) {
+  const { isTestFile } = require('./lib/testWeakening.js');
+  const tests = files.filter((f) => isTestFile(f, testPaths));
+  if (!tests.length) return null;
+  const runner = runFiles ?? 'npx vitest run {files}';
+  const jsOnly = /\b(?:vitest|jest)\b/.test(runner);
+  const runnable = tests.filter((f) => SAFE_FILE.test(f) && !f.startsWith('-') && isTestFile(path.posix.basename(f)) && (!jsOnly || LINT_FILES.test(f)));
+  const command = runnable.length ? runLine(runner, runnable) : null;
+  return `Test files changed: ${tests.join(', ')}.${command ? ` Run: ${command}` : ''}`;
+}
+
+/** testFilesLine for this project: its tests.runFiles, else the runner its root files and package.json show. */
+function projectTestLine(files) {
+  let rootFiles = [];
+  let packageText = null;
+  try {
+    rootFiles = fs.readdirSync(GIT_ROOT);
+    packageText = fs.readFileSync(path.join(GIT_ROOT, 'package.json'), 'utf8');
+  } catch {
+    // error-ignored: a project whose runner cannot be read gets the file names without a command
+  }
+  const runFiles = require('./lib/fixRound.js').roundRunFiles({ runFiles: CONFIG.tests?.runFiles, rootFiles, packageText });
+  return testFilesLine({ files, runFiles, testPaths: CONFIG.testWeakening?.testPaths ?? [] });
+}
+
 /** `ravenseat wiring <task> [<items>] --apply [--dry-run]`. */
 function apply(id, itemIds) {
   const branch = trackBranchHere();
@@ -339,7 +375,7 @@ function apply(id, itemIds) {
   }
   const sha = gitOrThrow(['rev-parse', 'HEAD']);
   console.log(`Applied ${plan.applied.join(', ')} on ${BASE} in ${sha.slice(0, 12)} (${files.join(', ')}).`);
-  closeMany(id, plan.applied, { sha });
+  closeMany(id, plan.applied, { sha, last: projectTestLine(files) });
 }
 
 /** `ravenseat wiring` (the usage is at the top of queue.mjs). */

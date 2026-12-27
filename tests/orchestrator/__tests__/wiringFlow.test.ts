@@ -279,6 +279,20 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(r.out).toMatch(/WIRE FIX ROUND: W3, W4 .*resume A --reason fix/);
   });
 
+  it('FR-246: a line whose new text the track branch already holds is WIRE IN BRANCH, and its close command closes it', () => {
+    const p = project({}, { owned_files: ['lib/A.ts', 'src/registry.ts'] });
+    fs.writeFileSync(path.join(p.worktree, 'src', 'registry.ts'), 'export const registry = [A];\n');
+    p.g(['commit', '-q', '-m', 'feat: registry', '--', 'src/registry.ts'], p.worktree);
+    p.report(`${RES.replace('commits=1', 'commits=2')}\n\nWIRE src/registry.ts | replace \`const registry = [];\` with \`const registry = [A];\`\n`);
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.out).toMatch(/^WIRE IN BRANCH W1: .* wiring A W1 --done "already in the branch"$/m);
+    expect(r.out).not.toContain('WIRE NOT APPLICABLE');
+    expect(r.out).not.toContain('WIRE FIX ROUND');
+    expect(p.run(['wiring', 'A', 'W1', '--done', 'already in the branch']).code).toBe(0);
+    expect(p.find().wiring?.[0].status).toBe('done');
+  });
+
   it('EX-S23: with a real merge conflict the WIRE lines are checked on the base and on the track', () => {
     const p = project();
     // The base gets its own lib/A.ts after the track branched, so the trial merge has a conflict.

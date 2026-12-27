@@ -31,7 +31,7 @@ const REPORT = [
   'WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];`',
 ].join('\n');
 
-function project(registry: string) {
+function project(registry: string, { report = REPORT, files = {} }: { report?: string; files?: Record<string, string> } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-wiring-apply-'));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -52,13 +52,14 @@ function project(registry: string) {
   g(['config', 'core.autocrlf', 'false']);
   fs.writeFileSync(path.join(repo, 'src', 'routes.ts'), 'export const routes = [\n];\n');
   fs.writeFileSync(path.join(repo, 'src', 'registry.ts'), registry);
-  g(['add', '--', 'src/routes.ts', 'src/registry.ts']);
+  for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, f), text);
+  g(['add', '--', 'src/routes.ts', 'src/registry.ts', ...Object.keys(files)]);
   g(['commit', '-q', '-m', 'start']);
-  const wiring = WI.mergeItems([], WI.parseWiring(REPORT).items, { now: '2026-01-01T00:00:00.000Z' }).items;
+  const wiring = WI.mergeItems([], WI.parseWiring(report).items, { now: '2026-01-01T00:00:00.000Z' }).items;
   const task = { id: 'A', title: 'Task A', domain: 'd', class: 'K', status: 'review', mission: 'm', depends_on: [], waiting_on: [], owned_files: [], started: '2026-01-01T00:00:00.000Z', branch: 'queue/A', scratchpad: scratch, wiring };
   seedQueue(folder, { tasks: [task], projects: {}, now: task.started });
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
-  fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), REPORT);
+  fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), report);
   const run = (args: string[]) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env, cwd: folder });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
@@ -85,6 +86,7 @@ describe('wiring --apply on the base branch', () => {
     p.g(['commit', '-q', '-am', 'one registry']);
     const ok = p.run(['wiring', 'A', '--apply']);
     expect(ok.all).toContain('Applied W1, W2 on develop');
+    expect(ok.all).not.toContain('Test files changed');
     expect(ok.code).toBe(0);
     expect(fs.readFileSync(path.join(p.repo, 'src', 'routes.ts'), 'utf8')).toBe('export const routes = [\n{ path: "/a", view: A },\n];\n');
     expect(fs.readFileSync(path.join(p.repo, 'src', 'registry.ts'), 'utf8')).toBe('export const registry = [A];\n');
@@ -94,6 +96,14 @@ describe('wiring --apply on the base branch', () => {
       ['W1', 'done', head],
       ['W2', 'done', head],
     ]);
+  });
+
+  it('FR-247: an applied line that changed a test file ends the output with the command for that file', () => {
+    const p = project('export const registry = [];\n', { report: `${REPORT}\nWIRE src/routes.test.ts | after \`const n = 1;\`: \`const m = 2;\``, files: { 'src/routes.test.ts': 'const n = 1;\n' } });
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', tests: { runFiles: 'npx vitest run {files}' } }));
+    const ok = p.run(['wiring', 'A', '--apply']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(ok.all.trimEnd().split('\n').pop()).toBe('Test files changed: src/routes.test.ts. Run: npx vitest run src/routes.test.ts');
   });
 
   it('WIRING-LINT-1: a line that breaks lint is not committed and the files are unchanged; a clean one is committed as before', () => {

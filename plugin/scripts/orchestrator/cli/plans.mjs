@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, byName, CLI, cut, die, gitRead, P, readPlans, readQueueForPlan, require, SF, val, values, WIDTH, withLock, writePlans,
+  a, byName, CLI, CONFIG, cut, die, FOLDER, gitRead, P, readPlans, readQueueForPlan, require, SF, val, values, WIDTH, withLock, writePlans,
 } from './context.mjs';
 import {
   editPlans, existsSource, forFlag, planAnswer, planDiffLines, planError, planFieldAliases, planRole, planRow, readDoc, SOURCE_ROOT,
@@ -285,6 +285,19 @@ function withReadableStore(fn) {
   }
 }
 
+/**
+ * ADV-TRIGGERS-2: starts the adversarial review of each plan whose text this write changed, when adversarialReview.starts has
+ * plan (lib/advReview.js planAsks; off: nothing is started or printed). After the answer, and it waits for no review. With
+ * --json the lines go to stderr, so the answer stays JSON.
+ */
+function reviewPlans(r, entries) {
+  if (r.dry) return;
+  const AR = require('./lib/advReview.js');
+  const asks = AR.planAsks({ config: CONFIG, folder: FOLDER, root: SOURCE_ROOT, changes: r.changes, entries });
+  // Never rejects.
+  void AR.startAll(asks, { load: () => import('./advReview.mjs'), say: a.includes('--json') ? (l) => console.error(l) : (l) => console.log(l) });
+}
+
 /** The plan sub-commands. */
 export function planCommand() {
   withReadableStore(planSubcommand);
@@ -440,7 +453,9 @@ function planSubcommand() {
     );
     const role = planRole();
     const ids = linkIds();
+    let entries = [];
     const r = editPlans('plan new', (reg, queue) => {
+      entries = reg.entries;
       const error = [];
       const warnings = [];
       const newOnes = [];
@@ -459,6 +474,7 @@ function planSubcommand() {
       return { error, warnings, newOnes };
     });
     planAnswer(r, `${r.newOnes.length} new plan entr(ies): ${r.newOnes.join(', ')}`);
+    reviewPlans(r, entries);
   } else if (under === 'edit') {
     const ids = [...new Set(forFlag(2))];
     if (!ids.length)
@@ -489,8 +505,9 @@ function planSubcommand() {
     const gate = decisionGateNow();
     // Several entries get the same fields in one write: one lock, one changelog entry and one undo, all or nothing.
     const one = ids.length === 1;
-    const r = editPlans('plan edit', (reg, queue) =>
-      (one ? P.editEntry : P.editMany)(reg, one ? ids[0] : ids, field, {
+    let entries = [];
+    const r = editPlans('plan edit', (reg, queue) => {
+      const x = (one ? P.editEntry : P.editMany)(reg, one ? ids[0] : ids, field, {
         role,
         by: byName(),
         projects: queue.projects ?? {},
@@ -498,14 +515,17 @@ function planSubcommand() {
         existsPath: existsSource,
         decisionIds: links,
         decisionGate: gate.forTasks(queue.tasks ?? []),
-      }),
-    );
+      });
+      entries = reg.entries; // after the edit: editMany puts a new list in the register
+      return x;
+    });
     const lifted = one ? r.boost : r.boost.length > 0;
     planAnswer(
       r,
       `Changed ${one ? ids[0] : `${r.changed.length} of ${ids.length} entries`}` +
         `${lifted ? ` (lifted to now/security by rule 1${one ? '' : `: ${r.boost.join(', ')}`}; shown in the inbox)` : ''}`,
     );
+    reviewPlans(r, entries);
   } else if (under === 'prioritize') {
     const pos = forFlag(2);
     const priority = pos.pop();
