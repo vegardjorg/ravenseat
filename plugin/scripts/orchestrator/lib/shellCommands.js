@@ -884,6 +884,34 @@ const ONE_BASH_CALL = new RegExp(
 );
 const oneBashCall = (s) => !/[$`<>\r\n]/.test(s) && ONE_BASH_CALL.test(s) && innerCommand(tokens(s, true), 0, false) == null;
 
+/** A single-quoted bash word, also with '\'' in it. */
+const QUOTED_WORD = String.raw`'[^']*'(?:\\''[^']*')*`;
+/** `ravenseat edit … --json '<value>'` at the start of a line, with only plain or quoted words before the value. */
+const EDIT_JSON = new RegExp(
+  String.raw`^([ \t]*(?:${CLI_NAMES.join('|')})[ \t]+edit(?:[ \t]+(?:[\w.,:=/-]+|"[^"\\$\x60]*"|${QUOTED_WORD}))*?[ \t]+--json[ \t]+)(${QUOTED_WORD})(?=[ \t\r\n;&|<>()]|$)`,
+);
+/** The task fields that are only stored. done_when is left out on purpose: a later gate run executes it. */
+const TEXT_FIELDS = new Set(['title', 'description', 'mission', 'acceptance', 'risk_first', 'no_criteria_reason', 'owned_files',
+  'shared_patch', 'reads', 'depends_on', 'labels', 'class', 'value', 'content_min', 'priority_bonus', 'model', 'effort']);
+
+/**
+ * GUARD-EDIT-TEXT-1: a Bash tool line without the --json value of the `ravenseat edit` it starts with; the rest of the line
+ * stays as written. Bash hands a single-quoted word over as it stands, so a mission text runs nothing. Any other line, a value
+ * that is not fully quoted or no JSON object, and one with a field not in TEXT_FIELDS come back unchanged (judged as before).
+ * Only for a line bash runs: PowerShell ends the quote at '\''.
+ */
+function withoutEditText(line) {
+  const m = EDIT_JSON.exec(line);
+  if (!m) return line;
+  try {
+    const fields = JSON.parse(m[2].slice(1, -1).replace(/'\\''/g, "'"));
+    if (!fields || typeof fields !== 'object' || !Object.keys(fields).every((k) => TEXT_FIELDS.has(k))) return line;
+  } catch {
+    return line; // error-ignored: no JSON, so the line is judged as written
+  }
+  return `${m[1]}''${line.slice(m[0].length)}`;
+}
+
 /** commandList's reading itself (see there). */
 function readLine(command, depth, opts) {
   const s = String(command || '');
@@ -1694,6 +1722,7 @@ module.exports = {
   isBuiltWord,
   ENCODED_FLAG,
   commandList,
+  withoutEditText,
   withoutComments,
   withoutHeredocBodies,
   HEREDOC_UNPAIRED,

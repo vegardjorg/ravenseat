@@ -3043,6 +3043,11 @@ describe('GUARD-APOSTROPHE-1: a lone queue CLI or git commit call of the Bash to
       // GUARD-CMD-TEXT-1, through the same hook: the text a queue call runs is read, an ordinary one passes.
       expect(run('Bash', `ravenseat bisect --cmd 'echo it'\\''s; ${FORCED}'`)).toBe('deny');
       expect(run('Bash', `ravenseat bisect --cmd 'npm test'`)).toBeNull();
+      // GUARD-EDIT-TEXT-1, through the same hook: a mission text is no write to the owner records; a real one is held.
+      const edit = `ravenseat edit T-1 --json '{"mission":"It'\\''s agreed; $x waits -> as today"}'`;
+      expect(run('Bash', edit)).toBeNull();
+      expect(run('PowerShell', edit)).not.toBeNull();
+      expect(run('Bash', `${edit}; $x scripts/.queue/owner-said-spent/x`)).not.toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

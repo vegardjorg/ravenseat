@@ -1206,9 +1206,10 @@ function readLine(text, ctx, depth, subs) {
  * OWNER-RECORD-PROTECT-1: this reading is defence in depth, never the only guard. A line it cannot see through (code
  * built from text, a TMP/TEMP redirect) that deletes, cuts or changes the spent record is caught at the target: the
  * store's log and its witness (spend.js spentStore) read the loss, and every owner line said before it counts as spent.
+ * bash (GUARD-EDIT-TEXT-1): the Bash tool runs the line, so the text of a `ravenseat edit --json` is not read as commands.
  */
-function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env } = {}) {
-  const text = String(command ?? '');
+function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env, bash = false } = {}) {
+  const text = bash ? require('../shellCommands.js').withoutEditText(String(command ?? '')) : String(command ?? '');
   if (!text) return null;
   const path = require('node:path');
   const { dir, spent } = ownerRecordPlaces(transcript, folderOf);
