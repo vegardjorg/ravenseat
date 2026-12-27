@@ -399,14 +399,16 @@ const MAX_REASON = 300;
 
 /**
  * REVIEW-BLOCKED-1: why the review did not happen, when the first line of the answer says so (`REVIEW BLOCKED: <why>`),
- * else null. Empty lines, a code fence and a copied review binding line before it are passed over, and so is the markdown
- * the FINDINGS line may have (bareLine) or a list number: zero counts below must not be read when this line is not.
+ * else null. Empty lines, a code fence and a line that begins with "Review binding" (also as "(quoted)", the form
+ * lib/reviewerStart.js writeReport gives a copied one) before it are passed over, and so is the markdown the FINDINGS line
+ * may have (bareLine) or a list number: zero counts below must not be read when this line is not.
  * Upper case and first only: the same words further down are the reviewer's prose about something else.
  * @param {string|null} text @returns {string|null}
  */
 function blockedReason(text) {
-  const first = String(text ?? '').split(LINE_END).find((l) => bareLine(l) && !FENCE.test(l) && !bareLine(l).startsWith('Review binding: ')) ?? '';
-  if (!/^REVIEW BLOCKED(?![A-Za-z0-9_-])/.test(bareLine(first).replace(LEAD, ''))) return null;
+  const plain = (l) => bareLine(l).replace(LEAD, '');
+  const first = String(text ?? '').split(LINE_END).find((l) => bareLine(l) && !FENCE.test(l) && !/^Review binding\b/.test(plain(l))) ?? '';
+  if (!/^REVIEW BLOCKED(?![A-Za-z0-9_-])/.test(plain(first))) return null;
   // The reason comes from the line as it was written, so a `*` inside it stays.
   const why = first.slice(first.indexOf('BLOCKED') + 'BLOCKED'.length).replace(/^[*`:\s]+|[*`\s]+$/g, '');
   return sentence(why, MAX_REASON) || 'it gave no reason';

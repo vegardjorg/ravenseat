@@ -117,6 +117,7 @@ describe('parseFindingLines: a valid line', () => {
     expect(F.blockedReason('```text\n## REVIEW BLOCKED: no `rg` for src/*.js\n```')).toBe('no `rg` for src/*.js');
     expect(F.blockedReason('REVIEW BLOCKED')).toBe('it gave no reason');
     expect(F.blockedReason('Review binding: commit x, review round 1\n\nREVIEW BLOCKED: no shell')).toBe('no shell');
+    for (const line of ['Review binding (quoted): commit x, review round 1', '> **Review binding (quoted):** commit x', '1. Review binding: commit x', 'Review binding']) expect(F.blockedReason(`${line}\nREVIEW BLOCKED: no shell`), line).toBe('no shell');
     expect(F.blockedReason(`REVIEW BLOCKED: ${'x '.repeat(400)}`).length).toBeLessThanOrEqual(300);
     for (const no of ['', null, 'FINDINGS H=0 M=0 L=0\nREVIEW BLOCKED: x', 'Review blocked: x', 'REVIEW BLOCKEDX: x', 'The REVIEW BLOCKED line']) expect(F.blockedReason(no), String(no)).toBeNull();
   });
