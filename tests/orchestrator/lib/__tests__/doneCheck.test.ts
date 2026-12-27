@@ -776,6 +776,58 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         expect(q.question['A.fixcap1']).toEqual(before);
       });
 
+      describe('a finding outside the guard files (ANSWER-WIRE-FIT-1)', () => {
+        const MAKE = 'Make the change the finding asks for';
+        const LEAVE = 'Leave it as it is';
+        const GUARD_CHOICES = ['Keep the guard as it is today', CHANGE, 'Take it over', 'Cancel the task'];
+        const WORDS_FILE = 'plugin/scripts/orchestrator/lib/logic/external.js';
+        const words = design({ key: 'reviewer-security#1:M2', file: WORDS_FILE, line: 319, text: '[security-design] push-check calls every commit "Your commit".' });
+        const owns = (...files: string[]) => ({ extra: { owned_files: files } });
+
+        it('offers the change first and as recommended, on an ordinary file and on an owned source file in the code folder', () => {
+          for (const { card } of [register([design({ file: 'src/b.js' })]), register([words], owns(WORDS_FILE)), register([words], { ...owns(WORDS_FILE), n: 8 })]) {
+            expect(card.choices).toEqual([MAKE, LEAVE, 'Take it over', 'Cancel the task']);
+            expect(card.recommendation).toBe(MAKE);
+            expect(card.actions).toBeUndefined();
+            expect(`${card.text} ${card.context} ${(card as unknown as { if_yes: string; if_no: string }).if_yes}`).not.toMatch(/\bthe guard|a guard/i);
+          }
+        });
+
+        it('keeps the guard choices on a guard file, owned or not, on a protected path of the project, and without a place', () => {
+          for (const { card } of [
+            register([design({ file: GUARD })]),
+            register([design({ file: GUARD })], owns(GUARD)),
+            register([design({ file: HOOK, line: 3 })], owns(HOOK)),
+            register([design({ file: 'src/b.js', text: `[security-design] ${GUARD} lets it through.` })], owns(GUARD)),
+            register([design({ file: 'policy/rules.js' })], { ...owns('policy/rules.js'), cfg: { protectedPaths: ['policy/'] } }),
+            register([words]), // a protected file the task does not own: the change needs a grant
+            register([design()]),
+          ]) {
+            expect(card.choices, card.text).toEqual(GUARD_CHOICES);
+            expect(card.recommendation).toBe(GUARD_CHOICES[0]);
+          }
+        });
+
+        it('a guard finding and another one get a question each, the guard first, and both ready answers last', () => {
+          const items = [words, design({ file: GUARD })];
+          const { q, o, card } = register(items, owns(GUARD, WORDS_FILE));
+          expect(card.choices).toEqual(GUARD_CHOICES);
+          expect(card.text).not.toContain('reviewer-security#1:M2');
+          expect(card.text).toContain('1 more get their own question');
+          const by = (answer: string) => ({ time: 't', answer, by: 'owner' });
+          const after = { ...q, resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': by(GUARD_CHOICES[0]) } } as Q;
+          const c = cap(o, after);
+          expect(c).toMatchObject({ allowed: false, questionId: 'A.fixcap1.2' });
+          expect((DC as unknown as { registerCapQuestion: Reg }).registerCapQuestion(after, o, c).error).toEqual([]);
+          expect(after.question['A.fixcap1.2'].recommendation).toBe(MAKE);
+          for (const answer of [MAKE, LEAVE, '1', 'yes']) {
+            const both = { ...after, resolved: ['A.fixcap1', 'A.fixcap1.2'], resolutions: { ...after.resolutions, 'A.fixcap1.2': by(answer) } };
+            expect(cap(o, both).allowed, answer).toBe(true);
+            expect(cap({ ...o, resumed: fix(2) }, both).allowed, answer).toBe(true);
+          }
+        });
+      });
+
       it('the fullest question still fits, and every file the action adds stands in its text', () => {
         const many = Array.from({ length: 9 }, (_, i) =>
           design({ key: `reviewer-security#12:M${i}`, class: 'security-design', file: `plugin/scripts/orchestrator/lib/${'x'.repeat(150)}${i}.js`, text: 'word '.repeat(200) }));

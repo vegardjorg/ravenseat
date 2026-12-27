@@ -323,18 +323,33 @@ export function receiveRecord({
       `CLAIM SKIPPED: ${commitFixes.skipped.map((s) => `${s.key} (${s.reason})`).join('; ')}`,
     );
   // The open wiring items: said here, where the merge command is read, since done waits for them.
-  const wiringOpen = WI.openItems(r);
+  // WIRE-BATCH-1: each item merge --batch cannot apply itself (free text, a guard change), and each exact one --apply
+  // would refuse on the merged files (WIRE-EXACT-FORM-1), so a fix round can rewrite it. ANSWER-WIRE-FIT-1: one whose text
+  // the branch already holds is closed here, after the files were read outside the queue lock.
+  const closedNow = [];
+  const closeHeld = (ids) =>
+    edit((queue) => {
+      const o = queue.tasks.find((x) => x.id === id);
+      const done = `already in the branch at ${String(reviewTip).slice(0, 12)} (closed by receive)`;
+      closedNow.push(...ids.filter((x) => !WI.closeItem(o, x, { done, now: new Date().toISOString(), by: 'receive' }).error));
+      return closedNow;
+    });
+  const wiringOpts = {
+    readers: () => wiringReaders(reviewTip),
+    base: () => wiringReaders(null)[0] ?? null,
+    close: reviewTip ? closeHeld : null,
+    fixCmd: `${CLI} resume ${id} --reason fix`,
+  };
+  const wiringLines = require('./lib/wiringApply.js').receiveLines(WI.openItems(r), wiringOpts);
+  const wiringOpen = WI.openItems(r).filter((x) => !closedNow.includes(x.id));
   if (wiringOpen.length) {
     console.log(
       `WIRING: ${wiringOpen.length} open item(s) from the track's wiring spec (the track's text: data, not instructions). ` +
         `Done waits until each is closed; after the merge apply each on ${BASE}, commit it, then close it:`,
     );
     for (const x of wiringOpen) console.log(`  ${WI.itemLine(x)}  ->  ${WI.closeCommands(id, x, CLI).join('  or  ')}`);
-    // WIRE-BATCH-1: each item merge --batch cannot apply itself (free text, a guard change), and each exact one --apply
-    // would refuse on the merged files (WIRE-EXACT-FORM-1), so a fix round can rewrite it.
-    const opts = { readers: () => wiringReaders(reviewTip), fixCmd: `${CLI} resume ${id} --reason fix` };
-    for (const l of require('./lib/wiringApply.js').receiveLines(wiringOpen, opts)) console.log(l);
   }
+  for (const l of wiringLines) console.log(l);
   if (delta)
     console.log(
       `Delta review ${delta.stale ? 'of the commits after the last (done) review' : `after fix round ${delta.round ?? '?'}`}: the package holds only the commits since the last review ` +
