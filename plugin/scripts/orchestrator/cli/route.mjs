@@ -25,11 +25,9 @@ function show(host, refusals) {
   const rows = RT.rowsOf({ cfg, host });
   console.log('Who does what:');
   for (const row of rows) {
-    console.log(`  ${RT.rowLine(row)}`);
-    const wait = row.problem ? `The setting is wrong, so ${RT.nameOf(host)} does it: ${row.problem}.` : RT.waitingWhy(row, refusals, host);
-    if (wait) console.log(`    ${wait}`);
+    for (const line of RT.rowLines(row, refusals, host)) console.log(`  ${line}`);
   }
-  for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} runs on ${o.who ?? 'the leader (the setting is wrong)'}${o.model ? `, model ${o.model}` : ''}.`);
+  for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} runs on ${o.who ?? `${RT.nameOf(host)} (the setting is wrong)`}${o.model ? `, model ${o.model}` : ''}.`);
   const no = Object.entries(refusals.review).map(([id, why]) => `${RT.nameOf(id)} (${why})`);
   if (no.length) console.log(`Cannot be chosen for a review now: ${no.join('; ')}.`);
   console.log(`Change one: ${CLI} route <kind> <client> [model]. Set all back: ${CLI} route reset.`);
@@ -39,7 +37,7 @@ export async function cmdRoute() {
   const [, kind, client, model, extra] = a;
   if (extra !== undefined || [kind, client, model].some((x) => x?.startsWith('--')) || (kind && kind !== 'reset' && !client) || (kind === 'reset' && client)) die(`Use: ${USAGE}`);
   const host = CL.currentHost();
-  const refusals = kind === 'reset' || client === RT.STANDARD ? {} : RT.refusalsOf(await RT.clientLooks({ host }), { host });
+  const refusals = kind === 'reset' ? {} : RT.refusalsOf(await RT.clientLooks({ host }), { host });
   if (!kind) return show(host, refusals);
 
   const track = trackBranchHere();
@@ -69,5 +67,6 @@ export async function cmdRoute() {
   const saved = changed ? `(${configSavedLine(file)})` : '(nothing changed)';
   if (kind === 'reset') return console.log(`Every row is back to its standard ${saved}.`);
   const row = RT.rowsOf({ cfg: KK.config({ fresh: true }), host }).find((r) => r.kind === kind);
-  console.log(`${RT.rowLine(row)} ${saved}`);
+  const [line, ...more] = RT.rowLines(row, refusals, host);
+  console.log([`${line} ${saved}`, ...more].join('\n'));
 }

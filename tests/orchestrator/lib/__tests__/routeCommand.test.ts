@@ -26,7 +26,18 @@ describe('the rows', () => {
     const all = RT.rowsOf({ cfg: cfgOf(), host });
     expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Review', 'Security review', 'Plan check', 'Adversarial review', 'Check of findings']);
     for (const r of all) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: null, goesTo: 'Anthropic', problem: null });
-    expect(rows().review.standard).toBe('Same as the leader (Claude)');
+    expect(rows().review.standard).toBe('Standard (Claude)');
+    expect(rows().adversarial.standard).toBe('Standard (Claude)');
+  });
+
+  it('M1: a row with Codex carries the note of its adapter, in the rows and in the printed lines; a row without it has none', () => {
+    const now = rows({ clientRoutes: { review: 'codex' }, adversarialReview: { agents: ['claude', 'codex'] } });
+    const { reviewNote } = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor('codex');
+    expect(reviewNote).toMatch(/\.env files and privatePaths/);
+    for (const kind of ['review', 'security', 'adversarial']) expect(now[kind].notes, kind).toEqual([`When Codex does it, ${reviewNote}`]);
+    for (const kind of ['build', 'plan', 'findings']) expect(now[kind].notes, kind).toEqual([]);
+    expect(RT.rowLines(now.review, refusals(), host)).toEqual(['Review (review): Codex, its usual model. Code goes to OpenAI.', `  When Codex does it, ${reviewNote}`]);
+    expect(RT.rowLines(now.plan, refusals(), host)).toHaveLength(1);
   });
 
   it('a choice shows its client, its model and the company that gets the code', () => {
@@ -100,6 +111,17 @@ describe('a change', () => {
     expect(RT.waitingWhy(review, no, host)).toBe('Codex cannot do this now: it is not signed in. Claude does it until then.');
     expect(RT.waitingWhy(adversarial, no, host)).toBe('Codex cannot do this now: it is not signed in.');
     expect(RT.waitingWhy(review, refusals(), host)).toBeNull();
+    // The code goes where the work is done now, not where the setting points.
+    expect(RT.rowLines(review, no, host)[0]).toBe('Review (review): Codex, its usual model. Code goes to Anthropic: Claude does it now.');
+    expect(RT.rowLines(adversarial, no, host)[0]).toBe('Adversarial review (adversarial): Codex. Code goes to no company: nobody does it now.');
+    const two = rows({ adversarialReview: { agents: ['claude', 'codex'] } }).adversarial;
+    expect(RT.rowLines(two, no, host)[0]).toContain('Code goes to Anthropic: Claude does it now.');
+  });
+
+  it('names the client that runs the queue and never says leader', () => {
+    const all = [...RT.rowsOf({ cfg: cfgOf(), host }).flatMap((r: any) => [r.standard, r.what, ...RT.rowLines(r, refusals(), host)]), change({}, 'findings', 'codex')];
+    expect(all.join('\n')).not.toMatch(/\blead/i);
+    expect(change({}, 'findings', 'codex')).toContain('Claude runs the queue and checks the findings itself');
   });
 });
 

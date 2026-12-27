@@ -69,13 +69,15 @@ function routingFill() {
   }
   const locked = routing.saving || demoOn();
   const changed = d.rows.some((r) => r.set || r.problem) || d.others.length > 0;
-  routing.root.replaceChildren(
+  // replaceChildren writes a null as the word "null", so the parts that are not there are taken out first.
+  const parts = [
     el(
       'div',
       { class: 'routing-head' },
-      el('h2', { id: 'routing-title', text: 'Who does what' }),
-      el('button', { type: 'button', id: 'routing-reset', class: 'button button-muted', disabled: locked || !changed, text: 'Set everything back', onclick: () => routingSave('reset', { type: 'route-reset' }, 'Every row is back to its standard') }),
+      el('h2', { id: 'routing-title', tabindex: '-1', text: 'Who does what' }),
+      el('button', { type: 'button', id: 'routing-reset', class: 'button button-muted', disabled: locked || !changed, text: 'Set everything back', onclick: () => routingReset(d) }),
     ),
+    el('p', { class: 'routing-note', text: `${d.hostName} runs the queue. "Standard" names who does a row that has no choice of its own.` }),
     el('p', { class: 'routing-note', text: `A choice sends code to the company behind the client: ${d.companies.map((c) => `${c.name} to ${c.company}`).join(', ')}.` }),
     demoOn() ? el('p', { class: 'routing-note', text: 'Not in demo mode: go back to your own board to change who does what.' }) : null,
     routing.looksError ? el('p', { class: 'setting-error', role: 'alert', text: `The board could not see which clients can be used, so no other client can be chosen now: ${routing.looksError}` }) : null,
@@ -86,16 +88,43 @@ function routingFill() {
       el('thead', {}, el('tr', {}, ['Work', 'Client', 'Model', 'Code goes to'].map((text) => el('th', { scope: 'col', text })))),
       el('tbody', {}, d.rows.map((r) => routingRow(r, d, locked))),
     ),
-    d.others.length ? el('p', { class: 'routing-note', text: `Also set by hand in queue.config.json: ${d.others.map((o) => `${o.role} runs on ${o.who ?? 'the leader, because the setting is wrong'}${o.model ? ` (model ${o.model})` : ''}`).join('; ')}.` }) : null,
+    d.others.length ? el('p', { class: 'routing-note', text: `Also set by hand in queue.config.json: ${d.others.map((o) => `${o.role} runs on ${o.who ?? `${d.hostName}, because the setting is wrong`}${o.model ? ` (model ${o.model})` : ''}`).join('; ')}.` }) : null,
     routingTriggers(d, locked),
     el('p', { class: 'routing-note' }, 'The same from the chat: ', el('code', { text: 'ravenseat route' }), '.'),
-  );
+  ];
+  routing.root.replaceChildren(...parts.filter(Boolean));
   // While a save runs every control is off, and one that is off cannot hold the focus: it gets it back afterwards.
   routing.focus = routing.saving ? had : null;
   if (had && !routing.saving) $(had)?.focus();
 }
 
 const routingProblem = (kind) => (routing.problems[kind] ? el('p', { class: 'setting-error', role: 'alert', text: `Not saved: ${routing.problems[kind]}` }) : null);
+
+/** Asks before every choice is taken away, and names each one that goes. */
+async function routingReset(d) {
+  const model = (x) => (x.mixed ? `, models ${x.mixed}` : x.model ? `, model ${x.model}` : '');
+  const goes = [
+    ...d.rows.filter((r) => r.set || (r.problem && r.kind !== 'security')).map((r) => `${r.title}: ${r.problem ? 'the wrong setting' : `${r.who}${model(r)}`}`),
+    ...d.others.map((o) => `${o.role} (set by hand): ${o.who ? `${o.who}${model(o)}` : 'the wrong setting'}`),
+  ];
+  const sure = await pluginDialog({
+    title: 'Set everything back?',
+    body: [el('p', { text: 'These choices are removed, and each kind of work goes back to its standard:' }), el('ul', null, goes.map((text) => el('li', { text })))],
+    buttons: [{ text: 'Set everything back', filled: true, value: true }],
+  });
+  if (sure) await routingSave('reset', { type: 'route-reset' }, 'Every row is back to its standard');
+  // The button is off when nothing is left to set back, so the focus goes to the heading; else it stays on the button.
+  $(sure && !routing.problems.reset ? 'routing-title' : 'routing-reset')?.focus();
+}
+
+/** Where the code of one row goes: to the company of the one that does it now. An adversarial agent has no stand-in. */
+function routingNowOf(r, d, refused) {
+  const able = r.clients.filter((c) => !refused[c]);
+  if (able.length === r.clients.length) return r.goesTo;
+  const now = (able.length || r.kind === 'adversarial' ? able : [d.host]).map((id) => d.companies.find((c) => c.id === id) ?? { name: id, company: id });
+  if (!now.length) return 'No company: nobody does it now';
+  return `${[...new Set(now.map((c) => c.company))].join(' and ')}: ${now.map((c) => c.name).join(' and ')} does it now`;
+}
 
 function routingRow(r, d, locked) {
   const refused = routing.looks?.refusals[r.kind] ?? {};
@@ -108,10 +137,10 @@ function routingRow(r, d, locked) {
   return el(
     'tr',
     { 'data-kind': r.kind },
-    el('th', { scope: 'row' }, el('span', { class: 'routing-work', text: r.title }), el('span', { class: 'routing-what', text: r.what }), lines.filter(Boolean).map((text) => el('span', { class: 'routing-warn', text })), routingProblem(r.kind)),
-    el('td', { 'data-label': 'Client' }, r.takesClient ? routingClient(r, d, refused, locked, nameOf) : el('span', { text: `The leader (${r.who})` })),
+    el('th', { scope: 'row' }, el('span', { class: 'routing-work', text: r.title }), el('span', { class: 'routing-what', text: r.what }), lines.filter(Boolean).map((text) => el('span', { class: 'routing-warn', text })), r.notes.map((text) => el('span', { class: 'routing-info', text })), routingProblem(r.kind)),
+    el('td', { 'data-label': 'Client' }, r.takesClient ? routingClient(r, d, refused, locked, nameOf) : el('span', { text: `${r.who}, which runs the queue` })),
     el('td', { 'data-label': 'Model' }, r.takesModel ? routingModel(r, d, locked) : el('span', { text: 'Its usual model' })),
-    el('td', { 'data-label': 'Code goes to', text: r.goesTo }),
+    el('td', { 'data-label': 'Code goes to', text: routingNowOf(r, d, refused) }),
   );
 }
 
@@ -141,7 +170,8 @@ function routingModel(r, d, locked) {
   const id = `routing-model-${r.kind}`;
   const client = r.takesClient ? r.set?.client : d.host;
   const known = r.models ?? routing.looks?.models[client] ?? [];
-  const attr = { id, 'aria-label': `Model for ${r.title}`, disabled: locked || !client, title: client ? null : 'Choose a client first' };
+  const why = client ? r.mixed : 'Choose a client first.';
+  const attr = { id, 'aria-label': `Model for ${r.title}`, 'aria-describedby': why ? `${id}-why` : null, disabled: locked || !client };
   const save = (model) => {
     // A task class has no client to name: without a model it is back to its standard.
     const back = !r.takesClient && !model;
@@ -156,12 +186,12 @@ function routingModel(r, d, locked) {
   const select = el(
     'select',
     attr,
-    r.mixed ? el('option', { value: 'mixed', selected: true, disabled: true, text: `Not the same: ${r.mixed}` }) : null,
+    r.mixed ? el('option', { value: 'mixed', selected: true, disabled: true, text: 'Mixed' }) : null,
     el('option', { value: '', selected: !r.mixed && !r.model, text: 'Its usual model' }),
     names.map((m) => el('option', { value: m, selected: m === r.model, text: m })),
   );
   select.addEventListener('change', () => save(select.value));
-  return select;
+  return why ? el('div', null, select, el('span', { id: `${id}-why`, class: 'routing-info', text: why })) : select;
 }
 
 /** When the adversarial review starts by itself: the two settings there are, as in Settings. */

@@ -7615,8 +7615,14 @@ body.stale .summary.stuck::before {
 }
 .routing-work,
 .routing-what,
+.routing-info,
 .routing-warn {
   display: block;
+}
+.routing-info {
+  margin-top: var(--distance-xs);
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-sm);
 }
 .routing-work {
   font-weight: 600;

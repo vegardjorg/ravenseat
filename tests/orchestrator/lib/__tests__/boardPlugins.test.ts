@@ -232,7 +232,12 @@ describe('the Routing tab', () => {
     await wait();
     expect(it$('show-routing').getAttribute('aria-selected')).toBe('true');
     expect([...main().querySelectorAll<HTMLElement>('tbody tr')].map((r) => r.dataset.kind)).toEqual(['build', 'investigate', 'review', 'security', 'plan', 'adversarial', 'findings']);
-    expect(text(it$('routing-client-review').selectedOptions[0])).toBe('Same as the leader (Claude)');
+    expect(text(it$('routing-client-review').selectedOptions[0])).toBe('Standard (Claude)');
+    expect(options('routing-client-adversarial').map(([name]) => name).slice(0, 2)).toEqual(['Standard (Claude)', 'Claude']);
+    expect(text(main())).not.toMatch(/null|leader/i);
+    // M1: the adapter's note stands under the row with Codex, as information and not as a warning.
+    expect(text(row('security').querySelector('.routing-info'))).toMatch(/^When Codex does it, .*\.env files and privatePaths too\.$/);
+    expect(main().querySelectorAll('th .routing-info')).toHaveLength(1);
     expect(text(row('security').lastElementChild)).toBe('OpenAI');
     expect(it$('routing-client-security').value).toBe('codex');
     expect(it$('routing-model-security').value).toBe('gpt-5');
@@ -267,6 +272,42 @@ describe('the Routing tab', () => {
     // The one that stands there stays, and the row says who does it meanwhile.
     expect(it$('routing-client-review').value).toBe('codex');
     expect(text(row('review'))).toContain('Codex cannot do this now: it is not signed in. Claude does it until then.');
+    // The code goes to the one that does it now. An adversarial agent has no stand-in.
+    expect(text(row('review').lastElementChild)).toBe('Anthropic: Claude does it now');
+    file = JSON.stringify({ adversarialReview: { agents: ['codex'] } });
+    await open();
+    expect(text(row('adversarial').lastElementChild)).toBe('No company: nobody does it now');
+  });
+
+  it('a model that cannot be chosen says why as text, and different models per class are listed under the choice', async () => {
+    file = JSON.stringify({ models: { byClass: { K: 'sonnet', D: 'opus' } } });
+    await open();
+    const described = (id: string) => text(it$(it$(id).getAttribute('aria-describedby')));
+    expect(it$('routing-model-review').disabled).toBe(true);
+    expect(described('routing-model-review')).toBe('Choose a client first.');
+    expect(text(it$('routing-model-build').selectedOptions[0])).toBe('Mixed');
+    expect(described('routing-model-build')).toBe('K: sonnet, D: opus, D+: its usual model');
+  });
+
+  it('Set everything back asks first and names what goes; Cancel keeps it, and afterwards the heading has the focus', async () => {
+    file = JSON.stringify({ baseBranch: 'main', clientRoutes: { review: { client: 'codex', model: 'gpt-5' }, 'reviewer-tests': 'codex' }, models: { byClass: { U: 'opus' } } });
+    const before = file;
+    await open();
+    const answer = async (name: string) => {
+      it$('routing-reset').focus();
+      it$('routing-reset').click();
+      await wait();
+      expect([...it$('plugin-dialog').querySelectorAll('li')].map(text)).toEqual(['Investigate: Claude, model opus', 'Review: Codex, model gpt-5', 'reviewer-tests (set by hand): Codex']);
+      expect(posts).toEqual([]);
+      [...it$('plugin-dialog').querySelectorAll('button')].find((b: any) => text(b) === name).click();
+      await wait();
+    };
+    await answer('Cancel');
+    expect(file).toBe(before);
+    expect(document.activeElement?.id).toBe('routing-reset');
+    await answer('Set everything back');
+    expect(JSON.parse(file)).toEqual({ baseBranch: 'main' });
+    expect(document.activeElement?.id).toBe('routing-title');
   });
 
   it('a save that fails keeps the old value and says why', async () => {
@@ -278,7 +319,7 @@ describe('the Routing tab', () => {
     expect(file).toBe(NONE);
   });
 
-  it('build takes a model only; two agents can do the adversarial review; one button sets everything back', async () => {
+  it('build takes a model only; two agents can do the adversarial review', async () => {
     await open();
     expect(it$('routing-client-build')).toBeNull();
     expect(it$('routing-reset').disabled).toBe(true);
@@ -288,9 +329,7 @@ describe('the Routing tab', () => {
     expect(text(row('adversarial').lastElementChild)).toBe('Anthropic and OpenAI');
     await choose('routing-model-build', '');
     expect(posts.at(-1)).toEqual({ type: 'route-set', kind: 'build', client: 'standard' });
-    it$('routing-reset').click();
-    await wait();
-    expect(JSON.parse(file)).toEqual({ baseBranch: 'main' });
+    expect(it$('routing-reset').disabled).toBe(false);
   });
 
   it('the start of the adversarial review is set with the settings there are', async () => {

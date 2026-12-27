@@ -1,9 +1,9 @@
 ravenseat route: who does what
   ravenseat route                            one row per kind of work: the client and the model that does it now
   ravenseat route <kind> <client> [model]    change one row
-  ravenseat route <kind> standard [model]    take the client choice away (the leader does it), or choose only a model
+  ravenseat route <kind> standard            take the choice away: the client that runs the queue does it again
   ravenseat route reset                      set every row back
-Kinds: build, investigate, review, security, plan, adversarial, findings (always the leader).
+Kinds: build, investigate, review, security, plan, adversarial, findings (always the client that runs the queue).
 Clients: claude, codex, antigravity; `claude,codex` for adversarial. One that is not installed or signed in is refused.
 Build and investigate take a model only: which client builds a task is chosen on the task.
 The Routing tab on the board shows the same rows and saves with this command.

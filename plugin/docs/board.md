@@ -144,9 +144,10 @@ repeat are under **Guards and failures**. Every part and rule: [The Checks tab](
 
 **Routing.** Who does what: one row per kind of work (build, investigate, review, security review, plan check,
 adversarial review, check of findings) with the client and the model that does it now, and which company gets the code.
-"Same as the leader" is the standard. A client that is not installed or not signed in is shown with the reason and
-cannot be chosen. Build and Investigate take a model only: the client that builds is chosen on the task. **Set
-everything back** returns every row to its standard. The tab saves with `ravenseat route`, so the chat and the board
+"Standard" is the client that runs the queue, by name. A client that is not installed or not signed in is shown with the
+reason and cannot be chosen. A row with Codex also says what a Codex reviewer can read on this machine. Build and
+Investigate take a model only: the client that builds is chosen on the task. **Set everything back** names what goes,
+asks first and then returns every row to its standard. The tab saves with `ravenseat route`, so the chat and the board
 always show the same.
 
 <p align="center"><img src="../../assets/screenshots/light-36-plugins.jpg" alt="The Plugins tab: the installed plugins, adding one from a link and creating your own" width="800"></p>

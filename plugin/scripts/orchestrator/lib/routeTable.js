@@ -112,7 +112,7 @@ function neverWhy(k, client, { host, clients = registry() }) {
     return 'no setting names a standard client for tasks; give the task itself a client';
   }
   if (k.agents) return require('./advReview.js').chooseAgents([client]).refused?.[0]?.reason ?? null;
-  if (!k.role) return client === host ? null : 'the client that leads checks the findings itself, and no setting changes that';
+  if (!k.role) return client === host ? null : `${nameOf(host)} runs the queue and checks the findings itself, and no setting changes that`;
   const adapter = clients.clientFor(client);
   if (client === host) return null;
   if (!adapter.helper) return `${name} has no reviewer that Ravenseat can start`;
@@ -167,16 +167,23 @@ function nowOf(k, { cfg, host, clients }) {
 
 /** What a row does without a choice of its own. */
 function standardOf(k, { cfg, host, clients }) {
-  if (k.agents) return 'Claude';
+  if (k.agents) return `Standard (${both(require('./queueConfig.js').STANDARD.adversarialReview.agents.map(nameOf))})`;
   if (k.kind === 'security') {
     const r = CR.routeFor('review', { cfg, clients });
     if (r?.client) return `Same as Review (${nameOf(r.client)})`;
   }
-  return `Same as the leader (${nameOf(host)})`;
+  return `Standard (${nameOf(host)})`;
 }
 
+/** What the adapters say a reviewer of theirs can read and where it is sent (`reviewNote`), one line per client that has one. */
+const notesOf = (ids, clients) =>
+  ids.flatMap((id) => {
+    const note = clients.clientFor(id).reviewNote;
+    return note ? [`When ${nameOf(id)} does it, ${note}`] : [];
+  });
+
 /**
- * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient }.
+ * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient, notes }.
  * @param {{ cfg: object, host?: string, clients?: object }} o
  */
 function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
@@ -197,6 +204,7 @@ function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
       takesClient: Boolean(k.role || k.agents),
       takesModel: Boolean(k.role || k.classes),
       models: k.classes ? modelsOf(host) : null,
+      notes: k.role || k.agents ? notesOf(now.clients, clients) : [],
     };
   });
 }
@@ -236,7 +244,7 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   if (!k) return { error: `unknown kind of work "${String(want.kind).slice(0, 40)}"; choose from ${KINDS.map((x) => x.kind).join(', ')}` };
   const model = want.model == null || want.model === '' ? null : String(want.model).trim();
   const names = String(want.client ?? '').toLowerCase().split(',').map((x) => x.trim());
-  if (!k.role && !k.agents && !k.classes) return { error: `${k.title} cannot be moved: the client that leads checks the findings itself, and no setting changes that` };
+  if (!k.role && !k.agents && !k.classes) return { error: `${k.title} cannot be moved: ${nameOf(host)} runs the queue and checks the findings itself, and no setting changes that` };
   const [bad] = MR.modelErrors({ model });
   if (bad) return { error: bad };
   if (names.length === 1 && names[0] === STANDARD) {
@@ -268,13 +276,21 @@ function resetText(text) {
   return [['clientRoutes'], ['adversarialReview', 'agents']].reduce((t, segs) => SV.removeJsonText(t, segs), models);
 }
 
-/** One row in words, for the terminal and the answer after a change. */
-function rowLine(row) {
+/**
+ * One row in words, for the terminal and the answer after a change: the row, then what is wrong with it and what its client can
+ * read, each on a line of its own. The code goes to the one that does the work now (the tab: routingNowOf in board/routing.js).
+ */
+function rowLines(row, refusals, host) {
   const model = row.mixed ? `, models ${row.mixed}` : row.model ? `, model ${row.model}` : row.takesModel ? ', its usual model' : '';
-  return `${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${row.goesTo}.`;
+  const wait = waitingWhy(row, refusals, host);
+  const able = row.clients.filter((c) => !refusals[row.kind]?.[c]);
+  const now = able.length || row.kind === 'adversarial' ? able : [host];
+  const goesTo = !wait ? row.goesTo : now.length ? `${both([...new Set(now.map(companyOf))])}: ${both(now.map(nameOf))} does it now` : 'no company: nobody does it now';
+  const wrong = row.problem ? `The setting is wrong, so ${nameOf(host)} does it: ${row.problem}.` : wait;
+  return [`${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${goesTo}.`, ...[wrong, ...row.notes].filter(Boolean).map((x) => `  ${x}`)];
 }
 
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies,askSignedIn, clientLooks, refusalsOf, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLine, nameOf };
+module.exports = { KINDS, STANDARD, companies, askSignedIn, clientLooks, refusalsOf, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };
