@@ -45,7 +45,8 @@
 //
 // An ask is a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is not tried in
 // a real run. The owner's yes in the session's chat opens the step (`ownerChat`) by Claude Code's own check (approval/hostOwner.js
-// saidYes, which the CLI asks again itself), and a call that is refused after all gives the yes back. ownerChat
+// saidYes, which the CLI asks again itself), and a call that is refused after all gives the yes back. A GitHub post (`--post`) goes
+// the same way, one post per yes; the yes used up here is what tells cli/ghWrite.mjs that a hook has checked it. ownerChat
 // is the client whose chat it is (lib/hostPush.cjs CHATS). This host reads only the transcript of the call's own conversation
 // (./session.js, with its limits). The Codex host (../codex/policyCodex.js) names its file and keeps track of the uses itself.
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
@@ -103,6 +104,9 @@ const CONFIG_UNREAD = Object.freeze({
 const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
 /** The held rules a yes can open where the chat is read (with approvals.ask off): the queue's owner calls (approval/calls.js overrideOf). */
 const CHAT_RULES = new Set(['override-by-owner', 'override-flag', 'override-weaken', 'override-owner-command']);
+/** A GitHub post (`--post`): a yes opens it too, by approval/hostOwner.js saidPost, and it has no step id to ask with. */
+const POST_RULE = 'outbound-github';
+const POST_CHAT = "The owner's own yes in this chat opens it, for one post: run it without --post first, show the owner the preview, and ask one question with the whole command in it. After a plain yes, run that command alone on its line. When it is still held after that, the owner runs it in their own terminal, which asks y/N there.";
 /** The words added to those. */
 const OWNER_CHAT = "The owner's own yes in this chat opens it, for one step alone on its line: ask with the step's id and command word, wait for the answer, then run the call again. For a yes in another language or in other words, add --reading \"<ID>: <choice> because '<the owner's words>'\". When it is still held after that, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
 /** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
@@ -877,10 +881,14 @@ function createHost({
       const asks = answer.kind !== 'deny';
       // policy.js's own answers carry no rule: its ask is always about an agent control file.
       const rule = answer.rule ?? (asks ? 'control-file' : 'role');
-      const { decision, reason } = require('../../noDialog.js').held(asks ? 'ask' : 'deny', answer.reason, { cfg: {}, env: {}, rule }); // no dialog, see the header
+      const { held, heldStep } = require('../../noDialog.js');
+      const { decision, reason } = held(asks ? 'ask' : 'deny', answer.reason, { cfg: {}, env: {}, rule }); // no dialog, see the header
       record({ guard: answer.guard ?? CLIENT, rule, decision, input: payloadOf(input, context, input.tool) });
-      const byChat = (!own || input.transcript) && CHAT_RULES.has(rule) && (shellContext.k ?? reads.config()).approvals?.ask !== true;
-      return { kind: 'deny', reason: asks ? `${reason} ${byChat ? OWNER_CHAT : OWNER_ONLY}` : reason };
+      const way = rule === POST_RULE ? POST_CHAT : CHAT_RULES.has(rule) ? OWNER_CHAT : null;
+      const byChat = way && (!own || input.transcript) && (shellContext.k ?? reads.config()).approvals?.ask !== true;
+      // The shared words for a held post say that no yes in chat can open it, which holds for Claude Code.
+      if (asks && byChat && rule === POST_RULE) return { kind: 'deny', reason: `Held (${rule}): ${heldStep(answer.reason)} ${way}` };
+      return { kind: 'deny', reason: asks ? `${reason} ${byChat ? way : OWNER_ONLY}` : reason };
     },
   };
 }

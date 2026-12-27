@@ -29,7 +29,8 @@ export type GhState = { prs?: { number: number; url: string }[]; fail?: boolean;
 
 export function setup(config: Record<string, unknown> = {}, { visibility = 'private' as string | null } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-ghwrite-'));
-  temporary.push(folder);
+  // The witness of the used owner lines (lib/approval/spend.js) lies beside a data folder with no .git above it.
+  temporary.push(folder, path.join(os.tmpdir(), `.${path.basename(folder)}.owner-said-spent.witness`));
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -98,8 +99,8 @@ export function setup(config: Record<string, unknown> = {}, { visibility = 'priv
   } as NodeJS.ProcessEnv;
   for (const k of ['QUEUE_SCRATCHPAD', 'QUEUE_SESSION', 'GH_TOKEN', 'GITHUB_TOKEN']) delete env[k];
   const setGh = (s: GhState) => fs.writeFileSync(state, JSON.stringify(s));
-  const rs = (args: string[], { cwd = repo }: { cwd?: string } = {}) => {
-    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd, timeout: 60_000 });
+  const rs = (args: string[], { cwd = repo, more = {} }: { cwd?: string; more?: Record<string, string> } = {}) => {
+    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env: { ...env, ...more }, cwd, timeout: 60_000, windowsHide: true });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const ghCalls = (): string[][] => {

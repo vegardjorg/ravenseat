@@ -11,6 +11,9 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const GO = require('../../../../plugin/scripts/orchestrator/lib/ghOutbound.js');
@@ -209,6 +212,29 @@ describe('the preview', () => {
     expect(GO.previewHash(items)).toBe(h);
     expect(GO.previewHash([{ ...items[0], body: `${items[0].body} ` }, items[1]])).not.toBe(h);
     expect(GO.previewHash([{ ...items[0], target: 'acme/tool#13' }, items[1]])).not.toBe(h);
+  });
+
+  it('the saved preview keeps the time this very post was first shown, until another one is saved', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-outbound-'));
+    try {
+      const save = (minutes: number, list = items, visibility = 'private') => {
+        GO.writePreview(folder, { kind: 'issues-report', repo: 'acme/tool', visibility, items: list, now: Date.UTC(2026, 0, 1, 0, minutes) });
+        const { at, since } = GO.readPreview(folder);
+        return [at, since].map((t) => new Date(t).getUTCMinutes());
+      };
+      expect(save(1)).toEqual([1, 1]);
+      expect(save(5)).toEqual([5, 1]);
+      expect(save(7, [items[0]])).toEqual([7, 7]);
+      expect(save(9)).toEqual([9, 9]);
+      // A file from before this field, or a broken time: the post counts as new.
+      fs.writeFileSync(GO.previewFile(folder), JSON.stringify({ ...GO.readPreview(folder), since: 'x' }));
+      expect(save(11)).toEqual([11, 11]);
+      // The same items, but anyone can read them now: the time starts again.
+      expect(save(13, items, 'public')).toEqual([13, 13]);
+      expect(save(15, items, 'public')).toEqual([15, 13]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it('the dialog summary names the kind, the targets and the visibility, never a body', () => {
