@@ -5,7 +5,8 @@
 //   codexHome    the user's Codex folder: CODEX_HOME when set (absolute only), else ~/.codex (facts.js HOOKS)
 //   mergeHooks   pure: the user's config with the plan's entries appended per event; a user entry is never removed or
 //                changed, and an entry with the same command is not added twice. Ravenseat's own entries from another
-//                plugin folder (isEarlier) go: a plugin update has a new folder, and the old hooks would run beside the new
+//                plugin folder, or under an event the plan no longer has (isEarlier), go: a plugin update has a new folder,
+//                and the old hooks would run beside the new
 //   applyHooks   without apply (the default): what would change, nothing written. With apply: the old files are copied
 //                to <data folder>/codex/backups/<id> first (COPIES), then the new ones are written atomically (a temp
 //                file and a rename), then the record (apply.json) undo reads
@@ -175,8 +176,14 @@ const OUR_COMMANDS = [
   /^(?:& )?"[^"\r\n]+" "([^"\r\n]*[\\/]clients[\\/]codex[\\/])bridge\.cjs" --policy "\1policyCodex\.js"$/,
   /^(?:& )?'(?:[^'\r\n]|'\\'')+' '((?:[^'\r\n]|'\\'')*\/clients\/codex\/)bridge\.cjs' --policy '\1policyCodex\.js'$/,
 ];
-/** Is this hook one an earlier apply wrote, with a command the plan does not have (another plugin folder, or an older line)? */
+/**
+ * Is this hook one an earlier apply wrote, with a command the plan does not have for its event (another plugin folder, an older
+ * line, or an event the plan no longer has)? planned: the commands of that event (plannedOf).
+ */
 const isEarlier = (hook, planned) => isPlain(hook) && typeof hook.command === 'string' && OUR_COMMANDS.some((re) => re.test(hook.command)) && !planned.has(hook.command);
+
+/** The commands the plan has for one event; none for an event it does not register. */
+const plannedOf = (planHooks, event) => new Set(Object.hasOwn(planHooks, event) ? planHooks[event].flatMap((g) => g.hooks.map((h) => h.command)) : []);
 
 /** An event's groups without our earlier hooks; a group that is then empty goes too, and any other group is the same object. */
 function withoutEarlier(list, planned) {
@@ -196,7 +203,6 @@ function mergeHooks(config, planHooks) {
   if (!isPlain(config) || (config.hooks !== undefined && !isPlain(config.hooks))) throw new Error('The Codex hook config is not an object of hook lists');
   if (!isPlain(planHooks)) throw new Error('The hook plan has no hooks');
   const own = config.hooks ?? {};
-  const planned = new Set(Object.values(planHooks).flatMap((groups) => groups.flatMap((g) => g.hooks.map((h) => h.command))));
   const hooks = { ...own };
   const added = [];
   const removed = [];
@@ -205,6 +211,7 @@ function mergeHooks(config, planHooks) {
       if (Object.hasOwn(planHooks, event)) throw new Error(`hooks.${event} is not a list`);
       continue; // the user's own, and nothing of ours can be in it
     }
+    const planned = plannedOf(planHooks, event);
     const earlier = hooksIn(list).filter((h) => isEarlier(h, planned));
     if (!earlier.length) continue;
     for (const h of earlier) removed.push({ event, command: h.command });
@@ -223,7 +230,7 @@ function mergeHooks(config, planHooks) {
     if (fresh.length) hooks[event] = [...(hooks[event] ?? []), ...fresh];
   }
   const merged = { ...config, hooks };
-  keepsUserEntries(config, merged, planned);
+  keepsUserEntries(config, merged, planHooks);
   return { merged, added, removed };
 }
 
@@ -231,13 +238,14 @@ function mergeHooks(config, planHooks) {
 const hooksIn = (list) => list.flatMap((group) => (isPlain(group) && Array.isArray(group.hooks) ? group.hooks : [group]));
 
 /** Throws unless every top-level key and every hook of the user's config is in merged, unchanged and in the same order. */
-function keepsUserEntries(config, merged, planned) {
+function keepsUserEntries(config, merged, planHooks) {
   for (const key of Object.keys(config)) {
     if (key !== 'hooks' && merged[key] !== config[key]) throw new Error(`The merge changed the user's "${key}": nothing was written`);
   }
   for (const [event, list] of Object.entries(config.hooks ?? {})) {
     if (!Array.isArray(list) && merged.hooks[event] === list) continue;
     const now = merged.hooks[event] ?? [];
+    const planned = plannedOf(planHooks, event);
     const users = hooksIn(list).filter((h) => !isEarlier(h, planned));
     const untouched = list.filter((group) => !hooksIn([group]).some((h) => isEarlier(h, planned)));
     if (users.some((h, i) => hooksIn(now)[i] !== h) || untouched.some((group) => !now.includes(group))) {

@@ -96,12 +96,12 @@ describe('L2: a Windows hook command refuses what PowerShell expands in double q
     expect(() => plan('C:\\b`n\\bridge.cjs')).toThrow(/safely/);
     for (const q of ['\u201c', '\u201d', '\u201e', '\u2018', '\u2019'])
       expect(() => plan(`C:\\b${q}x\\bridge.cjs`)).toThrow(/safely/);
-    expect(plan("C:\\b's\\bridge.cjs").hooks.Stop[0].hooks[0].command).toContain('"C:\\b\'s\\bridge.cjs"');
+    expect(plan("C:\\b's\\bridge.cjs").hooks.PreToolUse[0].hooks[0].command).toContain('"C:\\b\'s\\bridge.cjs"');
   });
 
   it('keeps $ and backtick on posix, where single quotes hold them', () => {
     const p = buildHookPlan({ node: '/n', bridge: '/b$x`y/bridge.cjs', policy: '/p/policyHost.cjs', platform: 'linux' });
-    expect(p.hooks.Stop[0].hooks[0].command).toContain("'/b$x`y/bridge.cjs'");
+    expect(p.hooks.PreToolUse[0].hooks[0].command).toContain("'/b$x`y/bridge.cjs'");
   });
 });
 

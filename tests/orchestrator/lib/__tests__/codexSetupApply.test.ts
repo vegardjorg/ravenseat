@@ -23,6 +23,9 @@ const ID = '2026-12-19T12-00-00-000Z';
 const POSIX_PLAN = () =>
   buildHookPlan({ node: '/usr/bin/node', bridge: '/opt/rs/bridge.cjs', policy: '/opt/rs/policy.js', platform: 'linux' });
 const COMMAND = POSIX_PLAN().hooks.PreToolUse[0].hooks[0].command;
+/** The events setup registered before CODEX-COMPACT-1, and a hook file of that time: the plan's entry under each of them. */
+const NINE = ['PreToolUse', 'PermissionRequest', 'PostToolUse', 'SessionStart', 'SubagentStart', 'SubagentStop', 'Stop', 'PreCompact', 'UserPromptSubmit'];
+const nine = (hooks: Record<string, unknown>) => Object.fromEntries(NINE.map((event) => [event, structuredClone(hooks.PreToolUse)])) as ReturnType<typeof buildHookPlan>['hooks'];
 
 /** The project's data folder, relative to the project (as queueConfig dataFolder() gives it). */
 const DATA = '.queue';
@@ -200,7 +203,7 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     const commands = () => Object.values(JSON.parse(fs.readFileSync(hookFile(), 'utf8')).hooks as Record<string, { hooks: { command: string }[] }[]>).flatMap((groups) => groups.flatMap((g) => g.hooks.map((h) => h.command)));
     writeHooks(USER);
     const before = snapshot(home);
-    expect(setup(['--apply'], { plan: planOf('0.31.0') }).code).toBe(0);
+    expect(setup(['--apply'], { plan: { hooks: nine(planOf('0.31.0').hooks) } }).code).toBe(0);
     // The user put a hook of their own in one of our groups, and has one whose command only looks like ours.
     const edited = JSON.parse(fs.readFileSync(hookFile(), 'utf8'));
     edited.hooks.Stop[0].hooks.push({ type: 'command', command: 'my-stop' });
@@ -224,11 +227,34 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     expect(Object.keys(before)).toEqual(['hooks.json']);
   });
 
+  it('CODEX-COMPACT-1: setup registers only the three events that do something, and an update of a nine-event file from the same folder removes the other six; undo gives the old bytes', () => {
+    expect([...PLAN_EVENTS]).toEqual(['PreToolUse', 'PermissionRequest', 'SessionStart']);
+    const at = '/p/lib/clients/codex';
+    const plan = buildHookPlan({ node: '/n', bridge: `${at}/bridge.cjs`, policy: `${at}/policyCodex.js`, platform: 'linux' });
+    const mine = { hooks: [{ type: 'command', command: 'my-stop' }] };
+    const old = nine(plan.hooks);
+    writeHooks({ note: 'mine', hooks: { ...old, Stop: [mine, ...old.Stop] } });
+    const before = snapshot(home);
+
+    const dry = SA.applyHooks({ plan, home, backupRoot, now: NOW });
+    expect(dry.added).toEqual([]);
+    expect(dry.removed.map((r: { event: string }) => r.event)).toEqual(NINE.filter((e) => !PLAN_EVENTS.includes(e)));
+    const r = setup(['--apply'], { plan });
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/removed 6 hook entries of an earlier Ravenseat/);
+    expect(JSON.parse(fs.readFileSync(hookFile(), 'utf8'))).toEqual({ note: 'mine', hooks: { ...plan.hooks, Stop: [mine] } });
+    expect(setup(['--apply'], { plan, now: NOW + 1000 }).text).toMatch(/Nothing written/);
+
+    expect(setup(['--undo', ID, '--apply']).code).toBe(0);
+    expect(snapshot(home)).toEqual(before);
+  });
+
   it('an earlier entry beside the current one is still removed', () => {
     const at = (v: string) => `/p/${v}/lib/clients/codex`;
     const plan = (v: string) => buildHookPlan({ node: '/n', bridge: `${at(v)}/bridge.cjs`, policy: `${at(v)}/policyCodex.js`, platform: 'linux' }).hooks;
-    const both = SA.mergeHooks({ hooks: { Stop: [...plan('1').Stop, ...plan('2').Stop] } }, { Stop: plan('2').Stop });
-    expect(both).toMatchObject({ added: [], merged: { hooks: { Stop: plan('2').Stop } } });
+    const { SessionStart } = plan('2');
+    const both = SA.mergeHooks({ hooks: { SessionStart: [...plan('1').SessionStart, ...SessionStart] } }, { SessionStart });
+    expect(both).toMatchObject({ added: [], merged: { hooks: { SessionStart } } });
     expect(both.removed).toHaveLength(1);
   });
 
@@ -237,9 +263,9 @@ describe("AC4: install and undo leave the user's other settings as they were, an
       const at = `C:\\Users\\me\\.claude\\plugins\\cache\\x\\ravenseat\\${v}\\scripts\\orchestrator\\lib\\clients\\codex`;
       return buildHookPlan({ node: 'C:\\Program Files\\nodejs\\node.exe', bridge: `${at}\\bridge.cjs`, policy: `${at}\\policyCodex.js`, platform: 'win32' }).hooks;
     };
-    const first = SA.mergeHooks(USER, plan('0.31.0')).merged;
+    const first = SA.mergeHooks(USER, nine(plan('0.31.0'))).merged;
     const { merged, added, removed } = SA.mergeHooks(first, plan('0.32.0'));
-    expect(removed.map((r: { event: string }) => r.event).sort()).toEqual([...PLAN_EVENTS].sort());
+    expect(removed.map((r: { event: string }) => r.event).sort()).toEqual([...NINE].sort());
     expect(added).toHaveLength(PLAN_EVENTS.length);
     expect(merged).toEqual(SA.mergeHooks(USER, plan('0.32.0')).merged);
   });
@@ -247,10 +273,10 @@ describe("AC4: install and undo leave the user's other settings as they were, an
   it('CDX-HOOK-PS-1: on Windows the line of an older Ravenseat, without the call operator, is replaced: one hook per event, also from the same folder', () => {
     const at = 'C:\\Users\\me\\ravenseat\\scripts\\orchestrator\\lib\\clients\\codex';
     const plan = buildHookPlan({ node: 'C:\\Program Files\\nodejs\\node.exe', bridge: `${at}\\bridge.cjs`, policy: `${at}\\policyCodex.js`, platform: 'win32' });
-    const now = plan.hooks.Stop[0].hooks[0].command;
+    const now = plan.hooks.SessionStart[0].hooks[0].command;
     const old = now.replace(/^& /, '');
     expect(old).not.toBe(now);
-    const older = JSON.parse(JSON.stringify(plan.hooks).replaceAll(JSON.stringify(now), JSON.stringify(old)));
+    const older = JSON.parse(JSON.stringify(nine(plan.hooks)).replaceAll(JSON.stringify(now), JSON.stringify(old)));
     writeHooks(SA.mergeHooks(USER, older).merged);
     expect(fs.readFileSync(hookFile(), 'utf8')).not.toContain('& ');
 
@@ -269,13 +295,13 @@ describe("AC4: install and undo leave the user's other settings as they were, an
   it("a hook of the user's own that only ends in our command, or runs it with more, is kept", () => {
     const at = (v: string) => `/p/${v}/lib/clients/codex`;
     const plan = (v: string, node = '/n') => buildHookPlan({ node, bridge: `${at(v)}/bridge.cjs`, policy: `${at(v)}/policyCodex.js`, platform: 'linux' }).hooks;
-    const ours = plan('1').Stop[0].hooks[0].command;
+    const ours = plan('1').SessionStart[0].hooks[0].command;
     const windows = 'node "C:\\p\\lib\\clients\\codex\\bridge.cjs" --policy "C:\\p\\lib\\clients\\codex\\policyCodex.js"';
     for (const command of [`mylog && ${ours}`, `'mylog' ; ${ours}`, `${ours} --policy ${ours.split(' --policy ')[1]}`, `mylog && ${windows}`]) {
-      const own = { hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } };
+      const own = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } };
       const { merged, removed } = SA.mergeHooks(own, plan('2'));
       expect(removed, command).toEqual([]);
-      expect(merged.hooks.Stop[0]).toBe(own.hooks.Stop[0]);
+      expect(merged.hooks.SessionStart[0]).toBe(own.hooks.SessionStart[0]);
     }
     // A quote in a path of ours is written '\'' and is still ours.
     expect(SA.mergeHooks({ hooks: plan('1', "/o'brien/node") }, plan('2')).removed).toHaveLength(PLAN_EVENTS.length);
@@ -288,15 +314,15 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     expect(r.code, r.text).toBe(0);
     const { hooks } = JSON.parse(fs.readFileSync(hookFile(), 'utf8'));
     expect(hooks.MyEvent).toEqual({ odd: true });
-    expect(hooks.Stop).toHaveLength(1);
+    expect(hooks.SessionStart).toHaveLength(1);
     expect(setup(['--undo', ID, '--apply']).code).toBe(0);
     expect(snapshot(home)).toEqual(before);
 
-    writeHooks({ hooks: { Stop: { odd: true } } });
+    writeHooks({ hooks: { SessionStart: { odd: true } } });
     const broken = snapshot(home);
     const refused = setup(['--apply'], { now: NOW + 1000 });
     expect(refused.code).toBe(1);
-    expect(refused.text).toMatch(/"hooks\.Stop" in the Codex hook file is not a list, so nothing was written/);
+    expect(refused.text).toMatch(/"hooks\.SessionStart" in the Codex hook file is not a list, so nothing was written/);
     expect(snapshot(home)).toEqual(broken);
   });
 
@@ -492,10 +518,10 @@ describe('never: a write without --apply, or an apply that removes a user entry'
   });
 
   it('the merge never drops or changes a user entry, also when the user already has a Ravenseat-like group', () => {
-    const own = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'mine', timeout: 1 }, { type: 'command', command: COMMAND, timeout: 99 }] }] } };
+    const own = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'mine', timeout: 1 }, { type: 'command', command: COMMAND, timeout: 99 }] }] } };
     const { merged, added } = SA.mergeHooks(own, POSIX_PLAN().hooks);
-    expect(merged.hooks.Stop).toEqual(own.hooks.Stop);
-    expect(added.some((a: { event: string }) => a.event === 'Stop')).toBe(false);
+    expect(merged.hooks.SessionStart).toEqual(own.hooks.SessionStart);
+    expect(added.some((a: { event: string }) => a.event === 'SessionStart')).toBe(false);
     expect(added).toHaveLength(PLAN_EVENTS.length - 1);
   });
 
@@ -591,7 +617,7 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     ['JSON with comments', '// mine\n{ "hooks": {} }'],
     ['an array', '[]'],
     ['hooks that are a list', '{ "hooks": [] }'],
-    ['an event that is no list', '{ "hooks": { "Stop": { "hooks": [] } } }'],
+    ['an event that is no list', '{ "hooks": { "SessionStart": { "hooks": [] } } }'],
   ])('fails closed on a hook file that is %s: nothing written', (_name, text) => {
     writeHooks(text);
     const snap = snapshot(tmp);

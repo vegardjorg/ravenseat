@@ -21,18 +21,11 @@
 
 const path = require('node:path');
 
-/** The events the plan registers. */
-const PLAN_EVENTS = Object.freeze([
-  'PreToolUse',
-  'PermissionRequest',
-  'PostToolUse',
-  'SessionStart',
-  'SubagentStart',
-  'SubagentStop',
-  'Stop',
-  'PreCompact',
-  'UserPromptSubmit',
-]);
+/**
+ * The events the plan registers: only those ./policyCodex.js decide answers, since the user approves each hook (CODEX-COMPACT-1).
+ * One taken out here is removed from the user's file at the next apply (./setupApply.js mergeHooks).
+ */
+const PLAN_EVENTS = Object.freeze(['PreToolUse', 'PermissionRequest', 'SessionStart']);
 /**
  * The hook timeout in seconds. ./bridge.cjs DEADLINE_MS stays under it, and so does the policy's budget: a git call in the
  * guards blocks the bridge's own timer until then (antigravity/policyAntigravity.js BUDGET_MS, 6 s), and what Codex does
