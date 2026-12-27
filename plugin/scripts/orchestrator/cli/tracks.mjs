@@ -471,7 +471,7 @@ export function findDeliveries(queue) {
     .map((o) => {
       const { report } = trackReport(o);
       const d = L.assessDelivery(o, report) ?? (o.picked_by ? handedIn(o, report) : null);
-      return d && endedWithoutDelivery(o) ? null : d;
+      return d && endedWithoutDelivery(o, { limits: queue.limits }) ? null : d;
     })
     .filter(Boolean);
 }
