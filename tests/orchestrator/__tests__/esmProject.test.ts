@@ -11,12 +11,17 @@
 // (1) A plugin copy under an ESM project: one hook and one ravenseat command run.
 // (2) The vendored install (scripts/install.mjs) into an ESM project: the folder's package.json is the shipped one, and
 //     the hook runs from the installed copy.
+// (3) The user install (scripts/install.mjs --user, SELF-SETUP-1) in an empty home folder: a new shell finds ravenseat and
+//     sets up an ESM project for Codex, with no Claude Code folder anywhere. This machine's own PATH is never changed.
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { copyRepo } from './fixtures/gitTemplate';
+// @ts-expect-error: a plain .mjs module without types
+import { editWindowsPath, placesOf, userInstall } from '../../../scripts/userInstall.mjs';
 
 const ORCH = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const REPO = path.resolve(ORCH, '..', '..', '..');
@@ -74,6 +79,104 @@ describe('a plugin copy inside an ESM project', () => {
     expect(r.stderr).not.toMatch(/ES module scope/);
     expect(r.status).toBe(0);
     expect(r.stdout.length).toBeGreaterThan(0);
+  });
+});
+
+describe('the user install on a machine with only Codex', () => {
+  const windows = process.platform === 'win32';
+  const temp = (name: string) => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), name)));
+    dirs.push(dir);
+    return dir;
+  };
+  /** The environment of a terminal in this home folder: no session of any client, and no ravenseat on PATH but the given folder. */
+  const envOf = (home: string, added: string[] = []) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:PATH$|GIT_|QUEUE_|CLAUDE|CODEX_|RAVENSEAT_)/i.test(k)));
+    const dirsOnPath = (process.env.PATH ?? '').split(path.delimiter).filter((d) => d && !fs.existsSync(path.join(d, 'ravenseat')) && !fs.existsSync(path.join(d, 'ravenseat.cmd')));
+    const who = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+    return { ...env, ...who, HOME: home, USERPROFILE: home, PATH: [...dirsOnPath, ...added].join(path.delimiter) };
+  };
+  /** One command line in a new shell that knows only the home folder and the saved PATH. */
+  const shell = (line: string, cwd: string, home: string, saved: string[]) => {
+    const [program, args] = windows ? ['cmd.exe', ['/d', '/s', '/c', line]] : ['sh', ['-lc', line]];
+    return spawnSync(program as string, args as string[], { cwd, encoding: 'utf8', timeout: 60000, windowsHide: true, env: envOf(home, saved) });
+  };
+
+  it('a new shell finds ravenseat, sets up a new project for Codex and starts a queue, and both undos take their own away', () => {
+    const home = temp('ravenseat-home-');
+    const project = temp('ravenseat-codex-only-');
+    copyRepo(project, { files: { 'package.json': '{"type":"module"}\n' } });
+    const saved: string[] = [];
+    const windowsPath = (mode: string, entry: string) => (mode === 'add' ? (saved.push(entry), 'added') : (saved.splice(0), 'removed'));
+    const install = (undo: boolean) => userInstall({ source: path.join(REPO, 'plugin'), home, env: { SHELL: '/bin/sh' }, undo, windowsPath, out: () => {}, err: (l: string) => expect.unreachable(l) });
+    expect(install(false)).toBe(0);
+
+    const sh = (line: string) => shell(line, project, home, saved);
+    const set = sh('ravenseat setup --client codex --apply');
+    expect(set.status, set.stdout + set.stderr).toBe(0);
+    expect(set.stdout).toMatch(/In Codex: approve each Ravenseat hook/);
+    const hooks = fs.readFileSync(path.join(home, '.codex', 'hooks.json'), 'utf8');
+    expect(hooks).toContain(JSON.stringify(path.join(placesOf(home).plugin, 'scripts')).slice(1, -1));
+    const init = sh('ravenseat init');
+    expect(init.status, init.stdout + init.stderr).toBe(0);
+    const show = sh('ravenseat show');
+    expect(show.status, show.stdout + show.stderr).toBe(0);
+    for (const dir of [home, project]) expect(fs.existsSync(path.join(dir, '.claude'))).toBe(false);
+
+    const id = /--undo (\S+) --apply/.exec(set.stdout)?.[1];
+    const undo = sh(`ravenseat setup --client codex --undo ${id} --apply`);
+    expect(undo.status, undo.stdout + undo.stderr).toBe(0);
+    // init wrote its mode in the config, so that one was changed after setup: it stays, and the undo says so.
+    expect(undo.stdout.match(/^keep, .*$/gm)).toEqual(['keep, it was changed after setup: queue.config.json']);
+    for (const rel of ['CLAUDE.queue.md', 'docs']) expect(fs.existsSync(path.join(project, rel)), rel).toBe(false);
+    // The queue and the copies of the Codex files are still there, and git still ignores them.
+    const untracked = spawnSync('git', ['status', '--porcelain', '-uall'], { cwd: project, encoding: 'utf8', windowsHide: true, env: envOf(home) });
+    expect(fs.existsSync(path.join(project, 'scripts', '.queue', 'queue.json'))).toBe(true);
+    expect(untracked.stdout.trim().split('\n').sort()).toEqual(['?? .gitignore', '?? queue.config.json']);
+    expect(fs.readdirSync(path.join(home, '.codex'), { recursive: true, withFileTypes: true }).filter((e) => e.isFile())).toEqual([]);
+    expect(install(true)).toBe(0);
+    expect(fs.existsSync(path.join(home, '.ravenseat'))).toBe(false);
+    expect(sh('ravenseat help').status).not.toBe(0);
+  });
+
+  it('install.mjs --user: --dry names the folder and the PATH and writes nothing; a project folder beside it is a usage error', () => {
+    const home = temp('ravenseat-home-');
+    const run = (...args: string[]) => spawnSync(process.execPath, [path.join(REPO, 'scripts', 'install.mjs'), '--user', '--dry', ...args], { encoding: 'utf8', timeout: 60000, windowsHide: true, env: envOf(home) });
+    const dry = run();
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(placesOf(home).plugin);
+    expect(dry.stdout).toMatch(/on PATH/);
+    expect(run(home).status).toBe(2);
+    expect(fs.readdirSync(home)).toEqual([]);
+  });
+
+  it.runIf(windows)('the PowerShell edit adds the folder once and takes only it away (a registry key of the test, not the user PATH)', () => {
+    const key = `Software\\ravenseat-test-${process.pid}`;
+    const reg = (...args: string[]) => spawnSync('reg.exe', args, { windowsHide: true, timeout: 30000, env: envOf(os.tmpdir()) });
+    const text = () => reg('query', `HKCU\\${key}`, '/v', 'Path').stdout.toString('latin1');
+    const entry = 'C:\\some folder\\bin';
+    try {
+      expect(reg('add', `HKCU\\${key}`, '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', '%USERPROFILE%\\bin;;C:\\J\u00f8rgen;', '/f').status).toBe(0);
+      const before = text();
+      expect(editWindowsPath('add', entry, { key })).toBe('added');
+      expect(text()).toContain(entry);
+      expect(text()).toMatch(/REG_EXPAND_SZ\s+%USERPROFILE%\\bin;;/);
+      expect(editWindowsPath('add', entry, { key })).toBe('there');
+      expect(editWindowsPath('remove', entry, { key })).toBe('removed');
+      expect(text()).toBe(before);
+      expect(editWindowsPath('remove', entry, { key })).toBe('absent');
+      // The same folder with a backslash at its end counts as there; a user with no saved PATH gets one, and it goes again.
+      reg('add', `HKCU\\${key}`, '/v', 'Path', '/t', 'REG_SZ', '/d', `C:\\tools;${entry}\\`, '/f');
+      expect(editWindowsPath('add', entry, { key })).toBe('there');
+      expect(reg('delete', `HKCU\\${key}`, '/v', 'Path', '/f').status).toBe(0);
+      expect(editWindowsPath('add', entry, { key })).toBe('added');
+      expect(text().trim().endsWith(`REG_EXPAND_SZ    ${entry}`)).toBe(true);
+      expect(editWindowsPath('remove', entry, { key })).toBe('removed');
+      expect(text()).not.toContain('Path');
+    } finally {
+      reg('delete', `HKCU\\${key}`, '/f');
+    }
+    expect(() => editWindowsPath('add', entry, { key })).toThrow();
   });
 });
 

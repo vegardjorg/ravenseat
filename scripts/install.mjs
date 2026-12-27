@@ -5,6 +5,9 @@
 //
 // Usage:
 //   node scripts/install.mjs <target-project> [--overwrite] [--dry]
+//   node scripts/install.mjs --user [--undo] [--dry]
+//      the ravenseat command for your user account, for a machine without Claude Code (./userInstall.mjs); the rest of this
+//      text is about the first form
 //
 // What it does (everything is "add to", nothing is deleted):
 //   1. Copies plugin/scripts/orchestrator/ -> <target>/scripts/orchestrator/. Ravenseat's own tests are not part of it:
@@ -22,10 +25,12 @@
 // --dry shows what would happen, without writing anything. Without it a Codex or Antigravity session is refused: the owner runs it.
 // =============================================================
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { copyPairs, ownerTarget, setupProject } from '../plugin/scripts/orchestrator/setup.mjs';
+import { userInstall } from './userInstall.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
@@ -36,8 +41,18 @@ const DOCS = 'scripts/orchestrator/docs';
 const args = process.argv.slice(2);
 const flag = new Set(args.filter((a) => a.startsWith('--')));
 const targetArg = args.find((a) => !a.startsWith('--'));
-if (!targetArg) {
-  console.error('usage: node scripts/install.mjs <target-project> [--overwrite] [--dry]');
+const USAGE = 'usage: node scripts/install.mjs <target-project> [--overwrite] [--dry], or node scripts/install.mjs --user [--undo] [--dry]';
+if (flag.has('--user')) {
+  const other = [...flag].filter((f) => !['--user', '--undo', '--dry'].includes(f));
+  if (targetArg || other.length) {
+    console.error(`--user takes no ${targetArg ? 'project folder' : other.join(' ')}. ${USAGE}`);
+    process.exit(2);
+  }
+  refuseUnderClient();
+  process.exit(userInstall({ source: PLUGIN, home: os.homedir(), dry: flag.has('--dry'), undo: flag.has('--undo') }));
+}
+if (!targetArg || flag.has('--undo')) {
+  console.error(USAGE);
   process.exit(2);
 }
 const TARGET = path.resolve(targetArg);
@@ -55,15 +70,16 @@ if (TARGET === REPO) {
   process.exit(2);
 }
 
-// It always merges the settings with the hooks, as setup --settings does, so it is the owner's too (lib/approval/hostOwner.js).
-{
+/** Both installs put the hooks in place, as setup --settings does, so they are the owner's too (lib/approval/hostOwner.js). */
+function refuseUnderClient(target = null) {
   const { checkSetup } = createRequire(import.meta.url)('../plugin/scripts/orchestrator/lib/approval/hostOwner.js');
-  const refused = checkSetup(['--settings', ...flag], ownerTarget(['--target', TARGET]));
+  const refused = checkSetup(['--settings', ...flag], target);
   if (refused) {
     console.error(refused);
     process.exit(1);
   }
 }
+refuseUnderClient(ownerTarget(['--target', TARGET]));
 
 // Counters for the summary at the end.
 const log = { copied: [], skippedOver: [], replaced: [] };
