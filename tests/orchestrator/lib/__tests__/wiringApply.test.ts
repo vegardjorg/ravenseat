@@ -79,6 +79,38 @@ describe('writeOrRestore (cli/wiring.mjs)', () => {
   });
 });
 
+// FR-247: an applied line that changed a test file names it, with the command to run where it is known.
+describe('testFilesLine (cli/wiring.mjs)', () => {
+  const line = async (o: object) => (await import('../../../../plugin/scripts/orchestrator/cli/wiring.mjs')).testFilesLine(o);
+  const files = ['src/a.ts', 'tests/a.test.ts', 'src/b.spec.mjs'];
+
+  it('names only the test files, in the form of tests.runFiles, with and without {files}', async () => {
+    const out = 'Test files changed: tests/a.test.ts, src/b.spec.mjs. Run: npm run unit -- tests/a.test.ts src/b.spec.mjs';
+    expect(await line({ files, runFiles: 'npm run unit -- {files}' })).toBe(out);
+    expect(await line({ files, runFiles: 'npm run unit --' })).toBe(out);
+  });
+  it('null (a Vitest project with nothing set) gives the Vitest command', async () => {
+    expect(await line({ files, runFiles: null })).toMatch(/ Run: npx vitest run tests\/a\.test\.ts src\/b\.spec\.mjs$/);
+  });
+  it('no known runner gives the file names alone', async () => {
+    expect(await line({ files, runFiles: '' })).toBe('Test files changed: tests/a.test.ts, src/b.spec.mjs.');
+  });
+  it('no test file gives null', async () => {
+    expect(await line({ files: ['src/a.ts', 'docs/test.md'], runFiles: null })).toBeNull();
+  });
+  it('a file the runner cannot run is named but not in the command', async () => {
+    expect(await line({ files: ['tests/helpers/seed.ts', 'tests/test_a.py', 'tests/a.test.ts'], runFiles: null })).toBe(
+      'Test files changed: tests/helpers/seed.ts, tests/test_a.py, tests/a.test.ts. Run: npx vitest run tests/a.test.ts',
+    );
+    expect(await line({ files: ['tests/helpers/seed.ts'], runFiles: null })).toBe('Test files changed: tests/helpers/seed.ts.');
+    expect(await line({ files: ['tests/test_a.py'], runFiles: 'pytest {files}' })).toMatch(/ Run: pytest tests\/test_a\.py$/);
+  });
+  it('a name a shell can read as more than a name gives no command', async () => {
+    for (const f of ['src/[id].test.ts', 'src/a b.test.ts', 'src/$(x).test.ts', '-a.test.ts'])
+      expect(await line({ files: [f], runFiles: null })).toBe(`Test files changed: ${f}.`);
+  });
+});
+
 // WIRING-LINT-1 (FR-153): a wiring line that breaks lint is never committed.
 describe('the lint check before the wiring commit (cli/wiring.mjs lintProblem)', () => {
   const load = () => import('../../../../plugin/scripts/orchestrator/cli/wiring.mjs');
