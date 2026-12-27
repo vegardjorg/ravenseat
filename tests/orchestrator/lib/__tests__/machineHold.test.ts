@@ -174,12 +174,17 @@ describe('tipStop: the hold follows the commits, whatever name the merge was giv
 });
 
 describe('machineOf', () => {
-  it('reads the name from a start that never got as far as launched', () => {
-    const at = { at: AT, mode: 'local', machine: 'mac-mini' };
-    const started = { id: 'a1', state: 'ended', outcome: 'launch-failed' };
-    expect(MH.machineOf({ id: 'T-1', launcher_started: at, attempts: [started] })).toBe('mac-mini');
-    expect(MH.machineOf({ id: 'T-1', attempts: [{ ...started, launcher_started: at }] })).toBe('mac-mini');
-    expect(MH.machineOf({ id: 'T-1', launcher_started: { at: AT, mode: 'local' }, attempts: [started] })).toBeNull();
+  // The shape MACH-START-1 stores before the launch (clientLaunch.js markMachine, trackLauncher.js markStarted).
+  it('reads the name from a start that was cut off, also with a later round here', () => {
+    const launcher_started = { at: AT, mode: 'local' };
+    const launched = { at: AT, mode: 'local', role: 'track', machine: 'mac-mini' };
+    const cutOff = { id: 'a1', state: 'reserved', launched };
+    const timedOut = { id: 'a1', state: 'ended', outcome: 'launch-failed', launched };
+    for (const x of [cutOff, timedOut]) {
+      expect(MH.machineOf({ id: 'T-1', launcher_started, attempts: [x] })).toBe('mac-mini');
+      expect(MH.machineOf({ id: 'T-1', launcher_started, attempts: [x, { ...here, id: 'a2' }] })).toBe('mac-mini');
+    }
+    expect(MH.machineOf({ id: 'T-1', launcher_started, attempts: [{ id: 'a1', state: 'reserved' }] })).toBeNull();
   });
 });
 

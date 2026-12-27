@@ -27,13 +27,13 @@ const OPENED_BY = 'receive';
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /**
- * The machine a round of this task ran on (the newest one), or null when every round ran here. A start that never got as far
- * as `launched` (the launcher timed out, or the queue process was killed) counts too, by the name in its launcher_started
- * mark (lib/trackLauncher.js markStarted): the agent there may have run.
+ * The machine a round of this task ran on (the newest one), or null when every round ran here. A start that was cut off
+ * counts too: MACH-START-1 writes launched.machine on the attempt before the launch, in the same edit as launcher_started,
+ * so the attempt's state is not asked.
  */
 function machineOf(task) {
   const list = Array.isArray(task?.attempts) ? task.attempts : [];
-  const name = [...list.map((x) => x?.launched?.machine ?? x?.launcher_started?.machine), task?.launcher_started?.machine].filter(Boolean).at(-1);
+  const name = list.map((x) => x?.launched?.machine).filter(Boolean).at(-1);
   if (!name) return null;
   return NAME.test(String(name)) ? String(name) : 'another machine';
 }
