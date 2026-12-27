@@ -9,13 +9,11 @@
 // The run files are planted (this process is the live runner), so no process starts. The same rules with the real CLI, the
 // real runner and a call that is killed are in __tests__/waitModeFlow.test.ts.
 // =============================================================
-/* e2e-ok: seeds the builders' queue file with seedQueue and waits in real time on planted run files; no process is started */
 import { afterAll, describe, expect, it } from 'vitest';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
@@ -25,15 +23,6 @@ const temporary: string[] = [];
 afterAll(() => {
   for (const d of temporary) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 });
-
-/** The queue of `data`: one running task per client, on its branch, its attempt recorded with that client as `fill` does. */
-function plantBuilders(data: string, clients: string[]) {
-  const tasks = clients.map((client) => ({
-    id: `T-${client}`, title: `Task ${client}`, domain: `dom-${client}`, class: 'D', status: 'running', mission: 'The mission.', owned_files: [`lib/${client}.ts`],
-    started: '2026-01-01T00:00:00.000Z', branch: `queue/T-${client}`,
-  }));
-  seedQueue(data, { projects: {}, tasks, after: (q) => q.tasks.forEach((t: Record<string, unknown>, i: number) => { t.attempts = [{ id: 1, state: 'running', client: clients[i] }]; }) });
-}
 
 /** A linked worktree of a main tree under `data`, on `branch`, as git's own files say it (no git process). */
 function plantWorktree(data: string, branch: string) {
@@ -62,12 +51,12 @@ function plant(host: string | null, command = 'gates', pid = process.pid) {
   fs.writeFileSync(file('out'), 'out\n');
   fs.writeFileSync(file('pid'), String(pid));
   const signals = new EventEmitter();
-  const call = async ({ cwd = data, env = {} }: { cwd?: string; env?: Record<string, string> } = {}) => {
+  const call = async () => {
     let printed = '';
     const stream = { write: (s: string | Buffer, cb?: () => void) => ((printed += String(s)), cb?.(), true) };
     const status = { running: false };
     const code = await W.main({
-      command, args: ['--wait', id], childArgv: [], cwd, env, dataFolder: data, cli: 'ravenseat', stdout: stream, stderr: stream, signals, status,
+      command, args: ['--wait', id], childArgv: [], cwd: data, env: {}, dataFolder: data, cli: 'ravenseat', stdout: stream, stderr: stream, signals, status,
       // Both limits are under the run's own time: only the end of the run may end the wait.
       setup: { blockSec: 1, hardSec: 3600, stallSec: 1, cacheTtlSec: 3600 },
     });
@@ -97,35 +86,26 @@ describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () =>
     }
   }, 20_000);
 
-  // Fix round 1: only the orchestrator's own command (and a builder of the same client) waits to the end.
-  it('a builder of another client under that host keeps the block budget and the RUNNING line: a launched one, and one known by its worktree', async () => {
-    const launched = ['claude', 'codex'].map((client) => {
-      const p = plant('antigravity');
-      plantBuilders(p.data, ['claude', 'codex']);
-      setTimeout(() => p.end(4), 4000);
-      return p.call({ env: { RAVENSEAT_TASK_ID: `T-${client}` } });
-    });
-    const byHand = ['', 'src'].map((sub) => {
-      const p = plant('antigravity');
-      plantBuilders(p.data, ['claude']);
-      setTimeout(() => p.end(4), 4000);
-      return p.call({ cwd: path.join(plantWorktree(p.data, 'queue/T-claude'), sub) });
-    });
-    for (const r of await Promise.all([...launched, ...byHand])) {
-      expect(r).toMatchObject({ code: W.RUNNING_EXIT, running: true });
-      expect(r.printed).toMatch(/^RUNNING: ravenseat gates A \(run gates-aaaa\).* Next: ravenseat gates --wait gates-aaaa \(Bash timeout 21000\)$/m);
-    }
-  }, 20_000);
+  // Fix round 1. The RUNNING line such a builder gets from the real CLI is in __tests__/waitModeFlow.test.ts.
+  it('only a builder of another client does not wait to the end: known by its task id, or by the branch of its worktree', () => {
+    const { data } = plant('antigravity');
+    const task = (client: string, more = {}) => ({ id: `T-${client}`, status: 'running', branch: `queue/T-${client}`, attempts: [{ id: 1, client }], ...more });
+    // T-moved names antigravity, but its last attempt runs in Claude Code; T-named has no attempt yet.
+    const tasks = [task('claude'), task('codex'), task('antigravity'), task('moved', { client: 'antigravity', attempts: [{ id: 1, client: 'antigravity' }, { id: 2, client: 'claude' }] }), task('named', { client: 'codex', attempts: [] })];
+    const waits = (o: { id?: string; cwd?: string; folder?: string }, queue: unknown = { tasks }) =>
+      W.waitsToEnd({ dataFolder: o.folder ?? data, cwd: o.cwd ?? data, env: o.id ? { RAVENSEAT_TASK_ID: o.id } : {} }, { queueOf: () => queue });
+    for (const id of ['T-claude', 'T-codex', 'T-moved', 'T-named']) expect(waits({ id }), id).toBe(false);
+    const tree = plantWorktree(data, 'queue/T-claude');
+    for (const cwd of [tree, path.join(tree, 'src')]) expect(waits({ cwd }), cwd).toBe(false);
 
-  it('the orchestrator with such builders in the queue, and a builder of the host client, wait until the run is over', async () => {
-    const calls = [{}, { RAVENSEAT_TASK_ID: 'T-antigravity' }, { RAVENSEAT_TASK_ID: 'T-gone' }].map((env) => {
-      const p = plant('antigravity');
-      plantBuilders(p.data, ['claude', 'antigravity']);
-      setTimeout(() => p.end(4), 2500);
-      return p.call({ env: env as Record<string, string> });
-    });
-    for (const r of await Promise.all(calls)) expect(r).toEqual({ code: 4, printed: 'out\n', running: false });
-  }, 20_000);
+    // The orchestrator (no task, also in the main tree), a builder of the host client, and what cannot be told.
+    expect(waits({})).toBe(true);
+    expect(waits({ cwd: path.join(data, 'main') }, { tasks: [task('claude', { branch: 'main' })] })).toBe(true);
+    for (const id of ['T-antigravity', 'T-gone']) expect(waits({ id }), id).toBe(true);
+    expect(waits({ id: 'T-claude' }, null)).toBe(true);
+    // A host that leaves its runs alone: never.
+    expect(waits({ folder: plant('claude').data })).toBe(false);
+  });
 
   it('the host fact is read from the recorded host; an unknown one counts as no', () => {
     expect([null, 'claude', 'codex', 'antigravity', 'nosuchclient'].map((h) => W.endsWithCommand(plant(h).data))).toEqual([false, false, false, true, false]);

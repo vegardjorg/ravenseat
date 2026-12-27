@@ -663,6 +663,19 @@ describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () =>
     expect(r.out).not.toMatch(/RUNNING/);
   }, 60_000);
 
+  // Fix round 1: which calls these are is in lib/__tests__/waitRunner.test.ts (waitsToEnd).
+  it('a Claude Code builder under that host keeps the block budget: the RUNNING line, and its command gives the result', async () => {
+    const p = project([fakeGate('ran.txt', 5000, 3)]);
+    const task = { id: 'T-1', title: 'Task 1', domain: 'dom', class: 'D', status: 'running', mission: 'The mission.', owned_files: ['a.txt'], started: '2026-01-01T00:00:00.000Z', branch: 'queue/T-1' };
+    seedQueue(p.folder, { projects: {}, tasks: [task], after: (q) => { q.tasks[0].attempts = [{ id: 1, state: 'running', client: 'claude' }]; } });
+    const builder = { RAVENSEAT_HOST: 'antigravity', RAVENSEAT_TASK_ID: 'T-1' };
+    const first = await p.runAsync(['gates', '--quick'], { ...builder, QUEUE_WAIT_BLOCK_SEC: '1' });
+    expect(first.code, `${first.out}${first.err}`).toBe(75);
+    const end = await p.runAsync(runningLine(first.out).next, { ...builder, QUEUE_WAIT_BLOCK_SEC: '60' });
+    expect(end.code, `${end.out}${end.err}`).toBe(1);
+    expect(end.out).toMatch(/RED: 1 of 1 gate\(s\) --quick failed/);
+  }, 90_000);
+
   it('a call killed while it waits: the same command joins the run if it lives, and one gate run gives the result', async () => {
     const p = project([fakeGate('ran.txt', 6000)]);
     const env = { ...p.env, RAVENSEAT_HOST: 'antigravity' };

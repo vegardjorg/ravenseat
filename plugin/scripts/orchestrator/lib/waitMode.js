@@ -155,14 +155,15 @@ function endsWithCommand(dataFolder = null) {
  * known by its task: RAVENSEAT_TASK_ID (a launched one), else the branch of the linked worktree the call stands in (one
  * started by hand). No task, or one that cannot be read: the call waits, since a RUNNING line could name a dead run.
  * @param {{ dataFolder?: string|null, cwd?: string|null, env?: object }} o
+ * @param {{ queueOf?: (folder: string) => any }} [io] queueOf: the queue's read, for a test
  */
-function waitsToEnd({ dataFolder = null, cwd = null, env = process.env } = {}) {
+function waitsToEnd({ dataFolder = null, cwd = null, env = process.env } = {}, { queueOf = require('./hookQueueRead.js').queueOf } = {}) {
   if (!endsWithCommand(dataFolder)) return false;
   try {
     const { gitTree, samePath } = require('./projectRoot.js');
     const tree = cwd ? gitTree(cwd) : null;
     const linked = tree !== null && !(tree.main && samePath(tree.top, tree.main));
-    const queue = require('./hookQueueRead.js').queueOf(dataFolder ?? require('./queueConfig.js').dataFolder());
+    const queue = queueOf(dataFolder ?? require('./queueConfig.js').dataFolder());
     const task = require('./compactRestore.js').trackTaskFor(queue, { branch: linked ? require('./gitHead.js').headBranch(tree.top, env) : null, env });
     const client = require('./logic/attempt.js').current(task)?.client ?? require('./taskFields.js').clientOf(task);
     return !client || require('./clients/index.js').clientFor(client).runsEndWithCommand === true;
