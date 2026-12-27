@@ -124,9 +124,27 @@ describe('item 1: a full limit of idle review tasks parks the oldest one with no
     expect(byId(only, 'R-BLK').parked).toBeUndefined();
   });
 
-  it('a full maxPerDomain and a full maxDb of idle review tasks park one so the waiting task starts', () => {
+  it('DOMAIN-CAP-REVIEW-1: a task set aside holds no domain slot, so nothing is parked for maxPerDomain', () => {
     readers();
-    const dom = queueWith([review('R1', 300, { domain: 'core' }), task('W1', { domain: 'core' })], { maxPerDomain: 1 });
+    const aside = queueWith([review('R1', 300, { domain: 'core' }), task('W1', { domain: 'core' })], { maxPerDomain: 1 });
+    expect(startable(aside)).toEqual(['W1']);
+    stepF(aside);
+    expect(byId(aside, 'R1').parked).toBeUndefined();
+    // Running tasks fill the domain: parking the one set aside would free nothing.
+    const full = queueWith([review('R1', 300, { domain: 'core' }), task('X', { status: 'running', domain: 'core' }), task('W1', { domain: 'core' })], { maxPerDomain: 1 });
+    stepF(full);
+    expect(byId(full, 'R1').parked).toBeUndefined();
+    expect(startable(full)).toEqual([]);
+    // A receive run on it (busy, but no merge run) holds no slot either.
+    const receiving = queueWith([review('R1', 300, { domain: 'core' }), task('W1', { domain: 'core' })], { maxPerDomain: 1 });
+    stepF(receiving, { busy: ['R1'], merging: [] });
+    expect(byId(receiving, 'R1').parked).toBeUndefined();
+  });
+
+  it('a full maxPerDomain (a delivered task whose attempt still says running) and a full maxDb of idle review tasks park one so the waiting task starts', () => {
+    readers();
+    const stuck = { id: 'a2', state: 'running', reserved: ago(400), started: ago(400) };
+    const dom = queueWith([review('R1', 300, { domain: 'core', attempts: [stuck] }), task('W1', { domain: 'core' })], { maxPerDomain: 1 });
     expect(startable(dom)).toEqual([]);
     stepF(dom);
     expect(byId(dom, 'R1').parked?.reason).toMatch(/domain core \(maxPerDomain 1\) is full/);
@@ -228,7 +246,8 @@ describe('AUDIT-QUEUE-1: a waiter that could not start anyway parks nobody', () 
 describe('item 3: a parked task frees its per-domain and DB slot', () => {
   it('acceptance 2: a parked task no longer counts in perDomain or the DB count', () => {
     readers();
-    const r = review('R1', 300, { domain: 'core', migr_tens: 1 });
+    // Its attempt still says running, so it holds a domain slot (a task set aside holds none, parked or not).
+    const r = review('R1', 300, { domain: 'core', migr_tens: 1, attempts: [{ id: 'a1', state: 'running', reserved: ago(400), started: ago(400) }] });
     const q = queueWith([r, task('X', { status: 'running', domain: 'core' })]);
     expect(G.spaceUse(q, { now: NOW, busy: new Set() }).perDomain.get('core')).toBe(2);
     expect(G.spaceUse(q, { now: NOW, busy: new Set() }).db).toBe(1);
