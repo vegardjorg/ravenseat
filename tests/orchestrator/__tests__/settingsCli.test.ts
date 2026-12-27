@@ -730,7 +730,8 @@ describe('push-check in push mode per-merge (general-RV62)', () => {
     copyRepoWithOrigin(work, path.join(root, 'origin.git'), { files: { 'a.txt': 'a\n' } });
     fs.writeFileSync(configFile(), JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', gates: { quick: ['node --version'] }, push: { mode: 'per-merge', controlsWarning: false } }));
     const data = path.join(root, 'q');
-    const own = cleanGitEnv({ QUEUE_ROOT: work, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile(), QUEUE_GIT: work, QUEUE_TIME_LOG: timeLog(), QUEUE_TRANSCRIPTS: path.join(root, 'transcripts') });
+    // The local git user is the author of the own commit below (g).
+    const own = cleanGitEnv({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', QUEUE_ROOT: work, QUEUE_FOLDER: data, QUEUE_CONFIG: configFile(), QUEUE_GIT: work, QUEUE_TIME_LOG: timeLog(), QUEUE_TRANSCRIPTS: path.join(root, 'transcripts') });
     const g = (...args: string[]) =>
       execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: work, encoding: 'utf8', stdio: 'pipe', env: cleanGitEnv(), windowsHide: true }).trim();
     const pushCheck = (node: string[] = [], ...args: string[]) => {
