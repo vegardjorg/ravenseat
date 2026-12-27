@@ -7,7 +7,8 @@
 // and drops the meta; (3) the register: one file per process, read back, removed at the end; (4) the sweep: a dead
 // entry is pruned, a live one whose owner is gone or that is over its max time is a finding with the stop command, a
 // long heavy run without a track tag is shown apart, nothing else; (5) the automatic stop is off by default and never
-// ends a process it cannot confirm as Ravenseat's own guard; (6) overtime per track against factor x estimate;
+// ends a process it cannot confirm as Ravenseat's own guard, and a row whose pid now belongs to another program is gone
+// and never named, one that cannot be read has no stop command (PROC-PID-REUSE-1); (6) overtime per track against factor x estimate;
 // (7) priority: BELOW_NORMAL, never IDLE, and a failure is no error; (8) a real guard run registers itself while it
 // runs, removes the file at the end and tags its command; with lowerPriority on it is BELOW_NORMAL by the time it
 // registers (read from outside, FLAKY-GUARD-1); (9) lib/treeRun.js runBounded returns when its run has ended, also while
@@ -290,6 +291,8 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
   // while the vitest worker started seconds ago, is rightly a reused pid there (gone, no finding). Those tests register
   // this process with its true start (`own`); the read-only facts test (pid-only alive) keeps the 5 min age it shows.
   const ownStart = () => new Date(Date.now() - process.uptime() * 1000).toISOString();
+  // What the process query answers for a row (PROC-PID-REUSE-1), so these tests start no PowerShell or ps.
+  const ours = () => 'ours';
   const setUp = ({ own = false }: { own?: boolean } = {}) => {
     const folder = tempDir();
     const dir = path.join(folder, 'processes');
@@ -306,7 +309,7 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
   it('doctor: a WARN row for the finding, the stale file removed, nothing stopped while autoKill is off', () => {
     const { folder, stale } = setUp({ own: true });
     const killed: number[] = [];
-    const rows = H.rowsFor({ folder, cfg: {}, tasks: [], killTree: (p: number) => killed.push(p) });
+    const rows = H.rowsFor({ folder, cfg: {}, tasks: [], whose: ours, killTree: (p: number) => killed.push(p) });
     expect(rows[0]).toMatchObject({ status: 'WARN', name: 'processes' });
     expect(rows[0].message).toContain(`pid ${process.pid}`);
     expect(fs.existsSync(stale)).toBe(false);
@@ -327,8 +330,9 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
       lookups.push({ pid: String(args[args.length - 1]), status: r.status });
       return r;
     }) as unknown as typeof spawnSync;
+    let rows: Rows = [];
     try {
-      H.rowsFor({ folder, cfg: { processGuard: { autoKill: true } }, tasks: [], killTree: (p: number) => killed.push(p) });
+      rows = H.rowsFor({ folder, cfg: { processGuard: { autoKill: true } }, tasks: [], killTree: (p: number) => killed.push(p) });
     } finally {
       cp.spawnSync = original;
     }
@@ -337,17 +341,101 @@ describe('the hook-ins (doctor, pulse, Checks)', () => {
     expect(lookups).toHaveLength(1);
     expect(lookups[0].pid).toContain(String(process.pid));
     expect(lookups[0].status).toBe(0);
+    // PROC-PID-REUSE-1, through the real lookup: this pid runs vitest, not a guard, so the row is gone and unnamed.
+    expect(rows).toEqual([{ status: 'OK', name: 'processes', message: 'no process Ravenseat started is left over', fix: null }]);
+    expect(fs.readdirSync(path.join(folder, 'processes'))).toEqual([]);
   }, PATIENT_MS + 30_000);
+
+  // PROC-PID-REUSE-1 (FR-239): Windows gave a dead guard's pid to another program, and the pulse printed its taskkill.
+  describe('a pid that now belongs to another program (PROC-PID-REUSE-1)', () => {
+    const stopText = /taskkill|kill -KILL/;
+    /** One live row (this process); `x` makes it a leftover or a long untagged run. */
+    const oneRow = (x: object) => {
+      const folder = tempDir();
+      const dir = path.join(folder, 'processes');
+      fs.mkdirSync(dir);
+      const file = path.join(dir, `${process.pid}.json`);
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, parentPid: process.pid, kind: 'gate', owner: 'T-1', track: 'T-1', maxMs: null, startedAt: ownStart(), ...x }));
+      return { folder, file };
+    };
+    const leftover = () => oneRow({ parentPid: deadPid() });
+    // Judged two hours from now, so a run that started just now has run long; its pid and start stay true.
+    const later = () => Date.now() + 2 * 3_600_000;
+    const untagged = () => oneRow({ track: null, owner: 'base: npm test' });
+
+    it('the row is gone: its file is removed and no stop command is printed (pulse and doctor)', () => {
+      const a = leftover();
+      expect(H.pulseFor({ folder: a.folder, cfg: {}, whose: () => 'other' })).toEqual([]);
+      expect(fs.existsSync(a.file)).toBe(false);
+      const b = leftover();
+      expect(JSON.stringify(H.rowsFor({ folder: b.folder, cfg: {}, whose: () => 'other' }))).not.toMatch(stopText);
+      expect(fs.existsSync(b.file)).toBe(false);
+    });
+    it('the Checks card does not name it, and removes nothing (read only)', () => {
+      const { folder, file } = leftover();
+      expect(H.factsFor({ folder, cfg: {}, whose: () => 'other' }).left).toEqual([]);
+      expect(fs.existsSync(file)).toBe(true);
+    });
+    it('a long untagged run is held to the same rule', () => {
+      const { folder, file } = untagged();
+      expect(H.factsFor({ folder, cfg: {}, now: later(), whose: () => 'other' }).untagged).toEqual([]);
+      expect(H.rowsFor({ folder, cfg: {}, now: later(), whose: () => 'other' }).map((r) => r.status)).toEqual(['OK']);
+      expect(fs.existsSync(file)).toBe(false);
+    });
+    it('a real leftover guard is still named with its stop command', () => {
+      const { folder, file } = leftover();
+      const stop = `taskkill /pid ${process.pid} /T /F`;
+      expect(H.pulseFor({ folder, cfg: {}, platform: 'win32', whose: ours })[0]).toContain(stop);
+      expect(H.rowsFor({ folder, cfg: {}, platform: 'win32', whose: ours })[0].fix).toContain(stop);
+      expect(H.cardLine('processes-left', H.factsFor({ folder, cfg: {}, platform: 'win32', whose: ours }))).toContain(stop);
+      expect(fs.existsSync(file)).toBe(true);
+    });
+    it('a program that cannot be read: the line says so, prints no stop command, and nothing is stopped or removed', () => {
+      const { folder, file } = leftover();
+      const killed: number[] = [];
+      const x = { folder, cfg: { processGuard: { autoKill: true } }, whose: () => 'unknown', killTree: (p: number) => killed.push(p) };
+      const lines = [H.pulseFor(x)[0], JSON.stringify(H.rowsFor(x)), H.cardLine('processes-left', H.factsFor(x))];
+      for (const line of lines) {
+        expect(line).toContain(`pid ${process.pid}`);
+        expect(line).toContain('could not be read');
+        expect(line).not.toMatch(stopText);
+      }
+      expect(killed).toEqual([]);
+      expect(fs.existsSync(file)).toBe(true);
+    });
+    it('an untagged run that cannot be read gets no stop command either', () => {
+      const { folder } = untagged();
+      const x = { folder, cfg: {}, now: later(), whose: () => 'unknown' };
+      for (const line of [JSON.stringify(H.rowsFor(x)), H.cardLine('processes-untagged', H.factsFor(x))]) {
+        expect(line).toContain('could not be read');
+        expect(line).not.toMatch(stopText);
+      }
+    });
+    it('whose reads the command line: ours, another program, a guard of another starter, or unknown', () => {
+      const W = PG as unknown as { whose: (row: object, x: { platform: string; spawnSync: unknown }) => string };
+      const say = (stdout: string, status: number | null = 0) => ({ platform: 'win32', spawnSync: () => ({ status, stdout }) });
+      const row = { pid: 42, parentPid: 7 };
+      expect(W.whose(row, say('"C:\\node.exe" "C:\\a b\\lib\\treeRun.js" guard 7 shell "npm test"\r\n'))).toBe('ours');
+      expect(W.whose(row, say('"C:\\Program Files\\WindowsApps\\ms-teams.exe" --x\r\n'))).toBe('other');
+      expect(W.whose(row, say('node /x/lib/treeRun.js guard 8 shell y'))).toBe('other');
+      expect(W.whose(row, say('\r\n'))).toBe('unknown'); // another user's process: no command line
+      expect(W.whose(row, say('node /x/lib/treeRun.js guard 7 shell y', null))).toBe('unknown'); // cut by the budget
+      const broken = () => {
+        throw new Error('EPERM');
+      };
+      expect(W.whose(row, { platform: 'linux', spawnSync: broken })).toBe('unknown');
+    });
+  });
   it('the pulse names it; sweep off gives no row and no line', () => {
     const { folder } = setUp({ own: true });
-    expect(H.pulseFor({ folder, cfg: {}, killTree: () => {} })[0]).toMatch(new RegExp(`^PROCESS ${process.pid}: `));
+    expect(H.pulseFor({ folder, cfg: {}, whose: ours, killTree: () => {} })[0]).toMatch(new RegExp(`^PROCESS ${process.pid}: `));
     expect(H.pulseFor({ folder, cfg: { processGuard: { sweep: false } } })).toEqual([]);
     expect(H.rowsFor({ folder, cfg: { processGuard: { sweep: false } }, tasks: [] })).toEqual([]);
   });
   it('the Checks facts and card lines name pid, owner, age and the stop command', () => {
     // AUD-B2-2 (8c): the facts judge a row by the boot rule too, so the row carries this process's true start.
     const { folder } = setUp({ own: true });
-    const f = H.factsFor({ folder, cfg: {}, tasks: [], platform: 'win32' });
+    const f = H.factsFor({ folder, cfg: {}, tasks: [], platform: 'win32', whose: ours });
     expect(f.left.map((e) => e.pid)).toEqual([process.pid]);
     const line = H.cardLine('processes-left', f) as string;
     expect(line).toMatch(new RegExp(`pid ${process.pid} \\(T-1, \\d+ min, owner gone\\)`));
