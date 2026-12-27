@@ -8,7 +8,7 @@
 // paths: Codex missing or not signed in, both failed, an answer in the wrong form, a session that restarts.
 // Git, the secret scan, the starts and the clock are passed in; only the state files are real (a temporary folder).
 // =============================================================
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1069,8 +1069,8 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-prune-'));
     temporary.push(root);
     const file = path.join(root, 'queue.config.json');
-    vi.stubEnv('QUEUE_CONFIG', file);
-    vi.stubEnv('RAVENSEAT_HOST', 'codex');
+    const before = { QUEUE_CONFIG: process.env.QUEUE_CONFIG, RAVENSEAT_HOST: process.env.RAVENSEAT_HOST };
+    Object.assign(process.env, { QUEUE_CONFIG: file, RAVENSEAT_HOST: 'codex' });
     try {
       expect(SV.standardOf(row)).toEqual(['codex']);
       const own = { largeFileMb: CFG.STANDARD.largeFileMb, adversarialReview: { agents: ['codex'] } };
@@ -1083,7 +1083,10 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
       expect(UF.pruneLine(root)).toMatch(/^prune: 1 setting/);
       expect(SV.detailLines(row.key, { config, own }).join('\n')).toContain('settings prune keeps it');
     } finally {
-      vi.unstubAllEnvs();
+      for (const [k, v] of Object.entries(before)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 });
