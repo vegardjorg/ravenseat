@@ -107,7 +107,7 @@ class El {
  * A post through the server's own handler. Only the command it runs is a stand-in: `settings set` with its real parser, on
  * the text in `s.file` (the real command with this key: __tests__/xreviewFlow.test.ts). `s.refuse`: what the command dies with.
  */
-async function serve(url: string, body: any, s: { file: string; refuse: string | null; ran: string[][] }) {
+async function serve(url: string, body: any, s: { file: string; refuse: string | null; ran: string[][]; says?: string }) {
   const no = (message: string) => ({ status: 400, answer: { ok: false, message } });
   const run = async (args: string[]) => {
     s.ran.push(args);
@@ -115,7 +115,7 @@ async function serve(url: string, body: any, s: { file: string; refuse: string |
     const p = SV.parseValue(R.rowFor(key), raw);
     if (s.refuse ?? p.error) return { status: 409, answer: { ok: false, message: s.refuse ?? p.error } };
     s.file = SV.setJsonText(s.file, key.split('.'), p.value);
-    return { status: 200, answer: { ok: true } };
+    return { status: 200, answer: { ok: true, message: [`${key} = ${raw} (saved).`, s.says].filter(Boolean).join('\n') } };
   };
   const handler = url === '/api/setting' ? settingRoutes({ weakenCheck: () => null, needsWeakenConfirm: () => false }).setting : actionRoutes({}).action;
   return (await handler(body, { no, run, queueNow: () => ({ tasks: [] }) })) as { status: number; answer: any };
@@ -123,7 +123,7 @@ async function serve(url: string, body: any, s: { file: string; refuse: string |
 
 /** The tab on a config text kept here; a save goes through the server's handler (serve). */
 function tab(own: object, { demo = false } = {}) {
-  const s = { file: JSON.stringify(own), refuse: null as string | null, posts: [] as any[], ran: [] as string[][] };
+  const s = { file: JSON.stringify(own), refuse: null as string | null, posts: [] as any[], ran: [] as string[][], says: '', shown: [] as string[][] };
   const config = () => QC.merge(QC.STANDARD, JSON.parse(s.file));
   const page: any = { createElement: (tag: string) => Object.assign(new El(tag), { page }) };
   const main = page.createElement('main');
@@ -131,7 +131,7 @@ function tab(own: object, { demo = false } = {}) {
   const byId = (id: string) => main.all().find((n: El) => n.id === id) ?? null;
   const t: any = { view: 'routing', data: { routing: routingNow(config(), { host: 'claude' }) } };
   const given: Record<string, unknown> = {
-    document: page, $: byId, main, t, demoOn: () => demo, messageWithInfo: () => undefined, pluginDialog: async () => false,
+    document: page, $: byId, main, t, demoOn: () => demo, messageWithInfo: (_done: string, answer: any) => void s.shown.push(answer.info ?? []), pluginDialog: async () => false,
     api: async () => ({}),
     update: async () => void (t.data = { routing: routingNow(config(), { host: 'claude' }) }),
     writeWithGuard: async (url: string, body: any) => {
@@ -180,6 +180,21 @@ describe('the other starts of the adversarial review on the Routing tab', () => 
     expect(p.s.ran.at(-1)).toEqual(['settings', 'set', KEY, 'none']);
     expect(p.starts()).toEqual([]);
     expect(p.byId('routing-adv-starts').textContent).toContain(p.inSettings());
+  });
+
+  it('XREVIEW-OTHER-MODEL-1: turned on from the tab, by itself or by another start, it shows who reads the code and which company gets it', async () => {
+    const line = 'codex reads the code for the adversarial review: it goes to OpenAI.';
+    for (const id of ['routing-adv-on', 'routing-adv-start-push']) {
+      const p = tab({});
+      p.s.says = line;
+      await p.press(id);
+      expect(p.s.ran, id).toHaveLength(1);
+      expect(p.s.shown, id).toEqual([[line]]);
+    }
+    // A refusal is no information, and a setting that says nothing more has none.
+    const s = { file: '{}', refuse: 'no\nmore', ran: [] as string[][] };
+    expect((await serve('/api/setting', { key: 'adversarialReview.enabled', value: 'on' }, s)).answer.info).toBeUndefined();
+    expect((await serve('/api/setting', { key: 'adversarialReview.everyCommits', value: '5' }, { ...s, refuse: null })).answer.info).toEqual([]);
   });
 
   it('a refused save shows the old value and the reason', async () => {

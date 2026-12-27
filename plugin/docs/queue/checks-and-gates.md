@@ -302,7 +302,7 @@ starts one at once, also when it is off.
   `privatePaths` too, and your own Codex settings still apply. Choose it only if you would run Codex in this project yourself.
   On some Windows machines that sandbox does not start, and Codex could then read nothing. Ravenseat checks this, runs Codex with
   full access and tells it to change nothing: an instruction, not a block. `xreview now` and the list say so. Antigravity always
-  runs that way, and `xreview now` says it too.
+  runs that way, and `xreview now` says it too. When another client leads, it also says that `claude` sends the code to Anthropic.
 - **The answer.** When all have answered, their answers are joined in one list. The same file, class and place (within 3
   lines) from both agents is one row with both names. An agent that failed, or gave no answer within 30 minutes, is named
   as missing and the other answer goes on. An answer in another form is shown as text, never dropped.

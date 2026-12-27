@@ -1176,6 +1176,15 @@ describe('XREVIEW-OTHER-MODEL-1: with no agent chosen another provider than the 
     expect(alone.pulse().lines).toEqual([]); // it was said just now
   });
 
+  it('turned on with a chosen agent, an older reader is forgotten: without that choice again, nothing is sent before one is shown', () => {
+    const w = none({ shown: 'codex', own: { agents: ['antigravity'] } });
+    expect(AR.turnedOn(w.deps)).toEqual(['antigravity reads the code for the adversarial review: it goes to Google.']);
+    expect(w.state().reader).toBeNull();
+    w.deps.config = none().deps.config;
+    expect(w.pulse().lines.join('\n')).toMatch(/You were not shown that .* nothing is sent\./);
+    expect(w.launched).toEqual([]);
+  });
+
   it('failure path: a builder that is not known: the client that leads counts as the builder', () => {
     const clients = { currentHost: () => 'codex', source: (a: any) => ({ id: a.client ?? 'claude' }) };
     const tasks: Record<string, object> = { 'A-1': { attempts: [{ client: 'antigravity' }, { client: 'claude' }] }, 'A-2': { client: 'claude' }, 'A-3': {} };
@@ -1222,6 +1231,12 @@ describe('XREVIEW-OTHER-MODEL-1: Claude as the reviewer in a queue that another 
     expect(args).toContain('--strict-mcp-config');
     expect(args.join(' ')).not.toMatch(/--effort low|skip-permissions/);
     expect(claude.reviewRun({ prompt: 'P', model: 'sonnet' }).args.join(' ')).toContain('--model sonnet');
+  });
+
+  it('it is said that the code goes to Anthropic, but not of the agent this session starts itself', () => {
+    const note = (leads: string) => AR.noteOf({ clients: { runsAsAgent: (n: string) => n === leads, clientFor: () => claude } }, 'claude');
+    expect(note('codex')).toMatch(/^the code is sent to Anthropic\. /);
+    expect(note('claude')).toBeNull();
   });
 
   it('its answer is the final message; an output with no result is a failed run', () => {
@@ -1305,6 +1320,10 @@ describe('XREVIEW-DEFAULT-1: a chosen agent is never replaced', () => {
     const config = merged({ agents: ['codex'] });
     expect(SV.valueOf(row, { config })).toEqual(['codex']);
     expect(SV.valueOf(row, { config: merged({}) })).toEqual(SV.standardOf(row, { config }));
+    // With none chosen the list, one setting and the board say who it is then, not "none".
+    const view = (own: object) => SV.settingsView({ config: merged(own), rows: [row] }).categories.flatMap((c: any) => c.rows)[0];
+    expect(view({})).toMatchObject({ valueText: 'another provider than the builder', standardText: 'another provider than the builder', changed: false, resetText: null });
+    expect(view({ agents: ['codex'] })).toMatchObject({ valueText: 'codex', changed: true });
   });
 
   // The default is another provider than the builder, so a removed choice would send the code to another company.

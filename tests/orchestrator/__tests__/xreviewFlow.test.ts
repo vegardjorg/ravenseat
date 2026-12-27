@@ -75,7 +75,12 @@ function setup() {
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    // No client of this machine can be started: none on the PATH, none in the folder of agy's installer, no Codex home.
+    PATH: without(CLIENTS),
+    LOCALAPPDATA: folder,
+    CODEX_HOME: path.join(folder, 'codex-home'),
   } as NodeJS.ProcessEnv;
+  for (const k of Object.keys(env)) if (k !== 'PATH' && k.toUpperCase() === 'PATH') delete env[k];
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
   const start = (cwd: string, more: Record<string, string>, args: string[], entry = 'queue.mjs') => {
@@ -118,9 +123,11 @@ ${code}`;
   fs.writeFileSync(script, body);
   fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
   if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
-  return [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
+  return [bin, without(CLIENTS)].join(path.delimiter);
 }
 
+/** The programs of the three clients. */
+const CLIENTS = ['claude', 'codex', 'agy'].flatMap((name) => [name, `${name}.exe`, `${name}.cmd`]);
 /** The PATH without the folders that hold one of these files. */
 const without = (names: string[]) =>
   (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter((dir) => !names.some((f) => fs.existsSync(path.join(dir, f)))).join(path.delimiter);
@@ -607,6 +614,13 @@ if (args.includes('--output-last-message')) require('fs').writeFileSync(args[arg
     const stateFile = path.join(p.folder, 'adv-review.json');
     const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 
+    // Off and nobody named: the refusal says where each one sends the code; Claude is another company only when it does not lead.
+    review({});
+    const off = (host: string) => p.runWith(leads(host), 'xreview', 'now').error;
+    expect(off('codex')).toMatch(/codex sends the code to OpenAI.*antigravity sends it to Google.*claude sends it to Anthropic/);
+    expect(off('claude')).toMatch(/antigravity sends it to Google/);
+    expect(off('claude')).not.toMatch(/Anthropic/);
+
     review({ enabled: true });
     const none = p.runWith(leads('codex'), 'xreview', 'now');
     expect(none.code).not.toBe(0);
@@ -629,7 +643,8 @@ if (args.includes('--output-last-message')) require('fs').writeFileSync(args[arg
     review({});
     const on = p.runWith(leads('claude'), 'settings', 'set', 'adversarialReview.enabled', 'on');
     expect(on.code, on.error + on.out).toBe(0);
-    expect(on.out).toContain('codex reads the code for the adversarial review: it goes to OpenAI.');
+    // After the first line: the board shows those lines as its information (queue-board/api/actions.mjs linesAsInfo).
+    expect(on.out).toMatch(/^adversarialReview\.enabled = on .*\ncodex reads the code for the adversarial review: it goes to OpenAI\./);
     expect(state()).toMatchObject({ reader: { name: 'codex' } });
     expect(state().running ?? null).toBeNull();
     const now = p.runWith(leads('claude'), 'xreview', 'now');

@@ -312,8 +312,10 @@ const helper = Object.freeze({
  * XREVIEW-OTHER-MODEL-1: the adversarial review (lib/advReview.js) when another client leads the queue; when Claude Code leads,
  * the session starts its own agent instead. The tools are the helper's, and so are the model and effort (those of the
  * reviewer's agent file). It names no agent: it starts in the package folder, where the project's own agents are not known.
- * The prompt comes right after -p, since that run gets no stdin and --tools takes every argument after it.
+ * The prompt comes right after -p, since that run gets no stdin and --tools takes every argument after it. `reviewNote`: what is
+ * said of such a run; not of the session's own agent (lib/advReview.js noteOf, lib/routeTable.js notesOf).
  */
+const reviewNote = 'the code is sent to Anthropic. Its tools can only read. That they cannot reach other files on this machine is not tested, so count on it that they can.';
 const reviewReady = () => ({ ok: true, reason: null });
 function reviewRun({ prompt, model }) {
   const own = helper.settings({ role: require('../../advReview.js').REVIEWER });
@@ -355,6 +357,7 @@ module.exports = {
   builder,
   helper,
   reviewReady,
+  reviewNote,
   reviewRun,
   reviewAnswer,
   signIn: 'claude, then /login',

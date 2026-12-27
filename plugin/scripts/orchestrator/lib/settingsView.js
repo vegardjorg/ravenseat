@@ -135,7 +135,7 @@ function standardOf(row, { config, mode = 'full', queue } = {}) {
   if (row.key === 'checksPanel.marker') return true;
   // No helper is switched on by default (valueOf reads a missing helpers as {}), so a new project shows no change here.
   if (row.key === 'helpers') return {};
-  if (row.key === REVIEW_AGENTS_KEY) return require('./advReview.js').reviewAgentsOf({}); // the client that leads the queue
+  if (row.key === REVIEW_AGENTS_KEY) return require('./advReview.js').reviewAgentsOf({}); // none chosen
   if (MR.classRoute(row.key)) return null; // no class value: the client's default model, the class's default effort
   return getPath(KK.STANDARD, pathOf(row.key));
 }
@@ -184,6 +184,8 @@ function classModelWarning(cls, model) {
 function valueText(row, v) {
   if (row.key.startsWith('limits.')) return L.limitText(row.key.slice('limits.'.length), v);
   if (row.key === 'helpers') return '(Helper agents tab)';
+  // With no agent chosen the review is not off: another provider than the builder reads the code (lib/advReview.js readerFor).
+  if (row.key === REVIEW_AGENTS_KEY && Array.isArray(v) && !v.length) return require('./routeTable.js').OTHER_PROVIDER;
   const route = MR.classRoute(row.key);
   if (route?.field === 'byClass' && v != null) return `${v}${classModelWarning(route.cls, v)}`;
   if (v === true) return 'on';

@@ -311,10 +311,12 @@ function whoReads(d, s = readState(d.folder)) {
 
 /**
  * What is said when the review is turned on: who reads the code and which company gets it. With none chosen the reader is found
- * here and kept, so no later start uses one that was not shown. The caller prints the lines.
+ * here and kept, so no later start uses one that was not shown. With one chosen an older reader is forgotten: it is not the one
+ * that is shown now. The caller prints the lines.
  */
 function turnedOn(d) {
   const set = settingsOf(d.config);
+  if (set.chosen) update(d.folder, (x) => (x.reader ? { ...x, reader: null } : null));
   if (set.problem) return [`${set.problem}, so nothing is sent.`];
   const goes = (n) => `${n} reads the code for the adversarial review: it goes to ${company(n)}.`;
   const s = readState(d.folder);
@@ -1469,9 +1471,14 @@ function findProgram(bin, { script = null, env = process.env, platform = process
  */
 const accessOf = (d, adapter, program) => (program && d.probe && adapter.helper?.accessFor?.(program, d.probe)) || {};
 
-/** What `xreview now` says of an agent it started, by how that agent runs here, or null when there is nothing to say. */
+/**
+ * What `xreview now` says of an agent it started, by how that agent runs here, or null when there is nothing to say: this
+ * session's own agent stays with the session's provider.
+ */
 function noteOf(d, name) {
-  const adapter = (d.clients ?? require('./clients/index.js')).clientFor(name);
+  const CL = clientsOf(d);
+  if (CL.runsAsAgent(name)) return null;
+  const adapter = CL.clientFor(name);
   if (!adapter.openReviewNote) return adapter.reviewNote ?? null;
   const { program, script } = adapter.helper;
   return accessOf(d, adapter, d.resolve(program, script)).unsandboxed ? adapter.openReviewNote : adapter.reviewNote;

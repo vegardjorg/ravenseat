@@ -384,11 +384,12 @@ const runsNote = (ids) => [RUNS_ALONE, ...ids.flatMap((id) => UNTRIED[id] ?? [])
 
 /**
  * What a reviewer of these clients can read besides the code (`reviewNote` of the adapter), one line per client that has a note.
- * All clients by default, with what a choice for tasks starts: both are shown once, before one is chosen.
+ * All clients by default, with what a choice for tasks starts: both are shown once, before one is chosen. One that this session
+ * starts as its own agent has none: the code stays with the session's provider.
  */
 function notesOf(ids = null, clients = registry()) {
   const notes = (ids ?? clients.clientIds()).flatMap((id) => {
-    const note = clients.clientFor(id).reviewNote;
+    const note = clients.runsAsAgent?.(id) ? null : clients.clientFor(id).reviewNote;
     return note ? [PLAIN_NOTES[id] ?? `When ${nameOf(id)} reviews, ${note}`] : [];
   });
   return ids ? notes : [...notes, runsNote(clients.clientIds())];
@@ -536,4 +537,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf, companyOf };
+module.exports = { KINDS, STANDARD, OTHER_PROVIDER, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf, companyOf };

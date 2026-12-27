@@ -52,6 +52,8 @@ describe('the rows', () => {
     for (const part of ['A Codex reviewer', 'other files on this machine', '.env', 'private', 'OpenAI']) expect(all[0]).toContain(part);
     expect(all[0]).not.toMatch(/sandbox|privatePaths/);
     expect(RT.notesOf(['claude'])).toEqual([]);
+    // Led by another client, Claude is one more company that gets the code.
+    expect(RT.notesOf(['claude'], { clientFor: CL.clientFor, runsAsAgent: () => false })).toEqual([expect.stringMatching(/^When Claude reviews, the code is sent to Anthropic\./)]);
     // A client with a note and no plain words here still shows its own.
     expect(RT.notesOf(['x'], { clientFor: () => ({ reviewNote: 'it reads all.' }) })).toEqual(['When x reviews, it reads all.']);
     expect(RT.rowLines(rows({ clientRoutes: { review: 'codex' } }).review, refusals(), host)).toEqual(['Review (review): Codex, its usual model. Code goes to OpenAI.']);

@@ -73,7 +73,14 @@ async function advReviewAction(ctx, type, b, { no, run }) {
   } catch (e) {
     return no(`Nothing was started: the state of the adversarial review cannot be read (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
   }
-  const r = await run(['xreview', 'now'], 'xreview now');
+  return linesAsInfo(await run(['xreview', 'now'], 'xreview now'));
+}
+
+/**
+ * The answer of a command that went well, with what it printed after its first line as `info`, which the board shows: for the
+ * adversarial review that is who reads the code and which company gets it (also POST /api/setting, api/settings.mjs).
+ */
+export function linesAsInfo(r) {
   if (r.status === 200) r.answer.info = [...(r.answer.info ?? []), ...String(r.answer.message ?? '').split(/\r?\n/).slice(1).filter(Boolean)];
   return r;
 }
@@ -209,7 +216,7 @@ function action(ctx, b, c) {
     const p = SV.parseValue(R.rowFor(key), b.starts.join(',') || 'none');
     if (p.error) return no(p.error);
     const value = p.value.join(',') || 'none';
-    return run(['settings', 'set', key, value], `settings set ${key} ${value}`);
+    return run(['settings', 'set', key, value], `settings set ${key} ${value}`).then(linesAsInfo);
   }
   // ROUTE-BOARD-1: the Routing tab saves with the chat's own command, which holds every rule and says why it refuses.
   if (type === 'route-reset') return run(['route', 'reset'], 'route reset');
