@@ -773,6 +773,8 @@ const STANDARD = Object.freeze({
   // agents read what is new and the orchestrator gets one list to judge. Off by default: each review costs one or two
   // long agent runs, and codex sends the code to its provider. It never stops a merge, a start or a push. starts
   // (ADV-TRIGGERS-1): what else starts one, each on its own and also with enabled off: push, plan, investigation, dplus.
+  // agents: this list stands for "none chosen", which is the client that leads the queue (lib/advReview.js noneChosen knows it
+  // by this very object, so merge must never copy it; for a copied config it asks the file).
   // confirmed (ADV-VERIFY-1, lib/advVerify.js): what a finding the check confirms becomes: propose (the owner's yes first) or auto.
   adversarialReview: { enabled: false, everyCommits: 20, starts: [], agents: ['claude'], confirmed: 'propose' },
   // The loop line in a track (A1, lib/loopHint.js, hook-tool-trouble.mjs) is always on at 3 repeats since SETTINGS-CUT-B.

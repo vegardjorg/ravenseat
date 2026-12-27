@@ -93,8 +93,10 @@ reviewer may have ended while nobody listened. Then answer the owner, and do wha
 
 ## After a restart or a compaction
 
-When you no longer know the state, run `ravenseat takeover` again: the queue holds it, not this chat. Before you start a
-run again, check with `ravenseat pulse-check` that the old one is gone.
+When you no longer know the state, run `ravenseat takeover` again: the queue holds it, not this chat. A builder goes on
+when the session that started it ends. A task that is `running` with no line about it from `ravenseat pulse-check` still has
+its builder, also when `takeover` says UNCERTAIN: start `ravenseat wait --pulse` and nothing else for it. Start a run again
+only when `pulse-check` says the old one is gone.
 
 ## Skill names
 

@@ -22,6 +22,7 @@ const RJ = require('../../../../plugin/scripts/orchestrator/lib/reportJoin.js') 
 const XR = require('../../../../plugin/scripts/orchestrator/lib/xreview.js') as any;
 const RS = require('../../../../plugin/scripts/orchestrator/lib/repoSecretScan.js') as any;
 const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+const UF = require('../../../../plugin/scripts/orchestrator/lib/upgradeFlow.js') as any;
 const REG = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
 const CLIENTS =require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
 
@@ -977,6 +978,116 @@ describe('acceptance 5: an agent that is not chosen, or Antigravity before it is
     const cli = fs.readFileSync(path.join(ORCH, 'cli', 'advReview.mjs'), 'utf8');
     expect(cli).toMatch(/outsideEnv\(/);
     expect(cli).not.toMatch(/shell:\s*true/);
+  });
+});
+
+describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queue reads the code', () => {
+  const merged = (own: object) => CFG.merge(CFG.STANDARD, { adversarialReview: own });
+  const agents = (own: object, host: string) => AR.settingsOf(merged(own), { host }).agents;
+
+  it('nothing chosen: the leader, also with other keys of the review set; an unknown leader gives claude', () => {
+    for (const host of ['claude', 'codex', 'antigravity']) {
+      expect(agents({ enabled: true }, host)).toEqual([host]);
+      expect(AR.settingsOf(CFG.STANDARD, { host }).agents).toEqual([host]);
+      expect(AR.settingsOf({}, { host }).agents).toEqual([host]);
+    }
+    expect(agents({}, 'gemini')).toEqual(['claude']);
+  });
+
+  it('acceptance 2: a chosen agent is never replaced, also when it is the one the standard names, or a route names it', () => {
+    for (const host of ['codex', 'antigravity']) {
+      expect(agents({ agents: ['claude'] }, host)).toEqual(['claude']);
+      expect(agents({ agents: ['claude', 'codex'] }, host)).toEqual(['claude', 'codex']);
+    }
+    expect(AR.settingsOf(CFG.merge(CFG.STANDARD, { clientRoutes: { adversarial: 'codex' } }), { host: 'claude' }).agents).toEqual(['codex']);
+  });
+
+  it('a config that was copied through JSON still tells none chosen from a chosen claude: the file is asked', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-copied-'));
+    temporary.push(root);
+    const file = path.join(root, 'queue.config.json');
+    const before = process.env.QUEUE_CONFIG;
+    process.env.QUEUE_CONFIG = file;
+    try {
+      const copied = (text: string) => {
+        fs.writeFileSync(file, text);
+        return AR.settingsOf(JSON.parse(JSON.stringify(CFG.config({ root }))), { host: 'codex' }).agents;
+      };
+      expect(copied('{ "adversarialReview": { "enabled": true } }')).toEqual(['codex']);
+      expect(copied('{ "adversarialReview": { "agents": ["claude"] } }')).toEqual(['claude']);
+      // A file that cannot be read says nothing about the choice, so the copy counts as chosen.
+      expect(copied('{ half')).toEqual(['claude']);
+    } finally {
+      if (before === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = before;
+    }
+  });
+
+  /** The registry with this leader, where Antigravity has a review run too: a stand-in, its adapter has none yet. */
+  const standIn = (host: string) => ({
+    currentHost: () => host,
+    runsAsAgent: (name: string) => name === 'claude' && host === 'claude',
+    clientFor: (name: string) => (name === 'claude' ? {} : { reviewReady: () => ({ ok: true, reason: null }), reviewRun: () => ({}), helper: { program: name, script: null } }),
+  });
+  const start = (host: string, own: object, there: string[]) => {
+    const w = world(null);
+    w.push(2);
+    Object.assign(w.deps, { clients: standIn(host), resolve: (bin: string) => (there.includes(bin) ? { command: bin, pre: [] } : null) });
+    return { w, r: AR.start(w.deps, { by: 'command', agents: agents(own, host), from: C(0) }) };
+  };
+
+  it('the leader is started, for Codex and for an Antigravity that has a review run', () => {
+    for (const host of ['codex', 'antigravity']) {
+      const { w, r } = start(host, {}, [host]);
+      expect(r).toMatchObject({ ok: true });
+      expect(w.launched).toEqual([`AR-1 ${host}`]);
+    }
+  });
+
+  it('a choice that cannot run starts nothing, says which client is missing and names one that is there, if any', () => {
+    const said = (host: string, own: object, there: string[]) => {
+      const { w, r } = start(host, own, there);
+      expect(r.ok).toBe(false);
+      expect(w.launched).toEqual([]);
+      return r.reason;
+    };
+    expect(said('codex', { agents: ['claude'] }, ['codex'])).toBe('claude reviews only in a queue it leads, and codex leads this one; codex can do it here (the code goes to OpenAI): ravenseat xreview now --agents codex');
+    expect(said('claude', { agents: ['codex'] }, [])).toBe('codex is not installed; claude can do it here (the code goes to Anthropic): ravenseat xreview now --agents claude');
+    expect(said('antigravity', { agents: ['codex'] }, [])).toBe('codex is not installed');
+  });
+
+  it('Settings shows the agents that are really used', () => {
+    const row = REG.rowFor('adversarialReview.agents');
+    const config = merged({ agents: ['codex'] });
+    expect(SV.valueOf(row, { config })).toEqual(['codex']);
+    expect(SV.valueOf(row, { config: merged({}) })).toEqual(SV.standardOf(row, { config }));
+  });
+
+  // The default follows the leader, so a removed choice would send the code to another company once the leader changes.
+  it('settings prune, doctor and the upgrade line leave a chosen agent alone, also when it is the client that leads now', () => {
+    const row = REG.rowFor('adversarialReview.agents');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-prune-'));
+    temporary.push(root);
+    const file = path.join(root, 'queue.config.json');
+    const before = { QUEUE_CONFIG: process.env.QUEUE_CONFIG, RAVENSEAT_HOST: process.env.RAVENSEAT_HOST };
+    Object.assign(process.env, { QUEUE_CONFIG: file, RAVENSEAT_HOST: 'codex' });
+    try {
+      expect(SV.standardOf(row)).toEqual(['codex']);
+      const own = { largeFileMb: CFG.STANDARD.largeFileMb, adversarialReview: { agents: ['codex'] } };
+      fs.writeFileSync(file, JSON.stringify(own));
+      const config = CFG.config({ root });
+      const set = SV.internalSet({ config, own });
+      expect(set.find((s: any) => s.key === row.key)).toMatchObject({ keep: true, why: 'never' });
+      expect(set.filter((s: any) => !s.keep).map((s: any) => s.key)).toEqual(['largeFileMb']);
+      expect(SV.internalLine({ config, own }).message).not.toContain(row.key);
+      expect(UF.pruneLine(root)).toMatch(/^prune: 1 setting/);
+      expect(SV.detailLines(row.key, { config, own }).join('\n')).toContain('settings prune keeps it');
+    } finally {
+      for (const [k, v] of Object.entries(before)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });
 
