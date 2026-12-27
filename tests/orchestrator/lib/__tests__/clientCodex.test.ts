@@ -235,6 +235,84 @@ describe('SELF-CODEX-1: a helper (reviewer, triage)', () => {
   });
 });
 
+describe('SELF-CODEX-1: a whole run through the runner, with a stand-in for codex', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const RUN = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js');
+  const REV = require('../../../../plugin/scripts/orchestrator/lib/reviewerStart.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+
+  /** A program that keeps its arguments and stdin in `seen`, prints these events and ends with `code`. */
+  const standIn = (name: string, events: object[], code = 0) => {
+    const file = path.join(tmp, `${name}.cjs`);
+    const seen = path.join(tmp, `${name}.json`);
+    fs.writeFileSync(
+      file,
+      `let s='';process.stdin.on('data',(d)=>{s+=d}).on('end',()=>{require('fs').writeFileSync(${JSON.stringify(seen)},JSON.stringify({args:process.argv.slice(2),input:s}));for(const l of ${JSON.stringify(events.map((e) => JSON.stringify(e)))})console.log(l);process.exitCode=${code}});`,
+    );
+    return { program: { command: process.execPath, pre: [file] }, seen: () => JSON.parse(fs.readFileSync(seen, 'utf8')) };
+  };
+  const turn = (text: string | null, end: object = { type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 1 } }) => [
+    { type: 'thread.started', thread_id: 't-1' },
+    { type: 'turn.started' },
+    ...(text === null ? [] : [{ type: 'item.completed', item: { type: 'agent_message', text } }]),
+    end,
+  ];
+  const build = (name: string, events: object[], code = 0) => {
+    const s = standIn(name, events, code);
+    const worktree = path.join(tmp, `wt-${name}`);
+    fs.mkdirSync(worktree, { recursive: true });
+    const p = start({ worktree, report_file: path.join(tmp, name, 'track-result.md'), base_branch: 'main' });
+    return RUN.runBuilder(p, { adapter: codex, program: s.program, tipOf: () => 'a', newCommits: () => 1, commitWork: () => null }).then((r: object) => ({ r, p, seen: s.seen }));
+  };
+  const DONE = 'RESULT status=DONE branch=queue/R7 head=abcdef1 commits=1 gates=TARGETED attempt=a2\n\nAll of it.';
+
+  it('a builder: full access and the mission on stdin; its last message is the report when it wrote none', async () => {
+    const { r, p, seen } = await build('ok', turn(DONE));
+    expect(r).toMatchObject({ done: true, outcome: 'done' });
+    expect(seen().args.slice(0, 6)).toEqual(['exec', '--json', ...FULL]);
+    expect(seen().input).toContain('MISSION TEXT');
+    expect(fs.readFileSync(p.report_file, 'utf8')).toContain('All of it.');
+  });
+
+  it('a builder that ends without a message, with a non-zero exit, signed out or without quota is never done', async () => {
+    const failed = (message: string) => ({ type: 'turn.failed', error: { message } });
+    const outcomes = [
+      await build('silent', turn(null)),
+      await build('exit', turn(DONE), 1),
+      await build('signin', turn(DONE, failed('unexpected status 401 Unauthorized')), 1),
+      await build('quota', turn(DONE, failed('Quota exceeded.')), 1),
+      await build('partial', turn(DONE.replace('DONE', 'PARTIAL'))),
+    ].map((x) => (x.r as { done: boolean; outcome: string }));
+    expect(outcomes.map((o) => o.done)).toEqual([false, false, false, false, false]);
+    expect(outcomes.map((o) => o.outcome)).toEqual(['client-error', 'crashed', 'not-signed-in', 'quota', 'partial']);
+  });
+
+  it('a reviewer: read-only, and its answer is the review file', async () => {
+    const answer = 'FINDINGS H=0 M=0 L=0\nNothing found.';
+    const s = standIn('review', turn(answer));
+    const prompt = path.join(tmp, 'review-R7-reviewer.md');
+    fs.writeFileSync(prompt, 'REVIEW THIS\n');
+    const root = path.resolve(__dirname, '..', '..', '..', '..');
+    let runFile = '';
+    const clients = { ...CL, host: () => codex, runsAsAgent: () => false };
+    const started = REV.startHelpers([{ role: 'reviewer', prompt }], { root }, {
+      clients, findProgram: () => s.program, readyMs: 1,
+      spawnRunner: (file: string) => {
+        runFile = file;
+        const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+        fs.writeFileSync(p.state_file, JSON.stringify({ run: p.run }));
+        return { pid: 0 };
+      },
+    });
+    expect(started.runs[0].why).toBeNull();
+    expect(await REV.runHelper(runFile, { program: s.program })).toMatchObject({ outcome: 'done' });
+    expect(fs.readFileSync(started.runs[0].report, 'utf8')).toContain(answer);
+    expect(seenArgs(s)).toEqual(['exec', '--json', '--sandbox', 'read-only']);
+    expect(s.seen().input).toContain('You review ONE delivered track');
+  });
+  const seenArgs = (s: ReturnType<typeof standIn>) => s.seen().args.slice(0, 4);
+});
+
 describe('SELF-CODEX-1: how a run ended', () => {
   const fold = (events: object[], p: object = start()) => events.map((e) => codex.builder.readEvent(e, p));
   const opened = [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }];
