@@ -146,6 +146,9 @@ function project(push: object, { red = false, extra = {} as Record<string, unkno
     QUEUE_CONFIG: configFile,
     QUEUE_GIT: r.dir,
     QUEUE_TIME_LOG: path.join(data, 'times.jsonl'),
+    // The local git user is the one who makes the commits here (ID), whatever this machine's git config says.
+    GIT_AUTHOR_NAME: 'queue-test',
+    GIT_AUTHOR_EMAIL: 'queue-test@example.invalid',
   };
   const markHealth = () => {
     const tip = r.g(['rev-parse', 'main']);
@@ -1094,6 +1097,21 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     c = (await t.pushCheck());
     expect(c.code).toBe(2);
     expect(c.out).toContain('Your 2 commits are in this push and wait for your answer, oldest first:');
+    // A colleague's commit is named by its author, with the verdict and the exit code as for the developer's own.
+    const byKari = (r: typeof t) => r.g(['commit', '-q', '--allow-empty', '--author', 'Kari <kari@example.invalid>', '-m', 'docs: by Kari']);
+    byKari(t);
+    c = (await t.pushCheck());
+    expect(c.code).toBe(2);
+    expect(c.out).toContain('3 commits not from the queue are in this push and wait for your answer, oldest first:');
+    expect(c.out).toMatch(/docs: one more by hand \(yours\)\n[\s\S]*docs: by Kari \(by Kari\)\n/);
+    expect(c.out).toContain('Verdict: BLOCKED (3 external commit(s): ask the owner first).');
+    q.g(['reset', '-q', '--hard', 'HEAD~1']);
+    byKari(q);
+    c = (await q.pushCheck());
+    expect(c.code).toBe(0);
+    expect(c.out).toContain('0 from the orchestrator, 1 not from the queue.');
+    expect(c.out).toMatch(/Commit by Kari, not from the queue, goes along with the next push: [0-9a-f]{8} docs: by Kari/);
+    expect(c.out).not.toContain('Your commit');
   }, 240_000);
 });
 

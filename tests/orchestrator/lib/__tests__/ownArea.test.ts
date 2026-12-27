@@ -166,7 +166,7 @@ describe('the end of an area', () => {
 
 describe('the lines push-check names your commits with (logic/external.js ownCommitLines)', () => {
   const lines = (n: number, subject = 'fix by hand') => {
-    const commits = Array.from({ length: n }, (_, i) => ({ sha: `${String(i + 1).padStart(8, '0')}abcdef`, subject }));
+    const commits = Array.from({ length: n }, (_, i) => ({ sha: `${String(i + 1).padStart(8, '0')}abcdef`, subject, mine: true }));
     return require(`${ORCH}/lib/logic/external.js`).ownCommitLines(commits, { one: 'goes along', more: 'go along' }) as string[];
   };
 
@@ -186,6 +186,49 @@ describe('the lines push-check names your commits with (logic/external.js ownCom
 
   it('a subject over 100 characters is cut there', () => {
     expect(lines(1, 'x'.repeat(130))).toEqual([`Your commit goes along: 00000001 ${'x'.repeat(100)}`]);
+  });
+
+  // "Your" only for the local git user (owner answer to FLOW-OWNWORK-1.fixcap0).
+  const US = String.fromCharCode(0x1f);
+  const ME = 'Ola Dev <ola@example.invalid> 1798383097 +0100\n';
+  const said = (authors: [email: string, name: string][] | null, ident: string | null) => {
+    const X = require(`${ORCH}/lib/logic/external.js`);
+    const commits = (authors ?? [['', '']]).map((_, i) => ({ sha: `${i + 1}`.repeat(40), subject: 'fix' }));
+    const log = authors && authors.map(([email, name], i) => [commits[i].sha, email, name].join(US)).join('\n');
+    const made = X.commitAuthors(commits, { log, ident });
+    return { lines: X.ownCommitLines(made, { one: 'goes along', more: 'go along' }) as string[], count: X.commitWords(made).count as string };
+  };
+
+  it('the local git user, in any letter case: your commit', () => {
+    expect(said([['Ola@Example.invalid', 'Ola']], ME)).toEqual({ lines: ['Your commit goes along: 11111111 fix'], count: '1 of your own' });
+  });
+
+  it('someone else, also with the same name: the author by name', () => {
+    expect(said([['kari@example.invalid', 'Ola Dev']], ME)).toEqual({
+      lines: ['Commit by Ola Dev, not from the queue, goes along: 11111111 fix'],
+      count: '1 not from the queue',
+    });
+  });
+
+  it('a mixed list says who made each', () => {
+    expect(said([['ola@example.invalid', 'Ola Dev'], ['kari@example.invalid', 'Kari']], ME)).toEqual({
+      lines: ['2 commits not from the queue go along:', '  11111111 fix (yours)', '  22222222 fix (by Kari)'],
+      count: '2 not from the queue (1 of your own)',
+    });
+  });
+
+  it('an unknown local user or author is never "your", also when both are empty', () => {
+    const byOla = ['Commit by Ola Dev, not from the queue, goes along: 11111111 fix'];
+    for (const ident of [null, '', 'Ola Dev <> 1798383097 +0100']) {
+      expect(said([['ola@example.invalid', 'Ola Dev']], ident).lines, String(ident)).toEqual(byOla);
+      expect(said([['', '']], ident).lines, String(ident)).toEqual(['Commit not from the queue goes along: 11111111 fix']);
+    }
+    expect(said(null, ME).lines).toEqual(['Commit not from the queue goes along: 11111111 fix']);
+  });
+
+  it('an author name has no control characters and is cut at 60', () => {
+    const name = `K\u001b[2J\u202e${'x'.repeat(80)}`;
+    expect(said([['kari@example.invalid', name]], ME).lines[0]).toBe(`Commit by K[2J${'x'.repeat(56)}, not from the queue, goes along: 11111111 fix`);
   });
 });
 

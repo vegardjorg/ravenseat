@@ -302,20 +302,63 @@ function externalAccept(queue, id, sha, { mentioned = true, now = new Date().toI
   return { task: o, qa: s.qa };
 }
 
+/** `git log --format` for commitAuthors. The name is last: it is free text. */
+const AUTHOR_FORMAT = '%H%x1f%ae%x1f%an';
+
 /**
- * The commits of a push that no task made, as the developer's own work (push-check): one commit on the line itself, more
- * as a list, oldest first. `does`: what they do, in the singular and the plural.
- * @param {{ sha: string, subject?: string }[]} commits
+ * Who made each commit: `mine` when the author's email is the local git user's, and the author's name. Words only, never
+ * a permission: anyone can write any author. What git could not say (null) gives mine false, never a guess.
+ * @param {{ sha: string }[]} commits
+ * @param {{ log: string|null, ident: string|null }} git `git log --format=AUTHOR_FORMAT` and `git var GIT_AUTHOR_IDENT`
+ */
+function commitAuthors(commits, { log, ident }) {
+  const me = /<([^<>]+)>/.exec(ident ?? '')?.[1].trim().toLowerCase() ?? '';
+  const bySha = new Map();
+  for (const line of String(log ?? '').split('\n')) {
+    const [sha, email = '', ...name] = line.split(String.fromCharCode(0x1f));
+    // A name comes from the commit: no control or invisible characters in the terminal, and not the whole line.
+    bySha.set(sha.trim(), { email: email.trim().toLowerCase(), author: name.join(' ').replace(/\p{C}/gu, '').trim().slice(0, 60) });
+  }
+  return commits.map((c) => {
+    const by = bySha.get(c.sha);
+    return { ...c, author: by?.author || null, mine: Boolean(me) && by?.email === me };
+  });
+}
+
+/**
+ * The words for the commits of a push that no task made (from commitAuthors): "your" only when the local git user made
+ * all of them. `who` starts a sentence, `they` is inside one, `tag` says who made one commit of a mixed list.
+ * @param {{ mine?: boolean, author?: string|null }[]} commits
+ */
+function commitWords(commits) {
+  const n = commits.length;
+  const mine = commits.filter((c) => c.mine).length;
+  if (mine === n)
+    return { count: `${n} of your own`, who: n === 1 ? 'Your commit' : `Your ${n} commits`, they: 'your own commits', tag: () => '' };
+  const by = commits[0].author;
+  return {
+    count: `${n} not from the queue${mine ? ` (${mine} of your own)` : ''}`,
+    who: n > 1 ? `${n} commits not from the queue` : by ? `Commit by ${by}, not from the queue,` : 'Commit not from the queue',
+    they: 'the commits not from the queue',
+    tag: (c) => (c.mine ? ' (yours)' : c.author ? ` (by ${c.author})` : ''),
+  };
+}
+
+/**
+ * The commits of a push that no task made (push-check): one commit on the line itself, more as a list, oldest first.
+ * `does`: what they do, in the singular and the plural.
+ * @param {{ sha: string, subject?: string, mine?: boolean, author?: string|null }[]} commits from commitAuthors
  * @param {{ one: string, more: string }} does
  * @returns {string[]}
  */
 function ownCommitLines(commits, { one, more }, { max = 10 } = {}) {
   const named = (c) => `${String(c.sha).slice(0, 8)} ${String(c.subject ?? '').slice(0, 100)}`;
   if (!commits.length) return [];
-  if (commits.length === 1) return [`Your commit ${one}: ${named(commits[0])}`];
+  const { who, tag } = commitWords(commits);
+  if (commits.length === 1) return [`${who} ${one}: ${named(commits[0])}`];
   return [
-    `Your ${commits.length} commits ${more}:`,
-    ...commits.slice(0, max).map((c) => `  ${named(c)}`),
+    `${who} ${more}:`,
+    ...commits.slice(0, max).map((c) => `  ${named(c)}${tag(c)}`),
     ...(commits.length > max ? [`  ... and ${commits.length - max} more (ravenseat external lists them)`] : []),
   ];
 }
@@ -450,6 +493,9 @@ module.exports = {
   externalAdd,
   externalDone,
   externalAccept,
+  AUTHOR_FORMAT,
+  commitAuthors,
+  commitWords,
   ownCommitLines,
   missingProject,
   trackBlock,

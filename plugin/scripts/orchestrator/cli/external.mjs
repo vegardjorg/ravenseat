@@ -180,7 +180,7 @@ function externalScan() {
   if (proposed.length) {
     out.push('');
     out.push(
-      'Your own commits mention pending tasks. Are those tasks done? Accept only after looking at the commit:',
+      'Commits not from the queue mention pending tasks. Are those tasks done? Accept only after looking at the commit:',
     );
     for (const s of proposed) out.push(cut(`  ${s.proposed}   "${s.subject}"`, WIDTH));
   }

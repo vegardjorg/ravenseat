@@ -157,7 +157,8 @@ until 28 Dec 23:59`. The answer says how many ready tasks wait and how many are 
   A task that already runs can also still add a file in the area to its own (`edit <id> --add-files`).
 
 It uses the ownership check, not a lock of its own, and stands under "outside the queue" in `ravenseat show`. Your own
-commits go out with the next push as before; `ravenseat push-check` names them.
+commits go out with the next push as before; `ravenseat push-check` names them. It says "your commit" when the author's
+email is the one your git uses here, and names the author of any other commit that is not from the queue.
 
 ### Task links
 
