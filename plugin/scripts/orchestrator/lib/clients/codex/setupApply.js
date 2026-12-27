@@ -639,12 +639,15 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     const AG = require('../antigravity/packageBuild.js');
     const orch = path.join(pluginRoot, 'scripts', 'orchestrator');
     const policy = path.join(orch, 'lib', 'clients', 'codex', 'policyCodex.js');
+    // Windows gives the same folder as C:\ or c:\ depending on how the shell was opened. One spelling in the command, or a
+    // second setup replaces every hook and the user must approve them all again.
+    const oneDrive = (p) => (platform === 'win32' ? p.replace(/^[a-z]:/, (drive) => drive.toUpperCase()) : p);
     const hookPlan =
       plan ??
       require('./setupPlan.js').buildHookPlan({
-        node,
-        bridge: path.join(orch, 'lib', 'clients', 'codex', 'bridge.cjs'),
-        policy,
+        node: oneDrive(node),
+        bridge: oneDrive(path.join(orch, 'lib', 'clients', 'codex', 'bridge.cjs')),
+        policy: oneDrive(policy),
         platform,
         worktrees: git ? AG.linkedWorktrees(git) : [],
       });

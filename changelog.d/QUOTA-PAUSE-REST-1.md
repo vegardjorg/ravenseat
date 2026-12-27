@@ -1,0 +1,1 @@
+Fixed: After a usage limit pause a stopped track is resumed by itself again, a Claude Code track at its limit no longer pauses a queue that Codex or Antigravity leads, and running the Codex setup again no longer asks you to approve the same hooks because of the case of the drive letter.

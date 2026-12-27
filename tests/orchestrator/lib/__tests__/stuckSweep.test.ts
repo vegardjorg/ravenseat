@@ -324,6 +324,36 @@ describe('silent: resume once, then ask; a gate-queue waiter is not silent (1e)'
     killed.deps.runSync = () => ({ code: null, out: '' });
     expect(sweep({ tasks, silent, scratch: '/s' }, { deps: killed.deps }).items[0]).toMatch(/tried and failed \(exit killed\)/);
   });
+
+  it('QUOTA-PAUSE-REST-1: during the usage limit pause the resume is not spent and says nothing; after the reset it runs once', () => {
+    const f = fakeDeps();
+    const resume = f.deps.runSync;
+    let paused = true;
+    f.deps.runSync = (args: string[]) => {
+      const r = resume(args);
+      return paused ? { code: 12, out: 'USAGE LIMIT: the weekly limit is reached\n' } : r;
+    };
+    // B is silent and C is gone: the first refusal holds the other resumes of the same sweep too.
+    const facts = {
+      tasks: [...tasks, { id: 'B', status: 'running', started: ago(120 * MIN) }, { id: 'C', status: 'running', started: ago(120 * MIN) }],
+      silent: [...silent, { id: 'B', silent_ms: 60 * MIN }],
+      gone: [{ id: 'C', quietMs: 60 * MIN }],
+      scratch: '/s',
+    };
+    const during = sweep(facts, { deps: f.deps });
+    expect(during).toMatchObject({ items: [], lines: [], acted: [] });
+    expect(during.memory.done).toEqual({});
+    expect(f.calls).toHaveLength(1);
+
+    paused = false;
+    f.calls.length = 0;
+    const after = sweep(facts, { deps: f.deps, memory: during.memory });
+    expect(f.calls.map((c) => c[2]).sort()).toEqual(['A', 'B', 'C']);
+    expect(after.items.filter((l: string) => l.startsWith('FIXED silent '))).toHaveLength(3);
+    const again = sweep(facts, { deps: f.deps, memory: after.memory });
+    expect(f.calls).toHaveLength(3);
+    expect(again.acted).toEqual([]);
+  });
 });
 
 // HF-FLOW-B: a first start no agent took held its run slot until someone read the NO AGENT line.
