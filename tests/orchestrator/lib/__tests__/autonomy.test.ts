@@ -634,7 +634,7 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
     // Written by the real function; no prompt file, so both say NOT STARTED. The first is then turned into a started one.
     const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
     const { reviewerLines } = require('../../../../plugin/scripts/orchestrator/lib/reviewerStart.js');
-    const clients = { ...CL, currentHost: () => 'codex', host: () => ({ id: 'codex' }), runsAsAgent: () => false };
+    const clients = { ...CL, currentHost: () => 'claude', host: () => CL.clientFor('claude'),runsAsAgent: () => false };
     const agents = ['reviewer', 'reviewer-security'].map((role) => ({ role, prompt: `C:/none/reviewer-${role}.md` }));
     const block: string[] = reviewerLines(agents, { id: 'T-1', root: '/none' }, { clients, findProgram: () => null });
     // With none started there is nothing to wait for, and the pulse says so.

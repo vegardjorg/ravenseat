@@ -3,8 +3,8 @@
 // orchestrator host cannot start them as its own agents (HOST-REV-1). lib/clientRunner.js does the same for builders.
 //
 // Why: receive prints lines for the host to start its reviewers. A Claude Code host does. For a host without agents of its
-// own Ravenseat starts them itself: the host's own client, or, when that one has no `helper`, another client that has
-// (starterFor). With a Claude Code host nothing here runs, and the callers print the lines they always did.
+// own Ravenseat starts them itself, always with the host's own client (starterFor). One without a `helper` starts none, and
+// the lines say so. With a Claude Code host nothing here runs, and the callers print the lines they always did.
 //
 // One detached process per reviewer (this file with --run), in the main checkout. The files lie next to its prompt
 // <name>.md, and are named reviewer-... so that no reader takes them for a report (lib/deltaReview.js reviewerOutputFiles):
@@ -70,8 +70,9 @@ const writeObject = (file, value) => require('./store/fileBackend.js').writeJson
 const besides = (prompt, ext) => path.join(path.dirname(prompt), `${path.basename(prompt, '.md')}.${ext}`);
 
 /**
- * The client Ravenseat starts the helpers with, or null when the host starts them itself. Also null for a host that cannot
- * be one: the caller's own lines then refuse it, as before.
+ * The client Ravenseat starts the helpers with, the host's own, or null when the host starts them itself. Also null for a
+ * host that cannot be one: the caller's own lines then refuse it, as before. Never another client than the host's, also
+ * when it has no `helper` (startOne says that): which company reads the code is not for the registry's order to choose.
  */
 function starterFor({ clients = registry(), hostId = null } = {}) {
   let host;
@@ -80,8 +81,7 @@ function starterFor({ clients = registry(), hostId = null } = {}) {
   } catch {
     return null; // error-ignored: concurrentBlock throws the same error with its text
   }
-  if (clients.runsAsAgent(host.id, host.id)) return null;
-  return host.helper ? host : clients.adapters.find((a) => a.helper && a.id !== host.id && !clients.runsAsAgent(a.id, host.id)) ?? null;
+  return clients.runsAsAgent(host.id, host.id) ? null : host;
 }
 
 // ---- The start (receive, triage) --------------------------------------------------------------------------------------------
@@ -108,12 +108,14 @@ function reviewFile(prompt, role, client) {
 /** Writes the run file of one helper and starts its process. Throws why it cannot. */
 function startOne(x, { adapter, root, cfg, review }, d) {
   const role = x.role ?? x.subagent_type;
+  const h = adapter.helper;
+  // Before the files below are removed: a report saved by hand is the only one such a host gets.
+  if (!h) throw new Error(`${adapter.id} has no ${review ? 'reviewer' : 'triage helper'} that Ravenseat can start, and no other client is started in its place`);
   const report = review ? reviewFile(x.prompt, role, adapter.id) : besides(x.prompt, 'answer.md');
   const files = { run: besides(x.prompt, 'run.json'), state: besides(x.prompt, 'state.json') };
   // What an earlier run left must never pass for this one's.
   for (const f of [report, files.run, files.state]) fs.rmSync(f, { force: true });
   const bound = RI().bindingOf(x.message);
-  const h = adapter.helper;
   if (!d.findProgram(h.program, { script: h.script })) throw new Error(`${adapter.id} is not installed (no ${h.program} to start on PATH)`);
   const p = {
     schema: SCHEMA,
@@ -218,9 +220,8 @@ function helperRun(id, kind, prompt, { now, isAlive }) {
   const mine = s?.run === p.run ? s : null;
   const role = kind === 'triage' ? kind : path.basename(prompt, '.md').slice('reviewer-'.length);
   // The report name is built as startOne builds it, never read from the run file: it is printed in a wake line. The client is
-  // the one that ran, when it is one we know: the helper client may have been changed since.
-  const { adapters } = registry();
-  const client = (adapters.find((a) => a.id === p.client) ?? adapters.find((a) => a.helper))?.id;
+  // the one that ran, when it is one we know: the host may have been changed since.
+  const client = registry().adapters.find((a) => a.id === p.client)?.id ?? 'unknown';
   const report = kind === 'triage' ? besides(prompt, 'answer.md') : path.join(path.dirname(prompt), `review-${role}-${client}.md`);
   const run = { id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true } };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) return { ...run, state: 'ended', outcome: mine.outcome };

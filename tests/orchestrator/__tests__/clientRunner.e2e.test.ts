@@ -9,7 +9,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { cleanGitEnv, copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
 import { seedQueue } from './helpers/seedQueue';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
@@ -32,6 +32,7 @@ const CL = require(`${LIB}/clients/index.js`) as any;
 const AT = require(`${LIB}/logic/attempt.js`) as any;
 const MD = require(`${LIB}/logic/missionDescriptor.js`) as any;
 const PI = require(`${LIB}/pidIdentity.js`) as any;
+const { findProgram } = require(`${LIB}/advReview.js`) as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const RAVENSEAT = path.join(ROOT, 'scripts', 'orchestrator', 'ravenseat.mjs');
 
@@ -154,8 +155,8 @@ else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: 
     });
     const noted = (name: string) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
     const state = () => noted('reviewer-reviewer-security.state.json');
-    // A host with no `helper` of its own, so Claude Code (the fake) is started for it.
-    const clients = { ...CL, currentHost: () => 'codex', host: () => ({ id: 'codex' }), runsAsAgent: () => false };
+    // A host with no agents of its own, whose client is the fake Claude Code.
+    const clients = { ...CL, currentHost: () => 'claude', host: () => CL.clientFor('claude'), runsAsAgent: () => false };
     const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
     const before = process.env[pathKey];
     process.env[pathKey] = `${bin}${path.delimiter}${before}`;
@@ -293,6 +294,76 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     expect(CR.commitWork(payload, { ownedFiles })).toBe(0);
     expect(git('rev-parse', 'HEAD')).toBe(record.head);
   }, 60_000);
+
+  // e2e-ok: the fill command itself, from the queue to the finish files. The shipped registry lets neither client host yet, so
+  // a file each process loads first gives this one a stand-in builder and lets it host; nothing in the product is switched.
+  it.each(['codex', 'antigravity'])('SELF-CORE-1: fill on a %s host starts its own client for K, D and D+, with no Claude Code on the machine', async (id) => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-fill-')));
+    temporary.push(dir);
+    const repo = path.join(dir, 'repo');
+    const scratch = path.join(dir, 'scratch');
+    const bin = path.join(dir, 'bin');
+    copyRepo(repo, { gitConfig: { 'user.name': 'queue-test', 'user.email': 'queue-test@example.invalid' } });
+    const standin = `
+const fs = require('fs');
+fs.readFileSync(0, 'utf8');
+fs.writeFileSync(process.env.RAVENSEAT_TASK_ID + '.txt', 'work\\n');
+console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=' + process.env.RAVENSEAT_BRANCH + ' commits=0' }));
+`;
+    fs.mkdirSync(path.join(bin, 'node_modules', 'standin'), { recursive: true });
+    fs.writeFileSync(path.join(bin, 'node_modules', 'standin', 'cli.js'), standin);
+    fs.writeFileSync(path.join(bin, 'standin.cmd'), '');
+    fs.writeFileSync(path.join(bin, 'standin'), `#!${process.execPath}\n${standin}`, { mode: 0o755 });
+    const preload = path.join(dir, 'registry.cjs');
+    const lib = path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'clients');
+    fs.writeFileSync(preload, `
+const CL = require(${JSON.stringify(path.join(lib, 'index.js'))});
+const file = require.resolve(${JSON.stringify(path.join(lib, id, 'index.js'))});
+const builder = {
+  program: 'standin', script: 'standin/cli.js', proves: [], command: () => ({ args: [], input: 'go' }),
+  readEvent: (raw) => ({ log: { kind: 'row' }, work: true, finished: true, success: raw.ok, text: raw.said }),
+};
+const adapter = require(file); // may be frozen, so a copy takes its place
+require.cache[file].exports = { ...adapter, builder };
+const { host } = CL;
+CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : host(x));
+`);
+
+    const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const noClaude = String(process.env[pathKey]).split(path.delimiter).filter((x) => !['claude', 'claude.exe', 'claude.cmd'].some((f) => fs.existsSync(path.join(x, f))));
+    const configFile = path.join(repo, 'queue.config.json');
+    // Without the plan review a D+ task gets first: this fill starts all three.
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] }, planReview: { classes: [] }, tracks: { launchEnvPass: ['NODE_OPTIONS'] } }));
+    const env = cleanGitEnv({
+      [pathKey]: [bin, ...noClaude].join(path.delimiter), GIT_CONFIG_GLOBAL: '/dev/null', RAVENSEAT_HOST: id,
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require "${preload.replace(/\\/g, '/')}"`.trim(),
+      QUEUE_FOLDER: dir, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'),
+    });
+    expect(findProgram('claude', { script: CL.clientFor('claude').builder.script, env })).toBeNull();
+    const classes = { T1: 'K', T2: 'D', T3: 'D+' };
+    const at = new Date().toISOString();
+    seedQueue(dir, {
+      projects: {},
+      limits: { maxConcurrent: 9, maxDPlus: 9 },
+      tasks: Object.entries(classes).map(([task, cls]) => ({ id: task, title: task, domain: `d-${task}`, class: cls, status: 'waiting', mission: `Write ${task}.txt.`, value: 5, content_min: 60, owned_files: [`${task}.txt`], added_by: 'owner', added_at: at })),
+    });
+
+    const r = spawnSync(process.execPath, [RAVENSEAT, 'fill', '--over-load', '--scratchpad', scratch], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
+    await breathe();
+    const said = `${r.stdout}${r.stderr}`;
+    expect(r.status, said).toBe(0);
+    expect(said).not.toMatch(/LAUNCH FAILED|subagent_type=/);
+    const tasks = JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8')).tasks as { id: string; class: string; status: string; client?: string; attempts: { id: string; client: string; guard: object; launched: { report_file: string } }[] }[];
+    expect(tasks.map((t) => [t.id, t.class, t.status, t.client]), said).toEqual(Object.entries(classes).map(([task, cls]) => [task, cls, 'running', undefined]));
+    const finish = tasks.map((t) => CR.runFiles(t.attempts[0].launched.report_file, t.attempts[0].id).finish as string);
+    await until(() => finish.every((f) => fs.existsSync(f)), 60_000);
+    for (const [i, t] of tasks.entries()) {
+      expect(JSON.parse(fs.readFileSync(finish[i], 'utf8'))).toMatchObject({ task_id: t.id, done: true, client: id, commits: 1 });
+      // The attempt belongs to the client that ran, with what that client can do.
+      expect(t.attempts).toHaveLength(1);
+      expect(t.attempts[0]).toMatchObject({ client: id, guard: AT.guardFor(CL.clientFor(id).capabilities) });
+    }
+  }, 240_000);
 
   it('a second round through resume runs in the worktree resume detached, on the branch again', async () => {
     const t = launched('do the work');

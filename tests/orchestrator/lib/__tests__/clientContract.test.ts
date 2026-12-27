@@ -291,6 +291,20 @@ describe('currentHost and the takeover host (HN-1)', () => {
     expect(CL.source({}).id).toBe('claude');
   });
 
+  it.each(['claude', 'codex', 'antigravity'])('SELF-CORE-1: the attempt of a task with no client is the host\'s (%s), with what that client can do', async (id) => {
+    const { reserveAttempt } = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs');
+    writeCursor({ session: 's', host: id });
+    const as = (task: object) => reserveAttempt({ id: 'T1', ...task });
+    const guard = (client: string) => ({ client, guard: AT.guardFor(CL.clientFor(client).capabilities) });
+    expect(as({})).toMatchObject(guard(id));
+    expect(as({ client: null })).toMatchObject(guard(id));
+    for (const a of adapters) {
+      expect(as({ client: a.id })).toMatchObject(guard(a.id));
+      // The older field name counts too, as it does where the task is started.
+      expect(as({ runner: a.id })).toMatchObject(guard(a.id));
+    }
+  });
+
   it('the default host keeps today\'s flow: helpers join the default client, its tasks start as agents', () => {
     writeCursor({ session: 's', host: defaultId });
     const d = fixture(defaultId);

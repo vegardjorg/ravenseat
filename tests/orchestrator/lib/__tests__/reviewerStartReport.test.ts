@@ -17,7 +17,7 @@ const RI = require(`${LIB}/reviewItems.js`) as any;
 const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-report-')));
 afterAll(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
 
-const clients = { ...CL, currentHost: () => 'codex', host: () => ({ id: 'codex' }), runsAsAgent: () => false };
+const clients = { ...CL, currentHost: () => 'claude', host: () => CL.clientFor('claude'),runsAsAgent: () => false };
 const bound = { sha: 'a'.repeat(40), round: 2 };
 
 /** One reviewer run whose client answers `result`; gives the report it wrote. */
