@@ -373,7 +373,11 @@ The Queue workspace has these tabs:
 line on what the task is about, the actions, the full mission, and last the technical facts (status, project, class,
 placement and score, dependencies, owner files, branch, cloud, migrations, QA, verification, source and remarks) under
 **Details**. Details is closed from the start and shows the status on its row; whether you keep it open is remembered
-in this browser. Under it, **History** (closed from the start, also remembered) lists what happened with the task,
+in this browser. Under it, **Discussion** (closed from the start, also remembered) lists what was said about the task and
+what came of it, oldest first: the plan, the triage and plan review, additions to the mission, each review finding with
+its outcome (open, fixed in a commit, moved to a task, or rejected with the reason), findings that were opened again,
+questions and answers, fix rounds and their cause, and reviews by another client. A long text is cut at 300 characters;
+point at it to see all of it, or run `ravenseat info <id> --discussion --json`. It is read-only. Under that, **History** (closed from the start, also remembered) lists what happened with the task,
 oldest first, with the local time and the time since the step before: added, approved, picked, started, gate runs,
 delivered, received, review rounds (H/M/L counts), fix rounds, questions and answers (by id), blocks, merge conflicts,
 merged, QA, CI and changes in the changelog (field names only). A failure says "Failed:" in words. It is built from

@@ -74,7 +74,7 @@ ravenseat finding "<title>"         # a track notes something outside its scope 
 
 ```
 ravenseat show                      # short queue view (with one "ravenseat X is out" line at most once a day when a newer version is known)
-ravenseat info <ID> [--history]     # one task; --history: what happened with it, oldest first
+ravenseat info <ID> [--history | --discussion]     # one task; --history: what happened with it, oldest first; --discussion: what was said and decided
 ravenseat explain <ID>              # why one task stands where it stands, from the rules the queue starts by
 ravenseat since [--window last-seen|24h|7d] [--json] [--mark]   # what happened while you were away: Done, Stuck, Waiting on you, Spend and the latest events (the board's "Since you left"); --mark moves the seen mark to now
 ravenseat pulse-check               # the pulse in one read-only call: SILENT, or the actions with their next commands

@@ -90,6 +90,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Push-check lists the merged tasks by feature with what is still open there, the task panel links a partly delivered task and its rest, and the pulse says once when staged files will stop a merge.
 - Keep the agents out of files you work in yourself: `ravenseat pick --area "src/auth/**" --until tomorrow` makes ready tasks there wait until the time is over or you release it, and push-check now names your own commits in plain words.
 - `ravenseat capacity` shows how much of its quota each client on your machine has used (Claude, Codex and Antigravity), when it resets, and which client cannot tell.
+- Read the whole discussion about a task in one place, with the plan, the review findings, what was decided and why: the Discussion fold in the task panel, or `ravenseat info <id> --discussion`.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

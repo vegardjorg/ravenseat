@@ -405,6 +405,12 @@ let panelDetailsOpen = store.getItem(PANEL_DETAILS_STORAGE) === 'open';
 const PANEL_HISTORY_STORAGE = 'queue-board-panel-history';
 let panelHistoryOpen = store.getItem(PANEL_HISTORY_STORAGE) === 'open';
 
+// "Discussion": what was said about the task and what came of it, from /api/task's `discussion` (lib/taskDiscussion.js).
+// Closed by default, remembered like History. A text over DISCUSSION_CUT characters is cut, with all of it in the title.
+const PANEL_DISCUSSION_STORAGE = 'queue-board-panel-discussion';
+const DISCUSSION_CUT = 300;
+let panelDiscussionOpen = store.getItem(PANEL_DISCUSSION_STORAGE) === 'open';
+
 // UXD-2: the full mission is folded by default, remembered per viewer like Details. "More" (the rest of the actions)
 // and the QA comment box hold their open state for the card on screen, so a redraw (polling) does not close them.
 const PANEL_MISSION_STORAGE = 'queue-board-panel-mission';
@@ -600,6 +606,56 @@ function historyGap(ms) {
   const h = Math.floor(min / 60);
   if (h < 48) return `+${h} h${min % 60 ? ` ${min % 60} min` : ''}`;
   return `+${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ''}`;
+}
+
+/** One text of the Discussion as its own line, cut when it is long. Reviewers wrote it, so it is only ever set as text. */
+function discussionText(value) {
+  const s = String(value ?? '');
+  if (!s) return null;
+  return s.length > DISCUSSION_CUT ? el('div', { text: `${s.slice(0, DISCUSSION_CUT - 1)}…`, title: s }) : el('div', { text: s });
+}
+
+/** The Discussion section for the panel, drawn with the History list's styles. */
+function discussionSection(d) {
+  const entries = Array.isArray(d?.discussion?.entries) ? d.discussion.entries : [];
+  const open = entries.filter((e) => e.outcome === 'open').length;
+  let hint = `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${open ? `, ${open} open` : ''}`;
+  let empty = entries.length ? null : 'Nothing recorded yet.';
+  if (!d) [hint, empty] = ['fetching', 'Fetching the discussion …'];
+  else if (d.error) [hint, empty] = ['not read', d.error];
+  else if (d.discussion == null) [hint, empty] = ['not read', 'The discussion could not be read.'];
+  const body = empty
+    ? el('p', { class: 'empty', text: empty })
+    : el(
+        'ol',
+        { class: 'history-list' },
+        entries.map((e) =>
+          el(
+            'li',
+            { class: 'history-step' },
+            el('time', { datetime: e.time, text: e.time ? localTime(e.time) : 'Time unknown' }),
+            el(
+              'div',
+              { class: 'history-text' },
+              el('div', { class: 'panel-details-hint', text: [String(e.kind).replace('-', ' '), e.who].filter(Boolean).join(', ') }),
+              discussionText(e.text),
+              e.outcome ? discussionText(`Outcome: ${e.outcome}`) : null,
+            ),
+          ),
+        ),
+      );
+  const box = el(
+    'details',
+    { class: 'panel-details panel-discussion' },
+    el('summary', null, 'Discussion', el('span', { class: 'panel-details-hint', text: hint })),
+    body,
+  );
+  box.open = panelDiscussionOpen;
+  box.addEventListener('toggle', () => {
+    panelDiscussionOpen = box.open;
+    store.setItem(PANEL_DISCUSSION_STORAGE, box.open ? 'open' : 'closed');
+  });
+  return box;
 }
 
 /** The History section for the panel: a <details> with an ordered list, or a line that says why there is none. */
@@ -920,6 +976,7 @@ function drawPanel(fresh) {
     finish.length ? el('dl', { class: 'facts panel-finish' }, finish) : null,
     missionFold(k, d),
     details,
+    discussionSection(d),
     history,
     xreview,
   ];
