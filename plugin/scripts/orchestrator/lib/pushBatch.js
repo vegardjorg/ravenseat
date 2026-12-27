@@ -2042,7 +2042,10 @@ function saidPush({ cfg, transcript, folder, command, git, layer, timeLog = null
   const tip = git(['rev-parse', '-q', '--verify', `${alone.src}^{commit}`])?.trim() || null;
   // A tag goes on its own reading of the line, as in the push guard, so one "push" never sends a tag and the base.
   const word = kind === 'tag' ? { skip: false, why: 'no line of yours lets this tag through' } : chatWordCheck({ cfg, transcript, folder, tip, timeLog, now, reading: read?.reading ?? null });
-  if (word.skip) return { ok: true, at: Date.parse(word.at), commit: word.commit };
+  if (word.skip) {
+    const at = Date.parse(word.at);
+    return Number.isFinite(at) ? { ok: true, at, commit: word.commit } : no('your "push" has no readable time');
+  }
   if (!kind) return no(word.why);
   const yes = pushYesCheck({ cfg, transcript, folderOf: () => folder, command: line, kind, name: to, tip, git, now, layer });
   return yes.ok ? { ok: true, at: yes.at, commit: yes.commit } : no(yes.why ?? word.why);
