@@ -114,10 +114,10 @@ function deps() {
     checkRun: (prompt) => require('./lib/reviewerStart.js').checkRun(prompt),
     record: (id, verdict, reason) => require('./lib/advVerify.js').storeVerdict(id, verdict, reason),
     addTask: addFinding,
-    isProtected: (file) => require('./lib/queueProposals.js').ownsProtected({ owned_files: [file] }, autoAcceptContext(read()).protectedPaths) !== null,
+    isProtected: (files, text) => require('./lib/advVerify.js').namesProtected(files, text, autoAcceptContext(read()).protectedPaths, MAIN_TREE),
     hasTask: (id) => {
       const queue = read();
-      return queue.tasks.some((t) => t.id === id) || require('./lib/queueArchive.js').archivedIds(queue).includes(id);
+      return queue.tasks.find((t) => t.id === id) ?? require('./lib/queueArchive.js').archivedIds(queue).includes(id);
     },
   };
 }

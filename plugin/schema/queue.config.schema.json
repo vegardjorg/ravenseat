@@ -29,7 +29,7 @@
           "type": "array"
         },
         "confirmed": {
-          "description": "Confirmed findings of an adversarial review. One more read-only agent checks every finding against the code first. propose: each one it confirms is a proposed task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture or security still waits for you. `findings` in clientRoutes says which client checks.",
+          "description": "Confirmed findings of an adversarial review. One more read-only agent checks every finding against the code first. propose: each one it confirms and would build is a proposed task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture or security, or names a protected path, still waits for you. `findings` in clientRoutes says which client checks.",
           "default": "propose",
           "enum": [
             "propose",

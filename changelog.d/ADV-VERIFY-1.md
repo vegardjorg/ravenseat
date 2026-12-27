@@ -1,1 +1,1 @@
-- Added: you get the findings of an adversarial review checked: a second read-only agent tries to disprove each one in the code, the ones it confirms become proposed tasks, and one yes takes the numbered list. `adversarialReview.confirmed: "auto"` approves plain fixes at once.
+- Added: you get the findings of an adversarial review checked: a second read-only agent tries to disprove each one in the code, the ones it confirms and would build become proposed tasks, and one yes takes the numbered list. `adversarialReview.confirmed: "auto"` approves plain fixes at once.

@@ -299,12 +299,16 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   stored as `ravenseat xreview judge` stores them (accepted; false-positive for false and exaggerated; duplicate for
   known), so `xreview list --sources` shows how often each source is right. One without evidence gets no verdict: its
   reason is stored, and the list gives it to the orchestrator to check.
-- **The tasks.** A confirmed finding becomes a proposed task with what is wrong, the evidence, the effect and a
-  recommendation. It never starts before your yes, also with `proposals.autoAccept` on. `adversarialReview.confirmed`
-  set to `auto` approves it at once instead, with the helper's severity, except one that needs a choice of design,
-  architecture or security, or whose place is in a protected path (`protectedPaths`). At most five tasks are made in one pulse; the rest follow in the next.
+- **The tasks.** A confirmed finding the helper would build becomes a proposed task with what is wrong, the evidence, the
+  effect and a recommendation. It never starts before your yes, also with `proposals.autoAccept` on.
+  `adversarialReview.confirmed` set to `auto` approves it at once instead, with the helper's severity, except one that
+  needs a choice of design, architecture or security, that names a protected path (`protectedPaths`) in its place or
+  text, or that the queue refuses with its file. A confirmed one the helper would wait with or drop makes no task: it is on
+  the list with the reason, and you ask for a task of it when you want one. At most five tasks are made in one pulse; the
+  rest follow in the next.
 - **What you get.** One `XREVIEW IN` line and one numbered list: what is wrong, the evidence, the effect and what to do
-  (build it, wait or drop it). "As recommended" takes all of it.
+  (build it, wait or drop it). "As recommended" takes all of it. One that was closed or called exaggerated also shows how
+  it was reported: its first severity, place and text.
 - **When the check fails.** The helper does not start, gives no answer within 30 minutes (60 on another client) or answers
   in another form: the orchestrator gets the joint list with the reason and checks each finding itself. A real one becomes
   a task and is judged `accepted`; a false or known one gets

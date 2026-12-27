@@ -1,7 +1,7 @@
 // =============================================================
 // advVerify.js: every finding of an adversarial review is checked against the code before anything is done with it
 // (ADV-VERIFY-1). One read-only helper gets the joint list, tries to disprove each finding and answers with a place in the
-// code. What it confirms becomes a proposed task; the owner gets one numbered list, and one yes takes it all.
+// code. What it confirms and would build becomes a proposed task; the owner gets one numbered list, and one yes takes it all.
 //
 // Why a helper: the answers of a review mix real errors with small mistakes, and before this the leader checked each one.
 //
@@ -24,14 +24,19 @@
 //   Must stop: a finding that approves itself or starts work without the owner's yes. A task is always a proposal with the
 //   label owner-decision, which no auto-accept rule takes (lib/queueProposals.js), unless adversarialReview.confirmed is
 //   `auto`; and also then when it needs a choice of design, architecture or security, by the helper's word, an unreadable
-//   word or the class of the finding, or when its place is in a file the merge guard protects. Every text is stored redacted, on one line, and marked as data.
+//   word or the class of the finding, when the advice is not a clear `build`, when a protected path stands in either place,
+//   the title or the mission (namesProtected), or when the queue refused it with its file. Every text is stored redacted, on
+//   one line, and marked as data. What one agent closed is shown as it was reported.
 //   Documented limit: with `auto` the owner trusts the helper's word that a finding is a plain fix.
+//
+// THE ADVICE. Only `build` makes a task. One to wait with or drop stands in the list with its reason: as a proposal it would
+// need a second answer, and lib/queueDecisions.js recommends Approve for every proposal.
 //
 // NEVER IN THE WAY: nothing here is read by a merge, a start or a push, and what fails ends as `none`, never as an error.
 //
 // `d` is what lib/advReview.js is given, and for the check also: startCheck({ role, prompt, message }, { onHost, otherModel }),
-// checkRun(prompt), record(id, verdict or null, reason or null), addTask(task, { approved }) -> { ok, output }, hasTask(id),
-// isProtected(file) (false: no protected path; anything else counts as one).
+// checkRun(prompt), record(id, verdict or null, reason or null), addTask(task, { approved }) -> { ok, output }, hasTask(id) ->
+// the task, true or false, isProtected(files, text) (false: no protected path; anything else counts as one).
 // Without startCheck no review is checked.
 //
 // Used by: lib/advReview.js, cli/advReview.mjs, cli/xreview.mjs (storeVerdict). Tested in: lib/__tests__/advVerify.test.ts, __tests__/xreviewFlow.test.ts.
@@ -237,7 +242,7 @@ function readAnswer(text) {
         place: String(place ?? ''),
         what: oneLine(what),
         effect: oneLine(effect) || 'not said',
-        advice: advice?.[1].toLowerCase() ?? 'build',
+        advice: advice?.[1].toLowerCase() ?? 'unclear',
         why: oneLine(advice ? advice[2] : rest.join(' ')),
       });
     }
@@ -339,7 +344,10 @@ function taskOf(x, { id, base, approved, owned = true }) {
   };
 }
 
-const ADVICE = Object.freeze({ build: 'build it.', wait: 'wait.', drop: 'drop it.' });
+/** unclear: no advice that can be read. The task is a proposal then, also with auto. */
+const ADVICE = Object.freeze({ build: 'build it.', unclear: 'build it.', wait: 'wait.', drop: 'drop it.' });
+/** Confirmed, and no task all the same: the list says why. */
+const NO_TASK = Object.freeze(['wait', 'drop']);
 
 /**
  * What `ravenseat xreview judge` and the check store on one finding (d.record): the reason, then the verdict. The reason
@@ -364,22 +372,51 @@ function record(d, x, verdict, reason) {
   return failed;
 }
 
-/** Does what one checked finding calls for, and returns what the list says of it: { task?, approved?, note? }. */
+/**
+ * Is one of the files protected, or a path anywhere in the text? The queue's own check (lib/startChecks.js) reads the text as
+ * bare words, so quotes, a `:line`, a full path or a heading that lists sources hides none; it leaves folders to ownsProtected.
+ */
+function namesProtected(files, text, protectedPaths, root) {
+  let said = String(text).replace(/\\/g, '/');
+  if (root) said = said.replace(new RegExp(`${String(root).replace(/\\/g, '/').replace(/[.*+?^${}()|[\]]/g, '\\$&')}/`, 'gi'), ' ');
+  const words = said.split(/[^\p{L}\p{N}_./-]+/u).map((w) => w.replace(/^[/-]+|\.+$/g, '')).filter(Boolean).map((w) => path.posix.normalize(w));
+  return require('./startChecks.js').protectedNamedPaths({ title: words.join(' ') }, protectedPaths).length > 0
+    || require('./queueProposals.js').ownsProtected({ owned_files: [...files, ...words.filter((w) => w.includes('/'))] }, protectedPaths) !== null;
+}
+
+/** d.isProtected for the task and the place the finding came with; a check that fails counts as protected. */
+function isGuarded(d, x, task) {
+  try {
+    return d.isProtected([x.said.file, x.file].filter(Boolean), [x.file, task.title, task.mission].filter(Boolean).join('\n')) !== false;
+  } catch {
+    return true; // error-ignored: the task is a proposal then, so the owner sees it
+  }
+}
+
+/** Does what one checked finding calls for, and returns what the list says of it: { task?, approved?, held?, refused?, note? }. */
 function settle(d, x, { id, auto }) {
   const v = x.said;
   if (v.problem) return { note: record(d, x, null, `not checked: ${v.problem}`) };
   const place = `${v.file}:${v.line}`;
   if (v.verdict !== 'confirmed') return { note: record(d, x, v.verdict === 'known' ? 'duplicate' : 'false-positive', `${v.verdict}: ${v.what} (${place})`) };
-  // A file the merge guard protects is the owner's yes too, as for every rule that approves by itself (lib/queueProposals.js).
-  const guarded = auto && !needsOwner(x) && d.isProtected(v.file) !== false;
-  const approved = auto && !needsOwner(x) && !guarded;
+  // A proposal for these would need a second answer, and the owner's other lists recommend Approve for every proposal.
+  if (NO_TASK.includes(v.advice)) return { note: record(d, x, 'accepted', `confirmed, no task (${v.advice}): ${v.why || 'no reason given'} (${place})`) };
+  let held = null;
+  if (auto && !needsOwner(x)) {
+    if (v.advice !== 'build') held = 'The helper gave no clear advice, so it needs your yes.';
+    // As for every rule that approves by itself (lib/queueProposals.js).
+    else if (isGuarded(d, x, taskOf(x, { id, base: d.base, approved: true }))) held = 'It names a protected path, so it needs your yes.';
+  }
+  const approved = auto && !needsOwner(x) && !held;
   const task = taskOf(x, { id, base: d.base, approved });
-  const out = { task: task.id, approved, ...(guarded ? { guarded } : {}) };
-  // A pulse that died after the add finds its task here. A file no task may own is refused, so it is tried once without.
-  if (!d.hasTask(task.id)) {
-    let r = d.addTask(task, { approved });
-    if (!r.ok) r = d.addTask(taskOf(x, { id, base: d.base, approved, owned: false }), { approved });
-    if (!r.ok) Object.assign(out, { task: null, approved: false, refused: `no task could be made: ${oneLine(r.output, 300)}` });
+  const out = { task: task.id, approved, held };
+  const there = d.hasTask(task.id); // made by a pulse that died after the add
+  if (there) out.approved = approved && there.status !== 'proposed';
+  else if (!d.addTask(task, { approved }).ok) {
+    // A file no task may own is refused. Without its file it is never approved: it would start with none promised to it.
+    const r = d.addTask(taskOf(x, { id, base: d.base, approved: false, owned: false }), { approved: false });
+    Object.assign(out, { approved: false, held: `The queue refused it with ${v.file} as its file, so it has none and needs your yes.` });
+    if (!r.ok) Object.assign(out, { task: null, refused: `no task could be made: ${oneLine(r.output, 300)}` });
   }
   return { ...out, note: record(d, x, 'accepted', null) };
 }
@@ -404,7 +441,7 @@ function judge(d, { id }) {
         return;
       }
       x.done = settle(d, x, { id, auto });
-      if (x.said.verdict === 'confirmed') made += 1;
+      if ('task' in x.done) made += 1;
       change(d, id, (c) => {
         c.items[i].done = x.done;
       });
@@ -420,19 +457,26 @@ function judge(d, { id }) {
 
 const of = (items, verdict) => items.filter((x) => x.said.verdict === verdict);
 
-/** The tasks one "as recommended" approves: proposed, and the helper would build them. */
-const toBuild = (items) => items.filter((x) => x.done.task && !x.done.approved && x.said.advice === 'build').map((x) => x.done.task);
+/** The tasks one "as recommended" approves: every proposal, since one is only made of what the helper would build. */
+const toBuild = (items) => items.filter((x) => x.done.task && !x.done.approved).map((x) => x.done.task);
 
-/** What the owner does with one confirmed finding, in one line. */
+/** The helper's reason as a sentence of its own, or nothing. */
+const reasonOf = (v) => (v.why ? ` ${v.why.replace(/[\s.]+$/, '')}.` : '');
+
+/** What the owner does with one finding on the numbered list, in one line. */
 function adviceLine(x) {
   const { said: v, done } = x;
+  if (v.verdict !== 'confirmed') return `${v.advice === 'wait' ? 'wait' : 'drop it'}. The case is real, but rare or harmless.${reasonOf(v)} No task was made.`;
+  if (NO_TASK.includes(v.advice)) return `${ADVICE[v.advice]}${reasonOf(v)} No task was made.${v.advice === 'wait' ? ` To add it later, ask for a task of ${x.ids[0]}.` : ''}`;
   const why = v.why ? ` ${v.why}` : '';
   if (done.refused) return `build it, but ${done.refused}. Add it by hand.${why}`;
-  if (done.approved) return `build it.${why} (task ${done.task}, approved by the setting auto${v.advice === 'build' ? '' : `, though the helper says ${v.advice}`})`;
-  const choice = needsOwner(x) ? ` It needs your choice of ${v.choice === 'none' ? 'design or security' : v.choice}.` : done.guarded ? ' It changes a protected file, so it needs your yes.' : '';
-  // One that is confirmed and still dropped is the owner's to drop: it stays a proposal.
-  return `${ADVICE[v.advice]}${why}${choice} (task ${done.task}, proposed)`;
+  if (done.approved) return `build it.${why} (task ${done.task}, approved by the setting auto)`;
+  const choice = needsOwner(x) ? ` It needs your choice of ${v.choice === 'none' ? 'design or security' : v.choice}.` : '';
+  return `${ADVICE[v.advice]}${why}${choice}${done.held ? ` ${done.held}` : ''} (task ${done.task}, proposed)`;
 }
+
+/** The finding as it came, so the owner sees what was closed or made smaller on one agent's word. */
+const reported = (x) => `[${x.severity}] ${placeOf(x)} ${x.text}`;
 
 function ownerText(d, result, file) {
   const { items, client, finders, raw } = result.check;
@@ -454,14 +498,14 @@ function ownerText(d, result, file) {
         `${i + 1}. [${WORD[x.said.severity]}] ${x.said.what}`,
         `   Evidence: ${x.said.file}:${x.said.line}`,
         `   Effect: ${x.said.effect}`,
-        `   Recommend: ${x.said.verdict === 'confirmed' ? adviceLine(x) : `${x.said.advice === 'wait' ? 'wait' : 'drop it'}. The case is real, but rare or harmless.${x.said.why ? ` ${x.said.why}` : ''} No task was made.`}`,
+        `   Recommend: ${adviceLine(x)}`,
+        ...(x.said.verdict === 'confirmed' ? [] : [`   Reported as: ${reported(x)}`]),
       ])
       : ['Nothing: no finding was confirmed.']),
     '',
     command ? `"As recommended" takes the whole list: ${command}` : 'Nothing here waits for a yes.',
-    ...(build.length < asked.filter((x) => x.done.task && !x.done.approved).length ? ['A proposed task that is to wait or be dropped stays proposed until the owner says more.'] : []),
-    ...(closed.length ? ['', '## Closed, no task', '', ...closed.map((x) => `- ${x.ids.join(', ')} ${x.said.verdict}: ${x.said.what} (${x.said.file}:${x.said.line})`)] : []),
-    ...(open.length ? ['', '## Not checked: read these against the code yourself', '', ...open.map((x) => `- ${x.ids.join(', ') || '(not in the finding log)'} [${x.severity}] ${placeOf(x)} ${x.text} (${x.said.problem})`)] : []),
+    ...(closed.length ? ['', '## Closed, no task', '', ...closed.map((x) => `- ${x.ids.join(', ')} ${x.said.verdict}: ${x.said.what} (${x.said.file}:${x.said.line}). Reported as: ${reported(x)}`)] : []),
+    ...(open.length ? ['', '## Not checked: read these against the code yourself', '', ...open.map((x) => `- ${x.ids.join(', ') || '(not in the finding log)'} ${reported(x)} (${x.said.problem})`)] : []),
     ...(raw.length ? ['', `Not all in the asked form, so not checked here: ${raw.join(', ')}. Read the end of ${result.file}.`] : []),
     ...(notes.length ? ['', '## Could not be stored', '', ...notes.map((n) => `- ${n}`)] : []),
   ].join('\n')}\n`;
@@ -533,4 +577,4 @@ function stepOf(d, result) {
   return [];
 }
 
-module.exports = { isOpen, checkOf, checkIn, otherModel, startLine, claimStart, told, readAnswer, storeVerdict, step };
+module.exports = { isOpen, checkOf, checkIn, otherModel, startLine, claimStart, told, readAnswer, namesProtected, storeVerdict, step };

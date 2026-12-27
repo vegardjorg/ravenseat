@@ -122,9 +122,9 @@ const ROWS = Object.freeze([
   // ADV-VERIFY-1. Friction: one more read-only agent run per review with findings, before the same one wake-up. propose
   // by default: a task never starts before the owner's yes.
   row('adversarialReview.confirmed', 'review', 'choice', 'Confirmed findings of an adversarial review',
-    'One more read-only agent checks every finding against the code first. propose: each one it confirms is a proposed ' +
-    'task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture ' +
-    'or security still waits for you. `findings` in clientRoutes says which client checks.', {
+    'One more read-only agent checks every finding against the code first. propose: each one it confirms and would build is a ' +
+    'proposed task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture ' +
+    'or security, or names a protected path, still waits for you. `findings` in clientRoutes says which client checks.', {
       choices: ['propose', 'auto'],
       weakens: (v, std) => v === 'auto' && std !== 'auto',
       protects: 'Tasks, and the tokens they use, that start without your approval.',

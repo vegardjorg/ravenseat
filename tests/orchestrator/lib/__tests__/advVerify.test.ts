@@ -50,6 +50,7 @@ function world(answers: Record<string, string[]> = { claude: [finding()] }, { mo
     recorded: [] as any[],
     tasks: [] as any[],
     refuse: () => false,
+    guarded: [] as string[],
     alive: false,
   };
   const at = new Date(w.clock).toISOString();
@@ -87,8 +88,8 @@ function world(answers: Record<string, string[]> = { claude: [finding()] }, { mo
       w.tasks.push({ ...task, approved, status: L.statusAtAdd(task, [], { approved }) });
       return { ok: true, output: '' };
     },
-    hasTask: (id: string) => w.tasks.some((t: any) => t.id === id),
-    isProtected: (file: string) => file === w.guarded,
+    hasTask: (id: string) => w.tasks.find((t: any) => t.id === id) ?? false,
+    isProtected: (files: string[], text: string) => AV.namesProtected(files, text, w.guarded, folder),
   };
   /** One pulse whose lines were printed. */
   w.pulse = (more = {}) => {
@@ -229,10 +230,64 @@ describe('acceptance 3: with auto a confirmed finding becomes an approved task w
 
   it('one in a file the merge guard protects is not approved by itself either, and the list says why', () => {
     const w = world(undefined, { mode: 'auto' });
-    w.guarded = 'src/a.ts';
+    w.guarded = ['src/a.ts'];
     w.checked(verdict(1, 'confirmed'));
     expect(w.tasks).toMatchObject([{ status: 'proposed', approved: false, class: 'K', labels: expect.arrayContaining(['owner-decision']) }]);
-    expect(w.list()).toMatch(/It changes a protected file, so it needs your yes\. \(task ADV-F-1, proposed\)/);
+    expect(w.list()).toMatch(/It names a protected path, so it needs your yes\. \(task ADV-F-1, proposed\)/);
+  });
+
+  it.each([
+    ['in what is wrong', { what: 'The script in `guard/list.json:12` is wrong' }],
+    ['in the effect', { effect: 'Nobody reads (guard/list.json), so it is lost' }],
+    ['in the advice', { advice: 'build: change guard/list.json too' }],
+    ['glued to a word', { what: 'It is wrong:guard/list.json=old' }],
+    ['with backslashes', { what: 'See guard\\list.json' }],
+    ['as a full path', { what: 'See FOLDER/guard/list.json' }],
+    ['after a word that lists sources', { what: 'Read also: guard/list.json' }],
+    ['as its folder', { what: 'Every file in guard/ is wrong' }],
+  ])('a protected path %s holds it as a proposal', (_name, o) => {
+    const w = world(undefined, { mode: 'auto' });
+    w.guarded = ['guard/'];
+    w.checked(verdict(1, 'confirmed', { ...o, ...('what' in o ? { what: o.what!.replace('FOLDER', w.folder) } : {}) }));
+    expect(w.tasks).toMatchObject([{ status: 'proposed', approved: false }]);
+  });
+
+  it('a finding that was reported in a protected file is a proposal, also when the evidence is elsewhere; so is one whose check fails', () => {
+    const w = world({ claude: [finding({ file: 'guard/list.json' })] }, { mode: 'auto' });
+    w.guarded = ['guard/'];
+    w.checked(verdict(1, 'confirmed'));
+    expect(w.tasks).toMatchObject([{ status: 'proposed', approved: false, owned_files: ['src/a.ts'] }]);
+    const broken = world(undefined, { mode: 'auto' });
+    broken.deps.isProtected = () => { throw new Error('locked'); };
+    broken.checked(verdict(1, 'confirmed'));
+    expect(broken.tasks).toMatchObject([{ status: 'proposed', approved: false }]);
+  });
+
+  it('only the advice build is approved: with none that can be read the task is a proposal in the same answer', () => {
+    const w = world(undefined, { mode: 'auto' });
+    const r = w.checked(verdict(1, 'confirmed', { advice: 'it depends' }));
+    expect(w.tasks).toMatchObject([{ status: 'proposed', approved: false }]);
+    expect(w.list()).toMatch(/Recommend: build it\. it depends The helper gave no clear advice, so it needs your yes\. \(task ADV-F-1, proposed\)/);
+    expect(r.items[0]).toMatch(/--ids "ADV-F-1"/);
+  });
+
+  it('a task that is refused with its file is tried again as a proposal, never approved', () => {
+    const w = world(undefined, { mode: 'auto' });
+    w.refuse = (t: any) => t.owned_files.length > 0;
+    const r = w.checked(verdict(1, 'confirmed'));
+    expect(w.tasks).toMatchObject([{ id: 'ADV-F-1', status: 'proposed', approved: false, owned_files: [], labels: expect.arrayContaining(['owner-decision']) }]);
+    expect(w.list()).toMatch(/The queue refused it with src\/a\.ts as its file, so it has none and needs your yes\. \(task ADV-F-1, proposed\)/);
+    expect(r.items[0]).not.toMatch(/Approved by the setting auto/);
+    expect(r.items[0]).toMatch(/--ids "ADV-F-1"/);
+  });
+
+  it('a pulse that died after it made such a proposal does not call it approved', () => {
+    const w = world(undefined, { mode: 'auto' });
+    w.pulse();
+    w.answer = verdict(1, 'confirmed');
+    w.tasks.push({ id: 'ADV-F-1', status: 'proposed' });
+    expect(w.pulse().items[0]).toMatch(/--ids "ADV-F-1"/);
+    expect(w.list()).toMatch(/\(task ADV-F-1, proposed\)/);
   });
 });
 
@@ -342,13 +397,36 @@ describe('acceptance 6: the owner gets one numbered list with a recommendation f
     ].join('\n'));
     const text = w.list();
     expect(text).toMatch(/^1\. \[MEDIUM\] First\n {3}Evidence: src\/a\.ts:2\n {3}Effect: The user loses the text\n {3}Recommend: build it\. it is a small fix \(task ADV-F-1, proposed\)$/m);
-    expect(text).toMatch(/^2\. \[MEDIUM\] Second\n(?: {3}.*\n){2} {3}Recommend: wait\. the new store comes first \(task ADV-F-2, proposed\)$/m);
+    expect(text).toMatch(/^2\. \[MEDIUM\] Second\n(?: {3}.*\n){2} {3}Recommend: wait\. the new store comes first\. No task was made\. To add it later, ask for a task of F-2\.$/m);
     expect(text).toMatch(/^3\. \[HIGH\] Fourth\n/m);
-    expect(text).toMatch(/^4\. \[MEDIUM\] Third\n(?: {3}.*\n){2} {3}Recommend: drop it\. The case is real, but rare or harmless\. nobody does this No task was made\.$/m);
+    expect(text).toMatch(/^4\. \[MEDIUM\] Third\n(?: {3}.*\n){2} {3}Recommend: drop it\. The case is real, but rare or harmless\. nobody does this\. No task was made\.\n {3}Reported as: \[H\] src\/a\.ts:22 Case 22\.$/m);
+    // Nothing on the list is left for a second answer.
+    expect(w.tasks.map((t: any) => t.id)).toEqual(['ADV-F-1', 'ADV-F-4']);
     const command = 'ravenseat decide --apply-recommended --ids "ADV-F-1,ADV-F-4" --by owner --owner-said "<the owner\'s line>"';
     expect(text).toContain(`"As recommended" takes the whole list: ${command}`);
     expect(r.items).toHaveLength(1);
     expect(r.items[0]).toContain(`Next: give the owner the numbered list in ${path.join(w.folder, 'adv-review', 'AR-1-owner.md')}, in full. "As recommended" takes it all: ${command}.`);
+  });
+
+  it.each([
+    ['drop', 'propose', /Recommend: drop it\. nobody can reach it\. No task was made\.$/m],
+    ['drop', 'auto', /Recommend: drop it\. nobody can reach it\. No task was made\.$/m],
+    ['wait', 'propose', /Recommend: wait\. nobody can reach it\. No task was made\. To add it later, ask for a task of F-1\.$/m],
+    ['wait', 'auto', /Recommend: wait\. nobody can reach it\. No task was made\. To add it later, ask for a task of F-1\.$/m],
+  ])('a confirmed finding with the advice %s makes no task with %s: it stands in the list with its reason, and needs no second answer', (advice, mode, said) => {
+    const w = world(undefined, { mode });
+    const r = w.checked(verdict(1, 'confirmed', { advice: `${advice}: nobody can reach it` }));
+    expect(w.tasks).toEqual([]);
+    expect(w.recorded).toEqual([['F-1', 'accepted', `confirmed, no task (${advice}): nobody can reach it (src/a.ts:2)`]]);
+    expect(w.list()).toMatch(said);
+    expect(w.list()).toMatch(/Nothing here waits for a yes\./);
+    expect(r.items[0]).not.toMatch(/apply-recommended|Approved by/);
+  });
+
+  it.each(['false', 'known'])('a finding closed as %s shows how it was reported: its first severity, place and text', (word) => {
+    const w = world({ claude: [finding({ line: 3 })] });
+    w.checked(verdict(1, word, { sev: 'L', what: 'The caller checks it' }));
+    expect(w.list()).toContain(`- F-1 ${word}: The caller checks it (src/a.ts:2). Reported as: [H] src/a.ts:3 The save result is not checked.\n`);
   });
 
   it('with nothing confirmed nothing waits for a yes', () => {

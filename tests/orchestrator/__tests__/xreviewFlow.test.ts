@@ -602,8 +602,8 @@ describe('ADV-VERIFY-1: the findings of an adversarial review are checked by one
     expect(tasks().map((t: string[]) => t[1])).not.toContain('proposed');
   }, 120_000);
 
-  it('with auto the plain fix is approved with the severity of the helper; a design choice and a protected file wait for the owner', async () => {
-    const { p, out, tasks } = await checked('auto', 'VERDICT 3 | confirmed | L | none | package.json:1 | A script is wrong | None | build: fix it');
+  it('with auto the plain fix is approved with the severity of the helper; a design choice and a protected file in the text wait for the owner', async () => {
+    const { p, out, tasks } = await checked('auto', 'VERDICT 3 | confirmed | L | none | lib/a.ts:40 | The script in `package.json:1` is wrong | None | build: fix it');
     expect(out).toMatch(/Approved by the setting auto: ADV-F-1\..*--ids "ADV-F-2,ADV-F-3"/);
     expect(tasks()).toEqual([['ADV-F-1', 'waiting', 'K'], ['ADV-F-2', 'proposed', 'D'], ['ADV-F-3', 'proposed', 'K']]);
     expect(JSON.parse(p.run('info', 'ADV-F-1', '--json', '--full').out)).toMatchObject({ labels: ['adversarial-review', 'severity-low'] });
