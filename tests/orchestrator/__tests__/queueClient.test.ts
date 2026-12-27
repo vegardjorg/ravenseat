@@ -445,12 +445,20 @@ require('module').syncBuiltinESMExports();
     const bin = path.join(p.folder, 'bin');
     fs.mkdirSync(bin);
     for (const f of ['codex', 'codex.cmd']) fs.writeFileSync(path.join(bin, f), '');
+    // What an npm install puts beside codex.cmd. Without it doctor looks further on PATH and asks a Codex installed here.
+    const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, "if (process.argv[2] === '--version') console.log('codex-cli 0.0.0-standin');\n");
     const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
     const r = doctor({ [key]: `${bin}${path.delimiter}${process.env[key]}` });
     expect(r.code, r.error + r.out).toBe(0);
     expect(r.out).toContain(`node "${path.join(ROOT, 'scripts', 'orchestrator', 'ravenseat.mjs')}" <command>`);
-    // INFO on a machine where the sandbox of a real Codex does not start: the row then names that fault too.
-    expect(r.out).toMatch(/^(?:OK|INFO) +clients +codex is on PATH/m);
+    expect(r.out).toMatch(/^OK +clients +codex is on PATH/m);
+    // Windows only asks: the kept answer names the stand-in, and no other Codex.
+    if (process.platform === 'win32') {
+      const kept = JSON.parse(fs.readFileSync(path.join(p.folder, 'codex', 'sandbox.json'), 'utf8'));
+      expect(Object.entries(kept.answers)).toEqual([[expect.stringMatching(/^codex-cli 0\.0\.0-standin @ /), 'works']]);
+    }
     expect(r.out).not.toContain('antigravity');
   });
 

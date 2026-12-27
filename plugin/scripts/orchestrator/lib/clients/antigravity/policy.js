@@ -102,7 +102,23 @@ function redirects(text) {
   return />/.test(plain);
 }
 
+/**
+ * PL-FINDING-530: a whole line of PowerShell reads, `(Get-FileHash AGENTS.md,docs/x.md).Hash` or `Get-Item GEMINI.md | Select-Object
+ * Length`. It is not known which shell runs the line, so only what neither can write with is listed: every place a command can stand
+ * (line start, after ; | or a new line, with or without a parenthesis) holds one of these names, which bash does not know, and an
+ * argument is a plain word or a quoted text. No variable, block, call, redirection, & or backtick, and no backslash right before a
+ * quote, which ends the text in one shell and not in the other. Anything else is judged word by word below.
+ */
+const PS_READS = (() => {
+  const command = '(?:get-(?:filehash|content|item|childitem)|test-path|resolve-path|select-(?:object|string)|sort-object|measure-object|format-(?:list|table)|out-string|convertto-json)';
+  const quoted = '(?:\'(?:[^\'\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!\'))*\'|"(?:[^"\\\\$`\\r\\n\\u2018-\\u201f]|\\\\(?!"))*")';
+  const call = `${command}(?:[ \\t]+(?:[\\w.:*?/~-]|\\\\(?=[\\w.*?])|${quoted}|,[ \\t]*(?=[\\w.'"/~\\\\]))+)*`;
+  const one = `(?:${call}|\\([ \\t]*${call}[ \\t]*\\)(?:\\[\\d+\\])?(?:\\.\\w+)?)`;
+  return new RegExp(`^\\s*${one}(?:[ \\t]*(?:\\||;|\\r?\\n)[ \\t]*${one})*[ \\t]*;?\\s*$`, 'i');
+})();
+
 function onlyReads(text) {
+  if (PS_READS.test(text)) return true;
   try {
     if (redirects(text) || !TT.readOnlyBash(text)) return false;
     return SC.commandList(text).commands.every((c) => {

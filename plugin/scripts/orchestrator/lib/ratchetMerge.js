@@ -13,6 +13,8 @@
 //   - a number both sides changed: both lowered gives the lower one (the stricter value, safe when both removed the
 //     same hit); otherwise base plus both changes (a raise with a reason on one side and a lowering on the other are
 //     both applied, so the count stays true);
+//   - a `max` both sides raised, with a `reasons` list beside it: each raise counts, one both sides carry counts once
+//     (mergeRaises);
 //   - a list (reasons): what either side removed is removed, what either side added is added;
 //   - a text both sides changed differently, or a key both sides added with different values: not a ratchet value,
 //     resolved by hand ({ ok: false, reason }).
@@ -52,6 +54,22 @@ function mergeList(b, o, t) {
   return out;
 }
 
+/**
+ * A total `max` both sides raised, with a `reasons` list beside it (PL-FINDING-537): both raises count, less what the two have in
+ * common, which their new reasons tell (an entry for the same file is the same raise, whatever its words). The same number on both
+ * sides, with no reason of its own on one of them, is one raise (RATCHET-MAIN-1: main already carries it). Null: not that case.
+ */
+function mergeRaises(b, o, t) {
+  if (![b.max, o.max, t.max].every(Number.isFinite) || o.max <= b.max || t.max <= b.max) return null;
+  if (![b, o, t].every((x) => Array.isArray(x.reasons))) return null;
+  const idOf = (r) => (typeof r?.file === 'string' ? r.file : JSON.stringify(r));
+  const known = new Set(b.reasons.map(idOf));
+  const [inO, inT] = [o, t].map((x) => new Set(x.reasons.map(idOf).filter((id) => !known.has(id))));
+  const shared = [...inO].filter((id) => inT.has(id)).length;
+  if (o.max === t.max && (inO.size === shared || inT.size === shared)) return o.max;
+  return o.max + t.max - b.max - Math.min(shared, o.max - b.max, t.max - b.max);
+}
+
 function mergeObject(b, o, t, at) {
   const out = {};
   const keys = [...Object.keys(o), ...Object.keys(t).filter((k) => !has(o, k))];
@@ -59,7 +77,7 @@ function mergeObject(b, o, t, at) {
     const inO = has(o, k);
     const inT = has(t, k);
     const where = at ? `${at}.${k}` : k;
-    if (inO && inT) out[k] = mergeValue(has(b, k) ? b[k] : undefined, o[k], t[k], where);
+    if (inO && inT) out[k] = (k === 'max' ? mergeRaises(b, o, t) : null) ?? mergeValue(has(b, k) ? b[k] : undefined, o[k], t[k], where);
     else if (!has(b, k)) out[k] = inO ? o[k] : t[k]; // added on one side
     // else: in the base and removed on one side: removal is the tighter value, it stays removed
   }

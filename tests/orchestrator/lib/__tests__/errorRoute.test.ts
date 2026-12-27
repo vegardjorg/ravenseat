@@ -448,6 +448,20 @@ describe('deliveryRouteLine', () => {
     expect(FL.deliveryRouteLine(task([item({ mark: 'mechanical' })]))).toBeNull();
   });
 
+  it('PL-FINDING-550: no new round for the findings a delivered fix round answers; the delta review reads that one first', () => {
+    const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 12, min)).toISOString();
+    const found = (x: object = {}) => item({ added: at(0), sha: 'old', ...x });
+    const round = (x: object = {}) => ({ resumed: [{ reason: 'fix', time: at(10) }], report_received: Date.parse(at(20)), review_sha: 'new', ...x });
+    expect(FL.deliveryRouteLine(task([found()], round()))).toBeNull();
+    // Still a round: none delivered since, a finding the review added after it, one it opened again, or no new commit.
+    expect(FL.deliveryRouteLine(task([found()], round({ report_received: Date.parse(at(5)) })))).toMatch(/^ACTION A:/);
+    expect(FL.deliveryRouteLine(task([found(), found({ added: at(30), sha: 'new' })], round()))).toMatch(/^ACTION A:/);
+    expect(FL.deliveryRouteLine(task([found({ reopened: [{ at: at(30) }] })], round()))).toMatch(/^ACTION A:/);
+    expect(FL.deliveryRouteLine(task([found()], round({ review_sha: 'old' })))).toMatch(/^ACTION A:/);
+    // The owner's call is not a round, so it is still said.
+    expect(FL.deliveryRouteLine(task([found({ class: 'architecture' })], round()))).toMatch(/^OWNER CALL A:/);
+  });
+
   it("mode 'ask': the owner call, even for code findings", () => {
     expect(FL.deliveryRouteLine(task([item({})]), { cfg: { errorRoute: { mode: 'ask' } } })).toMatch(/^OWNER CALL A:/);
   });
