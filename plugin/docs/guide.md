@@ -143,7 +143,7 @@ claude plugin install ravenseat@ravenseat
 ```
 
 Then open your own project and type `/ravenseat:setup` yourself; Claude cannot start the setup skill for you. It:
-- creates `queue.config.json`, `docs/queue/` and `CLAUDE.queue.md`, and adds the queue's data, the agents' worktrees, your personal settings and `.env` files to `.gitignore`;
+- creates `queue.config.json`, `docs/queue/` and `CLAUDE.queue.md`, and adds the queue's data, the agents' worktrees, your personal settings, `CLAUDE.local.md` and `.env` files to `.gitignore`;
 - keeps the queue's data in `scripts/.queue/`, the `dataFolder` setting ([project and git settings](queue.md#project-and-git));
 - asks before it changes `CLAUDE.md` or `.claude/settings.json`;
 - fills in your checks (type check, lint, tests) and your project's areas with you;
@@ -236,7 +236,7 @@ To keep everything local, git-ignore the folder's contents but keep the guard re
 ## Lite mode in more detail
 
 - **Init:** `ravenseat init --lite` (a fresh `ravenseat init` is lite too) writes `"mode": "lite"` to `queue.config.json` and an
-  empty queue in `scripts/.queue/`. In a git repo it adds that folder and `.claude/worktrees/` to `.gitignore` unless git already ignores them, and when the
+  empty queue in `scripts/.queue/`. In a git repo it adds the lines `setup` writes to `.gitignore` (that folder, the agents' worktrees, your personal files), also when you run it again after moving the data folder. When the
   config names no base branch and `main` does not exist, it writes the current branch as `baseBranch`.
 - **Where the history lives:** `scripts/.queue/` holds the queue (`queue.json`) and the time log (`times.jsonl`). The time
   log starts a new file each month and keeps the old ones next to it (`times-2026-10.jsonl`), and done tasks older than

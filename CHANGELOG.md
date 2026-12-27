@@ -89,6 +89,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `git add.` no longer takes the plugin folder that Antigravity's setup makes, with paths of your own machine, and undoing the setup leaves no empty folders.
 - A Codex or Antigravity session can read AGENTS.md with PowerShell, hooks named in git's settings do not run when a builder's work is committed, two raises of the test file limit both count at merge, a task no agent took gives its slot back during a usage limit pause, and receive does not ask for another fix round before the delta review has answered.
 - An Antigravity reviewer asked again for a long answer gets the new task, not the old one, and the start line says that it is told to change nothing instead of read only; the takeover reminder no longer comes back after many builders and reviewers.
+- `init` and Antigravity's setup add the same `.gitignore` lines as setup, now with `CLAUDE.local.md`, also after you move the data folder and run `init` again, and doctor names the first private file git would take
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

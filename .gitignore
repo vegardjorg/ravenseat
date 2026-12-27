@@ -13,6 +13,9 @@ demo/
 
 # Ravenseat (the queue's data, the agents' worktrees and local secrets)
 .claude/settings.local.json
+CLAUDE.local.md
+# Pictures and saved pages the Codex app puts here
+.codex-attachments/
 .env
 .env.*
 !.env.example

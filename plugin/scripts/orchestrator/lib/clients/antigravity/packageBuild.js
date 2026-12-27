@@ -551,8 +551,9 @@ const USAGE = 'Use: ravenseat setup --client antigravity [--scope workspace|glob
 /**
  * `ravenseat setup --client antigravity`: builds the package (data folder), then lists what an install would write;
  * --apply installs (backup first), --undo <id> puts an install back. Returns the exit code (0 ok, 1 refused, 2 usage).
+ * buildRoot({ apply }) runs right before the build and can name another folder than the data folder to build in.
  */
-function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), platform = process.platform, git, out = console.log, err = console.error, now, policyReady = policyHostReady }) {
+function cli({ args, pluginRoot, projectRoot, dataFolder, buildRoot, home = os.homedir(), platform = process.platform, git, out = console.log, err = console.error, now, policyReady = policyHostReady }) {
   const flags = args.filter((a) => a.startsWith('--'));
   const known = ['--client', '--scope', '--shell', '--apply', '--undo', '--dry'];
   const bad = flags.filter((f) => !known.includes(f));
@@ -595,9 +596,11 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
       worktrees: git ? linkedWorktrees(git) : [],
     });
     const plan = buildPluginPlan({ pluginName, version, hookPlan, cliPath: path.join(orch, 'ravenseat.mjs'), platform });
-    const buildDir = path.join(data, 'antigravity', 'build', pluginName);
+    // A build folder of the caller's is a temp one that goes again (setup.mjs antigravitySetup), so no line names it.
+    const elsewhere = buildRoot?.({ apply }) ?? null;
+    const buildDir = path.join(elsewhere ?? data, 'antigravity', 'build', pluginName);
     const built = buildPackage({ plan, pluginRoot, outDir: buildDir });
-    out(`Built the Antigravity package: ${built.files.length} files, ${built.notes.length} port notes (${path.join(buildDir, NOTES_FILE)}).`);
+    out(`Built the Antigravity package: ${built.files.length} files, ${built.notes.length} port notes (${elsewhere ? NOTES_FILE : path.join(buildDir, NOTES_FILE)}).`);
     out(UNVERIFIED);
     const target = path.join(scope === 'global' ? bases.global : bases.workspace, pluginName);
     // Owner decision 18.12: no install while the bridge cannot load the policy (its hooks would deny every tool call).

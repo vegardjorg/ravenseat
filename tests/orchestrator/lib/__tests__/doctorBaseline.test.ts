@@ -512,7 +512,7 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
   }
   // Both rows are opt-in (lib/optInChecks.js): these tests turn them on; the last test is the default, off.
   const ON = { secretScan: { allowlist: true }, gitignoreCheck: { enabled: true } };
-  const SETUP_IGNORES = 'scripts/.queue/\n.claude/worktrees/\n.claude/settings.local.json\n.env\n.env.*\n!.env.example\n';
+  const SETUP_IGNORES = 'scripts/.queue/\n.claude/worktrees/\n.claude/settings.local.json\nCLAUDE.local.md\n.ravenseat/hooks/*-sync.json*\n.env\n.env.*\n!.env.example\n';
 
   it('allowlist: a key in a tracked settings.json FAILs by file and index, never the rule text or the value', () => {
     const p = project({
@@ -635,7 +635,7 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     expect((JSON.parse(r.stdout).checks as Check[]).filter((c) => c.name === 'gitignore')).toEqual([]);
   }, 60_000);
 
-  it('off by default: no line without a gap (only --all shows one INFO line each, naming the setting); an important gap is said, never what', () => {
+  it('off by default: no line without a gap (only --all shows one INFO line each, naming the setting); an important gap is said, for a key never what, for .gitignore with the first path', () => {
     bare.reset({ loose: { '.gitignore': SETUP_IGNORES, '.claude/settings.json': allow(['Bash(npm test)']) } });
     let p: { run: ReturnType<typeof project>['run']; text: () => string; env: NodeJS.ProcessEnv } = {
       ...bare.withEnv({ ...globalConfig(), QUEUE_DOCTOR_CHECKS: 'allowlist,gitignore' }),
@@ -665,7 +665,8 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     const shown = JSON.stringify(r.checks) + p.text();
     expect(shown).not.toContain(GH);
     expect(shown).not.toContain('permissions.allow[0]');
-    expect(shown).not.toContain('scripts/.queue/queue.json');
+    expect(r.checks.find((c) => c.name === 'gitignore')?.message).toMatch(/First: scripts\/\.queue\/queue\.json$/);
+    expect(r.checks.find((c) => c.name === 'allowlist')?.message).not.toContain('settings.json');
     // Set aside on the Checks tab (or a no in setup, the same dismiss): an important gap still shows in plain doctor
     // (owner decision 2026-11-18), as a key in a tracked file must not go quiet with the card; --all shows it too.
     seedQueue(p.env.QUEUE_FOLDER, { projects: {}, extra: { checksPanel: { dismissed: ['allowlist-scan'] } } });
