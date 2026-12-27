@@ -1,0 +1,1 @@
+Fixed: Codex reviewers can read the change also on a Windows PC where no Codex sandbox has been chosen; Codex no longer warns about a Ravenseat hook at each start, and a Codex session whose orchestrator marker has expired goes on as the host.

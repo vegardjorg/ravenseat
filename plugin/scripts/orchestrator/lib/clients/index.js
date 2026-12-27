@@ -252,13 +252,16 @@ function markerIn(cwd, folder, git) {
  * above the command do not support throws (claimRefusal). They are not looked up while the same live session keeps the
  * same host. An expired cursor is nobody's session, so its old name is checked like a new one.
  * RAVENSEAT_HOST naming the default is ignored while another client is recorded.
- * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean,
+ *
+ * CDX-NEWPC-1: with neither the flag nor the variable nobody claims anything, so the host is the client nearest above the
+ * command (an expired marker under Codex records codex). It never takes the marker from another session that is still active.
+ * @param {{ flag?: string|null, env?: object, previous?: object|null, sameSession?: boolean, live?: boolean,
  *   above?: () => { clients: string[], complete: boolean }, marker?: typeof otherHostMarker }} [opts] sameSession: the previous
- *   cursor has not expired and has the session name about to be recorded; above: the lookup (default: this machine's process
- *   list; tests); marker: the marker of another client as the last host (default otherHostMarker; tests)
+ *   cursor has not expired and has the session name about to be recorded; live: it has not expired, whatever its name; above: the
+ *   lookup (default: this machine's process list; tests); marker: the marker of another client as the last host (default otherHostMarker; tests)
  * @returns {string}
  */
-function cursorHost({ flag = null, env = process.env, previous = null, sameSession = false, above = null, marker = otherHostMarker } = {}) {
+function cursorHost({ flag = null, env = process.env, previous = null, sameSession = false, live = sameSession, above = null, marker = otherHostMarker } = {}) {
   const claim = ADAPTERS[0].id;
   const recorded = hostIdOf(previous?.host);
   let fromEnv = hostIdOf(env?.[HOST_ENV]);
@@ -266,7 +269,16 @@ function cursorHost({ flag = null, env = process.env, previous = null, sameSessi
   const id = host(hostIdOf(flag) || fromEnv || (sameSession ? recorded : '') || claim).id;
   if (id !== claim || (sameSession && recorded === claim)) return id;
   const HP = require('../hostProcess.js');
-  const why = claimRefusal(above ? above() : HP.programsAbove(HP.readProcesses()), recorded, () => marker());
+  const programs = above ? above() : HP.programsAbove(HP.readProcesses());
+  const here = programs.clients[0];
+  if (here && here !== claim && !hostIdOf(flag) && !hostIdOf(env?.[HOST_ENV])) {
+    if (!live || sameSession || recorded === here) return host(here).id;
+    throw new Error(
+      `This command runs under "${here}", and another session is recorded as the orchestrator and still active (host ${recorded || 'not recorded'}). ` +
+        `Only when the owner wants this session to take over from it: ravenseat orchestrator pulse --host ${here}.`,
+    );
+  }
+  const why = claimRefusal(programs, recorded, () => marker());
   if (why) throw new Error(why);
   return id;
 }

@@ -180,12 +180,24 @@ describe('the marker under a claim (HOST-ID-1)', () => {
 
   it('an expired marker is checked under its old name too, and a live one is not', () => {
     const expired = record('claude', 150);
+    process.env.RAVENSEAT_HOST = 'claude';
     expect(() => pulseCursor('pulse', { strict: true, above: UNDER_CODEX })).toThrow('This command runs under "codex"');
     expect(marker()).toBe(expired);
+    delete process.env.RAVENSEAT_HOST;
     record('claude');
     const walk = vi.fn(UNDER_CODEX);
     expect(pulseCursor('pulse', { strict: true, above: walk })).toMatchObject({ session: 'orch', host: 'claude' });
     expect(walk).not.toHaveBeenCalled();
+  });
+
+  it('CDX-NEWPC-1: pulse-check under codex with an expired marker records codex and says nothing about claude', () => {
+    for (const host of ['codex', 'claude']) {
+      record(host, 150);
+      const said: string[] = [];
+      expect(pulseCursor('pulse-check', { above: UNDER_CODEX, say: (line: string) => said.push(line) }), said.join('\n')).toMatchObject({ session: 'orch', host: 'codex' });
+      expect(said.join('\n')).not.toMatch(/claude/i);
+      expect(JSON.parse(marker())).toMatchObject({ host: 'codex', event: 'pulse-check' });
+    }
   });
 
   it('from a recorded codex a new session takes over in the owner\'s terminal, and not on an unclear chain', () => {

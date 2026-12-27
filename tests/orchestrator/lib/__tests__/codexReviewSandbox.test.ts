@@ -4,7 +4,8 @@
 // Locks: (1) when the probe says so, the reviewer runs with full access and the start lines, its note and its report say it;
 // (2) when the sandbox works, or the probe gives no clear answer, the arguments are what they were; (3) one probe per Codex
 // version and path; (4) doctor has the fault and what helps in one line; (5) CDX-XREVIEW-SANDBOX-1: `ravenseat xreview` with
-// Codex does the same (through the CLI, for a user who has only Codex: ../../__tests__/xreviewFlow.test.ts).
+// Codex does the same (through the CLI, for a user who has only Codex: ../../__tests__/xreviewFlow.test.ts); (6) CDX-NEWPC-1: no
+// sandbox chosen in Codex counts as one that does not start, by Codex's own doctor or by a review whose commands were all rejected.
 // No process is started: `codex` below stands in for every start of the program, and the reviewer's run is a fake transport.
 // =============================================================
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -44,11 +45,19 @@ const DOWN = {
 };
 const WORKS = { status: 0, stdout: 'a.js\n', stderr: '' };
 
-/** The probe's parts with a stand-in codex: `sandbox` is what `codex sandbox` ends with, `calls` every start of the program. */
-function standIn(sandbox: object, { version = 'codex-cli 0.179.0', file = path.join(folder(), 'sandbox.json'), platform = 'win32' } = {}) {
+/** What `codex doctor --json` says of the chosen sandbox. It ends with 1 for any warning, also one about something else. */
+const doctorSays = (backend: string) => ({ status: 1, stdout: JSON.stringify({ checks: { 'sandbox.helpers': { status: 'ok', details: { 'sandbox backend': backend } } } }), stderr: '' });
+const NO_DOCTOR = { status: 2, stdout: '', stderr: "error: unexpected argument '--json' found" };
+
+/**
+ * The probe's parts with a stand-in codex: `sandbox` is what `codex sandbox` ends with, `calls` every start of the program;
+ * `backend`: the sandbox chosen in Codex, as its doctor says it (none: no clear answer).
+ */
+function standIn(sandbox: object, { version = 'codex-cli 0.179.0', file = path.join(folder(), 'sandbox.json'), platform = 'win32', backend = null as string | null } = {}) {
   const calls: string[][] = [];
   const run = (_command: string, args: string[]) => {
     calls.push(args);
+    if (args.includes('doctor')) return backend === null ? NO_DOCTOR : doctorSays(backend);
     return args.at(-1) === '--version' ? { status: 0, stdout: `${version}\n`, stderr: '' } : sandbox;
   };
   return { probe: { run, file, platform }, file, calls, probes: () => calls.filter((a) => a.includes('sandbox')) };
@@ -80,8 +89,12 @@ function receive(probe: object, { roles = ['reviewer'], program = newProgram(), 
   return { lines, files, program, run: (i = 0) => JSON.parse(fs.readFileSync(files[i], 'utf8')) };
 }
 
-/** Runs one started reviewer to its end; Codex says these last messages, one per run. */
-async function finish(file: string, said: string[], over: object = {}) {
+/** The items of a real run (codex-cli 0.179.0, 27.12.2026): a rejected command shows only as the tool call, one that ran as itself too. */
+const REJECTED = [{ type: 'item.started', item: { id: 'item_2', type: 'tool_call', tool: 'exec' } }, { type: 'item.completed', item: { id: 'item_2', type: 'tool_call', tool: 'exec' } }];
+const RAN = [REJECTED[0], { type: 'item.completed', item: { id: 'item_3', type: 'command_execution', command: 'git log -1', aggregated_output: 'x', exit_code: 0, status: 'completed' } }, REJECTED[1]];
+
+/** Runs one started reviewer to its end; Codex says these last messages, one per run. `items`: what each run did before it. */
+async function finish(file: string, said: string[], { items = [], ...over }: { items?: object[][] } = {}) {
   const calls: { args: string[]; input: string }[] = [];
   const transport = (t: any) => ({
     start: async ({ input }: { input: string }) => {
@@ -90,6 +103,7 @@ async function finish(file: string, said: string[], over: object = {}) {
       for (const e of [
         { type: 'thread.started', thread_id: 't-1' },
         { type: 'turn.started' },
+        ...(items[calls.length - 1] ?? []),
         { type: 'item.completed', item: { type: 'agent_message', text } },
         { type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 1 } },
       ]) t.onEvent(e);
@@ -278,13 +292,115 @@ describe('acceptance 3: one probe per Codex version and path', () => {
   });
 });
 
+describe('CDX-NEWPC-1: no sandbox chosen in Codex', () => {
+  const UNCHOSEN = /without Codex's read-only sandbox, since no sandbox has been chosen in Codex here/;
+  const REJECTED_ALL = /without Codex's read-only sandbox, since Codex rejected every command of an earlier run in it/;
+  const BLOCKED = 'REVIEW BLOCKED: policy blocked all read commands';
+  /** A sandbox.json where the check of before says that the sandbox works. */
+  const keptWorks = (program: { command: string }) => {
+    const file = path.join(folder(), 'sandbox.json');
+    fs.writeFileSync(file, JSON.stringify({ answers: { [`codex-cli 0.179.0 @ ${program.command}`]: 'works' } }));
+    return file;
+  };
+  const answers = (file: string) => Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).answers);
+
+  it('a kept "works" does not hide it: the reviewer reads with full access, and the texts say why and what else helps', async () => {
+    const program = newProgram();
+    const s = standIn(WORKS, { file: keptWorks(program), backend: 'disabled' });
+    const { files, lines } = receive(s.probe, { program });
+    const said = lines.filter((l) => UNCHOSEN.test(l));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/rejects every command.*choose one in Codex/);
+    expect(said[0]).not.toContain('path');
+    const { state, calls, text } = await finish(files[0], [CLEAN], { items: [RAN] });
+    expect(state.outcome).toBe('done');
+    expect(calls.map((c) => mode(c.args))).toEqual(['danger-full-access']);
+    expect(calls[0].input).toContain('change nothing, in no folder');
+    expect(text.split('\n')[1]).toMatch(UNCHOSEN);
+    // A choice made in Codex later counts at once: nothing about it is kept.
+    expect(answers(s.file)).toEqual(['works']);
+    expect(receive(standIn(WORKS, { file: s.file, backend: 'elevated' }).probe, { program }).run()).not.toHaveProperty('access');
+  });
+
+  it.each(['elevated', '<redacted>'])('a sandbox that is chosen (%s) and works is used, also after a review that read nothing', async (backend) => {
+    const s = standIn(WORKS, { backend });
+    const program = newProgram();
+    const { files, lines, run } = receive(s.probe, { program });
+    expect(run()).not.toHaveProperty('access');
+    expect(lines[0]).toContain('(codex, read only)');
+    const { calls, text } = await finish(files[0], [BLOCKED, BLOCKED], { items: [REJECTED, REJECTED] });
+    expect(calls.map((c) => mode(c.args))).toEqual(['read-only', 'read-only']);
+    expect(blockedReason(text)).toBe('policy blocked all read commands');
+    expect(answers(s.file)).toEqual(['works']);
+  });
+
+  it('three reviewers of one command ask Codex once which sandbox is chosen', () => {
+    const s = standIn(WORKS, { backend: 'disabled' });
+    receive(s.probe, { roles: ['reviewer', 'reviewer-security', 'reviewer-tests'] });
+    expect(s.calls.filter((a) => a.includes('doctor'))).toEqual([['doctor', '--json']]);
+    expect(s.probes()).toEqual([]);
+  });
+
+  it.each([['says it is blocked', BLOCKED], ['calls it clean', CLEAN]])('no clear answer, and a review that read nothing and %s: once more without the sandbox, and the answer is kept', async (_name, first) => {
+    const program = newProgram();
+    const file = keptWorks(program);
+    const { files } = receive(standIn(WORKS, { file }).probe, { program });
+    const { state, calls, text } = await finish(files[0], [first, CLEAN], { items: [REJECTED, RAN] });
+    expect(state.outcome).toBe('done');
+    expect(calls.map((c) => mode(c.args))).toEqual(['read-only', 'danger-full-access']);
+    expect(calls[1].input).toContain('REVIEW THIS');
+    expect(calls[1].input).toContain('change nothing, in no folder');
+    expect(calls[1].input).not.toContain('in a read-only sandbox');
+    expect(text.split('\n')[0]).toBe('FINDINGS H=0 M=0 L=0');
+    expect(text.split('\n')[1]).toMatch(REJECTED_ALL);
+    expect(answers(file)).toEqual(['rejected']);
+    // The next reviewer goes that way at once.
+    const next = receive(standIn(WORKS, { file }).probe, { program });
+    expect(next.run()).toMatchObject({ access: 'danger-full-access', unsandboxed: expect.stringMatching(REJECTED_ALL) });
+  });
+
+  it('the run without the sandbox reads nothing either: REVIEW BLOCKED with the reason, never an approved review', async () => {
+    for (const [second, reason] of [[BLOCKED, /^policy blocked all read commands$/], [CLEAN, /^no command it tried was run, so it read nothing$/]] as const) {
+      const { files } = receive(standIn(WORKS).probe);
+      const { state, calls, text } = await finish(files[0], [BLOCKED, second], { items: [REJECTED, REJECTED] });
+      expect(calls.map((c) => mode(c.args))).toEqual(['read-only', 'danger-full-access']);
+      expect(state.outcome).toBe('wrong-form');
+      expect(blockedReason(text)).toMatch(reason);
+      expect(L.reportFindings(text)?.counts ?? null).toBeNull();
+    }
+  });
+
+  it('a review that ran a command keeps the sandbox, also when it is asked for the form with no command of its own', async () => {
+    const s = standIn(WORKS);
+    const { files } = receive(s.probe);
+    const { state, calls } = await finish(files[0], ['No findings.', CLEAN], { items: [[...REJECTED, ...RAN], REJECTED] });
+    expect(state.outcome).toBe('done');
+    expect(calls.map((c) => mode(c.args))).toEqual(['read-only', 'read-only']);
+    expect(answers(s.file)).toEqual(['works']);
+  });
+
+  it('outside Windows a review that read nothing is blocked, and the sandbox stays', async () => {
+    const { files } = receive(standIn(WORKS, { platform: 'linux' }).probe);
+    const { calls, text } = await finish(files[0], [CLEAN, CLEAN], { items: [REJECTED, REJECTED] });
+    expect(calls.map((c) => mode(c.args))).toEqual(['read-only', 'read-only']);
+    expect(blockedReason(text)).toBe('no command it tried was run, so it read nothing');
+  });
+});
+
 describe('CDX-XREVIEW-SANDBOX-1: the outside review by Codex', () => {
+  it('CDX-NEWPC-1: no sandbox chosen: full access, and its note and stored answer do not blame the install path alone', async () => {
+    const r = await review(WORKS, { backend: 'disabled' });
+    expect(mode(r.args)).toBe('danger-full-access');
+    expect(r.note).toMatch(/no sandbox has been chosen in Codex/);
+    expect(r.agent.unsandboxed).toMatch(/since no sandbox has been chosen in Codex here/);
+  });
+
   /** One run of codex in a review that is under way. `ends`: how the program ends, with `text` as its answer. */
-  async function review(sandbox: object, { ends = {}, text = 'an answer' as string | null, found = true, over = {} } = {}) {
+  async function review(sandbox: object, { ends = {}, text = 'an answer' as string | null, found = true, over = {}, backend = null as string | null } = {}) {
     const at = folder();
     fs.mkdirSync(path.join(at, 'adv-review', 'AR-1'), { recursive: true });
     fs.writeFileSync(path.join(at, 'adv-review.json'), JSON.stringify({ seq: 1, running: { id: 'AR-1', status: 'running', agents: { codex: { state: 'waiting' } } } }));
-    const s = standIn(sandbox);
+    const s = standIn(sandbox, { backend });
     const program = newProgram();
     let args: string[] = [];
     const d = {

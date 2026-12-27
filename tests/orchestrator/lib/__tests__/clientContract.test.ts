@@ -409,7 +409,22 @@ describe('a claim to be Claude Code (HOST-ID-1)', () => {
   ] as const;
   const RECORDS = [null, { session: 'old', host: 'claude' }, { session: 'old', host: 'codex' }, { session: 'old', host: 'antigravity' }];
 
-  it.each(CLAIMS)('%s is refused with codex or agy above, also with a Claude Code process in between', (_, claim) => {
+  it('CDX-NEWPC-1: nobody claims anything: the host is the client nearest above, unless another session is still active', () => {
+    for (const [client, exe] of [['codex', 'codex.exe'], ['antigravity', 'agy.exe']]) {
+      const above = up('powershell.exe', exe, ...DESK);
+      for (const previous of RECORDS) expect(CL.cursorHost({ env: {}, previous, above })).toBe(client);
+      expect(CL.cursorHost({ env: {}, previous: null, above: up('bash.exe', exe, 'claude.exe', ...DESK) })).toBe(client);
+      expect(CL.cursorHost({ env: {}, previous: { session: 's' }, sameSession: true, above })).toBe(client);
+      // A live marker of another session stays, and the text names no wish nobody had.
+      const taken = () => CL.cursorHost({ env: {}, previous: { session: 'old', host: 'claude' }, live: true, above });
+      expect(taken).toThrow(`This command runs under "${client}", and another session is recorded as the orchestrator and still active (host claude)`);
+      expect(taken).not.toThrow('cannot make');
+      expect(CL.cursorHost({ env: {}, previous: { session: 'old', host: client }, live: true, above })).toBe(client);
+      expect(() => CL.cursorHost({ env: {}, previous: null, above: up('bash.exe', 'claude.exe', exe, ...DESK) })).toThrow(`runs under "${client}"`);
+    }
+  });
+
+  it.each(CLAIMS.slice(0, 2))('%s is refused with codex or agy above, also with a Claude Code process in between', (_, claim) => {
     for (const previous of RECORDS)
       for (const [client, exe] of [['codex', 'codex.exe'], ['antigravity', 'agy.exe']])
         for (const above of [up('powershell.exe', exe, ...DESK), up('bash.exe', 'claude.exe', 'bash.exe', exe, ...DESK), up('bash.exe', exe)])

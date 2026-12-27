@@ -45,7 +45,10 @@ You need git, Node.js, Codex and a copy of the Ravenseat repo. No Claude Code. R
 2. Open a new terminal in your project, a git repo with a commit: `ravenseat setup --client codex --apply`. It writes the project's queue
    files and [three files in your Codex folder](#codex), which all your projects share. Then commit the project files and run
    `ravenseat init`.
-3. Start Codex in the project from that terminal with ravenseat open-codex, so the queue can wake it when a wait ends (plain codex works too, but then it keeps its turn open while it waits), and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session.
+3. Start Codex in the project from that terminal with ravenseat open-codex, so the queue can wake it when a wait ends (plain codex works too, but then it keeps its turn open while it waits), and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session. A new Codex asks three things at its first start:
+   - "Trust this folder?": choose "Trust and continue" for your own project.
+   - "Hooks need review": choose "Review hooks", see that the command names `bridge.cjs`, and press `t` for each (or `t` in the list for all).
+   - "Set up the Codex agent sandbox" (Windows): choose one, with or without Administrator, if reviewers are to run in a read-only sandbox. With none they run with full access and are told to change nothing. Which of the two serves reviewers best has not been tried.
 
 To take it away: the `--undo` line that setup printed, then `node scripts/install.mjs --user --undo` in the Ravenseat folder. A project
 file changed since stays (`ravenseat init` changes `queue.config.json`), and so do your queue and the backups in the project's data folder,
@@ -167,8 +170,10 @@ low), a PC that stops, the desktop app, and macOS and Linux.
   and a reviewer in it can read nothing. Ravenseat checks this once per Codex version and path, without using the model. The reviewer
   then runs with a builder's full access and is told to change nothing: an instruction, not a block. The start lines, the review file
   and `ravenseat doctor` say so, and a shorter install path for Codex gives the sandbox back. `ravenseat xreview` does the same, and says so when the review starts and in its list.
-- Known fault on Windows: in a Codex where no sandbox has been chosen yet (Codex asks "Set up the Codex agent sandbox" at its first start),
-  that check says the sandbox works, but every read of a reviewer is "blocked by policy". The review then counts as missing, never as approved.
+- The same on Windows where no sandbox has been chosen in Codex (it asks "Set up the Codex agent sandbox" at its first start): Codex then
+  rejects every command of a reviewer in the sandbox. Ravenseat asks `codex doctor --json` which one is chosen, before it starts reviewers. Choose one, and
+  the next reviewer uses it. When Codex gives no clear answer the sandbox is used, and a review in which no command could run is done once more
+  without it; that answer is kept until `ravenseat doctor` finds a chosen sandbox that works. If that run reads nothing either, the review is blocked, never approved.
 - A Codex reviewer answers by a JSON schema (--output-schema, lib/clients/codex/review.schema.json), and Ravenseat writes the lines of the review from it. A review the queue cannot read, from any client Ravenseat starts, is asked for once more; still wrong, it counts as missing.
 - A run that ends without a final message, with an exit code other than 0, signed out or without quota is never taken as done.
 - The model of a task is passed on, except a Claude name (`opus`, `sonnet` and the like): then Codex uses your own default.
@@ -206,7 +211,7 @@ The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> 
 the data folder's line in `.gitignore`. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
 until then nothing guards the session: the rule file stops only a push that starts with `git push --no-verify`, not one with that
 option later in the line. Setup registers three hook events (PreToolUse, PermissionRequest and SessionStart), and an apply removes the other six of an earlier setup. Codex shows "Hooks need review" when it starts, and `/hooks` later: open each one and press `t`, or press `t` in the list for all. They are called
-"Unnamed hook", so look for `bridge.cjs` in the command. Codex saves one approval per event. The command rules were not part of a live round.
+"Unnamed hook" (Codex has no field for a name), so look for `bridge.cjs` in the command. Codex saves one approval per event. The command rules were not part of a live round.
 
 **A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
 `git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. Any other

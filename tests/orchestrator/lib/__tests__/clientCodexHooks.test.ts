@@ -16,7 +16,8 @@ import path from 'node:path';
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
 const { targets } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/patchPaths.js');
 const { createPolicy } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/policy.js');
-const writeGuard = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
+const { buildHookPlan } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/setupPlan.js');
+const writeGuard =require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const cwd = path.resolve(__dirname, 'fake-worktree');
@@ -82,6 +83,18 @@ describe('the Codex hook codec', () => {
     expect(hooks.block('keep going', 'Stop')).toEqual({ decision: 'block', reason: 'keep going' });
     expect(hooks.message('hi')).toEqual({ systemMessage: 'hi' });
     expect(() => hooks.message('')).toThrow(/nonempty/);
+  });
+});
+
+describe('the hook plan (CDX-NEWPC-1)', () => {
+  it('gives PermissionRequest no additionalContextLimit, which Codex warns about; the other hooks keep it', () => {
+    const plan = buildHookPlan({ node: '/n', bridge: '/r/bridge.cjs', policy: '/r/policyCodex.js', platform: 'linux' }).hooks as Record<string, { hooks: object[] }[]>;
+    const fields = Object.fromEntries(Object.entries(plan).map(([event, [group]]) => [event, Object.keys(group.hooks[0])]));
+    expect(fields).toEqual({
+      PreToolUse: ['type', 'command', 'timeout', 'additionalContextLimit'],
+      PermissionRequest: ['type', 'command', 'timeout'],
+      SessionStart: ['type', 'command', 'timeout', 'additionalContextLimit'],
+    });
   });
 });
 
