@@ -998,16 +998,19 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   projects: (args) => readOnlyArgs(args, {}),
   // HOOK-SAFE-TRIM-1: `follow` (no args) and `follow show <id>` only read follow.json (cli/orchestrator.mjs).
   follow: (args) => readOnlyArgs(args, { words: (w) => w.length === 0 || (w[0] === 'show' && w.length === 2) }),
+  // CLI-FRICTION-2: --client shows the plan for one client. With --dry neither client setup installs or undoes anything, and
+  // --apply and --undo are not on this list anyway. The antigravity plan still rebuilds its package in the data folder
+  // (<data>/antigravity/build), which nothing loads from there and --apply builds again; nothing is installed.
   setup: (args) =>
     args.includes('--dry') &&
     readOnlyArgs(args, {
       flags: ['--dry', '--update', '--overwrite', '--claude-md', '--settings', '--ci', '--record'],
-      valued: { '--target': PLAIN_PATH, '--data-folder': PLAIN_PATH, '--root': PLAIN_PATH },
+      valued: { '--target': PLAIN_PATH, '--data-folder': PLAIN_PATH, '--root': PLAIN_PATH, '--client': /^(?:antigravity|codex)$/ },
       words: (w) => w.every((x) => x === 'local'),
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, <queue command> --help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, <queue command> --help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry [--client antigravity|codex], heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the

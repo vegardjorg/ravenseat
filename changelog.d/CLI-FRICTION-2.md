@@ -1,0 +1,1 @@
+Fixed: `ravenseat merge <id> --wait`, the next step the pulse prints, now merges the task instead of stopping on a missing run id (`receive <id> --wait` too), and a builder may read `ravenseat setup --client antigravity|codex --dry`.

@@ -448,6 +448,53 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
     expect(W.waitArgs({ args: ['--quick'] })).toEqual({ untilDone: false, args: ['--quick'], childArgv: [] });
   });
 
+  // CLI-FRICTION-2: the pulse and the batch texts print `merge <id> --wait`.
+  it('merge and receive: --wait without a value beside a task id is taken out; every other --wait stays a run id to look up', () => {
+    const w = (command: string, args: string[]) => W.waitArgs({ command, args, childArgv: ['ravenseat.mjs', command, ...args] });
+    for (const command of ['merge', 'receive']) {
+      for (const [args, left] of [
+        [['X-1', '--wait'], ['X-1']],
+        [['--wait', '--scratchpad', 'C:/s', 'X-1'], ['--scratchpad', 'C:/s', 'X-1']],
+        [['X-1', '--wait', '--resume'], ['X-1', '--resume']],
+      ])
+        expect(w(command, args), args.join(' ')).toEqual({ untilDone: false, args: left, childArgv: ['ravenseat.mjs', command, ...left] });
+      expect(w(command, ['X-1', '--wait', '--until-done'])).toMatchObject({ untilDone: true, args: ['X-1'] });
+      // A value, no task id (a flag's value is none), an empty value or two --wait: as before.
+      for (const args of [['--wait', `${command}-ab1`], ['X-1', '--wait', `${command}-ab1`], ['--wait'], ['--scratchpad', 'temp', '--wait'], ['--batch', '--max', '5', '--wait'], ['X-1', '--wait', ''], ['X-1', '--wait', '--wait', 'y']])
+        expect(w(command, args).args, args.join(' ')).toEqual(args);
+    }
+    expect(w('gates', ['X-1', '--wait']).args).toEqual(['X-1', '--wait']);
+  });
+
+  it('main: merge X --wait and receive X --wait join the live run for X; --wait <id> collects it; an unknown id exits 2', async () => {
+    for (const command of ['merge', 'receive']) {
+      const id = `${command}-hhhh`;
+      const { data, folder } = plant(id);
+      try {
+        fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify({ id, command, startedAt: new Date().toISOString(), what: `ravenseat ${command} X-1` }));
+        // The key `<command> X-1` itself gives here: no git repo, so no HEAD and no branch for X-1.
+        fs.writeFileSync(path.join(folder, `key-${W.runKey({ command, args: ['X-1'], cwd: data, sha: null })}.run`), id);
+        const main = async (args: string[]) => {
+          let printed = '';
+          const stdout = { write: (s: string, cb?: () => void) => ((printed += s), cb?.(), true) };
+          const code = await W.main({ command, args, childArgv: [], setup: setup(), cwd: data, dataFolder: data, cli: 'ravenseat', stdout, stderr: stdout });
+          return { code, printed };
+        };
+        const joined = await main(['X-1', '--wait']);
+        expect(joined.printed).toContain(`ALREADY RUNNING: the same ravenseat ${command} X-1 is already running on this commit (run ${id}`);
+        expect(joined.code).toBe(W.RUNNING_EXIT);
+        fs.writeFileSync(path.join(folder, `${id}.done.json`), JSON.stringify({ exit: 4 }));
+        expect((await main(['--wait', id])).code).toBe(4);
+        const none = await main(['--wait', `${command}-nosuchrun`]);
+        expect(none.code).toBe(2);
+        expect(none.printed).toContain(`no run ${command}-nosuchrun`);
+        expect((await main(['--wait'])).code).toBe(2);
+      } finally {
+        fs.rmSync(data, { recursive: true, force: true });
+      }
+    }
+  }, 20_000);
+
   it('main: a signal ends the backgrounded wait with RUNNING (exit 75), removes its listeners, and a restarted call resumes the same run', async () => {
     const { EventEmitter } = require('node:events');
     const { data, folder } = plant('gates-gggg');
