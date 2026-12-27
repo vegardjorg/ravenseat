@@ -41,8 +41,9 @@
 //   - PL-FINDING-349: `ravenseat test` from a track waits the same way (OWN_RUNS): it runs heavy below itself. This file
 //     reads the folder for it (wanted, testSetup), since ravenseat.mjs asks git only for gates and heavy.
 //   - AGY-WAIT-FOREGROUND-1: a host that ends all a command started when the command ends (endsWithCommand) would end the
-//     detached run with the RUNNING call. There every call waits until the run is over: no block budget, no RUNNING line
+//     detached run with the RUNNING call. There a call waits until the run is over: no block budget, no RUNNING line
 //     and no stall limit (the hard cap ends a hang). A call that is cut off says how to join the run again, exit 75.
+//     A builder of another client there keeps the block budget and the RUNNING line (waitsToEnd).
 // The run files are a relay for what the command printed, not evidence: the queue state and the gate evidence store
 // (lib/gateEvidence.js) stay what receive, merge and the push check rely on.
 // =============================================================
@@ -145,6 +146,28 @@ function endsWithCommand(dataFolder = null) {
     return require('./hostSession.js').hostClient(dataFolder ? { folder: dataFolder } : undefined)?.runsEndWithCommand === true;
   } catch {
     return false; // error-ignored: an adapter that cannot be loaded says nothing about its host
+  }
+}
+
+/**
+ * Does this call wait until its run is over? On such a host, yes, except a call from a builder of a client that leaves its
+ * runs alone: that builder's own tool has a time limit, so it keeps the block budget and the RUNNING line. The builder is
+ * known by its task: RAVENSEAT_TASK_ID (a launched one), else the branch of the linked worktree the call stands in (one
+ * started by hand). No task, or one that cannot be read: the call waits, since a RUNNING line could name a dead run.
+ * @param {{ dataFolder?: string|null, cwd?: string|null, env?: object }} o
+ */
+function waitsToEnd({ dataFolder = null, cwd = null, env = process.env } = {}) {
+  if (!endsWithCommand(dataFolder)) return false;
+  try {
+    const { gitTree, samePath } = require('./projectRoot.js');
+    const tree = cwd ? gitTree(cwd) : null;
+    const linked = tree !== null && !(tree.main && samePath(tree.top, tree.main));
+    const queue = require('./hookQueueRead.js').queueOf(dataFolder ?? require('./queueConfig.js').dataFolder());
+    const task = require('./compactRestore.js').trackTaskFor(queue, { branch: linked ? require('./gitHead.js').headBranch(tree.top, env) : null, env });
+    const client = require('./logic/attempt.js').current(task)?.client ?? require('./taskFields.js').clientOf(task);
+    return !client || require('./clients/index.js').clientFor(client).runsEndWithCommand === true;
+  } catch {
+    return true; // error-ignored: not known to be another client's builder, so the call waits
   }
 }
 
@@ -930,6 +953,7 @@ function guardEnv(o) {
  *   cwd: string, dataFolder: string|null, cli: string, stdout?: object, stderr?: object, signals?: object }} o
  *   status: an object that gets running: true when the call ended with the RUNNING line (a heavy command's own exit code
  *   can be 75 too). Null instead of a code: a heavy run could not start here, so the caller runs it in the foreground.
+ *   env: where waitsToEnd reads the builder's task id (default process.env; a test passes its own).
  *   signals: where SIGNALS are listened for (default process; an EventEmitter in a test).
  */
 /**
@@ -948,7 +972,7 @@ function waitArgs({ args = [], childArgv = [] } = {}) {
 
 async function main(input) {
   const { untilDone: asked, args, childArgv } = waitArgs(input);
-  const stays = endsWithCommand(input.dataFolder);
+  const stays = waitsToEnd(input);
   const untilDone = asked || stays;
   const o = { ...input, args, childArgv, setup: testSetup(input) };
   // A heavy command goes into the run files and the RUNNING line masked and short, as into the slot's holder.json.
@@ -1081,6 +1105,7 @@ function lockedBeat({ held, write }) {
 module.exports = {
   NOT_DETACHED,
   endsWithCommand,
+  waitsToEnd,
   lockedBeat,
   DEFAULT_BLOCK_SEC,
   TRACK_BLOCK_SEC,

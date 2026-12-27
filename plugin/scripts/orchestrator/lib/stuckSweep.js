@@ -728,7 +728,8 @@ function plan(findings, { setup = setupFrom({}), memory = {}, mode = 'pulse', pu
  *   deps.editQueue(fn) -> value                the queue under its lock
  *   deps.log(row)                              one time-log row
  * An action that throws, or a sync command that exits non-zero, is one STUCK item, never a stop and never in
- * `acted` (only the actions that succeeded are). Each acted key is recorded in memory.done (the once-rule).
+ * `acted` (only the actions that succeeded are). Each acted key is recorded in memory.done (the once-rule), except when
+ * the error has `notStarted: true`: nothing was tried, so the next sweep names the same command again.
  * @returns {{ items: string[], lines: string[], acted: object[], memory: object }}
  */
 function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravenseat', liveReceives = 0 } = {}) {
@@ -798,6 +799,13 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
         }
       }
     } catch (e) {
+      // AGY-WAIT-FOREGROUND-1: a start refused before anything was tried (cli/pulse/act.mjs refuseDetached) is not recorded
+      // and takes no receive slot, so each such finding names its command on every sweep until it is run.
+      if (e?.notStarted === true) {
+        if (f.action.kind === 'run' && f.action.command === 'receive') receives--;
+        items.push(`STUCK ${label(f)}: ${f.text}. Not fixed by itself (${String(e.message).split('\n')[0]}). Next: ${f.next}`);
+        continue;
+      }
       mem.done[f.key] = at;
       items.push(`STUCK ${label(f)}: ${f.text}. The sweep tried and failed (${String(e?.message ?? e).split('\n')[0]}). Next: ${f.next}`);
       continue;

@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { batchProject, tempRepo } from './helpers/batchProject';
 import { seedQueue } from './helpers/seedQueue';
 
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
@@ -693,6 +694,49 @@ describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () =>
     expect(fs.existsSync(path.join(p.folder, 'auto-transitions.json'))).toBe(false);
   }, 120_000);
 
+  // Fix round 1: the pulse's own refusal through the real sweep (lib/__tests__/stuckSweep.test.ts has the rule).
+  // --full: without it a STUCK line that has not changed is said once an hour (lib/pulseSaid.js).
+  it('the stuck sweep names the receive of an old delivery on every pulse, and records nothing as done', () => {
+    const p = delivered();
+    const report = path.join(p.folder, 'scratch', 'A', 'track-result.md');
+    const old = new Date(Date.now() - 20 * 60_000);
+    fs.utimesSync(report, old, old);
+    for (const n of [1, 2]) {
+      const r = p.run('antigravity', [RAVENSEAT, 'pulse-check', '--full']);
+      expect(r.all, `pulse ${n}`).toMatch(new RegExp(`delivered A: .*Not fixed by itself \\(${WHY}, so nothing was started\\)\\. Next: \\S.* receive A\\b`));
+      expect(r.all).not.toMatch(/acted once already|tried and failed/);
+      // The sweep writes its memory only when it has something to remember.
+      const memory = path.join(p.folder, 'stuck-sweep.json');
+      expect(fs.existsSync(memory) ? JSON.parse(fs.readFileSync(memory, 'utf8')).done ?? {} : {}).toEqual({});
+    }
+  }, 120_000);
+
+  // Fix round 1: the batch the pulse would start plans first, so its command is the plan, also when the plan says SOLO.
+  it('the AUTO BATCH line names the plan; run as printed on a set that is slower as a batch it says SOLO and the merges one by one', async () => {
+    const at = tempRepo('queue-wait-solo-', temporary);
+    at.g(['init', '-q', '-b', 'develop']);
+    // The full gate is measured far slower than two gates on part of the tests, so a batch does not pay.
+    const rows = [
+      { time: '2026-12-16T20:51:15.380Z', via: 'test-phases', phase: 'main', mode: 'full', picked: 705, run_s: 3013.8, exit: 0 },
+      { time: '2026-12-21T20:51:15.380Z', via: 'test:changed', mode: 'some', gate: true, picked: 9, total: 900, run_s: 30, exit: 0 },
+    ];
+    fs.writeFileSync(path.join(at.folder, 'test-runs.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    const p = batchProject(at, {
+      config: { gates: { full: ['node check.js'], timeoutSec: 3600 }, autonomy: { transitions: 'safe' }, merge: { autoBatch: 1 } },
+      runner: 'process.exit(1);\n',
+      vars: { RAVENSEAT_HOST: 'antigravity' },
+    });
+    p.track('A', { 'a.txt': 'a\n' });
+    p.track('B', { 'b.txt': 'b\n' });
+    const pulse = await p.run('pulse-check', '--include-owner');
+    const line = /^AUTO BATCH .*$/m.exec(pulse.out)?.[0] ?? '';
+    expect(line, pulse.out).toMatch(/^AUTO BATCH A B: ready, but .* Next: \S.* merge --batch --plan A B$/);
+    const planned = await p.run(...line.slice(line.indexOf(' merge --batch') + 1).split(' '));
+    expect(planned.out).toMatch(/^VERDICT: SOLO A B/m);
+    expect(planned.out).toMatch(/One at a time: \S.* merge A, then \S.* merge B/);
+    expect(['A', 'B'].map((id) => p.find(id).status)).toEqual(['review', 'review']);
+  }, 120_000);
+
   // The steps run in a driver process with child_process.spawn replaced by a list, so nothing real starts.
   it('the other background steps of the pulse start nothing there and name their command; with Claude Code each one starts', () => {
     const p = delivered();
@@ -728,7 +772,7 @@ describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () =>
       other: refused,
       started: 0,
       memory: false,
-      batch: { started: false, active: true, items: [expect.stringMatching(/^AUTO BATCH A B: ready, but .* Next: \S.* merge --batch A B$/)] },
+      batch: { started: false, active: true, items: [expect.stringMatching(/^AUTO BATCH A B: ready, but .* Next: \S.* merge --batch --plan A B$/)] },
       one: { started: false, active: true, items: [expect.stringMatching(/^AUTO MERGE A: ready, but .* Next: \S.* merge A --without-fill$/)] },
     });
     expect(steps('claude')).toMatchObject({ run: 'started', other: 'started', started: 4, memory: true, batch: { started: true }, one: { started: true } });

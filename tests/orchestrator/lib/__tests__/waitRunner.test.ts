@@ -3,7 +3,8 @@
 //
 // Antigravity ends all a command started when the command ends, so a RUNNING line there names a run that is already dead.
 // With it as the recorded host each call waits until the run is over and gives its exit code, whatever the block budget
-// and the stall limit; a call that is cut off says so and how to go on. The other hosts keep the RUNNING line.
+// and the stall limit; a call that is cut off says so and how to go on. The other hosts keep the RUNNING line, and so does
+// a builder of another client under that host.
 //
 // The run files are planted (this process is the live runner), so no process starts. The same rules with the real CLI, the
 // real runner and a call that is killed are in __tests__/waitModeFlow.test.ts.
@@ -23,6 +24,26 @@ afterAll(() => {
   for (const d of temporary) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 });
 
+/** The queue of `data`: one running task per client, on its branch, its attempt recorded with that client as `fill` does. */
+function plantBuilders(data: string, clients: string[]) {
+  const tasks = clients.map((client) => ({ id: `T-${client}`, status: 'running', branch: `queue/T-${client}`, attempts: [{ id: 1, state: 'running', client }] }));
+  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks }));
+}
+
+/** A linked worktree of a main tree under `data`, on `branch`, as git's own files say it (no git process). */
+function plantWorktree(data: string, branch: string) {
+  const main = path.join(data, 'main', '.git');
+  const gitDir = path.join(main, 'worktrees', 'wt');
+  const tree = path.join(data, 'wt');
+  for (const d of [path.join(main, 'objects'), path.join(main, 'refs', 'heads', 'queue'), gitDir, path.join(tree, 'src')]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(main, 'HEAD'), 'ref: refs/heads/main\n');
+  fs.writeFileSync(path.join(main, 'refs', 'heads', ...branch.split('/')), `${'a'.repeat(40)}\n`);
+  fs.writeFileSync(path.join(gitDir, 'HEAD'), `ref: refs/heads/${branch}\n`);
+  fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+  fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${gitDir.replace(/\\/g, '/')}\n`);
+  return tree;
+}
+
 /** A data folder with this recorded host and one run of `command`, held by `pid`. `call` waits for it. */
 function plant(host: string | null, command = 'gates', pid = process.pid) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'wait-runner-'));
@@ -36,12 +57,12 @@ function plant(host: string | null, command = 'gates', pid = process.pid) {
   fs.writeFileSync(file('out'), 'out\n');
   fs.writeFileSync(file('pid'), String(pid));
   const signals = new EventEmitter();
-  const call = async () => {
+  const call = async ({ cwd = data, env = {} }: { cwd?: string; env?: Record<string, string> } = {}) => {
     let printed = '';
     const stream = { write: (s: string | Buffer, cb?: () => void) => ((printed += String(s)), cb?.(), true) };
     const status = { running: false };
     const code = await W.main({
-      command, args: ['--wait', id], childArgv: [], cwd: data, dataFolder: data, cli: 'ravenseat', stdout: stream, stderr: stream, signals, status,
+      command, args: ['--wait', id], childArgv: [], cwd, env, dataFolder: data, cli: 'ravenseat', stdout: stream, stderr: stream, signals, status,
       // Both limits are under the run's own time: only the end of the run may end the wait.
       setup: { blockSec: 1, hardSec: 3600, stallSec: 1, cacheTtlSec: 3600 },
     });
@@ -69,6 +90,36 @@ describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () =>
       expect(r).toMatchObject({ code: W.RUNNING_EXIT, running: true });
       expect(r.printed).toMatch(/^RUNNING: ravenseat gates A \(run gates-aaaa\).* Next: ravenseat gates --wait gates-aaaa \(Bash timeout 21000\)$/m);
     }
+  }, 20_000);
+
+  // Fix round 1: only the orchestrator's own command (and a builder of the same client) waits to the end.
+  it('a builder of another client under that host keeps the block budget and the RUNNING line: a launched one, and one known by its worktree', async () => {
+    const launched = ['claude', 'codex'].map((client) => {
+      const p = plant('antigravity');
+      plantBuilders(p.data, ['claude', 'codex']);
+      setTimeout(() => p.end(4), 4000);
+      return p.call({ env: { RAVENSEAT_TASK_ID: `T-${client}` } });
+    });
+    const byHand = ['', 'src'].map((sub) => {
+      const p = plant('antigravity');
+      plantBuilders(p.data, ['claude']);
+      setTimeout(() => p.end(4), 4000);
+      return p.call({ cwd: path.join(plantWorktree(p.data, 'queue/T-claude'), sub) });
+    });
+    for (const r of await Promise.all([...launched, ...byHand])) {
+      expect(r).toMatchObject({ code: W.RUNNING_EXIT, running: true });
+      expect(r.printed).toMatch(/^RUNNING: ravenseat gates A \(run gates-aaaa\).* Next: ravenseat gates --wait gates-aaaa \(Bash timeout 21000\)$/m);
+    }
+  }, 20_000);
+
+  it('the orchestrator with such builders in the queue, and a builder of the host client, wait until the run is over', async () => {
+    const calls = [{}, { RAVENSEAT_TASK_ID: 'T-antigravity' }, { RAVENSEAT_TASK_ID: 'T-gone' }].map((env) => {
+      const p = plant('antigravity');
+      plantBuilders(p.data, ['claude', 'antigravity']);
+      setTimeout(() => p.end(4), 2500);
+      return p.call({ env: env as Record<string, string> });
+    });
+    for (const r of await Promise.all(calls)) expect(r).toEqual({ code: 4, printed: 'out\n', running: false });
   }, 20_000);
 
   it('the host fact is read from the recorded host; an unknown one counts as no', () => {

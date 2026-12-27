@@ -41,17 +41,20 @@ const HW = require('./lib/hideWindows.cjs');
 const LB = require('./lib/logic/base.js');
 
 /**
- * AGY-WAIT-FOREGROUND-1: why this pulse starts nothing detached, or null. On a host that ends a run with its command
- * (lib/waitMode.js endsWithCommand) the run would die with the pulse, so each step names the command to run instead.
+ * AGY-WAIT-FOREGROUND-1: why the steps in this file start nothing detached, or null. On a host that ends a run with its
+ * command (lib/waitMode.js endsWithCommand) the run would die with the pulse, so each step names the command to run instead.
  */
 function notDetached() {
   const W = require('./lib/waitMode.js');
   return W.endsWithCommand(FOLDER) ? W.NOT_DETACHED : null;
 }
-/** The same for a start the stuck sweep asks for: thrown, so its STUCK item says why and names the command. */
+/**
+ * The same for a start the stuck sweep asks for: thrown, so its STUCK item says why and names the command. `notStarted`
+ * tells the sweep that nothing was tried (lib/stuckSweep.js act), so the next pulse names the command again.
+ */
 function refuseDetached() {
   const why = notDetached();
-  if (why) throw new Error(`${why}, so nothing was started`);
+  if (why) throw Object.assign(new Error(`${why}, so nothing was started`), { notStarted: true });
 }
 
 /** `--hold <id> --reason` / `--unhold <id>`: sets or clears the task's hold under the queue lock; the line to print. */
@@ -813,9 +816,10 @@ export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
   // caller (the batch and autoOneStep) writes no memory and starts no run from a track worktree.
   if (fromTrackWorktree()) return { ...none, quiet: ['(auto batch: pulse-check runs in a track worktree; nothing is started from there)'] };
   // No memory is written either: the item stands until the merge is done. `active` drops the MERGE BATCH item for the same merge.
+  // Several: the plan first, as the run itself does (autoRunSteps). It says one batch or one at a time, and names the merges.
   const why = notDetached();
   if (why) {
-    const merge = extra.one ? `merge ${ids[0]} --without-fill` : `merge --batch ${ids.join(' ')}`;
+    const merge = extra.one ? `merge ${ids[0]} --without-fill` : `merge --batch --plan ${ids.join(' ')}`;
     return { ...none, active: true, items: [`${extra.one ? 'AUTO MERGE' : 'AUTO BATCH'} ${ids.join(' ')}: ready, but ${why}, so the pulse started nothing. Next: ${CLI} ${merge}`] };
   }
   const before = BM.readAutoMemory(FOLDER) ?? {};

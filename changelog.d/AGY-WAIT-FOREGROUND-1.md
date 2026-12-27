@@ -1,1 +1,1 @@
-Fixed: With Antigravity as the orchestrator, `receive`, `merge` and `gates` stay in their command until the run is over and end with its result, and the pulse prints the command to run instead of starting a run that would end with it.
+Fixed: With Antigravity as the orchestrator, its own `receive`, `merge` and `gates` stay in their command until the run is over and end with its result, and the pulse prints the receive or merge command to run instead of starting a run that would end with it.
