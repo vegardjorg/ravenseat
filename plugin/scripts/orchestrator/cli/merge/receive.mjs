@@ -262,8 +262,10 @@ export function receiveIntake() {
   // `ravenseat question`. What is beyond them was free text, so the card is marked "Not filled in by the agent" and one
   // NOTE line is printed. A complete delivery never gets here with free text while receiveChecks.unregisteredQuestions
   // is on (receiveChecks.mjs unregisteredQuestionStop sends it back first); this is the no-commit, PARTIAL and off path.
+  // ASK-ONCE-1: only this round's questions count, so an earlier round's never stands in for a new free-text one.
   const openQuestion = (queue, o, asked, file) => {
-    const reg = L.registeredQuestions(queue, o.id, asked.count);
+    const { mine } = roundQuestions(queue, o, L.registeredQuestions(queue, o.id, asked.count).registered);
+    const reg = { registered: mine, unfilled: Math.max(0, (Number(asked.count) || 0) - mine.length) };
     const note = L.registeredQuestionNote(o.id, reg, CLI);
     if (note) console.log(note);
     const opened = L.openBlock(o, 'track-question', { note: asked.note });
@@ -669,27 +671,8 @@ function waitOnOwner(queue, o, count = null) {
   return { open, answered };
 }
 
-/**
- * TRACK-ENDQ-1 fix round 2: the registered questions of the task's current round, split into open and answered. A question
- * counts for the round when it was added (added_at) or resolved (resolutions[q].time) at or after the current attempt's
- * start (reserved, else started, else the task's started); L.registeredQuestions returns every question with the track id,
- * also the ones an earlier round asked. No start time: every question counts (as before). One helper for receive and the
- * pulse-check ENDED line (cli/pulseCheck.mjs endedItems), so the two cannot drift.
- * @returns {{ mine: string[], open: string[], answered: string[] }}
- */
-export function roundQuestions(queue, o, registered) {
-  const at = AT.current(o);
-  const from = Date.parse(at?.reserved ?? at?.started ?? o?.started ?? '');
-  const after = (t) => {
-    const ms = Date.parse(t ?? '');
-    return Number.isFinite(ms) && ms >= from;
-  };
-  const inRound = (q) =>
-    !Number.isFinite(from) || after(queue?.question?.[q]?.added_at) || after(queue?.resolutions?.[q]?.time);
-  const resolved = new Set(queue?.resolved ?? []);
-  const mine = (registered ?? []).filter(inRound);
-  return { mine, open: mine.filter((q) => !resolved.has(q)), answered: mine.filter((q) => resolved.has(q)) };
-}
+/** The questions of the task's current round (lib/logic/questions.js), also for cli/pulse/collect.mjs. */
+export const { roundQuestions } = require('./lib/logic/questions.js');
 
 /**
  * IN-16 (lib/logic/attempt.js reportMissingLines): the REPORT MISSING and UNCOMMITTED lines. The worktree is the one

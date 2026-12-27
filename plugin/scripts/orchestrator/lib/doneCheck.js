@@ -1282,23 +1282,6 @@ function registerCapQuestion(queue, o, cap, { lastFailure = null } = {}) {
 }
 
 /**
- * ASK-ONCE-1 (FR-235): the open owner questions of the task's own track that a new round question about an architecture or
- * security-design finding waits for. A track and its reviewer often report the same gap, and the owner then got two
- * questions with opposite recommendations. The texts are not compared: the finding stays open, so the merge names it, and
- * its question comes once these are answered. Empty (ask as before) for a round question that is registered already, a
- * task without such a finding, a question the owner is not shown yet, and a question list that cannot be read. Pure.
- * @returns {string[]} their ids
- */
-function trackQuestionsFirst(o, queue, cap) {
-  if (queue?.question?.[cap.questionId] || !require('./errorRoute.js').ownerCalls(o).length) return [];
-  const { questionHidden } = require('./logic/questions.js');
-  const skip = new Set([...(queue?.resolved ?? []), ...roundQuestionIds(queue, o.id)]);
-  return Object.entries(queue?.question ?? {})
-    .filter(([id, q]) => q?.track === o.id && !skip.has(id) && !questionHidden(queue, id))
-    .map(([id]) => id);
-}
-
-/**
  * The one way a cap question goes on a task, for resume and for the last reviewer report (`early`, FIXCAP-EARLY-1): the
  * question, its id in waiting_on and the blocker owner-question. Twice is one question. An early question leaves a
  * blocker of another kind open (a red gate, a guard stop): it still holds the merge. An owner-question blocker somebody
@@ -1308,15 +1291,11 @@ function trackQuestionsFirst(o, queue, cap) {
  * `early` on the question: it came from the findings alone, so it goes away with them (capNotNeeded). `early` on the
  * blocker: nobody has seen it yet, so it is no act of anybody (lib/reportJoin.js actedSince, capQuestionSeen). Resume
  * asks the owner: both marks go (setQuestion keeps only its own fields).
- * @returns {{ set: string[], error: string[] }} setQuestion's answer, or that the track's own question comes first
- *   (trackQuestionsFirst); with an error nothing else is written
+ * @returns {{ set: string[], error: string[] }} setQuestion's answer; with an error nothing else is written
  */
 function askCapQuestion(queue, o, cap, { lastFailure = null, early = false } = {}) {
   const M = require('./logic/monitor.js');
   const id = cap.questionId;
-  const first = trackQuestionsFirst(o, queue, cap);
-  if (first.length)
-    return { set: [], error: [`the track of ${o.id} already asks the owner ${first.join(', ')}. Get that answered first (ravenseat resolve); if the finding is still open then, run this again and its question is asked`] };
   const before = queue.question?.[id];
   const open = M.openBlockOf(o);
   // What closeAnsweredBlocks lets stand in for a blocker with no `registered`: the open questions the task waited on
@@ -1364,8 +1343,8 @@ function capQuestionSeen(queue, o, shown = null) {
  * FIXCAP-EARLY-1: the cap (fixCap) whose question must be asked now, or null. Not null only when the task is in review
  * with every chosen reviewer's clean report for this commit and round in (autonomy.js reviewersDoubt), a HIGH or MEDIUM
  * in them (a round with neither starts no fix round by itself, also with an older finding still open), an open finding
- * calls for a fix round, no round has started since, that round needs an owner answer nobody has given, and the track has
- * no open question of its own that comes first (trackQuestionsFirst). Any doubt is null: resume then asks, as before. Pure.
+ * calls for a fix round, no round has started since, and that round needs an owner answer nobody has given. Any doubt is
+ * null: resume then asks, as before. Pure.
  * @param {{ reports?: object[]|null|(() => object[]|null), causes?: unknown[], fixed?: string[] }} x reports: a function
  *   is called last, so a task that needs no question costs no transcript read
  */
@@ -1376,7 +1355,7 @@ function capToAsk(o, queue, cfg = {}, { reports = null, causes = [], fixed = [] 
   if (require('./reviewItems.js').gateOf(o).round !== fixRoundsUsed(o) + 1) return null;
   if (!require('./errorRoute.js').deliveryRoute(o, { cfg })) return null;
   const cap = fixCap(o, queue, cfg, { causes, fixed });
-  if (cap.allowed || (queue?.resolved ?? []).includes(cap.questionId) || trackQuestionsFirst(o, queue, cap).length) return null;
+  if (cap.allowed || (queue?.resolved ?? []).includes(cap.questionId)) return null;
   const read = typeof reports === 'function' ? reports() : reports;
   return !require('./autonomy.js').reviewersDoubt(o, read) && roundHasFinding(o, read) ? cap : null;
 }
@@ -1411,10 +1390,18 @@ function capNotNeeded(queue, o) {
   });
 }
 
-/** The whole registered question for the orchestrator to pass on, with the id the owner's answer is tied to. Pure. */
+/** ASK-ONCE-1: the line for a registered round question that is not shown yet (questions.js trackAsksFirst), or null. */
+function capHeldLine(queue, questionId) {
+  const first = require('./logic/questions.js').trackAsksFirst(queue, questionId);
+  return first.length ? `Do not ask ${questionId} yet: the task's own track asks first (${first.join(', ')}). It is shown by itself when that is answered.` : null;
+}
+
+/** The whole registered question for the orchestrator to pass on, with the id the owner's answer is tied to; one line while it is not shown yet. Pure. */
 function capQuestionLines(queue, questionId, { cli = 'ravenseat' } = {}) {
   const q = queue?.question?.[questionId];
   if (!q) return [];
+  const held = capHeldLine(queue, questionId);
+  if (held) return [`OWNER QUESTION ${questionId} is registered. ${held}`];
   return [
     `OWNER QUESTION ${questionId} (the next fix round needs the owner's answer):`,
     `  ${q.text}`,
@@ -1678,6 +1665,7 @@ module.exports = {
   capQuestionSeen,
   capToAsk,
   capNotNeeded,
+  capHeldLine,
   capQuestionLines,
   ownerSpoke,
   answerLine,

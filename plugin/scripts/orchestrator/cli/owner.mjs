@@ -610,9 +610,11 @@ export function cmdQuestion() {
       // A checkpoint whose stage is not done (PG-4) is not shown to the owner yet.
       const status = r.resolved
         ? 'resolved'
-        : r.hidden
-          ? `checkpoint, opens when ${r.opens_after.join(', ')} ${r.opens_after.length === 1 ? 'is' : 'are'} done; ${waitingText}`
-          : `open, ${waitingText}`;
+        : r.asks_first.length
+          ? `open, shown when ${r.asks_first.join(', ')} ${r.asks_first.length === 1 ? 'is' : 'are'} answered; ${waitingText}`
+          : r.hidden
+            ? `checkpoint, opens when ${r.opens_after.join(', ')} ${r.opens_after.length === 1 ? 'is' : 'are'} done; ${waitingText}`
+            : `open, ${waitingText}`;
       console.log(cut(`${r.sp}  [${r.type}; ${status}]`, WIDTH));
       console.log(
         `  ${cut(r.text ?? '(missing text: ravenseat question <id> --text "...")', WIDTH - 2)}`,

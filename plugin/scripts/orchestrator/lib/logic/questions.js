@@ -559,6 +559,8 @@ function questionOverview(queue) {
         // PG-4: a checkpoint waiting for its stage is not shown to the owner yet; the tasks it waits for.
         hidden: questionHidden(queue, sp),
         opens_after: questionPending(queue, sp),
+        // ASK-ONCE-1: the track's own questions this one is shown after.
+        asks_first: resolved.has(sp) ? [] : trackAsksFirst(queue, sp),
       };
     })
     .sort(
@@ -590,12 +592,31 @@ function questionPending(queue, sp) {
 }
 
 /**
- * Is the question hidden from the owner (PG-4)? Only an unresolved question with `after`, while one of those tasks is
- * still open: "Waiting on you", `decide` and the open-question lists leave it out until the stage is done.
+ * ASK-ONCE-1 (FR-235): the open questions a task's own track asked this round, when `sp` is that task's fix-round question
+ * about an architecture or security-design finding. A track and its reviewer often report the same gap, so the owner sees
+ * one question at a time: the fix-round question is registered at once (nobody can close the finding around it) and shows
+ * by itself when these are answered. The texts are not compared. Only type question counts, and never a checkpoint
+ * (`after`). Empty, so `sp` shows, for any other question and for a list that cannot be read. Pure.
+ * @returns {string[]} their ids
+ */
+function trackAsksFirst(queue, sp) {
+  const list = queue?.question ?? {};
+  const q = Object.hasOwn(list, sp) ? list[sp] : null;
+  const id = /^fix-round cap \((.+)\)$/.exec(q?.source ?? '')?.[1];
+  const o = id ? (queue.tasks ?? []).find((x) => x?.id === id) : null;
+  if (!o || !require('../doneCheck.js').askedAbout(q).length) return [];
+  const { open } = roundQuestions(queue, o, registeredQuestions(queue, id, 0).registered);
+  return open.filter((x) => (list[x].type ?? 'question') === 'question' && !list[x].after);
+}
+
+/**
+ * Is the question hidden from the owner? Only an unresolved one: with `after` while one of those tasks is still open
+ * (PG-4), or a fix-round question while the task's own track asks first (trackAsksFirst). The one display rule: "Waiting
+ * on you", `decide`, the pulse and the open-question lists leave it out until then.
  */
 function questionHidden(queue, sp) {
   if ((queue?.resolved ?? []).includes(sp)) return false;
-  return questionPending(queue, sp).length > 0;
+  return questionPending(queue, sp).length > 0 || trackAsksFirst(queue, sp).length > 0;
 }
 
 /** The ids a task waits on that have no text in `question` (add warns about them). */
@@ -629,6 +650,28 @@ function registeredQuestions(queue, trackId, count) {
     .sort();
   const n = Number.isFinite(Number(count)) ? Number(count) : 0;
   return { registered, unfilled: Math.max(0, n - registered.length) };
+}
+
+/**
+ * TRACK-ENDQ-1 fix round 2: the registered questions of the task's current round, split into open and answered. A question
+ * counts for the round when it was added (added_at) or resolved (resolutions[q].time) at or after the current attempt's
+ * start (reserved, else started, else the task's started); registeredQuestions returns every question with the track id,
+ * also the ones an earlier round asked. No start time: every question counts (as before). One helper for receive
+ * (cli/merge/receive.mjs), the pulse-check ENDED line (cli/pulse/collect.mjs endedItems) and trackAsksFirst.
+ * @returns {{ mine: string[], open: string[], answered: string[] }}
+ */
+function roundQuestions(queue, o, registered) {
+  const at = require('./attempt.js').current(o);
+  const from = Date.parse(at?.reserved ?? at?.started ?? o?.started ?? '');
+  const after = (t) => {
+    const ms = Date.parse(t ?? '');
+    return Number.isFinite(ms) && ms >= from;
+  };
+  const inRound = (q) =>
+    !Number.isFinite(from) || after(queue?.question?.[q]?.added_at) || after(queue?.resolutions?.[q]?.time);
+  const resolved = new Set(queue?.resolved ?? []);
+  const mine = (registered ?? []).filter(inRound);
+  return { mine, open: mine.filter((q) => !resolved.has(q)), answered: mine.filter((q) => resolved.has(q)) };
 }
 
 /**
@@ -892,10 +935,12 @@ module.exports = {
   questionWithoutText,
   questionPending,
   questionHidden,
+  trackAsksFirst,
   AFTER_MAX,
   QUESTION_ID_PATTERN,
   questionRegistered,
   registeredQuestions,
+  roundQuestions,
   registeredQuestionNote,
   waitingOnError,
   resolveWaits,

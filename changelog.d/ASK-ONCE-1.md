@@ -1,1 +1,1 @@
-Changed: A gap that both a track and its reviewer report gives you one question at a time: the track's own question comes first, without a second ANSWER card, and the question about the finding is asked only if the finding is still open after your answer.
+Changed: A gap that both a track and its reviewer report gives you one question at a time: the track's own question comes first, without a second ANSWER card, and the question about the finding is registered at once and shown when you have answered the first.

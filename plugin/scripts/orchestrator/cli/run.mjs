@@ -1946,8 +1946,8 @@ export function cmdResume() {
         : `OWNER CALL: ${id} has a cause that needs the owner (${(cap.classes ?? []).filter((c) => EROUTE.route(c) === 'owner').join(', ')})`;
       console.log(
         `${head}; no new round is started by the queue.\n` +
-          `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
-          `round. The owner's answer allows one more round (about a design finding, a ready-made choice or a short plain yes lasts until it changes): ravenseat resolve ${cap.questionId} --answer "…" --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}, then ` +
+          `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). ${DC.capHeldLine(read(), cap.questionId) ?? 'Ask the owner at the end of the round.'} ` +
+          `The owner's answer allows one more round (about a design finding, a ready-made choice or a short plain yes lasts until it changes): ravenseat resolve ${cap.questionId} --answer "…" --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}, then ` +
           `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'; ` +
           'no cap for any task: ravenseat settings set maxFixRounds none.',
       );
