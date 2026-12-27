@@ -214,7 +214,7 @@ if (PROOF.proof === 'ci') require('./lib/timeLogRows.js').logLayer(require('./li
 let mergeHolds = [];
 let queueRead = null;
 try {
-  queueRead = JSON.parse(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8'));
+  queueRead = require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8'));
   mergeHolds = PB.openMergeHolds(queueRead);
 } catch {
   mergeHolds = []; // no queue: nothing held
