@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import * as HC from '../../../../plugin/scripts/orchestrator/lib/hookCatalog.js';
 import { main } from '../../../../plugin/docs/queue/hooks-examples/machines/index.mjs';
 import { add, list, readyOf, remove } from '../../../../plugin/docs/queue/hooks-examples/machines/setup.mjs';
@@ -152,6 +152,7 @@ describe('acceptance 1: the fingerprint', () => {
       ...FACTS,
       `mac-mini answers. Its fingerprint: ${PRINT} (ssh-ed25519)`,
       'Compare it with what this command shows on that machine itself: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub',
+      'If an assistant runs this: show the fingerprint to the user and wait for their yes.',
       'Nothing is stored or sent yet. Only when it is the same, run:',
       `ravenseat machines add mac-mini ${TARGET} --fingerprint ${PRINT}`,
     ]);
@@ -321,6 +322,46 @@ describe('acceptance 3: the test task', () => {
     expect(w2.text()).toMatch(/wake it/);
   });
 
+  it('losses with a contact in between do not add up', async () => {
+    const w = setup();
+    const gone = { code: 255, err: 'ssh: connect: Connection timed out' };
+    const states = [gone, lines({ ok: true, state: { status: 'running' } })];
+    w.there.state = () => states.shift();
+    // The first read is cut by us. Then: lost, a piece and lost, lost, a piece and lost, the end.
+    const reads = [{ ...lines(data('a', 5)), hang: true }, gone, { ...lines(data('b', 6)), code: 255 }, gone, { ...lines(data('c', 7)), code: 255 }, lines({ ok: true, end: true, next: 7, state: DONE })];
+    w.there.read = () => reads.shift();
+    expect(await w.approve(), w.text()).toBe(0);
+    expect(w.from).toEqual([0, 5, 5, 6, 6, 7]);
+  });
+
+  it('a test task that is not done in time is stopped, and the machine is not ready', async () => {
+    const w = setup();
+    let clock = 0;
+    w.deps.now = () => clock;
+    w.there.read = () => {
+      if (!w.reads++) return { ...lines(data('start', 5)), hang: true };
+      clock += 5 * 60_000;
+      return { code: 255, err: 'ssh: connect: Connection timed out' };
+    };
+    const cleans = [{ ok: true, removed: true }, { ok: false, code: 'running', why: 'still going' }, { ok: true, removed: true }];
+    w.there.clean = () => lines(cleans.shift()!);
+    expect(await w.approve()).toBe(1);
+    expect(w.text()).toContain('The test task was not done after 5 minutes, so it was stopped. Run add again');
+    expect(w.verbs.slice(-5)).toEqual(['state', 'read', 'clean', 'stop', 'clean']);
+    expect(readyOf(w.link())).toBeNull();
+  });
+
+  it.each([
+    ['claude', 'claude', ['-p', '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose']],
+    ['codex', 'codex', ['exec', '--json', '--sandbox', 'danger-full-access', '-c', 'approval_policy=never', '-']], // - : the mission is on stdin
+    ['antigravity', 'agy', ['--dangerously-skip-permissions', '--output-format', 'stream-json', '-p', expect.stringContaining('sh test-task.sh')]],
+  ])('%s is started with full access and gets the mission', async (id, program, args) => {
+    const w = setup({ clients: { claude: NONE, codex: NONE, antigravity: NONE, [id]: client() } });
+    expect(await w.approve()).toBe(0);
+    expect(w.order).toMatchObject({ program, args, mission: expect.stringContaining('sh test-task.sh') });
+    if (id === 'antigravity') expect(w.order.args.at(-1)).toBe(w.order.mission);
+  });
+
   it('a test run that an add left behind is stopped and removed first', async () => {
     const w = setup();
     let n = 0;
@@ -465,6 +506,51 @@ describe('list and remove', () => {
     expect(fs.existsSync(w.dir)).toBe(false);
     expect(w.text()).toContain(`~/.ravenseat-worker/${id}`);
     expect(w.text()).toContain(line);
+  });
+
+  const NO_WORKER = { code: 1, err: "Error: Cannot find module '/home/agent/.ravenseat-worker/x/worker.mjs'" };
+
+  it('a worker that is gone there already, with our key line removed, counts as removed', async () => {
+    const w = setup();
+    await w.approve();
+    const { main: id } = w.link();
+    w.there.uninstall = NO_WORKER;
+    expect(await w.remove()).toBe(0);
+    expect(w.out).toEqual([`mac-mini is removed, there and here. Our script was gone there already. If this folder is still there, delete it: ~/.ravenseat-worker/${id}`]);
+    expect(fs.existsSync(w.dir)).toBe(false);
+  });
+
+  it.each<[string, (w: Any) => void, boolean]>([
+    ['another identity', (w) => (w.down = 'Host key verification failed.'), true],
+    ['our key is not let in', (w) => (w.letIn = false), true],
+    ['our line is in another file', (w) => (w.there.dropKey = { ok: true, removed: 0 }), false],
+    ['no worker, and our line is in another file', (w) => Object.assign(w.there, { uninstall: NO_WORKER, dropKey: { ok: true, removed: 0 } }), false],
+  ])('%s: removed here, exit code 1, and what is left there is named', async (_name, change, folder) => {
+    const w = setup();
+    await w.approve();
+    const { line, main: id } = w.link();
+    change(w);
+    expect(await w.remove()).toBe(1);
+    expect(fs.existsSync(w.dir)).toBe(false);
+    expect(w.text()).toContain(line);
+    expect(w.text().includes(`~/.ravenseat-worker/${id}`)).toBe(folder);
+  });
+
+  it('a key that cannot be deleted here is named, and wrong arguments give the usage', async () => {
+    const w = setup();
+    await w.approve();
+    const { rmSync } = fs;
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((p, o) => {
+      if (p === w.dir) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return rmSync(p, o);
+    });
+    try {
+      expect(await w.remove()).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(w.out).toEqual([`The key of mac-mini could not be deleted on this computer (EBUSY). Delete the folder ${w.dir}.`]);
+    for (const args of [[], ['a', 'b'], ['--all']]) expect(await remove(args, w.deps)).toBe(2);
   });
 
   it('a folder that cannot be deleted there keeps our way in', async () => {

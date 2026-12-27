@@ -36,7 +36,8 @@ ravenseat machines add mac-mini ola@192.168.1.20
 The first `add` stores nothing and sends nothing. It shows the machine's fingerprint, a command that shows the same fingerprint on the
 machine itself, and the full command that approves it. **Compare the two.** Only you can know that they are the same, and it is what
 keeps your code from going to another machine. When they are the same, run the last line it printed: the same command, with
-`--fingerprint` and the value after it.
+`--fingerprint` and the value after it. An assistant on this computer can run that command too, and Ravenseat cannot tell who compared
+the fingerprint.
 
 That is the only thing you are asked to approve. Then `add`:
 
@@ -111,8 +112,13 @@ ravenseat machines remove mac-mini
 ```
 
 It is refused while a task runs there or its work is not home. Then it deletes our folder and our key line there, and the key and the
-settings here. Our folder also holds ended runs whose work was refused when it came home: that work is deleted with it. If the machine cannot be reached, the local side is removed and it prints what is left for you to delete there. Remove
-your machines before you remove the plugin itself: their settings are in `~/.ravenseat/machines/`, not in the project.
+settings here. Our folder also holds ended runs whose work was refused when it came home: that work is deleted with it. If the machine cannot be reached, the local side is removed and it prints what is left for you to delete there.
+
+**The clients' own session logs in that account stay, and can hold parts of your code.** They are in the client's folder there, such as
+`~/.claude/projects` (Claude Code), `~/.codex/sessions` (Codex) and `~/.gemini/antigravity-cli` (Antigravity). Delete them there yourself
+if you want them gone; those folders can also hold sessions that are not from Ravenseat.
+
+Remove your machines before you remove the plugin itself: their settings are in `~/.ravenseat/machines/`, not in the project.
 
 ## What is not tried
 

@@ -208,7 +208,9 @@ async function clearRun(link, runId, d) {
 async function throughCut(link, runId, d) {
   let from = 0;
   let words = '';
+  let failed = 0; // in a row: an answer in between starts the count again
   const take = (a) => {
+    if (a.ok) failed = 0;
     if (typeof a.data === 'string') words = (words + Buffer.from(a.data, 'base64').toString('utf8')).slice(-20_000);
     if (Number.isSafeInteger(a.next)) from = a.next;
   };
@@ -227,16 +229,18 @@ async function throughCut(link, runId, d) {
 
   const until = d.now() + TRIAL_MS;
   let alive = false; // seen running after the cut
-  for (let failed = 0; ; ) {
+  for (;;) {
     const r = alive ? await d.run(link, 'read', runId, { from }, { limitMs: Math.max(1000, until - d.now()), onAnswer: take }) : await d.run(link, 'state', runId);
     if (r.ok && r.state?.status === 'ended') {
       if (!alive) await d.run(link, 'read', runId, { from }, { limitMs: 60_000, onAnswer: take }); // its last words, for the line
       return ended(r.state, !alive);
     }
-    if (r.ok) alive = true;
-    else if (r.code !== 'unreachable') return { line: failureLine(r) };
-    else if (d.now() >= until) return { line: `The test task was not done after ${TRIAL_MS / 60_000} minutes, so it was stopped. Run add again; if it happens again, try the client by hand on that machine.` };
-    else if (++failed === TRIES) return { line: failureLine(r) };
+    if (!r.ok && r.code !== 'unreachable') return { line: failureLine(r) };
+    if (d.now() >= until) return { line: `The test task was not done after ${TRIAL_MS / 60_000} minutes, so it was stopped. Run add again; if it happens again, try the client by hand on that machine.` };
+    if (r.ok) {
+      alive = true;
+      failed = 0;
+    } else if (++failed === TRIES) return { line: failureLine(r) };
     else await d.wait(PAUSE_MS);
   }
 }
@@ -368,6 +372,7 @@ export async function add(args, deps = {}) {
     if (w.code === 'other-fingerprint') d.out(`This is NOT the fingerprint you gave (${oneLine(o.fingerprint, 100)}). Do not go on before you know why.`);
     d.out(`${o.name} answers. Its fingerprint: ${w.fingerprint} (${w.type})`);
     d.out(`Compare it with what this command shows on that machine itself: ssh-keygen -lf ${keyFile(w.type)}`);
+    d.out('If an assistant runs this: show the fingerprint to the user and wait for their yes.');
     d.out('Nothing is stored or sent yet. Only when it is the same, run:');
     d.out(`ravenseat machines add ${o.name} ${o.target} --fingerprint ${w.fingerprint}`);
     return 1;
@@ -440,7 +445,7 @@ export async function list(_args, deps = {}) {
 /** After these the other machine cannot be asked, or has nothing of ours to ask: the local side goes, and the rest is named. */
 const GO_ON = ['unreachable', 'identity-changed', 'sign-in', 'no-worker', 'no-node', 'no-program', 'no-link'];
 
-/** `ravenseat machines remove`. Exit code 0 only when nothing is left on either side. */
+/** `ravenseat machines remove`. Exit code 0 only when our key line is gone there, our worker too, and the folder here. */
 export async function remove(args, deps = {}) {
   const d = withDeps(deps);
   const say = (code, line) => {
@@ -473,7 +478,10 @@ export async function remove(args, deps = {}) {
 
   const key = await removeLink(link, { start: d.start });
   if (key.code === 'not-deleted') return say(1, key.why);
-  if (r.ok && key.ok) return say(0, `${name} is removed, there and here.`);
+  if (key.ok && (r.ok || r.code === 'no-worker')) {
+    // Without worker.mjs nobody looked in the folder: it is most likely deleted by hand, and the line says how to be sure.
+    return say(0, `${name} is removed, there and here.${r.ok ? '' : ` Our script was gone there already. If this folder is still there, delete it: ${folder}`}`);
+  }
   d.out(`${name} is removed on this computer, but maybe not everything there.`);
   if (!r.ok && r.code !== 'no-worker') d.out(`Delete this folder there by hand, if it is there: ${folder}`);
   if (!key.ok) d.out(key.why);
