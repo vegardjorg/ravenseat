@@ -42,16 +42,21 @@ const QUEUE_READ = Object.freeze([
 /**
  * Whole rule bodies a group allows besides its words (PERM-QUEUE-1): what a queue takeover runs from commands that also
  * have a form that writes (mode full, external accept, resolutions --mark-logged, push-check --watch-ci, orchestrator
- * stop). No wildcard on the read forms: a new flag asks until it is listed here. One of them is not only a read: plain
- * push-check can take a known default into the git baseline and clear a recorded CI red that is green again
- * (push-check.mjs). Kept out of GROUPS, which lib/approval/grants.js matches by the bare command name.
+ * stop). No wildcard on the read forms, so a new flag asks until it is listed here, with one exception:
+ * `resolutions --unlogged *`, since `wait` prints that line with the answered ids (RESOLUTIONS-ALLOW-1). A rule cannot
+ * exclude a word, so `resolutions --unlogged --mark-logged <id>` passes with queueRead too; it only sets the logged mark
+ * in the local queue. The plain `--mark-logged <id>` and `resolutions <id>` (one prefix covers both) need queueWork.
+ * One more is not only a read: plain push-check can take a known default into the git baseline and clear a recorded CI
+ * red that is green again (push-check.mjs). Kept out of GROUPS, which lib/approval/grants.js matches by the bare
+ * command name.
  */
 const EXACT = Object.freeze({
   queueRead: Object.freeze([
     'ravenseat mode', 'ravenseat external', 'ravenseat external --all', 'ravenseat resolutions',
-    'ravenseat resolutions --unlogged', 'ravenseat push-check', 'ravenseat push-check --json',
+    'ravenseat resolutions --unlogged', 'ravenseat resolutions --unlogged *', 'ravenseat push-check',
+    'ravenseat push-check --json',
   ]),
-  queueWork: Object.freeze(['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *']),
+  queueWork: Object.freeze(['ravenseat orchestrator pulse', 'ravenseat orchestrator pulse *', 'ravenseat resolutions *']),
 });
 
 /**
