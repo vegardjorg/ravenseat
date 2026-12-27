@@ -1,11 +1,12 @@
 # Clients
 
 **Claude Code does everything here: it leads the queue, writes code and reviews.** Codex and Antigravity can take a task that ends
-in a report, such as an investigation, and only read. Codex can also review. Neither can write code or lead the queue in Ravenseat today.
+in a report, such as an investigation, and only read. Codex can also review. Neither can write code in Ravenseat today. Codex can be set
+up to lead the queue, also on a machine without Claude Code ([Start with only Codex](#start-with-only-codex)).
 
 | | Claude Code | Codex CLI | Antigravity |
 |---|---|---|---|
-| Lead the queue | yes | off: written, not tried in a real run | off: written, not tried in a real run |
+| Lead the queue | yes | can be set up; the hooks are not checked in a real Codex run yet | off: written, not tried in a real run |
 | Do a task that ends in a report (class U) | yes | yes, read-only | yes, read-only |
 | Write code (class K, D or D+) | yes | no | no |
 | Review with `ravenseat xreview` (runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | refused until it has been tried in a real session |
@@ -30,12 +31,25 @@ and only tasks that end in a report.
 
 What was sent to a provider cannot be called back. Read its terms, and keep private files out of reach first.
 
+## Start with only Codex
+
+You need git, Node.js, Codex and a copy of the Ravenseat repo. No Claude Code. Run these in your own terminal, not inside Codex:
+
+1. In the Ravenseat folder: `node scripts/install.mjs --user`. It copies the plugin to `~/.ravenseat/plugin` and puts its `bin` folder
+   on your PATH (`--dry` shows this and writes nothing). To update, get the new version of the repo and run it again.
+2. Open a new terminal in your project, a git repo with a commit: `ravenseat setup --client codex --apply`. It writes the project's queue
+   files and [three files in your Codex folder](#codex), which all your projects share. Then commit the project files and run
+   `ravenseat init`.
+3. Start Codex in the project from that terminal and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session.
+
+To take it away: the `--undo` line that setup printed, then `node scripts/install.mjs --user --undo` in the Ravenseat folder. A project
+file changed since stays (`ravenseat init` changes `queue.config.json`), and so do your queue and the backups in the project's data folder.
+
 ## Codex or Antigravity as the orchestrator
 
-Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session. Codex or Antigravity as the orchestrator
-is not finished and has not been tried in a real run yet, so it is off: `ravenseat setup --client codex` or `antigravity`
-shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` (default `false`). An `--undo` of an
-earlier setup always works. Both are the owner's: from inside a Codex or Antigravity session, `--apply` (also with
+Codex needs no setting. Antigravity as the orchestrator is not finished and has not been tried in a real run yet, so it is off:
+`ravenseat setup --client antigravity` shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` (default
+`false`). An `--undo` of an earlier setup always works. For both clients these are the owner's: from inside a Codex or Antigravity session, `--apply` (also with
 `--undo`), `--settings`, `--claude-md`, `--overwrite`, `--update` and `--upgrade` are refused. Two checks do that, and both have a
 gap, so they stop mistakes, not a session that tries to get round them:
 
@@ -65,7 +79,7 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 **Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
 installed, or unknown (the saved PATH could not be read); whether Ravenseat's hooks are set up; how many open tasks name
 it; what it can do now, read from its adapter; the switch `clients.<id>.autoLaunch` with the reason when a launch cannot
-work yet; and the setup commands to copy, or while that setup is off a line that it is not ready yet, with the
+work yet; and the setup commands to copy, or while that setup is off (Antigravity) a line that it is not ready yet, with the
 undo command when the hooks are set up. The board never runs them. The launcher command `clients.<id>.launch` stays a
 file setting: the block shows its value and the file. Work for a client is sent to its provider (OpenAI, Google). In demo
 mode the states are fixed (Codex installed, Antigravity not) and nothing on your machine is looked at.
@@ -118,15 +132,17 @@ not say (read-only blocks every write and the network, Codex itself writes the r
 only; the facts live in `lib/clients/codex/facts.js`.
 
 **Codex as the host:** `ravenseat setup --client codex` shows what it would change in the Codex folder (`CODEX_HOME`, else
-`~/.codex`) and writes nothing. With `--apply`, once the setup is turned on, it writes:
+`~/.codex`) and writes nothing. With `--apply` it writes:
 
 - the queue's guards in `hooks.json`. Your own entries stay, and the entries of an earlier Ravenseat plugin folder are replaced;
 - the orchestrator instructions, in a marked block at the end of `AGENTS.md` (of `AGENTS.override.md` when Codex reads that one).
   Codex reads them in every project;
-- the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push` may not.
+- the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push` may not;
+- in a project without a `queue.config.json`, the queue's own files as well: the config, `CLAUDE.queue.md`, the templates in `docs/queue/`
+  and lines in `.gitignore`. Nothing goes in `.claude/`.
 
 The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> --apply` instead of
-`--apply` puts back every byte. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
+`--apply` puts back every byte, except in a project file that was changed after the setup: that one stays. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
 until then nothing guards the session. The file, its format and the rules are NOT VERIFIED in a real Codex run
 (`lib/clients/codex/facts.js` HOOKS).
 

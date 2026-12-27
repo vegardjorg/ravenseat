@@ -179,13 +179,19 @@ describe('the setup steps of a client (clients.hostSetup)', () => {
   fs.mkdirSync(path.dirname(hookFile), { recursive: true });
   fs.writeFileSync(hookFile, '{}');
 
-  it.each([undefined, false, 'true', 1])('off (%s): one line says it is not ready, and no setup command is sent or shown', (v) => {
-    for (const r of rows(v, bare)) {
-      expect(r.hooks).toBe(false);
-      expect(Object.keys(r.commands)).toEqual(['undo']);
-      expect(steps(r)).toContain('not ready yet');
-      expect(steps(r)).not.toMatch(/setup --client|--apply/);
-    }
+  it.each([undefined, false, 'true', 1])('off (%s): for Antigravity one line says it is not ready, and no setup command is sent or shown', (v) => {
+    const r = rows(v, bare)[1];
+    expect(r).toMatchObject({ id: 'antigravity', hooks: false });
+    expect(Object.keys(r.commands)).toEqual(['undo']);
+    expect(steps(r)).toContain('not ready yet');
+    expect(steps(r)).not.toMatch(/setup --client|--apply/);
+  });
+
+  it.each([undefined, false, 'true', 1, true])('Codex shows its three steps with the setting at %s', (v) => {
+    const r = rows(v, bare)[0];
+    const c = 'ravenseat setup --client codex';
+    expect(steps(r).match(/\[.*?\]/g)).toEqual([`[${c}]`, `[${c} --apply]`, `[${c} --undo <id> --apply]`]);
+    expect(steps(r)).not.toContain('not ready yet');
   });
 
   it('off with a setup still there: the undo command is shown, and no other', () => {

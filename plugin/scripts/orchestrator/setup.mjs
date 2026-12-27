@@ -12,6 +12,9 @@
 //   ravenseat setup --push [owner|threshold|per-merge] [--by owner --owner-said "<line>"] [--dry] [--target <dir>]
 //      no mode: the question "how do you push?" with a suggestion from the local reflog (pushQuestionFor); a new project
 //      gets it from a plain setup too. With a mode: writes it (pushRun)
+//   ravenseat setup --client codex|antigravity [--apply | --undo <id> [--apply]]
+//      another client as the orchestrator, also with no Claude Code on the machine (clientSetup); it writes nothing without
+//      --apply. The command itself is put on PATH by `node scripts/install.mjs --user` in the Ravenseat repo
 //
 // First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
 // asks the owner once; setup itself never runs git init, git config or git commit.
@@ -1581,10 +1584,55 @@ function linkedWorktree() {
 export const presetExit = (out) => (out?.failed ? 1 : 0);
 
 /**
+ * The project files a client's setup writes in a project that has no queue.config.json yet (SELF-SETUP-1), so one command is
+ * enough without Claude Code: setupProject's own (config, rules, docs, .gitignore, the records in the data folder), nothing
+ * for .claude/. Null when the project has its config: a plain `ravenseat setup` brings those up to date.
+ *   names()  what a write would make or change, relative to the project
+ *   write()  does it: { files: [{ file, before, after }], folders } for the client's backup and undo; before is null for a new
+ *            file, and folders are the ones it made. A write that stops halfway is taken back.
+ */
+function projectFiles(root) {
+  const { configHome } = require('./lib/projectRoot.js');
+  if (configHome(root).exists) return null;
+  const rel = (p) => path.relative(root, p).split(path.sep).join('/');
+  const read = (p) => (fs.existsSync(p) ? fs.readFileSync(p) : null);
+  const places = () => {
+    const data = path.dirname(setupRecordFile(root));
+    const inside = (dir, o) => (fs.existsSync(dir) ? fs.readdirSync(dir, o).map((name) => path.join(dir, name)).filter((p) => fs.statSync(p).isFile()) : []);
+    const all = [configHome(root).configFile, ...copyPairs(root).map(([, to]) => to), path.join(root, '.gitignore'), ...inside(data), ...inside(path.join(data, 'setup-base'), { recursive: true })];
+    return all.filter((p) => !rel(p).startsWith('../') && !path.isAbsolute(rel(p))); // QUEUE_FOLDER can name one outside
+  };
+  return {
+    names() {
+      const log = setupProject({ target: root, dry: true });
+      return [...log.copied, ...log.refreshed, ...(log.notes.includes('.gitignore: unchanged') ? [] : ['.gitignore'])];
+    },
+    write() {
+      const old = new Map(places().map((p) => [p, read(p)]));
+      const there = new Set(['']); // the folders on the way that are there already
+      for (const p of old.keys()) for (let d = path.dirname(p); rel(d); d = path.dirname(d)) if (fs.existsSync(d)) there.add(rel(d));
+      const made = () => {
+        const files = places().map((p) => ({ file: rel(p), before: old.get(p) ?? null, after: read(p) })).filter((f) => f.after && !f.before?.equals(f.after));
+        const folders = new Set(files.flatMap(({ file }) => file.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))));
+        return { files, folders: [...folders].filter((d) => !there.has(d)) };
+      };
+      try {
+        setupProject({ target: root });
+      } catch (e) {
+        require('./lib/clients/codex/setupApply.js').takeBack(root, made());
+        throw e;
+      }
+      return made();
+    },
+  };
+}
+
+/**
  * `setup --client codex|antigravity`: the client's own setup, a dry run unless --apply (CODEX-HOST-SETUP-1: Codex gets
- * its hook file in the user's Codex folder). While clients.hostSetup is off an --apply writes nothing (exit 1) and a dry
- * run ends with why; the setting never stops an undo (lib/clientPresence.js hostSetupHold). An --apply is the owner's: the
- * command line asks lib/approval/hostOwner.js first. Returns the exit code.
+ * its hook file in the user's Codex folder, and a new project its queue files, projectFiles). While clients.hostSetup holds
+ * a client (Antigravity) an --apply writes nothing (exit 1) and a dry run ends with why; the setting never stops an undo
+ * (lib/clientPresence.js hostSetupHold). An --apply is the owner's: the command line asks lib/approval/hostOwner.js first.
+ * Returns the exit code.
  */
 export function clientSetup({ args, config, out = console.log, err = console.error, ...o }) {
   const hold = require('./lib/clientPresence.js').hostSetupHold(args, config);
@@ -1593,7 +1641,9 @@ export function clientSetup({ args, config, out = console.log, err = console.err
     return 1;
   }
   const CXS = require('./lib/clients/codex/setupApply.js');
-  const code = (CXS.handles(args) ? CXS : require('./lib/clients/antigravity/packageBuild.js')).cli({ args, out, err, ...o });
+  const code = CXS.handles(args)
+    ? CXS.cli({ args, out, err, projectFiles, ...o })
+    : require('./lib/clients/antigravity/packageBuild.js').cli({ args, out, err, ...o });
   if (hold && code === 0) out(hold.line);
   return code;
 }
@@ -1629,7 +1679,7 @@ if (isMain) {
     // runs in the project root with no console window.
     const PRc = require('./lib/projectRoot.js');
     if (PRc.noProjectFolder()) {
-      console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: ask Claude to run "git init" and make a first commit, then run setup again.');
+      console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: run "git init" and make a first commit, then run setup again.');
       process.exit(2);
     }
     const projectRoot = PRc.roots().main;

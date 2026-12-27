@@ -51,7 +51,7 @@ function antigravityHooks({ home, projectRoot }) {
 /**
  * Per hand-run client: its program, and where its installer puts it on Windows (an environment variable and a folder).
  * For the board: its name, the provider its work is sent to, whether Ravenseat's hooks are set up, and (`left`) whether
- * another part of a setup is there without them.
+ * another part of a setup is there without them. `hostSwitch`: setting it up as the orchestrator waits for clients.hostSetup.
  */
 const PROGRAMS = {
   codex: { bin: require('./clients/codex/facts.js').FLAGS.bin, folder: ['APPDATA', 'npm'], name: 'Codex', provider: 'OpenAI', hooks: codexHooks, left: codexLeft },
@@ -61,6 +61,7 @@ const PROGRAMS = {
     name: 'Antigravity',
     provider: 'Google',
     hooks: antigravityHooks,
+    hostSwitch: true,
   },
 };
 
@@ -225,19 +226,22 @@ function setupLeft(client, hooks, { env = process.env, home = os.homedir() }) {
   }
 }
 
-/** clients.hostSetup: may Codex or Antigravity be set up as the orchestrator? Only an explicit true, as for autoLaunch. */
-const hostSetupOn = (config) => config?.clients?.hostSetup === true;
+/**
+ * May the client be set up as the orchestrator? Codex always (SELF-SETUP-1). One with `hostSwitch` only when
+ * clients.hostSetup is an explicit true, as for autoLaunch.
+ */
+const hostSetupOn = (client, config) => !PROGRAMS[client].hostSwitch || config?.clients?.hostSetup === true;
 
 /**
- * HOST-SETUP-OFF-1: what `ravenseat setup --client <id>` says while clients.hostSetup is off, and whether it stops there.
- * Null when the setting is on, for an undo (the owner can always take a setup away) and for a client that is not one of these
- * (a usage error). Who may --apply or undo is not asked here: approval/hostOwner.js refuses both under another client.
+ * HOST-SETUP-OFF-1: what `ravenseat setup --client <id>` says while clients.hostSetup holds that client, and whether it stops
+ * there. Null when it may be set up, for an undo (the owner can always take a setup away) and for a client that is not one of
+ * these (a usage error). Who may --apply or undo is not asked here: approval/hostOwner.js refuses both under another client.
  * @param {string[]} args  the setup arguments
  * @returns {{ line: string, stop: boolean } | null} stop: an --apply that must write nothing
  */
 function hostSetupHold(args, config) {
   const client = args[args.indexOf('--client') + 1];
-  if (hostSetupOn(config) || args.includes('--undo') || !Object.hasOwn(PROGRAMS, client ?? '')) return null;
+  if (!Object.hasOwn(PROGRAMS, client ?? '') || hostSetupOn(client, config) || args.includes('--undo')) return null;
   return {
     line: `setup --client ${client}: ${PROGRAMS[client].name} as the orchestrator is not finished and has not been tried in a real run yet, so --apply writes nothing. To turn it on, set clients.hostSetup to true in queue.config.json. An earlier setup stays as it is and is not refreshed after a plugin update; to take it away, add --undo <id> --apply, with the id it printed.`,
     stop: args.includes('--apply') && !args.includes('--dry'),
@@ -246,8 +250,8 @@ function hostSetupHold(args, config) {
 
 /**
  * The board's rows, one per client. Reads a few small files and starts nothing; `states` (presenceStates) adds whether
- * each one is installed. The commands are text to copy: nothing here or on the board runs them. While clients.hostSetup
- * is off only the undo is sent.
+ * each one is installed. The commands are text to copy: nothing here or on the board runs them. For a client that
+ * clients.hostSetup holds, only the undo is sent.
  * @param {{ tasks: object[], config: object, projectRoot: string, cli: string, configFile: string, states?: object|null,
  *   env?: NodeJS.ProcessEnv, home?: string }} o
  */
@@ -273,8 +277,8 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
       // Asked as if the switch were on, with the class a read-only client takes: what is left is the launcher.
       launchBlock: require('./clientLaunch.js').launchable({ client: id, class: 'U' }, on).why,
       configFile,
-      hostSetup: hostSetupOn(config),
-      commands: { ...(hostSetupOn(config) ? { dry: setup, apply: `${setup} --apply` } : {}), undo: `${setup} --undo <id> --apply` },
+      hostSetup: hostSetupOn(id, config),
+      commands: { ...(hostSetupOn(id, config) ? { dry: setup, apply: `${setup} --apply` } : {}), undo: `${setup} --undo <id> --apply` },
     };
   });
 }
