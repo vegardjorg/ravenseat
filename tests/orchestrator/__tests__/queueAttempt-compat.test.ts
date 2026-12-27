@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   RESULT,
   SCRIPTS,
@@ -136,6 +137,58 @@ describe('MACH-START-1: start --machine', () => {
     return { ...p, during, sent, withEnv, ends: (word: string) => fs.writeFileSync(how, word) };
   }
 
+  type Call = { args: string[]; says: string; host?: string; rm?: string };
+
+  /**
+   * Several refused calls of start, fill and resume (the real command functions of cli/run.mjs) in ONE process, since a
+   * process each made this file slow. cli/context.mjs keeps the arguments in one array, which each call gets anew, and
+   * process.exit ends only that call. `rm`: a file taken away before the call. Each must exit 1, say `says` and start nothing.
+   */
+  function refusedInOneProcess(p: ReturnType<typeof setUp>, calls: Call[]) {
+    const url = (f: string) => JSON.stringify(pathToFileURL(path.join(SCRIPTS, f)).href);
+    const file = path.join(p.folder, 'calls.mjs');
+    fs.writeFileSync(
+      file,
+      [
+        "import fs from 'node:fs';",
+        `const calls = ${JSON.stringify(calls)};`,
+        `process.argv = [process.argv[0], ${JSON.stringify(path.join(SCRIPTS, 'queue.mjs'))}, 'start'];`,
+        `const { a } = await import(${url('cli/context.mjs')});`,
+        `const run = await import(${url('cli/run.mjs')});`,
+        'const commands = { start: run.cmdStart, fill: run.cmdFill, resume: run.cmdResume };',
+        'const { exit } = process;',
+        'const { log, error } = console;',
+        'const got = [];',
+        'for (const c of calls) {',
+        "  const r = { code: null, out: '', error: '' };",
+        '  a.splice(0, a.length, ...c.args);',
+        '  if (c.host) process.env.RAVENSEAT_HOST = c.host;',
+        '  if (c.rm) fs.rmSync(c.rm);',
+        "  console.log = (...x) => { r.out += x.join(' ') + '\\n'; };",
+        "  console.error = (...x) => { r.error += x.join(' ') + '\\n'; };",
+        "  process.exit = (code) => { r.code ??= code; throw new Error('exit'); };",
+        '  try { await commands[c.args[0]](); } catch (e) { if (r.code === null) r.error += e.stack; }',
+        '  got.push(r);',
+        '}',
+        'process.exit = exit;',
+        'Object.assign(console, { log, error });',
+        "console.log('CALLS ' + JSON.stringify(got));",
+        '',
+      ].join('\n'),
+    );
+    const r = spawnSync(process.execPath, [file], { cwd: p.folder, env: p.env, encoding: 'utf8', windowsHide: true });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('CALLS '));
+    expect(line, r.stderr).toBeDefined();
+    const got = JSON.parse(line!.slice(6)) as { code: number | null; out: string; error: string }[];
+    expect(got).toHaveLength(calls.length);
+    for (const [i, c] of calls.entries()) {
+      const what = `${c.args.join(' ')}${c.rm ? ' (no finish file)' : ''}`;
+      expect.soft(got[i]!.code, what).toBe(1);
+      expect.soft(got[i]!.error, what).toContain(c.says);
+      expect.soft(got[i]!.out, what).not.toContain('ravenseat:track');
+    }
+  }
+
   it('sends the task to the plugin with the machine on its attempt before the launch, and nothing starts it a second time', () => {
     const p = setUp([task('A'), task('B')]);
     const r = p.run(['start', 'A', '--machine', 'mac-mini']);
@@ -150,19 +203,14 @@ describe('MACH-START-1: start --machine', () => {
     expect(mission).not.toMatch(/\bravenseat [a-z]|prepare-track/);
     expect(mission).not.toContain(p.repo);
 
-    // The machine has a task already.
-    const busy = p.run(['start', 'B', '--machine', 'mac-mini']);
-    expect(busy.code).not.toBe(0);
-    expect(busy.error).toContain('mac-mini already has A');
+    // The machine has a task already, and the run there may still go on.
+    refusedInOneProcess(p, [
+      { args: ['start', 'B', '--machine', 'mac-mini'], says: 'mac-mini already has A' },
+      { args: ['fill', '--ids', 'A'], says: 'machines sync A' },
+      { args: ['resume', 'A', '--reason', 'context'], says: 'machines sync A' },
+    ]);
     expect(p.find('B').status).toBe('waiting');
     expect(p.find('B')).not.toHaveProperty('machine');
-
-    // The run there may still go on.
-    for (const args of [['fill', '--ids', 'A'], ['resume', 'A', '--reason', 'context']]) {
-      const again = p.run(args);
-      expect(again.code, args[0]).not.toBe(0);
-      expect(again.error, args[0]).toContain('machines sync A');
-    }
     expect(p.find('A').machine).toBe('mac-mini');
 
     // The queue as it was while the launcher ran: a start that is cut off there is still known as sent away.
@@ -173,13 +221,28 @@ describe('MACH-START-1: start --machine', () => {
     expect(p.sent()).toHaveLength(1);
   });
 
-  it('resume after a finished remote round starts the fix round here and leaves machine off the task', () => {
+  it('a run whose work is not home starts nothing here; once it has ended, resume starts the fix round here and leaves machine off the task', () => {
     const p = setUp();
     expect(p.run(['start', 'A', '--machine', 'mac-mini']).code).toBe(0);
     const at = path.dirname(String(p.sent()[0]!.report_file));
     fs.writeFileSync(path.join(at, 'run-beat-a1.json'), JSON.stringify({ beatAt: '2026-12-01T10:00:00.000Z' }));
-    const finish = { schema: 'ravenseat.run.v1', task_id: 'A', attempt_id: 'a1', outcome: 'crashed', done: false, exit_code: 1, commits: 0, ahead: 0, finished_at: new Date().toISOString() };
-    fs.writeFileSync(path.join(at, 'run-finish-a1.json'), JSON.stringify(finish));
+    const ends = (outcome: string) => {
+      const finish = { schema: 'ravenseat.run.v1', task_id: 'A', attempt_id: 'a1', outcome, done: false, exit_code: 1, commits: 0, ahead: 0, finished_at: new Date().toISOString() };
+      fs.writeFileSync(path.join(at, 'run-finish-a1.json'), JSON.stringify(finish));
+    };
+
+    // Its run ended, but the work is still on the other machine: only the sync goes on. The last one: its follower here is
+    // gone without a finish file (runner-gone).
+    ends('not-home');
+    refusedInOneProcess(p, [
+      { args: ['fill', '--ids', 'A'], says: 'machines sync A' },
+      { args: ['fill', '--only-rounds'], says: 'machines sync A' },
+      { args: ['resume', 'A', '--reason', 'fix'], says: 'machines sync A' },
+      { args: ['resume', 'A', '--reason', 'context'], says: 'machines sync A', rm: path.join(at, 'run-finish-a1.json') },
+    ]);
+    expect(p.find('A')).toMatchObject({ status: 'running', machine: 'mac-mini', attempts: [{ id: 'a1', state: 'running' }] });
+
+    ends('crashed');
     const r = p.run(['resume', 'A', '--reason', 'fix']);
     expect(r.code, r.error).toBe(0);
     expect(r.out).toContain('RESUME A-r1');
@@ -232,13 +295,11 @@ describe('MACH-START-1: start --machine', () => {
   it('a bad name, a task with migrations and a host that ends every run are refused before the queue changes; add and edit do not store the field', () => {
     const p = setUp([task('A'), task('M', { migr_tens: 1 })], { config: { migrations: { folder: 'migrations' } } });
     const before = fs.readFileSync(p.file, 'utf8');
-    for (const name of [['../x'], [], ['--force'], ['Mac mini']]) {
-      const r = p.run(['start', 'A', '--machine', ...name]);
-      expect(r.code, name.join(' ')).not.toBe(0);
-      expect(r.error, name.join(' ')).toContain('--machine <name>');
-    }
-    expect(p.run(['start', 'M', '--machine', 'mac-mini', '--force']).error).toContain('has migrations');
-    expect(p.withEnv({ RAVENSEAT_HOST: 'antigravity' }, ['start', 'A', '--machine', 'mac-mini']).error).toContain('ends every run');
+    refusedInOneProcess(p, [
+      ...[['../x'], [], ['--force'], ['Mac mini']].map((name) => ({ args: ['start', 'A', '--machine', ...name], says: '--machine <name>' })),
+      { args: ['start', 'M', '--machine', 'mac-mini', '--force'], says: 'has migrations' },
+      { args: ['start', 'A', '--machine', 'mac-mini'], host: 'antigravity', says: 'ends every run' },
+    ]);
     expect(fs.readFileSync(p.file, 'utf8')).toBe(before);
     expect(p.sent()).toEqual([]);
 

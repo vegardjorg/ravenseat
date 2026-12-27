@@ -777,7 +777,15 @@ export function roundDescriptor(o, { client, trackId, branch, promptFile, baseSh
 function fillOnlyRounds(scratch) {
   if (values('--ids').length) die('fill --only-rounds takes no --ids: it lists every prepared round without an agent.');
   const queue = read();
-  const rounds = findWithoutAgent(queue).filter((x) => x.prepared && !sentAway(queue.tasks.find((y) => y.id === x.id)));
+  const prepared = findWithoutAgent(queue).filter((x) => x.prepared);
+  // MACH-START-1: a task whose work may still be on another machine gets no agent here. It is named with its sync step, and
+  // it does not hold up the other rounds; alone it is a refusal. A run that still lives there is not named.
+  const CR = require('./lib/clientRunner.js');
+  const lost = new Set([...prepared, ...CR.builderRuns(queue).filter(CR.awaitsSync)].map((x) => x.id));
+  const away = new Map(queue.tasks.filter((o) => lost.has(o.id)).map((o) => [o.id, sentAway(o)]).filter(([, why]) => why));
+  const rounds = prepared.filter((x) => !away.has(x.id));
+  if (away.size && !rounds.length) die([...away.values()].join('\n'));
+  for (const why of away.values()) console.error(why);
   if (!rounds.length) {
     console.log('No prepared rounds without an agent.');
     return;
