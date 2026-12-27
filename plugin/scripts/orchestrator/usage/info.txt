@@ -4,3 +4,6 @@ node scripts/orchestrator/queue.mjs info <id> [--field <name>] [--json [--full]]
      The id of a plan entry or a finding prints what plan get <id> prints)
 node scripts/orchestrator/queue.mjs info <id> --history [--json]   (what happened with the task, oldest first, from
      data that already exists; the same join as the board's History, lib/taskHistory.js)
+node scripts/orchestrator/queue.mjs info <id> --discussion [--json]   (what was said about the task and what came of it,
+     oldest first: the plan, the reviews and why a finding was rejected, questions and answers, fix rounds; long texts
+     are cut, --json has all of them; the same list as the board's Discussion, lib/taskDiscussion.js)
