@@ -591,6 +591,24 @@ describe('a push from the main folder while another client is the recorded orche
     expect(p.onRemote()).toBe(p.tip());
   });
 
+  it('CDX-HOOK-UNREAD-1: a push to another remote than the configured one is refused when the Codex session cannot be read', () => {
+    const p = automatic({ mode: 'owner' });
+    const other = path.join(p.folder, 'other.git');
+    p.g(['init', '-q', '--bare', other]);
+    p.g(['remote', 'add', 'other', other]);
+    p.g(['tag', 'v1']);
+    p.merged('A-1');
+    const push = (...args: string[]) => spawnSync('git', ['-C', p.repo, 'push', ...args], { encoding: 'utf8', env: { ...p.env, ...codexChat(p, null), ...PLACES } });
+    for (const args of [['other', 'develop'], ['other', 'v1'], ['other', 'develop:batch/x'], [other, 'develop']]) {
+      const r = push(...args);
+      expect(r.status, args.join(' ')).not.toBe(0);
+      expect(r.stderr, args.join(' ')).toContain('without your word only a push to origin goes on');
+    }
+    expect(p.g(['for-each-ref'], other)).toBe('');
+    const own = push('origin', 'develop');
+    expect(own.status, own.stderr).toBe(0);
+  });
+
   it('CDX-OWNER-NOTE-1: a push that overwrites or deletes something is refused, with no word, with a fresh "push", and when the Codex session cannot be read', () => {
     const p = automatic({ mode: 'owner' });
     p.g(['tag', 'v1']);

@@ -584,8 +584,8 @@ function createHost({
    * once a call (opened), for the folder the push runs in (runsIn); the approval event after it asks lib/pushBatch.js saidPush.
    * An ask is a deny here, as every other.
    * CDX-HOOK-UNREAD-1: a chat that cannot be read (no file, or no session file) holds no word, and git's own pre-push has the
-   * rule for it (hostPush.cjs unreadSays): with push.mode owner the push goes on with one line (onNote) when the word is all it
-   * lacks (`free`). The secret scan, the private files, the branch rules and a red check hold it as before. In the other modes
+   * rule for it (hostPush.cjs unreadSays): with push.mode owner a push to the configured remote goes on with one line (onNote)
+   * when the word is all it lacks (`free`). The secret scan, the private files, the branch rules and a red check hold it as before. In the other modes
    * only what the mode lets through goes.
    */
   const ownerPush = (decideShell, input, command, cwd, { logSecretRead, opened, runsIn, pushVerdict }) => {
@@ -601,7 +601,7 @@ function createHost({
     const cfg = shellContext.k ?? reads.config();
     const git = shellContext.git ? (args) => shellContext.git(cwd, args) : require('../../queueGit.js').makeGit(cwd);
     const unread = !input.transcript || !require('../codex/session.js').isSession(input.transcript);
-    const free = unread && !cfg.configError && PB.wordNeeded(cfg) && HP.wordCounts(cfg);
+    const free = unread && !cfg.configError && PB.wordNeeded(cfg) && HP.wordCounts(cfg) && alone.remote === (cfg.remote || 'origin');
     // Only a push that lacks the owner's word is told how to get it; a secret or a private file in it is not theirs to wave on.
     const wayOn = (why, rule) => {
       if (rule === 'push-branch') return `${require('../../noDialog.js').heldStep(why)} ${PUSH_BRANCH}`; // without the dialog's "Say yes"

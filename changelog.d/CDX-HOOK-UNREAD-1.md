@@ -1,1 +1,1 @@
-Changed: with Codex, an ordinary push also passes the approved hook when the chat cannot be read, and a recorded red `ravenseat prepush` run now stops such a push.
+Changed: with Codex, an ordinary push to the configured remote also passes the approved hook when the chat cannot be read, with one line that says so, and a recorded red `ravenseat prepush` run now stops such a push.

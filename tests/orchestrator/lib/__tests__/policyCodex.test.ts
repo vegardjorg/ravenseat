@@ -594,7 +594,7 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
   /** The answers to a push with an unread chat on both events, and the line about it. */
   const unreadPush = async (line: string, { file = null, more = {}, git = null, ids = TOP }: { file?: string | null; more?: Row; git?: ((args: string[]) => string | null) | null; ids?: Row } = {}) => {
     const notes: string[] = [];
-    const host = (await pushHost(undefined, git, more))({ onNote: (text: string) => notes.push(text) });
+    const host = (await pushHost(undefined, git, more))();
     const texts: (string | null)[] = [];
     for (const event of EVENTS) {
       const answer = await call(event, { ...ids, transcript_path: file }, 'Bash', { command: line }, host);
@@ -620,6 +620,40 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       expect(texts, line).toEqual([null, null]);
       expect(note, line).toMatch(GOES);
     }
+  });
+
+  it('CDX-HOOK-UNREAD-1: only a push to the configured remote goes on with an unread chat', async () => {
+    const more = { tagOnBase: (_cwd: string, _k: object, name: string) => (name === 'v1' ? 'a1a1a1a' : null) };
+    const own = { ciProof: true, ciProofWorkflows: ['ci.yml'], allowBranches: ['topic'] };
+    for (const [remote, open, closed] of [[undefined, 'origin', 'other'], ['upstream', 'upstream', 'origin']] as const)
+      for (const ref of ['main', 'v1', 'main:batch/x', 'topic']) {
+        settings = { remote, push: own };
+        const goes = await unreadPush(`${push} ${open} ${ref}`, { more });
+        expect(goes.texts, `${open} ${ref}`).toEqual([null, null]);
+        expect(goes.note, `${open} ${ref}`).toMatch(GOES);
+        const held = await unreadPush(`${push} ${closed} ${ref}`, { more });
+        for (const text of held.texts) expect(text ?? 'it went on', `${closed} ${ref}`).toMatch(/owner's (own )?"push"|own terminal/);
+        expect(held.note, `${closed} ${ref}`).toBe('');
+      }
+  });
+
+  it('CDX-HOOK-UNREAD-1: the hook answers the call with the line once, and says nothing about the next command', async () => {
+    const host = (await pushHost())();
+    const ids = { ...TOP, transcript_path: null };
+    const answer = await call('PreToolUse', ids, 'Bash', { command: main }, host);
+    expect(answer).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: expect.stringMatching(GOES) } });
+    expect(await call('PermissionRequest', ids, 'Bash', { command: main }, host)).toEqual({});
+    expect(await call('PreToolUse', ids, 'Bash', { command: 'ls' }, host)).toEqual({});
+  });
+
+  it('CDX-HOOK-UNREAD-1: with the CI proof off, a missing full gate that push-check asks for is named in the line and holds nothing', async () => {
+    settings = { gates: { full: ['npm run full'] }, push: { prepush: 'npm run fast' } };
+    const missing = await unreadPush(main);
+    expect(missing.texts).toEqual([null, null]);
+    expect(missing.note).toMatch(GOES);
+    expect(missing.note).toContain('No green full gate is recorded for a1a1a1a');
+    settings = { gates: { full: ['npm run full'] }, push: { prepush: 'npm run fast', prepushRequired: false } };
+    expect((await unreadPush(main)).note).not.toContain('full gate');
   });
 
   it('CDX-HOOK-UNREAD-1: a chat that can be read and holds no word still refuses the push', async () => {

@@ -165,8 +165,9 @@ option later in the line. The file, its format and the rules are NOT VERIFIED in
 branch is refused with your word too: push it from your own terminal, or name it in `push.allowBranches`, and then your "push" lets it
 through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word in a chat that
 can be read, the push is refused with the reason, and you push from your own terminal. When the hook or the `pre-push` cannot read the chat and
-`push.mode` is `owner`, it lets an ordinary push through with one line that says so, but not while the base or its recorded
-`ravenseat prepush` run is red; a missing run is only named in that line. The hook's secret scan, private files and branch rules hold as before. With
+`push.mode` is `owner`, it lets an ordinary push to the configured `remote` (`origin` by default) through with one line that says so, but
+not while the base or its recorded `ravenseat prepush` run is red; a missing run, or a missing full gate that `push-check` asks for, is
+only named in that line. A push to any other remote needs your word. The hook's secret scan, private files and branch rules hold as before. With
 `CODEX_HOME` set to another folder that is every time, since Ravenseat looks for the chat only in `~/.codex`: the `pre-push` then
 lets an ordinary push out even after your "no" in the chat, and from a `codex exec` session too. One that overwrites or
 deletes something on the remote is refused there with your word too. In the other modes a push that the mode holds stays held, in the hook too. The

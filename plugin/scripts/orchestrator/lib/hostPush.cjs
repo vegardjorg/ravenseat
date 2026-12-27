@@ -25,8 +25,8 @@
 // as the shell hook does. Codex's hook judges the push line itself and uses the yes up; here a yes that lets one push go is not
 // counted a second time, and what is pushed is not compared with it.
 //
-// A session that cannot be read (CDX-OWNER-NOTE-1, owner decision 27.12): with push.mode owner an ordinary push goes on, with
-// UNCHECKED on stderr, unless the base it sends is red (the pre-push run too; a missing one is only said). Codex's hook has the
+// A session that cannot be read (CDX-OWNER-NOTE-1, owner decision 27.12): with push.mode owner an ordinary push to the configured
+// remote goes on, with UNCHECKED on stderr, unless the base it sends is red (the pre-push run too; a missing one is only said). Codex's hook has the
 // same rule (policyAntigravity.js ownerPush). A session that can be read and holds no word lets nothing through. A push
 // that overwrites or deletes something is refused in both cases, also with the owner's word: that one goes from their own terminal.
 //
@@ -153,8 +153,9 @@ function ordinary(refs, git) {
 
 /**
  * The checks of commit `sha` on the base branch, for a push whose chat cannot be read; Codex's hook asks it too (policyAntigravity.js).
- * red: what push-check calls BLOCKED for a red or unread check, the pre-push run with it, or ''. note: a pre-push run that push-check
- * asks for and nobody has recorded, or ''. That one holds nothing here (owner decision 27.12): it is said in the line of the push.
+ * red: what push-check calls BLOCKED for a red or unread check, the pre-push run with it, or ''. note: a pre-push run, or with the
+ * CI proof off a full gate, that push-check asks for and nobody has recorded, or ''. That one
+ * holds nothing here (owner decision 27.12): it is said in the line of the push.
  */
 function baseChecks({ cfg, folder, sha, git }) {
   const BH = require('./baseHealth.js');
@@ -172,7 +173,10 @@ function baseChecks({ cfg, folder, sha, git }) {
     broken && 'the pre-push record could not be read, so a red run may be hidden',
     ...require('./pushBatch.js').pushHolds({ cfg, folder, tip: sha, proof }),
   ].filter(Boolean).join('; ');
-  return { red, note: ['missing', 'stale'].includes(prepush.state) ? `No pre-push run is recorded for ${at} ("${PE.RUN}" makes one).` : '' };
+  const noRun = ['missing', 'stale'].includes(prepush.state) && `No pre-push run is recorded for ${at} ("${PE.RUN}" makes one).`;
+  // Only with the CI proof off: with it on, GitHub is not asked here, so a green run there would be called missing.
+  const noGate = prepush.state === 'off' && proof.verdict === 'missing' && require('./pushBatch.js').pushSetup(cfg).localGate && `No green full gate is recorded for ${at} ("ravenseat gates --full" makes one).`;
+  return { red, note: noRun || noGate || '' };
 }
 
 /** The line for a push that goes on although the chat could not be read, with the note of baseChecks. Pure. */
@@ -182,10 +186,11 @@ const uncheckedLine = (note) => [UNCHECKED, note].filter(Boolean).join(' ');
 const wordCounts = (cfg) => require('./pushBatch.js').chatWordOn(cfg) && !require('./approvalAsk.js').setupOf(cfg).ask;
 
 /** CDX-OWNER-NOTE-1: a push whose chat cannot be read: { why } what holds it, or { why: null, note } when it lacks the owner's word alone. */
-function unreadSays({ cfg, cwd, refs, git, cursor }) {
+function unreadSays({ cfg, cwd, refs, remote, git, cursor }) {
   if (!wordCounts(cfg)) return { why: 'your settings let no word in a chat open a push' };
   if (!ownSettings(cwd)) return { why: OTHER_SETTINGS };
   if (!refs) return { why: NO_REFS };
+  if (remote !== (cfg.remote || 'origin')) return { why: `without your word only a push to ${cfg.remote || 'origin'} goes on` };
   if (!ordinary(refs, git)) return { why: OVERWRITES };
   const sha = refs.find((r) => r.ref === `refs/heads/${cfg.baseBranch || 'main'}`)?.sha;
   const { red, note } = sha ? baseChecks({ cfg, folder: checksFolder(cursor, cwd, cfg), sha, git }) : { red: '', note: '' };
@@ -197,7 +202,7 @@ function unreadSays({ cfg, cwd, refs, git, cursor }) {
  * owner about a push that goes on. A word opens no push that overwrites or deletes something. When the session cannot be read, an
  * ordinary push goes on with UNCHECKED (owner decision 27.12), unless something else holds it (`onlyWord` false, or unreadSays).
  */
-function wordSays(cursor, { env, home, cwd, refs, onlyWord }) {
+function wordSays(cursor, { env, home, cwd, refs, remote, onlyWord }) {
   const no = (why) => ({ ok: false, text: `${why} Without it, push from your own terminal.` });
   try {
     const cfg = require('./queueConfig.js').config();
@@ -206,7 +211,7 @@ function wordSays(cursor, { env, home, cwd, refs, onlyWord }) {
     const session = require('./clients/codex/session.js');
     const transcript = session.ownFile({ env, home });
     if (!transcript || !session.isSession(transcript)) {
-      const { why, note } = onlyWord ? unreadSays({ cfg, cwd, refs, git, cursor }) : { why: '' };
+      const { why, note } = onlyWord ? unreadSays({ cfg, cwd, refs, remote, git, cursor }) : { why: '' };
       return why === null ? { ok: true, text: uncheckedLine(note) } : no(`The Codex session it runs in cannot be read, so nothing shows your word for it${why && `, and ${why}`}.`);
     }
     const said = require('./pushBatch.js').chatLetsPush({ cfg, transcript, folder: path.dirname(cursor), git });
@@ -241,7 +246,7 @@ function codexSays(marker, above, { refs = null, remote = '', env = process.env,
   if (mode === null) return { ok: true, text: '' };
   // An unread chat is Codex's only when the push shows that it comes from Codex.
   const onlyWord = mode === '' && (above.clients.includes('codex') || Boolean(env.CODEX_THREAD_ID));
-  const word = wordSays(queue.cursor, { env, home, cwd, refs, onlyWord });
+  const word = wordSays(queue.cursor, { env, home, cwd, refs, remote, onlyWord });
   return word.ok ? word : { ok: false, text: [mode, word.text].filter(Boolean).join(' ') };
 }
 
