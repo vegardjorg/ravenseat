@@ -50,6 +50,7 @@
 // been said, its report gives no RECEIVE item: one wake-up per delivery.
 // The reviewers and triage helpers Ravenseat starts for such a host (lib/reviewerStart.js) are said the same way: "REVIEWER
 // DONE <id> <type>: ...", "TRIAGE NOT DONE <id>: <why>". A triage helper is found only with fill's --scratchpad (HOST-REV-2).
+// One that pulse-check has named (cli/pulseCheck.mjs endedHelpers) is not said again (noteEnded, CDX-STATUS-1).
 //
 // Why: the orchestrator only runs when an agent finishes or the owner types in the session, so an answer given on the
 // board sits unseen while everything waits on the owner. The host wakes the session when this command exits (Claude
@@ -124,9 +125,9 @@ function readQueue() {
 }
 
 /** The findings that have woken a waiter already. Missing or broken: none. */
-function readSeen() {
+function readSeen(file = TRACKS_SEEN) {
   try {
-    const seen = JSON.parse(fs.readFileSync(TRACKS_SEEN, 'utf8'));
+    const seen = JSON.parse(fs.readFileSync(file, 'utf8'));
     return Array.isArray(seen) ? seen : [];
   } catch {
     return [];
@@ -258,12 +259,37 @@ const PW = require('./lib/pulseWake.js');
 export const { pulseWake, REVIEWERS_GRACE_MIN } = PW;
 
 /** The pulse items seen already ({ at, keys }); missing or broken: none. */
-function readPulseSeen() {
+function readPulseSeen(file = PULSE_SEEN) {
   try {
-    const s = JSON.parse(fs.readFileSync(PULSE_SEEN, 'utf8'));
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
     return Array.isArray(s?.keys) ? s.keys : [];
   } catch {
     return [];
+  }
+}
+
+/** The keys one kind of waiter has said, in `folder`, and the file they are in. */
+function saidKeys(pulse, folder) {
+  const file = path.join(folder, path.basename(pulse ? PULSE_SEEN : TRACKS_SEEN));
+  return { file, keys: pulse ? readPulseSeen(file) : readSeen(file) };
+}
+
+/** The ended runs ({ key, line }) this kind of waiter has not said, and pulse-check has not named (noteEnded). */
+export function unsaidEnded(items, { pulse = false, folder = FOLDER } = {}) {
+  const { keys } = saidKeys(pulse, folder);
+  return items.filter((x) => !keys.includes(x.key));
+}
+
+/** Notes ended runs as said, for one kind of waiter. A write that fails: they may be said once more. */
+export function noteEnded(items, { pulse = false, folder = FOLDER } = {}) {
+  const { file, keys: before } = saidKeys(pulse, folder);
+  const fresh = items.map((x) => x.key).filter((k) => !before.includes(k));
+  if (!fresh.length) return;
+  const keys = [...before, ...fresh];
+  try {
+    require('./lib/store/fileBackend.js').writeText(file, `${JSON.stringify(pulse ? { at: new Date().toISOString(), keys } : keys)}\n`, { mkdir: false });
+  } catch {
+    /* error-ignored: then it may wake once more */
   }
 }
 
@@ -532,7 +558,6 @@ export async function cmdWait() {
   const RVS = require('./lib/reviewerStart.js');
   const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
   const at = { cli: CLI, scratch: scratch ? path.resolve(scratch) : null };
-  const seenFile = pulse ? PULSE_SEEN : TRACKS_SEEN;
   let builderQueue = queue;
   let builderStamp = seen;
   const builders = () => {
@@ -548,15 +573,9 @@ export async function cmdWait() {
   const pollEnded = () => {
     if (acting || pulsing) return; // the owner's action, or a pulse step that prints now; the next poll says it
     try {
-      const said = pulse ? readPulseSeen() : readSeen();
-      const fresh = endedItems().filter((x) => !said.includes(x.key));
+      const fresh = unsaidEnded(endedItems(), { pulse });
       if (!fresh.length) return;
-      const keys = [...said, ...fresh.map((x) => x.key)];
-      try {
-        require('./lib/store/fileBackend.js').writeText(seenFile, `${JSON.stringify(pulse ? { at: new Date().toISOString(), keys } : keys)}\n`, { mkdir: false });
-      } catch {
-        /* then it may wake once more */
-      }
+      noteEnded(fresh, { pulse });
       for (const x of fresh) console.log(x.line);
       process.exit(EXIT_PULSE);
     } catch (e) {

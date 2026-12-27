@@ -1,0 +1,1 @@
+Fixed: `ravenseat status` says when a builder has delivered or ended, with the next command, and shows the same slot count as `fill`; `pulse-check` names a finished reviewer at once, and `wait` does not repeat it.

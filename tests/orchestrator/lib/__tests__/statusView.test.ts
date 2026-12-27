@@ -163,6 +163,51 @@ describe('runsView, agentsView', () => {
     expect(SV.agentsText(v).join('\n')).toMatch(/IDLE-1 {2}running {2}K {2}00:01 {2}no gate or run of its own now/);
   });
 
+  // CDX-STATUS-1: `status` alone said a finished builder had "no gate or run of its own now", so the orchestrator waited.
+  describe('CDX-STATUS-1: a finished builder and the slots', () => {
+    const running = (id: string, more: object = {}) => ({ id, status: 'running', class: 'K', started: iso(60_000), ...more });
+    const text = (v: object) => SV.agentsText(v).join('\n');
+
+    it('a delivered builder says so and prints the receive command; a receive that runs keeps its own next step', () => {
+      const queue = { tasks: [running('CTX-1'), running('DONE-1'), running('BUSY-1'), running('HELD-1', { hold: { reason: 'leave it', from: iso(0) } })] };
+      const delivered = ['CTX-1', 'DONE-1', 'HELD-1'].map((id) => ({ id, status: 'DONE' }));
+      const v = SV.agentsView(queue, null, SV.runsView(list), { now: NOW, cli: 'ravenseat', delivered });
+      expect(text(v)).toMatch(/DONE-1 {2}running {2}K {2}01:00 {2}delivered \(DONE\), not received yet {2}Next: ravenseat receive DONE-1$/m);
+      expect(v.rows[0].next).toBe('ravenseat receive --wait receive-aaa');
+      expect(text(v)).toMatch(/BUSY-1 .*no gate or run of its own now$/m);
+      expect(text(v)).toMatch(/HELD-1 .*delivered \(DONE\), not received yet; held by the owner$/m);
+    });
+
+    it('a builder that ended with no delivery gives its reason and its next step', () => {
+      const ended = [{ id: 'GONE-1', key: 'k', line: 'BUILDER NOT DONE GONE-1: the usage limit was reached. Next: ravenseat resume GONE-1 --reason context' }];
+      const v = SV.agentsView({ tasks: [running('GONE-1')] }, null, null, { now: NOW, ended });
+      expect(text(v)).toMatch(/GONE-1 .*its builder has ended: the usage limit was reached {2}Next: ravenseat resume GONE-1 --reason context$/m);
+    });
+
+    it('one slot line with the count fill uses (spaceUse), also with a review task set aside', async () => {
+      const { spaceUse } = require('../../../../plugin/scripts/orchestrator/lib/logic/guards.js');
+      const { agentFacts } = (await import('../../../../plugin/scripts/orchestrator/cli/status.mjs')) as any;
+      const queue = { limits: { maxConcurrent: 3 }, tasks: [running('A-1'), { id: 'R-1', status: 'review', class: 'K', started: iso(60_000) }] };
+      const use = spaceUse(queue, { busy: null });
+      const facts = agentFacts(queue, { deliveries: () => [], builders: () => [], slots: () => use });
+      const lines = SV.agentsText(SV.agentsView(queue, null, null, { now: NOW, ...facts })) as string[];
+      expect(lines.filter((l) => l.startsWith('SLOTS'))).toEqual([`SLOTS ${use.usedSlots} of 3 in use (A-1), ${use.available} free`]);
+      expect(use).toMatchObject({ usedSlots: 1, available: 2 });
+    });
+
+    it('failure path: run records that cannot be read give the lines as today, and the reason', async () => {
+      const { agentFacts } = (await import('../../../../plugin/scripts/orchestrator/cli/status.mjs')) as any;
+      const queue = { tasks: [running('A-1')] };
+      const errors: string[] = [];
+      const broken = () => {
+        throw new Error('fake-unreadable');
+      };
+      const facts = agentFacts(queue, { deliveries: broken, builders: broken, slots: broken, onError: (e: string) => errors.push(e) });
+      expect(SV.agentsText(SV.agentsView(queue, null, null, { now: NOW, ...facts }))).toEqual(SV.agentsText(SV.agentsView(queue, null, null, { now: NOW })));
+      expect(errors).toEqual(['deliveries: fake-unreadable', 'builder runs: fake-unreadable', 'slots: fake-unreadable']);
+    });
+  });
+
   it('partsOf: no flag or --all is every part', () => {
     expect(SV.partsOf([])).toEqual({ gates: true, runs: true, agents: true });
     expect(SV.partsOf(['--gates'])).toEqual({ gates: true, runs: false, agents: false });

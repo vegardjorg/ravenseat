@@ -69,6 +69,25 @@ describe('ravenseat status (queue.mjs against a temp project)', () => {
     expect(Object.keys(o).sort()).toEqual(['at', 'gates']);
     expect(o.gates.rows[0]).toMatchObject({ track: 'CTX-1', files: 2, actual: 'targeted' });
   });
+
+  // e2e-ok: status, pulse-check and wait are separate commands that share files; only the real ones show that they agree
+  it('CDX-STATUS-1: a finished builder and a finished reviewer are named, and wait does not name the reviewer again', () => {
+    const p = project({ gates: { quick: [GATE] } });
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const q = p.queue();
+    const review = path.join(p.folder, 'review-R');
+    fs.mkdirSync(review);
+    fs.writeFileSync(path.join(review, 'reviewer-reviewer.run.json'), JSON.stringify({ schema: 'ravenseat.helper.v1', run: 'r1', client: 'codex' }));
+    fs.writeFileSync(path.join(review, 'reviewer-reviewer.state.json'), JSON.stringify({ run: 'r1', pid: 1, outcome: 'done', started_at: started }));
+    q.tasks.push({ ...q.tasks[0], id: 'R-1', title: 'In review', status: 'review', branch: null, owned_files: ['lib/R.ts'], review_package: review } as never);
+    p.setQueue(q);
+    const said = p.run('status', '--agents');
+    expect(said.code, said.error).toBe(0);
+    expect(said.out).toMatch(/^A {2}running .*delivered \(DONE\), not received yet {2}Next: .*receive A$/m);
+    expect(said.out).toMatch(/^SLOTS \d+ of \d+ in use/m);
+    expect(p.run('pulse-check').out).toMatch(/^REVIEWER DONE R-1 reviewer: it answered\. Next: read /m);
+    expect(p.run('wait', '--timeout', '0.001', '--check-min', '0').out).not.toContain('REVIEWER');
+  }, 120_000);
 });
 
 // ---- PLUGIN-EVENTS-1: the plugin event reader next to real queue commands ---------------------------------------------

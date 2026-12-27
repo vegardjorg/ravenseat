@@ -7,7 +7,8 @@
 //           lock (lib/pulseRuns.js gateLanes, lib/gateQueueView.js snapshot);
 // --runs    the wait-mode runs (receive, merge, gates) with their run id, state and next command (lib/pulseRuns.js
 //           runList: meta, done and pid files and the output SIZE only);
-// --agents  the active tasks (queue.json) and where each one is now (slot, line, lock, run).
+// --agents  the active tasks (queue.json) and where each one is now (slot, line, lock, run, delivered or its builder
+//           ended, with the next command), and one SLOTS line with the count fill uses.
 // No flag or --all: every part (--all also lists the finished runs already read). --json: the same object the lines come
 // from (lib/statusView.js), for the board. Read-only: it never takes a slot, removes a ticket or marks a run as read.
 //
@@ -17,7 +18,10 @@
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import { a, CLI, FILE, FOLDER, read, require } from './context.mjs';
+import { a, CLI, FILE, FOLDER, L, read, require } from './context.mjs';
+
+/** Only the agents part needs it, so the status bar line stays cheap. */
+const TR = a.includes('--bar') ? null : await import('./tracks.mjs');
 
 const count = (x) => (Number.isInteger(x) && x >= 0 ? x : null);
 
@@ -41,6 +45,28 @@ export function barLine(folder, { readFile = fs.readFileSync } = {}) {
   return `rs ${running} run ${review} review${owner ? ` ${owner} owner` : ''}`;
 }
 
+/**
+ * CDX-STATUS-1: what the agents part says besides the gates and runs, each from the function pulse-check, wait and fill
+ * use: the deliveries not received yet, the builders of our own runner that have ended, and the slots in use. A part that
+ * cannot be read goes to `onError` and is left out, so the lines are then as without it. The readers are for tests.
+ */
+export function agentFacts(queue, { onError = () => {}, deliveries = TR?.findDeliveries, builders = endedBuilders, slots = (q) => L.spaceUse(q) } = {}) {
+  const part = (what, fn, none) => {
+    try {
+      return fn(queue);
+    } catch (e) {
+      onError(`${what}: ${e?.message ?? e}`);
+      return none;
+    }
+  };
+  return { delivered: part('deliveries', deliveries, []), ended: part('builder runs', builders, []), slots: part('slots', slots, null) };
+}
+
+function endedBuilders(queue) {
+  const CR = require('./lib/clientRunner.js');
+  return CR.builderItems(CR.builderRuns(queue), { cli: CLI });
+}
+
 /** `ravenseat status`: see the top of the file. Exit 0; a part that cannot be read says so in its own lines. */
 export function cmdStatus() {
   if (a.includes('--bar')) {
@@ -55,7 +81,8 @@ export function cmdStatus() {
   const errors = [];
   const gates = parts.gates || parts.agents ? SV.gatesView(PR.gateLanes({ now, onError: (e) => errors.push(`gate queue: ${e?.message ?? e}`) })) : null;
   const runs = parts.runs || parts.agents ? SV.runsView(PR.runList(FOLDER, { now }), { all: a.includes('--all'), cli: CLI }) : null;
-  const agents = parts.agents ? SV.agentsView(fs.existsSync(FILE) ? read() : { tasks: [] }, gates, runs, { now }) : null;
+  const queue = parts.agents ? (fs.existsSync(FILE) ? read() : { tasks: [] }) : null;
+  const agents = queue ? SV.agentsView(queue, gates, runs, { now, cli: CLI, ...agentFacts(queue, { onError: (e) => errors.push(e) }) }) : null;
   if (a.includes('--json')) {
     const out = { at: new Date(now).toISOString() };
     if (parts.gates) out.gates = gates;

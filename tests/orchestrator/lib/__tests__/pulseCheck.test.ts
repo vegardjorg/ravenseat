@@ -651,6 +651,71 @@ describe('SMALL11-REST-1: a task held back from merge (pause --merges --task) ge
   });
 });
 
+describe('CDX-STATUS-1: pulse-check names a reviewer run that has ended, and wait does not name it again', () => {
+  let folder = '';
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-ended-'));
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  /** The files a reviewer run Ravenseat started leaves beside its prompt (lib/reviewerStart.js). */
+  const run = (role: string, outcome: string, id = `run-${role}`) => {
+    fs.writeFileSync(path.join(folder, `reviewer-${role}.run.json`), JSON.stringify({ schema: 'ravenseat.helper.v1', run: id, client: 'codex' }));
+    fs.writeFileSync(path.join(folder, `reviewer-${role}.state.json`), JSON.stringify({ run: id, pid: process.pid, outcome, started_at: new Date().toISOString() }));
+  };
+  const queue = () => ({ tasks: [task('T-1', { status: 'review', review_package: folder })] });
+  const load = async () => {
+    const { endedHelpers } = (await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs')) as any;
+    const { unsaidEnded } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    const RS = require('../../../../plugin/scripts/orchestrator/lib/reviewerStart.js') as any;
+    const pulse = (o: object = {}) => {
+      const r = endedHelpers(queue(), { folder, ...o });
+      r.mark();
+      return r.items.map((x: { line: string }) => x.line);
+    };
+    const waits = (mode: boolean) => unsaidEnded(RS.helperItems(RS.helperRuns(queue()), { cli: 'ravenseat' }), { pulse: mode, folder });
+    return { endedHelpers, pulse, waits };
+  };
+
+  it('the ended one is named once, the running one is not; neither kind of waiter names it after that', async () => {
+    const { pulse, waits } = await load();
+    run('reviewer', 'done');
+    run('reviewer-security', 'running');
+    expect([waits(true).length, waits(false).length]).toEqual([1, 1]);
+    fs.writeFileSync(path.join(folder, 'wait-pulse-seen.json'), JSON.stringify({ at: 'x', keys: ['other'] }));
+    expect(pulse()).toEqual([expect.stringMatching(/^REVIEWER DONE T-1 reviewer: it answered\. Next: read .*review-reviewer-codex\.md \(1 other reviewer of T-1 still running\)$/)]);
+    expect([waits(true), waits(false)]).toEqual([[], []]);
+    expect(JSON.parse(fs.readFileSync(path.join(folder, 'wait-pulse-seen.json'), 'utf8')).keys[0]).toBe('other');
+    expect(pulse()).toEqual([]);
+    // The other one ends: only that one is new, for both.
+    run('reviewer-security', 'crashed');
+    expect(waits(true).map((x: { line: string }) => x.line)).toEqual([expect.stringMatching(/^REVIEWER NOT DONE T-1 reviewer-security: /)]);
+    expect(pulse()).toEqual([expect.stringMatching(/^REVIEWER NOT DONE T-1 reviewer-security: .*receive T-1/)]);
+    // A new run of the same reviewer is new.
+    run('reviewer', 'done', 'run-2');
+    expect(waits(false)).toHaveLength(1);
+    expect(pulse()).toHaveLength(1);
+  });
+
+  it('a held task and a run --once tick mark nothing; --full and a new session name it again', async () => {
+    const { pulse, waits } = await load();
+    run('reviewer', 'done');
+    expect(pulse({ heldIds: new Set(['T-1']) })).toEqual([]);
+    expect(pulse({ skip: true })).toHaveLength(1);
+    expect(waits(true)).toHaveLength(1);
+    expect(pulse()).toHaveLength(1);
+    expect(pulse({ full: true })).toHaveLength(1);
+    expect(pulse({ cursor: { session: 'new' } })).toHaveLength(1);
+  });
+
+  it('failure path: runs that cannot be read are said in a display line, and nothing is marked', async () => {
+    const { endedHelpers } = await load();
+    const r = endedHelpers(queue(), { folder, runs: () => { throw new Error('fake-unreadable'); } });
+    r.mark();
+    expect(r).toMatchObject({ items: [], lines: [expect.stringContaining('fake-unreadable')] });
+    expect(fs.existsSync(path.join(folder, 'wait-pulse-seen.json'))).toBe(false);
+  });
+});
+
 // AUD-B5-1: the sweep's drop set comes from the actions that succeeded, and it filters the GONE lines too.
 const { goneLines, sweepDrop } = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');
 const SWP = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js') as any;
