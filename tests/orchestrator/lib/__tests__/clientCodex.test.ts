@@ -285,7 +285,7 @@ describe('SELF-CODEX-1: a whole run through the runner, with a stand-in for code
       await build('partial', turn(DONE.replace('DONE', 'PARTIAL'))),
     ].map((x) => (x.r as { done: boolean; outcome: string }));
     expect(outcomes.map((o) => o.done)).toEqual([false, false, false, false, false]);
-    expect(outcomes.map((o) => o.outcome)).toEqual(['client-error', 'crashed', 'not-signed-in', 'quota', 'partial']);
+    expect(outcomes.map((o) => o.outcome)).toEqual(['no-final-message', 'crashed', 'not-signed-in', 'quota', 'partial']);
   });
 
   it('a reviewer: read-only, and its answer is the review file', async () => {

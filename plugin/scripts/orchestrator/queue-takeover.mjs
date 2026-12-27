@@ -207,7 +207,9 @@ const activeOnes = tasks
     const startedMs = o.started ? NOW - Date.parse(o.started) : null;
     // Adoption: the safe signal first (track-result.md with the RESULT line on top, newer than the start and the last receive,
     // in the task's or the QUEUE_SCRATCHPAD scratchpad); the heuristic (a live run, commits, clean worktree) is the fallback.
-    const delivery = L.assessDelivery(o, reportOf(o));
+    // A builder of our own runner that is gone left no delivery, as in cli/tracks.mjs findDeliveries: its GONE line says resume.
+    const reported = L.assessDelivery(o, reportOf(o));
+    const delivery = reported && require('./lib/clientRunner.js').endedWithoutDelivery(o) ? null : reported;
     const assessment = L.assessActive({
       status: o.status,
       commits,

@@ -42,7 +42,7 @@ function setup(extra: object = {}) {
 type Script = { events?: object[]; code?: number | null; signal?: string | null; error?: string; report?: string; hang?: boolean; stderr?: string };
 
 /** Runs one fake builder: the transport plays `s`, git answers `commits` new commits and `ahead` commits ahead of the base. */
-async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, ahead = commits, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null } = {}) {
+async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, ahead = commits, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null, uncommitted = (() => false) as () => boolean | null } = {}) {
   let stops = 0;
   let end: (r: object) => void = () => {};
   let played: Promise<void> = Promise.resolve();
@@ -66,7 +66,7 @@ async function run(s: Script, { payload = setup().payload, commits = 1 as number
     finish: () => (s.hang ? new Promise((r) => (end = r)) : played.then(() => ({ code: s.code === undefined ? 0 : s.code, signal: s.signal ?? null }))),
   });
   const record = await CR.runBuilder(payload, {
-    adapter, program: { command: 'fake', pre: [] }, transport, limitMs, pollMs: 5, commitWork,
+    adapter, program: { command: 'fake', pre: [] }, transport, limitMs, pollMs: 5, commitWork, uncommitted,
     tipOf: () => 'a'.repeat(40), newCommits: (x: { before: string; base: string }) => (x.before === x.base ? ahead : commits),
   });
   const files = CR.runFiles(payload.report_file, 'a1');
@@ -205,6 +205,22 @@ describe('BUILDER-CRASH-1: a run that failed says why in its finish file', () =>
     expect(JSON.stringify(record)).not.toContain(KEY);
     expect(fs.readFileSync(files.events, 'utf8')).not.toMatch(/stream lost|refused|Reconnecting/);
   });
+
+  // reviewer-challenger#3:L1: the turn ended well, so what it got over is not why the run is not done.
+  it.each<[string, string, number]>([
+    ['no-report', 'All done!', 1],
+    ['no-commit', RESULT, 0],
+    ['partial', RESULT.replace('DONE', 'PARTIAL'), 1],
+  ])('codex, an error it got over is not the error text of a run that ends as %s', async (outcome, text, commits) => {
+    const { payload } = setup({ client: 'codex' });
+    fs.writeFileSync(payload.prompt_file, 'The mission\n');
+    const events = [
+      { type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }, { type: 'error', message: 'Reconnecting... 1/5' },
+      { type: 'item.completed', item: { type: 'agent_message', text } }, { type: 'turn.completed' },
+    ];
+    expect((await run({ events }, { payload, adapter: CODEX, commits })).record).toMatchObject({ outcome, error_tail: null });
+    expect((await run({ events, stderr: 'a late word' }, { payload: setup({ client: 'codex', prompt_file: payload.prompt_file }).payload, adapter: CODEX, commits })).record.error_tail).toBe('a late word');
+  });
 });
 
 describe('SELF-CORE-1: the runner asks the adapter', () => {
@@ -223,7 +239,16 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
     expect((await run({ events: [{ ...ok, guarded: false }], report: `${RESULT}\n`, hang: true }, { adapter: other([]) })).record.outcome).toBe('no-guards');
   });
 
-  it.each(['not-signed-in', 'quota'])('the reason the client gives is the outcome: %s, also with an exit code', async (failure) => {
+  it('acceptance 2: a Codex run that ends without a final message says so, with no hint about signing in', async () => {
+    const { payload } = setup({ client: 'codex' });
+    fs.writeFileSync(payload.prompt_file, 'The mission\n');
+    const events = [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }, { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 0 } }];
+    const { record } = await run({ events }, { payload, adapter: CODEX });
+    expect(record).toMatchObject({ done: false, outcome: 'no-final-message', detail: 'the client ended without a final message' });
+    expect(record.detail).not.toContain('launchEnvPass');
+  });
+
+  it.each(['not-signed-in', 'quota', 'no-final-message'])('the reason the client gives is the outcome: %s, also with an exit code', async (failure) => {
     for (const code of [0, 1]) {
       const { record } = await run({ events: [{ finished: true, success: false, failure }], code, report: `${RESULT}\n` }, { adapter: other([]) });
       expect(record).toMatchObject({ done: false, outcome: failure, detail: CR.OUTCOMES[failure] });
@@ -235,13 +260,52 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
     const say = (text: string) => ({ events: [{ ...ok, text }] });
     const a = setup();
     expect((await run(say(`Done.\n${RESULT}`), { payload: a.payload, adapter: other([]) })).record).toMatchObject({ done: true, report_status: 'DONE' });
-    expect(fs.readFileSync(a.report, 'utf8')).toBe(`Done.\n${RESULT}\n`);
+    expect(fs.readFileSync(a.report, 'utf8')).toBe(`${RESULT}\n\nDone.\n`);
     const b = setup();
     expect((await run({ ...say(RESULT), report: `${RESULT.replace('DONE', 'PARTIAL')}\n` }, { payload: b.payload, adapter: other([]) })).record.outcome).toBe('partial');
     expect(fs.readFileSync(b.report, 'utf8')).toContain('PARTIAL');
-    const c = setup();
-    expect((await run(say('All done!'), { payload: c.payload, adapter: other([]) })).record.outcome).toBe('no-report');
-    expect(fs.existsSync(c.report)).toBe(false);
+    for (const text of ['All done!', 'Done.\n## RESULT\nAll green.']) {
+      const c = setup();
+      expect((await run(say(text), { payload: c.payload, adapter: other([]) })).record.outcome).toBe('no-report');
+      expect(fs.existsSync(c.report)).toBe(false);
+    }
+  });
+
+  // PL-FINDING-492: the pulse reads only a report whose first line is RESULT as a delivery.
+  it.each<[string, string, string]>([
+    ['a sentence above it', `All of it is in.\n\n${RESULT}\n\n## Assumptions\n- none`, `${RESULT}\n\nAll of it is in.\n\n\n## Assumptions\n- none\n`],
+    ['a line in bold, with Windows line ends', `Done.\r\n**${RESULT}**\r\nMore.`, `${RESULT}\n\nDone.\nMore.\n`],
+    ['two of them: the first, which is the one receive reads', `Hi.\n${RESULT}\n${RESULT.replace('DONE', 'PARTIAL')}`, `${RESULT}\n\nHi.\n${RESULT.replace('DONE', 'PARTIAL')}\n`],
+    // reviewer-challenger#1:M2: parseResult takes a RESULT line without a status too, and that one is no delivery.
+    ['a RESULT heading above it', `Done.\n## RESULT\n${RESULT}\nMore.`, `${RESULT}\n\nDone.\n## RESULT\nMore.\n`],
+    ['RESULT with a sentence, first', `RESULT: all green\n${RESULT}`, `${RESULT}\n\nRESULT: all green\n`],
+    ['nothing above it: as it is',`\n${RESULT}\nMore.\n`, `${RESULT}\nMore.\n`],
+  ])('the RESULT line comes first in the report, the other text below it: %s', async (_name, text, want) => {
+    const { payload, report } = setup();
+    expect((await run({ events: [{ ...ok, text }] }, { payload, adapter: other([]) })).record).toMatchObject({ done: true, report_status: 'DONE' });
+    expect(fs.readFileSync(report, 'utf8')).toBe(want);
+  });
+
+  it('a report the client wrote itself gets its RESULT line first too, only after a clean end; one that has it first is not written again', async () => {
+    const own = `# My report\n\n${RESULT}\n`;
+    const a = setup();
+    expect((await run({ events: [{ ...ok, text: 'Bye.' }], report: own }, { payload: a.payload, adapter: other([]) })).record.done).toBe(true);
+    expect(fs.readFileSync(a.report, 'utf8')).toBe(`${RESULT}\n\n# My report\n`);
+    const b = setup();
+    await run({ events: [ok], report: own, code: 3 }, { payload: b.payload, adapter: other([]) });
+    expect(fs.readFileSync(b.report, 'utf8')).toBe(own);
+    for (const text of [`${RESULT}\r\nMore.  \n\n`, 'no such line\n']) {
+      const c = setup();
+      await run({ events: [ok], report: text }, { payload: c.payload, adapter: other([]) });
+      expect(fs.readFileSync(c.report, 'utf8')).toBe(text);
+    }
+  });
+
+  it('a report that cannot be written is never done: the runner failed, and its error text says why', async () => {
+    const { payload, report } = setup();
+    fs.mkdirSync(report); // a folder where the report goes
+    const { record } = await run({ events: [{ ...ok, text: RESULT }] }, { payload, adapter: other([]) });
+    expect(record).toMatchObject({ done: false, outcome: 'runner-error', report_status: null, error_tail: expect.stringContaining('track-result.md') });
   });
 
   it('work left uncommitted is committed only after a clean end, with no commit of its own, for a task that hands in code', async () => {
@@ -659,10 +723,13 @@ describe('what ravenseat wait reads', () => {
     expect(read(queueOf(p), true)).toMatchObject([{ id: 'T1', state: 'live' }]);
     const gone = read(queueOf(p), false);
     expect(gone).toMatchObject([{ id: 'T1', state: 'dead', done: false, outcome: 'runner-gone' }]);
-    // resume refuses a running attempt, so the line closes it first.
+    // resume ends the attempt of a builder that is gone itself, and saves its work only then, so nothing closes it first.
     expect(CR.builderItems(gone, { cli: 'ravenseat', scratch: '/s' })[0].line).toMatch(
-      /^BUILDER NOT DONE T1: .+ Next: ravenseat attempt close T1 --outcome interrupted, then ravenseat resume T1 --reason context --scratchpad \/s$/,
+      /^BUILDER NOT DONE T1: .+ Next: ravenseat resume T1 --reason context --scratchpad \/s \(it ends the attempt, saves uncommitted work as one WIP commit and goes on\)$/,
     );
+    // With limits.silentMin 0 resume calls no attempt gone and refuses: there the close stays, after the work is committed.
+    const off = read({ ...queueOf(p), limits: { silentMin: 0 } }, false);
+    expect(CR.builderItems(off, { cli: 'ravenseat' })[0].line).toMatch(/ Next: commit what is left in its worktree, then ravenseat attempt close T1 --outcome interrupted, then ravenseat resume T1 --reason context$/);
     await run({ events: [INIT, OK], report: `${RESULT}\n` }, { payload: p.payload });
     // A finish file is not an end yet while the runner still lives, which only a fresh beat says: a live pid with an old
     // beat, or one from the future, is another program that was given the number.
@@ -693,12 +760,12 @@ describe('what ravenseat wait reads', () => {
       return CR.builderItems(read(q, false), { cli: 'ravenseat' })[0].line as string;
     };
     expect(next('U')).toMatch(/^BUILDER NOT DONE T1: the client program crashed .* Next: ravenseat receive T1$/);
-    expect(next('D')).toMatch(/ Next: ravenseat attempt close T1 /);
+    expect(next('D')).toMatch(/ Next: ravenseat resume T1 --reason context \(/);
   });
 
   // reviewer-challenger#2:M1: receive counts the branch from the base, and takes a report's owner questions without a commit.
   it.each<[string, number | null, number, RegExp]>([
-    ['nothing on the branch', 0, 0, /attempt close T1 /],
+    ['nothing on the branch', 0, 0, /^resume T1 /],
     ['work an earlier attempt committed', 3, 0, /receive T1$/],
     ['a count git could not give', null, 0, /receive T1$/],
     ['an owner question and nothing on the branch', 0, 1, /receive T1$/],
@@ -707,6 +774,56 @@ describe('what ravenseat wait reads', () => {
     const { record } = await run({ events: [INIT, OK], report: `${RESULT.replace('ownerQuestions=0', `ownerQuestions=${asked}`)}\n` }, { payload: p.payload, commits: 0, ahead });
     expect(record).toMatchObject({ outcome: 'no-commit', commits: 0, ahead });
     expect(CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat' })[0].line.split(' Next: ravenseat ')[1]).toMatch(next);
+  });
+
+  it('acceptance 1: a last message with text above RESULT DONE gives the pulse its RECEIVE line, and wait and the takeover say the same', async () => {
+    const p = setup({ client: 'codex' });
+    fs.writeFileSync(p.payload.prompt_file, 'The mission\n');
+    const events = [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }, { type: 'item.completed', item: { type: 'agent_message', text: `The work is done.\n\n${RESULT}` } }, { type: 'turn.completed' }];
+    await run({ events }, { payload: p.payload, adapter: CODEX });
+    const text = fs.readFileSync(p.report, 'utf8');
+    expect(text).toBe(`${RESULT}\n\nThe work is done.\n`);
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { assessDelivery } = require('../../../../plugin/scripts/orchestrator/lib/logic/resume.js');
+    const { pulseWake } = require('../../../../plugin/scripts/orchestrator/lib/pulseWake.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const delivery = assessDelivery({ id: 'T1', status: 'running', started: '2026-12-24T10:00:00.000Z' }, { path: p.report, mtimeMs: fs.statSync(p.report).mtimeMs, text });
+    const said = pulseWake({ deliveries: [{ ...delivery, file: 'track-result.md' }] });
+    expect(JSON.stringify(said)).toMatch(/RECEIVE T1: track-result\.md DONE, .* Next: ravenseat receive T1/);
+    const runs = read(queueOf(p), false);
+    expect(CR.goneReason(runs[0])).toBeNull(); // no GONE line, in the pulse and in the takeover
+    expect(CR.builderItems(runs, { cli: 'ravenseat' })[0].line).toMatch(/^BUILDER DONE T1: .* Next: ravenseat receive T1$/);
+  });
+
+  // reviewer-challenger#3:M1: in a fix round the branch has the earlier rounds' commits, and receive would review those.
+  it.each<[string, { left?: boolean | null; commits?: number | null; asked?: number; cls?: string; code?: number }, RegExp]>([
+    ['acceptance 4: a crash with uncommitted changes', { left: true }, /^resume T1 --reason context \(it ends the attempt, saves /],
+    ['acceptance 4: a crash with a clean worktree', { left: false }, /^receive T1$/],
+    ['git cannot say whether it is clean', { left: null }, /^receive T1$/],
+    ['a clean end whose work git did not commit', { left: true, code: 0 }, /^resume T1 --reason context \(it ends the attempt, saves /],
+    ['a commit of its own and more left over', { left: true, commits: 1 }, /^receive T1$/],
+    ['commits that could not be counted', { left: true, commits: null }, /^receive T1$/],
+    ['an owner question too: the fix is not in the commits', { left: true, asked: 1 }, /^resume T1 --reason context \(it ends the attempt, saves /],
+    ['a report-only task', { left: true, cls: 'U' }, /^receive T1$/],
+  ])('a builder in a fix round that says DONE: %s', async (_name, { left = null, commits = 0, asked = 0, cls = 'D', code = 1 }, next) => {
+    const p = setup({ class: cls, delivery: cls === 'U' ? 'report' : 'code' });
+    await run({ events: [INIT, OK], report: `${RESULT.replace('ownerQuestions=0', `ownerQuestions=${asked}`)}\n`, code }, { payload: p.payload, commits, ahead: 3, commitWork: () => null, uncommitted: () => left });
+    const q = queueOf(p) as any;
+    q.tasks[0].class = cls;
+    const runs = read(q, false);
+    const { line } = CR.builderItems(runs, { cli: 'ravenseat' })[0];
+    expect(line.split(' Next: ravenseat ')[1]).toMatch(next);
+    const resumes = String(next).includes('resume');
+    expect(line.includes('uncommitted work in its worktree')).toBe(resumes);
+    if (resumes) expect(CR.goneReason(runs[0])).toContain('uncommitted work in its worktree');
+    else expect(CR.goneReason(runs[0])).toBeNull();
+  });
+
+  it('uncommitted work is what git status lists, new files too, with no file monitor; a git that fails is no answer', () => {
+    const calls: string[][] = [];
+    const ask = (out: string | null) => CR.uncommitted({ worktree: '/wt' }, { git: (_dir: string, args: string[]) => (calls.push(args), out) });
+    expect([ask(''), ask('?? new.js'), ask(null)]).toEqual([false, true, null]);
+    expect(calls[0].join(' ')).toMatch(/core\.fsmonitor=false status --porcelain=v1 -z --untracked-files=all$/);
   });
 
   it.each<[string, object | string]>([

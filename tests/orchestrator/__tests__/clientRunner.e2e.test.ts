@@ -46,7 +46,11 @@ fs.writeFileSync(path.join(path.dirname(report), 'started.json'), JSON.stringify
 const say = (o) => console.log(JSON.stringify(o));
 say({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake-model', agents: ['general-purpose', 'track', 'track-d', 'ravenseat:track', 'ravenseat:track-d'] });
 if (mission.startsWith('FAKE HANGS')) setTimeout(() => {}, 300_000);
-else {
+else if (mission.startsWith('FAKE CRASHES')) {
+  fs.writeFileSync('half [1].txt', 'the fix\\n');
+  fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1\\n');
+  process.exitCode = 1;
+} else {
   const git = (...a) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
   fs.appendFileSync('new.txt', process.pid + '\\n');
   git('add', 'new.txt');
@@ -293,7 +297,109 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     // Asked again, there is nothing to commit, so no commit is made.
     expect(CR.commitWork(payload, { ownedFiles })).toBe(0);
     expect(git('rev-parse', 'HEAD')).toBe(record.head);
+
+    // SELF-REPORT-1: a fix round whose builder says DONE and crashes. The branch has the round before; git says what is left.
+    const fix = path.join(dir, 'fix.cjs');
+    const end = async (attempt: string) => {
+      const file = path.join(dir, 'T1', attempt, 'track-result.md');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(fix, `require('fs').writeFileSync(${JSON.stringify(file)}, 'RESULT status=DONE branch=queue/T1\\n'); process.exitCode = 1;`);
+      const at = new Date(Date.now() - 1000).toISOString();
+      const r = await CR.runBuilder({ ...payload, attempt_id: attempt, report_file: file }, { adapter, program: { command: process.execPath, pre: [fix] } });
+      const tasks = [{ id: 'T1', class: 'K', attempts: [{ id: attempt, state: 'running', launched: { at, pid: 1, heartbeat_file: CR.runFiles(file, attempt).beat, report_file: file } }] }];
+      return { r, line: CR.builderItems(CR.builderRuns({ tasks }, { isAlive: () => false, sleeps: () => [] }), { cli: 'ravenseat' })[0].line as string };
+    };
+    const dirty = await end('a2');
+    expect(dirty.r).toMatchObject({ outcome: 'crashed', commits: 0, ahead: 2, uncommitted: true });
+    expect(dirty.line).toMatch(/uncommitted work in its worktree\)\. Next: ravenseat resume T1 --reason context \(/);
+    fs.rmSync(path.join(worktree, 'hooks'), { recursive: true });
+    fs.rmSync(path.join(worktree, 'other.txt'));
+    const clean = await end('a3');
+    expect(clean.r).toMatchObject({ outcome: 'crashed', commits: 0, ahead: 2, uncommitted: false });
+    expect(clean.line).toMatch(/ Next: ravenseat receive T1$/);
   }, 60_000);
+
+  // e2e-ok: the takeover script and the deliveries command themselves; both must follow the rule of the GONE line.
+  it('SELF-REPORT-1: a crashed fix round with uncommitted work is not DELIVERED in the takeover, nor listed by deliveries; a clean one is', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-takeover-')));
+    temporary.push(dir);
+    const repo = path.join(dir, 'repo');
+    const worktree = path.join(dir, 'wt');
+    copyRepoWithWorktree(repo, worktree, { extraBranch: { name: 'queue/T1', files: { 'old.txt': 'old\n' }, message: 'round 0' } });
+    fs.writeFileSync(path.join(worktree, 'fix.txt'), 'the fix\n');
+    const configFile = path.join(dir, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] } }));
+    const env = cleanGitEnv({
+      GIT_CONFIG_GLOBAL: '/dev/null', QUEUE_FOLDER: dir, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'), QUEUE_SCRATCHPAD: path.join(dir, 'scratch'),
+    });
+    const report = path.join(dir, 'scratch', 'T1-r1', 'track-result.md'); // the takeover looks in no attempt's own folder
+    const files = CR.runFiles(report, 'a2');
+    fs.mkdirSync(path.dirname(report), { recursive: true });
+    fs.writeFileSync(report, 'RESULT status=DONE branch=queue/T1 commits=1\n');
+    const at = new Date(Date.now() - 600_000).toISOString();
+    fs.writeFileSync(files.beat, JSON.stringify({ beatAt: at }));
+    const seed = (file: string, more: object = {}) => seedQueue(dir, {
+      projects: {},
+      tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['fix.txt'], added_by: 'owner', added_at: at, ...more }],
+      after: (queue) => {
+        queue.tasks[0].attempts = [{ id: 'a2', client: 'claude', role: 'track', state: 'running', round: 1, reserved: at, started: at, artifacts: { report: file, handover: null }, launched: { at, mode: 'local', heartbeat_file: CR.runFiles(file, 'a2').beat, report_file: file } }];
+      },
+    });
+    seed(report);
+    const node = (script: string, ...a: string[]) => spawnSync(process.execPath, [script, ...a], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
+    const says = async (uncommitted: boolean) => {
+      fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'T1', attempt_id: 'a2', done: false, outcome: 'crashed', exit_code: 1, commits: 0, ahead: 1, uncommitted, report_status: 'DONE', finished_at: at }));
+      const t = node(path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json');
+      expect(t.status, t.stderr).toBe(0);
+      await breathe();
+      const d = node(RAVENSEAT, 'deliveries');
+      await breathe();
+      const { activeOnes: [one], gone } = JSON.parse(t.stdout) as { activeOnes: { assessment: string; report: object | null }[]; gone: string[] };
+      return { one, gone, deliveries: `${d.stdout}${d.stderr}` };
+    };
+    const dirty = await says(true);
+    expect(dirty.one.assessment).not.toContain('DELIVERED');
+    expect(dirty.one.report).toBeNull();
+    expect(dirty.gone).toEqual([expect.stringMatching(/^GONE T1: .*uncommitted work in its worktree.* resume T1 /)]);
+    expect(dirty.deliveries).not.toContain('receive T1');
+    const clean = await says(false);
+    expect(clean.one).toMatchObject({ assessment: expect.stringMatching(/^DELIVERED \(track-result\.md DONE/), report: { path: report } });
+    expect(clean.gone).toEqual([]);
+    expect(clean.deliveries).toContain('receive T1');
+
+    // reviewer#2:M1: the temp folder was cleared, so the run cannot be found; the copy kept in the data folder is the delivery.
+    const kept = path.join(dir, 'mission', 'tracks');
+    const cleared = path.join(os.tmpdir(), `queue-track-gone${process.pid}`, 'T1-r1', 'track-result.md'); // never made
+    fs.mkdirSync(kept, { recursive: true });
+    fs.renameSync(path.dirname(report), path.join(kept, 'T1-r1'));
+    for (const f of Object.values(CR.runFiles(path.join(kept, 'T1-r1', 'track-result.md'), 'a2')) as string[]) fs.rmSync(f, { force: true });
+    seed(cleared, { scratchpad: kept });
+    expect(node(RAVENSEAT, 'deliveries').stdout).toContain('receive T1');
+    await breathe();
+    const t = node(path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json');
+    expect(JSON.parse(t.stdout).activeOnes[0].assessment).toMatch(/^DELIVERED \(track-result\.md DONE/);
+  }, 60_000);
+
+  // e2e-ok: the runner, wait and resume with real git: one command must leave nothing of the crashed builder behind.
+  it('SELF-REPORT-1: a builder that says DONE and crashes with uncommitted work: the one command wait prints saves the work and starts the next run', async () => {
+    const t = launched('FAKE CRASHES');
+    t.git('config', 'user.name', 'queue-test'); // resume makes the save commit as the user
+    t.git('config', 'user.email', 'queue-test@example.invalid');
+    const said = t.wait().stdout;
+    const next = /^BUILDER NOT DONE T1: .*uncommitted work in its worktree.* Next: \S+ (resume T1 --reason context .+?) \(it ends the attempt/m.exec(said);
+    expect(next, said).not.toBeNull();
+    expect(said).not.toContain('attempt close');
+    await breathe();
+    const r = t.cli(...next![1].split(' '));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Saved 1 uncommitted file(s)');
+    await breathe();
+    expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
+    expect(t.git('show', 'queue/T1:half [1].txt')).toBe('the fix');
+    expect(t.git('log', '--format=%s', '-3', 'queue/T1').split('\n')).toEqual(['work', expect.stringMatching(/^wip: T1 /), 'before']);
+    expect(t.git('status', '--porcelain')).toBe('');
+  }, 240_000);
 
   // e2e-ok: the fill command itself, from the queue to the finish files. The shipped registry lets neither client host yet, so
   // a file each process loads first gives this one a stand-in builder and lets it host; nothing in the product is switched.
@@ -394,7 +500,7 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
     await breathe();
   }, 240_000);
 
-  it('stopping a run stops only the process the runner started, wait says it is not done, and its next commands start a new run', async () => {
+  it('stopping a run stops only the process the runner started, wait says it is not done, and its next command starts a new run', async () => {
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanGitEnv() });
     try {
       const t = launched('FAKE HANGS');
@@ -408,13 +514,11 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
       await until(() => !PI.pidAlive(pid) && !PI.pidAlive(t.res.pid));
       expect(PI.pidAlive(other.pid)).toBe(true);
       const said = t.wait('0.01', '--pulse').stdout;
-      const next = /^BUILDER NOT DONE T1: it was stopped\. Next: .*?(attempt close T1 .+), then .*?(resume T1 --reason context .+)$/m.exec(said);
+      const next = /^BUILDER NOT DONE T1: it was stopped\. Next: \S+ (resume T1 --reason context .+?) \(it ends the attempt/m.exec(said);
       expect(next, said).not.toBeNull();
-      for (const command of next!.slice(1)) {
-        const r = t.cli(...command.trim().split(' '));
-        expect(r.code, r.out).toBe(0);
-        await breathe();
-      }
+      const r = t.cli(...next![1].split(' '));
+      expect(r.code, r.out).toBe(0);
+      await breathe();
       // The new prompt does not ask the fake to hang, so this round does the work.
       expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
     } finally {

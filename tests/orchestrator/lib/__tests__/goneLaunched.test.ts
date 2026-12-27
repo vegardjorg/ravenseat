@@ -222,6 +222,44 @@ describe('goneAttempts: a builder of clientRunner', () => {
     expect(judge(t)).toEqual([]);
   });
 
+  // SELF-REPORT-1 (reviewer-challenger#3:M1): the earlier rounds' commits do not have the fix.
+  it('a fix round that says DONE and crashes: gone with its uncommitted work named; for receive when git found none, or could not say', () => {
+    const end = (left: Row) => judge(builder({ beatSec: 5, finish: { outcome: 'crashed', report_status: 'DONE', commits: 0, ahead: 2, ...left }, report: DONE }).t);
+    const [x] = end({ uncommitted: true });
+    expect(AT.goneLine('T', x, 'ravenseat', () => '5 s')).toMatch(/uncommitted work in its worktree\)\. Next: ravenseat resume T --reason context/);
+    for (const left of [{ uncommitted: false }, { uncommitted: null }, {}]) expect(end(left)).toEqual([]);
+  });
+
+  // reviewer#1:H1: the pulse, the sweep, wait and the automatic receive all read findDeliveries.
+  it('a run that is gone is no delivery: no RECEIVE line beside its GONE line; one that is for receive still is', async () => {
+    /* eslint-disable @typescript-eslint/no-explicit-any */
+    const { findDeliveries } = (await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs')) as any;
+    const { deliveryItems } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs')) as any;
+    /* eslint-enable @typescript-eslint/no-explicit-any */
+    const end = (finish: Row) => {
+      const { t } = builder({ beatSec: 5, finish: { report_status: 'DONE', commits: 0, ahead: 2, ...finish }, report: DONE });
+      const [x] = t.attempts as Row[];
+      x.artifacts = { report: (x.launched as Row).report_file, handover: null };
+      const queue = { tasks: [t] };
+      return { gone: judge(t).length, found: findDeliveries(queue), lines: deliveryItems(queue, '<scratchpad>'), queue };
+    };
+    const dirty = end({ outcome: 'crashed', uncommitted: true });
+    expect(dirty).toMatchObject({ gone: 1, found: [], lines: [] });
+    for (const finish of [{ outcome: 'crashed', uncommitted: false }, { outcome: 'crashed', uncommitted: null }, { outcome: 'done', commits: 1 }])
+      expect(end(finish)).toMatchObject({ gone: 0, found: [{ id: 'T', status: 'DONE' }], lines: [expect.stringMatching(/^RECEIVE T: track-result\.md DONE/)] });
+    // reviewer#2:M1: only a finish file that names uncommitted work holds the report back.
+    const { finish } = CR.runFiles((dirty.queue.tasks[0].attempts[0].launched as Row).report_file as string, 'a1');
+    fs.rmSync(finish);
+    expect(findDeliveries(dirty.queue)).toMatchObject([{ id: 'T', status: 'DONE' }]);
+    // Only a run of our own runner is judged so: the same report of any other attempt is a delivery.
+    // So is it when the run cannot be read.
+    const [x] = dirty.queue.tasks[0].attempts as Row[];
+    x.launched = { ...(x.launched as Row), heartbeat_file: 5 };
+    expect(findDeliveries(dirty.queue)).toMatchObject([{ id: 'T', status: 'DONE' }]);
+    delete x.launched;
+    expect(findDeliveries(dirty.queue)).toMatchObject([{ id: 'T', status: 'DONE' }]);
+  });
+
   it('0 turns it off with SILENT', () => {
     expect(judge(builder({ beatSec: 120 }).t, { quietMin: 0 })).toEqual([]);
   });
