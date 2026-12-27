@@ -2211,6 +2211,24 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
     expect((p.find().review_items ?? []).map((x) => x.key)).toContain('reviewer#1:codex-H1');
   });
 
+  it('REVIEW-COUNT-1: a first answer whose second run is still going becomes no item until that run has ended', () => {
+    const { p, binding, answer } = received();
+    const beside = (ext: string, value: object) => fs.writeFileSync(path.join(String(p.find().review_package), `reviewer-reviewer.${ext}.json`), JSON.stringify(value));
+    beside('run', { schema: 'ravenseat.helper.v1', run: 'r-1', client: 'codex', role: 'reviewer' });
+    const state = (outcome: string) => beside('state', { run: 'r-1', pid: process.pid, outcome, started_at: new Date().toISOString() });
+    state('running');
+    answer('review-reviewer-codex.md', `${binding}\n\nFINDINGS H=0 M=0 L=1\nFINDING low lib/A.ts`);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toMatch(/its second run is still going/);
+    expect(p.find().review_items ?? []).toEqual([]);
+    answer('review-reviewer-codex.md', `${binding}\n\nFINDINGS H=0 M=0 L=1\nFINDING L1 L defer other @ lib/A.ts:1 | a small thing`);
+    state('done');
+    const r = p.run(['review-item', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect((p.find().review_items ?? []).map((x) => x.key)).toEqual(['reviewer#1:codex-L1']);
+  });
+
   it('a bound clean file report passes the gate; a file of a client the host runs as an agent is ignored', () => {
     const { p, binding, answer } = received();
     answer('review-reviewer-claude.md', `${binding}\n\nFINDINGS H=0 M=0 L=0`);

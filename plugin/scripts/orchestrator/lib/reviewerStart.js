@@ -18,7 +18,8 @@
 // CDX-REVIEW-FORM-1: a review answer the queue cannot read whole (formProblem) is asked for once more, in a second read-only
 // run with the finding contract and the earlier answer. Before that run the first answer is saved as the report, as it is,
 // when the queue can read anything of it (tally): a missing review may only warn at the merge, and its findings must not go
-// with it. The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
+// with it. While the second run goes, it gives no review items and only its HIGH counts (runningReports, REVIEW-COUNT-1).
+// The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
 // (else `fewer-findings`).
 //
 // It fails closed: every report, also a first answer in the wrong form, comes from a run with a clean exit, a success event, a session
@@ -239,6 +240,7 @@ function helperRun(id, kind, prompt, { now, isAlive }) {
     id, kind, role, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true },
     kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answers that do not count
     saved: fs.existsSync(report), // of a review that is not done: an answer in the wrong form
+    marked: mine?.outcome === 'running', // its state was read and says that it runs
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) return { ...run, state: 'ended', outcome: mine.outcome };
   // It says that it runs, or nothing yet. Past the longest run, a live pid is another program's.
@@ -270,6 +272,16 @@ function helperRuns(queue, { scratch = null, now = Date.now(), isAlive = require
     if (t?.triage_asked && scratch) out.push(helperRun(t.id, 'triage', path.join(scratch, `triage-${t.id}.md`), { now, isAlive }));
   }
   return out.filter(Boolean);
+}
+
+/**
+ * REVIEW-COUNT-1: the report files in a review folder whose reviewer still runs, by name: such a file is a first answer in
+ * the wrong form, which a second run is writing again. A run whose state cannot be read, or whose process is gone, gives none.
+ * @returns {Set<string>}
+ */
+function runningReports(folder, deps = {}) {
+  const runs = helperRuns({ tasks: [{ id: '', status: 'review', review_package: folder }] }, deps);
+  return new Set(runs.filter((r) => r.state === 'live' && r.marked).map((r) => path.basename(r.report)));
 }
 
 /** The flags that record a triage helper's answer, by the parts it was asked for (lib/planReview.js planOnlyLines). */
@@ -330,19 +342,29 @@ function formProblem(text) {
   return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
 }
 
+/** The severity word (high, low) among the fields of a FINDING line that could not be read, or null. */
+const wordOf = (x) => x.text.split('|')[0].toLowerCase().split(/\s+/).find((w) => /^(?:high|medium|low)$/.test(w)) ?? null;
+
 /**
- * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Of its
- * FINDINGS line and its FINDING lines the higher number counts, and a line neither gives a severity is a MEDIUM, as the
- * item it becomes. Null when it has neither: the queue can read nothing of it.
+ * How many findings an answer has: HIGH, then HIGH and MEDIUM, then all, so one raised in severity is never fewer. Null
+ * when the queue can read nothing of it. REVIEW-COUNT-1:
+ *   - every FINDING line reads: the lines count, so a wrong FINDINGS line can be corrected. Only a HIGH or MEDIUM of which
+ *     there is no line at all counts from the FINDINGS line: that is a finding left out, no wrong count;
+ *   - else the higher number of the two counts, and a line neither gives a severity has that of its severity word, or is a
+ *     MEDIUM, as the item it becomes.
  */
 function tally(text) {
   const { reportFindings } = require('./logic/results.js');
   const r = reportFindings(text);
   if (!r) return null;
   const said = r.line ? reportFindings(r.line).counts : r.counts;
-  const [H, M, L] = ['H', 'M', 'L'].map((k) => Math.max(r.counts[k], said[k]));
-  const medium = M + Math.max(0, r.lines - H - M - L);
-  return [H, H + medium, H + medium + L];
+  const unread = r.items.filter((x) => x.invalid);
+  const [H, M, L] = ['H', 'M', 'L'].map((k) => (!unread.length && (k === 'L' || r.counts[k]) ? r.counts[k] : Math.max(r.counts[k], said[k])));
+  const rest = Math.max(0, r.lines - H - M - L);
+  const words = unread.filter((x) => !x.severity).map(wordOf);
+  const high = Math.min(rest, words.filter((w) => w === 'high').length);
+  const low = Math.min(rest - high, words.filter((w) => w === 'low').length);
+  return [H + high, H + M + rest - low, H + M + L + rest];
 }
 
 /** The prompt of the second run: the answer again in the right form, not a new review. */
@@ -512,7 +534,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
   return record;
 }
 
-module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, triageLines, helperRuns, helperItems, runHelper };
+module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, triageLines, helperRuns, runningReports, helperItems, runHelper };
 
 if (require.main === module) {
   require('./hideWindows.cjs').installHideDefault();
