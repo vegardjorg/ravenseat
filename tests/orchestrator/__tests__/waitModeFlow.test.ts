@@ -905,6 +905,7 @@ const t = setInterval(() => {
 
   it('fix round 1: a review that started by itself is dropped, not sent, once the owner turned its start off or took the agent out; one started by command is not', async () => {
     const p = reviewed();
+    fs.writeFileSync(p.go, ''); // a run that starts all the same ends at once
     const PUSH = { starts: ['push'], agents: ['codex'] };
     const OFF = 'this start was turned off in the settings before its command was run';
     expect((await p.run('push-check')).out).toMatch(/AR-1 started with codex/);
