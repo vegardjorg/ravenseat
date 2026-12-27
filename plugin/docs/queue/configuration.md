@@ -259,7 +259,7 @@ leads the queue:
 
 - A name is a reviewer type, `review` (every reviewer without a line of its own) or `triage`. A model is optional.
 - `client_routes` on a task is the same map for that task only, and comes before the setting. A track cannot set it with `edit`, and
-  such a task is not packed or folded with others.
+  such a task is not packed or folded with others. `ravenseat proposals` and `ravenseat approve` show it in one line.
 - **What is sent:** a review sends the task's diff, its mission and the files the reviewer reads to the company behind that client
   (OpenAI for Codex, Anthropic for Claude Code), and only a client you name here or on a task gets them
   ([what each client can read](../clients.md#before-you-use-another-client)).

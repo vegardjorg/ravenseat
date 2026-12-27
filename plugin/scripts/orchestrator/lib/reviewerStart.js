@@ -35,7 +35,8 @@
 // Known limits: these runs have no shell, so a reviewer cannot ask git; the package has the diff and the files. A builder
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
 //
-// Used by cli/merge/receiveRecord.mjs, cli/triage.mjs, cli/run.mjs (fill) and cli/wait.mjs (helperRuns, helperItems).
+// Used by cli/merge/receiveRecord.mjs, cli/triage.mjs, cli/run.mjs (fill), cli/wait.mjs (helperRuns, helperItems)
+// and lib/cutOff.js (reviewRuns).
 // Tested in lib/__tests__/reviewerStart.test.ts (no process) and __tests__/clientRunner.e2e.test.ts (a fake client program).
 // =============================================================
 'use strict';
@@ -402,6 +403,12 @@ function helperRuns(queue, { scratch = null, now = Date.now(), isAlive = require
   return out.filter(Boolean);
 }
 
+/** The reviewers of one task that Ravenseat started itself (helperRuns). They have no row in the time log. */
+const reviewRuns = (task, o = {}) => helperRuns({ tasks: [task] }, o);
+
+/** Did Ravenseat start a reviewer of this review, live or ended? One that has ended is said by helperItems. */
+const reviewStarted = (task) => reviewRuns(task).length > 0;
+
 /** The flags that record a triage helper's answer, by the parts it was asked for (lib/planReview.js planOnlyLines). */
 function recordFlags({ triage, plan }) {
   const verdictFlags = '--verdict <ready|done|stale|adjust> --note "<its note>"';
@@ -663,7 +670,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
   return record;
 }
 
-module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, helperRuns, helperItems, runHelper };
+module.exports = { OUTCOMES, starterFor, startHelpers, reviewerLines, startedBlock, routedBlock, triageLines, helperRuns, reviewRuns, reviewStarted, helperItems, runHelper };
 
 if (require.main === module) {
   require('./hideWindows.cjs').installHideDefault();

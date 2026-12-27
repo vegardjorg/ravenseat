@@ -12,8 +12,8 @@
 //
 // Clients are only known through the registry (lib/clients/index.js), so a new one can be named without a change here.
 //
-// Pure. Used by lib/reviewerStart.js, lib/taskFields.js (add and edit refuse a wrong field) and cli/doctor.mjs (names a
-// wrong setting). Tested in lib/__tests__/clientRoutes.test.ts.
+// Pure. Used by lib/reviewerStart.js, lib/taskFields.js (add and edit refuse a wrong field), cli/doctor.mjs (names a
+// wrong setting) and cli/owner.mjs (proposals and approve show a task's choice). Tested in lib/__tests__/clientRoutes.test.ts.
 // =============================================================
 'use strict';
 
@@ -59,7 +59,22 @@ function routeProblems(map, label, clients = require('./clients/index.js')) {
   });
 }
 
+/**
+ * What a task's client_routes say, in one line for the person who approves it (`proposals`, `approve`), or null for a task
+ * without them. Only names that passed the check are printed; a wrong value sends nothing, and the line says why.
+ */
+function routesLine(id, routes, clients = require('./clients/index.js')) {
+  if (routes == null || (isObject(routes) && !Object.keys(routes).length)) return null;
+  const wrong = routeProblems(routes, 'client_routes', clients);
+  if (wrong.length) return `${id} client_routes: ${wrong.join('; ')}.`;
+  const parts = Object.entries(routes).map(([name, value]) => {
+    const t = readTarget(value, name, clients);
+    return `${name} runs on ${t.client}${t.model ? ` (model ${t.model})` : ''}`;
+  });
+  return `${id} client_routes: ${parts.join('; ')}.`;
+}
+
 /** The problems of the setting, for doctor. */
 const setupProblems = (own) => routeProblems(own, 'clientRoutes');
 
-module.exports = { routeFor, routeProblems, setupProblems };
+module.exports = { routeFor, routeProblems, routesLine, setupProblems };

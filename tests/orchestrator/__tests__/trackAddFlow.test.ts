@@ -275,6 +275,19 @@ describe('the owner sees the proposals', () => {
     expect(approved).toContain('M-1 is in the batch queue');
     expect(approved).toContain('{"batched":false}');
   });
+  it('a proposal that names the clients of its reviews says so in proposals and approve (ROUTE-HELPERS-1)', () => {
+    const p = project('full');
+    const line = 'N-1 client_routes: review runs on codex.';
+    expect(p.fromTrack('add', '--json', JSON.stringify({ id: 'N-1', title: 'Document it', mission: 'm', client_routes: { review: 'codex' } })).code).toBe(0);
+    expect(p.fromTrack('add', '--json', JSON.stringify({ id: 'N-2', title: 'Another', mission: 'm' })).code).toBe(0);
+    const proposals = p.fromMain('proposals').out;
+    expect(proposals).toContain(line);
+    expect(proposals).not.toContain('N-2 client_routes');
+    const approved = p.fromMain('approve', 'N-1', 'N-2');
+    expect(approved.code).toBe(0);
+    expect(approved.out).toContain(line);
+    expect(approved.out).not.toContain('N-2 client_routes');
+  });
   it('with only the batch queue left, the summary does not say the queue is out of work', () => {
     const { stateLine } = require('../../../plugin/scripts/orchestrator/lib/queueLogic.js');
     const base = { activeOnes: 0, picked: 0, waiting: 0, proposed: 0, canStart: 0, empty: true };

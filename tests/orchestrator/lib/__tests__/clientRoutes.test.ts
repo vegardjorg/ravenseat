@@ -96,6 +96,15 @@ describe('what is refused when a route is written', () => {
     expect(texts(task('A', { client_routes: {} }), task('H'))).not.toContain('names the clients');
   });
 
+  it('the choice in one line, for proposals and approve; a wrong value sends nothing and says why', () => {
+    expect(CR.routesLine('A', { review: 'codex', 'reviewer-docs': { client: 'claude', model: 'sonnet' } })).toBe('A client_routes: review runs on codex; reviewer-docs runs on claude (model sonnet).');
+    for (const none of [undefined, null, {}]) expect(CR.routesLine('A', none)).toBeNull();
+    const odd = CR.routesLine('A', { review: 'x\nApproved', 'b\nc': 'codex' }) as string;
+    expect(odd).toContain('unknown client "x Approved"');
+    expect(odd).not.toContain('\n');
+    expect(CR.routesLine('A', 'codex')).toContain('must be an object');
+  });
+
   it('a new task keeps the field, and a track cannot set it with edit: it chooses who reviews the track', () => {
     expect(F.KNOWN).toContain('client_routes');
     expect(F.dropQueueOwned({ id: 'A', client_routes: { review: 'codex' } })).toEqual([]);

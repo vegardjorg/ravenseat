@@ -740,6 +740,9 @@ function writeActions(queue, ids, earlier, wanted) {
   return errors;
 }
 
+/** ROUTE-HELPERS-1: one line per task that names the clients of its own reviews, since they get its code. */
+const routeLines = (tasks) => tasks.map((o) => require('./lib/clientRoutes.js').routesLine(o.id, o.client_routes)).filter(Boolean);
+
 /** `ravenseat approve` (the usage is at the top of queue.mjs). */
 export function cmdApprove() {
   helpExit('approve');
@@ -762,10 +765,12 @@ export function cmdApprove() {
       rows: machineRows(queue, answer.approved, { verb: 'approve', chosen: 'Approve', by }),
       batched: queue.tasks.filter((o) => answer.approved.includes(o.id) && L.isBatched(o)).map((o) => o.id),
       unsized: queue.tasks.filter((o) => answer.approved.includes(o.id) && PR.sizeNotSet(o)).map((o) => o.id),
+      routes: routeLines(queue.tasks.filter((o) => answer.approved.includes(o.id))),
     };
   });
   logEvent(r.rows);
   console.log(`Approved (waiting now): ${r.approved.join(', ')}`);
+  for (const line of r.routes) console.log(line);
   // An imported issue has no size (lib/githubIssues.js taskFor): say so, with the command that sets one.
   for (const line of PR.sizeHint(r.unsized ?? [], CLI)) console.log(line);
   for (const id of r.batched)
@@ -789,6 +794,7 @@ export function cmdProposals() {
           `  ${o.id.padEnd(14)} ${o.added_by ? `from ${o.added_by}  ` : ''}${L.isBatched(o) ? '[batch queue]  ' : ''}` +
             `${PR.sizeNotSet(o) ? `[${PR.SIZE_NOT_SET}]  ` : ''}${o.title ?? ''}`,
         );
+      for (const line of routeLines(open)) console.log(line);
     }
     const fit = (queue.tasks ?? []).filter(
       (o) => o.status === 'proposed' && PR.autoAcceptDecision(o, { ...rules, enabled: true }, ctx).accept,

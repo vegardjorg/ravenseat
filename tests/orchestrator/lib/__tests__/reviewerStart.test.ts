@@ -716,6 +716,80 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     expect((await gate(r.folder, ['reviewer'], codexLeads)).result.missing).toEqual([]);
   });
 
+  // The rows of a run of the real adapter that failed. The words are from the program (see clients/claude/index.js), not
+  // from a recorded run.
+  const SAID: [string, object, string][] = [
+    ['not signed in', { result: 'Not logged in \u00b7 Please run /login' }, 'not-signed-in'],
+    ['a sign-in that ended', { result: 'Login expired \u00b7 Please run /login' }, 'not-signed-in'],
+    ['a sign-in that could not be renewed', { result: 'Failed to authenticate: OAuth session expired and could not be refreshed' }, 'not-signed-in'],
+    ['a wrong key', { result: 'Invalid API key \u00b7 Fix external API key' }, 'not-signed-in'],
+    ['the status only', { result: 'API Error', api_error_status: 401 }, 'not-signed-in'],
+    ['the limit', { result: "You've hit your limit \u00b7 resets 3pm" }, 'quota'],
+    ['the session limit', { result: "You've hit your session limit" }, 'quota'],
+    ['the spend limit', { result: "You've hit your monthly spend limit \u00b7 /usage-credits to raise it" }, 'quota'],
+    ['no credit', { result: 'Credit balance is too low' }, 'quota'],
+    ['no credits, in errors', { result: undefined, subtype: 'error_during_execution', errors: ["You're out of usage credits. /model to switch models."] }, 'quota'],
+  ];
+  /** Codex leads, and the client the review is sent to is the real Claude Code adapter. */
+  const realClaude = { ...codexLeads, adapters: [CL.clientFor('claude'), codex], clientFor: (x: unknown) => (x === 'codex' ? codex : CL.clientFor('claude')) };
+  async function realRun(row: object, code = 1) {
+    const r = await receive(realClaude, { types: ['reviewer'], setting: { review: 'claude' } });
+    const calls: string[] = [];
+    const transport = (t: any) => {
+      const host = t.args[0] === 'codex';
+      return {
+        start: async () => {
+          calls.push(host ? 'codex' : 'claude');
+          for (const e of host ? [good()] : [init(agentRef('reviewer')), { type: 'assistant', message: { content: [{ type: 'text', text: 'x' }] } }, { ...OK, is_error: true, ...row }]) t.onEvent(e);
+        },
+        stop: () => {},
+        finish: async () => ({ code: host ? 0 : code }),
+      };
+    };
+    return { state: await RS.runHelper(r.started[0].file, { clients: realClaude, transport, program: PROGRAM }), calls };
+  }
+
+  it.each(SAID)('acceptance 5: Claude Code that says %s hands the review to the leading client, through its real adapter', async (_name, row, why) => {
+    const { state, calls } = await realRun(row);
+    expect(state).toMatchObject({ outcome: 'done', client: 'codex', fell_back: why });
+    expect(calls).toEqual(['claude', 'codex']);
+  });
+
+  it.each([
+    ['a busy API', { result: 'API Error: Server is temporarily limiting requests (not your usage limit)', api_error_status: 429 }],
+    ['a full context', { result: 'Context limit reached \u00b7 /compact to continue' }],
+    ['a budget', { result: undefined, subtype: 'error_max_budget_usd', errors: ['Budget limit reached ($5)'] }],
+  ])('%s is neither, so it stays with its client', async (_name, row) => {
+    const { state, calls } = await realRun(row);
+    expect([state.outcome, calls]).toEqual(['crashed', ['claude']]);
+  });
+
+  it('a good answer that only writes about sign-in and limits is a good answer', async () => {
+    const { state, calls } = await realRun({ is_error: false, result: "The text says Not logged in and You've hit your limit.\nFINDINGS H=0 M=0 L=0" }, 0);
+    expect([state.outcome, state.client, calls]).toEqual(['done', 'claude', ['claude']]);
+  });
+
+  it('a run on another client is a started reviewer for the pulse, live or ended, though it has no time log row', async () => {
+    const { pulseWake } = require(`${LIB}/pulseWake.js`) as any; // eslint-disable-line @typescript-eslint/no-require-imports
+    const CO = require(`${LIB}/cutOff.js`) as any; // eslint-disable-line @typescript-eslint/no-require-imports
+    const r = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' } });
+    const now = Date.now();
+    const at = new Date(now - 30 * 60_000).toISOString();
+    const task = (folder: string) => ({ id: 'T1', status: 'review', review_package: folder, review_reviewers: ['reviewer'], review_at: at, review_sha: SHA });
+    const pulse = (folder: string) => pulseWake({ now, reviews: [{ id: 'T1', at, started: RS.reviewStarted(task(folder)) }] }).fresh.map((x: any) => x.line.split(':')[0]);
+    const missing = (folder: string) => CO.cutOffItems({ tasks: [task(folder)] }, { mergeOf: () => null, reportsOf: () => [], rows: () => [], tipOf: () => SHA, exists: () => true, now });
+    const state = (more: object) => fs.writeFileSync(r.started[0].run.state_file, JSON.stringify({ run: r.started[0].run.run, pid: process.pid, started_at: new Date().toISOString(), ...more }));
+    state({ outcome: 'running' });
+    expect(pulse(r.folder)).toEqual([]);
+    expect(missing(r.folder)).toEqual([]);
+    state({ outcome: 'crashed' });
+    expect(pulse(r.folder)).toEqual([]);
+    expect(missing(r.folder)).toHaveLength(1);
+    const none = review(['reviewer']).folder; // no run was started here
+    expect(pulse(none)).toEqual(['REVIEWERS T1']);
+    expect(missing(none)).toHaveLength(1);
+  });
+
   it('when the host cannot either it ends there, and a run that fails for another reason stays with its client', async () => {
     const both = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
     const { state, calls } = await run(both.started[0], codexLeads, { claude: failed('quota'), codex: failed('not-signed-in') });
