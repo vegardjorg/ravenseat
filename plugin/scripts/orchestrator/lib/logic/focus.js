@@ -58,13 +58,15 @@ function grownDone(queue) {
   const f = queue.focus;
   const planned = new Set(f.planned);
   const out = new Set((Array.isArray(f.grown) ? f.grown : []).filter((id) => !planned.has(id)));
-  const start = Date.parse(f.from ?? '');
+  /** Was the task done after this time? False for a time that is missing or cannot be read. */
+  const doneAfter = (o, from) => {
+    const [at, start] = [o.done, from].map((x) => Date.parse(x ?? '')); // node-safety-ok: both are checked on the next line
+    return Number.isFinite(at) && Number.isFinite(start) && at > start;
+  };
   for (const o of queue.tasks ?? []) {
-    if (!o || o.status !== 'done' || isExternalRow(o) || planned.has(o.id) || !(Date.parse(o.done ?? '') > start)) continue;
+    if (!o || o.status !== 'done' || isExternalRow(o) || planned.has(o.id) || !doneAfter(o, f.from)) continue;
     const step = ownStep(o, queue);
-    if (step == null) continue;
-    const added = f.step_from?.[f.order[step]];
-    if (added == null || Date.parse(o.done) > Date.parse(added)) out.add(o.id);
+    if (step != null && doneAfter(o, f.step_from?.[f.order[step]] ?? f.from)) out.add(o.id);
   }
   return [...out];
 }
