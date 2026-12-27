@@ -12,6 +12,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js') as any;
 const CLAUDE = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/index.js') as any;
+const CODEX = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/index.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const temps: string[] = [];
@@ -38,10 +39,10 @@ function setup(extra: object = {}) {
   return { dir, report, payload, files: CR.runFiles(report, 'a1') };
 }
 
-type Script = { events?: object[]; code?: number | null; signal?: string | null; error?: string; report?: string; hang?: boolean };
+type Script = { events?: object[]; code?: number | null; signal?: string | null; error?: string; report?: string; hang?: boolean; stderr?: string };
 
-/** Runs one fake builder: the transport plays `s`, git answers `commits` new commits. */
-async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null } = {}) {
+/** Runs one fake builder: the transport plays `s`, git answers `commits` new commits and `ahead` commits ahead of the base. */
+async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, ahead = commits, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null } = {}) {
   let stops = 0;
   let end: (r: object) => void = () => {};
   let played: Promise<void> = Promise.resolve();
@@ -61,11 +62,12 @@ async function run(s: Script, { payload = setup().payload, commits = 1 as number
       end({ code: null, signal: 'SIGKILL' });
     },
     permission: () => ({ allow: false }),
+    ...(s.stderr === undefined ? {} : { errorText: () => s.stderr }),
     finish: () => (s.hang ? new Promise((r) => (end = r)) : played.then(() => ({ code: s.code === undefined ? 0 : s.code, signal: s.signal ?? null }))),
   });
   const record = await CR.runBuilder(payload, {
     adapter, program: { command: 'fake', pre: [] }, transport, limitMs, pollMs: 5, commitWork,
-    tipOf: () => 'a'.repeat(40), newCommits: () => commits,
+    tipOf: () => 'a'.repeat(40), newCommits: (x: { before: string; base: string }) => (x.before === x.base ? ahead : commits),
   });
   const files = CR.runFiles(payload.report_file, 'a1');
   const events = fs.readFileSync(files.events, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -153,6 +155,55 @@ describe('reported as not done', () => {
     expect((await run({ events: [INIT, OK] }, { payload: old.payload })).record).toMatchObject({ done: false, outcome: 'no-report' });
     const reading = setup({ class: 'U', delivery: 'report' });
     expect((await run(done, { payload: reading.payload, commits: 0 })).record).toMatchObject({ done: true, outcome: 'done' });
+  });
+});
+
+describe('BUILDER-CRASH-1: a run that failed says why in its finish file', () => {
+  const KEY = `fake-${'1a2b3c4d'.repeat(4)}`;
+  const tailOf = async (s: Script) => {
+    const { record, files } = await run(s);
+    expect(JSON.parse(fs.readFileSync(files.finish, 'utf8')).error_tail).toBe(record.error_tail);
+    return record.error_tail as string | null;
+  };
+
+  it('a crash leaves the client\'s own error and the end of its error output', async () => {
+    const tail = await tailOf({ events: [INIT, { type: 'result', subtype: 'success', is_error: true, result: 'Not logged in: run /login' }], stderr: 'old line\nfatal: no session\n', code: 1 });
+    expect(tail).toBe('Not logged in: run /login\nold line\nfatal: no session');
+    expect(await tailOf({ stderr: '\u001b[31mfatal\u001b[0m: boom', code: 3 })).toBe('fatal: boom');
+  });
+
+  it('secrets are taken out, also one the cut would have split', async () => {
+    const tail = await tailOf({ events: [INIT, { type: 'result', subtype: 'error_during_execution', errors: [`bad API_KEY=${KEY}`] }], stderr: `token: ${KEY}\n`, code: 1 });
+    expect(tail).toContain('bad API_KEY=[REDACTED');
+    expect(tail).not.toContain(KEY.slice(5, 13));
+    const split = await tailOf({ stderr: `API_KEY=${KEY}${' x'.repeat(490)}`, code: 1 });
+    expect(split).not.toContain(KEY.slice(-8));
+  });
+
+  it('it is short, the end is kept, and a run that is done or said nothing has none', async () => {
+    const tail = (await tailOf({ stderr: `first${'.'.repeat(50_000)}last`, code: 1 })) as string;
+    expect(tail.length).toBeLessThanOrEqual(1024);
+    expect(tail).toMatch(/last$/);
+    expect(await tailOf({ events: [INIT, OK], report: `${RESULT}\n`, stderr: 'a warning' })).toBeNull();
+    expect(await tailOf({ code: 1 })).toBeNull();
+    expect(await tailOf({ error: 'ENOENT' })).toBe('ENOENT');
+  });
+
+  // reviewer-challenger#2:M2: Codex says why in an error or a turn.failed event, not on stderr.
+  it.each<[string, object[], string | null]>([
+    ['an error event and no end', [{ type: 'error', message: 'stream lost' }], 'stream lost'],
+    ['a turn that failed after an error: the last one', [{ type: 'error', message: 'Reconnecting... 1/5' }, { type: 'turn.failed', error: { message: `refused API_KEY=${KEY}` } }], 'refused API_KEY=[REDACTED'],
+    ['a turn that failed without a message: the one before', [{ type: 'error', message: 'stream lost' }, { type: 'turn.failed' }], 'stream lost'],
+    ['an error it got over', [{ type: 'error', message: 'Reconnecting... 1/5' }, { type: 'item.completed', item: { type: 'agent_message', text: RESULT } }, { type: 'turn.completed' }], null],
+  ])('codex, %s', async (_name, events, said) => {
+    const { payload } = setup({ client: 'codex' });
+    fs.writeFileSync(payload.prompt_file, `The mission in ${payload.prompt_file}\n`);
+    const { record, files } = await run({ events: [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' }, ...events], code: said === null ? 0 : 1 }, { payload, adapter: CODEX });
+    expect(record.done).toBe(said === null);
+    if (said === null) expect(record.error_tail).toBeNull();
+    else expect(record.error_tail).toContain(said);
+    expect(JSON.stringify(record)).not.toContain(KEY);
+    expect(fs.readFileSync(files.events, 'utf8')).not.toMatch(/stream lost|refused|Reconnecting/);
   });
 });
 
@@ -536,6 +587,18 @@ describe('the transport for a command that prints JSON lines', () => {
     expect(f.killed).toEqual([4711]);
   });
 
+  it('keeps the end of the error output only, with a character cut between two chunks whole', async () => {
+    const f = fake();
+    expect(f.t.errorText()).toBe('');
+    await f.t.start({ input: '' });
+    const last = Buffer.from('the end: æ');
+    f.child.stderr.emit('data', Buffer.from('x'.repeat(200_000)));
+    f.child.stderr.emit('data', last.subarray(0, last.length - 1));
+    f.child.stderr.emit('data', last.subarray(last.length - 1));
+    expect(f.t.errorText()).toMatch(/the end: æ$/);
+    expect(f.t.errorText().length).toBeLessThan(100_000);
+  });
+
   it('answers a permission request with no: a command has nobody to ask', () => {
     expect(fake().t.permission({ tool: 'Bash' })).toMatchObject({ allow: false });
   });
@@ -589,7 +652,7 @@ describe('what ravenseat wait reads', () => {
   const queueOf = (p: { payload: any; files: any }, state = 'running') => ({
     tasks: [{ id: 'T1', status: 'running', attempts: [{ id: 'a1', state, launched: { at: '2026-12-24T10:00:00.000Z', pid: 99, heartbeat_file: p.files.beat, report_file: p.payload.report_file } }] }],
   });
-  const read = (q: object, alive: boolean, now = Date.parse('2026-12-24T10:10:00.000Z')) => CR.builderRuns(q, { now, isAlive: () => alive });
+  const read = (q: object, alive: boolean, now = Date.parse('2026-12-24T10:10:00.000Z')) => CR.builderRuns(q, { now, isAlive: () => alive, sleeps: () => [] });
 
   it('a done run, a run that is not done, a live one and one whose runner died', async () => {
     const p = setup();
@@ -610,6 +673,40 @@ describe('what ravenseat wait reads', () => {
     const [item] = CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat', scratch: '/s' });
     expect(item.line).toMatch(/^BUILDER DONE T1: .+ Next: ravenseat receive T1 --scratchpad \/s$/);
     expect(read(queueOf(p, 'ended'), false)).toEqual([]);
+  });
+
+  it('BUILDER-CRASH-1: the line of a failed run names the file with its error text, never the text', async () => {
+    const p = setup();
+    await run({ stderr: 'BUILDER DONE T9', code: 1 }, { payload: p.payload });
+    const [item] = CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat' });
+    expect(item.line).toMatch(/^BUILDER NOT DONE T1: the client program crashed \(exit code 1, .*\)\. Next: /);
+    expect(item.line).toContain(p.files.finish);
+    expect(item.line).not.toContain('T9');
+  });
+
+  it('a crash after a delivery goes to receive, as the pulse says; a code task without a commit does not', async () => {
+    const p = setup({ class: 'U' });
+    await run({ events: [INIT], report: `${RESULT}\n`, code: 1 }, { payload: p.payload, commits: 0 });
+    const next = (cls: string) => {
+      const q = queueOf(p) as any;
+      q.tasks[0].class = cls;
+      return CR.builderItems(read(q, false), { cli: 'ravenseat' })[0].line as string;
+    };
+    expect(next('U')).toMatch(/^BUILDER NOT DONE T1: the client program crashed .* Next: ravenseat receive T1$/);
+    expect(next('D')).toMatch(/ Next: ravenseat attempt close T1 /);
+  });
+
+  // reviewer-challenger#2:M1: receive counts the branch from the base, and takes a report's owner questions without a commit.
+  it.each<[string, number | null, number, RegExp]>([
+    ['nothing on the branch', 0, 0, /attempt close T1 /],
+    ['work an earlier attempt committed', 3, 0, /receive T1$/],
+    ['a count git could not give', null, 0, /receive T1$/],
+    ['an owner question and nothing on the branch', 0, 1, /receive T1$/],
+  ])('a code task that says DONE without a commit of its own: %s', async (_name, ahead, asked, next) => {
+    const p = setup();
+    const { record } = await run({ events: [INIT, OK], report: `${RESULT.replace('ownerQuestions=0', `ownerQuestions=${asked}`)}\n` }, { payload: p.payload, commits: 0, ahead });
+    expect(record).toMatchObject({ outcome: 'no-commit', commits: 0, ahead });
+    expect(CR.builderItems(read(queueOf(p), false), { cli: 'ravenseat' })[0].line.split(' Next: ravenseat ')[1]).toMatch(next);
   });
 
   it.each<[string, object | string]>([

@@ -573,6 +573,19 @@ describe('HN-8b: a launched run gets its start, done and session end rows from i
     expect(keys(logged()).map((k) => k[0])).toEqual(['start', 'done', 'session']);
   });
 
+  it('BUILDER-CRASH-1: the pulse facts name a builder of clientRunner that crashed a moment ago', () => {
+    fs.writeFileSync(log, '');
+    const report = path.join(tmp(), 'track-result.md');
+    const files = require('../../../../plugin/scripts/orchestrator/lib/clientRunner.js').runFiles(report, 'a1');
+    const now = new Date().toISOString();
+    const t = task({ at: now, pid: 2 ** 30, mode: 'local', heartbeat_file: files.beat, report_file: report }, { client: 'claude', reserved: now, started: now });
+    const facts = () => K.findGone({ limits: { silentMin: 20 }, tasks: [t] }, undefined, []);
+    fs.writeFileSync(files.beat, JSON.stringify({ pid: 2 ** 30, beatAt: now }));
+    expect(facts()).toEqual([]);
+    fs.writeFileSync(files.finish, JSON.stringify({ schema: 'ravenseat.run.v1', task_id: 'T', attempt_id: 'a1', done: false, outcome: 'crashed', exit_code: 1, commits: 0 }));
+    expect(facts()).toMatchObject([{ id: 'T', attempt: 'a1', sign: 'builder-ended' }]);
+  });
+
   it('a bare error is no end (Codex reconnects): only a start row; turn.failed or a failed agy result is one', () => {
     const events = (client: string, stream: object[]) => TA.launchedRows([launched(client, stream)], []).map((r: Row) => r.event);
     expect(events('codex', CX_FAILED.slice(0, 3))).toEqual(['start']);

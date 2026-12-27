@@ -206,10 +206,14 @@ const builder = Object.freeze({
       return { log: { ...log, ...(tools.length ? { tools } : {}) }, work: true };
     }
     if (raw.type !== 'result') return { log };
+    const success = raw.subtype === 'success' && raw.is_error !== true;
+    // Why it failed, in the client's words: `result`, or `errors` in a row that has no result text.
+    const error = success ? '' : [raw.result, ...(Array.isArray(raw.errors) ? raw.errors : [])].filter((x) => typeof x === 'string').join('\n');
     return {
       log,
       finished: true,
-      success: raw.subtype === 'success' && raw.is_error !== true,
+      success,
+      ...(error ? { error } : {}),
       session: typeof raw.session_id === 'string' ? raw.session_id : null,
       cost: Number.isFinite(raw.total_cost_usd) ? raw.total_cost_usd : null,
       usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : null,

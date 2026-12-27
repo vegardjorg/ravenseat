@@ -283,17 +283,21 @@ export function closingReports(o, reports) {
  * ASK-LESS-1 (owner 24.12): the open items whose own reviewer says in its newest report that they are fixed (a FIXED line,
  * `report.fixed`), also when that report has other findings, so it is not green. closeByDelta closes them, and
  * lib/doneCheck.js fixCap does not ask the owner again about one that is answered. Fail closed: only the recorded review of a later round (recordedReports), read with all three counts; each
- * client's newest report there must name the item, by every key it has (`also` too), each by its own reviewer. Pure.
+ * client's newest report there, of every reviewer that raised the item, must name it, by any key it has (`also` too):
+ * reviewers name the first key of a joined finding, so asking for every key left a verified fix open. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer @returns {string[]} the item keys
  */
 export function ownFixedKeys(o, reports) {
   const byType = new Map(recordedReports(o, reports).map((x) => [x.pick.type.toLowerCase(), x]));
-  const named = (key) => {
-    const [, type, round] = /^([^#]+)#(\d+):[^#]+$/.exec(String(key).toLowerCase()) ?? [];
-    const own = byType.get(type);
-    return !!own && Number(round) < own.pick.bound.round && own.all.every((r) => !r.incomplete && (r.report?.fixed ?? []).includes(String(key).toLowerCase()));
+  const fixed = (x) => {
+    const keys = [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase());
+    return keys.every((key) => {
+      const [, type, round] = /^([^#]+)#(\d+):[^#]+$/.exec(key) ?? [];
+      const own = byType.get(type);
+      return !!own && Number(round) < own.pick.bound.round && own.all.every((r) => !r.incomplete && keys.some((k) => (r.report?.fixed ?? []).includes(k)));
+    });
   };
-  return RI.openItems(o).filter((x) => !x.invalid && [x.key, ...(x.also ?? [])].every(named)).map((x) => x.key);
+  return RI.openItems(o).filter((x) => !x.invalid && fixed(x)).map((x) => x.key);
 }
 
 /** ownFixedKeys for `resume --reason fix`, with the reports read now. A failed read names nothing, so the owner is asked as before. */

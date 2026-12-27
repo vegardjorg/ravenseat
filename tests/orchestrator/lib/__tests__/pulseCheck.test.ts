@@ -734,6 +734,18 @@ describe('WEEKEND-REVIEW-1: resumableGone, the GONE tracks the sweep may resume 
     expect(pick(over, extra)).toEqual([]);
   });
 
+  it('BUILDER-CRASH-1: a builder that has just ended is only named; the sweep resumes it after limits.silentMin, so a crash is no loop', () => {
+    const queue = { ...queueWith(), limits: { silentMin: 20 } };
+    const over = { found: [], branches: () => ['queue/G-1'], busy: () => new Set<string>(), mergeLock: () => null, reportOf: () => null };
+    const after = (quietMin: number, sleptMin = 0) =>
+      resumableGone(queue as any, [{ ...gone[0], sign: 'builder-ended', quietMs: quietMin * 60_000 }], { ...over, sleptMs: () => sleptMin * 60_000 } as any);
+    expect(after(1)).toEqual([]);
+    expect(after(20)).toHaveLength(1);
+    // reviewer#1:M1: the time the machine slept is no quiet time.
+    expect(after(120, 110)).toEqual([]);
+    expect(after(120, 100)).toHaveLength(1);
+  });
+
   it('another task merging does not hold it back; an old report from before the start does not either', () => {
     expect(pick({ mergeLock: () => ({ task: 'OTHER-1', command: 'merge' }) })).toEqual(['G-1']);
     expect(pick({ reportOf: () => ({ ...written('RESULT status=DONE'), mtimeMs: Date.parse(since) - 1 }) })).toEqual(['G-1']);
