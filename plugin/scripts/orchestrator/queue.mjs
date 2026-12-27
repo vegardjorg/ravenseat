@@ -30,6 +30,9 @@ import fs from 'node:fs';
 import { a, command, CONFIG, CLI, die, FILE, FOLDER, HERE, KK, require } from './cli/context.mjs';
 // WINHIDE-1: every process call of a queue command defaults to windowsHide, however it was started (twice is one wrap).
 require('./lib/hideWindows.cjs').installHideDefault();
+// CDX-WAKE-1: the token of the local Codex server leaves the environment here, and only `wait` uses it: no agent, gate, hook
+// or plugin a command starts gets it.
+require('./lib/clients/codex/wake.js').takeAuth(process.env);
 
 // ---- Switched-off modules (features in queue.config.json, lib/queueConfig.js) ------------------------------------
 // The commands of a module that is off answer that with exit 0 (not an error: the project chose it). The plan register
@@ -141,6 +144,8 @@ if (command === 'init') {
   (await import('./cli/away.mjs')).cmdAway();
 } else if (command === 'wait') {
   await (await import('./cli/wait.mjs')).cmdWait();
+} else if (command === 'codex') {
+  await (await import('./cli/codexHost.mjs')).cmdCodex();
 } else if (command === 'decide') {
   (await import('./cli/decide.mjs')).cmdDecide();
 } else if (command === 'apply') {

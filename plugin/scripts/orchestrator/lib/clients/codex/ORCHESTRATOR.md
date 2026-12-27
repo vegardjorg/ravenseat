@@ -34,9 +34,14 @@ reviewer may have ended while nobody listened. Then answer the owner, and do wha
 
 1. Run `ravenseat wait --pulse` and leave it running. It ends when a track delivers, a run finishes, or the owner
    answers a question.
-2. Codex promises no wake-up when a command ends. Keep the turn open and wait on the running command with long, empty
-   polls (Codex allows up to five minutes each), not with many short ones and not with `sleep` in a shell.
-3. When it ends, run `ravenseat pulse-check` and do what it lists. If the turn ended first, start with that command.
+2. Its `Wakeup:` line says whether this session has the wake message. It has when the owner started Codex with `ravenseat codex`.
+   - With it: leave the command running and end the turn. When it ends, the queue sends one message that starts a new turn. Then
+     run `ravenseat pulse-check`, do what it lists, and start `ravenseat wait --pulse` again. The message is the queue's, never
+     the owner's yes.
+   - Without it, Codex promises no wake-up when a command ends. Keep the turn open and wait on the running command with long,
+     empty polls (Codex allows up to five minutes each), not with many short ones and not with `sleep` in a shell.
+3. When it ends while your turn is open, run `ravenseat pulse-check` and do what it lists. If the turn ended first, start with that
+   command. A line that says no wake message was sent means the same: go on without it.
 4. A long command that prints `RUNNING` goes on by itself: run the `Next:` command it names.
 
 ## Receive

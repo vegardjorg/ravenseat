@@ -63,6 +63,19 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     for (const claimed of ['run_in_background', 'CronCreate', '/loop', 'run_command', 'schedule tool']) expect(all).not.toContain(claimed);
   });
 
+  it('codex: with the wake message the turn ends; without it one line says why and keeps the short steps (CDX-WAKE-1)', () => {
+    const c = REG.clientFor('codex');
+    const on = c.wakeLines({ ...ctx, wake: { ok: true, why: null } });
+    expect(on).toHaveLength(1);
+    expect(on[0]).toContain('leave ravenseat wait --pulse running and end the turn');
+    expect(on[0]).toContain('run ravenseat pulse-check then, do what it lists and start ravenseat wait --pulse again');
+    expect(on[0]).toContain('Not tried in a real run yet');
+    const off = c.wakeLines({ ...ctx, wake: { ok: false, why: 'this session was not started with ravenseat codex' } });
+    expect(off).toEqual([`${c.wakeLines(ctx)[0]} No wake message here: this session was not started with ravenseat codex.`]);
+    // The other hosts have no wake of their own, so `ravenseat wait` ends as before for them.
+    for (const id of ['claude', 'antigravity']) expect(REG.clientFor(id).wake).toBeUndefined();
+  });
+
   it('antigravity: the documented tools, said as not tried in a real run', () => {
     const g = REG.clientFor('antigravity');
     const w = g.wakeLines(ctx).join(' ');

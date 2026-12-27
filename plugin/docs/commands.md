@@ -65,6 +65,7 @@ ravenseat review-item <ID> --defer-all-L   # every open LOW that may wait into o
 ravenseat pause --drain             # no new starts; what runs finishes
 ravenseat resume                    # with no id: new tasks start again
 ravenseat wait                      # waits in the background at no token cost until something needs the orchestrator
+ravenseat codex                     # starts Codex in this folder so that the queue can wake it when `ravenseat wait` ends
 ravenseat rescue on|off|status       # the rescue pulse: prints the /loop line and CronCreate prompt for the checklist; starts nothing
 ravenseat finding "<title>"         # a track notes something outside its scope (an idea, not a fix)
 ```

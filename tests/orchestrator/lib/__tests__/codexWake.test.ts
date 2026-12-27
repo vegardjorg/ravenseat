@@ -1,0 +1,213 @@
+// =============================================================
+// codexWake.test.ts: the wake-up of an idle Codex session (lib/clients/codex/wake.js, CDX-WAKE-1) and the finish files the
+// waiter looks for (lib/pulseRuns.js handRunEnds). Every program is made up here: no process, no codex, no port. The real
+// commands with a fake codex program: __tests__/codexHost.e2e.test.ts.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const LIB = '../../../../plugin/scripts/orchestrator/lib';
+const W = require(`${LIB}/clients/codex/wake.js`) as any;
+const { handRunEnds } = require(`${LIB}/pulseRuns.js`) as any;
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-wake-'));
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+const THREAD = '01234567-89ab-7cde-8f01-23456789abcd';
+const URL = 'ws://127.0.0.1:4567';
+const SESSION = { [W.ENV.url]: URL, [W.ENV.auth]: 'fake-token', CODEX_THREAD_ID: THREAD };
+const PROGRAM = { command: 'codex', pre: [] };
+
+type Call = { command: string; args: string[]; options: any; child: any };
+/** A made-up spawn. `play` says how each program goes: it gets the call and may end the child. */
+function programs(play: (call: Call) => void) {
+  const calls: Call[] = [];
+  const spawn = (command: string, args: string[], options: any) => {
+    const child: any = new EventEmitter();
+    child.pid = 100 + calls.length;
+    const call = { command, args, options, child };
+    calls.push(call);
+    setImmediate(() => play(call));
+    return child;
+  };
+  return { calls, spawn };
+}
+const ends = (code: number) => (c: Call) => c.child.emit('exit', code, null);
+
+describe('the wake message', () => {
+  const send = async (o: any = {}, env: any = SESSION, play = ends(0)) => {
+    const p = programs(play);
+    const killed: number[] = [];
+    const lines: string[] = [];
+    const wake = W.wakeFor(env, { find: () => PROGRAM, ownFile: () => 'the session file', idle: () => true, spawn: p.spawn, kill: (pid: number) => killed.push(pid), pollMs: 1, idleMs: 50, limitMs: 1000, ...o });
+    await wake.send((l: string) => lines.push(l));
+    return { wake, calls: p.calls, killed, last: lines.at(-1), lines };
+  };
+
+  it('acceptance 2: is sent once, to this session, with the one fixed text and nothing else', async () => {
+    const r = await send();
+    expect(r.calls).toHaveLength(1);
+    expect(r.calls[0].args).toEqual(['queue', '--remote', URL, '--remote-auth-token-env', 'RAVENSEAT_CODEX_AUTH', '--thread', THREAD, '--message', 'Ravenseat: the queue changed. Run ravenseat pulse-check.']);
+    expect(r.calls[0].args.join(' ')).not.toContain('fake-token');
+    expect(r.calls[0].options.env.RAVENSEAT_CODEX_AUTH).toBe('fake-token');
+    expect(r.last).toBe('Wakeup: the message was sent.');
+  });
+
+  it('waits while a turn runs, and is sent when it has ended', async () => {
+    const answers = [false, false, true];
+    const p = await send({ idle: () => answers.shift() });
+    expect(answers).toEqual([]);
+    expect(p.calls).toHaveLength(1);
+  });
+
+  it('acceptance 3: a turn that never ends, no session file, no program: none is sent, and one line says so', async () => {
+    for (const [o, why] of [
+      [{ idle: () => false }, 'the turn did not end within'],
+      [{ ownFile: () => null }, 'the file of this Codex session was not found'],
+      [{ find: () => null }, 'no codex program on PATH'],
+      [{ ownFile: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); } }, 'EACCES'],
+    ] as const) {
+      const r = await send(o);
+      expect(r.calls).toEqual([]);
+      expect(r.last).toMatch(/^Wakeup: no wake message \(.+\)\. Run ravenseat pulse-check yourself, and keep the turn open while you wait\.$/);
+      expect(r.last).toContain(why);
+    }
+  });
+
+  it('acceptance 3: a send that fails or hangs is said and never tried again', async () => {
+    const failed = await send({}, SESSION, ends(1));
+    expect(failed.calls).toHaveLength(1);
+    expect(failed.last).toContain('codex queue ended with exit code 1');
+    const gone = await send({}, SESSION, (c) => c.child.emit('error', Object.assign(new Error('x'), { code: 'ENOENT' })));
+    expect(gone.last).toContain('codex queue did not start (ENOENT)');
+    const hung = await send({ limitMs: 20 }, SESSION, () => {});
+    expect(hung.calls).toHaveLength(1);
+    expect(hung.killed).toEqual([100]);
+    expect(hung.last).toContain('codex queue did not end within');
+  });
+
+  it('acceptance 3: a session without the local server, or without an id, has no wake', async () => {
+    for (const [env, why] of [
+      [{ CODEX_THREAD_ID: THREAD }, 'this session was not started with ravenseat codex'],
+      [{ ...SESSION, [W.ENV.auth]: '' }, 'this session was not started with ravenseat codex'],
+      [{ ...SESSION, [W.ENV.url]: 'ws://10.0.0.1:4567' }, 'this session was not started with ravenseat codex'],
+      [{ ...SESSION, CODEX_THREAD_ID: '--last' }, 'Codex gave this command no session id'],
+    ] as const) {
+      const r = await send({}, env);
+      expect([r.wake.ok, r.wake.why]).toEqual([false, why]);
+      expect([r.calls, r.lines]).toEqual([[], []]);
+    }
+  });
+
+  it('the token leaves the environment of a queue command, so what it starts does not get it, and the wait still has it', () => {
+    const env: any = { ...SESSION };
+    W.takeAuth(env);
+    expect(env).toEqual({ [W.ENV.url]: URL, CODEX_THREAD_ID: THREAD });
+    expect(W.wakeEnv(env)).toEqual(SESSION);
+    W.takeAuth({});
+    expect(W.wakeEnv(env)).toBe(env);
+  });
+
+  it('a session is idle only when its last turn has ended', () => {
+    const file = path.join(dir, 'session.jsonl');
+    const turn = (type: string) => JSON.stringify({ type: 'event_msg', payload: { type } });
+    const said = JSON.stringify({ type: 'response_item', payload: { type: 'message', text: 'the word "task_complete" in a text' } });
+    for (const [rows, idle] of [
+      [[turn('task_started'), turn('task_complete'), said], true],
+      [[turn('task_started'), turn('turn_aborted')], true],
+      [[turn('task_complete'), turn('task_started'), said], false],
+      [[said], false],
+      [[turn('task_started'), turn('task_complete').slice(0, 30)], false],
+    ] as const) {
+      fs.writeFileSync(file, `${rows.join('\n')}\n`);
+      expect([rows, W.isIdle(file)]).toEqual([rows, idle]);
+    }
+    expect(W.isIdle(path.join(dir, 'none.jsonl'))).toBe(false);
+  });
+});
+
+describe('ravenseat codex', () => {
+  /** One session. `server` says how the server goes, `during` what happens while the terminal is open. */
+  const open = async ({ server = () => {}, during = () => {}, ...o }: any = {}) => {
+    const p = programs((c) => {
+      if (c.args[0] === 'app-server') return server(c);
+      during(p.calls);
+      c.child.emit('exit', 7, null);
+    });
+    const killed: number[] = [];
+    const lines: string[] = [];
+    const code = await W.openSession(
+      { env: { PATH: 'x', [W.ENV.url]: 'ws://127.0.0.1:1', [W.ENV.auth]: 'fake-old' }, cwd: dir, say: (l: string) => lines.push(l) },
+      { find: () => PROGRAM, spawn: p.spawn, kill: (pid: number) => killed.push(pid), port: async () => 4567, ready: async () => true, readyMs: 60, settleMs: 5, ...o },
+    );
+    return { code, calls: p.calls, killed, lines };
+  };
+
+  it('acceptance 1: the server listens on 127.0.0.1 only and needs a token; the terminal is connected to it', async () => {
+    const r = await open();
+    const [server, terminal] = r.calls;
+    const token = server.options.env.RAVENSEAT_CODEX_AUTH;
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(server.args).toEqual(['app-server', '--listen', URL, '--ws-auth', 'capability-token', '--ws-token-sha256', createHash('sha256').update(token).digest('hex')]);
+    expect(terminal.args).toEqual(['--remote', URL, '--remote-auth-token-env', 'RAVENSEAT_CODEX_AUTH']);
+    expect(terminal.options.stdio).toBe('inherit');
+    expect(terminal.options.env).toEqual(server.options.env);
+    expect(server.options.env.RAVENSEAT_CODEX_SERVER).toBe(URL);
+    // Its own server is stopped, once, and the exit code is the terminal's. The token is in no line and no argument.
+    expect([r.code, r.killed, r.lines]).toEqual([7, [100], []]);
+    expect(JSON.stringify(r.calls.map((c) => c.args))).not.toContain(token);
+  });
+
+  it('acceptance 3: a taken port, a server that does not start or does not answer: one line, and Codex without the server', async () => {
+    const cases: [any, string, number[]][] = [
+      [{ server: ends(1) }, 'it stopped at once with exit code 1; another program may have taken the port', []],
+      [{ server: (c: Call) => c.child.emit('error', Object.assign(new Error('x'), { code: 'EACCES' })), ready: async () => false }, 'it did not start: EACCES', []],
+      [{ ready: async () => false }, 'it did not answer within', [100]],
+      [{ port: async () => { throw Object.assign(new Error('x'), { code: 'EADDRNOTAVAIL' }); } }, 'no free port (EADDRNOTAVAIL)', []],
+    ];
+    for (const [o, why, killed] of cases) {
+      const r = await open(o);
+      expect(r.lines).toHaveLength(1);
+      expect(r.lines[0]).toContain(why);
+      expect(r.lines[0]).toContain('Codex starts without the wake message, so it keeps its turn open while it waits.');
+      const terminal = r.calls.at(-1)!;
+      expect(terminal.args).toEqual([]);
+      expect(terminal.options.env).toEqual({ PATH: 'x' });
+      expect([r.code, r.killed]).toEqual([7, killed]);
+    }
+  });
+
+  it('acceptance 3: a server that dies during the session is said when the terminal ends, and no other pid is stopped', async () => {
+    const r = await open({ during: (calls: Call[]) => calls[0].child.emit('exit', 1, null) });
+    expect(r.lines).toEqual(['The local Codex server stopped during the session, so no wake message could be sent. Start again with ravenseat codex.']);
+    expect(r.killed).toEqual([]);
+  });
+
+  it('without a codex program nothing starts', async () => {
+    const r = await open({ find: () => null });
+    expect([r.code, r.calls]).toEqual([1, []]);
+    expect(r.lines[0]).toContain('Codex is not installed');
+  });
+});
+
+describe('the end of a run started by hand', () => {
+  it('is its finish file next to the report: of a running attempt without a launch, and no other', () => {
+    const report = path.join(dir, 'A', 'track-result.md');
+    fs.mkdirSync(path.dirname(report));
+    fs.writeFileSync(report, 'x');
+    const queue = (x: object) => ({ tasks: [{ id: 'A' }, { id: 'B', attempts: [{ id: 'B-1', state: 'running', artifacts: { report }, ...x }] }] });
+    expect(handRunEnds(queue({}))).toEqual([]); // a report alone: the agent can still be at work
+    const finish = path.join(dir, 'A', 'run-finish-B-1.json');
+    fs.writeFileSync(finish, '{}');
+    expect(handRunEnds(queue({}))).toEqual([finish]);
+    expect(handRunEnds(queue({ launched: { heartbeat_file: 'x' } }))).toEqual([]);
+    expect(handRunEnds(queue({ state: 'delivered' }))).toEqual([]);
+    expect(handRunEnds(queue({ artifacts: null }))).toEqual([]);
+    expect(handRunEnds(null)).toEqual([]);
+  });
+});
