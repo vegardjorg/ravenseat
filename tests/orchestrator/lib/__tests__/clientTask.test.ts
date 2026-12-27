@@ -186,12 +186,14 @@ describe('commonArgs and the resume wiring (fix round 1, L2)', () => {
 
 // Fix round 1, L4: a client that only runs read-only gets a warning for writing work (any class but U).
 describe('clientWarning (fix round 1, L4)', () => {
-  const second = CL.clientIds()[1];
-  it('warns for K, D and D+ with a read-only client, never for U or the default client', () => {
-    for (const cls of ['K', 'D', 'D+'])
+  const second = 'antigravity'; // the client that only reads (adapter readOnlyOnly)
+  it('warns for K, D and D+ with a read-only client, never for U, the default client or Codex, which writes', () => {
+    for (const cls of ['K', 'D', 'D+']) {
       expect(F.clientWarning({ id: 'A', class: cls, client: second })).toMatch(
         new RegExp(`^WARNING: A: client ${second} only runs read-only here`),
       );
+      expect(F.clientWarning({ id: 'A', class: cls, client: 'codex' }), cls).toBeNull();
+    }
     expect(F.clientWarning({ id: 'A', class: 'U', client: second })).toBeNull();
     expect(F.clientWarning({ id: 'A', class: 'K' })).toBeNull();
     expect(F.clientWarning({ id: 'A', class: 'K', client: 'nope' })).toBeNull();

@@ -83,7 +83,7 @@ if one needs what the other builds.
 | `plan` | Optional: the plan entry the task belongs to (`PL-NAME-1`, must exist in the [plan register](../plan-register.md); `add --plan <id>` sets it). The entry's sources are the task's reading material, looked up when the mission is made (see [Task links](#task-links)) |
 | `sources` | Optional: the task's own reading material, a list of `{ "path", "anchor"?, "role"? }` with the same shape as a plan entry's sources. It narrows the plan entry to the part this task needs and replaces the entry's sources in the mission. `path` is relative to the project root, with `/`, without `.` or `..` and without a line break; `anchor` is one line (`§ 2` or heading text); `role` is `plan` (the default), `investigation`, `spec`, `decision` (a large plan's decision section), `history` or `reference` (the last two are checked but not read). `add` and `edit` refuse a bad shape (`Nothing added: T1: sources /etc/a.md: must be relative to the project root (e.g. docs/…)`); a file that is missing is a link warning, not a refusal. `edit` replaces the whole list, and `[]` or `null` removes it. Set it in the task file, or with `edit <id> --json '{"sources":[...]}'` |
 | `source` | Optional: the task's origin, where it came from (`"review of AUTH-2, finding M1"`, `"owner 18.11"`, `"docs/auth-plan.md § 2"`). Free text, never checked as a path and read by nobody: the mission prints it in the track heading only. Reading material goes in `plan` and `sources` |
-| `client`, `runner` | Optional: the coding client that runs the task, `claude` (the default when it is left out) or `codex`; `runner` is the same field by another name and is stored as `client`. `add` and `edit` refuse another value with the known list (`unknown client "x" (known: claude, codex)`), and `edit` cannot change it while the task is running, picked or in review. The orchestrator only starts `claude` tasks as its agents: a task for another client is never started by `next`, `start` (not even with `--force`), `fill` or `cloud`, and waits for a person (see [Tasks for another client](#tasks-for-another-client)) |
+| `client`, `runner` | Optional: the coding client that runs the task, `claude` (the default when it is left out) or `codex`; `runner` is the same field by another name and is stored as `client`. `add` and `edit` refuse another value with the known list (`unknown client "x" (known: claude, codex)`), and `edit` cannot change it while the task is running, picked or in review. Claude Code as the orchestrator only starts `claude` tasks as its agents: a task for another client waits for a person, also with `start --force`, unless `clients.<id>.autoLaunch` is on; `cloud` never takes it (see [Tasks for another client](#tasks-for-another-client)) |
 | `model` | Optional: provider-agnostic model identifier for this task (for example `sonnet`, `opus`, `pro`, `gpt-5`). Overrides `models.byClass` and the client's default model; arbitrary values survive in `queue-fill.json` as `task_model` while Claude in-chat lines keep the Agent alias filter. Set it with `add ... --model <name>` (one task), `edit <id> --model <name>` or the board's Edit form; `--model ""` (Default in the form) removes it. The open card's "Runs with" line says which model and effort a waiting task will start with and where each comes from: task, task type or default |
 | `effort` | Optional: reasoning effort level for this task (`low`, `medium`, `high` or `max`). Overrides `models.effortByClass` and the class default (`D`/`D+` high, `K`/`U` medium); printed on start lines only when explicitly set. Set and removed like `model`, with `--effort <level>` or the board's Edit form |
 | `batched` | `true` for tasks below their class size, at any value: they go to the batch queue (`ravenseat batch`) instead of their own track. Approving such a proposal does not start it: it starts when packed, or alone after `edit <id> --json '{"batched":false}'`. With `autonomy.transitions` `safe` or `full` the pulse and `fill` pack by themselves: a group at its lower target (when only the cap of 6 files is in the way, its largest package under the cap), or one whose oldest task has waited over 24 hours (a lone one then starts by itself). `ravenseat batch pack` packs earlier. `ravenseat undo` takes an automatic pack back; its tasks get `pack_undone` and are not packed automatically again. A pack takes the lowest `max_fix_rounds` (a task without one counts with `maxFixRounds`) and needs intake triage when a part did. A report is never packed with code, nor a task that is held, parked, blocked or has run before |
@@ -106,20 +106,22 @@ names it (`WARNING: T1: added without blocks, started: only the queue sets these
 
 ### Tasks for another client
 
-Ravenseat is a Claude Code plugin, and the orchestrator is a Claude Code session. A task with `"client": "codex"` is
-run by a person in Codex, never by one of the orchestrator's agents:
+With Claude Code as the orchestrator, a task with `"client": "codex"` is never run by one of its agents. With
+`clients.codex.autoLaunch` on, `fill` starts it in the background as a Codex run of its own, any class. With it off (the
+default) a person runs it in Codex. (When Codex is the orchestrator, `fill` starts its own tasks the same way; see
+[clients.md](../clients.md).) With it off:
 
 - `ravenseat next` and `fill` leave it out (its slot goes to the next task) and print
   `WAITING FOR CLIENT <id>: waiting for codex: not started as an agent here; the owner picks and runs it by hand (ravenseat pick <id> --by "<who>" prints the command).`
   (always printed). `show --full` gives the same reason. `start <id>` and `fill --ids <id>`
   refuse it, also with `--force`, and `cloud` never counts it as suitable.
 - `ravenseat pick <id> --by "<who>" [--scratchpad <dir>]` picks it as any task and does the CLI steps itself: the worktree
-  `.claude/worktrees/queue-<id>` on `queue/<id>`, the mission in the client's wording (for Codex: read-only sandbox, the
+  `.claude/worktrees/queue-<id>` on `queue/<id>`, the mission in the client's wording (for Codex: full access, the
   report is the final message) and `prepare-track`. Without a scratchpad the files go in `queue-track/<project>` in the temp folder. A
   branch or worktree that is already there is reused only at the base commit; otherwise pick stops with one line and
   picks nothing. When a step fails, its error is printed and the worktree is left. It then prints the one step you do
-  in the client, with full paths. For Codex that is the exact command, read-only first, quoted for bash or PowerShell,
-  not cmd: `codex exec --sandbox read-only --cd '<worktree>' --output-last-message '<scratch>/<id>/a<N>/track-result.md' '<prompt>'`.
+  in the client, with full paths. For Codex that is the exact command, with full access, quoted for bash or PowerShell,
+  not cmd: `codex exec --sandbox danger-full-access -c approval_policy=never --cd '<worktree>' --output-last-message '<scratch>/<id>/a<N>/track-result.md' '<prompt>'`.
   The prompt points Codex at the mission file and asks for the report as its final message, with the RESULT line
   first; Codex writes that message to `track-result.md`, where `receive` finds it.
 - `ravenseat` is on PATH only inside Claude Code. The `terminal` row of `ravenseat doctor` prints the full `node`
@@ -132,10 +134,10 @@ run by a person in Codex, never by one of the orchestrator's agents:
   ends with `client <id>`), and `batch pack` refuses parts of different clients. A pack of one other client carries
   that client, so it waits for that client as its parts did.
 
-Read-only means Codex changes no file and makes no commit, so this fits investigations and reviews (class U) first.
-`add` and `edit` warn when a client that only runs read-only here gets writing work (class K, D or D+):
-`WARNING: <id>: client codex only runs read-only here, and class K is writing work; ...`. The task is stored as given.
-The flags were checked against codex-cli 0.179.0; with another version, check `codex exec --help` first (see
+Codex writes code and commits in the task's worktree, so every class fits. Antigravity only reads here, and `add` and `edit`
+warn when it gets writing work (class K, D or D+):
+`WARNING: <id>: client antigravity only runs read-only here, and class K is writing work; ...`. The task is stored as given.
+The Codex flags were checked against codex-cli 0.179.0; with another version, check `codex exec --help` first (see
 [clients.md](../clients.md)).
 
 ### Task links

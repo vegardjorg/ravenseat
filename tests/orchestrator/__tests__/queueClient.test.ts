@@ -6,7 +6,7 @@
 // edit changes it, info shows it; (2) next leaves a codex task out and prints WAITING FOR CLIENT with the pick command;
 // client.waitingLine false hides that line; (3) start refuses it, also with --force, and leaves it waiting; (4) fill
 // starts the default task and never writes an agent line, prompt or fill entry for the codex task; fill --ids refuses
-// it; (5) pick prints the codex command with the read-only sandbox and make-queue-common --client codex; (6) CLW-1: pick
+// it; (5) pick prints the codex command with full access and make-queue-common --client codex; (6) CLW-1: pick
 // reserves a fresh attempt (base, own report folder) and names it in the line; receive refuses another attempt's report.
 // The builder and reviewer runs as real processes are in clientRunner.e2e.test.ts.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
@@ -152,21 +152,15 @@ describe('the client field at add, edit and info', () => {
     expect(p.taskOf('E1')).not.toHaveProperty('client');
   });
 
-  it('fix round 1 L4: add and edit warn when read-only codex gets writing work, and store the task anyway', () => {
+  it('SELF-CODEX-1: add and edit take writing work for codex without a read-only warning', () => {
     const p = setup();
-    const WARN = /WARNING: W1: client codex only runs read-only here, and class K is writing work/;
     const a = p.run('add', '--approved', '--json', JSON.stringify(task('W1', { client: 'codex' })));
     expect(a.code, a.error).toBe(0);
-    expect(a.out).toMatch(/^WARNING: W1: .*client codex only runs read-only here/m);
-    expect(p.run('add', '--warnings', 'W1').out).toMatch(WARN);
-    expect(p.taskOf('W1').client).toBe('codex');
-    const u = p.run('add', '--approved', '--json', JSON.stringify(task('W2', { client: 'codex', class: 'U', content_min: 60 })));
-    expect(u.out).not.toMatch(/only runs read-only/);
-    expect(p.run('edit', 'W1', '--json', JSON.stringify({ class: 'U' })).out).not.toMatch(/only runs read-only/);
-    expect(p.run('edit', 'W1', '--json', JSON.stringify({ class: 'K' })).out).toMatch(WARN);
-    expect(p.run('add', '--approved', '--json', JSON.stringify(task('W3'))).out).not.toMatch(/only runs read-only/);
+    expect(p.taskOf('W1')).toMatchObject({ client: 'codex', class: 'K' });
+    expect(p.run('add', '--approved', '--json', JSON.stringify(task('W3'))).code).toBe(0);
     const e = p.run('edit', 'W3', '--json', JSON.stringify({ client: 'codex' }));
-    expect(e.out).toMatch(/WARNING: W3: client codex only runs read-only here, and class K is writing work/);
+    expect(e.code, e.error).toBe(0);
+    for (const out of [a.out, p.run('add', '--warnings', 'W1').out, e.out]) expect(out).not.toMatch(/only runs read-only/);
   });
 });
 
@@ -228,10 +222,12 @@ describe('a codex task is never started as a Claude agent', () => {
     // prepare-track ran in it: its scratch folder is there.
     expect(fs.existsSync(path.join(p.scratch, 'CX1'))).toBe(true);
     const prompt = path.join(p.scratch, 'prompt-CX1.md');
-    expect(fs.readFileSync(prompt, 'utf8')).toContain('as your final message (codex saves it as the report)');
+    const mission = fs.readFileSync(prompt, 'utf8');
+    expect(mission).toContain('codex saves that message as the report');
+    expect(mission).not.toMatch(/read-only sandbox/);
     // CLW-1: the line names the attempt pick reserved and its base, and the report is the attempt's own.
     const step = r.out.split('\n').find((l) => l.includes('codex exec')) ?? '';
-    expect(step).toMatch(/Codex, run by hand \(attempt a1 from base [0-9a-f]{40}; read-only sandbox; not an agent of this session\) \(bash or PowerShell, not cmd\): codex exec --sandbox read-only --cd /);
+    expect(step).toMatch(/Codex, one command \(attempt a1 from base [0-9a-f]{40}; full access; a run of its own, not an agent of this session\) \(bash or PowerShell, not cmd\): codex exec --sandbox danger-full-access -c approval_policy=never --cd /);
     for (const x of [wt, prompt, path.join(p.scratch, 'CX1', 'a1', 'track-result.md')]) expect(step).toContain(x);
     // A default task's pick is as before: the steps, no client flag, no run line, no attempt, no worktree.
     const d = p.run('pick', 'CL1', '--by', 'owner');
@@ -549,7 +545,7 @@ describe('fill launches a ready codex U task through its client when clients.cod
   // FILL-COMMON-PER-CLIENT-1: fill wrote one Claude-worded queue-common.md for every task, so the launched Codex task
   // got the Claude protocol. Now each client gets its own common file and each prompt its own client's wording.
   it('fill writes one common protocol per client, and each prompt holds its own client wording', () => {
-    const CODEX = 'as your final message (codex saves it as the report)';
+    const CODEX = 'codex saves that message as the report';
     const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-3'}))"]);
     const r = p.run('fill', '--scratchpad', p.scratch);
     expect(r.code, r.error + r.out).toBe(0);
@@ -642,7 +638,7 @@ describe('fill launches a ready codex U task through its client when clients.cod
 });
 
 describe('resume writes the common protocol per client', () => {
-  const CODEX = 'as your final message (codex saves it as the report)';
+  const CODEX = 'codex saves that message as the report';
   it('a codex fix round gets the codex wording in queue-common-codex.md; a default round its own file', () => {
     const p = twoTasks();
     p.inReview('CX1');

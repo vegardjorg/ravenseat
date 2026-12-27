@@ -383,20 +383,19 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       }
     };
 
-    // CX-K, the writing one, is launchable too once the Codex adapter has a builder, so these say nothing about it.
-    it('selectNext picks the launchable Codex task; with autoLaunch off both are left out', () => {
+    it('selectNext picks both Codex tasks, the writing one too; with autoLaunch off both are left out', () => {
       withConfig({}, () => {
         const pick = (config: object) => ids(SEL.selectNext(queue, Date.now(), { host: 'claude', config }));
-        expect(pick(cfgOn)).toEqual(expect.arrayContaining(['CL-K', 'CX-U']));
+        expect(pick(cfgOn)).toEqual(['CL-K', 'CX-K', 'CX-U']);
         expect(pick({})).toEqual(['CL-K']);
       });
     });
 
-    it('state: the blocked list does not name a Codex task fill launches, and names both with autoLaunch off', () => {
+    it('state: the blocked list is empty when fill launches both Codex tasks, and names both with autoLaunch off', () => {
       withConfig(cfgOn, () => {
         const s = SEL.state(queue, null);
-        expect(s.canStart).toBeGreaterThanOrEqual(2);
-        expect(ids(s.blocked)).not.toContain('CX-U');
+        expect(s.canStart).toBe(3);
+        expect(s.blocked).toEqual([]);
       });
       withConfig({}, () => expect(ids(SEL.state(queue, null).blocked)).toEqual(['CX-K', 'CX-U']));
     });

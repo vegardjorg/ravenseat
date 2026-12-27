@@ -299,6 +299,67 @@ describe('WEEKEND-LOW-1: go vet and cargo check in the standard checks', () => {
   });
 });
 
+describe('a quick gate in a container: no default precheck on the host', () => {
+  const has = (f: string) => ['package.json', 'node_modules/.bin/vitest'].includes(f);
+  const precheck = async (gates: object) => {
+    const f = fakeRun({});
+    const r = await runPrecheck({ checks: checksFrom(gates, has), changed: ['src/a.js'], run: f.run });
+    return { ran: f.ran, r, text: precheckLines(r, { changedCount: 1, base: 'main', totalSec: 0 }).join('\n') };
+  };
+  it.each([
+    'docker run --rm --network none -v .:/app -w /app my-project-gates pytest',
+    'podman run --rm img npm test',
+    'docker compose -f ci.yml run --rm test',
+    'docker-compose up --abort-on-container-exit',
+    'docker exec app npm test',
+    'npm run build && docker run --rm img test -d',
+    'MSYS_NO_PATHCONV=1 "C:\\Program Files\\Docker\\docker.exe" run --rm img npm test',
+    'bash -c "docker run --rm img npm test"',
+    'docker run --rm --init --name gate -v .:/app -w /app img test -d',
+    'docker run -it --network none img -d',
+  ])('%s: nothing runs, and the line says why and what to set', async (command) => {
+    const { ran, r, text } = await precheck({ quick: ['git diff --check', command], precheck: null });
+    expect(ran).toEqual([]);
+    expect(r).toMatchObject({ ok: true, status: 'NONE' });
+    expect(text).toMatch(/^standard checks +SKIP \(.*container.*gates\.precheck/m);
+    expect(text).not.toMatch(/PRECHECK (?:OFF|GREEN)/);
+  });
+  it.each([
+    'npm test',
+    'npm --prefix docker run test',
+    'cd docker && npm run test',
+    'docker build -t app . && npm run test',
+    'docker run --rm -d postgres && npm test',
+    'docker compose up -d db && npm test',
+    'docker run --name db -p 5432:5432 -d postgres && npm test',
+    'docker run --rm --name=db -e POSTGRES_PASSWORD=x --detach postgres && npm test',
+    'docker run --rm -dp 5432:5432 postgres && npm test',
+    'echo docker run',
+  ])('%s runs the checks on the host: the standard checks as before', async (command) => {
+    const { ran } = await precheck({ quick: [command], precheck: null });
+    expect(ran).toEqual(['node --check "src/a.js"', 'npx vitest related --run --passWithNoTests "src/a.js"']);
+  });
+  const inContainer = 'docker run --rm img npm test';
+  it.each([
+    ['a { cmd, paths } row', { quick: [{ cmd: inContainer, paths: ['src/**'] }] }],
+    ['a list in gates.byClass', { quick: ['npm test'], byClass: { K: [inContainer] } }],
+    ['a { cmd } row in gates.byClass, without gates.quick', { byClass: { 'D+': ['git diff --check', { cmd: inContainer }] } }],
+  ])('%s counts too', async (_what, gates) => {
+    const { ran, r } = await precheck({ ...gates, precheck: null });
+    expect(ran).toEqual([]);
+    expect(r.status).toBe('NONE');
+  });
+  it('object rows and class lists without a container run the standard checks', async () => {
+    const { ran } = await precheck({ quick: [{ cmd: 'npm test' }, null, 7], byClass: { K: ['npm run lint'] }, precheck: null });
+    expect(ran).toHaveLength(2);
+  });
+  it('a precheck the user set stays, and so does [] (off)', async () => {
+    const quick = ['docker run --rm img npm test'];
+    expect((await precheck({ quick, precheck: ['npm run lint'] })).ran).toEqual(['npm run lint']);
+    expect((await precheck({ quick, precheck: [] })).text).toMatch(/PRECHECK OFF/);
+  });
+});
+
 // ---- gates.mjs end to end, in a small git fixture (node --check only, no long runs) ----
 describe('gates.mjs --precheck (end to end)', () => {
   const gates = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'gates.mjs');
@@ -446,6 +507,17 @@ describe('gates.mjs --precheck (end to end)', () => {
       expect(syntax.status, syntax.stdout + syntax.stderr).toBe(1);
       expect(syntax.stdout).toMatch(/syntax \(node --check\) +RED/);
       expect(syntax.stdout).not.toMatch(/PRECHECK GREEN/);
+
+      // The same broken file with the quick gate in a container: neither the standard checks nor the guard tests run here.
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { 'test:guards': 'node broken.mjs' } }));
+      fs.writeFileSync(
+        path.join(root, 'queue.config.json'),
+        JSON.stringify({ baseBranch: 'main', protectedPaths: ['broken.mjs'], gates: { quick: ['docker run --rm img npm test'], full: [], precheck: null, raisePaths: ['broken.mjs'] } }),
+      );
+      const container = run();
+      expect(container.status, container.stdout + container.stderr).toBe(0);
+      expect(container.stdout).toMatch(/standard checks +SKIP/);
+      expect(container.stdout).toMatch(/PRECHECK NOTHING RAN/);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(`${root}-times.jsonl`, { force: true });

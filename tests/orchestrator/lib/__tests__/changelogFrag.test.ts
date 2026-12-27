@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
@@ -287,6 +288,37 @@ describe('CHANGELOG-FRAG-1: fragments, folded at merge', { timeout: 240_000 }, (
     const q = JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
     expect(q.tasks.find((x: { id: string }) => x.id === 'N').owned_files).toEqual(['README.md']);
     expect(fs.existsSync(path.join(p.folder, 'changelog-frag-migrated'))).toBe(true);
+  });
+
+  it('a project with its own changelog and no changelog.d: the mission names that file, the one git changed last of several', () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-own-log-')));
+    temporary.push(root);
+    copyRepo(root, { files: { 'CHANGELOG.md': '# Old\n', 'queue.config.json': '{"baseBranch":"main"}\n' } });
+    const env = cleanEnv({ QUEUE_FOLDER: path.join(root, 'data'), QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_ROOT: root, QUEUE_GIT: root });
+    const g = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { env, stdio: 'pipe' });
+    const mission = () => {
+      const out = path.join(root, 'common.md');
+      const r = spawnSync(process.execPath, [path.join(ORCH, 'make-queue-common.mjs'), '--out', out], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+      return fs.readFileSync(out, 'utf8');
+    };
+    expect(mission()).toMatch(/- Changelog: .*`CHANGELOG\.md`/);
+    fs.writeFileSync(path.join(root, 'CHANGES.rst'), 'Version 2\n');
+    g('add', '--', 'CHANGES.rst');
+    g('commit', '-q', '-m', 'the new log');
+    const own = mission();
+    expect(own).toMatch(/- Changelog: .*`CHANGES\.rst`/);
+    expect(own).not.toMatch(/changelog\.d|`CHANGELOG\.md`/);
+    // CHANGELOG.md that merge folded fragments into: the folder is gone after the last one, and the way of working stays.
+    fs.rmSync(path.join(root, 'CHANGES.rst'));
+    fs.mkdirSync(path.join(root, 'changelog.d'));
+    fs.writeFileSync(path.join(root, 'changelog.d', 'X.md'), 'Fixed: x\n');
+    g('add', '-A', '--', 'CHANGES.rst', 'changelog.d');
+    g('commit', '-q', '-m', 'a fragment');
+    g('rm', '-q', '--', 'changelog.d/X.md');
+    g('commit', '-q', '-m', 'folded');
+    expect(fs.existsSync(path.join(root, 'changelog.d'))).toBe(false);
+    expect(mission()).toContain('write your entry as `changelog.d/<ID>.md`');
   });
 
   it('A4: the mission template tells tracks to write a fragment, not CHANGELOG.md', () => {

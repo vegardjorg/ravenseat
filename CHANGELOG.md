@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - Your own "push" in the chat now also sends a release tag whose commit is already on the remote main, with no question first, and a `cd` into the project's main folder in front of the push no longer holds it.
 - Your yes in the chat is now enough to publish the GitHub release of a tag that is already out; other GitHub posts ask as before.
+- In a Codex chat the owner's own yes now opens a held step, as in Claude Code, and Codex and Antigravity sessions run ordinary commands that were refused only there; a push, protected files, private paths and queue.json are guarded as before, and Antigravity still takes the owner's answers on the board.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.
@@ -16,10 +17,12 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `finding show <id>`, `finding get <id>`, `plan show <id>` and `info <id>` print a plan entry or finding, and a one-word finding title is refused instead of recorded.
 - A mission file the queue may not read now stops add and edit with the reason, and a Python project starts with no node_modules link, a ruff gate that changes no files and its pytest line
 - A conflict check where git failed is tried again on the next run, so an old error no longer stays after its cause is gone.
+- A task's changelog line goes in the changelog your project already has, and no standard precheck runs on your PC when the quick gate runs in a container
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
 - An orchestrator other than Claude Code can start its own client as builder, reviewer and triage helper, with no Claude Code program on the machine, once that client's adapter says how it is started (without that, receive and triage say so and start no other client); a task without a client belongs to the orchestrator's own client, and work a builder leaves uncommitted in the task's files is committed for it.
+- Codex can build and review: a builder runs with full access in its own worktree and commits its work, and a reviewer reads and answers. A run without a final message, a sign-in or quota left is never taken as done.
 
 ## 0.35.1 (2026-12-26)
 

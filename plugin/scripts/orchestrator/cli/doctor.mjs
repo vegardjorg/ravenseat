@@ -495,7 +495,7 @@ function snapshotHint() {
 function checkState() {
   const out = [];
   const q = readJson(FILE);
-  if (!q) out.push(warn('queue', `no queue at ${FILE}`, `run ${CLI} init`));
+  if (!q) out.push(warn('queue', `no queue at ${FILE}`, `type /ravenseat:setup in Claude Code, or run ${CLI} init in a terminal`));
   else if (q.error)
     out.push(
       fail(

@@ -3,8 +3,9 @@
 // plans/codex-adapter-prototype/events.js, read line by line). Build plan B4 and B7.
 //
 // initial(attemptId), then reduce(state, parse(line)) per JSONL line, then finish(state, { exitCode, signal }) with the
-// real process outcome. Done needs BOTH a turn.completed event and exit code 0; a finished turn is a delivery to check,
-// never a verified task or leave to merge. After a terminal state a late event throws instead of reopening the attempt;
+// real process outcome. Done needs a turn.completed event, a final message and exit code 0; a finished turn is a delivery
+// to check, never a verified task or leave to merge. readEvent(raw, run) is the same reader for a run that is followed
+// live (SELF-CODEX-1, ./index.js builder and helper). After a terminal state a late event throws instead of reopening the attempt;
 // an `error` event alone is not an end (see reduce).
 // Missing token use stays null (not measured); cached input is a part of input, never added on top. Unknown event
 // types are counted, not dropped silently. A line over 1 MiB or bad JSON throws.
@@ -13,7 +14,7 @@
 // CXW-2 (build plan A3): checked against one real read-only turn of codex-cli 0.179.0 (19 Dec 2026), recorded in
 // tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl. The event names and the fields read here match; the real stream adds item.id,
 // item.phase, usage.cache_write_input_tokens and usage.reasoning_output_tokens, which this reader ignores. Warnings and
-// log lines go to stderr, not into the stream. The adapter today (./index.js) prints a command without --json.
+// log lines go to stderr, not into the stream. A command `pick` prints has no --json; a run Ravenseat starts has.
 //
 // Pure, no I/O. Called by ./index.js readOutput and lib/trackActivity.js launchedRows. Tested in
 // lib/__tests__/clientCodexEvents.test.ts and, on the recorded stream, lib/__tests__/clientCodexExecFixture.test.ts.
@@ -22,6 +23,8 @@
 // read-only turn (codex-cli 0.179.0, 22 Dec 2026) gave thread_id again. Tested in lib/__tests__/goneClient.test.ts.
 // =============================================================
 'use strict';
+
+const { FAILURES } = require('./facts.js');
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
@@ -113,13 +116,62 @@ function step(state, event) {
   }
 }
 
-/** The final state with the process outcome: a signal is interrupted, a nonzero exit or no turn.completed is failed. */
+/** A turn that ended without a final message has no report and no answer, so it is never a delivery. */
+const NO_MESSAGE = 'Codex ended without a final message';
+const hasMessage = (state) => typeof state?.message === 'string' && state.message.trim() !== '';
+
+/** The final state with the process outcome: a signal is interrupted; a nonzero exit, no turn.completed or no final message is failed. */
 function finish(state, { exitCode, signal = null }) {
   if (signal) return { ...state, state: 'interrupted', error: `Process interrupted (${signal})` };
   if (exitCode !== 0) return { ...state, state: 'failed', error: state.error ?? `Process exited with ${exitCode}` };
   if (state.state !== 'completed')
     return { ...state, state: 'failed', error: state.error ?? 'Stream ended without turn.completed' };
-  return state;
+  return hasMessage(state) ? state : { ...state, state: 'failed', error: NO_MESSAGE };
+}
+
+/** What a failure text means, as a fixed word (./facts.js FAILURES); the text itself is never passed on. */
+function failureOf(texts) {
+  const text = texts.filter((t) => typeof t === 'string').join('\n');
+  return FAILURES.find(([, re]) => re.test(text))?.[0] ?? 'error';
+}
+
+/** The state of each run that is read live, by its start or run file: the answer comes in an earlier event than the end. */
+const RUNS = new WeakMap();
+
+/**
+ * SELF-CODEX-1: one event of a run as lib/clientRunner.js (a builder) and lib/reviewerStart.js (a helper) read it: `log` for
+ * the events file (kinds and fixed words, never text), `work`, `session`, and at the end of the turn `finished`,
+ * `success`, `usage`, `text` (the final message) and `failure` (null, not-signed-in, quota, no-final-message or error).
+ * Success needs turn.completed and a final message; the process's exit code is the caller's to judge. An event that does
+ * not fit is logged as refused and changes nothing, so it can never finish a run. The stream names no agent, tool list or
+ * sandbox, so nothing is claimed about them (./index.js `proves`).
+ * @param {object} raw the event @param {object} run the caller's own object for this run, the same one for every event
+ */
+function readEvent(raw, run) {
+  const word = (v) => (typeof v === 'string' ? { item: v.slice(0, 40) } : {});
+  const log = { kind: String(raw?.type ?? 'unknown').slice(0, 40), ...word(raw?.item?.type) };
+  let state;
+  try {
+    if (typeof raw?.type !== 'string') throw new Error('Invalid Codex exec event');
+    state = reduce(RUNS.get(run) ?? initial('run'), raw);
+  } catch {
+    return { log: { ...log, refused: true } }; // error-ignored: said in the log; the run is not finished by it
+  }
+  RUNS.set(run, state);
+  const said = [raw.error?.message, raw.message];
+  if (raw.type === 'error') return { log: { ...log, failure: failureOf(said) } }; // no end: Codex may go on
+  if (raw.type === 'thread.started') return { log, session: state.session };
+  if (raw.type !== 'turn.completed' && raw.type !== 'turn.failed') return { log, ...(raw.type.startsWith('item.') ? { work: true } : {}) };
+  const failure = state.state === 'failed' ? failureOf([...said, state.error]) : hasMessage(state) ? null : 'no-final-message';
+  return {
+    log: { ...log, ...(failure ? { failure } : {}) },
+    finished: true,
+    success: failure === null,
+    session: state.session,
+    usage: state.usage,
+    text: state.message,
+    failure,
+  };
 }
 
 /**
@@ -137,4 +189,4 @@ function agentRow(state, { event, time, wave, track = null, agentType = 'track' 
 /** HN-8b: did the stream end its turn? A bare `error` is no end: Codex sends one per reconnect and may go on. */
 const finished = (state) => state?.state === 'completed' || state?.failedBy === 'turn.failed';
 
-module.exports = { MAX_LINE_BYTES, parse, usage, initial, reduce, finish, finished, agentRow };
+module.exports = { MAX_LINE_BYTES, NO_MESSAGE, hasMessage, parse, usage, initial, reduce, finish, finished, readEvent, agentRow };

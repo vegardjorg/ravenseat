@@ -133,8 +133,9 @@ your PC. Build an image with the project's tools and dependencies in it first (h
 
 - `-v .:/app` mounts the folder the gate runs in, so the container can write there; `--network none` gives it no network.
 - `sharedLinks: []` links no folder from your main checkout into the worktrees. The dependencies come from the image.
-- `precheck: []` matters too: the standard precheck runs on your PC, and in a Node project it runs the related tests.
-  Put container lines there if you want a precheck.
+- In Git Bash, put `MSYS_NO_PATHCONV=1` in front when you type the line yourself (`MSYS_NO_PATHCONV=1 docker run --rm -v .:/app -w /app my-project-gates pytest`), or Git Bash rewrites `/app` and the folder is empty.
+- `precheck: []` means no precheck. The standard one runs on your PC, so it is also left out by itself when the quick gate
+  is a `docker run` or `podman run` line. Put container lines there if you want a precheck.
 
 This is a rule, not a barrier. The agent still has a shell on your PC and can run the project's code there. Say in each
 task that the code runs only in the container, and use a separate machine or VM for a project you really do not trust.

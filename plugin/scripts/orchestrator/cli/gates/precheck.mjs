@@ -220,7 +220,8 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     return 2;
   }
   // PRECHECK-GUARDS-2: a branch that changed a guard file also runs the guard tests, last (the cheap checks stop first).
-  const guard = guardTestCheck({
+  // Not when the quick gate runs in a container: the guard tests are the project's code too, and receive runs that gate.
+  const guard = P.containerGate(K.gates) ? null : guardTestCheck({
     files: ch.touched ?? ch.files,
     gates: K.gates,
     protectedPaths: K.protectedPaths,
