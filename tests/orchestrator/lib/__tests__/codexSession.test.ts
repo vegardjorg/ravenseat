@@ -311,6 +311,20 @@ describe('the session a command runs in', () => {
     fs.rmSync(copy);
   });
 
+  it('CDX-BUILDER-PUSH-1: is an agent\'s with a task id, in a helper run and in a linked worktree, and not in the main folder or where there is no git', () => {
+    const [main, tree] = [path.join(HOME, 'main'), path.join(HOME, 'tree')];
+    const gitDir = path.join(main, '.git', 'worktrees', 'tree');
+    for (const dir of [gitDir, tree]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(tree, '.git'), `gitdir: ${gitDir}\n`);
+    const env = { CODEX_THREAD_ID: THREAD };
+    expect(CS.isAgent({ ...env, RAVENSEAT_TASK_ID: 'A-1' }, main)).toBe(true);
+    expect(CS.isAgent({ ...env, RAVENSEAT_HELPER_RUN: '1' }, main)).toBe(true);
+    expect(CS.isAgent(env, tree)).toBe(true);
+    expect(CS.isAgent(env, main)).toBe(false);
+    expect(CS.isAgent(env, HOME), 'no git repo: no linked worktree').toBe(false);
+  });
+
   it('ran a command only when a tool call after the line has its words in order', () => {
     const at = Date.now() - 5000;
     const args = ['approve', 'A-1', '--note', "it's fine"];
