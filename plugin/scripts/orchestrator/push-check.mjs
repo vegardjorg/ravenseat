@@ -33,7 +33,7 @@
 // ADV-TRIGGERS-2: with push in adversarialReview.starts (off by default), the adversarial review of those commits starts
 // after the report, and push-check waits for it for at most 30 minutes (reviewPush). It changes no verdict and no exit code.
 //
-// Use: node scripts/orchestrator/push-check.mjs [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
+// Use: node scripts/orchestrator/push-check.mjs [--feature <name>] [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
 //      node scripts/orchestrator/push-check.mjs --watch-ci <sha> [--interval <sec>] [--timeout <min>]
 //      node scripts/orchestrator/push-check.mjs --help   (prints the usage and runs nothing)
 // --watch-ci is the optional CI watch after a batch push (config().push.ciWatch, off by default; cli/ciWatch.mjs):
@@ -58,10 +58,11 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
     [
       'ravenseat push-check: what the next push of the base branch sends, and whether it is ready. It never pushes.',
       '',
-      'Usage: ravenseat push-check [--from <remote>/<branch>] [--to <branch>] [--json]',
+      'Usage: ravenseat push-check [--feature <name>] [--from <remote>/<branch>] [--to <branch>] [--json]',
       '       ravenseat push-check --watch-ci <sha> [--interval <sec>] [--timeout <min>]',
       '       ravenseat push-check --ci-recheck',
       '',
+      '  --feature      also say if this feature is done, what is open in it and what else the push sends (never the verdict)',
       '  --from, --to   the range to check (default: the remote base branch to the local one)',
       '  --json         the same facts as JSON',
       '  --watch-ci     watch CI on a pushed commit: exit 0 green or an owner question, 9 a failed check, 10 timeout',
@@ -129,6 +130,39 @@ if (surfaceDrift) {
   process.exit(2);
 }
 
+// FLOW-SHIP-1: --feature <name> adds the answer for one feature above the report (lib/shipState.js). It is read here, so a
+// wrong name stops before anything is checked; the verdict and the exit code never read it.
+const SS = require('./lib/shipState.js');
+const FEATURE = a.includes('--feature') ? askedFeature(val('--feature')) : null;
+
+/** The asked name and the queue's tasks (null when the queue cannot be read), or a stop with the names that exist. */
+function askedFeature(name) {
+  const stop = (why) => {
+    console.error(`push-check: ${why} Nothing was checked.`);
+    process.exit(1);
+  };
+  if (!name?.trim() || name.startsWith('--')) stop('--feature needs a name, for example --feature login.');
+  let tasks = null;
+  try {
+    const queue = require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(dataFolder(), 'queue.json'), 'utf8'));
+    if (Array.isArray(queue?.tasks)) tasks = require('./lib/queueArchive.js').withArchive(queue, dataFolder()).tasks;
+  } catch {
+    tasks = null; // said in the feature's own line; the push is checked as without --feature
+  }
+  if (tasks && !SS.featureShip({ name, tasks }))
+    stop(`no task has the feature "${name}". The features: ${SS.featureNames(tasks).join(', ') || 'none yet'}.`);
+  return { name, tasks };
+}
+
+/** The answer (featureShip) for what this push sends, and its lines. `sends` null: there is no remote base yet. */
+function featureAnswer(sends) {
+  const ship = FEATURE.tasks && SS.featureShip({ name: FEATURE.name, tasks: FEATURE.tasks, ...sends });
+  return {
+    json: ship ?? { name: FEATURE.name, error: 'the queue could not be read' },
+    lines: ship ? SS.featureLines(ship, TO) : [`Feature ${FEATURE.name}: not known, the queue could not be read.`],
+  };
+}
+
 // JAM-2: an open CI red (lib/baseHealth.js CI_FILE) is rechecked once here, newest run per workflow (one gh read, no
 // write to GitHub): green clears it. Only imported while one is open, so a normal push-check never asks GitHub for it.
 if (BH.ciRedOpenIn(dataFolder())) {
@@ -166,7 +200,8 @@ if (!fromSha && toSha && val('--from') == null) {
     ? `Next: git push -u ${K.remote} ${K.baseBranch} (when the owner says push). The check has something to compare with after that.`
     : `Next: add the remote (git remote add ${K.remote} <url>), then git push -u ${K.remote} ${K.baseBranch} when the owner says push.`;
   const message = `push-check: nothing to compare with yet: ${FROM} does not exist, which is normal before the first push. ${next}`;
-  console.log(AS_JSON ? JSON.stringify({ first_push: true, message }, null, 2) : message);
+  const asked = FEATURE && featureAnswer(null);
+  console.log(AS_JSON ? JSON.stringify({ first_push: true, message, ...(asked ? { feature: asked.json } : {}) }, null, 2) : [...(asked?.lines ?? []), message].join('\n'));
   process.exit(0);
 }
 if (!fromSha || !toSha) {
@@ -331,10 +366,13 @@ const fileText = (files, max = 6) =>
     ? `${files.slice(0, max).join(', ')}${files.length > max ? ` (+${files.length - max})` : ''}`
     : '(no files)';
 
+const ASKED = FEATURE && featureAnswer({ merged: batch.tasks, outside: plan.externalOnes.length, orchestrator: plan.orchestrator });
+
 if (AS_JSON) {
   console.log(
     JSON.stringify(
       {
+        ...(ASKED ? { feature: ASKED.json } : {}),
         from: FROM,
         from_sha: fromSha,
         to: TO,
@@ -426,7 +464,7 @@ async function reviewPush() {
 }
 
 function textReport() {
-  const out = [];
+  const out = ASKED ? [...ASKED.lines, ''] : [];
   if (PREPUSH.text) out.push(PREPUSH.text);
   out.push(
     `Push-check ${FROM} (${summary(fromSha)})..${TO} (${summary(toSha)}): ${plan.total} commit(s) on the first-parent line ` +

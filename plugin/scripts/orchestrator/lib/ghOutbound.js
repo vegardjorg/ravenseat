@@ -58,9 +58,33 @@ function prModeOf(cfg) {
   return PR_MODES.includes(v) ? v : 'off';
 }
 
-/** The one batch branch of a day, in UTC: ravenseat/batch-2026-11-21. */
-function batchBranch(now = new Date()) {
-  return `ravenseat/batch-${new Date(now).toISOString().slice(0, 10)}`;
+const BATCH_PREFIX = 'ravenseat/batch-';
+
+/**
+ * The name of a delivery (`pr --name`), or null when it is not one: letters, digits and "-", at most 40. In lower case,
+ * since two branches that differ only in case are one file on Windows and macOS.
+ */
+function batchName(name) {
+  const n = String(name ?? '');
+  return n.length <= 40 && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(n) && !n.includes('\n') ? n.toLowerCase() : null;
+}
+
+/**
+ * The batch branch of a day, in UTC: ravenseat/batch-2026-11-21, or with a name (FLOW-SHIP-1)
+ * ravenseat/batch-2026-11-21-login-page, so two deliveries of one day are two branches. Throws on a name batchName refuses.
+ */
+function batchBranch(now = new Date(), name = null) {
+  const day = `${BATCH_PREFIX}${new Date(now).toISOString().slice(0, 10)}`;
+  if (name == null) return day;
+  const n = batchName(name);
+  if (!n) throw new Error('not a batch name: letters, digits and "-" only');
+  return `${day}-${n}`;
+}
+
+/** The pull request title: the day, the delivery's name in plain words when it has one, and the number of tasks. */
+function prTitle(branch, name, count) {
+  const day = branch.slice(BATCH_PREFIX.length).slice(0, 10);
+  return `Ravenseat batch ${day}${name ? `, ${name.replace(/-+/g, ' ')}` : ''}: ${count} task(s)`;
 }
 
 /** The refusal outside the main session, or null. */
@@ -300,7 +324,9 @@ module.exports = {
   PR_MODES,
   onPushOf,
   prModeOf,
+  batchName,
   batchBranch,
+  prTitle,
   mainSessionRefusal,
   safeTitle,
   safeId,

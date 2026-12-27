@@ -1349,6 +1349,8 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   push also needs the owner's word. In mode `threshold` a push below `push.minTasks` asks first: `4 of 10 merged tasks
   since the last push ...; push anyway?`; `minTasks: 0` turns that question off. The other modes never ask about the
   count. Tracks never push, and nothing changes for them.
+- **One feature.** `ravenseat push-check --feature <name>` first says if that feature is done, its open tasks and what else
+  goes along. It never changes the verdict or the exit code, and an unknown name stops with the names that exist.
 - **Where it shows.** push-check, and the board's status line next to the base health (`Push: 4 of 10 tasks, NOT YET`).
 - **After the push (optional, off by default).** With `issues.onPush` on, push-check prints the hint to run
   `ravenseat issues report` (a preview) and then `--post`, which comments on or closes the linked issues. With

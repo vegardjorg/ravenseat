@@ -12,9 +12,11 @@
 //        with that comment). Without --post it is the preview and posts nothing. A post is recorded in
 //        issue-reports.json in the data folder, so it is never posted twice. A failure to post never touches the push:
 //        it is reported (NOT POSTED) and tried again on the next run.
-//   ravenseat pr [--post] [--json]
+//   ravenseat pr [--name <short-name>] [--post] [--json]
 //        GH-4, a draft pull request for the batch instead of a push of the base: the merged tasks not yet on
-//        <remote>/<baseBranch> go to ONE branch ravenseat/batch-<date>, which must match push.allowBranches. It makes or
+//        <remote>/<baseBranch> go to ONE branch ravenseat/batch-<date> (with --name ravenseat/batch-<date>-<name>, so a second
+//        delivery of the day is its own pull request, whose caveats name the open ones it also contains; FLOW-SHIP-1),
+//        which must match push.allowBranches. It makes or
 //        moves forward the local branch (never backwards), prints the push for the main session to run (so the push
 //        guard and the batch rules judge it as any push), and after that push `--post` opens one draft pull request
 //        with the fixed body. An open pull request for the branch is never opened again (the push updated it).
@@ -393,12 +395,50 @@ function caveatsOf({ fullGate, health, count }) {
   return out;
 }
 
-/** `ravenseat pr [--post]`. */
+/**
+ * FLOW-SHIP-1, for `pr --name`: the other open pull requests whose commits the new branch holds too, as caveats of the
+ * body, so the preview and the posted text both say it. One gh read. What cannot be read or compared is said, never left
+ * out; the pull requests of other branches that are not fetched here share one line.
+ */
+function sharedCaveats({ run, repo, branch, tip, remoteBase }) {
+  const r = run(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', '100', '--json', 'number,headRefName,headRefOid']);
+  let open = null;
+  try {
+    open = r.code === 0 ? JSON.parse(r.out) : null;
+  } catch {
+    open = null;
+  }
+  if (!Array.isArray(open)) return ['the open pull requests could not be read, so this branch may also contain the commits of one'];
+  const out = [];
+  const notHere = [];
+  for (const p of open) {
+    const number = Number(p?.number);
+    if (!Number.isInteger(number) || p.headRefName === branch) continue;
+    const ours = /^ravenseat\/batch-[a-z0-9-]+$/.test(String(p.headRefName ?? '')) ? p.headRefName : null;
+    const head = (/^[0-9a-f]{40,64}$/i.test(String(p.headRefOid ?? '')) ? sha(p.headRefOid) : null) ?? (ours ? sha(`refs/remotes/${REMOTE}/${ours}`) : null);
+    if (!head && !ours) {
+      notHere.push(`#${number}`);
+      continue;
+    }
+    const from = head ? String(gitRead(['merge-base', head, tip]) ?? '').trim() : '';
+    const n = from ? Number(String(gitRead(['rev-list', '--count', from, ...(remoteBase ? [`^${remoteBase}`] : []), '--']) ?? 'x').trim()) : NaN;
+    if (!Number.isFinite(n)) out.push(`the open pull request #${number} could not be compared with this branch (git fetch, then run this again); it may hold the same commits`);
+    else if (n) out.push(`this branch also contains ${n} commit(s) of the open pull request #${number}${ours ? ` (${ours})` : ''}, so merging this one merges those too`);
+  }
+  if (notHere.length) out.push(`not compared, since their commits are not fetched here: the open pull request(s) ${notHere.join(', ')}`);
+  return out;
+}
+
+/** `ravenseat pr [--name <short-name>] [--post]`. */
 export async function cmdPr() {
   const label = 'PR';
   refuseOutside(label);
+  const name = a.includes('--name') ? GO.batchName(val('--name')) : null;
+  if (a.includes('--name') && !name)
+    die(`${label}: --name needs a short name of letters, digits and "-" (at most 40), for example --name login-page. Nothing changed.`, 2);
+  const PR = `${CLI} pr${name ? ` --name ${name}` : ''}`;
   const repo = repoOrStop(label);
-  const branch = GO.batchBranch();
+  const branch = GO.batchBranch(new Date(), name);
   if (!PG.allowedBranch(branch, CONFIG.push?.allowBranches))
     die(
       `${label}: the batch branch ${branch} is not in push.allowBranches, so the push guard would block its push. Add ` +
@@ -448,10 +488,11 @@ export async function cmdPr() {
   const proof = GE.pushProof({ folder: FOLDER, sha: tip, cfg: CONFIG, git: gitRead });
   const fullGate = proof.verdict;
   const health = BH.verdict(BH.readState(path.join(FOLDER, 'base-health.json')), tip);
-  const body = GO.prBody({ tasks: list, tip, base: BASE, fullGate, health, caveats: caveatsOf({ fullGate, health, count: list.length }), proofText: proof.text });
-  const title = `Ravenseat batch ${branch.slice('ravenseat/batch-'.length)}: ${list.length} task(s)`;
   if (post && !pushed)
-    die(`${label}: push the branch first, from the main session (the push guard checks it): git push ${REMOTE} ${branch}. Then run ${CLI} pr, read the preview, and ${CLI} pr --post. Nothing posted.`);
+    die(`${label}: push the branch first, from the main session (the push guard checks it): git push ${REMOTE} ${branch}. Then run ${PR}, read the preview, and ${PR} --post. Nothing posted.`);
+  const caveats = [...(name ? sharedCaveats({ run, repo, branch, tip, remoteBase }) : []), ...caveatsOf({ fullGate, health, count: list.length })];
+  const body = GO.prBody({ tasks: list, tip, base: BASE, fullGate, health, caveats, proofText: proof.text });
+  const title = GO.prTitle(branch, name, list.length);
   const visibility = visibilityOf(run);
   const r = await previewAndPost({
     label,
@@ -465,7 +506,7 @@ export async function cmdPr() {
   if (!post && !json && !pushed)
     console.log(
       `\nNext: push the branch from the main session, so the push guard checks it as any push: git push ${REMOTE} ${branch}\n` +
-        `Then: ${CLI} pr (the preview again) and ${CLI} pr --post (asks you first). ${BASE} itself is not pushed.`,
+        `Then: ${PR} (the preview again) and ${PR} --post (asks you first). ${BASE} itself is not pushed.`,
     );
   if (post && json) console.log(JSON.stringify({ ok: !r.failed.length && !r.blocked.length, ...r }));
   if (r.failed.length || r.blocked.length) process.exit(1);

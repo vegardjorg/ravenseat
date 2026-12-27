@@ -179,7 +179,8 @@ ravenseat secrets ignore|unignore <hash>   # sets a false alarm from the scan as
 ravenseat issues list [--label x]   # GitHub's open issues (your gh login, read only) and where an import would put each
 ravenseat issues import 12 14       # proposes each: a plan in the Inbox, or with --as task a proposed task; nothing starts (--with-body keeps the body as a reference file)
 ravenseat issues report [--post]    # after a push: preview, then comment on or close the linked issues (issues.onPush, off); asks first
-ravenseat pr [--post]               # one draft pull request per batch from ravenseat/batch-<date> (push.pr, off); preview, then asks
+ravenseat push-check --feature <n>  # is this feature done, what is open in it, and what else a push sends now (never the verdict)
+ravenseat pr [--name <n>] [--post]  # one draft pull request per batch from ravenseat/batch-<date>[-<n>] (push.pr, off); preview, then asks
 ravenseat release-notes [<tag>]     # local notes since a tag, Added/Changed/Fixed/Hardened; --github --tag <t> --post creates a draft release
 ```
 

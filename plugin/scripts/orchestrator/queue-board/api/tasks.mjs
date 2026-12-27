@@ -31,6 +31,7 @@ const MR = require('../../lib/modelRouting.js');
 const QARCH = require('../../lib/queueArchive.js');
 const QT = require('../../lib/queueTimeline.js');
 const SF = require('../../lib/stateFile.js');
+const SHIP = require('../../lib/shipState.js');
 const T = require('../../lib/queueBoard.js');
 const TE = require('../../lib/queueTaskEdit.js');
 const TL = require('../../lib/trackLauncher.js');
@@ -354,6 +355,8 @@ function getTask(ctx, req, res, url) {
     xreview: xreviewFor(o),
     // The model and effort: the Edit form's start values and choices, and the card's "Runs with" line.
     run: runView(o),
+    // FLOW-SHIP-1: how far a finished task has come, one line (lib/shipState.js), or null; the CI rows from the board's cache.
+    delivery: SHIP.deliveryNow(o, { folder: ctx.FOLDER, root: ctx.GIT_ROOT, base: ctx.BASE, remote: ctx.REMOTE, rows: () => ctx.timeLogRows?.().events }),
   });
 }
 

@@ -1,0 +1,1 @@
+Added: ask for one feature with `push-check --feature <name>` and see if it is done and what else a push sends; `pr --name <name>` gives each delivery of a day its own pull request, and a finished task's panel shows if it is on GitHub and passed CI.

@@ -146,6 +146,28 @@ describe('the setups', () => {
     expect(GO.batchBranch(new Date('2026-11-21T23:30:00Z'))).toBe('ravenseat/batch-2026-11-21');
   });
 
+  it('two names on the same day give two branches, both under ravenseat/batch-', () => {
+    const day = new Date('2026-11-21T23:30:00Z');
+    expect(GO.batchBranch(day, 'login-page')).toBe('ravenseat/batch-2026-11-21-login-page');
+    expect(GO.batchBranch(day, 'export')).toBe('ravenseat/batch-2026-11-21-export');
+    // Lower case: two branches that differ only in case are one file on Windows and macOS.
+    expect(GO.batchBranch(day, 'Login-Page')).toBe('ravenseat/batch-2026-11-21-login-page');
+  });
+
+  it('a batch name is letters, digits and "-", and nothing else makes a branch', () => {
+    expect(GO.batchName('V2')).toBe('v2');
+    for (const bad of [undefined, null, '', '-x', 'x-', '--post', 'a b', 'a/b', 'a..b', 'a.lock', 'å', 'x\ny', 'x\n', 'y'.repeat(41)]) {
+      expect(GO.batchName(bad), String(bad)).toBeNull();
+      if (bad != null) expect(() => GO.batchBranch(new Date(), bad), String(bad)).toThrow(/batch name/);
+    }
+  });
+
+  it('the title says the name in plain words, and is as before without one', () => {
+    const day = new Date('2026-11-21T23:30:00Z');
+    expect(GO.prTitle(GO.batchBranch(day), null, 3)).toBe('Ravenseat batch 2026-11-21: 3 task(s)');
+    expect(GO.prTitle(GO.batchBranch(day, 'login-page'), 'login-page', 2)).toBe('Ravenseat batch 2026-11-21, login page: 2 task(s)');
+  });
+
   it('a refusal outside the main session: a queue branch or a linked worktree', () => {
     expect(GO.mainSessionRefusal({ queueBranch: 'A-1', inWorktree: true })).toMatch(/A-1/);
     expect(GO.mainSessionRefusal({ queueBranch: null, inWorktree: true })).toMatch(/main checkout/);
