@@ -81,7 +81,8 @@ function hostIn(marker) {
 
 /**
  * SELF-REST-1: why the owner's words in the Codex session this push runs in do not let it through; null when they do, or
- * undefined when Codex is not the host or another client is above the push, so no word is looked for.
+ * undefined when Codex is not the host or another client is above the push, so no word is looked for. Programs that do not show
+ * who started the push are no other client: there the session file decides as well.
  * @param {string} marker
  * @param {{ clients: string[] }} above
  */

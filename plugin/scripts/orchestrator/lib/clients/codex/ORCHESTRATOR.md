@@ -75,6 +75,8 @@ says: most answers name the exact next command.
   for its key and never call its API. `ravenseat setup` with `--apply` is the owner's too.
 - Never recommend a push. When the owner writes "push", run `ravenseat push-check`, then one plain
   `git push <remote> <branch>` alone on its line, never with `--no-verify`. Without their word a push is refused.
+  Their word opens a push of the base branch, a tag on it or the `batch/` branch push-check prints. Any other branch is refused
+  with their word too, unless `push.allowBranches` names it: they push it from their own terminal.
 
 ## After a restart or a compaction
 

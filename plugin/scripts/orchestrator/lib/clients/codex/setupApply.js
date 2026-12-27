@@ -73,7 +73,7 @@ const RULES = Object.freeze({
 const RULES_NOTE =
   'The command rules are experimental in Codex and may change with it. They let every ravenseat command run outside the sandbox, and the hooks are what guards those commands.';
 /** The one step setup cannot do; every run says it at its end. */
-const APPROVE = 'In Codex: approve each Ravenseat hook (/hooks), and again after a change. Codex runs no hook you have not approved, and until then nothing guards the session.';
+const APPROVE = 'In Codex: approve each Ravenseat hook (/hooks), and again after a change. Codex runs no hook you have not approved, and until then nothing guards the session: the rule file stops only a push that starts with "git push --no-verify", not one with that option later in the line.';
 
 const UNVERIFIED =
   'NOT VERIFIED: the Codex hook file, its format and the event names come from a reading of the Codex docs, not from a real Codex run; check that Codex runs the hooks after an apply. Codex may also need hooks switched on in its own config; Ravenseat does not change that.';

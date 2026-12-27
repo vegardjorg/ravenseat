@@ -105,6 +105,24 @@ describe('the owner\'s word for a push in a Codex session (SELF-REST-1)', () => 
     expect(lets([...rows, ...says('stop')], { folder })).toMatchObject({ ok: false, why: expect.stringContaining('let a tag through') });
   });
 
+  it('a yes or a "push" the shell hook used up on this push still lets it go in git\'s own check, which comes after', () => {
+    const yes = [ask('main'), ...says('yes')];
+    const inHook = (folder: string) => PB.pushYesCheck({ transcript: writeSession(HOME, yes), folderOf: () => folder, command: 'git push origin main', kind: 'base', name: 'main', tip: SHA, git });
+    const word = says('push');
+    const uses: [Row[], string, (folder: string) => { commit: () => unknown }][] = [
+      [yes, 'data-yes-used', inHook],
+      [word, 'data-word-used', (folder) => PB.chatWordCheck({ cfg: {}, transcript: writeSession(HOME, word), folder, tip: SHA })],
+    ];
+    for (const [rows, name, use] of uses) {
+      const folder = path.join(HOME, name);
+      fs.mkdirSync(folder, { recursive: true });
+      expect(use(folder).commit(), name).toBe(true);
+      expect(lets(rows, { folder }), name).toEqual({ ok: true });
+    }
+    // The hook itself lets no second push go on that yes.
+    expect(inHook(path.join(HOME, 'data-yes-used'))).toMatchObject({ ok: false, why: expect.stringContaining('already let one push through') });
+  });
+
   it('no word, a no, a yes to something else, an agent\'s session or a row nobody knows the writer of let nothing go', () => {
     const no: [string, { ok: boolean }][] = [
       ['no line', lets([ask('main')])],

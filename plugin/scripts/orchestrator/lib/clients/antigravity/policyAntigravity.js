@@ -119,7 +119,9 @@ const PUSH_DENY = Object.freeze({
   reason: 'push-guard: this line pushes, or runs a git command the guard cannot read (an alias?). An Antigravity session never pushes: the owner does it from their own terminal.',
 });
 /** The way on for a held push where the chat is read (ownerChat). */
-const PUSH_CHAT = 'The owner\'s own "push" in this chat, or their yes to your one question that names this push, lets one plain "git push <remote> <branch or tag>" alone on its line through. Without it the owner pushes from their own terminal.';
+const PUSH_CHAT = 'The owner\'s own "push" in this chat, or their yes to your one question that names this push, lets one plain "git push <remote> <name>" alone on its line through, for the base branch, a tag whose commit is on it, or a batch/ branch of the CI proof. Every other push, and one without their word, the owner makes from their own terminal.';
+/** The same for a branch that is none of those: Claude Code asks in a dialog there (push.otherBranches), and here no dialog reaches a person. */
+const PUSH_BRANCH = 'No word in this chat opens it: the owner pushes this branch from their own terminal, or names it in push.allowBranches in queue.config.json, and then their "push" lets it through.';
 const PUSH_CHAT_DENY = Object.freeze({ ...PUSH_DENY, reason: `push-guard: this line pushes, or runs a git command the guard cannot read (an alias?), and it is not one plain push that can be checked against the owner's word. ${PUSH_CHAT}` });
 const SETUP_DENY = Object.freeze({
   kind: 'deny',
@@ -561,18 +563,24 @@ function createHost({
   /**
    * A push of the user's own session (SELF-REST-1). One plain push, where the chat is read, gets the push guard's answer for
    * Claude Code's main session: the owner's word or yes, the secret scan, the tag rules. It uses the yes up, so it is asked
-   * once a call (opened); the approval event after it asks lib/pushBatch.js saidPush. An ask is a deny here, as every other.
+   * once a call (opened), for the folder the push runs in (runsIn); the approval event after it asks lib/pushBatch.js saidPush.
+   * An ask is a deny here, as every other.
    */
-  const ownerPush = (decideShell, input, command, cwd, { logSecretRead, opened }) => {
+  const ownerPush = (decideShell, input, command, cwd, { logSecretRead, opened, runsIn }) => {
     if (!ownerChat) return PUSH_DENY;
     const PB = require('../../pushBatch.js');
     const line = command.trim();
     if (!input.transcript || !PB.pushAlone(PB.pushReadingOf(line)?.push ?? line)) return PUSH_CHAT_DENY;
+    if (!runsIn.has(cwd)) return PASS; // judged in the folder it runs in, which is one of the others
     const key = `${cwd}\0${line}`;
     if (opened.has(key)) return opened.get(key);
     const cfg = shellContext.k ?? reads.config();
     // Only a push that lacks the owner's word is told how to get it; a secret or a private file in it is not theirs to wave on.
-    const held = (why, rule = 'push-questions') => ({ kind: 'deny', rule, guard: 'push', reason: ['push-questions', 'push-tag'].includes(rule) ? `${why} ${PUSH_CHAT}` : why });
+    const wayOn = (why, rule) => {
+      if (rule === 'push-branch') return `${require('../../noDialog.js').heldStep(why)} ${PUSH_BRANCH}`; // without the dialog's "Say yes"
+      return ['push-questions', 'push-tag'].includes(rule) ? `${why} ${PUSH_CHAT}` : why;
+    };
+    const held = (why, rule = 'push-questions') => ({ kind: 'deny', rule, guard: 'push', reason: wayOn(why, rule) });
     let answer = PASS;
     if (input.useYes) {
       const p = { ...payloadOf(input, { agentType: null }, { name: 'Bash', input: { command: line } }, cwd), transcript: input.transcript };
@@ -592,9 +600,9 @@ function createHost({
    * One reading of the orchestrator's shell line: the main session's rules, then what holds for every session here (see the
    * header). opened: per line (withoutEscapes), did the owner say yes to it? Asked once a call, since asking uses the yes up.
    */
-  const ownerLine = (decideShell, input, command, cwd, { logSecretRead, opened }) => {
+  const ownerLine = (decideShell, input, command, cwd, { logSecretRead, opened, runsIn }) => {
     if (changesSetup(command)) return SETUP_DENY;
-    if (canPush(command)) return ownerPush(decideShell, input, command, cwd, { logSecretRead, opened });
+    if (canPush(command)) return ownerPush(decideShell, input, command, cwd, { logSecretRead, opened, runsIn });
     const tool = { name: 'Bash', input: { command } };
     const cfg = shellContext.k ?? reads.config();
     const k = asking(cfg);
@@ -728,8 +736,13 @@ function createHost({
       let noted = null; // guards.secretReads "log" in the orchestrator's line: one row, when the line goes on
       const own = context.agentType ? [command] : heavyLines(command);
       const lines = new Set(own.flatMap((line) => [line, withoutEscapes(line)]));
-      const asOwner = { opened: new Map(), logSecretRead: (_p, _k, rule) => (noted = rule) };
-      for (const cwd of new Set(shellDirs(input, readings))) {
+      const dirs = shellDirs(input, readings);
+      // Codex runs the line in `workdir` when the call has one; the other rules still read it from every folder it can name.
+      const { workdir } = input.tool.input;
+      const named = typeof workdir === 'string' && workdir.trim() ? dirs.slice(input.cwds.length) : [];
+      const runsIn = new Set(named.length ? named : dirs); // never empty: a push no folder judges would pass
+      const asOwner = { opened: new Map(), runsIn, logSecretRead: (_p, _k, rule) => (noted = rule) };
+      for (const cwd of new Set(dirs)) {
         let answer = PASS;
         for (const line of lines) {
           const next = context.agentType ? agentLine(decideShell, input, context, line, cwd) : ownerLine(decideShell, input, line, cwd, asOwner);

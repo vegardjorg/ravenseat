@@ -500,14 +500,43 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     for (const other of [`ravenseat approve A-2 ${byOwner}`, push]) for (const text of await answers(`${approve} ; ${other}`, file)) expect(text, other).toMatch(/owner|push/i);
   });
 
-  it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
-    // The checks of what is sent find nothing here (they have their own tests); the question about the owner's word is the real one.
-    const git = (_cwd: string, args: string[]) => (args[0] === 'rev-parse' ? 'a1'.repeat(20) : null); // null: no list of commits, so the word is always asked for
+  /** Makes hosts whose checks of what is sent find nothing (they have their own tests); the question about the owner's word is the real one. */
+  const pushHost = async (tipIn = (_cwd: string) => 'a1'.repeat(20)) => {
+    // null: no list of commits, so the word is always asked for, and no tag of that name
+    const git = (cwd: string, args: string[]) => (args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? tipIn(cwd) : null);
     const files = { dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };
     const none = () => null;
     const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
-    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git) };
-    const host = () => hostWith({}, { shellContext: { get k() { return config(); }, git, questions, readEnvironment: none, ...files } });
+    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git) };
+    return () => hostWith({}, { shellContext: { get k() { return config(); }, git, questions, readEnvironment: none, ...files } });
+  };
+
+  it('SELF-REST-1: a push of another branch is refused also with the owner\'s word, and the refusal names their own terminal; one in push.allowBranches goes on "push"', async () => {
+    const host = await pushHost();
+    for (const said of [says('push'), [asks('Should I push topic at a1a1a1a?'), ...says('yes')]]) {
+      const [text] = await answers(`${push} origin topic`, chat(said), TOP, host()); // before the call; Codex asks nothing after a refusal
+      expect(text).toMatch(/Push of topic: not the base branch.*No word in this chat opens it.*their own terminal/);
+      expect(text).not.toMatch(/Say yes|own "push" in this chat/);
+    }
+    settings.push = { allowBranches: ['topic'] };
+    expect(await answers(`${push} origin topic`, chat(says('push')), TOP, host())).toEqual([null, null]);
+  });
+
+  it('SELF-REST-1: a push with a workdir is judged once, in that folder, so one yes is enough and another commit there is refused', async () => {
+    const src = path.join(root, 'src');
+    const inSrc = async (tips?: (cwd: string) => string) => {
+      const host = await pushHost(tips);
+      const ids = { ...TOP, transcript_path: chat([asks('Should I push main at a1a1a1a?'), ...says('yes')]) };
+      return refusal(await call('PreToolUse', ids, 'Bash', { command: `${push} origin main`, workdir: 'src' }, host()));
+    };
+    expect(await inSrc()).toBeNull();
+    const at = (sha: string) => (cwd: string) => (path.resolve(cwd) === src ? sha : 'c3').repeat(20);
+    expect(await inSrc(at('b2'))).toMatch(/owner's own "push" in this chat/);
+    expect(await inSrc(at('a1'))).toBeNull();
+  });
+
+  it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
+    const host = await pushHost();
     for (const said of [says('push'), [asks('Should I push main at a1a1a1a?'), ...says('yes')]])
       expect(await answers(`${push} origin main`, chat(said), TOP, host()), JSON.stringify(said.at(-1))).toEqual([null, null]);
     const way = expect.stringMatching(/owner's own "push" in this chat/);

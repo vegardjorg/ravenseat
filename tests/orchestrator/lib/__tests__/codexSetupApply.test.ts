@@ -420,7 +420,10 @@ describe("AC5: the written rules allow ravenseat and forbid only the push that s
       const { text } = setup(args);
       expect(text).toMatch(/rules are experimental/i);
       expect(text).toMatch(/approve each .*hook.* again after a change/i);
+      expect(text).toContain(`the rule file stops only a push that starts with "${push} --no-verify"`);
     }
+    // What that sentence says: the same option later in the line is not stopped by the rules.
+    expect(verdict(`${push} origin main --no-verify`)).toBeNull();
   });
 });
 

@@ -151,14 +151,16 @@ in `lib/clients/codex/facts.js`.
 The old files are kept in `<data folder>/codex/backups/<id>/`, and `--undo <id> --apply` instead of
 `--apply` puts back every byte, except in a project file that was changed after the setup (that one stays) and
 the data folder's line in `.gitignore`. Codex runs no hook you have not approved: approve them in Codex (`/hooks`), again after a plugin update, and
-until then nothing guards the session. The file, its format and the rules are NOT VERIFIED in a real Codex run
+until then nothing guards the session: the rule file stops only a push that starts with `git push --no-verify`, not one with that
+option later in the line. The file, its format and the rules are NOT VERIFIED in a real Codex run
 (`lib/clients/codex/facts.js` HOOKS).
 
 **A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
-`git push <remote> <branch or tag>` through, as in Claude Code. Codex's hook checks it, and so does git's own `pre-push`, which reads
-the same chat. Without your word, or when the chat cannot be read, the push is refused with the reason, and you push from your
-own terminal. A `pre-push` does not know what is pushed: a push from a script that the hook does not see can go out while your word
-is still fresh, also to another branch.
+`git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. Any other
+branch is refused with your word too: push it from your own terminal, or name it in `push.allowBranches`, and then your "push" lets it
+through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word, or when the
+chat cannot be read, the push is refused with the reason, and you push from your own terminal. A `pre-push` does not know what is
+pushed: a push from a script that the hook does not see can go out while your word is still fresh, also to another branch.
 
 The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), except that
 your yes in the chat counts, and no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they

@@ -426,6 +426,19 @@ describe('a push from the main folder while another client is the recorded orche
     expect(word.code, word.all).toBe(0);
   });
 
+  it('SELF-REST-1: from an unclear program chain the push goes with the owner\'s word in the Codex session, and is refused without it', () => {
+    const p = project();
+    record(p, 'codex');
+    const without = p.push(p.repo, 'develop', codexChat(p, [asks('The build is green.')], 'vscode', UNCLEAR));
+    expect(without.code).not.toBe(0);
+    expect(without.all).toContain('do not show who started it');
+    expect(without.all).toContain('Your newest words in the Codex chat do not let it through');
+    expect(p.remoteHas('develop')).toBe(false);
+    const word = p.push(p.repo, 'develop', codexChat(p, says('push'), 'vscode', UNCLEAR));
+    expect(word.code, word.all).toBe(0);
+    expect(p.remoteHas('develop')).toBe(true);
+  });
+
   it('SELF-REST-1: a session that cannot be read, one no person writes in, and another client above or as the host are refused, whatever the chat says', () => {
     const p = project();
     record(p, 'codex');

@@ -233,6 +233,7 @@ describe('approvals and the board (acceptance 4)', () => {
     expect(part).toContain('With `approvals.ask` on, no yes in this chat counts');
     expect(part).toContain('Never recommend a push. When the owner writes "push"');
     expect(part).toContain('never with `--no-verify`. Without their word a push is refused');
+    expect(part).toContain('Any other branch is refused with their word too');
     expect(ownerCalls(text).filter((l) => !/^- (?:The owner's own yes|Never)/.test(l))).toEqual([]);
   });
 });
