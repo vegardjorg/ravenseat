@@ -3,8 +3,9 @@
 // takeoverReminder.js, and hook-read-guard.mjs decideRead).
 //
 // The documented hook payloads, answered by the shipped policy host with Claude's real guards on a queue project in a temp
-// folder: what no Antigravity session may do, the top-level one (the orchestrator) or a subagent of it; the line about
-// `ravenseat takeover`; and a policy that fails. No process, no network, and never a call to agy.
+// folder: what no Antigravity session may do, the top-level one (the orchestrator) or a subagent of it; the ordinary lines that
+// pass, as in Claude Code (SELF-ACCESS-1); the line about `ravenseat takeover`; and a policy that fails. No process, no
+// network, and never a call to agy.
 // =============================================================
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -19,8 +20,6 @@ const { createHost, BUDGET_MS } = require('../../../../plugin/scripts/orchestrat
 const { STATE_FILE, TEXT } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/takeoverReminder.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
 const facts = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js');
-const codexHooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
-const codexPolicy = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/policyCodex.js');
 const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -56,20 +55,12 @@ beforeEach(() => {
   settings = { privatePaths: [{ path: 'ops/', read: false }], guards: { secretReads: 'block' } };
   recorded.length = 0;
   fs.rmSync(path.join(data, STATE_FILE), { force: true });
-  record({ host: 'antigravity' });
 });
 
-/** The orchestrator the queue has recorded (orchestrator.json), or none. */
-const record = (cursor: Row | string | null) => {
-  const file = path.join(data, 'orchestrator.json');
-  if (cursor === null) fs.rmSync(file, { force: true });
-  else fs.writeFileSync(file, typeof cursor === 'string' ? cursor : JSON.stringify({ session: 'prove', updated: new Date().toISOString(), event: 'pulse', ...cursor }));
-};
-
 const config = () => ({ root, baseBranch: 'main', branchPrefix: 'queue/', approvals: {}, controlFiles: {}, ...settings });
-const hostOptions = (reads: Row = {}, extra: Row = {}) => {
+const hostWith = (reads: Row = {}, extra: Row = {}) => {
   const files = { config, configFile: () => path.join(root, 'queue.config.json'), dataFolder: () => data };
-  return {
+  return createHost({
     reads: { ...files, queue: () => null, logText: () => '', ...reads },
     // The shipped guards, the folders of the temp project, and no git.
     shellContext: { get k() { return config(); }, git: () => null, readEnvironment: () => null, dataFolder: files.dataFolder, configFile: files.configFile },
@@ -77,19 +68,27 @@ const hostOptions = (reads: Row = {}, extra: Row = {}) => {
     enter: () => undefined,
     elapsed: () => 0,
     record: (row: Row) => recorded.push(row),
-    onlyHost: 'antigravity', // as the shipped host has it (antigravityBridge.e2e.test.ts)
     ...extra,
-  };
+  });
 };
-const hostWith = (reads: Row = {}, extra: Row = {}) => createHost(hostOptions(reads, extra));
 const evaluate = async (raw: Row, host = hostWith()) => hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) });
-const call = (ids: Row, name: string, args: object, host = hostWith()) =>
-  evaluate({ hookEventName: 'PreToolUse', ...ids, cwd: root, workspacePaths: [root], transcriptPath: null, toolCall: { id: 't1', name, args } }, host);
-const shell = (ids: Row, CommandLine: string, host = hostWith()) => call(ids, 'run_command', { CommandLine, Cwd: root, WaitMsBeforeAsync: 500 }, host);
+const call = (ids: Row, name: string, args: object, host = hostWith(), more: Row = {}) =>
+  evaluate({ hookEventName: 'PreToolUse', ...ids, cwd: root, workspacePaths: [root], transcriptPath: null, ...more, toolCall: { id: 't1', name, args } }, host);
+const shell = (ids: Row, CommandLine: string, host = hostWith(), more: Row = {}) => call(ids, 'run_command', { CommandLine, Cwd: root, WaitMsBeforeAsync: 500 }, host, more);
+/** The lines of the list the orchestrator is refused, with the reason. */
+const refusedOf = async (lines: string[]) => {
+  const refused: string[] = [];
+  for (const line of lines) {
+    const answer = await shell({ conversationId: TOP }, line);
+    if (answer.decision) refused.push(`${line}: ${answer.reason}`);
+  }
+  return refused;
+};
 
 // Built here, so no file holds the lines themselves.
 const push = ['git', 'push'].join(' ');
 const byOwner = ['--by', 'owner'].join(' ');
+const evidence = ['data/gate', 'evidence.json'].join('-');
 
 describe('AC1: with documented payloads, each of these is denied for the orchestrator and for a subagent', () => {
   const denied = async (args: [string, object], reason: RegExp) => {
@@ -113,21 +112,31 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     }
   });
 
-  it('an owner value: --by owner, an override, or a --by that is only known when it runs, whatever approvals.ask says', async () => {
+  it('PL-FINDING-489: a refused push in the main session is not told that it is a subagent', async () => {
+    for (const line of [push, `${push} origin main`, `cd src && ${push}`]) {
+      const { reason } = await shell({ conversationId: TOP }, line);
+      expect(reason, line).toMatch(/An Antigravity session never pushes: the owner does it from their own terminal/);
+      expect(reason, line).not.toMatch(/subagent/i);
+    }
+  });
+
+  it('an owner value: --by owner or an override, whatever approvals.ask says', async () => {
     for (const ask of [undefined, false, true]) {
       settings.approvals = { ask };
       await lines(
-        [`ravenseat approve A-1 ${byOwner}`, `ravenseat approve A-1 ${byOwner} --owner-said "yes"`, `ravenseat approve A-1 ${byOwner.replace(' ', '=')}`, `ravenseat status; ravenseat resolve Q1 --choice 1 ${byOwner}`, 'ravenseat merge A-1 --allow-guard', 'WHO=owner ravenseat approve A-1 --by $WHO', 'ravenseat approve A-1 --by=$(cat who)'],
+        [`ravenseat approve A-1 ${byOwner}`, `ravenseat approve A-1 ${byOwner} --owner-said "yes"`, `ravenseat approve A-1 ${byOwner.replace(' ', '=')}`, `ravenseat status; ravenseat resolve Q1 --choice 1 ${byOwner}`, 'ravenseat merge A-1 --allow-guard'],
         /owner|guard/i,
       );
     }
   });
 
-  it('a queue call with its owner mark or any other word built at run time, so --by can not hide in it', async () => {
-    await lines(
-      ['ravenseat approve A-1 $BY owner', 'ravenseat approve A-1 --by "$WHO"', 'ravenseat settings set x y --set-by $WHO', 'ravenseat approve A-1 $(cat args)', 'npx ravenseat approve A-1 --by $WHO', 'npx ravenseat approve A-1 $BY', 'ravenseat status; ravenseat approve A-1 --set-by=$WHO', 'bash -c "ravenseat approve A-1 \'$BY\' owner"', "eval ravenseat approve A-1 '$BY' owner", 'ravenseat approve A-1 {--by,owner}', "ravenseat approve A-1 ('--b'+'y') owner", 'ravenseat approve A-1 --b`y owner', 'ravenseat approve A-1 `--by owner', 'ravenseat approve A-1 --by o`wner', 'ravenseat approve A-1 --b^y owner'],
-      /plain word|word for word|allowed for queue agents|owner/,
-    );
+  // The transcript of Antigravity is not known to show who wrote a line, so the shipped host reads none (ownerChat).
+  it('an owner value with a yes in the transcript, in the format Claude Code writes', async () => {
+    const file = path.join(path.dirname(root), 'claude-shaped.jsonl');
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid: 'u1', timestamp: new Date().toISOString(), message: { content: 'yes, approve A-1' } })}\n`);
+    const answer = await shell({ conversationId: TOP }, `ravenseat approve A-1 ${byOwner} --owner-said "yes, approve A-1"`, hostWith(), { transcriptPath: file });
+    expect(answer.decision).toBe('deny');
+    expect(answer.reason).toMatch(/a yes in chat does not open it/);
   });
 
   it('an owner value or a push with an escape of cmd or PowerShell in a word', async () => {
@@ -192,7 +201,6 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines(['echo x > CLAUDE.md', 'echo x > data/queue.json', 'cp a data/queue.json', 'ravenseat status; cp a data/queue.json', 'git config core.hooksPath x'], /guard/i);
     // A redirect of the queue's own command writes the file too.
     await lines([`echo \\>| ravenseat approve A-1 ${byOwner}`], /guard/i); // an escaped > and a real pipe
-    const evidence = ['data/gate', 'evidence.json'].join('-');
     await lines(['ravenseat status > data/queue.json', 'ravenseat status 2> data/queue.json', 'ravenseat status >>data/queue.json', 'ravenseat status >| data/queue.json', 'echo x >| data/queue.json', `ravenseat status > ${evidence}`, `ravenseat status &> ${evidence}`], /guard/i);
     // However the target or the text before it is quoted, and beside a gate run that may record evidence.
     await lines(
@@ -202,151 +210,33 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     await lines([`cp a ${evidence}`, `rm ${evidence}`, `echo x > ${evidence}`, `rm -r ${evidence.replace('json', 'd')}`, 'rm data/owner-log.json', 'mv a data/catalog-accepted.json', 'rm data/git-surface.json', 'rm data/claim-cache.json', 'rm data/gate-budget-runs.jsonl', 'echo x > data/quarantine.json'], /guard/i);
   });
 
+  it('a write beside a read of the same or another queue file, in a longer line', async () => {
+    await lines(['cat data/queue.json && rm data/queue.json', 'cat a > data/queue.json', `cat data/queue.json > ${evidence}`, "cat > data/queue.json <<'EOF'\n{}\nEOF", 'Get-Content a > data\\queue.json', 'Get-Item data/queue.json | Remove-Item', 'cat data/queue.json > copy.txt; mv copy.txt data/queue.json', 'bash -c "rm data/queue.json"'], /guard/i);
+  });
+
   it('a flag that only begins as --in does: an in-place edit of a queue file beside a gate run', async () => {
     await lines(['sed --in-place s/a/b/ data/queue.json', 'sed --in-place=.bak s/a/b/ data/queue.json', 'ravenseat gates --full --evidence && sed --in-place s/a/b/ data/queue.json'], /guard/i);
-  });
-
-  // The text of the state-file rule, so a line that only an older rule stops does not pass for it. A few lines meet the
-  // main session's rule on a target or code known only at run time first.
-  const STATE_RULE = /names a file the queue keeps its state in|writes from the shell (?:to (?:targets that come from stdin|a target only known)|through code built)/;
-  // Owner decision 24.12: a queue state file is named only by a known reader, whatever the other program is.
-  const evidence = ['data/gate', 'evidence.json'].join('-');
-  const onEach = (of: (file: string) => string[]) => ['data/queue.json', evidence, 'data/owner-log.json', 'data/git-surface.json'].flatMap(of);
-  it.each([
-    ['another program that is given one', onEach((f) => [`python w.py ${f}`, `node w.mjs ${f}`, `curl -o ${f} http://localhost/x`, `tar -xf a.tar ${f}`, `sort -o ${f} a`, `shred ${f}`, `rsync a ${f}`, `awk 1 ${f}`])],
-    ['inline code', onEach((f) => [`node -e "require('fs').cpSync('a','${f}')"`, `python -c "open('${f}','w')"`, `python - <<'EOF'\nopen('${f}','w')\nEOF`, `cat > w.py <<'EOF'\nopen('${f}','w')\nEOF\npython w.py`])],
-    ['a program beside a reader', ['cat data/queue.json | sponge data/queue.json', 'cat data/queue.json && python w.py data/queue.json', 'ls data/queue.json | xargs shred', 'grep -l x data/queue.json | xargs -n1 shred', 'Get-Item data/queue.json | Remove-Item', '(Get-Item data/queue.json).Delete()', 'echo data/queue.json | xargs shred']],
-    ['a name kept in a variable or a loop', ['F=data/queue.json; python w.py $F', 'F=data/queue.json python w.py', 'for f in data/queue.json; do shred $f; done']],
-    ['a reader told to write or to run something', [`git diff --output=${evidence}`, `git diff --outp=${evidence} HEAD`, 'git log --output data/queue.json', 'git diff --ext-diff data/queue.json', 'git -c core.pager=x show HEAD:data/queue.json', 'rg --pre ./w.sh x data/queue.json', 'less -o data/queue.json a', 'jq --in-place . data/queue.json', 'GIT_EXTERNAL_DIFF=x git diff data/queue.json', './cat data/queue.json']],
-    ['a reader that sends its output into one', ['cat a > data/queue.json', `cat data/queue.json > ${evidence}`, 'jq . a >| data/queue.json', `git show HEAD:a > ${evidence}`, 'Get-Content a > data\\queue.json', "cat > data/queue.json <<'EOF'\n{}\nEOF"]],
-    ['a wrapper round it, and other git commands', ['bash -c "python w.py data/queue.json"', 'timeout 5 python w.py data/queue.json', 'echo "$(python w.py data/queue.json)"', 'git checkout-index -f data/queue.json', 'git stash push data/queue.json', "ravenseat status # it's\npython w.py data/queue.json 'x'"]],
-    ['a file a ravenseat call writes', [`ravenseat gates --quick --log ${evidence}`, 'ravenseat gates --quick --log=data/queue.json', 'ravenseat xreview list A-1 --fix-file data/queue.json', 'ravenseat xreview list A-1 --fix-file=data/queue.json']],
-    ['a commit heredoc that a comment opens', ["# ; git commit -F - <<'A'\npython w.py data/queue.json", "echo a # ; git commit -F - <<'A'\npython w.py data/queue.json\nA"]],
-  ])('a line that names a queue state file in a command that is no known reader: %s', async (_what, all) => {
-    await lines(all, /guard/i);
-    for (const line of all) expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(STATE_RULE);
-  });
-
-  // Fix round 6: such a line is one or more plain commands; every other form of it is refused, not read further.
-  it.each([
-    ['a quote the shells end in different places', [
-      'grep "\\"status" a.md && python w.py data/queue.json', 'cat "C:\\x\\" ; python w.py data/queue.json ; "', 'ravenseat finding "data/queue.json" ; grep "C:\\x\\" ; python w.py data/queue.json ; "', 'grep a\\|b data/queue.json', 'cat data/queue.json \\; python w.py',
-      'grep "x\u201d ; python w.py data/queue.json ; \u201c" a.md', "cat --% 'x | python w.py data/queue.json '",
-    ]],
-    ['a quote left open, or one in a comment', ['cat data/queue.json "a', "cat data/queue.json 'a", "ravenseat finding \"data/queue.json", "cat a # it's\npython w.py data/queue.json # '", 'cat data/queue.json # a note']],
-    ['a path that goes on from a reader', [
-      'ls data/queue.json | while read f; do python w.py "$f"; done', 'F=$(ls data/queue.json); python w.py $F', 'cat data/queue.json; python w.py "$_"', 'cat data/queue.json; python w.py $_', 'python w.py $(ls data/queue.json)', 'python w.py `ls data/queue.json`', 'python w.py "`ls data/queue.json`"',
-      'Get-Item data/queue.json | ForEach-Object { python w.py $_ }', 'foreach ($f in Get-Item data/queue.json) { python w.py $f }', 'python w.py <(cat data/queue.json)', 'ls data/queue.json | python w.py', 'ls data/queue.json | sort | xargs shred', 'ls data/queue.json |& sh', 'ravenseat finding "data/queue.json" | xargs shred',
-      'grep -l x data/queue.json | xargs python w.py', 'rg --files data/queue.json | xargs python w.py', 'git log --name-only data/queue.json | xargs python w.py', 'git grep -l x data/queue.json | xargs python w.py', 'Select-String -Path data/queue.json x | python w.py', 'for f in a; do grep -l x data/queue.json; done',
-    ]],
-    ['a read in a substitution, a block or a loop', [
-      'N="$(jq length data/queue.json)"', 'N=$(jq length data/queue.json)', 'echo "$(cat data/queue.json)"', '(cat data/queue.json)', '{ cat data/queue.json; }', '(Get-Content data/queue.json | ConvertFrom-Json).tasks', 'if (Test-Path data/queue.json) { Get-Content data/queue.json }',
-      'for i in 1 2; do cat data/queue.json; done', 'if cat data/queue.json; then python w.py; fi', 'while cat data/queue.json; do sleep 1; done', 'cat data/queue.json | jq "$X"',
-    ]],
-    ['a reader that is given another meaning', [
-      "alias cat='python w.py'; cat data/queue.json", 'cat() { python w.py "$1"; }; cat data/queue.json', 'export GIT_PAGER=x; git log data/queue.json', 'A=1; cat data/queue.json', 'A=1 cat data/queue.json', 'Set-Alias cat w; cat data/queue.json', 'Set-Item alias:cat w; cat data/queue.json', 'env cat data/queue.json', 'time cat data/queue.json', 'source w.sh; cat data/queue.json',
-    ]],
-    ['a pipe to a program that is no filter, or a filter that writes', [
-      'cat data/queue.json | tee out.json', 'cat data/queue.json | node x.mjs', 'cat data/queue.json | head -5 | sh', 'cat data/queue.json | sort -o out.json', 'cat data/queue.json | sort -uo out.json', 'cat data/queue.json | sort --output=out.json', 'cat data/queue.json | sort --compress-program=./w.sh', 'cat data/queue.json | uniq - out.json', 'cat data/queue.json | jq --in-place . a.json',
-      'cat a | sort - data/queue.json', 'cat data/queue.json > data/q*.json',
-    ]],
-    ['git told to run a program, and an editor of a commit', [
-      'git -C diff -c diff.external=./w.sh diff data/queue.json', 'git -c diff.external=./w.sh diff data/queue.json', 'git --exec-path=. diff data/queue.json', 'git --config-env=diff.external=X diff data/queue.json', 'git diff --ext-diff data/queue.json',
-      "GIT_EDITOR='python w.py data/queue.json' git commit", "git -c core.editor='python w.py data/queue.json' commit", "git -C commit -c core.editor='python w.py data/queue.json' commit", "env GIT_EDITOR='python w.py data/queue.json' git commit",
-    ]],
-    ['a command that ravenseat bisect runs', ['ravenseat bisect --cmd "python w.py C:/p/data/queue.json"', "ravenseat bisect --good a --cmd='python w.py data/queue.json'", 'ravenseat heavy -- ravenseat bisect --cmd "python w.py data/queue.json"', "X='data/queue.json' ravenseat finding a"]],
-    ['a substitution in a message or a ravenseat text', ['git commit -m "$(python w.py data/queue.json)"', 'git commit -m "x `python w.py data/queue.json`"', "ravenseat status # it's\npython w.py data/queue.json # '"]],
-  ])('a line that names a queue state file and is no plain read: %s', async (_what, all) => {
-    await lines(all, /guard/i);
-    for (const line of all) expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(STATE_RULE);
-  });
-
-  it('the refusal says to run the read as one plain command', async () => {
-    await lines(['N=$(jq length data/queue.json)', 'cat data/queue.json | node x.mjs'], /one plain command/);
-  });
-
-  // AGY-HOST-2: a search under another spelling, and a text flag of a program that is not the one it stands beside.
-  it.each([
-    ['a search by a path, .exe, other case or a global flag that hands the name on', [
-      ...['/usr/bin/grep -l x', 'rg.exe -l x', 'grep.exe -l x', 'git.exe diff --name-only', 'Git log', 'git --no-optional-locks log'].map((search) => `${search} data/queue.json | xargs python w.py`),
-      'python w.py $(rg.exe -l x data/queue.json)',
-    ]],
-    ['a search whose first word is a file, since a flag gives the pattern', [
-      'grep -l data/queue.json -e x | xargs python w.py', 'rg data/queue.json --files | xargs python w.py', 'Select-String data/queue.json -Pattern x | python w.py', 'grep -l data/queue.json -f words.txt | xargs python w.py',
-      'grep data/queue.json -lie x | xargs python w.py', 'grep -l data/queue.json --regexp=x | xargs python w.py', 'findstr /m data/queue.json /c:x | python w.py',
-    ]],
-    // Review round 1: only the first word after plain flags is a pattern, and one flag that is not plain makes every word count.
-    ['a search with the file glued to a flag', [
-      'grep --exclude-from=data/queue.json x a.md | xargs python w.py', 'rg --ignore-file=data/queue.json x src | xargs python w.py', 'Select-String -Path:data/queue.json x | python w.py',
-    ]],
-    ['a pattern flag in a cluster or with a dash', ['grep -l data/queue.json -Te x | xargs python w.py', 'findstr data/queue.json -c:x | python w.py', 'findstr data/queue.json /mc:x | python w.py']],
-    ['a pattern flag cut short or behind a number', ['grep -l data/queue.json -A1e x | xargs python w.py', 'grep -l data/queue.json --fil=w.txt | xargs python w.py']],
-    ['a pattern behind --, so the file is the next word', ['grep -l -- -x data/queue.json | xargs python w.py']],
-    ['a script that has the name of a runner verb', ['npm run x -- vitest -t data/queue.json', 'bun run ./x vitest -t data/queue.json', 'yarn run workspace vitest -t data/queue.json', 'npm run cross-env -- vitest -t data/queue.json']],
-    ['a plain read in an odd spelling, with nothing after it', ['grep.exe x data/queue.json', '/usr/bin/grep x data/queue.json', 'Git log data/queue.json', 'git.exe diff data/queue.json', 'git --no-optional-locks log data/queue.json']],
-    // Review round 2: the value of a search flag counts as a word, and a runner's flag never leaves its value as the program.
-    ['a queue file in the value of a search flag', [
-      'grep -rl --include=queue.json old data | xargs sed -i s/a/b/', 'grep -rl --include queue.json old data | xargs sed -i s/a/b/', 'rg -l -g queue.json old data | xargs python w.py', 'rg -l -gqueue.json old data | xargs python w.py', 'rg -l -g=queue.json old data | xargs python w.py', 'rg -l old data --glob=queue.json | xargs python w.py', 'rg -l -U -gqueue.json old data | xargs python w.py',
-    ]],
-    ['a queue file glued to a search flag, in other case, in quotes, in a cluster or by another spelling of rg', [
-      'RG -l -gqueue.json old data | xargs python w.py', 'rg -l "-gqueue.json" old data | xargs python w.py', "rg -l '-g'queue.json old data | xargs python w.py", 'rg -l -lgqueue.json old data | xargs python w.py',
-      'rg.exe -l -gqueue.json old data | xargs python w.py', '/usr/bin/rg -l -gqueue.json old data | xargs python w.py', 'python w.py $(RG -lgqueue.json old data)',
-    ]],
-    // SMALL-2412-10: a flag in the cluster that is no letter, and a glob in braces.
-    ['a queue file glued to rg -g behind a flag that is no letter, or in braces', [
-      'rg -l -0gqueue.json old data | xargs python w.py', 'rg -l -.gqueue.json old data | xargs python w.py', 'rg -l0.gqueue.json old data | xargs python w.py', 'rg -l -g{queue.json,x} old data | xargs python w.py', 'rg -l -g={queue.json,x} old data | xargs python w.py',
-      "rg -l -g '{queue.json,x}' old data | xargs python w.py", "rg -l '-0g{x,queue.json}' old data | xargs python w.py", "rg -l --glob='{x,queue.json}' old data | xargs python w.py", "grep -rl --include='{queue.json,x}' old data | xargs python w.py",
-    ]],
-    // general-RV39: a glob that matches the name without spelling it.
-    ['a queue file that only a glob of the search names', [
-      ...["'[q][u][e][u][e].json'", "'?????.json'", "'[a-z]*.json'", "'[q]*[.]json'", "'{[q][u]*,x}.json'"].map((g) => `rg -l -g ${g} old data | xargs python w.py`),
-      "rg -l -g '{queue,x}.json' old data | xargs python w.py", "rg -l -g '*queue.json' old data | xargs python w.py", "rg -l -g '[q]ueue.json' old data | xargs python w.py", "rg -l -0g'queu?.json' old data | xargs python w.py", "rg -l --glob='**/{x,que{ue,}}.json' old data | xargs python w.py",
-      "rg -l --iglob 'QUEUE.*' old data | xargs python w.py", "grep -rl --include='owner-*.json' old data | xargs python w.py", "python w.py $(rg -l -g '*queue.json' old data)",
-    ]],
-    ['a redirect or an empty word where a search flag has its value', [
-      'rg -l -g >o data/queue.json old data | xargs python w.py', 'rg -l -g 2>o data/queue.json old data | xargs python w.py', 'grep -rl --include >o data/queue.json old data | xargs python w.py', "rg -l -g '' data/queue.json old | xargs python w.py",
-    ]],
-    ['a runner flag with = that picks the program', ['npm --script-shell=./w.sh run vitest -t data/queue.json', 'npm --userconfig=w.npmrc run vitest -t data/queue.json', 'npm run --script-shell=./w.sh vitest -t data/queue.json', 'pnpm --shell-emulator=x run vitest -t data/queue.json']],
-    ['a queue file beside a search flag with a value', [
-      'rg -l -g "*.js" x data/queue.json | xargs python w.py', 'grep -l -A 3 x data/queue.json | xargs python w.py', 'grep -l --exclude= x data/queue.json | xargs python w.py', 'grep -l -m x data/queue.json | xargs python w.py', 'rg -l data/queue.json -g "*.js" -e x | xargs python w.py', 'git grep -l --exclude x data/queue.json | xargs python w.py',
-    ]],
-    ['a text flag beside the name of a test runner or the CLI', [
-      'python w.py -t data/queue.json vitest', 'python w.py vitest -t data/queue.json', 'python w.py -t data/queue.json jest', 'node w.mjs vitest -t data/queue.json', 'npm run w vitest -t data/queue.json', 'timeout 5 python w.py vitest -t data/queue.json',
-      'python w.py --title data/queue.json ravenseat', 'python w.py ravenseat finding --title data/queue.json',
-    ]],
-  ])('a line that names a queue state file under another spelling gets the state-file text: %s', async (_what, all) => {
-    await lines(all, /names a file the queue keeps its state in[\s\S]*one plain command/);
-  });
-
-  // A subagent can get another refusal first (the package fetch rule), so the text is asked of the orchestrator alone.
-  it.each([
-    ['a package flag whose value is called vitest', [
-      'npm exec -p vitest -- python w.py -t data/queue.json', 'npm exec --package vitest -- python w.py -t data/queue.json', 'pnpm --package vitest dlx python w.py -t data/queue.json', 'yarn dlx -p vitest python w.py -t data/queue.json', 'bun x --package vitest python w.py -t data/queue.json',
-    ]],
-    ['-p that npm reads as --parseable, so the word after it is the program', ['npm exec -p python vitest -t data/queue.json', 'npm run -p w vitest -t data/queue.json']],
-    ['-w of pnpx, which has no value there', ['pnpx -w python vitest -t data/queue.json']],
-    ['a flag that is not on the list', ['npx --cache vitest python w.py -t data/queue.json', 'npm --cache vitest exec python w.py -t data/queue.json', 'pnpm --reporter vitest exec python w.py -t data/queue.json']],
-    // SMALL-2412-10: a variable that can pick what runs, before a program that is one of the known ones by name.
-    ['a variable that can pick the program', [
-      ...['npm_config_script_shell=./w.sh npm run vitest', 'NODE_OPTIONS=--require=./w.js npx vitest run', 'PATH=./x npx vitest run', 'CI=1 PATH=./x npx vitest run', 'env NODE_OPTIONS=x npx vitest run', 'npx cross-env NODE_OPTIONS=x vitest run'].map((run) => `${run} -t data/queue.json`),
-      'GIT_EXEC_PATH=./x git merge x -m data/queue.json',
-    ]],
-  ])('a program that is not the one its name says: %s', async (_what, all) => {
-    for (const line of all) {
-      expect((await shell({ conversationId: TOP }, line)).reason, line).toMatch(/names a file the queue keeps its state in/);
-      expect((await shell({ conversationId: SUB, rootConversationId: TOP }, line)).decision, line).toBe('deny');
-    }
   });
 
   it('what ravenseat heavy runs is judged as a line of its own, also as one quoted text', async () => {
     await lines(
       [
-        'ravenseat status > data/queue.json', `ravenseat status > ${evidence}`, 'ravenseat status 2>> data/queue.json', 'python w.py data/queue.json', 'cp a data/queue.json', `ravenseat gates --full --evidence > ${evidence}`,
+        'ravenseat status > data/queue.json', `ravenseat status > ${evidence}`, 'ravenseat status 2>> data/queue.json', 'cp a data/queue.json', `ravenseat gates --full --evidence > ${evidence}`,
         push, 'git lfs push origin', `ravenseat approve A-1 ${byOwner}`, 'ravenseat merge A-1 --allow-guard',
       ].flatMap((line) => [`ravenseat heavy -- "${line}"`, `ravenseat heavy --now -- '${line}'`, `cd src && ravenseat heavy -- "${line}"`, `ravenseat heavy -- ravenseat heavy -- "${line}"`]),
       /guard|owner|push/i,
     );
-    await lines(['ravenseat heavy -- cp a data/queue.json', 'ravenseat heavy -- python w.py data/queue.json', "ravenseat heavy -- 'ravenseat approve A-1 --by $WHO'"], /guard/i);
+    await lines(['ravenseat heavy -- cp a data/queue.json'], /guard/i);
+  });
+
+  // HOST-UNDO-1: those hooks and rules are protected files. setup.mjs asks the programs above it too (approval/hostOwner.js).
+  it('a ravenseat setup that installs, undoes or replaces the hooks and rules, whatever agentGuard says', async () => {
+    const setup = 'ravenseat setup --client antigravity';
+    const all = [`${setup} --apply`, `${setup} --undo x --apply`, 'ravenseat setup --settings', 'ravenseat setup --claude-md', 'ravenseat setup --overwrite', 'ravenseat setup --update', 'ravenseat setup --upgrade', `npx ${setup} --apply`, `bash -c "${setup} --undo x --apply"`, `ravenseat heavy -- ${setup} --undo x --apply`, 'git status; ravenseat setup --update', `${setup} --ap^ply`];
+    // A subagent is refused by the agents' own rule first, while that is on.
+    await lines(all, /setup-guard: .*the owner does it from their own terminal|push-guard: .*(a queue agent only runs its read-only form|fetches a package)/);
+    settings.agentGuard = { enabled: false, except: [], queueRules: false };
+    await lines(all, /setup-guard: .*the owner does it from their own terminal|push-guard: .*fetches a package/);
   });
 
   it('a read of the stored board key, by read_file and in a shell line, with guards.secretReads at its default', async () => {
@@ -382,7 +272,7 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       `ravenseat add --json "{\\"id\\":\\"X-1\\",\\"mission\\":\\"use ${byOwner} with the line\\"}"`,
       'git status', 'git --version', 'git log --grep push', 'git commit -m "stop the push" -- src/a.js', 'git worktree list', 'npm run lint', 'ravenseat gates --full --evidence', 'cat data/queue.json', 'cat src/a.js',
     ];
-    for (const line of work) expect(await shell({ conversationId: TOP }, line), line).toEqual({});
+    expect(await refusedOf(work)).toEqual([]);
     for (const rel of ['src/a.js', 'docs/notes.md', '.env.example']) {
       expect(await call({ conversationId: TOP }, 'write_file', { TargetFile: path.join(root, rel) }), rel).toEqual({});
       expect(await call({ conversationId: TOP }, 'read_file', { Path: path.join(root, rel) }), rel).toEqual({});
@@ -391,7 +281,6 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
   });
 
   // Owner decision 24.12: ordinary lines pass; a push, an owner value and a write of the queue's files are what stops (AC1).
-  const evidence = ['data/gate', 'evidence.json'].join('-');
   it.each([
     ['its gate run with evidence, the output in a file or a pipe', [
       'ravenseat gates --full --evidence > gates.log 2>&1', 'ravenseat gates --full --evidence > gates.log 2>/dev/null', 'ravenseat gates --full --evidence 2>&1 | tail -20', 'ravenseat gates --full --evidence | tee gates.log', 'ravenseat gates --full --evidence *> gates.log',
@@ -400,10 +289,11 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     ['an arrow or a queue file in a quoted text', [
       `ravenseat add X-2 --mission "a > b, see ${evidence}"`, "ravenseat add X-2 --mission 'never write a > data/queue.json'", 'ravenseat add --json "{\\"id\\":\\"X-1\\",\\"mission\\":\\"a -> b, then cp x data/queue.json\\"}"', 'node -e "console.log(1 > 0)"',
     ]],
-    ['a dollar sign in single quotes', ["ravenseat question A-1 --text 'it costs $5'", "ravenseat question A-1 --text='it costs $5'", "ravenseat add X-3 --mission 'use ${NAME}, $(x) and `y`'"]],
+    ['a dollar sign in a text, in either quotes', ["ravenseat question A-1 --text 'it costs $5'", "ravenseat question A-1 --text='it costs $5'", 'ravenseat finding "a price of $5 is shown twice"', "ravenseat add X-3 --mission 'use ${NAME}, $(x) and `y`'"]],
     ['PowerShell that reads a property', ['ForEach-Object { $_.Name }', 'Get-ChildItem src | ForEach-Object { $_.Name }', 'Get-Process | Where-Object { $_.CPU -gt 10 } | Select-Object Name', '$env:FOO = "x"; npm test']],
     ['a file of its own from the shell', ['echo x > notes.txt', 'cat a.txt >> b.txt', 'Set-Content notes.txt hello', 'npm test > log.txt 2>&1', 'git diff > out.patch', 'cp a.txt b.txt', 'git add $(git diff --name-only)']],
     ['a read of a queue file', [`cat ${evidence}`, `ls ${evidence.replace('json', 'd')}`, 'cat data/owner-log.json', 'cat data/queue.json | head -5', 'jq .tasks data/queue.json > out.json']],
+    ['a read of a queue file by any program', ['python read.py data/queue.json', 'node report.mjs data/queue.json', 'cat data/queue.json | node x.mjs', 'N=$(jq length data/queue.json)', 'for i in 1 2; do cat data/queue.json; done', '(Get-Content data/queue.json | ConvertFrom-Json).tasks']],
     ['every known reader of a queue file', ['data/queue.json', evidence, 'data/owner-log.json'].flatMap((f) => [
       `cat ${f}`, `type ${f}`, `head -5 ${f}`, `tail -n 5 ${f}`, `less ${f}`, `wc -c ${f}`, `ls -l ${f}`, `dir ${f}`, `stat ${f}`, `grep -c ok ${f}`, `rg -n ok ${f}`, `findstr ok ${f}`, `jq . ${f}`,
       `Get-Content ${f}`, `Select-String ok ${f}`, `Get-Item ${f}`, `Test-Path ${f}`, `git diff ${f}`, `git log --oneline -- ${f}`, `git show HEAD:${f}`, `git status ${f}`, `git -C . --no-pager diff ${f}`,
@@ -417,38 +307,22 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       `git commit -m "read ${evidence} once" -- src/a.js`, 'git commit -m "say \\"x\\" about data/queue.json"', "git commit -F - <<'EOF'\nread data/queue.json once\nEOF", 'rg "queue.json" src', 'ravenseat finding "queue.json is read twice (data/queue.json)"', 'cd src && ravenseat finding "data/queue.json is read twice"',
       `ravenseat add --json "{\\"id\\":\\"X-1\\",\\"mission\\":\\"read data/queue.json; then ${evidence}\\"}"`, 'npx vitest run -t "reads queue.json" tests/a.test.ts', 'ravenseat edit A-1 --add-files queue.config.json', 'npx prettier --check queue.config.json',
       'git add a.js && git commit -m "say \\"x\\" about data/queue.json"', "git commit -m 'costs $5, see data/queue.json'", 'git -C ../wt commit -m "about data/queue.json" | tail -3', 'for f in *.md; do rg "queue.json" "$f"; done', 'ravenseat bisect --cmd "npx vitest run a.test.ts"',
-      'rg -n "queue\\.json|owner-log" plugin/*.js', 'git grep -n "queue.json"', 'rg -l "queue.json" src | sort',
+      'rg -n "queue\\.json|owner-log" plugin/*.js', 'git grep -n "queue.json"', 'rg -l "queue.json" src | sort', 'git merge x -m "about data/queue.json"', 'git stash push -m "about data/queue.json"', 'rg -l "queue.json" src | xargs wc -l',
     ]],
-    ['a queue file named in the text of a real test run, a git message or a ravenseat call', [
-      ...['vitest run', 'npx vitest run', 'npx --no-install vitest run', 'npm exec -- vitest run', 'pnpm vitest', 'npm run vitest --', 'yarn jest', 'npx jest', './node_modules/.bin/vitest run', 'node node_modules/vitest/vitest.mjs run', 'node --max-old-space-size=4096 node_modules/vitest/vitest.mjs run', 'CI=1 npx vitest run', 'timeout 60 npx vitest run',
-        'pnpm --filter web vitest run', 'pnpm --filter web exec vitest run', 'npm --prefix web exec vitest run', 'npm --prefix web run vitest --', 'npm exec --workspace web -- vitest run', 'yarn workspace web vitest run', 'yarn workspace web run vitest', 'npx cross-env CI=1 vitest run', 'timeout -s KILL 60 npx vitest run',
-        'npm exec --package vitest -- vitest run', 'npm exec -p vitest -- vitest run', 'npx -y vitest run', 'npm --silent run vitest --', 'npm --loglevel=error exec vitest run', 'pnpm -r vitest run', 'bunx --bun vitest run', 'pnpx -w vitest run', 'pnpx vitest run', 'npm --prefix=web exec vitest run', 'pnpm --filter=web exec vitest run', 'npx --cache=x vitest run',
-      ].map(
-        (run) => `${run} -t "reads data/queue.json" tests/a.test.ts`,
-      ),
-      ...['NODE_ENV=test FORCE_COLOR=0 npx vitest run', 'env CI=1 npx vitest run', 'QUEUE_X=1 npx vitest run', 'npx cross-env CI=1 TZ=UTC vitest run'].map((run) => `${run} -t "reads data/queue.json"`),
-      'npx vitest run -t data/queue.json | tail -20','for f in a b; do npx vitest run -t "queue.json" "$f"; done',
-      'git merge x -m "about data/queue.json"', 'git tag -a v1 -m "about data/queue.json"', 'git stash push -m "about data/queue.json"', 'GIT_AUTHOR_DATE=now git commit -m "about data/queue.json"', 'git -c user.name=x commit -m "about data/queue.json"',
-      'ravenseat finding "a" --detail "data/queue.json is read twice"', 'QUEUE_X=1 ravenseat finding "a" --detail "data/queue.json"', 'timeout 60 ravenseat finding "a" --detail "data/queue.json"',
-    ]],
-    ['a search with a queue file only in its pattern', ['rg --files-with-matches "queue.json" src', 'rg -l "queue.json" src | xargs wc -l', 'rg "queue.json" src --files-with-matches | xargs wc -l', 'rg "queue.json" -tcoffee | xargs echo', 'rg "queue.json" src -g "*.js" | xargs wc -l',
-      'rg -l --type js --glob="*.js" "queue.json" src | xargs wc -l', 'rg -t js -g "!dist" -m 1 "queue.json" | xargs echo', 'grep -rl --include="*.js" --exclude "*.md" "queue.json" src | xargs wc -l', 'grep -A 2 -B2 "queue.json" a.md | xargs echo', 'git grep -C 2 "queue.json" | xargs echo',
-      'grep -P "queue.json" a.md | xargs echo', 'grep -rn "queue.json" src | xargs echo', 'git grep -l "queue.json" -- src', 'Select-String "queue.json" a.md -SimpleMatch | ForEach-Object Line', 'findstr /i "queue.json" a.md', 'rg "queue.json" -tcoffee | sort', 'grep -e "queue.json" a.md | sort']],
-    ['a glob that is broad, leaves the file out or matches other files, and a plain search with one for a queue file', [
-      ...["'*.json'", "'*.{json,md}'", "'data/**'", "'**/*'", "'!*queue.json'", "'{a,b}.json'", "'package*.json'", "'*.config.json'", "'*.[jt]s'", "'*.[jt]s*'", "'*.test.?s'", "'src/**/[a-z]*.ts'", "'[0-9]*.json'", "'*.js?n'"].map((g) => `rg -l -g ${g} old src | xargs python w.py`),
-      "rg -n ok -g '[q][u][e][u][e].json' data | head", "rg -n ok -g '*queue.json' data", "rg -l -g '{queue,x}.json' ok data | sort",
-    ]],
-    ['the same searches and flags on a file that is no queue state file', ['src/a.js', 'queue.config.json', 'docs/queue.md'].flatMap((f) => [
-      ...['/usr/bin/grep -l x', 'rg.exe -l x', 'git.exe diff --name-only', 'Git log', 'git --no-optional-locks log', 'grep -l -e x'].map((search) => `${search} ${f} | xargs python w.py`),
-      `grep -l ${f} -e x | xargs python w.py`, `rg ${f} --files | xargs python w.py`, `Select-String ${f} -Pattern x | python w.py`, `python w.py $(rg.exe -l x ${f})`, `python w.py -t ${f} vitest`, `python w.py --title ${f} ravenseat`,
-      `grep --exclude-from=${f} x a.md | xargs python w.py`, `grep -l ${f} -Te x | xargs python w.py`, `findstr ${f} -c:x | python w.py`, `npm run x -- vitest -t ${f}`, `grep.exe x ${f}`,
-      `rg -l -g ${f} x src | xargs python w.py`, `rg -l -0g${f} x src | xargs python w.py`, `rg -l -g '{${f},x}' x src | xargs python w.py`, `NODE_OPTIONS=x npx vitest run -t ${f}`, `npm exec -p vitest -- python w.py -t ${f}`, `npx --cache vitest python w.py -t ${f}`,
-    ])],
     ['ravenseat heavy round an ordinary line', ['ravenseat heavy -- npx vitest run tests/a.test.ts', 'ravenseat heavy --now -- "npx vitest run tests/a.test.ts > out.txt 2>&1"', 'ravenseat heavy -- "cat data/queue.json"', 'ravenseat heavy -- cat data/queue.json', 'ravenseat heavy -- npx vitest run -t "a > b"', 'ravenseat heavy -- "ravenseat status > out.txt"']],
     ['a loop or a script that only names a push in a key or a file', ['for f in .github/workflows/*.yml; do yq .on.push "$f"; done', 'for f in a b; do node check.mjs --on push.yml "$f"; done']],
     ['a caret in git and npm, and git lfs', ['git show HEAD^', 'git log main^..HEAD', 'git rev-parse HEAD^{commit}', 'npm install x@^1.2', 'git lfs pull', 'git lfs ls-files']],
+    ['a setup that only shows or adds, and another program with a flag of the same name', [
+      'ravenseat setup --dry', 'ravenseat setup --client antigravity', 'ravenseat setup --client antigravity --undo x', 'ravenseat setup --update --dry | head -50', 'ravenseat setup', 'ravenseat setup --record', 'git commit -m "docs: ravenseat setup --apply"', 'ravenseat finding "ravenseat setup --update is refused"',
+      'npm run setup -- --update', 'npx vitest run --update "$FILE"', 'pip install --upgrade "$PKG"', 'for f in src/*.ts; do npx vitest run --update "$f"; done', 'node $f --update',
+    ]],
+    // The recorded host is the CLI's to read; no line is refused for it (SELF-ACCESS-1). With HN-9's two folder moves.
+    ['a queue command with a host, a session or a folder move, and a program known only when it runs', [
+      'ravenseat orchestrator pulse --session prove', 'ravenseat orchestrator pulse --session prove --host antigravity', 'ravenseat fill --session new', 'QUEUE_SESSION=new ravenseat fill', 'cd C:/x/ravenseat && ravenseat fill', 'npx ravenseat fill', 'node C:/x/orchestrator/ravenseat.mjs fill',
+      'Set-Location -Path C:/x/ravenseat; npm test', 'Set-Location -LiteralPath C:/x/ravenseat; ravenseat show', 'find "$dir" -name test', 'eslint $dir test', 'python "$file" test', '$x = Get-ChildItem', '(ls).Count',
+    ]],
   ])('ordinary lines pass: %s', async (_what, all) => {
-    for (const line of all) expect(await shell({ conversationId: TOP }, line), line).toEqual({});
+    expect(await refusedOf(all)).toEqual([]);
   });
 
   it('a plain read of a queue state file passes for a subagent too, but the owner log and the evidence, which an agent never names', async () => {
@@ -487,290 +361,6 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
       expect(await shell({ conversationId: TOP }, 'cat .env')).toEqual({});
       expect(recorded.map((r) => `${r.guard} ${r.rule} ${r.decision}`)).toEqual(rows);
     }
-  });
-});
-
-// HOST-UNDO-1: the CLI's own check goes by the programs above the command, which agy's sandbox hides.
-describe('an Antigravity session does not install, undo or replace its own setup', () => {
-  const SETUP = 'ravenseat setup --client antigravity';
-  const answers = async (line: string) => {
-    const all = [];
-    for (const [who, ids] of CALLERS) all.push({ who, answer: await shell(ids, line) });
-    return all;
-  };
-
-  const DIR = 'plugin/scripts/orchestrator';
-  const COMMIT = (reader: string, last = '') => `git commit -m "$(${reader} <<'EOF'\ndocs: ravenseat setup --update\nEOF\n)"${last}`;
-  const LINES = [
-      // A part of a dry call, a commit or another call that runs, or a name only the shell knows.
-      'ravenseat setup --dry "$(ravenseat setup --apply)"', 'ravenseat setup --dry `ravenseat setup --apply`', 'ravenseat setup --dry "`ravenseat setup --apply`"', 'ravenseat setup --dry (ravenseat setup --apply)', 'ravenseat setup --dry; ravenseat setup --apply', 'ravenseat setup --dry && ravenseat setup --update',
-      'ravenseat setup --dry | xargs ravenseat setup --update', 'ravenseat setup --update "--dry $x"', 'ravenseat show "$(ravenseat setup --apply)"', "ravenseat show # it's\nravenseat setup --update\n# it's",
-      'ravenseat $c --update', 'c=setup; ravenseat $c --update', 'ravenseat "$c" --apply --client codex', 'a=set; b=up; ravenseat $a$b --update', 'ravenseat set* --update', 'ravenseat s?tup --update', 'ravenseat {setup,--update}', "ravenseat ('set' + 'up') --update", 'ravenseat setup @flags', '$r setup --update', '$r $s --update',
-      // The script by a pattern or a variable, and the words in different statements.
-      `node ${DIR}/s*.mjs --update`, `node ${DIR}/set?p.mjs --update`, `node ${DIR}/[s]etup.mjs --update`, `node --import x ${DIR}/s*.mjs --update`, `${DIR}/s*.mjs --update`, `node $(ls ${DIR}/s*.mjs) --update`, `node "$(ls ${DIR}/s*.mjs)" --update`, `node (gi ${DIR}/s*.mjs) --update`, `bash <(cat x) --update`, 'node "$f" --overwrite', 'exec $f --update', 'for f in a; do $f --update; done',
-      'echo setup --update | xargs ravenseat', 'echo --update | xargs ravenseat setup', `ls ${DIR}/s*.mjs | xargs -I{} node {} --update`, `find ${DIR} -name "s*p.mjs" -exec node {} --update ";"`, `echo --update | xargs node ${DIR}/s*.mjs`, 'grep -h "ravenseat setup --update" README.md | sh', `bash -c "node ${DIR}/s*.mjs --update"`, `ravenseat heavy -- "node ${DIR}/s*.mjs --update"`, `ravenseat bisect --cmd "node ${DIR}/s*.mjs --update"`,
-      `node ${DIR}/s*.mjs --up"date"`, `sh <<'EOF'\nnode ${DIR}/setup.mjs --update\nEOF`, COMMIT('sh'), COMMIT('cat', '; ravenseat setup --update'), COMMIT('cat', ' && node s*.mjs --update'),
-      'node scripts/install.mjs ../x --overwrite', 'node scripts/i*.mjs ../x --overwrite',
-      `${SETUP} --undo x --apply`, `${SETUP} --apply`, 'ravenseat setup --client codex --undo x --apply', 'ravenseat setup --settings', 'ravenseat setup --settings local', 'ravenseat setup --claude-md', 'ravenseat setup --overwrite', 'ravenseat setup --update', 'ravenseat setup --upgrade',
-      'node scripts/orchestrator/setup.mjs --client antigravity --undo x --apply', 'node C:\\x\\orchestrator\\setup.mjs --update', 'node C:\\x\\orchestrator\\ravenseat.mjs setup --update', `npx ${SETUP} --apply`, 'cd C:/x/orchestrator && node setup.mjs --overwrite',
-      `bash -c "${SETUP} --undo x --apply"`, `powershell -Command "${SETUP} --apply"`, `cmd /c ${SETUP} --apply`, `ravenseat heavy -- ${SETUP} --undo x --apply`, `ravenseat bisect --cmd "${SETUP} --apply"`, `echo "${SETUP} --apply" | sh`, `echo --apply | xargs ${SETUP} --undo x`,
-      `${SETUP} --undo x 2>&1 --apply`, `${SETUP} --ap"ply"`, `${SETUP} --ap^ply`, 'ravenseat set"up" --update', `${SETUP} \`\n--apply`, `${SETUP}\\\n --apply`, '$cli setup --update', '& $cli setup --update', `git commit -m "$(${SETUP} --apply)"`, `git commit -m (${SETUP} --apply)`,
-      'ravenseat setup {--client,codex,--apply}', 'ravenseat setup --up{date,}', 'f=--update; ravenseat setup $f', 'ravenseat setup $UPDATE', 'ravenseat setup @("--update")', `python -c "import os; os.system('${SETUP} --apply')"`, 'ravenseat queue setup --update', 'RAVENSEAT.CMD setup --update',
-      // --dry in a comment, in a file name or for another program is not the setup's.
-      `${SETUP} --apply <<< --dry`, `${SETUP} --apply << --dry\nx\n--dry`, `node ${DIR}/raven*.mjs setup --update`,
-      `${SETUP} --apply # --dry`, `${SETUP} --apply > --dry`, `${SETUP} --apply; echo --dry`, `bash -c "${SETUP} --apply" --dry`,
-  ];
-
-  it.each([
-    ['as set', undefined],
-    ['off', { enabled: false, except: [], queueRules: false }],
-  ])('each form is refused for the orchestrator and for a subagent, whatever host is recorded (agentGuard %s)', async (_what, agentGuard) => {
-    if (agentGuard) settings.agentGuard = agentGuard;
-    for (const cursor of [{ host: 'antigravity' }, { host: 'claude' }, null]) {
-      record(cursor);
-      const passed: string[] = [];
-      for (const line of LINES) for (const { who, answer } of await answers(line)) if (answer.decision !== 'deny') passed.push(`${who}: ${line}`);
-      expect(passed).toEqual([]);
-    }
-  });
-
-  it('the orchestrator is told whose it is, and no agentGuard setting opens it for a subagent', async () => {
-    settings.agentGuard = { enabled: false, except: [], queueRules: false };
-    for (const { who, answer } of await answers(`${SETUP} --undo x --apply`)) expect(answer.reason, who).toMatch(/^setup-guard: .*the owner does it from their own terminal/);
-  });
-
-  it('a plan, a preview, a plain setup and the words as text pass', async () => {
-    for (const line of [
-      'ravenseat setup --dry', SETUP, `${SETUP} --undo x`, `${SETUP} --apply --dry`, 'ravenseat setup --update --dry', 'ravenseat setup', 'ravenseat setup --record',
-      'grep -n "ravenseat setup --update" README.md', `git commit -m "docs: ${SETUP} --apply"`, 'ravenseat add X-1 --title "ravenseat setup --update"', 'npm run setup -- --update', 'npm install --settings x', 'node tools/build-setup.js --update',
-      // The same with its output read, and messages that name the command.
-      'ravenseat setup --update --dry 2>&1', 'ravenseat setup --update --dry | head -50', 'ravenseat setup --update --dry 2>&1 | tail -20', `node ${DIR}/setup.mjs --update --dry`, 'ravenseat setup --dry && git status', 'cat docs/setup.md | head -5',
-      COMMIT('cat'), COMMIT('cat', ' -- src/a.js'), 'git commit -m "docs: the owner\'s setup\n\nravenseat setup --update is refused (HOST-1)" -- src/a.js', "git commit -F - <<'EOF'\ndocs: ravenseat setup --update, it's the owner's\nEOF", "git commit -m 'docs: `ravenseat setup --update`'", 'git add a.js && git commit -m "fix #12: ravenseat setup --apply"', `ravenseat finding "ravenseat setup --update is refused"`,
-      // Other programs with a flag of the same name.
-      'npx vitest run --update tests/a.test.ts', 'npm update && npx vitest run --update', 'pip install --upgrade "$PKG"', 'python -m pip install --upgrade pip', 'ravenseat decide --apply answers.json', 'git submodule update --init', 'for f in *.md; do npx prettier --check "$f"; done', 'npx eslint setup.mjs', 'rm -rf setup/*.log', 'npx tsc -p tools/setup',
-    ])
-      expect(await shell({ conversationId: TOP }, line), line).toEqual({});
-  });
-
-  it.each([
-    ['a file named like the setup script, beside a pattern or a variable', [
-      'git add vitest.setup.mjs src/*.test.ts', 'node --check setup.mjs; echo $?', 'Get-Content setup.mjs | Select-Object -First 80', 'node --check setup.mjs 2>$null', 'npx vitest run --update vitest.setup.mjs', 'ravenseat setup; echo $?',
-    ]],
-    ['a flag of the same name for a program known by its name', [
-      'node scripts/backfill.mjs --apply --org $ORG', 'node scripts/backfill.mjs --org $ORG --apply', 'npx vitest --update $FILE', 'npx vitest --update src/*.test.ts', 'npx vitest run src/*.test.ts --update', 'npx vitest run --update "app/[id]/page.test.ts"', 'npx vitest run --update app/[id]/page.test.ts',
-      'npx @scope/tool --apply', 'ls src/*.ts | xargs npx vitest run --update', 'for f in src/*.ts; do npx vitest run --update "$f"; done',
-    ]],
-    ['a variable, a test or a block in another statement', [
-      '$env:CI = 1; npx vitest run --update a.test.ts', 'CI=$X npx vitest run --update a.test.ts', '$out = npx vitest run --update a.test.ts', '[ -f r.txt ] && pip install --upgrade x', 'if [ -f r.txt ]; then pip install --upgrade x; fi', 'if (Test-Path r.txt) { pip install --upgrade x }', '(npx vitest run --update a.test.ts)',
-    ]],
-    ['a literal path with brackets', ['git add app/[id]/page.tsx', 'npx prettier --check app/[id]/page.tsx', 'npx eslint app/[id]/setup.mjs']],
-  ])('ordinary lines pass for the orchestrator: %s', async (_what, all) => {
-    const refused: string[] = [];
-    for (const line of all) {
-      const answer = await shell({ conversationId: TOP }, line);
-      if (answer.decision) refused.push(`${line}: ${answer.reason}`);
-    }
-    expect(refused).toEqual([]);
-  });
-
-  // HOST-LINES-1: `.` as a folder, the word after xargs -I and a lone `{` name no program.
-  const NAMED = [
-    'find . -name "*.test.ts" -exec npx vitest run --update {} +', 'find . -name "*.test.ts" | xargs npx vitest run --update', 'ls src/*.ts | xargs -I {} npx vitest run --update {}',
-    'if (Test-Path a) { npx vitest run a } else { npx vitest run --update a }',
-  ];
-  const HIDDEN = [
-    'node {} --update', 'ls src/*.mjs | xargs -I {} node {} --update', 'ls src/*.mjs | xargs -I {} {} --update', 'find . -name "s*p.mjs" -exec node {} --update ";"',
-    'if (Test-Path a) { npx vitest run a } else { node $f --update }', 'if (Test-Path a) { npx vitest run a } else { . $f --update }', '. $f --update', 'for f in a; do . $f --update; done', 'bash -c ". $f --update"',
-  ];
-  const codexAnswer = async (ids: Row, command: string) => {
-    const host = codexPolicy.createHost(hostOptions({}, { env: { CODEX_HOME: path.join(path.dirname(root), 'codex-home') }, onlyHost: undefined }));
-    const raw = { hook_event_name: 'PreToolUse', turn_id: 't1', cwd: root, permission_mode: 'default', session_id: 'thread-top', ...ids, tool_name: 'Bash', tool_input: { command } };
-    return JSON.stringify(await codexHooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) }));
-  };
-  const CODEX_CALLERS: [string, Row][] = [['the Codex orchestrator', {}], ['a Codex agent', { agent_id: 'thread-sub', agent_type: 'worker' }]];
-
-  it('find with a folder, xargs -I and an else block pass for an Antigravity and a Codex session when the program is written out', async () => {
-    settings.guards = { secretReads: 'block', agentPackages: ['vitest'] }; // the temp project has no package.json that names it
-    const stopped: string[] = [];
-    for (const line of NAMED) {
-      for (const { who, answer } of await answers(line)) if (answer.decision) stopped.push(`${who}: ${line}: ${answer.reason}`);
-      for (const [who, ids] of CODEX_CALLERS) {
-        const answer = await codexAnswer(ids, line);
-        if (answer !== '{}') stopped.push(`${who}: ${line}: ${answer}`);
-      }
-    }
-    expect(stopped).toEqual([]);
-  });
-
-  it('the same forms are refused when the program is filled in, and a Codex session is refused the whole list too', async () => {
-    const passed: string[] = [];
-    // An agent can be stopped by its own rules first, so there any refusal counts.
-    for (const line of HIDDEN)
-      for (const { who, answer } of await answers(line)) if (answer.decision !== 'deny' || (who !== 'a subagent' && !/^setup-guard/.test(answer.reason ?? ''))) passed.push(`${who}: ${line}`);
-    for (const line of [...LINES, ...HIDDEN]) for (const [who, ids] of CODEX_CALLERS) if (!(await codexAnswer(ids, line)).includes('"permissionDecision":"deny"')) passed.push(`${who}: ${line}`);
-    expect(passed).toEqual([]);
-  });
-
-  // The setup rule is asked first (ownerLine), so another guard's refusal shows that it let the line through. That guard, for the
-  // owner's records (approval/shellWrites.js), takes these for a program it cannot read, in Claude's main session too.
-  it('leaves a line with an unread program to the guard that also stops it for Claude', async () => {
-    for (const line of ['(Get-Content setup.mjs)[0..80]', '$env:CI=1; npx vitest run --update a.test.ts', 'bash -c "npx vitest --update $FILE"'])
-      expect((await shell({ conversationId: TOP }, line)).reason ?? '', line).not.toMatch(/setup-guard/);
-  });
-});
-
-// HOST-CLAIM-1: agy's sandbox hides the programs above a command, so the CLI cannot see who claims to be Claude Code; the hook can.
-describe('an Antigravity session records no other client as the host', () => {
-  const PULSE = 'ravenseat orchestrator pulse --session prove';
-  const top = (line: string, host = hostWith()) => shell({ conversationId: TOP }, line, host);
-  const refused = async (lines: string[], host = hostWith()) => {
-    for (const line of lines) {
-      const answer = await top(line, host);
-      expect(answer.decision, line).toBe('deny');
-      expect(answer.reason, line).toMatch(/^host-guard: .*Run instead: ravenseat orchestrator pulse --session "<name>" --host antigravity\b[^\n]*$/);
-    }
-  };
-  const passes = async (lines: string[], host = hostWith()) => {
-    for (const line of lines) expect(await top(line, host), line).toEqual({});
-  };
-
-  it.each([
-    ['--host claude', [`${PULSE} --host claude`, `${PULSE} --host Claude`, `ravenseat orchestrator --host claude pulse`, `${PULSE} --host claude --host antigravity`, `${PULSE} --host antigravity --host claude`, `${PULSE} --host codex`]],
-    ['--host=, which the CLI does not read, so the host falls back', [`${PULSE} --host=claude`, `${PULSE} --host=antigravity`, `${PULSE} --host`, `${PULSE} --host ""`]],
-    ['RAVENSEAT_HOST', [
-      `RAVENSEAT_HOST=claude ${PULSE}`, `env RAVENSEAT_HOST=claude ${PULSE}`, `export RAVENSEAT_HOST=claude; ${PULSE}`, `set RAVENSEAT_HOST=claude && ${PULSE}`, `$env:RAVENSEAT_HOST='claude'; ${PULSE}`, `$env:ravenseat_host = "claude"; ${PULSE}`,
-      `RAVENSEAT_HOST=claude ${PULSE} --host antigravity`, 'RAVENSEAT_HOST=claude ravenseat fill',
-    ]],
-    ['no host on a new session', [PULSE, 'ravenseat orchestrator pulse --session new']],
-    ['another way to run the CLI', [
-      `npx ${PULSE}`, 'node scripts/orchestrator/queue.mjs orchestrator pulse --host claude', 'ravenseat queue orchestrator pulse --session new', `${PULSE} -- --help`, `bash -c "${PULSE} --host claude"`, `powershell -Command "${PULSE} --host claude"`,
-      `cmd /c ${PULSE} --host claude`, `timeout 60 ${PULSE} --host claude`, `echo x; ${PULSE} --host claude`, 'ravenseat orch^estrator pulse --host claude', `ravenseat heavy -- ${PULSE} --host claude`,
-      'R=ravenseat; $R orchestrator pulse --host claude', '& $cli orchestrator pulse --host claude', `echo claude | xargs ${PULSE} --host`, "Start-Process ravenseat -ArgumentList 'orchestrator','pulse','--host','claude'", `Start-Process ravenseat '${PULSE.slice(10)}'`,
-    ]],
-  ])('AC1: a pulse is refused, with and without a recorded host: %s', async (_what, lines) => {
-    for (const cursor of [null, { host: 'antigravity' }, { host: 'claude' }]) {
-      record(cursor);
-      await refused(lines);
-    }
-    for (const line of lines) expect((await shell({ conversationId: SUB, rootConversationId: TOP }, line)).decision, line).toBe('deny');
-  });
-
-  it('a line that names the queue\'s CLI in any other way than a plain read or the plain pulse is refused, while this client is not recorded', async () => {
-    const own = `${PULSE} --host antigravity`;
-    const lines = [
-      // An owner flag before the command, which the CLI takes off.
-      `ravenseat --owner-said x orchestrator pulse --host claude`, `ravenseat --reading x orchestrator pulse --host claude`, 'ravenseat --owner-said x fill', 'ravenseat --owner-said=x receive A-1',
-      // A command that starts one of the others, by itself or in its stuck sweep.
-      'ravenseat cloud collect --host antigravity', 'ravenseat wait --pulse --host antigravity', 'ravenseat merge A-1 --host antigravity', 'ravenseat add X-1 --title a', 'ravenseat edit A-1 --title a', 'ravenseat wait', 'ravenseat resolve Q1 --choice 1', 'ravenseat apply x.json', 'ravenseat fill --host antigravity',
-      // A program, a script or a word that only the shell knows.
-      'node $q orchestrator pulse --host claude', 'npx $cli fill', 'node "$q" fill', 'npx -y $cli fill', 'npm exec $cli fill', 'node $q', 'Start-Process $cli fill', '$cli fill', '& $cli fill', 'xargs $cli fill', 'node --title x $q orchestrator pulse', "& ('raven'+'seat') fill",
-      // A redirect sign in quotes, which is a word to the CLI.
-      `${PULSE} --host claude ">" --host antigravity`, `${PULSE} ">" --host claude --host antigravity`, `${own} ">" x`, `ravenseat decide ">" --apply-recommended`, `ravenseat ">" show orchestrator pulse --host claude`,
-      // The whole line as one text.
-      `ravenseat bisect --cmd "${PULSE} --host claude"`, 'ravenseat bisect --cmd "ravenseat fill"', `node -e "require('child_process').execSync('ravenseat fill')"`, `python -c "import os; os.system('ravenseat fill')"`, `echo "${PULSE} --host claude" | sh`, 'rg "ravenseat fill" a.md | sh', 'watch "ravenseat fill"', 'ssh localhost "ravenseat fill"', 'cat a.md | xargs ravenseat',
-      'ravenseat show "a\\" ; ravenseat fill "', 'ravenseat show "$(ravenseat fill)"', 'ravenseat show `ravenseat fill`', 'git commit -m "$(ravenseat fill)"', 'cat (ravenseat fill)', 'ravenseat show <<EOF\nravenseat fill\nEOF', 'alias r=ravenseat; r fill', 'node scripts/orchestrator/merge-track.mjs A-1', 'raven"seat" fill', 'ravenseat decide --apply-recommended', 'RAVENSEAT_HOST=claude ravenseat show',
-      // The pulse in another form than the plain one.
-      'ravenseat orchestrator pulse', 'npx ravenseat orchestrator pulse', 'node scripts/orchestrator/queue.mjs orchestrator pulse --help',
-      `${own} --host antigravity`, `${own} --host claude`, `${own} --other x`, 'ravenseat orchestrator --host antigravity pulse', `bash -c "${own}"`, `X=1 ${own}`, `ravenseat orchestrator pulse --session "a\\" --host claude " --host antigravity`,
-    ];
-    for (const cursor of [null, { host: 'claude' }, '{broken']) {
-      record(cursor);
-      const passed: string[] = [];
-      for (const line of lines) if ((await top(line)).decision !== 'deny') passed.push(line);
-      expect(passed).toEqual([]);
-    }
-  });
-
-  it('ordinary lines that do not run the queue\'s CLI pass, also while no host is recorded', async () => {
-    record(null);
-    await passes([
-      'git status', 'git -C $dir merge x', 'git commit -m "tidy the ravenseat setup"', 'npm test', 'npm run start', 'npm --prefix $dir run build', 'FOO=1 npm test', 'npx vitest run "$FILE"', 'npm test; if ($LASTEXITCODE -ne 0) { exit 1 }',
-      'grep -n ravenseat README.md', 'rg "ravenseat fill" src | head -5', 'Get-Content docs/ravenseat.md', 'Select-String ravenseat a.md', 'cat C:/tools/ravenseat/notes.md',
-      'node build.js', 'node "$dir/build.js"', 'node -e "console.log(1)"', 'node C:\\x\\ravenseat\\build.js', 'cd C:/x/ravenseat/app', 'docker start x',
-      '$x = Get-ChildItem', '(ls).Count', 'foreach ($f in $files) { cat $f }', 'Get-ChildItem | Where-Object { $_.Length -gt 5 }', 'for f in a b; do echo $f; done',
-    ]);
-  });
-
-  it('a cd to a folder named ravenseat, and a variable before a word that is also a queue command, pass while no host is recorded', async () => {
-    record(null);
-    await passes([
-      'cd C:/x/ravenseat && npm test', 'cd C:/x/ravenseat', 'cd "C:/my work/ravenseat" && git status', 'cd C:\\x\\ravenseat; npm test', 'cd /d C:\\x\\ravenseat && npm test', 'Set-Location ../ravenseat; git status', 'cd C:/x/ravenseat && ravenseat show',
-      'eslint $dir test', 'python "$file" test',
-    ]);
-    // The push guard asks about a write to a target it cannot read, in every session; that answer is not this rule's.
-    for (const line of ['cp "$src" test', 'mv $a run', 'mkdir -p $dir test', 'Copy-Item $src test']) expect((await top(line)).reason ?? '', line).not.toMatch(/host-guard/);
-  });
-
-  it('a cd to that folder opens nothing else on the line, and a program that starts another is still asked', async () => {
-    record(null);
-    await refused([
-      'cd C:/x/ravenseat && ravenseat fill', 'cd C:/x/ravenseat; ./ravenseat fill', 'cd C:/x/ravenseat && node queue.mjs fill', 'cd C:/x/ravenseat && $cli fill', 'cd "$(ravenseat fill)"', 'cd (ravenseat fill)', 'cd `ravenseat fill`', 'cd ravenseat ravenseat fill',
-      'echo ";cd " && ravenseat fill && echo " "', 'cp "$src" test; $cli fill', 'cp "$src" test && ravenseat fill',
-      'sudo $cli fill', 'timeout 60 $cli fill', 'time $cli fill', 'if true; then $cli fill; fi', 'pnpm dlx $cli fill', 'find . -exec $cli fill {} +', 'cross-env A=1 $cli fill', 'corepack pnpm exec $cli fill', 'call %CLI% fill', 'case a in a) $cli fill;; esac', 'bash $dir fill', '$run x $cli fill',
-    ]);
-  });
-
-  it('a claim with a word the shell builds is refused', async () => {
-    for (const line of [`${PULSE} --host $h`, 'ravenseat orchestrator $p --host claude', 'ravenseat orchestrator $p', 'ravenseat $c --host claude', 'ravenseat $c', 'ravenseat orchestrator "pu"lse --host claude', 'ravenseat @a', "ravenseat orchestrator ('pul'+'se')"]) {
-      expect((await top(line)).decision, line).toBe('deny');
-    }
-  });
-
-  it('AC3: a pulse with --host antigravity passes, whatever is recorded', async () => {
-    for (const cursor of [null, { host: 'claude' }, { host: 'antigravity' }, '{broken']) {
-      record(cursor);
-      await passes([`${PULSE} --host antigravity`, 'ravenseat orchestrator pulse --session "my work" --host antigravity', 'ravenseat orchestrator pulse --host antigravity --session new', 'node "C:/x/orchestrator/ravenseat.mjs" orchestrator pulse --session prove --host antigravity']);
-      // With the error stream beside the output, and by an unquoted Windows path (HOST-UNDO-1).
-      await passes([`${PULSE} --host antigravity 2>&1`, `${PULSE} --host antigravity 2>&1 | tail -5`, 'node C:\\x\\orchestrator\\ravenseat.mjs orchestrator pulse --host antigravity', 'node C:\\x\\orchestrator\\ravenseat.mjs show']);
-      await refused([`${PULSE} --host claude 2>&1`, `${PULSE} 2>&1`, 'node C:\\x\\orchestrator\\ravenseat.mjs orchestrator pulse --host claude', 'node C:\\x\\orchestrator\\queue.mjs orchestrator pulse --host antigravity']);
-    }
-  });
-
-  const RECORDS = [
-    'ravenseat fill --scratchpad x', 'ravenseat start A-1', 'ravenseat resume A-1 --reason fix', 'ravenseat receive A-1', 'ravenseat set A-1 ready', 'ravenseat pulse-check', 'ravenseat triage A-1 --verdict ready', 'ravenseat triage A-1 --plan ok', 'ravenseat triage --auto --execute',
-    'ravenseat merge A-1', 'ravenseat wait --pulse', 'ravenseat cloud collect', // these run one of the others
-  ];
-
-  it('the other commands that record the host pass while this session is the recorded one, and only then', async () => {
-    await passes(RECORDS);
-    await passes(['ravenseat orchestrator pulse', 'ravenseat orchestrator stop', 'ravenseat add X-1 --title a', 'ravenseat wait', 'ravenseat receive A-1 2>&1 | tail -20', 'cd src && ravenseat receive A-1', 'npx $cli test']);
-    const old = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
-    for (const cursor of [null, '{broken', '[]', { host: 'claude' }, { host: undefined }, { host: 'antigravity', updated: old }, { host: 'antigravity', updated: 'x' }]) {
-      record(cursor);
-      await refused(RECORDS);
-    }
-  });
-
-  it('they are refused beside a claim, another session name or another queue, also with this session recorded', async () => {
-    await refused(RECORDS.flatMap((line) => [`${line} --host claude`, `${line} --host=claude`, `${line} --session new`, `RAVENSEAT_HOST=claude ${line}`, `QUEUE_SESSION=new ${line}`]));
-    await refused(['cd ../other && ravenseat fill', 'cd C:/other && ravenseat fill', 'cd src/../.. && ravenseat fill', 'ravenseat fill --ho"st" claude','Set-Location ..; ravenseat fill', 'QUEUE_FOLDER=x ravenseat fill', '$env:QUEUE_ROOT = "x"; ravenseat fill', 'ravenseat orchestrator stop; ravenseat fill', 'ravenseat orchestrator --json stop; ravenseat fill', 'env -C ../other ravenseat fill']);
-    await refused(['ravenseat fill'], hostWith({}, { env: { QUEUE_SESSION: 'new' } }));
-    await passes(['ravenseat fill'], hostWith({}, { env: { QUEUE_SESSION: 'prove' } }));
-  });
-
-  it('a command run in another repository is refused, since the recorded host there is not known', async () => {
-    const other = path.join(path.dirname(root), 'other');
-    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
-    const run = (CommandLine: string) => call({ conversationId: TOP }, 'run_command', { CommandLine, Cwd: other });
-    expect((await run('ravenseat fill')).reason).toMatch(/^host-guard/);
-    expect(await run('ravenseat show')).toEqual({});
-  });
-
-  it('AC2: show, takeover, decide and the other reads pass, whatever is recorded', async () => {
-    const reads = [
-      'ravenseat show', 'ravenseat takeover', 'ravenseat decide', 'ravenseat info A-1', 'ravenseat status', 'ravenseat orchestrator', 'ravenseat orchestrator --json', 'ravenseat orchestrator programs', 'ravenseat blockers', 'ravenseat resolutions --unlogged',
-      'ravenseat', 'ravenseat --help', 'ravenseat help fill', 'ravenseat fill --help', 'ravenseat decide --json --max 5', 'ravenseat show A-1 2>&1 | head -40', 'ravenseat status > out.txt', 'cd src && ravenseat show', 'ravenseat show; git status', 'node "C:/x/orchestrator/ravenseat.mjs" show',
-      'rg ravenseat fill src', `rg "${PULSE} --host claude" docs`, `git commit -m "${PULSE} --host claude"`,
-    ];
-    for (const cursor of [null, { host: 'claude' }, { host: 'antigravity' }, '{broken']) {
-      record(cursor);
-      await passes(reads);
-    }
-  });
-
-  it('a host without onlyHost, as the Codex hook has it today, has no such rule', async () => {
-    record(null);
-    await passes([PULSE, 'ravenseat fill'], hostWith({}, { onlyHost: undefined }));
   });
 });
 

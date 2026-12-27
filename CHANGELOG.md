@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - Your own "push" in the chat now also sends a release tag whose commit is already on the remote main, with no question first, and a `cd` into the project's main folder in front of the push no longer holds it.
 - Your yes in the chat is now enough to publish the GitHub release of a tag that is already out; other GitHub posts ask as before.
+- In a Codex chat the owner's own yes now opens a held step, as in Claude Code, and Codex and Antigravity sessions run ordinary commands that were refused only there; a push, protected files, private paths and queue.json are guarded as before, and Antigravity still takes the owner's answers on the board.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.

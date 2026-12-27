@@ -14,14 +14,21 @@
 // Who is it? A payload with an agent_id is an agent the session started, so never the orchestrator. A Codex run the queue
 // started is known by its worktree, or by the mark in its environment (isMarked): the helper mark of cli/advReview.mjs, or
 // the task id a launched track gets. It is a helper, also in a folder outside the project.
-// On top of the shared rules, what only holds for Codex:
-//   - it reads files through the shell, so a shell line that names a path the owner closed (privatePaths, read: false) is
-//     refused (namedIn). A bare word that is the folder's name counts; the text of a commit or a ravenseat call does not
-//     (withoutTexts), unless bash and PowerShell end the quotes of the line in different places, or can (sameQuotes);
-//   - its hooks, rules and instructions (.codex, CODEX_HOME, AGENTS.override.md) and this folder are not written by an
-//     agent. A shell line that names one, judged by the path it leads to (setupIn), only reads, one named file at a time: the
-//     folder itself or a glob in it would print the login too;
-//   - setup --apply for a client is the owner's, since it can take these hooks away.
+// The owner's yes in the chat opens a held step, as in Claude Code (SELF-ACCESS-1): the session file says who wrote it (./session.js),
+// approval/hostOwner.js saidYes says whether it names the step, and one yes is used up by the PreToolUse of the call.
+// On top of the shared rules, what only holds for Codex, each with the harm it stops (Claude Code has the same limit by its Read,
+// Edit and Agent tools, which Codex does not have):
+//   - namedIn: it reads files through the shell, so a shell line that names a path the owner closed (privatePaths, read: false)
+//     is refused: private text in the transcript. A bare word that is the folder's name counts; the text of a commit or a
+//     ravenseat call does not (withoutTexts), unless bash and PowerShell end the quotes of the line in different places, or can
+//     (sameQuotes). FOLDERS_DENY: a line whose folders cannot be followed could read one unseen;
+//   - SETUP_DENY: its hooks, rules and instructions (.codex, CODEX_HOME, AGENTS.override.md) and this folder are not written by an
+//     agent: it would take its own guards away. A shell line that names one, judged by the path it leads to (setupIn), only
+//     reads, one named file at a time; LOGIN_DENY: the folder itself or a glob in it would print the login;
+//   - spawn_agent from an agent that was started: runs nobody counts. The session itself starts as many as it likes;
+//   - PUSH_TOOL: a push through a tool that is no shell: work leaves the machine without the owner's word;
+//   - MARKED_DENY: a run the queue started outside the project has no owner to ask, so it runs no queue command;
+//   - the paths in an unknown tool are tried as writes: a protected file changed by a tool the guards do not know by name.
 // Limits, beside the shared ones: a path that is built when the line runs (a variable) is not seen, and neither is a file name
 // the shell puts together from parts (`~/.code{x,y}/auth.json`, `.co{d..d}ex`, `.co$'dex'`) or a write through a part that is only
 // a wildcard (`~/.?????/hooks.json`): the guard is there to stop mistakes, not somebody who tries to fool it; the text of a
@@ -66,7 +73,6 @@ const SETUP_DENY = deny(
   "Hook guard: this call changes, or can change, Codex's own setup (its hooks, rules and instructions in .codex or CODEX_HOME, AGENTS.override.md) or the files the hooks run. " +
     'The owner changes it from their own terminal. To read one, name that one file in one plain command, never the folder or a glob.',
 );
-const APPLY_DENY = deny('Hook guard: setup --apply changes the hooks that guard this session. The owner runs it from their own terminal; without --apply it only shows the plan.');
 const MARKED_DENY = deny('push-guard: the queue started this run itself, so it runs no ravenseat command and no push. It gives its answer as its last message.');
 
 /** Codex's own login and the ones it keeps for MCP servers, in its folder. */
@@ -309,7 +315,7 @@ function createHost(opts = {}) {
     forms?.add(p);
     return (opts.readings ?? PK.localPaths)(p, base);
   };
-  const shared = AG.createHost({ ...opts, readings });
+  const shared = AG.createHost({ ...opts, readings, ownerChat: true });
   const env = opts.env ?? process.env;
   /** Did the queue start this run itself? */
   const isMarked = () => OW.isHelperRun(env) || Boolean(env.RAVENSEAT_TASK_ID);
@@ -319,8 +325,9 @@ function createHost(opts = {}) {
   const home = () => require('./setupApply.js').codexHome({ env });
 
   /** The call in Antigravity's words. An agent's or a marked run's root is never its own id, so it is never read as the top-level session. */
-  const rawOf = ({ session, agent, cwd }, name, args) => ({
+  const rawOf = ({ session, agent, cwd, transcript = null }, name, args) => ({
     hookEventName: 'PreToolUse',
+    transcriptPath: agent === null && !isMarked() ? transcript : null, // the owner's yes is said to the session itself
     conversationId: agent ?? session,
     rootConversationId: agent === null && !isMarked() ? null : `root:${session}`,
     cwd,
@@ -328,8 +335,9 @@ function createHost(opts = {}) {
     toolCall: { id: null, name, args },
   });
   const ask = async (input, context, name, args) => {
-    const raw = rawOf({ session: input.session, agent: input.agent.id, cwd: input.cwd }, name, args);
-    const answer = await shared.decide(asAntigravity(raw), context.shared);
+    const raw = rawOf({ session: input.session, agent: input.agent.id, cwd: input.cwd, transcript: input.transcript }, name, args);
+    // One call gives both events: the first uses the owner's yes up, the second only looks.
+    const answer = await shared.decide({ ...asAntigravity(raw), useYes: input.event === 'PreToolUse' }, context.shared);
     return answer.kind === 'pass' ? PASS : deny(inCodex(answer.reason));
   };
   const write = async (input, context, file) => (setupIn(home())(PK.keys(file)) ? SETUP_DENY : ask(input, context, 'write_file', { TargetFile: file }));
@@ -343,7 +351,6 @@ function createHost(opts = {}) {
     if (dirs.some((dir) => kindOf(PK.keys(dir)))) return SETUP_DENY;
     const text = withoutTexts(command);
     const plain = text.replace(/[\\^`'"]/g, '');
-    if (['setup', '--client', '--apply'].every((word) => plain.toLowerCase().includes(word))) return APPLY_DENY;
     const named = namedIn(text, { dirs, cfg: config(), home: home(), late });
     if (named.refused) return named.refused;
     const inText = SETUP_IN_SHELL.test(text);
@@ -390,6 +397,27 @@ function createHost(opts = {}) {
     shellDirs,
   });
 
+  /** The answer to one tool call. */
+  const judge = async (input, context) => {
+    if (context.failed) return deny(FAILED);
+    if (context.shared.refusal) return deny(inCodex(context.shared.refusal));
+    try {
+      // A marked run can start outside the project: an outside reviewer works in its package folder.
+      if (!context.shared.inQueue) return isMarked() && linesIn(input.tool.input).some(runsQueue) ? MARKED_DENY : PASS;
+      if (input.tool.name === 'apply_patch') return await policy.decide(input, context);
+      // The shell under any name: each command line in the arguments, then the rest of an unknown tool's arguments.
+      for (const command of linesIn(input.tool.input)) {
+        const args = Object.fromEntries(Object.entries(input.tool.input).filter(([key]) => !LINE_ARG.test(key)));
+        const answer = await policy.decide({ ...input, tool: { ...input.tool, name: 'Bash', input: { ...args, command } } }, context);
+        if (answer.kind !== 'pass') return answer;
+      }
+      if (input.tool.name === 'Bash' && linesIn(input.tool.input).length) return PASS;
+      return await policy.decide({ ...input, tool: { ...input.tool, input: withoutLines(input.tool.input) } }, context);
+    } catch {
+      return deny(FAILED); // error-ignored: the error text can hold a secret; the call is not run
+    }
+  };
+
   return {
     async resolveContext(raw) {
       const own = { client: 'codex', session: raw?.session_id, agent: raw?.agent_id ?? null };
@@ -402,23 +430,9 @@ function createHost(opts = {}) {
     },
     async decide(input, context) {
       if (!TOOL_CALLS.has(input.event)) return PASS;
-      if (context.failed) return deny(FAILED);
-      if (context.shared.refusal) return deny(inCodex(context.shared.refusal));
-      try {
-        // A marked run can start outside the project: an outside reviewer works in its package folder.
-        if (!context.shared.inQueue) return isMarked() && linesIn(input.tool.input).some(runsQueue) ? MARKED_DENY : PASS;
-        if (input.tool.name === 'apply_patch') return await policy.decide(input, context);
-        // The shell under any name: each command line in the arguments, then the rest of an unknown tool's arguments.
-        for (const command of linesIn(input.tool.input)) {
-          const args = Object.fromEntries(Object.entries(input.tool.input).filter(([key]) => !LINE_ARG.test(key)));
-          const answer = await policy.decide({ ...input, tool: { ...input.tool, name: 'Bash', input: { ...args, command } } }, context);
-          if (answer.kind !== 'pass') return answer;
-        }
-        if (input.tool.name === 'Bash' && linesIn(input.tool.input).length) return PASS;
-        return await policy.decide({ ...input, tool: { ...input.tool, input: withoutLines(input.tool.input) } }, context);
-      } catch {
-        return deny(FAILED); // error-ignored: the error text can hold a secret; the call is not run
-      }
+      const answer = await judge(input, context);
+      require('../../approvalAsk.js').settleOwnerSpends(answer.kind === 'pass' ? 'allow' : 'deny'); // a refused call gives the yes back
+      return answer;
     },
   };
 }

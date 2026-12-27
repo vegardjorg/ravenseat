@@ -573,7 +573,9 @@ function ownerAnswerOfTranscript(file, { host, fsImpl = require('node:fs') } = {
   if (typeof file !== 'string' || !file) return null;
   try {
     // The owner's session is the host's (lib/hostSession.js, HN-3b); a host without transcripts knows no owner line.
-    const reader = require('../hostSession.js').hostPart('transcripts', host);
+    // SELF-ACCESS-1: a Codex session file is known by its first row, and its reader gives the same kind of rows.
+    const codex = require('../clients/codex/session.js');
+    const reader = codex.isSession(file) ? codex : require('../hostSession.js').hostPart('transcripts', host);
     const { answer, whole } = answerInTail(reader, fsImpl, file, OWNER_LINE_TAIL);
     if (answer || whole) return answer;
     // OWNER-LINE-MIDTURN-1: no line in the tail: look further back, for a line of the last 30 minutes only. The longer

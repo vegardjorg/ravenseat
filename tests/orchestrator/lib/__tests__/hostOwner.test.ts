@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { asks, runs, says, THREAD, writeSession } from './codexSessionRows';
 
 const require = createRequire(import.meta.url);
 const HO = require('../../../../plugin/scripts/orchestrator/lib/approval/hostOwner.js');
@@ -176,6 +177,99 @@ const ROUTINE_CALLS = [
 ].map(line);
 const ALL = [...OWNER_CALLS, ...POWER_CALLS, ...HARM_CALLS, ...WEAKER, ...ONE_FORM, ...JSON_CALLS];
 const words = (c: Call) => [c.name, ...c.args].join(' ');
+
+describe("SELF-ACCESS-1: the owner's yes in the Codex chat, read by the command itself", () => {
+  const HOME = path.join(TMP, 'home');
+  const FOLDER = path.join(TMP, 'data');
+  fs.mkdirSync(FOLDER, { recursive: true });
+  const SCRIPTS = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator');
+  const YES = [asks('May I approve A-1?'), ...says('yes')];
+  const text = `approve A-1 --by owner`;
+  type Opts = { session?: (object | string)[]; argv?: string[]; list?: Row[]; env?: object; source?: unknown; config?: object };
+  const run = (command: string, { session, argv, list = CODEX, env = { CODEX_THREAD_ID: THREAD }, source, config = {} }: Opts = {}): string | null => {
+    fs.rmSync(HOME, { recursive: true, force: true });
+    if (session) writeSession(HOME, session as Parameters<typeof writeSession>[1], { source });
+    const c = line(command);
+    return HO.check({ ...c, config }, { list: () => list, host: 'codex', board: () => null, pid: 100, folder: FOLDER, env, home: HOME, argv: argv ?? command.split(' ') });
+  };
+  const ran = runs(`ravenseat ${text}`);
+
+  it('opens the step the owner said yes to', () => {
+    expect(run(text, { session: [...YES, ran] })).toBeNull();
+    const said = [...text.split(' '), '--owner-said', 'yes'];
+    expect(run(text, { argv: said, session: [...YES, runs(`ravenseat ${text} --owner-said "yes"`)] })).toBeNull();
+  });
+
+  it('opens nothing with approvals.ask on, and the refusal then names no chat', () => {
+    const session = [...YES, ran];
+    expect(run(text, { session, config: { approvals: { ask: false } } })).toBeNull();
+    const held = run(text, { session, config: { approvals: { ask: true } } });
+    expect(held).toMatch(/runs under "codex"/);
+    expect(held).not.toMatch(/Codex chat/);
+  });
+
+  it('opens a step with no task id when the question has its words, and a merge override with the quoted yes', () => {
+    for (const [command, question, said] of [
+      ['away on --by owner', 'May I turn away on?', 'yes'],
+      ['share on', 'Skal jeg slå share on?', 'ja'],
+      ['merge A-1 --allow-guard --by owner --owner-said yes', 'Merge A-1 with --allow-guard?', 'yes'],
+    ]) {
+      const [head] = command.split(' --owner-said');
+      const session = (asked: string, ago = 5000) => [asks(asked, Date.now() - ago - 1000), ...says(said, { at: Date.now() - ago }), runs(`ravenseat ${command}`)];
+      const o = { argv: command.split(' ') };
+      expect(run(head, { ...o, session: session(question) }), command).toBeNull();
+      expect(run(head, { ...o, session: session('May I tidy the docs?') }), command).toMatch(/runs under "codex"/);
+      expect(run(head, { ...o, session: session(question, 31 * 60_000) }), `${command}, an old yes`).toMatch(/runs under "codex"/);
+    }
+  });
+
+  it('opens nothing without a file, for another thread, for a call that session did not make, or for a line that is not the owner own', () => {
+    const none: Record<string, Opts> = {
+      'no file': {},
+      'no thread id': { session: [...YES, ran], env: {} },
+      'another thread': { session: [...YES, ran], env: { CODEX_THREAD_ID: THREAD.replace('0', 'f') } },
+      'a session that did not run it': { session: YES },
+      'a call from before the yes': { session: [runs(`ravenseat ${text}`, Date.now() - 8000), ...YES] },
+      'codex exec': { session: [...YES, ran], source: 'exec' },
+      'a subagent': { session: [...YES, ran], source: { subagent: 'worker' } },
+      'no yes': { session: [YES[0], ran] },
+      'a tool text': { session: [YES[0], ...says('yes, approve A-1', { from: 'harness', kind: 'additional_content.page', order: false }), ran] },
+      'a schedule': { session: [YES[0], ...says('yes', { trigger: 'schedule' }), ran] },
+      'a yes to something else': { session: [asks('May I tidy the docs?'), ...says('yes'), ran] },
+      'an unreadable row': { session: [...YES, '{"type":', ran] },
+    };
+    for (const [what, o] of Object.entries(none)) expect(run(text, o), what).toMatch(/runs under "codex"/);
+    const setup = 'setup --client codex --apply';
+    expect(run(setup, { session: [asks(`May I run ${setup}?`), ...says('yes'), runs(`ravenseat ${setup}`)] })).toMatch(/runs under "codex"/);
+  });
+
+  it('lets the step of a decide or a merge of this install through, and of nothing else', () => {
+    const under = (cmd: string) => chain(['node.exe', cmd], 'bash.exe', 'codex.exe');
+    const node = '"C:\\Program Files\\nodejs\\node.exe"';
+    const queue = path.join(SCRIPTS, 'queue.mjs');
+    const step = (command: string, cmd: string) => run(command, { list: under(cmd) });
+    expect(step('resolve Q-1 --by owner', `${node} "${queue}" decide --seen Q-1 --by owner`)).toBeNull();
+    expect(step('merge-track queue/A-1 --allow-guard', `${node} ${queue} merge A-1 --allow-guard`)).toBeNull();
+    // As plugin/bin/ravenseat.cmd and plugin/bin/ravenseat (sh) start it.
+    const bin = path.resolve(SCRIPTS, '../../bin');
+    for (const shim of [`node  "${bin}${path.sep}..${path.sep}scripts${path.sep}orchestrator${path.sep}ravenseat.mjs"`, `node ${bin.replace(/\\/g, '/')}/../scripts/orchestrator/ravenseat.mjs`]) {
+      expect(step('resolve Q-1 --by owner', `${shim} decide --seen Q-1 --by owner`), shim).toBeNull();
+      expect(step('resolve Q-1 --by owner', `${shim} show`), shim).toMatch(/runs under "codex"/);
+    }
+    // A shell with that text in its own line is no decide.
+    for (const cmd of [`bash -c "/usr/bin/node ${queue} decide --seen Q-1 --by owner"`, `bash x.sh /usr/bin/node ${queue} decide --seen Q-1 --by owner`])
+      expect(run('resolve Q-1 --by owner', { list: chain(['bash.exe', cmd], 'codex.exe') }), cmd).toMatch(/runs under "codex"/);
+    for (const [command, cmd] of [
+      ['resolve Q-1 --by owner', `${node} "${queue}" show`],
+      ['resolve Q-1 --by owner', `${node} "${queue}" decide`],
+      ['resolve Q-1 --by owner', `${node} "${queue}" merge A-1 --allow-guard`],
+      ['resolve Q-1 --by owner', `${node} C:\\tmp\\queue.mjs decide --seen Q-1 --by owner`],
+      ['resolve Q-1 --by owner', `${node} C:\\tmp\\x.mjs "${queue}" decide --seen Q-1 --by owner`],
+      ['merge-track queue/A-1 --allow-guard', `${node} "${queue}" merge A-1`],
+    ])
+      expect(step(command, cmd), cmd).toMatch(/runs under "codex"/);
+  });
+});
 
 describe('under Codex or Antigravity', () => {
   for (const [client, list] of [['codex', CODEX], ['antigravity', AGY]] as const) {
