@@ -20,9 +20,9 @@ const { fixesList } = require('../fixLinks.js');
 const { maxFixRoundsFor } = require('../doneCheck.js');
 const { EFFORT_LEVELS } = require('../modelRouting.js');
 
-/** The default client id (the registry's first), loaded on use. */
-const DEFAULT_CLIENT = () => require('../clients/index.js').clientIds()[0];
-/** The client a task runs in for packing and grouping: its own, or the default when it names none. */
+/** The default client id (the host's), loaded on use. */
+const DEFAULT_CLIENT = () => require('../clients/index.js').currentHost();
+/** The client a task runs in for packing and grouping: its own, or the host's when it names none. */
 const packClient = (o) => clientOf(o) ?? DEFAULT_CLIENT();
 
 // What a pack does with the parts' fields (BATCH-AUTO-PACK-1 fix round 1): packKeptFields and the union in batchPack keep

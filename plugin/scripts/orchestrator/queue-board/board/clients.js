@@ -179,6 +179,8 @@ function clientsLanded(d, clients) {
 // ---- The client choice on a task ----
 /** The last list for the forms, so a form drawn again (the board polls) has its choice at once. */
 let clientsKnown = [];
+/** The host's client when it is not Claude Code, from the same answer. */
+let clientsHost = null;
 /** The last ask, shared by the forms for a minute: the Edit form is drawn again often, and the server starts reg.exe. */
 let clientsAsked = null;
 
@@ -188,15 +190,15 @@ function readClients(now = Date.now()) {
   const ask = { at: now, done: null };
   clientsAsked = ask;
   const load = async () => {
-    let list = null;
+    let got = null;
     try {
       const answer = await api('/api/settings?part=clients');
-      if (hasClientList(answer?.clients)) list = answer.clients.list;
+      if (hasClientList(answer?.clients)) got = answer.clients;
     } catch {
       // error-ignored: a form without the choice is the form as it always was
     }
     if (clientsAsked !== ask) return; // a setting was saved meanwhile: this answer is from before it
-    if (list) clientsKnown = list;
+    if (got) [clientsKnown, clientsHost] = [got.list, got.host ?? null];
     else clientsAsked = null;
   };
   ask.done = load();
@@ -221,12 +223,16 @@ function clientField(o) {
   const field = el('div', { class: 'field', hidden: true }, el('label', { for: o.id, text: 'Client' }), select, why);
   let value = o.now ?? '';
   const explain = () => {
-    why.textContent = clientRefusal(clientsKnown.find((r) => r.id === value), o.klass(), o.delivery) ?? '';
+    why.textContent = clientRefusal(clientsKnown.find((r) => r.id === (value || clientsHost)),o.klass(), o.delivery) ?? '';
   };
   const fill = () => {
     const own = [o.kept, value].filter(Boolean);
     const rows = clientsKnown.filter((r) => r.used || r.state === 'installed' || r.state === 'restart' || own.includes(r.id));
-    const options = [{ id: '', name: 'Claude Code (default)' }, ...rows];
+    // Another client is the host: it is the default, and Claude Code is a choice of its own.
+    const host = clientsKnown.find((r) => r.id === clientsHost);
+    const options = host
+      ? [{ id: '', name: `${host.name} (default)` }, { id: 'claude', name: 'Claude Code' }, ...rows.filter((r) => r !== host)]
+      : [{ id: '', name: 'Claude Code (default)' }, ...rows];
     for (const id of own) if (!options.some((x) => x.id === id)) options.push({ id, name: id });
     select.replaceChildren(...options.map((x) => el('option', { value: x.id, text: x.name })));
     select.value = value;

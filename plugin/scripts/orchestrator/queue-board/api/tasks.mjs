@@ -365,15 +365,16 @@ export function runView(o) {
   if (!TE.EDIT_STATUSES.has(o.status)) return null;
   const config = KK.config({ fresh: true });
   L.resetConfig(); // the dispatch reads models.<agent> through the logic's own copy (as api/settings.mjs)
-  const client = clientOf(o) ?? CL.clientIds()[0];
+  const host = CL.currentHost();
+  const client = clientOf(o) ?? host;
   // Launched by a command of the project's own (as a fill decides it): that command gets the two values as they are.
   const own = CLAUNCH.launchable(o, config);
   const start = (own.agent ? TL.isEnabled(config) : own.ok) ? null : MP.runner(client, (d) => CL.clientFor(d.client).dispatch(d));
   return {
     model: o.model ?? null,
     effort: o.effort ?? null,
-    // CLIENTS-UI-1: the Edit form's client choice (board/clients.js); null is the default client.
-    client: client === CL.clientIds()[0] ? null : client,
+    // CLIENTS-UI-1: the Edit form's client choice (board/clients.js); null is the host's client.
+    client: client === host ? null : client,
     delivery: o.delivery ?? null,
     models: client === CL.clientIds()[0] ? [...L.AGENT_MODELS] : [],
     efforts: [...MR.EFFORT_LEVELS],

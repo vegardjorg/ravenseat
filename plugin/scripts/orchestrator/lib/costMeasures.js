@@ -1312,17 +1312,27 @@ function clientReportsUsage(id) {
 }
 
 /**
- * The client a task ran in when that client reports no token use, else null. A task without a client field is the
- * default client. `reportsUsage(id)` answers for one client id (default: the adapter's capabilities; tests pass their own).
+ * The client a task ran or will run in: its own; without one the client of its last attempt; a start older than the
+ * attempts is history and belongs to source()'s client; a task that never started belongs to the host.
+ */
+function clientRan(task) {
+  const CL = require('./clients/index.js');
+  const own = require('./taskFields.js').clientOf(task);
+  if (own) return own;
+  const last = Array.isArray(task.attempts) ? task.attempts.at(-1) : null;
+  return last || task.started || task.done ? last?.client || CL.source(null).id : CL.currentHost();
+}
+
+/**
+ * The client a task ran in when that client reports no token use, else null. `reportsUsage(id)` answers for one client id (default: the adapter's capabilities; tests pass their own).
  * @param {object} task
  * @param {(id: string|null) => boolean} [reportsUsage]
  * @returns {string|null}
  */
 function usageNotMeasured(task, reportsUsage = clientReportsUsage) {
   if (!task || typeof task !== 'object') return null;
-  const id = require('./taskFields.js').clientOf(task);
-  if (reportsUsage(id)) return null;
-  return id ?? require('./clients/index.js').clientIds()[0];
+  const id = clientRan(task);
+  return reportsUsage(id) ? null : id;
 }
 
 /**
