@@ -308,7 +308,11 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
   const { tip, ahead } = shared.branches.tipOf(branch);
   // MERGE-RECEIVE-RUNNING-1: a live receive stops the task as early as the identity does (eligibility gives the text).
   // BATCH-RECHECK-1: so does a fix round that is not received yet (the plan, the run and the pulse's MERGE BATCH item).
-  const f = { branch, tip, identityStop: shared.identityStop ?? receiving ?? fixRoundStop(o) };
+  // MACH-MERGE-1: and so does work from another machine without the owner's yes. A real run reads the answer fresh, as
+  // ownerWaits below.
+  const MACHINE = require('./lib/machineHold.js');
+  const machineStop = () => (MACHINE.machineOf(o) ? MACHINE.mergeStop(o, register ? read() : shared.queue, { cli: CLI }) : null);
+  const f = { branch, tip, identityStop: shared.identityStop ?? receiving ?? fixRoundStop(o) ?? machineStop() };
   if (!tip) return f;
   f.ahead = ahead;
   f.blockCode = L.openBlockOf(o)?.code ?? null;
@@ -1154,7 +1158,8 @@ function stoppedNow(landed, { resumed = false } = {}) {
     if (!reviewGateStop(o, { tip: c.tip, reports: reports.get(c.id) })) registerRunning(c.id, reports.get(c.id));
   }
   const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
-  const { tasks, resolved } = read();
+  const queue = read();
+  const { tasks, resolved } = queue;
   // MERGE-GIT-ONCE-1: every branch in one fresh read; one that is not in the answer is asked for alone (tipNow's own rules).
   const tips = BM.tipsNow(gitRun, landed.map((c) => c.branch));
   const git = (args) => {
@@ -1164,6 +1169,7 @@ function stoppedNow(landed, { resumed = false } = {}) {
   return landingStops(landed, {
     tasks,
     resolved,
+    queue,
     receiving: (id) => receiving.get(id),
     reports: (id) => reports.get(id) ?? [],
     tipOf: (c) => tipNow(c, { resumed, git }),

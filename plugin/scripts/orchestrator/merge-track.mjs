@@ -307,6 +307,13 @@ function newNames(nameStatusZ) {
     const tasks = queue.tasks || [];
     allTasks = tasks;
     task = tasks.find((o) => o.branch === branch) ?? (id ? tasks.find((o) => o.id === id) : null) ?? null;
+    // MACH-MERGE-1: work built on another machine needs the owner's yes. Asked here too: receive names this script as the
+    // merge by hand, and a merge that went through its own checks minutes ago reads the answer once more.
+    const machine = require('./lib/machineHold.js').mergeStop(task, queue);
+    if (machine) {
+      console.error(`STOP: ${machine}. Nothing was merged.`);
+      process.exit(2);
+    }
     const HELP = require('./lib/queueHelpers.js');
     helperPaths = HELP.customPaths(HELP.helperSetup(K, queue));
   } catch (e) {
