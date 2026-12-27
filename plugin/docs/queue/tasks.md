@@ -281,13 +281,14 @@ One comment on a linked issue, from start to finish:
   and an open one is not opened twice.
   For a second delivery the same day, `pr --name login-page` uses the branch `ravenseat/batch-<date>-login-page` and a
   pull request of its own. It is not a selection: the branch holds everything merged so far, and the preview says when
-  that includes the commits of another open pull request.
+  that includes the commits of another open pull request. So does a new run while its own pull request is open.
 - **Shipping one feature.** `ravenseat push-check --feature login` says whether the feature is done, which of its tasks are
   open, and what else a push sends now: other features, and commits from outside the queue. The verdict is that of the plain
   push-check, and a push always sends everything on the base branch.
 - **How far a task has come.** A finished task's panel on the board has a Delivery row: merged here, on GitHub (the merge
   commit is in the remote base as last fetched), CI passed (a recorded green run on a commit that contains it). What no
-  commit proves is "not known", also after a squash or rebase on GitHub. Ravenseat does not follow deployment, so
+  commit proves is "not known", also after a squash or rebase on GitHub, and for a task that was merged
+  here before `sync` brought in newer commits from the remote. Ravenseat does not follow deployment, so
   "published" is always not known.
 - **`release-notes` (GH-5, no setting).** Writes a local draft of what was merged since a tag (the latest by default),
   grouped Added, Changed, Fixed and Hardened by the task's labels and kind, with Changed when nothing says otherwise.

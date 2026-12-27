@@ -87,6 +87,15 @@ function prTitle(branch, name, count) {
   return `Ravenseat batch ${day}${name ? `, ${name.replace(/-+/g, ' ')}` : ''}: ${count} task(s)`;
 }
 
+/**
+ * What `pr` says when the branch has an open pull request already: how to update it, and as notes the caveats of a named
+ * delivery (the other open pull requests whose commits its branch holds now).
+ */
+function openPrLines({ label, branch, url, pushed, remote, caveats = [] }) {
+  const next = pushed ? 'It has the batch.' : `Push the branch to update it: git push ${remote} ${branch}`;
+  return [`${label}: a pull request for ${branch} is already open (${url}). ${next} Nothing posted.`, ...caveats.map((c) => `  Note: ${c}.`)];
+}
+
 /** The refusal outside the main session, or null. */
 function mainSessionRefusal({ queueBranch = null, inWorktree = false } = {}) {
   if (queueBranch) return `runs in the main session only, not on ${queueBranch}'s queue branch. Nothing posted.`;
@@ -327,6 +336,7 @@ module.exports = {
   batchName,
   batchBranch,
   prTitle,
+  openPrLines,
   mainSessionRefusal,
   safeTitle,
   safeId,

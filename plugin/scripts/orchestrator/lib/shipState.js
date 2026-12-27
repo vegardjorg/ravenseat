@@ -99,22 +99,31 @@ const GREEN_MAX = 20;
  * The commits with a recorded green CI run, newest first: the CI file (lib/baseHealth.js readCiState) and the time log's
  * ciWatch rows. The newest green or red per commit counts; a timeout, an infrastructure failure or no run says nothing.
  * A CI proof read before a push (push.ciProof) is not counted: the board's cached rows do not hold its commit.
- * @param {{ ciState?: object|null, rows?: object[] }} x
+ * `from` (ms, the merge) leaves out the runs recorded before it: they cannot hold the merge, and each costs a git call.
+ * @param {{ ciState?: object|null, rows?: object[], from?: number|null }} x
  */
-function greenCommits({ ciState = null, rows = [] }) {
+function greenCommits({ ciState = null, rows = [], from = null }) {
   const seen = [
     ...[ciState?.current, ...(ciState?.history ?? [])].map((e) => ({ sha: e?.sha, green: e?.status === 'green', red: e?.status === 'red', time: e?.at })),
     ...rows.filter((r) => r?.event === 'ciWatch').map((r) => ({ sha: r.sha, green: r.verdict === 'green', red: r.verdict === 'check' || r.verdict === 'red', time: r.time })),
   ].filter((e) => SHA.test(String(e.sha ?? '')) && (e.green || e.red) && Number.isFinite(Date.parse(e.time ?? '')));
   const newest = new Map();
   for (const e of seen.sort((a, b) => new Date(b.time) - new Date(a.time))) if (!newest.has(e.sha)) newest.set(e.sha, e);
-  return [...newest.values()].filter((e) => e.green).map((e) => e.sha).slice(0, GREEN_MAX);
+  const early = (e) => Number.isFinite(from) && Date.parse(e.time) < from;
+  return [...newest.values()].filter((e) => e.green && !early(e)).map((e) => e.sha).slice(0, GREEN_MAX);
+}
+
+/** When the task was merged (ms), or null when it has no such time. */
+function mergedAt(task) {
+  const at = Date.parse(task?.t_merge ?? task?.done ?? '');
+  return Number.isFinite(at) ? at : null;
 }
 
 /**
  * How far a finished task has come, or null for a task that is not done or has no merge commit.
- * github: 'yes' = the merge commit is in the remote base as last fetched; 'no' = it is not, and that base is an ancestor of
- * the one here, so it was not pushed; 'unknown' = anything else (no remote, never fetched, a rewritten remote, a failing git).
+ * github: 'yes' = the merge commit is in the remote base as last fetched; 'no' = that base is an ancestor of the merge
+ * commit, so it is older than the merge; 'unknown' = anything else (no remote, never fetched, a rewritten remote, a failing
+ * git). That it is an ancestor of the base here is not enough: after a squash merge on GitHub and `sync` it is, and has the work.
  * ci: a commit with a green run that contains the merge commit, or null.
  * @param {object} task
  * @param {{ git: (args: string[]) => string|null, base: string, remote?: string|null, greens?: string[] }} o
@@ -126,7 +135,7 @@ function deliveryOf(task, { git, base, remote = null, greens = [] }) {
   const here = `refs/heads/${base}`;
   const there = remote ? `refs/remotes/${remote}/${base}` : null;
   const merged = within(sha, here);
-  const github = there && within(sha, there) ? 'yes' : there && merged && within(there, here) ? 'no' : 'unknown';
+  const github = there && within(sha, there) ? 'yes' : there && merged && within(there, sha) ? 'no' : 'unknown';
   return { sha, base, remote, merged, github, ci: greens.find((green) => within(sha, green)) ?? null, published: 'unknown' };
 }
 
@@ -148,9 +157,8 @@ function deliveryText(s) {
 function ciRowsOf(timeLog, task) {
   try {
     const { parseJson } = require('./stateFile.js');
-    const from = Date.parse(task.t_merge ?? task.done ?? '');
     return require('./timeLogArchive.js')
-      .readText(timeLog, Number.isFinite(from) ? { from } : {})
+      .readText(timeLog, { from: mergedAt(task) })
       .split('\n')
       .filter((l) => l.includes('"ciWatch"'))
       .flatMap((l) => {
@@ -176,7 +184,7 @@ function deliveryNow(task, { folder, timeLog, rows = null, root, base, remote })
     if (task?.status !== 'done' || !task.merge_commit) return null;
     const cfg = require('./queueConfig.js').config();
     const git = require('./queueGit.js').makeGit(root ?? process.env.QUEUE_GIT ?? cfg.root);
-    const greens = greenCommits({ ciState: require('./baseHealth.js').readCiState(folder), rows: (rows ? rows() : ciRowsOf(timeLog, task)) ?? [] });
+    const greens = greenCommits({ ciState: require('./baseHealth.js').readCiState(folder), rows: (rows ? rows() : ciRowsOf(timeLog, task)) ?? [], from: mergedAt(task) });
     const state = deliveryOf(task, { git, base: base ?? cfg.baseBranch, remote: remote ?? cfg.remote, greens });
     return state && deliveryText(state);
   } catch {
@@ -184,4 +192,4 @@ function deliveryNow(task, { folder, timeLog, rows = null, root, base, remote })
   }
 }
 
-module.exports = { featureNames, featureShip, featureLines, greenCommits, deliveryOf, deliveryText, deliveryNow };
+module.exports = { featureNames, featureShip, featureLines, greenCommits, mergedAt, deliveryOf, deliveryText, deliveryNow };

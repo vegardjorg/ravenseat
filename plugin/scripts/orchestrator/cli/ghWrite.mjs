@@ -475,8 +475,9 @@ export async function cmdPr() {
     }
     if (Array.isArray(open) && open.length) {
       const url = typeof open[0]?.url === 'string' && open[0].url.startsWith('https://github.com/') ? open[0].url : `#${Number(open[0]?.number) || '?'}`;
-      const line = `${label}: a pull request for ${branch} is already open (${url}). ${pushed ? 'It has the batch.' : `Push the branch to update it: git push ${REMOTE} ${branch}`} Nothing posted.`;
-      console.log(json ? JSON.stringify({ ok: true, open: url, pushed }) : line);
+      const caveats = name ? sharedCaveats({ run, repo, branch, tip, remoteBase }) : [];
+      const lines = GO.openPrLines({ label, branch, url, pushed, remote: REMOTE, caveats });
+      console.log(json ? JSON.stringify({ ok: true, open: url, pushed, ...(name ? { caveats } : {}) }) : lines.join('\n'));
       return;
     }
   }

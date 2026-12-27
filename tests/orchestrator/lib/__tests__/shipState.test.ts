@@ -82,6 +82,7 @@ describe('how far a task has come', () => {
     'refs/remotes/origin/main': [sent, sentTip],
     'refs/remotes/squash/main': [squashed],
     [sentTip]: [sent, sentTip],
+    [kept]: [sent, sentTip, kept, 'refs/remotes/origin/main'],
   };
   const git = ([, , a, b]: string[]) => (contains[b]?.includes(a) ? '' : null);
   const done = (merge_commit?: string, status = 'done') => ({ id: 'A', status, ...(merge_commit ? { merge_commit } : {}) });
@@ -99,6 +100,18 @@ describe('how far a task has come', () => {
     const broken = state(done(sent), { git: () => null, greens: [sentTip] });
     expect(broken).toMatchObject({ merged: false, github: 'unknown', ci: null });
     expect(SS.deliveryText(broken)).toBe('the merge commit aaaaaaa is not found in main here, GitHub not known, CI not known, published: not known');
+  });
+
+  it('squashed on GitHub and then synced: the base here holds the remote base, and a task merged before that is "not known"', () => {
+    const later = 'e'.repeat(40); // merged here after the sync, so it is not in the remote base
+    const synced: Record<string, string[]> = {
+      'refs/heads/main': [sent, squashed, later, 'refs/remotes/origin/main'],
+      'refs/remotes/origin/main': [squashed],
+      [later]: [sent, squashed, later, 'refs/remotes/origin/main'],
+    };
+    const over = { git: ([, , a, b]: string[]) => (synced[b]?.includes(a) ? '' : null) };
+    expect(SS.deliveryText(state(done(sent), over))).toBe('merged here (aaaaaaa), GitHub not known, CI not known, published: not known');
+    expect(state(done(later), over)).toMatchObject({ merged: true, github: 'no' });
   });
 
   it('CI passed only with a green run on a commit that contains the merge, and it names that commit', () => {
@@ -129,6 +142,17 @@ describe('how far a task has come', () => {
     ];
     expect(SS.greenCommits({ ciState, rows })).toEqual([b, a]);
     expect(SS.greenCommits({})).toEqual([]);
+    // A run recorded before the merge cannot hold it, so no git call is spent on it; an older green never beats a newer red.
+    expect(SS.greenCommits({ ciState, rows, from: Date.parse(at(2)) })).toEqual([b]);
+    expect(SS.greenCommits({ ciState, rows, from: Date.parse(at(5)) })).toEqual([]);
+    expect(SS.greenCommits({ ciState, rows, from: NaN })).toEqual([b, a]);
+  });
+
+  it('the merge time of a task: t_merge, else done, else none', () => {
+    const t = '2026-12-02T10:00:00.000Z';
+    expect(SS.mergedAt({ t_merge: t, done: '2026-12-03T10:00:00.000Z' })).toBe(Date.parse(t));
+    expect(SS.mergedAt({ done: t })).toBe(Date.parse(t));
+    for (const o of [{}, { t_merge: 'soon' }]) expect(SS.mergedAt(o)).toBeNull();
   });
 
   it('the panel has a Delivery row and the info view a delivery line, only when there is a text', () => {
