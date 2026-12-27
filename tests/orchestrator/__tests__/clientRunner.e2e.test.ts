@@ -362,6 +362,17 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     git('config', 'core.hooksPath', 'hooks');
     fs.mkdirSync(path.join(worktree, 'hooks'));
     fs.writeFileSync(path.join(worktree, 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    // REL-SMALL-1: and hooks named in git's settings, which core.hooksPath does not turn off. Each writes its name.
+    const ran = path.join(dir, 'ran.txt');
+    for (const event of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-checkout', 'post-index-change', 'reference-transaction', 'pre-auto-gc']) {
+      git('config', `hook.own-${event}.command`, `echo ${event} >> "${ran.replace(/\\/g, '/')}"`);
+      git('config', `hook.own-${event}.event`, event);
+    }
+    const hooksRan = () => {
+      const names = fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8') : '';
+      fs.rmSync(ran, { force: true });
+      return names;
+    };
     const script = path.join(dir, 'standin.cjs');
     fs.writeFileSync(script, `
 const fs = require('fs');
@@ -377,7 +388,14 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     const before = git('rev-parse', 'HEAD');
     const ownedFiles = () => ['old.txt', 'new [1].txt'];
     const record = await CR.runBuilder(payload, { adapter, program: { command: process.execPath, pre: [script] }, commitWork: (p: object) => CR.commitWork(p, { ownedFiles }) });
+    expect(hooksRan()).toBe('');
     expect(record).toMatchObject({ done: true, outcome: 'done', commits: 1, client: 'standin', head: git('rev-parse', 'HEAD') });
+    // The same for the switch back to the branch. The plain git call before it runs them, on a git that knows such hooks.
+    git('switch', '--quiet', '--detach');
+    const [major, minor] = git('--version').split(/[ .]/).slice(2).map(Number);
+    if (major > 2 || (major === 2 && minor >= 54)) expect(hooksRan()).toContain('post-checkout');
+    expect(CR.takeBranch(payload)).toBeNull();
+    expect(hooksRan()).toBe('');
     expect(git('diff', '--name-only', before, 'HEAD').split('\n').sort()).toEqual(['new [1].txt', 'old.txt']);
     expect(git('status', '--porcelain').split('\n').sort()).toEqual(['?? hooks/', '?? other.txt']);
     expect(fs.readFileSync(report, 'utf8')).toBe('RESULT status=DONE branch=queue/T1 commits=0\n');

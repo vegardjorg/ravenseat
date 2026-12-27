@@ -238,8 +238,8 @@ describe('the Routing tab', () => {
     expect(options('routing-client-spare').map(([name]) => name).slice(0, 3)).toEqual(['None', 'Claude', 'Codex']);
     expect(text(row('spare').lastElementChild)).toBe('No other company');
     expect(text(main())).not.toMatch(/null|leader/i);
-    // What a Codex reviewer can read, and that a client chosen for tasks runs by itself, stand once, above the table, and under no row.
-    const notes = [...main().querySelectorAll('.routing-note')].filter((p) => /^A (Codex reviewer|client chosen for Build)/.test(text(p)));
+    // What a Codex or an Antigravity reviewer can read, and that a client chosen for tasks runs by itself, stand once, above the table, and under no row.
+    const notes = [...main().querySelectorAll('.routing-note')].filter((p) => /^(A Codex reviewer|When Antigravity reviews|A client chosen for Build)/.test(text(p)));
     expect(notes.map(text)).toEqual(RT.notesOf());
     expect(notes[0].compareDocumentPosition(main().querySelector('table')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(main().querySelectorAll('th .routing-info')).toHaveLength(0);
@@ -287,13 +287,13 @@ describe('the Routing tab', () => {
   });
 
   it('M1: a client that is refused but may still run keeps its own company, in the same words as the command', async () => {
-    delete looks.antigravity.out; // installed: refused only because it is not tried yet, and the runner does not ask that
-    looks.antigravity.why = null;
+    delete looks.antigravity.out; // installed: refused only for this reason, which the runner does not ask about
+    looks.antigravity.why = 'it is not tried yet';
     file = JSON.stringify({ clientRoutes: { review: 'antigravity' } });
     await open();
     expect(text(row('review').lastElementChild)).toBe('Google');
     const said = text(row('review').querySelector('.routing-warn'));
-    expect(said).toMatch(/^Antigravity cannot be chosen now: .* It is still set, so the code can still go to Google\.$/);
+    expect(said).toMatch(/^Antigravity cannot be chosen now: it is not tried yet\. It is still set, so the code can still go to Google\.$/);
     const now = RT.rowsOf({ cfg: config(), host }).find((r: any) => r.kind === 'review');
     expect(said).toBe(RT.waitingWhy(now, RT.refusalsOf(looks, { host }), host, RT.outOf(looks)));
   });

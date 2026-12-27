@@ -354,6 +354,28 @@ describe('silent: resume once, then ask; a gate-queue waiter is not silent (1e)'
     expect(f.calls).toHaveLength(3);
     expect(again.acted).toEqual([]);
   });
+
+  it('REL-SMALL-1: a resume the pause refused holds the other resumes only: a task no agent took still gives its slot back', () => {
+    const f = fakeDeps();
+    const run = f.deps.runSync;
+    f.deps.runSync = (args: string[]) => {
+      const r = run(args);
+      return args[0] === 'resume' ? { code: 12, out: 'USAGE LIMIT: the weekly limit is reached\n' } : r;
+    };
+    const facts = {
+      tasks: [
+        ...tasks,
+        { id: 'B', status: 'running', started: ago(120 * MIN) },
+        { id: 'N', status: 'running', started: ago(40 * MIN), branch: 'queue/N', attempts: [{ id: 1, state: 'reserved' }] },
+      ],
+      silent: [...silent, { id: 'B', silent_ms: 60 * MIN }],
+      noAgent: [{ id: 'N', age_ms: 40 * MIN, commits: 0, worktree: null, dirty: null }],
+      scratch: '/s',
+    };
+    const r = sweep(facts, { deps: f.deps });
+    expect(f.calls.map((c) => c.slice(1, 3))).toEqual([['resume', 'A'], ['set', 'N']]);
+    expect(r.acted).toMatchObject([{ state: 'silent', task: 'N' }]);
+  });
 });
 
 // HF-FLOW-B: a first start no agent took held its run slot until someone read the NO AGENT line.

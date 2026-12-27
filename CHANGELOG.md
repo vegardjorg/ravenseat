@@ -87,6 +87,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After a usage limit pause a stopped track is resumed by itself again, a Claude Code track at its limit no longer pauses a queue that Codex or Antigravity leads, and running the Codex setup again no longer asks you to approve the same hooks because of the case of the drive letter.
 - Tasks on another machine: a full disk there is named instead of shown as running, `machines stop` also ends what the client started in a session of its own, and `machines remove` names a run that still goes there and the command that stops it.
 - `git add.` no longer takes the plugin folder that Antigravity's setup makes, with paths of your own machine, and undoing the setup leaves no empty folders.
+- A Codex or Antigravity session can read AGENTS.md with PowerShell, hooks named in git's settings do not run when a builder's work is committed, two raises of the test file limit both count at merge, a task no agent took gives its slot back during a usage limit pause, and receive does not ask for another fix round before the delta review has answered.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

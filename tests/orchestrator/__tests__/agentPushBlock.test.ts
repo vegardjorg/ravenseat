@@ -453,7 +453,7 @@ describe('a push from the main folder while another client is the recorded orche
       expect(r.code, reason).not.toBe(0);
       expect(r.all).toContain(reason);
     };
-    refusedWith(codexChat(p, says('push'), 'exec'), 'Your newest words in the Codex chat do not let it through: the chat word could not be checked');
+    refusedWith(codexChat(p, says('push'), 'exec'), 'Your newest words in the Codex chat do not let it through: the chat word could not be checked (no person writes in this session)');
     refusedWith(codexChat(p, says('push'), 'vscode', 'codex.exe,claude.exe,WindowsTerminal.exe'), 'push stopped');
     fs.writeFileSync(p.env.QUEUE_CONFIG as string, '{');
     for (const rows of [says('push'), null]) refusedWith(codexChat(p, rows), 'queue.config.json cannot be read');

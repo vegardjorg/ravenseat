@@ -622,8 +622,12 @@ describe('a worktree that resume has detached goes back on its branch', () => {
     return { why: CR.takeBranch(setup().payload, { branchOf: () => branch, git }), switched: calls.filter((c) => c.includes('switch')) };
   };
   it('switches only a detached worktree whose commits the branch has, and with no hook from a folder a builder can write', () => {
-    const noHooks = ['-c', expect.stringMatching(/^core\.hooksPath=.*clientRunner\.js$/), '-c', 'core.fsmonitor=false'];
-    expect(taken(null, '0')).toEqual({ why: null, switched: [[...noHooks, 'switch', '--no-guess', 'queue/T1']] });
+    const { why, switched } = taken(null, '0');
+    expect(why).toBeNull();
+    expect(switched).toHaveLength(1);
+    expect(switched[0].slice(-3)).toEqual(['switch', '--no-guess', 'queue/T1']);
+    const settings = switched[0].slice(0, -3).filter((x) => x !== '-c');
+    expect(settings).toEqual(expect.arrayContaining([expect.stringMatching(/^core\.hooksPath=.*clientRunner\.js$/), 'core.fsmonitor=false', 'hook.post-checkout.enabled=false', 'hook.pre-commit.enabled=false']));
     expect(taken('queue/T1', '0')).toEqual({ why: null, switched: [] });
     expect(taken('main', '0')).toEqual({ why: null, switched: [] }); // checkStart refuses it
     for (const left of ['2', null]) expect(taken(null, left)).toEqual({ why: expect.stringContaining('does not have all its commits'), switched: [] });

@@ -792,7 +792,7 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
         deps.spawn(a.args);
         what = `started ${cli} ${a.args.join(' ')} in the background`;
       } else if (a.kind === 'sync') {
-        if (paused) continue;
+        if (paused && a.args[0] === 'resume') continue;
         const r = deps.runSync(a.args) ?? {};
         // The usage limit pause refused the resume before it did anything: not marked done and no line (the pulse has the
         // pause's own), so the first sweep after the reset does it. The other resumes of this sweep would get the same answer.

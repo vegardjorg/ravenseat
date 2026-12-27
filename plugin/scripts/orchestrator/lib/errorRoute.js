@@ -270,4 +270,21 @@ function deliveryRoute(o, { cfg = {}, cli = 'ravenseat' } = {}) {
   return { route: fix ? 'fix-round' : 'owner', classes, action: fix ? `${cli} resume ${o.id} --reason fix` : null };
 }
 
-module.exports = { DEFAULTS, MODES, CLASSES, setup, classify, route, ownerCalls, causesOf, resumeCauses, decide, plateauRoute, deliveryRoute };
+/**
+ * Has a fix round that started after every open fix-round finding been received? The findings then wait for the review or
+ * a close (review-item), not for another round. One a later review found again (reopened, or its commit moved to the
+ * reviewed one) counts as new. Read by the pulse (cli/pulse/collect.mjs) and by receive's line (lib/findingLine.js).
+ */
+function answeredByRound(o, { cfg = {}, cli = 'ravenseat' } = {}) {
+  const last = (o.resumed ?? []).filter((r) => r?.reason === 'fix').at(-1);
+  const started = Date.parse(last?.time ?? '');
+  if (!Number.isFinite(started) || !(Number(o.report_received) > started)) return false;
+  const before = (x) => {
+    const found = Date.parse(x.reopened?.at(-1)?.at ?? x.added ?? '');
+    return Number.isFinite(found) && found < started && !(x.sha && x.sha === o.review_sha);
+  };
+  const left = (o.review_items ?? []).filter((x) => !before(x));
+  return deliveryRoute({ ...o, review_items: left }, { cfg, cli }) === null;
+}
+
+module.exports = { answeredByRound, DEFAULTS, MODES, CLASSES, setup, classify, route, ownerCalls, causesOf, resumeCauses, decide, plateauRoute, deliveryRoute };

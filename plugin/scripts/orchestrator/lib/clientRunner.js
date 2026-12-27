@@ -329,11 +329,14 @@ function checkPlace(p, deps = {}) {
   return null;
 }
 
+/** Every hook event the git calls with NO_HOOKS can start: a switch, add, commit, status or diff. */
+const HOOK_EVENTS = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-checkout', 'post-index-change', 'reference-transaction', 'pre-auto-gc'];
 /**
- * For the git calls here that change a worktree or its branch: no hook and no file monitor may run, since a relative core.hooksPath
- * (husky) is a folder the builder can write. The hooks folder is this file: nothing can lie under a file.
+ * For the git calls here that change a worktree, its index or its branch: no hook and no file monitor may run, since a relative
+ * core.hooksPath (husky) is a folder the builder can write. The hooks folder is this file: nothing can lie under a file. A hook named
+ * in git's settings (hook.<name>.command, newer git) is not in that folder, so its event is turned off too.
  */
-const NO_HOOKS = ['-c', `core.hooksPath=${__filename}`, '-c', 'core.fsmonitor=false'];
+const NO_HOOKS = [`core.hooksPath=${__filename}`, ...HOOK_EVENTS.map((e) => `hook.${e}.enabled=false`), 'core.fsmonitor=false'].flatMap((s) => ['-c', s]);
 
 /**
  * Puts a detached worktree back on the task's branch, after checkPlace. `ravenseat resume` detaches the old worktree
@@ -359,8 +362,8 @@ function commitWork(p, deps = {}) {
   if (d.branchOf(p.worktree) !== p.branch) return null;
   const owned = d.ownedFiles(p);
   if (!owned.length) return 0;
-  const changed = d.git(p.worktree, ['diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', 'HEAD', '--']);
-  const added = d.git(p.worktree, ['ls-files', '--others', '--exclude-standard', '-z']);
+  const changed = d.git(p.worktree, [...NO_HOOKS, 'diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', 'HEAD', '--']);
+  const added = d.git(p.worktree, [...NO_HOOKS, 'ls-files', '--others', '--exclude-standard', '-z']);
   if (changed === null || added === null) return null;
   const mine = (list) => list.split('\0').filter((f) => f && require('./ownedFilesAdd.js').covered(f, owned));
   const fresh = mine(added);
