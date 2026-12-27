@@ -179,6 +179,24 @@ describe('the hook files cannot be placed: one line, never a throw, and nothing 
     expect(has(HOOKS)).toBe(false);
   });
 
+  it('AGY-REVIEW-REST-1: a hooks.json that is no guard leaves nothing of this round beside it', () => {
+    put(root, INSTALLED);
+    put(worktree, { [HOOKS]: 'by hand\n' });
+    expect(place()).toMatch(ONLY_GIT);
+    expect([text(HOOKS), has(MANIFEST), has(MARK)]).toEqual(['by hand\n', false, false]);
+    commit({ [HOOKS]: 'team\n' });
+    fs.rmSync(path.join(worktree, HOOKS)); // the builder deleted the committed one
+    expect(place()).toMatch(ONLY_GIT);
+    expect(has('.agents')).toBe(false);
+  });
+
+  it('AGY-REVIEW-REST-1: beside a committed hooks.json of the project the manifest stays, since the builder uses that one', () => {
+    commit({ [HOOKS]: 'team\n' });
+    put(root, INSTALLED);
+    expect(place()).toBe(OWN);
+    expect([text(HOOKS), text(MANIFEST), has(MARK)]).toEqual(['team\n', INSTALLED[MANIFEST], true]);
+  });
+
   it('an adapter whose placing throws', () => {
     const adapter = { id: 'x', builder: { place: () => { throw new Error('no'); } } };
     expect(CR.placeFiles(payload(), adapter)).toBe('builder x');

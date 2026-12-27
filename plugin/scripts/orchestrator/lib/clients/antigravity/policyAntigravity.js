@@ -108,7 +108,7 @@ const CHAT_RULES = new Set(['override-by-owner', 'override-flag', 'override-weak
 const POST_RULE = 'outbound-github';
 const POST_CHAT = "The owner's own yes in this chat opens it, for one post: run it without --post first, show the owner the preview, and ask one question with the whole command in it. After a plain yes, run that command alone on its line. When it is still held after that, the owner runs it in their own terminal, which asks y/N there.";
 /** The words added to those. */
-const OWNER_CHAT = "The owner's own yes in this chat opens it, for one step alone on its line: ask with the step's id and command word, wait for the answer, then run the call again. For a yes in another language or in other words, add --reading \"<ID>: <choice> because '<the owner's words>'\". When it is still held after that, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
+const OWNER_CHAT = "The owner's own yes in this chat opens it, for one step alone on its line: ask with the step's id and command word, wait for the answer, then run the call again. A merge override also needs --owner-said \"<their line>\". For a yes in another language or in other words, add --reading \"<ID>: <choice> because '<the owner's words>'\". When it is still held after that, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
 /** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
 const KEY_DENY = Object.freeze({ kind: 'deny', reason: `push-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
 

@@ -644,6 +644,11 @@ describe('antigravity events of a run that is followed live', () => {
     expect(bare).toEqual({ log: { kind: 'error', failure: 'not-signed-in' }, error: 'not logged in' });
   });
 
+  it('AGY-REVIEW-REST-1: a usage of null, in a step or in the result, keeps the numbers that came before', () => {
+    const none = { event: 'step_update', step_update: { conversation_id: 'c-1', usage: null } };
+    expect(read(INIT, STEP, none, result({ usage: null })).usage).toEqual({ input: 13992, output: 349, cached: 11370 });
+  });
+
   it('readEvent: an event that does not fit is logged as refused and ends nothing', () => {
     for (const odd of [result({}), { nothing: 1 }, null]) expect(read(odd as object)).toEqual({ log: { kind: expect.any(String), refused: true } });
     expect(read(INIT, result({}), TOOL)).toEqual({ log: { kind: 'step_update', item: 'run_command', refused: true } });
@@ -671,6 +676,13 @@ describe('antigravity work kinds and tool paths', () => {
     expect(() => targets('edit_file', {}, cwd)).toThrow(/Missing target path/);
     expect(() => targets('write_file', { Path: 42 }, cwd)).toThrow(/non-empty string/);
     expect(() => targets('write_file', { Path: 'a' }, 'relative')).toThrow(/absolute/);
+  });
+
+  it('AGY-REVIEW-REST-1: a notebook edit names its file as NotebookPath or notebook_path, judged as any other path', () => {
+    for (const key of ['NotebookPath', 'notebook_path']) {
+      expect(targets('notebook_edit', { [key]: 'a.ipynb' }, cwd), key).toEqual([path.resolve(cwd, 'a.ipynb')]);
+      expect(() => targets('notebook_edit', { Path: 'a.ipynb', [key]: 'CLAUDE.md ' }, cwd), key).toThrow(/refused/);
+    }
   });
 
   it('refuses paths Windows would read as another file (security M2)', () => {

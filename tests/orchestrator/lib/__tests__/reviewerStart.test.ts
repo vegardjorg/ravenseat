@@ -694,6 +694,89 @@ describe.each(['codex', 'antigravity'])('SELF-CORE-1: a %s host starts its revie
   });
 });
 
+describe('AGY-REVIEW-REST-1: reviewers on the real Antigravity adapter (no agy is started)', () => {
+  const AGY = CL.clientFor('antigravity');
+  const leads = { ...plainHost, currentHost: () => 'antigravity', host: () => AGY };
+  const TOLD = '(antigravity, told to change nothing)';
+  const LONG = `No FINDINGS line here. ${'x'.repeat(25_000)}`;
+  const GOOD = 'FINDINGS H=0 M=0 L=0';
+  const agyRows = (response: string) => [{ event: 'init', conversation_id: 'c-1', init: {} }, { event: 'result', result: { conversation_id: 'c-1', status: 'SUCCESS', response } }];
+  const claudeRows = (row: object) => [init(agentRef('reviewer')), { ...OK, ...row }];
+
+  async function receive(setting: object = {}, more: object = {}) {
+    const r = review(['reviewer']);
+    const lines = (await record()).reviewerBlock('T1', r.prompts, new Set(), { ...starter().deps, clients: leads, ...more }, { cfg: { clientRoutes: setting } }) as string[];
+    return { ...r, lines, file: path.join(r.folder, 'reviewer-reviewer.run.json') };
+  }
+  /** Runs it with these rows per start of a client, and notes the prompt and the run file as each start saw them. */
+  async function run(file: string, rows: object[][], more: object = {}) {
+    const calls: { args: string; run: any }[] = [];
+    const transport = (t: any) => ({
+      start: async () => {
+        calls.push({ args: t.args.join('\n'), run: JSON.parse(fs.readFileSync(file, 'utf8')) });
+        for (const e of rows[calls.length - 1]) t.onEvent(e);
+      },
+      stop: () => {},
+      finish: async () => ({ code: 0 }),
+    });
+    return { state: await RS.runHelper(file, { clients: leads, transport, program: PROGRAM, ...more }), calls };
+  }
+
+  it('acceptance 1: a second run over 24,000 characters gets the new input, in the run file its prompt names', async () => {
+    const { file } = await receive();
+    const { state, calls } = await run(file, [agyRows(LONG), agyRows(GOOD)]);
+    expect(state.outcome).toBe('done');
+    const [first, second] = calls;
+    expect(second.args).toContain(`are in the JSON file ${file}`);
+    expect(second.args).not.toContain(LONG);
+    expect(second.run.input).toContain(LONG);
+    expect(second.run.input).toContain('Do not review again');
+    expect(first.run.instructions).toBeTruthy();
+    expect({ ...second.run, input: '' }).toEqual({ ...first.run, input: '' }); // every other field stays
+  });
+
+  it('after a takeover the run file has the instructions and input of the client that runs, and the rest stays', async () => {
+    const { file } = await receive({ review: 'claude' });
+    const { state, calls } = await run(file, [claudeRows({ is_error: true, result: 'Not logged in' }), agyRows(GOOD)]);
+    expect(state).toMatchObject({ outcome: 'done', client: 'antigravity', fell_back: 'not-signed-in' });
+    const [first, second] = calls.map((c) => c.run);
+    expect(first.instructions).toBeUndefined();
+    expect(second).toEqual({ ...first, instructions: first.fallback.instructions, input: first.fallback.input });
+    expect(second.input).toContain(AGY.helper.note);
+  });
+
+  it.each<[string, object, object[][], object]>([
+    ['a second run', {}, [agyRows('FINDINGS H=1 M=0 L=0')], { kept: true }],
+    ['a takeover', { review: 'claude' }, [claudeRows({ is_error: true, result: 'Not logged in' })], { kept: false }],
+  ])('failure path: the run file cannot be written before %s: that run does not start, and the line says so', async (_name, setting, rows, { kept }: any) => {
+    const { file, folder } = await receive(setting);
+    const saveRun = () => {
+      throw new Error('EPERM');
+    };
+    const { state, calls } = await run(file, rows, { saveRun });
+    expect([state.outcome, calls.length]).toEqual(['no-new-task', 1]);
+    const [item] = RS.helperItems(RS.helperRuns({ tasks: [{ id: 'T1', status: 'review', review_package: folder }] }, { clients: leads }), { cli: 'ravenseat' });
+    expect(item.line).toContain('REVIEWER NOT DONE T1 reviewer: its next run was not started, since the new task could not be written to its run file');
+    expect(fs.existsSync(path.join(folder, 'review-reviewer-antigravity.md'))).toBe(kept); // a first answer the queue can read stays
+  });
+
+  it('acceptance 2: the start line never says read only: prepared, not started, triage, routed there, or as the one that takes over', async () => {
+    const prepared = (await receive()).lines;
+    expect(prepared[0]).toContain(`REVIEWERS PREPARED by Ravenseat ${TOLD}`);
+    const none = (await receive({}, { findProgram: () => null })).lines;
+    expect(none[0]).toContain(`REVIEWERS NOT STARTED by Ravenseat ${TOLD}`);
+    const { folder, prompts } = review(['reviewer']);
+    const triage = RS.triageLines([{ id: 'TK-1', role: 'triage', prompt: prompts[0].file }], { root: folder }, { ...starter().deps, clients: leads }) as string[];
+    expect(triage[0]).toContain(TOLD);
+    const over = (await receive({ review: 'claude' })).lines;
+    expect(over[0]).toContain('(claude, told to change nothing)');
+    const routed = RS.reviewerLines([{ role: 'reviewer', prompt: prompts[0].file }], { id: 'T1', root: folder, cfg: { clientRoutes: { review: 'antigravity' } } }, { ...starter().deps, clients: CL }) as string[];
+    expect(routed[0]).toContain(`REVIEWERS STARTED by Ravenseat ${TOLD}`);
+    expect(RS.startedBlock(routed)).toEqual(routed);
+    for (const lines of [prepared, none, triage, over, routed]) expect(lines.join('\n')).not.toMatch(/read only|NO SANDBOX/);
+  });
+});
+
 describe('AGY-FOREGROUND-1: a host that ends all a command started when the command ends', () => {
   const host = { ...plainHost, host: () => ({ ...CL.clientFor('claude'), runsEndWithCommand: true }) };
   /** The runner's start in the command: the process says that it runs, with its own pid. */

@@ -147,7 +147,7 @@ function step(state, event) {
       return {
         ...state,
         session: state.session ?? nextSession,
-        usage: event.usage !== undefined ? parseUsage(event.usage) : state.usage,
+        usage: event.usage != null ? parseUsage(event.usage) : state.usage,
         message: typeof event.text === 'string' ? event.text : typeof event.message === 'string' ? event.message : state.message,
         softDenied: denyNote ? [...state.softDenied, denyNote] : state.softDenied,
       };
@@ -155,7 +155,7 @@ function step(state, event) {
 
     case 'result': {
       if (state.state !== 'running') throw new Error('result outside a running session');
-      const usage = event.usage !== undefined ? parseUsage(event.usage) : state.usage;
+      const usage = event.usage != null ? parseUsage(event.usage) : state.usage;
       const denyNote = detectSoftDeny(event);
       const softDenied = denyNote ? [...state.softDenied, denyNote] : state.softDenied;
       // AG-INT-1b (review L4): a missing or empty status is no status, never a silent "ok".

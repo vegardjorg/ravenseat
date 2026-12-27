@@ -14,7 +14,9 @@
 //
 // One detached process per reviewer (this file with --run), in the main checkout. The files lie next to its prompt
 // <name>.md, and are named reviewer-... so that no reader takes them for a report (lib/deltaReview.js reviewerOutputFiles):
-//   <name>.run.json    what to run. A new receive replaces it or removes its folder, and that ends the older run
+//   <name>.run.json    what to run. A new receive replaces it or removes its folder, and that ends the older run. Before a
+//                      second run and after a takeover it gets the instructions and input of that run (runHelper renew),
+//                      since a client can be sent to read a long prompt there
 //   <name>.state.json  { run, pid, outcome, detail ... }: `running`, then how it ended. For reading, never evidence
 //   the report         a reviewer: review-<type>-<client>.md, the file cli/tracks.mjs reviewReportsFor reads, with the review
 //                      binding of its prompt added; triage: <name>.answer.md
@@ -45,7 +47,8 @@
 //
 // CDX-REVIEW-SANDBOX-1: an adapter can say before the start that its client's own sandbox does not start here
 // (`helper.accessFor`). The run file then has other access and another note, and `unsandboxed`, how it ran and why: one line
-// under the runs says it at the start (openLines), and the second line of a review report does (writeReport).
+// under the runs says it at the start (openLines), and the second line of a review report does (writeReport). A client whose
+// helper always has full access says `helper.fullAccess`: only the start line then says it (headLine), since no sandbox failed.
 //
 // Known limits: these runs have no shell (a Codex one has), so a reviewer cannot ask git; the package has the diff and the files. A builder
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
@@ -85,6 +88,7 @@ const OUTCOMES = Object.freeze({
   'no-report': 'its answer was empty',
   'wrong-form': 'it was asked twice, and its answer is still in the wrong form',
   'fewer-findings': 'it was asked again for the right form, and its second answer has fewer findings than its first, or lowered one',
+  'no-new-task': 'its next run was not started, since the new task could not be written to its run file',
   'runner-error': 'the runner itself failed',
   'runner-gone': 'its runner ended without saying how', // helperRuns only: no state file holds it
 });
@@ -235,6 +239,8 @@ function startOne(x, { adapter, host = null, root, cfg, review, clients, inComma
 function startAll(list, { root, cfg, review, clients, inCommand }, d) {
   const runs = list.map(({ x, adapter, host = null, instead = null }) => {
     const run = { x, client: adapter.id, role: roleOf(x), id: x.id ?? null, report: null, state: null, why: null, instead };
+    // `host` is there only when it takes over in the same run, so its access counts for the start line too.
+    if ([adapter, host].some((a) => a?.helper?.fullAccess === true)) run.fullAccess = true;
     try {
       const s = startOne(x, { adapter, host, root, cfg, review, clients, inCommand }, d);
       const open = [s.p, s.p.fallback].filter((p) => p?.unsandboxed).map((p) => ({ client: p.client, how: p.unsandboxed }));
@@ -320,7 +326,7 @@ function openLines(r) {
 
 /** The first line of a block: with no run started there is nothing to wait for, and it says so. */
 function headLine(r, name, some, none, cli) {
-  const who = `(${[...new Set(r.runs.map((x) => x.client))].join(', ')}, ${openLines(r).length ? 'told to change nothing' : 'read only'})`;
+  const who = `(${[...new Set(r.runs.map((x) => x.client))].join(', ')}, ${openLines(r).length || r.runs.some((x) => x.fullAccess) ? 'told to change nothing' : 'read only'})`;
   if (r.runs.some((x) => x.inCommand)) return `${name} PREPARED by Ravenseat ${who}. ${require('./clientLaunch.js').IN_COMMANDS} ${cli} pulse-check then:`;
   return r.runs.some((x) => !x.why) ? `${name} STARTED by Ravenseat ${who}. ${some}:` : `${name} NOT STARTED by Ravenseat ${who}. ${none}:`;
 }
@@ -790,11 +796,11 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
  * Never throws for what the client does.
  * @param {string} runFile
  * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function,
- *   commandPid?: number|null, isAlive?: Function, onQuota?: Function }} [o] commandPid: the command that stays with the run (runPrepared);
+ *   commandPid?: number|null, isAlive?: Function, onQuota?: Function, saveRun?: Function }} [o] commandPid: the command that stays with the run (runPrepared);
  *   when it is gone the run stops. onQuota: as in clientRunner.js runBuilder (main hands it in). The rest: tests
  * @returns {Promise<object>} the state record
  */
-async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, commandPid = null, isAlive, onQuota = async () => null } = {}) {
+async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, commandPid = null, isAlive, onQuota = async () => null, saveRun = writeObject } = {}) {
   let p = readObject(runFile);
   if (p?.schema !== SCHEMA || !p.run || p.state_file !== besides(p.prompt_file ?? '', 'state.json')) throw new Error('not a run file of a helper');
   let adapter = clients.clientFor(p.client);
@@ -830,6 +836,21 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
   const until = Date.now() + limitMs;
   const forget = () => ['session_id', 'cost_usd', 'usage', 'asked_again', 'first_run'].forEach((k) => delete record[k]);
 
+  /**
+   * Puts the instructions and input of the next run in the run file, where a client can be sent to read them; every other
+   * field stays. Null, or the outcome when that run must not start: it would do the old task.
+   */
+  const renew = (q) => {
+    const now = readObject(runFile);
+    if (now?.run !== p.run) return 'replaced';
+    try {
+      saveRun(runFile, { ...now, instructions: q.instructions, input: q.input });
+      return null;
+    } catch {
+      return 'no-new-task'; // error-ignored: said as the outcome
+    }
+  };
+
   /** All that one client does: its answer, asked for once more when it is in the wrong form. */
   const turn = async () => {
     let run = await once(p);
@@ -849,7 +870,10 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
         forget();
         save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage } });
         // Blocked: nothing was reviewed, so the review itself once more. A copy of p: a client's reader keeps its state per run object.
-        run = await once(blocked ? { ...p } : { ...p, input: againInput(p, first, problem, p.note ?? adapter.helper.note ?? NOTE) });
+        const next = blocked ? { ...p } : { ...p, input: againInput(p, first, problem, p.note ?? adapter.helper.note ?? NOTE) };
+        const stopped = renew(next);
+        if (stopped) return { run, outcome: stopped };
+        run = await once(next);
         outcome = verdict(run);
         if (outcome === 'done') {
           const has = tally(run.text);
@@ -877,7 +901,8 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     adapter = clients.clientFor(p.client);
     forget();
     save({ outcome: 'running', client: p.client, model: p.model, effort: p.effort, fell_back: outcome });
-    ({ run, outcome } = await turn());
+    const stopped = renew(p);
+    ({ run, outcome } = stopped ? { run, outcome: stopped } : await turn());
   }
   // The client that ran last: after a takeover it is the host. Before the state file, as in runBuilder.
   const limitUntil = outcome === 'quota' && isMine() ? await onQuota({ client: adapter.id, text: run.error }) : null;

@@ -1,0 +1,1 @@
+Fixed: An Antigravity reviewer asked again for a long answer gets the new task, not the old one, and the start line says that it is told to change nothing instead of read only; the takeover reminder no longer comes back after many builders and reviewers.

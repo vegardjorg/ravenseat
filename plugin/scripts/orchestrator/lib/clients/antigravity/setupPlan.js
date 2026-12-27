@@ -2,8 +2,8 @@
 // clients/antigravity/setupPlan.js: the proposed Antigravity hooks.json and plugin bundle, as data only.
 //
 // Nothing here writes a file, registers a hook or reads the user's settings: both functions return plain objects with
-// `installed: false`, for a later installer (build plan B2) to show as a preview and write only after the owner says so
-// (open question A4: workspace or global plugin).
+// `installed: false`. ./packageBuild.js builds the plugin folder from them, and `ravenseat setup --client antigravity` shows it
+// as a preview and writes it only with --apply.
 //   buildHookPlan    hooks.json in Antigravity's named-group form (per agy-customizations/docs/hooks.md, as the
 //                    prototype read it on 2026-12-07): PreToolUse/PostToolUse as { matcher, hooks }, SessionStart,
 //                    PreInvocation and Stop as flat handler lists; every handler runs ./bridge.cjs with a timeout

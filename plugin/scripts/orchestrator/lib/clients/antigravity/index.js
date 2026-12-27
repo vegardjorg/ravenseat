@@ -377,6 +377,7 @@ const helper = Object.freeze({
   get program() {
     return programPath();
   },
+  fullAccess: true, // the start line of reviewerStart.js then says "told to change nothing", not "read only"
   note: 'You run as a command, with full access, and you only read: change no file, commit nothing and start no agent. Use your shell to search and to ask git. Your last message is your whole answer.',
   /** The role's text, found as for Codex: the project's own file first. Its model and effort are Claude Code's, so they are not used. */
   settings: (x) => ({ ...require('../codex/index.js').helper.settings(x), model: cliModel(x.model), effort: null }),
