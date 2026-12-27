@@ -31,6 +31,40 @@ describe('parseEdit', () => {
     expect(WA.parseEdit('append `registry.push(A)` at the end').error).toMatch(/not an exact-text/);
     expect(WA.parseEdit('replace `a` with `b` and replace `c` with `d`').error).toMatch(/more than one edit/);
   });
+
+  // WIRE-CUT-1 (FR-265): the new text was cut at its first inner backtick, and half a sentence was committed as applied.
+  const NEW = 'on, no yes, yet. **A post to GitHub** (`issues report`, `pr` or `gist`) waits for a yes in your own terminal.';
+  it('the new text runs to the last backtick on the line, in all three forms', () => {
+    expect(WA.parseEdit(`replace \`on, no yes, yet.\` with \`${NEW}\``)).toEqual({ kind: 'replace', anchor: 'on, no yes, yet.', line: NEW });
+    expect(WA.parseEdit(`under the table, after \`a row\`: \`${NEW}\``)).toEqual({ kind: 'after', anchor: 'a row', line: NEW });
+    expect(WA.parseEdit(`before \`a row\` add \`${NEW}\``)).toEqual({ kind: 'before', anchor: 'a row', line: NEW });
+    expect(WA.parseEdit('replace `a` with `see `b``')).toEqual({ kind: 'replace', anchor: 'a', line: 'see `b`' });
+    expect(WA.parseEdit(`replace \`a\` with \`\`${NEW}\`\` in the list`)).toEqual({ kind: 'replace', anchor: 'a', line: NEW });
+  });
+
+  it.each([
+    'replace `a` with `b` in `c`',
+    'replace `a` with `b`; see also `c`',
+    'replace `a` with `b (`c`) d` as in `e`',
+    'replace `a` with `f(`, then `b`',
+    'after `a`: `b` as `c` has it',
+    'after `a` in the `loop`: `b`',
+    'replace `a` with `see `b` now` in the list',
+    'after `a`: ``b` is new`',
+  ])('a line that can be read in two ways is not applied: %s', (text) => {
+    const e = WA.parseEdit(text);
+    expect(e.error).toMatch(/more than one way|not an exact-text/);
+    const plan = WA.planApply({ items: itemsOf(`WIRE a.md | ${text}`), reportText: '', readFile: () => 'a\n' });
+    expect(plan).toMatchObject({ applied: [], failures: [{ id: 'W1' }] });
+    expect(plan.files.get('a.md')?.after ?? 'a\n').toBe('a\n');
+  });
+
+  it.each(['replace `a` with `b', 'replace `a` with `b (`c`) d', 'after `a`: `see `b`', 'replace `a` with `b (`c'])('no closing backtick: not applied, and receive names the open item: %s', (text) => {
+    const items = itemsOf(`WIRE a.md | ${text}`);
+    expect(WA.planApply({ items, reportText: '', readFile: () => 'a\n' })).toMatchObject({ applied: [], failures: [{ id: 'W1' }] });
+    expect(WA.receiveLines(items).join('\n')).toMatch(/^WIRE NOT EXACT W1 \(a\.md\): /);
+    expect(items[0].status).toBe('open');
+  });
 });
 
 // autonomi-RV15 (AUD-B6-6): a write or commit that throws leaves every file as it was.

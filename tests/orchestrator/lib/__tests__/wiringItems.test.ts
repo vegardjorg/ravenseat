@@ -72,6 +72,51 @@ describe('mergeItems', () => {
     expect(again.added.map((x: { id: string }) => x.id)).toEqual(['W3']);
     expect(again.items.map((x: { id: string; status: string }) => `${x.id}:${x.status}`)).toEqual(['W1:done', 'W2:open', 'W3:open']);
   });
+
+  // WIRE-CUT-1 (FR-265): the item kept the text of round 1 although round 2 had changed the line.
+  type Item = { id: string; full: string; text: string; status: string; added: string };
+  const round = (existing: object[], ...lines: string[]) => W.mergeItems(existing, W.parseWiring(lines.map((l) => `WIRE a.md | ${l}`).join('\n')).items, { now: NOW });
+  const full = (items: Item[]) => items.map((x) => `${x.id} ${x.full}`);
+
+  it.each([
+    ['replace', 'replace `old` with `one`', 'replace `old` with `two`'],
+    ['after', 'after `old`: `one`', 'after `old` add `two`'],
+    ['before', 'before `old`: `one`', 'before `old`: `two`'],
+    ['a change past the display cut', `replace \`old\` with \`${'x'.repeat(250)} one\``, `replace \`old\` with \`${'x'.repeat(250)} two\``],
+    ['only the case', 'replace `old` with `one`', 'replace `old` with `One`'],
+    ['a line that was not clear', 'replace `old` with `one` in `x`', 'replace `old` with `` one in `x` ``'],
+  ])('a changed line of a later round replaces the open item: %s', (_what, one, two) => {
+    const first = round([], one, 'after `z`: `keep`').items;
+    const r = round(first, two, 'after `z`: `keep`');
+    expect(r.added).toEqual([]);
+    expect(full(r.items)).toEqual([`W1 ${two}`, 'W2 after `z`: `keep`']);
+    expect(r.items[0]).toMatchObject({ status: 'open', added: NOW, text: W.parseWiring(`WIRE a.md | ${two}`).items[0].text });
+    expect(round(r.items, two, 'after `z`: `keep`')).toMatchObject({ items: r.items, added: [] });
+  });
+
+  it('a closed item, another file, another anchor, another form and free text are never replaced', () => {
+    const one = round([], 'replace `old` with `one`').items;
+    const closed = one.map((x: Item) => ({ ...x, status: 'done' }));
+    expect(full(round(closed, 'replace `old` with `two`').items)).toEqual(['W1 replace `old` with `one`', 'W2 replace `old` with `two`']);
+    for (const other of ['replace `older` with `two`', 'after `old`: `two`', 'put two there'])
+      expect(full(round(one, other).items)).toEqual(['W1 replace `old` with `one`', `W2 ${other}`]);
+    expect(W.mergeItems(one, W.parseWiring('WIRE b.md | replace `old` with `two`').items, { now: NOW }).added).toHaveLength(1);
+  });
+
+  it('two lines at one anchor: only the one that changed is replaced, and it is never a guess', () => {
+    const two = round([], 'after `old`: `one`', 'after `old`: `two`').items;
+    expect(full(round(two, 'after `old`: `one`', 'after `old`: `three`').items)).toEqual(['W1 after `old`: `one`', 'W2 after `old`: `three`']);
+    expect(full(round(two, 'after `old`: `1`', 'after `old`: `2`', 'after `old`: `3`').items)).toEqual(['W1 after `old`: `1`', 'W2 after `old`: `2`', 'W3 after `old`: `3`']);
+    // One line for two open items: which of them it replaces is not known, so it is added.
+    for (const lines of [['after `old`: `three`'], ['after `old`: `three`', 'after `old`: `three`']])
+      expect(full(round(two, ...lines).items)).toEqual(['W1 after `old`: `one`', 'W2 after `old`: `two`', 'W3 after `old`: `three`']);
+  });
+
+  it('an item recorded before the whole text was stored is not added again', () => {
+    const long = `after \`old\`: \`${'x'.repeat(300)}\``;
+    const older = round([], long).items.map((x: Item) => ({ ...x, full: undefined }));
+    expect(round(older, long).added).toEqual([]);
+  });
 });
 
 describe('done, closing and the setting', () => {

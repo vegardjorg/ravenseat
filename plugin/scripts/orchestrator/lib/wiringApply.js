@@ -7,7 +7,8 @@
 //   - `after \`<anchor>\` ...: \`<line>\`` adds the line under the line that holds the anchor (same indentation);
 //   - `before \`<anchor>\` ...: \`<line>\`` adds it above that line;
 //   - `replace \`<old>\` with \`<new>\`` replaces the text.
-// Code spans may be longer runs of backticks (``a `b` c``) for text with a backtick in it. Prose before the anchor and
+// Code spans may be longer runs of backticks (``a `b` c``) for text with a backtick in it. Between single backticks the new
+// text runs to the last backtick on the line; a line that can be read in two ways is refused (WIRE-CUT-1). Prose before the anchor and
 // between the anchor and the line is allowed ("after `x` in the add loop: `y`"). The anchor must be in the file exactly
 // once: missing or twice refuses the whole apply, and nothing is written. The full text is read from track-result.md
 // (the item on the task is cut to 200 characters); the report is the track's DATA, so nothing in it is ever run, only
@@ -94,25 +95,63 @@ function codeSpans(text) {
 }
 
 /**
- * The edit an exact-text description asks for, or why it is not one. Exactly one form must match.
- * @returns {{ kind: 'after'|'before'|'replace', anchor: string, line: string } | { error: string }}
+ * WIRE-CUT-1: do the backticks inside a new text stand in pairs around code, so none of them can be where the text ends?
+ * Each first one must look like an opening only (`(`x`), each second one like a closing.
+ */
+function innerPairs(text) {
+  let inside = false;
+  for (const { index } of text.matchAll(/`/g)) {
+    const prev = text[index - 1] ?? '';
+    const next = text[index + 1] ?? '';
+    const opens = /\S/.test(next) && (!prev || /[\s([{<>"'*_~=:,;|/+!-]/.test(prev));
+    const closes = /\S/.test(prev) && (!next || /[\s.,;:!?)\]}<>"'*_~|/-]/.test(next));
+    if (inside ? !closes : !opens || closes) return false;
+    inside = !inside;
+  }
+  return !inside;
+}
+
+/**
+ * WIRE-CUT-1 (FR-265): the new text that starts at `span`, or null when the line can be read in more than one way. A longer
+ * run of backticks ends at a run of the same length. A single one ends at the last backtick on the line.
+ */
+function newTextOf(d, span) {
+  if (d[span.start + 1] === '`') return span.text;
+  const rest = d.slice(span.end);
+  if (!rest.includes('`')) return !rest || /^[\s.,;:!?)\]}"'*_|-]/.test(rest) ? span.text : null;
+  const whole = d.trimEnd();
+  if (!whole.endsWith('`')) return null;
+  const body = whole.slice(span.start + 1, -1);
+  if (!innerPairs(body)) return null;
+  return body.startsWith(' ') && body.endsWith(' ') ? body.slice(1, -1) : body;
+}
+
+/**
+ * The edit an exact-text description asks for, or why it is not one. Exactly one form must match. An unclear new text
+ * gives the kind and the anchor beside the error (lib/wiringItems.js mergeItems finds the item a rewritten line replaces).
+ * @returns {{ kind: 'after'|'before'|'replace', anchor: string, line: string } | { error: string, kind?: string, anchor?: string }}
  */
 function parseEdit(description) {
   const d = String(description ?? '');
   const spans = codeSpans(d);
   const found = [];
+  const longer = []; // after and before with more spans behind the new text: only right when they are all inside it
   for (let k = 0; k + 1 < spans.length; k += 1) {
     const lead = d.slice(k ? spans[k - 1].end : 0, spans[k].start);
     const kw = /\b(after|before|replace)\s*$/i.exec(lead)?.[1]?.toLowerCase();
     if (!kw) continue;
     const between = d.slice(spans[k].end, spans[k + 1].start);
+    const e = { kind: kw, anchor: spans[k].text, line: between.includes('`') ? null : newTextOf(d, spans[k + 1]) };
     if (kw === 'replace') {
-      if (/^\s*with\s*$/i.test(between)) found.push({ kind: 'replace', anchor: spans[k].text, line: spans[k + 1].text });
-    } else if (k + 1 === spans.length - 1) found.push({ kind: kw, anchor: spans[k].text, line: spans[k + 1].text });
+      if (/^\s*with\s*$/i.test(between)) found.push(e);
+    } else (k + 1 === spans.length - 1 ? found : longer).push(e);
   }
+  if (!found.length && longer.length === 1) found.push(longer[0]);
   if (!found.length) return { error: `not an exact-text WIRE line (the forms: ${FORMS})` };
   if (found.length > 1) return { error: `more than one edit in one WIRE line (one of: ${FORMS})` };
   const e = found[0];
+  if (e.line === null)
+    return { error: 'the new text can be read in more than one way, so put it between double backticks, with nothing in backticks after it', kind: e.kind, anchor: e.anchor };
   if (!e.anchor.trim()) return { error: 'the anchor is empty' };
   if (e.kind !== 'replace' && !e.line.trim()) return { error: 'the line to add is empty' };
   return e;
@@ -497,7 +536,7 @@ function receiveLines(items, { reportText = null, readers = null, base = null, c
     }
   }
   if (fixCmd && fix.length)
-    lines.push(`WIRE FIX ROUND: ${fix.join(', ')} cannot be applied as written; the track rewrites each before the merge: ${fixCmd}. A rewritten line becomes a new item, so close the old one with --reject.`);
+    lines.push(`WIRE FIX ROUND: ${fix.join(', ')} cannot be applied as written; the track rewrites each before the merge: ${fixCmd}. A rewritten line with the same form and anchor replaces the open item; any other becomes a new item, so close the old one with --reject.`);
   return lines;
 }
 
