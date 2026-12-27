@@ -40,6 +40,9 @@
 //     joins one. A call from a track blocks for TRACK_BLOCK_SEC, and its cache TTL is the subagents' (cacheTtlFrom).
 //   - PL-FINDING-349: `ravenseat test` from a track waits the same way (OWN_RUNS): it runs heavy below itself. This file
 //     reads the folder for it (wanted, testSetup), since ravenseat.mjs asks git only for gates and heavy.
+//   - AGY-WAIT-FOREGROUND-1: a host that ends all a command started when the command ends (endsWithCommand) would end the
+//     detached run with the RUNNING call. There every call waits until the run is over: no block budget, no RUNNING line
+//     and no stall limit (the hard cap ends a hang). A call that is cut off says how to join the run again, exit 75.
 // The run files are a relay for what the command printed, not evidence: the queue state and the gate evidence store
 // (lib/gateEvidence.js) stay what receive, merge and the push check rely on.
 // =============================================================
@@ -128,6 +131,22 @@ function isAnthropicUrl(value) {
 const STOPPED = 'stopped';
 /** RUN-STOP-1: how long stopRun waits for the stopped runner's pid to be gone. */
 const STOP_GONE_MS = 5000;
+
+/** Why nothing detached is started on such a host (endsWithCommand), for the pulse's and the automatic receive's lines. */
+const NOT_DETACHED = 'this host ends a run when the command that started it ends';
+
+/**
+ * AGY-WAIT-FOREGROUND-1: does the orchestrator's host end all a command started when the command ends, a detached process
+ * too (its adapter's runsEndWithCommand)? No answer reads as no: the wait mode then works as on every other host.
+ * @param {string|null} [dataFolder] where the host is recorded (default: this project's data folder)
+ */
+function endsWithCommand(dataFolder = null) {
+  try {
+    return require('./hostSession.js').hostClient(dataFolder ? { folder: dataFolder } : undefined)?.runsEndWithCommand === true;
+  } catch {
+    return false; // error-ignored: an adapter that cannot be loaded says nothing about its host
+  }
+}
 
 /** A whole number >= 0 from a config or env value, or null. */
 function wholeOrNull(v) {
@@ -258,6 +277,11 @@ function runningLine({ what, id, startedAt, command, cli, blockSec, background =
 function stalledLine({ what, id, stallSec }) {
   const min = Math.max(1, Math.round((Number(stallSec) || 0) / 60));
   return `STALLED: ${what} (run ${id}) printed nothing for ${min} min; it may queue for a gate slot or hang (the hard cap ends a hang). Not green.`;
+}
+
+/** The last line of a call cut off on a host where endsWithCommand: the run may have ended with it, or can be joined. */
+function cutOffLine({ what, id, command, cli }) {
+  return `CUT OFF: ${what} (run ${id}) has no result yet. Not green. Next: ${cli} ${command} --wait ${id} (joins the run; if it ended with this call, that says so, and then run the first command again)`;
 }
 
 /**
@@ -923,7 +947,9 @@ function waitArgs({ args = [], childArgv = [] } = {}) {
 }
 
 async function main(input) {
-  const { untilDone, args, childArgv } = waitArgs(input);
+  const { untilDone: asked, args, childArgv } = waitArgs(input);
+  const stays = endsWithCommand(input.dataFolder);
+  const untilDone = asked || stays;
   const o = { ...input, args, childArgv, setup: testSetup(input) };
   // A heavy command goes into the run files and the RUNNING line masked and short, as into the slot's holder.json.
   if (o.command === 'heavy' && args.includes('--')) o.args = [...ownWords(args), '--', shownCommand(args.slice(args.indexOf('--') + 1).join(' '))];
@@ -945,17 +971,22 @@ async function main(input) {
   const signals = o.signals ?? process;
   if (untilDone) for (const sig of SIGNALS) signals.on(sig, onSignal);
   try {
-    return await mainWait({ o, folder, blockSec, background, say, what, untilDone, signal, stdout, stderr });
+    return await mainWait({ o, folder, blockSec, background, say, what, untilDone, stays, signal, stdout, stderr });
   } finally {
     if (untilDone) for (const sig of SIGNALS) signals.removeListener(sig, onSignal);
   }
 }
 
 /** main's body once the flags are read: the exit code of the run, or RUNNING_EXIT with the RUNNING line. */
-async function mainWait({ o, folder, blockSec, background, say, what, untilDone, signal, stdout, stderr }) {
-  const stallSec = Number(o.setup.stallSec) >= 0 ? Number(o.setup.stallSec) : DEFAULT_STALL_SEC;
+async function mainWait({ o, folder, blockSec, background, say, what, untilDone, stays = false, signal, stdout, stderr }) {
+  // stays: a wait that ended on a stall would end the run with it, so only the runner's hard cap ends a hang.
+  const stallSec = stays ? 0 : Number(o.setup.stallSec) >= 0 ? Number(o.setup.stallSec) : DEFAULT_STALL_SEC;
   const waitOpts = { blockSec, untilDone, stallSec, signal, stdout, stderr };
   const notDone = async (r, meta, id) => {
+    if (stays) {
+      await say(cutOffLine({ what: meta.what, id, command: o.command, cli: o.cli }));
+      return RUNNING_EXIT; // without status.running: the shell gets 75, never the 0 of a RUNNING line
+    }
     if (r.stalled) await say(stalledLine({ what: meta.what, id, stallSec }));
     await say(runningLine({ what: meta.what, id, startedAt: meta.startedAt, command: o.command, cli: o.cli, blockSec, background }));
     if (o.status) o.status.running = true;
@@ -1048,6 +1079,8 @@ function lockedBeat({ held, write }) {
 }
 
 module.exports = {
+  NOT_DETACHED,
+  endsWithCommand,
   lockedBeat,
   DEFAULT_BLOCK_SEC,
   TRACK_BLOCK_SEC,

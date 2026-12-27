@@ -12,7 +12,8 @@
 // auto-transitions.lock, its once-memory in auto-transitions.json, its receiveDoubt checks and its wait-mode receive run),
 // never inline: the caller returns at once. A held receive lock (a pulse in its auto steps), a receive that runs or is
 // claimed for the task (a hand receive), a held task, a PARTIAL or RED report, a non-track agent or autonomy off start
-// nothing. The child logs its decision as autonomy step `receive` with session `subagent-stop` for both callers.
+// nothing. Nor does anything on a host that ends a run with its command (lib/waitMode.js endsWithCommand).
+// The child logs its decision as autonomy step `receive` with session `subagent-stop` for both callers.
 //
 // The queue is the one of the main checkout the process stands in. The runner has no QUEUE_ variable (lib/outsideEnv.js), so
 // it finds a data folder elsewhere through dataFolder in the project's config; one named only by QUEUE_FOLDER it does not
@@ -139,6 +140,7 @@ function stopReceiveDeps() {
     lockHeld: () => receiveLockHeld(dataFolder()),
     receiving: () => require('./stuckSweep.js').receiveClaimIds(dataFolder()),
     held: (task) => Boolean(require('./logic/base.js').holdOf(task)),
+    runsEnd: () => require('./waitMode.js').endsWithCommand(dataFolder()),
     start(what) {
       startAutoReceive(what, { runs: require('./waitMode.js').runsFolder(dataFolder()) });
     },
@@ -168,6 +170,8 @@ function autoReceiveFromStop(input, { trackId = null, deps = null } = {}) {
     // autonomy off. The placeholder task and report only let those three checks speak.
     const first = stopReceiveDecision({ ...base, task: { id: trackId, status: 'running' }, reportText: 'RESULT status=DONE gates=OK' });
     if (!first.start) return { ...first, started: false };
+    // AGY-WAIT-FOREGROUND-1: a detached receive would end with the caller there; the pulse's RECEIVE line names the command.
+    if (d.runsEnd?.()) return { start: false, reason: `${require('./waitMode.js').NOT_DETACHED}, so the orchestrator runs receive`, started: false };
     // rounds: a fix round's transcript names "X-r2"; the task is X.
     const task = require('./hookQueueRead.js').taskOf(d.queue(), trackId, { rounds: true });
     const id = task?.id ?? trackId;
