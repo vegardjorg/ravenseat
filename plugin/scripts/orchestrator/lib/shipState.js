@@ -109,7 +109,10 @@ function greenCommits({ ciState = null, rows = [], from = null }) {
   ].filter((e) => SHA.test(String(e.sha ?? '')) && (e.green || e.red) && Number.isFinite(Date.parse(e.time ?? '')));
   const newest = new Map();
   for (const e of seen.sort((a, b) => new Date(b.time) - new Date(a.time))) if (!newest.has(e.sha)) newest.set(e.sha, e);
-  const early = (e) => Number.isFinite(from) && Date.parse(e.time) < from;
+  const early = (e) => {
+    const at = Date.parse(e.time);
+    return Number.isFinite(from) && Number.isFinite(at) && at < from;
+  };
   return [...newest.values()].filter((e) => e.green && !early(e)).map((e) => e.sha).slice(0, GREEN_MAX);
 }
 
