@@ -1,8 +1,8 @@
 // =============================================================
 // clientRunner.e2e.test.ts: the runs Ravenseat starts itself, as real processes: a reviewer (lib/reviewerStart.js) and a
 // detached builder (client-runner.mjs), from the launch plan to what `ravenseat wait` says, and stopping one. The unit
-// tests are in lib/__tests__/clientRunner.test.ts and reviewerStart.test.ts. Last: Codex as the host (`ravenseat open-codex` and the
-// wake message, CDX-WAKE-1; unit tests in lib/__tests__/codexWake.test.ts).
+// tests are in lib/__tests__/clientRunner.test.ts and reviewerStart.test.ts. Last: Codex as the host, the whole path from setup to
+// merge (CODEX-PATH-TEST-1), then `ravenseat open-codex` and the wake message (CDX-WAKE-1; unit tests in lib/__tests__/codexWake.test.ts).
 // Each case runs in its own temporary folder, queue and git repo. Never the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
-import { codexHostProject, serverAnswers } from './helpers/codexHostProject';
+import { codexHostProject, codexOnlyProject, serverAnswers } from './helpers/codexHostProject';
 import { seedQueue } from './helpers/seedQueue';
 import { THREAD } from '../lib/__tests__/codexSessionRows';
 
@@ -884,6 +884,121 @@ if (!CL.execution('${id}').host) CL.host = (x) => ((x || CL.currentHost()) === '
     } finally {
       other.kill();
     }
+  }, 240_000);
+});
+
+describe('CODEX-PATH-TEST-1: the whole queue with only a stand-in Codex on PATH', () => {
+  /** One project for both cases, made by the first that runs: setup, init, takeover and the leader's first pulse, each as printed. */
+  let made: ReturnType<typeof lead> | null = null;
+  const led = () => (made ??= lead());
+  async function lead() {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-codex-path-')));
+    temporary.push(folder);
+    const p = codexOnlyProject(folder);
+    for (const name of ['claude', 'agy']) expect(findProgram(name, { script: CL.clientFor('claude').builder.script, env: p.env }), name).toBeNull();
+    const scratch = path.join(folder, 'scratch');
+    const git = (...a: string[]) => execFileSync('git', ['-C', p.repo, ...a], { env: p.env, encoding: 'utf8', windowsHide: true }).trim();
+    /** A command that must succeed; gives what it printed. pulse-check ends with 13 when it lists something to do. */
+    const ok = async (...a: string[]) => {
+      const r = await p.run(...a);
+      expect(a[0] === 'pulse-check' ? [0, 13] : [0], `${a.join(' ')}\n${r.out}\n${JSON.stringify(p.runs())}`).toContain(r.code);
+      return r.out;
+    };
+    const wait = () => ok('wait', '--pulse', '--timeout', '0.03', '--scratchpad', scratch);
+    const add = (id: string) => ok('add', '--json', JSON.stringify({ id, title: `Write ${id}`, mission: `Write ${id}.txt.`, domain: `d-${id}`, class: 'K', owned_files: [`${id}.txt`] }));
+    const fill = (id: string) => ok('fill', '--ids', id, '--over-load', '--scratchpad', scratch);
+    const task = (id: string) => JSON.parse(fs.readFileSync(path.join(p.data, 'queue.json'), 'utf8')).tasks.find((t: { id: string }) => t.id === id);
+    /** The next command a printed line names for this task, as arguments. */
+    const next = (out: string, line: RegExp) => {
+      const said = line.exec(out)?.[1];
+      expect(said, out).toBeDefined();
+      return said!.split(' ');
+    };
+
+    expect(await ok('setup', '--client', 'codex', '--apply')).toMatch(/^Next: commit .* run ravenseat init .* ravenseat open-codex and ask it to take over the queue\.$/m);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'queue files');
+    expect(await ok('init')).toMatch(/^Next: ravenseat add .* ravenseat open-codex and ask it to take over the queue\.$/m);
+    git('commit', '-q', '-am', 'queue mode');
+    expect(await ok('takeover')).toContain('Orchestrator cursor: none');
+    expect(await ok('orchestrator', 'pulse', '--session', 'codex-1', '--host', 'codex')).toContain('host codex');
+    return { ...p, scratch, git, ok, wait, add, fill, task, next };
+  }
+
+  /**
+   * What was printed so far that names Claude Code or one of its commands. Left out: this checkout's own path, two names of files
+   * and folders, and the one agreed form, a second choice in brackets after the ravenseat command (CODEX-ONLY-START-1).
+   */
+  const claudeLines = (said: string) =>
+    said
+      .replaceAll(path.dirname(ROOT), '')
+      .replaceAll('CLAUDE.queue.md', '')
+      .replace(/\.claude([\\/])worktrees\1/g, '')
+      .replace(/ \(in Claude Code: \/ravenseat:[a-z-]+\)/g, '')
+      .split('\n')
+      .filter((l) => /claude|\/ravenseat:/i.test(l));
+
+  // e2e-ok: the commands a user and a Codex session run, one after the other; only the real ones show that each finds the last one's work.
+  it('acceptance 1 and 3: setup, init, takeover, fill, receive, review, one fix round and merge, and no line names a Claude Code step', async () => {
+    const q = await led();
+    await q.add('T1');
+    expect(await q.fill('T1')).toMatch(/^LAUNCHED T1 .*builder codex\)$/m);
+    await q.ok(...q.next(await q.wait(), /^BUILDER DONE T1: .* Next: \S+ (receive T1 .+)$/m));
+    expect(await q.wait()).toMatch(/^REVIEWER DONE T1 reviewer-light: /m);
+    expect(await q.ok('resume', 'T1', '--reason', 'fix', '--from', 'reviewer-light', '--new-agent', '--scratchpad', q.scratch)).toMatch(/^LAUNCHED T1-r1 .*builder codex\)$/m);
+    await q.ok(...q.next(await q.wait(), /^BUILDER DONE T1: .* Next: \S+ (receive T1 .+)$/m));
+    expect(await q.wait()).toMatch(/^REVIEWER DONE T1 reviewer-light: /m);
+    expect(await q.ok('merge', 'T1')).toMatch(/^T1: 1 review item\(s\) closed by .*: reviewer-light#1:codex-M1 fixed /m);
+
+    expect(q.git('show', 'main:T1.txt')).toBe('first\nfixed');
+    expect(q.task('T1').status).toBe('done');
+    expect(q.task('T1').attempts.map((x: { client: string }) => x.client)).toEqual(['codex', 'codex']);
+    const review = { as: 'reviewer-light', id: 'T1' };
+    expect(q.runs().filter((r) => r.id === 'T1')).toEqual([{ as: 'builder', id: 'T1' }, { ...review, fixed: false }, { as: 'builder', id: 'T1' }, { ...review, fixed: true }]);
+    expect(claudeLines(q.said())).toEqual([]);
+  }, 240_000);
+
+  // e2e-ok: the pause is saved by the run's own process and read by the next leader's commands; only real processes show both.
+  it('acceptance 2 and 3: a quota stop pauses the queue, a new leader takes over from one that was killed, and the work goes on after the reset', async () => {
+    const q = await led();
+    await q.add('T2');
+    const reset = Math.floor(Date.now() / 1000) + 3 * 3600;
+    fs.writeFileSync(q.limit, String(reset));
+    await q.fill('T2');
+    const when = new Date(reset * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    const again = q.next(await q.wait(), new RegExp(`^BUILDER NOT DONE T2: .* Next: wait until ${when}, when the usage limit resets .*After that: \\S+ (resume T2 --reason context.*?)(?: \\(.*)?$`, 'm'));
+    const pause = path.join(q.data, 'usage-limit.json');
+    const rec = JSON.parse(fs.readFileSync(pause, 'utf8'));
+    expect(rec).toMatchObject({ until: new Date(reset * 1000).toISOString(), type: 'five_hour', source: 'client' });
+    const early = await q.run(...again);
+    expect([early.code, early.out.includes(`reached until ${when}`)], early.out).toEqual([12, true]);
+
+    // The leader is killed while it waits. The next one sees who led, the task and the pause.
+    const leader = q.start('wait', '--pulse', '--timeout', '0.1', '--scratchpad', q.scratch);
+    await until(() => leader.out().includes('Waiting for the owner'), 60_000);
+    leader.kill();
+    await leader.ended;
+    const takeover = await q.ok('takeover');
+    expect(takeover).toMatch(/another orchestrator may be alive .*codex-1/);
+    expect(takeover).toContain('T2');
+    expect(await q.ok('orchestrator', 'pulse', '--session', 'codex-2', '--host', 'codex')).toContain(`USAGE LIMIT: the session limit is reached until ${when}`);
+
+    // The reset: Codex has quota again, and the pause this wait saw on is over in a few seconds.
+    fs.rmSync(q.limit);
+    const waiting = q.start('wait', '--pulse', '--timeout', '0.03', '--scratchpad', q.scratch);
+    await until(() => waiting.out().includes('Waiting for the owner'), 60_000);
+    fs.writeFileSync(pause, JSON.stringify({ ...rec, until: new Date(Date.now() + 6000).toISOString() }));
+    expect((await waiting.ended).out).toMatch(/^USAGE LIMIT OVER: /m);
+    expect(await q.ok('pulse-check')).toMatch(/The usage limit has reset\. Tracks that were running when it hit: T2\./);
+    await q.ok(...again);
+    await q.ok(...q.next(await q.wait(), /^BUILDER DONE T2: .* Next: \S+ (receive T2 .+)$/m));
+    // The reviewer that receive started ends too: it holds files in the folder the cleanup removes.
+    const state = path.join(q.scratch, 'rev-T2', 'reviewer-reviewer-light.state.json');
+    await until(() => q.runs().some((r) => r.id === 'T2' && r.as === 'reviewer-light') && !PI.pidAlive(JSON.parse(fs.readFileSync(state, 'utf8')).pid), 60_000);
+    expect(q.task('T2').status).toBe('review');
+    expect(q.git('show', 'queue/T2:T2.txt')).toBe('first');
+    expect(q.runs().filter((r) => r.id === 'T2')).toEqual([{ as: 'limit', id: 'T2' }, { as: 'builder', id: 'T2' }, { as: 'reviewer-light', id: 'T2', fixed: false }]);
+    expect(claudeLines(q.said())).toEqual([]);
   }, 240_000);
 });
 
