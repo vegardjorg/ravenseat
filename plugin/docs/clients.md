@@ -247,7 +247,7 @@ are no sandbox, and the head of that file lists what they do not see.
 Project folder: a hook or command started outside a git folder finds the project through `RAVENSEAT_PROJECT_DIR` first,
 then `CLAUDE_PROJECT_DIR`; one that names no git folder is skipped. A set `RAVENSEAT_PROJECT_DIR` wins without a message
 when the two name different projects, so unset an old one.
-Codex can also review through `ravenseat xreview`, whoever leads the queue.
+Codex can also review through `ravenseat xreview`, whoever leads the queue, and so can Claude Code, with read tools only.
 
 ## Antigravity
 
