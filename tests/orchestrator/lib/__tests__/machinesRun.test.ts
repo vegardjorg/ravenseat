@@ -1,0 +1,607 @@
+/* e2e-ok: runs the follower, worker.mjs, a stand-in client and git as real processes in a temporary folder; a follower that is killed, two that start at once and a client that lives on are the operating system's own behaviour */
+// =============================================================
+// machinesRun.test.ts: a task on another machine (MACH-RUN-1), hooks-examples/machines/launch.mjs and control.mjs.
+//
+// The acceptance criteria and the failure paths of the mission are the names of the tests. The other machine is a folder on this
+// one: the link starts worker.mjs as ssh would, one process per call, and can be cut, away or changed by a file. No SSH and no
+// network. The client is a script that does the steps in its mission. Stop needs a process group, which Windows does not have,
+// so there the link does what the worker does on the other systems.
+// =============================================================
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cleanGitEnv, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
+
+const ORCH = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+const MACHINES = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines');
+const CLI = path.join(ORCH, 'queue.mjs');
+const CR = createRequire(import.meta.url)(path.join(ORCH, 'lib', 'clientRunner.js'));
+const CEILING_MS = 60_000;
+const TEST_MS = 120_000;
+const DONE = 'RESULT status=DONE branch=queue/T-1 commits=1 gates=TARGETED\n\nIt is made: æøå.\n';
+
+type Obj = Record<string, any>;
+type Mod = Record<string, (...args: any[]) => any>;
+let L: Mod;
+let C: Mod;
+let makeLink: (box: string) => (name: string) => Obj | null;
+let shared: string;
+const cliBefore = process.env.RAVENSEAT_CLI;
+
+const temps: string[] = [];
+const temp = (prefix: string) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  temps.push(dir);
+  return dir;
+};
+
+/**
+ * The link. Files in the box steer it: `away` (no answer), `changed` (another host key), `drops` (how many times `read` loses its
+ * connection after an answer) and `foreign` (the branch over there is moved to a commit without our history before it is read).
+ * Everything that is sent is a line in calls.jsonl.
+ */
+const LINK = `
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+const WORKER = ['.ravenseat-worker', 'main1', 'worker.mjs'];
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+export const linkOf = (box) => (name) => {
+  if (name !== 'box1') return null;
+  const has = (f) => fs.existsSync(path.join(box, f));
+  const self = path.join(box, ...WORKER);
+  const down = () =>
+    has('changed') ? { ok: false, code: 'identity-changed', why: 'box1 has another host key than before' } : has('away') ? { ok: false, code: 'unreachable', why: 'box1 does not answer' } : null;
+  const verb1 = (verb, run, input, { onAnswer, signal } = {}) =>
+    new Promise((resolve) => {
+      if (down()) return resolve(down());
+      const child = spawn(process.execPath, [self, verb, ...(run ? [run] : [])], { env: { ...process.env, HOME: box }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      let last = { ok: false, code: 'no-answer', why: 'box1 gave no answer' };
+      let rest = '';
+      const cut = (r) => { last = r; child.kill('SIGKILL'); clearInterval(look); resolve(r); };
+      const look = setInterval(() => {
+        if (signal?.aborted) cut({ ok: false, code: 'stopped', why: 'it was stopped' });
+        else if (down()) cut(down());
+      }, 20);
+      child.stdin.on('error', () => {});
+      child.stdin.end(JSON.stringify(input));
+      child.stdout.setEncoding('utf8').on('data', (d) => {
+        const lines = (rest + d).split('\\n');
+        rest = lines.pop();
+        for (const l of lines) {
+          last = JSON.parse(l.slice(5));
+          onAnswer?.(last);
+          const left = verb === 'read' && last.data ? Number(readJson(path.join(box, 'drops')) ?? 0) : 0;
+          if (left > 0) {
+            fs.writeFileSync(path.join(box, 'drops'), String(left - 1));
+            return cut({ ok: false, code: 'unreachable', why: 'the connection to box1 was lost' });
+          }
+        }
+      });
+      child.on('close', () => { clearInterval(look); resolve(last); });
+    });
+  /** The worker's stop for Windows: notes the stop, ends the client, and waits for the supervisor to write the end. */
+  const stopHere = async (run) => {
+    const dir = path.join(path.dirname(self), 'runs', run);
+    const s = await verb1('state', run, {});
+    if (!s.ok || s.state.status === 'ended') return s;
+    fs.writeFileSync(path.join(dir, 'stop'), '');
+    try { process.kill(readJson(path.join(dir, 'procs.json')).client.pid, 'SIGKILL'); } catch {}
+    for (;;) {
+      const now = await verb1('state', run, {});
+      if (!now.ok || now.state.status === 'ended') return now;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  return {
+    name,
+    dir: path.join(box, '.ravenseat', 'machines', name),
+    link: { name },
+    remote: (repo) => (has('away') ? path.join(box, 'nowhere') : repo),
+    gitEnv: {},
+    async run(verb, run, input = {}, o = {}) {
+      fs.appendFileSync(path.join(box, 'calls.jsonl'), JSON.stringify({ verb, run, input }) + '\\n');
+      if (verb === 'check') return down() ?? { ok: true, git: '2.40.0', clients: { claude: { found: 'yes', version: '2.0.0', signed_in: 'yes' }, codex: { found: 'no' } } };
+      if (verb === 'stop' && process.platform === 'win32') return down() ?? stopHere(run);
+      // The client over there is ours, whatever the command is.
+      const sent = verb === 'start' ? { ...input, program: process.execPath, args: [path.join(box, 'client.cjs'), ...input.args] } : input;
+      return verb1(verb, run, sent, o);
+    },
+  };
+};
+`;
+
+/**
+ * The client. A step a line on stdin: say <text>, big <kilobytes>, wait <file in the box>, write <file>, commit <file>, report,
+ * success, exit <code>. It notes each start and what it was called with.
+ */
+const CLIENT = `
+const fs = require('node:fs');
+const path = require('node:path');
+const cp = require('node:child_process');
+const at = (f) => path.join(__dirname, f);
+const out = (o) => fs.writeSync(1, JSON.stringify(o) + '\\n');
+const [variable, ...args] = process.argv.slice(2);
+fs.appendFileSync(at('starts.jsonl'), JSON.stringify({ variable, args }) + '\\n');
+const steps = fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean);
+(async () => {
+  out({ type: 'system', subtype: 'init', session_id: 's-1', model: 'claude-test' });
+  for (const s of steps) {
+    const what = s.split(' ')[0];
+    const value = s.slice(what.length + 1);
+    if (what === 'say') out({ type: 'assistant', message: { content: [{ type: 'text', text: value }] } });
+    if (what === 'big') out({ type: 'assistant', message: { content: [{ type: 'text', text: 'å'.repeat(Number(value) * 512) }] } });
+    if (what === 'wait') while (!fs.existsSync(at(value))) await new Promise((r) => setTimeout(r, 20));
+    if (what === 'write' || what === 'commit') fs.writeFileSync(value, 'made there');
+    if (what === 'commit') { cp.execFileSync('git', ['add', '-A'], { windowsHide: true }); cp.execFileSync('git', ['commit', '-q', '-m', 'work ' + value], { windowsHide: true }); }
+    if (what === 'report') fs.writeFileSync(variable.slice('RVS_REPORT_FILE='.length), ${JSON.stringify(DONE)});
+    if (what === 'success') out({ type: 'result', subtype: 'success', is_error: false, result: 'It is made.', session_id: 's-1' });
+    if (what === 'exit') process.exit(Number(value));
+  }
+})();
+`;
+
+/** The follower as its own process, with the link above. */
+const HARNESS = `
+import fs from 'node:fs';
+import path from 'node:path';
+import { follow } from ${JSON.stringify(pathToFileURL(path.join(MACHINES, 'launch.mjs')).href)};
+import { linkOf } from './link.mjs';
+const [box, start] = process.argv.slice(2);
+const o = JSON.parse(fs.readFileSync(path.join(box, 'follow.json'), 'utf8'));
+follow(start, { ...o, linkOf: linkOf(box) }).then((r) => process.exit(r.followed ? 7 : 0), (e) => { fs.appendFileSync(path.join(box, 'errors.txt'), e.stack + '\\n'); process.exit(1); });
+`;
+
+beforeAll(async () => {
+  process.env.RAVENSEAT_CLI = CLI;
+  shared = temp('mrun-');
+  fs.writeFileSync(path.join(shared, 'link.mjs'), LINK);
+  fs.writeFileSync(path.join(shared, 'harness.mjs'), HARNESS);
+  makeLink = (await import(/* @vite-ignore */ pathToFileURL(path.join(shared, 'link.mjs')).href)).linkOf;
+  L = (await import('../../../../plugin/docs/queue/hooks-examples/machines/launch.mjs')) as unknown as Mod;
+  C = (await import('../../../../plugin/docs/queue/hooks-examples/machines/control.mjs')) as unknown as Mod;
+});
+
+const worlds: ReturnType<typeof world>[] = [];
+afterAll(() => {
+  for (const w of worlds) w.endAll(); // here, since the tests run side by side: most of their time is waiting
+  if (cliBefore === undefined) delete process.env.RAVENSEAT_CLI;
+  else process.env.RAVENSEAT_CLI = cliBefore;
+  for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+async function until<T>(look: () => T, what: string): Promise<NonNullable<T>> {
+  for (const stop = Date.now() + CEILING_MS; Date.now() < stop; await new Promise((r) => setTimeout(r, 25))) {
+    const v = look();
+    if (v) return v;
+  }
+  throw new Error(`waited too long for: ${what}`);
+}
+const readJson = (file: string): Obj | null => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null; // not there, or half written: the caller looks again
+  }
+};
+const linesOf = (file: string): Obj[] =>
+  fs
+    .readFileSync(file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+
+/** A project with a task's worktree, a queue where the attempt is open, and another machine. */
+function world(steps: string[], { files = {}, follow = {} }: { files?: Record<string, string>; follow?: Obj } = {}) {
+  const box = temp('mrun-');
+  const at = (...p: string[]) => path.join(box, ...p);
+  const root = at('project');
+  const worktree = at('trees', 'wt1');
+  copyRepoWithWorktree(root, worktree, {
+    files: { 'README.md': 'start\n', ...files },
+    gitConfig: { 'user.name': 'Main User', 'user.email': 'main@example.invalid', 'commit.gpgsign': 'false' },
+    extraBranch: { name: 'queue/T-1', files: { 'round1.txt': 'one\n' }, message: 'round 1' },
+  });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: cleanGitEnv(), windowsHide: true }).trim();
+  const sent = git(worktree, 'rev-parse', 'HEAD');
+
+  const workerRoot = at('.ravenseat-worker', 'main1');
+  fs.mkdirSync(workerRoot, { recursive: true });
+  fs.copyFileSync(path.join(MACHINES, 'worker.mjs'), path.join(workerRoot, 'worker.mjs'));
+  fs.writeFileSync(at('client.cjs'), CLIENT);
+  const machineDir = at('.ravenseat', 'machines', 'box1');
+  fs.mkdirSync(machineDir, { recursive: true });
+  const times = { poll: 50, pause: 50, pauseMax: 200, stopTry: 1500, sendTry: 1500, look: 100, beatWait: 100 };
+  fs.writeFileSync(at('follow.json'), JSON.stringify({ times, ...follow }));
+
+  const report = at('scratch', 'T-1', 'track-result.md');
+  fs.mkdirSync(path.dirname(report), { recursive: true });
+  fs.writeFileSync(at('mission.md'), `${steps.join('\n')}\n`);
+  const payload: Obj = {
+    schema: 'ravenseat.launch.v1',
+    role: 'track',
+    mode: 'local',
+    machine: 'box1',
+    task_id: 'T-1',
+    track_id: 'T-1',
+    attempt_id: 'a1',
+    class: 'K',
+    client: 'claude',
+    root,
+    worktree,
+    branch: 'queue/T-1',
+    base_branch: 'main',
+    prompt_file: at('mission.md'),
+    report_file: report,
+    output_file: null,
+    model: null,
+    effort: null,
+  };
+  const launchJson = at('launch.json');
+  const f = CR.runFiles(report, 'a1') as { start: string; events: string; beat: string; stop: string; finish: string };
+  const remote = path.join(path.dirname(f.start), 'run-remote-a1.json');
+
+  const data = at('data');
+  const launched: Obj = {};
+  const queue = (state = 'running') => ({ tasks: [{ id: 'T-1', class: 'K', attempts: [{ id: 'a1', state, launched: { report_file: report, machine: 'box1', at: new Date().toISOString(), ...launched } }] }] });
+  const setQueue = (state: string) => seedQueue(data, { after: (q) => (q.tasks = queue(state).tasks) });
+  setQueue('running');
+
+  const mine: ChildProcess[] = [];
+  const startFollower = (start: string) => {
+    const child = spawn(process.execPath, [path.join(shared, 'harness.mjs'), box, start], { env: cleanEnvNoGit({ RAVENSEAT_CLI: CLI, QUEUE_FOLDER: data }), detached: true, windowsHide: true, stdio: 'ignore' });
+    mine.push(child);
+    return child;
+  };
+  const linkOf = makeLink(box);
+  const launch = async (over: Obj = {}, o: Obj = {}) => {
+    fs.writeFileSync(launchJson, JSON.stringify({ ...payload, ...over }));
+    const r = await L.launchFile(launchJson, { linkOf, readyOf: () => ({ clients: ['claude'] }), startFollower, limitMs: 40_000, ...o });
+    Object.assign(launched, { pid: r.pid, heartbeat_file: r.heartbeat_file });
+    return r;
+  };
+  const printed: string[] = [];
+  const errors: string[] = [];
+  const control = (o: Obj = {}) => ({ home: box, root, startFollower, times: { beatWait: 100 }, print: (t: string) => printed.push(t), printError: (t: string) => errors.push(t), ...o });
+  const put = (name: string, text = '') => fs.writeFileSync(at(name), text);
+  const drop = (name: string) => fs.rmSync(at(name), { force: true });
+  const calls = () => linesOf(at('calls.jsonl'));
+  const starts = () => (fs.existsSync(at('starts.jsonl')) ? linesOf(at('starts.jsonl')) : []);
+  // As the queue does it: a finish file counts when the process that wrote it has ended.
+  const finished = () => until(() => mine.every((c) => c.exitCode !== null || c.signalCode !== null) && readJson(f.finish), `the finish file (${fs.existsSync(at('errors.txt')) ? fs.readFileSync(at('errors.txt'), 'utf8') : 'no error said'})`);
+  /** The machine is free: the follower has done all of its work. */
+  const free = () => until(() => !fs.existsSync(path.join(machineDir, 'run.json')), 'the machine to be free');
+  const gone = (child: ChildProcess) => until(() => child.exitCode !== null || child.signalCode !== null, 'the end of the follower');
+  const endAll = () => {
+    for (const c of mine) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL');
+    const runs = path.join(workerRoot, 'runs');
+    for (const r of fs.existsSync(runs) ? fs.readdirSync(runs) : []) {
+      const p = readJson(path.join(runs, r, 'procs.json'));
+      const ended = readJson(path.join(runs, r, 'state.json'))?.status === 'ended';
+      for (const pid of ended ? [] : [p?.client?.pid, p?.supervisor?.pid])
+        if (pid)
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // it has ended
+          }
+    }
+  };
+  const w = { box, at, root, worktree, git, sent, report, f, remote, machineDir, workerRoot, payload, queue, setQueue, mine, startFollower, launch, printed, errors, control, put, drop, calls, starts, finished, free, gone, endAll };
+  worlds.push(w);
+  return w;
+}
+const tip = (w: ReturnType<typeof world>) => w.git(w.worktree, 'rev-parse', 'queue/T-1');
+const contacted = (w: ReturnType<typeof world>) => until(() => w.starts().length > 0 && readJson(w.remote)?.started_at, 'the client over there');
+const texts = (w: ReturnType<typeof world>) => linesOf(path.join(path.dirname(w.f.start), 'run-output-a1.jsonl')).map((e) => e.message?.content[0].text ?? e.type);
+
+describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
+  it('a task sent with a fake link ends with its commits on the local branch, its report at the report path and a finish file that says done', async () => {
+    const w = world(['say hello', 'commit made.txt', 'report', 'success']);
+    const r = await w.launch();
+    expect(r).toEqual({ pid: w.mine[0].pid, heartbeat_file: w.f.beat, note: 'on box1' });
+    expect(await w.finished()).toMatchObject({ done: true, outcome: 'done', commits: 1, report_status: 'DONE', client: 'claude', task_id: 'T-1', attempt_id: 'a1' });
+    expect(w.git(w.worktree, 'log', '-1', '--format=%s %an', 'queue/T-1')).toBe('work made.txt Main User');
+    expect(fs.readFileSync(path.join(w.worktree, 'made.txt'), 'utf8')).toBe('made there');
+    expect(fs.readFileSync(w.report, 'utf8')).toBe(DONE);
+    await w.free();
+    expect(fs.readdirSync(path.join(w.workerRoot, 'runs'))).toEqual([]);
+    const [{ variable, args }] = w.starts();
+    expect(variable).toMatch(/^RVS_REPORT_FILE=.*T-1-a1\/report\.md$/);
+    expect(args).toContain('--dangerously-skip-permissions');
+  });
+
+  it('while the connection is down, the queue shows the run as alive and status shows the time of last contact', async () => {
+    const w = world(['say one', 'wait go', 'commit made.txt', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    w.put('away');
+    const tried = w.calls().length;
+    await until(() => w.calls().length > tried + 2, 'some tries to connect');
+    expect(CR.builderRuns(w.queue())).toMatchObject([{ id: 'T-1', state: 'live', machine: 'box1' }]);
+    expect(await C.status([], w.control())).toBe(0);
+    const at = readJson(w.remote)?.contact_at;
+    expect(at).toMatch(/^\d{4}-/);
+    expect(w.printed.join('\n')).toContain(`T-1 on box1: running`);
+    expect(w.printed.join('\n')).toContain(`(${at})`);
+    w.put('go');
+    w.drop('away');
+    expect(await w.finished()).toMatchObject({ outcome: 'done' });
+  });
+
+  it('status says NO CONTACT when the machine has not answered for five minutes, and prints no control character', async () => {
+    const w = world(['wait go']);
+    await w.launch();
+    await contacted(w);
+    w.put('away');
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    const state = readJson(w.remote) as Obj;
+    fs.writeFileSync(w.remote, JSON.stringify({ ...state, home: 'not-home', contact_at: new Date(Date.now() - 6 * 60_000).toISOString() }));
+    await C.status([], w.control());
+    expect(w.printed.join('\n')).toMatch(/NOT followed, NO CONTACT, last contact 6 min ago/);
+    expect(L.plain('a\u001b[2Jb\tc\nd\u0007\u009b\r')).toBe('a[2Jb\tc\nd');
+  });
+
+  it('sync after a killed follower brings the same run home, and the client was started once', async () => {
+    const w = world(['say one', 'wait go', 'say two', 'commit made.txt', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('one'), 'the first event');
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    w.put('go');
+    expect(await C.sync([], w.control())).toBe(0);
+    expect(await w.finished()).toMatchObject({ outcome: 'done', attempt_id: 'a1', commits: 1 });
+    await w.free();
+    expect(w.starts()).toHaveLength(1);
+    expect(texts(w)).toEqual(['system', 'one', 'two', 'result']);
+    expect(w.printed.join('\n')).toContain('ended (done), and the machine is free');
+  });
+
+  it('stop ends the remote client, and work it had committed comes home', async () => {
+    const w = world(['commit made.txt', 'say ready', 'wait never']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the commit over there');
+    expect(await C.stop(['T-1'], w.control())).toBe(0);
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'stopped', commits: 1 });
+    expect(w.git(w.worktree, 'log', '-1', '--format=%s', 'queue/T-1')).toBe('work made.txt');
+    expect(w.printed.join('\n')).toContain('T-1 on box1: ended (stopped), 1 commit(s) came home');
+    await w.free();
+  });
+
+  it("only the task's start commit and its history are pushed, to one branch, and no login, token or remote URL is in what is sent", async () => {
+    const w = world(['wait go', 'success']);
+    w.git(w.root, 'tag', '-a', 'v1', '-m', 'first', w.sent);
+    w.git(w.root, 'config', 'push.followTags', 'true');
+    w.git(w.root, 'config', 'remote.origin.url', 'https://someone:fake-token-1@example.invalid/project.git');
+    w.git(w.root, 'config', 'http.https://example.invalid/.extraheader', 'fake-token-2');
+    fs.writeFileSync(path.join(w.root, 'secret.txt'), 'fake-token-3');
+    w.git(w.root, 'add', 'secret.txt');
+    w.git(w.root, 'commit', '-q', '-m', 'not of this task');
+    const other = w.git(w.root, 'rev-parse', 'HEAD');
+    // A hook of the project would run here with the project's own rights, and could stop or change what is sent.
+    fs.writeFileSync(path.join(w.root, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await w.launch();
+    await contacted(w);
+    const repo = readJson(w.remote)?.repo as string;
+    expect(w.git(repo, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(`refs/heads/queue/T-1 ${w.sent}`);
+    expect(w.git(repo, 'rev-list', '--all', '--count')).toBe('2');
+    expect(() => w.git(repo, 'cat-file', '-e', other)).toThrow();
+    const all = [JSON.stringify(w.calls()), fs.readFileSync(path.join(repo, 'config'), 'utf8'), JSON.stringify(w.starts())].join('\n');
+    expect(all).not.toMatch(/fake-token|example\.invalid\/project|https?:/);
+    expect(all).not.toContain(JSON.stringify(w.root).slice(1, -1));
+    w.put('go');
+    await w.finished();
+  });
+
+  it('a connection that drops three times loses no event and repeats none, and the run is done', async () => {
+    const w = world(['say one', 'big 200', 'say two', 'commit made.txt', 'report', 'success']);
+    w.put('drops', '3');
+    await w.launch();
+    expect(await w.finished()).toMatchObject({ outcome: 'done' });
+    expect(fs.readFileSync(w.at('drops'), 'utf8')).toBe('0');
+    expect(texts(w).map((t: string) => (t.length > 1000 ? t.length : t))).toEqual(['system', 'one', 200 * 512, 'two', 'result']);
+  });
+
+  it('two syncs at once give one follower', async () => {
+    const w = world(['say one', 'wait go', 'success']);
+    await w.launch();
+    await contacted(w);
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    const both = [w.startFollower(w.f.start), w.startFollower(w.f.start), w.startFollower(w.f.start)];
+    await until(() => both.filter((c) => c.exitCode === 7).length === 2, 'two of the three to leave it to the first');
+    expect(both.filter((c) => c.exitCode === null)).toHaveLength(1);
+    w.put('go');
+    await w.finished();
+    expect(w.starts()).toHaveLength(1);
+  });
+
+  it('a host key that changed during a run stops the tries: the work is not home, and it says why', async () => {
+    const w = world(['say one', 'wait go', 'commit made.txt', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    w.put('changed');
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'not-home', error_tail: expect.stringContaining('another host key') });
+    await w.gone(w.mine[0]);
+    const tries = w.calls().length;
+    await C.sync([], w.control({ quiet: true })); // tried just now, so the timer leaves it
+    expect(w.calls()).toHaveLength(tries);
+    expect([w.printed, w.errors]).toEqual([[], []]);
+    w.drop('changed');
+    w.put('go');
+    expect(await C.sync(['T-1'], w.control())).toBe(0);
+    expect(await until(() => readJson(w.f.finish)?.outcome === 'done' && readJson(w.f.finish), 'done')).toMatchObject({ commits: 1 });
+    expect(w.starts()).toHaveLength(1);
+  });
+
+  it('a stop while the machine is away is shown as not confirmed, and sync repeats it', async () => {
+    const w = world(['commit made.txt', 'say ready', 'wait never']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the commit over there');
+    w.put('away');
+    expect(await C.stop(['T-1'], w.control())).toBe(1);
+    expect(w.printed.join('\n')).toMatch(/the stop is not confirmed.*Next: ravenseat machines sync T-1/);
+    await w.gone(w.mine[0]);
+    w.printed.length = 0;
+    await C.status([], w.control());
+    expect(w.printed.join('\n')).toContain('the stop is not confirmed');
+    w.drop('away');
+    expect(await C.sync([], w.control())).toBe(0);
+    expect(await until(() => readJson(w.f.finish)?.outcome === 'stopped' && readJson(w.f.finish), 'stopped')).toMatchObject({ commits: 1 });
+    await w.free();
+  });
+
+  it('work that is refused on arrival leaves the branch as it was, and stays on the worker', async () => {
+    const w = world(['say one', 'wait go', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    // The branch over there gets a commit that has nothing to do with ours.
+    const tree = path.join(w.workerRoot, 'runs', 'T-1-a1', 'tree');
+    const strange = w.git(tree, '-c', 'user.name=X', '-c', 'user.email=x@example.invalid', 'commit-tree', '-m', 'strange', w.git(tree, 'rev-parse', 'HEAD^{tree}'));
+    w.git(tree, 'update-ref', 'refs/heads/queue/T-1', strange);
+    w.put('go');
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'refused-work' });
+    expect(tip(w)).toBe(w.sent);
+    expect(fs.existsSync(w.report)).toBe(false);
+    await w.free();
+    expect(fs.existsSync(path.join(w.workerRoot, 'runs', 'T-1-a1'))).toBe(true);
+  });
+
+  it('an attempt that was closed here in the meantime gets nothing into its branch', async () => {
+    const w = world(['commit made.txt', 'say ready', 'wait never']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the commit over there');
+    w.setQueue('ended');
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'stopped' });
+    expect(tip(w)).toBe(w.sent);
+    await w.free();
+    expect(fs.existsSync(path.join(w.workerRoot, 'runs', 'T-1-a1'))).toBe(true);
+  });
+
+  it('a queue that cannot be read brings nothing home, and a later sync does', async () => {
+    const w = world(['say one', 'wait go', 'commit made.txt', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    fs.writeFileSync(w.at('data', 'queue.json'), '{');
+    w.put('go');
+    expect(await w.finished()).toMatchObject({ outcome: 'not-home' });
+    expect(tip(w)).toBe(w.sent);
+    await w.gone(w.mine[0]);
+    w.setQueue('running');
+    await C.sync([], w.control());
+    await w.free();
+    expect(readJson(w.f.finish)).toMatchObject({ outcome: 'done', commits: 1 });
+  });
+
+  it('a client that writes more events than the limit is stopped, and what it committed comes home', async () => {
+    const w = world(['commit made.txt', 'big 100', 'big 1500', 'big 1500', 'wait never'], { follow: { eventsMax: 1024 * 1024 } });
+    await w.launch();
+    expect(await w.finished()).toMatchObject({ outcome: 'stopped', commits: 1, error_tail: expect.stringContaining('more than 1 MB of events') });
+    expect(fs.statSync(path.join(path.dirname(w.f.start), 'run-output-a1.jsonl')).size).toBeLessThanOrEqual(1024 * 1024);
+  });
+
+  it('a run that goes on past the time limit is stopped, and what it committed comes home', async () => {
+    const w = world(['commit made.txt', 'say ready', 'wait never']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the commit over there');
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    fs.writeFileSync(w.remote, JSON.stringify({ ...readJson(w.remote), started_at: new Date(Date.now() - 5 * 3_600_000).toISOString() }));
+    await C.sync([], w.control());
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'timed-out', commits: 1 });
+  });
+
+  it('work that was not committed after a clean run stays on the worker', async () => {
+    const w = world(['write left.txt', 'report', 'success']);
+    await w.launch();
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'no-commit', uncommitted: true });
+    await w.free();
+    expect(fs.existsSync(path.join(w.workerRoot, 'runs', 'T-1-a1', 'tree', 'left.txt'))).toBe(true);
+  });
+});
+
+describe.concurrent('the launcher', { timeout: TEST_MS }, () => {
+  it.each([
+    ['git submodules', {}, async (w: ReturnType<typeof world>) => {
+      w.git(w.worktree, 'update-index', '--add', '--cacheinfo', `160000,${w.sent},sub`);
+      w.git(w.worktree, 'commit', '-q', '-m', 'sub');
+    }],
+    ['Git LFS', { files: { '.gitattributes': '*.bin filter=lfs diff=lfs merge=lfs -text\n' } }, async () => {}],
+  ])('a project with %s is refused before anything is sent', async (what, spec, change) => {
+    const w = world(['success'], spec as Obj);
+    await change(w);
+    await expect(w.launch()).rejects.toThrow(what);
+    expect(fs.existsSync(w.at('calls.jsonl'))).toBe(false);
+    expect(fs.existsSync(w.f.start)).toBe(false);
+  });
+
+  it('says why in one line when the machine is not ready, has not the client, is away, unknown or busy', async () => {
+    const w = world(['success']);
+    await expect(w.launch({}, { readyOf: () => null })).rejects.toThrow(/box1 is not ready/);
+    await expect(w.launch({ client: 'codex' })).rejects.toThrow(/codex is not tested on box1/);
+    await expect(w.launch({ client: 'codex' }, { readyOf: () => ({ clients: ['codex'] }) })).rejects.toThrow(/codex was not found on box1/);
+    await expect(w.launch({ machine: 'box2' })).rejects.toThrow(/no machine named box2/);
+    w.put('away');
+    await expect(w.launch()).rejects.toThrow('box1 does not answer');
+    w.drop('away');
+    fs.writeFileSync(path.join(w.machineDir, 'run.json'), JSON.stringify({ run: 'T-9-a1', task: 'T-9', start: w.at('none.json'), root: w.at('other') }));
+    await expect(w.launch()).rejects.toThrow(/box1 still has T-9-a1\. Next: ravenseat machines sync/);
+    await C.status([], w.control());
+    expect(w.printed).toEqual(['box1 is busy with a task of another project.']);
+    expect(fs.existsSync(w.f.start)).toBe(false);
+    expect(w.mine).toHaveLength(0);
+  });
+
+  it.each([
+    ['is asked to stop the run', false, /nothing runs on box1/],
+    ['cannot be asked, and it says so', true, /box1 could not be asked to stop the run, so it may still go there/],
+  ])('when the follower does not start in time, the other machine %s', async (_what, away, text) => {
+    const w = world(['success']);
+    const silent = () => {
+      if (away) w.put('away');
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: cleanEnvNoGit(), detached: true, windowsHide: true, stdio: 'ignore' });
+      w.mine.push(child);
+      return child;
+    };
+    await expect(w.launch({}, { startFollower: silent, limitMs: 3000 })).rejects.toThrow(text);
+    await w.gone(w.mine[0]);
+    expect(w.calls().at(-1)).toMatchObject({ verb: 'stop', run: 'T-1-a1' });
+    expect(fs.existsSync(path.join(w.machineDir, 'run.json'))).toBe(true); // the next sync settles it
+    w.drop('away');
+    w.setQueue('ended');
+    await C.sync([], w.control());
+    await w.free();
+    expect(w.starts()).toHaveLength(0);
+  });
+
+  it('a stop that was asked for before the client was started starts nothing', async () => {
+    const w = world(['success']);
+    w.put('away');
+    await expect(
+      w.launch({}, {
+        linkOf: (name: string) => ({ ...(makeLink(w.box)(name) as Obj), run: async () => ({ ok: true, git: '2', clients: { claude: { found: 'yes' } } }) }),
+        startFollower: (start: string) => {
+          CR.requestStop(start);
+          return w.startFollower(start);
+        },
+      }),
+    ).resolves.toMatchObject({ note: 'on box1' });
+    w.drop('away');
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'stopped' });
+    await w.free();
+    expect(w.starts()).toHaveLength(0);
+  });
+});

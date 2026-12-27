@@ -1,0 +1,1 @@
+Added: a task you send to another machine runs there and brings its commits and report home by itself: the queue shows it as alive while the connection is down, `ravenseat machines status` shows the last contact, `stop` ends it there, and `sync` goes on with the same run after a restart here.
