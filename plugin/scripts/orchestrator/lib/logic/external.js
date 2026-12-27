@@ -321,7 +321,9 @@ function commitAuthors(commits, { log, ident }) {
   }
   return commits.map((c) => {
     const by = bySha.get(c.sha);
-    return { ...c, author: by?.author || null, mine: Boolean(me) && by?.email === me };
+    // The subject is the commit's text too, and stands on the same line.
+    const subject = typeof c.subject === 'string' ? { subject: c.subject.replace(/\p{C}/gu, '') } : {};
+    return { ...c, ...subject, author: by?.author || null, mine: Boolean(me) && by?.email === me };
   });
 }
 

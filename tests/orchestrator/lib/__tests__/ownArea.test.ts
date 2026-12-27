@@ -226,6 +226,16 @@ describe('the lines push-check names your commits with (logic/external.js ownCom
     expect(said(null, ME).lines).toEqual(['Commit not from the queue goes along: 11111111 fix']);
   });
 
+  it('a subject has no control characters, so it cannot write over who made the commit', () => {
+    const X = require(`${ORCH}/lib/logic/external.js`);
+    const sha = '1'.repeat(40);
+    const log = [sha, 'kari@example.invalid', 'Kari'].join(US);
+    const [made, none] = X.commitAuthors([{ sha, subject: 'fix\r\u001b[2KYour commit\u202e' }, { sha }], { log, ident: ME });
+    expect(made.subject).toBe('fix[2KYour commit');
+    expect(none).not.toHaveProperty('subject');
+    expect(X.ownCommitLines([made], { one: 'goes along', more: 'go along' })).toEqual(['Commit by Kari, not from the queue, goes along: 11111111 fix[2KYour commit']);
+  });
+
   it('an author name has no control characters and is cut at 60', () => {
     const name = `K\u001b[2J\u202e${'x'.repeat(80)}`;
     expect(said([['kari@example.invalid', name]], ME).lines[0]).toBe(`Commit by K[2J${'x'.repeat(56)}, not from the queue, goes along: 11111111 fix`);
