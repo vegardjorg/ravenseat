@@ -716,7 +716,7 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     };
     const added = run('add', '--approved', '--json', JSON.stringify({ tasks: tasks.map((t) => task(String(t.id), t)) }));
     expect(added.code, added.all).toBe(0);
-    return { run, configure, taskOf, launchOf, scratch, repo, signedOutCodex };
+    return { run, configure, taskOf, launchOf, scratch, repo, folder, signedOutCodex };
   }
   const agentLineOf = (out: string, id: string) => out.split('\n').some((l) => l.includes(`You are track ${id} `));
 
@@ -776,6 +776,53 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     expect(r.code, r.all).toBe(0);
     expect(r.out).toMatch(/^FREE: Codex cannot do this now: it is not signed in\. Claude does it\.$/m);
     expect(p.taskOf('FREE')).toMatchObject({ status: 'running', attempts: [{ client: 'claude' }] });
+  }, 120_000);
+
+  /** Claude's own reading: 93 % of the 5-hour window is used, and it resets in two hours. */
+  const claudeIsLow = (folder: string, week: object | null = null) =>
+    fs.writeFileSync(path.join(folder, 'rate-limits.json'), JSON.stringify({ time: new Date().toISOString(), client: 'claude', five_hour: { used_percentage: 93, resets_at: Math.round(Date.now() / 1000) + 7200 }, seven_day: week }));
+
+  // e2e-ok: the launch file and the stored attempt only exist after a real fill
+  it('SPARE-CLIENT-1: Claude is low: fill starts new tasks through the spare\'s launcher, also past the cap of Claude\'s own forecast', () => {
+    const p = routedQueue({ ...WITH_LAUNCHER, clientRoutes: { spare: 'codex' } }, [{ id: 'MINE', client: 'claude' }, { id: 'MINE2', client: 'claude' }, { id: 'FREE' }, { id: 'FREE2' }]);
+    claudeIsLow(p.folder, { used_percentage: 97, resets_at: Math.round(Date.now() / 1000) + 3 * 86_400 });
+    // The cap is on, and one delivered track this week gives the forecast its pace: one more of Claude's own may start.
+    const file = path.join(p.folder, 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    queue.capacity = { mode: 'cap' };
+    queue.tasks.push({ ...queue.tasks[0], id: 'BEFORE', status: 'done', started: ago(12), delivered: ago(2), done: ago(1), owned_files: ['before.ts'] });
+    fs.writeFileSync(file, JSON.stringify(queue));
+    const r = p.run('fill', '--scratchpad', p.scratch);
+    expect(r.code, r.all).toBe(0);
+    expect(r.out).toContain('Quota cap: starts at most 1 new ones');
+    expect(r.out.match(/^Claude has used 97 % of its week \(resets .+\): 2 new tasks go to Codex, your spare\. .*$/gm)).toHaveLength(1);
+    expect([p.taskOf('MINE').status, p.taskOf('MINE2').status].sort()).toEqual(['running', 'waiting']);
+    for (const id of ['FREE', 'FREE2']) {
+      expect(r.out).toMatch(new RegExp(`^LAUNCHED ${id} \\(`, 'm'));
+      expect(p.taskOf(id)).toMatchObject({ status: 'running', attempts: [{ client: 'codex', routed: { model: null } }] });
+      expect(p.taskOf(id)).not.toHaveProperty('client');
+      expect(JSON.parse(p.launchOf(id))).toMatchObject({ client: 'codex' });
+    }
+    const mine = ['MINE', 'MINE2'].find((id) => p.taskOf(id).status === 'running') as string;
+    expect(agentLineOf(r.out, mine)).toBe(true);
+    expect(p.taskOf(mine)).toMatchObject({ client: 'claude', attempts: [{ client: 'claude' }] });
+  }, 120_000);
+
+  // e2e-ok: start has its own way to the look before the lock
+  it('SPARE-CLIENT-1: start follows the spare too, and without one a low Claude changes nothing', () => {
+    const p = routedQueue(WITH_LAUNCHER, [{ id: 'STAYS' }, { id: 'GOES' }]);
+    claudeIsLow(p.folder);
+    const before = p.run('start', 'STAYS', '--scratchpad', p.scratch);
+    expect(before.code, before.all).toBe(0);
+    expect(before.out).not.toContain('spare');
+    expect(p.taskOf('STAYS').attempts[0]).toMatchObject({ client: 'claude' });
+    p.configure({ clientRoutes: { spare: 'codex' } });
+    const r = p.run('start', 'GOES', '--scratchpad', p.scratch);
+    expect(r.code, r.all).toBe(0);
+    expect(r.out).toMatch(/^Claude has used 93 % .*: 1 new task goes to Codex, your spare\./m);
+    expect(r.out).toMatch(/^LAUNCHED GOES \(/m);
+    expect(p.taskOf('GOES').attempts[0]).toMatchObject({ client: 'codex', routed: { model: null } });
   }, 120_000);
 
   // e2e-ok: the line about the wrong name is printed by the real fill

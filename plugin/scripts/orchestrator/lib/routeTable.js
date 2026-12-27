@@ -6,6 +6,7 @@
 //   review, security, plan   clientRoutes.review, .reviewer-security and .triage (lib/clientRoutes.js, ROUTE-HELPERS-1)
 //   build, investigate       clientRoutes.build and .investigate, for tasks that name no client (lib/taskFields.js clientChoice,
 //                            ROUTE-BUILD-CLIENT-1), and models.byClass.<class>: the model of the client that leads
+//   spare                    clientRoutes.spare (startLook, SPARE-CLIENT-1); the only row that is empty without a choice
 //   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model.
 //                            clientRoutes.adversarial, written by hand, comes before it, so a change takes it away
 //   findings                 clientRoutes.findings (lib/advVerify.js, ADV-VERIFY-1)
@@ -13,8 +14,8 @@
 // A choice sends code to a company, so each row names the company, and a client that is not installed, not signed in or not
 // ready is shown with the reason and cannot be chosen. One that is in the file already stays there and is marked.
 //
-// Pure, except clientLooks: it looks for the programs and asks them if they are signed in.
-// Used by: cli/route.mjs, queue-board/data/routing.mjs, and cli/run.mjs and lib/pluginDecide.js at a start (modelFor, chosenFor, awayNow). Tested in lib/__tests__/routeCommand.test.ts.
+// Pure, except clientLooks, which looks for the programs and asks them if they are signed in, and startLook, which also reads quotas.
+// Used by: cli/route.mjs, queue-board/data/routing.mjs, and cli/run.mjs and lib/pluginDecide.js at a start (modelFor, startLook). Tested in lib/__tests__/routeCommand.test.ts.
 // =============================================================
 'use strict';
 
@@ -28,6 +29,7 @@ const STANDARD = 'standard';
 const KINDS = Object.freeze([
   { kind: 'build', title: 'Build', what: 'Writes the code and the tests for a task.', classes: ['K', 'D', 'D+'] },
   { kind: 'investigate', title: 'Investigate', what: 'Looks into a question and writes a report. It changes no code.', classes: ['U'] },
+  { kind: 'spare', title: 'Spare', what: 'Takes new tasks when the client that would take them has used 90 % of its quota. There is none until you name one.', role: 'spare' },
   { kind: 'review', title: 'Review', what: 'Reads each finished change before it is merged.', role: 'review' },
   { kind: 'security', title: 'Security review', what: 'Reads changes that touch sign-in, access or secrets.', role: 'reviewer-security' },
   { kind: 'plan', title: 'Plan check', what: 'Reads a plan before work starts. The same helper sorts new tasks, so both follow this choice.', role: 'triage' },
@@ -174,11 +176,105 @@ async function awayNow(ids, deps = {}) {
   return Object.fromEntries(ids.filter((id) => looks[id].out || !looks[id].found).map((id) => [id, looks[id].why ?? 'its program was not found']));
 }
 
-/** The line for a task that starts with the client that leads although another one is chosen, or null. `choice`: clientChoice's answer. */
+/** The spare client the owner named (clientRoutes.spare) as { client, model, problem }, or null: none, which is the default. */
+const spareOf = (cfg, clients = registry()) => CR.routeFor(null, { kind: 'spare', cfg, clients });
+
+/**
+ * What a start must know before it takes the queue lock: the clients that should get none of these tasks now (`away`: the `out`
+ * of clientChoice), and with a spare set also which client is almost out of quota (SPARE-CLIENT-1). Without a spare no quota is
+ * read. It can take 15 seconds (lib/clientQuota.js). A quota that cannot be read is never low, and never stops the start.
+ * @param {object[]} tasks the tasks that may start
+ * @param {{ cfg: object, folder?: string, clients?: object, host?: string, quotaOf?: (id: string) => Promise<object>, now?: number, tz?: string }} o
+ *   folder: the data folder; what is left goes to clientLooks (tests)
+ * @returns {Promise<{ away: object, spare: { client: string|null, why: string|null, state: string|null, percent: string|null, low: { id: string, percent: string, text: string }[] }|null }>}
+ *   spare: for spareLine; null when none is set or nothing is low. why: the reason it cannot be used. state: of its own quota
+ */
+async function startLook(tasks, { cfg, folder, clients = registry(), host = clients.currentHost(), quotaOf = (id) => require('./clientQuota.js').quotaOf(id, { folder, clients }), now = Date.now(), tz, ...deps }) {
+  const { clientChoice, cannotStart, followsRoutes } = require('./taskFields.js');
+  const { lowText } = require('./clientQuota.js');
+  const CLN = require('./clientLaunch.js');
+  const cannotRun = (ids) => awayNow(ids, { ...deps, clients, host });
+  const away = await cannotRun(chosenFor(tasks, { cfg, clients, host }));
+  const at = spareOf(cfg, clients);
+  if (!at) return { away, spare: null };
+
+  const read = async (id) => {
+    try {
+      return await quotaOf(id);
+    } catch {
+      return { state: 'unknown', windows: [] }; // error-ignored: not known, so nothing moves away from it
+    }
+  };
+  const free = tasks.filter(followsRoutes);
+  const ids = [...new Set(free.map((t) => clientChoice(t, { cfg, clients, hostId: host, out: away }).client ?? host))].filter((id) => id !== at.client);
+  const quotas = await Promise.all(ids.map(async (id) => [id, await read(id)]));
+  const low = quotas.filter(([, q]) => q.state === 'low').map(([id, q]) => ({ id, ...lowText(q, { now, tz }) }));
+  if (!low.length) return { away, spare: null };
+
+  const whyNot = async () => {
+    if (at.problem) return at.problem;
+    const able = free.find((t) => !cannotStart(t, at.client, { cfg, clients, hostId: host }));
+    if (!able) return cannotStart(free[0], at.client, { cfg, clients, hostId: host });
+    if (at.client === host) return null;
+    // A launcher of the user's own may start it on another machine, so this one is not looked at (as in chosenFor).
+    const can = CLN.launchable({ ...able, client: at.client }, cfg, { clients, hostId: host, asked: true });
+    if (can.ok && !CLN.ownLauncher(can.cfg)) return null;
+    return away[at.client] ?? (await cannotRun([at.client]))[at.client] ?? null;
+  };
+  const why = await whyNot();
+  const quota = why ? null : await read(at.client);
+  const spare = why || quota.state === 'low' ? null : { client: at.client, model: at.model };
+  return {
+    away: { ...away, ...Object.fromEntries(low.map(({ id }) => [id, { spare }])) },
+    spare: { client: at.client, why, state: quota?.state ?? null, percent: quota?.state === 'low' ? lowText(quota, { now, tz }).percent : null, low },
+  };
+}
+
+/** Did this task go to the spare? `choice`: clientChoice's answer. */
+const wentToSpare = (choice, spare) => Boolean(spare?.client && choice.low && choice.client === spare.client);
+
+/**
+ * The one line of a start for the tasks whose client is almost out of quota, or null when there are none.
+ * @param {object|null} spare startLook's @param {object[]} choices clientChoice's answer for each new task @param {string} host
+ */
+function spareLine(spare, choices, host) {
+  const hit = choices.filter((c) => c.low);
+  if (!spare || !hit.length) return null;
+  const moved = hit.filter((c) => wentToSpare(c, spare));
+  const from = spare.low.filter((x) => (moved.length ? moved : hit).some((c) => c.low === x.id));
+  const name = spare.client && nameOf(spare.client);
+  if (moved.length) {
+    const unread = spare.state === 'unknown' ? ` How much quota ${name} has left cannot be read.` : '';
+    return `${both(from.map((x) => `${nameOf(x.id)} has used ${x.text}`))}: ${moved.length === 1 ? '1 new task goes' : `${moved.length} new tasks go`} to ${name}, your spare.${unread}`;
+  }
+  const lows = both(from.map((x) => `${nameOf(x.id)} is low (${x.percent})`));
+  const stay = `ew tasks start with ${both([...new Set(hit.map((c) => nameOf(c.client ?? host)))])} as before.`;
+  if (spare.percent) return `${lows} and so is your spare ${name} (${spare.percent}): n${stay}`;
+  if (!name) return `${lows}, and the spare on the Routing tab is wrong: ${spare.why}. N${stay}`;
+  return `${lows}, and your spare ${name} cannot take new tasks: ${spare.why ?? 'it cannot do this kind of work'}. N${stay}`;
+}
+
+/**
+ * The tasks fill may start of the ones it selected, in their order: at most `max`, and at most `leaderMax` that do not go to the
+ * spare. That second limit comes from the quota forecast of the client that leads, which says nothing about the spare.
+ */
+function withinCaps(selected, { max, leaderMax, onSpare }) {
+  const go = [];
+  let own = 0;
+  for (const x of selected) {
+    if (go.length >= max) break;
+    if (!onSpare(x) && (own += 1) > leaderMax) continue;
+    go.push(x);
+  }
+  return go;
+}
+
+/** The line for a task that does not start with the client chosen for it, or null. `choice`: clientChoice's answer. */
 function standInLine(id, choice, host) {
   if (!choice.problem) return null;
-  if (choice.away) return `${id}: ${nameOf(choice.away)} cannot do this now: ${choice.problem}. ${nameOf(host)} does it.`;
-  return `${id}: the choice on the Routing tab is wrong, so ${nameOf(host)} does it: ${choice.problem}.`;
+  const doer = nameOf(choice.client ?? host);
+  if (choice.away) return `${id}: ${nameOf(choice.away)} cannot do this now: ${choice.problem}. ${doer} does it.`;
+  return `${id}: the choice on the Routing tab is wrong, so ${doer} does it: ${choice.problem}.`;
 }
 
 /** Why this client can never do this kind of work here, whatever is installed; null: it can. */
@@ -188,6 +284,7 @@ function neverWhy(k, client, { host, clients = registry() }) {
     const { deliveryOf } = require('./taskFields.js');
     return client === host || clients.canDeliver(client, deliveryOf({ class: k.classes[0] })) ? null : `${name} only writes reports here, so it cannot build`;
   }
+  if (k.kind === 'spare') return null; // it takes tasks and reviews nothing; one it cannot do stays where it was (clientChoice)
   if (k.agents) return require('./advReview.js').chooseAgents([client]).refused?.[0]?.reason ?? null;
   if (!k.role) return client === host ? null : `${nameOf(host)} runs the queue and checks the findings itself, and no setting changes that`;
   const adapter = clients.clientFor(client);
@@ -242,8 +339,8 @@ function nowOf(k, { cfg, host, clients }) {
     return agents.length ? { ...leader, clients: agents, set: standard ? null : { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;
-  const at = CR.routeFor(k.role, { kind: ['triage', 'findings'].includes(k.role) ? k.role : 'review', cfg, clients });
-  if (!at) return leader;
+  const at = CR.routeFor(k.role, { kind: ['triage', 'findings', 'spare'].includes(k.role) ? k.role : 'review', cfg, clients });
+  if (!at) return k.kind === 'spare' ? { ...leader, clients: [] } : leader;
   const map = cfg.clientRoutes;
   const own = Object.hasOwn(map, k.role);
   if (at.problem) return { ...leader, problem: at.problem, set: own ? { client: null, model: null } : null };
@@ -252,6 +349,7 @@ function nowOf(k, { cfg, host, clients }) {
 
 /** What a row does without a choice of its own. */
 function standardOf(k, { cfg, host, clients }) {
+  if (k.kind === 'spare') return 'None';
   if (k.agents) return `Standard (${both(require('./queueConfig.js').STANDARD.adversarialReview.agents.map(nameOf))})`;
   if (k.kind === 'security') {
     const r = CR.routeFor('review', { cfg, clients });
@@ -265,8 +363,8 @@ const PLAIN_NOTES = {
   codex: 'A Codex reviewer can read more than this project. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to OpenAI.',
 };
 
-/** What a choice for Build or Investigate starts, in the words of the switch clients.<id>.autoLaunch (lib/settings/project.js). */
-const RUNS_ALONE = 'A client chosen for Build or Investigate runs by itself, with full access to this machine.';
+/** What a choice for tasks starts, in the words of the switch clients.<id>.autoLaunch (lib/settings/project.js). */
+const RUNS_ALONE = 'A client chosen for Build, Investigate or Spare runs by itself, with full access to this machine.';
 const UNTRIED = { antigravity: 'With Antigravity that is not tried in a real queue run yet.' };
 const runsNote = (ids) => [RUNS_ALONE, ...ids.flatMap((id) => UNTRIED[id] ?? [])].join(' ');
 
@@ -284,8 +382,8 @@ function notesOf(ids = null, clients = registry()) {
 
 /** The notes for the one row that was just changed. Tasks of the client that leads start as they always did, so they have none. */
 function rowNotes(row, host) {
-  if (!row.takesClient) return [];
-  if (!row.ofTasks) return notesOf(row.clients);
+  if (!row.takesClient || !row.clients.length) return [];
+  if (!row.ofTasks && row.kind !== 'spare') return notesOf(row.clients);
   return row.clients[0] === host ? [] : [runsNote(row.clients)];
 }
 
@@ -301,13 +399,13 @@ function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
       title: k.title,
       what: k.what,
       clients: now.clients,
-      who: both(now.clients.map(nameOf)),
+      who: both(now.clients.map(nameOf)) || 'none',
       model: now.model,
       mixed: now.mixed ?? null,
       set: now.set,
       standard: standardOf(k, { cfg, host, clients }),
       problem: now.problem,
-      goesTo: both([...new Set(now.clients.map(companyOf))]),
+      goesTo: both([...new Set(now.clients.map(companyOf))]) || 'No other company',
       takesClient: Boolean(k.role || k.agents || k.classes),
       takesModel: Boolean(k.role || k.classes),
       // Tasks, not a helper: the client that leads takes a model here too, with no client chosen (models.byClass).
@@ -410,6 +508,7 @@ function resetText(text) {
  * code goes to the client that is set, and to another one only when that one is `out` (the tab: routingNowOf in board/routing.js).
  */
 function rowLines(row, refusals, host, out = []) {
+  if (!row.clients.length) return [`${row.title} (${row.kind}): none [standard]. New tasks stay where they are when a client is almost out of quota.`];
   const model = row.mixed ? ` (${row.mixed})` : row.model ? `, model ${row.model}` : row.takesModel ? ', its usual model' : '';
   const able = row.clients.filter((c) => !out.includes(c));
   const now = able.length || row.kind === 'adversarial' ? able : [host];
@@ -422,4 +521,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, wentToSpare, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf };

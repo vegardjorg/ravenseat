@@ -290,7 +290,20 @@ leads the queue:
 - When that client is not installed, not signed in or cannot build, the client that leads the queue does the task, and `fill` and
   `start` say why in one line.
 - **What is sent:** the mission and the code the task works on, to the company behind that client.
-- `client_routes` on a task does not take these two names: use `client`.
+- `client_routes` on a task does not take these names, nor `spare`: use `client`.
+
+**A spare for when the quota is almost used:** `ravenseat route spare codex` (or the Spare row on the Routing tab) sets
+`"clientRoutes": { "spare": "codex" }`. Not set, which is the default, nothing changes.
+
+- When the client that would take a new task has used 90 % of its 5-hour window or its week, the task starts with the spare. `fill`
+  and `start` say so in one line: `Claude has used 93 % of its 5-hour window (resets ...): 3 new tasks go to Codex, your spare.`
+- Only new tasks move. One that names a client, and one that has started, keep theirs. Reviews follow their own rows.
+- When the spare is low too, not installed, not signed in or cannot build, the tasks start as before, and the line says why.
+- A client whose quota cannot be read is never counted as low. A spare like that is used, and the line says so
+  (`ravenseat capacity` shows what each client tells).
+- The quota cap of `fill` is about the client that leads, so it does not hold back a task that goes to the spare. The limit
+  of `capacity.providerCommand` still counts for all.
+- The spare runs by itself with full access to your machine, and the mission and the code go to the company behind it.
 
 ### Board and advice
 

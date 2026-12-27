@@ -366,8 +366,8 @@ function adapterFor(o) {
   }
 }
 
-/** One line when the client chosen for this kind of work does not build this task and the client that leads does, else null. */
-const standInOf = (o, away) => RT.standInLine(o.id, TF.clientChoice(o, { cfg: CONFIG, out: away }), CL.currentHost());
+/** Which client a new task starts with, with what was asked before the lock (`away`: lib/routeTable.js startLook). */
+const choiceOf = (o, away) => TF.clientChoice(o, { cfg: CONFIG, out: away });
 
 /**
  * CX-0a: a task for another client never becomes an agent of this session. start and fill --ids stop on it, also with
@@ -531,13 +531,15 @@ export function cmdStart() {
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
   // ROUTE-BUILD-CLIENT-1: is the client chosen for this work here now? Asked before the lock, and only when there is one to ask.
-  const chosen = RT.chosenFor(read().tasks.filter((x) => x.id === id), { cfg: CONFIG });
-  if (chosen.length) return void RT.awayNow(chosen).then((away) => startTask(id, away)).catch((e) => die(e?.message ?? String(e)));
-  startTask(id, {});
+  // SPARE-CLIENT-1: the same for the quota, when a spare is set.
+  const tasks = read().tasks.filter((x) => x.id === id);
+  if (RT.chosenFor(tasks, { cfg: CONFIG }).length || RT.spareOf(CONFIG))
+    return void RT.startLook(tasks, { cfg: CONFIG, folder: FOLDER }).then((look) => startTask(id, look)).catch((e) => die(e?.message ?? String(e)));
+  startTask(id, { away: {}, spare: null });
 }
 
-/** The start itself. `away`: the chosen clients that cannot run now, so the client that leads builds the task (lib/routeTable.js awayNow). */
-function startTask(id, away) {
+/** The start itself. `away` and `spare`: the clients that should not get the task now, and the spare (lib/routeTable.js startLook). */
+function startTask(id, { away, spare }) {
   // The usage is read before the lock (the log is large enough that this should not happen with the queue file locked). The same applies to
   // git status (uncommitted files in the main tree).
   // AUD-B1-4: one read for everything before the lock (only logs and the usage read it; nothing here writes the queue).
@@ -549,7 +551,7 @@ function startTask(id, away) {
   logLoad({ command: 'start', queue: pre, load });
   logQueueSession({ kind: 'active', command: 'start', queue: pre }); // AW-5: opens a queue session once
   const attemptLog = attemptRows(pre.tasks.filter((x) => x.id === id));
-  let standIn = null;
+  let choice = null;
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
@@ -624,7 +626,7 @@ function startTask(id, away) {
     // Last, after the other guards (wind-down, night, load, batch, focus), so their answer comes first.
     if (!a.includes('--force') && CLN.launchable(o, CONFIG, { out: away }).ok && !scratchpadFor()) die(id + ' is launched from its mission file, and that needs a scratchpad. Nothing was started. Run: ravenseat fill --ids ' + id + ' --scratchpad <dir>');
     const head = baseCommitOrDie({ lenient: true });
-    standIn = standInOf(o, away);
+    choice = choiceOf(o, away);
     return markStarted(queue, o, {
       away,
       agent: val('--agent'),
@@ -634,7 +636,7 @@ function startTask(id, away) {
     });
   });
   logStart(r);
-  if (standIn) console.log(standIn);
+  for (const l of [RT.standInLine(id, choice, CL.currentHost()), RT.spareLine(spare, [choice], CL.currentHost())].filter(Boolean)) console.log(l);
   const scratch = a.includes('--force') || CLN.launchable(r, CONFIG).ok ? scratchpadFor(r.scratchpad) : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
   const launches = Boolean(scratch && r.head_start);
   const routed = pluginModels({ tasks: [r], projects: pre.projects }, [id], { launches }).at(0) ?? r;
@@ -848,9 +850,10 @@ export async function cmdFill() {
   const codeRows = [];
   let codeLines = [];
   let decidedLines = [];
-  // ROUTE-BUILD-CLIENT-1: asked before the lock, as above; nothing is asked without a choice for these tasks.
-  const away = await RT.awayNow(RT.chosenFor(pre.tasks.filter((x) => !ids.length || ids.includes(x.id)), { cfg: CONFIG }));
-  const standIns = [];
+  // ROUTE-BUILD-CLIENT-1 and SPARE-CLIENT-1: asked before the lock, as above; nothing is asked without a choice or a spare.
+  const { away, spare } = await RT.startLook(pre.tasks.filter((x) => !ids.length || ids.includes(x.id)), { cfg: CONFIG, folder: FOLDER });
+  const host = CL.currentHost();
+  const started = []; // { id, choice } of each new task
   const outside = ids.length ? null : await askOutside(pre, { usage, load, uncommitted });
   // Under the lock: select (selectNext, or --ids) and mark started. With --ids a task that is already running gets
   // only new prompt files (e.g. after make-mission failed); a pending one must be startable now (otherwise start --force
@@ -931,7 +934,9 @@ export async function cmdFill() {
       }
       // The quota forecast (soft). Mode notice: just a line. Mode cap: at most so many new ones that the number of concurrent
       // tracks keeps the quota until the next reset; --over-quota overrides. An error in the forecast never stops fill.
+      // SPARE-CLIENT-1: it is the forecast of the client that leads, so it does not count the tasks that go to the spare.
       let quotaMax = Infinity;
+      let providerMax = Infinity;
       try {
         const activeOnes = queue.tasks.filter((x) => x.status === 'running').length;
         const t = CH.quotaCap(
@@ -953,18 +958,16 @@ export async function cmdFill() {
         active: queue.tasks.filter((x) => x.status === 'running').length,
       });
       if (pr.message) quotaMessage = quotaMessage ? `${quotaMessage}\n${pr.message}` : pr.message;
-      if (pr.limit != null && !a.includes('--over-quota')) quotaMax = Math.min(quotaMax, pr.limit);
+      if (pr.limit != null && !a.includes('--over-quota')) providerMax = pr.limit;
       // PLUGIN-DECIDE-1: stored for every selectNext on this queue (the board and the forecast too), or taken out.
       decidedLines = PD.store(queue, outside.decided);
       // Load-aware slots (lib/loadSlots.js): under load selectNext opens fewer slots; the line says why.
       loadMessage = loadSlotsLine(queue, load);
       // V2 (review P1-5): under a soft stop, baseFixPass's own selection (only the fix tasks were candidates), never a
       // new selectNext over every task, where a normal task could push the fix task out again.
-      for (const v of (pass ? pass.startable : L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip })).slice(
-        0,
-        Math.min(max, quotaMax),
-      ))
-        out.push({ o: queue.tasks.find((x) => x.id === v.id), new: true });
+      const can = (pass ? pass.startable : L.selectNext(queue, Date.now(), { uncommitted, load, skip: triage.skip })).map((v) => queue.tasks.find((x) => x.id === v.id));
+      const onSpare = (o) => spare?.client !== host && RT.wentToSpare(choiceOf(o, away), spare);
+      for (const o of RT.withinCaps(can, { max: Math.min(max, providerMax), leaderMax: quotaMax, onSpare })) out.push({ o, new: true });
       // The triage steps: the first few that were not asked for recently (maxPerFill), in ranked order.
       const now = new Date().toISOString();
       triageSteps = onlyBaseFix ? [] : triage.list.filter((x) => !x.asked).slice(0, triage.setup.maxPerFill);
@@ -984,14 +987,15 @@ export async function cmdFill() {
         });
     for (const x of go) {
       if (x.new) for (const l of require('./lib/logic/foldWire.js').foldAtFill(queue, x.o.id, CONFIG, { exclude: go.map((y) => y.o.id), scoreOf: (t) => L.score(t, queue.tasks, Date.now(), queue.projects ?? {}) }).lines) console.log(l);
-      if (x.new) standIns.push(standInOf(x.o, away));
+      if (x.new) started.push({ id: x.o.id, choice: choiceOf(x.o, away) });
       if (x.new) markStarted(queue, x.o, { head, scratchpad: scratchpadFor(x.o.scratchpad), rows: attemptLog, away });
       // Already running (new prompt files, for example after make-mission failed): a live reservation is kept.
       else reserveAttempt(x.o, { head, scratch: scratchpadFor(x.o.scratchpad), rows: attemptLog });
     }
     return go.map((x) => ({ id: x.o.id, new: x.new }));
   });
-  for (const l of [...codeLines, ...standIns.filter(Boolean)]) console.log(l);
+  const routeLines = [...started.map((x) => RT.standInLine(x.id, x.choice, host)), RT.spareLine(spare, started.map((x) => x.choice), host)];
+  for (const l of [...codeLines, ...routeLines.filter(Boolean)]) console.log(l);
   for (const row of codeRows) logEvent(row);
   // AUD-B1-4: one read after the lock for the lines below; read again only after a step that writes the queue (reentry).
   let after = read();

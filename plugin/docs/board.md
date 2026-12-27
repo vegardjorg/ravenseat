@@ -142,13 +142,14 @@ need no agent and turn a check on with one click. A line above the table counts 
 each row's level is a pill: red for high, orange for medium, yellow for low. The guard registry and the failures that
 repeat are under **Guards and failures**. Every part and rule: [The Checks tab](checks.md).
 
-**Routing.** Who does what: one row per kind of work (build, investigate, review, security review, plan check,
+**Routing.** Who does what: one row per kind of work (build, investigate, spare, review, security review, plan check,
 adversarial review, check of findings) with the client and the model that does it now, and which company gets the code.
 "Standard" is the client that runs the queue, by name. A client that is not installed or not signed in is shown with the
 reason and cannot be chosen; if it was set already, the row says who does the work until then. A client that is refused
 for another reason may still run, so its row keeps the company it sends code to. A line above the table says what a
 Codex reviewer can read on this machine. A client chosen for Build or Investigate starts the tasks that name none, by itself and with full access to your machine; to keep one
-task with the client that runs the queue, name it in the task's **Edit** form. **Set everything back** names what goes,
+task with the client that runs the queue, name it in the task's **Edit** form. **Spare** is empty until you name a client: it takes new
+tasks, in the same way, when the client that would take them has used 90 % of its quota. **Set everything back** names what goes,
 asks first and then returns every row to its standard. The tab saves with `ravenseat route`, so the chat and the board
 always show the same.
 
