@@ -14,6 +14,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
@@ -26,8 +27,11 @@ afterAll(() => {
 
 /** The queue of `data`: one running task per client, on its branch, its attempt recorded with that client as `fill` does. */
 function plantBuilders(data: string, clients: string[]) {
-  const tasks = clients.map((client) => ({ id: `T-${client}`, status: 'running', branch: `queue/T-${client}`, attempts: [{ id: 1, state: 'running', client }] }));
-  fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks }));
+  const tasks = clients.map((client) => ({
+    id: `T-${client}`, title: `Task ${client}`, domain: `dom-${client}`, class: 'D', status: 'running', mission: 'The mission.', owned_files: [`lib/${client}.ts`],
+    started: '2026-01-01T00:00:00.000Z', branch: `queue/T-${client}`,
+  }));
+  seedQueue(data, { projects: {}, tasks, after: (q) => q.tasks.forEach((t: Record<string, unknown>, i: number) => { t.attempts = [{ id: 1, state: 'running', client: clients[i] }]; }) });
 }
 
 /** A linked worktree of a main tree under `data`, on `branch`, as git's own files say it (no git process). */
