@@ -308,7 +308,7 @@ describe('receive after the base was merged into the branch', () => {
     for (const k of ['QUEUE_SCRATCHPAD', 'QUEUE_SESSION']) delete env[k];
     let round = 0;
     /** One delivery: the report, a fix round on the task (from the second on), the receive, and the reviewers' reports. */
-    const receive = async ({ reported = true } = {}) => {
+    const receive = async ({ reported = true, client = '' } = {}) => {
       seed(round);
       const report = path.join(scratch, 'A', 'track-result.md');
       fs.writeFileSync(report, `${RES}\n\n# Report A, round ${round}\n`);
@@ -318,12 +318,13 @@ describe('receive after the base was merged into the branch', () => {
       await loopTurn();
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], { encoding: 'utf8', env, windowsHide: true });
       expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
-      if (reported) reviewersReported(folder);
+      if (reported) reviewersReported(folder, { client });
       return r.stdout;
     };
     const packed = (...name: string[]) => path.join(scratch, 'rev-A', ...name);
     const text = (name: string) => fs.readFileSync(packed(name), 'utf8');
-    await receive();
+    // The first review ran in Codex: its report is a file in the package folder, which the next receive makes anew.
+    await receive({ client: 'codex' });
 
     // 1. A fix, and the base merged in with a conflict in shared.ts.
     commit(repo, 'shared.ts', '1\ntwo base\n3\n');

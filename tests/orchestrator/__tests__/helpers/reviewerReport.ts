@@ -11,9 +11,17 @@ import path from 'node:path';
 /* eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js') as any;
 
-export function reviewersReported(folder: string, id = 'A', answer = 'FINDINGS H=0 M=0 L=0') {
-  const queue = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: { id: string }[] };
-  const { required, sha, round } = RI.gateOf(queue.tasks.find((t) => t.id === id));
+/** `client`: they ran in that client instead, which leaves a report file in the review package and no transcript. */
+export function reviewersReported(folder: string, { id = 'A', client = '' } = {}) {
+  const answer = 'FINDINGS H=0 M=0 L=0';
+  const queue = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: { id: string; review_package?: string }[] };
+  const task = queue.tasks.find((t) => t.id === id);
+  const { required, sha, round } = RI.gateOf(task);
+  if (client) {
+    for (const type of required as string[])
+      fs.writeFileSync(path.join(String(task?.review_package), `review-${type}-${client}.md`), `${RI.bindingLine({ sha, round })}\n\n${answer}\n`);
+    return;
+  }
   const dir = path.join(folder, 'transcripts', 'sess-1', 'subagents');
   fs.mkdirSync(dir, { recursive: true });
   for (const type of required as string[]) {
