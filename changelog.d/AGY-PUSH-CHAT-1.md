@@ -1,0 +1,1 @@
+Added: your "push" in the Antigravity chat, or `push.mode`, lets an ordinary push through as in Codex, and a file attached to your message no longer hides your answer; a forced push, a secret or a red run stops it as before.

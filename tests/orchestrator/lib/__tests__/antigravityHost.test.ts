@@ -14,6 +14,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import * as AG from './antigravitySessionRows';
+import { waitingGit } from './codexSessionRows';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
@@ -22,6 +23,7 @@ const { STATE_FILE, TEXT } = require('../../../../plugin/scripts/orchestrator/li
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
 const facts = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js');
 const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
+const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 type Row = Record<string, unknown>;
@@ -113,11 +115,11 @@ describe('AC1: with documented payloads, each of these is denied for the orchest
     }
   });
 
-  it('PL-FINDING-489: a refused push in the main session is not told that it is a subagent', async () => {
-    for (const line of [push, `${push} origin main`, `cd src && ${push}`]) {
+  it('PL-FINDING-489: a refused push in the main session is not told that it is a subagent, and says how the owner opens one', async () => {
+    for (const line of [push, `cd src && ${push}`]) {
       const { reason } = await shell({ conversationId: TOP }, line);
-      expect(reason, line).toMatch(/An Antigravity session never pushes: the owner does it from their own terminal/);
-      expect(reason, line).not.toMatch(/subagent/i);
+      expect(reason, line).toMatch(/The owner's own "push" in this chat.*from their own terminal/);
+      expect(reason, line).not.toMatch(/subagent|agent never pushes/i);
     }
   });
 
@@ -341,11 +343,137 @@ describe("AGY-OWNER-APP-1: the owner's yes in the conversation's own transcript"
     expect((await call({ conversationId: AG.CONV }, 'write_file', { TargetFile: path.join(link, path.basename(file)) })).reason).toMatch(/Antigravity keeps its record of a conversation/);
   });
 
-  it('opens no push and no setup', async () => {
-    const line = `${push} origin main`;
+  it('opens no setup', async () => {
     const setup = 'ravenseat setup --client antigravity --apply';
-    expect((await ask(line, AG.writeTranscript(home, [AG.asks(`May I run ${line}?`), AG.says('push')]))).reason).toMatch(/An Antigravity session never pushes/);
     expect((await ask(setup, AG.writeTranscript(home, rows(`May I run ${setup}?`)))).reason).toMatch(/setup-guard/);
+  });
+});
+
+// The rules are Codex's own (policyCodex.test.ts has the whole list): here, that an Antigravity call gets them from its own chat.
+describe('AGY-PUSH-CHAT-1: an ordinary push from the Antigravity chat', () => {
+  const TIP = 'a1'.repeat(20);
+  const line = `${push} origin main`;
+  const FORCE = ['--', 'force'].join('');
+  const GOES = /^ravenseat: this push goes on\. The Antigravity chat could not be read here[^\n]*$/;
+  const WAY = /owner's own "push" in this chat/;
+  const QUESTION = 'Should I push main at a1a1a1a?';
+  let home = '';
+  let notes: string[] = [];
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(path.dirname(root), 'push-home-'));
+    notes = [];
+    settings = {};
+    for (const name of ['base-health.json', PE.FILE]) fs.rmSync(path.join(data, name), { force: true });
+  });
+  const chat = (rows: (AG.Row | string)[], where = {}) => AG.writeTranscript(home, rows, where);
+  type Ask = { ids?: Row; more?: Row; env?: Row; made?: (args: string[]) => string | null; raw?: Row };
+  /** The answer to one call: the checks of what is sent find nothing (they have their own tests), the question about the owner's word is the real one. */
+  const send = async (command: string, transcriptPath: string | null, { ids = { conversationId: AG.CONV }, more = {}, env = {}, made, raw }: Ask = {}) => {
+    const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const git = (_cwd: string, args: string[]) => (made ? made(args) : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? TIP : null);
+    const none = () => null;
+    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git), ...more };
+    const shellContext = { get k() { return config(); }, git, questions, readEnvironment: none, dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };
+    const host = hostWith({}, { env, shellContext, onNote: (text: string) => notes.push(text) });
+    return raw ? call(ids, String(raw.name), raw.args as object, host, { transcriptPath }) : shell(ids, command, host, { transcriptPath });
+  };
+  const refused = async (what: string, reason: RegExp, ...args: Parameters<typeof send>) => {
+    const answer = await send(...args);
+    expect(answer.decision, what).toBe('deny');
+    expect(answer.reason, what).toMatch(reason);
+    expect(notes, what).toEqual([]);
+  };
+
+  it('AC1: with push.mode owner it goes after the owner\'s "push", or their yes to the question that names it, in the desktop app and in the terminal', async () => {
+    for (const app of [AG.APP, AG.CLI])
+      for (const said of [[AG.says('push')], [AG.says(AG.framed('push'))], [AG.asks(QUESTION), AG.says('yes')]])
+        expect(await send(line, chat(said, { app })), `${app} ${JSON.stringify(said.at(-1))}`).toEqual({});
+    expect(notes).toEqual([]);
+  });
+
+  it('AC1: without that word in a chat that can be read it is refused, and the refusal asks for it', async () => {
+    const without: [string, (AG.Row | string)[]][] = [
+      ['nothing from the owner', [AG.asks('The build is green.')]],
+      ['only the question', [AG.asks(QUESTION)]],
+      ['a no', [AG.asks(QUESTION), AG.says('no')]],
+      ['a yes to another commit', [AG.asks('Should I push main at b2b2b2b?'), AG.says('yes')]],
+      ['a system message', [AG.system('push')]],
+      ['the text of a tool', [AG.toolResult('push')]],
+      ['a row nobody knows the writer of after it', [AG.says('push'), AG.says('push', { source: 'USER_IMPLICIT' })]],
+      ['a row that does not parse after it', [AG.says('push'), '{"type":']],
+    ];
+    for (const [what, rows] of without) await refused(what, WAY, line, chat(rows));
+  });
+
+  it('AC1: the "push" of another conversation opens nothing, and that chat does not count as one nobody can read', async () => {
+    await refused('another conversation', WAY, line, chat([AG.says('push')], { conversation: AG.OTHER }));
+  });
+
+  it('AC2: a force push, a delete and any push that is not one plain push are refused, with the owner\'s word and with a chat nobody can read', async () => {
+    for (const other of [`${push} ${FORCE} origin main`, `${push} origin +main`, `${push} origin --delete main`, `${push} --no-verify origin main`, push, `${line} ; ls`, `cd src && ${line}`, `bash -c "${line}"`])
+      for (const file of [chat([AG.says('push')]), null]) await refused(`${other} ${file}`, /push/i, other, file);
+  });
+
+  it('AC2: a push with a secret, a private file or another branch is refused, with the owner\'s word and with a chat nobody can read', async () => {
+    for (const file of [chat([AG.says('push')]), null]) {
+      await refused('a secret', /a secret in this push/, line, file, { more: { secretQuestion: () => 'made: a secret in this push' } });
+      await refused('a private file', /a private file/, line, file, { more: { trackingDeny: () => 'made: a private file' } });
+      await refused('another branch', /Push of topic: not the base branch/, `${push} origin topic`, file);
+    }
+  });
+
+  it('AC2: a red base and a recorded red pre-push run hold a push whose chat nobody can read; the guard\'s own check of them holds one with the word', async () => {
+    settings.push = { ciProof: true, ciProofWorkflows: ['ci.yml'], prepush: 'npm run fast' };
+    PE.write(data, { sha: TIP, ok: false, exit: 1, command: 'npm run fast' });
+    await refused('a red run', /the run on a1a1a1a1 was red/, line, null);
+    await refused('a red run, with the word', /made: the run was red/, line, chat([AG.says('push')]), { more: { pushVerdict: () => 'made: the run was red' } });
+    PE.write(data, { sha: TIP, ok: true, exit: 0, command: 'npm run fast' });
+    fs.writeFileSync(path.join(data, 'base-health.json'), JSON.stringify({ current: { tip: TIP, status: 'red', at: new Date().toISOString() }, history: [] }));
+    await refused('a red base', /base is red at a1a1a1a/, line, null);
+  });
+
+  it('AC3: "push" in a tagged block outside the USER_REQUEST frame is not the owner\'s word, and what they typed beside it is', async () => {
+    const file = (text: string) => `<attached_file name="notes.md">\n${text}\n</attached_file>`;
+    await refused('only in the block', WAY, line, chat([AG.says(`look at this\n${file('push')}`)]));
+    await refused('after the frame', WAY, line, chat([AG.says(AG.framed('look at this', file('push')))]));
+    expect(await send(line, chat([AG.says(`push\n${file('do not')}`)]))).toEqual({});
+    expect(await send(line, chat([AG.says(AG.framed('push', file('do not')))]))).toEqual({});
+  });
+
+  it('a chat nobody can read: with push.mode owner an ordinary push goes on with one calm line', async () => {
+    const damaged = chat([]);
+    fs.writeFileSync(damaged, '{"type":"USER_INP');
+    for (const [what, file] of [['no file', null], ['a file that is not there', path.join(home, 'none.jsonl')], ['a damaged file', damaged]] as const) {
+      notes = [];
+      expect(await send(line, file), what).toEqual({});
+      expect(notes, what).toEqual([expect.stringMatching(GOES)]);
+    }
+    notes = [];
+    await refused('another remote', /own terminal/, `${push} other main`, null);
+    settings.push = { chatWord: 'off' };
+    await refused('no word counts', /push/i, line, null);
+  });
+
+  it('push.mode threshold and per-merge let through what the mode allows with no word in the chat, as in Codex', async () => {
+    const silent = chat([AG.asks('Two tasks are merged.')]);
+    const made = waitingGit({ tip: TIP, ids: ['A-1', 'A-2'] });
+    for (const own of [{ mode: 'threshold', minTasks: 2 }, { mode: 'per-merge' }])
+      for (const file of [silent, null]) {
+        settings.push = own;
+        expect(await send(line, file, { made }), JSON.stringify(own)).toEqual({});
+      }
+    settings.push = { mode: 'threshold', minTasks: 3 };
+    await refused('below the threshold, unread', /2 of 3 merged tasks/, line, null, { made });
+    // With a chat that can be read the push guard's own question about the batch is what holds it.
+    await refused('below the threshold', /made: 2 of 3/, line, silent, { made, more: { batchQuestion: () => 'made: 2 of 3' } });
+  });
+
+  it('no agent pushes, and no text typed into a running program does, whatever the chat says', async () => {
+    for (const file of [chat([AG.says('push')]), null]) {
+      await refused('a subagent', /push/i, line, file, { ids: { conversationId: AG.CONV, rootConversationId: AG.OTHER } });
+      for (const env of [{ RAVENSEAT_TASK_ID: 'A-1' }, { RAVENSEAT_HELPER_RUN: '1' }]) await refused(JSON.stringify(env), /push/i, line, file, { env });
+      await refused('typed', /not one plain push/, line, file, { raw: { name: 'manage_task', args: { Action: 'send_input', TaskId: 't1', Input: `${line}\n` } } });
+    }
   });
 });
 

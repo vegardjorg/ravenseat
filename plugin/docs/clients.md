@@ -169,7 +169,9 @@ can be read, the push is refused with the reason, and you push from your own ter
 not while the base or its recorded `ravenseat prepush` run is red; a missing run, or a missing full gate that `push-check` asks for, is
 only named in that line. A push to any other remote needs your word. The hook's secret scan, private files and branch rules hold as before. With
 `CODEX_HOME` set to another folder that is every time, since Ravenseat looks for the chat only in `~/.codex`: the `pre-push` then
-lets an ordinary push out even after your "no" in the chat, and from a `codex exec` session too. One that overwrites or
+lets an ordinary push out even after your "no" in the chat, and from a `codex exec` session too. A `codex exec --ephemeral` run has no
+readable chat at all, so both the hook and the `pre-push` let its ordinary push go on with that line; a normal `codex exec` whose
+file can be read is still refused. One that overwrites or
 deletes something on the remote is refused there with your word too. In the other modes a push that the mode holds stays held, in the hook too. The
 `pre-push` does not compare your word with what is pushed: a push from a script that the hook does not see can go out while your word is
 still fresh, also to another branch.
@@ -188,8 +190,7 @@ push-check` does not block goes out with nothing from you in the chat, in `thres
 CI proof on so does a `batch/` branch. Every other push still needs your word. A red gate, or a missing one that is required, or a
 config that cannot be read means the mode opens nothing.
 
-The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), except that
-your word in the chat also opens a push, and no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they
+The guards (`lib/clients/codex/policyCodex.js`) give a Codex session the answers an Antigravity one gets (next section), except that no agent reads the logins Codex keeps (`auth.json`, `.credentials.json`) or changes Codex's own setup. They stop mistakes; they
 are no sandbox, and the head of that file lists what they do not see.
 
 Project folder: a hook or command started outside a git folder finds the project through `RAVENSEAT_PROJECT_DIR` first,
@@ -216,8 +217,9 @@ registers a hook or writes a file.
   path the hook cannot read safely (a colon, or a trailing dot or space). Setup refuses when the policy host does not load.
 - What the orchestrator may do there: ordinary commands pass, also with a pipe or the output in a file, and so does its
   own `ravenseat gates --full --evidence`. Always denied, whatever the approval settings say:
-  - a push (`git push`, `git lfs push`, and a git command git does not have, which can be an alias for one), and a line the guard
-    cannot read that looks like one, also with `push.unreadAsk` off;
+  - a push that is not one plain `git push <remote> <name>` (see "A push from Antigravity" below): `git lfs push`, a git command
+    git does not have, which can be an alias for one, one typed into a running program, and a line the guard cannot read that looks
+    like one, also with `push.unreadAsk` off. A builder, a reviewer and a subagent never push;
   - an owner value (`--by owner`, `--set-by owner`) or an override (`--allow-guard`, `--i-understand`) without your yes to that
     step in the chat (see "How your yes is recognised in Antigravity" below), and a `ravenseat` call of a builder, reviewer or subagent with a word only known when it runs (a variable, a substitution). The session you lead the queue from is not refused that, also not `--by $W`, so there the hook is no proof that you answered. A text with a `$` goes in single quotes;
   - a write or a redirect into the queue's own files (`queue.json`, `gate-evidence.json`, the owner log and the like) or a
@@ -255,8 +257,7 @@ registers a hook or writes a file.
 
   What asks you in Claude's main session is a deny here, for example a deploy command, a GitHub write, or a shell line whose
   program or target file is a variable (`$f.Name` as a command, `> $file`): do that step from your own terminal or on the
-  board. `guards.unreadCommand` is followed as you set it. A "push" in the Antigravity chat opens no push: push
-  from your own terminal. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
+  board. `guards.unreadCommand` is followed as you set it. Accepted limit: this is a guard against mistakes, so a push written in an unusual way (built
   from variables, in a script file, through `xargs`) can pass, and so can a write of a queue file whose name is not in the
   line (a glob of only stars such as `*.json`, a glob outside a search, a script file, a list of names saved in a file). Some lines that name one can pass too: a commit message or
   `ravenseat` text with a backslash before a quote, which PowerShell ends earlier than bash; a text in single quotes run
@@ -265,10 +266,17 @@ registers a hook or writes a file.
   the line runs (a variable, a substitution, a brace list, an unquoted `*`), or with a long dash, which PowerShell reads as a plain
   one, so that the file is taken for the pattern; and a program or an npm script of your own that is called
   `vitest` or `jest`.
+- **A push from Antigravity:** the rules are those of "A push from Codex" above, `push.mode` too, with the Antigravity chat as the
+  one that is read. Your "push", or your yes to a question that names the push, lets one plain push through; without it in a chat
+  that can be read, the push is refused and the refusal says how to give it. When the chat cannot be read, an ordinary push to the
+  configured `remote` goes on. Antigravity has no place for a message beside a call that passes, so the hook writes its line to
+  stderr, where you may not see it; git's own `pre-push` prints the same line once Antigravity is the recorded host. Not tried in
+  a real run yet.
 - **How your yes is recognised in Antigravity:** Ravenseat takes your yes from what you type in the Antigravity chat, in the
   desktop app or the terminal, read from Antigravity's own file of the conversation the command runs in. It opens the step it
-  answers, never a push. Builders, reviewers and subagents never count as you, and a yes in another conversation opens nothing
-  here. When the file cannot be read or does not show who wrote a line, answer on the board or in your own terminal, as before.
+  answers. Builders, reviewers and subagents never count as you, and a yes in another conversation opens nothing
+  here. Text in a tagged block that Antigravity adds to your message, such as an attached file, is never yours; what you typed
+  beside it is. When the file cannot be read or does not show who wrote a line, answer on the board or in your own terminal, as before.
   With the hooks installed, the file tools do not write in the folder that file lies in (`.system_generated`); the rest of the
   conversation's folder is free. It is not a proof of identity: a program with an open shell can edit that file, and a
   conversation an agent starts on its own with `agy -p` counts the prompt it was given as typed text. The same holds for a
