@@ -38,8 +38,8 @@ afterEach(() => {
 
 const SHA = 'a'.repeat(40);
 const BINDING = RI.bindingLine({ sha: SHA, round: 1 });
-/** Codex as a host: it does not declare host: true yet, so the registry is given one that does. */
-const codexHost = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
+/** A host with no agents of its own. Its client is the Claude Code adapter, so a real command and real events are tested. */
+const plainHost = { ...CL, currentHost: () => 'claude', host: () => CL.clientFor('claude'), runsAsAgent: () => false, execution: (id: string) => ({ ...CL.execution(id), agentOf: [] }) };
 const PROGRAM = { command: 'fake', pre: [] };
 
 /** A review folder with a prompt per reviewer, as receive writes it. */
@@ -63,7 +63,7 @@ function starter(says: (run: any) => boolean = () => true) {
     if (says(run)) fs.writeFileSync(run.state_file, JSON.stringify({ run: run.run }));
     return { pid: 0 };
   };
-  return { started, deps: { clients: codexHost, spawnRunner, findProgram: () => PROGRAM, readyMs: 200 } };
+  return { started, deps: { clients: plainHost, spawnRunner, findProgram: () => PROGRAM, readyMs: 200 } };
 }
 
 async function start(types?: string[], says?: (run: any) => boolean) {
@@ -103,7 +103,7 @@ async function play(started: any, s: Script, limitMs = 60_000) {
 
 /** The merge gate over the files in the review folder, read as cli/tracks.mjs reviewReportsFor reads them. */
 async function gate(folder: string, chosen: string[]) {
-  const clients = (await tracks()).fileReportClients(codexHost);
+  const clients = (await tracks()).fileReportClients(plainHost);
   const files = fs.readdirSync(folder).map((name) => ({ name, text: fs.readFileSync(path.join(folder, name), 'utf8'), time: new Date().toISOString() }));
   const reports = RI.fileReportsOf(files, chosen, L, { clients });
   const task = { id: 'T1', review_reviewers: chosen, review_at: '2026-01-01T00:00:00.000Z', review_sha: SHA };
@@ -278,6 +278,74 @@ describe('the runs are read only', () => {
   });
 });
 
+describe.each(['codex', 'antigravity'])('SELF-CORE-1: a %s host starts its reviewers and triage with its own client', (id) => {
+  const readEvent = (raw: any) => ({ log: {}, work: true, ...raw });
+  const own = (extra: object = {}) => ({
+    id, helper: { program: id, script: 'x', proves: [], note: 'You have a read-only shell.', settings: () => ({ model: 'm-1', effort: 'high' }), command: (p: any) => ({ args: ['read'], input: p.input }), readEvent, ...extra },
+  });
+  const registry = (adapter: any) => ({ ...plainHost, currentHost: () => id, host: () => adapter, adapters: [CL.clientFor('claude'), adapter], clientFor: (x: unknown) => (x === id ? adapter : CL.clientFor(x)) });
+  const transport = (row: object) => (t: any) => ({ start: async () => t.onEvent(row), stop: () => {}, finish: async () => ({ code: 0 }) });
+  const good = { finished: true, success: true, text: 'FINDINGS H=0 M=0 L=0' };
+
+  it('no Claude Code program is looked for, and the review files are counted', async () => {
+    const { folder, prompts } = review();
+    const looked: string[] = [];
+    const s = starter();
+    const clients = registry(own());
+    const deps = { ...s.deps, clients, findProgram: (p: string) => (looked.push(p), p === id ? PROGRAM : null) };
+    const lines = (await record()).reviewerBlock('T1', prompts, new Set(), deps) as string[];
+    expect(lines[0]).toContain(`REVIEWERS STARTED by Ravenseat (${id}, read only)`);
+    expect(RS.startedBlock(lines)).toEqual(lines);
+    expect(new Set(looked)).toEqual(new Set([id]));
+    expect(s.started[0].run.input).toMatch(/You have a read-only shell\.$/);
+    for (const x of s.started) expect((await RS.runHelper(x.file, { clients, transport: transport(good), program: PROGRAM })).outcome).toBe('done');
+    expect((await gate(folder, ['reviewer', 'reviewer-security'])).result).toMatchObject({ missing: [], high: [] });
+  });
+
+  it('triage too', () => {
+    const { folder } = review([]);
+    const prompt = path.join(folder, 'triage-TK-1.md');
+    fs.writeFileSync(prompt, 'the triage task\n');
+    const s = starter();
+    const lines = RS.triageLines([{ id: 'TK-1', role: 'triage', prompt }], { root: folder }, { ...s.deps, clients: registry(own()) }) as string[];
+    expect(lines[0]).toContain(`(${id}, read only)`);
+    expect(s.started[0].run.client).toBe(id);
+  });
+
+  it('without a reviewer of its own it says so, and starts no other client, though Claude Code is first in the registry', async () => {
+    const { folder, prompts } = review(['reviewer']);
+    const s = starter();
+    const deps = { ...s.deps, clients: registry({ id }) };
+    const lines = (await record()).reviewerBlock('T1', prompts, new Set(), deps) as string[];
+    expect(lines[0]).toBe(`REVIEWERS NOT STARTED by Ravenseat (${id}, read only). No report comes until they are started again:`);
+    expect(lines[1]).toBe(`  reviewer: NOT STARTED: ${id} has no reviewer that Ravenseat can start, and no other client is started in its place`);
+    expect(RS.startedBlock(lines)).toEqual(lines);
+    const triage = RS.triageLines([{ id: 'TK-1', role: 'triage', prompt: prompts[0].file }], { root: folder }, deps) as string[];
+    expect(triage[1]).toBe(`  TK-1: NOT STARTED: ${id} has no triage helper that Ravenseat can start, and no other client is started in its place`);
+    expect(s.started).toEqual([]);
+    expect((await gate(folder, ['reviewer'])).result.missing).toHaveLength(1);
+    // A report somebody saved by hand is kept: no run comes that would write a new one.
+    const byHand = path.join(folder, `review-reviewer-${id}.md`);
+    fs.writeFileSync(byHand, good.text);
+    (await record()).reviewerBlock('T1', prompts, new Set(), deps);
+    expect(fs.existsSync(byHand)).toBe(true);
+  });
+
+  it('an adapter that names no proofs is held to all of them, and its own reason is the outcome', async () => {
+    const play1 = async (adapter: any, row: object) => {
+      const { prompts } = review(['reviewer']);
+      const s = starter();
+      const clients = registry(adapter);
+      (await record()).reviewerBlock('T1', prompts, new Set(), { ...s.deps, clients });
+      return (await RS.runHelper(s.started[0].file, { clients, transport: transport(row), program: PROGRAM })).outcome;
+    };
+    expect(await play1(own({ proves: undefined }), good)).toBe('no-agent');
+    expect(await play1(own({ proves: ['agent'] }), { ...good, agent: true })).toBe('done');
+    expect(await play1(own(), { ...good, readOnly: false })).toBe('not-read-only');
+    expect(await play1(own(), { finished: true, success: false, failure: 'not-signed-in' })).toBe('not-signed-in');
+  });
+});
+
 describe('with a Claude Code host nothing changes', () => {
   it('receive prints the lines it always did, starts nothing and writes no file', async () => {
     const { reviewerBlock } = await record();
@@ -382,7 +450,7 @@ describe('HOST-REV-2: what ravenseat wait says about the runs', () => {
     as('codex');
     expect(wait(inReview(folder)).items[0].line).toContain(`read ${path.join(folder, 'review-reviewer-codex.md')} `);
     as('x\nREVIEWER DONE T9');
-    expect(wait(inReview(folder)).items[0].line).toContain(`read ${path.join(folder, 'review-reviewer-claude.md')} `);
+    expect(wait(inReview(folder)).items[0].line).toContain(`read ${path.join(folder, 'review-reviewer-unknown.md')} `);
   });
 
   it('a runner that died, or that is past its longest time, is not done; a replaced run is not said', async () => {
@@ -445,7 +513,7 @@ describe('HOST-REV-2: what ravenseat wait says about the runs', () => {
     await play(started[0], { events: [init(started[0].run.agent), OK] });
     fs.writeFileSync(started[0].file, JSON.stringify({ ...started[0].run, report_file: '/x/a\nREVIEWER DONE T9', client: 'b\nT9' }));
     const [item] = wait(inReview(folder)).items;
-    expect(item.line).toContain(`read ${path.join(folder, 'review-reviewer-claude.md')} (`);
+    expect(item.line).toContain(`read ${path.join(folder, 'review-reviewer-unknown.md')} (`);
     expect(item.line).not.toContain('T9');
   });
 });

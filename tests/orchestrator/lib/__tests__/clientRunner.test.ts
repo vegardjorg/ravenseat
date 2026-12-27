@@ -41,7 +41,7 @@ function setup(extra: object = {}) {
 type Script = { events?: object[]; code?: number | null; signal?: string | null; error?: string; report?: string; hang?: boolean };
 
 /** Runs one fake builder: the transport plays `s`, git answers `commits` new commits. */
-async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, limitMs = 60_000 } = {}) {
+async function run(s: Script, { payload = setup().payload, commits = 1 as number | null, limitMs = 60_000, adapter = CLAUDE, commitWork = (() => 0) as () => number | null } = {}) {
   let stops = 0;
   let end: (r: object) => void = () => {};
   let played: Promise<void> = Promise.resolve();
@@ -64,7 +64,7 @@ async function run(s: Script, { payload = setup().payload, commits = 1 as number
     finish: () => (s.hang ? new Promise((r) => (end = r)) : played.then(() => ({ code: s.code === undefined ? 0 : s.code, signal: s.signal ?? null }))),
   });
   const record = await CR.runBuilder(payload, {
-    adapter: CLAUDE, program: { command: 'fake', pre: [] }, transport, limitMs, pollMs: 5,
+    adapter, program: { command: 'fake', pre: [] }, transport, limitMs, pollMs: 5, commitWork,
     tipOf: () => 'a'.repeat(40), newCommits: () => commits,
   });
   const files = CR.runFiles(payload.report_file, 'a1');
@@ -153,6 +153,90 @@ describe('reported as not done', () => {
     expect((await run({ events: [INIT, OK] }, { payload: old.payload })).record).toMatchObject({ done: false, outcome: 'no-report' });
     const reading = setup({ class: 'U', delivery: 'report' });
     expect((await run(done, { payload: reading.payload, commits: 0 })).record).toMatchObject({ done: true, outcome: 'done' });
+  });
+});
+
+describe('SELF-CORE-1: the runner asks the adapter', () => {
+  /** A client that says how it ended and nothing about its session. */
+  const other = (proves?: string[]) => ({
+    id: 'other',
+    builder: { program: 'other', ...(proves ? { proves } : {}), command: (p: any) => ({ args: [], input: p.prompt_file }), readEvent: (raw: any) => ({ log: { kind: 'x' }, ...raw }) },
+  });
+  const ok = { finished: true, success: true, work: true };
+
+  it('a client that can give no proof is not stopped for it; one that names none is held to all of them', async () => {
+    const script = { events: [ok], report: `${RESULT}\n` };
+    expect((await run(script, { adapter: other([]) })).record).toMatchObject({ done: true, client: 'other' });
+    for (const adapter of [other(), other(['guarded'])]) expect((await run({ ...script, hang: true }, { adapter })).record.outcome).toBe('no-guards');
+    // What it does say still counts.
+    expect((await run({ events: [{ ...ok, guarded: false }], report: `${RESULT}\n`, hang: true }, { adapter: other([]) })).record.outcome).toBe('no-guards');
+  });
+
+  it.each(['not-signed-in', 'quota'])('the reason the client gives is the outcome: %s, also with an exit code', async (failure) => {
+    for (const code of [0, 1]) {
+      const { record } = await run({ events: [{ finished: true, success: false, failure }], code, report: `${RESULT}\n` }, { adapter: other([]) });
+      expect(record).toMatchObject({ done: false, outcome: failure, detail: CR.OUTCOMES[failure] });
+    }
+    expect((await run({ events: [{ finished: true, success: false, failure: 'its own words' }] }, { adapter: other([]) })).record.outcome).toBe('client-error');
+  });
+
+  it('a final message with a RESULT line is the report when the client wrote none, and never replaces one it wrote', async () => {
+    const say = (text: string) => ({ events: [{ ...ok, text }] });
+    const a = setup();
+    expect((await run(say(`Done.\n${RESULT}`), { payload: a.payload, adapter: other([]) })).record).toMatchObject({ done: true, report_status: 'DONE' });
+    expect(fs.readFileSync(a.report, 'utf8')).toBe(`Done.\n${RESULT}\n`);
+    const b = setup();
+    expect((await run({ ...say(RESULT), report: `${RESULT.replace('DONE', 'PARTIAL')}\n` }, { payload: b.payload, adapter: other([]) })).record.outcome).toBe('partial');
+    expect(fs.readFileSync(b.report, 'utf8')).toContain('PARTIAL');
+    const c = setup();
+    expect((await run(say('All done!'), { payload: c.payload, adapter: other([]) })).record.outcome).toBe('no-report');
+    expect(fs.existsSync(c.report)).toBe(false);
+  });
+
+  it('work left uncommitted is committed only after a clean end, with no commit of its own, for a task that hands in code', async () => {
+    const good = { events: [INIT, OK], report: `${RESULT}\n` };
+    const times = async (s: Script, o: object) => {
+      let n = 0;
+      await run(s, { ...o, commitWork: () => (n += 1) });
+      return n;
+    };
+    expect(await times(good, { commits: 0 })).toBe(1);
+    expect(await times({ ...good, report: `${RESULT.replace('DONE', 'PARTIAL')}\n` }, { commits: 0 })).toBe(1);
+    expect(await times(good, { commits: 1 })).toBe(0);
+    expect(await times(good, { commits: null })).toBe(0);
+    expect(await times({ ...good, code: 3 }, { commits: 0 })).toBe(0);
+    expect(await times({ ...good, events: [INIT] }, { commits: 0 })).toBe(0);
+    expect(await times({ ...good, hang: true }, { commits: 0, limitMs: 30 })).toBe(0);
+    expect(await times(good, { commits: 0, payload: setup({ class: 'U', delivery: 'report' }).payload })).toBe(0);
+  });
+
+  it('the commit has the task\'s own changed files only; nothing to commit, another branch or a git that fails makes none', () => {
+    const { payload } = setup();
+    const calls: { args: string[]; input?: string }[] = [];
+    const work = (answers: Record<string, string | null>, more: object = {}) => {
+      calls.length = 0;
+      const git = (_cwd: string, args: string[], input?: string) => {
+        calls.push({ args, input });
+        const cmd = ['diff', 'ls-files', 'add', 'commit'].find((x) => args.includes(x)) as string;
+        return cmd in answers ? answers[cmd] : '';
+      };
+      return CR.commitWork(payload, { git, branchOf: () => 'queue/T1', ownedFiles: () => ['src/', 'a.txt'], ...more });
+    };
+    const did = (cmd: string) => calls.filter((c) => c.args.includes(cmd));
+    expect(work({ diff: 'a.txt\0other.txt\0', 'ls-files': 'src/new.js\0secret.env\0' })).toBe(2);
+    expect(did('add').map((c) => c.input)).toEqual(['src/new.js']);
+    expect(did('commit').map((c) => c.input)).toEqual(['a.txt\0src/new.js']);
+    expect(did('commit')[0].args.join(' ')).toMatch(/core\.hooksPath=.*--only/);
+
+    expect(work({ diff: 'other.txt\0' })).toBe(0);
+    expect(did('commit')).toEqual([]);
+    expect(work({ diff: 'a.txt\0' }, { ownedFiles: () => [] })).toBe(0);
+    expect(work({ diff: 'a.txt\0' }, { branchOf: () => 'main' })).toBeNull();
+    expect(calls).toEqual([]);
+    expect(work({ diff: null })).toBeNull();
+    expect(work({ 'ls-files': 'src/new.js\0', add: null })).toBeNull();
+    expect(did('commit')).toEqual([]);
+    expect(work({ diff: 'a.txt\0', commit: null })).toBeNull();
   });
 });
 

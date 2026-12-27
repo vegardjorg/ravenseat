@@ -15,10 +15,12 @@
 //   4. there is a launcher: the adapter's own launch(), else clients.<id>.launch (an argv list, only for this client's
 //      tasks), else tracks.launch. No adapter has launch() today, so lib/clients/index.js launchThroughClient falls
 //      back to trackLauncher.launchTrack and the launch file carries the client.
-// HOST-WORK-1: a client with a `builder` (Claude Code) on a host that is another client is launched without a setting, all
-// classes, tracks only (asBuilder): that host has no agents of this client, so the task would wait for ever. Steps 2 and 3
-// fall away; clients.<id>.autoLaunch false turns it off. A launcher of the user's own (step 4) comes first, else
-// Ravenseat's own, client-runner.mjs (lib/clientRunner.js). On a Claude Code host step 1 ends it, as before.
+// HOST-WORK-1, SELF-CORE-1: a client with a `builder` is launched for all classes, tracks only (buildHost), so step 3 falls
+// away. A launcher of the user's own (step 4) comes first, else Ravenseat's own, client-runner.mjs (lib/clientRunner.js).
+// Step 2 (buildsHere): the host's own client needs no setting and no setting stops it, since it is who the queue runs on.
+// Another client on a host without agents of its own needs none either (the task would wait for ever), but autoLaunch false
+// turns it off. A host with agents of its own (Claude Code) keeps step 2 for every other client, and step 1 for its own.
+// A task that names no client belongs to the host.
 // A failed launch rolls the task back to waiting and closes the attempt as launch-failed (applyLaunchFailed), as for
 // tracks.launch (cli/run.mjs launchDescriptors, HL-0 / C1).
 //
@@ -89,16 +91,23 @@ function launcherCfg(cfg, id) {
 }
 
 /**
- * HOST-WORK-1: does Ravenseat start this client as a builder itself? Only when the client has a `builder` and the host is
- * another client that can host the orchestrator. An unknown host, or one that cannot host, starts nothing.
+ * The host Ravenseat starts this client for as a builder itself, or null: only a client with a `builder`, and only for a host
+ * that can host the orchestrator. The caller has ruled out that the host runs it as its own agent.
  */
-function asBuilder(adapter, clients, hostId) {
-  if (!adapter.builder || typeof clients.host !== 'function') return false;
+function buildHost(adapter, clients, hostId) {
+  if (!adapter.builder || typeof clients.host !== 'function') return null;
   try {
-    return clients.host(hostId || clients.currentHost()).id !== adapter.id;
+    return clients.host(hostId || clients.currentHost());
   } catch {
-    return false; // error-ignored: no usable host, so nothing is launched
+    return null; // error-ignored: no usable host, so nothing is launched as a builder
   }
+}
+
+/** May this client be launched for this host as the settings are? Step 2 of the header; `host` is buildHost's answer. */
+function buildsHere(cfg, id, host, clients) {
+  if (host?.id === id) return true;
+  if (!host || clients.runsAsAgent(host.id, host.id)) return autoLaunchOn(cfg, id);
+  return clientSetting(cfg, id).autoLaunch !== false;
 }
 
 /**
@@ -122,14 +131,14 @@ function runnerCfg(cfg, builder) {
 function launchable(o, cfg, { clients = registry(), hostId = null } = {}) {
   let adapter;
   try {
-    adapter = clients.clientFor(require('./taskFields.js').clientOf(o));
+    adapter = clients.clientFor(require('./taskFields.js').clientOf(o) ?? (hostId || clients.currentHost?.()));
   } catch {
     return { ok: false, why: 'unknown client' };
   }
   const id = adapter.id;
   if (clients.runsAsAgent(id, hostId)) return { ok: false, agent: true, why: `${id} runs as an agent here` };
-  const builds = asBuilder(adapter, clients, hostId);
-  if (builds ? clientSetting(cfg, id).autoLaunch === false : !autoLaunchOn(cfg, id)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
+  const builds = buildHost(adapter, clients, hostId);
+  if (!buildsHere(cfg, id, builds, clients)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
   if (builds) {
     if ((o?.role ?? 'track') !== 'track') return { ok: false, why: `${id} is started as a builder only here` };
   } else {
