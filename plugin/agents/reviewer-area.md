@@ -69,6 +69,7 @@ A LOW is only for something a user or the next developer will really meet. Leave
 Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
 A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
 The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
+Could not read the change at all? Then the first line is `REVIEW BLOCKED: <why>`, with no FINDINGS line and no zero counts. A single point you could not check is an Unverified line.
 The sentence starts with the finding kind (`one-off:`, `repeatable:` or `architecture:`), then what is wrong and the fix.
 Mark a LOW finding `defer` when it is safe to defer. After a repeatable one, `GATE: <failure class> | check: <what it looks for, where it runs> | red on: <file:line>`,
 for an architecture one, `DECISION: <question> | choices: <a> / <b> [/ <c>]`.

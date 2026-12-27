@@ -29,6 +29,11 @@
 // The second answer takes its place only in the right form (else `wrong-form`) and with no finding fewer or lowered
 // (else `fewer-findings`).
 //
+// REVIEW-BLOCKED-1: a first answer `REVIEW BLOCKED: <why>` reviewed nothing, so its second run gets the review prompt itself
+// again, and a normal answer to that is the review. The blocked answer is saved as the report first, only for its reason: it
+// has no findings and never counts, so the merge says why the reviewer is missing, also when the second run crashes. It does
+// not keep the host from taking over (hasAnswer).
+//
 // AGY-FOREGROUND-1: a host whose adapter says `runsEndWithCommand` ends all a command started when the command ends. There
 // receive and triage only write the run file (`prepared`) and print one `ravenseat start <id> --run <name>` per helper.
 // That command starts the same process and stays until it has ended (runPrepared). <name>.stop.json asks it to stop.
@@ -428,10 +433,13 @@ function helperRun(id, kind, prompt, { now, isAlive, clients }) {
   const before = p.fallback && HOST_TAKES_OVER.has(mine?.fell_back) ? { client: known(p.client), outcome: mine.fell_back } : null;
   const client = known(before ? p.fallback.client : p.client);
   const report = kind !== 'review' ? besides(prompt, 'answer.md') : path.join(path.dirname(prompt), `review-${role}-${client}.md`);
+  const kept = kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null;
   const run = {
     id, kind, role, client, before, run: String(p.run), report, asks: { triage: p.asks?.triage !== false, plan: p.asks?.plan === true },
-    kept: kind === 'review' && mine?.asked_again ? besides(prompt, 'answer.md') : null, // the answers that do not count
-    saved: fs.existsSync(report), // of a review that is not done: an answer in the wrong form
+    kept, // the answers that do not count
+    saved: hasAnswer(report), // of a review that is not done: an answer in the wrong form
+    blocked: kept && blockedIn(report), // REVIEW-BLOCKED-1: why it did not review, as the merge says it
+    firstBlocked: kept && blockedIn(kept), // the same of its first answer
     marked: mine?.outcome === 'running', // its state was read and says that it runs
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) {
@@ -507,7 +515,7 @@ async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(
   } catch (e) {
     if (e?.code !== 'EEXIST') throw e;
     const r = look();
-    return { ok: true, line: `${name} was started before, and ${r?.state === 'ended' ? `has ended (${OUTCOMES[r.outcome]})` : 'runs'}. Nothing new was started.` };
+    return { ok: true, line: `${name} was started before, and ${r?.state === 'ended' ? `has ended (${endOf(r)})` : 'runs'}. Nothing new was started.` };
   }
   const what = kind === 'triage' ? 'TRIAGE' : 'REVIEWER';
   const child = spawnIt(files.run, { root: p.root, env: envOf(p, cfg, clients), commandPid: process.pid, spawn });
@@ -519,8 +527,9 @@ async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(
     return { ok: false, line: `${what} NOT DONE ${name}: its process did not start.` };
   }
   await require('./clientRunner.js').followRun({ live: () => look()?.state === 'live', stop: () => writeObject(files.stop, { at: new Date().toISOString() }), isAlive, ...follow });
-  const outcome = look()?.outcome ?? 'replaced'; // its folder can be gone by then
-  return { ok: outcome === 'done', line: `${what} ${outcome === 'done' ? 'DONE' : 'NOT DONE'} ${name}: ${OUTCOMES[outcome]}.` };
+  const last = look();
+  const outcome = last?.outcome ?? 'replaced'; // its folder can be gone by then
+  return { ok: outcome === 'done', line: `${what} ${outcome === 'done' ? 'DONE' : 'NOT DONE'} ${name}: ${endOf({ ...last, outcome })}.` };
 }
 
 /** The flags that record a triage helper's answer, by the parts it was asked for (lib/planReview.js planOnlyLines). */
@@ -547,16 +556,16 @@ function helperItems(runs, { cli, scratch = null }) {
         : `its review is missing${r.kept ? ` (the answer that does not count: ${r.kept})` : ''}`;
       const next = r.takeOver ? `start it on ${r.takeOver.host} instead, in this session: ${r.takeOver.line}` : {
         review: done
-          ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)${r.kept ? `; its first answer was in the wrong form, compare it: ${r.kept}` : ''}`
+          ? `read ${r.report} (${others || 'no'} other reviewer${others === 1 ? '' : 's'} of ${r.id} still running)${r.firstBlocked ? `; at first ${r.firstBlocked}: ${r.kept}` : r.kept ? `; its first answer was in the wrong form, compare it: ${r.kept}` : ''}`
           : `${lacks}; ${others ? `when the ${others} still running ${others === 1 ? 'has' : 'have'} ended, ` : ''}${cli} receive ${r.id}${at} starts them all again`,
         triage: done ? `read ${r.report}, then ${cli} triage ${r.id} ${recordFlags(r.asks)}` : `${cli} triage ${r.id} --prompt${at}`,
       }[r.kind];
-      const second = r.kept && !done && !['wrong-form', 'fewer-findings'].includes(r.outcome) ? ', in the second run (its first answer was in the wrong form)' : '';
+      const second = r.kept && !done && !['wrong-form', 'fewer-findings'].includes(r.outcome) ? `, in the second run (${r.firstBlocked ? `at first ${r.firstBlocked}` : 'its first answer was in the wrong form'})` : '';
       const where = r.takeOver ? ` (${r.client})` : r.before ? ` (on ${r.client}; ${r.before.client} did not do it: ${OUTCOMES[r.before.outcome]})` : '';
       return {
         id: r.id,
         key: `helper ${r.id} ${r.role} ${r.run}`,
-        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${OUTCOMES[r.outcome]}${second}${where}. Next: ${next}`,
+        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${endOf(r)}${second}${where}. Next: ${next}`,
       };
     });
 }
@@ -579,8 +588,34 @@ function verdict(f) {
  */
 function formProblem(text) {
   const report = require('./logic/results.js').reportFindings(text);
-  return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') });
+  return RI().reportProblem(report && { ...report, items: report.items.filter((x) => x.invalid !== 'over the cap') }, text);
 }
+
+/** REVIEW-BLOCKED-1: does this answer only say that the review did not happen (lib/logic/results.js reviewBlocked)? */
+const isBlocked = (text) => !require('./logic/results.js').reportFindings(text) && require('./findingLine.js').blockedReason(text) !== null;
+
+/** Is there an answer in this report file that another client's review must not be put beside? A blocked one is only a reason. */
+function hasAnswer(file) {
+  if (!fs.existsSync(file)) return false;
+  try {
+    return !isBlocked(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return true; // error-ignored: a report that cannot be read now is still one
+  }
+}
+
+/** Why the review did not happen, when the answer in this file only says that (the words of asked_again), else null. */
+function blockedIn(file) {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    return isBlocked(text) ? formProblem(text) : null;
+  } catch {
+    return null; // error-ignored: no file, or not readable now: the line then says how the run ended, as for any other
+  }
+}
+
+/** How an ended run ended, in words. One that was blocked did not answer in a wrong form, so it says why it was blocked. */
+const endOf = (r) => (r.outcome === 'wrong-form' && r.blocked ? `it was asked twice, and ${r.blocked}` : OUTCOMES[r.outcome]);
 
 const SEVERITY_WORDS = new Map([['h', 'H'], ['high', 'H'], ['m', 'M'], ['medium', 'M'], ['l', 'L'], ['low', 'L']]);
 
@@ -775,13 +810,16 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
       if (problem) {
         const first = run.text;
         const had = tally(first);
+        const blocked = isBlocked(first);
         keep(first);
-        // The floor: what the queue can read of the first answer is its report, whatever happens to the second run.
-        if (had) writeReport(first);
+        // The floor: what the queue can read of the first answer is its report, whatever happens to the second run. A
+        // blocked answer is there for its reason, which the merge shows; it never counts as a review.
+        if (had || blocked) writeReport(first);
         const { session_id, cost_usd, usage } = record;
         forget();
         save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage } });
-        run = await once({ ...p, input: againInput(p, first, problem, adapter.helper.note ?? NOTE) });
+        // Blocked: nothing was reviewed, so the review itself once more. A copy of p: a client's reader keeps its state per run object.
+        run = await once(blocked ? { ...p } : { ...p, input: againInput(p, first, problem, adapter.helper.note ?? NOTE) });
         outcome = verdict(run);
         if (outcome === 'done') {
           const has = tally(run.text);
@@ -789,7 +827,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
           else if (had?.some((n, i) => has[i] < n)) outcome = 'fewer-findings';
           if (outcome !== 'done') {
             keep(first, run.text);
-            if (!had && has) writeReport(run.text);
+            if (!had && (has || isBlocked(run.text))) writeReport(run.text);
           }
         }
       }
@@ -802,7 +840,7 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
 
   save({ outcome: 'running' });
   let { run, outcome } = await turn();
-  if (p.fallback && HOST_TAKES_OVER.has(outcome) && !stop.asked && isMine() && !fs.existsSync(p.report_file)) {
+  if (p.fallback && HOST_TAKES_OVER.has(outcome) && !stop.asked && isMine() && !hasAnswer(p.report_file)) {
     // Only what every client's run has, and the host's own settings: nothing of the first client's is left in it.
     const { fallback, schema, run: id, role, root, prompt_file, binding, review, asks, state_file } = p;
     p = { schema, run: id, role, root, prompt_file, binding, review, asks, state_file, ...fallback };

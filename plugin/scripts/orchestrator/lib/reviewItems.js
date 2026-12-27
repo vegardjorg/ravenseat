@@ -1165,8 +1165,11 @@ function countsProblem(report) {
  * What is wrong with a reviewer's report, in one line, or null when it reads cleanly. `report` is logic/results.js
  * reportFindings of the answer (null: no FINDINGS). The worst first: missing counts, lines that do not parse, counts that
  * differ from the lines. Only missing counts keep a report from counting (readReport); the rest is told, as before.
+ * `text`: the answer itself, so one that says the review was blocked is named with its reason (REVIEW-BLOCKED-1).
  */
-function reportProblem(report) {
+function reportProblem(report, text = null) {
+  const why = report ? null : require('./findingLine.js').blockedReason(text);
+  if (why) return `it could not read the change (REVIEW BLOCKED: ${why})`;
   const counts = countsProblem(report);
   if (counts) return counts;
   const bad = (report.items ?? []).filter((x) => x.invalid);
@@ -1181,7 +1184,7 @@ function reportProblem(report) {
  */
 function readReport(answer, logic) {
   const parsed = logic.reportFindings(answer);
-  if (!parsed) return { report: parsed, ...(answer ? { problem: countsProblem(null) } : {}) };
+  if (!parsed) return { report: parsed, ...(answer ? { problem: reportProblem(null, answer) } : {}) };
   const report = withCountedHigh(parsed);
   if (!missingCounts(report).length) return { report };
   const problem = countsProblem(report);

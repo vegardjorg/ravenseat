@@ -384,6 +384,36 @@ function gateBody(body, classes) {
   return { title, where, class: FC.OTHER, text: tail, form: bar >= 0 ? 'new' : 'old' };
 }
 
+/** A line without the markdown around it, as the RESULT, FINDINGS (lib/logic/results.js) and REVIEW BLOCKED lines are read. */
+const bareLine = (raw) =>
+  String(raw)
+    .replace(/[`*]/g, '')
+    .replace(/^[\s>#-]+/, '')
+    .trim();
+
+/** A line that only opens or closes a code block. */
+const FENCE = /^[\s>]*(?:`{3,}|~{3,})[\w-]*\s*$/;
+
+/** A reason longer than this is cut: it is shown inside one stop line. */
+const MAX_REASON = 300;
+
+/**
+ * REVIEW-BLOCKED-1: why the review did not happen, when the first line of the answer says so (`REVIEW BLOCKED: <why>`),
+ * else null. Empty lines, a code fence and a line that begins with "Review binding" (also as "(quoted)", the form
+ * lib/reviewerStart.js writeReport gives a copied one) before it are passed over, and so is the markdown the FINDINGS line
+ * may have (bareLine) or a list number: zero counts below must not be read when this line is not.
+ * Upper case and first only: the same words further down are the reviewer's prose about something else.
+ * @param {string|null} text @returns {string|null}
+ */
+function blockedReason(text) {
+  const plain = (l) => bareLine(l).replace(LEAD, '');
+  const first = String(text ?? '').split(LINE_END).find((l) => bareLine(l) && !FENCE.test(l) && !/^Review binding\b/.test(plain(l))) ?? '';
+  if (!/^REVIEW BLOCKED(?![A-Za-z0-9_-])/.test(plain(first))) return null;
+  // The reason comes from the line as it was written, so a `*` inside it stays.
+  const why = first.slice(first.indexOf('BLOCKED') + 'BLOCKED'.length).replace(/^[*`:\s]+|[*`\s]+$/g, '');
+  return sentence(why, MAX_REASON) || 'it gave no reason';
+}
+
 /**
  * The answer contract as short lines, for the reviewer prompt (lib/logic/results.js). The reviewer agent files
  * (plugin/agents/reviewer*.md) carry the same lines with the core classes; lib/__tests__/agentFiles.test.ts keeps them
@@ -403,6 +433,8 @@ function contractLines(classes = FC.coreClasses()) {
     'Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.',
     'A plain line: no bold, no list number, one line number (not a range), no backticks around the path.',
     'The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.',
+    // REVIEW-BLOCKED-1: zero counts from a reviewer that read nothing passed the merge as a clean review.
+    'Could not read the change at all? Then the first line is `REVIEW BLOCKED: <why>`, with no FINDINGS line and no zero counts. A single point you could not check is an Unverified line.',
   ];
 }
 
@@ -425,4 +457,4 @@ function deliveryRouteLine(o, { cfg = {}, cli = 'ravenseat' } = {}) {
         `${cli} resume ${o.id} --reason fix registers the owner question and starts no round, unless the owner has answered the finding: then it starts the round.`;
 }
 
-module.exports = { deliveryRouteLine, contractLines, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };
+module.exports = { deliveryRouteLine, contractLines, bareLine, blockedReason,CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };

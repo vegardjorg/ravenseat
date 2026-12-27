@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vitest';
 const R = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
 const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
 const MG = require('../../../../plugin/scripts/orchestrator/lib/mergeGuard.js');
+const HELP = require('../../../../plugin/scripts/orchestrator/lib/queueHelpers.js');
+const CONTROLS = require('../../../../plugin/scripts/orchestrator/lib/controls.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOW = '2026-11-16T10:00:00.000Z';
@@ -347,6 +349,20 @@ describe('the report check (reportProblem)', () => {
     expect(problem('The code looks fine to me.')).toMatch(/^no FINDINGS line/);
     expect(gate('The code looks fine to me.').missing).toEqual(['reviewer']);
     expect(stop('The code looks fine to me.')).toMatch(/reviewer answered, but its report does not count: no FINDINGS line \(want `FINDINGS H=<n> M=<n> L=<n>`\)/);
+  });
+
+  it('REVIEW-BLOCKED-1 acceptance 2: a transcript answer that starts with REVIEW BLOCKED is missing, with its reason', () => {
+    const text = 'REVIEW BLOCKED: no file could be opened\nFINDINGS H=0 M=0 L=0';
+    const why = 'it could not read the change (REVIEW BLOCKED: no file could be opened)';
+    expect(gate(text)).toMatchObject({ missing: ['reviewer'], high: [], unread: [{ type: 'reviewer', problem: why }] });
+    expect(stop(text)).toContain(`reviewer answered, but its report does not count: ${why}`);
+    expect(R.reportProblem(RES.reportFindings(text), text)).toBe(why);
+    // What verified the merge (cli/merge/afterMerge.mjs): with a plugin's choice of reviewers these reports are read.
+    const o = { id: 'A', review_choice: { by: 'p' }, review_reviewers: ['reviewer'] };
+    const checks = (answer: string) =>
+      CONTROLS.verification({ quickGates: true, doneCommand: false, reviewed: HELP.agentReviewed(o, [], { tip: SHA, reports: () => read(answer) }) }).checks;
+    expect(checks(text)).toEqual(['quick gates']);
+    expect(checks('FINDINGS H=0 M=0 L=0\nUnverified: one point, because no server.')).toEqual(['quick gates', 'agent review']);
   });
 
   it.each([

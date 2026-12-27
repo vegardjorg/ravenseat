@@ -344,15 +344,15 @@ describe('CDX-REVIEW-FORM-1: a Codex reviewer answers in a fixed form', () => {
     blast: 'module',
     notes: ['Suspicious content: none'],
   };
-  const EMPTY = { findings: [], criteria: [], previous: [], unverified: [], door: null, blast: null, notes: [] };
+  const EMPTY = { reviewed: true, findings: [], criteria: [], previous: [], unverified: [], door: null, blast: null, notes: [] };
 
   /** One started helper whose Codex gives these last messages (or turn ends), one per run. */
-  async function run(said: (string | object)[], review = true) {
+  async function run(said: (string | object)[], review = true, message?: string) {
     const folder = fs.mkdtempSync(path.join(tmp, 'form-'));
     const prompt = path.join(folder, review ? 'reviewer-reviewer.md' : 'triage-T1.md');
     fs.writeFileSync(prompt, 'REVIEW THIS\n');
     let file = '';
-    const started = REV.startHelpers([{ role: review ? 'reviewer' : 'triage', prompt }], { root, review }, {
+    const started = REV.startHelpers([{ role: review ? 'reviewer' : 'triage', prompt, message }], { root, review }, {
       clients, findProgram: () => program, readyMs: 1,
       spawnRunner: (f: string) => {
         file = f;
@@ -433,6 +433,67 @@ describe('CDX-REVIEW-FORM-1: a Codex reviewer answers in a fixed form', () => {
     const plain = await run(['FINDINGS H=0 M=0 L=0\nNothing found.']);
     expect(plain.calls).toHaveLength(1);
     expect(plain.text).toBe('FINDINGS H=0 M=0 L=0\nNothing found.\n');
+  });
+
+  const WHY = 'the whole review, because no command could start';
+  const BLOCKED = { ...EMPTY, reviewed: false, criteria: [{ id: 'A1', status: 'MET', evidence: 'x' }], previous: [{ key: 'reviewer#1:H1', fixed: true, evidence: 'x' }], unverified: [WHY], notes: ['Covered: 0 points'] };
+  /** The lines the adapter makes of one JSON answer. */
+  const linesOf = (answer: object) => {
+    const p = { review: true };
+    const all = [
+      { type: 'thread.started', thread_id: 't-1' },
+      { type: 'turn.started' },
+      { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } },
+      { type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 1 } },
+    ].map((e) => codex.helper.readEvent(e, p));
+    return String(all.at(-1).text).split('\n');
+  };
+
+  it('REVIEW-BLOCKED-1 acceptance 1: an answer that says it could not read the change gives no FINDINGS line, only the reason', () => {
+    // No verdict on a criterion and no FIXED line either: nothing was read.
+    expect(linesOf(BLOCKED)).toEqual([`REVIEW BLOCKED: ${WHY}`, `Unverified: ${WHY}`, 'Note: Covered: 0 points']);
+    expect(linesOf({ ...BLOCKED, unverified: [' '] })[0]).toBe('REVIEW BLOCKED: Covered: 0 points');
+    expect(linesOf({ ...BLOCKED, unverified: [], notes: [] })).toEqual(['REVIEW BLOCKED: it gave no reason']);
+  });
+
+  it('REVIEW-BLOCKED-1 acceptance 1: it is asked once more, and then the reviewer is missing with its reason', async () => {
+    const bound = { sha: 'a'.repeat(40), round: 1 };
+    const { state, calls, text, folder } = await run([JSON.stringify(BLOCKED), JSON.stringify(BLOCKED)], true, `Review it.\n${RI.bindingLine(bound)}`);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].input).toBe(calls[0].input);
+    expect(state).toMatchObject({ outcome: 'wrong-form', asked_again: `it could not read the change (REVIEW BLOCKED: ${WHY})` });
+    expect(fs.readFileSync(path.join(folder, 'reviewer-reviewer.answer.md'), 'utf8')).toContain(`REVIEW BLOCKED: ${WHY}`);
+    // The report the run left: missing, with the reason, and no agent review in what verified the merge.
+    const task = { id: 'T1', review_reviewers: ['reviewer'], review_sha: bound.sha, review_at: '2026-12-27T10:00:00.000Z' };
+    const file = { name: 'review-reviewer-codex.md', time: '2026-12-27T11:00:00.000Z', text };
+    expect(fs.existsSync(path.join(folder, file.name))).toBe(true);
+    const gate = RI.mergeGate(task, { tip: bound.sha, reports: RI.fileReportsOf([file], ['reviewer'], L, { clients: ['codex'] }) });
+    expect(gate).toMatchObject({ missing: ['reviewer'], high: [] });
+    expect(RI.gateLines('T1', gate)[0]).toContain(`reviewer answered, but its report does not count: it could not read the change (REVIEW BLOCKED: ${WHY})`);
+    const T =(await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs')) as any;
+    const said = () => T.reviewerFindingsLines({ id: 'REVIEW-BLOCKED-NONE', review_package: folder, status: 'review', started: new Date().toISOString() });
+    expect(said()).toEqual([]);
+    fs.writeFileSync(path.join(folder, file.name), linesOf(EMPTY).join('\n'));
+    expect(said()).toEqual(['FINDINGS H=0 M=0 L=0']);
+  });
+
+  it('REVIEW-BLOCKED-1: blocked once, then a real review: the second run is read on its own and counts', async () => {
+    const { state, text } = await run([JSON.stringify(BLOCKED), JSON.stringify(EMPTY)]);
+    expect(state).toMatchObject({ outcome: 'done', session_id: 't-2', first_run: { session_id: 't-1' } });
+    expect(text).toBe('FINDINGS H=0 M=0 L=0\n');
+  });
+
+  it('REVIEW-BLOCKED-1: findings beside "could not read" are kept and counted, and an answer without the field reads as before', () => {
+    expect(linesOf({ ...FULL_ANSWER, reviewed: false })).toEqual(linesOf(FULL_ANSWER));
+    expect(linesOf(FULL_ANSWER)[0]).toBe('FINDINGS H=1 M=0 L=2');
+    const { reviewed: _, ...old } = EMPTY;
+    expect(linesOf(old)).toEqual(['FINDINGS H=0 M=0 L=0']);
+  });
+
+  it('REVIEW-BLOCKED-1 acceptance 3: one point it could not check is a review as before', () => {
+    const lines = linesOf({ ...EMPTY, unverified: [WHY] });
+    expect(lines).toEqual(['FINDINGS H=0 M=0 L=0', `Unverified: ${WHY}`]);
+    expect(L.reportFindings(lines.join('\n'))).toMatchObject({ counts: { H: 0, M: 0, L: 0 } });
   });
 
   it('an answer that fits no schema is asked for once more, with the schema again', async () => {

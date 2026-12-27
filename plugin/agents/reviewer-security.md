@@ -42,6 +42,7 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   Example: FINDING M1 M fix-round contract-drift @ src/a.js:12 | The handler drops the error; return it.
   A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
   The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
+  Could not read the change at all? Then the first line is `REVIEW BLOCKED: <why>`, with no FINDINGS line and no zero counts. A single point you could not check is an Unverified line.
   The sentence says what is wrong and the suggested fix. Mark a small mechanical MEDIUM fix `mechanical`, and a LOW
   finding `defer` (safe to defer) or `before-merge` (needed before merge).
 

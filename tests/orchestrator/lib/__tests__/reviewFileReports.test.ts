@@ -77,6 +77,16 @@ describe('the merge gate with a file report', () => {
     expect(R.gateLines('X-1', g)).toBeNull();
   });
 
+  it('REVIEW-BLOCKED-1: a file that says the review was blocked is missing with its reason, with the binding line first or last', () => {
+    const said = 'REVIEW BLOCKED: no command could start';
+    const line = R.bindingLine({ sha: A, round: 1 });
+    for (const text of [`${said}\n\n${line}`, `${line}\n\n${said}\nFINDINGS H=0 M=0 L=0`]) {
+      const g = R.mergeGate(task, { tip: A, reports: reports(text) });
+      expect(g).toMatchObject({ missing: ['reviewer-security'], high: [] });
+      expect(R.gateLines('X-1', g)![0]).toContain(`its report does not count: it could not read the change (${said})`);
+    }
+  });
+
   it('a file report with a HIGH stops as a transcript one does', () => {
     const g = R.mergeGate(task, { tip: A, reports: reports(`${R.bindingLine({ sha: A, round: 1 })}\nFINDINGS H=1 M=0 L=0`) });
     expect(g.high).toEqual([{ type: 'reviewer-security', H: 1 }]);

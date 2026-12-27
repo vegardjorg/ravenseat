@@ -531,6 +531,65 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     }
   });
 
+  const BLOCK = 'REVIEW BLOCKED: no command could start';
+  it.each<[string, Script, string, string]>([
+    ['is blocked too', says('REVIEW BLOCKED: still no shell'), 'wrong-form', 'REVIEW BLOCKED: still no shell'],
+    ['has no form', says('No findings.'), 'wrong-form', BLOCK],
+    ['crashes', { ...says('FINDINGS H=0 M=0 L=0'), code: 3 }, 'crashed', BLOCK],
+    ['takes the rest of the time', { events: [init(agent)], hang: true }, 'timed-out', BLOCK],
+  ])('REVIEW-BLOCKED-1: a blocked reviewer whose second run %s is missing, and the merge says the reason', async (_name, second, outcome, reason) => {
+    const { folder, started } = await start(['reviewer']);
+    let during = '';
+    const { state, inputs } = await play(started[0], [says(BLOCK), { ...second, during: () => (during = fs.readFileSync(report(folder), 'utf8')) }], outcome === 'timed-out' ? 200 : undefined);
+    // The review itself once more, not the answer in another form.
+    expect(inputs).toEqual([started[0].run.input, started[0].run.input]);
+    expect(during).toBe(`${BLOCK}\n\n${BINDING}\n`);
+    expect(state).toMatchObject({ outcome, asked_again: `it could not read the change (${BLOCK})` });
+    const g = await gate(folder, ['reviewer']);
+    expect(g.result).toMatchObject({ missing: ['reviewer'], high: [] });
+    expect(RI.gateLines('T1', g.result)[0]).toContain(`reviewer answered, but its report does not count: it could not read the change (${reason})`);
+    expect(await g.stop({ review: { missingStop: true } })).toMatch(/^the review gate is not met/);
+    // The wake line has the reason too, and says nothing of a wrong form.
+    const why = outcome === 'wrong-form' ? `it was asked twice, and it could not read the change (${reason})` : `${RS.OUTCOMES[outcome]}, in the second run (at first it could not read the change (${BLOCK}))`;
+    expect(wait(folder)).toBe(
+      `REVIEWER NOT DONE T1 reviewer: ${why}. Next: its review is missing (the answer that does not count: ${path.join(folder, 'reviewer-reviewer.answer.md')}); ravenseat receive T1 starts them all again`,
+    );
+  });
+
+  it.each<[string, Script]>([
+    ['is the same', says(`${BINDING}\n${BLOCK}\nFINDINGS H=0 M=0 L=0`)],
+    ['crashes', { ...says('FINDINGS H=0 M=0 L=0'), code: 3 }],
+  ])('REVIEW-BLOCKED-1: a blocked answer under a copied binding line, with zero counts, is missing when the second run %s', async (_name, second) => {
+    const { folder, started } = await start(['reviewer']);
+    await play(started[0], [says(`${BINDING}\n${BLOCK}\nFINDINGS H=0 M=0 L=0`), second]);
+    expect(fs.readFileSync(report(folder), 'utf8')).toMatch(/^Review binding \(quoted\): /);
+    const g = await gate(folder, ['reviewer']);
+    expect(g.result).toMatchObject({ missing: ['reviewer'], high: [] });
+    expect(RI.gateLines('T1', g.result)[0]).toContain(`it could not read the change (${BLOCK})`);
+    expect(await g.stop({ review: { missingStop: true } })).toMatch(/^the review gate is not met/);
+  });
+
+  it.each([
+    ['clean', 'FINDINGS H=0 M=0 L=0'],
+    ['one with a finding', FIXED_FORM],
+  ])('REVIEW-BLOCKED-1: a blocked reviewer whose second run is a real review, %s, has reviewed', async (_name, second) => {
+    const { folder, started } = await start(['reviewer']);
+    const { state, inputs } = await play(started[0], [says(BLOCK), says(second)]);
+    expect(inputs[1]).toBe(started[0].run.input);
+    expect(state.outcome).toBe('done');
+    expect(fs.readFileSync(report(folder), 'utf8')).toBe(`${second}\n\n${BINDING}\n`);
+    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: [], high: [] });
+    expect(wait(folder)).toContain(`; at first it could not read the change (${BLOCK}): ${path.join(folder, 'reviewer-reviewer.answer.md')}`);
+    expect(wait(folder)).not.toContain('wrong form');
+  });
+
+  it('REVIEW-BLOCKED-1: a reviewer that says only when asked again that it was blocked is missing with that reason', async () => {
+    const { folder, started } = await start(['reviewer']);
+    expect((await play(started[0], [says('No findings.'), says(BLOCK)])).state.outcome).toBe('wrong-form');
+    expect(RI.gateLines('T1', (await gate(folder, ['reviewer'])).result)[0]).toContain(`it could not read the change (${BLOCK})`);
+    expect(wait(folder)).toContain(`REVIEWER NOT DONE T1 reviewer: it was asked twice, and it could not read the change (${BLOCK}). Next: its review is missing`);
+  });
+
   it('what an earlier run kept is gone when a new one starts', async () => {
     const { folder, prompts, started } = await start(['reviewer']);
     await play(started[0], says('No findings.'));
@@ -685,6 +744,23 @@ describe('AGY-FOREGROUND-1: a host that ends all a command started when the comm
     expect(RS.reviewStarted(task)).toBe(true);
     expect(await run(prompts[0].file, deps)).toEqual({ ok: true, line: 'T1 reviewer was started before, and has ended (it answered). Nothing new was started.' });
     expect(started).toHaveLength(1);
+  });
+
+  it('REVIEW-BLOCKED-1: the command says why a blocked reviewer did not review, not that the form was wrong', async () => {
+    const { prompts, folder } = await prepared(['reviewer']);
+    const started: any[] = [];
+    const deps = {
+      spawnRunner: comesUp(started),
+      isAlive: ({ pid }: any) => {
+        if (pid !== 77) return true;
+        fs.writeFileSync(path.join(folder, 'review-reviewer-claude.md'), `REVIEW BLOCKED: no shell\n\n${BINDING}\n`);
+        fs.writeFileSync(started[0].run.state_file, JSON.stringify({ run: started[0].run.run, pid, outcome: 'wrong-form', asked_again: 'x' }));
+        return false;
+      },
+    };
+    const why = 'it was asked twice, and it could not read the change (REVIEW BLOCKED: no shell)';
+    expect(await run(prompts[0].file, deps)).toEqual({ ok: false, line: `REVIEWER NOT DONE T1 reviewer: ${why}.` });
+    expect((await run(prompts[0].file, deps)).line).toContain(`has ended (${why})`);
   });
 
   it('the command told to end asks the run to stop in its stop file, waits for its end and says it is not done', async () => {
@@ -958,6 +1034,18 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     const report = path.join(r.folder, 'review-reviewer-codex.md');
     expect(wait(r.folder, codexLeads)).toEqual([`REVIEWER DONE T1 reviewer: it answered (on codex; claude did not do it: ${RS.OUTCOMES[why]}). Next: read ${report} (no other reviewers of T1 still running)`]);
     expect((await gate(r.folder, ['reviewer'], codexLeads)).result.missing).toEqual([]);
+  });
+
+  it('REVIEW-BLOCKED-1: a blocked first answer keeps no review from the host when the second run has no quota', async () => {
+    const BLOCK = 'REVIEW BLOCKED: no command could start';
+    const plain = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
+    const { state, calls } = await run(plain.started[0], codexLeads, { claude: [good(BLOCK), failed('quota')], codex: good() });
+    expect(calls.map((c) => c.args[0])).toEqual(['claude', 'claude', 'codex']);
+    expect(state).toMatchObject({ outcome: 'done', client: 'codex', fell_back: 'quota' });
+    expect((await gate(plain.folder, ['reviewer'], codexLeads)).result).toMatchObject({ missing: [], high: [] });
+    const own = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' } });
+    await run(own.started[0], claudeLeads, { codex: [good(BLOCK), failed('quota')] });
+    expect(wait(own.folder, claudeLeads)[0]).toContain(`Next: start it on claude instead, in this session: ${hostLine(own).trim()}`);
   });
 
   // The rows of a run of the real adapter that failed. The words are from the program (see clients/claude/index.js), not
