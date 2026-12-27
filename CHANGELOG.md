@@ -108,6 +108,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The script for a second machine (macOS or Linux): a task there goes on when the connection drops, and can be followed, stopped and cleaned up. The commands that use it come next.
 - `ravenseat start <id> --machine <name>` sends one task to another machine through the plugin `machines`; every other start works as before.
 - Groundwork for running tasks on another machine (not usable yet): returned work can only move the task's own branch, only when it is built on the commit that was sent, and only after git has checked every object.
+- `ravenseat machines add <name> <user@host>` sets up another Mac or Linux machine for your tasks: you approve its fingerprint, and a small test task proves that it works (plugin `machines`, not tried on a real machine yet)
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

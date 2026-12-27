@@ -6,7 +6,8 @@
 // ok: true, or ok: false with a code and why; the exit code is 0 or 1. Node built-ins only, no install, no server, no
 // open port, no shell. For macOS and Linux.
 //
-//   check             versions, the clients found, signed in or not, the account's name, signs of a normal account
+//   check             versions, the clients found, signed in or not, the system, the PATH, the account's name, signs of a
+//                     normal account
 //   prepare           { project }: makes the bare repo main pushes to. Gives the full paths `repo` and `runs`
 //   start <run>       { project, branch, base, mission, program, args, author: { name, email } }: worktree and client
 //   read <run>        { from }: events.jsonl from that byte until the run ends: { at, next, data (base64) }, a line
@@ -332,7 +333,7 @@ const CLIENTS = {
 };
 const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
 
-/** Only names, version numbers and yes, no or unknown: never what a file or a client says. */
+/** Only names, version numbers, the PATH and yes, no or unknown: never what a file or a client says. */
 function check(ctx) {
   const ask = (program, args) => ctx.run(program, args, { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: ctx.env });
   const versionOf = (r) => (!r.error && r.status === 0 && /\d{1,5}(?:\.\d{1,5}){1,3}/.exec(r.stdout)?.[0]) || null;
@@ -360,6 +361,8 @@ function check(ctx) {
     node: process.versions.node,
     clients,
     account: os.userInfo().username,
+    platform: process.platform, // which help line fits
+    path: ctx.env.PATH ?? '', // where we looked for a client that was not found
     signs: {
       ssh_keys: has(() => fs.readdirSync(path.join(ctx.home, '.ssh')).some((f) => f.startsWith('id_') || f.endsWith('.pub'))),
       github_login: has(() => fs.statSync(path.join(gh, 'hosts.yml')).size > 0),

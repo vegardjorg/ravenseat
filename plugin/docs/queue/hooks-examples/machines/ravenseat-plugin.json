@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "name": "machines",
+  "version": "1.0.0",
+  "title": "Tasks on another machine of yours",
+  "description": "runs a task you send with ravenseat start <id> --machine <name> on another Mac or Linux machine over SSH, and brings the work home; start with ravenseat machines add; not tried on a real machine yet",
+  "category": "other",
+  "run": ["node", "index.mjs"],
+  "events": ["machine.slept"],
+  "needs": ["events.all", "commands", "decide", "poll"],
+  "poll": 300,
+  "timeoutSec": 120,
+  "commands": [
+    { "name": "add", "run": ["node", "index.mjs", "add"], "help": "<name> <user@host>: sets up a machine, checks it and tries it with a small test task" },
+    { "name": "list", "run": ["node", "index.mjs", "list"], "help": "The machines you have added, and which are ready" },
+    { "name": "remove", "run": ["node", "index.mjs", "remove"], "help": "<name>: removes our folder and key, there and here; the clients' session logs there stay" },
+    { "name": "status", "run": ["node", "index.mjs", "status"], "help": "The tasks that run on another machine, and the last contact" },
+    { "name": "stop", "run": ["node", "index.mjs", "stop"], "help": "<id>: stops a task there and brings home what it committed" },
+    { "name": "sync", "run": ["node", "index.mjs", "sync"], "help": "[<id>]: follows a task again after a restart, and brings its work home" }
+  ]
+}
