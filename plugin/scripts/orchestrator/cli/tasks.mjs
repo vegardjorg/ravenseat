@@ -34,7 +34,7 @@ import { missionFileRefused, rememberAdd, warningsAtAdd } from './taskEdit.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
 import { ignoreQueueFiles } from '../setup.mjs';
-import { callerHints,expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
+import { callerHints, expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.

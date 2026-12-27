@@ -1700,7 +1700,7 @@ function antigravitySetup({ args, out, err, ...o }) {
   try {
     const code = require('./lib/clients/antigravity/packageBuild.js').cli({ args, out, err, buildRoot, ...o });
     const file = path.join(o.projectRoot, '.gitignore');
-    const has = () => fs.existsSync(file) && fs.readFileSync(file, 'utf8').split(/\r?\n/).includes(GITIGNORE_LINES[0]);
+    const has = () => fs.statSync(file, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(file, 'utf8').split(/\r?\n/).includes(GITIGNORE_LINES[0]);
     if (code === 0 && args.includes('--undo') && has()) out(`.gitignore: Ravenseat's lines stay, because the data folder stays (${folder}).`);
     return code;
   } finally {
