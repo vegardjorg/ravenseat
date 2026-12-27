@@ -557,8 +557,13 @@ function createHost({
   ownerChat = false,
 } = {}) {
   const from = { readings, startedIn };
-  /** The agent type of a call in this project, or null for the user's own session: a subagent never is that one. */
-  const typeOf = ({ conversationId, rootConversationId }, dirs) => runOf(conversationId, dirs, reads, env) ?? (rootConversationId ? 'helper' : null);
+  /**
+   * The agent type of a call in this project, or null for the user's own session: a subagent never is that one, nor is a run
+   * Ravenseat started itself, which its environment marks (a reviewer works in the main checkout, as the user's session does).
+   */
+  const typeOf = ({ conversationId, rootConversationId }, dirs) =>
+    runOf(conversationId, dirs, reads, env) ??
+    (require('../../ownerWait.js').isHelperRun(env) ? 'reviewer' : env.RAVENSEAT_TASK_ID || rootConversationId ? 'helper' : null);
 
   /**
    * A push of the user's own session (SELF-REST-1). One plain push, where the chat is read, gets the push guard's answer for

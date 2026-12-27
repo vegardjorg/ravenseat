@@ -8,7 +8,7 @@
 // lib/reviewerStart.js with a fake client, and that no text holds the session back. Ported from the prototype's
 // test/connection.test.cjs (node:test). Offline: no process and no network; files only in a temp folder.
 // =============================================================
-import { afterAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -434,6 +434,44 @@ describe('antigravity as a builder and a helper (SELF-AGY-1)', () => {
     expect(at({ PATH: '', PATHEXT: '.EXE', LOCALAPPDATA: dir })).toBe(path.join(bin, 'agy.exe'));
     expect(at({ PATH: '', PATHEXT: '.EXE', LOCALAPPDATA: path.join(dir, 'none') })).toBe('agy');
     for (const x of [AG.builder, AG.helper]) expect(x.program).toMatch(/agy(?:\.exe)?$/);
+  });
+});
+
+describe('antigravity hooks: a run Ravenseat started is never the orchestrator (SELF-AGY-1)', () => {
+  let root = '';
+  beforeAll(() => {
+    root = path.join(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agy-'))), 'project');
+    for (const dir of ['.git', 'data']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: 'data' }));
+  });
+  afterAll(() => fs.rmSync(path.dirname(root), { recursive: true, force: true, maxRetries: 5 }));
+
+  /** The role and the answer of one tool call in the main checkout, for a top conversation with this environment. */
+  async function ask(env: Record<string, string>, name: string, args: object) {
+    const { createHost } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const config = () => ({ root, baseBranch: 'main', branchPrefix: 'queue/', approvals: {}, controlFiles: {} });
+    const files = { config, configFile: () => path.join(root, 'queue.config.json'), dataFolder: () => path.join(root, 'data') };
+    const host = createHost({
+      reads: { ...files, queue: () => null, logText: () => '' },
+      shellContext: { k: config(), git: () => null, readEnvironment: () => null, dataFolder: files.dataFolder, configFile: files.configFile },
+      env, enter: () => undefined, elapsed: () => 0, record: () => undefined,
+    });
+    const raw = { hookEventName: 'PreToolUse', conversationId: 'c-1', cwd: root, workspacePaths: [root], transcriptPath: null, toolCall: { id: 't1', name, args } };
+    const runContext = await host.resolveContext(raw);
+    return { role: runContext?.role, decision: (await hooks.evaluate(raw, { policy: host.decide, runContext })).decision };
+  }
+
+  it('a reviewer in the main checkout has the role reviewer and changes no file, and neither it nor a run with a task approves', async () => {
+    const approve = { CommandLine: 'ravenseat approve A-1 --by orchestrator', Cwd: root };
+    const write = { TargetFile: path.join(root, 'src', 'a.js'), Content: 'x' };
+    expect(await ask({}, 'run_command', approve)).toMatchObject({ role: 'orchestrator', decision: undefined });
+    const { HELPER_RUN_ENV } = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    for (const [env, role] of [[{ [HELPER_RUN_ENV]: '1' }, 'reviewer'], [{ RAVENSEAT_TASK_ID: 'A-1' }, 'helper']] as const) {
+      expect(await ask(env, 'run_command', approve), role).toMatchObject({ decision: 'deny' });
+      expect((await ask(env, 'write_to_file', write)).decision, role).toBe(role === 'reviewer' ? 'deny' : undefined);
+      expect((await ask(env, 'run_command', { CommandLine: 'git log -1', Cwd: root })).role, role).toBe(role);
+    }
   });
 });
 
