@@ -222,6 +222,14 @@ describe('goneAttempts: a builder of clientRunner', () => {
     expect(judge(t)).toEqual([]);
   });
 
+  // SELF-REPORT-1 (reviewer-challenger#3:M1): the earlier rounds' commits do not have the fix.
+  it('a fix round that says DONE and crashes: gone with its uncommitted work named; for receive when git found none, or could not say', () => {
+    const end = (left: Row) => judge(builder({ beatSec: 5, finish: { outcome: 'crashed', report_status: 'DONE', commits: 0, ahead: 2, ...left }, report: DONE }).t);
+    const [x] = end({ uncommitted: true });
+    expect(AT.goneLine('T', x, 'ravenseat', () => '5 s')).toMatch(/uncommitted work in its worktree\)\. Next: ravenseat resume T --reason context/);
+    for (const left of [{ uncommitted: false }, { uncommitted: null }, {}]) expect(end(left)).toEqual([]);
+  });
+
   it('0 turns it off with SILENT', () => {
     expect(judge(builder({ beatSec: 120 }).t, { quietMin: 0 })).toEqual([]);
   });

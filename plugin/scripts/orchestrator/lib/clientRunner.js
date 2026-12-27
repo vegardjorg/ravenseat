@@ -20,7 +20,8 @@
 //   run-finish-<attempt>.json   the result record (ravenseat.run.v1), written last. An unknown value is null. error_tail is the
 //                               end of the client's last error event and of its stderr when the run is not done, with
 //                               secrets taken out (errorTail). It is for a person to read: no line prints it, only the file's path.
-//                               commits are this attempt's own; ahead is the branch's commits ahead of the base, as receive counts
+//                               commits are this attempt's own; ahead is the branch's commits ahead of the base, as receive counts;
+//                               uncommitted (only for a code task without a commit of its own): is there work no commit has
 //
 // Done is judged here and fails closed (verdict): a clean exit, a success event, a fresh report with RESULT status=DONE,
 // and at least one new commit unless the task hands in a report only. Everything else is "not done" with its outcome.
@@ -39,7 +40,7 @@
 // What a client needs: an adapter with `builder` ({ program, script, envPass, settings, nestedSettings, proves, command(payload),
 // readEvent(raw, payload) }). readEvent says `guarded` (the session has the track agent or not), `work` (its own turn),
 // `finished` and `success`, and may give `failure` (a word of FAILURES), `error` (its own words for what went wrong) and
-// `text` (the final message: the report, when the client wrote none). `proves` lists the proofs its stream can give; without
+// `text` (the final message: the report, with its RESULT line first, when the client wrote none). `proves` lists the proofs its stream can give; without
 // it `guarded` is demanded (SELF-CORE-1).
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
@@ -363,6 +364,16 @@ function commitWork(p, deps = {}) {
 }
 
 /**
+ * Has the worktree changes that no commit has? What `ravenseat resume` would save (cli/run.mjs saveUncommitted), so new files
+ * count too, and files the task does not own.
+ * @returns {boolean|null} null when git cannot say
+ */
+function uncommitted(p, deps = {}) {
+  const out = (deps.git ?? git)(p.worktree, [...NO_HOOKS, 'status', '--porcelain=v1', '--untracked-files=all']);
+  return out === null ? null : out !== '';
+}
+
+/**
  * Why this start file cannot be run, or null. The client may change files, so it runs only in the task's own worktree, on
  * the task's branch, with settings it may trust (settingsWhy), and never in the main checkout.
  * @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload)
@@ -481,6 +492,7 @@ function errorTail(texts) {
 const FAILURES = Object.freeze({
   'not-signed-in': 'the client is not signed in (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   quota: 'the client has no quota left',
+  'no-final-message': 'the client ended without a final message',
 });
 const failureOf = (e) => (e.success !== true && Object.hasOwn(FAILURES, String(e.failure)) ? e.failure : null);
 
@@ -535,24 +547,39 @@ function reportStatus(file, before) {
 }
 
 /**
- * Leaves the client's final message as the report, when it wrote none in this run and the message has a RESULT line. Written
- * once, after the commit: a later change of the file reads as a new delivery.
+ * The report `text` as the pulse takes it: the RESULT line parseResult accepts first (deliverySignal reads no other line),
+ * and the other text below it. The text itself when the line is first already; null when there is none.
+ */
+function resultFirst(text) {
+  const { parseResult } = require('./logic/results.js');
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => parseResult(l));
+  if (at < 0) return null;
+  const rest = [...lines.slice(0, at), ...lines.slice(at + 1)].join('\n').trim();
+  return lines.slice(0, at).some((l) => l.trim()) ? `${parseResult(lines[at]).line}\n\n${rest}` : text;
+}
+
+/**
+ * Leaves the client's final message as the report, when it wrote none in this run and the message has a RESULT line. A
+ * report it did write stays, but its RESULT line is moved to the top as well. Written at most once, after the commit: a
+ * later change of the file reads as a new delivery.
  */
 function publishReport(file, before, text) {
   const now = stampOf(file);
-  if ((now && now !== before) || !str(text) || !require('./logic/results.js').parseResult(text)) return;
-  require('./store/fileBackend.js').writeText(file, `${text.trim()}\n`);
+  const own = now && now !== before ? fs.readFileSync(file, 'utf8') : null;
+  const report = resultFirst(own ?? str(text) ?? '');
+  if (report !== null && report !== own) require('./store/fileBackend.js').writeText(file, `${report.trim()}\n`);
 }
 
 /**
  * Runs the builder of one start file to its end and writes the finish file. Never throws for what the client does.
  * @param {object} p the start file, checked (checkStart)
  * @param {{ adapter: object, program: { command: string, pre: string[] }|null, transport?: Function, limitMs?: number,
- *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, onStop?: (stop: () => void) => void }} o
+ *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, uncommitted?: Function, onStop?: (stop: () => void) => void }} o
  * @returns {Promise<object>} the result record
  */
 async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, ...deps }) {
-  const d = { tipOf, newCommits, commitWork, ...deps };
+  const d = { tipOf, newCommits, commitWork, uncommitted, ...deps };
   const proves = adapter.builder.proves ?? ['guarded'];
   const files = runFiles(p.report_file, p.attempt_id);
   fs.mkdirSync(path.dirname(p.report_file), { recursive: true });
@@ -609,7 +636,10 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     if (e.guarded === false || (!seen.shown && (e.work || e.success === true))) end('no-guards');
     if (e.finished) {
       Object.assign(seen, { success: e.success === true, failure: failureOf(e), text: str(e.text) });
-      if (seen.success) log('work_done');
+      if (seen.success) {
+        seen.error = null; // it got over what it said before (a lost connection), so that is not why a run is not done
+        log('work_done');
+      }
     }
   };
 
@@ -648,6 +678,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
   let status = null;
   let commits = null;
   let ahead = null;
+  let left = null;
   try {
     const count = (from = before) => num(d.newCommits({ worktree: p.worktree, branch: p.branch, before: from, base: p.base_branch }));
     const needsCommit = require('./taskFields.js').deliveryOf({ class: p.class, delivery: p.delivery }) !== 'report';
@@ -659,11 +690,13 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
       if (files) commits = count();
     }
     ahead = startError ? null : count(p.base_branch); // from the base, not from this attempt's start tip
+    if (needsCommit && commits === 0) left = d.uncommitted(p);
     if (clean) publishReport(p.report_file, reportBefore, seen.text);
     status = reportStatus(p.report_file, reportBefore);
     if (!runnerError) outcome = verdict({ ended, startError, code, success: seen.success, failure: seen.failure, reportStatus: status, needsCommit, commits });
-  } catch {
+  } catch (e) {
     outcome = 'runner-error'; // error-ignored: said as the outcome, and never done
+    seen.error = str(e?.message) ?? seen.error; // such as a report that could not be written
   }
   const record = {
     schema: RUN_SCHEMA,
@@ -692,6 +725,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     head: startError ? before : d.tipOf(p.worktree, p.branch),
     commits,
     ahead,
+    uncommitted: left,
     report_file: p.report_file,
     report_status: status,
     events_file: files.events,
@@ -778,7 +812,7 @@ function readFinish(file, taskId, attemptId) {
   if (!fits) return { done: false, outcome: 'unreadable', code: null, commits: null, at: stampOf(file) };
   return {
     done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at),
-    ahead: num(r.ahead), wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
+    ahead: num(r.ahead), uncommitted: r.uncommitted === true, wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
   };
 }
 
@@ -849,6 +883,7 @@ function endText(r) {
   const more = [
     r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null,
     r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null,
+    r.uncommitted ? 'uncommitted work in its worktree' : null,
     r.says ? `its error text: error_tail in ${r.file}` : null,
   ].filter(Boolean);
   return `${OUTCOMES[r.outcome]}${more.length ? ` (${more.join(', ')})` : ''}`;
@@ -859,8 +894,10 @@ function endText(r) {
  * failed run whose branch has no commit ahead of the base: receive has nothing to take there. The branch counts, not this
  * attempt: a resumed builder can find its work committed already. A report-only task's delivery is the report itself, and
  * receive puts a report's owner questions to the owner, also without a commit. An unknown count goes to receive too.
+ * Not a run that made no commit and left uncommitted work (`uncommitted`) on a branch with earlier rounds' commits: receive
+ * would send those to review without the fix. When git could not say what was left, it goes to receive.
  */
-const forReceive = (r) => r.reported && (r.done || r.outcome === 'partial' || r.readsOnly || r.asks || r.ahead !== 0);
+const forReceive = (r) => r.reported && (r.done || r.outcome === 'partial' || r.readsOnly || (r.ahead === 0 ? r.asks : !r.uncommitted));
 
 /** Why this run (of builderRuns) is gone, or null: it lives, or what it left is for receive. */
 function goneReason(r) {
@@ -898,6 +935,7 @@ module.exports = {
   settingsWhy,
   takeBranch,
   commitWork,
+  uncommitted,
   checkStart,
   readObject,
   jsonLines,

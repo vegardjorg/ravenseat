@@ -1,0 +1,1 @@
+Fixed: a builder that Ravenseat starts itself is received also when it wrote something above its RESULT line, one that ended without a final message is named as that, and a crashed fix round with uncommitted work is resumed instead of received.

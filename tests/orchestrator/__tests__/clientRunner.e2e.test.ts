@@ -293,6 +293,26 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     // Asked again, there is nothing to commit, so no commit is made.
     expect(CR.commitWork(payload, { ownedFiles })).toBe(0);
     expect(git('rev-parse', 'HEAD')).toBe(record.head);
+
+    // SELF-REPORT-1: a fix round whose builder says DONE and crashes. The branch has the round before; git says what is left.
+    const fix = path.join(dir, 'fix.cjs');
+    const end = async (attempt: string) => {
+      const file = path.join(dir, 'T1', attempt, 'track-result.md');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(fix, `require('fs').writeFileSync(${JSON.stringify(file)}, 'RESULT status=DONE branch=queue/T1\\n'); process.exitCode = 1;`);
+      const at = new Date(Date.now() - 1000).toISOString();
+      const r = await CR.runBuilder({ ...payload, attempt_id: attempt, report_file: file }, { adapter, program: { command: process.execPath, pre: [fix] } });
+      const tasks = [{ id: 'T1', class: 'K', attempts: [{ id: attempt, state: 'running', launched: { at, pid: 1, heartbeat_file: CR.runFiles(file, attempt).beat, report_file: file } }] }];
+      return { r, line: CR.builderItems(CR.builderRuns({ tasks }, { isAlive: () => false, sleeps: () => [] }), { cli: 'ravenseat' })[0].line as string };
+    };
+    const dirty = await end('a2');
+    expect(dirty.r).toMatchObject({ outcome: 'crashed', commits: 0, ahead: 2, uncommitted: true });
+    expect(dirty.line).toMatch(/uncommitted work in its worktree\)\. Next: ravenseat attempt close T1 .* resume T1 /);
+    fs.rmSync(path.join(worktree, 'hooks'), { recursive: true });
+    fs.rmSync(path.join(worktree, 'other.txt'));
+    const clean = await end('a3');
+    expect(clean.r).toMatchObject({ outcome: 'crashed', commits: 0, ahead: 2, uncommitted: false });
+    expect(clean.line).toMatch(/ Next: ravenseat receive T1$/);
   }, 60_000);
 
   // e2e-ok: the fill command itself, from the queue to the finish files. The shipped registry lets neither client host yet, so
