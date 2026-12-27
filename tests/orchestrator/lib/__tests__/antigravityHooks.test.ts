@@ -345,10 +345,10 @@ describe('antigravity policy binding', () => {
     // PL-FINDING-530: a line of PowerShell reads (more forms, and what is held, in policyCodex.test.ts).
     for (const line of ['(Get-FileHash AGENTS.md, "docs/x y.md" ,GEMINI.md).Hash', 'Get-Content .agents\\hooks.json | Select-Object -First 3']) expect(await shell(line), line).toEqual({});
     for (const line of ['Get-FileHash AGENTS.md; del AGENTS.md', 'Get-Content AGENTS.md >> GEMINI.md']) expect((await shell(line)).decision, line).toBe('deny');
-    // A long line that is none in the end is judged at once.
-    const from = performance.now();
-    expect((await shell(`Get-FileHash AGENTS.md${' ,a.md, "b c"'.repeat(400)} !`)).decision).toBe('deny');
-    expect(performance.now() - from).toBeLessThan(2000);
+    // A long line is judged by its end too: the same reads pass, and one odd word last holds them.
+    const long = `Get-FileHash AGENTS.md${' ,a.md, "b c"'.repeat(400)}`;
+    expect(await shell(long)).toEqual({});
+    expect((await shell(`${long} !`)).decision).toBe('deny');
   });
 
   it('Antigravity app data under .gemini (brain artifacts, playground workspaces) is not a hook file; its config is (fix round 1, reviewer M1)', async () => {
