@@ -241,7 +241,9 @@ that opens a push, a long session that is compacted, and more than two builders.
 - `pick` prints (and `resume` for a fix round) one command to run in the task's worktree, in bash or PowerShell, not cmd:
   it is `agy --dangerously-skip-permissions --add-dir <scratch> --output-format stream-json -p '<prompt>'`. The prompt names the
   mission file and tells the agent to change files, run the checks and commit itself. The report starts with the RESULT
-  line, with the attempt id when `pick` reserved one. A run with a denied tool is never taken as done, also when agy exits with 0.
+  line, with the attempt id when `pick` reserved one. A run in which agy itself reports a denied tool
+  is never taken as done, also when agy exits with 0. A call that a hook refused may not be in what agy reports: in the real
+  builder run below the hook refused a push, and the run still counted as done.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
   (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a
   backup and an `--undo`. Its hooks then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
@@ -293,6 +295,7 @@ that opens a push, a long session that is compacted, and more than two builders.
 - Full access, for every task. Measured with agy 1.6.4: hooks run in the session, in its subagents and in a reviewer, but in a
   builder's worktree only when that folder has `.agents` too. So before it starts a builder, Ravenseat copies the hook files of the
   project's `.agents/plugins/ravenseat` there (`worktreeHooks.js`), with a `.gitignore` of their own that keeps them out of git.
+  A `hooks.json` the project has committed there is kept and used; when it differs from the main checkout's, the launch line says so.
   Seen in one real builder run with agy 1.6.4 on Windows (27 December 2026): the hook refused its `git push`, and it committed only
   its own work. A builder is a run of its own, never a subagent. A reviewer
   is the same command, told to only read (an instruction, not a block).

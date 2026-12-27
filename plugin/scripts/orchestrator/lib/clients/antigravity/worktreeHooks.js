@@ -7,6 +7,7 @@
 //           worktree; the rest of that plugin (skills, agents, the orchestrator's rules) is not for a builder. In a later round
 //           the files are put as they are in the main checkout now, or taken away when the setup there is undone. It answers with
 //           the line the launch says, and never stops a start: without the files only git's pre-push hook guards the builder.
+//           A committed hooks.json that is not the main checkout's stays, and the line says so: it may guard nothing.
 //
 // How they stay out of git: an ignore file of its own (IGNORE) in the placed folder, which hides that folder and itself. Not
 // info/exclude, which one repository shares between all its worktrees, so a line there would hide the main checkout's own
@@ -30,6 +31,7 @@ const IGNORE = Object.freeze({ file: `${DIR}/.gitignore`, text: '# Placed by Rav
 
 const SAY = Object.freeze({
   placed: 'the Ravenseat hooks are in its worktree',
+  own: "its worktree has the project's own committed hooks.json, different from the one in the main checkout, and the builder uses the committed one",
   notSetUp: "its worktree gets no Ravenseat hooks, since this project's .agents has none (ravenseat setup --client antigravity --apply puts them there)",
   failed: (why) => `the Ravenseat hooks could not be placed in its worktree (${why}): only git's pre-push hook guards it`,
 });
@@ -40,6 +42,12 @@ function bytesAt(root, rel) {
   const s = fs.lstatSync(full, { throwIfNoEntry: false });
   if (!s) return null;
   return s.isFile() ? fs.readFileSync(full) : undefined;
+}
+
+/** The same bytes, when CRLF counts as LF? */
+function sameLines(a, b) {
+  const lf = (bytes) => bytes.toString('latin1').replace(/\r\n/g, '\n');
+  return lf(a) === lf(b);
 }
 
 /** The folders from `.agents` down to DIR, outermost first. */
@@ -118,7 +126,11 @@ function place({ root, worktree }, ask) {
         return SAY.failed('git would list them as new files');
       }
     }
-    return FILES.every((f) => bytesAt(worktree, f)) ? SAY.placed : SAY.failed('a hook file there is deleted or a link');
+    if (!FILES.every((f) => bytesAt(worktree, f))) return SAY.failed('a hook file there is deleted or a link');
+    // A file that was kept is the guard only when it is the same one; git may have changed its line endings.
+    const [hooks] = FILES;
+    if (sameLines(bytesAt(worktree, hooks), from.get(hooks))) return SAY.placed;
+    return own(hooks) ? SAY.failed('another hooks.json is there, not committed') : SAY.own;
   } catch (e) {
     try {
       takeAway(worktree, wrote);

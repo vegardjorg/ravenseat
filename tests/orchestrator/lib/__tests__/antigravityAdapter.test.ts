@@ -489,7 +489,7 @@ describe('no text for an Antigravity session or builder holds it back (SELF-AGY-
       addendum: JSON.stringify(AG.missionAddendum()),
       wake: [...AG.wakeLines({ command: 'ravenseat wait --pulse' }), ...AG.scheduleLines(loop).start].join('\n'),
       helper: AG.helper.note,
-      'builder start': [WH.SAY.placed, WH.SAY.notSetUp, WH.SAY.failed('EACCES')].join('\n'),
+      'builder start': [WH.SAY.placed, WH.SAY.own, WH.SAY.notSetUp, WH.SAY.failed('EACCES')].join('\n'),
     };
     // The hooks' own texts: every line of their code, the comments left out.
     for (const file of ['policy.js', 'policyAntigravity.js']) {

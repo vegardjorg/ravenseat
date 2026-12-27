@@ -21,6 +21,7 @@ const MANIFEST = `${DIR}/plugin.json`;
 const MARK = `${DIR}/.gitignore`;
 const INSTALLED = { [HOOKS]: '{"hooks":1}\n', [MANIFEST]: '{"name":"ravenseat"}\n', [`${DIR}/rules/AGENTS.md`]: 'for the orchestrator\n' };
 const PLACED = 'builder antigravity; the Ravenseat hooks are in its worktree';
+const OWN = "builder antigravity; its worktree has the project's own committed hooks.json, different from the one in the main checkout, and the builder uses the committed one";
 const ONLY_GIT = /^builder antigravity; the Ravenseat hooks could not be placed in its worktree \(.+\): only git's pre-push hook guards it$/;
 
 const temps: string[] = [];
@@ -119,17 +120,27 @@ describe('a committed .agents file is never changed', () => {
   it('all of it committed: nothing is written, and one the builder deleted is not put back', () => {
     commit({ [HOOKS]: 'team\n', [MANIFEST]: 'team\n' });
     put(root, INSTALLED);
-    expect(place()).toBe(PLACED);
+    expect(place()).toBe(OWN);
     expect([text(HOOKS), has(MARK)]).toEqual(['team\n', false]);
     fs.rmSync(path.join(worktree, HOOKS));
     expect(place()).toMatch(ONLY_GIT);
     expect(has(HOOKS)).toBe(false);
   });
 
+  it('a committed hooks.json counts as the hooks only when it is the one in the main checkout; line endings do not count', () => {
+    commit({ [HOOKS]: '{"hooks":1}\r\n' });
+    put(root, INSTALLED);
+    expect(place()).toBe(PLACED);
+    expect(text(HOOKS)).toBe('{"hooks":1}\r\n');
+    put(root, { [HOOKS]: '{"hooks":2}\n' });
+    expect(place()).toBe(OWN);
+    expect([text(HOOKS), text(MANIFEST)]).toEqual(['{"hooks":1}\r\n', INSTALLED[MANIFEST]]);
+  });
+
   it('a file that is there, not committed and not placed by Ravenseat, stays as it is too', () => {
     put(worktree, { [HOOKS]: 'by hand\n' });
     put(root, INSTALLED);
-    place();
+    expect(place()).toMatch(ONLY_GIT);
     expect(text(HOOKS)).toBe('by hand\n');
   });
 });
@@ -174,7 +185,7 @@ describe('the hook files cannot be placed: one line, never a throw, and nothing 
   });
 
   it('each line fits in what the launch keeps of it', () => {
-    for (const said of [WH.SAY.placed, WH.SAY.notSetUp, WH.SAY.failed('git would list them as new files')]) expect(`builder antigravity; ${said}`.length).toBeLessThanOrEqual(200); // lib/trackLauncher.js
+    for (const said of [WH.SAY.placed, WH.SAY.own, WH.SAY.notSetUp, WH.SAY.failed('git would list them as new files')]) expect(`builder antigravity; ${said}`.length).toBeLessThanOrEqual(200); // lib/trackLauncher.js
   });
 });
 
