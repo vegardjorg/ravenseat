@@ -2,7 +2,8 @@
 
 **Claude Code does everything here: it leads the queue, writes code and reviews.** Codex and Antigravity can do all three as well,
 with full access to your machine: in one trial each of them ran a small queue alone, from takeover to merge. To use Ravenseat on a
-machine without Claude Code, see [Start with only Codex](#start-with-only-codex).
+machine without Claude Code, see [Start with only Codex](#start-with-only-codex) or
+[Start with only Antigravity](#start-with-only-antigravity).
 
 | | Claude Code | Codex CLI | Antigravity |
 |---|---|---|---|
@@ -56,9 +57,11 @@ You need git, Node.js, Antigravity (the `agy` program, signed in) and a copy of 
 
 1. Install Ravenseat as in step 1 for [Codex](#start-with-only-codex).
 2. Open a new terminal in your project, a git repo with a commit: `ravenseat setup --client antigravity --apply`. It puts Ravenseat's plugin
-   with its hooks in the project's `.agents` folder.
-3. `ravenseat init`. It makes the queue and `queue.config.json`; without that file the hooks stay off. Then commit what the two commands changed.
+   with its hooks in `.agents/plugins/ravenseat`. The files there name folders on your machine, so a `.gitignore` inside keeps them out of git.
+3. `ravenseat init`. It makes the queue and `queue.config.json`; without that file the hooks stay off. Then commit what init changed.
 4. Start `agy` in the project and ask it to take over the queue.
+
+Have you committed that folder before? Run step 2 again, then `git rm -r --cached .agents/plugins/ravenseat`, and commit. The files stay on your disk.
 
 To take the plugin away: the `--undo` line that setup printed.
 
@@ -260,7 +263,7 @@ that opens a push, and a compaction that Antigravity starts by itself.
   builder run below the hook refused a push, and the run still counted as done.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
   (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a
-  backup and an `--undo`. Its hooks then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
+  backup and an `--undo`. Git ignores that folder (a `.gitignore` inside it), and Antigravity still loads its rules and hooks (seen with agy 1.6.4). Its hooks then ask Claude's own write, push and read guards (`policyAntigravity.js`). A conversation the queue started, or any
   one in a folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
   project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. So does a
   subagent (a `rootConversationId` that is not its own id). Any other one in the project is the orchestrator, also a

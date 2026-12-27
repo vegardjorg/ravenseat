@@ -469,6 +469,44 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     expect(snapshot(target)).toEqual(before);
   });
 
+  // AGY-START-CLEAN-1. That git takes none of the folder: esmProject.test.ts, through the real setup.
+  const outsideData = () => Object.fromEntries(Object.entries(snapshot(path.join(tmp, 'project'))).filter(([k]) => !k.startsWith('.ravenseat/')));
+
+  it('undo leaves nothing behind: the ignore file, the folder and the .agents folders setup made are gone', () => {
+    fixturePlugin(tmp);
+    write(path.join(tmp, 'project', 'README.md'), 'mine');
+    const before = outsideData();
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    expect(fs.readFileSync(path.join(workspaceTarget(tmp), '.gitignore'), 'utf8')).toMatch(/^\*$/m);
+    expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(0);
+    expect(outsideData()).toEqual(before);
+  });
+
+  it('undo keeps an .agents folder that was there before, also an empty one, and one the user has put a file in since', () => {
+    fixturePlugin(tmp);
+    const agents = path.join(tmp, 'project', '.agents');
+    fs.mkdirSync(agents, { recursive: true });
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(0);
+    expect(outsideData()).toEqual({ '.agents/': '' });
+
+    fs.rmSync(agents, { recursive: true });
+    const later = { now: NOW + 1000 };
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply'], later).code).toBe(0);
+    write(path.join(agents, 'plugins', 'other', 'plugin.json'), '{}');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--undo', '2026-12-18T12-00-01-000Z', '--apply']).code).toBe(0);
+    expect(outsideData()).toEqual({ '.agents/': '', '.agents/plugins/': '', '.agents/plugins/other/': '', '.agents/plugins/other/plugin.json': '{}' });
+  });
+
+  it('a second setup over an install from before the ignore file adds it', () => {
+    fixturePlugin(tmp);
+    const ignore = path.join(workspaceTarget(tmp), '.gitignore');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    fs.rmSync(ignore, { force: true });
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply'], { now: NOW + 1000 }).code).toBe(0);
+    expect(fs.readFileSync(ignore, 'utf8')).toMatch(/^\*$/m);
+  });
+
   it('an install into a missing folder is undone by removing it; a folder changed since is refused', () => {
     fixturePlugin(tmp);
     const target = path.join(tmp, 'home', '.gemini', 'config', 'plugins', 'ravenseat');
