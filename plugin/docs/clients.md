@@ -158,10 +158,18 @@ option later in the line. The file, its format and the rules are NOT VERIFIED in
 **A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
 `git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. Any other
 branch is refused with your word too: push it from your own terminal, or name it in `push.allowBranches`, and then your "push" lets it
-through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word, or when the
-chat cannot be read, the push is refused with the reason, and you push from your own terminal. The `pre-push` does not compare your
-word with what is pushed: a push from a script that the hook does not see can go out while your word is still fresh, also to another
-branch.
+through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word in a chat that
+can be read, the push is refused with the reason, and you push from your own terminal. When the `pre-push` cannot read the chat and
+`push.mode` is `owner`, it lets an ordinary push through with one line that says so, but not one that overwrites or deletes something on
+the remote. In the other modes a push that the mode holds stays held, and an approved hook that gets no chat from Codex still refuses. The
+`pre-push` does not compare your word with what is pushed: a push from a script that the hook does not see can go out while your word is
+still fresh, also to another branch.
+
+**How your yes is recognised in Codex:** Ravenseat takes your yes from what you type in the Codex chat, read from Codex's own session
+file, and that covers normal use. It is not a proof of identity: a program that types in your terminal or edits that file could look
+like you. When git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does
+not. Until you have approved the hooks once, a Codex agent can also push without your word. If a yes of yours is not recognised, answer
+on the board, or push from your own terminal.
 
 With `push.mode` `threshold` or `per-merge` the mode is your word, as in Claude Code: a push of the base branch that `ravenseat
 push-check` does not block goes out with nothing from you in the chat, in `threshold` once the batch is large enough, and with the

@@ -1,0 +1,1 @@
+Changed: with Codex as the orchestrator, git's own check lets an ordinary push through with one line of information when the Codex chat cannot be read, and the Codex setup and docs say how your yes is recognised.

@@ -425,6 +425,17 @@ describe("AC5: the written rules allow ravenseat and forbid only the push that s
     // What that sentence says: the same option later in the line is not stopped by the rules.
     expect(verdict(`${push} origin main --no-verify`)).toBeNull();
   });
+
+  it('CDX-OWNER-NOTE-1: setup says in at most five sentences how your yes is recognised, the limit and the way on, and the docs say the same', () => {
+    const note = (args: string[]) => setup(args).text.split('\n').filter((l) => l.startsWith('Ravenseat takes your yes from'));
+    const [text] = note([]);
+    expect(note(['--apply'])).toEqual([text]);
+    expect(note(['--apply'])).toEqual([text]); // everything is there already
+    expect(text.split(/[.!?](?:\s|$)/).filter(Boolean).length).toBeLessThanOrEqual(5);
+    for (const part of ['not a proof of identity', 'cannot read the chat', 'Until you have approved the hooks once', 'answer on the board']) expect(text).toContain(part);
+    const docs = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/docs/clients.md'), 'utf8');
+    expect(docs.replace(/\s+/g, ' ')).toContain(text);
+  });
 });
 
 describe('never: a write without --apply, or an apply that removes a user entry', () => {

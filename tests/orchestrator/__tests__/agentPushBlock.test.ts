@@ -443,7 +443,7 @@ describe('a push from the main folder while another client is the recorded orche
     expect(p.remoteHas('develop')).toBe(true);
   });
 
-  it('SELF-REST-1: a session that cannot be read, one no person writes in, and another client above or as the host are refused, whatever the chat says', () => {
+  it('SELF-REST-1: a session no person writes in, settings that cannot be read, and another client above or as the host are refused, whatever the chat says', () => {
     const p = project();
     record(p, 'codex');
     const refusedWith = (env: NodeJS.ProcessEnv, reason: string) => {
@@ -451,11 +451,10 @@ describe('a push from the main folder while another client is the recorded orche
       expect(r.code, reason).not.toBe(0);
       expect(r.all).toContain(reason);
     };
-    refusedWith(codexChat(p, null), 'The Codex session it runs in cannot be read');
     refusedWith(codexChat(p, says('push'), 'exec'), 'Your newest words in the Codex chat do not let it through: the chat word could not be checked');
     refusedWith(codexChat(p, says('push'), 'vscode', 'codex.exe,claude.exe,WindowsTerminal.exe'), 'push stopped');
     fs.writeFileSync(p.env.QUEUE_CONFIG as string, '{');
-    refusedWith(codexChat(p, says('push')), 'queue.config.json cannot be read');
+    for (const rows of [says('push'), null]) refusedWith(codexChat(p, rows), 'queue.config.json cannot be read');
     p.setConfig({});
     record(p, 'antigravity');
     const agy = p.push(p.repo, 'develop', codexChat(p, says('push'), 'vscode', 'agy.exe,WindowsTerminal.exe'));
@@ -524,6 +523,76 @@ describe('a push from the main folder while another client is the recorded orche
       expect(r.all).not.toContain('push.mode owner');
     }
     expect(p.onRemote()).toBe(before);
+  });
+
+  const FORCE = ['--', 'force'].join('');
+  const UNCHECKED = /^ravenseat: this push goes on\. .*could not be checked.*\n$/;
+
+  it('CDX-OWNER-NOTE-1: push.mode owner and a Codex session that cannot be read: an ordinary push goes through with one line that says so', () => {
+    const p = automatic({ mode: 'owner' });
+    const noFile = () => codexChat(p, null);
+    const damaged = () => {
+      const env = codexChat(p, [asks('The build is green.')]);
+      const sessions = path.join(p.folder, 'home', '.codex', 'sessions');
+      const file = fs.readdirSync(sessions, { recursive: true }).map(String).find((f) => f.endsWith('.jsonl')) as string;
+      fs.writeFileSync(path.join(sessions, file), '{"type":"sess');
+      return env;
+    };
+    const cases: [string, () => NodeJS.ProcessEnv][] = [
+      ['no session file', noFile],
+      ['a session file that does not parse', damaged],
+      ['no thread id', () => ({ ...noFile(), CODEX_THREAD_ID: undefined })],
+      ['a thread id, and programs above that show nobody', () => codexChat(p, null, 'vscode', UNCLEAR)],
+    ];
+    cases.forEach(([name, env], i) => {
+      p.merged(`A-${i}`);
+      const r = p.push(p.repo, 'develop', { ...env(), ...PLACES });
+      expect(r.code, `${name}: ${r.all}`).toBe(0);
+      expect(r.all, name).toMatch(UNCHECKED);
+      expect(p.onRemote(), name).toBe(p.tip());
+    });
+    expect(p.push(p.repo, 'new-branch', { ...noFile(), ...PLACES }).all).toMatch(UNCHECKED);
+  });
+
+  it('CDX-OWNER-NOTE-1: a push that overwrites or deletes something is refused, whether the Codex session can be read or not', () => {
+    const p = automatic({ mode: 'owner' });
+    p.g(['tag', 'v1']);
+    p.g(['push', '-q', '--no-verify', 'origin', 'v1']);
+    p.merged('A-1');
+    p.g(['tag', '-f', 'v1']);
+    p.g(['checkout', '-q', '--orphan', 'fresh']);
+    p.g(['commit', '-q', '--allow-empty', '-m', 'another history']);
+    const refs = () => p.g(['for-each-ref'], p.remote);
+    const before = refs();
+    for (const [rows, reason] of [[null, 'overwrites or deletes'], [[asks('The build is green.')], 'Your newest words in the Codex chat do not let it through']] as const)
+      for (const args of [[FORCE, 'origin', 'fresh:develop'], ['origin', '+fresh:develop'], [FORCE, 'origin', 'v1'], ['origin', '--delete', 'develop'], ['origin', 'develop:refs/heads/more', '+fresh:develop']]) {
+        const r = spawnSync('git', ['-C', p.repo, 'push', ...args], { encoding: 'utf8', env: { ...p.env, ...codexChat(p, rows as Row[] | null), ...PLACES } });
+        expect(r.status, args.join(' ')).not.toBe(0);
+        expect(r.stderr, args.join(' ')).toContain(reason);
+      }
+    expect(refs()).toBe(before);
+  });
+
+  it('CDX-OWNER-NOTE-1: a session that cannot be read opens nothing past a held push.mode, borrowed settings, unknown refs or a session that is not Codex', () => {
+    const p = automatic({ mode: 'threshold', minTasks: 2 });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const refused = (reason: string, extra: NodeJS.ProcessEnv = {}) => {
+      const r = p.silent('develop', extra);
+      expect(r.code, reason).not.toBe(0);
+      expect(r.all).toContain(reason);
+      expect(p.onRemote()).toBe(before);
+    };
+    refused('1 of 2 merged tasks');
+    const other = path.join(p.folder, 'other.config.json');
+    fs.writeFileSync(other, JSON.stringify({ baseBranch: 'develop', push: { mode: 'owner' } }));
+    refused("the settings read are not the project's own", { QUEUE_CONFIG: other });
+    p.setPush({ mode: 'owner', chatWord: 'off' });
+    refused('your settings let no word in a chat open a push');
+    p.setPush({ mode: 'owner' });
+    refused('do not show who started it', above(p, UNCLEAR));
+    fs.writeFileSync(p.prePush(), `#!/bin/sh\n${APB().OLD_BLOCKS[0]}`, { mode: 0o755 });
+    refused('does not say what is pushed');
   });
 
   it('with Claude Code as the host nothing changes: git asks no program, whatever push.mode says', () => {

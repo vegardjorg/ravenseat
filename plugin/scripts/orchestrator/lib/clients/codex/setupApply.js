@@ -74,6 +74,13 @@ const RULES_NOTE =
   'The command rules are experimental in Codex and may change with it. They let every ravenseat command run outside the sandbox, and the hooks are what guards those commands.';
 /** The one step setup cannot do; every run says it at its end. */
 const APPROVE = 'In Codex: approve each Ravenseat hook (/hooks), and again after a change. Codex runs no hook you have not approved, and until then nothing guards the session: the rule file stops only a push that starts with "git push --no-verify", not one with that option later in the line.';
+/** How the owner's yes is known in Codex, and the limit (owner decision 27.12: inform, block nothing). docs/clients.md has the same words. */
+const OWNER_NOTE =
+  "Ravenseat takes your yes from what you type in the Codex chat, read from Codex's own session file, and that covers normal use. " +
+  'It is not a proof of identity: a program that types in your terminal or edits that file could look like you. ' +
+  "When git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does not. " +
+  'Until you have approved the hooks once, a Codex agent can also push without your word. ' +
+  'If a yes of yours is not recognised, answer on the board, or push from your own terminal.';
 
 const UNVERIFIED =
   'NOT VERIFIED: the Codex hook file, its format and the event names come from a reading of the Codex docs, not from a real Codex run; check that Codex runs the hooks after an apply. Codex may also need hooks switched on in its own config; Ravenseat does not change that.';
@@ -623,6 +630,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
       out(`The Codex folder ${folder} has every Ravenseat hook, the instructions and the rules already.${own ? '' : ' Nothing written.'}`);
       if (!own) {
         out(APPROVE);
+        out(OWNER_NOTE);
         return 0;
       }
     }
@@ -638,6 +646,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     if (!apply) {
       out('Nothing written. Add --apply to write them.');
       out(APPROVE);
+      out(OWNER_NOTE);
       return 0;
     }
     // Owner decision 18.12 (as for Antigravity): no hooks while the bridge cannot load the policy, or every Codex tool
@@ -658,6 +667,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     const wrote = [...w.changes.map((c) => c.file), ...(project ? [`${project.files.length} queue files in ${projectRoot}`] : [])];
     out(`Wrote ${wrote.join(', ')}${w.changes.some((c) => c.existed) ? ` (backup ${w.backup})` : ''}. Undo: ravenseat setup --client codex --undo ${w.id} --apply`);
     out(APPROVE);
+    out(OWNER_NOTE);
     out('Next: commit the new project files, run ravenseat init when the project has no queue yet, and start a new Codex session in the project.');
     return 0;
   } catch (e) {
