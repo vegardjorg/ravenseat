@@ -663,12 +663,13 @@ function registeredQuestions(queue, trackId, count) {
 function roundQuestions(queue, o, registered) {
   const at = require('./attempt.js').current(o);
   const from = Date.parse(at?.reserved ?? at?.started ?? o?.started ?? '');
+  const undated = !Number.isFinite(from);
   const after = (t) => {
     const ms = Date.parse(t ?? '');
     return Number.isFinite(ms) && ms >= from;
   };
   const inRound = (q) =>
-    !Number.isFinite(from) || after(queue?.question?.[q]?.added_at) || after(queue?.resolutions?.[q]?.time);
+    undated || after(queue?.question?.[q]?.added_at) || after(queue?.resolutions?.[q]?.time);
   const resolved = new Set(queue?.resolved ?? []);
   const mine = (registered ?? []).filter(inRound);
   return { mine, open: mine.filter((q) => !resolved.has(q)), answered: mine.filter((q) => resolved.has(q)) };
