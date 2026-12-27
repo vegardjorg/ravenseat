@@ -97,7 +97,10 @@ function fixedHighs(o) {
   const { round } = require('./reviewItems.js').gateOf(o);
   if (!Number.isInteger(round)) return [];
   const since = Date.parse(o.review_at ?? '');
-  const closedSince = (x) => Number.isFinite(since) && Date.parse(x.closed ?? '') > since && !closedByReview(o, x);
+  const closedSince = (x) => {
+    const at = Date.parse(x.closed ?? '');
+    return Number.isFinite(at) && Number.isFinite(since) && at > since && !closedByReview(o, x);
+  };
   return (Array.isArray(o.review_items) ? o.review_items : []).filter(
     (x) =>
       x?.severity === 'H' &&

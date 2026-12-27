@@ -201,7 +201,7 @@ describe('clientWarning (fix round 1, L4)', () => {
   it('is one line for writing work when the adapter says that the client only runs read-only', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const adapter = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/index.js'); // the registry's own is a read-only proxy of it
-    const before = Object.getOwnPropertyDescriptor(adapter, 'readOnlyOnly');
+    const before = adapter.readOnlyOnly;
     adapter.readOnlyOnly = true;
     try {
       const said = (extra: object) => F.clientWarning({ id: 'A', class: 'K', client: 'codex', ...extra });
@@ -209,8 +209,7 @@ describe('clientWarning (fix round 1, L4)', () => {
       expect(said({ delivery: 'code' })).toMatch(/^WARNING: A: .+ and its delivery is code, which is writing work; .+$/);
       expect(said({ delivery: 'report' })).toBeNull();
     } finally {
-      if (before) Object.defineProperty(adapter, 'readOnlyOnly', before);
-      else delete adapter.readOnlyOnly;
+      adapter.readOnlyOnly = before;
     }
     expect(F.clientWarning({ id: 'A', class: 'K', client: 'codex' })).toBeNull();
   });
