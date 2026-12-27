@@ -57,6 +57,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A wake message to a Codex session that fails is tried again, up to three times, so the queue does not sleep until you write; and when Codex closes, a queue step that is under way finishes first, while a new session can start its own wait at once.
 - A choice for the adversarial review on the Routing tab, in Settings or with `ravenseat route` now also replaces a client set by hand in `clientRoutes.adversarial`, and the tab has a check box for each of the review's other starts.
 - A LOW review finding no longer stops a fix round to ask you, whatever its kind; a MEDIUM or HIGH about architecture or a guard's rules still asks.
+- With Antigravity as orchestrator, the automatic push after a merge runs to its end inside the merge command, and a review by another client is started with a printed command, so neither is cut off when a command ends.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

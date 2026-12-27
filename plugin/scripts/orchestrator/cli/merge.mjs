@@ -1421,7 +1421,8 @@ function finishBatch(state, lockCtl, { regateMin = null, at = null } = {}) {
   lockCtl.onSignal = null;
   ML.clearState(FOLDER, BATCH_KEY);
   // PPM-2: the batch is recorded and the merge lock is back (released before tidy, else here), and push mode per-merge pushes the base in the
-  // background (modes owner and threshold: nothing); a push failure never fails the batch.
+  // background, or here to its end on a host that ends a run with its command (modes owner and threshold: nothing); a push
+  // failure never fails the batch.
   lockCtl.release?.();
   const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
   if (push.line) console.log(push.line);
