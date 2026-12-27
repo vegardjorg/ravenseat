@@ -507,6 +507,8 @@ function forExecution(execution) {
     // HN-5: the wakeup after `ravenseat wait` and the rescue pulse schedule, as text.
     wakeLines,
     scheduleLines,
+    // As the host: fill and receive print one command per run instead of starting it (lib/clientLaunch.js, lib/reviewerStart.js).
+    runsEndWithCommand: facts.RUNS_END_WITH_COMMAND,
     missionAddendum,
     hooks,
     cliEvents,

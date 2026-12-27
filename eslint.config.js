@@ -130,7 +130,6 @@ const DATE_PARSE_BASELINE = {
   'plugin/scripts/orchestrator/lib/logic/edit.js': 2,
   'plugin/scripts/orchestrator/lib/logic/external.js': 1,
   'plugin/scripts/orchestrator/lib/logic/focus.js': 2,
-  'plugin/scripts/orchestrator/lib/logic/monitor.js': 2,
   'plugin/scripts/orchestrator/lib/logic/pick.js': 1,
   'plugin/scripts/orchestrator/lib/logic/results.js': 8,
   'plugin/scripts/orchestrator/lib/pulseSaid.js': 1,

@@ -182,8 +182,8 @@ export const ELSEWHERE = {
   'agy-settings.json': ['inside <worktree>/.ravenseat-scratch (Antigravity writing worker)', ['lib/clients/antigravity/setupPlan.js']],
   // RECEIVE-REGRESS-FAST-1: read only, from the project's scripts/ folder.
   'slow-e2e.json': ["the project's list of slow test files, scripts/slow-e2e.json (lib/testRegression.js)", ['lib/testRegression.js']],
-  // HOST-REV-1: the ends of <prompt>.state.json and <prompt>.answer.md, beside a helper's prompt in the scratchpad.
-  'state.json': ['a review package folder or the scratchpad', ['lib/reviewerStart.js']], 'answer.md': ['the scratchpad (the triage answer)', ['lib/reviewerStart.js']],
+  // HOST-REV-1: the ends of <prompt>.state.json, .stop.json and .answer.md, beside a helper's prompt in the scratchpad.
+  'state.json': ['a review package folder or the scratchpad', ['lib/reviewerStart.js']], 'stop.json': ['a review package folder or the scratchpad', ['lib/reviewerStart.js']], 'answer.md': ['the scratchpad (the triage answer)', ['lib/reviewerStart.js']],
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 export const ELSEWHERE_DIRS = {

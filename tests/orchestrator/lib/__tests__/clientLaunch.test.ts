@@ -15,6 +15,7 @@ const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js
 const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js');
 const BASE = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js');
 const CLOUD = require('../../../../plugin/scripts/orchestrator/lib/logic/cloud.js');
+const MON = require('../../../../plugin/scripts/orchestrator/lib/logic/monitor.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 type Res = { ok: boolean; error?: string | null; pid?: number | null; externalId?: string | null };
@@ -496,6 +497,74 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       expect(CLN.launchable({ id: 'T', class: 'K', client: id }, {}, { clients }).ok).toBe(false);
       expect(CLN.launchable({ id: 'T', class: 'K', client: id }, { clients: { [id]: { autoLaunch: true } } }, { clients }).ok).toBe(true);
       expect(CLN.launchable({ id: 'T', class: 'K' }, cfg, { clients })).toMatchObject({ ok: false, agent: true });
+    });
+  });
+
+  describe('AGY-FOREGROUND-1: a host that ends all a command started when the command ends', () => {
+    const RUNNER = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/client-runner.mjs');
+    const lead = (id: string, fact?: boolean) => {
+      const adapters = ['claude', 'codex', 'antigravity'].map((x) => ({ id: x, builder: { envPass: [] }, ...(x === id && fact !== undefined ? { runsEndWithCommand: fact } : {}) }));
+      const reg = fakeRegistry(adapters);
+      return { ...reg, currentHost: () => id, host: () => reg.clientFor(id), runsAsAgent: (x: string) => id === 'claude' && x === 'claude' };
+    };
+    const inCommand = (clients: object, task: { id: string; class: string; client?: string }, cfg: object = {}) =>
+      CLN.plan([descriptorOf(task)], cfg, { clients }).launch.map((x: { inCommand?: true }) => x.inCommand === true);
+
+    it('every builder of such a host runs in its own command; without the fact each is started as before', () => {
+      for (const client of ['antigravity', 'codex', 'claude']) expect(inCommand(lead('antigravity', true), { id: 'T1', class: 'K', client })).toEqual([true]);
+      expect(inCommand(lead('codex'), { id: 'T1', class: 'K', client: 'codex' })).toEqual([false]);
+      expect(inCommand(lead('antigravity', false), { id: 'T1', class: 'K', client: 'antigravity' })).toEqual([false]);
+      const claudeLeads = lead('claude');
+      expect(CLN.plan([descriptorOf({ id: 'T1', class: 'K', client: 'claude' })], {}, { clients: claudeLeads })).toMatchObject({ launch: [], agent: [{ task_id: 'T1' }] });
+      expect(inCommand(claudeLeads, { id: 'T1', class: 'K', client: 'codex' }, ON)).toEqual([false]);
+    });
+
+    it('a launcher of the user\'s own is started as before, and Ravenseat\'s own named by the user is not', () => {
+      const run = (launch: string[]) => inCommand(lead('antigravity', true), { id: 'T1', class: 'K', client: 'antigravity' }, { tracks: { launch } });
+      expect(run(['node', 'tools/mine.mjs'])).toEqual([false]);
+      expect(run(['node', RUNNER])).toEqual([true]);
+    });
+
+    it('the shipped Antigravity adapter says it, and the other two do not', () => {
+      expect(['claude', 'codex', 'antigravity'].map((id) => CL.clientFor(id).runsEndWithCommand === true)).toEqual([false, false, true]);
+    });
+
+    const at = '2026-12-27T10:00:00.000Z';
+    const task = (status = 'running') => {
+      const d = descriptorOf({ id: 'T1', class: 'K', client: 'antigravity' });
+      const attempts = CLN.markPrepared([{ id: 'a1', state: 'reserved', round: 0, reserved: at }], { d, now: at, reason: 'fill', rollback: true });
+      return { id: 'T1', status, attempts };
+    };
+
+    it('acceptance 3: the prepared attempt is handed out once, with the descriptor it was printed for', () => {
+      const t = task();
+      expect(CLN.takePrepared(t, 'a1', { now: at })).toMatchObject({ prepared: { d: { task_id: 'T1', attempt_id: 'a1' }, reason: 'fill', rollback: true } });
+      expect(t.attempts[0].state).toBe('reserved');
+      expect(CLN.takePrepared(t, 'a1', { now: at })).toEqual({ said: `T1 a1 was started before (${at}). Nothing new was started.` });
+    });
+
+    it('one that was printed and never started is named by the pulse, with no start row to go by; one that runs is not', () => {
+      const named = (t: object, now: string) => MON.reservedWithoutAgent({ tasks: [{ branch: 'queue/T1', ...t }] }, { now: Date.parse(now) });
+      const t = task();
+      expect(named(t, '2026-12-27T10:14:00.000Z')).toEqual([]);
+      expect(named(t, '2026-12-27T10:16:00.000Z')).toMatchObject([{ id: 'T1', age_ms: 16 * 60_000 }]);
+      const round = { ...t, status: 'review', attempts: [{ ...t.attempts[0], round: 1 }] };
+      expect(named(round, '2026-12-27T10:16:00.000Z')).toMatchObject([{ id: 'T1', prepared: true, round: 1 }]);
+      // Its command has just been run: the runner gets the same minutes to come up.
+      CLN.takePrepared(t, 'a1', { now: '2026-12-27T10:16:00.000Z' });
+      expect(named(t, '2026-12-27T10:17:00.000Z')).toEqual([]);
+      expect(named(t, '2026-12-27T10:32:00.000Z')).toHaveLength(1);
+      expect(named({ ...t, attempts: [{ ...t.attempts[0], state: 'running', launched: { at } }] }, '2026-12-27T10:32:00.000Z')).toEqual([]);
+    });
+
+    it('one that was launched, has ended, was put back or was never prepared starts nothing', () => {
+      const t = task();
+      const with_ = (more: object, status = 'running') => CLN.takePrepared({ ...t, status, attempts: [{ ...t.attempts[0], ...more }] }, 'a1', { now: at });
+      expect(with_({ state: 'running', launched: { at } }).said).toContain('was started before');
+      expect(with_({ state: 'ended', outcome: 'delivered' }).said).toBe('T1 a1 has ended (delivered). Nothing new was started.');
+      expect(with_({}, 'waiting').said).toBe('T1 is waiting, so a1 is not started.');
+      expect(with_({ prepared: undefined }).error).toContain('is not prepared');
+      expect(CLN.takePrepared(t, 'a9', { now: at }).error).toBe('T1 has no attempt a9');
     });
   });
 
