@@ -141,6 +141,18 @@ describe('the server: the state of the adversarial review', () => {
     expect(AR.readState(folder).running === null).toBe(waiting === 0);
   });
 
+  it.each([
+    ['nobody has run it for an hour', { by: 'command', at: 60 }, {}, true, 1],
+    ['nobody ran it for 3 hours', { by: 'command', at: 180 }, {}, true, 0],
+    ['its command runs and its process is gone', { by: 'command', at: 60 }, { pid: 7 }, true, 0],
+    ['the owner took it out of the settings', { by: 'auto', at: 60 }, {}, true, 0],
+    ['the host starts it by itself', { by: 'command', at: 60 }, {}, false, 0],
+  ])('on a host that ends a run with its command an agent whose command is still to be run is waited for as xreview now does: %s', (_what, run, a, runsEnd, waiting) => {
+    const at = new Date(NOW - run.at * 60_000).toISOString();
+    const running = { id: 'AR-2', from: A, to: B, by: run.by, at, status: 'running', agents: { codex: { state: 'waiting', at, ...a } } };
+    expect(read({ folder: folderWith({ seq: 2, last: A, running }), alive: () => false, runsEnd: () => runsEnd }).running.waiting).toBe(waiting);
+  });
+
   it('an answer that is not in the asked form and the files left out for size are named, and no verdict is given for them', () => {
     const only = read({ folder: joined({ codex: 'I found a bug in src/a.ts.' }, ['src/big.ts (too large)']) }).results[0];
     expect(only).toMatchObject({ findings: 0, unformed: ['codex'], left: ['src/big.ts (too large)'], judged: null });

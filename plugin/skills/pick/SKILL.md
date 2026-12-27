@@ -1,6 +1,6 @@
 ---
 name: pick
-description: Pick a task from the work queue (`ravenseat`) and do it yourself in this session, following the same protocol as a queue track. Use when the user types "/pick" (suggestions for what can be picked now) or "/pick <id>" (take exactly that task), or says "pick a task", "what can I take myself" or "give me something visual from the queue".
+description: Pick a task from the work queue (`ravenseat`) and do it yourself in this session, following the same protocol as a queue track. Use when the user types "/pick" (suggestions for what can be picked now) or "/pick <id>" (take exactly that task), or says "pick a task", "what can I take myself", "give me something visual from the queue" or "keep the agents out of src/auth until tomorrow".
 ---
 
 # /pick: do a queue task yourself
@@ -16,6 +16,12 @@ tree's `<dataFolder>/queue.json`: touch it only through `ravenseat`.
    owner mentions it). A row marked as uncommitted in the main tree means another session works in one of the files.
 2. Present 5 to 8 suggestions: id, project and feature, class, estimate in minutes, and one sentence on what the owner
    gets. Ask which one to pick.
+
+## An area: the owner works there without a task
+
+"I work in src/auth until tomorrow": `ravenseat pick --area "src/auth/**" --until tomorrow` (no `--until`: the end of
+today), and show the answer. Ready tasks there wait, started ones go on. It ends by itself; sooner: `ravenseat release <area id>`.
+Only on the owner's word, never to hold tasks back on your own judgment.
 
 ## With id: pick and do the task
 

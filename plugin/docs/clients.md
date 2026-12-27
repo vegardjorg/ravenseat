@@ -9,7 +9,7 @@ task of any class too, with full access to your machine, but that has not been t
 | Lead the queue | yes | can be set up; the hooks are not checked in a real Codex run yet | off: written, not tried in a real run |
 | Do a task that ends in a report (class U) | yes | yes | yes |
 | Write code (class K, D or D+) | yes | yes, with full access to your machine | yes, with full access to your machine; not tried in a real queue run yet |
-| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews, read-only | written, but the queue does not start it yet |
+| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | written, but the queue does not start it yet |
 | Review with `ravenseat xreview` (runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | refused until it has been tried in a real session |
 | What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | the flags, against the help of codex-cli 0.179.0; one recorded read-only turn that went well; one trial outside this adapter where Codex with full access edited, tested and committed. No failed run is recorded | the flags, against the help of agy 1.6.1; one trial outside this adapter with agy 1.6.4 and full access, where its builds finished and its hooks stopped a push. No run that Ravenseat started itself is recorded |
 
@@ -22,7 +22,7 @@ code is no promise that a client works for you: start with one small task.
 |---|---|---|
 | Needs | the `codex` program, signed in | Antigravity, signed in |
 | What is sent | the mission, and what the agent reads in the worktree, go to OpenAI. It can also read other files on your machine, as a builder and as a reviewer | the same, to Google. Without its hooks installed, no file is closed to it |
-| What it can change | as a builder: all that you can, with no sandbox and no questions. Its mission tells it to stay in its worktree and never push or merge, but that is an instruction, not a block. As a reviewer: its shell commands change nothing, since its sandbox is read-only; the MCP servers in your own Codex config run outside that sandbox and can do what they always can | all that you can, with no sandbox and no questions, as a builder and as a reviewer. Its mission tells it to stay in its worktree and never push or merge, and tells a reviewer to change nothing, but without its hooks installed that is an instruction, not a block |
+| What it can change | as a builder: all that you can, with no sandbox and no questions. Its mission tells it to stay in its worktree and never push or merge, but that is an instruction, not a block. As a reviewer: its shell commands change nothing, since its sandbox is read-only (where that sandbox does not start it has full access and is told to change nothing, see [Codex](#codex)); the MCP servers in your own Codex config run outside that sandbox and can do what they always can | all that you can, with no sandbox and no questions, as a builder and as a reviewer. Its mission tells it to stay in its worktree and never push or merge, and tells a reviewer to change nothing, but without its hooks installed that is an instruction, not a block |
 | First check | give one class U task the client, run `ravenseat doctor` (its `clients` row then says if the program is found), and `ravenseat pick <id>`: it prints the step to do | the same |
 | Turn it off | leave `client` out of your tasks, or set it back: `ravenseat edit <id> --json '{"client":"claude"}'`. Keep `clients.codex.autoLaunch` off (the default). If Codex is chosen for Build or Investigate, take that back too: `ravenseat route build standard` and `ravenseat route investigate standard` | the same, with `clients.antigravity.autoLaunch` |
 
@@ -73,7 +73,7 @@ Other coding clients run tracks or reviews through the same deliver and receive 
 | Client | Id | How a task runs | Status |
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
-| Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only; not tried in a real run through Ravenseat yet |
+| Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only where its sandbox starts ([Codex](#codex)); not tried in a real run through Ravenseat yet |
 | Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on | writes with full access; not tried in a real run through Ravenseat yet |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
@@ -123,6 +123,10 @@ The adapter (`lib/clients/codex/`) builds text and an argument list. Only its wa
   `.git` on Windows, so a builder in it cannot commit.
 - A reviewer, when Codex leads the queue: the same with `--sandbox read-only`, in the main folder. The sandbox covers its shell
   commands, not the MCP servers in your own Codex config. The role's own instructions (`agents/<role>.md`) come before its task on stdin, and its final message becomes the review file.
+- On some Windows machines Codex's own sandbox does not start, most likely because Codex is installed in a folder with a very long path,
+  and a reviewer in it can read nothing. Ravenseat checks this once per Codex version and path, without using the model. The reviewer
+  then runs with a builder's full access and is told to change nothing: an instruction, not a block. The start lines, the review file
+  and `ravenseat doctor` say so, and a shorter install path for Codex gives the sandbox back. `ravenseat xreview` does not do this: there Codex keeps the sandbox.
 - A Codex reviewer answers by a JSON schema (--output-schema, lib/clients/codex/review.schema.json), and Ravenseat writes the lines of the review from it. A review the queue cannot read, from any client Ravenseat starts, is asked for once more; still wrong, it counts as missing.
 - A run that ends without a final message, with an exit code other than 0, signed out or without quota is never taken as done.
 - The model of a task is passed on, except a Claude name (`opus`, `sonnet` and the like): then Codex uses your own default.

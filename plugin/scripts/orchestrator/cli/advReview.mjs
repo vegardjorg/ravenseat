@@ -35,32 +35,16 @@ const AR = () => require('./lib/advReview.js');
 /** How much of a run's output is kept, to say why it failed. */
 const TAIL = 4_000;
 
-/** How long a review waits for an agent whose command nobody has run, as for the agent of a session (lib/advReview.js TOLD_HOURS). */
-const UNRUN_MS = 3 * 60 * 60_000;
-
 /** AGY-WAIT-REST-1: does the host end what a command started when the command ends (lib/waitMode.js)? Then launch starts nothing. */
 const endsHere = () => require('./lib/waitMode.js').endsWithCommand(FOLDER);
-/** Is this agent of a review one that `xreview run` must still be run for? */
-const unrun = (a) => a?.state === 'waiting' && !a.pid && !a.session;
 
 /** On such a host: one line with its command for each agent of the running review that nothing runs yet. Else []. */
 function runLines() {
   if (!endsHere()) return [];
   const { running } = AR().readState(FOLDER);
   if (running?.status !== 'running') return [];
-  return Object.entries(running.agents).filter(([, a]) => unrun(a))
+  return Object.entries(running.agents).filter(([, a]) => AR().unrun(a))
     .map(([name]) => `XREVIEW RUN ${running.id} ${name}: nothing runs it yet, since ${require('./lib/waitMode.js').NOT_DETACHED}. Next, as a background command: ${CLI} xreview run ${running.id} ${name}`);
-}
-
-/**
- * Why the settings, as they are now, send this agent nothing for a review that started by itself, or null. A command may be run
- * long after the start, and the owner may have changed them since. A review started by command is never held to them.
- */
-function turnedOff(run, name) {
-  if (run.by === 'command') return null;
-  const set = AR().settingsOf(CONFIG);
-  if (run.by === 'start' ? !set.starts.includes(run.what?.kind) : !set.enabled) return 'this start was turned off in the settings before its command was run';
-  return set.problem || !set.agents.includes(name) ? `${name} was taken out of the settings before its command was run` : null;
 }
 
 /** What becomes of an agent whose command is not to be run any more: it is not counted as sent to. */
@@ -69,16 +53,14 @@ const dropped = (reason) => ({ state: 'missing', unsent: true, reason });
 /**
  * Before the agents nothing runs yet are looked at (a tick) or named (runLines). The time each has to start counts from the last
  * pulse, which names its command again: the orchestrator may be in a receive that takes longer than lib/advReview.js
- * PREPARE_MIN. After UNRUN_MS, or once the settings send it nothing (turnedOff), it is missing.
+ * PREPARE_MIN. Once its command is not to be run any more (lib/advReview.js notRun), it is missing.
  */
 function keepUnrun() {
   if (!runLines().length) return;
   AR().update(FOLDER, (s) => {
     const now = Date.now();
-    const began = Date.parse(s.running?.at ?? '');
-    const late = !Number.isFinite(began) || now - began >= UNRUN_MS ? `its command was not run within ${UNRUN_MS / 3_600_000} hours` : null;
-    for (const [name, a] of Object.entries(s.running?.agents ?? {}).filter(([, x]) => unrun(x))) {
-      const why = turnedOff(s.running, name) ?? late;
+    for (const [name, a] of Object.entries(s.running?.agents ?? {}).filter(([, x]) => AR().unrun(x))) {
+      const why = AR().notRun(CONFIG, s.running, name, now);
       Object.assign(a, why ? dropped(why) : { at: new Date(now).toISOString() });
     }
     return s;
@@ -275,9 +257,9 @@ export function xreviewNow({ agents, from }) {
   if (pick.error) die(`Nothing was started: ${pick.error}.`);
   stateHere();
   // A review that ended or died since the last pulse is settled first (what it says still comes in the next pulse).
-  // A start that waits stays in line behind this one (next: false).
+  // A start that waits stays in line behind this one, and the count starts none (next: false).
   keepUnrun();
-  AR().tick({ ...d, show: false, next: false, config: { ...CONFIG, adversarialReview: { ...CONFIG.adversarialReview, enabled: false } } });
+  AR().tick({ ...d, show: false, next: false });
   const r = AR().start(d, { by: 'command', agents: list, model, problem, from: startAfter(d, from) });
   if (!r.ok) die(`Nothing was started: ${r.reason.replace(/\.$/, '')}.`);
   const { running } = AR().readState(FOLDER);
@@ -332,7 +314,7 @@ export async function xreviewRun(id, agent) {
   let off = null;
   AR().update(FOLDER, (s) => {
     const a = s.running?.id === id ? s.running.agents[agent] : null;
-    off = unrun(a) ? turnedOff(s.running, agent) : null;
+    off = AR().unrun(a) ? AR().turnedOff(CONFIG, s.running, agent) : null;
     if (!off) return null;
     Object.assign(a, dropped(off));
     return s;

@@ -6,8 +6,10 @@
 // (`review_base`) and when (`review_at`). The next receive makes a delta package when all of these hold:
 //   - not asked for the whole package (`receive --full-review`) and not a PARTIAL delivery;
 //   - an earlier package on this branch, and the tip has moved since;
-//   - the base was not merged into the branch since (the same merge base): otherwise the delta would carry the base's
-//     changes too, so the whole package is made again;
+//   - the merge base is the same, or it moved only because the base was merged into the branch (BASE-SYNC-DELTA-1): the
+//     delta is then the track's own new commits, one by one, and what each merge commit itself changed (git's remerge
+//     diff: the conflict solutions), without the base's changes. Whatever git cannot answer there (readBaseSync,
+//     readDelta) gives the whole package;
 //   - the reviewed commit is an ancestor of the tip (no rewritten history);
 //   - a fix round (`resumed` reason fix) after that review: only then is there something to check against; OR
 //     (REVIEW-SHA-1) no fix round, but commits after a review that is done (`reviewed`: every chosen reviewer reported
@@ -19,7 +21,7 @@
 // previous-gate.md the gate brief when the last round was gate-red, and diff-full.patch is the whole track diff for context. WHICH reviewers run, the DB objects,
 // the test-weakening check, the ownership and hotspot notes and every gate still use the whole track diff.
 //
-// Pure, no I/O: cli/merge.mjs cmdReceive does the git and the files. Tested in lib/__tests__/deltaReview.test.ts and
+// Pure, no I/O: cli/merge/receive.mjs does the git (passed in as `git`) and the files. Tested in lib/__tests__/deltaReview.test.ts and
 // __tests__/queueFixContinue.test.ts.
 // =============================================================
 'use strict';
@@ -27,16 +29,91 @@
 const short = (sha) => String(sha ?? '').slice(0, 12);
 
 /**
+ * BASE-SYNC-DELTA-1: the merges since the reviewed commit `from`, when the merge base moved from `reviewedBase` to `base`:
+ * { own (new commits that are no merge), merges: [{ sha, files (what the merge commit itself changed) }] }, or { why } when
+ * git cannot tell the track's own commits from the base's. `git(args)` gives stdout, or null when git failed.
+ * @returns {{ own: number, merges: { sha: string, files: string[] }[] } | { why: string }}
+ */
+function readBaseSync({ from, to, base, reviewedBase, git }) {
+  // The newest common commit, so "it is an ancestor" and "git failed" are never the same answer.
+  const common = (a) => (a ? git(['merge-base', a, base])?.trim() || null : null);
+  if (!reviewedBase || common(reviewedBase) !== reviewedBase) return { why: 'the base history was rewritten' };
+  const shared = common(from);
+  if (!shared) return { why: 'git could not compare the reviewed commit with the base' };
+  // Then the base may hold later commits of the track too, which the range below would leave out.
+  if (shared === from) return { why: 'the reviewed commit is in the base already' };
+  const list = git(['rev-list', '--parents', '--topo-order', '--reverse', `${from}..${to}`, `^${base}`]);
+  const commits = list?.split(/\r?\n/).filter(Boolean).map((l) => l.split(' '));
+  if (!commits || commits.flat().some((sha) => !/^[0-9a-f]{40,64}$/.test(sha))) return { why: 'git could not list the commits since' };
+  const merges = [];
+  for (const [sha, ...parents] of commits) {
+    if (!parents.length) return { why: `commit ${short(sha)} has no parent` };
+    if (parents.length > 2) return { why: `commit ${short(sha)} merges more than two branches` };
+    if (parents.length === 1) continue;
+    // The patch, not --name-only: a conflict solved by keeping one side whole can show only there (a header, no lines).
+    const patch = git(['show', '--remerge-diff', '--no-show-signature', '--format=', '-p', sha]);
+    if (patch == null) return { why: `git could not redo merge ${short(sha)}` };
+    merges.push({ sha, files: [...new Set(require('./reviewIndex.js').splitDiff(patch).map((e) => e.file))] });
+  }
+  if (!merges.length) return { why: 'no merge commit brought it in' };
+  return { own: commits.length - merges.length, merges };
+}
+
+/** The commits of the delta, as git arguments: without the base's own when it was merged in. */
+const deltaRevs = (delta) => [`${delta.from}..${delta.to}`, ...(delta.sync ? [`^${delta.sync.base}`] : [])];
+
+/** The git arguments that show the delta: one diff, or (the base merged in) each new commit and each merge's own changes. */
+function deltaArgs(delta, flags = []) {
+  if (!delta.sync) return ['diff', ...flags, ...deltaRevs(delta)];
+  return ['log', '--reverse', '--topo-order', '--remerge-diff', '--no-show-signature', '--format=', ...(flags.length ? flags : ['-p']), ...deltaRevs(delta)];
+}
+
+/** The text of deltaArgs, or null when git failed. Paths are printed plainly, whatever runner is passed in. */
+const deltaText = (delta, flags, git) => git(['-c', 'core.quotepath=off', ...deltaArgs(delta, flags)]);
+
+/** The changed lines of the delta (added and removed); 0 when git could not count them. */
+function deltaLines(delta, git) {
+  const rows = String(deltaText(delta, ['--numstat', '--no-renames'], git) ?? '').split(/\r?\n/).map((l) => l.split('\t'));
+  return rows.reduce((n, [add, del]) => n + (Number(add) || 0) + (Number(del) || 0), 0);
+}
+
+/**
+ * The --name-status text of the delta, or null when git failed. Commit by commit a file can come more than once: it gets
+ * one line, its last status (added, then changed: added). A file only a merge's header names is listed as changed.
+ */
+function deltaNames(delta, flags, git) {
+  const text = deltaText(delta, ['--name-status', ...flags], git);
+  if (text == null || !delta.sync) return text;
+  const status = new Map();
+  for (const line of text.split(/\r?\n/).filter(Boolean)) {
+    const [s, ...paths] = line.split('\t');
+    const file = paths.at(-1);
+    status.set(file, status.get(file)?.startsWith('A\t') && s === 'M' ? status.get(file) : line);
+  }
+  for (const file of delta.sync.merges.flatMap((m) => m.files)) if (!status.has(file)) status.set(file, `M\t${file}`);
+  return [...status.values()].map((l) => `${l}\n`).join('');
+}
+
+/** What the delta package is made of, or null when git could not read one of the texts (never a partial package). */
+function readDelta(delta, git) {
+  const names = deltaNames(delta, ['--no-renames'], git);
+  const [counts, stat, diff] = [['--numstat', '--no-renames'], ['--stat'], []].map((flags) => deltaText(delta, flags, git));
+  return [names, counts, stat, diff].includes(null) ? null : { names, counts, stat, diff };
+}
+
+/**
  * The delta for this receive, or null with the reason the whole package is made.
  * `reviewed`: is the review of `review_sha` done (a boolean, or a function asked only when it decides; the caller reads
  * the reports, lib/reviewItems.js reviewComplete)? It lets commits after a done review without a fix round (a stale
  * review) get a delta; without it they get the whole package, as before.
+ * `baseSync`: asked only when the merge base moved (readBaseSync with the caller's git); without an answer: the whole package.
  * @param {{ o: object, tip: string, mergeBase: string|null, isAncestor: (a: string, b: string) => boolean,
- *   full?: boolean, partial?: boolean, reviewed?: boolean | (() => boolean) }} x
- * @returns {{ delta: null | { from: string, to: string, round: number|null, findings: string|null, stale?: true, fixed?: object[] },
- *   why: string|null }}
+ *   full?: boolean, partial?: boolean, reviewed?: boolean | (() => boolean),
+ *   baseSync?: (x: { from: string, to: string, base: string, reviewedBase: string }) => object|null }} x
+ * @returns {{ delta: null | { from: string, to: string, round: number|null, findings: string|null, stale?: true, fixed?: object[],
+ *   sync?: { base: string, own: number, merges: { sha: string, files: string[] }[] } }, why: string|null }}
  */
-function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, partial = false, reviewed = false }) {
+function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, partial = false, reviewed = false, baseSync = null }) {
   const whole = (why) => ({ delta: null, why });
   if (full) return whole('asked for the whole package (--full-review)');
   if (partial) return whole('a PARTIAL delivery gets the whole package');
@@ -51,8 +128,13 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
   const added = reviewers.filter((r) => !before.includes(r));
   if (added.length) return whole(`${added.join(', ')} did not see the earlier commits`);
   if (!tip || tip === o.review_sha) return whole('no commits since the last review');
-  if (!mergeBase || mergeBase !== o.review_base) return whole('the base was merged into the branch since the last review');
   if (!isAncestor(o.review_sha, tip)) return whole('the reviewed commit is not an ancestor of the tip (history rewritten)');
+  let sync = {};
+  if (!mergeBase || mergeBase !== o.review_base) {
+    const read = mergeBase && o.review_base ? baseSync?.({ from: o.review_sha, to: tip, base: mergeBase, reviewedBase: o.review_base }) : null;
+    if (!Array.isArray(read?.merges)) return whole(`the base was merged into the branch since the last review${read?.why ? `, and ${read.why}` : ''}`);
+    sync = { sync: { base: mergeBase, own: read.own, merges: read.merges } };
+  }
   const since = Date.parse(o.review_at ?? '');
   const fixes = (Array.isArray(o.resumed) ? o.resumed : []).filter(
     (r) => r?.reason === 'fix' && (!Number.isFinite(since) || Date.parse(r.time ?? '') > since),
@@ -64,7 +146,7 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
       return whole('no fix round since the last review, and the last review is not done (a reviewer missing or an open HIGH)');
     const fixed = fixedHighs(o);
     return {
-      delta: { from: o.review_sha, to: tip, round: null, findings: null, stale: true, ...(fixed.length ? { fixed } : {}) },
+      delta: { from: o.review_sha, to: tip, round: null, findings: null, stale: true, ...(fixed.length ? { fixed } : {}), ...sync },
       why: null,
     };
   }
@@ -73,7 +155,7 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
   // findings come from the review round before it (also one before review_at: the receive that ended in the red gate
   // may have saved a new review record without a review), and the gate brief goes in its own file.
   if (!isGateRound(last))
-    return { delta: { from: o.review_sha, to: tip, round: last.round ?? null, findings: last.findings ?? null }, why: null };
+    return { delta: { from: o.review_sha, to: tip, round: last.round ?? null, findings: last.findings ?? null, ...sync }, why: null };
   const review = (Array.isArray(o.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix' && !isGateRound(r)).at(-1);
   return {
     delta: {
@@ -82,6 +164,7 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
       round: last.round ?? null,
       findings: review?.findings ?? null,
       ...(last.findings ? { gate: last.findings } : {}),
+      ...sync,
     },
     why: null,
   };
@@ -255,6 +338,33 @@ const FIXED_LINE_ASK =
   'Name the findings you verified as fixed, other reviewers\' too, on a line of its own: `FIXED: <key>, <key>`, with the whole keys (reviewer-tests#1:M1). ' +
   'Leave out every finding you did not verify.';
 
+/** BASE-SYNC-DELTA-1: the lines of the package section when the base was merged in since the review; none otherwise. */
+function syncSection(delta) {
+  if (!delta.sync) return [];
+  const { own, merges } = delta.sync;
+  const files = (m) => `${m.files.slice(0, 20).map((f) => `\`${f}\``).join(', ')}${m.files.length > 20 ? ` and ${m.files.length - 20} more` : ''}`;
+  return [
+    "- The base was merged into the branch since the last review. diff.patch has none of the base's changes, so it is not that plain `git diff`: it shows each new commit of the track, oldest first (a file can come more than once), and what each merge commit itself changed.",
+    ...merges.map((m) =>
+      m.files.length
+        ? `- Merge \`${short(m.sha)}\`: conflicts solved, or edits made, in the merge itself: ${files(m)}. The removed lines are git's own try, with its conflict markers: check that both sides are kept.`
+        : `- Merge \`${short(m.sha)}\`: no conflict was solved.`,
+    ),
+    ...(own === 0 ? [`- There is no other new commit${merges.some((m) => m.files.length) ? '' : ': diff.patch is empty, and there is no new code to review'}.`] : []),
+  ];
+}
+
+/** The same for the reviewer prompt, in one sentence (the file names are in 00-package.md). */
+function syncLine(delta) {
+  if (!delta.sync) return '';
+  const n = new Set(delta.sync.merges.flatMap((m) => m.files)).size;
+  return (
+    " The base was merged in since then: diff.patch has none of the base's changes, " +
+    (n ? `and shows what was solved in the merge (${n} file${n === 1 ? '' : 's'})` : 'and no conflict was solved') +
+    `${delta.sync.own === 0 ? '; there is no other new commit' : ''}.`
+  );
+}
+
 /** The "Delta review" section of 00-package.md, as lines. */
 function packageSection(delta, { previousFindings = false, previousGate = false, findingsUnavailable = false } = {}) {
   const unavailable = findingsUnavailable || delta.findingsUnavailable === true;
@@ -264,6 +374,7 @@ function packageSection(delta, { previousFindings = false, previousGate = false,
       '## Delta review (commits after the last review)',
       '',
       `The last review is done; this package holds only the commits after it: \`git diff ${short(delta.from)}..${short(delta.to)}\` (diff.patch and files/).`,
+      ...syncSection(delta),
       '- No fix round came between: review the new commits.',
       ...(delta.fixed?.length
         ? [
@@ -278,6 +389,7 @@ function packageSection(delta, { previousFindings = false, previousGate = false,
     `## Delta review (after fix round ${delta.round ?? '?'})`,
     '',
     `This package holds only the commits since the last review: \`git diff ${short(delta.from)}..${short(delta.to)}\` (diff.patch and files/).`,
+    ...syncSection(delta),
     previousFindings
       ? '- `previous-findings.md`: what the last review found. Check that each HIGH and MEDIUM finding is fixed, then review the new commits.'
       : unavailable
@@ -295,7 +407,7 @@ function packageSection(delta, { previousFindings = false, previousGate = false,
 function reviewerLine(delta) {
   if (delta.stale)
     return (
-      'This is a delta review: the last review is done, and diff.patch holds only the commits after it. ' +
+      `This is a delta review: the last review is done, and diff.patch holds only the commits after it.${syncLine(delta)} ` +
       'Review the new commits; diff-full.patch is context only.' +
       // Keys and places only: the findings' text is in 00-package.md, as data.
       (delta.fixed?.length
@@ -304,7 +416,7 @@ function reviewerLine(delta) {
             .join(', ')}.`
         : '')
     );
-  const head = `This is a delta review after fix round ${delta.round ?? '?'}: diff.patch holds only the commits since the last review. `;
+  const head = `This is a delta review after fix round ${delta.round ?? '?'}: diff.patch holds only the commits since the last review.${syncLine(delta)} `;
   // PREV-FINDINGS-1: a findings file was recorded but could not be read: unknown, never "no findings".
   if (delta.findingsUnavailable === true)
     return (
@@ -320,6 +432,12 @@ function reviewerLine(delta) {
 
 module.exports = {
   deltaScope,
+  readBaseSync,
+  readDelta,
+  deltaNames,
+  deltaLines,
+  deltaArgs,
+  deltaRevs,
   reviewRecord,
   packageSection,
   reviewerLine,

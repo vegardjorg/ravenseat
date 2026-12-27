@@ -263,6 +263,107 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
   }, 180_000);
 });
 
+// BASE-SYNC-DELTA-1: the base merged into the branch since the review. The rules are unit tested in
+// lib/__tests__/deltaReview.test.ts; this is receive itself with a real git.
+describe('receive after the base was merged into the branch', () => {
+  it('packs only the new commits and the conflict solution, says when no conflict was solved, and packs all after an octopus merge', async () => {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-basesync-')));
+    temporary.push(folder);
+    const [repo, wt, scratch] = ['repo', 'wt-A', 'scratch'].map((n) => path.join(folder, n));
+    fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+    copyRepoWithWorktree(repo, wt, {
+      branch: 'develop',
+      files: { 'shared.ts': '1\n2\n3\n' },
+      extraBranch: { name: 'queue/A', files: { 'src/a.ts': 'export const a = 1;\n', 'shared.ts': '1\ntwo track\n3\n' }, message: 'feat: A' },
+    });
+    const g = (cwd: string, ...args: string[]) => {
+      const r = spawnSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
+      return { code: r.status, out: r.stdout.trim() };
+    };
+    const commit = (cwd: string, file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, file), text);
+      g(cwd, 'add', '--', file);
+      expect(g(cwd, 'commit', '-q', '-m', `change ${file}`).code).toBe(0);
+    };
+    const queueFile = path.join(folder, 'queue.json');
+    const started = new Date(Date.now() - 3_600_000).toISOString();
+    const task = { id: 'A', title: 'Task A', domain: 'dom-A', class: 'K', mission: 'Do A.', content_min: 60, owned_files: ['src/a.ts', 'src/b.ts', 'shared.ts'] };
+    const running = { status: 'running', started, branch: 'queue/A', scratchpad: scratch };
+    /** The queue with A running, or A as the last receive left it with one more fix round (what add never writes). */
+    const seed = (n: number) => {
+      const last = n === 0 ? running : (JSON.parse(fs.readFileSync(queueFile, 'utf8')) as { tasks: (Task & { resumed?: object[] })[] }).tasks[0];
+      const fix = { round: n, reason: 'fix', time: new Date().toISOString() };
+      const resumed = n === 0 ? {} : { resumed: [...((last as { resumed?: object[] }).resumed ?? []), fix] };
+      seedQueue(folder, { extra: { projects: {} }, tasks: [task], after: (q) => Object.assign(q.tasks[0], last, resumed) });
+    };
+    const config = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] } }));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: folder, QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    };
+    for (const k of ['QUEUE_SCRATCHPAD', 'QUEUE_SESSION']) delete env[k];
+    let round = 0;
+    /** One delivery: the report, a fix round on the task (from the second on) and the receive. */
+    const receive = async () => {
+      seed(round);
+      const report = path.join(scratch, 'A', 'track-result.md');
+      fs.writeFileSync(report, `${RES}\n\n# Report A, round ${round}\n`);
+      const at = Date.now() / 1000 + 60 * round;
+      fs.utimesSync(report, at, at);
+      round += 1;
+      await loopTurn();
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], { encoding: 'utf8', env, windowsHide: true });
+      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+      return r.stdout;
+    };
+    const packed = (...name: string[]) => path.join(scratch, 'rev-A', ...name);
+    const text = (name: string) => fs.readFileSync(packed(name), 'utf8');
+    await receive();
+
+    // 1. A fix, and the base merged in with a conflict in shared.ts.
+    commit(repo, 'shared.ts', '1\ntwo base\n3\n');
+    commit(repo, 'src/base-only.ts', 'export const base = 1;\n');
+    commit(wt, 'src/b.ts', 'export const b = 2;\n');
+    expect(g(wt, 'merge', '-q', '--no-edit', 'develop').code).toBe(1);
+    commit(wt, 'shared.ts', '1\ntwo of both\n3\n');
+    const conflict = await receive();
+    expect(conflict).toMatch(/Delta review after fix round 1/);
+    expect(conflict).not.toMatch(/Whole review package|base-only\.ts/);
+    expect(text('diff.patch')).toMatch(/src\/b\.ts[\s\S]*-two track[\s\S]*-two base[\s\S]*\+two of both/);
+    // Git's conflict marker names the base's last commit, so the file is looked for by its diff header and its text.
+    expect(text('diff.patch')).not.toMatch(/b\/src\/base-only\.ts|export const base|b\/src\/a\.ts/);
+    expect(text('00-package.md')).toMatch(/none of the base's changes[\s\S]*`shared\.ts`/);
+    expect(text('reviewer-reviewer.md')).toMatch(/solved in the merge \(1 file\)/);
+    expect(['src/b.ts', 'shared.ts', 'src/base-only.ts', 'src/a.ts'].map((f) => fs.existsSync(packed('files', f)))).toEqual([true, true, false, false]);
+    expect(text('diff-full.patch')).toContain('src/a.ts');
+
+    // 2. A clean sync and nothing else.
+    commit(repo, 'src/base-two.ts', 'export const two = 2;\n');
+    expect(g(wt, 'merge', '-q', '--no-edit', 'develop').code).toBe(0);
+    expect(await receive()).toMatch(/Delta review after fix round 2/);
+    expect(text('diff.patch')).toBe('');
+    expect(text('00-package.md')).toMatch(/no conflict was solved/i);
+    expect(text('reviewer-reviewer.md')).toMatch(/no conflict was solved/);
+
+    // 3. An octopus merge: git makes no remerge diff of it, so the whole package.
+    g(repo, 'branch', 'side', 'queue/A');
+    commit(repo, 'src/base-three.ts', 'export const three = 3;\n');
+    g(repo, 'checkout', '-q', 'side');
+    commit(repo, 'src/side.ts', 'export const side = 1;\n');
+    g(repo, 'checkout', '-q', 'develop');
+    commit(wt, 'src/b.ts', 'export const b = 3;\n');
+    expect(g(wt, 'merge', '-q', '--no-edit', 'develop', 'side').code).toBe(0);
+    expect(g(wt, 'show', '-s', '--format=%P', 'HEAD').out.split(' ')).toHaveLength(3);
+    const octopus = await receive();
+    expect(octopus).toMatch(/Whole review package: the base was merged into the branch since the last review.*more than two branches/);
+    expect(octopus).toMatch(/NOTE fix round \(A\): no clean diff of the round's own \(the base was merged into the branch/);
+    expect(text('00-package.md')).not.toContain('Delta review');
+    expect(text('diff.patch')).toContain('src/a.ts');
+  }, 180_000);
+});
+
 // FRIC-RESUME-1: the rules are unit tested in lib/__tests__/doneCheck.test.ts (ownerSpoke, textOnlyCauses).
 describe('resume says who spoke', () => {
   it('--answer without an owner line writes From the orchestrator, and the recorded answer has its mark', async () => {

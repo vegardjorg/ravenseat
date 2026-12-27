@@ -5,8 +5,8 @@
 // Locks: (1) the claims read only the track's own commits (BASE..branch): a test file another track merged to the base
 //   after the fork gives no "adds or changes tests" line; (2) receive's own gate run (gates.mjs --evidence) writes its
 //   time log row with evidence: true, so a second receive still warns on gates=OK; (3) a fix round after the base was
-//   merged into the branch has no clean delta: one NOTE line with the reason, no drift line for the base's files, and the
-//   gate part stays (green here, so no gate line); (4) a fix round with a clean delta gives the finding-files line only
+//   merged into the branch is checked without the base's changes: no drift line for the base's files, and the gate part
+//   stays (green here, so no gate line); (4) a fix round with a clean delta gives the finding-files line only
 //   when neither a finding's file nor its key in a commit message shows the fix; (5) draft-result passes the bonus lines;
 //   (6) draft-result in a track's worktree writes only that track's own result (DRAFT-OWN-1).
 // =============================================================
@@ -128,7 +128,7 @@ function setup(extra: Record<string, unknown> = {}) {
 }
 
 describe('receive: claims and fix round limits, wired', () => {
-  it('ignores a foreign base commit, ignores evidence rows, and gives a NOTE for a fix round after a base merge', async () => {
+  it('ignores a foreign base commit, ignores evidence rows, and checks a fix round after a base merge without the base changes', async () => {
     const { scratch, wt, timeLog, g, run, report } = setup();
 
     // 1. The base's test commit is not the track's: no tests line. gates=OK with no run of the track's own: one line.
@@ -185,8 +185,9 @@ describe('receive: claims and fix round limits, wired', () => {
     const r3 = run('receive', 'A');
     expect(r3.error).toBe('');
     expect(r3.code).toBe(0);
-    expect(r3.out).toMatch(/NOTE fix round \(A\):.*base was merged into the branch/);
-    expect(r3.out).not.toMatch(/WARN fix round \(A\)/);
+    // BASE-SYNC-DELTA-1: the base's changes are left out of the round's own diff, so its limits are checked and none is broken.
+    expect(r3.out).toMatch(/Delta review after fix round 1/);
+    expect(r3.out).not.toMatch(/(?:NOTE|WARN) fix round \(A\)/);
     expect(r3.out).not.toMatch(/adds or changes tests/);
   }, 120_000);
 

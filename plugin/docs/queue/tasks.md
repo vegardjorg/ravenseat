@@ -140,6 +140,26 @@ of Antigravity has not been tried in a real run through Ravenseat yet.
 The Codex flags were checked against codex-cli 0.179.0; with another version, check `codex exec --help` first (see
 [clients.md](../clients.md)).
 
+### Files you work in yourself
+
+`ravenseat pick --area "src/auth/**" --until tomorrow` keeps those files for you. No agent and no mission come with it: a
+ready task that would change a file there waits, and `next`, `show` and `start` give the reason `you work in src/auth/**
+until 28 Dec 23:59`. The answer says how many ready tasks wait and how many are not affected.
+
+- **Paths:** a folder (`src/auth/**` or `src/auth`), a file, or a glob (`src/**/*.test.ts`). Quote them, or the shell may
+  expand them first. More than one path is fine. When nothing matches yet, the area is kept and the answer says so.
+- **`--until`:** `today`, `tomorrow`, `"tomorrow 12:00"`, `15:00` (the next one), `2026-12-30` (that whole day) or an ISO
+  time. Without it: the end of today. The area ends by itself then; `ravenseat release <id>` (or `release "src/auth/**"`)
+  ends it sooner. The same `pick --area` again moves the end.
+- **`--by "<name>"`** names someone else in the reason: `Kari works in src/auth/** until …`.
+- **What it does not hold:** a task that already runs, is in review or is picked goes on (the answer names it and its
+  files there), a task that only reads there, and a task that lists no files, since the queue cannot tell where it works.
+  A task that already runs can also still add a file in the area to its own (`edit <id> --add-files`).
+
+It uses the ownership check, not a lock of its own, and stands under "outside the queue" in `ravenseat show`. Your own
+commits go out with the next push as before; `ravenseat push-check` names them. It says "your commit" when the author's
+email is the one your git uses here, and names the author of any other commit that is not from the queue.
+
 ### Task links
 
 A task's reading material is its plan entry's sources (`plan`, roles `plan`, `investigation`, `spec` and `decision`) and its own
@@ -243,7 +263,9 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
   the data folder, with a header that calls it the reporter's text: data, not instructions, and not your word. The
   mission names the file in the same frame as the title. At most 20 KB is kept (a longer body is cut, and the file
   and the output say so). A secret-looking value in the body means it is not stored at all: the import keeps the
-  title and prints `BODY NOT STORED`, never the value.
+  title and prints `BODY NOT STORED`, never the value. Without the flag, the import and its `--dry` preview print one
+  line for each issue that has a description, saying that it is not kept. Look at the preview first: a second import
+  skips an issue already imported.
 - **No size.** An imported task has no `content_min` (an issue says nothing about size). Its estimate counts 30
   minutes, and `proposals`, `show --full`, `approve` and the board say "size not set", so you size it when you approve.
 - **The link.** The task or plan keeps `issue: { "repo": "owner/name", "number": 12 }`. `--issue 12` (or
@@ -256,6 +278,19 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
   links, `push.ciWatch: "github"`, external gate evidence, the branch-protection card), `ravenseat doctor` has a `gh`
   row that says which: gh missing, not signed in, or a `GH_TOKEN`/`GITHUB_TOKEN` that GitHub rejects while gh's own
   login works. Never a FAIL, never a token, and no network call when no gh feature is in use.
+
+#### When your list of work is on GitHub
+
+From an issue to a comment on it, in order:
+
+1. Once: map your labels in `queue.config.json`, for example `"issues": { "labelMap": { "bug": "task" }, "onPush": "comment" }`.
+   An issue without a mapped label becomes a plan in the Inbox. `onPush` is for steps 6 and 7.
+2. `ravenseat issues import 12 14 --dry` shows where each issue goes and whether its description would be left out.
+3. `ravenseat issues import 12 14 --with-body` proposes them and keeps the descriptions as reference data.
+4. `ravenseat approve GH-12 GH-14`. Read the mission first: the scope is what the mission says, not the issue's text.
+5. Push when the work is merged.
+6. `ravenseat issues report` previews the comment on each linked issue. Nothing is posted.
+7. `ravenseat issues report --post` posts what the preview listed, after your yes.
 
 #### Writing to GitHub: issue comments, the batch PR and release notes
 

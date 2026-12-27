@@ -108,6 +108,17 @@ Three different things can be taken, and freeing one does not free the others:
   - "stop new tasks", "let them finish": `ravenseat pause --drain` (above); "push": push-check, then the push.
   - "send security reviews to Codex": `ravenseat route security codex`; "who does what": `ravenseat route`; "set the
     routing back": `ravenseat route reset`. Say which company then gets the code (the row names it).
+  - "let me try it before it goes in": `ravenseat pause --merges --task <id> --reason "<why>"`, at any time before the
+    merge. It stops only the automatic merges, so do not type the merge either until the owner says so. When the task is
+    received, give the owner the worktree path (`git worktree list`) and what to look at; the owner starts the app. A
+    change: `ravenseat resume <id> --reason fix --answer "<their words>"`; the hold stays, and after the next receive
+    give the path again (a new agent has a new worktree). "Merge it": `ravenseat merge <id>`, which ends the hold. Never
+    use a "Merge it / Change it" question as the hold: any answer to it releases the task.
+  - "build it in three ways, I will pick": one task that owns one file per version plus the final file, held the same
+    way. The pick is one fix round that keeps the chosen version under the final name and deletes the others. Only when
+    the versions must change the same existing files: one task per version, each held the same way, and `ravenseat park
+    <ids>` once all are received. Then `ravenseat continue <id>` and `ravenseat merge <id>` for the picked one,
+    `ravenseat set <id> cancelled` for each of the others, and the cleanup lines that prints (they delete that version).
 - Heavy gate runs take turns on the whole machine: [the queue for heavy gates](#the-queue-for-heavy-gates).
 - With a migration flow, `start`, `fill` and `pick` skip taken blocks: a migration file, the block of a task that is
   not finished, or a block named on a "migration block" line in an active prompt file (a move by hand).

@@ -120,7 +120,7 @@ function externalScan() {
       out.push(`            mentions: ${mentions.map((s) => `${s.id} (${s.status})`).join(', ')}`);
   }
   if (b.externalOnes.length > max) out.push(`  ... and ${b.externalOnes.length - max} older (--max N)`);
-  if (b.baseline) out.push(`  ${b.baseline} commit(s) from before the queue was set up count as the baseline, not as external work`);
+  if (b.baseline) out.push(`  ${b.baseline} commit(s) from before the queue was set up count as the baseline, not as new work`);
 
   // (b) Branches and worktrees outside the queue branches.
   out.push('');
@@ -180,7 +180,7 @@ function externalScan() {
   if (proposed.length) {
     out.push('');
     out.push(
-      'Consistency: external commits mention pending tasks. Are they completed? Accept only after looking at the commit:',
+      'Commits not from the queue mention pending tasks. Are those tasks done? Accept only after looking at the commit:',
     );
     for (const s of proposed) out.push(cut(`  ${s.proposed}   "${s.subject}"`, WIDTH));
   }
