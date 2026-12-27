@@ -271,13 +271,30 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
 - **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google. The read-only sandbox stops
   Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and
   `privatePaths` too, and your own Codex settings still apply. Choose it only if you would run Codex in this project yourself.
-- **The answer.** When all have answered, one `XREVIEW IN` line names one list. The same file, class and place (within 3
+- **The answer.** When all have answered, their answers are joined in one list. The same file, class and place (within 3
   lines) from both agents is one row with both names. An agent that failed, or gave no answer within 30 minutes, is named
   as missing and the other answer goes on. An answer in another form is shown as text, never dropped.
   When no waiter is running, the Claude agent's own answer can also arrive by itself, as a second wake-up besides the list.
-- **Judging.** Such answers mix real errors with small mistakes, so the orchestrator checks every finding against the code
-  first. A real one becomes a task and is judged `accepted`. A false or known one gets
-  `ravenseat xreview judge <F-id> false-positive|duplicate --reason "<why>"`. Then you get a short summary.
+- **The check.** Such answers mix real errors with small mistakes, so one more read-only helper gets the list and tries to
+  disprove every finding in the code. It runs on `findings` in [`clientRoutes`](configuration.md) (the row Check of
+  findings on the Routing tab), else on the client that leads the queue: the orchestrator then starts it from an
+  `XREVIEW CHECK` line. When that client wrote findings with its usual model, another of its models checks them; Codex has
+  no list of models here, so it uses its usual one.
+- **The verdicts.** For each finding the helper says confirmed, exaggerated (real, but rare or harmless), false or known, its
+  own severity and a file and line as evidence. A place that is not on the base branch does not count. The verdicts are
+  stored as `ravenseat xreview judge` stores them (accepted; false-positive for false and exaggerated; duplicate for
+  known), so `xreview list --sources` shows how often each source is right. One without evidence gets no verdict: its
+  reason is stored, and the list gives it to the orchestrator to check.
+- **The tasks.** A confirmed finding becomes a proposed task with what is wrong, the evidence, the effect and a
+  recommendation. It never starts before your yes, also with `proposals.autoAccept` on. `adversarialReview.confirmed`
+  set to `auto` approves it at once instead, with the helper's severity, except one that needs a choice of design,
+  architecture or security. At most five tasks are made in one pulse; the rest follow in the next.
+- **What you get.** One `XREVIEW IN` line and one numbered list: what is wrong, the evidence, the effect and what to do
+  (build it, wait or drop it). "As recommended" takes all of it.
+- **When the check fails.** The helper does not start, gives no answer within 30 minutes (60 on another client) or answers
+  in another form: the orchestrator gets the joint list with the reason and checks each finding itself. A real one becomes
+  a task and is judged `accepted`; a false or known one gets
+  `ravenseat xreview judge <F-id> false-positive|duplicate --reason "<why>"`.
 - **On the board.** Settings > Adversarial review turns it on or off and sets the number of commits and the agents; an
   agent that is not ready says why and cannot be chosen. While it is on, the top shows `Review 6/20`, or
   `Review running, 1 of 2 in` (`Review 1/2 in` in a narrow window). A press shows the last result, what is not in it
@@ -286,8 +303,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
 - **When nobody answers.** The count stands, one line says why, and the next try comes after 5 more commits or with
   `xreview now`.
 
-A review never stops a merge, a start or a push, and it takes no track slot. It costs one or two agent runs and one
-wake-up each time. `ravenseat xreview status` shows the count, the running review and the last result. `now` refuses
+A review never stops a merge, a start or a push, and it takes no track slot. It costs one or two agent runs,
+one more for the check when there are findings, and one or two wake-ups each time. `ravenseat xreview status` shows the count, the running review and the last result. `now` refuses
 inside a track worktree.
 
 ### Flaky gate commands

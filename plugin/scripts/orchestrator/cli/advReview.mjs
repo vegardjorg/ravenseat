@@ -12,13 +12,18 @@
 // An agent outside the session is started without a shell, with an argument list, a time limit and an environment that
 // is an allowlist (lib/outsideEnv.js), so no token of this session reaches it.
 //
-// Used by: cli/xreview.mjs, cli/pulseCheck.mjs. Tested in: __tests__/xreviewFlow.test.ts, lib/__tests__/advReview.test.ts.
+// The findings of a review are checked by one more helper before anyone gets them (ADV-VERIFY-1, lib/advVerify.js); the
+// start, the verdicts and the tasks of that check are handed over here too.
+//
+// Used by: cli/xreview.mjs, cli/pulseCheck.mjs. Tested in: __tests__/xreviewFlow.test.ts, lib/__tests__/advReview.test.ts,
+// __tests__/advVerify.e2e.test.ts.
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
-import { BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, require } from './context.mjs';
+import { BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, read, require } from './context.mjs';
+import { addTask } from './kickstart.mjs';
 import { autoEnv } from './pulse/act.mjs';
 import { fromTrackWorktree } from './pulse/collect.mjs';
 import { findTranscript, gitLarge, readTimeLog } from './tracks.mjs';
@@ -105,7 +110,25 @@ function deps() {
     logged: (since) => require('./lib/findingLog.js').read(null, { since }).rows,
     resolve: (bin, script) => AR().findProgram(bin, { script }),
     exec,
+    // ADV-VERIFY-1 (lib/advVerify.js): the helper that checks the findings, their verdicts and their tasks.
+    startCheck: (x, o) => require('./lib/reviewerStart.js').startCheck(x, { root: MAIN_TREE, cfg: CONFIG, ...o }),
+    checkRun: (prompt) => require('./lib/reviewerStart.js').checkRun(prompt),
+    record: (id, verdict, reason) => require('./lib/advVerify.js').storeVerdict(id, verdict, reason),
+    addTask: addFinding,
+    hasTask: (id) => {
+      const queue = read();
+      return queue.tasks.some((t) => t.id === id) || require('./lib/queueArchive.js').archivedIds(queue).includes(id);
+    },
   };
+}
+
+/** The task of a confirmed finding, through `ravenseat add` and its checks: { ok, output }. */
+function addFinding(task, { approved }) {
+  const { batched, ...rest } = task;
+  const found = require('./lib/queueLogic.js').suggestProject(task, read().projects);
+  // Lite mode has no batch queue.
+  const own = { ...rest, ...(batched && !require('./lib/liteMode.js').isLite(CONFIG) ? { batched } : {}), ...(found?.pid && found.safe ? { project: found.pid } : {}) };
+  return addTask(own, { approved });
 }
 
 /**

@@ -119,6 +119,18 @@ const ROWS = Object.freeze([
     'claude stays with the provider of this session. Files under privatePaths are left out of the package and secrets are ' +
     'masked, but the codex read-only sandbox can also read other files on this machine, .env files and privatePaths too. ' +
     'antigravity is refused until it has been tried in a real session. `adversarial` in clientRoutes comes before this list.'),
+  // ADV-VERIFY-1. Friction: one more read-only agent run per review with findings, before the same one wake-up. propose
+  // by default: a task never starts before the owner's yes.
+  row('adversarialReview.confirmed', 'review', 'choice', 'Confirmed findings of an adversarial review',
+    'One more read-only agent checks every finding against the code first. propose: each one it confirms is a proposed ' +
+    'task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture ' +
+    'or security still waits for you. `findings` in clientRoutes says which client checks.', {
+      choices: ['propose', 'auto'],
+      weakens: (v, std) => v === 'auto' && std !== 'auto',
+      protects: 'Tasks, and the tokens they use, that start without your approval.',
+      whyNot: 'Auto approves every finding the helper confirms, on the word of one agent; each task runs an agent and changes code without asking.',
+      changes: 'Confirmed findings are approved by the queue itself. Doctor will report it.',
+    }),
   row('proposals.autoAccept.enabled', 'limits', 'onoff', 'Auto-accept proposals',
     'A proposal from an agent that fits the rules is approved by the queue itself, logged and can be undone.', {
       ...QUEUE,

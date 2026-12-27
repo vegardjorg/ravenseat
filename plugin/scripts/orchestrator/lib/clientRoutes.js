@@ -5,7 +5,8 @@
 // are one map from a role to a client:
 //   { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
 // A role is a reviewer type, `review` for every reviewer without a line of its own, `triage`, or `adversarial`
-// (ADV-TRIGGERS-1: the adversarial review, lib/advReview.js; only from the setting, before adversarialReview.agents).
+// (ADV-TRIGGERS-1: the adversarial review, lib/advReview.js; only from the setting, before adversarialReview.agents), or
+// `findings` (ADV-VERIFY-1: the helper that checks its findings, lib/advVerify.js; only from the setting).
 //
 // Why a map a person writes: a route sends code to the company behind that client. So nothing here ever chooses a client
 // that is not named, a wrong name is refused when it is written, and one that is in the file anyway sends nothing: the
@@ -40,7 +41,7 @@ function readTarget(value, at, clients) {
 /**
  * The client and model for one helper, or null when nothing names one: the host runs it.
  * @param {string} role the reviewer type (not read for the other kinds)
- * @param {{ kind?: 'review'|'triage'|'adversarial', routes?: object|null, cfg?: object, clients?: object }} o routes: the task's client_routes
+ * @param {{ kind?: 'review'|'triage'|'adversarial'|'findings', routes?: object|null, cfg?: object, clients?: object }} o routes: the task's client_routes
  * @returns {{ client: string|null, model: string|null, problem: string|null }|null} problem: why it names no client
  */
 function routeFor(role, { kind = 'review', routes = null, cfg = {}, clients = require('./clients/index.js') } = {}) {
@@ -56,7 +57,7 @@ function routeProblems(map, label, clients = require('./clients/index.js')) {
   if (map == null) return [];
   if (!isObject(map)) return [`${label} must be an object, such as { "review": "<client>" }`];
   return Object.entries(map).flatMap(([name, value]) => {
-    if (!ROLE.test(name)) return [`${label}: ${JSON.stringify(name.slice(0, 40))} is no reviewer type, review, triage or adversarial (lower case letters, digits and dashes)`];
+    if (!ROLE.test(name)) return [`${label}: ${JSON.stringify(name.slice(0, 40))} is no reviewer type, review, triage, adversarial or findings (lower case letters, digits and dashes)`];
     return readTarget(value, `${label}.${name}`, clients).problem ?? [];
   });
 }

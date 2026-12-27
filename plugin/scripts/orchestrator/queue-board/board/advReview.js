@@ -101,6 +101,7 @@ function advReviewSection(d) {
   const rows = ['enabled', 'everyCommits', 'agents'].map((k) => registryRow(d, `adversarialReview.${k}`));
   if (!v || rows.some((r) => !r)) return null;
   const [on, every, agents] = rows;
+  const confirmed = registryRow(d, 'adversarialReview.confirmed');
   const help = sectionHelp('setting-adv-review', 'setting-adv-review-title', ADV_TITLE, on.explanation);
   return el(
     'section',
@@ -114,6 +115,7 @@ function advReviewSection(d) {
     advSettingField(every),
     advStartsField(registryRow(d, 'adversarialReview.starts')),
     advAgentsField(agents, d),
+    confirmed ? advSettingField(confirmed) : null, // an older server has no such row
   );
 }
 

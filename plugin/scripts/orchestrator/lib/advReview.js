@@ -18,6 +18,8 @@
 //      adversarialReview.everyCommits. The first time, and after a rewritten base, the count starts at the tip.
 //   3. gives what is to be said: the start line for the Claude agent and the joint list (items), a plain line (lines).
 //      `marks` are run after the text is printed, so a line that was never shown comes again.
+// A joined list is first checked against the code by one more read-only helper (ADV-VERIFY-1, lib/advVerify.js): its line comes
+// when that is over, and no other review ends or starts until then.
 //
 // WHAT IS SENT: one package per part, <dataFolder>/adv-review/<id>/package-<n>.md, the same files for every agent: the
 // diff without privatePaths, redacted (lib/storeText.js). A hit in the push check on the range or on any line that is sent
@@ -38,7 +40,7 @@
 // reads this tick's lines (it then claims no start line), next: false to leave what waits for the next tick, root (the
 // project folder, for the private check of a plan or report), forStore (lib/storeText.js when left out), clients
 // (lib/clients/index.js when left out), resolve(bin, script) (findProgram; left out, begin does not ask if a program is
-// installed) }; for runAgent also exec(command, args, o).
+// installed) }; for runAgent also exec(command, args, o), and for the check of the findings what lib/advVerify.js names.
 //
 // Used by: cli/advReview.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
@@ -47,6 +49,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const XR = require('./xreview.js');
+
+const AV = () => require('./advVerify.js');
 
 const FAMILY = require('./store/families.js').family('adv-review');
 
@@ -1236,13 +1240,14 @@ function finish(d, s) {
     || (run.what.kind === 'push' && Boolean(s.last) && (s.base ?? d.base) === d.base && isAncestor(d, run.from, s.last) === true && isAncestor(d, s.last, run.to) === true);
   // A list no pulse has printed yet is not lost when the next review ends first.
   const earlier = s.result && !s.result.said ? [...listOf(s.earlier), { id: s.result.id, line: s.result.line }].slice(-UNSAID_MAX) : listOf(s.earlier);
+  const check = AV().checkOf(d, { run, groups, raw });
   return {
     ...s,
     ...(counted ? { base: d.base, last: run.to, failed: null } : {}),
     running: null,
     sent: sentWith(s, run),
     earlier,
-    result: { id: run.id, from: run.from, to: run.to, at: iso(d.now()), count, missing, file, line: text, said: false, session: answered.some(([, a]) => a.session) },
+    result: { id: run.id, from: run.from, to: run.to, at: iso(d.now()), count, missing, file, line: text, said: false, session: answered.some(([, a]) => a.session), ...(check ? { check } : {}) },
   };
 }
 
@@ -1316,11 +1321,16 @@ function tick(d) {
   try {
     if (!set.enabled && !fs.existsSync(path.join(d.folder, FAMILY.file))) return out;
     let s = readState(d.folder);
-    if (s.running) {
+    const checking = () => AV().isOpen(s.result?.check);
+    if (s.running && !checking()) {
       settle(d, s.running);
       s = readState(d.folder);
     }
-    if (!s.running && listOf(s.waiting).length && d.next !== false) {
+    if (checking()) {
+      out.lines.push(...AV().step(d, s.result));
+      s = readState(d.folder);
+    }
+    if (!s.running && !checking() && listOf(s.waiting).length && d.next !== false) {
       startWaiting(d, set);
       s = readState(d.folder);
     }
@@ -1335,11 +1345,18 @@ function tick(d) {
       out.items.push(first);
       mark(() => told(d, id));
     }
+    let next = AV().startLine(d, s.result, SHOW_MS);
+    if (next && d.show !== false) next = AV().claimStart(d, s.result.id, SHOW_MS);
+    if (next) {
+      const { id } = s.result;
+      out.items.push(next);
+      mark(() => AV().told(d, id));
+    }
     for (const { id, line: text } of listOf(s.earlier)) {
       out.items.push(text);
       mark(() => update(d.folder, (x) => ({ ...x, earlier: listOf(x.earlier).filter((e) => e.id !== id) })));
     }
-    if (s.result && !s.result.said) {
+    if (s.result && !s.result.said && !checking()) {
       const { id } = s.result;
       out.items.push(s.result.line);
       mark(() => update(d.folder, (x) => (x.result?.id === id && !x.result.said ? { ...x, result: { ...x.result, said: true } } : null)));
@@ -1377,6 +1394,10 @@ function statusLines(d) {
   if (listOf(s.waiting).length) out.push(`Waiting: ${s.waiting.map(titleOf).join(', ')}.`);
   if (s.failed) out.push(`Last try: ${s.failed.id ?? 'not started'} at ${s.failed.at} gave no answer; the next one comes ${RETRY_COMMITS} commits after ${short(s.failed.tip)}, or with ${d.cli} xreview now.`);
   if (s.result) out.push(`Last: ${s.result.id} at ${s.result.at}, ${s.result.count}${s.result.missing.length ? `; missing: ${s.result.missing.join('; ')}` : ''}. The list: ${s.result.file}`);
+  const check = s.result?.check;
+  if (AV().isOpen(check)) out.push(`The findings of ${s.result.id} are being checked against the code since ${check.at}${check.client ? ` by ${check.client}` : ''}; the list comes when that is done.`);
+  else if (check?.state === 'done') out.push(`Checked by ${check.client}: ${check.file}`);
+  else if (check) out.push(`Its findings are not checked: ${check.why}.`);
   return out;
 }
 
@@ -1408,9 +1429,12 @@ function isAnswer(text) {
 /**
  * What the agent this session started for review `id` answered: { text }, or null while there is nothing. Read from the
  * time log `rows` since `from` and the agent's transcript (agentOf(row) -> { mission, text, answer } or null). It has answered
- * when its end is in the log. `late` (its time is out): an answer in the asked form counts without one.
+ * when its end is in the log. `late` (its time is out): an answer in the asked form counts without one. `check`: the agent
+ * that checks the findings of that review (lib/advVerify.js), with its own message and form.
  */
-function sessionAnswer({ id, from, late }, { rows, agentOf }) {
+function sessionAnswer({ id, from, late, check = false }, { rows, agentOf }) {
+  const about = check ? (said) => AV().checkIn(blocksOf(said)) : reviewOf;
+  const inForm = check ? (text) => AV().readAnswer(text).size > 0 : isAnswer;
   const bare = require('./projectRoot.js').bareAgentType;
   const mine = listOf(rows).filter((r) => r?.agent_id && bare(r.agent_type) === REVIEWER && msOf(r.time) >= msOf(from));
   const ended = new Set(mine.filter((r) => r.event === 'done').map((r) => r.agent_id));
@@ -1422,9 +1446,9 @@ function sessionAnswer({ id, from, late }, { rows, agentOf }) {
     } catch {
       continue; // error-ignored: a transcript that cannot be read is no answer; the agent is named as missing in time
     }
-    if (!said || reviewOf(said) !== id) continue;
+    if (!said || about(said) !== id) continue;
     if (ended.has(agent)) return { text: said.answer ?? '' };
-    if (isAnswer(said.answer)) return { text: said.answer };
+    if (inForm(said.answer)) return { text: said.answer };
   }
   return null;
 }
@@ -1439,17 +1463,26 @@ const TYPE_MS = 24 * 60 * MIN;
  * onMessage): its answer is in the joint list, which comes as the one wake-up. Held only while `wait --pulse` brings that list
  * (a plain wait never does; a heartbeat with no mode, from an older version, counts as plain);
  * the answer is read from the agent's transcript, so nothing is lost. Only for the reviewer: typeOf(from) is the sender's
- * agent type in the time log since then, and another type, or none, is let through. Reads only.
+ * agent type in the time log since then, and another type, or none, is let through. Reads only. The agent that checks the
+ * findings (lib/advVerify.js) is held the same way: its answer comes as the checked list.
  */
 function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
-  const id = reviewOf({ mission, text });
+  const checked = AV().checkIn(blocksOf({ mission, text }));
+  const id = checked ?? reviewOf({ mission, text });
   if (!id || require('./projectRoot.js').bareAgentType(typeOf(now - TYPE_MS)) !== REVIEWER) return null;
   const s = readState(folder);
-  if (s.result?.id === id && s.result.session) return `The answer of ${id} is in its joint list already (${s.result.file}); nothing to do.`;
-  const a = s.running?.id === id ? ofSession(s.running)?.[1] : null;
-  if (!a || a.state === 'missing') return null;
+  if (checked) {
+    const check = s.result?.id === id ? s.result.check : null;
+    if (check?.state === 'done') return `The answer of the check of ${id} is in its list already (${check.file}); nothing to do.`;
+    if (!AV().isOpen(check)) return null;
+  } else {
+    if (s.result?.id === id && s.result.session) return `The answer of ${id} is in its joint list already (${s.result.file}); nothing to do.`;
+    const a = s.running?.id === id ? ofSession(s.running)?.[1] : null;
+    if (!a || a.state === 'missing') return null;
+  }
   const beat = require('./store/fileBackend.js').readJson(path.join(folder, 'wait-heartbeat.json'), { onCorrupt: 'empty', fallback: null });
   if (beat?.mode !== 'pulse' || !(now - msOf(beat.beatAt) < BEAT_MS)) return null;
+  if (checked) return `The check of the findings of ${id} is in. It comes as one list; nothing is lost and nothing to do.`;
   return `The Claude answer of ${id} is in. It comes with the other agents' answers in one list; nothing is lost and nothing to do.`;
 }
 

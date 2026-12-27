@@ -28,6 +28,14 @@
           ],
           "type": "array"
         },
+        "confirmed": {
+          "description": "Confirmed findings of an adversarial review. One more read-only agent checks every finding against the code first. propose: each one it confirms is a proposed task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture or security still waits for you. `findings` in clientRoutes says which client checks.",
+          "default": "propose",
+          "enum": [
+            "propose",
+            "auto"
+          ]
+        },
         "enabled": {
           "description": "Adversarial review by itself. Every few commits on the base branch one or two agents try to prove the new code wrong, and the orchestrator gets one list to check against the code. It costs one or two agent runs each time. Never a stop. `ravenseat xreview now` starts one by hand, also when this is off.",
           "default": false,
