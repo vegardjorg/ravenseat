@@ -213,13 +213,13 @@ function verification({ quickGates, doneCommand, reviewed, noVerdict = null }) {
 }
 
 /** The line ravenseat merge prints for a verification. Quiet guidance (lib/guidance.js) keeps the fact and drops the advice. */
-function verificationLine({ status, checks, noVerdict = null }, { quiet = false } = {}) {
+function verificationLine({ status, checks, noVerdict = null }, { quiet = false, cli } = {}) {
   if (noVerdict) return `MERGED, NOT VERIFIED: the quick gates gave no verdict: ${noVerdict}.${checks.length ? ` Passed: ${checks.join(', ')}.` : ''}`;
   if (quiet && status === 'audited') return 'Audited, not verified: an agent reviewed this change, but no check ran.';
   if (quiet && status === 'unverified') return 'Not verified: no gates, done command or agent review ran.';
   if (status === 'verified') return `Verified: your checks passed (${checks.join(', ')}). The code can still be wrong.`;
-  if (status === 'audited') return `AUDITED, not verified: an agent reviewed this change, but no check ran. ${addChecks()}.`;
-  return `MERGED, NOT VERIFIED: no gates, no done command and no agent review ran. ${addChecks()}.`;
+  if (status === 'audited') return `AUDITED, not verified: an agent reviewed this change, but no check ran. ${addChecks(cli)}.`;
+  return `MERGED, NOT VERIFIED: no gates, no done command and no agent review ran. ${addChecks(cli)}.`;
 }
 
 /**
@@ -253,8 +253,8 @@ const lightReviewSkippedLine = (id, testsSeen, run = null) =>
     : "this delivery's quick gate.");
 
 /** The line ravenseat receive prints when neither a gate nor a done command ran on the delivery. */
-const noChecksLine = (id, { quiet = false } = {}) =>
-  quiet ? `${id}: no checks ran.` : `${id}: NO CHECKS RAN: gates.quick is empty and the task has no done command. ${addChecks()}.`;
+const noChecksLine = (id, { quiet = false, cli } = {}) =>
+  quiet ? `${id}: no checks ran.` : `${id}: NO CHECKS RAN: gates.quick is empty and the task has no done command. ${addChecks(cli)}.`;
 
 module.exports = {
   CI_FILES,
@@ -265,6 +265,7 @@ module.exports = {
   lightReviewReasons,
   DISMISS,
   RESTORE,
+  addChecks,
   question,
   dismissalOf,
   readDismissal,

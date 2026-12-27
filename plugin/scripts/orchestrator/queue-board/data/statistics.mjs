@@ -917,14 +917,15 @@ export function statisticsData(ctx) {
       ...Object.fromEntries(windows.map((w) => [WINDOW_KEYS[w.minutes], { used_percentage: w.used, resets_at: w.resetsAt === null ? null : w.resetsAt / 1000 }])),
     };
   }
-  /** Asks the leading client's reader when it is due; never waits for it. */
+  /** Asks the leading client's reader when it is due (ctx.QUOTA_NOW: the clock in tests); never waits for it. */
   function askClientQuota() {
+    const now = ctx.QUOTA_NOW?.() ?? Date.now();
     const folder = path.dirname(RATE_FILE);
     const client = require('../../lib/hostSession.js').hostClient({ folder });
     const host = client?.quota && !RL.windowsReader(client) ? client.id : null;
     const same = clientReading.host === host;
-    if (same && (!host || clientReading.pending || Date.now() - clientReading.at < RL.WRITE_INTERVAL_MS)) return;
-    const mine = { host, at: Date.now(), value: same ? clientReading.value : null, pending: null };
+    if (same && (!host || clientReading.pending || now - clientReading.at < RL.WRITE_INTERVAL_MS)) return;
+    const mine = { host, at: now, value: same ? clientReading.value : null, pending: null };
     clientReading = mine;
     if (!host) return;
     const quotaOf = ctx.QUOTA_OF ?? require('../../lib/clientQuota.js').quotaOf;

@@ -1001,7 +1001,7 @@ export function receivePackage({
   const tipRev = pin?.tip ?? branch;
   // Nothing automatic looked at this delivery (lib/controls.js). A warning, never a stop; a PARTIAL track runs nothing anyway.
   if (result?.status !== 'PARTIAL' && !CONTROLS.commandsOf(CONFIG.gates?.quick).length && !doneCheck)
-    console.log(CONTROLS.noChecksLine(id, { quiet: GUIDANCE.isQuiet(read()) }));
+    console.log(CONTROLS.noChecksLine(id, { quiet: GUIDANCE.isQuiet(read()), cli: CLI }));
   // Green, but no tests ran (lib/zeroTests.js, GS-1): one NOTE line for the quick gate and the done command together.
   // A caveat, never a stop; the package gets a section and the board a small badge.
   const ZT = require('./lib/zeroTests.js');
