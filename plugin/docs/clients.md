@@ -1,19 +1,19 @@
 # Clients
 
 **Claude Code does everything here: it leads the queue, writes code and reviews.** Codex can write code and review too, and can be set
-up to lead the queue, also on a machine without Claude Code ([Start with only Codex](#start-with-only-codex)). Antigravity can take a
-task of any class too, with full access to your machine, but that has not been tried in a real queue run yet.
+up to lead the queue, also on a machine without Claude Code ([Start with only Codex](#start-with-only-codex)). Antigravity can do all
+three as well, with full access to your machine: in one trial it ran a small queue alone, from takeover to merge.
 
 | | Claude Code | Codex CLI | Antigravity |
 |---|---|---|---|
-| Lead the queue | yes | can be set up; the hooks are not checked in a real Codex run yet | off: written, not tried in a real run |
+| Lead the queue | yes | can be set up; the hooks are not checked in a real Codex run yet | yes, tried in one small queue without its window; its setup is still [behind a setting](#codex-or-antigravity-as-the-orchestrator) |
 | Do a task that ends in a report (class U) | yes | yes | yes |
-| Write code (class K, D or D+) | yes | yes, with full access to your machine | yes, with full access to your machine; not tried in a real queue run yet |
-| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | written, but the queue does not start it yet |
+| Write code (class K, D or D+) | yes | yes, with full access to your machine | yes, with full access to your machine |
+| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | when Antigravity leads the queue; told to change nothing, an instruction and not a block |
 | Review with `ravenseat xreview` (runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | refused until it has been tried in a real session |
-| What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | the flags, against the help of codex-cli 0.179.0; one recorded read-only turn that went well; one trial outside this adapter where Codex with full access edited, tested and committed. No failed run is recorded | the flags, against the help of agy 1.6.1; one trial outside this adapter with agy 1.6.4 and full access, where its builds finished and its hooks stopped a push. No run that Ravenseat started itself is recorded |
+| What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | the flags, against the help of codex-cli 0.179.0; one recorded read-only turn that went well; one trial outside this adapter where Codex with full access edited, tested and committed. No failed run is recorded | one live round on Windows with agy 1.6.4 as the only client: three small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#antigravity)) |
 
-macOS is not tested. We have no record of a whole queue task, from `pick` to delivery, done in Codex or Antigravity. An adapter in the
+macOS is not tested. We have no record of a whole queue task, from `pick` to delivery, done in Codex. An adapter in the
 code is no promise that a client works for you: start with one small task.
 
 ## Before you use another client
@@ -52,7 +52,7 @@ with the line in `.gitignore` that keeps that folder out of git.
 
 ## Codex or Antigravity as the orchestrator
 
-Codex needs no setting. Antigravity as the orchestrator is not finished and has not been tried in a real run yet, so it is off:
+Codex needs no setting. Antigravity can lead the queue, but installing its hooks is still behind a setting:
 `ravenseat setup --client antigravity` shows its plan, and `--apply` writes nothing until `clients.hostSetup` is `true` (default
 `false`). An `--undo` of an earlier setup always works. For both clients these are the owner's: from inside a Codex or Antigravity session, `--apply` (also with
 `--undo`), `--settings`, `--claude-md`, `--overwrite`, `--update` and `--upgrade` are refused. Two checks do that, and both have a
@@ -74,7 +74,7 @@ Other coding clients run tracks or reviews through the same deliver and receive 
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
 | Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only where its sandbox starts ([Codex](#codex)); not tried in a real run through Ravenseat yet |
-| Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on | writes with full access; not tried in a real run through Ravenseat yet |
+| Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on; when Antigravity leads the queue, `fill` prints a start command for the session to run | writes with full access; tried in one live round ([Antigravity](#antigravity)) |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).
@@ -83,6 +83,8 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 | --- | --- | --- |
 | Claude Code | Claude Code; Codex when `clientRoutes` or the task names it | Claude Code; Codex when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.codex.autoLaunch`; Antigravity the same way, by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
 | Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
+| Antigravity | Antigravity (tried); another client only when `clientRoutes` or the task names it (not tried) | Antigravity, as commands the session runs in the background (tried); another client when a task names it (not tried) |
+
 ## On the board
 
 **Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
@@ -211,6 +213,14 @@ Codex can also review through `ravenseat xreview`, whoever leads the queue.
 The adapter (`lib/clients/antigravity/`) is pure as well: it builds a dispatch intent and never starts a process,
 registers a hook or writes a file.
 
+**What was tried** (27 December 2026, agy 1.6.4 on Windows, full access, Claude Code and Codex not on the PATH, a small test
+project without a remote): the takeover, two builders at the same time, the wake when they finished, receive, review, one fix
+round, merge, and a new conversation that took over after the first one was stopped in the middle of a build. All of it worked.
+A push without the owner's word was refused, in the session and in its subagent.
+
+**What was not tried:** the Antigravity window or desktop app as the orchestrator (the round used `agy -p`), your own "push"
+that opens a push, installing the hooks with `setup --apply`, a long session that is compacted, and more than two builders.
+
 - `pick` prints (and `resume` for a fix round) one command to run in the task's worktree, in bash or PowerShell, not cmd:
   it is `agy --dangerously-skip-permissions --add-dir <scratch> --output-format stream-json -p '<prompt>'`. The prompt names the
   mission file and tells the agent to change files, run the checks and commit itself. The report starts with the RESULT
@@ -250,8 +260,8 @@ registers a hook or writes a file.
   one that is read. Your "push", or your yes to a question that names the push, lets one plain push through; without it in a chat
   that can be read, the push is refused and the refusal says how to give it. When the chat cannot be read, an ordinary push to the
   configured `remote` goes on, except in a project with no gates (see above). Antigravity has no place for a message beside a call that passes, so the hook writes its line to
-  stderr, where you may not see it; git's own `pre-push` prints the same line once Antigravity is the recorded host. Not tried in
-  a real run yet.
+  stderr, where you may not see it; git's own `pre-push` prints the same line once Antigravity is the recorded host. The
+  refusal was seen in the live round; a push that your word opens was not tried.
 - **How your yes is recognised in Antigravity:** Ravenseat takes your yes from what you type in the Antigravity chat, in the
   desktop app or the terminal, read from Antigravity's own file of the conversation the command runs in. It opens the step it
   answers. Builders, reviewers and subagents never count as you, and a yes in another conversation opens nothing
@@ -263,9 +273,10 @@ registers a hook or writes a file.
   conversation an agent starts on its own with `agy -p` counts the prompt it was given as typed text. The same holds for a
   conversation of yours that a program resumes with `agy -p`: its prompt looks like a line you typed there. With `approvals.ask`
   on, no yes in the chat counts. Not tried in a real run yet.
-- Full access, for every task. In one trial with agy 1.6.4 the hooks ran and stopped a push; whether they fire
-  inside its subagents and in a builder's worktree is not measured yet. A builder is a run of its own, never a subagent. A reviewer is the same command, told to only
-  read (an instruction, not a block); the queue does not start one yet.
+- Full access, for every task. Measured with agy 1.6.4: hooks run in the session, in its subagents and in a reviewer, but in a
+  builder's worktree only when that folder has `.agents` too. A new worktree has it only when `.agents` is committed. Without it a
+  builder has its instructions and git's own `pre-push`, and no hook. A builder is a run of its own, never a subagent. A reviewer
+  is the same command, told to only read (an instruction, not a block).
 - An agent the session starts with `invoke_subagent` has write tools off, and no search, list or shell tool: it reads files by path
   (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in
   `lib/clients/antigravity/facts.js`).
@@ -273,7 +284,7 @@ registers a hook or writes a file.
   `"read": false` and the stored board key, for the orchestrator and for queue agents, and secret files such as `.env`
   when `guards.secretReads` is `block`. A shell line that reads the board key or such a secret file is denied too; only a
   `privatePaths` entry is still open to the shell. While `queue.config.json` does not parse, these two tools read only that file,
-  since the private paths are not known. The hooks have not been tried in a real run (above). `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
+  since the private paths are not known. These read denials were not part of the live round. `read_file` also reads outside the active workspace (the main tree, `.git`), so without the hooks
   nothing is closed. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
@@ -284,5 +295,4 @@ registers a hook or writes a file.
 - Capabilities: `sandbox` no (the `agy --sandbox` form is not the registered one), `resume` yes (the `send_message`
   line above), `usage` no, `hooks` no, `cloud` no.
 
-**To be checked:** only the CLI flags and the tool lists have been checked against a real Antigravity (agy 1.6.x,
-2026-12-19); what is still unverified is listed in the adapter's `readiness` and the facts in `lib/clients/antigravity/facts.js`.
+**To be checked:** what is still unverified is listed in the adapter's `readiness` and the facts in `lib/clients/antigravity/facts.js`.

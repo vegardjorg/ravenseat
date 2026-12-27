@@ -1,0 +1,1 @@
+Added: Antigravity can lead the queue: in a live round with agy 1.6.4 as the only client it ran a small queue from takeover to merge, with a fix round and a restart. Installing its hooks with ravenseat setup is still behind clients.hostSetup.

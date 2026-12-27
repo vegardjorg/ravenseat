@@ -30,8 +30,8 @@
 // (./bridge.cjs), the stream reducer (./events.js), the work kinds (./work.js) and the setup plan (./setupPlan.js) ride
 // along as data for build plan B4-B9. CLIENT-EVENTS-1: readOutput runs a launched run's output file through ./events.js;
 // receive calls it through lib/trackActivity.js outputResult (tested in lib/__tests__/clientEvents.test.ts).
-// Setup installs the hooks in the main checkout and a builder works in its worktree. Whether they also apply there is not
-// measured yet; the live round (SELF-LIVE-AGY) checks it, and the lines that start a builder say so (HOOKS_NOTE).
+// Setup installs the hooks in the main checkout (.agents/) and a builder works in its worktree. Measured (SELF-LIVE-AGY, agy
+// 1.6.4): they fire there only when the worktree has .agents too; the lines that start a builder say so (HOOKS_NOTE).
 // =============================================================
 'use strict';
 
@@ -307,12 +307,11 @@ function scheduleLines(l) {
 const READINESS = Object.freeze({
   installed: false,
   nativeSubagentWorkspaceVerified: false,
-  subagentHookInheritanceVerified: false,
+  subagentHookInheritanceVerified: true, // SELF-LIVE-AGY: a subagent's push was refused by the hook
   cliFlagsCheckedAgainstHelp: Boolean(facts.SOURCE.checkedAgainstHelp),
   transcriptCompatibility: false,
-  automaticWakeupVerified: false,
-  // `builder`: until a builder Ravenseat started itself has delivered.
-  writingWorkerVerified: false,
+  automaticWakeupVerified: false, // seen in `agy -p` only, not in the window
+  writingWorkerVerified: true, // SELF-LIVE-AGY: builders Ravenseat started delivered and were merged
 });
 
 /** ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here. There is no reviewRun yet, so it may not. */
@@ -333,7 +332,7 @@ const PROGRAM = {
 };
 
 /** Said where a builder's start is printed (commandLine, and lib/clientRunner.js startNote). */
-const HOOKS_NOTE = 'it is not measured yet whether the Ravenseat hooks also apply in its worktree, the live round checks it';
+const HOOKS_NOTE = 'the Ravenseat hooks apply in its worktree only when that folder has .agents too';
 
 /**
  * SELF-AGY-1: agy started as a command, as a builder (lib/clientRunner.js), in the task's worktree. The prompt names the mission

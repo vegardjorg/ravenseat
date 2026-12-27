@@ -38,10 +38,10 @@ describe('antigravity adapter: registry and the cli form', () => {
     // The contract checks themselves live in clientContract.test.ts only (reviewer L2, AG-INT-1b): no copy here.
     expect(CL.clientIds()).toContain('antigravity');
     expect(CL.clientFor('antigravity').id).toBe(AG.id);
-    // AG-READINESS-SYNC-1: only the flags check is done (AGW-2); every other flag waits for a real run.
-    const { cliFlagsCheckedAgainstHelp, ...rest } = AG.readiness;
-    expect(cliFlagsCheckedAgainstHelp).toBe(true);
-    expect(Object.keys(rest).length).toBeGreaterThan(5);
+    // The flags check (AGW-2) and what the live round showed (SELF-LIVE-AGY) are done; every other flag waits for a real run.
+    const { cliFlagsCheckedAgainstHelp, subagentHookInheritanceVerified, writingWorkerVerified, ...rest } = AG.readiness;
+    expect([cliFlagsCheckedAgainstHelp, subagentHookInheritanceVerified, writingWorkerVerified]).toEqual([true, true, true]);
+    expect(Object.keys(rest).length).toBeGreaterThan(3);
     expect(Object.values(rest).every((v) => v === false)).toBe(true);
   });
 
@@ -289,7 +289,7 @@ describe('antigravity: the printed command (AGW-1)', () => {
       expect(line).not.toMatch(/dispatch intent|\{"|[\r\n\u2028\u2029]/);
       expect(line).toContain("agy --dangerously-skip-permissions --add-dir '<scratch>' --output-format stream-json -p 'Ravenseat task AG9, track AG9, role track. ");
       expect(line).toContain('in the folder ".claude/worktrees/queue-AG9"');
-      expect(line).toContain('not measured yet whether the Ravenseat hooks also apply in its worktree');
+      expect(line).toContain('the Ravenseat hooks apply in its worktree only when that folder has .agents too');
       expect(line).toContain('Read the mission file <scratch>/prompt-AG9.md before working');
       expect(line).toContain('<scratch>/AG9/track-result.md');
       expect(line).toContain('change the files, run the checks and commit on your branch yourself');
