@@ -25,6 +25,11 @@
 //                    dead worker (lock free) and a block whose cause is gone, take a pending tip along, and the one line
 //                    it prints (only on a failure or a block).
 //
+// AGY-WAIT-REST-1: a host that ends all a command started when the command ends (lib/waitMode.js endsWithCommand) would cut
+// the push off. There triggerAutoPush runs the worker in the merge and waits for it, and the pulse starts nothing: it names
+// PUSH_COMMAND. A push that is cut off stays `pending_tip` or `pushing` in push-async.json, so the pulse names it again. The
+// worker waits for a push that runs (JOIN_WAIT_MS) and then sends only what that one left. The CI watch is a printed command.
+//
 // Security (reviewer-security): the worker pushes only baseBranch, by lib/autoPush.js pushArgs, read back by the push
 // guard's own parser (verifyPushArgs: never --force, --tags, --all or a delete); it runs only in the main tree, never in
 // a linked worktree (a track's); remote messages are stored with any credentials in a URL masked. A push failure never
@@ -58,6 +63,11 @@ const HISTORY_TIMEOUT_MS = 10 * 60_000;
 /** The cap on `ravenseat sync` (it may wait for a running batch merge) and on the quick gate after it (with its slot wait). */
 const SYNC_TIMEOUT_MS = 10 * 60_000;
 const GATE_TIMEOUT_MS = 2 * 60 * 60_000;
+/** How long the worker waits for a push that runs already, on a host where nothing goes on after its command. */
+const JOIN_WAIT_MS = 10 * 60_000;
+/** The one command that runs the push, for such a host. Run in the main checkout. */
+export const PUSH_COMMAND = `node "${SELF.replace(/\\/g, '/')}" --run`;
+const endsHere = (folder) => require('../lib/waitMode.js').endsWithCommand(folder);
 
 /** push-async.json in the data folder. */
 export const statusFile = (folder) => path.join(folder, AP.STATUS_FILE);
@@ -153,14 +163,16 @@ const modeOf = (cfg) => require('../lib/pushBatch.js').pushSetup(cfg).mode;
  * After a merge gave its lock back. Modes owner and threshold: returns at once, spawns nothing. per-merge: the push
  * lock busy leaves the base tip pending in push-async.json (the running push takes it along); else one detached, hidden
  * worker, also after failures (a new merge is always worth a try; the pulse waits between its own). Never throws.
- * @param {{ cfg: object, folder: string, root: string, spawnImpl?: Function, env?: object }} x
+ * On a host that ends a run with its command the worker runs here to its end instead (pushHere), and `line` is its result.
+ * @param {{ cfg: object, folder: string, root: string, spawnImpl?: Function, runImpl?: Function, env?: object }} x
  * @returns {{ spawned: boolean, reason: string, line: string|null, pid?: number }}
  */
-export function triggerAutoPush({ cfg, folder, root, spawnImpl = spawn, env = process.env }) {
+export function triggerAutoPush({ cfg, folder, root, spawnImpl = spawn, runImpl = spawnSync, env = process.env }) {
   try {
     if (modeOf(cfg) !== AP.MODE) return { spawned: false, reason: 'not-per-merge', line: null };
     const base = cfg.baseBranch;
     const remote = cfg.remote || 'origin';
+    if (endsHere(folder)) return pushHere({ base, folder, root, runImpl, env });
     if (lockBusy(folder)) {
       writeStatus(folder, { pending_tip: shaOf(root, `refs/heads/${base}`), pending_at: new Date().toISOString() });
       return { spawned: false, reason: 'leave-pending', line: 'PUSH: a background push is running; it takes this merge along (push-check shows its state).' };
@@ -173,6 +185,43 @@ export function triggerAutoPush({ cfg, folder, root, spawnImpl = spawn, env = pr
   } catch (e) {
     return { spawned: false, reason: 'error', line: `PUSH: the background push did not start (${String(e?.message ?? e).slice(0, 200)}); the merge stands.` };
   }
+}
+
+/**
+ * The worker as a part of this command. No time limit of its own: each step of the worker has one. The tip is written as
+ * pending first, so a command that is killed before the worker wrote anything leaves a push the pulse names.
+ */
+function pushHere({ base, folder, root, runImpl, env }) {
+  writeStatus(folder, { pending_tip: shaOf(root, `refs/heads/${base}`), pending_at: new Date().toISOString() });
+  const r = runImpl(process.execPath, [SELF, '--run'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...env, QUEUE_GIT: root },
+  });
+  const said = String(r.stdout ?? '').trim();
+  if (!r.error && r.status === 0 && said) return { spawned: true, reason: 'ran', line: said };
+  const why = cleanError(r.error?.message ?? r.stderr) || `exit ${r.status ?? r.signal ?? '?'}`;
+  return { spawned: true, reason: 'cut-off', line: `PUSH: the push of ${base} ended without a result (${why}); the merge stands. Next: ${PUSH_COMMAND}` };
+}
+
+/**
+ * What the worker says at its end, for the command that waited for it. `state`: push-async.json after the run.
+ * @param {{ result: ReturnType<typeof runAutoPush>, state: object|null, base: string, remote: string }} x
+ */
+export function resultLines({ result, state, base, remote }) {
+  const { action, last, ciCommand } = result;
+  if (action === 'not-per-merge') return ['PUSH: push.mode is not per-merge, so nothing was pushed.'];
+  if (action === 'leave-pending')
+    return [`PUSH: another push still runs after ${JOIN_WAIT_MS / 60_000} min; ${base} waits for it and was not pushed here. Next, when that one has ended: ${PUSH_COMMAND}`];
+  if (last?.status !== 'ok') {
+    const why = String(last?.error || last?.reason || 'no reason given').replace(/\.$/, '');
+    // A block needs its cause gone first: the pulse names the command then.
+    return [`PUSH: ${base} was not pushed to ${remote} (${last?.status ?? 'no result'}): ${why}.${last?.status === 'blocked' ? '' : ` Next: ${PUSH_COMMAND}`}`];
+  }
+  const more = typeof state?.pending_tip === 'string' && state.pending_tip !== last.sha;
+  return [
+    (last.reason === 'nothing-to-push' ? `PUSH: ${remote} has all of ${base} already.` : `PUSH: ${base} is on ${remote} at ${String(last.sha).slice(0, 9)} (push mode per-merge).`) +
+      (more ? ` A later merge is not pushed yet. Next: ${PUSH_COMMAND}` : ''),
+    ...(ciCommand ? [`CI: to watch that commit, start this as a background command: ${ciCommand}`] : []),
+  ];
 }
 
 /** The state reason of a per-merge push that waits on push-check's own verdict (CI red, the full gate, the pre-push run). */
@@ -634,10 +683,11 @@ function pushRound({ root, folder, cfg, base, remote, scan, now, io, tries = 1 }
  * while the base moved during a push (lib/autoPush.js coalescePlan, at most MAX_ROUNDS), releases the lock, then starts
  * the CI watch for the last pushed tip when push.ciWatch is github. Never throws.
  * `io` replaces parts of IO in the unit tests; the worker uses the real ones, with addTask from main().
- * @param {{ root: string, folder: string, cfg: object, scan?: Function, now?: Function, ciWatch?: Function, io?: object }} x
- * @returns {{ action: string, rounds: number, last: object|null }}
+ * `waitMs`: how long to wait for a push that runs already (0: leave the tip to it).
+ * @param {{ root: string, folder: string, cfg: object, scan?: Function, now?: Function, ciWatch?: Function, io?: object, waitMs?: number }} x
+ * @returns {{ action: string, rounds: number, last: object|null, ciCommand?: string }} ciCommand: the CI watch, not started here
  */
-export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.now, ciWatch = startCiWatch, io: given = null }) {
+export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.now, ciWatch = startCiWatch, io: given = null, waitMs = 0 }) {
   if (modeOf(cfg) !== AP.MODE) return { action: 'not-per-merge', rounds: 0, last: null };
   const io = ioOf(given);
   const base = cfg.baseBranch;
@@ -652,7 +702,7 @@ export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.
   // The outer loop covers the moment between the last HEAD read and the lock release: a merge that saw the lock busy
   // then left its tip pending, so the base is read once more after the release.
   for (;;) {
-    const got = QL.acquire(lockDir(folder), { waitMs: 0, meta: { command: 'auto-push' } });
+    const got = QL.acquire(lockDir(folder), { waitMs, meta: { command: 'auto-push' } });
     if (!got.ok) {
       const plan = AP.coalescePlan({ lockBusy: true, pendingTip: shaOf(root, `refs/heads/${base}`, io.git) });
       writeStatus(folder, { pending_tip: plan.tip, pending_at: new Date(now()).toISOString() });
@@ -681,19 +731,24 @@ export function runAutoPush({ root, folder, cfg, scan = defaultScan, now = Date.
     const moved = last?.status === 'ok' && shaOf(root, `refs/heads/${base}`, io.git) !== last.sha;
     if (!moved || rounds >= AP.MAX_ROUNDS) break;
   }
+  let watch = null;
   if (last?.status === 'ok' && last.reason !== 'nothing-to-push') {
     try {
-      ciWatch({ cfg, root, sha: last.sha });
+      watch = ciWatch({ cfg, root, folder, sha: last.sha });
     } catch {
       // error-ignored: the CI watch is optional; push-check names its command
     }
   }
-  return { action: 'done', rounds, last };
+  return { action: 'done', rounds, last, ...(typeof watch === 'string' ? { ciCommand: watch } : {}) };
 }
 
-/** push.ciWatch github: the existing watch (`push-check --watch-ci <sha>`), detached and hidden, as after a batch push. */
-function startCiWatch({ cfg, root, sha }) {
+/**
+ * push.ciWatch github: the existing watch (`push-check --watch-ci <sha>`), detached and hidden, as after a batch push. On a
+ * host that ends a run with its command: its command as text, and nothing is started (a watch can take an hour).
+ */
+export function startCiWatch({ cfg, root, folder, sha }) {
   if (!require('../lib/ciWatch.js').ciWatchSetup(cfg).enabled) return false;
+  if (endsHere(folder)) return `${require('../lib/projectRoot.js').cliCommand()} push-check --watch-ci ${sha}`;
   const HW = require('../lib/hideWindows.cjs');
   const child = spawn(process.execPath, [path.join(path.dirname(SELF), '..', 'push-check.mjs'), '--watch-ci', sha], HW.hiddenStart({ cwd: root, detached: true, stdio: 'ignore' }));
   child.on('error', () => {}); // error-ignored: no watch; push-check names the command
@@ -740,28 +795,56 @@ export function blockLifted({ cfg, folder, root, state }) {
   return localStops({ cfg, folder, head, root }).stop === null;
 }
 
-/** The pulse's call: read the state, decide, start the worker on a retry. Returns the line or null. Never throws. */
-export function pulseRetry({ cfg, folder, root }) {
+/** Why a push is due, for the item of a host where the pulse starts none. */
+const dueText = (state) =>
+  ({
+    pushing: 'the last push stopped before it was done',
+    failed: `the last push failed${state.error ? ` (${String(state.error).replace(/\.$/, '')})` : ''}`,
+    blocked: `what held the push (${state.reason}) is gone`,
+  })[state.status] ?? 'a merge is not pushed yet';
+
+/**
+ * The pulse's call: read the state, decide, start the worker on a retry. Never throws. On a host that ends a run with its
+ * command nothing is started: `item` is then the line the orchestrator acts on, on every pulse until the push has run.
+ * @returns {{ item: string|null, line: string|null }} line: display only
+ */
+export function pulseRetry({ cfg, folder, root, trigger = triggerAutoPush }) {
   try {
     const state = readStatus(folder);
     const mode = modeOf(cfg);
+    const busy = lockBusy(folder);
     const lifted = mode === AP.MODE && blockLifted({ cfg, folder, root, state });
-    const d = pulseAutoPush({ mode, state, lockBusy: lockBusy(folder), lifted });
-    if (d.retry) triggerAutoPush({ cfg, folder, root });
-    return d.line;
+    const d = pulseAutoPush({ mode, state, lockBusy: busy, lifted });
+    if (endsHere(folder)) {
+      // No status yet: the first merge of all was cut off before its worker wrote one (pushHere).
+      const first = mode === AP.MODE && !busy && !state?.status && Boolean(state?.pending_tip);
+      if (!d.retry && !first) return { item: null, line: d.line };
+      const { NOT_DETACHED } = require('../lib/waitMode.js');
+      return { item: `PUSH ${cfg.baseBranch}: ${dueText(state)}, and ${NOT_DETACHED}, so the pulse started nothing. Next: ${PUSH_COMMAND}`, line: null };
+    }
+    if (d.retry) trigger({ cfg, folder, root });
+    return { item: null, line: d.line };
   } catch {
-    return null; // error-ignored: a display line only
+    return { item: null, line: null }; // error-ignored: a display line only
   }
 }
 
-/** The worker's entry: `node autoPush.mjs --run`, started by triggerAutoPush in the main tree (QUEUE_GIT). */
+/**
+ * The worker's entry: `node autoPush.mjs --run`, started by triggerAutoPush in the main tree (QUEUE_GIT), or by hand
+ * (PUSH_COMMAND). It always says how it ended; a detached one has no output.
+ */
 async function main() {
   const KK = require('../lib/queueConfig.js');
   const cfg = KK.config();
   const root = process.env.QUEUE_GIT ?? require('../lib/projectRoot.js').roots().main;
   // Imported here only: every importer of this file would load the whole CLI context else.
   const { edit, L } = await import('./context.mjs');
-  runAutoPush({ root, folder: KK.dataFolder(), cfg, io: { addTask: (x) => addConflictTask({ edit, L, ...x }), addGate: (x) => addGateTask({ edit, L, ...x }) } });
+  const folder = KK.dataFolder();
+  const result = runAutoPush({
+    root, folder, cfg, waitMs: endsHere(folder) ? JOIN_WAIT_MS : 0,
+    io: { addTask: (x) => addConflictTask({ edit, L, ...x }), addGate: (x) => addGateTask({ edit, L, ...x }) },
+  });
+  console.log(resultLines({ result, state: readStatus(folder), base: cfg.baseBranch, remote: cfg.remote || 'origin' }).join('\n'));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv.includes('--run')) main();

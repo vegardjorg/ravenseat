@@ -42,7 +42,8 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 4. `receive`, `merge` and `gates` stay in their command until the run is over, and end with its result; no `RUNNING`
    line comes here. Antigravity moves a long one to the background, and its end wakes this conversation. Never stop such
    a command: its run ends with it. After one that was cut off, run the same command again.
-5. The pulse starts no receive, merge or gate run of its own here. It prints the command: run it yourself.
+5. The pulse starts no receive, merge, gate run, push or review of its own here. It prints the command: run it yourself, a
+   `PUSH` or `XREVIEW RUN` line too.
 
 ## Receive
 

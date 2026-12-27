@@ -1,0 +1,1 @@
+Fixed: with Antigravity as orchestrator, the automatic push after a merge runs to its end inside the merge command, and a review by another client is started with a printed command, so neither is cut off when a command ends.

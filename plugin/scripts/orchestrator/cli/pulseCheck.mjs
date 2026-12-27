@@ -66,6 +66,8 @@
 //                  start line of this session's agent for an adversarial review of the base branch, and its one joint
 //                  list when every agent has answered or is named as missing. Each is said once. A plain `XREVIEW ...`
 //                  display line says why a review did not start or gave nothing
+//   XREVIEW RUN <id> <agent>, PUSH <base>  AGY-WAIT-REST-1: only on a host that ends a run with its command: a review agent
+//                  nothing runs yet, and a per-merge push that is due, each with the one command that runs it, on every pulse
 //   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said).
 //                  While drained, the line "Queue drained since ..." follows the first line (display only).
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
@@ -500,7 +502,7 @@ export function cutOffItems(queue, { skip = new Set(), folder = FOLDER, rows = (
 function wakeRound(args) {
   const s = automaticSteps(read(), args, scratchText(args.scratchpad));
   const PW = require('./lib/pulseWake.js');
-  const repeated = [...s.hungLines, ...(s.auto.items ?? [])];
+  const repeated = [...s.hungLines, ...(s.auto.items ?? []), ...(s.advReview.runs ?? [])];
   const once = new Map(repeated.map((l) => [l, PW.wakeKey(l)]));
   for (const x of reviewJoinItems(s.live, { heldIds: s.heldIds }).items) {
     repeated.push(x.line);
@@ -636,7 +638,11 @@ function pulseRound(args, ciRecheckLine) {
   const { items: keptItems } = withoutHeld(rawItems, heldIds);
   // PARK-MERGE-1B: an ACTION LATE START item is shown once (the reclaim mark keeps the next pulse from asking again), so
   // it is never left out for a held task and pulseSaid never hides it (no CONFLICTS, INSPECTION or STUCK head).
-  const allItems = [...keptItems, ...(unblock.items ?? []), ...advReview.items];
+  // PPM-2: push mode per-merge: a failed background push is retried once its backoff is due (a pending tip is taken
+  // along); one display line only on a failure or a pause, never the exit code. AGY-WAIT-REST-1: on a host where the pulse
+  // may start nothing, a push that is due is an item with its command.
+  const push = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
+  const allItems = [...keptItems, ...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
   // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
@@ -663,10 +669,7 @@ function pulseRound(args, ciRecheckLine) {
   // HF-FLOW-A: what waits for the hold (IDLE, JAMMED with a merge next) and the held tasks that block waiting work.
   lines.push(...joinedHeld.map((x) => x.line), ...idleShown.filter((l) => notNamed(l) && !joinedIds.has(l.split(' ')[1].replace(/:$/, ''))), ...(jammed.display ?? []), ...heldBlocks.filter((l) => !said.hidden.has(l)));
   if (ciRecheckLine) lines.push(`CI recheck: ${ciRecheckLine}`);
-  // PPM-2: push mode per-merge: a failed background push is retried once its backoff is due (a pending tip is taken
-  // along); one display line only on a failure or a pause, never an item or the exit code.
-  const autoPushLine = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
-  if (autoPushLine) lines.push(autoPushLine);
+  if (push.line) lines.push(push.line);
   const autoSyncLine = pulseAutoSync(); if (autoSyncLine) lines.push(autoSyncLine);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.

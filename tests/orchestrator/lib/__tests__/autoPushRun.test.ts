@@ -14,7 +14,7 @@
 // /* e2e-ok: runs git against a local bare remote and two smoke runs of queue.mjs merge (the detached push worker) */
 // =============================================================
 import { describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -754,6 +754,33 @@ describe('PPM-2 smoke: ravenseat merge with push mode per-merge', () => {
     const head = p.g(['rev-parse', 'develop']);
     await vi.waitFor(() => expect(state(p.folder)?.status).toBe('ok'), { timeout: 60_000, interval: 250 });
     expect(git(p.bare, ['rev-parse', 'develop'])).toBe(head);
+  }, 180_000);
+
+  it('AGY-WAIT-REST-1 acceptance 1: with Antigravity as host the merge ends with the push done, and the same push again waits for a live one and sends nothing twice', async () => {
+    const p = mergeProject();
+    fs.writeFileSync(path.join(p.folder, 'orchestrator.json'), JSON.stringify({ host: 'antigravity' }));
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    const head = p.g(['rev-parse', 'develop']);
+    // Read at once, with no wait: nothing goes on after the command.
+    expect(git(p.bare, ['rev-parse', 'develop'])).toBe(head);
+    expect(m.out).toContain(`PUSH: develop is on origin at ${head.slice(0, 9)}`);
+    expect(m.out).not.toContain('in the background');
+    expect(state(p.folder)).toMatchObject({ status: 'ok', sha: head, pending_tip: null });
+
+    const lockDir = path.join(p.folder, '.pushLock');
+    const held = QL.acquire(lockDir, { waitMs: 0, meta: { command: 'auto-push' } });
+    const env = cleanEnv({ QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo });
+    let ended = false;
+    let out = '';
+    const again = spawn(process.execPath, [path.join(ORCH, 'cli', 'autoPush.mjs'), '--run'], { env, cwd: p.folder, windowsHide: true });
+    again.stdout.on('data', (b) => (out += b));
+    const code = new Promise((r) => again.on('close', (c) => { ended = true; r(c); }));
+    await new Promise((r) => setTimeout(r, 3000));
+    expect(ended).toBe(false);
+    QL.release(lockDir, held.me);
+    expect(await code).toBe(0);
+    expect(out).toBe('PUSH: origin has all of develop already.\n');
   }, 180_000);
 
   it('an offline remote: the merge still exits 0, and push-check shows the failure line', async () => {
