@@ -233,7 +233,7 @@ describe('the Routing tab', () => {
     expect(it$('show-routing').getAttribute('aria-selected')).toBe('true');
     expect([...main().querySelectorAll<HTMLElement>('tbody tr')].map((r) => r.dataset.kind)).toEqual(['build', 'investigate', 'spare', 'review', 'security', 'plan', 'adversarial', 'findings']);
     expect(text(it$('routing-client-review').selectedOptions[0])).toBe('Standard (Claude)');
-    expect(options('routing-client-adversarial').map(([name]) => name).slice(0, 2)).toEqual(['Standard (Claude)', 'Claude']);
+    expect(options('routing-client-adversarial').map(([name]) => name).slice(0, 2)).toEqual(['Standard (another provider than the builder)', 'Claude']);
     // No spare until one is named (SPARE-CLIENT-1); the client that leads can be the spare of another one.
     expect(options('routing-client-spare').map(([name]) => name).slice(0, 3)).toEqual(['None', 'Claude', 'Codex']);
     expect(text(row('spare').lastElementChild)).toBe('No other company');

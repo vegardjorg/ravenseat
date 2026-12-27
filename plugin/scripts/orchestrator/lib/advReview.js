@@ -43,7 +43,8 @@
 // reads this tick's lines (it then claims no start line), next: false to start nothing in this tick, root (the
 // project folder, for the private check of a plan or report), forStore (lib/storeText.js when left out), clients
 // (lib/clients/index.js when left out), resolve(bin, script) (findProgram; left out, begin does not ask if a program is
-// installed) }; for runAgent also exec(command, args, o) (o.outFile: the file that gets all of its stdout), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
+// installed), builders({ from, to, what }) (buildersOf; left out, the leader built it all), quota(name) -> 'low', 'ok' or
+// 'unknown' (left out: unknown) }; for runAgent also exec(command, args, o) (o.outFile: the file that gets all of its stdout), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
 //
 // Used by: cli/advReview.mjs, push-check.mjs, cli/plans.mjs, cli/merge/receive.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
@@ -128,22 +129,15 @@ function noneChosen(config) {
   return !file.error && file.own.adversarialReview?.agents === undefined;
 }
 
-/**
- * XREVIEW-DEFAULT-1: the agents of the setting, else the client that leads the queue (`host`): a user may have only that one. A
- * leader that cannot be read, or is no review agent, gives claude, as before.
- */
-function reviewAgentsOf(config, { host = null } = {}) {
-  if (!noneChosen(config)) return listOf(config.adversarialReview.agents).map(String);
-  const leader = host ?? clientsOf().currentHost();
-  return [AGENTS.includes(leader) ? leader : AGENTS[0]];
-}
+/** The agents of the setting; [] when none is chosen: readerFor then finds one of another provider than the builder. */
+const reviewAgentsOf = (config) => (noneChosen(config) ? [] : listOf(config.adversarialReview.agents).map(String));
 
 /**
  * The settings, with the default for a value that cannot be used (`badEvery`: that value, which status names). `agents`: who
- * gets the code (reviewAgentsOf). A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
+ * gets the code (reviewAgentsOf); `chosen`: the user named them. A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
  * that is wrong names nobody (`problem`), so nothing is sent.
  */
-function settingsOf(config, { host = null } = {}) {
+function settingsOf(config) {
   const c = config?.adversarialReview ?? {};
   const n = c.everyCommits;
   const ok = Number.isInteger(n) && n >= 1 && n <= 500;
@@ -155,7 +149,8 @@ function settingsOf(config, { host = null } = {}) {
     every: ok ? n : 20,
     badEvery: ok || n === undefined ? null : JSON.stringify(n),
     starts: STARTS.filter((k) => startOn(config, k)),
-    agents: route ? [route.client].filter(Boolean) : reviewAgentsOf(config, { host }),
+    agents: route ? [route.client].filter(Boolean) : reviewAgentsOf(config),
+    chosen: Boolean(route) || !noneChosen(config),
     model: (used ? used(route.model) : route?.model) ?? null,
     problem: route?.problem ?? null,
   };
@@ -166,12 +161,13 @@ const withModel = (name, model) => (model ? `${name} (${model})` : name);
 const who = (name, model) => (model ? `${name}:${model}` : name);
 
 /**
- * May this agent get the code: { ok, reason, session }. An adapter with a review run of its own is asked if it is ready;
- * without one, the agent must be one this orchestrator starts itself (`session`: a start line, no background run).
+ * May this agent get the code: { ok, reason, session }. One this orchestrator starts itself (`session`: a start line, no
+ * background run) always; else its adapter must have a review run of its own, and is asked if it is ready.
  */
 function agentCheck(name, CL) {
+  if (CL.runsAsAgent(name)) return { ok: true, reason: null, session: true };
   const adapter = CL.clientFor(name);
-  if (!adapter.reviewReady) return CL.runsAsAgent(name) ? { ok: true, reason: null, session: true } : { ok: false, reason: `${name} reviews only in a queue it leads, and ${CL.currentHost()} leads this one` };
+  if (!adapter.reviewReady) return { ok: false, reason: `${name} reviews only in a queue it leads, and ${CL.currentHost()} leads this one` };
   const ready = adapter.reviewReady();
   return ready.ok && !adapter.reviewRun ? { ok: false, reason: `${name} has no review run yet` } : ready;
 }
@@ -184,6 +180,155 @@ function chooseAgents(names, clients = clientsOf()) {
   if (!list.length || list.length > MAX_AGENTS) return { error: `choose one or two review agents: ${AGENTS.join(', ')}` };
   const checked = list.map((name) => ({ name, ...agentCheck(name, clients) }));
   return { agents: checked.filter((c) => c.ok).map((c) => c.name), session: checked.filter((c) => c.session).map((c) => c.name), refused: checked.filter((c) => !c.ok).map(({ name, reason }) => ({ name, reason })) };
+}
+
+// ---- With no agent chosen: another provider than the builder (XREVIEW-OTHER-MODEL-1) -----------------------------------
+//
+// One client reads the code, of another provider than every client that built the commits. It is found when the review is
+// turned on (turnedOn), which says its name and the company and keeps it in the state (`reader`). A start only ever uses that
+// one: when it cannot be used, nothing starts, nothing counts as failed and one line says why, once (`leftOut`).
+
+/** The order they are tried in: the other frontier models first. */
+const PREFER = Object.freeze(['codex', 'antigravity', 'claude']);
+const company = (name) => require('./routeTable.js').companyOf(name);
+/** Ravenseat knows no list of a client's models that is sure to hold its strongest, so none is named. */
+const OWN_MODEL = 'its own default model, since Ravenseat cannot tell for sure which of its models is the strongest';
+
+/**
+ * The clients that built the commits after `from` up to `to`, or null when git gave no answer. By the task each commit on the
+ * first-parent line carries and the clients of that task's attempts. One the queue does not know counts as built by the leader.
+ * @param {{ git: Function, task: (id: string) => object|null, clients?: object }} o @param {{ from?: string, to?: string, what?: object }} range
+ *   what: the subject of another start; a plan has no builder that is known
+ */
+function buildersOf({ git, task, clients = clientsOf() }, { from, to, what = null }) {
+  const leader = clients.currentHost();
+  const of = (id) => {
+    const t = id ? task(id) : null;
+    const ran = listOf(t?.attempts).map((a) => clients.source(a)?.id);
+    const all = ran.length ? ran : [t?.client];
+    return all.map((x) => x || leader);
+  };
+  if (what?.kind === 'plan') return [leader];
+  if (what && what.kind !== 'push') return [...new Set(of(what.id))];
+  const PB = require('./pushBatch.js');
+  const out = git(['log', '--first-parent', `--format=%P%x1f%s%x1f${PB.TASK_TRAILER_FORMAT}`, `${from}..${to}`]);
+  if (out == null) return null;
+  const ids = String(out).split('\n').filter(Boolean).map((l) => {
+    const [parents, subject, trailer] = l.split('\x1f');
+    return PB.taskIdFromCommit({ parents: parents.split(' ').filter(Boolean), subject, trailer });
+  });
+  return ids.length ? [...new Set([...new Set(ids)].flatMap(of))] : [leader];
+}
+
+/** The builders of a range; without d.builders, or a range, the leader. */
+const builtBy = (d, range) => (d.builders && range ? d.builders(range) : [clientsOf(d).currentHost()]);
+
+/** The clients of another provider than `built` that can run here, in the order they are tried. */
+function others(d, built) {
+  const CL = clientsOf(d);
+  return PREFER.filter((n) => !built.includes(n)).filter((n) => {
+    const { ok, session } = agentCheck(n, CL);
+    return ok && (session || installed(d, n) !== false);
+  });
+}
+
+/** How long an answer that a client is almost out of quota stands: asking can take many seconds, and a due review asks at each pulse. */
+const LOW_MIN = 30;
+
+/** Is this client almost out of quota? Without d.quota only an answer that still stands counts, and nothing is asked. */
+function isLow(d, name) {
+  const { low } = readState(d.folder);
+  if (low?.name === name && d.now() - msOf(low.at) < LOW_MIN * MIN) return true;
+  if (d.quota?.(name) !== 'low') return false;
+  update(d.folder, (s) => ({ ...s, low: { name, at: iso(d.now()) } }));
+  return true;
+}
+
+const NAME_IT = (d) => `To use one anyway, name it: ${d.cli} settings set adversarialReview.agents <${AGENTS.join('|')}>`;
+const noOther = (d, built) => `the review needs a second provider, and no client of another one than the builder (${built.join(' and ')}) can run here, so nothing is sent. The normal reviews go on. ${NAME_IT(d)}`;
+
+/**
+ * Who reads this range when no agent is chosen: { name }, or { why } when nobody does now. Only the client that was shown when the
+ * review was turned on. `again`: git gave no answer, so nothing is said and the next pulse asks again.
+ */
+function readerFor(d, set, range) {
+  const built = builtBy(d, range);
+  if (!built) return { why: 'git could not say which tasks these commits are from', again: true };
+  const can = others(d, built);
+  if (!can.length) return { why: noOther(d, built) };
+  const shown = readState(d.folder).reader?.name;
+  const on = `${d.cli} settings set ${set.enabled || !set.starts.length ? 'adversarialReview.enabled on' : `adversarialReview.starts ${set.starts.join(',')}`}`;
+  if (!shown) return { why: `${can[0]} can read the code, which then goes to ${company(can[0])}. You were not shown that when the review was turned on, so nothing is sent. To say yes to it: ${on}` };
+  const out = built.includes(shown) ? 'built some of this code itself' : can.includes(shown) ? null : 'cannot run here now';
+  if (out || isLow(d, shown)) return { why: `${shown} ${out ?? 'is almost out of quota'}, and no other company gets the code by itself, so nothing is sent. The normal reviews go on. ${NAME_IT(d)}` };
+  return { name: shown };
+}
+
+/** The settings with who reads this range in `agents`, or { why, again } when none is chosen and nobody can. */
+function withReader(d, set, range) {
+  if (set.chosen) return { set };
+  const r = readerFor(d, set, range);
+  return r.name ? { set: { ...set, agents: [r.name] } } : r;
+}
+
+/** Leaves an automatic review out: true when this reason was not said before, so it is said now, once. The count stands. */
+const leaveOut = (d, why, say = () => ({})) => Boolean(update(d.folder, (s) => (s.leftOut === why ? null : { ...s, leftOut: why, ...say(s) })));
+
+/** The commits a review would read now, or null when the count has not started. */
+function rangeNow(d, s) {
+  const tip = tipOf(d);
+  return tip && s.last && (s.base ?? d.base) === d.base ? { from: s.last, to: tip } : null;
+}
+
+/** The chosen agents of the same provider as a builder of this range, in a few words, or null. It is no reason to stop. */
+function sameNote(names, built) {
+  const same = names.filter((n) => listOf(built).includes(n));
+  return same.length ? `${same.join(' and ')} is of the same provider as the one that built the code.` : null;
+}
+
+/**
+ * For status and the board: who reads the code by itself, who would be recommended, and what is to be said of it. Asks no client
+ * for its quota. With the review off git is not asked, and the leader counts as the builder.
+ * @returns {{ on: boolean, chosen: boolean, reader: { name: string, company: string }|null, recommended: { name: string, company: string, why: string }|null, note: string|null }}
+ *   reader: only with none chosen. note: the chosen one is of the builder's provider, or why no review starts now
+ */
+function whoReads(d, s = readState(d.folder)) {
+  const set = settingsOf(d.config);
+  const on = set.enabled || set.starts.length > 0;
+  const range = on ? rangeNow(d, s) : null;
+  const built = builtBy(d, range);
+  const look = { ...d, quota: null, builders: () => built }; // git is asked once
+  const [best] = others(d, built ?? [clientsOf(d).currentHost()]);
+  const why = set.chosen ? sameNote(set.agents, built) : on ? (readerFor(look, set, {}).why ?? null) : null;
+  return {
+    on,
+    chosen: set.chosen,
+    reader: !set.chosen && s.reader ? { name: s.reader.name, company: company(s.reader.name) } : null,
+    recommended: best ? { name: best, company: company(best), why: `Recommended: another provider than the one that built the code, so it can see what that one missed. It uses ${OWN_MODEL}.` } : null,
+    note: why,
+  };
+}
+
+/**
+ * What is said when the review is turned on: who reads the code and which company gets it. With none chosen the reader is found
+ * here and kept, so no later start uses one that was not shown. With one chosen an older reader is forgotten: it is not the one
+ * that is shown now. The caller prints the lines.
+ */
+function turnedOn(d) {
+  const set = settingsOf(d.config);
+  if (set.chosen) update(d.folder, (x) => (x.reader ? { ...x, reader: null } : null));
+  if (set.problem) return [`${set.problem}, so nothing is sent.`];
+  const goes = (n) => `${n} reads the code for the adversarial review: it goes to ${company(n)}.`;
+  const s = readState(d.folder);
+  const built = builtBy(d, rangeNow(d, s)) ?? [clientsOf(d).currentHost()];
+  if (set.chosen) return [...set.agents.map(goes), sameNote(set.agents, built)].filter(Boolean);
+  const can = others(d, built);
+  const name = can.find((n) => d.quota?.(n) !== 'low') ?? can[0];
+  const why = name ? null : noOther(d, built);
+  update(d.folder, (x) => ({ ...x, reader: name ? { name, at: iso(d.now()) } : null, leftOut: why, low: null }));
+  if (!name) return [`No adversarial review starts: ${why}.`];
+  const note = d.resolve ? noteOf(d, name) : null;
+  return [`${goes(name)} It is of another provider than the one that built the code, and it uses ${OWN_MODEL}.${note ? ` ${name}: ${note}` : ''}`];
 }
 
 // ---- The state --------------------------------------------------------------------------------------------------------
@@ -980,12 +1125,16 @@ function readyAgents(d, set) {
 }
 
 /** Starts it, or puts it in the queue of waiting starts when a review runs. `queued`: it waits there already. */
-function open(d, ask, set, { queued = false } = {}) {
+function open(d, ask, asked, { queued = false } = {}) {
   const s = readState(d.folder);
   const tip = tipOf(d);
   if (!tip) return { state: 'not-possible', text: `git cannot read ${d.base}`, keep: true };
   const { what, text = null, reason, keep } = subjectOf(d, ask, tip);
   if (reason) return { state: 'not-possible', text: reason, keep };
+  const reads = withReader(d, asked, { from: what.from, to: what.to, what });
+  if (reads.again) return { state: 'not-possible', text: reads.why, keep: true };
+  if (reads.why) return leaveOut(d, reads.why) ? { state: 'not-possible', text: reads.why } : { state: 'not-possible', text: reads.why, quiet: true };
+  const { set } = reads;
   const pick = readyAgents(d, set);
   if (pick.error) return { state: 'not-possible', text: pick.error };
   const left = pick.agents.map((n) => [n, leftFor(d, s, what, { name: n, model: set.model, tip })]).filter(([, from]) => from !== false);
@@ -1013,13 +1162,14 @@ function open(d, ask, set, { queued = false } = {}) {
     }
     const seq = x.seq + 1;
     run = { id: `AR-${seq}`, by: 'start', what, from: what.key ? tip : from, to: what.key ? tip : what.to, at: iso(d.now()), pid: process.pid, status: 'preparing', agents: {} };
-    return { ...x, seq, running: run, waiting: waiting.filter((_, i) => i !== at) };
+    return { ...x, seq, running: run, waiting: waiting.filter((_, i) => i !== at), leftOut: null };
   });
   if (!run) return { state: 'waiting', text: `waits for ${behind} to end` };
   const r = go(d, run, { ...pick, agents }, { model: set.model, text });
   if (!r.ok) return { state: 'not-possible', text: r.reason };
   const without = r.refused.map((x) => ` Not started: ${x.name} (${x.reason}).`).join('');
-  return { state: 'started', id: r.id, text: `${r.id} started with ${agents.map((n) => withModel(n, set.model)).join(' and ')}.${without}` };
+  const goes = set.chosen ? '' : ` The code goes to ${agents.map(company).join(' and ')}.`;
+  return { state: 'started', id: r.id, text: `${r.id} started with ${agents.map((n) => withModel(n, set.model)).join(' and ')}.${goes}${without}` };
 }
 
 /**
@@ -1043,7 +1193,7 @@ function begin(d, ask) {
     if (fixRound) return say('off', 'a fix round starts no review');
     if (CLASS_OF[kind] && taskClass !== CLASS_OF[kind]) return say('off', `only a class ${CLASS_OF[kind]} task starts this review`);
     const r = open(d, own, set);
-    return say(r.state, r.text, r.id ? { id: r.id } : {});
+    return say(r.state, r.text, { ...(r.id ? { id: r.id } : {}), ...(r.quiet ? { line: '' } : {}) }); // quiet: said before, and once is enough
   } catch (e) {
     return say('not-possible', `it could not be started (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`);
   }
@@ -1124,7 +1274,10 @@ async function startAll(asks, { load, say }) {
   try {
     if (!asks.length) return;
     const { advReviewBegin } = await load();
-    for (const ask of asks) say(ask.line ?? advReviewBegin(ask).line);
+    for (const ask of asks) {
+      const text = ask.line ?? advReviewBegin(ask).line;
+      if (text) say(text);
+    }
   } catch (e) {
     say(`XREVIEW: the review could not be started (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
   }
@@ -1147,6 +1300,7 @@ async function pushReview(d, { from, to }) {
   try {
     const end = d.now() + PUSH_WAIT_MIN * MIN;
     const r = d.begin({ kind: 'push', from, to });
+    if (r.line === '') return undefined; // left out, for a reason that was said before
     let id = r.id ?? null;
     let seen = r.state === 'started' || r.state === 'waiting';
     const mine = (w) => w?.kind === 'push' && w.from === from && w.to === to;
@@ -1199,7 +1353,7 @@ function startWaiting(d, set) {
     update(d.folder, (s) => ({
       ...s,
       waiting: listOf(s.waiting).filter((x) => !(placeOf(x) === placeOf(w) && x.at === w.at)),
-      notice: withNotice(s, `XREVIEW ${titleOf(w)}: ${r.text}. It waited for its turn and is dropped.`),
+      notice: r.quiet ? s.notice : withNotice(s, `XREVIEW ${titleOf(w)}: ${r.text}. It waited for its turn and is dropped.`),
     }));
   }
 }
@@ -1317,9 +1471,14 @@ function findProgram(bin, { script = null, env = process.env, platform = process
  */
 const accessOf = (d, adapter, program) => (program && d.probe && adapter.helper?.accessFor?.(program, d.probe)) || {};
 
-/** What `xreview now` says of an agent it started, by how that agent runs here, or null when there is nothing to say. */
+/**
+ * What `xreview now` says of an agent it started, by how that agent runs here, or null when there is nothing to say: this
+ * session's own agent stays with the session's provider.
+ */
 function noteOf(d, name) {
-  const adapter = (d.clients ?? require('./clients/index.js')).clientFor(name);
+  const CL = clientsOf(d);
+  if (CL.runsAsAgent(name)) return null;
+  const adapter = CL.clientFor(name);
   if (!adapter.openReviewNote) return adapter.reviewNote ?? null;
   const { program, script } = adapter.helper;
   return accessOf(d, adapter, d.resolve(program, script)).unsandboxed ? adapter.openReviewNote : adapter.reviewNote;
@@ -1518,19 +1677,20 @@ const unrun = (a) => a?.state === 'waiting' && !a.pid && !a.session;
 
 /**
  * Why the settings, as they are now, send this agent nothing for a review that started by itself, or null. A command may be run
- * long after the start, and the owner may have changed them since. A review started by command is never held to them.
+ * long after the start, and the owner may have changed them since. A review started by command is never held to them. `reader`:
+ * the state's, the one client that may read the code when none is chosen.
  */
-function turnedOff(config, run, name) {
+function turnedOff(config, run, name, reader = null) {
   if (run.by === 'command') return null;
   const set = settingsOf(config);
   if (run.by === 'start' ? !set.starts.includes(run.what?.kind) : !set.enabled) return 'this start was turned off in the settings before its command was run';
-  return set.problem || !set.agents.includes(name) ? `${name} was taken out of the settings before its command was run` : null;
+  return set.problem || !(set.chosen ? set.agents : [reader?.name]).includes(name) ? `${name} was taken out of the settings before its command was run` : null;
 }
 
 /** Why the command of an unrun agent is not to be run any more, or null: the settings, or as long a wait as TOLD_HOURS. */
-function notRun(config, run, name, now) {
+function notRun(config, run, name, now, reader = null) {
   const late = !(now - msOf(run.at) < TOLD_HOURS * 60 * MIN);
-  return turnedOff(config, run, name) ?? (late ? `its command was not run within ${TOLD_HOURS} hours` : null);
+  return turnedOff(config, run, name, reader) ?? (late ? `its command was not run within ${TOLD_HOURS} hours` : null);
 }
 
 /** Looks at the running review: what each agent gave, and the join when all are settled. */
@@ -1567,7 +1727,21 @@ function count(d, s, set) {
     update(d.folder, (x) => (x.running || x.last !== s.last ? null : { ...x, base: d.base, last: tip, failed: null, ...notice(x) }));
     return;
   }
-  if (isDue(d, s, tip, set.every)) start(d, { by: 'auto', agents: set.agents, model: set.model, problem: set.problem, every: set.every });
+  if (!isDue(d, s, tip, set.every)) return;
+  const reads = withReader(d, set, { from: s.last, to: tip });
+  if (reads.why) {
+    if (!reads.again) leaveOut(d, reads.why, (x) => ({ notice: withNotice(x, `XREVIEW left out: ${reads.why}.`) }));
+    return;
+  }
+  const { agents } = reads.set;
+  const r = start(d, { by: 'auto', agents, model: set.model, problem: set.problem, every: set.every });
+  if (r.ok && !set.chosen) update(d.folder, (x) => ({ ...x, leftOut: null, notice: withNotice(x, `XREVIEW ${r.id}: ${agents[0]} reads the code, and it goes to ${company(agents[0])}.`) }));
+}
+
+/** Who reads the code, for status. With none chosen: the one that was shown. */
+function readersText(set, s) {
+  if (set.chosen) return set.agents.map((a) => withModel(a, set.model)).join(', ') || 'none';
+  return s.reader ? `${s.reader.name} (the code goes to ${company(s.reader.name)})` : 'none yet';
 }
 
 /**
@@ -1651,8 +1825,10 @@ function statusLines(d) {
   if (!set.enabled) out.push('Automatic adversarial review: off (adversarialReview.enabled).');
   else if (n === null && s.last) out.push(`Automatic adversarial review: on, every ${set.every} commits, but git cannot count them since ${short(s.last)} right now.`);
   else if (n === null) out.push(`Automatic adversarial review: on, every ${set.every} commits. The count starts at the next pulse.`);
-  else out.push(`Automatic adversarial review: on, ${n} of ${set.every} commits since ${short(s.last)} on ${d.base}. Agents: ${set.agents.map((a) => withModel(a, set.model)).join(', ') || 'none'}.`);
-  if (set.starts.length) out.push(`Other starts: ${set.starts.join(', ')}.${set.enabled ? '' : ` Agents: ${set.agents.map((a) => withModel(a, set.model)).join(', ') || 'none'}.`}`);
+  else out.push(`Automatic adversarial review: on, ${n} of ${set.every} commits since ${short(s.last)} on ${d.base}. Agents: ${readersText(set, s)}.`);
+  if (set.starts.length) out.push(`Other starts: ${set.starts.join(', ')}.${set.enabled ? '' : ` Agents: ${readersText(set, s)}.`}`);
+  const { on, note } = whoReads(d, s);
+  if (on && note) out.push(set.chosen ? note : `No review starts now: ${note}.`);
   if (set.problem && (set.enabled || set.starts.length)) out.push(`${set.problem}, so nothing is sent.`);
   if (set.badEvery) out.push(`adversarialReview.everyCommits is ${set.badEvery}, not a whole number from 1 to 500, so ${set.every} is used.`);
   if (s.running) {
@@ -1756,6 +1932,6 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, STARTS, REVIEWER, reviewAgentsOf, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, STARTS, REVIEWER, reviewAgentsOf, settingsOf, buildersOf, withReader, whoReads, turnedOn, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun, noteOf, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

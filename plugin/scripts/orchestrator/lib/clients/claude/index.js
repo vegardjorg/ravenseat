@@ -308,10 +308,59 @@ const helper = Object.freeze({
   },
 });
 
+/**
+ * XREVIEW-OTHER-MODEL-1: the adversarial review (lib/advReview.js) when another client leads the queue; when Claude Code leads,
+ * the session starts its own agent instead. The tools are the helper's, and so are the model and effort (those of the
+ * reviewer's agent file). It names no agent: it starts in the package folder, where the project's own agents are not known.
+ * The prompt comes right after -p, since that run gets no stdin and --tools takes every argument after it. `reviewNote`: what is
+ * said of such a run; not of the session's own agent (lib/advReview.js noteOf, lib/routeTable.js notesOf).
+ */
+const reviewNote = 'the code is sent to Anthropic. Its tools can only read. That they cannot reach other files on this machine is not tested, so count on it that they can.';
+const reviewReady = () => ({ ok: true, reason: null });
+function reviewRun({ prompt, model }) {
+  const own = helper.settings({ role: require('../../advReview.js').REVIEWER });
+  const effort = own.effort === 'low' ? 'medium' : own.effort;
+  return {
+    command: helper.program,
+    script: helper.script,
+    envPass: [...helper.envPass],
+    args: [
+      '-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk',
+      '--tools', READ_TOOLS.join(','), '--disallowed-tools', NOT_READ_ONLY.join(','), '--strict-mcp-config',
+      ...(effort ? ['--effort', effort] : []),
+      ...(model ?? own.model ? ['--model', model ?? own.model] : []),
+    ],
+  };
+}
+
+/** The answer in the events of such a run: { text, failure, error }, as in ../antigravity/index.js. A session with a tool that is not one of the three gives none. */
+function reviewAnswer(output) {
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    let raw;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      continue; // error-ignored: no event; without a result below the run has failed
+    }
+    if (!raw || typeof raw !== 'object') continue;
+    const e = helper.readEvent(raw, {});
+    if (e.readOnly === false) return { text: '', failure: 'error', error: 'the session had tools that can write' };
+    if (!e.finished) continue;
+    const failure = e.failure ?? (e.success ? (e.text?.trim() ? null : 'no-final-message') : 'error');
+    return { text: failure ? '' : e.text, failure, error: e.error ?? null };
+  }
+  return { text: '', failure: 'no-result', error: null };
+}
+
 module.exports = {
   id: 'claude',
   builder,
   helper,
+  reviewReady,
+  reviewNote,
+  reviewRun,
+  reviewAnswer,
+  signIn: 'claude, then /login',
   wakeLines,
   scheduleLines,
   // Optional: a fix round can continue the agent that delivered (lib/fixRound.js). An adapter without it always gets a

@@ -129,6 +129,25 @@ describe('the Codex adapter', () => {
   });
 });
 
+describe('XREVIEW-OTHER-MODEL-1: the effort of an adversarial review', () => {
+  const effort = (config: string | null) => codex.reviewEffort({ env: {}, read: () => { if (config === null) throw new Error('ENOENT'); return config; } });
+
+  it('a lower or no effort in the config of the user is raised to medium, a higher one stays; the active profile comes first', () => {
+    for (const low of [null, '', 'model = "x"\n', 'model_reasoning_effort = "low"\n', "model_reasoning_effort = 'minimal'\n", '[other]\nmodel_reasoning_effort = "high"\n']) expect(effort(low), String(low)).toBe('medium');
+    for (const v of ['medium', 'high', 'xhigh']) expect(effort(`model_reasoning_effort = "${v}"\n`)).toBeNull();
+    const profile = (top: string, own: string) => `profile = "work"\nmodel_reasoning_effort = "${top}"\n\n[profiles.work]\nmodel_reasoning_effort = "${own}"\n`;
+    expect(effort(profile('low', 'high'))).toBeNull();
+    expect(effort(profile('high', 'low'))).toBe('medium');
+  });
+
+  it('it goes with this run only, and the prompt stays last', () => {
+    const args = (value: string | null) => codex.reviewRun({ cwd: 'c', report: 'r', prompt: 'P', effort: value }).args;
+    expect(args('medium').join(' ')).toContain('-c model_reasoning_effort=medium');
+    expect(args(null).join(' ')).not.toContain('model_reasoning_effort');
+    for (const v of ['medium', null]) expect(args(v).at(-1)).toBe('P');
+  });
+});
+
 describe('SELF-CODEX-1: a builder', () => {
   it('acceptance 1: full access in its worktree, no approval prompts, the mission on stdin', () => {
     const p = start();

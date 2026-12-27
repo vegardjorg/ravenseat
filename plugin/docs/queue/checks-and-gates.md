@@ -254,7 +254,8 @@ every step is a command you type.
 
 Every few commits, one or two agents read everything that is new on the base branch and try to prove it wrong. You get
 one list. It is off until you turn on `adversarialReview.enabled` ([configuration](configuration.md)); off, nothing is
-counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one at once, also when it is off.
+counted, started or sent. You never need it: the normal reviews of each task go on without it. `ravenseat xreview now --agents <a>[,<b>]`
+starts one at once, also when it is off.
 
 - **When.** At `adversarialReview.everyCommits` new commits (20, merges included), counted from the last reviewed one. The
   first time the count starts at the present tip, and again when the base branch is rewritten. Never two at a time.
@@ -271,9 +272,20 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   - `investigation`: `receive` of a class U task: its report.
   - `dplus`: `receive` of a class D+ task: its commits.
   - A fix round and a PARTIAL delivery start none. The same text or commits are not sent twice to the same agent.
-- **Who.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`. When you have chosen none, it is the client that leads the
-  queue. One that cannot run here is refused with the reason, and the line names another one that can and the company that gets the code. The orchestrator starts the
-  Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. Codex is started in the background with
+- **Who, when you choose none.** One client of another provider than every client that built the commits: a model from another
+  company sees other mistakes. Codex is tried first, then Antigravity, then Claude Code, and one that is almost out of quota is passed over.
+  A commit from no known task, and a plan, count as built by the client that leads the queue.
+  - Turning the review on (the switch on the board, or `ravenseat settings set adversarialReview.enabled on`) says who reads the code and which company
+    gets it. Until that has been said, nothing is sent. A review that was on before this version sends nothing until you turn it on once more.
+  - Only that client is ever used by itself. When it is gone, almost out of quota or built some of the commits, no other company gets the code: the review is left
+    out, one line says why, once, and the count stands. The same goes when there is no second provider here.
+  - It uses its own default model, since Ravenseat cannot tell for sure which of its models is the strongest. Codex gets at least medium effort
+    for this run, also when your own Codex settings ask for less. Antigravity uses its own effort, since the words its option takes are not verified.
+- **Who, when you choose.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`, also the one that built the code. Settings and `xreview status`
+  then say in a few words that it is of the same provider; nothing is refused for it. One that cannot run here is refused with the reason, and the line names
+  another one that can and the company that gets the code.
+- **How they run.** When Claude Code leads the queue, the orchestrator starts the Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. When another client leads,
+  it is started in the background with `claude -p` and only tools that read (not tried with a real Claude Code yet). Codex is started in the background with
   `codex exec --sandbox read-only`, or with full access where that sandbox does not start (below). Antigravity is started with `agy -p`, with full
   access, and is told to change nothing. When Antigravity leads the queue nothing can run on its own, so an `XREVIEW RUN` line
   gives the orchestrator the command that runs it. An answer that is cut off, or a run where a tool was denied, is a missing answer.
@@ -285,12 +297,12 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   A large range is split by folder into at most three parts of 150,000 bytes, tests and docs last, and what was left out
   is named. The answers are kept in the data folder, outside the packages; an agent is not pointed at the other's answer,
   but the Codex sandbox does not stop it from reading that file.
-- **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google. The read-only sandbox stops
+- **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google and with `claude` to Anthropic (when Claude Code leads, it stays with the provider of your session). The read-only sandbox stops
   Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and
   `privatePaths` too, and your own Codex settings still apply. Choose it only if you would run Codex in this project yourself.
   On some Windows machines that sandbox does not start, and Codex could then read nothing. Ravenseat checks this, runs Codex with
   full access and tells it to change nothing: an instruction, not a block. `xreview now` and the list say so. Antigravity always
-  runs that way, and `xreview now` says it too.
+  runs that way, and `xreview now` says it too. When another client leads, it also says that `claude` sends the code to Anthropic.
 - **The answer.** When all have answered, their answers are joined in one list. The same file, class and place (within 3
   lines) from both agents is one row with both names. An agent that failed, or gave no answer within 30 minutes, is named
   as missing and the other answer goes on. An answer in another form is shown as text, never dropped.
@@ -299,8 +311,8 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   disprove every finding in the code. It runs on `findings` in [`clientRoutes`](configuration.md) (the row Check of
   findings on the Routing tab), else on the client that leads the queue: the orchestrator then starts it from an
   `XREVIEW CHECK` line. When Antigravity leads, each pulse gives the command that runs it as an `XREVIEW RUN` line instead; when it is
-  not run within 3 hours, the list comes unchecked with that reason. When that client wrote findings with its usual model, another of its models checks them; Codex has
-  no list of models here, so it uses its usual one.
+  not run within 3 hours, the list comes unchecked with that reason. When that client wrote findings with its usual model, another of its models checks them. Codex and Antigravity have
+  no list of models here: then another client that built some of the commits checks them, since its company has had that code already, else the leader's usual model does.
 - **The verdicts.** For each finding the helper says confirmed, exaggerated (real, but rare or harmless), false or known, its
   own severity and a file and line as evidence. A place that is not in the last commit reviewed does not count. The verdicts are
   stored as `ravenseat xreview judge` stores them (accepted; false-positive for false and exaggerated; duplicate for
@@ -322,7 +334,7 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   a task and is judged `accepted`; a false or known one gets
   `ravenseat xreview judge <F-id> false-positive|duplicate --reason "<why>"`.
 - **On the board.** Settings > Adversarial review turns it on or off and sets the number of commits and the agents; an
-  agent that is not ready says why and cannot be chosen. While it is on, the top shows `Review 6/20`, or
+  agent that is not ready says why and cannot be chosen. The recommended one is marked, with the reason. While it is on, the top shows `Review 6/20`, or
   `Review running, 1 of 2 in` (`Review 1/2 in` in a narrow window). A press shows the last result, what is not in it
   (a missing answer, one that is not in the asked form, files left out for size), who gets the code and where it goes,
   and Run now, which is the same as `xreview now`. A review started there gets its Claude agent at the next pulse. The last results are listed under Checks > In place.

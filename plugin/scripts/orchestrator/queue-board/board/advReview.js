@@ -14,7 +14,7 @@
 const ADV_TITLE = 'Adversarial review';
 /** builtIn: it runs in the session itself, so there is no client to install. */
 const ADV_AGENTS = {
-  claude: { name: 'Claude', builtIn: true, where: 'The code stays with the provider of your session.' },
+  claude: { name: 'Claude', builtIn: true, where: 'The code stays with the provider of your session when Claude leads the queue, and is sent to Anthropic when another client does.' },
   codex: { name: 'Codex', where: 'The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine, .env files and privatePaths too. Where that sandbox does not start, Codex runs without it and is told to change nothing.' },
   antigravity: { name: 'Antigravity', where: 'The code is sent to Google. It runs with full access to this machine, .env files and privatePaths too, and is told to change nothing.' },
 };
@@ -67,6 +67,18 @@ function advWhere(id, v) {
   if (!choice?.ok) return `gets no code now (${choice?.reason ?? 'this version does not know it'}).`;
   return ADV_AGENTS[id].where;
 }
+
+/** What is said of who reads the code (`who` of the state, lib/advReview.js whoReads), or null. */
+function advWhoText({ who }) {
+  if (!who) return null;
+  if (who.chosen) return who.note;
+  const best = who.recommended;
+  if (!who.on) return best ? `No agent is chosen. When you turn this on, one of another provider than the builder reads the code, and it is named here first. Now that would be ${advName(best.name)}, and the code goes to ${best.company}.` : 'No agent is chosen, and no client of another provider than the one that leads the queue can run here, so nothing would be sent.';
+  if (who.note) return `No review starts now: ${who.note}.`;
+  return who.reader ? `No agent is chosen, so ${advName(who.reader.name)} reads the code. It goes to ${who.reader.company}.` : null;
+}
+/** The agents that get the code: the chosen ones, else the one that reads it by itself. */
+const advReaders = (v) => (v.agents.length || !v.who?.reader || v.who.note ? v.agents : [v.who.reader.name]);
 
 /** The count as a line in Settings, also why there is none. */
 function advCountText(v) {
@@ -168,6 +180,7 @@ function advAgentsField(row, d, problem = '') {
     const on = chosen.includes(id);
     const why = advAgentWhy(id, v, d.clients);
     const checking = why === ADV_CLIENT_WHY.checking;
+    const best = v.who?.recommended?.name === id && !why;
     const stop = demoOn()
       ? '' // said once, at the top of the section
       : on
@@ -186,10 +199,12 @@ function advAgentsField(row, d, problem = '') {
         box,
         el('label', { for: `adv-agent-${id}`, text: advName(id) }),
         on && why && !checking ? el('span', { class: 'badge tone-warn', text: 'Not ready' }) : null,
+        best ? el('span', { class: 'badge tone-ok', text: 'Recommended' }) : null,
       ),
       el(
         'div',
         { id: `adv-agent-${id}-help` },
+        best ? el('p', { class: 'setting-explanation', text: v.who.recommended.why }) : null,
         el('p', { class: 'setting-explanation', 'data-adv-where': id, text: ADV_AGENTS[id].where }),
         on && why && !checking ? el('p', { class: 'setting-meta', text: `Chosen, but it gives no answer now: ${why}.` }) : null,
         stop ? el('p', { class: 'setting-meta', text: stop }) : null,
@@ -200,6 +215,7 @@ function advAgentsField(row, d, problem = '') {
     'div',
     { id: advControlId(row.key), class: 'setting-field', role: 'group', tabindex: '-1', 'aria-labelledby': 'adv-review-agents-title', 'data-adv-agents': '' },
     el('p', { id: 'adv-review-agents-title', class: 'registry-title', text: row.title }),
+    advWhoText(v) ? el('p', { class: 'setting-meta', 'data-adv-who': '', text: advWhoText(v) }) : null,
     ADV_ORDER.map(one),
     row.changed ? changedLine(row, null) : null,
     el('p', { class: 'setting-error', role: 'alert', hidden: !problem, text: problem }),
@@ -273,7 +289,8 @@ function advBoxContent(v) {
       'div',
       { id: 'adv-review-where', class: 'adv-review-where' },
       el('p', { text: 'Who gets the code with Run now:' }),
-      v.agents.map((id) => el('p', null, el('strong', { text: `${advName(id)}: ` }), advWhere(id, v))),
+      advReaders(v).map((id) => el('p', null, el('strong', { text: `${advName(id)}: ` }), advWhere(id, v))),
+      advWhoText(v) ? el('p', { class: 'setting-meta', text: advWhoText(v) }) : null,
     ),
     el(
       'div',
@@ -314,7 +331,7 @@ function advLastResult(r) {
  */
 function advRunNow() {
   $('adv-review-box').focus();
-  const claude = t.data.advReview.agents.includes('claude');
+  const claude = advReaders(t.data.advReview).includes('claude');
   return action({ type: 'adv-review-now' }, `Adversarial review started.${claude ? ' The Claude agent starts at the next pulse.' : ''}`);
 }
 

@@ -28,17 +28,20 @@ describe('the rows', () => {
   it('acceptance 1: one row per kind of work, with the client and model that does it now; the standard is the leader', () => {
     const all = RT.rowsOf({ cfg: cfgOf(), host });
     expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Spare', 'Review', 'Security review', 'Plan check', 'Adversarial review', 'Check of findings']);
-    for (const r of all.filter((x: any) => x.kind !== 'spare')) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: null, goesTo: 'Anthropic', problem: null });
+    for (const r of all.filter((x: any) => x.kind !== 'spare')) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: r.kind === 'adversarial' ? { client: 'claude' } : null, goesTo: 'Anthropic', problem: null });
     expect(rows().review.standard).toBe('Standard (Claude)');
-    expect(rows().adversarial.standard).toBe('Standard (Claude)');
+    expect(rows().adversarial.standard).toBe('Standard (another provider than the builder)');
   });
 
-  it('XREVIEW-DEFAULT-1: with no agent chosen the adversarial review is the leader\'s, and a chosen one is shown as a choice', () => {
+  it('XREVIEW-OTHER-MODEL-1: with no agent chosen the adversarial review is another provider\'s than the builder\'s, and a chosen one is shown as a choice', () => {
     const row = (own: object, leader: string) => RT.rowsOf({ cfg: QC.merge(QC.STANDARD, own), host: leader }).find((r: any) => r.kind === 'adversarial');
-    for (const [id, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity']]) {
-      expect(row({ adversarialReview: { enabled: true } }, id), id).toMatchObject({ clients: [id], set: null, standard: `Standard (${name})` });
+    const standard = 'Standard (another provider than the builder)';
+    for (const id of ['claude', 'codex', 'antigravity']) {
+      const none = row({ adversarialReview: { enabled: true } }, id);
+      expect(none, id).toMatchObject({ clients: [], set: null, standard });
+      expect(none.goesTo, id).not.toMatch(/Anthropic|OpenAI|Google/);
     }
-    expect(row({ adversarialReview: { agents: ['claude'] } }, 'codex')).toMatchObject({ clients: ['claude'], set: { client: 'claude' }, standard: 'Standard (Codex)' });
+    expect(row({ adversarialReview: { agents: ['claude'] } }, 'codex')).toMatchObject({ clients: ['claude'], set: { client: 'claude' }, standard });
   });
 
   it('the note on what a Codex reviewer can read is there once, in plain words, before Codex is chosen', () => {
@@ -49,6 +52,8 @@ describe('the rows', () => {
     for (const part of ['A Codex reviewer', 'other files on this machine', '.env', 'private', 'OpenAI']) expect(all[0]).toContain(part);
     expect(all[0]).not.toMatch(/sandbox|privatePaths/);
     expect(RT.notesOf(['claude'])).toEqual([]);
+    // Led by another client, Claude is one more company that gets the code.
+    expect(RT.notesOf(['claude'], { clientFor: CL.clientFor, runsAsAgent: () => false })).toEqual([expect.stringMatching(/^When Claude reviews, the code is sent to Anthropic\./)]);
     // A client with a note and no plain words here still shows its own.
     expect(RT.notesOf(['x'], { clientFor: () => ({ reviewNote: 'it reads all.' }) })).toEqual(['When x reviews, it reads all.']);
     expect(RT.rowLines(rows({ clientRoutes: { review: 'codex' } }).review, refusals(), host)).toEqual(['Review (review): Codex, its usual model. Code goes to OpenAI.']);
@@ -107,7 +112,7 @@ describe('a change', () => {
     expect(used(change(own, 'adversarial', 'claude,codex')).agents).toEqual(['claude', 'codex']);
     const back = change(own, 'adversarial', 'standard');
     expect(back).toEqual({ clientRoutes: { review: 'codex' }, adversarialReview: { enabled: true } });
-    expect(used(back).agents).toEqual(QC.STANDARD.adversarialReview.agents);
+    expect(used(back)).toMatchObject({ agents: [], chosen: false });
     // Alone in the map, and with a wrong name (then nothing is sent): the same.
     expect(change({ clientRoutes: { adversarial: 'codexx' } }, 'adversarial', 'claude')).toEqual({ adversarialReview: { agents: ['claude'] } });
     expect(change({ clientRoutes: { adversarial: 'codex' } }, 'adversarial', 'standard')).toEqual({});

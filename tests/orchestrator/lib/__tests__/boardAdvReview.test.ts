@@ -182,6 +182,8 @@ describe('the server: the state of the adversarial review', () => {
 
 describe('the server: GET /api/state', () => {
   it('has the review in it, gives a new version after a commit, and a second read within 30 seconds asks git nothing', () => {
+    // Three for the count, two for who built the commits.
+    const ASKED = 5;
     const folder = folderWith({ seq: 1, base: 'main', last: A });
     const config = path.join(folder, 'queue.config.json');
     fs.writeFileSync(config, JSON.stringify(configWith()));
@@ -210,16 +212,16 @@ describe('the server: GET /api/state', () => {
       const s = stateData(new Proxy(known, { get: (o, k: string) => (k in o ? o[k] : () => null) }));
       const first = s.state();
       expect(first.data.advReview).toMatchObject({ enabled: true, count: 6, every: 20 });
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(ASKED);
       time = NOW + 15_000;
       expect(s.state().version).toBe(first.version);
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(ASKED);
       git.commits = 7;
       time = NOW + 31_000;
       const next = s.state();
       expect(next.data.advReview.count).toBe(7);
       expect(next.version).not.toBe(first.version);
-      expect(calls).toHaveLength(6);
+      expect(calls).toHaveLength(2 * ASKED);
     } finally {
       G.makeGit = makeGit;
       Date.now = realNow;
@@ -599,6 +601,28 @@ describe('Settings: Adversarial review', () => {
     expect(agent('antigravity').querySelector('[data-adv-where="antigravity"]')!.textContent).toMatch(/^The code is sent to Google\. It runs with full access to this machine, .* told to change nothing\.$/);
   });
 
+  it('XREVIEW-OTHER-MODEL-1: the recommended one is marked with its reason; with none chosen the reader and the company are named, also at Run now', () => {
+    show({});
+    const who = { on: true, chosen: false, reader: { name: 'codex', company: 'OpenAI' }, recommended: { name: 'codex', company: 'OpenAI', why: 'Recommended: another provider.' }, note: null };
+    const draw = (more: object, agents: string[] = []) => {
+      Object.assign(t.data.advReview, { agents, who: { ...who, ...more } });
+      openSettings(settings({ agents }));
+      return byId('panel').querySelector('[data-adv-who]')?.textContent ?? null;
+    };
+    expect(draw({})).toBe('No agent is chosen, so Codex reads the code. It goes to OpenAI.');
+    expect(agent('codex').textContent).toContain('Recommended: another provider.');
+    for (const id of ['claude', 'antigravity']) expect(agent(id).textContent).not.toContain('Recommended');
+    byId('adv-review-counter').click();
+    expect(byId('adv-review-where').textContent).toContain('Codex: The code is sent to OpenAI.');
+    expect(draw({ on: false, reader: null })).toMatch(/Now that would be Codex, and the code goes to OpenAI\.$/);
+    expect(draw({ note: 'the review needs a second provider' })).toBe('No review starts now: the review needs a second provider.');
+    // The builder's own provider, chosen by the user: one short note, and it can still be chosen.
+    const same = 'claude is of the same provider as the one that built the code.';
+    expect(draw({ chosen: true, reader: null, note: same }, ['claude', 'codex'])).toBe(same);
+    expect(byId('adv-agent-claude').checked).toBe(true);
+    expect(byId('adv-agent-claude').disabled).toBe(false);
+  });
+
   it.each([
     ['missing', 'it is not installed'],
     ['restart', 'must be restarted first'],
@@ -662,7 +686,7 @@ describe('The counter at the top', () => {
     show({ config: configWith({ agents: ['claude', 'codex'] }) });
     byId('adv-review-counter').click();
     const where = byId('adv-review-where');
-    expect(where?.textContent).toContain('Claude: The code stays with the provider of your session.');
+    expect(where?.textContent).toContain('Claude: The code stays with the provider of your session when Claude leads the queue, and is sent to Anthropic when another client does.');
     expect(where.textContent).toContain('Codex: The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine');
     expect(byId('adv-review-run').attrs.get('aria-describedby')).toContain('adv-review-where');
     byId('adv-review-run').click();

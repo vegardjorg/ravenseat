@@ -1050,25 +1050,215 @@ describe('acceptance 5: an agent that is not chosen, or one that is not ready, i
   });
 });
 
-describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queue reads the code', () => {
-  const merged = (own: object) => CFG.merge(CFG.STANDARD, { adversarialReview: own });
-  const agents = (own: object, host: string) => AR.settingsOf(merged(own), { host }).agents;
+describe('XREVIEW-OTHER-MODEL-1: with no agent chosen another provider than the builder reads the code', () => {
+  const NAMES = { claude: 'Anthropic', codex: 'OpenAI', antigravity: 'Google' } as Record<string, string>;
+  /**
+   * A due review with none chosen. `there`: the clients that can run here; `built`: who built the commits; `shown`: who was
+   * named when it was turned on; `low`: those almost out of quota.
+   */
+  function none(o: { host?: string; there?: string[]; built?: string[] | null; shown?: string | null; low?: string[]; own?: object } = {}) {
+    const { host = 'claude', there = ['codex', 'antigravity'], built = ['claude'], shown = null, low = [], own = {} } = o;
+    const w = due({ enabled: true, everyCommits: 3, agents: ['claude'] });
+    w.low = low;
+    w.there = there;
+    w.asked = 0;
+    Object.assign(w.deps, {
+      config: CFG.merge(CFG.STANDARD, { adversarialReview: { enabled: true, everyCommits: 3, ...own } }),
+      clients: {
+        currentHost: () => host,
+        runsAsAgent: (name: string) => name === 'claude' && host === 'claude',
+        clientFor: (name: string) => ({ reviewReady: () => ({ ok: true, reason: null }), reviewRun: () => ({}), helper: { program: name, script: null } }),
+      },
+      resolve: (bin: string) => (w.there.includes(bin) ? { command: bin, pre: [] } : null),
+      builders: () => built,
+      quota: (name: string) => {
+        w.asked += 1;
+        return w.low.includes(name) ? 'low' : 'ok';
+      },
+    });
+    if (shown) AR.update(w.folder, (s: any) => ({ ...s, reader: { name: shown, at: '2026-12-23T10:00:00.000Z' } }));
+    return w;
+  }
 
-  it('nothing chosen: the leader, also with other keys of the review set; an unknown leader gives claude', () => {
-    for (const host of ['claude', 'codex', 'antigravity']) {
-      expect(agents({ enabled: true }, host)).toEqual([host]);
-      expect(AR.settingsOf(CFG.STANDARD, { host }).agents).toEqual([host]);
-      expect(AR.settingsOf({}, { host }).agents).toEqual([host]);
+  it('acceptance 1: with none chosen and two providers ready, the reviewer is another provider than the builder, and the line names it and the company', () => {
+    for (const [host, built, reader] of [['claude', 'claude', 'codex'], ['codex', 'codex', 'antigravity'], ['claude', 'codex', 'antigravity'], ['codex', 'codex', 'claude']]) {
+      const w = none({ host, built: [built], shown: reader, there: [reader, built] });
+      const { lines } = w.pulse();
+      expect(w.launched, `${host} leads, ${built} built`).toEqual([`AR-1 ${reader}`]);
+      expect(lines).toEqual([`XREVIEW AR-1: ${reader} reads the code, and it goes to ${NAMES[reader]}.`]);
     }
-    expect(agents({}, 'gemini')).toEqual(['claude']);
   });
 
-  it('acceptance 2: a chosen agent is never replaced, also when it is the one the standard names, or a route names it', () => {
-    for (const host of ['codex', 'antigravity']) {
-      expect(agents({ agents: ['claude'] }, host)).toEqual(['claude']);
-      expect(agents({ agents: ['claude', 'codex'] }, host)).toEqual(['claude', 'codex']);
+  it('acceptance 2: with one provider the automatic review is refused with one line, said once, and nothing counts as failed', () => {
+    const w = none({ there: [] });
+    const first = w.pulse();
+    expect(first.lines).toHaveLength(1);
+    expect(first.lines[0]).toMatch(/^XREVIEW left out: the review needs a second provider, .*The normal reviews go on\. .*settings set adversarialReview\.agents </);
+    expect(first.items).toEqual([]);
+    w.push(2);
+    for (let i = 0; i < 3; i += 1) expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    expect(w.launched).toEqual([]);
+    expect(w.state().failed ?? null).toBeNull();
+    expect(w.state().last).toBe(C(0));
+    expect(w.state().running ?? null).toBeNull();
+    expect(AR.statusLines(w.deps).join('\n')).toContain('No review starts now: the review needs a second provider');
+  });
+
+  it('acceptance 2: the other starts say it once too, and push-check then says nothing', async () => {
+    const w = none({ there: [], own: { starts: ['push'] } });
+    const ask = { kind: 'push', from: C(0), to: C(3) };
+    expect(AR.begin(w.deps, ask).line).toMatch(/needs a second provider/);
+    expect(AR.begin(w.deps, ask).line).toBe('');
+    const said: string[] = [];
+    await AR.startAll([ask], { load: async () => ({ advReviewBegin: (a: object) => AR.begin(w.deps, a) }), say: (l: string) => said.push(l) });
+    await AR.pushReview({ folder: w.folder, now: () => 0, sleep: async () => {}, begin: (a: object) => AR.begin(w.deps, a), step: () => {}, say: (l: string) => said.push(l) }, ask);
+    expect(said).toEqual([]);
+    expect(w.pulse().lines).toEqual([]);
+  });
+
+  it('acceptance 3: a reviewer named by the user runs also when it is the same provider, and status says so in a few words', () => {
+    const w = none({ host: 'codex', built: ['codex'], there: ['codex', 'antigravity'], own: { agents: ['codex'] } });
+    expect(AR.statusLines(w.deps)).toContain('codex is of the same provider as the one that built the code.');
+    w.pulse();
+    expect(w.launched).toEqual(['AR-1 codex']);
+    const other = none({ own: { agents: ['codex'] } });
+    expect(AR.statusLines(other.deps).join('\n')).not.toContain('same provider');
+  });
+
+  it('acceptance 4: no code is sent to a company that was not shown when the review was turned on', () => {
+    // Turned on before this rule: nobody was shown, so the first automatic start sends nothing and says how to say yes.
+    const w = none();
+    const { lines } = w.pulse();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/codex can read the code, which then goes to OpenAI\. You were not shown that .* nothing is sent\. .*settings set adversarialReview\.enabled on/);
+    expect(w.launched).toEqual([]);
+
+    // Turned on: the name and the company are said, and that one is used.
+    expect(AR.turnedOn(w.deps)[0]).toMatch(/^codex reads the code for the adversarial review: it goes to OpenAI\. .*its own default model/);
+    expect(w.launched).toEqual([]);
+    w.pulse();
+    expect(w.launched).toEqual(['AR-1 codex']);
+
+    // The shown one is gone, or built some of it: the other company gets nothing.
+    for (const o of [{ there: ['antigravity'] }, { built: ['claude', 'codex'] }]) {
+      const x = none({ shown: 'codex', ...o });
+      expect(x.pulse().lines.join('\n')).toMatch(/^XREVIEW left out: codex .*no other company gets the code by itself/);
+      expect(x.pulse().lines).toEqual([]);
+      expect(x.launched).toEqual([]);
     }
-    expect(AR.settingsOf(CFG.merge(CFG.STANDARD, { clientRoutes: { adversarial: 'codex' } }), { host: 'claude' }).agents).toEqual(['codex']);
+  });
+
+  it('acceptance 4: a command that is still to be run sends nothing once another one was shown', () => {
+    const config = CFG.merge(CFG.STANDARD, { adversarialReview: { enabled: true } });
+    expect(AR.turnedOff(config, { by: 'auto' }, 'codex', { name: 'codex' })).toBeNull();
+    for (const reader of [{ name: 'antigravity' }, null, undefined]) expect(AR.turnedOff(config, { by: 'auto' }, 'codex', reader)).toMatch(/taken out/);
+  });
+
+  it('failure path: the shown reviewer is out of quota: no other company gets the code, it is said once and not asked again at each pulse', () => {
+    const w = none({ shown: 'codex', low: ['codex'] });
+    expect(w.pulse().lines.join('\n')).toMatch(/^XREVIEW left out: codex is almost out of quota, and no other company gets the code by itself/);
+    expect(w.pulse().lines).toEqual([]);
+    expect(w.asked).toBe(1);
+    expect(w.launched).toEqual([]);
+    w.low = [];
+    w.clock += 31 * MIN;
+    w.pulse();
+    expect(w.launched).toEqual(['AR-1 codex']);
+  });
+
+  it('turning it on passes over one that is almost out of quota, and with no second provider says so and keeps nobody', () => {
+    const w = none({ low: ['codex'] });
+    expect(AR.turnedOn(w.deps)[0]).toMatch(/^antigravity reads the code .* it goes to Google\./);
+    expect(w.state().reader.name).toBe('antigravity');
+    const alone = none({ there: [], shown: 'codex' });
+    expect(AR.turnedOn(alone.deps)).toEqual([expect.stringMatching(/^No adversarial review starts: the review needs a second provider/)]);
+    expect(alone.state().reader).toBeNull();
+    expect(alone.pulse().lines).toEqual([]); // it was said just now
+  });
+
+  it('turned on with a chosen agent, an older reader is forgotten: without that choice again, nothing is sent before one is shown', () => {
+    const w = none({ shown: 'codex', own: { agents: ['antigravity'] } });
+    expect(AR.turnedOn(w.deps)).toEqual(['antigravity reads the code for the adversarial review: it goes to Google.']);
+    expect(w.state().reader).toBeNull();
+    w.deps.config = none().deps.config;
+    expect(w.pulse().lines.join('\n')).toMatch(/You were not shown that .* nothing is sent\./);
+    expect(w.launched).toEqual([]);
+  });
+
+  it('failure path: a builder that is not known: the client that leads counts as the builder', () => {
+    const clients = { currentHost: () => 'codex', source: (a: any) => ({ id: a.client ?? 'claude' }) };
+    const tasks: Record<string, object> = { 'A-1': { attempts: [{ client: 'antigravity' }, { client: 'claude' }] }, 'A-2': { client: 'claude' }, 'A-3': {} };
+    const task = (id: string) => tasks[id] ?? null;
+    const of = (rows: string[][] | null, range: object = { from: C(0), to: C(3) }) =>
+      AR.buildersOf({ git: () => rows && rows.map((r) => r.join('\x1f')).join('\n'), task, clients }, range);
+    const merge = (id: string) => ['p1 p2', `Merge branch 'queue/${id}'`, id];
+    expect(of([merge('A-1')])).toEqual(['antigravity', 'claude']);
+    expect(of([merge('A-2')])).toEqual(['claude']);
+    for (const rows of [[merge('A-3')], [merge('GONE-1')], [['p1', 'a commit by hand', '']], []]) expect(of(rows)).toEqual(['codex']);
+    expect(of([merge('A-2'), ['p1', 'a commit by hand', '']])).toEqual(['claude', 'codex']);
+    expect(of(null)).toBeNull(); // git gave no answer: nothing is decided on it
+    expect(of([], { what: { kind: 'plan', id: 'PL-1' } })).toEqual(['codex']);
+    expect(of([], { what: { kind: 'dplus', id: 'A-2' } })).toEqual(['claude']);
+  });
+
+  it('without an answer from git nothing starts and nothing is said', () => {
+    const w = none({ shown: 'codex', built: null });
+    expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    expect(w.launched).toEqual([]);
+  });
+
+  it('the recommended one is of another provider than the builder, with a reason, and git is not asked while the review is off', () => {
+    const w = none({ shown: 'codex' });
+    expect(AR.whoReads(w.deps)).toMatchObject({ on: true, chosen: false, reader: { name: 'codex', company: 'OpenAI' }, recommended: { name: 'codex', why: expect.stringMatching(/^Recommended: another provider/) }, note: null });
+    w.deps.config = CFG.merge(CFG.STANDARD, {});
+    w.gitCalls = 0;
+    expect(AR.whoReads(w.deps)).toMatchObject({ on: false, recommended: { name: 'codex' }, note: null });
+    expect(w.gitCalls).toBe(0);
+    expect(w.asked).toBe(0);
+  });
+});
+
+describe('XREVIEW-OTHER-MODEL-1: Claude as the reviewer in a queue that another client leads', () => {
+  const claude = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/index.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+
+  it('it runs with read tools only, at medium effort or higher, and a chosen model goes with it', () => {
+    const { command, args } = claude.reviewRun({ prompt: 'P', model: null });
+    const after = (flag: string) => args[args.indexOf(flag) + 1];
+    expect(command).toBe('claude');
+    expect(after('-p')).toBe('P');
+    expect(after('--permission-mode')).toBe('dontAsk');
+    expect(after('--tools')).not.toMatch(/Bash|Edit|Write|Agent|Web/);
+    expect(args).toContain('--strict-mcp-config');
+    expect(args.join(' ')).not.toMatch(/--effort low|skip-permissions/);
+    expect(claude.reviewRun({ prompt: 'P', model: 'sonnet' }).args.join(' ')).toContain('--model sonnet');
+  });
+
+  it('it is said that the code goes to Anthropic, but not of the agent this session starts itself', () => {
+    const note = (leads: string) => AR.noteOf({ clients: { runsAsAgent: (n: string) => n === leads, clientFor: () => claude } }, 'claude');
+    expect(note('codex')).toMatch(/^the code is sent to Anthropic\. /);
+    expect(note('claude')).toBeNull();
+  });
+
+  it('its answer is the final message; an output with no result is a failed run', () => {
+    const result = (more: object) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'NONE', session_id: 's', ...more });
+    expect(claude.reviewAnswer(`not json\n${result({})}\n`)).toMatchObject({ text: 'NONE', failure: null });
+    expect(claude.reviewAnswer(result({ result: '' }))).toMatchObject({ text: '', failure: 'no-final-message' });
+    for (const cut of ['', null, result({}).slice(0, -5)]) expect(claude.reviewAnswer(cut)).toMatchObject({ text: '', failure: 'no-result' });
+  });
+});
+
+describe('XREVIEW-DEFAULT-1: a chosen agent is never replaced', () => {
+  const merged = (own: object) => CFG.merge(CFG.STANDARD, { adversarialReview: own });
+  const agents = (own: object) => AR.settingsOf(merged(own)).agents;
+
+  it('nothing chosen: nobody is named by the settings', () => {
+    for (const config of [merged({ enabled: true }), CFG.STANDARD, {}]) expect(AR.settingsOf(config)).toMatchObject({ agents: [], chosen: false });
+  });
+
+  it('acceptance 2: a chosen agent stays, also when it is the one the standard names, or a route names it', () => {
+    expect(AR.settingsOf(merged({ agents: ['claude'] }))).toMatchObject({ agents: ['claude'], chosen: true });
+    expect(agents({ agents: ['claude', 'codex'] })).toEqual(['claude', 'codex']);
+    expect(AR.settingsOf(CFG.merge(CFG.STANDARD, { clientRoutes: { adversarial: 'codex' } }))).toMatchObject({ agents: ['codex'], chosen: true });
   });
 
   it('a config that was copied through JSON still tells none chosen from a chosen claude: the file is asked', () => {
@@ -1080,9 +1270,9 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
     try {
       const copied = (text: string) => {
         fs.writeFileSync(file, text);
-        return AR.settingsOf(JSON.parse(JSON.stringify(CFG.config({ root }))), { host: 'codex' }).agents;
+        return AR.settingsOf(JSON.parse(JSON.stringify(CFG.config({ root })))).agents;
       };
-      expect(copied('{ "adversarialReview": { "enabled": true } }')).toEqual(['codex']);
+      expect(copied('{ "adversarialReview": { "enabled": true } }')).toEqual([]);
       expect(copied('{ "adversarialReview": { "agents": ["claude"] } }')).toEqual(['claude']);
       // A file that cannot be read says nothing about the choice, so the copy counts as chosen.
       expect(copied('{ half')).toEqual(['claude']);
@@ -1102,12 +1292,12 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
     const w = world(null);
     w.push(2);
     Object.assign(w.deps, { clients: standIn(host), resolve: (bin: string) => (there.includes(bin) ? { command: bin, pre: [] } : null) });
-    return { w, r: AR.start(w.deps, { by: 'command', agents: agents(own, host), from: C(0) }) };
+    return { w, r: AR.start(w.deps, { by: 'command', agents: agents(own), from: C(0) }) };
   };
 
-  it('the leader is started, for Codex and for Antigravity', () => {
+  it('a leader that is named is started, for Codex and for Antigravity', () => {
     for (const host of ['codex', 'antigravity']) {
-      const { w, r } = start(host, {}, [host]);
+      const { w, r } = start(host, { agents: [host] }, [host]);
       expect(r).toMatchObject({ ok: true });
       expect(w.launched).toEqual([`AR-1 ${host}`]);
     }
@@ -1130,9 +1320,13 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
     const config = merged({ agents: ['codex'] });
     expect(SV.valueOf(row, { config })).toEqual(['codex']);
     expect(SV.valueOf(row, { config: merged({}) })).toEqual(SV.standardOf(row, { config }));
+    // With none chosen the list, one setting and the board say who it is then, not "none".
+    const view = (own: object) => SV.settingsView({ config: merged(own), rows: [row] }).categories.flatMap((c: any) => c.rows)[0];
+    expect(view({})).toMatchObject({ valueText: 'another provider than the builder', standardText: 'another provider than the builder', changed: false, resetText: null });
+    expect(view({ agents: ['codex'] })).toMatchObject({ valueText: 'codex', changed: true });
   });
 
-  // The default follows the leader, so a removed choice would send the code to another company once the leader changes.
+  // The default is another provider than the builder, so a removed choice would send the code to another company.
   it('settings prune, doctor and the upgrade line leave a chosen agent alone, also when it is the client that leads now', () => {
     const row = REG.rowFor('adversarialReview.agents');
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-prune-'));
@@ -1141,12 +1335,12 @@ describe('XREVIEW-DEFAULT-1: with no agent chosen the client that leads the queu
     const before = { QUEUE_CONFIG: process.env.QUEUE_CONFIG, RAVENSEAT_HOST: process.env.RAVENSEAT_HOST };
     Object.assign(process.env, { QUEUE_CONFIG: file, RAVENSEAT_HOST: 'codex' });
     try {
-      expect(SV.standardOf(row)).toEqual(['codex']);
+      expect(SV.standardOf(row)).toEqual([]);
       const own = { largeFileMb: CFG.STANDARD.largeFileMb, adversarialReview: { agents: ['codex'] } };
       fs.writeFileSync(file, JSON.stringify(own));
       const config = CFG.config({ root });
       const set = SV.internalSet({ config, own });
-      expect(set.find((s: any) => s.key === row.key)).toMatchObject({ keep: true, why: 'never' });
+      expect(set.find((s: any) => s.key === row.key)).toMatchObject({ keep: true });
       expect(set.filter((s: any) => !s.keep).map((s: any) => s.key)).toEqual(['largeFileMb']);
       expect(SV.internalLine({ config, own }).message).not.toContain(row.key);
       expect(UF.pruneLine(root)).toMatch(/^prune: 1 setting/);

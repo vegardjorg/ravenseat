@@ -17,6 +17,7 @@
 // =============================================================
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import { linesAsInfo } from './actions.mjs';
 import { idOrNull } from './writeTools.mjs';
 import { partOf } from './parts.mjs';
 import { recordSetupVersion } from '../../setup.mjs';
@@ -138,10 +139,12 @@ function setting(ctx, b, c) {
   const weak = b.confirm === 'weaken' && needsWeakenConfirm(row, p.value, queue);
   // push.mode needs the owner's word on record (cli/settings.mjs); on the board that is the completed warning slide.
   const said = key === 'push.mode' ? ['--owner-said', `chose ${raw} in the board's Settings`] : [];
-  return run(
+  const done = run(
     ['settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner', ...said] : [])],
     `setting ${key} ${raw}${weak ? ' (weakened, confirmed)' : ''}`,
   );
+  // Turning the adversarial review on names who reads the code and which company gets it; the board must show that.
+  return key.startsWith('adversarialReview.') ? done.then(linesAsInfo) : done;
 }
 
 // The guidance switch in General: goes through `ravenseat guidance` (queue.json, under the lock).

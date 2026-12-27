@@ -6,6 +6,7 @@
 //   advReviewBegin(ask)             one start from a push, a plan, an investigation or a class D+ task (ADV-TRIGGERS-1)
 //   xreviewNow({ agents, from })    `ravenseat xreview now`: one review at once, also with the setting off
 //   xreviewStatus()                 `ravenseat xreview status`: the count, the running review, the last result
+//   advReviewTurnedOn(config)       who reads the code, said when a setting turns the review on (XREVIEW-OTHER-MODEL-1)
 //   xreviewRun(id, agent)           `ravenseat xreview run <id> <agent>`: the background process of an agent outside this
 //                                   session, started by launch below; not for people. On a host that ends a run with
 //                                   its command (AGY-WAIT-REST-1) launch starts nothing, and the command that asked for
@@ -68,7 +69,7 @@ function keepUnrun() {
   AR().update(FOLDER, (s) => {
     const now = Date.now();
     for (const [name, a] of Object.entries(s.running?.agents ?? {}).filter(([, x]) => AR().unrun(x))) {
-      const why = AR().notRun(CONFIG, s.running, name, now);
+      const why = AR().notRun(CONFIG, s.running, name, now, s.reader);
       Object.assign(a, why ? dropped(why) : { at: new Date(now).toISOString() });
     }
     return s;
@@ -137,6 +138,14 @@ export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null })
   });
 }
 
+/** low, ok or unknown: lib/clientQuota.js in a process of its own, since it waits (up to 15 seconds for one client) and a pulse step does not. */
+function quotaState(name) {
+  const ask = "require(process.argv[1]).quotaOf(process.argv[2], { folder: process.argv[3] }).then((q) => process.stdout.write(q.state))";
+  const r = spawnSync(process.execPath, ['-e', ask, require.resolve('./lib/clientQuota.js'), name, FOLDER], { encoding: 'utf8', timeout: 20_000, windowsHide: true });
+  if (r.error || r.status !== 0) return 'unknown'; // as everywhere: a quota that cannot be read stops nothing
+  return ['low', 'ok'].includes(r.stdout) ? r.stdout : 'unknown';
+}
+
 /** What lib/advReview.js is given (its header names each). */
 function deps() {
   const secret = CONFIG.secretScan;
@@ -148,6 +157,12 @@ function deps() {
     cli: CLI,
     now: () => Date.now(),
     git: gitText,
+    builders: (range) => {
+      const queue = read();
+      const task = (id) => queue.tasks.find((t) => t.id === id) ?? require('./lib/queueArchive.js').lookup(FOLDER, id);
+      return AR().buildersOf({ git: gitText, task }, range);
+    },
+    quota: quotaState,
     scan: (from, to) => require('./lib/secretScan.js').scanRange({
       cwd: GIT_ROOT, from, to, setup: secret, testPrefix: typeof secret?.testPrefix === 'string' ? secret.testPrefix : '',
     }),
@@ -267,10 +282,17 @@ export function xreviewNow({ agents, from }) {
   const d = deps();
   const set = AR().settingsOf(CONFIG);
   const named = agents === undefined ? null : String(agents).split(',').map((x) => x.trim()).filter(Boolean);
+  // This session's own agent stays with its provider; started by another client, Claude Code is one more company.
+  const claude = require('./lib/clients/index.js').runsAsAgent('claude') ? '' : '; claude sends it to Anthropic, with tools that can only read';
   if (!named && !set.enabled)
-    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google, and runs with full access and is told to change nothing.`);
-  const list = named ?? set.agents;
+    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google, and runs with full access and is told to change nothing${claude}.`);
   const { model, problem } = named ? { model: null, problem: null } : set; // --agents comes before the route
+  let list = named ?? set.agents;
+  if (!named && !set.chosen) {
+    const reads = AR().withReader(d, set, { from: startAfter(d, from) ?? stateHere().last, to: AR().tipOf(d) });
+    if (reads.why) die(`Nothing was started: ${reads.why}.`);
+    list = reads.set.agents;
+  }
   const pick = problem ? { error: problem } : AR().chooseAgents(list);
   if (pick.error) die(`Nothing was started: ${pick.error}.`);
   stateHere();
@@ -295,6 +317,18 @@ export function xreviewNow({ agents, from }) {
   if (!first) return;
   console.log(first);
   AR().told(d, r.id);
+}
+
+/**
+ * Says who reads the code and which company gets it, after a setting turned the review on (cli/settings.mjs, also for the board).
+ * `config`: with the new setting. Never throws: with nothing shown, no start picks a client by itself.
+ */
+export function advReviewTurnedOn(config) {
+  try {
+    for (const l of AR().turnedOn({ ...deps(), config })) console.log(l);
+  } catch (e) {
+    console.log(`Who reads the code could not be found (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}), so nothing is sent until you turn it on again or name one with ${CLI} settings set adversarialReview.agents.`);
+  }
 }
 
 /** `ravenseat xreview status`. */
@@ -338,7 +372,7 @@ export async function xreviewRun(id, agent) {
   let off = null;
   AR().update(FOLDER, (s) => {
     const a = s.running?.id === id ? s.running.agents[agent] : null;
-    off = AR().unrun(a) ? AR().turnedOff(CONFIG, s.running, agent) : null;
+    off = AR().unrun(a) ? AR().turnedOff(CONFIG, s.running, agent, s.reader) : null;
     if (!off) return null;
     Object.assign(a, dropped(off));
     return s;

@@ -649,6 +649,7 @@ export function stateData(ctx) {
       demo: ctx.demoOn === true,
       now: Date.now(),
       readLog: () => require('../../lib/findingLog.js').read(null, { includeArchive: true }).rows,
+      task: (id) => (queueOnMtime(SF.mtimeOrZero(ctx.FILE)).tasks ?? []).find((o) => o.id === id) ?? require('../../lib/queueArchive.js').lookup(ctx.FOLDER, id),
     });
     const advReviewKey = JSON.stringify(advReview);
     // ROUTE-BOARD-1: who does what, from the config alone: a change made in the chat shows on the next poll.

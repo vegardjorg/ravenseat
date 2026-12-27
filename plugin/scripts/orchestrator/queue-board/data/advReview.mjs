@@ -140,7 +140,8 @@ export function lastResults(folder, { readLog, fsImpl = fs }) {
 
 /**
  * The reader with its caches: now({ folder, config, base, git, demo, now, readLog }) -> what the board shows. Never throws.
- *   enabled, every, agents: the settings. choices: agentChoices.
+ *   enabled, every, agents: the settings; no agents when none is chosen. choices: agentChoices.
+ *   who: AR.whoReads (who reads the code when none is chosen, which one is recommended, and what to say of it), or null.
  *   count: commits since the last reviewed one; null with the setting off, before the first pulse (`started` false) or
  *   when it cannot be read (`error`).
  *   running: { id, at, answered, waiting, total, missing } or null; `waiting` 0: the next pulse, or a start by command,
@@ -150,6 +151,25 @@ export function lastResults(folder, { readLog, fsImpl = fs }) {
 export function advReviewReader() {
   let counted = { key: null, at: 0, value: null };
   let listed = { key: null, value: null };
+  let read = { key: null, at: 0, value: null };
+
+  /** AR.whoReads, kept as long as the count: it asks git which tasks the commits are from. Null when it cannot be read. */
+  function readersNow(o, s) {
+    const key = JSON.stringify([o.config?.adversarialReview, o.config?.clientRoutes, o.base, s.last, s.base, s.reader, s.low]);
+    if (read.key === key && o.now - read.at < COUNT_MS) return read.value;
+    let value;
+    try {
+      value = AR.whoReads({
+        folder: o.folder, config: o.config, base: o.base, git: o.git, cli: 'ravenseat', now: () => o.now,
+        resolve: o.resolve ?? ((bin, script) => AR.findProgram(bin, { script })),
+        builders: (range) => AR.buildersOf({ git: o.git, task: o.task ?? (() => null) }, range),
+      }, s);
+    } catch {
+      value = null; // error-ignored: the board then shows only what is chosen, as before
+    }
+    read = { key, at: o.now, value };
+    return value;
+  }
 
   function countNow({ s, base, git, now }) {
     const key = JSON.stringify([s.last ?? null, s.base ?? null, base]);
@@ -178,7 +198,7 @@ export function advReviewReader() {
 
   return function now(o) {
     const { enabled, every, agents } = AR.settingsOf(o.config);
-    const out = { enabled, every, agents, choices: agentChoices(), count: null, started: true, error: null, running: null, failed: null, results: [], resultsError: null };
+    const out = { enabled, every, agents, choices: agentChoices(), who: null, count: null, started: true, error: null, running: null, failed: null, results: [], resultsError: null };
     if (o.demo) return { ...out, count: enabled ? DEMO_COUNT % every : null };
     let s;
     try {
@@ -193,7 +213,7 @@ export function advReviewReader() {
       const alive = o.alive ?? ((holder) => require('../../lib/pidIdentity.js').holderAlive(holder, { startTimeOf: null }));
       // On a host that ends a run with its command, one whose command is still to be run is kept by another rule (AR.notRun).
       const runsEnd = o.runsEnd ?? (() => require('../../lib/waitMode.js').endsWithCommand(o.folder));
-      const over = (name, a) => (AR.unrun(a) && runsEnd() ? AR.notRun(o.config, s.running, name, o.now) : AR.gaveUp(a, { now: o.now, alive }));
+      const over = (name, a) => (AR.unrun(a) && runsEnd() ? AR.notRun(o.config, s.running, name, o.now, s.reader) : AR.gaveUp(a, { now: o.now, alive }));
       out.running = {
         id: s.running.id,
         at: s.running.at,
@@ -205,6 +225,7 @@ export function advReviewReader() {
     }
     if (s.failed) out.failed = { id: s.failed.id, at: s.failed.at };
     if (enabled) Object.assign(out, countNow({ s, base: o.base, git: o.git, now: o.now }));
+    out.who = readersNow(o, s);
     try {
       out.results = resultsNow({ folder: o.folder, stamp: stampOf(path.join(o.folder, FAMILY.file)), readLog: o.readLog });
     } catch (e) {
