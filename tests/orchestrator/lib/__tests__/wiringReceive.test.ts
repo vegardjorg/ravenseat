@@ -85,6 +85,14 @@ describe('receiveLines: an item the branch already holds (FR-246)', () => {
     expect(out[0]).toContain('ravenseat wiring A W1,W2,W3 --done "');
   });
 
+  it('without fixCmd the close command has <task> in place of the id, and a line that is not there gets no fix round', () => {
+    const out: string[] = WA.receiveLines(itemsOf(swap, good), { readers: () => [reader({ 'src/r.ts': 'const r = [A];\n', 'src/a.ts': 'let z;\n' })] });
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatch(/^WIRE IN BRANCH W1: /);
+    expect(out[0]).toContain('Close: ravenseat wiring <task> W1 --done "already in the branch"');
+    expect(out[1]).toContain('WIRE NOT APPLICABLE W2');
+  });
+
   it('a missing anchor with no new text there still gives WIRE NOT APPLICABLE and WIRE FIX ROUND', () => {
     const out = lines(itemsOf(swap, good), reader({ 'src/r.ts': 'const q = [];\n', 'src/a.ts': 'const b = 2;\n' }));
     expect(out).toHaveLength(3);

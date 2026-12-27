@@ -977,7 +977,12 @@ describe('acceptance 6: a running or failed review never stops a merge, a start 
       path.join('lib', 'logic', 'select.js'), path.join('lib', 'logic', 'guards.js'),
     ].filter((f) => /\.(mjs|js)$/.test(f));
     expect(files.length).toBeGreaterThan(8);
-    for (const f of files) expect(fs.readFileSync(path.join(ORCH, f), 'utf8'), f).not.toMatch(/advReview|adversarialReview|adv-review/);
+    // receive starts one after its own work (ADV-TRIGGERS-2): it asks, and reads nothing back.
+    const receive = path.join('cli', 'merge', 'receive.mjs');
+    for (const f of files.filter((x) => x !== receive)) expect(fs.readFileSync(path.join(ORCH, f), 'utf8'), f).not.toMatch(/advReview|adversarialReview|adv-review/);
+    const text = fs.readFileSync(path.join(ORCH, receive), 'utf8');
+    expect([...text.matchAll(/\bAR\.(\w+)/g)].map((m) => m[1])).toEqual(['deliveryAsk', 'startAll']);
+    expect(text.match(/advReview\.m?js/g)).toHaveLength(2);
   });
 });
 
@@ -1027,5 +1032,607 @@ describe('ravenseat xreview status', () => {
     w.pulse();
     expect(AR.statusLines(w.deps).join('\n')).toMatch(/Last: AR-1 .*1 finding/);
     expect(AR.statusLines(world(null).deps).join('\n')).toMatch(/off/i);
+  });
+});
+
+describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
+  const KINDS = ['push', 'plan', 'investigation', 'dplus'];
+  // A made-up value in a provider's key format, built at run time so no key-shaped text sits in the repo.
+  const KEY = ['ghp', '_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+  /** A world with files at the tip (`files`), the changed names of a range (`names`) and a plan on disk. */
+  function ready(on: Record<string, unknown> = {}, more: Record<string, unknown> = {}) {
+    const w = world({ enabled: false, starts: KINDS, agents: ['codex'], ...on });
+    Object.assign(w.deps.config, more);
+    w.push(5);
+    w.files = { 'src/a.ts': 'const a = 1;\n', 'notes/x.md': 'private plan text\n', 'lib/deep/b.ts': 'const b = 2;\n' };
+    w.names = 'src/a.ts\0';
+    const git = w.deps.git;
+    w.deps.git = (args: string[], o: any) => {
+      if (args[0] === 'ls-tree') return `${Object.keys(w.files).join('\0')}\0`;
+      if (args[0] === 'show') return w.files[args[1].slice(args[1].indexOf(':') + 1)] ?? null;
+      if (args.includes('--name-only') && !args.some((a) => a.startsWith('-G'))) return w.names;
+      return git(args, o);
+    };
+    w.deps.root = w.folder;
+    w.file = path.join(w.folder, 'plans', 'p.md');
+    fs.mkdirSync(path.dirname(w.file));
+    w.write = (text: string) => fs.writeFileSync(w.file, text);
+    w.write('Change src/a.ts first.\n');
+    w.begin = (o: any) => AR.begin(w.deps, o);
+    w.plan = (id = 'PL-1') => w.begin({ kind: 'plan', id, file: w.file });
+    w.pushed = (from = 1, to = w.commits.length - 1) => w.begin({ kind: 'push', from: C(from), to: C(to) });
+    w.text = (id: string) => {
+      const dir = path.join(w.folder, 'adv-review', id);
+      return fs.readdirSync(dir).filter((n) => n.startsWith('package-')).map((n) => fs.readFileSync(path.join(dir, n), 'utf8')).join('\n');
+    };
+    return w;
+  }
+  const ofKind = (w: any, kind: string): any => ({
+    push: { kind, from: C(1), to: C(5) },
+    plan: { kind, id: 'PL-1', file: w.file },
+    investigation: { kind, id: 'U-1', file: w.file, taskClass: 'U' },
+    dplus: { kind, id: 'D-1', from: C(1), to: C(5), taskClass: 'D+' },
+  })[kind];
+  const answered = async (w: any, id: string) => {
+    await w.run(id, 'codex', 'NONE');
+    w.pulse();
+  };
+
+  describe('acceptance 1: each start has its own switch, and all are off by default', () => {
+    it('with the default settings, or only the count on, each answers off, reads no git and writes nothing', () => {
+      expect(CFG.STANDARD.adversarialReview).toMatchObject({ enabled: false, starts: [] });
+      for (const on of [CFG.STANDARD.adversarialReview, { enabled: true, agents: ['codex'] }]) {
+        const w = ready();
+        w.deps.config = { adversarialReview: on };
+        for (const kind of KINDS) expect(w.begin(ofKind(w, kind)), kind).toMatchObject({ state: 'off', line: expect.stringContaining('adversarialReview.starts') });
+        expect(w.gitCalls).toBe(0);
+        expect(fs.readdirSync(w.folder)).toEqual(['plans']);
+      }
+    });
+
+    it.each(KINDS)('only %s on: it starts, the other three and the count do not', (kind) => {
+      const w = ready({ starts: [kind] });
+      for (const other of KINDS.filter((k) => k !== kind)) expect(w.begin(ofKind(w, other)).state, other).toBe('off');
+      const r = w.begin(ofKind(w, kind));
+      expect(r).toMatchObject({ state: 'started', id: 'AR-1' });
+      expect(r.line).not.toContain('\n');
+      expect(w.launched).toEqual(['AR-1 codex']);
+      const idle = ready({ starts: [kind] });
+      idle.push(500);
+      expect(idle.pulse()).toEqual({ items: [], lines: [], marks: [] });
+    });
+
+    it('settings set takes the list or none, and refuses another name', () => {
+      const set = (v: string) => SV.parseValue(REG.rowFor('adversarialReview.starts'), v);
+      expect(set('Push, plan')).toEqual({ value: ['push', 'plan'] });
+      expect(set('none')).toEqual({ value: [] });
+      for (const bad of ['', 'merge', 'push,push']) expect(set(bad).error, bad).toMatch(/any of push, plan, investigation, dplus/);
+    });
+
+    it('a class K task, a fix round and a range with only docs start nothing', () => {
+      const w = ready();
+      expect(w.begin({ ...ofKind(w, 'dplus'), taskClass: 'K' }).state).toBe('off');
+      expect(w.begin({ ...ofKind(w, 'investigation'), taskClass: 'K' }).state).toBe('off');
+      expect(w.begin({ ...ofKind(w, 'dplus'), fixRound: true }).state).toBe('off');
+      w.names = 'README.md\0docs/a.txt\0';
+      expect(w.pushed()).toMatchObject({ state: 'off', line: expect.stringMatching(/only docs/) });
+      expect(w.launched).toEqual([]);
+    });
+  });
+
+  describe('acceptance 2: a start that comes while a review runs waits, and starts when that one ends', () => {
+    it('is kept in the state file, and a new session starts it in the pulse that ends the running one', async () => {
+      const w = ready();
+      expect(w.pushed()).toMatchObject({ state: 'started', id: 'AR-1' });
+      expect(w.plan()).toMatchObject({ state: 'waiting', line: expect.stringMatching(/AR-1/) });
+      expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+      expect(w.launched).toEqual(['AR-1 codex']);
+      expect(JSON.parse(fs.readFileSync(path.join(w.folder, 'adv-review.json'), 'utf8')).waiting).toMatchObject([{ kind: 'plan', id: 'PL-1' }]);
+      expect(AR.statusLines(w.deps).join('\n')).toMatch(/Waiting: plan PL-1/);
+      await w.run('AR-1', 'codex', row());
+      // All a new session has is the folder. `xreview now` settles without starting the next one: its own comes first.
+      expect(AR.tick({ ...w.deps, next: false }).items[0]).toMatch(/^XREVIEW IN AR-1/);
+      expect(w.launched).toEqual(['AR-1 codex']);
+      AR.tick({ ...w.deps });
+      expect(w.launched).toEqual(['AR-1 codex', 'AR-2 codex']);
+      expect(w.state()).toMatchObject({ running: { id: 'AR-2', what: { kind: 'plan', id: 'PL-1' } }, waiting: [] });
+      // The first list was not printed yet: the second one does not take its place.
+      await w.run('AR-2', 'codex', row({ file: 'plans/p.md' }));
+      expect(w.pulse().items).toEqual([expect.stringMatching(/^XREVIEW IN AR-1/), expect.stringMatching(/^XREVIEW IN AR-2: .* on plan PL-1\./)]);
+      expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+      expect(listOf(w)).toMatch(/^# Adversarial review AR-2: plan PL-1\n/);
+    });
+
+    it('also when the running one died, and a newer start on the same plan takes the place of the one that waits', () => {
+      const w = ready();
+      w.pushed();
+      w.plan();
+      w.write('Another text, src/a.ts.\n');
+      expect(w.plan('PL-2').state).toBe('waiting');
+      expect(w.plan().state).toBe('waiting');
+      expect(w.state().waiting.map((x: any) => x.id)).toEqual(['PL-1', 'PL-2']);
+      w.clock += 11 * MIN;
+      expect(w.pulse().lines).toHaveLength(1);
+      expect(w.launched).toEqual(['AR-1 codex', 'AR-2 codex']);
+      expect(w.text('AR-2')).toContain('Another text');
+    });
+
+    it('a state file from before it has no such field, and still reads', () => {
+      const w = ready();
+      fs.writeFileSync(path.join(w.folder, 'adv-review.json'), JSON.stringify({ seq: 4, last: C(2), base: 'main' }));
+      expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+      expect(w.plan()).toMatchObject({ state: 'started', id: 'AR-5' });
+      expect(w.state().last).toBe(C(2));
+    });
+
+    it.each([
+      ['its plan', (w: any) => fs.rmSync(w.file), (w: any) => w.plan(), /plan PL-1: .*gone/],
+      ['its report', (w: any) => fs.rmSync(w.file), (w: any) => w.begin(ofKind(w, 'investigation')), /report of U-1: .*gone/],
+      ['its commit', (w: any) => w.commits.splice(4, 9, C(90), C(91)), (w: any) => w.begin(ofKind(w, 'dplus')), /task D-1: .*gone/],
+      ['its place on the base branch', (w: any) => w.commits.splice(4, 9, C(90), C(91)), (w: any) => w.pushed(1, 5), /commits to push: .*gone/],
+      ['its switch', (w: any) => (w.deps.config.adversarialReview.starts = ['plan']), (w: any) => w.pushed(1, 5), /commits to push: .*off/],
+    ])('one that waits and has lost %s is dropped with one line', (_n, lose, begin, said) => {
+      const w = ready();
+      expect(w.plan('PL-9').state).toBe('started');
+      expect(begin(w).state).toBe('waiting');
+      lose(w);
+      w.clock += 11 * MIN; // the running one never claimed its place
+      const lines = w.pulse().lines;
+      expect(lines.filter((l: string) => said.test(l))).toHaveLength(1);
+      expect(lines).toHaveLength(2);
+      expect(w.state()).toMatchObject({ running: null, waiting: [] });
+      expect(w.pulse()).toMatchObject({ items: [], lines: [] });
+    });
+
+    it('git that gives no answer is not a commit that is gone: it goes on waiting', () => {
+      const w = ready();
+      w.plan('PL-9');
+      expect(w.begin(ofKind(w, 'dplus')).state).toBe('waiting');
+      const git = w.deps.git;
+      w.deps.git = (args: string[], o: any) => (args.includes('--ignore-missing') ? null : git(args, o));
+      w.clock += 11 * MIN;
+      w.pulse();
+      expect(w.state().waiting).toHaveLength(1);
+      w.deps.git = git;
+      w.pulse();
+      expect(w.state()).toMatchObject({ running: { what: { kind: 'dplus' } }, waiting: [] });
+    });
+  });
+
+  describe('acceptance 3: a plan or a report is sent as its text with the files it names', () => {
+    it.each(['plan', 'investigation'])('%s: without privatePaths and with secrets masked', (kind) => {
+      const w = ready();
+      w.files['src/a.ts'] = `const a = 1;\nconst k = '${KEY}';\n`;
+      w.write(`# The text\nIt reads src/a.ts:1, deep/b.ts and notes/x.md, not src/none.ts.\ntoken ${KEY}\nThe last line.\n`);
+      expect(w.begin(ofKind(w, kind))).toMatchObject({ state: 'started' });
+      const text = w.text('AR-1');
+      for (const part of ['# The text', 'The last line.', '### plans/p.md', '### src/a.ts', 'const a = 1;', '### lib/deep/b.ts', 'const b = 2;', '1 file(s) are left out', '[left out: this line holds a secret]']) expect(text).toContain(part);
+      expect(text).not.toContain(KEY);
+      expect(text).not.toContain('private plan text');
+      expect(text).not.toMatch(/^\+/m); // the text, not a diff of it
+      expect(fs.readFileSync(path.join(w.folder, 'adv-review', 'AR-1', 'assignment-codex.md'), 'utf8')).toMatch(kind === 'plan' ? /plan PL-1/ : /report of U-1/);
+    });
+
+    // Put together at run time, as KEY: no value here is real.
+    const PASS = ['Tr0ub4dor', 'x9'].join('-');
+    const VALUE = ['Zq8vR2mK', '5tLw9XbN3c'].join('');
+    const FAKE_JWT = [{ alg: 'HS256' }, { sub: 'fake-user' }].map((x) => Buffer.from(JSON.stringify(x)).toString('base64url')).concat('c2lnbmF0dXJl').join('.');
+    const SECRETS: [string, string, string][] = [
+      ['a password in a URI', `It reads postgres://app:${PASS}@db.internal/main today.`, PASS],
+      ['a name with a value', `- set api_key: ${VALUE} on the server`, VALUE],
+      ['a line of an .env file', `DB_PASS=${PASS}`, PASS],
+      ['the same with export', `export DB_PASS=${PASS}`, PASS],
+      ['in a list', `  - DB_PASS=${PASS}`, PASS],
+      ['in a numbered list', `2. DB_PASS=${PASS}`, PASS],
+      ['in a quote', `> DB_PASS=${PASS}`, PASS],
+      ['in a table cell', `| the password | DB_PASS=${PASS} | set by hand |`, PASS],
+      ['as inline code', `Set \`DB_PASS=${PASS}\` before the start.`, PASS],
+      ['after the $ of a shell', `$ export DB_PASS=${PASS}`, PASS],
+      ['a value on a very long line', `${'word '.repeat(900)}api_key=${VALUE} ${'word '.repeat(900)}`, VALUE],
+      ['a real value beside a test fake', `token="fake-${FAKE_JWT}" password=${VALUE}`, VALUE],
+    ];
+    it.each(SECRETS)('all the secret rules read a .md plan and the files it names, whatever they are called: %s', (_what, line, secret) => {
+      const quiet = ['docs/setup.md', 'tests/a.test.ts', '.env.example', 'src/a.ts'];
+      const w = ready({}, { secretScan: { testPrefix: 'fake-' } });
+      for (const f of quiet) w.files[f] = `before\n${line}\nafter ${f}\n`;
+      w.write(`# The plan\nSee ${quiet.join(' and ')}.\n${line}\nThe last line.\n`);
+      expect(w.plan()).toMatchObject({ state: 'started' });
+      const text = w.text('AR-1');
+      expect(text).not.toContain(secret);
+      expect(text.split('[left out: this line holds a secret]')).toHaveLength(quiet.length + 2);
+      for (const part of ['# The plan', 'The last line.', ...quiet.map((f) => `after ${f}`)]) expect(text).toContain(part);
+    });
+
+    it('an assignment in a named source file is no line of an .env file', () => {
+      const w = ready();
+      w.files['src/a.ts'] = 'total = 1;\nlet b = total;\n';
+      w.plan();
+      expect(w.text('AR-1')).toContain('total = 1;\nlet b = total;');
+    });
+
+    it('nor is an attribute or an argument with no space around the =: the file is sent whole', () => {
+      const w = ready();
+      const source = '<Card\n  className="card"\n  id=main>\nrun(\n    timeout=30,\n    name="x")\n- `retries=3` is the default';
+      for (const f of ['src/a.tsx', 'src/b.html', 'src/c.py']) w.files[f] = source;
+      w.write('See src/a.tsx, src/b.html and src/c.py.\n');
+      w.plan();
+      expect(w.text('AR-1').split(source)).toHaveLength(4);
+      expect(w.text('AR-1')).not.toContain('[left out');
+    });
+
+    it('a plan under privatePaths, one that is empty, too large or cannot be masked is not sent', () => {
+      const w = ready();
+      w.file = path.join(w.folder, 'notes', 'p.md');
+      fs.mkdirSync(path.dirname(w.file));
+      w.write('private plan text');
+      expect(w.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/privatePaths/) });
+      const inTree = ready();
+      inTree.file = path.join(inTree.folder, '.claude', 'worktrees', 'agent-1', 'notes', 'p.md');
+      fs.mkdirSync(path.dirname(inTree.file), { recursive: true });
+      inTree.write('private plan text');
+      expect(inTree.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/privatePaths/) });
+      const other = ready();
+      for (const [text, said] of [[' \n', /empty/], ['y'.repeat(200_000), /too large/]] as const) {
+        other.write(text);
+        expect(other.plan(), String(said)).toMatchObject({ state: 'not-possible', line: expect.stringMatching(said) });
+      }
+      other.write('A plan.');
+      other.deps.forStore = () => ({ text: '', withheld: true });
+      expect(other.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/redaction/) });
+      for (const x of [w, inTree, other]) {
+        expect(x.launched).toEqual([]);
+        expect(fs.existsSync(path.join(x.folder, 'adv-review'))).toBe(false);
+        expect(x.state().running).toBeFalsy();
+      }
+    });
+  });
+
+  describe('acceptance 4: nothing is sent twice to the same model', () => {
+    it.each(KINDS)('%s: the same one again is already sent, also while it runs and in a new session', async (kind) => {
+      const w = ready();
+      expect(w.begin(ofKind(w, kind)).state).toBe('started');
+      expect(w.begin(ofKind(w, kind)).state).toBe('sent');
+      await answered(w, 'AR-1');
+      expect(AR.begin({ ...w.deps }, ofKind(w, kind))).toMatchObject({ state: 'sent', line: expect.stringMatching(/already/) });
+      expect(w.launched).toEqual(['AR-1 codex']);
+    });
+
+    it('a new version of the plan goes, another model gets the old one too, and an agent that had it is left out', async () => {
+      const w = ready();
+      w.plan();
+      await answered(w, 'AR-1');
+      w.write('A new version.');
+      expect(w.plan()).toMatchObject({ state: 'started', id: 'AR-2' });
+      await answered(w, 'AR-2');
+      w.deps.config.clientRoutes = { adversarial: { client: 'codex', model: 'gpt-x' } };
+      expect(w.plan()).toMatchObject({ state: 'started', id: 'AR-3' });
+      await answered(w, 'AR-3');
+      delete w.deps.config.clientRoutes;
+      w.deps.config.adversarialReview.agents = ['claude', 'codex'];
+      expect(w.plan().state).toBe('started');
+      expect(Object.keys(w.state().running.agents)).toEqual(['claude']);
+    });
+
+    it('a push goes on after the commits the last one had, and the count does too', async () => {
+      const w = ready({ enabled: true, everyCommits: 3 });
+      w.pulse(); // the count begins at commit 5
+      w.push(2);
+      expect(w.pushed(5).state).toBe('started');
+      expect(w.state().running).toMatchObject({ from: C(5), to: C(7) });
+      await answered(w, 'AR-1');
+      expect(w.state().last).toBe(C(7));
+      w.push(2);
+      expect(w.pushed(5).state).toBe('started');
+      expect(w.state().running).toMatchObject({ from: C(7), to: C(9) });
+      await answered(w, 'AR-2');
+      w.push(2);
+      w.pulse();
+      expect(w.launched).toHaveLength(2);
+      w.push(1);
+      w.pulse();
+      expect(w.state().running).toMatchObject({ id: 'AR-3', from: C(9), to: C(12) });
+    });
+
+    it('a smaller range with the same last commit does not hide the rest of a larger one', async () => {
+      const w = ready();
+      expect(w.begin({ ...ofKind(w, 'dplus'), from: C(4) }).state).toBe('started');
+      await answered(w, 'AR-1');
+      expect(w.pushed(1).state).toBe('started');
+    });
+
+    it('git that cannot say what was sent before sends nothing; a sent range whose commits are gone holds nothing back', async () => {
+      const w = ready();
+      expect(w.pushed(1, 5).state).toBe('started');
+      await answered(w, 'AR-1');
+      w.push(2);
+      const git = w.deps.git;
+      w.deps.git = (args: string[], o: any) => (args[0] === 'rev-list' && args.at(-1) === `${C(5)}..${C(1)}` ? null : git(args, o));
+      expect(w.pushed(1, 7)).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/sent before/) });
+      expect(w.launched).toEqual(['AR-1 codex']);
+      w.deps.git = git;
+      const s = w.state();
+      fs.writeFileSync(path.join(w.folder, 'adv-review.json'), JSON.stringify({ ...s, sent: [{ who: 'codex', from: C(80), to: C(81) }] }));
+      expect(w.pushed(1, 7).state).toBe('started');
+    });
+
+    it('a review of a plan or a task does not move the count', async () => {
+      const w = ready({ enabled: true, everyCommits: 50 });
+      w.pulse();
+      w.push(3);
+      for (const [i, kind] of ['plan', 'dplus'].entries()) {
+        expect(w.begin(ofKind(w, kind)).state).toBe('started');
+        await answered(w, `AR-${i + 1}`);
+        expect(w.state().last).toBe(C(5));
+      }
+    });
+  });
+
+  describe('acceptance 5: the client and model come from the route for adversarial review', () => {
+    const adversarial = { client: 'codex', model: 'gpt-x' };
+
+    it('before the agents of the setting, for a start and for the count, and the model reaches the client', async () => {
+      const w = ready({ agents: ['claude'] }, { clientRoutes: { adversarial, review: 'claude' } });
+      expect(w.plan()).toMatchObject({ state: 'started', line: expect.stringMatching(/codex \(gpt-x\)/) });
+      expect(w.state().running.agents).toMatchObject({ codex: { model: 'gpt-x' } });
+      expect(Object.keys(w.state().running.agents)).toEqual(['codex']);
+      await w.run('AR-1', 'codex', 'NONE'); // the real adapter: these are the arguments Codex gets
+      const { args } = w.exec;
+      expect(args.slice(0, 3)).toEqual(['exec', '--sandbox', 'read-only']);
+      expect(args.filter((x: string) => x === '--model')).toHaveLength(1);
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-x');
+      expect(args.at(-1)).toContain('assignment-codex.md');
+      w.pulse();
+      expect(w.state().sent).toMatchObject([{ who: 'codex:gpt-x' }]);
+      const n = ready({ enabled: true, everyCommits: 1, agents: ['claude'] }, { clientRoutes: { adversarial } });
+      n.pulse();
+      n.push(1);
+      n.pulse();
+      expect(n.launched).toEqual(['AR-1 codex']);
+    });
+
+    it.each([['no model', undefined], ['a model of Claude, which Codex would refuse', 'opus']])('%s: Codex runs its default, and no line or record names another', async (_what, model) => {
+      const w = ready({}, { clientRoutes: { adversarial: { client: 'codex', ...(model ? { model } : {}) } } });
+      const { line } = w.plan();
+      expect(line).toContain('codex');
+      expect(line).not.toContain('codex (');
+      await w.run('AR-1', 'codex', 'NONE');
+      expect(w.exec.args).not.toContain('--model');
+      w.pulse();
+      expect(w.state().sent).toMatchObject([{ who: 'codex' }]);
+    });
+
+    it('the Claude agent gets the model in its start line', () => {
+      const w = ready({}, { clientRoutes: { adversarial: { client: 'claude', model: 'sonnet' } } });
+      expect(w.plan().state).toBe('started');
+      expect(w.pulse().items[0]).toMatch(/^XREVIEW START AR-1: .*model=sonnet/);
+    });
+
+    it('a route for the other reviews is not used, and a wrong one sends nothing', () => {
+      const w = ready({ agents: ['claude'] }, { clientRoutes: { review: 'codex' } });
+      expect(w.plan().state).toBe('started');
+      expect(w.launched).toEqual([]);
+      const bad = ready({ enabled: true, everyCommits: 1 }, { clientRoutes: { adversarial: 'codexx' } });
+      expect(bad.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/unknown client "codexx"/) });
+      bad.pulse();
+      bad.push(1);
+      expect(bad.pulse().lines).toEqual([expect.stringMatching(/unknown client "codexx"/)]);
+      expect(bad.launched).toEqual([]);
+    });
+  });
+
+  describe('a client that cannot run: one line, and nothing waits for it', () => {
+    it('not installed, or one that gets no code yet, is said at once and leaves nothing', () => {
+      const w = ready();
+      w.deps.resolve = () => null;
+      expect(w.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/codex is not installed/) });
+      const ag = ready({ agents: ['antigravity'] });
+      expect(ag.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/not tried in a real session/) });
+      for (const x of [w, ag]) {
+        expect(x.launched).toEqual([]);
+        expect(x.pulse()).toEqual({ items: [], lines: [], marks: [] });
+      }
+    });
+
+    it.each([
+      ['signed out', '401 Unauthorized', /plan PL-1.*not signed in/],
+      ['out of quota', "You've hit your usage limit.", /plan PL-1.*out of quota/],
+    ])('%s: one line, the next one starts, and the same plan can be sent when it works again', async (_n, tail, said) => {
+      const w = ready();
+      w.plan();
+      expect(w.pushed().state).toBe('waiting');
+      await w.run('AR-1', 'codex', null, { code: 1, tail });
+      const r = w.pulse();
+      expect(r.items).toEqual([]);
+      expect(r.lines).toEqual([expect.stringMatching(said)]);
+      expect(w.launched).toEqual(['AR-1 codex', 'AR-2 codex']);
+      await answered(w, 'AR-2');
+      expect(w.plan().state).toBe('started');
+    });
+
+    it('never throws: git, the state file and a missing file are one line', () => {
+      const w = ready();
+      expect(w.begin({ kind: 'plan', id: 'PL-1', file: path.join(w.folder, 'none.md') })).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/gone/) });
+      expect(w.begin({ kind: 'push', from: 'HEAD~1', to: 'HEAD' }).state).toBe('not-possible');
+      expect(w.begin({ kind: 'merge' }).state).toBe('not-possible');
+      expect(AR.begin(w.deps, undefined).state).toBe('not-possible');
+      w.deps.git = () => null;
+      for (const kind of KINDS) expect(w.begin(ofKind(w, kind)).state, kind).toBe('not-possible');
+      fs.writeFileSync(path.join(w.folder, 'adv-review.json'), '{ half');
+      expect(w.plan()).toMatchObject({ state: 'not-possible', line: expect.stringMatching(/adv-review\.json/) });
+    });
+  });
+
+  describe('ADV-TRIGGERS-2: the four places that start one', () => {
+    const only = (...starts: string[]) => ({ adversarialReview: { starts } });
+    /** What `plan new` or `plan edit` hands over after a write. */
+    const planAsks = (w: any, changes: object[], sources: object[] = [{ path: 'plans/p.md' }], config: object = only('plan')) =>
+      AR.planAsks({ config, folder: w.folder, root: w.folder, changes, entries: [{ id: 'PL-1', sources }] });
+    const edit = (field: string) => [{ collection: 'entries', id: 'PL-1', field, before: 1, after: 2 }];
+
+    it('acceptance 1: each asks only with its own switch on', () => {
+      const w = ready();
+      for (const kind of KINDS) {
+        const config = only(kind);
+        expect(KINDS.filter((k) => AR.startOn(config, k))).toEqual([kind]);
+        expect(planAsks(w, edit('*'), undefined, config)).toHaveLength(kind === 'plan' ? 1 : 0);
+        for (const [cls, own] of [['U', 'investigation'], ['D+', 'dplus']]) {
+          const ask = AR.deliveryAsk({ config, task: { id: 'T-1', class: cls }, result: { status: 'DONE' }, report: w.file, from: C(1), to: C(5) });
+          expect(ask?.kind ?? null, `${cls} with ${kind}`).toBe(own === kind ? own : null);
+        }
+      }
+      for (const config of [{}, undefined, only(), { adversarialReview: { starts: 'push' } }]) for (const k of KINDS) expect(AR.startOn(config, k)).toBe(false);
+    });
+
+    it('acceptance 3: a plan edit that changes no text starts nothing, also when the document has moved on before; a new text does', async () => {
+      const w = ready();
+      expect(planAsks(w, [])).toEqual([]);
+      expect(planAsks(w, edit('priority'))).toEqual([]); // never reviewed: no guess
+      for (const field of ['*', 'title', 'summary', 'sources']) expect(planAsks(w, edit(field)), field).toEqual([{ kind: 'plan', id: 'PL-1', file: w.file }]);
+      w.plan();
+      expect(planAsks(w, edit('priority'))).toEqual([]);
+      w.write('A new text.\n');
+      expect(planAsks(w, edit('priority'))).toHaveLength(1);
+      await answered(w, 'AR-1');
+      expect(planAsks(w, edit('priority'))).toHaveLength(1);
+      w.plan();
+      expect(planAsks(w, edit('priority'))).toEqual([]);
+      expect(planAsks(w, [{ collection: 'documents', id: 'PL-1', field: '*', before: null, after: {} }])).toEqual([]);
+    });
+
+    it('acceptance 3: a fix round, a K task and a PARTIAL delivery start nothing; a new context is still the first round', () => {
+      const w = ready();
+      const ask = (o: object, status = 'DONE') => AR.deliveryAsk({ config: only(...KINDS), task: { id: 'T-1', class: 'D+', ...o }, result: { status }, report: w.file, from: C(1), to: C(5) });
+      expect(ask({})).toEqual({ kind: 'dplus', id: 'T-1', taskClass: 'D+', from: C(1), to: C(5) });
+      expect(ask({ class: 'U' })).toEqual({ kind: 'investigation', id: 'T-1', taskClass: 'U', file: w.file });
+      expect(ask({ resumed: [{ reason: 'context' }] })).toMatchObject({ kind: 'dplus' });
+      for (const cls of ['U', 'D+']) expect(ask({ class: cls, resumed: [{ reason: 'context' }, { reason: 'fix' }] })).toBeNull();
+      for (const cls of ['K', 'D']) expect(ask({ class: cls })).toBeNull();
+      expect(ask({}, 'PARTIAL')).toBeNull();
+    });
+
+    it('only a registered document of the plan, or the report itself, is passed on: no link out, no other file', () => {
+      const w = ready();
+      const out = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-out-'));
+      temporary.push(out);
+      fs.writeFileSync(path.join(out, 'x.md'), 'not of this project\n');
+      fs.symlinkSync(out, path.join(w.folder, 'plans', 'link'), 'junction');
+      const bad = [{ line: expect.stringMatching(/^XREVIEW plan PL-1: .*nothing was sent/) }];
+      for (const p of ['plans/link/x.md', '../x.md', path.join(out, 'x.md'), 'plans/none.md', 'src/a.ts']) expect(planAsks(w, edit('*'), [{ path: p }]), p).toEqual(bad);
+      expect(planAsks(w, edit('*'), [])).toEqual(bad);
+      expect(planAsks(w, edit('*'), [{ path: 'plans/p.md', role: 'history' }])).toEqual(bad);
+      fs.writeFileSync(path.join(w.folder, 'plans', 'd.md'), 'the decision');
+      expect(planAsks(w, edit('*'), [{ path: 'plans/d.md', role: 'decision' }, { path: 'plans/p.md' }])).toMatchObject([{ file: w.file }]);
+      const report = (file: string | null) => AR.deliveryAsk({ config: only('investigation'), task: { id: 'U-1', class: 'U' }, result: null, report: file, from: null, to: C(1) });
+      for (const f of [null, path.join(w.folder, 'none.md')]) expect(report(f)).toEqual({ line: expect.stringMatching(/^XREVIEW report of U-1: .*nothing was sent/) });
+    });
+
+    it('nothing to ask loads nothing; each start gives its one line, and one that fails is a line too', async () => {
+      const said: string[] = [];
+      const say = (l: string) => said.push(l);
+      await AR.startAll([], { say, load: () => { throw new Error('loaded'); } });
+      expect(said).toEqual([]);
+      await AR.startAll([{ kind: 'plan' }, { line: 'none' }], { say, load: async () => ({ advReviewBegin: () => ({ state: 'not-possible', line: 'not possible' }) }) });
+      await AR.startAll([{ kind: 'plan' }], { say, load: async () => { throw new Error('broken here'); } });
+      expect(said).toEqual(['not possible', 'none', expect.stringMatching(/^XREVIEW: .*broken here/)]);
+    });
+
+    /** push-check's side: the clock moves only in sleep, and `during` is what happens then. */
+    function pushing(w: any, during: (n: number) => unknown = () => {}) {
+      const said: string[] = [];
+      const began = w.clock;
+      let n = 0;
+      const d = {
+        folder: w.folder, now: () => w.clock, begin: w.begin, step: () => w.tick(), say: (l: string) => said.push(l),
+        sleep: async (ms: number) => {
+          w.clock += ms;
+          await during((n += 1));
+        },
+      };
+      return { said, d, go: (from = 1, to = 5) => AR.pushReview(d, { from: C(from), to: C(to) }), min: () => (w.clock - began) / MIN };
+    }
+
+    it('acceptance 2: push-check waits for at most 30 minutes and then goes on with one line', async () => {
+      const w = ready();
+      const p = pushing(w, () => AR.update(w.folder, (s: any) => ({ ...s, running: { ...s.running, agents: { codex: { ...s.running.agents.codex, at: new Date(w.clock).toISOString() } } } })));
+      await p.go();
+      expect(p.min()).toBe(30);
+      expect(p.said).toEqual([expect.stringMatching(/^XREVIEW commits to push: AR-1 started with codex\. .*at most 30 minutes\.$/), expect.stringMatching(/^XREVIEW commits to push: no answer within 30 minutes\. push-check goes on/)]);
+      expect(w.state().running.id).toBe('AR-1'); // the review itself goes on
+    });
+
+    it('the review ends during the wait: push-check goes on at once and names the list, also with a HIGH in it', async () => {
+      const w = ready();
+      const p = pushing(w, (n) => n === 3 && w.run('AR-1', 'codex', row({ severity: 'H' })));
+      await p.go();
+      expect(p.min()).toBeLessThan(1);
+      expect(p.said).toHaveLength(2);
+      expect(p.said[1]).toMatch(/AR-1 is in, 1 finding\(s\) \(H 1, M 0, L 0\)\. The list: .*AR-1-list\.md\..* It stops no push\./);
+      expect(fs.readFileSync(w.state().result.file, 'utf8')).toContain('The save result is not checked.');
+      expect(w.pulse().items).toEqual([expect.stringMatching(/^XREVIEW IN AR-1/)]); // still told to the session
+      const again = pushing(w);
+      await again.go();
+      expect(again.said).toEqual([expect.stringMatching(/sent already to codex\.$/)]);
+      expect(again.min()).toBe(0);
+    });
+
+    it('one that ends with no answer, or a run that died, ends the wait too', async () => {
+      const w = ready();
+      const p = pushing(w, () => w.run('AR-1', 'codex', null, { code: 1, tail: 'broken' }));
+      await p.go();
+      expect(p.said[1]).toMatch(/AR-1 ended with no list.*goes on without it/);
+      expect(p.min()).toBeLessThan(1);
+    });
+
+    it('behind another review it waits for its own; a second push-check during the review waits for the same one', async () => {
+      const w = ready();
+      w.plan();
+      const p = pushing(w, async (n) => {
+        if (n === 1) await w.run('AR-1', 'codex', 'NONE');
+        if (n === 3) {
+          const second = pushing(w, () => w.run('AR-2', 'codex', 'NONE'));
+          await second.go();
+          expect(second.said).toEqual([expect.stringMatching(/sent already.*at most 30 minutes/), expect.stringMatching(/AR-2 is in/)]);
+        }
+      });
+      await p.go();
+      expect(p.said).toEqual([expect.stringMatching(/waits for AR-1 to end\. .*at most 30 minutes/), expect.stringMatching(/AR-2 is in/)]);
+      expect(w.launched).toEqual(['AR-1 codex', 'AR-2 codex']);
+    });
+
+    it('an agent this session starts itself is not waited for, and its start line is left for the pulse', async () => {
+      const w = ready({ agents: ['claude', 'codex'] });
+      const p = pushing(w);
+      await p.go();
+      expect(p.said).toEqual([expect.stringMatching(/AR-1 started with claude and codex\. push-check does not wait for it: the claude agent of AR-1 is started by this session/)]);
+      expect(p.min()).toBe(0);
+      expect(w.pulse().items).toEqual([expect.stringMatching(/^XREVIEW START AR-1/)]);
+      // Told now, so a second push-check can wait for its answer.
+      const second = pushing(w, async () => {
+        w.claude = { text: 'NONE' };
+        await w.run('AR-1', 'codex', 'NONE');
+      });
+      await second.go();
+      expect(second.said[1]).toMatch(/AR-1 is in/);
+      // The same behind another review that waits for this session.
+      const x = ready({ agents: ['claude'] });
+      x.plan();
+      const behind = pushing(x);
+      await behind.go();
+      expect(behind.said).toEqual([expect.stringMatching(/waits for AR-1 to end\. push-check does not wait for it: the claude agent of AR-1/)]);
+      expect(behind.min()).toBe(0);
+    });
+
+    it('a start that is not possible, or a state that breaks during the wait, is one line and no wait', async () => {
+      const w = ready({ agents: ['antigravity'] });
+      const p = pushing(w);
+      await p.go();
+      expect(p.said).toEqual([expect.stringMatching(/^XREVIEW commits to push: .*not tried in a real session/)]);
+      expect(p.min()).toBe(0);
+      const x = ready();
+      const q = pushing(x, () => fs.writeFileSync(path.join(x.folder, 'adv-review.json'), '{ half'));
+      await q.go();
+      expect(q.said[1]).toMatch(/^XREVIEW commits to push: push-check goes on without the review \(/);
+      expect(q.min()).toBeLessThan(1);
+    });
   });
 });

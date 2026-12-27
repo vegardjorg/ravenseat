@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { routingLooks } from '../data/routing.mjs';
 import { idOrNull, pidOrNull, cleanText } from './writeTools.mjs';
 
 const require = createRequire(import.meta.url);
@@ -199,6 +200,13 @@ function action(ctx, b, c) {
   if (type === 'merges-lift') return run(['pause', '--merges', '--off'], 'pause --merges --off');
   if (type === 'queue-resume') return run(['resume'], 'resume (drain lifted)');
   if (type === 'adv-review-now' || type === 'adv-review-agents') return advReviewAction(ctx, type, b, c);
+  // ROUTE-BOARD-1: the Routing tab saves with the chat's own command, which holds every rule and says why it refuses.
+  if (type === 'route-reset') return run(['route', 'reset'], 'route reset');
+  if (type === 'route-set') {
+    const words = [b.kind, b.client, ...(b.model == null || b.model === '' ? [] : [b.model])];
+    if (!words.every((w) => typeof w === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@,-]{0,119}$/.test(w))) return no('invalid choice: use letters, digits and . _ : / @ - only');
+    return run(['route', ...words], `route ${words.join(' ')}`);
+  }
   // ISSUES-POLL-2: the GitHub issues row in Waiting on you runs the same commands as the terminal (cli/issues.mjs):
   // import proposes (nothing starts), dismiss and later only mark the poll file.
   if (type === 'issues-import' || type === 'issues-dismiss' || type === 'issues-later') {
@@ -419,6 +427,11 @@ async function getIssues(ctx, req, res) {
   return json(res, 200, { ok: true, ...issuesPanel(store, setup) });
 }
 
+/** GET /api/routing: why a client cannot be chosen now, per kind of work, and the models each one takes (data/routing.mjs). */
+async function getRouting(ctx, req, res) {
+  return ctx.json(res, 200, { ok: true, ...(await routingLooks(ctx.routingDeps)) });
+}
+
 /** The handlers bound to the server's context (queue-board.mjs builds ctx once and calls them with the old arguments). */
 export function actionRoutes(ctx) {
   return {
@@ -426,5 +439,6 @@ export function actionRoutes(ctx) {
     getCloudPackage: (...args) => getCloudPackage(ctx, ...args),
     getCloudBundles: (...args) => getCloudBundles(ctx, ...args),
     getIssues: (...args) => getIssues(ctx, ...args),
+    getRouting: (...args) => getRouting(ctx, ...args),
   };
 }

@@ -16,6 +16,7 @@
 //   gateLanes      TOKEN-6: every lane of the machine queue and the evidence lock, for `ravenseat status --gates`.
 //   runOutput      AUTONOMY-FINISH-1: a finished run's stdout and output sizes (the pulse lifts an auto receive's lines).
 //   markShown      AUTONOMY-FINISH-1: marks that output read (<id>.shown.json), only after the pulse printed it.
+//   handRunEnds    CDX-WAKE-1: the finish files of running attempts the queue has no launch of (the waiter's 2 s poll).
 // The said memory is kept out of the runs folder, whose housekeeping (waitMode.sweep) reads every `<word>-<id>.json`
 // there as a run.
 //
@@ -345,6 +346,24 @@ function markShown(dataFolder, id, { out = 0, err = 0 } = {}) {
 }
 
 /**
+ * CDX-WAKE-1: the finish files (lib/clientRunner.js runFiles) of running attempts whose runner the queue has no launch of,
+ * such as one the orchestrator ran by hand. lib/clientRunner.js builderRuns has the launched ones. Such a file says the run
+ * has ended, so the waiter looks at once instead of at its next check. A report alone does not: an agent can still be at work
+ * after it wrote one.
+ */
+function handRunEnds(queue) {
+  const { runFiles } = require('./clientRunner.js');
+  const out = [];
+  for (const t of queue?.tasks ?? [])
+    for (const x of t?.attempts ?? []) {
+      if (x?.state !== 'running' || x.launched?.heartbeat_file) continue;
+      const file = runFiles(x.artifacts?.report, x.id)?.finish;
+      if (file && fs.existsSync(file)) out.push(file);
+    }
+  return out;
+}
+
+/**
  * EVLOCK-FAIR-1: the project's evidence-lock root (lib/gateEvidence.js lockRoot of the store in the data folder), the
  * one gates.mjs waits for; null when the data folder cannot be found.
  */
@@ -357,4 +376,4 @@ function evidenceLockRoot() {
   }
 }
 
-module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot, evidenceLockRoot, runList, gateLanes, OUTPUT_MAX, runOutput, markShown };
+module.exports = { SAID_FILE, readSaid, writeSaid, finishedRuns, runItems, runFacts, gateSnapshot, evidenceLockRoot, runList, gateLanes, OUTPUT_MAX, runOutput, markShown, handRunEnds };

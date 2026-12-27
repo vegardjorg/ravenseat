@@ -74,10 +74,10 @@ const RULES_NOTE =
   'The command rules are experimental in Codex and may change with it. They let every ravenseat command run outside the sandbox, and the hooks are what guards those commands.';
 /** The one step setup cannot do; every run says it at its end. */
 const APPROVE = 'In Codex: approve each Ravenseat hook (/hooks), and again after a change. Codex runs no hook you have not approved, and until then nothing guards the session: the rule file stops only a push that starts with "git push --no-verify", not one with that option later in the line.';
-/** How the owner's yes is known in Codex, and the limit (owner decision 27.12: inform, block nothing). docs/clients.md has the same words. */
+/** How the owner's yes is known in Codex, and the limit (owner decision 27.12: inform, block nothing). docs/clients.md says the same, with more detail. */
 const OWNER_NOTE =
   "Ravenseat takes your yes from what you type in the Codex chat, read from Codex's own session file, and that covers normal use. " +
-  'It is not a proof of identity: a program that types in your terminal or edits that file could look like you. ' +
+  'It is not a proof of identity: a prompt given on the command line (codex "<text>") counts like typed text, also when a program gives it, and a program that types in your terminal or edits that file could look like you. ' +
   "When git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does not. " +
   'Until you have approved the hooks once, a Codex agent can also push without your word. ' +
   'If a yes of yours is not recognised, answer on the board, or push from your own terminal.';

@@ -1,7 +1,7 @@
 // =============================================================
-// clients/index.js: the registry of client adapters (Claude Code, the default and the orchestrator; Codex, run by hand
-// with a printed command; Antigravity, run by hand with a printed invoke_subagent instruction). Codex and Antigravity
-// are read-only here (readOnlyOnly) until their hooks are verified (build plan B6).
+// clients/index.js: the registry of client adapters (Claude Code, the default; Codex and Antigravity, whose builders
+// Ravenseat starts as a command (lib/clientLaunch.js) or pick prints for a run by hand). All three take every class of
+// task, with full access as a builder: no client is read-only here (readOnlyOnly) since CODEX-WRITE-1 and SELF-AGY-1.
 //
 // adapters, clientIds, clientFor, sameTurnLines and runsAsAgent; currentHost() is the running orchestrator's client
 // (RAVENSEAT_HOST, else the host the takeover recorded in orchestrator.json, else the default; HN-1). B1 (build plans of 2026-12-07) names the three roles
@@ -58,7 +58,7 @@ function entry(adapter, execution) {
 /** The registry. The FIRST adapter is the default (a call without a client; a task without one: worker); never reorder (old data). */
 const ENTRIES = Object.freeze([
   entry(require('./claude/index.js'), { host: true, agentOf: ['claude'], legacySource: true }),
-  // CX-0b (owner 06.12): Codex runs tracks by hand, read-only first; never an agent of the orchestrator (agentOf empty).
+  // CX-0b (owner 06.12): Codex is never an agent of the orchestrator (agentOf empty): its tracks run as a command.
   entry(lazyAdapter('codex', () => require('./codex/index.js')), { host: false, agentOf: [], legacySource: false }),
   // AG-INT-1: Antigravity adapter, like Codex never an agent of the orchestrator (agentOf empty).
   entry(lazyAdapter('antigravity', () => require('./antigravity/index.js')), { host: false, agentOf: [], legacySource: false }),
@@ -387,9 +387,9 @@ function runsAsAgent(id, hostId) {
 }
 
 /**
- * Does this client only run read-only here (no file changes, no commits)? An adapter says so with `readOnlyOnly: true`
- * (Codex: CX-0b prints the read-only form only; Antigravity, AGW-1: until build plan B6 verifies its hooks). A missing id is the default; an unknown one is false (its error comes
- * from validate). canDeliver below reads it for the add/edit warning on writing work (fix round 1, L4).
+ * Does this client only run read-only here (no file changes, no commits)? An adapter says so with `readOnlyOnly: true`;
+ * none does today, so this is for a new client that cannot write yet. A missing id is the default; an unknown one is
+ * false (its error comes from validate). canDeliver below reads it for the add/edit warning on writing work (fix round 1, L4).
  * @param {string|null|undefined} [id]
  */
 function readOnlyOnly(id) {

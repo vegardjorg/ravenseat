@@ -3,8 +3,8 @@
 //
 // Why: Claude Code's push hook compares a push with the owner's own words. Under another client git itself also stops the
 // push, since that client's hook may not be approved or may not see it, and these let it through: the owner's own terminal,
-// and with Codex as the host push.mode threshold or per-merge, the owner's standing word (SELF-AUTOPUSH-1), or the owner's
-// newest words in the session the push runs in (SELF-REST-1).
+// and with Codex or Antigravity as the host (CHATS: the same rules for both) push.mode threshold or per-merge, the owner's
+// standing word (SELF-AUTOPUSH-1), or the owner's newest words in the session the push runs in (SELF-REST-1).
 //
 // Run by the pre-push block (lib/agentPushBlock.js BLOCK) as `node hostPush.cjs <marker file> <remote>`, with the refs git
 // sends the hook on stdin, only while the marker is there. The marker (lib/agentPushBlock.js syncHost) has this file's path on
@@ -21,17 +21,20 @@
 // this is known: the refs (an earlier block sends none), the configured remote, and the project's own config file, not one that
 // QUEUE_CONFIG or QUEUE_ROOT names, which the caller of the push can set. No session is needed: the background push has none.
 //
-// Codex's words: clients/codex/session.js finds the session file by CODEX_THREAD_ID and lib/pushBatch.js chatLetsPush reads it,
-// as the shell hook does. Codex's hook judges the push line itself and uses the yes up; here a yes that lets one push go is not
-// counted a second time, and what is pushed is not compared with it.
+// The words in the chat: the client's reader (clients/codex/session.js, clients/antigravity/session.js) finds the session file by
+// the id the client gives a command, and lib/pushBatch.js chatLetsPush reads it, as the shell hook does. That hook judges the push
+// line itself and uses the yes up; here a yes that lets one push go is not counted a second time, and what is pushed is not
+// compared with it.
 //
 // A session that cannot be read (CDX-OWNER-NOTE-1, owner decision 27.12): with push.mode owner an ordinary push to the configured
-// remote goes on, with UNCHECKED on stderr, unless the base it sends is red (the pre-push run too; a missing one is only said). Codex's hook has the
+// remote goes on, with uncheckedLine on stderr, unless the base it sends is red (the pre-push run too; a missing one is only said). The shell hook has the
 // same rule (policyAntigravity.js ownerPush). A session that can be read and holds no word lets nothing through. A push
 // that overwrites or deletes something is refused in both cases, also with the owner's word: that one goes from their own terminal.
+// In Antigravity a command of a builder, a reviewer or a subagent, or one in a linked worktree, has no chat of the owner's. That is
+// known, not unread, so no word opens a push there and an unread chat does not either.
 //
 // Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it, a program
-// can write another session's id in CODEX_THREAD_ID, or none (the session then cannot be read), git does not tell a pre-push that
+// can write another session's id in the client's variable, or none (the session then cannot be read), git does not tell a pre-push that
 // the force option was given (only what it would overwrite shows), and a push the shell hook does not see (from a script) goes
 // on an owner's word that is still fresh, also when it was about another branch or tag. Such a push is not scanned for secrets.
 // Tested in: tests/orchestrator/__tests__/agentPushBlock.test.ts, tests/orchestrator/lib/__tests__/codexSession.test.ts.
@@ -43,8 +46,18 @@ const path = require('node:path');
 
 /** The answer the pre-push block waits for. The block's text has the same words: change neither alone. */
 const ALLOWED = 'ravenseat: push allowed';
-/** The one line for a push that goes on although the Codex chat could not be read. */
-const UNCHECKED = 'ravenseat: this push goes on. The Codex chat could not be read here, so your word for it could not be checked ("A push from Codex" in the clients doc says how that works).';
+/** The clients whose chat opens a push: the name, the variable with the session's id, and the reader of the session file. */
+const CHATS = Object.freeze({
+  codex: { name: 'Codex', idVar: 'CODEX_THREAD_ID', reader: () => require('./clients/codex/session.js') },
+  antigravity: { name: 'Antigravity', idVar: 'ANTIGRAVITY_CONVERSATION_ID', reader: () => require('./clients/antigravity/session.js') },
+});
+/** Can the chat in this session file of the client be read? */
+function chatRead(client, file) {
+  const { canRead, isSession } = CHATS[client].reader();
+  return Boolean(file) && (canRead ?? isSession)(file);
+}
+/** The one line for a push that goes on although the client's chat could not be read. */
+const unchecked = (name) => `ravenseat: this push goes on. The ${name} chat could not be read here, so your word for it could not be checked ("A push from ${name}" in the clients doc says how that works).`;
 const OTHER_SETTINGS = "the settings read are not the project's own (QUEUE_CONFIG or QUEUE_ROOT is set)";
 const OVERWRITES = 'it overwrites or deletes something on the remote, or git cannot compare the two';
 const NO_REFS ='the pre-push does not say what is pushed (one from an earlier version never does; the next "ravenseat orchestrator pulse" renews it)';
@@ -152,7 +165,7 @@ function ordinary(refs, git) {
 }
 
 /**
- * The checks of commit `sha` on the base branch, for a push whose chat cannot be read; Codex's hook asks it too (policyAntigravity.js).
+ * The checks of commit `sha` on the base branch, for a push whose chat cannot be read; the shell hook asks it too (policyAntigravity.js).
  * red: what push-check calls BLOCKED for a red or unread check, the pre-push run with it, or ''. note: a pre-push run, or with the
  * CI proof off a full gate, that push-check asks for and nobody has recorded, or ''. That one
  * holds nothing here (owner decision 27.12): it is said in the line of the push.
@@ -179,8 +192,8 @@ function baseChecks({ cfg, folder, sha, git }) {
   return { red, note: noRun || noGate || '' };
 }
 
-/** The line for a push that goes on although the chat could not be read, with the note of baseChecks. Pure. */
-const uncheckedLine = (note) => [UNCHECKED, note].filter(Boolean).join(' ');
+/** That line for a client of CHATS, with the note of baseChecks. Pure. */
+const uncheckedLine = (note, client) => [unchecked(CHATS[client].name), note].filter(Boolean).join(' ');
 
 /** Do the settings let a word in the chat open a push at all? If not, an unread chat opens none either. */
 const wordCounts = (cfg) => require('./pushBatch.js').chatWordOn(cfg) && !require('./approvalAsk.js').setupOf(cfg).ask;
@@ -198,33 +211,35 @@ function unreadSays({ cfg, cwd, refs, remote, git, cursor }) {
 }
 
 /**
- * SELF-REST-1: do the owner's words in the Codex session this push runs in let it through? `text`: why not, or what to tell the
+ * SELF-REST-1: do the owner's words in the client's session this push runs in let it through? `text`: why not, or what to tell the
  * owner about a push that goes on. A word opens no push that overwrites or deletes something. When the session cannot be read, an
- * ordinary push goes on with UNCHECKED (owner decision 27.12), unless something else holds it (`onlyWord` false, or unreadSays).
+ * ordinary push goes on with uncheckedLine (owner decision 27.12), unless something else holds it (`onlyWord` false, or unreadSays).
  */
-function wordSays(cursor, { env, home, cwd, refs, remote, onlyWord }) {
+function wordSays({ cursor, host }, { env, home, cwd, refs, remote, onlyWord }) {
+  const { name, reader } = CHATS[host];
   const no = (why) => ({ ok: false, text: `${why} Without it, push from your own terminal.` });
   try {
     const cfg = require('./queueConfig.js').config();
-    if (cfg.configError) return no('queue.config.json cannot be read, so your word in the Codex chat is not used.');
+    if (cfg.configError) return no(`queue.config.json cannot be read, so your word in the ${name} chat is not used.`);
     const git = require('./queueGit.js').makeGit(cwd);
-    const session = require('./clients/codex/session.js');
-    const transcript = session.ownFile({ env, home });
-    if (!transcript || !session.isSession(transcript)) {
+    const session = reader();
+    if (session.isAgent?.(env, cwd)) return { ok: false, text: `It comes from a builder, a reviewer, a subagent or a linked worktree, and your word in the ${name} chat is not for those. Push it from your own terminal.` };
+    const transcript = session.ownFile({ env, home, cwd });
+    if (!chatRead(host, transcript)) {
       const { why, note } = onlyWord ? unreadSays({ cfg, cwd, refs, remote, git, cursor }) : { why: '' };
-      return why === null ? { ok: true, text: uncheckedLine(note) } : no(`The Codex session it runs in cannot be read, so nothing shows your word for it${why && `, and ${why}`}.`);
+      return why === null ? { ok: true, text: uncheckedLine(note, host) } : no(`The ${name} session it runs in cannot be read, so nothing shows your word for it${why && `, and ${why}`}.`);
     }
     const said = require('./pushBatch.js').chatLetsPush({ cfg, transcript, folder: path.dirname(cursor), git });
-    if (!said.ok) return no(`Your newest words in the Codex chat do not let it through: ${said.why}.`);
-    if (refs && !ordinary(refs, git)) return { ok: false, text: `Your word in the Codex chat does not open this push: ${OVERWRITES}. Push it from your own terminal.` };
+    if (!said.ok) return no(`Your newest words in the ${name} chat do not let it through: ${said.why}.`);
+    if (refs && !ordinary(refs, git)) return { ok: false, text: `Your word in the ${name} chat does not open this push: ${OVERWRITES}. Push it from your own terminal.` };
     return { ok: true, text: '' };
   } catch (e) {
-    return no(`Your word in the Codex chat could not be checked (${e?.code ?? e?.message ?? 'error'}).`);
+    return no(`Your word in the ${name} chat could not be checked (${e?.code ?? e?.message ?? 'error'}).`);
   }
 }
 
 /**
- * Do push.mode or the owner's words let a push through with Codex as the host? Not when Codex is not the host or another client
+ * Do push.mode or the owner's words let a push through with a client of CHATS as the host? Not when none is, or when another client
  * is above the push: then neither is looked at, and `text` is ''. Programs that do not show who started the push are no other
  * client. A push that sends nothing (up to date) needs neither.
  * @param {string} marker
@@ -232,10 +247,11 @@ function wordSays(cursor, { env, home, cwd, refs, remote, onlyWord }) {
  * @param {{ refs?: { sha: string, ref: string, was: string }[]|null, remote?: string, env?: object, home?: string, cwd?: string }} [o]
  * @returns {{ ok: boolean, text: string }} text: why not, or with ok a line for the owner ('' when there is nothing to say)
  */
-function codexSays(marker, above, { refs = null, remote = '', env = process.env, home, cwd = process.cwd() } = {}) {
-  // The last one: the queue that wrote its record last (syncHost).
-  const queue = recordsIn(marker).findLast((r) => r.host === 'codex');
-  if (!queue || above.clients.some((x) => x !== 'codex')) return { ok: false, text: '' };
+function chatSays(marker, above, { refs = null, remote = '', env = process.env, home, cwd = process.cwd() } = {}) {
+  const queues = recordsIn(marker).filter((r) => Object.hasOwn(CHATS, r.host) && above.clients.every((x) => x === r.host));
+  // The client whose id the push carries, else the queue that wrote its record last (syncHost).
+  const queue = queues.findLast((r) => env[CHATS[r.host].idVar]) ?? queues.at(-1);
+  if (!queue) return { ok: false, text: '' };
   if (refs?.length === 0) return { ok: true, text: '' };
   let mode;
   try {
@@ -244,9 +260,9 @@ function codexSays(marker, above, { refs = null, remote = '', env = process.env,
     mode = `push.mode could not be checked (${e?.code ?? e?.message ?? 'error'}).`; // error-ignored: the owner's word is needed
   }
   if (mode === null) return { ok: true, text: '' };
-  // An unread chat is Codex's only when the push shows that it comes from Codex.
-  const onlyWord = mode === '' && (above.clients.includes('codex') || Boolean(env.CODEX_THREAD_ID));
-  const word = wordSays(queue.cursor, { env, home, cwd, refs, remote, onlyWord });
+  // An unread chat is the host's only when the push shows that it comes from that client.
+  const onlyWord = mode === '' && (above.clients.includes(queue.host) || Boolean(env[CHATS[queue.host].idVar]));
+  const word = wordSays(queue, { env, home, cwd, refs, remote, onlyWord });
   return word.ok ? word : { ok: false, text: [mode, word.text].filter(Boolean).join(' ') };
 }
 
@@ -265,11 +281,11 @@ if (require.main === module) {
   const refs = refsOf(stdinText());
   const above = HP.programsAbove(HP.readProcesses());
   const why = refusal(hostIn(marker), above);
-  const codex = why ? codexSays(marker, above, { refs, remote }) : { ok: true, text: '' };
-  const text = codex.ok ? codex.text : [why, codex.text].filter(Boolean).join(' ');
+  const chat = why ? chatSays(marker, above, { refs, remote }) : { ok: true, text: '' };
+  const text = chat.ok ? chat.text : [why, chat.text].filter(Boolean).join(' ');
   if (text) console.error(text); // stdout holds ALLOWED and nothing else: the block compares all of it
-  if (codex.ok) console.log(ALLOWED);
+  if (chat.ok) console.log(ALLOWED);
   else process.exitCode = 1;
 }
 
-module.exports = { ALLOWED, refusal, hostIn, baseChecks, uncheckedLine, wordCounts };
+module.exports = { ALLOWED, refusal, hostIn, baseChecks, uncheckedLine, wordCounts, chatRead };

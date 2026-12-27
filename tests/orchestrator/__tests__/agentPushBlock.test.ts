@@ -21,6 +21,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { asks, says, THREAD, writeSession, type Row } from '../lib/__tests__/codexSessionRows';
+import * as AG from '../lib/__tests__/antigravitySessionRows';
 import { cleanEnv } from './helpers/runNode';
 
 const require = createRequire(import.meta.url);
@@ -463,6 +464,51 @@ describe('a push from the main folder while another client is the recorded orche
     expect(p.remoteHas('develop')).toBe(false);
   });
 
+  const AGY = 'node.exe,agy.exe,WindowsTerminal.exe';
+  /** The variables of a push from an Antigravity conversation with these rows, as codexChat gives them for Codex. */
+  const agyChat = (p: ReturnType<typeof project>, rows: AG.Row[] | null, names = AGY) => {
+    const env = codexChat(p, null, 'vscode', names); // the made home folder, empty
+    if (rows) AG.writeTranscript(path.join(p.folder, 'home'), rows);
+    const NODE_OPTIONS = `${env.NODE_OPTIONS} ${agyCanHost(p).slice(String(above(p).NODE_OPTIONS).length)}`;
+    return { ...env, NODE_OPTIONS, CODEX_THREAD_ID: undefined, ANTIGRAVITY_CONVERSATION_ID: AG.CONV };
+  };
+
+  it('AGY-PUSH-CHAT-1: with Antigravity as the host a push goes on the owner\'s "push" in its chat, is refused without it, and an unread chat gives the one line', () => {
+    const p = automatic({ mode: 'owner' }, 'antigravity');
+    p.merged('A-1');
+    const before = p.onRemote();
+    const go = (env: NodeJS.ProcessEnv, ...args: string[]) => {
+      const r = spawnSync('git', ['-C', p.repo, 'push', ...(args.length ? args : ['origin', 'develop'])], { encoding: 'utf8', env: { ...p.env, ...env, ...PLACES } });
+      return { code: r.status, all: `${r.stdout}${r.stderr}` };
+    };
+    const without = go(agyChat(p, [AG.asks('The build is green.')]));
+    expect(without.code).not.toBe(0);
+    expect(without.all).toContain('Your newest words in the Antigravity chat do not let it through');
+    for (const agent of [{ RAVENSEAT_TASK_ID: 'A-1' }, { ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.OTHER }])
+      for (const rows of [[AG.says('push')], null]) {
+        const r = go({ ...agyChat(p, rows), ...agent });
+        expect(r.code, JSON.stringify(agent)).not.toBe(0);
+        expect(r.all).toContain('your word in the Antigravity chat is not for those');
+      }
+    expect(p.onRemote()).toBe(before);
+    const word = go(agyChat(p, [AG.says('push')]));
+    expect(word.code, word.all).toBe(0);
+    expect(p.onRemote()).toBe(p.tip());
+    p.merged('A-2');
+    const unread = go(agyChat(p, null));
+    expect(unread.code, unread.all).toBe(0);
+    expect(unread.all).toContain('ravenseat: this push goes on. The Antigravity chat could not be read here');
+    expect(p.onRemote()).toBe(p.tip());
+    p.g(['checkout', '-q', '--orphan', 'fresh']);
+    p.g(['commit', '-q', '--allow-empty', '-m', 'another history']);
+    for (const rows of [[AG.says('push')], null]) {
+      const forced = go(agyChat(p, rows), ['--', 'force'].join(''), 'origin', 'fresh:develop');
+      expect(forced.code).not.toBe(0);
+      expect(forced.all).toContain('overwrites or deletes');
+    }
+    expect(p.onRemote()).toBe(p.tip());
+  });
+
   // SELF-AUTOPUSH-1: push.mode is the owner's standing word in git's own check too, as in Claude Code's push guard.
   const PLACES = { QUEUE_CONFIG: undefined, QUEUE_ROOT: undefined }; // the project's own config file, as in a real project
   /** A project with this push setting and develop on the remote; `merged` makes one commit per task, as a queue merge does. */
@@ -820,13 +866,17 @@ describe('a push from the main folder while another client is the recorded orche
     for (const push of [THRESHOLD, PER_MERGE]) expect(both(push), `${push.mode}: the remote is ahead`).toEqual(HELD);
   });
 
-  it('push.mode opens nothing for Antigravity, or for another client above a Codex host', () => {
+  it('push.mode opens nothing for another client above the host, and per-merge opens the base for Antigravity as it does for Codex', () => {
     const p = automatic({ mode: 'per-merge' });
     p.merged('A-1');
     expect(p.silent('develop', above(p, 'codex.exe,claude.exe,WindowsTerminal.exe')).code).not.toBe(0);
-    record(p, 'antigravity');
     expect(p.silent('develop', above(p, 'agy.exe,WindowsTerminal.exe')).code).not.toBe(0);
+    record(p, 'antigravity');
+    expect(p.silent('develop', above(p, CODEX)).code).not.toBe(0);
     expect(p.onRemote()).not.toBe(p.tip());
+    const own = p.silent('develop', above(p, 'agy.exe,WindowsTerminal.exe'));
+    expect(own.code, own.all).toBe(0);
+    expect(p.onRemote()).toBe(p.tip());
   });
 
   it('a hook with the earlier block says nothing about what is pushed, so the owner\'s word is needed until the next pulse renews it', () => {

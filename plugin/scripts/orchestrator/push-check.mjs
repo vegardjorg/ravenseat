@@ -29,6 +29,8 @@
 // (the proof push, the cut point, the first push, the NOT YET override) is printed only after the owner's "push".
 // PUSH-HOLD-FLOW-1: a "Secret scan:" line after the verdict (JSON: secret_scan) runs the push guard's own scan on what
 // a push of the tip sends and names every finding (file, line, rule, commit, never the value).
+// ADV-TRIGGERS-2: with push in adversarialReview.starts (off by default), the adversarial review of those commits starts
+// after the report, and push-check waits for it for at most 30 minutes (reviewPush). It changes no verdict and no exit code.
 //
 // Use: node scripts/orchestrator/push-check.mjs [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
 //      node scripts/orchestrator/push-check.mjs --watch-ci <sha> [--interval <sec>] [--timeout <min>]
@@ -63,6 +65,9 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
       '  --json         the same facts as JSON',
       '  --watch-ci     watch CI on a pushed commit: exit 0 green or an owner question, 9 a failed check, 10 timeout',
       '  --ci-recheck   only recheck an open CI red',
+      '',
+      'With push in adversarialReview.starts, the text form also starts an adversarial review of these commits and waits for',
+      'it, at most 30 minutes, after the report is printed. What it finds stops nothing.',
       '',
       'Exit: 0 checked, 1 error, 2 the owner decides first (commits outside the queue in mode threshold, changed git hooks',
       'or config, or a pre-push stop).',
@@ -386,6 +391,27 @@ if (AS_JSON) {
 }
 // exitCode (not process.exit), so the output in a pipe is always written in full.
 process.exitCode = (OUTSIDE.held && SETUP.mode !== 'owner') || PREPUSH.blocked ? 2 : 0;
+// Last, so the report above is out before the wait. Not with --json, which programs read.
+if (plan.total && !AS_JSON && require('./lib/advReview.js').startOn(K, 'push')) await reviewPush();
+
+/**
+ * ADV-TRIGGERS-2 (adversarialReview.starts has push): starts the adversarial review of what the push sends and waits for it,
+ * for at most 30 minutes (lib/advReview.js pushReview). It prints its lines and changes no verdict and no exit code.
+ */
+async function reviewPush() {
+  try {
+    // The commits only the local branch has: from where the two split, also when the remote is ahead.
+    const from = back === 0 ? fromSha : String(git(['merge-base', fromSha, toSha]) ?? '').trim();
+    if (!from) return console.log('XREVIEW commits to push: git could not say where they begin, so no review was started.');
+    const { advReviewBegin, advReviewStep } = await import('./cli/advReview.mjs');
+    await require('./lib/advReview.js').pushReview(
+      { folder: dataFolder(), now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)), begin: advReviewBegin, step: advReviewStep, say: (l) => console.log(l) },
+      { from, to: toSha },
+    );
+  } catch (e) {
+    console.log(`XREVIEW commits to push: the review could not be started (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
+  }
+}
 
 function textReport() {
   const out = [];

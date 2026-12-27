@@ -51,6 +51,8 @@
 // The reviewers and triage helpers Ravenseat starts for such a host (lib/reviewerStart.js) are said the same way: "REVIEWER
 // DONE <id> <type>: ...", "TRIAGE NOT DONE <id>: <why>". A triage helper is found only with fill's --scratchpad (HOST-REV-2).
 // One that pulse-check has named (cli/pulseCheck.mjs endedHelpers) is not said again (noteEnded, CDX-STATUS-1).
+// A run the queue has no launch of (started by hand) leaves the same finish file: with --pulse it is polled for every 2 s and
+// gives a check at once, so its delivery wakes within seconds instead of at the next check (CDX-WAKE-1, pollHandRuns).
 //
 // Why: the orchestrator only runs when an agent finishes or the owner types in the session, so an answer given on the
 // board sits unseen while everything waits on the owner. The host wakes the session when this command exits (Claude
@@ -60,6 +62,10 @@
 // The start prints them under the "Waiting for the owner" line only when the host's wakeup is not verified
 // (readiness.automaticWakeupVerified not true; Claude Code has no readiness: its wakeup is the proven path, so nothing
 // extra is printed and its output is as before), and a neutral line when the host has no wakeLines (wakeAdvice).
+// A host adapter with `wake` (CDX-WAKE-1: Codex, in a session started with `ravenseat open-codex`) sends its session one message
+// when this command has ended by itself: it waits until the session is idle, sends, says in one line how it went and then
+// exits (leaver). A stopped waiter, a hand-over and ALREADY WAITING send none. The lock and the heartbeat stay until then.
+// When that session is over (its server is gone), the waiter ends within seconds, so the next session's wait gets the lock.
 //
 // One waiter at a time: <dataFolder>/.waitLock (a lib/queueLock.js lock, token with pid and startedAt). A second
 // `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n) as <mode>: <next step>" and exits 0 (HF-FLOW-A:
@@ -212,14 +218,31 @@ export function alreadyWaitingLine(holder, { pulse = false, cli = CLI } = {}) {
  * verified (readiness.automaticWakeupVerified not true), none for a host whose wakeup is proven (no readiness: Claude
  * Code), and a neutral line for a host without wakeLines. Exported for tests.
  * @param {object|null} hostAdapter lib/hostSession.js hostClient()
- * @param {{ cli?: string, pulse?: boolean }} [o]
+ * @param {{ cli?: string, pulse?: boolean, wake?: object|null }} [o] wake: what the host's adapter can do to wake this session
  * @returns {string[]}
  */
-export function wakeAdvice(hostAdapter, { cli = CLI, pulse = false } = {}) {
+export function wakeAdvice(hostAdapter, { cli = CLI, pulse = false, wake = null } = {}) {
   if (typeof hostAdapter?.wakeLines !== 'function')
     return [`Wakeup: unknown for this host. Do not count on it: check the board, or run ${cli} resolutions --unlogged, yourself.`];
   if (!hostAdapter.readiness || hostAdapter.readiness.automaticWakeupVerified === true) return [];
-  return hostAdapter.wakeLines({ cli, command: `${cli} wait${pulse ? ' --pulse' : ''}` });
+  return hostAdapter.wakeLines({ cli, command: `${cli} wait${pulse ? ' --pulse' : ''}`, wake });
+}
+
+/**
+ * The end of a wait that was not stopped: leave(code) exits with the code, and for a host whose adapter can send it (CDX-WAKE-1:
+ * Codex) one wake message goes first. That can take as long as the session's turn, so `hold` stops the wait's own looks and a
+ * second leave does nothing: never two messages. A signal, a hand-over, ALREADY WAITING and a session that is over exit without it.
+ * Exported for tests.
+ */
+export function leaver({ wake, hold, say, exit }) {
+  let left = false;
+  return (code) => {
+    if (left) return;
+    if (!wake?.ok) return exit(code);
+    left = true;
+    hold();
+    wake.send(say).finally(() => exit(code));
+  };
 }
 
 /**
@@ -293,8 +316,8 @@ export function noteEnded(items, { pulse = false, folder = FOLDER } = {}) {
   }
 }
 
-/** Review packages with chosen reviewers: when receive made it, and when the first reviewer started (null: none yet). */
-function reviewFacts(queue) {
+/** Review packages with chosen reviewers: when receive made it, and when the first reviewer started (null: none yet). Exported for tests. */
+export function reviewFacts(queue) {
   const out = [];
   for (const o of queue.tasks ?? []) {
     if (o?.status !== 'review' || !o.review_package) continue;
@@ -474,7 +497,13 @@ export async function cmdWait() {
     `Waiting for the owner (pid ${process.pid}, after changelog no. ${base.nr}, ` +
       `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h${pulse ? `, pulse every ${checkMs / 60_000} min` : ''}).`,
   );
-  for (const l of wakeAdvice(require('./lib/hostSession.js').hostClient(), { pulse })) console.log(l);
+  const host = require('./lib/hostSession.js').hostClient();
+  const wake = host?.wake?.(process.env) ?? null;
+  for (const l of wakeAdvice(host, { pulse, wake })) console.log(l);
+  wake?.watch((line) => {
+    console.log(line);
+    process.exit(0);
+  });
   // The questions open now are known to the session already: only one opened later is a QUESTION item.
   const pulseBase = { questions: new Set() };
   if (pulse) {
@@ -489,6 +518,7 @@ export async function cmdWait() {
   let first = [];
   let pulsing = null; // --pulse: the check that runs now (a promise)
   let pulseAgain = false;
+  const leave = leaver({ wake, hold: () => (acting = true), say: (line) => console.log(line), exit: (code) => process.exit(code) });
   const finish = async () => {
     // The step's output comes before this waiter ends, but the owner waits at most FINISH_WAIT_MS for it. A step that goes
     // on is ended: it marks a receive's output read only after printing it, so the next pulse-check names what it had not.
@@ -508,7 +538,7 @@ export async function cmdWait() {
     console.log(`run: ${CLI} resolutions --unlogged${answeredIds(all)}`);
     for (const x of all.filter((y) => y.action === 'answer'))
       console.log(`${x.id}: the owner answered and the round is ready, but no agent runs. Run ${CLI} resume ${x.id} --reason context and start the agent line it prints.`);
-    process.exit(0);
+    leave(0);
   };
   const check = () => {
     if (acting) return;
@@ -587,7 +617,7 @@ export async function cmdWait() {
       if (!fresh.length) return;
       noteEnded(fresh, { pulse });
       for (const x of fresh) console.log(x.line);
-      process.exit(EXIT_PULSE);
+      leave(EXIT_PULSE);
     } catch (e) {
       console.error(`(the runs Ravenseat started could not be read: ${e?.message ?? e}; waiting goes on)`);
     }
@@ -631,7 +661,7 @@ export async function cmdWait() {
     if (!fresh.length) return;
     console.log(W.tracksLine(fresh));
     console.log(`run: ${CLI} show`);
-    process.exit(EXIT_TRACKS);
+    leave(EXIT_TRACKS);
   };
   // The event pulse, every --check-min minutes and when a receive ends: `wait --pulse-step` first (the automatic steps,
   // its new items printed straight to this output), then the waiter's own look. It exits only on an item that is new.
@@ -680,7 +710,7 @@ export async function cmdWait() {
     if (acting) return; // the owner acted meanwhile: finish() prints that too, and exits
     const now = readQueue();
     if (!now) {
-      if (acted) process.exit(EXIT_PULSE);
+      if (acted) leave(EXIT_PULSE);
       return;
     }
     let found;
@@ -708,7 +738,7 @@ export async function cmdWait() {
     } catch (e) {
       // A pulse that cannot read its facts wakes nobody by itself; the next one tries again.
       console.error(`(pulse check failed: ${e?.message ?? e}; waiting goes on)`);
-      if (acted) process.exit(EXIT_PULSE);
+      if (acted) leave(EXIT_PULSE);
       return;
     }
     try {
@@ -722,24 +752,38 @@ export async function cmdWait() {
       /* then it may wake once more; waiting goes on */
     }
     if (!found.fresh.length) {
-      if (acted) process.exit(EXIT_PULSE); // the steps printed their items with the next command in each line
+      if (acted) leave(EXIT_PULSE); // the steps printed their items with the next command in each line
       return;
     }
     console.log(`${acted ? 'ALSO' : 'PULSE ACTION'}: ${found.fresh.length}`);
     for (const x of found.fresh) console.log(x.line);
     console.log(`run: ${CLI} pulse-check`);
-    process.exit(EXIT_PULSE);
+    leave(EXIT_PULSE);
+  };
+  /** CDX-WAKE-1: a run started by hand that ended is checked soon too (once per finish file), not at the next check. */
+  const handSeen = new Set();
+  const pollHandRuns = () => {
+    try {
+      const fresh = require('./lib/pulseRuns.js').handRunEnds(builderQueue).filter((f) => !handSeen.has(f)); // pollEnded keeps the queue fresh
+      if (!fresh.length) return;
+      for (const f of fresh) handSeen.add(f);
+      setTimeout(pulseNow, RECEIVE_GRACE_MS);
+    } catch {
+      /* the timed check finds it */
+    }
   };
   if (checkMs > 0) setInterval(pulse ? () => pulsing || pulseNow() : checkTracks, checkMs);
   if (pulse) {
     pollReceives();
     setInterval(pollReceives, POLL_MS);
+    pollHandRuns();
+    setInterval(pollHandRuns, POLL_MS);
   }
   setTimeout(async () => {
     await pulsing; // a check that runs now may still find something
     if (acting) return;
     console.log('TIMEOUT, nothing changed');
-    process.exit(EXIT_TIMEOUT);
+    leave(EXIT_TIMEOUT);
   }, timeoutMs);
   // With --since, entries already in the changelog may count: check once now.
   check();

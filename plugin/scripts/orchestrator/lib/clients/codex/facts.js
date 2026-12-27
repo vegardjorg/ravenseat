@@ -12,7 +12,7 @@
 // error before it reads anything, so a mistake here costs a rerun, never a write.
 // NOT VERIFIED: HOOKS (the hook file and its shape) is not in the help text and has not met a real codex.
 //
-// Pure data, no I/O. Used by ./index.js and ./events.js. Tested in lib/__tests__/clientCodex.test.ts.
+// Pure data, no I/O. Used by ./index.js, ./wake.js and ./events.js. Tested in lib/__tests__/clientCodex.test.ts.
 // =============================================================
 'use strict';
 
@@ -57,6 +57,25 @@ const FLAGS = Object.freeze({
   stdin: '-',
 });
 
+/**
+ * The local Codex server and the message to a session on it, for ./wake.js (CDX-WAKE-1).
+ * MEASURED on Windows with 0.179.0 (plans/codex-tre-proever-2026-12-27.md): a terminal with `remote` and `remoteAuth`, and
+ * `codex queue` with the same two, `thread` and `message`, gave one new turn in the idle session, 2 of 2.
+ * READ in the installed program, not seen in a run of ours: `auth` (the SHA-256 follows it; the token itself is never an
+ * argument) and `ready`, the path that answers 200 when the server is up. `codex --help` marks app-server as experimental.
+ */
+const SERVER = Object.freeze({
+  command: 'app-server',
+  listen: '--listen',
+  auth: Object.freeze(['--ws-auth', 'capability-token', '--ws-token-sha256']),
+  ready: '/readyz',
+  remote: '--remote',
+  remoteAuth: '--remote-auth-token-env',
+  queue: 'queue',
+  thread: '--thread',
+  message: '--message',
+});
+
 /** The queue's effort words as Codex levels. A word that is not here is left out, and Codex uses its own default. */
 const EFFORTS = Object.freeze({ low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' });
 
@@ -81,4 +100,4 @@ const HOOKS = Object.freeze({
   verified: false,
 });
 
-module.exports = { SOURCE, FLAGS, EFFORTS, FAILURES, HOOKS };
+module.exports = { SOURCE, FLAGS, SERVER, EFFORTS, FAILURES, HOOKS };

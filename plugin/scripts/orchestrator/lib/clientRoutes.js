@@ -4,7 +4,8 @@
 // Order: the task's `client_routes`, then the setting `clientRoutes`, then the client that leads the queue (null here). Both
 // are one map from a role to a client:
 //   { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
-// A role is a reviewer type, `review` for every reviewer without a line of its own, or `triage`.
+// A role is a reviewer type, `review` for every reviewer without a line of its own, `triage`, or `adversarial`
+// (ADV-TRIGGERS-1: the adversarial review, lib/advReview.js; only from the setting, before adversarialReview.agents).
 //
 // Why a map a person writes: a route sends code to the company behind that client. So nothing here ever chooses a client
 // that is not named, a wrong name is refused when it is written, and one that is in the file anyway sends nothing: the
@@ -12,7 +13,7 @@
 //
 // Clients are only known through the registry (lib/clients/index.js), so a new one can be named without a change here.
 //
-// Pure. Used by lib/reviewerStart.js, lib/taskFields.js (add and edit refuse a wrong field), cli/doctor.mjs (names a
+// Pure. Used by lib/reviewerStart.js, lib/advReview.js, lib/taskFields.js (add and edit refuse a wrong field), cli/doctor.mjs (names a
 // wrong setting) and cli/owner.mjs (proposals and approve show a task's choice). Tested in lib/__tests__/clientRoutes.test.ts.
 // =============================================================
 'use strict';
@@ -38,12 +39,13 @@ function readTarget(value, at, clients) {
 
 /**
  * The client and model for one helper, or null when nothing names one: the host runs it.
- * @param {string} role the reviewer type (not read for triage)
- * @param {{ kind?: 'review'|'triage', routes?: object|null, cfg?: object, clients?: object }} o routes: the task's client_routes
+ * @param {string} role the reviewer type (not read for the other kinds)
+ * @param {{ kind?: 'review'|'triage'|'adversarial', routes?: object|null, cfg?: object, clients?: object }} o routes: the task's client_routes
  * @returns {{ client: string|null, model: string|null, problem: string|null }|null} problem: why it names no client
  */
 function routeFor(role, { kind = 'review', routes = null, cfg = {}, clients = require('./clients/index.js') } = {}) {
-  const names = kind === 'triage' ? ['triage'] : [role, 'review'];
+  // `review` sends a task's code; it is no yes to sending the base branch and the plans there too.
+  const names = kind === 'review' ? [role, 'review'] : [kind];
   for (const [label, map] of [['client_routes', routes], ['clientRoutes', cfg?.clientRoutes]])
     for (const name of names) if (isObject(map) && Object.hasOwn(map, name)) return readTarget(map[name], `${label}.${name}`, clients);
   return null;
@@ -54,7 +56,7 @@ function routeProblems(map, label, clients = require('./clients/index.js')) {
   if (map == null) return [];
   if (!isObject(map)) return [`${label} must be an object, such as { "review": "<client>" }`];
   return Object.entries(map).flatMap(([name, value]) => {
-    if (!ROLE.test(name)) return [`${label}: ${JSON.stringify(name.slice(0, 40))} is no reviewer type, review or triage (lower case letters, digits and dashes)`];
+    if (!ROLE.test(name)) return [`${label}: ${JSON.stringify(name.slice(0, 40))} is no reviewer type, review, triage or adversarial (lower case letters, digits and dashes)`];
     return readTarget(value, `${label}.${name}`, clients).problem ?? [];
   });
 }
