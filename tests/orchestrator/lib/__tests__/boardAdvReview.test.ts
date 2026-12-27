@@ -75,7 +75,7 @@ Missing answers:
 const LOG = [{ id: 'F-12', verdict: 'accepted' }, { id: 'F-13' }, { id: 'F-14', verdict: 'false-positive' }, { id: 'F-15', verdict: 'duplicate' }, { id: 'F-16' }];
 
 /** A folder with the joint list the review itself writes for these answers (lib/advReview.js), `left` left out for size. */
-function joined(answers: Record<string, string>, left: string[] = []) {
+function joined(answers: Record<string, string>, left: string[] = [], what?: object) {
   const folder = folderWith(null);
   const agents = Object.fromEntries(Object.entries(answers).map(([name, text]) => {
     const file = path.join(folder, 'adv-review', `AR-3-${name}.md`);
@@ -83,7 +83,7 @@ function joined(answers: Record<string, string>, left: string[] = []) {
     return [name, { state: 'answered', file }];
   }));
   const at = new Date(NOW).toISOString();
-  fs.writeFileSync(path.join(folder, 'adv-review.json'), JSON.stringify({ seq: 3, base: 'main', last: A, running: { id: 'AR-3', from: A, to: B, at, status: 'running', agents, left } }));
+  fs.writeFileSync(path.join(folder, 'adv-review.json'), JSON.stringify({ seq: 3, base: 'main', last: A, running: { id: 'AR-3', from: A, to: B, at, status: 'running', agents, left, what } }));
   let n = 0;
   AR.tick({ folder, config: {}, base: 'main', cli: 'ravenseat', now: () => NOW, git: () => null, alive: () => true, logged: () => [], append: (x: object) => ({ ...FL.makeRow(x), id: `F-${(n += 1)}` }) });
   expect(fs.existsSync(path.join(folder, 'adv-review', 'AR-3-list.md'))).toBe(true);
@@ -651,6 +651,16 @@ describe('The counter at the top', () => {
     expect(checks).toContain('0 in the asked form');
     expect(checks).toContain('Not all in the asked form, so not all counted: codex.');
     expect(checks).toContain('Not reviewed, for size: src/big.ts (too large).');
+  });
+
+  it('a plan or a report: the files left out are read from its list and named, and not as left out for size', () => {
+    const left = ['src/logo.png (not text)', 'src/big.ts (too large)'];
+    const folder = joined({ codex: 'NONE' }, left, { kind: 'plan', id: 'PL-1', key: 'plan:PL-1:x', file: 'p.md' });
+    expect(read({ folder }).results[0]).toMatchObject({ from: null, left });
+    show({ folder });
+    byId('adv-review-counter').click();
+    const checks = code.advReviewResults().map((e: El) => e.textContent).join('');
+    for (const text of [byId('adv-review-box').textContent, checks]) expect(text).toContain('Not reviewed: src/logo.png (not text), src/big.ts (too large).');
   });
 
   it('the count cannot be read: the counter is hidden and Settings says why', () => {

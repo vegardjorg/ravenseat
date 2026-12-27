@@ -110,13 +110,15 @@ function settingsOf(config) {
   const n = c.everyCommits;
   const ok = Number.isInteger(n) && n >= 1 && n <= 500;
   const route = require('./clientRoutes.js').routeFor(null, { kind: 'adversarial', cfg: config });
+  // The model the client is really started with: every line and `sent` name this one.
+  const used = route?.client ? require('./clients/index.js').clientFor(route.client).reviewModel : null;
   return {
     enabled: c.enabled === true,
     every: ok ? n : 20,
     badEvery: ok || n === undefined ? null : JSON.stringify(n),
     starts: STARTS.filter((k) => listOf(c.starts).includes(k)),
     agents: route ? [route.client].filter(Boolean) : listOf(c.agents).map(String),
-    model: route?.model ?? null,
+    model: (used ? used(route.model) : route?.model) ?? null,
     problem: route?.problem ?? null,
   };
 }
@@ -491,6 +493,33 @@ function strayKeys(file, lines, { from, to, read, keyed, skip }) {
   return out;
 }
 
+/** A line of an .env file by its form: no space around the =, so most assignments in source code are none. */
+const ENV_FORM = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*=\S/;
+/** The rules read no more than 4000 characters of a line in full (secretScan.js matchValue); a longer one goes in pieces too. */
+const PIECE = 4000;
+const OVERLAP = 1000;
+
+/**
+ * RS.matchLines for a plan, a report and the files it names. Its rules for a password in a URI, a name with a value and a line
+ * of an .env file skip docs, tests and examples by the file's name, and such a text is nearly always .md. Here they read every
+ * line: a false hit only leaves one line out. The .env rule takes any `name = value` in the text itself (`main`) and in an
+ * .env file, and only ENV_FORM in the other files.
+ */
+function matchText(lines, file, main) {
+  const SS = require('./secretScan.js');
+  const RS = require('./repoSecretScan.js');
+  const all = main || SS.isEnvFile(file);
+  return lines.flatMap(({ line: at, text }) => {
+    const pieces = [text];
+    if (text.length > PIECE) for (let i = 0; i < text.length; i += PIECE - OVERLAP) pieces.push(text.slice(i, i + PIECE));
+    for (const p of pieces) {
+      const [m] = RS.matchLines([{ line: at, text: p }], all || ENV_FORM.test(p) ? '.env' : '');
+      if (m) return [m];
+    }
+    return [];
+  });
+}
+
 /**
  * The secret check of the lines that are sent: added, removed, context, merge-made and the names left out for size. The
  * push check (d.scan) reads only the added lines of commits that are no merge. The rules are its own, with the path; a
@@ -498,11 +527,12 @@ function strayKeys(file, lines, { from, to, read, keyed, skip }) {
  * A line with a value set aside as a false alarm is no hit either, and it never goes out: the rules name one value per
  * line, so a second secret on it would not be seen. LEFT_OUT stands in its place.
  * A private key that begins outside its hunk is found by strayKeys, which reads the file at `from` or `to` with `read`.
+ * `main`: the name of the plan or report when texts are sent (prepareTexts). matchText then reads every line, a test fake too.
  * @returns {{ hits: { file: string, line: number, rule: string, hash: string }[], parts: string[], left: string[] }}
  *   hits: never the value; `unread` in place of the hash when the file could not be read. parts and left: what may be
  *   sent when there is no hit.
  */
-function checkSent(d, { parts, left }, aside, { from, to, read, keyed }) {
+function checkSent(d, { parts, left }, aside, { from, to, read, keyed, main = null }) {
   const SS = require('./secretScan.js');
   const RS = require('./repoSecretScan.js');
   const prefix = d.config?.secretScan?.testPrefix;
@@ -515,8 +545,8 @@ function checkSent(d, { parts, left }, aside, { from, to, read, keyed }) {
   const checked = (file, lines) => {
     const out = new Set();
     // Matched by place in the list: a removed and an added line can have the same number.
-    const open = lines.map((x, i) => ({ line: i, text: x.text })).filter((x) => !fake(file, x.text));
-    for (const m of RS.matchLines(open, file)) {
+    const open = lines.map((x, i) => ({ line: i, text: x.text })).filter((x) => main !== null || !fake(file, x.text));
+    for (const m of main === null ? RS.matchLines(open, file) : matchText(open, file, file === main)) {
       const hash = aside.hashOf(m.value);
       if (!aside.has(hash)) hits.push({ file, line: lines[m.line].line, rule: m.rule, hash });
       else for (let i = m.line, end = m.rule === 'private-key' ? keyBlockEnd(lines, i) : i + 1; i < end; i += 1) out.add(i);
@@ -618,7 +648,7 @@ const namesOf = (d, file) => (d.root ? require('./pathKey.js').rels(file, d.root
 /**
  * prepare for a plan or a report: its text, whole and first, then the files it names, without privatePaths. A line with a
  * secret is replaced by SECRET_OUT and stops nothing: such a text often quotes a line. gitleaks is not run on a text; the rules of
- * the push check and the redaction are.
+ * the push check, whatever a file is called (matchText), and the redaction are.
  */
 function prepareTexts(d, run) {
   const { what, to } = run;
@@ -654,7 +684,7 @@ function prepareTexts(d, run) {
   const keyed = new Set([...texts].filter(([, t]) => t.includes('PRIVATE KEY')).map(([f]) => f));
   const lines = new Map([...texts].map(([f, t]) => [f, t.split(/\r?\n/)]));
   const sent = checkSent(d, { parts: [{ text: main }, ...rest.parts], left: [...rest.left, ...unread] }, { hashOf: () => 'text', has: () => true, out: SECRET_OUT }, {
-    from: to, to, read: (_, f) => lines.get(f) ?? null, keyed: () => keyed,
+    from: to, to, read: (_, f) => lines.get(f) ?? null, keyed: () => keyed, main: name,
   });
   if (sent.hits.length) return { reason: 'the secret check could not read all of it, so nothing was sent' };
   return write(d, run, { parts: sent.parts.map(textsOf), left: sent.left, hidden });

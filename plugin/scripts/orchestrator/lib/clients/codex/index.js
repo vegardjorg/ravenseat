@@ -298,15 +298,16 @@ const helper = Object.freeze({
  * as the orchestrator (./policyCodex.js).
  * `script`: what an npm install runs behind the .cmd file on Windows. `envPass`: the names it needs on top of the basic
  * environment (lib/outsideEnv.js): where its sign-in is, or the key that stands in for it. `reviewNote`: what
- * `xreview now` says when it starts this agent.
+ * `xreview now` says when it starts this agent. `reviewModel`: the model such a run really gets for the one in the route, null
+ * for Codex's own default, so the review never names a model that was not used.
  */
 const reviewReady = () => ({ ok: true, reason: null });
 const reviewNote = 'the code is sent to OpenAI. The read-only sandbox can also read other files on this machine, .env files and privatePaths too.';
-const reviewRun = ({ cwd, report, prompt }) => ({
+const reviewRun = ({ cwd, report, prompt, model }) => ({
   command: FLAGS.bin,
   script: PROGRAM.script,
   envPass: [...PROGRAM.envPass],
-  args: [FLAGS.exec, FLAGS.sandbox, FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd, FLAGS.lastMessage, report, prompt],
+  args: [FLAGS.exec, FLAGS.sandbox, FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd, ...(modelOf(model) ? [FLAGS.model, modelOf(model)] : []), FLAGS.lastMessage, report, prompt],
 });
 
 /** The printed command, or the argument list when one argument cannot be quoted for both shells. */
@@ -508,5 +509,6 @@ module.exports = {
   readOutput,
   reviewReady,
   reviewNote,
+  reviewModel: modelOf,
   reviewRun,
 };

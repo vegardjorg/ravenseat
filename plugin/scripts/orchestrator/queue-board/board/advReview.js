@@ -20,7 +20,7 @@ const ADV_AGENTS = {
 };
 const ADV_ORDER = Object.keys(ADV_AGENTS);
 const ADV_NOT_KNOWN = '- means not known: these findings are not in the finding log.';
-/** How many files left out for size are named. */
+/** How many files left out are named. */
 const ADV_LEFT_MAX = 5;
 /** Why a client that is not ready cannot be chosen, by the state board/clients.js gives it. */
 const ADV_CLIENT_WHY = {
@@ -55,7 +55,7 @@ function advGaps(r) {
   return [
     r.missing.length ? `Missing: ${r.missing.join('; ')}.` : null,
     r.unformed.length ? `Not all in the asked form, so not all counted: ${r.unformed.join(' and ')}. Read it in ${r.list} in the data folder.` : null,
-    r.left.length ? `Not reviewed, for size: ${r.left.slice(0, ADV_LEFT_MAX).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : null,
+    r.left.length ? `Not reviewed${r.from ? ', for size' : ''}: ${r.left.slice(0, ADV_LEFT_MAX).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : null,
   ].filter(Boolean);
 }
 /** The number of findings; with an answer that was not counted it says so, so 0 never reads as nothing found. */

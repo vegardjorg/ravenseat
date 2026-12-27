@@ -1208,6 +1208,37 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
       expect(fs.readFileSync(path.join(w.folder, 'adv-review', 'AR-1', 'assignment-codex.md'), 'utf8')).toMatch(kind === 'plan' ? /plan PL-1/ : /report of U-1/);
     });
 
+    // Put together at run time, as KEY: no value here is real.
+    const PASS = ['Tr0ub4dor', 'x9'].join('-');
+    const VALUE = ['Zq8vR2mK', '5tLw9XbN3c'].join('');
+    const FAKE_JWT = [{ alg: 'HS256' }, { sub: 'fake-user' }].map((x) => Buffer.from(JSON.stringify(x)).toString('base64url')).concat('c2lnbmF0dXJl').join('.');
+    const SECRETS: [string, string, string][] = [
+      ['a password in a URI', `It reads postgres://app:${PASS}@db.internal/main today.`, PASS],
+      ['a name with a value', `- set api_key: ${VALUE} on the server`, VALUE],
+      ['a line of an .env file', `DB_PASS=${PASS}`, PASS],
+      ['the same with export', `export DB_PASS=${PASS}`, PASS],
+      ['a value on a very long line', `${'word '.repeat(900)}api_key=${VALUE} ${'word '.repeat(900)}`, VALUE],
+      ['a real value beside a test fake', `token="fake-${FAKE_JWT}" password=${VALUE}`, VALUE],
+    ];
+    it.each(SECRETS)('all the secret rules read a .md plan and the files it names, whatever they are called: %s', (_what, line, secret) => {
+      const quiet = ['docs/setup.md', 'tests/a.test.ts', '.env.example', 'src/a.ts'];
+      const w = ready({}, { secretScan: { testPrefix: 'fake-' } });
+      for (const f of quiet) w.files[f] = `before\n${line}\nafter ${f}\n`;
+      w.write(`# The plan\nSee ${quiet.join(' and ')}.\n${line}\nThe last line.\n`);
+      expect(w.plan()).toMatchObject({ state: 'started' });
+      const text = w.text('AR-1');
+      expect(text).not.toContain(secret);
+      expect(text.split('[left out: this line holds a secret]')).toHaveLength(quiet.length + 2);
+      for (const part of ['# The plan', 'The last line.', ...quiet.map((f) => `after ${f}`)]) expect(text).toContain(part);
+    });
+
+    it('an assignment in a named source file is no line of an .env file', () => {
+      const w = ready();
+      w.files['src/a.ts'] = 'total = 1;\nlet b = total;\n';
+      w.plan();
+      expect(w.text('AR-1')).toContain('total = 1;\nlet b = total;');
+    });
+
     it('a plan under privatePaths, one that is empty, too large or cannot be masked is not sent', () => {
       const w = ready();
       w.file = path.join(w.folder, 'notes', 'p.md');
@@ -1323,15 +1354,30 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
       expect(w.plan()).toMatchObject({ state: 'started', line: expect.stringMatching(/codex \(gpt-x\)/) });
       expect(w.state().running.agents).toMatchObject({ codex: { model: 'gpt-x' } });
       expect(Object.keys(w.state().running.agents)).toEqual(['codex']);
-      let asked: any = null;
-      w.deps.clients = { clientFor: () => ({ reviewRun: (o: any) => ((asked = o), { command: 'codex', args: ['--output-last-message', o.report] }) }) };
-      await w.run('AR-1', 'codex', 'NONE');
-      expect(asked).toMatchObject({ model: 'gpt-x' });
+      await w.run('AR-1', 'codex', 'NONE'); // the real adapter: these are the arguments Codex gets
+      const { args } = w.exec;
+      expect(args.slice(0, 3)).toEqual(['exec', '--sandbox', 'read-only']);
+      expect(args.filter((x: string) => x === '--model')).toHaveLength(1);
+      expect(args[args.indexOf('--model') + 1]).toBe('gpt-x');
+      expect(args.at(-1)).toContain('assignment-codex.md');
+      w.pulse();
+      expect(w.state().sent).toMatchObject([{ who: 'codex:gpt-x' }]);
       const n = ready({ enabled: true, everyCommits: 1, agents: ['claude'] }, { clientRoutes: { adversarial } });
       n.pulse();
       n.push(1);
       n.pulse();
       expect(n.launched).toEqual(['AR-1 codex']);
+    });
+
+    it.each([['no model', undefined], ['a model of Claude, which Codex would refuse', 'opus']])('%s: Codex runs its default, and no line or record names another', async (_what, model) => {
+      const w = ready({}, { clientRoutes: { adversarial: { client: 'codex', ...(model ? { model } : {}) } } });
+      const { line } = w.plan();
+      expect(line).toContain('codex');
+      expect(line).not.toContain('codex (');
+      await w.run('AR-1', 'codex', 'NONE');
+      expect(w.exec.args).not.toContain('--model');
+      w.pulse();
+      expect(w.state().sent).toMatchObject([{ who: 'codex' }]);
     });
 
     it('the Claude agent gets the model in its start line', () => {
