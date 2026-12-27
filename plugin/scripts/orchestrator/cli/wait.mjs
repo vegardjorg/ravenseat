@@ -127,7 +127,7 @@ function readQueue() {
 /** The findings that have woken a waiter already. Missing or broken: none. */
 function readSeen(file = TRACKS_SEEN) {
   try {
-    const seen = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const seen = require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
     return Array.isArray(seen) ? seen : [];
   } catch {
     return [];
@@ -261,7 +261,7 @@ export const { pulseWake, REVIEWERS_GRACE_MIN } = PW;
 /** The pulse items seen already ({ at, keys }); missing or broken: none. */
 function readPulseSeen(file = PULSE_SEEN) {
   try {
-    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const s = require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
     return Array.isArray(s?.keys) ? s.keys : [];
   } catch {
     return [];
