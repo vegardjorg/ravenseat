@@ -369,7 +369,7 @@ function commitWork(p, deps = {}) {
  * @returns {boolean|null} null when git cannot say
  */
 function uncommitted(p, deps = {}) {
-  const out = (deps.git ?? git)(p.worktree, [...NO_HOOKS, 'status', '--porcelain=v1', '--untracked-files=all']);
+  const out = (deps.git ?? git)(p.worktree, [...NO_HOOKS, 'status', '--porcelain=v1', '-z', '--untracked-files=all']);
   return out === null ? null : out !== '';
 }
 

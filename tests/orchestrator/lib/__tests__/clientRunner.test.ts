@@ -815,7 +815,7 @@ describe('what ravenseat wait reads', () => {
     const calls: string[][] = [];
     const ask = (out: string | null) => CR.uncommitted({ worktree: '/wt' }, { git: (_dir: string, args: string[]) => (calls.push(args), out) });
     expect([ask(''), ask('?? new.js'), ask(null)]).toEqual([false, true, null]);
-    expect(calls[0].join(' ')).toMatch(/core\.fsmonitor=false status --porcelain=v1 --untracked-files=all$/);
+    expect(calls[0].join(' ')).toMatch(/core\.fsmonitor=false status --porcelain=v1 -z --untracked-files=all$/);
   });
 
   it.each<[string, object | string]>([
