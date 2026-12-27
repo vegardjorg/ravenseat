@@ -8,7 +8,8 @@
 //   - `ravenseat receive` reads the lines (parseWiring) and records each as an open item on the task, field `wiring`,
 //     with a short id (W1, W2, ...), the target file, the one-line description and the whole text as written (`full`,
 //     WIRE-BATCH-1: the description is cut for display, `full` is what an apply reads) (mergeItems; a new receive of the same
-//     report adds nothing, a fix round's report adds only what is new, and nothing is ever dropped);
+//     report adds nothing, a fix round's report adds only what is new, a changed line for the same place takes over the
+//     open item (WIRE-CUT-1), and nothing is ever dropped);
 //   - `ravenseat set <id> done` and the done step of `ravenseat merge` refuse while an item is open (refusalLines), with one line
 //     per item and the commands that close it;
 //   - `ravenseat wiring <task> <item> --commit <sha>` closes one as done in a commit that is in the base branch and touches the
@@ -135,27 +136,64 @@ function nextNumber(items) {
   return Math.max(0, ...n) + 1;
 }
 
+/** The whole text of an item or a parsed line; null when only the cut one is known (over MAX_FULL, or an older item). */
+const wholeOf = (x) => (typeof x.full === 'string' ? x.full : x.long || String(x.text ?? '').endsWith('…') ? null : String(x.text ?? ''));
+
+/** The same line: file and whole text (no case, white space collapsed), or the cut text when one has no more. */
+function sameLine(a, b) {
+  if (keyOf(a) !== keyOf(b)) return false;
+  const [x, y] = [wholeOf(a), wholeOf(b)];
+  return x === null || y === null || plain(x, Infinity).toLowerCase() === plain(y, Infinity).toLowerCase();
+}
+
+/** WIRE-CUT-1: the place an exact-text line changes (file, form, and old text or anchor), or null for free text. */
+function placeOf(x) {
+  const whole = x.file ? wholeOf(x) : null;
+  const edit = whole === null ? null : require('./wiringApply.js').parseEdit(whole);
+  return edit?.kind ? JSON.stringify([String(x.file).toLowerCase(), edit.kind, edit.anchor]) : null;
+}
+
 /**
  * The task's items with the parsed ones added: an item already there (same file and text, any status) is not added
- * again, and nothing is removed.
+ * again, and nothing is removed. WIRE-CUT-1: a line that changed since an earlier report (same place, placeOf) takes over
+ * the open item, which keeps its id. With more open items at the place than changed lines it is not known which one it
+ * replaces, so the line is added. A closed item is never changed.
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, parsed, { now, source = 'report' } = {}) {
   const items = Array.isArray(existing) ? existing.map((x) => ({ ...x })) : [];
-  const seen = new Set(items.map(keyOf));
+  const lines = parsed ?? [];
   const added = [];
   let n = nextNumber(items);
-  for (const p of parsed ?? []) {
-    const k = keyOf(p);
-    if (seen.has(k)) continue;
-    seen.add(k);
+  // WIRE-BATCH-1: the whole text, stored on every item with a file (lib/wiringApply.js descriptionOf reads it first).
+  // A line over MAX_FULL (`long`) gets none: its `text` is cut, and a cut `full` would be applied as if whole.
+  const textOf = (p) => ({ text: p.text, ...(p.file && !p.long ? { full: typeof p.full === 'string' ? p.full : p.text } : {}) });
+  const isNew = (p) => !items.some((x) => sameLine(x, p));
+  const stale = items.filter((x) => x.status === 'open' && !lines.some((p) => sameLine(x, p)));
+  const changed = lines.filter((p, i) => isNew(p) && lines.findIndex((q) => sameLine(q, p)) === i); // a line given twice counts once
+  const takesOver = (p) => {
+    const place = placeOf(p);
+    const at = place ? stale.filter((x) => placeOf(x) === place) : [];
+    return at.length && at.length <= changed.filter((c) => placeOf(c) === place).length ? at[0] : null;
+  };
+  for (const p of lines) {
+    if (!isNew(p)) {
+      // Only the case or the white space may differ here; the newest report counts.
+      const x = items.find((y) => y.status === 'open' && sameLine(y, p));
+      if (x && wholeOf(x) !== null && wholeOf(p) !== null) Object.assign(x, textOf(p));
+      continue;
+    }
+    const old = takesOver(p);
+    changed.splice(changed.indexOf(p), 1);
+    if (old) {
+      stale.splice(stale.indexOf(old), 1);
+      Object.assign(old, textOf(p));
+      continue;
+    }
     const item = {
       id: `W${n++}`,
       file: p.file ?? null,
-      text: p.text,
-      // WIRE-BATCH-1: the whole text, stored on every item with a file (lib/wiringApply.js descriptionOf reads it first).
-      // A line over MAX_FULL (`long`) gets none: its `text` is cut, and a cut `full` would be applied as if whole.
-      ...(p.file && !p.long ? { full: typeof p.full === 'string' ? p.full : p.text } : {}),
+      ...textOf(p),
       ...(p.invalid ? { invalid: p.invalid } : {}),
       status: 'open',
       added: now,

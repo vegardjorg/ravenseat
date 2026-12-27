@@ -50,13 +50,15 @@ const EXEC_KEYS = new Set([
  * The same with a free name in the key: every alias and filter, the per-URL helper, the merge and diff drivers (command
  * and textconv), the per-format signing program, the per-command pager, a remote's upload-pack and receive-pack, the
  * merge and diff tools (cmd and path), send-email's programs, trailer commands, a submodule's update command (`!cmd`),
- * conditional includes, and the browser, man viewer and git gui tool commands.
+ * conditional includes, the browser, man viewer and git gui tool commands, and the hooks git 2.54 and newer reads from the
+ * config (the command, the event it runs at and its switch).
  */
 const EXEC_SHAPES = [
   /^alias\./, /^filter\./, /^pager\./, /^credential\..+\.helper$/, /^merge\..+\.driver$/, /^diff\..+\.(command|textconv)$/,
   /^gpg\..+\.program$/, /^remote\..+\.(uploadpack|receivepack)$/, /^(mergetool|difftool)\..+\.(cmd|path)$/,
   /^sendemail\.(.+\.)?(sendmailcmd|tocmd|cccmd|headercmd|smtpserver)$/, /^trailer\..+\.(command|cmd)$/,
   /^submodule\..+\.update$/, /^includeif\..+\.path$/, /^(browser|man)\..+\.(cmd|path)$/, /^guitool\..+\.cmd$/,
+  /^hook\..+\.(command|event|enabled)$/,
 ];
 
 /** Hook files read at most, folder depth, and the size over which a file counts by its size alone (runtime stays small). */

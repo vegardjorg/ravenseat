@@ -43,10 +43,19 @@ const ENV_SPLIT = /^(?:-[a-z]*S|--split-string(?:=|$))/;
 const PS_VALUE = new Set(['-value', '-encoding', '-inputobject', '-itemtype', '-message', '-m']);
 
 /**
- * PERM-12B r4: a small shell lexer for what a line writes: [{ words, targets }], each word { text, unread } (unread:
- * part only known at run time). Here-document bodies are skipped. Never throws.
+ * GUARD-BONUS-TEXT-1 (FR-264): a whole line whose quotes bash can read in one way only: single quotes, double quotes with
+ * no \, $ or backtick in them, \' between them, and outside them no other \, no $, backtick, #, < or (. Only on such a
+ * line is \' a literal quote, so 'it'\''s; $x' is one argument. Any other line is read as before.
  */
-function shellCommands(text) {
+const SURE_QUOTES = /^(?:'[^']*'|"[^"\\$`]*"|\\'|[^'"\\$`#<(])*$/;
+
+/**
+ * PERM-12B r4: a small shell lexer for what a line writes: [{ words, targets }], each word { text, unread } (unread:
+ * part only known at run time, quoted: how many of its characters came from quotes). Here-document bodies are skipped.
+ * Never throws. shell 'bash': SURE_QUOTES applies.
+ */
+function shellCommands(text, shell = null) {
+  const sure = shell === 'bash' && SURE_QUOTES.test(text);
   const cmds = [];
   let cur = { words: [], targets: [] };
   let w = null;
@@ -112,11 +121,19 @@ function shellCommands(text) {
       i++;
       continue;
     }
+    if (sure && ch === '\\') {
+      if (!w?.text.includes('=')) word().splitName = true;
+      word().text += "'";
+      i += 2;
+      continue;
+    }
     // PS-READ-HOLD-1: a quote before the = splits the name in bash (`$i""d=1` runs $i), so it is no assignment (commandHead).
     if ((ch === "'" || ch === '"') && !w?.text.includes('=')) word().splitName = true;
     if (ch === "'") {
       const q = text.indexOf("'", i + 1);
-      word().text += text.slice(i + 1, q < 0 ? n : q);
+      const s = text.slice(i + 1, q < 0 ? n : q);
+      word().text += s;
+      w.quoted = (w.quoted ?? 0) + s.length;
       i = q < 0 ? n : q + 1;
       continue;
     }
@@ -132,6 +149,7 @@ function shellCommands(text) {
         s += text[j];
       }
       word().text += s;
+      w.quoted = (w.quoted ?? 0) + s.length;
       i = j + 1;
       continue;
     }
@@ -1263,16 +1281,29 @@ function psReadOnly(text) {
   return !open.length && !next;
 }
 
+/** PL-FINDING-559: switches of powershell and pwsh that run nothing themselves, alone and with one plain value. */
+const PS_SWITCH = /^-(?:noprofile|nop|nologo|nol|noninteractive|noni|noexit|noe|sta|mta)$/i;
+const PS_SWITCH_VALUE = /^-(?:executionpolicy|ex|ep|windowstyle|w|outputformat|of|inputformat|if)$/i;
+
+/** PL-FINDING-559: are these words (between powershell and -c) only known switches and their values? PowerShell runs any other word. */
+function onlyPsSwitches(words) {
+  for (let k = 0; k < words.length; k++) {
+    if (PS_SWITCH.test(words[k].text)) continue;
+    if (!PS_SWITCH_VALUE.test(words[k].text) || !/^[a-z]+$/i.test(words[++k]?.text ?? '')) return false;
+  }
+  return true;
+}
+
 function readLine(text, ctx, depth, subs) {
   // GUARD-RECORD-TOOL-1: a line only PowerShell runs needs no part that bash refuses.
-  if (ctx.shell === 'powershell' && psReadOnly(text)) return null;
+  if ((ctx.shell === 'powershell' || ctx.psWord) && psReadOnly(text)) return null;
   // The length cap keeps the patterns fast on a hostile line (long runs of blank lines); a longer line is read as before.
   if (text.length <= 2000 && (STATIC_READ.test(text) || ((ctx.inner ?? ctx.platform === 'win32') && psReadLine(text)))) return null;
   let here = ctx;
   let lost = !!ctx.lost;
   let moved = false;
   let conds = null;
-  for (const cmd of shellCommands(text)) {
+  for (const cmd of shellCommands(text, ctx.shell)) {
     // Fix round 1 (owner design 18.12): a command word that is not a plain literal name, or code built from text, asks.
     const head = commandHead(cmd, here);
     if (head.code) return BUILT_CODE;
@@ -1304,7 +1335,13 @@ function readLine(text, ctx, depth, subs) {
     }
     if (run.inner > 0) {
       const rest = words.slice(run.inner + 1).map((x) => x.text).join(' ');
-      const r = shellWriteReach(rest, { ...here, lost, inner: run.ps, shell: null }, depth + 1, subs);
+      // GUARD-BONUS-TEXT-1 (FR-266): bash hands one quoted word over as it stands (codeFromText takes only a literal one), so
+      // PowerShell runs just that text. From PowerShell itself the inner quotes can be lost: read as before. Fix round 1 (M1):
+      // so is a word with any character outside quotes (bash can make several words of it) and a command xargs adds words to.
+      const script = words[run.inner + 1];
+      const psWord = !!run.ps && ctx.shell === 'bash' && !head.fed && words.length === run.inner + 2 && onlyPsSwitches(words.slice(1, run.inner))
+        && script.quoted === script.text.length && SURE_QUOTES.test(text);
+      const r = shellWriteReach(rest, { ...here, lost, inner: run.ps, shell: null, psWord }, depth + 1, subs);
       if (r) return r;
     }
     for (const t of writeTargets(cmd, here)) {

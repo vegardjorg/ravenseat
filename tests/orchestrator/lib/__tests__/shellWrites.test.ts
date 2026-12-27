@@ -872,13 +872,152 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
     }
   });
 
-  it('a script handed to a named shell is read both ways', () => {
+  it('a script handed to a named shell is read both ways, except the one below', () => {
     expect(finding(`bash -c '${READ}'`)).toMatchObject(ASKS);
-    expect(finding(`pwsh -c '${READ}'`, 'Bash')).toMatchObject(ASKS);
+    expect(finding(`pwsh -c '${READ}'`)).toMatchObject(ASKS);
+    expect(finding(`pwsh -c '${READ}'`, null)).toMatchObject(ASKS);
+  });
+
+  // GUARD-BONUS-TEXT-1 (FR-266): bash hands the one quoted word to PowerShell as it stands.
+  const FREE = '$o=Get-CimInstance Win32_OperatingSystem; "free $($o.FreePhysicalMemory) KB"; Get-Process | Sort-Object WS -Descending | Select-Object -First 3 Name';
+  it('a script of PowerShell reads in one single-quoted word passes in the Bash tool', () => {
+    for (const c of [`powershell -NoProfile -Command '${FREE}'`, `powershell.exe -c '${FREE}'`, `pwsh -c '${READ}'`]) expect(finding(c, 'Bash'), c).toBeNull();
+  });
+
+  it('a script that can write, or that is not one single-quoted word, is held as before', () => {
+    for (const c of [
+      `powershell -c '${FREE}; Remove-Item ${spent}'`,
+      `powershell -c '${FREE} > ${spent}'`,
+      `powershell -c '${FREE}; & $c ${spent}'`,
+      `powershell -c '${FREE}' > ${spent}`,
+      `powershell -c '${FREE}'; rm ${spent}`,
+      `powershell -c '${FREE}'; $x ${spent}`,
+      `powershell -c "${FREE}"`,
+      `powershell -c ${FREE}`,
+      `powershell -c '${FREE};' '$o.id'`,
+      `powershell -c '${FREE};'$x`,
+      `# it's\npowershell -c ';${FREE} #'`,
+      `bash -c '${FREE}'`,
+      `bash -c 'powershell -c "${FREE}"'`,
+      `bash -c '${FREE}; rm ${spent}'`,
+    ])
+      expect(finding(c, 'Bash'), c).toMatchObject(ASKS);
+  });
+
+  // Fix round 1 (M1): bash makes several words, or other words, of what stands outside the quotes.
+  it.each([
+    ['a brace list with a delete', `powershell -c '$o; { '"'"{x,"; }; Remove-Item scripts/.queue -Recurse #'"}`],
+    ['a brace list after the quotes', `powershell -c '${FREE}'{a,b}`],
+    ['a glob after the quotes', `powershell -c '${FREE}'*`],
+    ['a glob between the quotes', `powershell -c '$o; Get-Content '*' -Raw'`],
+    ['a plain letter beside the quotes', `powershell -c '${FREE}'x`],
+    ['words from xargs', `cat list.txt | xargs powershell -c '${FREE}'`],
+    ['words from xargs in the script', `cat list.txt | xargs -I% pwsh -c '$o; Get-Content %'`],
+    ['words from xargs after a lead word', `cat list.txt | sudo xargs -n 1 powershell -c '${FREE}'`],
+  ])('a script word that is not quoted whole, or that a pipe adds words to, is held as before: %s', (_name, c) => {
+    expect(finding(c, 'Bash'), c).toMatchObject(ASKS);
+  });
+
+  // PL-FINDING-559: PowerShell runs the words before -c too when they are no switch of its own.
+  it.each([
+    `powershell Remove-Item scripts/.queue -Recurse -c '$o'`,
+    `powershell {Remove-Item,scripts/.queue,-Recurse} -c '$o'`,
+    `powershell -NoProfile Remove-Item scripts/.queue -c '$o'`,
+    `powershell -NoProfile Bypass -c '$o'`,
+    `powershell -ExecutionPolicy {Bypass,Remove-Item,scripts/.queue} -c '$o'`,
+    `powershell -ExecutionPolicy Bypass Remove-Item -c '$o'`,
+    `pwsh -ExecutionPolicy -c '$o'`,
+    `pwsh -File a.ps1 -c '$o'`,
+    `pwsh -Foo -c '$o'`,
+  ])('a word before -c that is no known switch or its value: held as before: %s', (c) => {
+    expect(finding(c, 'Bash'), c).toMatchObject(ASKS);
+  });
+
+  it('known switches and their values before -c still pass', () => {
+    for (const c of [
+      `powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '${FREE}'`,
+      `powershell.exe -nop -ep bypass -WindowStyle Hidden -OutputFormat Text -c '${FREE}'`,
+    ])
+      expect(finding(c, 'Bash'), c).toBeNull();
   });
 
   it('a long line that fails at its end is read fast', () => {
     for (const line of [`${row(`${'Id= $_.id; '.repeat(3000)}N= 1`)} | Foo-Bar`, `Get-Content ${'a '.repeat(20000)}"`, `${'('.repeat(20000)}`]) {
+      const from = performance.now();
+      finding(line);
+      expect(performance.now() - from, line.slice(0, 40)).toBeLessThan(2000);
+    }
+  });
+});
+
+// GUARD-BONUS-TEXT-1 (FR-264): '\'' ended the quote for this reading, so a quoted line of code in a --bonus text became
+// commands and the edit was held as a write to the owner records.
+describe("GUARD-BONUS-TEXT-1: text with '\\'' in it is one argument in the Bash tool", () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string, tool: string | null = 'Bash') => SW.ownerRecordShellFinding(command, { ...where, bash: tool === 'Bash', tool });
+  const ASKS = { decision: 'ask', rule: 'owner-record-write' };
+  const spent = join(data, 'owner-said-spent', 'x').replace(/\\/g, '/');
+  // The command of 27.12, word for word.
+  const FR264 =
+    "ravenseat edit REL-SMALL-1 --bonus 'From the review of QUOTA-PAUSE-REST-1: in lib/stuckSweep.js, after one resume refused by the usage limit pause, '\\''if (paused) continue'\\'' also skips the other sync actions, such as set <id> waiting for a task without an agent. Skip only when a.args[0] is '\\''resume'\\'', with a test in stuckSweep.test.ts.'";
+
+  it('criterion 1: the call of FR-264 passes the hook', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const before = g.RAVENSEAT_HOOK_LIBRARY;
+    g.RAVENSEAT_HOOK_LIBRARY = true;
+    const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const HK = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+    const decide = (command: string) =>
+      hook.decideShell(HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: repo }), {
+        k: { baseBranch: 'main', branchPrefix: 'queue/', root: repo, guards: {} },
+        guardedTypes: () => new Set(), dataFolder: () => data, configFile: () => join(data, 'none.json'), env: {}, readEnvironment: () => null, git: () => null,
+      });
+    try {
+      delete g.RAVENSEAT_HOOK_LIBRARY;
+      const passed = decide(FR264);
+      expect(passed.rule ?? null, passed.reason).toBeNull();
+      expect(passed.decision).toBeNull();
+      expect(decide(`${FR264}; rm ${spent}`).rule).toBe('owner-record-write');
+    } finally {
+      if (before === undefined) delete g.RAVENSEAT_HOOK_LIBRARY;
+      else g.RAVENSEAT_HOOK_LIBRARY = before;
+    }
+  });
+
+  it('any other call with such a text passes too, whatever signs the text holds', () => {
+    for (const c of [`ravenseat finding "a (b)" --detail 'it'\\''s; $x > y # z'`, `git commit -m 'don'\\''t; $x' -- a.ts`, `echo it\\'s '$x; y'`]) expect(finding(c), c).toBeNull();
+  });
+
+  it('criterion 2: a real write after the text is still held', () => {
+    for (const write of [`rm ${spent}`, `$x ${spent}`, `X=rm; $X ${spent}`, `echo a > ${spent}`, '$(echo rm) y'])
+      for (const line of [`${FR264}; ${write}`, `${FR264} && ${write}`, `${FR264}\n${write}`, `${FR264} | ${write}`, `${write}; ${FR264}`]) expect(finding(line), line.slice(-90)).toMatchObject(ASKS);
+    for (const c of [`${FR264} > ${spent}`, `${FR264}>${spent}`, `${FR264} >> '${spent}'`, `${FR264} "$($X ${spent})"`]) expect(finding(c), c).toMatchObject(ASKS);
+    expect(finding(`rm 'it'\\''s' ${spent}`)).toMatchObject(ASKS);
+    expect(finding(`bash -c 'echo '\\''a'\\''; rm ${spent}'`)).toMatchObject(ASKS);
+  });
+
+  it('an unclosed quote, or a line where the quotes can be read in more than one way, is judged as before', () => {
+    for (const c of [
+      FR264.slice(0, -1),
+      `${FR264} '`,
+      `${FR264} # it's`,
+      `# '\necho 'a\\' b # '\nrm -rf scripts/.queue`,
+      `echo \\\\'a' 'b'; rm -rf scripts/.queue`,
+      `echo $'\\'' \\'; rm -rf scripts/.queue #'`,
+      `${FR264} <<EOF\nit's\nEOF\nrm -rf scripts/.queue`,
+    ])
+      expect(finding(c), c.slice(-80)).toMatchObject(ASKS);
+  });
+
+  it('PowerShell ends the quote there, so its tool and an unknown tool are judged as before', () => {
+    for (const tool of ['PowerShell', null]) expect(finding(FR264, tool)).toMatchObject(ASKS);
+  });
+
+  it('a long line that fails at its end is read fast', () => {
+    for (const line of [`echo ${"'a'\\''b' ".repeat(8000)}'x`, `echo ${"\\'".repeat(20000)}\``]) {
       const from = performance.now();
       finding(line);
       expect(performance.now() - from, line.slice(0, 40)).toBeLessThan(2000);
