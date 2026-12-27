@@ -444,7 +444,7 @@ function textReport() {
   } else if (SETUP.mode === 'per-merge') {
     // One held commit holds the whole push, so then they all wait.
     out.push(...ownCommitLines(plan.externalOnes, OUTSIDE.held ? { one: 'waits before it is pushed', more: 'wait before they are pushed' } : { one: 'goes along with this push', more: 'go along with this push' }));
-    out.push(OUTSIDE.held ? 'The verdict below says what for.' : 'A later merge passed its gate with your work in it.');
+    out.push(OUTSIDE.held ? `${OUTSIDE.held} of them hold the push, the verdict below says what for.` : 'A later merge passed its gate with them in, so they go out with it.');
   } else {
     out.push('');
     out.push(plan.externalOnes.length === 1 ? 'Your commit is in this push and waits for your answer:' : `Your ${plan.externalOnes.length} commits are in this push and wait for your answer, oldest first:`);
