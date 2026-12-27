@@ -20,4 +20,5 @@ node scripts/orchestrator/queue.mjs receive <id> [--scratchpad <folder>] [--resu
       Delta review (lib/deltaReview.js): after a fix round, diff.patch and files/ hold only the commits since the last
       package (review_sha), with previous-findings.md and diff-full.patch; the reviewers are chosen from the whole
       diff as before. When baseBranch was merged into the branch since, its changes are left out and the conflict
-      solutions are in; what git cannot take apart gives the whole package. --full-review always gives it.)
+      solutions are in; what git cannot take apart gives the whole package. When not every reviewer reported on the last
+      package, it starts at the last commit they all did, or is the whole package. --full-review always gives it.)

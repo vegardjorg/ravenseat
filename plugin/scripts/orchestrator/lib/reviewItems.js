@@ -986,12 +986,13 @@ const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?
  * FINDINGS-VALIDATE-1: a newest report without all three counts (`incomplete`, readReport) is missing, and `unread` says
  * what is wrong; so does an answer with no FINDINGS line. Its H still goes in `high`: a merge may pass on a warning when a
  * reviewer is only missing (lib/mergeGuard.js reviewGateSoft), and an H must never pass that way.
+ * `advisory`: the reviewers it does not wait for (reviewAnswered waits for the light one when it was the only one).
  */
-function reviewGate({ required, since, reports, sha, round, tip }) {
+function reviewGate({ required, since, reports, sha, round, tip, advisory = ADVISORY_REVIEWERS }) {
   const bind = sha !== undefined;
   const from = Date.parse(since ?? '');
   const out = { missing: [], high: [], stale: null, noSince: false, sha: bind ? (sha ?? null) : null, round: bind ? (round ?? null) : null };
-  const types = (Array.isArray(required) ? required : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
+  const types = (Array.isArray(required) ? required : []).filter((t) => !advisory.includes(t));
   if (!types.length) return out;
   if (tip !== undefined && (!tip || tip !== sha)) out.stale = { sha: sha ?? null, tip: tip || null };
   if (!Number.isFinite(from)) {
@@ -1108,6 +1109,42 @@ function reviewComplete(o, reports) {
   }
   const types = (Array.isArray(o?.review_reviewers) ? o.review_reviewers : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
   return types.length > 0 && !g.noSince && !g.missing.length && !g.high.length;
+}
+
+/**
+ * DELTA-UNSEEN-1: did every reviewer in `required` give a report that counts (reviewGate) for commit `sha` and round
+ * `round`? Findings do not matter, open or not: the question is only who has read the commits. `unread`: one answered, but
+ * its report does not count.
+ */
+function reviewAnswered(reports, { required, since, sha, round }) {
+  const types = Array.isArray(required) ? required : [];
+  if (!types.length) return { all: false, unread: false };
+  const advisory = types.every((t) => ADVISORY_REVIEWERS.includes(t)) ? [] : ADVISORY_REVIEWERS;
+  const g = reviewGate({ required: types, since, reports, sha: sha ?? null, round, advisory });
+  // Not the gate's own `unread`: a late report of an earlier review hides that one.
+  const unread = reports.some((r) => r?.problem && types.includes(r.type) && boundTo(r, sha, round));
+  return { all: !g.noSince && !g.missing.length, unread };
+}
+
+/**
+ * DELTA-UNSEEN-1: where the review of a task got to, for the next delta package (lib/deltaReview.js deltaScope).
+ * answered: every chosen reviewer reported on the recorded review. If not, `earlier` is the newest noted review
+ * (noteReview) that each of `required` reported on, or null. Its own list of reviewers is not noted, so the caller gives
+ * the last chosen ones and those that run now. `reports` null: they could not be read, so nothing is answered.
+ * @returns {{ answered: boolean, unread: boolean, earlier: { sha: string, round: number }|null }}
+ */
+function lastAnswered(o, reports, required) {
+  if (!Array.isArray(reports)) return { answered: false, unread: true, earlier: null };
+  const last = gateOf(o);
+  const { all, unread } = reviewAnswered(reports, last);
+  if (all || unread) return { answered: all, unread, earlier: null };
+  // A bound report names its commit and round, so it needs no receive time to be told from an older one.
+  const since = new Date(0).toISOString();
+  const noted = (Array.isArray(o?.review_rounds) ? o.review_rounds : []).filter(
+    (x) => x?.sha && Number.isInteger(x.round) && !(x.sha === last.sha && x.round === last.round),
+  );
+  const earlier = noted.reverse().find((x) => reviewAnswered(reports, { required, since, sha: x.sha, round: x.round }).all);
+  return { answered: false, unread: false, earlier: earlier ? { sha: earlier.sha, round: earlier.round } : null };
 }
 
 /**
@@ -1699,6 +1736,7 @@ module.exports = {
   doneGate,
   highsClosed,
   reviewComplete,
+  lastAnswered,
   progress,
   reportProblem,
   reportsOf,

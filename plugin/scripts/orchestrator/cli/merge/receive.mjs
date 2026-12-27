@@ -711,14 +711,15 @@ function reportMissing({ id, branch, commits, hasReport, status }) {
  * LN-2 (lib/receiveClaims.js fixRoundWarnings): a fix round's own diff against the gates at receive, the task's owned
  * files, the protected paths and the line limit. The diff is the delta review's (lib/deltaReview.js deltaScope,
  * `picked`): with no clean delta (a base merge git cannot take apart, a rewritten history, ...) review_sha..branch would
- * hold base changes or the whole track, so only the gate part runs and one NOTE says why. WARN lines, never a stop; a
- * read that fails gives none (receiveChecks.fixRoundLimits false: none either).
+ * hold base changes or the whole track, so only the gate part runs and one NOTE says why. When the delta starts before the
+ * last package, or is not made, since a reviewer had not reported, the round's own diff is `picked.sinceLast`. WARN lines,
+ * never a stop; a read that fails gives none (receiveChecks.fixRoundLimits false: none either).
  */
 function fixRoundLines({ o0, picked, gateCheck }) {
   const RC = require('./lib/receiveClaims.js');
   if (!RC.setupOf(CONFIG).fixRoundLimits || !RC.isFixRound(o0)) return [];
   try {
-    const delta = picked?.delta ?? null;
+    const delta = picked?.sinceLast ?? picked?.delta ?? null;
     const DR = require('./lib/deltaReview.js');
     const MG = require('./lib/mergeGuard.js');
     const lines = delta ? DR.deltaLines(delta, gitLarge) : 0;
@@ -977,6 +978,14 @@ export function receivePackage({
   // RECEIVE-SNAPSHOT-1: still the pinned delivery before the first write of this step (helpers, signals, grants); every
   // read below is by the pinned commits, so a commit after this point cannot mix into the package (the record checks again).
   stopOnMovedPin(id, pin);
+  // DELTA-UNSEEN-1: who reported on the last package, for deltaScope below. Read before the folder goes, since a reviewer
+  // in another client reports in a file there. null: not read, so the whole package.
+  let reports = null;
+  try {
+    if (o0.review_sha) reports = reviewReportsFor(o0);
+  } catch (err) {
+    console.log(`WARN ${id}: the review reports could not be read (${String(err?.message ?? err).slice(0, 200)}).`);
+  }
   // AUD-B6-5: the package folder is replaced only now, after the pin check (receiveIntake freshPackage).
   freshPackage?.();
   const tipRev = pin?.tip ?? branch;
@@ -1133,9 +1142,11 @@ export function receivePackage({
     reviewers,
     full: a.includes('--full-review'),
     partial: result?.status === 'PARTIAL',
-    // REVIEW-SHA-1: commits after a done review (merge said "review stale") get a delta of only the new commits. Read
-    // only when it decides (no fix round since the review): the reviewer transcripts are not read on every receive.
-    reviewed: () => RI.reviewComplete(o0, reviewReportsFor(o0)),
+    // REVIEW-SHA-1: commits after a done review (merge said "review stale") get a delta of only the new commits.
+    reviewed: () => reports != null && RI.reviewComplete(o0, reports),
+    // DELTA-UNSEEN-1: a package not every reviewer reported on: the delta starts at the last one they did, or is not made.
+    reports,
+    forkOf: (sha) => (reviewBase ? git(['merge-base', reviewBase, sha])?.trim() || null : null),
     // BASE-SYNC-DELTA-1: the base merged in since the review: the delta leaves its changes out, or is not made.
     baseSync: (x) => DR.readBaseSync({ ...x, git: gitLarge }),
   });
@@ -1143,6 +1154,8 @@ export function receivePackage({
   const deltaRead = picked.delta ? DR.readDelta(picked.delta, gitLarge) : null;
   if (picked.delta && !deltaRead) picked = { delta: null, why: `git could not read the changes since the last review (git ${DR.deltaArgs(picked.delta).join(' ')})` };
   const delta = picked.delta;
+  if (delta?.unanswered)
+    console.log(`NOTE ${id}: not every reviewer reported on the last package (${DR.short(delta.unanswered)}), so this one starts at ${DR.short(delta.from)}, the last commit they all reported on.`);
   const shown = delta ? L.packageFiles(deltaRead.names, deltaRead.counts) : { copy, skipped };
   const packageStat = delta ? deltaRead.stat : stat;
   const packageDiff = require('./lib/worktreeSetup.js').stripCopiedFromDiff(delta ? deltaRead.diff : diff); // ECO-3: copied local files never in the package
