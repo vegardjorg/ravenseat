@@ -219,7 +219,7 @@ describe('when something goes wrong', () => {
   it('a process that ended half way: the next one takes over the lock and finishes', async () => {
     const p = backed();
     p.change();
-    const dead = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
+    const dead = spawn(process.execPath, ['-e', ''], { env: p.env as NodeJS.ProcessEnv, stdio: 'ignore', windowsHide: true });
     await new Promise((r) => dead.on('exit', r));
     expect(QL.acquire(path.join(p.folder, B.LOCK_NAME), { waitMs: 0, pid: dead.pid }).ok).toBe(true);
     fs.writeFileSync(path.join(p.folder, B.CLONE_DIR, '.git', 'index.lock'), '');

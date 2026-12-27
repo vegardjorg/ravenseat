@@ -760,8 +760,8 @@ async function turnOn({ folder, root, remote, make, everyHours, git, env, host }
     if (!names) {
       await fetchTip(c, remote, at);
       const manifests = [];
-      const all = at.tip ? await c.must(['ls-tree', '-r', '--name-only', at.tip, '--', 'projects/']) : '';
-      for (const f of all.split('\n')) {
+      const all = at.tip ? await c.must(['ls-tree', '-r', '-z', '--name-only', at.tip, '--', 'projects/']) : '';
+      for (const f of all.split('\0')) {
         const [, project, machine, last, more] = f.split('/');
         if (last !== MANIFEST || more !== undefined) continue;
         let m = {};
