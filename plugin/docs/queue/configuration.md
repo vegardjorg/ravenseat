@@ -259,7 +259,7 @@ leads the queue:
 
 - A name is a reviewer type, `review` (every reviewer without a line of its own), `triage`, `adversarial` or `findings`. A model is optional.
 - `adversarial` is the adversarial review ([Adversarial review of the base branch](checks-and-gates.md#adversarial-review-of-the-base-branch)):
-  its client comes before the list `adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
+  its client comes before the list `adversarialReview.agents`. A new choice of reviewer takes it away, wherever it is made: `ravenseat route`, the Routing tab, Settings on the board or `ravenseat settings set adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
   that review sends the base branch, plans and reports, not one task's diff.
 - `findings` is the helper that checks the findings of that review against the code. It is read from this setting only, and
   `review` does not cover it. Without it, the client that leads the queue does the check.

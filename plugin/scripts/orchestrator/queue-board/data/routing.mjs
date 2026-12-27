@@ -17,7 +17,9 @@ const CL = require('../../lib/clients/index.js');
 export function routingNow(cfg, { host } = {}) {
   try {
     const leader = host ?? CL.currentHost();
-    const { enabled, every } = require('../../lib/advReview.js').settingsOf(cfg);
+    const AR = require('../../lib/advReview.js');
+    const { enabled, every } = AR.settingsOf(cfg);
+    const { key, title, explanation } = require('../../lib/settingsRegistry.js').rowFor('adversarialReview.starts');
     return {
       host: leader,
       hostName: RT.nameOf(leader),
@@ -25,7 +27,8 @@ export function routingNow(cfg, { host } = {}) {
       others: RT.othersOf({ cfg }),
       companies: RT.companies(),
       notes: RT.notesOf(),
-      triggers: { enabled, every },
+      // starts: the row as Settings has it, with every start there is (`all`).
+      triggers: { enabled, every, starts: { key, title, explanation, value: cfg?.adversarialReview?.starts ?? [], all: AR.STARTS } },
     };
   } catch (e) {
     console.error(`the Routing tab failed: ${e?.message ?? e}`);

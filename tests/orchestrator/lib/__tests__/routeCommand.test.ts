@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const RT = require('../../../../plugin/scripts/orchestrator/lib/routeTable.js') as any;
 const CR = require('../../../../plugin/scripts/orchestrator/lib/clientRoutes.js') as any;
+const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js') as any;
+const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 
 const host = 'claude';
 const base = { adversarialReview: { agents: ['claude'] }, clientRoutes: {}, models: {} };
@@ -83,6 +85,25 @@ describe('a change', () => {
   it('standard takes one choice away and keeps the others, also an effort beside a model', () => {
     expect(change({ clientRoutes: { review: 'codex', triage: 'codex' } }, 'review', 'standard')).toEqual({ clientRoutes: { triage: 'codex' } });
     expect(change({ models: { byClass: { U: { model: 'opus', effort: 'high' } } } }, 'investigate', 'standard')).toEqual({ models: { byClass: { U: { effort: 'high' } } } });
+  });
+
+  it('acceptance 1: a choice for adversarial takes clientRoutes.adversarial away, so the review uses the choice; standard removes both', () => {
+    const own = { clientRoutes: { adversarial: { client: 'codex', model: 'gpt-5' }, review: 'codex' }, adversarialReview: { enabled: true, agents: ['codex'] } };
+    const used = (file: object) => AR.settingsOf(QC.merge(QC.STANDARD, file));
+    expect(used(own)).toMatchObject({ agents: ['codex'], model: 'gpt-5' }); // the route comes before the list
+    const chosen = change(own, 'adversarial', 'claude');
+    expect(used(chosen)).toMatchObject({ agents: ['claude'], model: null });
+    expect(chosen).toEqual({ clientRoutes: { review: 'codex' }, adversarialReview: { enabled: true, agents: ['claude'] } });
+    expect(used(change(own, 'adversarial', 'claude,codex')).agents).toEqual(['claude', 'codex']);
+    const back = change(own, 'adversarial', 'standard');
+    expect(back).toEqual({ clientRoutes: { review: 'codex' }, adversarialReview: { enabled: true } });
+    expect(used(back).agents).toEqual(QC.STANDARD.adversarialReview.agents);
+    // Alone in the map, and with a wrong name (then nothing is sent): the same.
+    expect(change({ clientRoutes: { adversarial: 'codexx' } }, 'adversarial', 'claude')).toEqual({ adversarialReview: { agents: ['claude'] } });
+    expect(change({ clientRoutes: { adversarial: 'codex' } }, 'adversarial', 'standard')).toEqual({});
+    // A choice for another row, and one that is refused, leave it.
+    expect(change(own, 'review', 'standard').clientRoutes).toEqual({ adversarial: { client: 'codex', model: 'gpt-5' } });
+    expect(change(own, 'adversarial', 'claude', 'opus')).toMatch(/no setting for a model/);
   });
 
   it('reset sets every row back, also a role without a row, and leaves the other settings', () => {

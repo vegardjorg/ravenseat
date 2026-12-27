@@ -3,7 +3,8 @@
 //
 // The rows come with every state (t.data.routing, data/routing.mjs), so a change made with `ravenseat route` shows on the
 // next poll. A change here runs that same command (POST /api/action, route-set and route-reset), so both save the same
-// setting. Which clients cannot be chosen, and why, is asked when the tab opens (GET /api/routing): it starts the clients'
+// setting. When the adversarial review starts is saved with `ravenseat settings set` (/api/setting, and adv-review-starts for
+// the list). Which clients cannot be chosen, and why, is asked when the tab opens (GET /api/routing): it starts the clients'
 // own sign-in check. Until it has answered no other client can be chosen.
 // When a save is refused the row keeps the value the server has, and the reason stands under it.
 //
@@ -204,7 +205,29 @@ function routingModel(r, d, locked) {
   return why ? el('div', null, select, el('span', { id: `${id}-why`, class: 'routing-info', text: why })) : select;
 }
 
-/** When the adversarial review starts by itself: the two settings there are, as in Settings. */
+/** The label of each check box in routingStarts; the text above them (advStartsField) says what each one reads. */
+const ROUTING_STARTS = { push: 'Before a push', plan: 'When a plan has changed', investigation: 'When an investigation is delivered', dplus: 'When a critical (D+) task is delivered' };
+
+/** The other starts: the text of Settings with a check box for each. Each is on by itself, also when "Start by itself" is off. */
+function routingStarts(row, locked) {
+  const field = advStartsField(row);
+  if (!field) return null;
+  field.id = 'routing-adv-starts'; // Settings can be open beside the tab, with the same field in it
+  field.setAttribute('role', 'group');
+  field.setAttribute('aria-label', row.title);
+  const chosen = Array.isArray(row.value) ? row.value : [];
+  for (const kind of row.all) {
+    const box = el('input', { id: `routing-adv-start-${kind}`, type: 'checkbox', checked: chosen.includes(kind), disabled: locked });
+    box.addEventListener('change', () => {
+      const starts = row.all.filter((x) => (x === kind ? box.checked : chosen.includes(x)));
+      routingSave('triggers', { type: 'adv-review-starts', starts }, `${row.title}: ${starts.join(', ') || 'none'}`);
+    });
+    field.append(el('div', { class: 'routing-trigger' }, box, el('label', { for: box.id, text: ROUTING_STARTS[kind] ?? kind })));
+  }
+  return field;
+}
+
+/** When the adversarial review starts: the three settings there are, as in Settings. */
 function routingTriggers(d, locked) {
   const on = el('input', { id: 'routing-adv-on', type: 'checkbox', checked: d.triggers.enabled, disabled: locked });
   on.addEventListener('change', () => routingSave('triggers', { key: 'adversarialReview.enabled', value: on.checked ? 'on' : 'off' }, `Adversarial review by itself: ${on.checked ? 'on' : 'off'}`, '/api/setting'));
@@ -216,6 +239,7 @@ function routingTriggers(d, locked) {
     el('legend', { text: 'When the adversarial review starts' }),
     el('div', { class: 'routing-trigger' }, on, el('label', { for: on.id, text: 'Start by itself' })),
     el('div', { class: 'routing-trigger' }, el('label', { for: every.id, text: 'Merged commits between two reviews' }), every),
+    routingStarts(d.triggers.starts, locked),
     routingProblem('triggers'),
   );
 }
