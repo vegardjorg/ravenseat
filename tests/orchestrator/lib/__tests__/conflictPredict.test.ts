@@ -244,6 +244,40 @@ describe('predict with git merge-tree (temporary repo)', () => {
     expect(CP.readCache(file)).toEqual(CP.emptyCache());
   });
 
+  it('a run where git failed is checked again with the same commits; a run with no errors is reused with no git call', () => {
+    const s = setup(['A', 'B']);
+    const cache = CP.emptyCache();
+    const go = (run: Run) => {
+      const c = counting(run);
+      return { r: P({ run: c.run, base: s.base, tips: s.tips, version: '2.52.0', cache }), c };
+    };
+    const [a, b] = s.tips.map((t) => t.sha);
+    // git fails on A x B only; the two base checks work.
+    const failing: Run = (args) => (args.includes(a) && args.includes(b) ? { code: 128, stdout: '' } : s.run(args));
+    const first = go(failing);
+    expect(first.c.mergeTrees()).toBe(3);
+    expect(first.r.errors).toEqual(['A x B: git merge-tree exit 128']);
+    expect(first.r.partial).toBe(false);
+    // git fails again: only the failed pair is tried, and the error is shown again, never "no conflict".
+    const second = go(failing);
+    expect(second.c.mergeTrees()).toBe(1);
+    expect(second.r.unchanged).toBe(false);
+    expect(second.r.cacheHits).toBe(2);
+    expect(CP.pulseLines(second.r)).toEqual([
+      'WARNING: conflict prediction could not check A x B: git merge-tree exit 128.',
+    ]);
+    // The cause is gone: the error is gone too, and the real conflict is found.
+    const third = go(s.run);
+    expect(third.c.mergeTrees()).toBe(1);
+    expect(third.r.errors).toEqual([]);
+    expect(third.r.pairs).toEqual([{ a: 'A', b: 'B', files: ['f.txt'] }]);
+    // No errors: reused with no git call.
+    const fourth = go(s.run);
+    expect(fourth.c.calls).toEqual([]);
+    expect(fourth.r.unchanged).toBe(true);
+    expect(fourth.r.pairs).toEqual(third.r.pairs);
+  });
+
   it('the budget: a capped run is PARTIAL and the next run continues from the cache', () => {
     const s = setup();
     const cache = CP.emptyCache();
@@ -289,6 +323,20 @@ describe('old git: the file-overlap fallback (injected version)', () => {
     const c = counting(s.run);
     P({ run: c.run, base: s.base, tips: s.tips, version: '2.30.0' });
     expect(c.mergeTrees()).toBe(0);
+  });
+
+  it('a tip where git failed is checked again with the same commits, then reused', () => {
+    const s = setup(['A', 'B']);
+    const cache = CP.emptyCache();
+    const go = (run: Run) => P({ run, base: s.base, tips: s.tips, version: '2.30.0', cache });
+    const first = go((args) => (args[0] === 'merge-base' && args.includes(s.tips[0].sha) ? { code: 128, stdout: '' } : s.run(args)));
+    expect(first.errors).toEqual(['A: no merge base']);
+    const second = go(s.run);
+    expect(second).toMatchObject({ unchanged: false, checks: 1, cacheHits: 1, errors: [] });
+    expect(second.pairs).toEqual([{ a: 'A', b: 'B', files: ['f.txt'] }]);
+    const c = counting(s.run);
+    expect(go(c.run).unchanged).toBe(true);
+    expect(c.calls).toEqual([]);
   });
 });
 
@@ -430,6 +478,15 @@ describe('the CLI: ravenseat conflicts, the pulse, ravenseat merge and ravenseat
     expect(p.out).toMatch(/Suggested merge order: A, B \(rule: /);
     const again = JSON.parse(c.run('conflicts', '--json').out) as Result;
     expect(again.unchanged).toBe(true);
+    // A saved run where git failed on A x B: the next command checks that pair again and finds the conflict.
+    const file = path.join(c.data, 'conflict-predict.json');
+    const saved = CP.readCache(file) as Cache & { last: { result: Result } };
+    const pair = Object.keys(saved.entries).find((k) => !k.includes(c.base.sha))!;
+    delete saved.entries[pair];
+    Object.assign(saved.last.result, { pairs: [], errors: ['A x B: git merge-tree exit 128'] });
+    expect(CP.writeCache(file, saved)).toBe(true);
+    const retried = JSON.parse(c.run('conflicts', '--json').out) as Result;
+    expect(retried).toMatchObject({ unchanged: false, checks: 1, errors: [], pairs: [{ a: 'A', b: 'B', files: ['f.txt'] }] });
     expect(c.run('conflicts', '--budget-ms', '0').code).toBe(1);
   });
 

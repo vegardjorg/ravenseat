@@ -11,7 +11,8 @@
 // Cost: one merge-tree call per pair, with a time budget (budgetMs) and a cap on the number of checks (maxChecks).
 // Results are cached per sha pair in <dataFolder>/conflict-predict.json: a pair of unchanged shas is never checked
 // again, and when neither the base nor any tip has moved since the last complete run, the last result is returned
-// without any check. A run that hit the budget is PARTIAL: the next run continues from the cache.
+// without any check. A run that hit the budget is PARTIAL: the next run continues from the cache. A check where git
+// failed is never cached: the next run tries it again.
 //
 // The real conflict (mergeConflictContext): when `ravenseat merge` stops in the merge step, the conflicting files are read
 // from merge-track's output (or the unmerged paths), and for each one the other tasks that touched it are named:
@@ -233,10 +234,11 @@ function predict({
   const started = clock();
   const mode = supportsMergeTree(version) ? 'merge-tree' : 'file-overlap';
   const note = fallbackNote(version);
-  // Unchanged since the last complete run: the same answer, no git call.
+  // Unchanged since the last complete run without errors: the same answer, no git call. A failed check is tried again.
   const stateKey = [mode, base.sha, ...tips.map((t) => `${t.id}=${t.sha}`).sort()].join('|');
-  if (cache.last?.key === stateKey && cache.last.result && !cache.last.result.partial)
-    return { ...cache.last.result, unchanged: true, checks: 0, cacheHits: 0, ms: clock() - started };
+  const last = cache.last?.key === stateKey ? cache.last.result : null;
+  if (last && !last.partial && !last.errors?.length)
+    return { ...last, unchanged: true, checks: 0, cacheHits: 0, ms: clock() - started };
 
   let checks = 0;
   let cacheHits = 0;

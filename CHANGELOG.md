@@ -15,6 +15,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A project with Ravenseat copied in (`scripts/install.mjs`) gets the docs its skills and agents point to, in `scripts/orchestrator/docs/`; an older copy gets the new paths with `--overwrite`.
 - `finding show <id>`, `finding get <id>`, `plan show <id>` and `info <id>` print a plan entry or finding, and a one-word finding title is refused instead of recorded.
 - A mission file the queue may not read now stops add and edit with the reason, and a Python project starts with no node_modules link, a ruff gate that changes no files and its pytest line
+- A conflict check where git failed is tried again on the next run, so an old error no longer stays after its cause is gone.
 
 ## 0.35.1 (2026-12-26)
 
