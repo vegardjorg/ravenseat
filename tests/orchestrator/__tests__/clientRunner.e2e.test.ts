@@ -64,8 +64,11 @@ else if (mission.startsWith('FAKE CRASHES')) {
 }
 `;
 
-/** A queue with task T1 whose attempt a1 is launched through the plan of an orchestrator on another host. `more`: for its start file. */
-function launched(mission: string, more: object = {}) {
+/**
+ * A queue with task T1 whose attempt a1 is launched through the plan of an orchestrator on another host. `more`: for its start
+ * file. `config`: the project's own, there before the launch, since the runner reads it once, as early as it needs it.
+ */
+function launched(mission: string, more: object = {}, config: object | null = null) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-builder-')));
   temporary.push(dir);
   const bin = path.join(dir, 'bin');
@@ -101,6 +104,7 @@ function launched(mission: string, more: object = {}) {
   const otherHost = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
   const [entry] = CLN.plan([d], {}, { clients: otherHost }).launch;
   const payload = { ...TL.buildLaunchPayload(entry.d, { root: repo, scratchpad: scratch, worktree, baseBranch: 'main' }), ...more };
+  if (config) fs.writeFileSync(path.join(repo, 'queue.config.json'), JSON.stringify(config));
   const start = () => CL.launchThroughClient(payload, entry.cfg, { root: repo, launchDir: scratch, envFrom: env });
   const res = start();
   expect(res.ok, res.error ?? '').toBe(true);
@@ -742,8 +746,7 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
   function launchedSafe(more: object = {}) {
     const go = path.join(os.tmpdir(), `rs-go-${process.pid}-${temporary.length}`);
     temporary.push(go);
-    const t = launched(`do the work\nWAIT FOR ${go}`, more);
-    fs.writeFileSync(path.join(t.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] }, autonomy: { transitions: 'safe' } }));
+    const t = launched(`do the work\nWAIT FOR ${go}`, more, { baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] }, autonomy: { transitions: 'safe' } });
     const read = (name: string) => JSON.parse(fs.readFileSync(path.join(t.dir, name), 'utf8'));
     return { ...t, release: () => fs.writeFileSync(go, ''), read, status: () => read('queue.json').tasks[0].status as string };
   }
