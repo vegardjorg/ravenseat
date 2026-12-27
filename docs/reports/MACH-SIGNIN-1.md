@@ -11,7 +11,8 @@ made at the screen of a Mac works over SSH, or that a login keeps working after 
 user" on Linux and macOS [C3], and it stops with an error as root. See "Full access as root" below.
 
 **How the pages were read.** Web helpers of the orchestrator read them on 2026-12-27 and wrote notes. The author of this
-report had no web tool and worked from those notes, so no page was opened a second time.
+report had no web tool and worked from those notes, so no page was opened a second time. "Documented" below therefore
+means "on the official page according to the notes", not first-hand reading. Open the address before you rely on exact wording.
 
 ## How to read the marks
 
@@ -19,10 +20,12 @@ A key such as [C1] is a page in the source list at the end, with its address and
 
 - **documented**: on the official page. The helper reports reading the text word for word.
 - **documented, summary**: on the official page, but read through a summary, so the wording is not checked. All Codex sign-in facts are of this kind.
-- **documented, reading not stated**: on the official page, but the notes do not say if it was read word for word or
-  through a summary. The Antigravity key settings and its headless page are of this kind. Treat them as summary.
+- **reported, reading not stated**: the notes place it on the official page, but do not say if it was read word for word
+  or through a summary. The Antigravity key settings and its headless page are of this kind. Weaker than documented.
 - **measured**: printed on 2026-12-27 by the help text of the installed program on Windows 11 (Claude Code 2.1.358,
   codex-cli 0.179.0). It shows that a command exists, not how it behaves on macOS, on Linux or over SSH.
+- **measured, program text**: a string found in the installed Claude Code 2.1.358 program file on Windows 11 on
+  2026-12-27. It shows that the text is there, not when it is used.
 - **repo**: written in this repo, with the file.
 - **guess**: a conclusion no page states.
 - **not verified**: no source was read, and nothing is claimed.
@@ -31,7 +34,7 @@ A key such as [C1] is a page in the source list at the end, with its address and
 
 | Client, system | Where the login is kept | Use over SSH | Sign-in without a browser on that machine | Status command |
 |---|---|---|---|---|
-| Claude Code, macOS | The encrypted macOS Keychain (documented [C1]). `~/.claude/.credentials.json` when the Keychain rejects the write (documented [C1]) | A login made over SSH with a locked keychain goes to the file (documented [C1]). A login already in a locked keychain cannot be read (guess) | `claude auth login`: open the address on your own machine, paste the code; it is read from standard input (documented [C2]) | `claude auth status` (measured) |
+| Claude Code, macOS | The encrypted macOS Keychain (documented [C1]). `~/.claude/.credentials.json` when the Keychain rejects the write (documented [C1]) | A login made over SSH with a locked keychain goes to the file (documented [C1]), but maybe not in every case (guess, see "The macOS keychain"). A login already in a locked keychain cannot be read (guess) | `claude auth login`: open the address on your own machine, paste the code; it is read from standard input (documented [C2]) | `claude auth status` (measured) |
 | Claude Code, Linux | `~/.claude/.credentials.json`, file mode 0600 (documented [C1]) | Works for the same user, as it is a plain file (guess) | As for macOS (documented [C2]) | `claude auth status` (measured) |
 | Codex, macOS | `~/.codex/auth.json` or the system's credential store, set by `cli_auth_credentials_store` (documented, summary [O1]) | Works with the file (guess). With the system store and a locked keychain: not verified | `codex login --device-auth`, in beta. It must be turned on in the ChatGPT security settings or workspace permissions (documented, summary [O1]) | `codex login status` (measured) |
 | Codex, Linux | As for macOS (documented, summary [O1]) | Works with the file (guess). With the system store: not verified | As for macOS (documented, summary [O1]) | `codex login status` (measured) |
@@ -54,7 +57,7 @@ Details that change what the setup does:
 |---|---|---|
 | Claude Code | `claude setup-token` opens the same browser flow as `/login`, prints a token and "does not save the token anywhere". Set it as `CLAUDE_CODE_OAUTH_TOKEN` (documented [C1]) | "a one-year OAuth token" (documented [C1]). The saved login: not verified |
 | Codex | `codex login --with-api-key`, or `--with-access-token` for Enterprise workspaces; both read from standard input (documented, summary [O1]) | Not in the notes |
-| Antigravity | `GEMINI_API_KEY` with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`; the variable alone "has no effect". Or `AGY_ADC_AUTH=true` after `gcloud auth application-default login` (documented, reading not stated [A1]) | Not in the notes |
+| Antigravity | `GEMINI_API_KEY` with `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`; the variable alone "has no effect". Or `AGY_ADC_AUTH=true` after `gcloud auth application-default login` (reported, reading not stated [A1]) | Not in the notes |
 
 Claude Code picks the first it finds: cloud provider, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `apiKeyHelper`,
 `CLAUDE_CODE_OAUTH_TOKEN`, profile or federation, then the subscription login (documented [C1]). So a forgotten API key in
@@ -66,7 +69,7 @@ the worker's shell profile is used before the token and the saved login.
 |---|---|---|
 | Claude Code | Yes. The page's requirement for `bypassPermissions`: "on Linux and macOS, run it as a non-root user" (documented [C3]). The error: "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons" (documented, summary [C3]) | Yes: `claude -p` (measured) |
 | Codex | Not verified. It is not on [O1] | Yes: `codex exec`, "Run Codex non-interactively" (measured) |
-| Antigravity | Not verified. It is not on any page read | Yes, with the cached login. Not signed in: it ends with an "authentication required" error (documented, reading not stated [A2]) |
+| Antigravity | Not verified. It is not on any page read | Yes, with the cached login. Not signed in: it ends with an "authentication required" error (reported, reading not stated [A2]) |
 
 For Codex and Antigravity, silence about root does not mean that root is allowed.
 
@@ -86,11 +89,16 @@ What this means for MACH-SETUP-1:
 **A locked keychain in an SSH session.** Two Claude Code pages speak of it, and they give different ways out:
 
 - [C1], 2026-12-27: "When the Keychain rejects the write, such as when it's locked in an SSH session, Claude Code stores
-  your login in ~/.claude/.credentials.json..." So a new sign-in over SSH should work without unlocking. Console logins
-  that make an API key are the exception: they "fail until the Keychain is writable." (documented)
+  your login in ~/.claude/.credentials.json..." Console logins that make an API key are the exception: they "fail until
+  the Keychain is writable." (documented) So a new sign-in over SSH may work without unlocking (guess).
 - [C2], 2026-12-27: run `security unlock-keychain ~/Library/Keychains/login.keychain-db`, then `/logout` and `/login` (documented).
 
-The help line below starts with a new sign-in and keeps the unlock as the second step. That order is a choice made here.
+The installed client speaks against relying on the file. It contains "Couldn't save your login. If your Mac's keychain is
+locked, unlock it and log in again." and the reason code `keychain_locked_skip_fallback` (measured, program text). So the
+file seems to be skipped in some cases (guess); which ones is not known.
+
+The help line below starts with a new sign-in, keeps the unlock as the second step and ends with `claude setup-token`,
+which needs no saved login (documented [C1]). That order is a choice made here.
 
 For Codex the notes have nothing about a locked keychain. The Antigravity page says only that "the CLI attempts to access
 your operating system's native secure keyring" (documented [A1]). It says nothing about a locked keyring or one that fails over SSH.
@@ -107,11 +115,11 @@ No conclusion is drawn about what any plan allows.
 | https://www.anthropic.com/legal/consumer-terms | "Consumer Terms of Service" | Exists, title read |
 | https://www.anthropic.com/legal/commercial-terms | "Commercial Terms of Service" | Exists, title read |
 | https://www.anthropic.com/legal/aup | "Usage Policy" | Exists, title read |
-| https://code.claude.com/docs/en/legal-and-compliance | "Legal and compliance" | Title reported in the notes |
+| https://code.claude.com/docs/en/legal-and-compliance | "Legal and compliance" | Exists (HTTP 200), title read |
 | https://code.claude.com/docs/en/authentication | "Authentication" | Exists, read |
 | https://developers.openai.com/codex/auth | "Authentication \| ChatGPT Learn" | Redirects to https://learn.chatgpt.com/docs/auth |
 | https://openai.com/policies/ | "Terms & policies \| OpenAI" | Exists: a list of links, nothing about Codex sign-in |
-| https://antigravity.google/terms | "Google Antigravity - Terms of Service" | Title reported in the notes |
+| https://antigravity.google/terms | "Google Antigravity - Terms of Service" | Exists (HTTP 200), title read |
 
 ## A gap in Ravenseat for MACH-SETUP-1
 
@@ -136,13 +144,16 @@ All read on 2026-12-27.
 Also named in the notes, with no fact here taken from them: https://code.claude.com/docs/en/env-vars ("Environment variables", partly read),
 https://code.claude.com/docs/en/cli-reference ("CLI reference"), and two Antigravity pages titled "CLI commands" and "Agent permissions".
 
-Measured and repo lines come from the help output of `claude` and `codex` and from the named files. No status command
+Measured and repo lines come from the help output of `claude` and `codex`, a text search in the Claude Code program file
+and the named files. No status command
 was run, no login was read and no machine was contacted.
 
 ## Open points, and what settles each
 
 1. A Mac signed in at the screen, for each client: run its status command and one small task over SSH, with the keychain
-   locked and then unlocked.
+   locked and then unlocked. For Claude Code, also sign in anew over SSH with a locked keychain that already holds a login:
+   see if the file is written, and if an unlock reaches the next SSH session. Then test the token: a command sent over SSH
+   may not read the same shell profile as a login window (guess).
 2. A process that outlives the SSH session: start a task that makes a second model call after the connection is closed.
 3. Codex: which login store is the default. Read [O1] word for word, then test each store on a Mac.
 4. Antigravity on Linux without a desktop: sign in over SSH with `agy login --no-browser`, then run `agy login --status`
@@ -154,16 +165,18 @@ was run, no login was read and no machine was contacted.
 
 Show a line when the status command says that the client is not signed in, or when the test task ends with a sign-in
 error. The commands are documented [C2, O1, A1]. That the login then works in the task's own session is not, so each line
-leaves that to the test task.
+leaves that to the test task. Two lines end with a way out that needs no saved login: `claude setup-token` (documented
+[C1]) and the Gemini API key (reported, reading not stated [A1]). That Secret Service is missing over SSH is a guess, so
+the line says "may". With only the key set, `agy login --status` may still say not signed in (not verified).
 
 Before these, when the SSH user is root and Claude Code is to run there (macOS and Linux, documented [C3]), show:
 `Claude Code with full access cannot run as root. Connect with a normal user account on that machine, sign in there, and run add again. A separate account for this is advised, not required.`
 
 | Client, system | Line |
 |---|---|
-| Claude Code, macOS | `Claude Code is not signed in over SSH. Connect to that machine with SSH as that user and run: claude auth login. Open the address it shows on your own computer and paste the code back. Still not signed in? Run: security unlock-keychain ~/Library/Keychains/login.keychain-db, then start claude and use /logout and /login. Then run add again; the test task decides if it works over SSH.` |
+| Claude Code, macOS | `Claude Code is not signed in over SSH. Connect to that machine with SSH as that user and run: claude auth login. Open the address it shows on your own computer and paste the code back. Still not signed in? Run: security unlock-keychain ~/Library/Keychains/login.keychain-db, then start claude and use /logout and /login. Then run add again; the test task decides if it works over SSH. The unlock may not reach the new SSH session that add opens. If add still says not signed in, do not repeat these steps: run claude setup-token, set the token it prints as CLAUDE_CODE_OAUTH_TOKEN in that user's shell profile on that machine, and run add again.` |
 | Claude Code, Linux | `Claude Code is not signed in over SSH. Connect to that machine with SSH as that user and run: claude auth login. Open the address it shows on your own computer and paste the code back. Then run add again; the test task decides if it works over SSH.` |
 | Codex, macOS | `Codex is not signed in over SSH. Connect to that machine with SSH as that user and run: codex login --device-auth. If it is refused, turn on device code sign-in in your ChatGPT security settings, or ask your workspace admin. Then run add again; the test task decides if it works over SSH, also with a locked keychain.` |
 | Codex, Linux | `Codex is not signed in over SSH. Connect to that machine with SSH as that user and run: codex login --device-auth. If it is refused, turn on device code sign-in in your ChatGPT security settings, or ask your workspace admin. Then run add again; the test task decides if it works over SSH.` |
 | Antigravity, macOS | `Antigravity is not signed in over SSH. Connect to that machine with SSH as that user and run: agy login --no-browser. Open the address it shows on your own computer and paste the code back. Check with: agy login --status. Then run add again; the test task decides if it works over SSH, also with a locked keychain.` |
-| Antigravity, Linux | `Antigravity is not signed in over SSH. Connect to that machine with SSH as that user and run: agy login --no-browser. Open the address it shows on your own computer and paste the code back. Check with: agy login --status. Then run add again; the test task decides if it works over SSH.` |
+| Antigravity, Linux | `Antigravity is not signed in over SSH. Connect to that machine with SSH as that user and run: agy login --no-browser. Open the address it shows on your own computer and paste the code back. Check with: agy login --status. Then run add again; the test task decides if it works over SSH. Still not signed in? The SSH session may have no Secret Service, the place where Antigravity keeps its login. Then use a Gemini API key: put "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json, set GEMINI_API_KEY in that user's shell profile on that machine, and run add again.` |
