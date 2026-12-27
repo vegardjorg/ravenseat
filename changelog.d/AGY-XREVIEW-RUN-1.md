@@ -1,0 +1,1 @@
+Added: Antigravity can do the adversarial review (`ravenseat xreview`), so a user with only Antigravity gets one too, and it can be chosen for the other reviews. The code goes to Google; it runs with full access and is told to change nothing.

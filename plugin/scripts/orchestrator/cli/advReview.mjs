@@ -21,6 +21,7 @@
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { autoAcceptContext, BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, read, require } from './context.mjs';
@@ -89,9 +90,13 @@ export function gitText(args, { timeoutMs } = {}) {
   return r.error || r.status !== 0 ? null : r.stdout;
 }
 
-/** Runs a program to its end or the time limit: { code, tail, timedOut }. Never throws. */
-export function exec(command, args, { cwd, timeoutMs, envPass }) {
+/**
+ * Runs a program to its end or the time limit: { code, tail, timedOut }. `outFile`: a file that gets all of its stdout, which is then
+ * not in the tail. Throws only when that file cannot be opened.
+ */
+export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null }) {
   return new Promise((resolve) => {
+    const out = outFile ? fs.openSync(outFile, 'w') : null;
     // The mark tells the hooks in that program that its prompt is not the owner's (lib/ownerWait.js isHelperRun).
     const extra = { [require('./lib/ownerWait.js').HELPER_RUN_ENV]: '1' };
     const env = HW.hiddenWindowsEnv(require('./lib/outsideEnv.js').outsideEnv({ extra, allowPass: envPass }));
@@ -103,7 +108,12 @@ export function exec(command, args, { cwd, timeoutMs, envPass }) {
       resolve({ code, tail, timedOut });
     };
     // POSIX: its own process group, so killTree ends what it started too.
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    let child;
+    try {
+      child = spawn(command, args, { cwd, env, stdio: ['ignore', out ?? 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    } finally {
+      if (out !== null) fs.closeSync(out); // the program has its own handle
+    }
     for (const s of [child.stdout, child.stderr]) s?.setEncoding('utf8').on('data', (x) => (tail = (tail + x).slice(-TAIL)));
     child.on('error', (e) => {
       tail += `\n${e?.message ?? e}`;
@@ -251,7 +261,7 @@ export function xreviewNow({ agents, from }) {
   const set = AR().settingsOf(CONFIG);
   const named = agents === undefined ? null : String(agents).split(',').map((x) => x.trim()).filter(Boolean);
   if (!named && !set.enabled)
-    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google.`);
+    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google, and runs with full access and is told to change nothing.`);
   const list = named ?? set.agents;
   const { model, problem } = named ? { model: null, problem: null } : set; // --agents comes before the route
   const pick = problem ? { error: problem } : AR().chooseAgents(list);
