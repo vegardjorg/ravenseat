@@ -4,6 +4,7 @@
 //   status(args)            what runs where, who follows it, and when the machine last answered
 //   stop([<task id>])       ends the client over there; work it had committed comes home
 //   sync([<task id>], o)    follows again each run that nobody follows. Safe at any time: the plugin's timer calls it too
+//   sync([<task id>, '--discard'])   removes one run that ended and was left over there, and says first what is thrown away
 //
 // Each prints its own lines and resolves to the exit code. A run is found from run.json in the machine's folder, which launch.mjs
 // writes; only runs of this project are touched. Tested in tests/orchestrator/lib/__tests__/machinesRun.test.ts.
@@ -11,11 +12,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { core, filesOf, followerOf, hasBeat, isOver, plain, readObject, runOn, startFollower } from './launch.mjs';
+import { core, filesOf, followerOf, git, hasBeat, isOver, linkOf, plain, readObject, readQueue, release, runOn, startFollower } from './launch.mjs';
 
 const MINUTE = 60_000;
 const QUIET_CONTACT_MS = 5 * MINUTE;
-const TIMES = Object.freeze({ start: 15_000, settle: 20_000, stop: 100_000, again: 5 * MINUTE, half: 10 * MINUTE });
+const TIMES = Object.freeze({ start: 15_000, settle: 20_000, stop: 100_000, again: 5 * MINUTE, half: 10 * MINUTE, ask: 2 * MINUTE });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Prints a line. `o.print` and `o.printError`: where it goes instead, for the tests. */
@@ -57,7 +58,7 @@ const ourRuns = (id, o) => allRuns(o).filter((r) => r.ours && (id === undefined 
 /** One run in words. */
 async function describe({ machine, on, files }, times) {
   const head = `${on.task} on ${machine}`;
-  if (!files) return `${head}: it was never started there. Next: ravenseat machines sync ${on.task}`;
+  if (!files) return `${head}: its start file cannot be read here, so it is not known whether it runs there. Next: ravenseat machines sync ${on.task}`;
   const state = readObject(files.remote);
   const finish = readObject(files.finish);
   const contact = ago(state?.contact_at);
@@ -65,7 +66,7 @@ async function describe({ machine, on, files }, times) {
   const sync = `Next: ravenseat machines sync ${on.task}`;
   const why = state?.why ? `: ${state.why}` : '';
   const stop = state?.stop === 'unconfirmed' ? 'the stop is not confirmed, so it may still run there; ' : '';
-  if (isOver(state, finish)) return `${head}: ended (${finish.outcome})${why}. ${finish.outcome === 'refused-work' ? 'Its work is left there.' : `It is not removed there yet. ${sync}`}`;
+  if (isOver(state, finish)) return `${head}: ended (${finish.outcome})${why}.${state.left ? '' : ` It is not removed there yet. ${sync}`}`;
   const pid = await followerOf(files, times);
   if (finish && pid === null) return `${head}: not home, ${stop}${last}${why}. ${sync}`;
   const parts = [`running ${ago(state?.started_at ?? on.at) ?? 'for an unknown time'}`];
@@ -139,9 +140,84 @@ export async function stop(args = [], o = {}) {
   return code;
 }
 
+/** A launcher makes run.json first and the start file right after it: until this is over, a missing one says nothing. */
+const justBegun = (on, times) => Date.now() - Date.parse(on.at) < times.half;
+
+/** Asks a machine about a run that this computer may have no files of: the worker's answer, or { why }. */
+async function askThere(link, machine, verb, run, times) {
+  return link ? link.run(verb, run, {}, { limitMs: times.ask }) : { ok: false, code: 'no-link', why: `there is no machine ${machine} on this computer` };
+}
+
+/** What `clean` over there throws away, in words. `state` comes from the other machine. */
+async function whatIsThere(state, root) {
+  const parts = [];
+  if (state.uncommitted) parts.push('files that were not committed');
+  else if (state.uncommitted !== false || state.problem) parts.push('files that may not be committed');
+  if (state.tip !== state.base) {
+    const known = /^[0-9a-f]{40,64}$/.test(state.tip ?? '');
+    const here = known && (await git(root, ['for-each-ref', '--count=1', '--contains', state.tip, 'refs/heads']));
+    parts.push(here && here.code === 0 && here.out ? 'its commits (they are here too)' : 'its commits (NOT on a branch here)');
+  }
+  return `${[...parts, 'its report'].join(', ')} and its log`;
+}
+
+/** Removes one run of a task that ended and was left on the other machine. Resolves to the exit code. */
+async function discard(id, o, times, say) {
+  if (!id) {
+    say('Usage: ravenseat machines sync <task id> --discard');
+    return 1;
+  }
+  const root = o.root ?? core('projectRoot.js').roots().main;
+  const queue = (o.readQueue ?? readQueue)();
+  // A machine is free when a run is left on it, so those are known from the attempts in the queue.
+  const sent = (queue?.tasks.find((t) => t.id === id)?.attempts ?? []).filter((x) => x.launched?.machine).map((x) => ({ machine: x.launched.machine, run: `${id}-${x.id}` }));
+  const held = ourRuns(id, o).map((r) => ({ machine: r.machine, run: r.on.run, held: r }));
+  const all = [...held, ...sent.filter((s) => !held.some((h) => h.machine === s.machine && h.run === s.run))];
+  let code = 0;
+  let removed = false;
+  let said = false;
+  const no = (text) => {
+    say(text);
+    said = true;
+    code = 1;
+  };
+  for (const { machine, run, held: r } of all) {
+    const name = `${run} on ${machine}`;
+    if (r && !r.files && justBegun(r.on, times)) {
+      no(`${name}: it is just being started, so nothing is thrown away.`);
+      continue;
+    }
+    if (r?.files && (!isOver(readObject(r.files.remote), readObject(r.files.finish)) || (await followerOf(r.files, times)) !== null)) {
+      no(`${name} is not home yet, so nothing is thrown away. Next: ravenseat machines sync ${id}`);
+      continue;
+    }
+    const link = (o.linkOf ?? linkOf)(machine);
+    const seen = await askThere(link, machine, 'state', run, times);
+    if (seen.code === 'no-run') {
+      if (r) release(r.dir, run);
+    } else if (!seen.ok) no(`${name} could not be looked at: ${seen.why}`);
+    else if (seen.state?.status !== 'ended') no(`${name} still runs there, so nothing is thrown away.`);
+    // Run names are made of task and attempt, so another project can have the same one there.
+    else if (!/^[0-9a-f]{40,64}$/.test(seen.state.base ?? '') || (await git(root, ['cat-file', '-e', `${seen.state.base}^{commit}`])).code !== 0) no(`${name} began at a commit that is not here, so it may be of another project, and nothing is thrown away.`);
+    else if (removed) say(`${name} is left too. Next: ravenseat machines sync ${id} --discard`);
+    else {
+      say(`${name}, ended ${seen.state.ended_at}: throwing away ${await whatIsThere(seen.state, root)}.`);
+      const done = await askThere(link, machine, 'clean', run, times); // refuses a run that is still going
+      if (done.ok) {
+        if (r) release(r.dir, run);
+        removed = true;
+        say(`${run} is removed from ${machine}.`);
+      } else no(`${name} could not be removed: ${done.why}`);
+    }
+  }
+  if (!queue) no('The queue could not be read, so it is not known what else is left there.');
+  else if (!removed && !said) say(`Nothing of ${id} is left on another machine.`);
+  return code;
+}
+
 /**
- * Follows again each run that nobody follows, and tries again what is not home.
- * @param {string[]} [args] a task id, or none for all
+ * Follows again each run that nobody follows, and tries again what is not home. Nothing over there is thrown away without --discard.
+ * @param {string[]} [args] a task id, or none for all; with a task id also --discard
  * @param {{ quiet?: boolean }} [o] quiet: nothing on stdout, and on stderr only what the owner must know (the plugin's timer)
  */
 export async function sync(args = [], { quiet = false, ...o } = {}) {
@@ -149,19 +225,31 @@ export async function sync(args = [], { quiet = false, ...o } = {}) {
   const say = printer(o);
   const tell = (text) => !quiet && say(text);
   const warn = (text) => (quiet ? (o.printError ?? console.error)(`machines: ${plain(text).replace(/\s+/g, ' ')}`) : say(text));
-  const runs = ourRuns(args[0], o);
-  if (!runs.length) tell(args[0] ? `${args[0]} does not run on another machine.` : 'Nothing runs on another machine.');
+  const [id] = args.filter((x) => x !== '--discard');
+  if (args.includes('--discard')) return discard(id, o, times, say);
+  const runs = ourRuns(id, o);
+  if (!runs.length) tell(id ? `${id} does not run on another machine.` : 'Nothing runs on another machine.');
   let code = 0;
   for (const r of runs) {
     try {
       if (!r.files) {
-        // A launcher that was ended between its two files. Only a follower starts something there, and it needs the start file.
-        const at = Date.parse(r.on.at);
-        if (Number.isFinite(at) && Date.now() - at < times.half) tell(`${r.on.task} on ${r.machine}: it is just being started.`);
-        else {
-          fs.rmSync(path.join(r.dir, 'run.json'), { force: true });
-          tell(`${r.on.task} was never started on ${r.machine}, so the machine is free again.`);
+        // A launcher that was ended between its two files, or a start file that was lost while the run goes on. The machine knows.
+        const name = `${r.on.task} on ${r.machine}`;
+        if (justBegun(r.on, times)) {
+          tell(`${name}: it is just being started.`);
+          continue;
         }
+        const seen = await askThere((o.linkOf ?? linkOf)(r.machine), r.machine, 'state', r.on.run, times);
+        if (seen.code === 'no-run') {
+          release(r.dir, r.on.run);
+          tell(`${name}: there is no such run there, so the machine is free again.`);
+          continue;
+        }
+        const lost = `${name}: its start file cannot be read here, so it cannot be followed`;
+        if (!seen.ok) warn(`${lost}, and it is not known whether it runs there: ${seen.why}. Next: ravenseat machines sync ${r.on.task}`);
+        else if (seen.state?.status === 'ended') warn(`${lost}. It has ended and is left there (to throw it away: ravenseat machines sync ${r.on.task} --discard)`);
+        else warn(`${lost}, and it still runs there, for 4 hours at most.`);
+        code = 1;
         continue;
       }
       const before = readObject(r.files.finish);
@@ -177,7 +265,10 @@ export async function sync(args = [], { quiet = false, ...o } = {}) {
       if (how !== 'followed') await settled(r, times.settle, times);
       const finish = readObject(r.files.finish);
       if (runOn(r.dir)?.run === r.on.run) tell(await describe(r, times));
-      else tell(`${r.on.task} on ${r.machine}: ended (${finish?.outcome ?? 'unknown'}), and the machine is free.`);
+      else {
+        const why = readObject(r.files.remote)?.why;
+        tell(`${r.on.task} on ${r.machine}: ended (${finish?.outcome ?? 'unknown'}), and the machine is free${why ? `: ${why}` : ''}.`);
+      }
     } catch (e) {
       warn(`${r.on.task} on ${r.machine} could not be looked at: ${e.message}`);
       code = 1;

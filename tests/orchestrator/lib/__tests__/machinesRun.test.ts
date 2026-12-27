@@ -44,7 +44,8 @@ const temp = (prefix: string) => {
 
 /**
  * The link. Files in the box steer it: `away` (no answer), `changed` (another host key), `drops` (how many times `read` loses its
- * connection after an answer) and `foreign` (the branch over there is moved to a commit without our history before it is read).
+ * connection after an answer), `hold-start` (the start goes out first when the file is gone) and `hold-stop` (the answer to a stop
+ * comes first when the file is gone).
  * Everything that is sent is a line in calls.jsonl.
  */
 const LINK = `
@@ -109,7 +110,13 @@ export const linkOf = (box) => (name) => {
     async run(verb, run, input = {}, o = {}) {
       fs.appendFileSync(path.join(box, 'calls.jsonl'), JSON.stringify({ verb, run, input }) + '\\n');
       if (verb === 'check') return down() ?? { ok: true, git: '2.40.0', clients: { claude: { found: 'yes', version: '2.0.0', signed_in: 'yes' }, codex: { found: 'no' } } };
-      if (verb === 'stop' && process.platform === 'win32') return down() ?? stopHere(run);
+      const held = async (f) => { while (has(f)) await new Promise((r) => setTimeout(r, 20)); };
+      if (verb === 'stop') {
+        const r = process.platform === 'win32' ? (down() ?? (await stopHere(run))) : await verb1(verb, run, input, o);
+        await held('hold-stop');
+        return r;
+      }
+      if (verb === 'start') await held('hold-start');
       // The client over there is ours, whatever the command is.
       const sent = verb === 'start' ? { ...input, program: process.execPath, args: [path.join(box, 'client.cjs'), ...input.args] } : input;
       return verb1(verb, run, sent, o);
@@ -119,8 +126,8 @@ export const linkOf = (box) => (name) => {
 `;
 
 /**
- * The client. A step a line on stdin: say <text>, big <kilobytes>, wait <file in the box>, write <file>, commit <file>, report,
- * success, exit <code>. It notes each start and what it was called with.
+ * The client. A step a line on stdin: say <text>, big <kilobytes>, wait <file in the box>, write <file>, commit <file>, detach
+ * (leaves the branch), report, success, exit <code>. It notes each start and what it was called with.
  */
 const CLIENT = `
 const fs = require('node:fs');
@@ -141,6 +148,7 @@ const steps = fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean);
     if (what === 'wait') while (!fs.existsSync(at(value))) await new Promise((r) => setTimeout(r, 20));
     if (what === 'write' || what === 'commit') fs.writeFileSync(value, 'made there');
     if (what === 'commit') { cp.execFileSync('git', ['add', '-A'], { windowsHide: true }); cp.execFileSync('git', ['commit', '-q', '-m', 'work ' + value], { windowsHide: true }); }
+    if (what === 'detach') cp.execFileSync('git', ['checkout', '-q', '--detach'], { windowsHide: true });
     if (what === 'report') fs.writeFileSync(variable.slice('RVS_REPORT_FILE='.length), ${JSON.stringify(DONE)});
     if (what === 'success') out({ type: 'result', subtype: 'success', is_error: false, result: 'It is made.', session_id: 's-1' });
     if (what === 'exit') process.exit(Number(value));
@@ -199,7 +207,7 @@ const linesOf = (file: string): Obj[] =>
     .map((l) => JSON.parse(l));
 
 /** A project with a task's worktree, a queue where the attempt is open, and another machine. */
-function world(steps: string[], { files = {}, follow = {} }: { files?: Record<string, string>; follow?: Obj } = {}) {
+function world(steps: string[], { files = {}, follow = {}, look = 100 }: { files?: Record<string, string>; follow?: Obj; look?: number } = {}) {
   const box = temp('mrun-');
   const at = (...p: string[]) => path.join(box, ...p);
   const root = at('project');
@@ -218,7 +226,7 @@ function world(steps: string[], { files = {}, follow = {} }: { files?: Record<st
   fs.writeFileSync(at('client.cjs'), CLIENT);
   const machineDir = at('.ravenseat', 'machines', 'box1');
   fs.mkdirSync(machineDir, { recursive: true });
-  const times = { poll: 50, pause: 50, pauseMax: 200, stopTry: 1500, sendTry: 1500, look: 100, beatWait: 100 };
+  const times = { poll: 50, pause: 50, pauseMax: 200, stopTry: 1500, sendTry: 1500, look, beatWait: 100 };
   fs.writeFileSync(at('follow.json'), JSON.stringify({ times, ...follow }));
 
   const report = at('scratch', 'T-1', 'track-result.md');
@@ -269,7 +277,7 @@ function world(steps: string[], { files = {}, follow = {} }: { files?: Record<st
   };
   const printed: string[] = [];
   const errors: string[] = [];
-  const control = (o: Obj = {}) => ({ home: box, root, startFollower, times: { beatWait: 100 }, print: (t: string) => printed.push(t), printError: (t: string) => errors.push(t), ...o });
+  const control = (o: Obj = {}) => ({ home: box, root, startFollower, linkOf, readQueue: () => queue('ended'), times: { beatWait: 100 }, print: (t: string) => printed.push(t), printError: (t: string) => errors.push(t), ...o });
   const put = (name: string, text = '') => fs.writeFileSync(at(name), text);
   const drop = (name: string) => fs.rmSync(at(name), { force: true });
   const calls = () => linesOf(at('calls.jsonl'));
@@ -299,6 +307,9 @@ function world(steps: string[], { files = {}, follow = {} }: { files?: Record<st
   return w;
 }
 const tip = (w: ReturnType<typeof world>) => w.git(w.worktree, 'rev-parse', 'queue/T-1');
+const REAL_LOOK = 30_000;
+const DISCARD = 'ravenseat machines sync T-1 --discard';
+const runThere = (w: ReturnType<typeof world>) => path.join(w.workerRoot, 'runs', 'T-1-a1');
 const contacted = (w: ReturnType<typeof world>) => until(() => w.starts().length > 0 && readJson(w.remote)?.started_at, 'the client over there');
 const texts = (w: ReturnType<typeof world>) => linesOf(path.join(path.dirname(w.f.start), 'run-output-a1.jsonl')).map((e) => e.message?.content[0].text ?? e.type);
 
@@ -531,6 +542,120 @@ describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
     await w.free();
     expect(fs.existsSync(path.join(w.workerRoot, 'runs', 'T-1-a1', 'tree', 'left.txt'))).toBe(true);
   });
+
+  it.each([
+    ['after a commit', ['commit made.txt', 'write left.txt', 'report', 'success'], { outcome: 'done', commits: 1 }],
+    ['when the end has a problem', ['commit made.txt', 'detach', 'commit away.txt', 'write left.txt', 'exit 1'], { outcome: 'crashed', commits: 1, error_tail: expect.stringContaining('not on the branch') }],
+  ])('files that were not committed stay on the worker %s, and the reason says so', async (_when, steps, end) => {
+    const w = world(steps);
+    await w.launch();
+    expect(await w.finished()).toMatchObject(end);
+    await w.free();
+    expect(fs.existsSync(path.join(runThere(w), 'tree', 'left.txt'))).toBe(true);
+    expect(readJson(w.remote)?.why).toContain(`files that were not committed are left on box1 (to throw them away: ${DISCARD})`);
+  });
+
+  it('files that were not committed stay on the worker when the attempt was closed here', async () => {
+    const w = world(['write left.txt', 'wait go', 'success'], { look: REAL_LOOK });
+    await w.launch();
+    await contacted(w);
+    w.setQueue('ended');
+    w.put('go');
+    expect(await w.finished()).toMatchObject({ outcome: 'stopped', error_tail: expect.stringContaining('files that were not committed are left') });
+    await w.free();
+    expect(fs.existsSync(path.join(runThere(w), 'tree', 'left.txt'))).toBe(true);
+  });
+
+  it('sync --discard says what is thrown away and then removes a run that was left, and sync without it deletes nothing', async () => {
+    const w = world(['commit made.txt', 'say ready', 'wait go', 'write left.txt', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    expect(await C.sync(['T-1', '--discard'], w.control())).toBe(1);
+    expect(w.printed.join('\n')).toContain('not home yet, so nothing is thrown away');
+    w.put('go');
+    await w.finished();
+    await w.free();
+    expect(await C.sync(['T-1'], w.control())).toBe(0);
+    expect(fs.existsSync(runThere(w))).toBe(true);
+
+    const stateFile = path.join(runThere(w), 'state.json');
+    const state = fs.readFileSync(stateFile, 'utf8');
+    fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(state), base: 'a'.repeat(40) }));
+    expect(await C.sync(['T-1', '--discard'], w.control())).toBe(1);
+    expect(w.printed.at(-1)).toContain('another project');
+    fs.writeFileSync(stateFile, state);
+
+    w.put('away');
+    expect(await C.sync(['T-1', '--discard'], w.control())).toBe(1);
+    expect(w.printed.at(-1)).toContain('box1 does not answer');
+    w.drop('away');
+    expect(await C.sync(['T-1', '--discard'], w.control({ readQueue: () => null }))).toBe(1);
+    expect(w.printed.at(-1)).toContain('The queue could not be read');
+    expect(fs.existsSync(runThere(w))).toBe(true);
+
+    const said: [string, boolean][] = [];
+    expect(await C.sync(['T-1', '--discard'], w.control({ print: (t: string) => said.push([t, fs.existsSync(runThere(w))]) }))).toBe(0);
+    expect(said).toEqual([
+      [expect.stringMatching(/^T-1-a1 on box1, ended .*: throwing away files that were not committed, its commits \(they are here too\), its report and its log\.$/), true],
+      ['T-1-a1 is removed from box1.', false],
+    ]);
+    expect(await C.sync(['T-1', '--discard'], w.control())).toBe(0);
+    expect(w.printed.at(-1)).toBe('Nothing of T-1 is left on another machine.');
+    expect(await C.sync(['--discard'], w.control())).toBe(1);
+    expect(w.printed.at(-1)).toContain('Usage: ravenseat machines sync <task id> --discard');
+  });
+
+  it.each([
+    ['before the start gets there', 'hold-start'],
+    ['and its answer comes after the client has started', 'hold-stop'],
+  ])('a stop that finds no run %s is asked again once the client runs', async (_when, last) => {
+    const w = world(['wait never']);
+    w.put('hold-start');
+    if (last === 'hold-stop') w.put('hold-stop');
+    await w.launch();
+    await until(() => w.calls().some((c) => c.verb === 'start'), 'the start to be on its way');
+    CR.requestStop(w.f.start);
+    if (last === 'hold-start') await until(() => readJson(w.remote)?.stop === 'confirmed', 'the first stop to be answered');
+    else {
+      await until(() => w.calls().some((c) => c.verb === 'stop'), 'the stop to be on its way');
+      await new Promise((r) => setTimeout(r, 1500)); // the worker answers it: there is no run
+    }
+    w.drop('hold-start');
+    await contacted(w);
+    w.drop('hold-stop');
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'stopped' });
+    expect(w.calls().filter((c) => c.verb === 'stop').length).toBeGreaterThan(1);
+  });
+
+  it('a run whose start file is missing here keeps the machine until the machine says that there is no such run', async () => {
+    const w = world(['commit made.txt', 'say ready', 'wait go', 'success']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the commit over there');
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    const runJson = path.join(w.machineDir, 'run.json');
+    fs.writeFileSync(runJson, JSON.stringify({ ...readJson(runJson), at: new Date(Date.now() - 3_600_000).toISOString() }));
+    fs.writeFileSync(w.f.start, '{');
+    const sync = async (...args: string[]) => {
+      const code = await C.sync(args, w.control());
+      return [code, w.printed.at(-1), fs.existsSync(runJson)];
+    };
+    expect(await sync()).toEqual([1, expect.stringContaining('it still runs there'), true]);
+    expect(await sync('T-1', '--discard')).toEqual([1, expect.stringContaining('still runs there, so nothing is thrown away'), true]);
+    w.put('away');
+    expect(await sync()).toEqual([1, expect.stringContaining('box1 does not answer'), true]);
+    w.drop('away');
+    w.put('go');
+    await until(() => readJson(path.join(runThere(w), 'state.json'))?.status === 'ended', 'the end over there');
+    expect(await sync()).toEqual([1, expect.stringContaining(DISCARD), true]);
+    const from = w.printed.length;
+    expect(await sync('T-1', '--discard')).toEqual([0, 'T-1-a1 is removed from box1.', false]);
+    expect(w.printed[from]).toContain('its commits (NOT on a branch here)');
+
+    fs.writeFileSync(runJson, JSON.stringify({ run: 'T-1-a1', task: 'T-1', start: w.f.start, root: w.root, at: '2026-01-01T00:00:00.000Z' }));
+    expect(await sync()).toEqual([0, expect.stringContaining('the machine is free again'), false]);
+  });
 });
 
 describe.concurrent('the launcher', { timeout: TEST_MS }, () => {
@@ -587,7 +712,25 @@ describe.concurrent('the launcher', { timeout: TEST_MS }, () => {
     expect(w.starts()).toHaveLength(0);
   });
 
-  it('the real entries: launch() says in one line why it cannot send, and the follower program ends when its machine is gone', async () => {
+  it.each([
+    ['is closed', (w: ReturnType<typeof world>) => w.setQueue('ended'), { outcome: 'stopped', error_tail: expect.stringContaining('closed here before it was started') }],
+    ['cannot be looked up', (w: ReturnType<typeof world>) => fs.writeFileSync(w.at('data', 'queue.json'), '{'), { outcome: 'failed-start', error_tail: expect.stringContaining('the queue could not be read') }],
+  ])('a sync after a failed launch starts nothing for an attempt that %s, with the real time between two looks at the queue', async (_what, change, end) => {
+    const w = world(['wait never'], { look: REAL_LOOK });
+    const silent = () => {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: cleanEnvNoGit(), detached: true, windowsHide: true, stdio: 'ignore' });
+      w.mine.push(child);
+      return child;
+    };
+    await expect(w.launch({}, { startFollower: silent, limitMs: 3000 })).rejects.toThrow('the follower did not start');
+    change(w);
+    await C.sync([], w.control());
+    expect(w.calls().filter((c) => c.verb === 'start')).toHaveLength(0);
+    expect(await w.finished()).toMatchObject({ done: false, ...end });
+    await w.free();
+  });
+
+  it('the real entries:launch() says in one line why it cannot send, and the follower program ends when its machine is gone', async () => {
     const w = world(['success']);
     const file = w.at('launch.json');
     fs.writeFileSync(file, JSON.stringify(w.payload));

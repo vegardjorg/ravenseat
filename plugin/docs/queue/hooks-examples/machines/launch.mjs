@@ -83,7 +83,7 @@ const runFile = (dir) => path.join(dir, 'run.json');
 /** The run that is on a machine, { run, task, start, root, at }, or null. */
 export const runOn = (dir) => readObject(runFile(dir));
 
-function release(dir, run) {
+export function release(dir, run) {
   if (runOn(dir)?.run === run) fs.rmSync(runFile(dir), { force: true });
 }
 
@@ -122,13 +122,18 @@ async function takeFollow(files, times) {
   }
 }
 
+/** The queue here, or null when it cannot be read. */
+export function readQueue() {
+  const queue = core('hookQueueRead.js').queueOf(core('queueConfig.js').dataFolder());
+  return Array.isArray(queue?.tasks) ? queue : null;
+}
+
 /** Is the attempt still open in the queue? null when that cannot be read. */
 function attemptOpen(p) {
   try {
-    const Q = core('hookQueueRead.js');
-    const queue = Q.queueOf(core('queueConfig.js').dataFolder());
-    if (!Array.isArray(queue?.tasks)) return null;
-    const attempt = Q.taskOf(queue, p.task_id)?.attempts?.find((x) => x.id === p.attempt_id);
+    const queue = readQueue();
+    if (!queue) return null;
+    const attempt = core('hookQueueRead.js').taskOf(queue, p.task_id)?.attempts?.find((x) => x.id === p.attempt_id);
     return attempt !== undefined && attempt.state !== 'ended'; // a task that was removed or archived has no open attempt
   } catch {
     return null; // error-ignored: not known, and the caller then brings nothing home
@@ -138,7 +143,7 @@ function attemptOpen(p) {
 // ---- git here -------------------------------------------------------------------------------------------------------------------
 
 /** Runs git in a folder of ours, with no hook, no file monitor and no prompt. Never throws: { code, out, err }. */
-function git(cwd, args, extra = {}) {
+export function git(cwd, args, extra = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_')));
   const safe = ['-c', `core.hooksPath=${SELF}`, '-c', 'hook.pre-push.enabled=false', '-c', 'core.fsmonitor=false', '-c', 'push.gpgSign=false', '-c', 'push.followTags=false'];
   return new Promise((resolve) => {
@@ -244,7 +249,7 @@ function lineReader(onEvent) {
 /** One run from here: its state, and the transport runBuilder uses. */
 function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   const { run, sent, project, author } = p.remote;
-  const state = { v: 1, run, machine: p.machine, position: 0, contact_at: null, started_at: null, asked: false, repo: null, stop: null, home: null, outcome: null, why: null, tip: null, keep: false, ...readObject(files.remote) };
+  const state = { v: 1, run, machine: p.machine, position: 0, contact_at: null, started_at: null, asked: false, repo: null, stop: null, home: null, outcome: null, why: null, tip: null, left: false, ...readObject(files.remote) };
   const note = (text) => core('clientRunner.js').appendEvent(files.events, 'note', { text });
   let savedAt = 0;
   const save = (more = {}) => {
@@ -353,7 +358,9 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   async function askStop() {
     save({ stop: 'asked' });
     for (const since = Date.now(); !lost; await sleep(Math.min(times.pause * 2, 5000))) {
+      const ran = Boolean(state.started_at);
       const r = await call('stop', {}, { limitMs: 2 * MINUTE });
+      if (r.code === 'no-run' && !ran && state.started_at) continue; // the client started while this was asked
       if (r.ok || r.code === 'no-run') {
         confirmed = r.ok ? r.state : { gone: true };
         save({ stop: 'confirmed' });
@@ -386,6 +393,11 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   };
   const notWanted = () => {
     if (wanted) throw new Error('it was stopped before it was started');
+    const open = isOpen(p); // asked now: `look` asks only now and then
+    if (open === null) throw new Error('the queue could not be read, so it is not known whether the attempt is still open, and nothing was started');
+    if (open) return;
+    wanted = 'closed';
+    throw new Error('the attempt was closed here before it was started');
   };
   /** Makes the repo there, sends the commits and starts the client. Gives the worker's answer; throws when nothing can start. */
   const begin = async (args, mission) => {
@@ -405,7 +417,14 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   /** Starts the client over there once. Resolves when it runs, or when nobody can say (`lost`); throws when it certainly does not. */
   const send = async (args, mission) => {
     const since = Date.now();
-    const started = () => save({ asked: true, started_at: state.started_at ?? new Date().toISOString() });
+    const started = () => {
+      save({ asked: true, started_at: state.started_at ?? new Date().toISOString() });
+      if (!confirmed?.gone) return;
+      // A stop got there before the start and found no run. The next look asks again.
+      confirmed = null;
+      asking = false;
+      save({ stop: null });
+    };
     for (let pause = times.pause; !lost; pause = Math.min(pause * 2, times.pauseMax)) {
       // Asked first each time: an answer to `start` that was lost, or a follower that was killed, may have left it running.
       let r = await call('state');
@@ -452,6 +471,15 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     const late = ended.reason === 'timeout' || (ended.reason === 'stopped' && wanted === 'timed-out');
     return { home: 'home', outcome: late ? 'timed-out' : null, why: over ? `it wrote more than ${Math.round(eventsMax / 1024 / 1024)} MB of events, so it was stopped` : (ended.problem ?? null) };
   };
+  /** Marks a run that must stay over there, since something in it is not here, and says so in `why`. */
+  const leave = (how) => {
+    if (how.home === 'not-home') return how; // tried again
+    const files = ended.uncommitted !== false || Boolean(ended.problem);
+    if (!files && (how.home === 'home' || (how.home === 'closed' && ended.tip === sent))) return how;
+    const what = ended.uncommitted ? 'files that were not committed are' : files ? 'files that may not be committed are' : 'its work is';
+    const text = `${what} left on ${p.machine} (to throw ${files ? 'them' : 'it'} away: ravenseat machines sync ${p.task_id} --discard)`;
+    return { ...how, left: true, why: how.why ? `${how.why}; ${text}` : text };
+  };
   const settle = async (feed) => {
     let how;
     try {
@@ -459,7 +487,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
       feed(null, true);
       if (lost) how = notHome(lost);
       else if (ended.gone) how = { home: 'none', outcome: 'crashed', why: `the run is not on ${p.machine} any more` };
-      else how = await comeHome();
+      else how = leave(await comeHome());
     } catch (e) {
       how = notHome(e.message);
     }
@@ -507,10 +535,11 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
 async function tidy(p, link, r) {
   const { state } = r;
   if (state.home === 'not-home') return;
-  if ((state.home === 'home' && !state.keep) || (state.home === 'closed' && state.tip === p.remote.sent)) {
+  if (state.left) r.note(`the run ${p.remote.run} is not removed: ${state.why}`);
+  else if (state.home !== 'none') {
     const done = await r.call('clean');
     if (!done.ok) return r.note(`the run could not be removed on ${p.machine}: ${done.why}`);
-  } else if (state.home !== 'none') r.note(`the run ${p.remote.run} is left on ${p.machine}, since it has work that is not here`);
+  }
   release(link.dir, p.remote.run);
 }
 
@@ -550,7 +579,7 @@ export async function follow(startFile, o = {}) {
     return { record };
   }
   const last = { home: state.home, why: state.why };
-  r.save({ home: null, outcome: null, why: null });
+  r.save({ home: null, outcome: null, why: null, left: false });
   fs.rmSync(files.finish, { force: true });
   fs.rmSync(files.events, { force: true }); // written again from the raw events, so none is there twice
 
@@ -583,7 +612,6 @@ export async function follow(startFile, o = {}) {
     record = { ...record, finished_at: before.finished_at };
     writeObject(files.finish, record);
   }
-  if (state.home === 'home' && record.commits === 0 && r.ended()?.uncommitted) r.save({ keep: true });
   await tidy(p, link, r);
   return { record };
 }
