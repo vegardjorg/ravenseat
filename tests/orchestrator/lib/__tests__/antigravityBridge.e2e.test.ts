@@ -15,7 +15,10 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { cleanGitEnv, copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
+import * as AG from './antigravitySessionRows';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
@@ -302,6 +305,30 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     expect(call('conv-user', 'write_file', { Path: path.join(other, 'CLAUDE.md'), Content: 'x' }, other)).toEqual({});
     expect(call('conv-user', 'run_command', { CommandLine: 'git push origin main' }, other)).toEqual({});
   });
+
+  it("the installed hook lets a push through on the owner's word in the chat, asks for it without one, and says one line on stderr when the chat cannot be read (AGY-PUSH-CHAT-1)", () => {
+    const repo = path.join(tmp, 'pushes');
+    copyRepoWithOrigin(repo, path.join(tmp, 'origin'), { files: { 'queue.config.json': JSON.stringify({ baseBranch: 'main', dataFolder: 'data', push: { controlsWarning: false } }) } }); // no gates here: that question is not the one under test
+    fs.mkdirSync(path.join(repo, 'data'));
+    execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'more'], { env: cleanGitEnv(), windowsHide: true });
+    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
+    const send = (rows: AG.Row[] | null, more: string[] = []) => {
+      const transcriptPath = rows ? AG.writeTranscript(path.join(tmp, 'home'), rows) : path.join(tmp, 'none.jsonl');
+      const CommandLine = ['git', 'push', ...more, 'origin', 'main'].join(' ');
+      const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: AG.CONV, cwd: repo, workspacePaths: [repo], transcriptPath, toolCall: { id: 't', name: 'run_command', args: { CommandLine, Cwd: repo } } });
+      const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
+      expect(r.code, r.out).toBe(0);
+      return { answer: JSON.parse(r.stdout) as { decision?: string; reason?: string }, stderr: r.stderr };
+    };
+    const without = send([AG.asks('The build is green.')]);
+    expect(without.answer.decision).toBe('deny');
+    expect(without.answer.reason).toContain('own "push" in this chat');
+    expect(send([AG.says('push')])).toEqual({ answer: {}, stderr: '' });
+    const unread = send(null);
+    expect(unread.answer).toEqual({});
+    expect(unread.stderr).toMatch(/^ravenseat: this push goes on\. The Antigravity chat could not be read here[^\n]*\n$/);
+    for (const rows of [[AG.says('push')], null]) expect(send(rows, [['--', 'force'].join('')]).answer.decision).toBe('deny');
+  }, 120_000);
 
   it('the installed hook lets the queue commands of the main session through, whatever host they name (SELF-ACCESS-1)', () => {
     const line = (CommandLine: string) => call('conv-user', 'run_command', { CommandLine });

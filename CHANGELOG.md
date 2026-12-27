@@ -62,6 +62,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Routing tab on the board and `ravenseat route` choose which client and model reviews, checks and builds.
 - With `ravenseat open-codex`, the queue can wake an idle Codex session when a wait ends, so it goes on without a word from you (not tried in a real Codex run yet).
 - `ravenseat wiring <task> --apply` names the test files it changed, with the command that runs just those files.
+- Your "push" in the Antigravity chat, or `push.mode`, lets an ordinary push through as in Codex, and a file attached to your message no longer hides your answer; a forced push, a secret or a red run stops it as before.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
