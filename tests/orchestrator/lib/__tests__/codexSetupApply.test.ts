@@ -432,9 +432,17 @@ describe("AC5: the written rules allow ravenseat and forbid only the push that s
     expect(note(['--apply'])).toEqual([text]);
     expect(note(['--apply'])).toEqual([text]); // everything is there already
     expect(text.split(/[.!?](?:\s|$)/).filter(Boolean).length).toBeLessThanOrEqual(5);
-    for (const part of ['not a proof of identity', 'cannot read the chat', 'Until you have approved the hooks once', 'answer on the board']) expect(text).toContain(part);
-    const docs = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/docs/clients.md'), 'utf8');
-    expect(docs.replace(/\s+/g, ' ')).toContain(text);
+    // The docs have more detail in between, so each part is looked for on its own (CDX-WAKE-1).
+    const docs = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/docs/clients.md'), 'utf8').replace(/\s+/g, ' ').replaceAll('`', '');
+    for (const part of [
+      'Ravenseat takes your yes from what you type in the Codex chat',
+      'that covers normal use',
+      '(codex "<text>") counts like typed text, also when a program gives it',
+      'It is not a proof of identity:',
+      'a program that types in your terminal or edits that file could look like you',
+      "When git's own check cannot read the chat, an ordinary push still goes out with a line that says so, and a forced one does not. Until you have approved the hooks once, a Codex agent can also push without your word. If a yes of yours is not recognised, answer on the board, or push from your own terminal.",
+    ])
+      expect([part, text.includes(part), docs.includes(part)]).toEqual([part, true, true]);
   });
 });
 

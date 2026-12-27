@@ -32,6 +32,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HELP = createRequire(import.meta.url)('./lib/cliHelp.js');
 // WINHIDE-1: every process call from here on (a queue command runs in this process) defaults to windowsHide.
 createRequire(import.meta.url)('./lib/hideWindows.cjs').installHideDefault();
+// CDX-WAKE-1: the token of the local Codex server leaves the environment before anything is started (the wait mode's runner and
+// the scripts below too). Only `wait` uses it, in this process.
+createRequire(import.meta.url)('./lib/clients/codex/wake.js').takeAuth(process.env);
 
 // Short names for scripts whose file name is long or starts with "queue-".
 const ALIASES = HELP.ALIASES;

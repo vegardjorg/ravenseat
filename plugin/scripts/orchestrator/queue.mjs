@@ -141,6 +141,8 @@ if (command === 'init') {
   (await import('./cli/away.mjs')).cmdAway();
 } else if (command === 'wait') {
   await (await import('./cli/wait.mjs')).cmdWait();
+} else if (command === 'open-codex') {
+  await (await import('./cli/codexHost.mjs')).cmdCodex();
 } else if (command === 'decide') {
   (await import('./cli/decide.mjs')).cmdDecide();
 } else if (command === 'apply') {

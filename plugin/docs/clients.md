@@ -43,7 +43,7 @@ You need git, Node.js, Codex and a copy of the Ravenseat repo. No Claude Code. R
 2. Open a new terminal in your project, a git repo with a commit: `ravenseat setup --client codex --apply`. It writes the project's queue
    files and [three files in your Codex folder](#codex), which all your projects share. Then commit the project files and run
    `ravenseat init`.
-3. Start Codex in the project from that terminal and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session.
+3. Start Codex in the project from that terminal with ravenseat open-codex, so the queue can wake it when a wait ends (plain codex works too, but then it keeps its turn open while it waits; not tried in a real Codex run yet), and approve each Ravenseat hook (`/hooks`). Until then nothing guards the session.
 
 To take it away: the `--undo` line that setup printed, then `node scripts/install.mjs --user --undo` in the Ravenseat folder. A project
 file changed since stays (`ravenseat init` changes `queue.config.json`), and so do your queue and the backups in the project's data folder,
@@ -115,7 +115,7 @@ source file joins the home folder and `.claude` itself. Before GitHub issue #6 t
 
 ## Codex
 
-The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list and never starts a process.
+The adapter (`lib/clients/codex/`) builds text and an argument list. Only its wake.js starts a process: the local server and terminal of ravenseat open-codex, and the wake message.
 
 - A builder that Ravenseat starts: `codex exec --json --sandbox danger-full-access -c approval_policy=never --cd <worktree> -`, with
   the mission on stdin. It edits, tests and commits itself. Full access because Codex's own `workspace-write` sandbox closes
