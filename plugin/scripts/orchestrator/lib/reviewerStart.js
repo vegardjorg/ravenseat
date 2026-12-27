@@ -2,9 +2,9 @@
 // reviewerStart.js: starts the reviewers (and the triage helper) as read-only runs of a client's own command, when the
 // orchestrator host cannot start them as its own agents (HOST-REV-1). lib/clientRunner.js does the same for builders.
 //
-// Why: receive prints lines for the host to start its reviewers. A Claude Code host does; for another host Ravenseat starts
-// Claude Code itself (the first client with a `helper` in lib/clients/). With a Claude Code host nothing here runs, and the
-// callers print the lines they always did.
+// Why: receive prints lines for the host to start its reviewers. A Claude Code host does. For a host without agents of its
+// own Ravenseat starts them itself: the host's own client, or, when that one has no `helper`, another client that has
+// (starterFor). With a Claude Code host nothing here runs, and the callers print the lines they always did.
 //
 // One detached process per reviewer (this file with --run), in the main checkout. The files lie next to its prompt
 // <name>.md, and are named reviewer-... so that no reader takes them for a report (lib/deltaReview.js reviewerOutputFiles):
@@ -13,9 +13,9 @@
 //   the report         a reviewer: review-<type>-<client>.md, the file cli/tracks.mjs reviewReportsFor reads, with the review
 //                      binding of its prompt added; triage: <name>.answer.md
 //
-// It fails closed: the report is written only after a clean exit, a success event, a session that showed it runs as this
-// agent with reading tools only, and an answer that is not empty. In every other case there is no
-// report, so the review is missing. Whether the report counts (FINDINGS line, binding) is for lib/reviewItems.js to say.
+// It fails closed: the report is written only after a clean exit, a success event, a session that gave the proofs its client
+// can give (`helper.proves`: agent = it runs as this agent, readOnly = it has reading tools only; a client that names none
+// must give both), and an answer that is not empty. In every other case there is no report, so the review is missing. Whether the report counts (FINDINGS line, binding) is for lib/reviewItems.js to say.
 //
 // Known limits: these runs have no shell, so a reviewer cannot ask git; the package has the diff and the files. A builder
 // that can write in the orchestrator's scratchpad could write a report file there, as for every review that is a file.
@@ -49,12 +49,14 @@ const OUTCOMES = Object.freeze({
   'no-agent': 'the client did not show that it runs as this agent, and it was stopped',
   'not-read-only': 'the client did not show that it has reading tools only, and it was stopped',
   crashed: 'the client program crashed',
+  ...require('./clientRunner.js').FAILURES,
   'client-error': 'the client did not say that it succeeded (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   'no-report': 'its answer was empty',
   'runner-error': 'the runner itself failed',
   'runner-gone': 'its runner ended without saying how', // helperRuns only: no state file holds it
 });
 
+/** What a helper is told about its session, unless its adapter says it otherwise (`helper.note`). */
 const NOTE = 'You run as a command with Read, Grep and Glob only: there is no shell, so no git. Your last message is your whole answer.';
 
 const registry = () => require('./clients/index.js');
@@ -78,8 +80,8 @@ function starterFor({ clients = registry(), hostId = null } = {}) {
   } catch {
     return null; // error-ignored: concurrentBlock throws the same error with its text
   }
-  const adapter = clients.adapters.find((a) => a.helper);
-  return !adapter || adapter.id === host.id || clients.runsAsAgent(adapter.id, host.id) ? null : adapter;
+  if (clients.runsAsAgent(host.id, host.id)) return null;
+  return host.helper ? host : clients.adapters.find((a) => a.helper && a.id !== host.id && !clients.runsAsAgent(a.id, host.id)) ?? null;
 }
 
 // ---- The start (receive, triage) --------------------------------------------------------------------------------------------
@@ -121,7 +123,7 @@ function startOne(x, { adapter, root, cfg, review }, d) {
     ...h.settings({ ...x, role, root }),
     root,
     prompt_file: x.prompt,
-    input: `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${NOTE}`,
+    input: `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${h.note ?? NOTE}`,
     binding: bound ? RI().bindingLine(bound) : null,
     asks: { triage: x.triage !== false, plan: x.plan === true }, // a triage helper: the parts its answer has
     report_file: report,
@@ -292,6 +294,7 @@ function helperItems(runs, { cli, scratch = null }) {
 function verdict(f) {
   if (f.startError) return 'failed-start';
   if (f.ended) return f.ended;
+  if (f.failure) return f.failure;
   if (f.code !== 0) return 'crashed';
   if (!f.success) return 'client-error';
   return f.text.trim() ? 'done' : 'no-report';
@@ -300,13 +303,14 @@ function verdict(f) {
 /**
  * Runs one helper to its end, and writes its report when it is done. Never throws for what the client does.
  * @param {string} runFile
- * @param {{ transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function }} [o] tests
+ * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function }} [o] tests
  * @returns {Promise<object>} the state record
  */
-async function runHelper(runFile, { transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {} } = {}) {
+async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {} } = {}) {
   const p = readObject(runFile);
   if (p?.schema !== SCHEMA || !p.run || p.state_file !== besides(p.prompt_file ?? '', 'state.json')) throw new Error('not a run file of a helper');
-  const adapter = registry().clientFor(p.client);
+  const adapter = clients.clientFor(p.client);
+  const proves = adapter.helper.proves ?? ['agent', 'readOnly'];
   const record = { schema: SCHEMA, run: p.run, role: p.role, client: p.client, model: p.model, effort: p.effort, pid: process.pid, started_at: new Date().toISOString() };
   const isMine = () => readObject(runFile)?.run === p.run;
   const save = (more) => {
@@ -314,7 +318,7 @@ async function runHelper(runFile, { transport = require('./clientRunner.js').jso
     if (isMine()) writeObject(p.state_file, record);
   };
 
-  const seen = { success: false, text: '', shown: false };
+  const seen = { success: false, text: '', shown: false, failure: null };
   let ended = null;
   let startError = false;
   let code = null;
@@ -338,9 +342,9 @@ async function runHelper(runFile, { transport = require('./clientRunner.js').jso
     for (const [from, to] of [['session', 'session_id'], ['cost', 'cost_usd'], ['usage', 'usage']]) if (e[from] != null) record[to] = e[from];
     if (e.agent === false) end('no-agent');
     if (e.readOnly === false) end('not-read-only');
-    if (e.agent && e.readOnly) seen.shown = true;
+    if (proves.every((x) => e[x])) seen.shown = true;
     if (!seen.shown && (e.work || e.finished)) end('no-agent');
-    if (e.finished) Object.assign(seen, { success: e.success === true, text: e.text ?? '' });
+    if (e.finished) Object.assign(seen, { success: e.success === true, text: e.text ?? '', failure: require('./clientRunner.js').failureOf(e) });
   };
   let gone = 0;
   const poll = () => {

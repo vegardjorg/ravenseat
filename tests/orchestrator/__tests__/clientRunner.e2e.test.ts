@@ -154,7 +154,8 @@ else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: 
     });
     const noted = (name: string) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
     const state = () => noted('reviewer-reviewer-security.state.json');
-    const clients = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
+    // A host with no `helper` of its own, so Claude Code (the fake) is started for it.
+    const clients = { ...CL, currentHost: () => 'codex', host: () => ({ id: 'codex' }), runsAsAgent: () => false };
     const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
     const before = process.env[pathKey];
     process.env[pathKey] = `${bin}${path.delimiter}${before}`;
@@ -255,6 +256,43 @@ describe('HOST-WORK-1: the builder runner, as processes', () => {
     expect(start()).toContain('Ravenseat is copied into this project');
     await breathe();
   }, 120_000);
+
+  it('SELF-CORE-1: a stand-in client that cannot commit: the runner commits the task\'s own file, once, with no hook, then leaves its message as the report', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-standin-')));
+    temporary.push(dir);
+    const repo = path.join(dir, 'repo');
+    const worktree = path.join(dir, 'wt');
+    copyRepoWithWorktree(repo, worktree, { extraBranch: { name: 'queue/T1', files: { 'old.txt': 'old\n' }, message: 'before' } });
+    const git = (...a: string[]) => execFileSync('git', ['-C', worktree, ...a], { env: cleanGitEnv({}), encoding: 'utf8', windowsHide: true }).trim();
+    git('config', 'user.name', 't');
+    git('config', 'user.email', 't@example.invalid');
+    // A hook the builder could have written: it would stop every commit.
+    git('config', 'core.hooksPath', 'hooks');
+    fs.mkdirSync(path.join(worktree, 'hooks'));
+    fs.writeFileSync(path.join(worktree, 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const script = path.join(dir, 'standin.cjs');
+    fs.writeFileSync(script, `
+const fs = require('fs');
+fs.readFileSync(0, 'utf8');
+fs.writeFileSync('old.txt', 'changed\\n');
+fs.writeFileSync('new [1].txt', 'new\\n');
+fs.writeFileSync('other.txt', 'not mine\\n');
+console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1 commits=0' }));
+`);
+    const adapter = { id: 'standin', builder: { program: 'standin', proves: [], command: () => ({ args: [], input: 'go' }), readEvent: (raw: { ok: boolean; said: string }) => ({ log: { kind: 'row' }, work: true, finished: true, success: raw.ok, text: raw.said }) } };
+    const report = path.join(dir, 'T1', 'a1', 'track-result.md');
+    const payload = { task_id: 'T1', track_id: 'T1', attempt_id: 'a1', role: 'track', class: 'K', branch: 'queue/T1', base_branch: 'main', root: repo, worktree, prompt_file: script, report_file: report };
+    const before = git('rev-parse', 'HEAD');
+    const ownedFiles = () => ['old.txt', 'new [1].txt'];
+    const record = await CR.runBuilder(payload, { adapter, program: { command: process.execPath, pre: [script] }, commitWork: (p: object) => CR.commitWork(p, { ownedFiles }) });
+    expect(record).toMatchObject({ done: true, outcome: 'done', commits: 1, client: 'standin', head: git('rev-parse', 'HEAD') });
+    expect(git('diff', '--name-only', before, 'HEAD').split('\n').sort()).toEqual(['new [1].txt', 'old.txt']);
+    expect(git('status', '--porcelain').split('\n').sort()).toEqual(['?? hooks/', '?? other.txt']);
+    expect(fs.readFileSync(report, 'utf8')).toBe('RESULT status=DONE branch=queue/T1 commits=0\n');
+    // Asked again, there is nothing to commit, so no commit is made.
+    expect(CR.commitWork(payload, { ownedFiles })).toBe(0);
+    expect(git('rev-parse', 'HEAD')).toBe(record.head);
+  }, 60_000);
 
   it('a second round through resume runs in the worktree resume detached, on the branch again', async () => {
     const t = launched('do the work');

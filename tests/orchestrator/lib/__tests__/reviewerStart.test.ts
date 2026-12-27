@@ -38,8 +38,8 @@ afterEach(() => {
 
 const SHA = 'a'.repeat(40);
 const BINDING = RI.bindingLine({ sha: SHA, round: 1 });
-/** Codex as a host: it does not declare host: true yet, so the registry is given one that does. */
-const codexHost = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
+/** A host with no agents and no `helper` of its own: Claude Code is started for it. */
+const codexHost = { ...CL, currentHost: () => 'codex', host: () => ({ id: 'codex' }), runsAsAgent: () => false };
 const PROGRAM = { command: 'fake', pre: [] };
 
 /** A review folder with a prompt per reviewer, as receive writes it. */
@@ -275,6 +275,55 @@ describe('the runs are read only', () => {
     expect(state.outcome).toBe('not-read-only');
     expect(stops).toBe(1);
     expect(fs.existsSync(path.join(folder, 'review-reviewer-claude.md'))).toBe(false);
+  });
+});
+
+describe.each(['codex', 'antigravity'])('SELF-CORE-1: a %s host starts its reviewers and triage with its own client', (id) => {
+  const readEvent = (raw: any) => ({ log: {}, work: true, ...raw });
+  const own = (extra: object = {}) => ({
+    id, helper: { program: id, script: 'x', proves: [], note: 'You have a read-only shell.', settings: () => ({ model: 'm-1', effort: 'high' }), command: (p: any) => ({ args: ['read'], input: p.input }), readEvent, ...extra },
+  });
+  const registry = (adapter: any) => ({ ...codexHost, currentHost: () => id, host: () => adapter, adapters: [CL.clientFor('claude'), adapter], clientFor: (x: unknown) => (x === id ? adapter : CL.clientFor(x)) });
+  const transport = (row: object) => (t: any) => ({ start: async () => t.onEvent(row), stop: () => {}, finish: async () => ({ code: 0 }) });
+  const good = { finished: true, success: true, text: 'FINDINGS H=0 M=0 L=0' };
+
+  it('no Claude Code program is looked for, and the review files are counted', async () => {
+    const { folder, prompts } = review();
+    const looked: string[] = [];
+    const s = starter();
+    const clients = registry(own());
+    const deps = { ...s.deps, clients, findProgram: (p: string) => (looked.push(p), p === id ? PROGRAM : null) };
+    const lines = (await record()).reviewerBlock('T1', prompts, new Set(), deps) as string[];
+    expect(lines[0]).toContain(`REVIEWERS STARTED by Ravenseat (${id}, read only)`);
+    expect(RS.startedBlock(lines)).toEqual(lines);
+    expect(new Set(looked)).toEqual(new Set([id]));
+    expect(s.started[0].run.input).toMatch(/You have a read-only shell\.$/);
+    for (const x of s.started) expect((await RS.runHelper(x.file, { clients, transport: transport(good), program: PROGRAM })).outcome).toBe('done');
+    expect((await gate(folder, ['reviewer', 'reviewer-security'])).result).toMatchObject({ missing: [], high: [] });
+  });
+
+  it('triage too', () => {
+    const { folder } = review([]);
+    const prompt = path.join(folder, 'triage-TK-1.md');
+    fs.writeFileSync(prompt, 'the triage task\n');
+    const s = starter();
+    const lines = RS.triageLines([{ id: 'TK-1', role: 'triage', prompt }], { root: folder }, { ...s.deps, clients: registry(own()) }) as string[];
+    expect(lines[0]).toContain(`(${id}, read only)`);
+    expect(s.started[0].run.client).toBe(id);
+  });
+
+  it('an adapter that names no proofs is held to all of them, and its own reason is the outcome', async () => {
+    const play1 = async (adapter: any, row: object) => {
+      const { prompts } = review(['reviewer']);
+      const s = starter();
+      const clients = registry(adapter);
+      (await record()).reviewerBlock('T1', prompts, new Set(), { ...s.deps, clients });
+      return (await RS.runHelper(s.started[0].file, { clients, transport: transport(row), program: PROGRAM })).outcome;
+    };
+    expect(await play1(own({ proves: undefined }), good)).toBe('no-agent');
+    expect(await play1(own({ proves: ['agent'] }), { ...good, agent: true })).toBe('done');
+    expect(await play1(own(), { ...good, readOnly: false })).toBe('not-read-only');
+    expect(await play1(own(), { finished: true, success: false, failure: 'not-signed-in' })).toBe('not-signed-in');
   });
 });
 

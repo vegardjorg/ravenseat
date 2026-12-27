@@ -38,11 +38,11 @@ const HC = require('./lib/heavyCommand.js');
 
 const CLASSES = ['K', 'D', 'D+', 'U'];
 
-// The addendum of a task without a client (lib/clients/index.js worker: the default client, Claude), whatever the host is
-// (HOST-AUDIT-FIX-1). A mission is read by its worker, not by the host: commonArgs and make-queue-common.mjs pass no
-// client for a Claude task, and the host's text here gave Claude tracks Codex instructions under RAVENSEAT_HOST=codex. A
-// caller for another client passes its own adapter's missionAddendum.
-const defaultAddendum = (ctx) => require('./lib/clients/index.js').worker(null).missionAddendum(ctx);
+// The addendum when no client is passed: the first adapter's (Claude), whatever the host is (HOST-AUDIT-FIX-1). A mission is
+// read by its worker, not by the host: lib/clients/index.js commonArgs passes no client only for a Claude task, and the
+// host's text here gave Claude tracks Codex instructions under RAVENSEAT_HOST=codex. A caller for another client, also a
+// task that belongs to such a host because it names none, passes that adapter's missionAddendum.
+const defaultAddendum = (ctx) => require('./lib/clients/index.js').adapters[0].missionAddendum(ctx);
 
 // Split/join, never String.replace (a replacement containing "$'" duplicates text).
 const swap = (s, from, to) => s.split(from).join(to);
@@ -1174,15 +1174,14 @@ const FAILURE_CHECK = Object.freeze([
 ]);
 
 /**
- * The checklist lines of the task's client (its missionAddendum().checklist), or null for a task without a client, a
+ * The checklist lines of the task's client, the host's when it names none (its missionAddendum().checklist), or null for a
  * client without such lines or an unknown client (that task then gets the default lines, and fill refuses the client).
  * CX-SEC-1 (audit 12.12, P2): the Codex addendum replaces the commit and gates lines, which its read-only sandbox refuses.
  */
 function clientChecklist(task) {
   const id = require('./lib/taskFields.js').clientOf(task);
-  if (!id) return null;
   try {
-    const lines = require('./lib/clients/index.js').clientFor(id).missionAddendum?.({})?.checklist;
+    const lines = require('./lib/clients/index.js').worker(id).missionAddendum?.({})?.checklist;
     return lines && typeof lines === 'object' ? lines : null;
   } catch {
     return null;

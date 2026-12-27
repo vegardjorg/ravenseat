@@ -29,6 +29,7 @@ const TG = require(`${ORCH}/lib/trackGuard.js`);
 const SP = require(`${ORCH}/lib/trackSpin.js`);
 const UHP = require(`${ORCH}/lib/userHookPowers.js`);
 const MT = require(`${ORCH}/missionText.js`);
+const CL = require(`${ORCH}/lib/clients/index.js`);
 const HS = require(`${ORCH}/lib/clients/hookSurface.js`);
 const { clientFor } = require(`${ORCH}/lib/clients/index.js`);
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -165,7 +166,15 @@ describe('HN-10: the readers that named no client read the host', () => {
       host(h);
       return MT.makeQueueCommon('## Common protocol\n<CLIENT_CONTEXT_CAP>\n', '/s');
     };
-    // HOST-AUDIT-FIX-1: a mission without a client is a Claude task, so the common protocol keeps Claude's text.
+    // SELF-CORE-1: a task without a client gets its host's checklist and common protocol, one that names a client keeps it.
+    for (const h of ['claude', 'codex', 'antigravity'])
+      for (const c of [undefined, 'claude', 'codex']) {
+        host(h);
+        const list = (client?: string) => MT.missionChecklist({ id: 'P', class: 'K', client, owned_files: ['a.js'] }, { cli: 'ravenseat', cls: 'K' });
+        expect(list(c)).toBe(list(c ?? h));
+        expect(CL.commonArgs(c)).toEqual(CL.commonArgs(c ?? h));
+      }
+    // HOST-AUDIT-FIX-1: commonArgs passes no client only for a Claude task, so without one the protocol has Claude's text.
     const claude = common('claude');
     expect(claude).not.toContain('<CLIENT_CONTEXT_CAP>');
     expect(common('codex')).toBe(claude);

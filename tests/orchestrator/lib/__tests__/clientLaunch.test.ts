@@ -216,9 +216,6 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       expect(CLN.launchable({ client: 'codex', class: 'U' }, {}, { hostId: 'claude' }).ok).toBe(false);
       expect(CLN.launchable({ client: 'antigravity', class: 'U' }, {}, { hostId: 'claude' }).ok).toBe(false);
       expect(CLN.launchable({ class: 'U' }, ON, { hostId: 'claude' })).toMatchObject({ ok: false, agent: true });
-      // Codex is read-only in the real registry: a K task never launches, even with autoLaunch and a launcher.
-      const cfg = { clients: { codex: { autoLaunch: true, launch: ['node', 'x.mjs'] } } };
-      expect(CLN.launchable({ client: 'codex', class: 'K' }, cfg, { hostId: 'claude' }).ok).toBe(false);
     });
   });
 
@@ -467,6 +464,38 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       ['a tracks.launch that is a shell string', {}, { tracks: { launch: 'node all.mjs' } }, ['claude', 'codex']],
     ])('not launched: %s', (_name, extra, cfg, can) => {
       expect(CLN.launchable({ ...d, ...extra }, cfg, { clients: hosts(can) }).ok).toBe(false);
+    });
+  });
+
+  describe.each(['codex', 'antigravity'])('SELF-CORE-1: %s starts its own client as the builder', (id) => {
+    const both = [{ id: 'claude', builder: { envPass: [] } }, { id: 'codex', builder: { envPass: ['CODEX_HOME'] } }, { id: 'antigravity', builder: {} }];
+    /** The three clients, all able to build and to host; only Claude Code has agents of its own. */
+    const on = (host: string) => {
+      const reg = fakeRegistry(both);
+      return { ...reg, currentHost: () => host, host: (x: string) => reg.clientFor(x), runsAsAgent: (x: string, h: string | null) => x === 'claude' && (h || host) === 'claude' };
+    };
+    /** The config as it is read: the defaults say autoLaunch false for both, which is no choice of the user. */
+    const cfg = { clients: { codex: { autoLaunch: false, launch: null }, antigravity: { autoLaunch: false, launch: null } } };
+
+    it.each(['K', 'D', 'D+', 'U'])('a class %s task without a client, and one that names it', (cls) => {
+      for (const client of [undefined, id]) {
+        const r = CLN.launchable({ id: 'T', class: cls, client }, cfg, { clients: on(id) });
+        expect(r, r.why).toMatchObject({ ok: true, client: id });
+        expect(r.cfg.tracks.launch).toEqual([process.execPath, expect.stringMatching(/client-runner\.mjs$/)]);
+      }
+      expect(CLN.fillWait({ id: 'T', class: cls }, cfg, () => 'waits', { clients: on(id) })).toBeNull();
+    });
+
+    it('a task that names Claude Code keeps it', () => {
+      expect(CLN.launchable({ id: 'T', class: 'D', client: 'claude' }, cfg, { clients: on(id) })).toMatchObject({ ok: true, client: 'claude' });
+    });
+
+    it('with a Claude Code host its tasks still wait for autoLaunch, and a task without a client is Claude Code\'s own agent', () => {
+      const clients = on('claude');
+      expect(CLN.launchable({ id: 'T', class: 'K', client: id }, cfg, { clients })).toMatchObject({ ok: false, why: `clients.${id}.autoLaunch is off` });
+      expect(CLN.launchable({ id: 'T', class: 'K', client: id }, {}, { clients }).ok).toBe(false);
+      expect(CLN.launchable({ id: 'T', class: 'K', client: id }, { clients: { [id]: { autoLaunch: true } } }, { clients }).ok).toBe(true);
+      expect(CLN.launchable({ id: 'T', class: 'K' }, cfg, { clients })).toMatchObject({ ok: false, agent: true });
     });
   });
 
