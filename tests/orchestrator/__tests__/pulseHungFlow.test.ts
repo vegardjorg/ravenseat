@@ -315,6 +315,60 @@ describe('PULSE-SELF-1: the orchestrator pulse does the full sweep itself', { ti
   });
 });
 
+describe('FLOW-SHOW-1: what the owner sees of a push and of staged files (the rules are in lib/__tests__/flowShow.test.ts)', { timeout: 120_000 }, () => {
+  registerTempCleanup();
+
+  // e2e-ok: the printed list beside an unchanged verdict and exit code is what the real command shows on a real git range
+  it('push-check names the merged and the open tasks of a feature, and its verdict and exit code are the same without the list', () => {
+    const done = (feature?: string) => ({ status: 'done', done: OLD_ISO, project: 'app', ...(feature ? { feature } : {}) });
+    const p = configProject(
+      [task('A-1', done('board')), task('A-2', done('board')), task('A-3', { status: 'waiting', project: 'app', feature: 'board' }), task('P-1', done())] as never,
+      { push: { mode: 'threshold', minTasks: 0, controlsWarning: false } },
+    );
+    p.g(['update-ref', 'refs/remotes/origin/main', 'main']);
+    for (const id of ['A-1', 'P-1', 'OLD-1', 'GONE-1', 'A-2']) p.g(['commit', '-q', '--allow-empty', '-m', `work ${id}`, '-m', `Queue-Task: ${id}`]);
+    p.g(['commit', '-q', '--allow-empty', '-m', 'from outside the queue']);
+    fs.writeFileSync(path.join(p.folder, 'queue-archive.json'), JSON.stringify({ version: 1, tasks: [task('OLD-1', { ...done('login'), archived_at: OLD_ISO })] }));
+    const check = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'push-check.mjs'), ...args], { encoding: 'utf8', env: p.env, cwd: p.folder, windowsHide: true });
+      return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
+    };
+    const text = check();
+    expect(text.out, text.err).toContain(
+      ['Merged tasks by feature:', '  board: 2 task(s): A-1, A-2', '    still open: A-3', '  app: 1 task(s): P-1', '  login: 1 task(s): OLD-1', '  other: 1 task(s): GONE-1', ''].join('\n'),
+    );
+    const { groups, ...rest } = JSON.parse(check('--json').out).batch;
+    expect(groups).toHaveLength(4);
+    expect(groups[0]).toEqual({ group: 'board', tasks: ['A-1', 'A-2'], open: ['A-3'] });
+
+    // queue.json cannot be read: everything as before, only without the list.
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), '{');
+    const bare = check();
+    const verdict = (out: string) => out.split('\n').filter((l) => /^(Batch|Verdict): /.test(l));
+    expect(bare.out).not.toContain('Merged tasks by feature');
+    expect(verdict(text.out)).toHaveLength(2);
+    expect(verdict(bare.out)).toEqual(verdict(text.out));
+    expect([text.code, bare.code]).toEqual([2, 2]);
+    expect(JSON.parse(check('--json').out).batch).toEqual(rest);
+  });
+
+  // e2e-ok: two real pulses share the memory file, and the pulse's other lines must not drop this key from it
+  it('the pulse names staged files once, and not while no task waits to merge', () => {
+    const said = (out: string) => out.split(/\r?\n/).filter((l) => l.startsWith('STAGED FILES: '));
+    const p = configProject([task('R-1', { delivered: OLD_ISO })] as never, { push: { controlsWarning: false } });
+    fs.writeFileSync(path.join(p.folder, 'repo', 'mine.txt'), 'mine\n');
+    p.g(['add', '--', 'mine.txt']);
+    const none = p.run(['pulse-check']);
+    expect(said(none.out), none.error).toEqual([]);
+    p.g(['update-ref', 'refs/heads/queue/R-1', p.g(['commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'work'])]);
+    const first = p.run(['pulse-check']);
+    expect(said(first.out), first.error).toEqual([expect.stringMatching(/^STAGED FILES: mine\.txt .*\(R-1\)/)]);
+    const second = p.run(['pulse-check']);
+    expect(said(second.out)).toEqual([]);
+    expect([first.code, second.code]).toEqual([none.code, none.code]);
+  });
+});
+
 describe('PROJECTS-GLANCE-1: two projects on one machine (the rules are in lib/__tests__/projectsGlance.test.ts)', () => {
   registerTempCleanup();
   it('pulse-check writes one summary, and projects --others in the other project shows it', () => {
