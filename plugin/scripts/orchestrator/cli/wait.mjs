@@ -316,8 +316,8 @@ export function noteEnded(items, { pulse = false, folder = FOLDER } = {}) {
   }
 }
 
-/** Review packages with chosen reviewers: when receive made it, and when the first reviewer started (null: none yet). */
-function reviewFacts(queue) {
+/** Review packages with chosen reviewers: when receive made it, and when the first reviewer started (null: none yet). Exported for tests. */
+export function reviewFacts(queue) {
   const out = [];
   for (const o of queue.tasks ?? []) {
     if (o?.status !== 'review' || !o.review_package) continue;

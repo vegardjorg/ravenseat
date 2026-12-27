@@ -313,6 +313,19 @@ describe('ravenseat open-codex', () => {
   });
 });
 
+describe('the review packages a pulse of the wait looks at', () => {
+  it('a reviewer Ravenseat runs on another client counts as started, though it has no time log row', async () => {
+    const { reviewFacts } = (await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs')) as any;
+    const folder = path.join(dir, 'rev-FAKE-WAKE-1');
+    fs.mkdirSync(folder);
+    const at = new Date().toISOString();
+    const queue = { tasks: [{ id: 'FAKE-WAKE-1', status: 'review', review_package: folder, review_reviewers: ['reviewer'], review_at: at }] };
+    expect(reviewFacts(queue)).toEqual([{ id: 'FAKE-WAKE-1', at, started: false }]);
+    fs.writeFileSync(path.join(folder, 'reviewer-reviewer.run.json'), JSON.stringify({ schema: 'ravenseat.helper.v1', run: 'r1', client: 'codex' }));
+    expect(reviewFacts(queue)).toEqual([{ id: 'FAKE-WAKE-1', at, started: true }]);
+  });
+});
+
 describe('the end of a run started by hand', () => {
   it('is its finish file next to the report: of a running attempt without a launch, and no other', () => {
     const report = path.join(dir, 'A', 'track-result.md');
