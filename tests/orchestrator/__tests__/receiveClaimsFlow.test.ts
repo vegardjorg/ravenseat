@@ -190,6 +190,15 @@ describe('receive: claims and fix round limits, wired', () => {
     expect(r3.out).not.toMatch(/adds or changes tests/);
   }, 120_000);
 
+  // e2e-ok: the way from the task in the queue to the reviewer's start line runs through all of receive (ROUTE-HELPERS-1 M2)
+  it('starts the reviewer with the client and model the task\'s client_routes names', () => {
+    const { run, report } = setup({ client_routes: { reviewer: { client: 'claude', model: 'haiku' } } });
+    report(`${RES}\n\n# Report A\n`);
+    const r = run('receive', 'A');
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/reviewer.*model=haiku/);
+  }, 120_000);
+
   it('a clean-delta fix round: a line when no finding file changed, none for the file or the key in the commit message', async () => {
     const key = 'reviewer#1:M1';
     const { scratch, wt, g, run, report } = setup({

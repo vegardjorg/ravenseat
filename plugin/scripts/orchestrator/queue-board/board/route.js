@@ -36,7 +36,7 @@ function drawTabTitle() {
 }
 
 // ---- J2: deep links ----
-const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks', 'plugins', 'page', 'learn']);
+const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks', 'routing', 'plugins', 'page', 'learn']);
 /** A lesson id of the Learn coach (board/learn.js); an id no lesson has opens the lesson list. */
 const ROUTE_LESSON = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
 /** A task id as the queue writes them (letters, digits, dot, dash, underscore); anything else is ignored. */

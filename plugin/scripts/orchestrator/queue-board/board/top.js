@@ -39,6 +39,7 @@ for (const [id, name] of [
   ['room-queue', 'tab-queue'],
   ['show-decisions', 'tab-decisions'],
   ['show-checks', 'tab-checks'],
+  ['show-routing', 'tab-routing'],
   ['show-plugins', 'tab-plugins'],
 ]) {
   const tab = $(id);
@@ -511,7 +512,7 @@ function setView(v) {
   }
   // The plan shows areas and projects, and Checks has no cards: the Filter menu (with the quick and saved filters,
   // QA-1d) is closed.
-  if (['checks', 'plugins', 'page', 'plan'].includes(v)) closeFilter(false);
+  if (['checks', 'routing', 'plugins', 'page', 'plan'].includes(v)) closeFilter(false);
   // The view stands in the address (J2, board/route.js).
   if (typeof syncRoute === 'function') syncRoute();
 }

@@ -59,6 +59,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A review or the triage can run on another client or model than the one that leads the queue, for all tasks (`clientRoutes`) or for one (`client_routes`); when that client cannot run, the leading one does it.
 - Your yes in the Antigravity chat, in the desktop app or the terminal, now opens the step it answers, as in Codex.
 - The adversarial review can wait its turn, take a plan or a report as input, and use its own client and model (`clientRoutes.adversarial`); the setting `adversarialReview.starts` picks what starts one, and is empty by default.
+- A Routing tab on the board and `ravenseat route` choose which client and model reviews, checks and builds.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

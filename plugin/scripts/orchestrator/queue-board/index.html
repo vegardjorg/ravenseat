@@ -67,6 +67,7 @@
     <script src="/board/question.js" defer></script>
     <script src="/board/decide.js" defer></script>
     <script src="/board/checks.js" defer></script>
+    <script src="/board/routing.js" defer></script>
     <script src="/board/editorlink.js" defer></script>
     <script src="/board/panel.js" defer></script>
     <script src="/board/edit.js" defer></script>
@@ -181,6 +182,19 @@
             title="What your project has for checking its code, and suggestions for what to add"
           >
             Checks
+          </button>
+          <!-- Which client and model does each kind of work (board/routing.js). -->
+          <button
+            type="button"
+            id="show-routing"
+            class="toggles-button"
+            role="tab"
+            aria-controls="board"
+            aria-selected="false"
+            tabindex="-1"
+            title="Routing: which client and model builds, reviews and checks"
+          >
+            Routing
           </button>
           <!-- Ravenseat plugins and your own hooks (board/hooks.js). features.plugins hides it. -->
           <button

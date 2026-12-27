@@ -232,6 +232,8 @@ if (command === 'init') {
   (await import('./cli/ownerLog.mjs')).cmdOwnerLog();
 } else if (command === 'settings') {
   (await import('./cli/settings.mjs')).cmdSettings();
+} else if (command === 'route') {
+  await (await import('./cli/route.mjs')).cmdRoute();
 } else if (command === 'share') {
   await (await import('./cli/share.mjs')).cmdShare();
 } else if (command === 'private') {
