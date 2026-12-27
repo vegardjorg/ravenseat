@@ -100,15 +100,26 @@ function deliverySeen(o) {
   return Number.isFinite(ended) && (!Number.isFinite(started) || ended >= started);
 }
 
+/** MACH-COUNT-1: is the task for another machine (`machine`, set by `start --machine`)? Its agent needs no slot or memory here. */
+function hasMachine(o) {
+  return typeof o?.machine === 'string' && o.machine !== '';
+}
+
+/** Does the task's agent run on another machine now? Not once it has delivered: gates and review run here. */
+function runsElsewhere(o) {
+  return hasMachine(o) && o.status === 'running' && !o.picked_by && !deliverySeen(o);
+}
+
 /**
  * Does the task count toward the queue's agent slots (maxConcurrent, maxDPlus) and the load ramp? Only while its agent
  * runs: status running with no delivery seen (deliverySeen). Not a task in review (its agent has ended; it counts
  * against maxReview instead, reviewHolder), and not a task a person or session has picked (it still has `picked_by`).
+ * Not a task whose agent runs on another machine (runsElsewhere): it uses no memory here.
  * Friction (JAM-3): none added; a delivered track frees its run slot, and the review WIP limit stops new starts when
  * deliveries pile up, visibly with its own line.
  */
 function counterAsAgent(o) {
-  if (o.status !== 'running' || o.picked_by || deliverySeen(o)) return false;
+  if (o.status !== 'running' || o.picked_by || deliverySeen(o) || runsElsewhere(o)) return false;
   // HF2-PARK (B1d): an agent the pulse marked gone (conflicts.js staleRunning, lib/autoUnblock.js markGone) holds no
   // slot, the same way a stale review round holds no review slot (reviewHold.js roundLive). A kept mark (the agent
   // showed life again, conflicts.js keptFiles) is a live agent and still counts. Lazy: conflicts.js requires this file.
@@ -446,6 +457,8 @@ module.exports = {
   longestPrefix,
   projectPaused,
   hasLabel,
+  hasMachine,
+  runsElsewhere,
   counterAsAgent,
   deliverySeen,
   reviewHolder,
