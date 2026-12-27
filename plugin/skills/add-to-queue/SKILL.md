@@ -6,7 +6,8 @@ description: Add saved-up or new work to the work queue (`ravenseat`) as right-s
 # Add to the work queue
 
 What goes in: **$ARGUMENTS** (if empty, ask what to add, or use the tasks the user described).
-You only ADD work: never build, start agents or run `ravenseat start`/`set`.
+You only ADD work: never build, start agents or run `ravenseat start`/`set`. One exception: a typo-size change the user
+asked for is fixed in the session, no question, no task (reference "Fix it now").
 
 **First Read `${CLAUDE_PLUGIN_ROOT}/skills/add-to-queue/reference.md`**: every step in full (its `<plugin root>` is
 `${CLAUDE_PLUGIN_ROOT}`). Step detail: `${CLAUDE_PLUGIN_ROOT}/docs/queue/skill-add-details.md`.
