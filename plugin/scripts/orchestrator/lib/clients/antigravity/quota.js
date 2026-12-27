@@ -6,8 +6,8 @@
 //   { id, window: "weekly" | "5h", remaining_fraction: 0 to 1, reset_time (can be missing) }.
 // Ravenseat starts Gemini models there, so the group "Gemini Models" is the one that counts.
 //
-// The call is slow, so the last answer is kept in the data folder for ten minutes, as percentages and times only. The
-// functions are async, so nothing can wait for the call inside the queue lock, which only runs synchronous code.
+// The call is slow, so the last answer is kept in the data folder for ten minutes, as percentages and times only. A call that
+// failed is kept as failed for five, so fill does not wait up to 15 seconds for it each time (SPARE-CLIENT-1). The functions are async, so nothing can wait for the call inside the queue lock, which only runs synchronous code.
 //
 // Used by: the Antigravity adapter (`quota`), for lib/clientQuota.js. Tested in: lib/__tests__/clientQuota.test.ts.
 // =============================================================
@@ -17,9 +17,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-/** The kept answer in the data folder: { measured, windows }. */
+/** The kept answer in the data folder: { measured, windows }, or { failed } with the time of a call that gave none. */
 const FILE = 'antigravity-quota.json';
 const KEEP_MS = 10 * 60 * 1000;
+const KEEP_FAILED_MS = 5 * 60 * 1000;
 /** The hard limit on the call. */
 const TIMEOUT_MS = 15_000;
 
@@ -63,15 +64,25 @@ async function runUsage({
   });
 }
 
-/** The kept answer while it is new enough, or null. */
+/** The kept answer while it is new enough: a reading, { failed } for a call that gave none, or null. */
 function kept(folder, now) {
   try {
-    const { measured, windows } = require('../../stateFile.js').parseJson(fs.readFileSync(path.join(folder, FILE), 'utf8'));
+    const { measured, windows, failed } = require('../../stateFile.js').parseJson(fs.readFileSync(path.join(folder, FILE), 'utf8'));
+    const within = (at, ms) => Number.isFinite(at) && at <= now && now - at < ms;
+    if (within(failed, KEEP_FAILED_MS)) return { failed };
     const good = (w) => Number.isFinite(w?.used) && Number.isFinite(w.minutes) && (w.resetsAt === null || Number.isFinite(w.resetsAt));
-    const fresh = Number.isFinite(measured) && measured <= now && now - measured < KEEP_MS;
-    return fresh && windows.length && windows.every(good) ? { measured, windows } : null;
+    return within(measured, KEEP_MS) && windows.length && windows.every(good) ? { measured, windows } : null;
   } catch {
     return null; // error-ignored: nothing kept, so agy is asked
+  }
+}
+
+/** Keeps an answer for the next call. */
+function keep(folder, answer) {
+  try {
+    if (folder) require('../../store/fileBackend.js').writeJson(path.join(folder, FILE), answer);
+  } catch {
+    // error-ignored: not kept, so the next call asks agy again
   }
 }
 
@@ -82,21 +93,16 @@ function kept(folder, now) {
  */
 async function read({ folder = null, now = Date.now(), env = process.env, run = () => runUsage({ env }) } = {}) {
   const before = folder ? kept(folder, now) : null;
-  if (before) return before;
+  if (before) return before.failed ? null : before;
   let windows;
   try {
     windows = parse(await run());
   } catch {
-    return null; // error-ignored: agy is missing, signed out, too slow or printed no JSON: not known
+    windows = null; // error-ignored: agy is missing, signed out, too slow or printed no JSON: not known
   }
-  if (!windows) return null;
-  const reading = { measured: now, windows };
-  try {
-    if (folder) require('../../store/fileBackend.js').writeJson(path.join(folder, FILE), reading);
-  } catch {
-    // error-ignored: not kept, so the next call asks agy again
-  }
+  const reading = windows && { measured: now, windows };
+  keep(folder, reading ?? { failed: now });
   return reading;
 }
 
-module.exports = { FILE, KEEP_MS, TIMEOUT_MS, runUsage, read };
+module.exports = { FILE, KEEP_MS, KEEP_FAILED_MS, TIMEOUT_MS, runUsage, read };

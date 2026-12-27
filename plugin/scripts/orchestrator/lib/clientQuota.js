@@ -12,7 +12,7 @@
 //
 // quotaOf is async and may take 15 seconds (Antigravity): ask before the queue lock, never inside it.
 //
-// Used by: cli/cost.mjs (`ravenseat capacity`). Tested in: lib/__tests__/clientQuota.test.ts.
+// Used by: cli/cost.mjs (`ravenseat capacity`) and lib/routeTable.js startLook (the spare client, before fill and start). Tested in: lib/__tests__/clientQuota.test.ts.
 // =============================================================
 'use strict';
 
@@ -90,6 +90,19 @@ async function installedClients({
 }
 
 const WINDOW_NAMES = { 300: '5-hour window', 10080: 'week' };
+const windowName = (w) => WINDOW_NAMES[w.minutes] ?? `${w.minutes}-minute window`;
+const percentOf = (w) => `${Math.round(w.used * 10) / 10} %`;
+
+/**
+ * What makes a low reading low, its fullest window that has not reset: { percent: '93 %', text: '93 % of its 5-hour window (resets …)' }.
+ * @param {{ windows: object[] }} q quotaOf's answer with state low @param {{ now: number, tz?: string }} o
+ */
+function lowText(q, { now, tz }) {
+  const [w] = q.windows.filter((x) => x.used >= LOW_PERCENT && !hasReset(x, now)).sort((a, b) => b.used - a.used);
+  const percent = percentOf(w);
+  const reset = w.resetsAt === null ? '' : ` (resets ${require('./queueCapacity.js').timeText(w.resetsAt, tz)})`;
+  return { percent, text: `${percent} of its ${windowName(w)}${reset}` };
+}
 
 /** One client's line. `tz`: the time zone of the reset times (default: the config's, else this machine's). */
 function lineOf(name, q, { now, tz }) {
@@ -99,7 +112,7 @@ function lineOf(name, q, { now, tz }) {
     if (w.resetsAt === null) return '';
     return hasReset(w, now) ? ', has reset since' : `, resets ${timeText(w.resetsAt, tz)}`;
   };
-  const windows = q.windows.map((w) => `${WINDOW_NAMES[w.minutes] ?? `${w.minutes}-minute window`} ${Math.round(w.used * 10) / 10} % used${reset(w)}`);
+  const windows = q.windows.map((w) => `${windowName(w)} ${percentOf(w)} used${reset(w)}`);
   const age = `Read ${Math.max(0, Math.round((now - q.measured) / 60_000))} min ago`;
   const end = { low: `Almost empty. ${age}.`, ok: `${age}.`, unknown: `${age}, too old to tell what is left now.` }[q.state];
   return `${name}: ${windows.join('; ')}. ${end}`;
@@ -112,4 +125,4 @@ async function quotaLines({ installed, tz, now = Date.now(), ...o } = {}) {
   return Promise.all(ids.map(async (id) => lineOf(nameOf(id), await quotaOf(id, { ...o, now }), { now, tz })));
 }
 
-module.exports = { LOW_PERCENT, quotaOf, installedClients, quotaLines };
+module.exports = { LOW_PERCENT, quotaOf, installedClients, lowText, quotaLines };

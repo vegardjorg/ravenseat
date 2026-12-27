@@ -91,6 +91,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Keep the agents out of files you work in yourself: `ravenseat pick --area "src/auth/**" --until tomorrow` makes ready tasks there wait until the time is over or you release it, and push-check now names your own commits in plain words.
 - `ravenseat capacity` shows how much of its quota each client on your machine has used (Claude, Codex and Antigravity), when it resets, and which client cannot tell.
 - Read the whole discussion about a task in one place, with the plan, the review findings, what was decided and why: the Discussion fold in the task panel, or `ravenseat info <id> --discussion`.
+- Name a spare client with `ravenseat route spare codex` or on the Routing tab, and new tasks go to it when the client that would take them has used 90 % of its quota. Off until you name one.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

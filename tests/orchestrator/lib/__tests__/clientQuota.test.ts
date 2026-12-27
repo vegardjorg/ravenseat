@@ -289,6 +289,19 @@ describe('Antigravity: its own usage command', () => {
     expect(calls).toBe(2);
   });
 
+  it('SPARE-CLIENT-1: a call that failed is not made again for 5 minutes, so fill never waits for it again and again', async () => {
+    for (const fails of [() => Promise.reject(new Error('killed')), () => Promise.resolve('Please sign in')]) {
+      const folder = tmp();
+      let calls = 0;
+      const run = () => ((calls += 1), fails());
+      for (const now of [NOW, NOW + MIN, NOW + 4 * MIN]) expect((await agy(run, { folder, now })).state).toBe('unknown');
+      expect(calls).toBe(1);
+      expect((await agy(says(agyAnswer(0.05)), { folder, now: NOW + 5 * MIN })).state).toBe('low');
+      expect((await agy(run, { folder, now: NOW + 6 * MIN })).state).toBe('low'); // the good answer took its place
+      expect(calls).toBe(1);
+    }
+  });
+
   it('asks again when the kept answer is broken or from the future', async () => {
     for (const text of ['{"measured":', '{"measured":"x","windows":[]}', JSON.stringify({ measured: NOW, windows: [{ minutes: 300, used: 'x' }] }), JSON.stringify({ measured: NOW + HOUR, windows: [{ minutes: 300, used: 1, resetsAt: null }] })]) {
       const folder = tmp();
