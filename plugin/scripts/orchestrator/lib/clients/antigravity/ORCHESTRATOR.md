@@ -81,7 +81,12 @@ CLI line at the end of this file in its place. Do what the output says: most ans
   this chat counts, so they always answer there.
 - The owner starts the board with `ravenseat board` in their own terminal; never start it from this session. Never look
   for its key and never call its API. `ravenseat setup` with `--apply` is the owner's too.
-- Never run `git push`, and never recommend one. The owner pushes from their own terminal.
+- Never recommend a push. When the owner writes "push", run `ravenseat push-check`, then one plain
+  `git push <remote> <branch>` alone on its line, never with `--no-verify`. Without their word a push is refused.
+  Their word opens a push of the base branch, a tag on it or the `batch/` branch push-check prints. Any other branch is refused
+  with their word too, unless `push.allowBranches` names it: they push it from their own terminal.
+  With `push.mode` `threshold` the mode is their word for the base branch: push it when `ravenseat push-check` says READY or
+  LARGE. With `per-merge` the queue pushes after each merge, and you never push, ask or wait.
 
 ## After a restart or a cut in the conversation
 

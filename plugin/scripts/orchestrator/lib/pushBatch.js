@@ -1263,14 +1263,14 @@ function rowsFrom(fs, file, from, to) {
 }
 
 /**
- * The rows of a Codex session file as Claude Code writes them (clients/codex/session.js, the reader approval/hostOwner.js
- * uses too), or null for Claude Code's own transcript. There a turn says what started it, so no older part is searched for
- * scheduled prompts. Throws for a session no person writes in (codex exec, a subagent): no word counts there.
+ * The rows of a Codex or Antigravity session file as Claude Code writes them (clients/<client>/session.js, the readers
+ * approval/hostOwner.js uses too), or null for Claude Code's own transcript. There a row or its turn says who wrote it, so no
+ * older part is searched for scheduled prompts. Throws for a session no person writes in (codex exec, a subagent): no word counts there.
  */
-function codexRows(file) {
-  const CS = require('./clients/codex/session.js');
-  if (!CS.isSession(file)) return null;
-  const tail = CS.readTail(file);
+function clientRows(file) {
+  const reader = [require('./clients/antigravity/session.js'), require('./clients/codex/session.js')].find((r) => r.isSession(file));
+  if (!reader) return null;
+  const tail = reader.readTail(file);
   if (!tail) throw new Error('no person writes in this session');
   return { text: tail.text, start: 0 };
 }
@@ -1359,7 +1359,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     let from = Math.max(0, size - CHAT_WORD_TAIL);
     const at = active?.wordOffset;
     if (active && active.transcript === own && Number.isInteger(at) && at < from && size - at <= CHAT_WORD_REGION_MAX && wordRowAt(fs, own, at, size, active)) from = at;
-    const rows = codexRows(own) ?? rowsFrom(fs, own, from, size);
+    const rows = clientRows(own) ?? rowsFrom(fs, own, from, size);
     let scan = chatWordScan(rows.text, [], null, now);
     // The rest of the file is read only when there is a word it could change.
     const earlier = scan.word && rows.start > 0 ? scheduledBefore(fs, own, rows.start) : null;
@@ -1860,7 +1860,7 @@ function pushAlone(command) {
 function askedAt(transcript, question, until) {
   const fs = require('node:fs');
   const size = fs.statSync(transcript).size;
-  const lines = (codexRows(transcript) ?? rowsFrom(fs, transcript, Math.max(0, size - CHAT_WORD_TAIL), size)).text.split('\n');
+  const lines = (clientRows(transcript) ?? rowsFrom(fs, transcript, Math.max(0, size - CHAT_WORD_TAIL), size)).text.split('\n');
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     if (!lines[i].includes('"assistant"')) continue;
     let e;
@@ -2354,11 +2354,11 @@ function newestMainTranscript(dir, fsImpl = null) {
  * PUSH-WORD-ONLY-1: may push-check print push commands and push steps? True in mode threshold, else only when the
  * owner's word counts in the main session's transcript (the newest .jsonl in `dir`, the project's transcripts folder;
  * `transcript` names one instead). Display only: it never records a use (the push guard does, at the push), and the
- * guard checks the word again on its own. In a Codex session its own file is read (`env`, `home`: clients/codex/session.js ownFile).
+ * guard checks the word again on its own. In a Codex or Antigravity session its own file is read (`env`, `home`: clients/<client>/session.js ownFile).
  */
 function ownerSaidPush({ cfg = {}, dir = null, transcript = null, folder = null, timeLog = null, now = Date.now(), fsImpl = null, env, home } = {}) {
   if (!wordNeeded(cfg)) return true;
-  const file = transcript ?? require('./clients/codex/session.js').ownFile({ env, home }) ?? (dir ? newestMainTranscript(dir, fsImpl) : null);
+  const file = transcript ?? require('./clients/codex/session.js').ownFile({ env, home }) ?? require('./clients/antigravity/session.js').ownFile({ env, home }) ?? (dir ? newestMainTranscript(dir, fsImpl) : null);
   return proofWordCheck({ cfg, transcript: file, folder, timeLog, now, fsImpl }).deny === null;
 }
 

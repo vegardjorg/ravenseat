@@ -6,6 +6,8 @@
 //   readTail(file)               the end of the file as Claude Code's transcript rows, so approval/transcript.js reads the owner's line
 //                                with its own rules, as for Codex (../codex/session.js, whose row reader this uses)
 //   isSession(file)              is it such a file, by its path? A file in any other folder has no owner line
+//   canRead(file)                does it hold rows that can be read? A push asks it: a missing or damaged file is a chat nobody can read
+//   isAgent(env, cwd)            is this command an agent's (see ownFile)? git's own pre-push asks it (lib/hostPush.cjs)
 //   isOwn(file, id)              is it the transcript of this conversation? The hook asks it (policyAntigravity.js decide)
 //   inRecords(file)              does this path lie in the folder of any such transcript? No file tool writes there (policyAntigravity.js)
 //   ownFile({ env, home, cwd })  the transcript of the conversation this command runs in, or null
@@ -13,8 +15,13 @@
 //
 // Who wrote a row is Antigravity's word, never the text's: type USER_INPUT with source USER_EXPLICIT is the person's. Any other row
 // that is not the model's or the system's, and one that does not parse, has a writer nobody knows: then no older line counts
-// either. A system message is not the owner's and takes the question before it away. The text may stand in <USER_REQUEST> tags with
-// the client's own additions after them; only the text inside is read, and tags in any other form make the row unclear.
+// either. A system message is not the owner's and takes the question before it away. The client may put the text in <USER_REQUEST>
+// tags, and may add blocks in tags of its own (an attached file). One rule: with that frame the text in it is read, else the whole
+// content, and of either only what stands before the first block and after the last, whatever the name of a tag. Text between two
+// blocks makes the row unclear, so the owner is asked again: it can be theirs (a "no"), or that of a file that holds its own
+// closing tag. A self-closing tag is an empty block. The row is also unclear with a second frame (a file that names the tag
+// counts), a closing tag with no partner, text beside the frame, or blocks on both sides of it, since files can then have made the
+// frame. An opening tag with no partner is typed text in the frame (`fix the <Button>`), and makes a row without a frame unclear.
 //
 // ownFile: Antigravity gives each command its conversation's id (ANTIGRAVITY_CONVERSATION_ID, in the conversations skill it
 // ships). A caller can write another id there, so ranHere asks for the command in that very conversation, after the owner's
@@ -30,7 +37,7 @@
 // ships: `content` holds the model's text, `tool_calls` its calls, and the names of the variables. Not measured: whether the tags stand
 // in the file, that the variables reach a command, and that the call is in the file before the command starts. Any of them wrong
 // means no line, so the board stays.
-// Used by: approval/transcript.js, approval/hostOwner.js, ./policyAntigravity.js. Tested in antigravitySession.test.ts.
+// Used by: approval/transcript.js, approval/hostOwner.js, lib/pushBatch.js, lib/hostPush.cjs, ./policyAntigravity.js. Tested in antigravitySession.test.ts.
 // =============================================================
 'use strict';
 
@@ -43,8 +50,11 @@ const { ID, UNKNOWN, rowsOf, plain } = require('../codex/session.js');
 const APPS = Object.freeze(['antigravity', 'antigravity-cli']);
 /** The names of the transcript, the whole one first. */
 const NAMES = Object.freeze(['transcript_full.jsonl', 'transcript.jsonl']);
-/** Everything the client puts around or after the person's text stands in one of these tags. */
-const TAG = /<\/?(?:USER_REQUEST|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>/;
+/** Each tag of the frame round the person's own text, in any form, and a row with that frame: before it, in it, after it. */
+const FRAME_TAG = /<\/?USER_REQUEST\b/g;
+const FRAMED = /^([^]*)<USER_REQUEST>([^]*)<\/USER_REQUEST>([^]*)$/;
+/** Any tag: "/" when it is a closing one, and its name. A self-closing one ends in "/>". */
+const TAG = /<(\/?)([A-Za-z_][\w:.-]*)(?:\s[^<>]*)?\/?>/g;
 
 const logsOf = (home, app, id) => path.join(home, '.gemini', app, 'brain', id, '.system_generated', 'logs');
 
@@ -57,22 +67,62 @@ function conversationOf(file) {
   return path.dirname(parts.join(path.sep)) === logsOf('', app, id) ? id : null;
 }
 const isSession = (file) => conversationOf(file) !== null;
+const canRead = (file) => isSession(file) && rowsOf(file).some((row) => typeof row?.type === 'string');
 const isOwn = (file, id) => typeof id === 'string' && conversationOf(file) === id;
 
 /** The folder Antigravity keeps its record of a conversation in, in a path with "/". In any case, on every platform: never looser than the file system. */
 const RECORDS = new RegExp(`/\\.gemini/(?:${APPS.join('|')})/brain/[^/]+/\\.system_generated(?:/|$)`, 'i');
-/** As written and with links resolved (lib/pathKey.js keys), so a link to that folder counts. */
-const inRecords = (file) => require('../../pathKey.js').keys(file).some((form) => RECORDS.test(form));
+/**
+ * As written, and with links resolved (lib/pathKey.js keys), so a link to that folder counts. When .gemini or a folder below it is
+ * the link, its real path has another name, so the file is looked for under the real path of each brain folder too.
+ */
+function inRecords(file, home = os.userInfo().homedir) {
+  const PK = require('../../pathKey.js');
+  if ([...PK.keys(file), ...PK.readings(file).flat()].some((form) => RECORDS.test(form))) return true;
+  return APPS.some((app) => PK.rels(file, path.join(home, '.gemini', app, 'brain')).some((below) => /^[^/]+\/\.system_generated(?:\/|$)/i.test(below)));
+}
 
-/** The person's words in a row's content, or null when it is not clear which they are. */
+/**
+ * The pieces of a text that stand outside its tagged blocks, in order: one more than the blocks. A tag inside a block is that
+ * block's text, and a self-closing tag is a block with nothing in it. Null when a closing tag has no partner, or an opening one
+ * has none; with `typed` that opening tag is plain text, and so is always the `<T>` of `Array<T>`.
+ */
+function outside(text, typed = false) {
+  const pieces = [];
+  let at = 0;
+  for (const { 0: tag, 1: closing, 2: name, index } of text.matchAll(TAG)) {
+    if (index < at) continue; // inside the block before it
+    if (closing) return null;
+    const from = index + tag.length;
+    const close = tag.endsWith('/>') ? '' : `</${name}>`;
+    const end = text.indexOf(close, from);
+    if (end < 0) {
+      if (typed || /\w/.test(text[index - 1] ?? '')) continue;
+      return null;
+    }
+    pieces.push(text.slice(at, index));
+    at = end + close.length;
+  }
+  return [...pieces, text.slice(at)];
+}
+
+/** What stands before the first block and after the last one. Null with text between two blocks: a file can put it there, and so can the owner (a "no"). */
+function ends(pieces) {
+  if (!pieces || pieces.length === 1) return pieces && pieces[0];
+  if (pieces.slice(1, -1).some((piece) => piece.trim())) return null;
+  return `${pieces[0]} ${pieces.at(-1)}`.trim() || null;
+}
+
+/** The person's words in a row's content, or null when it is not clear which they are (see the header). */
 function wordsOf(content) {
   if (typeof content !== 'string') return null;
-  if (!TAG.test(content)) return content;
-  const [before, rest, more] = content.split('<USER_REQUEST>');
-  if (before.trim() || rest === undefined || more !== undefined) return null;
-  const [words, after, again] = rest.split('</USER_REQUEST>');
-  if (after === undefined || again !== undefined || TAG.test(words)) return null;
-  return !after.trim() || /^<([A-Z_]+)>[\s\S]*<\/[A-Z_]+>$/.test(after.trim()) ? words.trim() : null;
+  const tags = content.match(FRAME_TAG);
+  if (!tags) return ends(outside(content));
+  const [, before, typed, after] = (tags.length === 2 && content.match(FRAMED)) || [];
+  if (typed === undefined) return null;
+  if (before.trim() && after.trim()) return null; // one file, or two together, can make a frame between them
+  if ([before, after].some((text) => outside(text)?.some((piece) => piece.trim()) ?? true)) return null;
+  return ends(outside(typed, true))?.trim() || null;
 }
 
 /** One row as Claude Code writes it, or null for one that says nothing about the owner's line. */
@@ -127,4 +177,4 @@ function ranHere(file, args, at) {
   });
 }
 
-module.exports = { isSession, isOwn, inRecords, readTail, ownFile, ranHere };
+module.exports = { isSession, canRead, isAgent, isOwn, inRecords, readTail, ownFile, ranHere };

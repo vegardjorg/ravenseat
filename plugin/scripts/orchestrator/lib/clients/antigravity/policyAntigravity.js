@@ -23,9 +23,9 @@
 //
 // SELF-ACCESS-1 (owner 27.12): this session has no more limits than Claude Code has. What is refused on top of Claude's own
 // answers, each with the harm it stops, and nothing else:
-//   canPush        a push in any push.mode: work leaves the machine without the owner's word. In Codex (`ownerChat: true`) one plain push
-//                  gets the push guard's own answer for the main session instead (ownerPush): its owner's "push" or yes,
-//                  or one line of information when that chat cannot be read
+//   canPush        a push in any push.mode: work leaves the machine without the owner's word. One plain push of this session gets the push
+//                  guard's own answer for the main session instead (ownerPush): the owner's "push" or yes in the chat, push.mode, or
+//                  one line of information when that chat cannot be read. An agent's push is always refused
 //   stateWrite     a shell write of the queue's own files, by the rule Claude's queue agents have (gateEvidence.js tamperReason),
 //                  and a redirect into one: a forged queue, evidence or owner log. A read passes, by any program
 //   changesSetup   a `ravenseat setup` that installs, undoes or replaces the hooks and rules (approval/hostOwner.js setupChanges):
@@ -45,10 +45,9 @@
 //
 // An ask is a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is not tried in
 // a real run. The owner's yes in the session's chat opens the step (`ownerChat`) by Claude Code's own check (approval/hostOwner.js
-// saidYes, which the CLI asks again itself), and a call that is refused after all gives the yes back. The shipped Antigravity
-// host has 'steps' (AGY-OWNER-APP-1): the owner's calls and never a push, read only from the transcript of the call's own
-// conversation (./session.js, with its limits). The Codex host (../codex/policyCodex.js) has true: a push too, and it keeps
-// track of the uses itself.
+// saidYes, which the CLI asks again itself), and a call that is refused after all gives the yes back. ownerChat
+// is the client whose chat it is (lib/hostPush.cjs CHATS). This host reads only the transcript of the call's own conversation
+// (./session.js, with its limits). The Codex host (../codex/policyCodex.js) names its file and keeps track of the uses itself.
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
 // Accepted limits, for every session here: a push or a write that is built from variables, or in a line that hands its command
 // to another program or a script file, can pass, as it does in Claude Code. Text typed into
@@ -102,7 +101,7 @@ const CONFIG_UNREAD = Object.freeze({
 });
 /** Added to a held ask no yes opens, or whose chat cannot be read: the way on it names for Claude Code (--owner-said) does not hold here. */
 const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
-/** The held rules a yes can open where the chat is read (ownerChat, with approvals.ask off): the queue's owner calls (approval/calls.js overrideOf). */
+/** The held rules a yes can open where the chat is read (with approvals.ask off): the queue's owner calls (approval/calls.js overrideOf). */
 const CHAT_RULES = new Set(['override-by-owner', 'override-flag', 'override-weaken', 'override-owner-command']);
 /** The words added to those. */
 const OWNER_CHAT = "The owner's own yes in this chat opens it, for one step alone on its line: ask with the step's id and command word, wait for the answer, then run the call again. For a yes in another language or in other words, add --reading \"<ID>: <choice> because '<the owner's words>'\". When it is still held after that, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
@@ -134,13 +133,14 @@ const RECORD_DENY = Object.freeze({
     'write-guard: this file lies in .system_generated, where Antigravity keeps its record of a conversation. Ravenseat reads the owner\'s answers there, so only Antigravity writes it. ' +
     "The rest of this conversation's own folder is free: put the file there or in the project.",
 });
+/** For an agent; the user's own session gets PUSH_CHAT_DENY. */
 const PUSH_DENY = Object.freeze({
   kind: 'deny',
   rule: 'agent-push',
   guard: 'push',
-  reason: 'push-guard: this line pushes, or runs a git command the guard cannot read (an alias?). An Antigravity session never pushes: the owner does it from their own terminal.',
+  reason: 'push-guard: this line pushes, or runs a git command the guard cannot read (an alias?). An agent never pushes: the owner does it from their own terminal.',
 });
-/** The way on for a held push where the chat opens one (ownerChat true). */
+/** The way on for a held push of the user's own session. */
 const PUSH_CHAT = 'The owner\'s own "push" in this chat, or their yes to your one question that names this push, lets one plain "git push <remote> <name>" alone on its line through, for the base branch, a tag whose commit is on it, or a batch/ branch of the CI proof. Every other push, and one without their word, the owner makes from their own terminal.';
 /** The same for a branch that is none of those: Claude Code asks in a dialog there (push.otherBranches), and here no dialog reaches a person. */
 const PUSH_BRANCH = 'No word in this chat opens it: the owner pushes this branch from their own terminal, or names it in push.allowBranches in queue.config.json, and then their "push" lets it through.';
@@ -564,8 +564,9 @@ function mainControlAsk(p, reads) {
  * @param {{ reads?: object, guards?: () => Promise<object>, shellContext?: object, env?: object, enter?: (dir: string) => void,
  *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
  *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
- *   readings, startedIn: see HERE; ownerChat ('steps', true or false): what the owner's yes in the session's chat opens (see the header);
- *   onNote: gets the one line about a push that goes on although that chat could not be read (ownerPush)
+ *   readings, startedIn: see HERE; ownerChat ('antigravity' or 'codex'): the client whose chat holds the owner's words (see the header);
+ *   onNote: gets the one line about a push that goes on although that chat could not be read (ownerPush). Antigravity's answer to
+ *   a tool call has no place for a text beside a pass, so there it goes to stderr; git's own pre-push prints it too
  */
 function createHost({
   reads = projectReads,
@@ -577,9 +578,11 @@ function createHost({
   record = (row) => require('../../guardLog.js').recordHook(row),
   readings = HERE.readings,
   startedIn = HERE.startedIn,
-  ownerChat = 'steps',
-  onNote = () => undefined,
+  ownerChat = CLIENT,
+  onNote = (line) => process.stderr.write(`${line}\n`),
 } = {}) {
+  /** The line for onNote about the call that is judged now, or ''. */
+  let unreadLine = '';
   const from = { readings, startedIn };
   /**
    * The agent type of a call in this project, or null for the user's own session: a subagent never is that one, nor is a run
@@ -595,24 +598,24 @@ function createHost({
    * Claude Code's main session: the owner's word or yes, the secret scan, the tag rules. It uses the yes up, so it is asked
    * once a call (opened), for the folder the push runs in (runsIn); the approval event after it asks lib/pushBatch.js saidPush.
    * An ask is a deny here, as every other.
-   * CDX-HOOK-UNREAD-1: a chat that cannot be read (no file, or no session file) holds no word, and git's own pre-push has the
+   * CDX-HOOK-UNREAD-1: a chat that cannot be read (hostPush.cjs chatRead) holds no word, and git's own pre-push has the
    * rule for it (hostPush.cjs unreadSays): with push.mode owner a push to the configured remote goes on with one line (onNote)
    * when the word is all it lacks (`free`). The secret scan, the private files, the branch rules and a red check hold it as before. In the other modes
    * only what the mode lets through goes.
    */
   const ownerPush = (decideShell, input, command, cwd, { logSecretRead, opened, runsIn, pushVerdict }) => {
-    if (ownerChat !== true) return PUSH_DENY;
     const PB = require('../../pushBatch.js');
     const HP = require('../../hostPush.cjs');
     const line = command.trim();
     const alone = PB.pushAlone(PB.pushReadingOf(line)?.push ?? line);
-    if (!alone) return PUSH_CHAT_DENY;
+    // A text typed into a running program: which program reads it, and in which folder, is not known.
+    if (!alone || typedTexts(input.tool)) return PUSH_CHAT_DENY;
     if (!runsIn.has(cwd)) return PASS; // judged in the folder it runs in, which is one of the others
     const key = `${cwd}\0${line}`;
     if (opened.has(key)) return opened.get(key);
     const cfg = shellContext.k ?? reads.config();
     const git = shellContext.git ? (args) => shellContext.git(cwd, args) : require('../../queueGit.js').makeGit(cwd);
-    const unread = !input.transcript || !require('../codex/session.js').isSession(input.transcript);
+    const unread = !HP.chatRead(ownerChat, input.chat);
     const free = unread && !cfg.configError && PB.wordNeeded(cfg) && HP.wordCounts(cfg) && alone.remote === (cfg.remote || 'origin');
     // Only a push that lacks the owner's word is told how to get it; a secret or a private file in it is not theirs to wave on.
     const wayOn = (why, rule) => {
@@ -644,7 +647,7 @@ function createHost({
       // A lone tag whose commit is on the remote base: that question is about the word and nothing else.
       const onlyWord = free && r.decision === 'ask' && r.rule === 'push-tag';
       if (!onlyWord && answerOf(r, 'push').kind !== 'pass') answer = held([r.reason, r.push?.way].filter(Boolean).join(' '), r.rule);
-      else if (free) onNote(HP.uncheckedLine(note));
+      else if (free) unreadLine = HP.uncheckedLine(note, ownerChat);
     }
     if (!free && answer === PASS && (unread || !input.useYes)) {
       const yes = PB.saidPush({ cfg, transcript: input.transcript, folder: reads.dataFolder(), command: line, git, layer: 'approval' });
@@ -678,7 +681,7 @@ function createHost({
       // a loop is no push there. AS_USER is not that session to it, so that session's own answer to this rule counts.
       if (r?.rule === 'unread-push' && answerOf(ask(settings, null, []), 'push').kind === 'pass') continue;
       if (main.kind === 'pass') continue;
-      if (!ownerChat || !input.transcript || main.kind !== 'force_ask') return main;
+      if (!input.transcript || main.kind !== 'force_ask') return main;
       // A held step alone on its line: the owner's yes to it opens it. Beside another command, that one could be what is held.
       if (!SC.commandList(command).readings.every((commands) => commands.length === 1)) return main;
       const line = withoutEscapes(command);
@@ -834,22 +837,27 @@ function createHost({
       if (!context.inQueue) return PASS;
       if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
       const input = localInput(raw, from);
-      const steps = ownerChat === 'steps';
+      const own = ownerChat === CLIENT;
+      unreadLine = '';
+      input.chat = raw.transcript; // the file of another conversation can be read, and holds no word for this call
       // Only the chat of the conversation this call runs in; the owner's yes is used up here, before the call runs.
-      if (steps) Object.assign(input, { useYes: true, transcript: require('./session.js').isOwn(raw.transcript, raw.conversationId) ? raw.transcript : null });
+      if (own) Object.assign(input, { useYes: true, transcript: require('./session.js').isOwn(raw.transcript, raw.conversationId) ? raw.transcript : null });
       let answer = await policy.decide(input, context);
       const { name } = input.tool;
       const acts = WRITE_TOOLS.has(name) || name === 'run_command' || Boolean(typedTexts(input.tool)?.length);
       if (acts && answer.kind !== 'deny' && elapsed() >= BUDGET_MS) answer = LATE;
-      if (steps && answer.kind === 'pass') require('../../approvalAsk.js').settleOwnerSpends('allow'); // the call runs: a yes it used stays used
-      if (answer.kind === 'pass') return answer;
-      if (ownerChat) require('../../approvalAsk.js').settleOwnerSpends('deny'); // the call does not run, so a yes it used is given back
+      if (own && answer.kind === 'pass') require('../../approvalAsk.js').settleOwnerSpends('allow'); // the call runs: a yes it used stays used
+      if (answer.kind === 'pass') {
+        if (unreadLine) onNote(unreadLine);
+        return answer;
+      }
+      require('../../approvalAsk.js').settleOwnerSpends('deny'); // the call does not run, so a yes it used is given back
       const asks = answer.kind !== 'deny';
       // policy.js's own answers carry no rule: its ask is always about an agent control file.
       const rule = answer.rule ?? (asks ? 'control-file' : 'role');
       const { decision, reason } = require('../../noDialog.js').held(asks ? 'ask' : 'deny', answer.reason, { cfg: {}, env: {}, rule }); // no dialog, see the header
       record({ guard: answer.guard ?? CLIENT, rule, decision, input: payloadOf(input, context, input.tool) });
-      const byChat = ownerChat && (!steps || input.transcript) && CHAT_RULES.has(rule) && (shellContext.k ?? reads.config()).approvals?.ask !== true;
+      const byChat = (!own || input.transcript) && CHAT_RULES.has(rule) && (shellContext.k ?? reads.config()).approvals?.ask !== true;
       return { kind: 'deny', reason: asks ? `${reason} ${byChat ? OWNER_CHAT : OWNER_ONLY}` : reason };
     },
   };

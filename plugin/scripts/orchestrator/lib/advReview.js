@@ -11,6 +11,9 @@
 // while a review runs is kept in the state (waiting), and the tick that ends the running one starts it. A plan or a report
 // goes as its text with the files it names (prepareTexts). What an agent and model has had is in `sent`, so it never gets
 // the same commits, plan version or report from a start twice.
+// The four places (ADV-TRIGGERS-2) ask only with their switch on: push-check (pushReview, which alone waits, for at most
+// PUSH_WAIT_MIN), plan new and plan edit (planAsks), and receive (deliveryAsk). A caller passes begin no other file than a
+// registered plan source or the task's own report (ownFile).
 //
 // One tick (the pulse, cli/advReview.mjs advReviewStep) does what is due, in this order:
 //   1. settles the running review: who has answered, who is missing and why. All settled: the answers are joined.
@@ -26,7 +29,7 @@
 // whatever else it holds. An agent that is not chosen, or whose adapter says it is not ready, gets nothing. The answers are kept outside that folder, so no agent is
 // pointed at another's answer. An answer is data: it is only listed.
 //
-// NEVER IN THE WAY: nothing here is read by a merge, a start or a push, it takes no track slot, and tick never throws.
+// NEVER IN THE WAY: no merge, start or push is decided by anything here, it takes no track slot, and tick never throws.
 // Never two at a time and never one twice: the claim (state.running) is taken under the store lock before anything is
 // prepared, an agent's run claims its own place the same way, and what died is named as missing, not started again.
 // The reviewed commit moves only when an agent has answered. When none did, the count stands and the next try waits for
@@ -40,7 +43,7 @@
 // (lib/clients/index.js when left out), resolve(bin, script) (findProgram; left out, begin does not ask if a program is
 // installed) }; for runAgent also exec(command, args, o).
 //
-// Used by: cli/advReview.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
+// Used by: cli/advReview.mjs, push-check.mjs, cli/plans.mjs, cli/merge/receive.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
 'use strict';
 
@@ -100,6 +103,9 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // ---- The settings and the agents --------------------------------------------------------------------------------------
 
+/** Is this start switched on? Its caller asks this first, and with it off starts nothing and prints nothing. */
+const startOn = (config, kind) => listOf(config?.adversarialReview?.starts).includes(kind);
+
 /**
  * The settings, with the default for a value that cannot be used (`badEvery`: that value, which status names). `agents`: who
  * gets the code. A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
@@ -116,7 +122,7 @@ function settingsOf(config) {
     enabled: c.enabled === true,
     every: ok ? n : 20,
     badEvery: ok || n === undefined ? null : JSON.stringify(n),
-    starts: STARTS.filter((k) => listOf(c.starts).includes(k)),
+    starts: STARTS.filter((k) => startOn(config, k)),
     agents: route ? [route.client].filter(Boolean) : listOf(c.agents).map(String),
     model: (used ? used(route.model) : route?.model) ?? null,
     problem: route?.problem ?? null,
@@ -493,8 +499,15 @@ function strayKeys(file, lines, { from, to, read, keyed, skip }) {
   return out;
 }
 
-/** A line of an .env file by its form: no space around the =, so most assignments in source code are none. */
-const ENV_FORM = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*=\S/;
+/**
+ * A line of an .env file by its form: an upper-case name and no space around the =, so an assignment, an attribute
+ * (className="card") or an argument (timeout=30) in source code is none.
+ */
+const ENV_FORM = /^\s*(?:export\s+)?[A-Z_][A-Z0-9_.-]*=\S/;
+/** What stands before such a line in a text: the mark of a list, a quote or a table, a backtick, the $ of a shell. */
+const MARKS = /^(?:[\s>|`$]|[-*+]\s|\d+[.)]\s)+/;
+/** A line without those marks, and each of its code spans and table cells the same way: where a line of an .env file can stand. */
+const envPlaces = (text) => [text, ...text.split(/[`|]/)].map((t) => t.replace(MARKS, ''));
 /** The rules read no more than 4000 characters of a line in full (secretScan.js matchValue); a longer one goes in pieces too. */
 const PIECE = 4000;
 const OVERLAP = 1000;
@@ -503,7 +516,7 @@ const OVERLAP = 1000;
  * RS.matchLines for a plan, a report and the files it names. Its rules for a password in a URI, a name with a value and a line
  * of an .env file skip docs, tests and examples by the file's name, and such a text is nearly always .md. Here they read every
  * line: a false hit only leaves one line out. The .env rule takes any `name = value` in the text itself (`main`) and in an
- * .env file, and only ENV_FORM in the other files.
+ * .env file, and only ENV_FORM in the other files; it also looks behind the marks of a text (envPlaces).
  */
 function matchText(lines, file, main) {
   const SS = require('./secretScan.js');
@@ -513,8 +526,11 @@ function matchText(lines, file, main) {
     const pieces = [text];
     if (text.length > PIECE) for (let i = 0; i < text.length; i += PIECE - OVERLAP) pieces.push(text.slice(i, i + PIECE));
     for (const p of pieces) {
-      const [m] = RS.matchLines([{ line: at, text: p }], all || ENV_FORM.test(p) ? '.env' : '');
-      if (m) return [m];
+      const env = envPlaces(p).filter((t) => (all ? t.includes('=') : ENV_FORM.test(t))).map((t) => [t, '.env']);
+      for (const [t, name] of [[p, all ? '.env' : ''], ...env]) {
+        const [m] = RS.matchLines([{ line: at, text: t }], name);
+        if (m) return [m];
+      }
     }
     return [];
   });
@@ -866,6 +882,9 @@ function start(d, { by, agents: names, model = null, problem = null, from = null
 /** Why this kind of start is off by the settings, or null. */
 const switchedOff = (set, kind) => (set.starts.includes(kind) ? null : `off (adversarialReview.starts has no ${kind})`);
 
+/** This version of a plan or report, as `sent` names it. */
+const keyOf = (kind, id, text) => `${kind}:${id}:${require('node:crypto').createHash('sha256').update(text).digest('hex')}`;
+
 /** The same subject twice: only the newest waits. Pushes from another commit are another subject, so no commit is lost. */
 const placeOf = (w) => `${w.kind}:${w.kind === 'push' ? w.from : w.id}`;
 
@@ -884,8 +903,7 @@ function subjectOf(d, { kind, id, from, to, file }, tip) {
       return { reason: `its file cannot be read (${e?.code ?? 'no path'})`, keep: ['EBUSY', 'EPERM', 'EACCES'].includes(e?.code) };
     }
     if (!text.trim()) return { reason: 'its file is empty' };
-    const hash = require('node:crypto').createHash('sha256').update(text).digest('hex');
-    return { what: { kind, id, key: `${kind}:${id}:${hash}`, file: path.resolve(file) }, text };
+    return { what: { kind, id, key: keyOf(kind, id, text), file: path.resolve(file) }, text };
   }
   const whole = [];
   for (const c of [from, to]) {
@@ -983,6 +1001,140 @@ function begin(d, ask) {
     return say(r.state, r.text, r.id ? { id: r.id } : {});
   } catch (e) {
     return say('not-possible', `it could not be started (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`);
+  }
+}
+
+// ---- The four places that start one (ADV-TRIGGERS-2) -----------------------------------------------------------------------
+
+/** The sources of a plan that can be its text, the first role first (no role: a plan), and the files that are text. */
+const PLAN_ROLES = ['plan', 'spec', 'decision'];
+const TEXT_FILE = /\.(?:md|markdown|txt)$/i;
+/** The fields of a plan entry that are its text; another edit starts a review only when the document itself has changed. */
+const TEXT_FIELDS = ['title', 'summary', 'sources'];
+
+/** Is `file` really there below `root`: begin reads any path, so no link may lead it out. */
+function ownFile(file, root) {
+  try {
+    const rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(file));
+    return Boolean(rel) && !/^\.\.(?:[\\/]|$)/.test(rel) && !path.isAbsolute(rel);
+  } catch {
+    return false; // error-ignored: a file that is not there is not sent, and the caller says so
+  }
+}
+
+/** The registered source that is the text of a plan, or null. */
+function planSource(sources) {
+  const rank = (k) => PLAN_ROLES.indexOf(k.role ?? 'plan');
+  return listOf(sources).filter((k) => TEXT_FILE.test(k?.path ?? '') && rank(k) >= 0).sort((a, b) => rank(a) - rank(b))[0]?.path ?? null;
+}
+
+/** Is the document another text than the one the last review of this plan had? No review yet, or no answer: false. */
+function movedOn(folder, id, file) {
+  try {
+    const s = readState(folder);
+    const last = [...listOf(s.sent).map((x) => x.key), s.running?.what?.key].filter((k) => k?.startsWith(`plan:${id}:`)).pop();
+    return Boolean(last) && last !== keyOf('plan', id, fs.readFileSync(file, 'utf8'));
+  } catch {
+    return false; // error-ignored: nothing starts on a guess
+  }
+}
+
+/**
+ * What `plan new` and `plan edit` start: one per plan whose text changed. An entry of the list is what begin is asked, or
+ * { line } for a plan with nothing that can be sent. [] with the switch off.
+ * @param {{ config: object, folder: string, root: string, changes: object[], entries: object[] }} o changes: planDiff
+ *   (lib/queuePlan.js) of the write. entries: the register after it. root: what the source paths are relative to
+ */
+function planAsks({ config, folder, root, changes, entries }) {
+  if (!startOn(config, 'plan')) return [];
+  const mine = listOf(changes).filter((c) => c.collection === 'entries');
+  return [...new Set(mine.map((c) => c.id))].flatMap((id) => {
+    const entry = listOf(entries).find((p) => p.id === id);
+    if (!entry) return [];
+    const source = planSource(entry.sources);
+    const file = source && path.resolve(root, source);
+    const own = Boolean(file) && ownFile(file, root);
+    if (!mine.some((c) => c.id === id && (c.field === '*' || TEXT_FIELDS.includes(c.field))) && !(own && movedOn(folder, id, file))) return [];
+    return [own ? { kind: 'plan', id, file } : { line: `XREVIEW plan ${id}: ${source ? 'its document is not a file in the project' : 'it has no document (.md or .txt) in its sources'}, so nothing was sent.` }];
+  });
+}
+
+/**
+ * What `receive` starts for a finished delivery: the report of a class U task or the commits of a class D+ task, in its first
+ * round. null for another class, a fix round, a PARTIAL delivery or with the switch off.
+ * @param {{ config: object, task: object, result: object|null, report: string|null, from: string|null, to: string }} o
+ *   report: the task's own report, as receive found it
+ */
+function deliveryAsk({ config, task, result, report, from, to }) {
+  const kind = Object.keys(CLASS_OF).find((k) => CLASS_OF[k] === task.class);
+  if (!kind || !startOn(config, kind) || result?.status === 'PARTIAL') return null;
+  if (listOf(task.resumed).some((r) => r?.reason === 'fix')) return null;
+  const ask = { kind, id: task.id, taskClass: task.class };
+  if (kind === 'dplus') return { ...ask, from, to };
+  return report && ownFile(report, path.dirname(report)) ? { ...ask, file: report } : { line: `XREVIEW report of ${task.id}: it has no report file of its own, so nothing was sent.` };
+}
+
+/** Asks for each start and says its one line. `load`: gives cli/advReview.mjs, only loaded when there is something to ask. Never throws. */
+async function startAll(asks, { load, say }) {
+  try {
+    if (!asks.length) return;
+    const { advReviewBegin } = await load();
+    for (const ask of asks) say(ask.line ?? advReviewBegin(ask).line);
+  } catch (e) {
+    say(`XREVIEW: the review could not be started (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
+  }
+}
+
+/** How long push-check waits for the review of what is pushed, and how often it looks. */
+const PUSH_WAIT_MIN = 30;
+const PUSH_LOOK_MS = 10_000;
+
+/**
+ * push-check's start: the review of the commits after `from` up to `to`, and the wait for it. Nothing it finds is a reason to
+ * stop the push. An agent that this session must start first is not waited for: the session is busy with push-check.
+ * @param {{ folder: string, now: () => number, sleep: (ms: number) => Promise<void>, begin: (ask: object) => object,
+ *   step: () => unknown, say: (line: string) => void }} d begin and step: cli/advReview.mjs advReviewBegin and advReviewStep
+ *   (one pulse step: it settles the running review; what it would say comes again in the next pulse)
+ */
+async function pushReview(d, { from, to }) {
+  const about = `XREVIEW ${TITLES.push()}:`;
+  try {
+    const end = d.now() + PUSH_WAIT_MIN * MIN;
+    const r = d.begin({ kind: 'push', from, to });
+    let id = r.id ?? null;
+    let seen = r.state === 'started' || r.state === 'waiting';
+    const mine = (w) => w?.kind === 'push' && w.from === from && w.to === to;
+    /** Why there is nothing to wait for, or null while there is. */
+    const over = () => {
+      const s = readState(d.folder);
+      if (mine(s.running?.what)) {
+        id = s.running.id;
+        seen = true;
+      }
+      if (!seen) return ''; // sent before, and ended
+      if (id && s.running?.id !== id) {
+        const file = path.join(dirOf(d.folder), `${id}-list.md`);
+        if (!fs.existsSync(file)) return `${id} ended with no list, and a pulse says why. push-check goes on without it.`;
+        return `${id} is in${s.result?.id === id ? `, ${s.result.count}` : ''}. The list: ${file}. Check each finding against the code, and show the owner a HIGH that holds. It stops no push.`;
+      }
+      if (!id && !listOf(s.waiting).some(mine)) return 'its start was dropped, and a pulse says why. push-check goes on without it.';
+      const [name, a] = ofSession(s.running) ?? [];
+      if (a?.state === 'waiting' && !a.told) return `push-check does not wait for it: the ${name} agent of ${s.running.id} is started by this session, from the start line in the next pulse. The list comes in a pulse.`;
+      return null;
+    };
+    let why = ['started', 'waiting', 'sent'].includes(r.state) ? over() : '';
+    if (why !== null) return d.say([r.line, why].filter(Boolean).join(' '));
+    d.say(`${r.line} push-check waits for it, at most ${PUSH_WAIT_MIN} minutes.`);
+    for (;;) {
+      d.step();
+      why = over();
+      if (why !== null) return d.say(`${about} ${why}`);
+      const left = end - d.now();
+      if (left <= 0) return d.say(`${about} no answer within ${PUSH_WAIT_MIN} minutes. push-check goes on without it, and the list comes in a pulse.`);
+      await d.sleep(Math.min(PUSH_LOOK_MS, left));
+    }
+  } catch (e) {
+    return d.say(`${about} push-check goes on without the review (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
   }
 }
 
@@ -1455,5 +1607,5 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 
 module.exports = {
   AGENTS, STARTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
-  sessionAnswer, holdHandBack, gaveUp, filesWithKey,
+  sessionAnswer, holdHandBack, gaveUp, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };
