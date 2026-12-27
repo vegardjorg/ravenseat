@@ -22,7 +22,7 @@
 'use strict';
 
 const path = require('node:path');
-const { PLUGIN_LAYOUT, CLI_FLAGS, TOOLS } =require('./facts.js');
+const { PLUGIN_LAYOUT, CLI_FLAGS, TOOLS } = require('./facts.js');
 const { isPolicyHost } = require('../trust.cjs');
 
 /**

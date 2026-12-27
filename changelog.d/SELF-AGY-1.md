@@ -1,1 +1,1 @@
-Changed: Antigravity builds and reviews with the same full access as Claude Code, started as a command; a run whose tools were denied no longer counts as finished, and its token use includes what it read from the cache.
+Changed: Antigravity takes tasks that write code, with the full access Claude Code has: `pick` prints the command, and `fill` starts it with `clients.antigravity.autoLaunch` on (not tried in a real queue run yet). A run whose tools were denied no longer counts as finished, and its token use includes what it read from the cache.
