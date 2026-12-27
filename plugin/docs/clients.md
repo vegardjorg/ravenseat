@@ -126,7 +126,7 @@ The adapter (`lib/clients/codex/`) builds text and an argument list. Only its wa
 - On some Windows machines Codex's own sandbox does not start, most likely because Codex is installed in a folder with a very long path,
   and a reviewer in it can read nothing. Ravenseat checks this once per Codex version and path, without using the model. The reviewer
   then runs with a builder's full access and is told to change nothing: an instruction, not a block. The start lines, the review file
-  and `ravenseat doctor` say so, and a shorter install path for Codex gives the sandbox back. `ravenseat xreview` does not do this: there Codex keeps the sandbox.
+  and `ravenseat doctor` say so, and a shorter install path for Codex gives the sandbox back. `ravenseat xreview` does the same, and says so when the review starts and in its list.
 - A Codex reviewer answers by a JSON schema (--output-schema, lib/clients/codex/review.schema.json), and Ravenseat writes the lines of the review from it. A review the queue cannot read, from any client Ravenseat starts, is asked for once more; still wrong, it counts as missing.
 - A run that ends without a final message, with an exit code other than 0, signed out or without quota is never taken as done.
 - The model of a task is passed on, except a Claude name (`opus`, `sonnet` and the like): then Codex uses your own default.
