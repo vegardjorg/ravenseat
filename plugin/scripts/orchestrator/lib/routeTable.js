@@ -4,7 +4,8 @@
 //
 // It has no setting of its own. A row reads and writes what already decides:
 //   review, security, plan   clientRoutes.review, .reviewer-security and .triage (lib/clientRoutes.js, ROUTE-HELPERS-1)
-//   build, investigate       models.byClass.<class>: only the model. No setting names a standard client for tasks.
+//   build, investigate       clientRoutes.build and .investigate, for tasks that name no client (lib/taskFields.js clientChoice,
+//                            ROUTE-BUILD-CLIENT-1), and models.byClass.<class>: the model of the client that leads
 //   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model
 //   findings                 clientRoutes.findings (lib/advVerify.js, ADV-VERIFY-1)
 //
@@ -12,7 +13,7 @@
 // ready is shown with the reason and cannot be chosen. One that is in the file already stays there and is marked.
 //
 // Pure, except clientLooks: it looks for the programs and asks them if they are signed in.
-// Used by: cli/route.mjs, queue-board/data/routing.mjs. Tested in lib/__tests__/routeCommand.test.ts.
+// Used by: cli/route.mjs, queue-board/data/routing.mjs, and cli/run.mjs and lib/pluginDecide.js at a start (modelFor, chosenFor, awayNow). Tested in lib/__tests__/routeCommand.test.ts.
 // =============================================================
 'use strict';
 
@@ -33,6 +34,9 @@ const KINDS = Object.freeze([
   { kind: 'findings', title: 'Check of findings', what: 'Decides if a finding is real before it becomes work.', role: 'findings' },
 ]);
 
+/** The name of a row in clientRoutes: its role, or for tasks the kind itself; undefined for a row that is not in that map. */
+const routeName = (k) => k.role ?? (k.classes ? k.kind : undefined);
+
 const COMPANIES = { claude: ['Claude', 'Anthropic'], codex: ['Codex', 'OpenAI'], antigravity: ['Antigravity', 'Google'] };
 const nameOf = (id) => COMPANIES[id]?.[0] ?? id;
 const companyOf = (id) => COMPANIES[id]?.[1] ?? `the company behind ${id}`;
@@ -48,6 +52,42 @@ const MODELS = {
 
 /** The model names a client is known to take; empty: any name can be typed. */
 const modelsOf = (client) => [...(MODELS[client]?.() ?? [])];
+
+/** Model names that are one client's alone, whatever stands around them: no other client is ever given one. */
+const ONLY_FOR = { claude: /(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i };
+
+/**
+ * Does this client know the model? `meant`: the name was written for this client, so only another's own name is refused; any other
+ * name was not, and must be in the client's own list, or in no other client's when it has none.
+ */
+function takesModel(client, model, meant, clients) {
+  if (Object.entries(ONLY_FOR).some(([id, own]) => id !== client && own.test(model))) return false;
+  if (meant) return true;
+  const name = model.toLowerCase();
+  if (modelsOf(client).length) return modelsOf(client).includes(name);
+  return !clients.clientIds().some((id) => modelsOf(id).includes(name));
+}
+
+/**
+ * The model and effort a task starts with (ROUTE-BUILD-CLIENT-1): resolveTaskRouting for the client that builds it
+ * (lib/taskFields.js clientChoice). The task's own model comes first, then the choice's, then the task class's; one that the
+ * client does not know is left out, and with none it uses its own default (null). The client that leads gets all as before.
+ * @param {object} task
+ * @param {{ cfg: object, clients?: object, hostId?: string|null }} o
+ * @returns {{ model: string|null, effort: string, explicitEffort: string|null, from: string }} from: where the model comes from
+ */
+function modelFor(task, { cfg, clients = registry(), hostId = null }) {
+  const choice = require('./taskFields.js').clientChoice(task, { cfg, clients, hostId });
+  const host = hostId || clients.currentHost();
+  const client = choice.client ?? host;
+  const names = [
+    [MR.resolveTaskRouting({ model: task?.model }).model, choice.by === 'task', 'task'],
+    [choice.model, true, 'Routing'],
+    [MR.resolveClassModel(task?.class, cfg?.models), false, 'task type'],
+  ];
+  const [model, , from] = names.find(([name, meant]) => name && (client === host || takesModel(client, name, meant, clients))) ?? [null, null, 'default'];
+  return { ...MR.resolveTaskRouting(task, cfg?.models), model, from };
+}
 
 // ---- Can a client be used now --------------------------------------------------------------------------------------------
 
@@ -72,13 +112,14 @@ function askSignedIn(client, program, { env = process.env, runFile = require('no
 }
 
 /**
- * Per client: { name, company, why, out, models }. `why`: the reason it cannot be used now, or null. `out`: it is sure not to run
+ * Per client: { name, company, why, out, found, models }. `why`: the reason it cannot be used now, or null. `out`: it is sure not to run
  * (not installed, not signed in), so a helper that is set to it falls back (lib/reviewerStart.js). Every other reason only
- * keeps it from being chosen: set in the file, it may still start and get the code. The client that leads is running, so it is
- * not asked. `deps` are for tests.
+ * keeps it from being chosen: set in the file, it may still start and get the code. `found`: this process finds its program. The
+ * client that leads is running, so it is not asked. `ids`: only these clients. The other `deps` are for tests.
  */
 async function clientLooks({
   clients = registry(),
+  ids = clients.clientIds(),
   host = clients.currentHost(),
   states = () => require('./clientPresence.js').presenceStates(),
   find = (bin, o) => require('./advReview.js').findProgram(bin, o),
@@ -91,32 +132,60 @@ async function clientLooks({
     seen = null; // error-ignored: the reason below says that it could not be seen
   }
   const lookAt = async (id) => {
-    if (id === host) return { why: null, out: false };
+    if (id === host) return { why: null, out: false, found: true };
     const h = clients.clientFor(id).helper;
     const program = h ? find(h.program, { script: h.script }) : null;
     // A client without a row of its own (Claude, under another leader) is looked for on PATH.
     const state = seen === null ? 'unknown' : (seen[id]?.state ?? (program ? 'installed' : 'missing'));
     // The runner starts what `find` finds, so a program that is found is not out, whatever the look above said.
-    if (state !== 'installed') return { why: ABSENT[state] ?? 'Ravenseat could not see if it is installed', out: state === 'missing' && !program };
+    const found = Boolean(program);
+    if (state !== 'installed') return { why: ABSENT[state] ?? 'Ravenseat could not see if it is installed', out: state === 'missing' && !program, found };
     const signedOut = (await signedIn(id, program)) === false;
-    return { why: signedOut ? 'it is not signed in' : null, out: signedOut };
+    return { why: signedOut ? 'it is not signed in' : null, out: signedOut, found };
   };
-  const rows = await Promise.all(clients.clientIds().map(async (id) => [id, { name: nameOf(id), company: companyOf(id), ...(await lookAt(id)), models: modelsOf(id) }]));
+  const rows = await Promise.all(ids.map(async (id) => [id, { name: nameOf(id), company: companyOf(id), ...(await lookAt(id)), models: modelsOf(id) }]));
   return Object.fromEntries(rows);
 }
 
 /** The clients that are sure not to run now (`out` in clientLooks), by id. */
 const outOf = (looks) => Object.keys(looks).filter((id) => looks[id].out);
 
+/**
+ * The clients the choice for Build or Investigate sends these waiting tasks to, each once: the ones awayNow must ask before a
+ * start. Not the client that leads, and not one with a launcher of the user's own, which may start it on another machine.
+ */
+function chosenFor(tasks, { cfg, clients = registry(), host = clients.currentHost() }) {
+  const { clientChoice } = require('./taskFields.js');
+  const CLN = require('./clientLaunch.js');
+  const ids = tasks.flatMap((task) => {
+    const { by, client } = clientChoice(task, { cfg, clients, hostId: host });
+    if (by !== 'route' || client === host) return [];
+    const can = CLN.launchable(task, cfg, { clients, hostId: host });
+    return can.ok && CLN.ownLauncher(can.cfg) ? [client] : [];
+  });
+  return [...new Set(ids)];
+}
+
+/** Of these clients the ones that cannot run now, each with the reason: the `out` of clientChoice. Asked before the queue lock. */
+async function awayNow(ids, deps = {}) {
+  if (!ids.length) return {};
+  const looks = await clientLooks({ ...deps, ids });
+  return Object.fromEntries(ids.filter((id) => looks[id].out || !looks[id].found).map((id) => [id, looks[id].why ?? 'its program was not found']));
+}
+
+/** The line for a task that starts with the client that leads although another one is chosen, or null. `choice`: clientChoice's answer. */
+function standInLine(id, choice, host) {
+  if (!choice.problem) return null;
+  if (choice.away) return `${id}: ${nameOf(choice.away)} cannot do this now: ${choice.problem}. ${nameOf(host)} does it.`;
+  return `${id}: the choice on the Routing tab is wrong, so ${nameOf(host)} does it: ${choice.problem}.`;
+}
+
 /** Why this client can never do this kind of work here, whatever is installed; null: it can. */
 function neverWhy(k, client, { host, clients = registry() }) {
   const name = nameOf(client);
   if (k.classes) {
-    if (client === host) return null;
-    const { canDeliver } = clients;
     const { deliveryOf } = require('./taskFields.js');
-    if (!canDeliver(client, deliveryOf({ class: k.classes[0] }))) return `${name} only writes reports here, so it cannot build`;
-    return 'no setting names a standard client for tasks; give the task itself a client';
+    return client === host || clients.canDeliver(client, deliveryOf({ class: k.classes[0] })) ? null : `${name} only writes reports here, so it cannot build`;
   }
   if (k.agents) return require('./advReview.js').chooseAgents([client]).refused?.[0]?.reason ?? null;
   if (!k.role) return client === host ? null : `${nameOf(host)} runs the queue and checks the findings itself, and no setting changes that`;
@@ -151,13 +220,18 @@ const typeName = (cls) => require('./modelPresets.js').CLASS_ROWS.find((r) => r.
 function nowOf(k, { cfg, host, clients }) {
   const leader = { clients: [host], model: null, set: null, problem: null };
   if (k.classes) {
-    const models = k.classes.map((c) => MR.resolveClassModel(c, cfg?.models));
-    if (models.every((m) => m === null)) return leader;
+    // What a task of each class would start with now (lib/taskFields.js clientChoice), so the row cannot say anything else.
+    const choice = require('./taskFields.js').clientChoice({ class: k.classes[0] }, { cfg, clients, hostId: host });
+    if (choice.problem) return { ...leader, problem: choice.problem, set: { client: null, model: null } };
+    const client = choice.client ?? host;
+    const models = k.classes.map((c) => modelFor({ class: c }, { cfg, clients, hostId: host }).model);
+    if (!choice.client && models.every((m) => m === null)) return leader;
     const same = models.every((m) => m === models[0]);
     return {
       ...leader,
+      clients: [client],
       model: same ? models[0] : null,
-      set: { client: host, model: same ? models[0] : null },
+      set: { client, model: same ? models[0] : null },
       mixed: same ? null : k.classes.map((c, i) => `${typeName(c)}: ${models[i] ?? 'its usual model'}`).join(', '),
     };
   }
@@ -190,19 +264,32 @@ const PLAIN_NOTES = {
   codex: 'A Codex reviewer can read more than this project. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to OpenAI.',
 };
 
+/** What a choice for Build or Investigate starts, in the words of the switch clients.<id>.autoLaunch (lib/settings/project.js). */
+const RUNS_ALONE = 'A client chosen for Build or Investigate runs by itself, with full access to this machine.';
+const UNTRIED = { antigravity: 'With Antigravity that is not tried in a real queue run yet.' };
+const runsNote = (ids) => [RUNS_ALONE, ...ids.flatMap((id) => UNTRIED[id] ?? [])].join(' ');
+
 /**
  * What a reviewer of these clients can read besides the code (`reviewNote` of the adapter), one line per client that has a note.
- * All clients by default: it is shown once, before one is chosen.
+ * All clients by default, with what a choice for tasks starts: both are shown once, before one is chosen.
  */
 function notesOf(ids = null, clients = registry()) {
-  return (ids ?? clients.clientIds()).flatMap((id) => {
+  const notes = (ids ?? clients.clientIds()).flatMap((id) => {
     const note = clients.clientFor(id).reviewNote;
     return note ? [PLAIN_NOTES[id] ?? `When ${nameOf(id)} reviews, ${note}`] : [];
   });
+  return ids ? notes : [...notes, runsNote(clients.clientIds())];
+}
+
+/** The notes for the one row that was just changed. Tasks of the client that leads start as they always did, so they have none. */
+function rowNotes(row, host) {
+  if (!row.takesClient) return [];
+  if (!row.ofTasks) return notesOf(row.clients);
+  return row.clients[0] === host ? [] : [runsNote(row.clients)];
 }
 
 /**
- * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient }.
+ * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient, ofTasks, models }.
  * @param {{ cfg: object, host?: string, clients?: object }} o
  */
 function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
@@ -220,16 +307,18 @@ function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
       standard: standardOf(k, { cfg, host, clients }),
       problem: now.problem,
       goesTo: both([...new Set(now.clients.map(companyOf))]),
-      takesClient: Boolean(k.role || k.agents),
+      takesClient: Boolean(k.role || k.agents || k.classes),
       takesModel: Boolean(k.role || k.classes),
-      models: k.classes ? modelsOf(host) : null,
+      // Tasks, not a helper: the client that leads takes a model here too, with no client chosen (models.byClass).
+      ofTasks: Boolean(k.classes),
+      models: k.classes ? modelsOf(now.clients[0]) : null,
     };
   });
 }
 
 /** The roles in clientRoutes that have no row, as { role, client, model }: a hand-written choice is never hidden. */
 function othersOf({ cfg, clients = registry() }) {
-  const own = new Set(KINDS.map((k) => k.role).filter(Boolean));
+  const own = new Set(KINDS.map(routeName).filter(Boolean));
   const map = cfg?.clientRoutes;
   if (map === null || typeof map !== 'object' || Array.isArray(map)) return [];
   return Object.keys(map)
@@ -273,12 +362,14 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   if (!k.role && !k.agents && !k.classes) return { error: `${k.title} cannot be moved: ${nameOf(host)} runs the queue and checks the findings itself, and no setting changes that` };
   const [bad] = MR.modelErrors({ model });
   if (bad) return { error: bad };
-  if (names.length === 1 && names[0] === STANDARD) {
-    if (model) return { error: `${STANDARD} takes no model` };
-    const keys = k.classes ? k.classes.map((c) => ['models', 'byClass', c]) : [k.agents ? ['adversarialReview', 'agents'] : ['clientRoutes', k.role]];
-    // setJsonText with null keeps an effort that stands beside a class's model.
-    return { text: keys.reduce((t, segs) => (k.classes ? SV.setJsonText(t, segs, null) : SV.removeJsonText(t, segs)), text) };
-  }
+  // setJsonText with null keeps an effort that stands beside a class's model.
+  const classModel = (from, value) => (k.classes ?? []).reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], value), from);
+  const back = () => {
+    const own = SV.removeJsonText(text, k.agents ? ['adversarialReview', 'agents'] : ['clientRoutes', routeName(k)]);
+    // With a client chosen for tasks only that goes: the models of the task classes were set for the client that leads.
+    return { text: Object.hasOwn(cfg.clientRoutes ?? {}, k.kind) ? own : classModel(own, null) };
+  };
+  if (names.length === 1 && names[0] === STANDARD) return model ? { error: `${STANDARD} takes no model` } : back();
   const known = clients.clientIds();
   const unknown = names.find((n) => !known.includes(n));
   if (unknown !== undefined) return { error: `unknown client "${unknown.slice(0, 40)}"; choose from ${[STANDARD, ...known].join(', ')}` };
@@ -289,9 +380,13 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   if (out) return { error: `${nameOf(out)} cannot be chosen for ${k.title}: ${refusals[k.kind][out]}` };
   if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: SV.setJsonText(text, ['adversarialReview', 'agents'], names) };
   if (model && modelsOf(names[0]).length && !modelsOf(names[0]).includes(model.toLowerCase())) return { error: `${nameOf(names[0])} does not take the model "${model}"; choose from ${modelsOf(names[0]).join(', ')}` };
+  // A name that is another client's alone is never sent on (modelFor), so it is not saved either.
+  if (model && !takesModel(names[0], model, true, clients)) return { error: `${nameOf(names[0])} does not take the model "${model}": it belongs to another client` };
   const named = model && modelsOf(names[0]).length ? model.toLowerCase() : model;
-  if (k.classes) return { text: k.classes.reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], named), text) };
-  return { text: SV.setJsonText(text, ['clientRoutes', k.role], named ? { client: names[0], model: named } : names[0]) };
+  // The client that leads needs no choice for tasks: only the model of the task classes is stored, as before.
+  if (k.classes && names[0] === host && !named) return back();
+  if (k.classes && names[0] === host) return { text: classModel(SV.removeJsonText(text, ['clientRoutes', k.kind]), named) };
+  return { text: SV.setJsonText(text, ['clientRoutes', routeName(k)], named ? { client: names[0], model: named } : names[0]) };
 }
 
 /** Everything back: the whole clientRoutes map (also a role without a row), the model of each task class and the agents. */
@@ -319,4 +414,4 @@ function rowLines(row, refusals, host, out = []) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, companies, askSignedIn, clientLooks, outOf, refusalsOf, notesOf, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };
+module.exports = { KINDS, STANDARD, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, changeText, resetText, rowLines, nameOf };

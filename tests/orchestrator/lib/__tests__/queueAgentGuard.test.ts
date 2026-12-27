@@ -451,6 +451,7 @@ describe('agentGuard.queueRules: the queue agent rules can be turned off', () =>
   });
   it('off never lets an agent change a setting or act as the owner', () => {
     expect(decision('ravenseat settings set controlFiles.guard off', off)).toBe('deny');
+    expect(decision('ravenseat route review codex', off)).toBe('deny'); // it chooses which company gets the code
     expect(decision('ravenseat merge A --by owner', off)).toBe('deny');
     expect(decision('ravenseat merge A --allow-guard', off)).toBe('deny');
     expect(decision('ravenseat share on --yes', off)).toBe('deny');

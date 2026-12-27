@@ -36,8 +36,8 @@ const CL = require('../clients/index.js');
  * A host that cannot host (a wrong RAVENSEAT_HOST, a hand-edited cursor) stops every task, so that is the reason given.
  * @returns {string|null}
  */
-function clientWait(o, host = CL.currentHost()) {
-  const id = clientOf(o);
+function clientWait(o, host = CL.currentHost(), config = undefined) {
+  const id = clientOf(o, { cfg: config, hostId: host });
   if (CL.runsAsAgent(id, host)) return null;
   if (id != null && !CL.clientIds().includes(id)) return `unknown client "${id}": never started (fix it with ravenseat edit ${o.id})`;
   try {
@@ -91,7 +91,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   const resolvedHost = host ?? CL.currentHost();
   const clientLaunch = require('../clientLaunch.js');
   const resolvedConfig = config ?? cfg();
-  const waitForClient = (o) => clientWait(o, resolvedHost);
+  const waitForClient = (o) => clientWait(o, resolvedHost, resolvedConfig);
   const candidates = tasks
     .filter(
       (o) =>
@@ -100,7 +100,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
         // PULSE-HOLD-2: a task the owner holds (pulse-check --hold) never starts; the next task gets the slot.
         !holdOf(o) &&
         // A task for another client never takes an agent slot (clientWait); the next task gets the slot.
-        clientLaunch.fillWait(o, resolvedConfig, waitForClient) == null && // CLIENT-LAUNCH-1: a launchable client task takes a fill slot; clientWait itself is unchanged
+        clientLaunch.fillWait(o, resolvedConfig, waitForClient, { hostId: resolvedHost }) == null && // CLIENT-LAUNCH-1: a launchable client task takes a fill slot; clientWait itself is unchanged
         blockers(o, tasks, queue.resolved).length === 0 &&
         !uncommittedCollision(o, uncommitted),
     )
@@ -389,7 +389,7 @@ function state(
   const host = CL.currentHost();
   const clientLaunch = require('../clientLaunch.js');
   const config = cfg();
-  const waitForClient = (o) => clientWait(o, host);
+  const waitForClient = (o) => clientWait(o, host, config);
   const blocked = waiting
     .filter((o) => !canStartIds.has(o.id))
     .map((o) => {
@@ -400,7 +400,7 @@ function state(
       const u = h.length ? null : uncommittedCollision(o, uncommitted);
       if (u) h.push(`file ${u.path} is uncommitted in the main tree`);
       // A task for another client (CX-0a): its own reason, before a start guard's, since no guard would start it.
-      const cw = h.length ? null : clientLaunch.fillWait(o, config, waitForClient);
+      const cw = h.length ? null : clientLaunch.fillWait(o, config, waitForClient, { hostId: host });
       if (cw) h.push(cw);
       const own = guard
         ? guardBlocker

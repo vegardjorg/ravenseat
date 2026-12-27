@@ -15,7 +15,7 @@ const { validate } = require('./validate.js');
 const { norm, childrenMap, successors, blockerParts, mergeWaitingOn, softLockOverlaps } = require('./conflicts.js');
 const { parkedNow } = require('./ranking.js');
 const { drainOf } = require('./guards.js');
-const { clientOf, deliveryOf } = require('../taskFields.js');
+const { clientOf, namedClient, deliveryOf } = require('../taskFields.js');
 const { fixesList } = require('../fixLinks.js');
 const { maxFixRoundsFor } = require('../doneCheck.js');
 const { EFFORT_LEVELS } = require('../modelRouting.js');
@@ -732,7 +732,9 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
   packKeptFields(fresh, parts);
   if (fresh.project === WITHOUT_PROJECT) delete fresh.project;
   // The parts' client (all the same, checked above); a default pack stays without the field, as before.
-  if (packClient(first) !== DEFAULT_CLIENT()) fresh.client = packClient(first);
+  // Only a client that a part names is written: the owner's choice for the kind of work (clientRoutes) is read when the pack starts.
+  const named = parts.map(namedClient).find(Boolean);
+  if (named && (named !== DEFAULT_CLIENT() || packClient(fresh) !== named)) fresh.client = named;
   fresh.status = parts.every((o) => o.status === 'waiting') ? 'waiting' : 'proposed';
   fresh.added_at = now;
   // Same validation as add (without tasks that are cancelled in the same write).

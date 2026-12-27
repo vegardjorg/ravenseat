@@ -199,8 +199,14 @@ function unknownFieldWarning(id, { field, near }) {
 // the wrong client. The filter that keeps such a task out of the orchestrator's agent slots is lib/logic/select.js
 // clientWait.
 
+// ROUTE-BUILD-CLIENT-1: which client builds a task is one answer, clientChoice (clientOf is its client): the task's own
+// field, else the choice for its kind of work (`clientRoutes.build` or `.investigate`, lib/clientRoutes.js), else the client that
+// leads the queue (null). The choice is read when the task starts and is never written in its `client`; from then on the
+// attempt says it (`routed`, cli/tracks.mjs reserveAttempt), so a changed setting never moves a task that runs. What the
+// author wrote is namedClient: only for storing, checking and editing that field.
+
 /** The client a task names (client first, then the alias runner), trimmed and lowercase; null when it names none. */
-function clientOf(task) {
+function namedClient(task) {
   for (const k of ['client', 'runner']) {
     const v = task?.[k];
     if (v == null) continue;
@@ -209,6 +215,49 @@ function clientOf(task) {
   }
   return null;
 }
+
+/** The kind of work a task is, as `clientRoutes` names it: a class that only reads is an investigation. */
+const kindOf = (task) => (READING_CLASSES.includes(task?.class) ? 'investigate' : 'build');
+
+/**
+ * A task no client has worked on: the choice in the settings still counts for it. One that waits again after a park or a hold
+ * keeps `started` and its attempt, so it goes on with the client it had; a failed launch takes `started` away.
+ */
+const notStarted = (task) => [undefined, null, 'waiting', 'proposed'].includes(task?.status) && !(task?.started && task.attempts?.length);
+
+/**
+ * Which client builds this task, and why.
+ * @param {object} task a queue task
+ * @param {{ cfg?: object, clients?: object, hostId?: string|null, out?: Record<string, string> }} [o] out: the clients that cannot
+ *   run now, each with the reason (lib/routeTable.js awayNow); asked once at a start, never here
+ * @returns {{ client: string|null, by: 'task'|'start'|'route'|null, model: string|null, problem: string|null, away: string|null }}
+ *   client: null is the client that leads the queue. model: the choice's own. problem: why the choice is not followed.
+ *   away: the chosen client, when that problem is only that it cannot run now
+ */
+function clientChoice(task, { cfg, clients = require('./clients/index.js'), hostId = null, out = {} } = {}) {
+  const none = { client: null, by: null, model: null, problem: null, away: null };
+  const named = namedClient(task);
+  if (named) return { ...none, client: named, by: 'task' };
+  if (!notStarted(task)) {
+    // A task a person picked is theirs, whatever an earlier attempt was.
+    const last = task.status === 'picked' || task.picked_by ? null : task.attempts?.at?.(-1);
+    return last?.routed ? { ...none, client: last.client, by: 'start', model: last.routed.model ?? null } : none;
+  }
+  const config = cfg ?? require('./queueConfig.js').config();
+  const at = require('./clientRoutes.js').routeFor(null, { kind: kindOf(task), cfg: config, clients });
+  if (!at) return none;
+  if (at.problem) return { ...none, problem: at.problem };
+  const chosen = { ...none, client: at.client, by: 'route', model: at.model };
+  if (at.client === (hostId || clients.currentHost())) return chosen;
+  if (!clients.canDeliver(at.client, deliveryOf(task))) return { ...none, problem: `${at.client} only writes reports here, so it cannot build` };
+  const can = require('./clientLaunch.js').launchable({ ...task, client: at.client }, config, { clients, hostId, asked: true });
+  if (!can.ok && !can.agent) return { ...none, problem: `${at.client} cannot be started here: ${can.why}` };
+  if (Object.hasOwn(out, at.client)) return { ...none, problem: out[at.client], away: at.client };
+  return chosen;
+}
+
+/** The client that builds a task (clientChoice), or null: the one that leads the queue. */
+const clientOf = (task, o) => clientChoice(task, o).client;
 
 /** The errors for the client field: a value that is not text, an unknown id, client and runner that disagree; and those of client_routes. */
 function clientErrors(task) {
@@ -232,7 +281,7 @@ function clientErrors(task) {
 /** The stored form: the alias becomes `client` (trimmed, lowercase); an empty one is removed. Changes `task`. */
 function normalizeClient(task) {
   if (!task || typeof task !== 'object') return task;
-  const id = clientOf(task);
+  const id = namedClient(task);
   delete task.runner;
   if (id) task.client = id;
   else delete task.client;
@@ -266,7 +315,7 @@ function deliveryErrors(task) {
  * version may write. Friction: one line at add/edit, no stop and no tokens, so no setting.
  */
 function clientWarning(task) {
-  const id = clientOf(task);
+  const id = namedClient(task);
   if (!id) return null;
   const delivery = deliveryOf(task);
   if (require('./clients/index.js').canDeliver(id, delivery)) return null;
@@ -274,4 +323,4 @@ function clientWarning(task) {
   return `WARNING: ${task.id}: client ${id} only runs read-only here, and ${why} is writing work; it can investigate but changes no file and makes no commit. Set delivery to report, or use the default client for the change.`;
 }
 
-module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning, READING_CLASSES, DELIVERIES, deliveryOf, deliveryErrors };
+module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, namedClient, clientChoice, clientOf, clientErrors, normalizeClient, clientWarning, READING_CLASSES, DELIVERIES, deliveryOf, deliveryErrors };

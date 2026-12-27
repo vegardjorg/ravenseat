@@ -149,6 +149,18 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       expect(CLN.plan([descriptorOf(t)], ON, { clients: reg }).launch).toHaveLength(ok ? 1 : 0);
     });
 
+    it('ROUTE-BUILD-CLIENT-1: a client chosen for the kind of work needs no autoLaunch; a task cannot say so itself', () => {
+      const reg = { ...fakeRegistry([claude, codexAdapter(launch)]), clientIds: () => ['claude', 'codex'], currentHost: () => 'claude', canDeliver: () => true };
+      const chosen = { clientRoutes: { investigate: 'codex' } };
+      expect(CLN.launchable({ id: 'CX', class: 'U' }, chosen, { clients: reg })).toMatchObject({ ok: true, client: 'codex' });
+      // The task names Codex itself, so the choice says nothing about it: autoLaunch decides, whatever field it carries.
+      expect(CLN.launchable({ id: 'CX', class: 'U', client: 'codex', routed: true }, chosen, { clients: reg })).toMatchObject({ ok: false, why: 'clients.codex.autoLaunch is off' });
+      const d = descriptorOf({ id: 'CX', class: 'U', client: 'codex' });
+      expect(CLN.plan([{ ...d, routed: true }], chosen, { clients: reg }).launch).toHaveLength(1);
+      expect(CLN.plan([d], chosen, { clients: reg }).launch).toEqual([]);
+      expect(descriptorOf({ id: 'CX', class: 'U', client: 'codex', routed: true } as { id: string; class: string }).routed).toBeUndefined();
+    });
+
     it('an unknown client, and --no-launch', () => {
       const reg = fakeRegistry([claude, codexAdapter(launch)]);
       expect(CLN.launchable({ client: 'nope', class: 'U' }, ON, { clients: reg })).toMatchObject({ ok: false, why: 'unknown client' });

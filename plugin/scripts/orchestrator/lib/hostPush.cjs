@@ -30,8 +30,9 @@
 // remote goes on, with uncheckedLine on stderr, unless the base it sends is red (the pre-push run too; a missing one is only said). The shell hook has the
 // same rule (policyAntigravity.js ownerPush). A session that can be read and holds no word lets nothing through. A push
 // that overwrites or deletes something is refused in both cases, also with the owner's word: that one goes from their own terminal.
-// In Antigravity a command of a builder, a reviewer or a subagent, or one in a linked worktree, has no chat of the owner's. That is
-// known, not unread, so no word opens a push there and an unread chat does not either.
+// In Codex and Antigravity a command of a builder or a reviewer, or one in a linked worktree (in Antigravity a subagent too), has no
+// chat of the owner's. That is known, not unread, so no word opens a push there and an unread chat does not either. push.mode is
+// asked first: a push that threshold or per-merge allows goes out from there too.
 //
 // Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it, a program
 // can write another session's id in the client's variable, or none (the session then cannot be read), git does not tell a pre-push that

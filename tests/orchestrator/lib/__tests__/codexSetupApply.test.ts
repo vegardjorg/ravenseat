@@ -244,6 +244,28 @@ describe("AC4: install and undo leave the user's other settings as they were, an
     expect(merged).toEqual(SA.mergeHooks(USER, plan('0.32.0')).merged);
   });
 
+  it('CDX-HOOK-PS-1: on Windows the line of an older Ravenseat, without the call operator, is replaced: one hook per event, also from the same folder', () => {
+    const at = 'C:\\Users\\me\\ravenseat\\scripts\\orchestrator\\lib\\clients\\codex';
+    const plan = buildHookPlan({ node: 'C:\\Program Files\\nodejs\\node.exe', bridge: `${at}\\bridge.cjs`, policy: `${at}\\policyCodex.js`, platform: 'win32' });
+    const now = plan.hooks.Stop[0].hooks[0].command;
+    const old = now.replace(/^& /, '');
+    expect(old).not.toBe(now);
+    const older = JSON.parse(JSON.stringify(plan.hooks).replaceAll(JSON.stringify(now), JSON.stringify(old)));
+    writeHooks(SA.mergeHooks(USER, older).merged);
+    expect(fs.readFileSync(hookFile(), 'utf8')).not.toContain('& ');
+
+    const dry = setup([], { plan });
+    expect(dry.text).toMatch(/would remove 9 hook entries of an earlier Ravenseat:/);
+    const r = setup(['--apply'], { plan });
+    expect(r.code, r.text).toBe(0);
+    const { hooks } = JSON.parse(fs.readFileSync(hookFile(), 'utf8'));
+    for (const event of PLAN_EVENTS) {
+      const commands = hooks[event].flatMap((g: { hooks: { command: string }[] }) => g.hooks.map((h) => h.command));
+      expect(commands, event).toEqual(event === 'PreToolUse' ? ['my-lint --fast', now] : [now]);
+    }
+    expect(setup(['--apply'], { plan, now: NOW + 1000 }).text).toMatch(/Nothing written/);
+  });
+
   it("a hook of the user's own that only ends in our command, or runs it with more, is kept", () => {
     const at = (v: string) => `/p/${v}/lib/clients/codex`;
     const plan = (v: string, node = '/n') => buildHookPlan({ node, bridge: `${at(v)}/bridge.cjs`, policy: `${at(v)}/policyCodex.js`, platform: 'linux' }).hooks;

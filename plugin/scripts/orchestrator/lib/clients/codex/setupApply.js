@@ -166,13 +166,14 @@ function commandsOf(list, matcher) {
 
 /**
  * The whole command setupPlan.js writes, and nothing beside it: node, codex/bridge.cjs of a plugin folder and that folder's
- * policy, each quoted for the shell (Windows: "...", else '...' with '\'' for a quote in the path).
+ * policy, each quoted for the shell (Windows: "...", else '...' with '\'' for a quote in the path). The call operator in
+ * front (`& `, on Windows) is optional: a line from before CDX-HOOK-PS-1 has none, and it is replaced too.
  */
 const OUR_COMMANDS = [
-  /^"[^"\r\n]+" "([^"\r\n]*[\\/]clients[\\/]codex[\\/])bridge\.cjs" --policy "\1policyCodex\.js"$/,
-  /^'(?:[^'\r\n]|'\\'')+' '((?:[^'\r\n]|'\\'')*\/clients\/codex\/)bridge\.cjs' --policy '\1policyCodex\.js'$/,
+  /^(?:& )?"[^"\r\n]+" "([^"\r\n]*[\\/]clients[\\/]codex[\\/])bridge\.cjs" --policy "\1policyCodex\.js"$/,
+  /^(?:& )?'(?:[^'\r\n]|'\\'')+' '((?:[^'\r\n]|'\\'')*\/clients\/codex\/)bridge\.cjs' --policy '\1policyCodex\.js'$/,
 ];
-/** Is this hook one an earlier apply wrote, from a plugin folder the plan (its commands) does not name? */
+/** Is this hook one an earlier apply wrote, with a command the plan does not have (another plugin folder, or an older line)? */
 const isEarlier = (hook, planned) => isPlain(hook) && typeof hook.command === 'string' && OUR_COMMANDS.some((re) => re.test(hook.command)) && !planned.has(hook.command);
 
 /** An event's groups without our earlier hooks; a group that is then empty goes too, and any other group is the same object. */
@@ -637,7 +638,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     if (own) out(`[DRY] would write the project files: ${own.names().join(', ')}`);
     if (r.added.length) out(`[DRY] ${r.file}: would add ${r.added.length} hook entries${r.existed ? ' (your own entries stay; the old file is backed up first)' : ' (a new file)'}:`);
     for (const a of r.added) out(`  ${a.event}: ${a.command}`);
-    if (r.removed.length) out(`[DRY] ${r.file}: would remove ${r.removed.length} hook entries of an earlier Ravenseat, from another plugin folder:`);
+    if (r.removed.length) out(`[DRY] ${r.file}: would remove ${r.removed.length} hook entries of an earlier Ravenseat:`);
     for (const command of new Set(r.removed.map((x) => x.command))) out(`  ${command}`);
     for (const c of r.changes) {
       if (c.name === 'rules') out(`[DRY] ${c.file}: would write the command rules:\n${RULES.lines.filter((l) => !l.startsWith('#')).map((l) => `  ${l}`).join('\n')}`);

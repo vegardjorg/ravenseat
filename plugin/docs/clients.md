@@ -24,9 +24,10 @@ code is no promise that a client works for you: start with one small task.
 | What is sent | the mission, and what the agent reads in the worktree, go to OpenAI. It can also read other files on your machine, as a builder and as a reviewer | the same, to Google. Without its hooks installed, no file is closed to it |
 | What it can change | as a builder: all that you can, with no sandbox and no questions. Its mission tells it to stay in its worktree and never push or merge, but that is an instruction, not a block. As a reviewer: its shell commands change nothing, since its sandbox is read-only; the MCP servers in your own Codex config run outside that sandbox and can do what they always can | all that you can, with no sandbox and no questions, as a builder and as a reviewer. Its mission tells it to stay in its worktree and never push or merge, and tells a reviewer to change nothing, but without its hooks installed that is an instruction, not a block |
 | First check | give one class U task the client, run `ravenseat doctor` (its `clients` row then says if the program is found), and `ravenseat pick <id>`: it prints the step to do | the same |
-| Turn it off | leave `client` out of your tasks, or set it back: `ravenseat edit <id> --json '{"client":"claude"}'`. Keep `clients.codex.autoLaunch` off (the default) | the same, with `clients.antigravity.autoLaunch` |
+| Turn it off | leave `client` out of your tasks, or set it back: `ravenseat edit <id> --json '{"client":"claude"}'`. Keep `clients.codex.autoLaunch` off (the default). If Codex is chosen for Build or Investigate, take that back too: `ravenseat route build standard` and `ravenseat route investigate standard` | the same, with `clients.antigravity.autoLaunch` |
 
-With Claude Code leading the queue you run each such task by hand by default. With `clients.codex.autoLaunch` on, `fill` starts ready
+With Claude Code leading the queue you run each such task by hand by default. A client chosen for Build
+or Investigate (`ravenseat route`, or the Routing tab) runs the tasks that name no client by itself, with full access. With `clients.codex.autoLaunch` on, `fill` starts ready
 Codex tasks of every class in the background, with full access. With `clients.antigravity.autoLaunch` on it does the same for Antigravity
 tasks, through Ravenseat's own runner or a launcher of your own (`clients.antigravity.launch` or
 [`tracks.launch`](headless.md#start-tracks-with-your-own-program-trackslaunch)). `clients.codex.launch` and `tracks.launch` replace
@@ -72,16 +73,16 @@ Other coding clients run tracks or reviews through the same deliver and receive 
 | Client | Id | How a task runs | Status |
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
-| Codex CLI | `codex` | `fill` starts it when Codex leads the queue or `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only; not tried in a real run through Ravenseat yet |
-| Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it with `clients.antigravity.autoLaunch` on | writes with full access; not tried in a real run through Ravenseat yet |
+| Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only; not tried in a real run through Ravenseat yet |
+| Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on | writes with full access; not tried in a real run through Ravenseat yet |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).
 
 | Leads the queue | Reviews and triage can go to ([how to choose](queue/configuration.md#reviews-and-triage-on-another-client)) | Tasks and investigations can go to |
 | --- | --- | --- |
-| Claude Code | Claude Code; Codex when `clientRoutes` or the task names it | Claude Code; Codex by hand, or by itself with `clients.codex.autoLaunch`; Antigravity by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
-| Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
+| Claude Code | Claude Code; Codex when `clientRoutes` or the task names it | Claude Code; Codex when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.codex.autoLaunch`; Antigravity the same way, by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
+| Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
 ## On the board
 
 **Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
@@ -175,7 +176,9 @@ readable chat at all, so both the hook and the `pre-push` let its ordinary push 
 file can be read is still refused. One that overwrites or
 deletes something on the remote is refused there with your word too. In the other modes a push that the mode holds stays held, in the hook too. The
 `pre-push` does not compare your word with what is pushed: a push from a script that the hook does not see can go out while your word is
-still fresh, also to another branch.
+still fresh, also to another branch. A builder or a reviewer that Ravenseat started, and any session in a linked worktree, has no chat
+of yours: with `push.mode` `owner` the `pre-push` refuses its push, also after your "push" and also from `codex exec`. So push from the
+main folder, or from your own terminal. In the other modes it still lets out a push that the mode allows.
 
 **How your yes is recognised in Codex:** Ravenseat takes your yes from what you type in the Codex chat, read from Codex's own session
 file, and that covers normal use. It is not a proof of identity: a program that types in your terminal or edits that file could look

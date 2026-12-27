@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cleanGitEnv, copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import * as AG from './antigravitySessionRows';
@@ -197,6 +197,20 @@ describe('The Codex bridge as a process', () => {
       expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
     }, 30_000);
   });
+
+  // CDX-HOOK-PS-1: Codex runs a hook command in PowerShell on Windows, where a line that starts with a quoted path is a text.
+  it.runIf(process.platform === 'win32')('Windows PowerShell runs the hook command of the setup plan: the bridge answers', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { buildHookPlan } = require(path.join(CODEX, 'setupPlan.js'));
+    const policy = path.join(CODEX, 'policyCodex.js');
+    const { command } = buildHookPlan({ node: process.execPath, bridge: BRIDGE, policy }).hooks.PreToolUse[0].hooks[0];
+    const direct = runNode(BRIDGE, ['--policy', policy], { input: payload, timeoutMs: 30_000 });
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { input: payload, env: cleanEnv(), encoding: 'utf8', timeout: 45_000, windowsHide: true });
+    expect(r.error).toBeUndefined();
+    expect(r.stderr).toBe(direct.stderr);
+    expect(r.status).toBe(direct.code);
+    expect(JSON.parse(r.stdout)).toEqual(JSON.parse(direct.stdout));
+  }, 90_000);
 });
 
 describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', () => {
