@@ -104,7 +104,8 @@ const startBlock = (attempts) => (attempts ?? []).find((x) => x.state === 'runni
 function takenState(x, nowMs) {
   if (x.state !== 'reserved' || !x.prepared?.taken) return null;
   const limitMs = require('../trackLauncher.js').DEFAULT_TIMEOUT_SEC * 1000;
-  return nowMs - Date.parse(x.prepared.taken) <= limitMs ? 'starting' : 'lost';
+  const at = Date.parse(x.prepared.taken);
+  return Number.isFinite(at) && nowMs - at <= limitMs ? 'starting' : 'lost';
 }
 
 /** The refusal when an attempt blocks (reserve). `ravenseat` is the command to write in the hint. */
