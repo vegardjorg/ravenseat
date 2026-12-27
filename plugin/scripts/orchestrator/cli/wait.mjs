@@ -302,7 +302,7 @@ function reviewFacts(queue) {
     const from = o.review_at ?? o.t_receive ?? null;
     if (!chosen.length || !from) continue;
     const types = [...new Set([...L.REVIEWER_TYPES, ...chosen])];
-    out.push({ id: o.id, at: from, started: TK.firstReviewStart(readTimeLog({ from }), o.id, { types, from }) });
+    out.push({ id: o.id, at: from, started: TK.firstReviewStart(readTimeLog({ from }), o.id, { types, from }) ?? require('./lib/reviewerStart.js').reviewStarted(o) });
   }
   return out;
 }
