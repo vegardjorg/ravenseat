@@ -356,7 +356,7 @@ function focusCounts(f) {
       : null,
     f.to
       ? el('span', {
-          text: `until${String(f.to).slice(0, 10)}`,
+          text: `until ${String(f.to).slice(0, 10)}`,
           title: 'The focus period applies up to and including this day.',
         })
       : null,

@@ -106,6 +106,27 @@ describe('the flow line', () => {
     expect(of({ blocks: [{ code: 'merge-conflict', from: LATER }] })).toEqual([0, 1, 0]);
     expect(of({ blocks: [{ code: 'merge-guard', from: LATER }] })).toEqual([0, 0, 1]);
   });
+
+  it('a delivery that stands still on an owner question needs you, by its open block or by the question alone', () => {
+    const of = (own: object, more: object = {}) => {
+      const f = B.board(queueOf([task('EX-4', { ...review, ...green, ...own })], { question, ...more }), { now: NOW }).flow;
+      return [f.merge, f.review, f.you];
+    };
+    const block = { blocks: [{ code: 'owner-question', from: LATER, note: 'fix-round cap 3/3 (Q1)', registered: ['Q1'] }] };
+    expect(of({ ...block, waiting_on: ['Q1'] })).toEqual([0, 0, 1]);
+    expect(of(block)).toEqual([0, 0, 1]);
+    expect(of({ waiting_on: ['Q1'] })).toEqual([0, 0, 1]);
+    expect(of({ merge_waiting_on: ['Q1'] })).toEqual([0, 0, 1]);
+    // Answered: the question holds nothing any more.
+    expect(of({ waiting_on: ['Q1'] }, { resolved: ['Q1'] })).toEqual([1, 0, 0]);
+  });
+
+  it('a running task with an open question is still being built, and a waiting one blocked on the owner needs you', () => {
+    const block = { blocks: [{ code: 'owner-question', from: LATER, by_hand: true }] };
+    const tasks = [task('EX-1', { ...running, waiting_on: ['Q1'] }), task('EX-2', block), task('EX-3', { ...block, depends_on: ['EX-1'] })];
+    const { building, you, start } = B.board(queueOf(tasks, { question }), { now: NOW }).flow;
+    expect([building, you, start]).toEqual([1, 1, 0]);
+  });
 });
 
 describe('how a focus moved since it was set', () => {
@@ -228,6 +249,8 @@ describe('what the board draws', () => {
     F.setFocus(queue, { order: ['project:ex'], set_by: 'test' }, START);
     const texts = () => focusCounts(B.board(queue, { now: NOW }).focus).map((x: any) => x.text);
     expect(texts()).toContain('planned 1, done 0, left 1, added after the start 0, removed 0');
+    queue.focus.to = '2026-12-31T00:00:00.000Z';
+    expect(texts()).toContain('until 2026-12-31');
     delete queue.focus.planned;
     expect(texts().join()).not.toMatch(/planned|added after/);
   });

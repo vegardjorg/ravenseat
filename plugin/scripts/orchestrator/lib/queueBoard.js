@@ -365,9 +365,6 @@ function inboxOnly(queue, { now = Date.now() } = {}) {
   });
 }
 
-// The stops only the owner can lift. A merge conflict and a stopped merge are the orchestrator's (queueDecisions STOP_TEXT).
-const OWNER_STOPS = ['merge-guard', 'merge-hold', 'track-question'];
-
 /**
  * FLOW-BOARD-1: how many tasks are being built, wait for the machine, wait for the owner, can merge or can start. Each
  * active or ready task is in exactly one group, the first that fits: needs you, waiting for tests, ready to merge, in
@@ -379,23 +376,27 @@ const OWNER_STOPS = ['merge-guard', 'merge-hold', 'track-question'];
 function flowCounts(queue, columns, inboxNow) {
   const tasks = queue.tasks ?? [];
   const perId = new Map(tasks.map((o) => [o.id, o]));
+  // The open blocks only the owner can lift. A merge conflict and a stopped merge are the orchestrator's.
+  const { OWNER_WAIT_CODES } = require('./logic/reviewHold.js');
   // The open questions the owner can answer now (a checkpoint whose stage is not done is not among them).
   const asked = new Set((inboxNow.question ?? []).map((q) => q.sp));
   const onYou = new Set([
-    ...(inboxNow.stuck ?? [])
-      .filter((x) => x.awaiting_approval || x.tool_trouble || OWNER_STOPS.includes(x.stop?.code))
-      .map((x) => x.id),
+    ...(inboxNow.stuck ?? []).filter((x) => x.awaiting_approval || x.tool_trouble).map((x) => x.id),
     ...(inboxNow.missing_files ?? []).map((x) => x.id),
   ]);
   const onlyAnswers = (k) => {
     const parts = L.blockerParts(perId.get(k.id), tasks, queue.resolved ?? []);
-    const answers = new Set(parts.filter((p) => p.type === 'question' && asked.has(p.sp)).map((p) => p.text));
+    const onOwner = (p) => (p.type === 'question' && asked.has(p.sp)) || (p.type === 'block' && OWNER_WAIT_CODES.includes(p.code));
+    const answers = new Set(parts.filter(onOwner).map((p) => p.text));
     return k.blockers.length > 0 && k.blockers.every((b) => answers.has(b));
   };
+  // A running task is still being worked on, also with a question open: only a track that asked and left stands still.
   const needsYou = (k) =>
     onYou.has(k.id) ||
     k.open_block === 'track-question' ||
-    (k.status === 'review' && (k.merge_waiting_on ?? []).some((x) => !x.resolved && asked.has(x.sp)));
+    (k.status === 'review' &&
+      (OWNER_WAIT_CODES.includes(k.open_block) ||
+        [...(k.waiting_on ?? []), ...(k.merge_waiting_on ?? [])].some((x) => !x.resolved && asked.has(x.sp))));
   // The merge's own rule (batchMerge.mergeReady) on the tip receive read, and the chosen reviewers are done without a HIGH.
   const canMerge = (k) => {
     const o = perId.get(k.id);
