@@ -5,7 +5,8 @@
 // It has no setting of its own. A row reads and writes what already decides:
 //   review, security, plan   clientRoutes.review, .reviewer-security and .triage (lib/clientRoutes.js, ROUTE-HELPERS-1)
 //   build, investigate       models.byClass.<class>: only the model. No setting names a standard client for tasks.
-//   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model
+//   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model.
+//                            clientRoutes.adversarial, written by hand, comes before it, so a change takes it away
 //   findings                 nothing: the client that leads does it itself
 //
 // A choice sends code to a company, so each row names the company, and a client that is not installed, not signed in or not
@@ -266,6 +267,8 @@ function waitingWhy(row, refusals, host, out = []) {
  */
 function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   const SV = require('./settingsView.js');
+  // The review reads clientRoutes.adversarial (written by hand) before its list (lib/advReview.js settingsOf): left there, it would win.
+  const withoutRoute = (t) => SV.removeJsonText(t, ['clientRoutes', 'adversarial']);
   const k = KINDS.find((x) => x.kind === want.kind);
   if (!k) return { error: `unknown kind of work "${String(want.kind).slice(0, 40)}"; choose from ${KINDS.map((x) => x.kind).join(', ')}` };
   const model = want.model == null || want.model === '' ? null : String(want.model).trim();
@@ -277,7 +280,8 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
     if (model) return { error: `${STANDARD} takes no model` };
     const keys = k.classes ? k.classes.map((c) => ['models', 'byClass', c]) : [k.agents ? ['adversarialReview', 'agents'] : ['clientRoutes', k.role]];
     // setJsonText with null keeps an effort that stands beside a class's model.
-    return { text: keys.reduce((t, segs) => (k.classes ? SV.setJsonText(t, segs, null) : SV.removeJsonText(t, segs)), text) };
+    const back = keys.reduce((t, segs) => (k.classes ? SV.setJsonText(t, segs, null) : SV.removeJsonText(t, segs)), text);
+    return { text: k.agents ? withoutRoute(back) : back };
   }
   const known = clients.clientIds();
   const unknown = names.find((n) => !known.includes(n));
@@ -287,7 +291,7 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   // An agent that stands there already may stay while another one is added; a new choice must be one that can run.
   const out = names.find((n) => refusals[k.kind]?.[n] && !(k.agents && names.length > 1 && has.includes(n)));
   if (out) return { error: `${nameOf(out)} cannot be chosen for ${k.title}: ${refusals[k.kind][out]}` };
-  if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: SV.setJsonText(text, ['adversarialReview', 'agents'], names) };
+  if (k.agents) return model ? { error: 'the adversarial review has no setting for a model' } : { text: withoutRoute(SV.setJsonText(text, ['adversarialReview', 'agents'], names)) };
   if (model && modelsOf(names[0]).length && !modelsOf(names[0]).includes(model.toLowerCase())) return { error: `${nameOf(names[0])} does not take the model "${model}"; choose from ${modelsOf(names[0]).join(', ')}` };
   const named = model && modelsOf(names[0]).length ? model.toLowerCase() : model;
   if (k.classes) return { text: k.classes.reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], named), text) };
