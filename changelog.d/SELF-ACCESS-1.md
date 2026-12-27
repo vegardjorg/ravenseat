@@ -1,0 +1,1 @@
+Changed: Codex and Antigravity sessions run ordinary commands that were refused only there, such as a folder move, a variable in a queue call and any program that reads queue.json; a push, the owner's own decisions, protected files and private paths are guarded as before, and a refused push in the main session no longer says it is a subagent.

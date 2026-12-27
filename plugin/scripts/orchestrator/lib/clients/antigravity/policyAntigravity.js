@@ -14,48 +14,37 @@
 // .claude/worktrees is a helper (owner decision 22.12), launched or not, never the main session; so is one in a worktree
 // elsewhere on a queue branch or detached (isHelperTree), and so is a conversation with a rootConversationId that is not its
 // own (a subagent). The guards see a helper as a track, the type they always guard. What is left is the user's own session,
-// the orchestrator (AGY-HOST-1): the answers Claude's main session gets, and on top of them a deny for what is the owner's
-// or the queue's own: a push in any push.mode, an owner value or override whatever approvals.ask says, a write of a state
-// or control file, the board key, and the reads decideRead closes (assessWrite, ownerShell, assessRead).
+// the orchestrator (AGY-HOST-1), which gets the answers Claude's main session gets.
 // Outside a queue project every call passes, as Claude's hooks do nothing there. The project is found from the payload's
 // cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json. Under
 // .claude/worktrees it is the folder above, read from the path and never from the worktree's .git, which a run can rewrite.
 // A call whose folders name two queue projects is denied before anything is read from either, except in the user's own
 // session with both open (projectsOf).
-// Ordinary lines of the orchestrator pass (owner decision 24.12): stopped are a push, an owner value or override, and a write of
-// the queue's own files, beside the closed reads above and what asks in Claude's main session (a deploy, a GitHub write).
-// A line that names one of the queue's state files passes only as a plain read (stateWrite): known readers (READERS), each a
-// command of its own, piped only to FILTERS, and nothing sent into the file. Every other form is a deny, also when it only reads.
-// A `ravenseat setup` that installs, undoes or replaces the session's own hooks and rules is the owner's, for the orchestrator and
-// its subagents, also in the Codex host made here (HOST-UNDO-1, changesSetup). It is a guard against mistakes, no wall (owner
-// decision 26.12: no more rules for new shell spellings). The gap that is left:
-//   - this hook reads the text of a command, so unusual shell spelling, a script file, or text a program builds can pass it
-//   - the check in setup itself (approval/hostOwner.js checkSetup) looks at the program that started the command. When a sandbox
-//     hides that program it cannot refuse, unless the queue has recorded Codex or Antigravity as its host
+//
+// SELF-ACCESS-1 (owner 27.12): this session has no more limits than Claude Code has. What is refused on top of Claude's own
+// answers, each with the harm it stops, and nothing else:
+//   canPush        a push in any push.mode: work leaves the machine without the owner's word
+//   stateWrite     a shell write of the queue's own files, by the rule Claude's queue agents have (gateEvidence.js tamperReason),
+//                  and a redirect into one: a forged queue, evidence or owner log. A read passes, by any program
+//   changesSetup   a `ravenseat setup` that installs, undoes or replaces the hooks and rules (approval/hostOwner.js setupChanges):
+//                  protected files. Only a call that is written out; setup.mjs itself asks the programs above it
+//   FILE_RULES     the control files, the owner's records, the board key and secret files, as for an agent
+// Gone with that decision: the list of known readers for a state file, the refusal of a word built when the line runs (--by and
+// the owner values are found by Claude's own rule, and the CLI sees the real words), and the refusal of a line that could
+// record another client as the host.
+//
+// An ask is a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is not tried in
+// a real run. With `ownerChat` (the Codex host, ../codex/policyCodex.js) the owner's yes in the session's chat opens the step
+// by Claude Code's own check (approval/transcript.js): only the held step is judged again with the chat, one yes counts once
+// for the call however many readings it gets, a call that is refused after all gives it back, and the CLI is told
+// (approval/hostOwner.js notePass). The shipped Antigravity host has it off: its transcript is not known to show who wrote a line.
 // The line `ravenseat heavy` runs is judged as a line of its own (heavyLines).
-// So the shell shape rule (lib/orchShellRule.js, Claude Code's dialogs) does not hold here, guards.unreadCommand is followed as set,
-// and its gate run may record evidence. A word of a ravenseat call that is only known when the line runs is a deny (hidesBy).
-// While Antigravity is not the recorded host, a line of the main session that names the queue's CLI anywhere passes only as plain
-// reads or as `orchestrator pulse` with `--host antigravity` (HOST-CLAIM-1, claimsOtherHost), so it never records another client,
-// whatever the process list says. Its accepted limits, for no more parsing:
-//   - a script file that runs the CLI, or words a program gets from a file or in pieces
-//   - a program or script name hidden by a glob (`que*.mjs`), a brace list, a variable with other words before the queue command
-//     (`$run --flag x fill`) or after a runner RUNS_LATER does not list, or a path with an extra part after the file name
-//     (`ravenseat.mjs/.`)
-//   - a subagent's line: agentLine does not ask this rule, since workers need `ravenseat gates` and `test`. The agent guard stops
-//     their recording commands, but not with agentGuard off or for a type it leaves out.
-// To close before Antigravity may host (HN-9): with it recorded, LEAVES_RECORD knows cd but not a program's own folder option
-// (Start-Process -WorkingDirectory, pwsh -wd, npm -C or --prefix), so such a line can reach another queue's record.
-// Accepted limits, for every session here: a push written in an unusual way (built from variables, or in a line that hands
-// its command to another program or a script file: xargs, npx or Start-Process with a variable, git for-each-repo) can pass.
-// So can a write of a state file in the body of a commit heredoc that opens in a comment COMMIT_HEREDOC does not see as one: a #
-// right after a closing bracket or brace, or a PowerShell block comment.
-// An ask is always a deny here, worded by lib/noDialog.js as with approvals.dialog off: that a dialog reaches a person is
-// not tried in a real run, and there is no owner's chat word to read.
+// Accepted limits, for every session here: a push or a write that is built from variables, or in a line that hands its command
+// to another program or a script file, can pass, as it does in Claude Code.
 // PreInvocation: the line about `ravenseat takeover`, once per conversation and compaction (./takeoverReminder.js). Any
 // error there is no line, since a refusal on that event ends the conversation.
-// Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), the soft write warnings
-// (PreToolUse takes no context here), and the owner's chat word (the transcript is Antigravity's format, so none is read).
+// Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), and the soft write warnings
+// (PreToolUse takes no context here).
 // An error is thrown on purpose: the bridge turns it into a deny. Time: the push guard's git calls block the bridge's own
 // timers, and Antigravity lets a hook that is too slow through, so the budget here is below the bridge's 8 s, and a
 // write or a shell line that is not decided by then is a deny.
@@ -99,6 +88,8 @@ const CONFIG_UNREAD = Object.freeze({
 });
 /** Added to a held ask: the way on it names for Claude Code (--owner-said after a yes in chat) does not open the step here. */
 const OWNER_ONLY = 'In an Antigravity session a yes in chat does not open it: the owner does it from their own terminal or on the board.';
+/** The same where the chat is read (ownerChat). */
+const OWNER_CHAT = "The owner's own yes in this chat opens it: ask, wait for the answer, then run the call again. When it is still held after a yes, this session's file does not show who wrote the line: the owner then does it from their own terminal or on the board.";
 /** The answer hook-push-guard.mjs gives an agent that reads the stored board key. */
 const KEY_DENY = Object.freeze({ kind: 'deny', reason: `push-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
 
@@ -116,10 +107,8 @@ const STATE_DENY = Object.freeze({
   rule: 'state-file',
   guard: 'push',
   reason:
-    'push-guard: this line names a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like), and only the ravenseat commands write them. ' +
-    'To read one, run the read as one plain command: cat, head, tail, wc, ls, grep, rg, jq, git diff, log or show, Get-Content or Select-String, piped only to a filter ' +
-    '(head, tail, wc, grep, sort, uniq, jq, Select-Object), with no variable, substitution, parenthesis, block, loop or comment on the line. ' +
-    'A text that names one goes in single quotes. For a file of your own, name another path.',
+    'push-guard: this line writes a file the queue keeps its state in (queue.json, gate-evidence.json, the owner log and the like), and only the ravenseat commands write them. ' +
+    'Reading one is fine, in a line of its own. For a file of your own, name another path.',
 });
 const PUSH_DENY = Object.freeze({
   kind: 'deny',
@@ -127,17 +116,13 @@ const PUSH_DENY = Object.freeze({
   guard: 'push',
   reason: 'push-guard: this line pushes, or runs a git command the guard cannot read (an alias?). An Antigravity session never pushes: the owner does it from their own terminal.',
 });
-const BY_DENY = Object.freeze({
+const SETUP_DENY = Object.freeze({
   kind: 'deny',
-  rule: 'override-unread',
-  guard: 'push',
+  rule: 'setup-change',
+  guard: 'host',
   reason:
-    'push-guard: a word of this ravenseat call is only known when it runs (a variable, a substitution, a bracket or a brace list), so it could be --by or name the owner. ' +
-    'Write every word of the call as a plain word; a text with a $ in it goes in single quotes.',
+    'setup-guard: setup --apply (also with --undo), --settings, --claude-md, --overwrite, --update and --upgrade change the hooks and rules that guard this session. An Antigravity session never runs them: the owner does it from their own terminal. A plain ravenseat setup --dry only shows the plan.',
 });
-
-/** Is every command of the line a call of the queue's own CLI? */
-const onlyQueue = ({ commands }) => commands.length > 0 && commands.every((c) => SC.queueCall(c.t, c.i0));
 
 /** Does the line push, or can it (a git alias, or git with the push verb behind a wrapper)? Text for the queue's CLI is no push. */
 function canPush(command) {
@@ -148,67 +133,18 @@ function canPush(command) {
   return !onlyQueue(line) && SC.looksLikePush(command);
 }
 
+/** Is every command of the line a call of the queue's own CLI? */
+const onlyQueue = ({ commands }) => commands.length > 0 && commands.every((c) => SC.queueCall(c.t, c.i0));
+
 /** The state files gateEvidence.js tamperReason refuses to an agent by name alone, also when they are only read. */
-const CLOSED_BY_NAME = /\b(?:(?:gate-evidence|prepush-evidence|owner-log|git-surface(?:-watched)?|catalog-accepted|catalog-index|claim-cache)\.json|gate-evidence\.d\b)/gi;
+const CLOSED_BY_NAME = /\b(?:gate-evidence|prepush-evidence|owner-log|git-surface(?:-watched)?|catalog-accepted|catalog-index|claim-cache)(?:\.json|\.d\b)?/gi;
 /** The flags of a gate run that records evidence, which only an agent is refused. A longer flag (`--in-place`) is another one. */
 const GATE_FLAGS = /(^|\s)["']?--(?:evidence|cwd|in)(?=["'=\s]|$)["']?/g;
 /**
- * tamperReason's answer to the text. It also refuses an agent a gate run with evidence and any mention of the files above, so
- * those are read as the queue file, which it lets be read.
+ * Does the text write a queue state file, by the rule a queue agent has? That rule also refuses an agent a gate run with
+ * evidence and any mention of the files above, so those are read as the queue file, which it lets be read.
  */
-const agentAnswer = (text) => require('../../gateEvidence.js').tamperReason(text.replace(GATE_FLAGS, '$1').replace(CLOSED_BY_NAME, 'queue.json'));
-/** Does the text write a queue state file, by the rule a queue agent has? */
-const writesState = (text) => agentAnswer(text) !== null;
-/**
- * Does the text name a queue state file or folder at all? The same rule, asked of the text beside a writing command, so the
- * names are the register's, and a search pattern or a commit message is no name. The owner's config is no state file, and
- * neither is a path in the data folder that only has a variable or a glob in it. `anywhere`: in a pattern or a message too
- * (tamperReason leaves no text out of a line with a `$(`).
- */
-function namesState(text, anywhere = false) {
-  const names = (t) => {
-    const reason = agentAnswer(`${t.replace(/queue\.config\.json/gi, 'config')} ${anywhere ? '$(' : ''} ; tee`);
-    return reason !== null && !reason.includes('a path part the guard cannot read');
-  };
-  // A name in a list in braces (`-g{queue.json,x}`) stands between other signs than a word does, so it is asked for apart too.
-  return names(text) || (anywhere && /[{},]/.test(text) && names(text.replace(/[{},]/g, ' ')));
-}
-
-/** The names of the state files in the register (lib/store/families.js) that namesState knows, read once. */
-let stateNames = null;
-const stateFileNames = () => (stateNames ??= require('../../store/families.js').all().filter((f) => f.file).map((f) => path.basename(f.file)).filter((name) => namesState(`data/${name}`, true)));
-/** The globs a search takes its files by: `-g x`, `-gx`, `-0g=x`, `--glob=x`, `--iglob x`, `--include=x`; a `!` one leaves files out. */
-const SEARCH_GLOB = /\s(?:-(?!-)[^\s=]*?g=?\s*|--(?:i?glob|include)(?:=|\s+))(?!!)([^\s;|&<>()]+)/gi;
-const MAX_ALTERNATIVES = 200;
-/** A glob without its brace lists: every text they stand for, or null when they are too many. */
-function alternatives(glob) {
-  let list = [glob];
-  while (list.some((g) => /\{[^{}]*\}/.test(g))) {
-    list = list.flatMap((g) => {
-      const m = /\{([^{}]*)\}/.exec(g);
-      return m ? m[1].split(',').map((part) => g.slice(0, m.index) + part + g.slice(m.index + m[0].length)) : [g];
-    });
-    if (list.length > MAX_ALTERNATIVES) return null;
-  }
-  return list;
-}
-/**
- * Does a glob of a search match a state file without spelling its name (`-g '[q]ueue.json'`, `-g '{queue,x}.json'`, `-g '?????.json'`)?
- * One with only stars before the extension (`*.json`, `data/**`) is any file and does not count.
- */
-function globsState(text) {
-  if (!/\b(?:rg|grep)\b/i.test(text)) return false;
-  return [...text.replace(/["']/g, '').matchAll(SEARCH_GLOB)].some(([, glob]) => {
-    if (!/[*?[{]/.test(glob)) return false;
-    const all = alternatives(glob);
-    if (!all) return true;
-    return all.map((g) => g.split('/').at(-1)).some((g) => {
-      const isBroad = /^[*.]*$/.test(g.replace(/\.[^.]*$/, ''));
-      return !isBroad && stateFileNames().some((name) => SR.globBaseToRegex(g).test(name));
-    });
-  });
-}
-
+const writesState = (text) => require('../../gateEvidence.js').tamperReason(text.replace(GATE_FLAGS, '$1').replace(CLOSED_BY_NAME, 'queue.json')) !== null;
 /**
  * A redirect outside quotes and its target. First how bash reads a quoted text, with escapes; then PowerShell and cmd, by
  * line, so a quote in a comment does not hide the next line.
@@ -216,259 +152,30 @@ function globsState(text) {
 const REDIRECTS = [`\\\\[\\s\\S]|"(?:[^"\\\\]|\\\\[\\s\\S])*"|'[^']*'`, `"[^"\\n]*"|'[^'\\n]*'`].map(
   (quoted) => new RegExp(`${quoted}|>>?[|&]?\\s*((?:"[^"]*"|'[^']*'|\\\\[\\s\\S]|[^\\s;&|<>()"'\\\\])+)`, 'g'),
 );
-/** The commands that may name a queue state file, with PowerShell's short names for them; git: only GIT_READERS. */
-const READERS = new Set(
-  'cat type head tail less wc ls dir stat grep egrep fgrep rg findstr jq get-content gc select-string sls get-item gi get-childitem gci test-path'.split(' '),
-);
-const GIT_READERS = new Set(['diff', 'log', 'show', 'status']);
-/** What the output of a command that names one may go through, with the short names. */
-const FILTERS = new Set(
-  'head tail wc grep egrep fgrep sort uniq jq select-object select select-string sls measure-object measure convertfrom-json format-list fl format-table ft'.split(' '),
-);
-/** The words that make one of them write a file or run a program, also cut short where the program takes that (uniq: a second file). */
-const NOT_READING = {
-  git: /^--(?:o(?!nel)|ext(?!en)|textc)/, rg: /^--(?:pre(?:=|$)|hostname-bin)/, less: /^-[^-]*o|^--log|^\+/i, jq: /^-i|^--in-?p/, sort: /^-[^-]*o|^--(?:o|co)/, uniq: /^(?!-|\d+$)/,
-};
-/** First words that start a loop or a branch, or can give a name on the line another meaning. */
-const NOT_PLAIN = new Set(
-  ('for foreach while until if then elif else do done fi case esac select function alias unalias export declare typeset local readonly set setx eval source . trap hash enable doskey ' +
-    'set-alias new-alias sal nal set-variable new-variable sv nv set-item si new-item ni').split(' '),
-);
 /**
- * What no plain line has outside its quotes (a quoted text is written §): an open quote, a substitution, a variable, a block, a
- * comment, a heredoc or here-string, a curly quote (one to PowerShell), a backslash that can be an escape, a redirect to a
- * pattern, and PowerShell's --% and its drives of names.
- */
-const NOT_PLAIN_TEXT = /\$(?!null\b)|["'`(){}#\u2018-\u201f]|<<|@§|--%|\\[^\w.\\/]|>\s*[^\s;&|]*[*?[]|\b(?:alias|function|env|variable):/i;
-const BASH_QUOTED = /\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
-const bashOutside = (text) => text.replace(BASH_QUOTED, (m) => (m[0] === '\\' ? m : '§'));
-const psOutside = (text) => text.replace(/"[^"]*"|'[^']*'/g, '§');
-
-/** The git subcommand, or '' after any global option but a folder and no pager: `-c` and the like can make git run a program. */
-function plainGitSub(t) {
-  let i = 1;
-  while (['-C', '--no-pager', '-P'].includes(t[i])) i += t[i] === '-C' ? 2 : 1;
-  return t[0] === 'git' ? String(t[i] ?? '').toLowerCase() : '';
-}
-const onlyReads = (t, word) => !t.slice(1).some((w) => NOT_READING[word]?.test(w));
-/** Is this statement a known reader, by its plain name as the first word? */
-const isReader = (t, word) => (READERS.has(word) || GIT_READERS.has(plainGitSub(t))) && onlyReads(t, word);
-/**
- * A commit, or a call of the queue's CLI: a state file in its words is text. Not after a variable or another program, and not in
- * a --log it writes or a --cmd it runs (ravenseat bisect).
- */
-function isOwnText(t) {
-  if (plainGitSub(t) === 'commit') return true;
-  if (!t.length || SC.firstWordIndex(t) !== 0 || !CALLS.callAt(t, 0)) return false;
-  const value = (flag) => CALLS.valuesOf(t.slice(1), flag);
-  return !['--log', '--out', '--output', '--fix-file'].some((flag) => value(flag).some((v) => writesState(`echo > ${v}`))) && !value('--cmd').some((v) => namesState(v, true));
-}
-
-const isTestProgram = (word) => /^(?:vitest|jest)(?:\.mjs)?$/.test(SC.commandWord(word));
-/**
- * The package runners: their flags with a value of its own (and yarn's `workspace <name>`), those that have one only in some
- * versions or under some verbs (`npm exec -p` is --parseable), those that never have one, and the verbs that start a program.
- */
-const NPM_PLAIN = ['--', '-y', '--yes', '--no', '-q', '--quiet', '-s', '--silent', '--if-present', '--ignore-scripts', '--offline', '--prefer-offline', '--workspaces', '-ws', '--include-workspace-root'];
-const NPX = { values: ['-p', '--package', '-w', '--workspace', '--prefix'], plain: [...NPM_PLAIN, '--no-install'], verbs: [] };
-const PACKAGE = ['-p', '--package'];
-const PNPM = { values: ['-F', '--filter', '-C', '--dir'], either: PACKAGE, plain: ['--', '-r', '--recursive', '-w', '--workspace-root', '-s', '--silent', '--parallel', '--stream', '--no-bail'], verbs: ['exec', 'run', 'dlx'] };
-/** Flags of any runner that pass as `--flag=value`. Another one can pick what runs (`--script-shell=./w.sh`, `--userconfig=x`). */
-const EQUALS_FLAGS = ['--loglevel', '--reporter', '--color', '--cache'];
-const RUNNERS = {
-  npx: NPX,
-  pnpx: { ...PNPM, verbs: [] }, // pnpm dlx, so its -w has no value
-  bunx: { ...NPX, plain: [...NPX.plain, '--bun'] },
-  npm: { values: ['-w', '--workspace', '-C', '--prefix', '--package'], either: ['-p'], plain: NPM_PLAIN, verbs: ['exec', 'x', 'run'] },
-  pnpm: PNPM,
-  yarn: { values: ['--cwd', 'workspace'], either: PACKAGE, plain: ['--', '-s', '--silent'], verbs: ['exec', 'run', 'dlx'] },
-  bun: { values: ['-F', '--filter', '--cwd'], either: PACKAGE, plain: ['--', '-b', '--bun', '--silent'], verbs: ['run', 'x'] },
-};
-/**
- * Take the flags off the front of the words, each with its value when it is one of `values`. False at a flag that may leave its
- * value as the program, or pick the program itself: one that is on no list here (with `=`: EQUALS_FLAGS too), or one of
- * `either` before a word that is no test program.
- */
-function dropFlags(t, { values, either = [], plain }) {
-  const equals = [...values, ...either, ...EQUALS_FLAGS];
-  for (;;) {
-    const flag = t[0] ?? '';
-    const valued = values.includes(flag) || either.includes(flag);
-    if (!valued && !flag.startsWith('-')) return true;
-    if (either.includes(flag) && !isTestProgram(t[1])) return false;
-    if (!valued && plain && !plain.includes(flag) && !equals.some((name) => flag.startsWith(`${name}=`))) return false;
-    t.splice(0, valued ? 2 : 1);
-  }
-}
-/**
- * Is the program of these words vitest or jest itself, also started by node or a package runner, with cross-env? Not when it is
- * only a later word: one verb at most, as written, so a script called x (`npm run x -- vitest`) is the program.
- */
-function isTestRun(words) {
-  const t = [...words];
-  const first = SC.commandWord(t[0]);
-  let verb = '';
-  if (first === 'node' || Object.hasOwn(RUNNERS, first)) t.shift();
-  if (first === 'node') while (/^--max-/.test(t[0] ?? '')) t.shift();
-  if (Object.hasOwn(RUNNERS, first)) {
-    const runner = RUNNERS[first];
-    if (!dropFlags(t, runner)) return false;
-    if (runner.verbs.includes(t[0])) verb = t.shift();
-    if (!dropFlags(t, { ...runner, values: runner.values.filter((v) => v !== 'workspace') })) return false;
-  }
-  if (t[0] === 'cross-env' && first !== 'node' && verb !== 'run') {
-    const set = t.splice(0, 1 + t.slice(1).findIndex((w) => !/^\w+=/.test(w)));
-    if (!onlyHarmlessEnv(set)) return false;
-  }
-  return isTestProgram(t[0]);
-}
-/**
- * The variables a line may set before a program and still be read as that program. Another one can pick what runs (PATH,
- * NODE_OPTIONS, npm_config_script_shell, GIT_EXEC_PATH), so the list is short on purpose.
- */
-const HARMLESS_ENV = /^(?:CI|DEBUG|FORCE_COLOR|NO_COLOR|NODE_ENV|TZ|LANG|LC_[A-Z]+|QUEUE_\w+|GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE))=/;
-const onlyHarmlessEnv = (words) => words.every((w) => !/^\w+=/.test(w) || HARMLESS_ENV.test(w));
-/**
- * May namesState leave the text flags of this statement out (a git message, a ravenseat text, a test name)? It goes by any word
- * of the statement, so the program itself is asked here, after a variable or `timeout`, whose own words are still read.
- */
-function hasTextFlags(words) {
-  const t = SC.stripRedirects(words);
-  if (!onlyHarmlessEnv(t.splice(0, SC.firstWordIndex(t)))) return false;
-  if (t[0] === 'timeout') {
-    t.shift();
-    dropFlags(t, { values: ['-s', '--signal', '-k', '--kill-after'] }); // its other flags take no value
-    if (/^\d/.test(t[0] ?? '')) t.shift();
-  }
-  if (!t.length) return false;
-  return ['commit', 'tag', 'merge', 'stash'].includes(SC.gitInvocation(t, 0)?.sub.toLowerCase()) || isOwnText(t) || isTestRun(t);
-}
-
-const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
-/**
- * Per search program, the flags that take no value and leave the pattern the first other word. A short list on purpose: any
- * other flag can give the pattern (-e, --file, /c:) or hold a file, so it makes every word count. One that takes a value goes in
- * VALUE_FLAGS.
- */
-const GREP_FLAGS = /^(?:-[nilcwrRsvoEFPhH]+|--files-with-matches)$/;
-const SLS_FLAGS = /^-(?:SimpleMatch|CaseSensitive|List)$/i;
-const PLAIN_FLAGS = { rg: /^(?:-[nilcwsvoFPH]+|--files-with-matches)$/, findstr: /^\/[silmnrvxbe]$/i, 'select-string': SLS_FLAGS, sls: SLS_FLAGS };
-/**
- * The flags that always take a value and never the pattern or a file with patterns, with the value when it is in the same word:
- * a number (all but Windows' own), and a text. git grep has no text one: it reads --exclude as --exclude-standard.
- */
-const NUMBER_FLAG = /^-[mABC](\d+)?$/;
-const GREP_TEXT_FLAG = /^--(?:include|exclude)(?:=(.*))?$/s;
-const VALUE_FLAGS = { grep: GREP_TEXT_FLAG, egrep: GREP_TEXT_FLAG, fgrep: GREP_TEXT_FLAG, rg: /^(?:-[gt](?:=?(.+))?|--(?:glob|type)(?:=(.*))?)$/s };
-/**
- * namesState for every word. It reads no name glued to a flag letter (`rg -gqueue.json`, `RG "-lgqueue.json"`), so a line with rg
- * in it, however it is written, is asked again without quotes and with such a value apart: what stands after the first g or t
- * of a short flag word, whatever flags stand before it (`-0g`, `-.g`).
- */
-function mentionsState(text) {
-  if (namesState(text, true) || globsState(text)) return true;
-  const bare = text.replace(/["']/g, '');
-  return /\brg\b/i.test(bare) && namesState(bare.replace(/(\s-(?!-)[^\s=]*?[gt])=?(?=[^\s=-])/gi, '$1 '), true);
-}
-/** Is the word a redirect, which the shell takes off the line? */
-const isRedirect = (w) => /^(?:\d*|&|\*)[<>]/.test(w);
-/** The words of a search that count,all but its pattern, or null when a flag is on no list or no pattern is found. */
-function wordsBesidePattern(args, word) {
-  const plain = PLAIN_FLAGS[word] ?? GREP_FLAGS;
-  const windows = plain === SLS_FLAGS || word === 'findstr';
-  const rest = [];
-  let pattern = false;
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i];
-    // Only grep, git grep and rg end their flags at a `--`; before the pattern it makes every word count too.
-    if (w === '--' && !windows && pattern) return [...rest, ...args.slice(i)];
-    const number = windows ? null : NUMBER_FLAG.exec(w);
-    const text = VALUE_FLAGS[word]?.exec(w);
-    if (number || text) {
-      const value = number?.[1] ?? text?.[1] ?? text?.[2] ?? args[++i] ?? '';
-      // A redirect or an empty word is no sure value: the real one could be the next word, and pass for the pattern.
-      if (number ? !/^\d+$/.test(value) : !value || isRedirect(value)) return null;
-      rest.push(value);
-    } else if (plain.test(w)) rest.push(w);
-    else if (/^-/.test(w) || (word === 'findstr' && w.startsWith('/'))) return null;
-    else if (pattern) rest.push(w);
-    else if (isRedirect(w)) return null;
-    else pattern = true;
-  }
-  return pattern ? rest : null;
-}
-/**
- * Does the statement name a state file? tamperReason leaves a whole search out, its files too, so every word counts here but
- * text (hasTextFlags) and the pattern of a search by its plain name with only known flags (PLAIN_FLAGS, VALUE_FLAGS): the first
- * other word. t: its words, with the redirects.
- */
-function namesFile(text, t) {
-  if (hasTextFlags(t)) return namesState(text);
-  let i = 0;
-  while (['do', 'then', 'else', 'if', 'while'].includes(t[i])) i++;
-  const word = String(t[i] ?? '').toLowerCase();
-  if (plainGitSub(t.slice(i)) === 'grep') i = t.indexOf('grep', i);
-  else if (!SEARCHES.has(word)) return mentionsState(text);
-  const rest = wordsBesidePattern(t.slice(i + 1), word);
-  return rest ? namesState(rest.join(' '), true) || globsState(text) : mentionsState(text);
-}
-
-/** The line's statements in one reading (escapes: a backslash as bash reads it): its words, and whether it names a state file. */
-const statements = (text, escapes) =>
-  SC.segments(text, escapes).map((seg) => {
-    const words = SC.tokens(seg.text, escapes);
-    const t = SC.stripRedirects(words);
-    return { ...seg, t, word: String(t[0] ?? '').toLowerCase(), named: namesFile(seg.text, words) };
-  });
-
-const textOf = (list) => list.map((s) => s.text).join(' ; ');
-
-/** Is each statement that names a state file a reader or own text, its output only to filters, and no other one a shell word? */
-function plainStatements(list) {
-  let filtered = false;
-  return list.every(({ t, word, named, afterPipe }) => {
-    if (NOT_PLAIN.has(word) || /^\w+\+?=/.test(word)) return false;
-    if (named && !isReader(t, word) && !isOwnText(t)) return false;
-    if (afterPipe && filtered) return FILTERS.has(word) && onlyReads(t, word);
-    filtered = named;
-    return true;
-  });
-}
-
-/** A quoted heredoc that is a commit message, with nothing after it on its line. One in a comment starts no heredoc. */
-const COMMIT_HEREDOC = /(?:^|[;&\n])(?<!(?:^|[\s;&|(])#[^\n]*)\s*git\s+commit\s[^;&|\n<]*<<-?\s*(['"])[\w-]+\1\s*(?=\n)/g;
-
-/**
- * Does the line write a queue state file from the shell, or name one in any other way than a plain read? A redirect into one
- * always counts. A line that names one passes only when it is plain (NOT_PLAIN_TEXT, plainStatements); what is not plain is
- * refused and never read further, so add no parsing here. Bash and PowerShell must end its quotes in the same places, except
- * when only a commit message or a ravenseat text names the file (escaped --json text). A name that is only in a search pattern
- * is no use of the file. All other lines, and what is left beside a reader, are judged by writesState.
+ * Does the line write a queue state file from the shell? A redirect into one always counts. In a line of only the queue's own
+ * calls the other words are the CLI's, which writes its files itself. The agents' rule reads a line as a whole, so a read beside
+ * a write of another file (`cat queue.json > copy.txt`) is asked again per pipeline, without the redirects judged above.
  */
 function stateWrite(command) {
   if (REDIRECTS.some((re) => [...command.matchAll(re)].some((m) => m[1] && writesState(`echo > ${m[1]}`)))) return true;
   const line = SC.commandList(command);
-  // In a line of only the queue's own calls the words are the CLI's, which writes its files itself.
-  const rest = (text) => (!onlyQueue(line) || line.commands.some((c) => c.nested)) && writesState(text);
-  if (!mentionsState(command)) return rest(command); // most lines
-  const heredocs = (command.match(/<<(?!<)/g) ?? []).length;
-  const text = heredocs && heredocs === (command.match(COMMIT_HEREDOC) ?? []).length ? SC.withoutHeredocBodies(command) : command;
-  if (!mentionsState(text)) return rest(command);
-  const [bash, ps] = [true, false].map((escapes) => statements(text, escapes));
-  const outside = bashOutside(text);
-  const inQuotes = (re) => (text.match(BASH_QUOTED) ?? []).some((q) => q[0] === '"' && re.test(q));
-  if (inQuotes(/`|\$\(/)) return true;
-  const curly = /[\u2018-\u201f]/.test(text); // PowerShell reads one as a quote
-  if (![...bash, ...ps].some((s) => s.named) && !curly && !/["'#]|<</.test(outside)) {
-    const searches = bash.filter((s, i) => isReader(s.t, s.word) && !bash[i + 1]?.afterPipe);
-    return rest(searches.length ? textOf(bash.filter((s) => !searches.includes(s))) : command);
+  if ((onlyQueue(line) && !line.commands.some((c) => c.nested)) || !writesState(command)) return false;
+  const pipelines = [];
+  for (const { text, afterPipe } of SC.segments(command, true)) {
+    if (afterPipe && pipelines.length) pipelines.push(`${pipelines.pop()} | ${text}`);
+    else pipelines.push(text);
   }
-  if (NOT_PLAIN_TEXT.test(outside) || inQuotes(/\$/)) return true;
-  const mentions = bash.filter((s) => mentionsState(s.text));
-  if (mentions.length && mentions.every((s) => isOwnText(s.t))) return !plainStatements(bash) || rest(command);
-  if (outside !== psOutside(text) || curly || !plainStatements(bash) || !plainStatements(ps)) return true;
-  return writesState(textOf(bash.filter((s) => !(s.named && isReader(s.t, s.word)))));
+  const [bash] = REDIRECTS;
+  return pipelines.some((text) => writesState(text.replace(bash, (all, target) => (target ? '' : all))));
 }
+
+/** Does the line change the session's own hooks and rules by a `ravenseat setup` (HOST-UNDO-1)? */
+const changesSetup = (command) =>
+  SC.commandList(command).commands.some((c) => {
+    const call = CALLS.callAt(c.t, c.i0);
+    return call?.name === 'setup' && require('../../approval/hostOwner.js').setupChanges(call.args).length > 0;
+  });
 
 /**
  * The line and every line `ravenseat heavy -- <command>` in it runs: one word is a whole command line, several are the words of
@@ -489,257 +196,8 @@ function heavyLines(command) {
   return [command, ...[...found].flatMap(heavyLines)];
 }
 
-/**
- * Can a call of the queue's CLI in the line name the owner without the main session's rules seeing it? Then a word of it is
- * built when it runs (any word: it can be the flag itself), or the value of --by or --set-by is no plain word. A word in
- * single quotes is as written, but not in a string another shell reads (nested). Brackets and brace lists: SHELL_BUILT. No
- * owner's name is looked for here: the main session's rules do that.
- */
-const hidesBy = (command) =>
-  SC.commandList(command).commands.some((c) => {
-    if (!CALLS.callAt(c.t, c.i0)) return false;
-    const words = c.t.slice(c.i0 + 1);
-    const values = ['--by', '--set-by'].flatMap((flag) => CALLS.valuesOf(words, flag));
-    const built = (w) => SC.isBuiltWord(w) && (c.nested || !CALLS.singleQuotedLiteral(w, command));
-    return words.some(built) || values.some((v) => !/^[\w.:@-]+$/.test(v));
-  });
-
-/** The queue's CLI named in a text (`ravenseat/` with more after it is only a folder), and as a file or program name. */
-const CLI_NAMED = /ravenseat(?![\w.-]*[\\/]+[\w.])|\b(?:queue|merge-track)\.mjs/i;
-const CLI_FILE = /^(?:ravenseat(?:\.\w+)?|(?:queue|merge-track)\.mjs)$/i;
-/** The CLI's read commands, each with the arguments it may have: none of them records a host or starts a command that does. */
-const HOST_READS = {
-  ...Object.fromEntries(['show', 'info', 'status', 'takeover', 'blockers', 'help'].map((name) => [name, /^/])),
-  orchestrator: /^(?:programs|--json|2>&1)$/,
-  decide: /^(?:--json|--full|--today|--max|\d+|2>&1)$/,
-  resolutions: /^(?:--unlogged|--json|2>&1)$/,
-};
-/** Programs that start the script or program in their first word that is no flag. */
-const STARTS = new Set('node nodejs bun deno tsx npx pnpx bunx start-process saps start bash sh zsh pwsh powershell cmd'.split(' '));
-/** Programs that start the one in a later word of theirs. Any other program (cp, git, eslint) only gets its words as text. */
-const RUNS_LATER = new Set(
-  [...STARTS, ...'xargs parallel watch timeout nice ionice wsl stdbuf chronic unbuffer caffeinate winpty chroot runas invoke-command icm start-job sajb find ssh cross-env dotenv nodemon ts-node corepack call gsudo flock strace busybox'.split(' ')],
-);
-const PACKAGE_EXEC = ['exec', 'x', 'dlx'];
-/** A move to one plain folder: its words start nothing, so a folder named ravenseat there does not name the CLI. */
-const MOVES = /^(?:cd|chdir|pushd|sl|set-location|push-location)$/;
-const isMove = (words) => MOVES.test(String(words[0]).toLowerCase()) && (words.length === 2 || (words.length === 3 && /^\/d$/i.test(words[1]))) && /^[\p{L}\p{N} _.:~\\/-]+$/u.test(words.at(-1));
-/** What can make the CLI read another record than this project's live one, or record another: a claim, a folder, a stop with more after it. */
-const LEAVES_RECORD = new RegExp(
-  [
-    '--host', '--session', 'RAVENSEAT_HOST', 'QUEUE_(?:ROOT|FOLDER|FILE|CONFIG|SESSION)', '(?:RAVENSEAT|CLAUDE)_PROJECT_DIR', '--chdir', String.raw`\benv\b.*\s-\w*C`,
-    String.raw`orchestrator\s[\s\S]*\bstop\b[\s\S]*\S`,
-    // A cd to anything but a plain folder below this one.
-    String.raw`(?<![\w-])(?:cd|chdir|pushd|popd|sl|(?:set|push|pop)-location)(?![\w-])(?!\s+(?![^\s;&|]*\.\.)\w[\w.\\/-]*(?=[\s;&|]|$))`,
-  ].join('|'),
-  'i',
-);
-const hostDeny = (id) => ({
-  kind: 'deny',
-  rule: 'host-claim',
-  guard: 'host',
-  reason:
-    `host-guard: this line names a queue command, or hides one, while the orchestrator's host is not recorded as ${id}, so it could record another client. Run instead: ravenseat orchestrator pulse --session "<name>" --host ${id} (alone, in these words). ` +
-    'Before that only plain reads pass (ravenseat show, info, status, takeover, blockers, decide). After it the queue commands pass from the project folder, with no --host, --session, QUEUE_ variable or cd to another folder.',
-});
-
-/** The line's statements in one reading (escapes: a backslash as bash reads it), each with whether it names the queue's CLI. */
-const cliStatements = (text, escapes) =>
-  SC.segments(text, escapes).map((seg) => {
-    const words = SC.tokens(seg.text, escapes);
-    const t = SC.stripRedirects(words);
-    const move = isMove(words);
-    // The joined words are the text without its quotes. Not with escapes: there a Windows path loses its backslashes.
-    const named = !move && (CLI_NAMED.test(seg.text) || (!escapes && CLI_NAMED.test(words.join(' '))) || words.some((w) => CLI_FILE.test(w.split(/[\\/]/).pop())));
-    return { ...seg, words, t, word: String(t[0] ?? '').toLowerCase(), named, move };
-  });
-
-const cliNames = (text) => [...text.matchAll(new RegExp(CLI_NAMED, 'gi'))].length;
-/** Does the line name the CLI in either reading: in a statement, or anywhere in its text beside the folders it moves to? */
-const namesCli = (command) =>
-  [true, false].some((escapes) => {
-    const list = cliStatements(command, escapes);
-    return list.some((s) => s.named) || cliNames(command) > cliNames(textOf(list.filter((s) => s.move)));
-  });
-
-/** Is it `ravenseat` (or `node <path>/ravenseat.mjs`) with a read command, or `orchestrator pulse` with one `--host <id>`? */
-function isPlainCall(all, id) {
-  const words = all.at(-1) === '2>&1' ? all.slice(0, -1) : all; // the error stream beside the output, no word of the call
-  const at = words[0] === 'ravenseat' ? 1 : words[0] === 'node' && /^ravenseat\.mjs$/i.test(String(words[1]).split(/[\\/]/).pop()) ? 2 : 0;
-  if (!at) return false;
-  const [name = '--help', ...args] = words.slice(at);
-  if (/^(?:--help|-h|--version|-v)$/.test(name)) return !args.length;
-  if (/^[a-z][a-z-]*$/.test(name) && args.length === 1 && /^(?:--help|-h)$/.test(args[0])) return true;
-  if (name === 'orchestrator' && args[0] === 'pulse') {
-    const flags = args.filter((_, i) => i % 2 === 1);
-    const values = args.filter((_, i) => i > 0 && i % 2 === 0);
-    if (flags.length !== values.length || new Set(flags).size !== flags.length || !flags.every((f) => ['--session', '--host', '--event'].includes(f))) return false;
-    return values[flags.indexOf('--host')] === id && values.every((v) => /^[\p{L}\p{N}][\p{L}\p{N} _.:-]*$/u.test(v));
-  }
-  return Object.hasOwn(HOST_READS, name) && args.every((w) => HOST_READS[name].test(w));
-}
-
-/**
- * A Windows path to the CLI without quotes, as bash reads it: a drive and no separator left (`C:xravenseat.mjs`). It names no other
- * queue script, and PowerShell and cmd read the path as written.
- */
-const LOST_SEPARATORS = /^[a-z]:[^\\/]*ravenseat\.mjs$/i;
-const withScript = (s) => {
-  const mend = (words) => words.map((w) => (LOST_SEPARATORS.test(w) ? 'ravenseat.mjs' : w));
-  return { ...s, words: mend(s.words), t: mend(s.t) };
-};
-
-/**
- * Is every statement that names the CLI a plain call, a known reader or a commit, on a line both shells read alike? The same plain
- * line as for a state file (stateWrite): what is not plain is refused and never read further, so add no parsing here.
- */
-function isPlainQueueLine(command, id) {
-  const outside = bashOutside(command);
-  if (NOT_PLAIN_TEXT.test(outside) || outside !== psOutside(command) || /[\u2018-\u201f]/.test(command)) return false;
-  if ((command.match(BASH_QUOTED) ?? []).some((q) => q[0] === '"' && /[$`]/.test(q))) return false;
-  return [true, false].every((escapes) => {
-    const list = cliStatements(command, escapes).map(withScript);
-    return plainStatements(list) && list.every((s) => !s.named || isReader(s.t, s.word) || plainGitSub(s.t) === 'commit' || isPlainCall(s.words, id));
-  });
-}
-
-/**
- * Can the command run the CLI by a word only the shell knows: the program or script itself, or one before a queue command's name?
- * Asked only of words that can start a program: the first one, and the later ones of a program or shell word that runs them.
- */
-function hidesCli({ t: words, i0 }) {
-  const t = SC.stripRedirects(words.slice(i0));
-  if (!t.some(SC.isBuiltWord)) return false;
-  const word = SC.commandWord(t[0]);
-  const first = STARTS.has(word) ? t.slice(1).find((w) => !w.startsWith('-')) : null;
-  if (first && SC.isBuiltWord(first) && !/[\\/][\w.-]+$/.test(first)) return true;
-  const runsLater = SC.isBuiltWord(t[0]) || RUNS_LATER.has(word) || NOT_PLAIN.has(word) || (/^(?:npm|pnpm|yarn)$/.test(word) && t.some((w) => PACKAGE_EXEC.includes(w)));
-  if (!runsLater) return false;
-  const names = require('../../cliHelp.js').QUEUE_COMMANDS;
-  return t.some((w, i) => SC.isBuiltWord(w) && names.includes(t.slice(i + 1).flatMap((x) => x.split(/[\s,]+/)).find((x) => x && !x.startsWith('-'))));
-}
-
-/** Is this client the host of the live orchestrator the queue in `folder` has recorded, in the session the CLI goes by? */
-function isRecordedHost(folder, id, session) {
-  let cursor = null;
-  try {
-    cursor = require('../../stateFile.js').parseJson(fs.readFileSync(path.join(folder, 'orchestrator.json'), 'utf8'));
-  } catch {
-    return false; // error-ignored: no record, or a broken one, is not this client's, and the closed rule holds
-  }
-  const own = String(session ?? '').trim();
-  return require('../../logic/commits.js').orchestratorStatus(cursor).active && cursor.host === id && (!own || own === cursor.session);
-}
-
-/**
- * Can the line record another host than `id` (HOST-CLAIM-1)? The hook knows which client it runs in, and the CLI may not: agy's
- * sandbox hides the programs above a command. While this client is the live recorded host the CLI keeps it, also in a command that
- * another one starts (lib/clients/index.js cursorHost), so only a line that leaves that record is asked further. Else a line that
- * names the CLI anywhere, or can hide it, passes only as plain reads and the plain pulse: the rule lists what passes, never what
- * is refused.
- */
-function claimsOtherHost(command, cwd, { id, reads, env }) {
-  const names = namesCli(command);
-  if (!names && !/(?:^|[\s;|{(=])[&.]\s*\(/.test(command) && !SC.commandList(command).commands.some(hidesCli)) return false;
-  const tree = PR.gitTree(cwd);
-  const isHere = tree === null || PK.key(tree.main) === PK.key(reads.config().root);
-  const leaves = LEAVES_RECORD.test(command) || LEAVES_RECORD.test(command.replace(/["'\\]/g, ''));
-  if (isHere && !leaves && isRecordedHost(reads.dataFolder(), id, env.QUEUE_SESSION)) return false;
-  return !names || !isPlainQueueLine(command, id);
-}
-
-/** The push guard's answer to an agent whose queue call has a `$`, a bracket or a brace outside single quotes (queueCallUnread). */
-const SHELL_BUILT = /is evaluated by the shell, so the guard cannot read the call/;
-
-const SETUP_DENY = Object.freeze({
-  kind: 'deny',
-  rule: 'setup-change',
-  guard: 'host',
-  reason:
-    "setup-guard: setup --apply (also with --undo), --settings, --claude-md, --overwrite, --update and --upgrade change the hooks and rules that guard this session. An Antigravity session never runs them: the owner does it from their own terminal. A plain ravenseat setup --dry only shows the plan. Another program with such a flag passes when its name is written out, not a variable or a pattern.",
-});
-/** The setup command, or a script that sets up (scripts/install.mjs too), and the CLI or such a script: in a text without its quotes. */
-const SETUP_NAMED = /(?<![\w-])setup(?![\w.-])|(?<![\w.-])(?:setup|install)\.mjs/i;
-const CLI_OR_SCRIPT = /ravenseat|(?<![\w.-])(?:queue|setup|install)\.mjs/i;
-/** The same as one whole word. */
-const SETUP_WORD = /^(?:setup|(?:.*[\\/])?(?:setup|install)\.mjs)$/i;
-/** A word the shell fills in, also in quotes, since another shell can read those: a variable, a pattern, a list, brackets, a splat. */
-const FILLED_IN = /[$%*?[\]{}()\u2018-\u201f]|^@(?![\w.-]+\/)/;
-/** Where one statement ends and the next begins, in a text without its quotes; a pipe does not end one. */
-const STATEMENT_END = /[;\n]|\)\s*\{\s|\|\||(?<!>)&+(?!>)/;
-/** Does the word start the program, script or queue command in a later word? */
-const startsNext = (w) => NOT_PLAIN.has(w.toLowerCase()) || PACKAGE_EXEC.includes(w) || /^(?:ravenseat|queue)(?:\.mjs)?$/.test(SC.commandWord(w)) || RUNS_LATER.has(SC.commandWord(w.replace(/^.*[({,]/, '')));
-/** A plain setup call that only shows its plan: nothing in it is quoted, filled in or sent anywhere. */
-const DRY_CALL = /^[\w\s.:=\\/-]+?(?:\s2>&1)?\s*$/;
-/** Can a part of the text run a command of its own, or end in another place than it seems to? Asked in bash's and PowerShell's reading. */
-const runsAPart = (text) =>
-  /[\u2018-\u201f]/.test(text) ||
-  [BASH_QUOTED, /"[^"]*"|'[^']*'/g].some((quoted) => /["'#(`]/.test(text.replace(quoted, '§')) || /`|\$\(/.test(text.replace(quoted, (m) => (m[0] === "'" ? '§' : m))));
-/** The line without the bodies of its commit messages, when each of its heredocs is one that `cat` or git itself reads. */
-function withoutMessages(command) {
-  const messages = command.match(COMMIT_HEREDOC) ?? [];
-  const isMessage = (m) => !/[$`(]/.test(m.replace(/"\$\(cat\s+(?=<<)/, ''));
-  return messages.length && messages.length === command.match(/<<(?!<)/g).length && messages.every(isMessage) ? SC.withoutHeredocBodies(command) : command;
-}
-/**
- * Does a statement hide what it runs? The word that says it is the first one, or the first after a word that starts another
- * (startsNext), past its flags. Filled in, with a setup flag in the statement (hasFlag), it can be the setup. Written out, it is
- * known, and what is filled in after it matters only when it is the setup itself. A `.` is the source command only where a command
- * starts, and a folder after find or any other program. A lone `{` and the value of xargs -I are no program.
- */
-function hidesSetup(statement, hasFlag) {
-  return statement.split('|').some((part) => {
-    const words = part.replace(/^[\s({!]+|\d?>\s*\$null/g, ' ').trim().split(/\s+/);
-    const isFolder = (i) => {
-      const before = words.slice(0, i).filter((w) => !w.startsWith('-')).at(-1) ?? '{';
-      return words[i] === '.' && before !== '{' && (!startsNext(before) || SC.commandWord(before) === 'find');
-    };
-    const from = [SC.firstWordIndex(words), ...words.flatMap((w, i) => (startsNext(w) && !isFolder(i) ? [i + 1] : []))];
-    return from.some((start) => {
-      const isReplaced = (i) => words[i - 1] === '-I' && SC.commandWord(words[start - 1]) === 'xargs';
-      const at = words.findIndex((w, i) => i >= start && !/^(?:[-\d]|\/\w$|\w+=|\{$|[)}\]]+$)/.test(w) && !/^--(?:import|require|loader)$/.test(words[i - 1]) && !isReplaced(i));
-      const word = words[at] ?? '';
-      if (startsNext(word)) return false;
-      return FILLED_IN.test(word) ? hasFlag : SETUP_WORD.test(word) && words.slice(at + 1).some((w) => FILLED_IN.test(w));
-    });
-  });
-}
-/**
- * Can the line change the session's own setup (HOST-UNDO-1; approval/hostOwner.js SETUP_FLAGS)? By its text, since a sandbox can
- * hide the programs above the command from the CLI's own check. On a line where no part runs a command (runsAPart), three kinds of
- * statement are left out unless the next step of their pipe is something else than FILTERS (only that step is looked at): a reader,
- * a commit or a call of another queue command by its written name, and a DRY_CALL. In the rest, a flag, setup and the CLI anywhere are a deny, and so is a statement that hides
- * what it runs (hidesSetup). What it does not see is in the header, and is accepted (owner decision 26.12): add no parsing here.
- */
-function changesSetup(command) {
-  const flag = new RegExp(`(?:${require('../../approval/hostOwner.js').SETUP_FLAGS.join('|')})(?![\\w-])`, 'i');
-  const line = withoutMessages(command);
-  const isWhole = runsAPart(line);
-  return [true, false].some((escapes) => {
-    const list = SC.segments(line, escapes).map((seg) => ({ ...seg, t: SC.stripRedirects(SC.tokens(seg.text, escapes)) }));
-    const isLeftOut = ({ text, t }, i) => {
-      const next = list[i + 1];
-      if (isWhole || (next?.afterPipe && !(FILTERS.has(String(next.t[0]).toLowerCase()) && onlyReads(next.t, next.t[0])))) return false;
-      const call = t.length && SC.firstWordIndex(t) === 0 ? CALLS.callAt(t, 0) : null;
-      if (call?.name === 'setup') return call.args.includes('--dry') && DRY_CALL.test(text);
-      const isOther = call && /^[a-z][a-z-]*$/.test(call.name) && !t.some((w) => /^--cmd(?:=|$)/.test(w));
-      return isOther || isReader(t, String(t[0] ?? '').toLowerCase()) || plainGitSub(t) === 'commit';
-    };
-    let rest = ''; // the line as written, without the statements left out
-    let from = 0;
-    for (const [i, seg] of list.entries()) {
-      const at = line.indexOf(seg.text, from);
-      if (at < 0) continue; // the text of a statement is not as in the line: it stays
-      rest += line.slice(from, isLeftOut(seg, i) ? at : at + seg.text.length);
-      from = at + seg.text.length;
-    }
-    rest += line.slice(from);
-    const bare = rest.replace(/["'^`]|\\\r?\n/g, '');
-    const both = [bare, bare.replace(/\\/g, '')]; // a backslash as a separator, and as an escape
-    if ([flag, SETUP_NAMED, CLI_OR_SCRIPT].every((re) => both.some((b) => re.test(b)))) return true;
-    return both.some((b) => b.split(STATEMENT_END).some((statement) => hidesSetup(statement, flag.test(statement))));
-  });
-}
+/** The line without cmd's and PowerShell's escapes, which can stand in any word (`--set-b^y`). */
+const withoutEscapes = (line) => line.replace(/[\^`]/g, '');
 
 /** Every text in a tool argument, the names in an object too. */
 function textsIn(value) {
@@ -1033,11 +491,12 @@ function roleOf(agentType) {
 
 /**
  * The hook call in the guards' names (lib/clients/claude/hookInput.js read). A queue agent has an agent id and type; the
- * user's own session has neither, which is how the guards know the main session.
+ * user's own session has neither, which is how the guards know the main session. transcript: the session's chat, only where
+ * the owner's word in it counts (ownerLine).
  */
-function payloadOf(input, context, tool, cwd = input.cwd) {
+function payloadOf(input, context, tool, cwd = input.cwd, transcript = null) {
   const agent = context.agentType ? { id: input.conversationId, type: context.agentType } : { id: null, type: null };
-  return { ...input, cwd, permissionMode: null, transcript: null, agent: { ...agent, transcript: null }, tool };
+  return { ...input, cwd, permissionMode: null, transcript, agent: { ...agent, transcript: null }, tool };
 }
 
 /**
@@ -1077,8 +536,7 @@ function mainControlAsk(p, reads) {
  * @param {{ reads?: object, guards?: () => Promise<object>, shellContext?: object, env?: object, enter?: (dir: string) => void,
  *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
  *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
- *   readings, startedIn: see HERE; onlyHost (string): the one client the session may record as the orchestrator's host
- *   (claimsOtherHost). No rule by default: the Codex host (../codex/policyCodex.js) is made here too, and names none yet
+ *   readings, startedIn: see HERE; ownerChat (boolean): the owner's yes in the session's chat counts (see the header)
  */
 function createHost({
   reads = projectReads,
@@ -1090,21 +548,25 @@ function createHost({
   record = (row) => require('../../guardLog.js').recordHook(row),
   readings = HERE.readings,
   startedIn = HERE.startedIn,
-  onlyHost = null,
+  ownerChat = false,
 } = {}) {
   const from = { readings, startedIn };
   /** The agent type of a call in this project, or null for the user's own session: a subagent never is that one. */
   const typeOf = ({ conversationId, rootConversationId }, dirs) => runOf(conversationId, dirs, reads, env) ?? (rootConversationId ? 'helper' : null);
 
-  /** One reading of the orchestrator's shell line: the main session's rules, then what holds for every session here (see the header). */
-  const ownerLine = (decideShell, input, command, cwd, logSecretRead) => {
-    // First, so a question from another rule is never what lets the claim through.
+  /**
+   * One reading of the orchestrator's shell line: the main session's rules, then what holds for every session here (see the
+   * header). opened: the lines (withoutEscapes) the owner's yes has opened in this call, so another reading of the same line
+   * does not use it again.
+   */
+  const ownerLine = (decideShell, input, command, cwd, { logSecretRead, opened }) => {
     if (changesSetup(command)) return SETUP_DENY;
-    if (onlyHost && claimsOtherHost(command, cwd, { id: onlyHost, reads, env })) return hostDeny(onlyHost);
+    if (canPush(command)) return PUSH_DENY;
     const tool = { name: 'Bash', input: { command } };
     const cfg = shellContext.k ?? reads.config();
     const k = asking(cfg);
-    const ask = (settings, agentType, guardedTypes) => decideShell(payloadOf(input, { agentType }, tool, cwd), { ...shellContext, k: settings, guardedTypes: () => new Set(guardedTypes), logSecretRead });
+    const ask = (settings, agentType, guardedTypes, transcript = null) =>
+      decideShell(payloadOf(input, { agentType }, tool, cwd, transcript), { ...shellContext, k: settings, guardedTypes: () => new Set(guardedTypes), logSecretRead });
     const asUser = { ...k, agentGuard: { enabled: false, except: [] } };
     // A broken config: the guard's answer to a deploy or a migration, after which it reads no other rule. So the rules
     // are asked again with the defaults (asUser has no configError).
@@ -1115,14 +577,17 @@ function createHost({
       // The push guard reads a line it cannot follow more narrowly in the main session (lib/pushGuard.js mainOnly): `.on.push` in
       // a loop is no push there. AS_USER is not that session to it, so that session's own answer to this rule counts.
       if (r?.rule === 'unread-push' && answerOf(ask(settings, null, []), 'push').kind === 'pass') continue;
-      if (main.kind !== 'pass') return main;
+      if (main.kind === 'pass') continue;
+      if (!ownerChat || !input.transcript || main.kind !== 'force_ask') return main;
+      // A held step: judged once more with the chat, where the owner's yes to it is used up.
+      if (opened.has(withoutEscapes(command))) continue;
+      const said = answerOf(ask(settings, AS_USER, [], input.transcript), 'push');
+      if (said.kind !== 'pass') return said;
+      opened.add(withoutEscapes(command));
     }
-    if (canPush(command)) return PUSH_DENY;
-    if (hidesBy(command)) return BY_DENY;
     if (stateWrite(command)) return STATE_DENY;
     // queueRules off: its gate runs are its own, and stateWrite has judged the state files.
-    const r = ask({ ...k, agentGuard: { enabled: true, except: [], queueRules: false } }, AS_AGENT, [AS_AGENT]);
-    if (r?.rule === 'queue-command' && SHELL_BUILT.test(r.reason)) return BY_DENY;
+    const r = ask({ ...k, agentGuard: { enabled: true, except: [], queueRules: false } }, AS_AGENT, [AS_AGENT], ownerChat ? input.transcript : null);
     return FILE_RULES.has(r?.rule) ? answerOf(r, 'push') : PASS;
   };
 
@@ -1227,13 +692,15 @@ function createHost({
       const command = written.replace(/(?<![\\^`])>\|/g, '>');
       let worst = PASS;
       let noted = null; // guards.secretReads "log" in the orchestrator's line: one row, when the line goes on
-      // Asked once more without cmd's and PowerShell's escapes, which can stand in any word (`--set-b^y`).
       const own = context.agentType ? [command] : heavyLines(command);
-      const lines = new Set(own.flatMap((line) => [line, line.replace(/[\^`]/g, '')]));
+      const lines = new Set(own.flatMap((line) => [line, withoutEscapes(line)]));
+      // approved: the owner's yes already opened this very call at an earlier event of it (../codex/policyCodex.js shell).
+      const opened = new Set(context.approved ? [withoutEscapes(command)] : []);
+      const asOwner = { opened, logSecretRead: (_p, _k, rule) => (noted = rule) };
       for (const cwd of new Set(shellDirs(input, readings))) {
         let answer = PASS;
         for (const line of lines) {
-          const next = context.agentType ? agentLine(decideShell, input, context, line, cwd) : ownerLine(decideShell, input, line, cwd, (_p, _k, rule) => (noted = rule));
+          const next = context.agentType ? agentLine(decideShell, input, context, line, cwd) : ownerLine(decideShell, input, line, cwd, asOwner);
           if (next.kind === 'deny') return next;
           if (next.kind !== 'pass') answer = next;
         }
@@ -1242,6 +709,7 @@ function createHost({
         if (elapsed() >= BUDGET_MS) break; // decide() makes it a deny
       }
       if (noted && worst.kind === 'pass') record({ guard: 'secrets', rule: noted, decision: 'log', input: payloadOf(input, context, input.tool) });
+      if (opened.size && worst.kind === 'pass') require('../../approval/hostOwner.js').notePass(reads.dataFolder(), command, reads.config());
       return worst;
     },
 
@@ -1268,14 +736,15 @@ function createHost({
       const acts = WRITE_TOOLS.has(name) || name === 'run_command' || (name === 'manage_task' && args.Action === 'send_input');
       if (acts && answer.kind !== 'deny' && elapsed() >= BUDGET_MS) answer = LATE;
       if (answer.kind === 'pass') return answer;
+      if (ownerChat) require('../../approvalAsk.js').settleOwnerSpends('deny'); // the call does not run, so a yes it used is given back
       const asks = answer.kind !== 'deny';
       // policy.js's own answers carry no rule: its ask is always about an agent control file.
       const rule = answer.rule ?? (asks ? 'control-file' : 'role');
       const { decision, reason } = require('../../noDialog.js').held(asks ? 'ask' : 'deny', answer.reason, { cfg: {}, env: {}, rule }); // no dialog, see the header
       record({ guard: answer.guard ?? CLIENT, rule, decision, input: payloadOf(input, context, input.tool) });
-      return { kind: 'deny', reason: asks ? `${reason} ${OWNER_ONLY}` : reason };
+      return { kind: 'deny', reason: asks ? `${reason} ${ownerChat && rule !== 'control-file' ? OWNER_CHAT : OWNER_ONLY}` : reason };
     },
   };
 }
 
-module.exports = { ...createHost({ onlyHost: CLIENT }), createHost, textNaming, localInput, BUDGET_MS };
+module.exports = { ...createHost(), createHost, textNaming, localInput, BUDGET_MS };

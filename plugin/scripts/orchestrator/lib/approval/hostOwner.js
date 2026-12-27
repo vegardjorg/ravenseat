@@ -26,7 +26,7 @@
 // another client was the last host (clients/index.js otherHostMarker, with its limit); without it nothing changes.
 //
 // A `setup` that installs, undoes or replaces what guards a session (SETUP_FLAGS) is the owner's too. The hooks of both clients
-// refuse it by its text as well (policyAntigravity.js changesSetup), since a sandbox can hide the programs above the command.
+// refuse a written-out one as well (policyAntigravity.js changesSetup), since a sandbox can hide the programs above the command.
 //
 // Every owner call reads the process list itself, also the child a `decide` or `apply` starts: an answer handed over by the
 // parent (a variable, a file, a pipe) is one any caller could write.

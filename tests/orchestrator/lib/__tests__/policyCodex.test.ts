@@ -103,8 +103,10 @@ describe('AC1, AC2: with documented payloads each of these is a deny, never an a
   it('an owner value or an override, whatever approvals.ask says', async () => {
     for (const ask of [undefined, false, true]) {
       settings.approvals = { ask };
-      await lines([`ravenseat approve A-1 ${byOwner}`, 'ravenseat merge A-1 --allow-guard', 'ravenseat approve A-1 --by $WHO'], /owner|guard/i);
+      await lines([`ravenseat approve A-1 ${byOwner}`, 'ravenseat merge A-1 --allow-guard'], /owner|guard/i);
     }
+    // As in Claude Code: the CLI gets the word the shell built, and refuses the owner's there (approval/hostOwner.js).
+    await passes('Bash', { command: 'ravenseat approve A-1 --by $WHO' });
   });
 
   it('a protected write: by a patch, with any target in it, and in a shell line', async () => {
@@ -340,7 +342,7 @@ describe('review round 4: each of these got past the fourth version', () => {
   it('a list under a command key that holds objects is no line: what is in it is judged', async () => {
     await denied('mcp__x__apply', { script: [{ path: 'CLAUDE.md', content: 'x' }] }, /CLAUDE\.md/);
     await passes('mcp__x__apply', { script: [{ path: 'src/a.js', content: 'x' }] });
-    await denied('mcp__x__apply', { script: [{ command: push }] }, /which branch is pushed|agents never push/);
+    await denied('mcp__x__apply', { script: [{ command: push }] }, /which branch is pushed|agents never push|push-guard/);
     await denied('mcp__x__apply', { command: ['git', 'push', 1] }, /push/);
   });
 

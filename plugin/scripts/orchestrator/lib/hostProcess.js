@@ -16,8 +16,8 @@
 // server is one such (it is started apart from the terminal that shows it). A sandbox that hides the programs above
 // it, or blocks ps, also makes the chain unclear, so a claim from inside it is accepted here while Claude Code is recorded, or
 // no host is and no marker of another client is left. Antigravity's does: in agy 1.6.2 on Windows the list held not even the
-// command's own parent, so its hook refuses the claim (clients/antigravity/policyAntigravity.js claimsOtherHost); Codex's may,
-// and its hook has no such rule yet. An empty chain alone is no proof of a sandbox: a parent that has exited, a detached run and
+// command's own parent; Codex's may. No hook refuses such a claim by its text, since that stopped ordinary lines (SELF-ACCESS-1).
+// While that client is the recorded host the CLI refuses the claim itself (lib/clients/index.js cursorHost). An empty chain alone is no proof of a sandbox: a parent that has exited, a detached run and
 // `docker exec` give one too. Antigravity is matched as agy only: a shell under a desktop app of its own with another program
 // name reads as the owner's terminal.
 // Used by: lib/clients/index.js, cli/ghWrite.mjs, cli/orchestrator.mjs. Tested in: tests/orchestrator/lib/__tests__/hostProcess.test.ts.

@@ -178,7 +178,7 @@ describe('which program is a client', () => {
     expect(CL.cursorHost({ flag: 'claude', env: {}, previous: { session: 'x', host: 'claude' }, above: () => empty, marker: () => null })).toBe('claude');
   });
 
-  // The Antigravity hook lets the queue commands pass on this (policyAntigravity.js claimsOtherHost). A command that another one
+  // The hooks let every queue command pass on this (SELF-ACCESS-1). A command that another one
   // starts, as the receive of wait --pulse or of the stuck sweep, has no --host, and its own chain is empty in the sandbox.
   it('a recorded antigravity never becomes claude from an empty chain: by flag, by RAVENSEAT_HOST or by a started command', () => {
     const o = { env: {}, previous: { session: 'x', host: 'antigravity' }, above: () => HP.programsAbove([], { pid: 7 }), marker: () => null };
