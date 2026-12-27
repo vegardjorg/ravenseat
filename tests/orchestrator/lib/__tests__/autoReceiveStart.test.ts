@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
+import { cleanGitEnv, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const AR = require('../../../../plugin/scripts/orchestrator/lib/autoReceiveStart.js');
@@ -34,7 +34,7 @@ function delivered() {
     branch: 'main', files: { 'a.txt': 'a\n' }, message: 'start',
     extraBranch: { name: 'queue/A', files: { 'lib/A.ts': 'export const a = 1;\n' }, message: 'feat: A' },
   });
-  const tip = spawnSync('git', ['-C', repo, 'rev-parse', 'refs/heads/queue/A'], { encoding: 'utf8', windowsHide: true }).stdout.trim();
+  const tip = spawnSync('git', ['-C', repo, 'rev-parse', 'refs/heads/queue/A'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true }).stdout.trim();
   expect(tip).toMatch(/^[0-9a-f]{40}$/);
   fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
   fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), `RESULT status=DONE branch=queue/A head=${tip.slice(0, 12)} commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n`);
