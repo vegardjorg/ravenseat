@@ -2,12 +2,12 @@
 // approval/hostOwner.js: an owner call from a Codex or Antigravity session needs the owner's yes, in one place (HOST-OWNER-1).
 //
 // Why: a command takes --by owner as typed, so an agent could write the owner's yes itself. Claude Code's hooks compare such a
-// call with the owner's chat. For Codex this file does the same with the session file (SELF-ACCESS-1, saidInCodex). Antigravity's
-// is not known to show who wrote a line, so there the owner answers on the board or in a terminal.
+// call with the owner's chat. This file does the same with the chat of a Codex session (SELF-ACCESS-1) and of an Antigravity
+// conversation, in the desktop app and the terminal (AGY-OWNER-APP-1): saidInChat, with the reader of each client (CHATS).
 //
 //   ownerCallOf(call)       what in the call is the owner's to say, as words for the refusal, or null (calls.js knows the forms)
 //   whyRefused(list, o)     why the programs above the command do not let it through, or null
-//   saidYes(line, o)        did the owner say yes to this line in the chat? The Codex hook asks it too, and uses the yes up there
+//   saidYes(line, o)        did the owner say yes to this line in the chat? The hooks of both clients ask it too, and use the yes up there
 //   check(call, o)          all three: the refusal text or null. The process list is read only for an owner call
 //   startRefusal(o)         the same for the board's own start
 //
@@ -23,8 +23,8 @@
 // QUEUE_FOLDER set to another folder the recorded host reads as Claude Code, so an unclear chain passes. An agent that can
 // read the board key (board.key in the data folder) can post to the running board as a click. The limits of hostProcess.js
 // apply too. An owner call takes about 0.8 seconds longer on Windows (the process query).
-// The yes in a Codex chat has the limits of clients/codex/session.js. That it is used once is kept by the hook, so with Codex's
-// hooks off it opens the same step again until it is 30 minutes old. A --reading that names what was
+// The yes in a chat has the limits of clients/codex/session.js and clients/antigravity/session.js. That it is used once is kept by
+// the hook, so with the client's hooks off it opens the same step again until it is 30 minutes old. A --reading that names what was
 // asked is believed, also when the owner's words were a no in a language the check does not read, as in Claude Code.
 //
 // After "orchestrator stop" no host is recorded. An unclear chain is then refused while the marker in the git folder says that
@@ -310,16 +310,22 @@ function stepOf(call, list, pid = process.ppid) {
   return (call.name === 'merge-track' ? name === 'merge' : name === 'decide') && ownerCallOf({ name, args }) !== null;
 }
 
+/** The clients whose chat is read: the reader of its session file, and the words for it in the refusal. */
+const CHATS = Object.freeze({
+  codex: { reader: () => require('../clients/codex/session.js'), name: 'a Codex' },
+  antigravity: { reader: () => require('../clients/antigravity/session.js'), name: 'an Antigravity' },
+});
+
 /**
- * Did the owner say yes to this call in the Codex chat that runs it (../clients/codex/session.js)? The call must stand in that
- * session after the owner's line, so naming another session opens nothing. Never for setup: what guards a session is not
- * changed from inside it. argv: the command's own words, with --owner-said.
+ * Did the owner say yes to this call in the chat of this client that runs it? The call must stand in that session after the
+ * owner's line, so naming another session opens nothing. Never for setup: what guards a session is not changed from inside
+ * it. argv: the command's own words, with --owner-said; cwd: the folder the command stands in.
  */
-function saidInCodex(call, { folder, argv = process.argv.slice(2), env, home }) {
+function saidInChat(client, call, { folder, argv = process.argv.slice(2), env, home, cwd }) {
   if (call.name === 'setup') return false;
   try {
-    const CS = require('../clients/codex/session.js');
-    const transcript = CS.ownFile({ env, home });
+    const CS = CHATS[client].reader();
+    const transcript = CS.ownFile({ env, home, cwd });
     const answer = transcript && require('./transcript.js').ownerAnswerOfTranscript(transcript);
     if (!answer || !CS.ranHere(transcript, argv, answer.at)) return false;
     const line = ['ravenseat', ...argv].map((w) => (/^[\w./:=@,+-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
@@ -337,8 +343,9 @@ function check(call, o = {}) {
   if (!what) return null;
   let list = null;
   const why = whyNow({ ...o, list: () => (list = (o.list ?? HP.readProcesses)()) });
-  if (!why || stepOf(call, list, o.pid) || saidInCodex(call, o)) return null;
-  const chat = call.config?.approvals?.ask === true ? '' : " In a Codex chat of the desktop app or the terminal the owner's own yes to this very step opens it too: ask, wait for the answer, then run it again.";
+  if (!why || stepOf(call, list, o.pid) || Object.keys(CHATS).some((client) => saidInChat(client, call, o))) return null;
+  const { name } = CHATS[Object.keys(CHATS).find((client) => why.includes(`"${client}"`))] ?? CHATS.codex;
+  const chat = call.config?.approvals?.ask === true ? '' : ` In ${name} chat of the desktop app or the terminal the owner's own yes to this very step opens it too: ask, wait for the answer, then run it again.`;
   return `Refused: "${what}" is the owner's to say, and ${why}. The owner does it on the board or in ${OWN_TERMINAL}.${chat} Nothing was changed.`;
 }
 
