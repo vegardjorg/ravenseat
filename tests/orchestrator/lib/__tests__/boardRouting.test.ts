@@ -1,19 +1,29 @@
 // =============================================================
 // boardRouting.test.ts (ROUTE-BOARD-1): the server's side of the Routing tab: what it runs (api/actions.mjs), what it says of the
 // clients (data/routing.mjs), and the line about another client on an approve card. What the page draws needs the whole board in
-// a DOM, so it is in boardPlugins.test.ts ("the Routing tab"). The rows and the refusals: routeCommand.test.ts.
+// a DOM, so it is in boardPlugins.test.ts ("the Routing tab"); the check boxes for the other starts of the adversarial review are
+// here, on a small stand-in page (class El). The rows and the refusals: routeCommand.test.ts.
 // =============================================================
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
 import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
 // @ts-expect-error: a plain .mjs module without types
-import { routingLooks } from '../../../../plugin/scripts/orchestrator/queue-board/data/routing.mjs';
+import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { routingLooks, routingNow } from '../../../../plugin/scripts/orchestrator/queue-board/data/routing.mjs';
+import { CLIENT } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
 const B = require(`${LIB}/queueBoard.js`) as any;
 const D = require(`${LIB}/queueDecisions.js`) as any;
 const DEMO = require(`${LIB}/demoMode.js`) as any;
+const AR = require(`${LIB}/advReview.js`) as any;
+const QC = require(`${LIB}/queueConfig.js`) as any;
+const R = require(`${LIB}/settingsRegistry.js`) as any;
+const SV = require(`${LIB}/settingsView.js`) as any;
 
 /** The server's own way from the post to the command. */
 async function action(body: any) {
@@ -44,6 +54,160 @@ describe('the server of the Routing tab', () => {
 
   it('demo mode refuses both changes as settings', () => {
     for (const type of ['route-set', 'route-reset']) expect(DEMO.refusal('POST', '/api/action', { type })).toMatchObject({ status: 409, answer: { refused: 'settings' } });
+  });
+});
+
+// ---- The other starts of the adversarial review, on the tab ----
+/** One element of a stand-in page: what routing.js and advReview.js use of a real one here, no more (as in boardAdvReview.test.ts). */
+class El {
+  parentElement: El | null = null;
+  childNodes: (El | string)[] = [];
+  listeners: [string, () => unknown][] = [];
+  [name: string]: any;
+  constructor(public tagName: string) {}
+  setAttribute(k: string, v: unknown) {
+    this[k] = ['checked', 'disabled'].includes(k) ? true : v;
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+  }
+  set textContent(v: string) {
+    this.replaceChildren(String(v));
+  }
+  append(...nodes: (El | string)[]) {
+    for (const n of nodes) if (n instanceof El) n.parentElement = this;
+    this.childNodes.push(...nodes);
+  }
+  replaceChildren(...nodes: (El | string)[]) {
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  addEventListener(type: string, fn: () => unknown) {
+    this.listeners.push([type, fn]);
+  }
+  all(): El[] {
+    return this.childNodes.flatMap((c) => (c instanceof El ? [c, ...c.all()] : []));
+  }
+  contains(other: El) {
+    return this.all().includes(other);
+  }
+  focus() {
+    if (!this.disabled) this.page.activeElement = this;
+  }
+  /** A press on a check box: nothing on one that is off, as in a browser. */
+  press() {
+    if (this.disabled) return;
+    this.focus();
+    this.checked = !this.checked;
+    for (const [type, fn] of this.listeners) if (type === 'change') fn();
+  }
+}
+
+/**
+ * A post through the server's own handler. Only the command it runs is a stand-in: `settings set` with its real parser, on
+ * the text in `s.file` (the real command with this key: __tests__/xreviewFlow.test.ts). `s.refuse`: what the command dies with.
+ */
+async function serve(url: string, body: any, s: { file: string; refuse: string | null; ran: string[][] }) {
+  const no = (message: string) => ({ status: 400, answer: { ok: false, message } });
+  const run = async (args: string[]) => {
+    s.ran.push(args);
+    const [, , key, raw] = args;
+    const p = SV.parseValue(R.rowFor(key), raw);
+    if (s.refuse ?? p.error) return { status: 409, answer: { ok: false, message: s.refuse ?? p.error } };
+    s.file = SV.setJsonText(s.file, key.split('.'), p.value);
+    return { status: 200, answer: { ok: true } };
+  };
+  const handler = url === '/api/setting' ? settingRoutes({ weakenCheck: () => null, needsWeakenConfirm: () => false }).setting : actionRoutes({}).action;
+  return (await handler(body, { no, run, queueNow: () => ({ tasks: [] }) })) as { status: number; answer: any };
+}
+
+/** The tab on a config text kept here; a save goes through the server's handler (serve). */
+function tab(own: object, { demo = false } = {}) {
+  const s = { file: JSON.stringify(own), refuse: null as string | null, posts: [] as any[], ran: [] as string[][] };
+  const config = () => QC.merge(QC.STANDARD, JSON.parse(s.file));
+  const page: any = { createElement: (tag: string) => Object.assign(new El(tag), { page }) };
+  const main = page.createElement('main');
+  page.activeElement = main;
+  const byId = (id: string) => main.all().find((n: El) => n.id === id) ?? null;
+  const t: any = { view: 'routing', data: { routing: routingNow(config(), { host: 'claude' }) } };
+  const given: Record<string, unknown> = {
+    document: page, $: byId, main, t, demoOn: () => demo, messageWithInfo: () => undefined, pluginDialog: async () => false,
+    api: async () => ({}),
+    update: async () => void (t.data = { routing: routingNow(config(), { host: 'claude' }) }),
+    writeWithGuard: async (url: string, body: any) => {
+      s.posts.push([url, body]);
+      const r = await serve(url, body, s);
+      if (r.status !== 200) throw new Error(r.answer.message);
+      return r.answer;
+    },
+  };
+  const source = (f: string) => fs.readFileSync(path.join(CLIENT, 'board', f), 'utf8');
+  const elCode = /^function el\([\s\S]*?^\}/m.exec(source('core.js'))![0];
+  // eslint-disable-next-line no-new-func
+  const code = new Function(...Object.keys(given), [elCode, source('advReview.js').replace(/^document\.addEventListener\([\s\S]*?^\}\);/m, ''), source('routing.js'), 'return { drawRouting, advStartsField };'].join('\n'))(...Object.values(given));
+  code.drawRouting();
+  const press = async (id: string) => {
+    byId(id).press();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  /** What Settings shows of the starts: the same function on the row GET /api/settings sends. */
+  const inSettings = () => code.advStartsField(SV.settingsView({ config: config(), queue: {}, migrations: false }).categories.flatMap((c: any) => c.rows).find((r: any) => r.key === KEY)).textContent;
+  const ticked = () => AR.STARTS.filter((k: string) => byId(`routing-adv-start-${k}`).checked);
+  return { s, page, main, byId, press, inSettings, ticked, starts: () => JSON.parse(s.file).adversarialReview?.starts };
+}
+const KEY = 'adversarialReview.starts';
+
+describe('the other starts of the adversarial review on the Routing tab', () => {
+  it('acceptance 2: each start is a check box that is saved, and Settings shows the same value', async () => {
+    const p = tab({ adversarialReview: { starts: ['plan'] } });
+    expect(p.ticked()).toEqual(['plan']);
+    for (const kind of AR.STARTS) {
+      const label = p.main.all().find((n: El) => n.tagName === 'label' && n.for === `routing-adv-start-${kind}`);
+      expect(label?.textContent, kind).toMatch(/^(Before|When) /); // words of its own, never the bare name
+    }
+    await p.press('routing-adv-start-push');
+    expect(p.s.posts).toEqual([['/api/action', { type: 'adv-review-starts', starts: ['push', 'plan'] }]]);
+    expect(p.s.ran).toEqual([['settings', 'set', KEY, 'push,plan']]);
+    expect(p.starts()).toEqual(['push', 'plan']);
+    expect(p.page.activeElement.id).toBe('routing-adv-start-push');
+    for (const kind of ['investigation', 'dplus']) await p.press(`routing-adv-start-${kind}`);
+    expect(p.starts()).toEqual(AR.STARTS);
+    expect(p.ticked()).toEqual(AR.STARTS);
+    // The text on the tab is the one in Settings, with the value in it.
+    expect(p.inSettings()).toContain('push, plan, investigation, dplus');
+    expect(p.byId('routing-adv-starts').textContent).toContain(p.inSettings());
+    for (const kind of AR.STARTS) await p.press(`routing-adv-start-${kind}`);
+    expect(p.s.ran.at(-1)).toEqual(['settings', 'set', KEY, 'none']);
+    expect(p.starts()).toEqual([]);
+    expect(p.byId('routing-adv-starts').textContent).toContain(p.inSettings());
+  });
+
+  it('a refused save shows the old value and the reason', async () => {
+    const p = tab({ adversarialReview: { starts: ['plan'] } });
+    p.s.refuse = 'could not write queue.config.json (EACCES)';
+    await p.press('routing-adv-start-push');
+    expect(p.ticked()).toEqual(['plan']);
+    expect(p.starts()).toEqual(['plan']);
+    expect(p.main.all().filter((n: El) => n.role === 'alert').map((n: El) => n.textContent)).toEqual(['Not saved: could not write queue.config.json (EACCES)']);
+  });
+
+  it('the server refuses a start it does not know, a repeat and what is no list, and runs nothing', async () => {
+    const names = 'takes any of push, plan, investigation, dplus';
+    const form = 'invalid list of starts';
+    const bad: [unknown, string][] = [[['nightly'], names], [['push', 'push'], names], [['--by'], names], [[null], form], [[''], form], ['push', form], [undefined, form]];
+    for (const [starts, why] of bad) {
+      const s = { file: '{}', refuse: null, ran: [] as string[][] };
+      const r = await serve('/api/action', { type: 'adv-review-starts', starts }, s);
+      expect(r, JSON.stringify(starts)).toMatchObject({ status: 400, answer: { ok: false, message: expect.stringContaining(why) } });
+      expect(s).toMatchObject({ file: '{}', ran: [] });
+    }
+    expect(DEMO.refusal('POST', '/api/action', { type: 'adv-review-starts', starts: ['push'] }).status).toBe(409);
+  });
+
+  it('the starts can be set while the count of commits is off, and not in demo mode', () => {
+    expect(tab({}).byId('routing-adv-start-push').disabled).toBeFalsy();
+    const demo = tab({}, { demo: true });
+    for (const kind of AR.STARTS) expect(demo.byId(`routing-adv-start-${kind}`).disabled, kind).toBe(true);
   });
 });
 

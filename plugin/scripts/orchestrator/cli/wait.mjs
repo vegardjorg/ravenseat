@@ -65,7 +65,8 @@
 // A host adapter with `wake` (CDX-WAKE-1: Codex, in a session started with `ravenseat open-codex`) sends its session one message
 // when this command has ended by itself: it waits until the session is idle, sends, says in one line how it went and then
 // exits (leaver). A stopped waiter, a hand-over and ALREADY WAITING send none. The lock and the heartbeat stay until then.
-// When that session is over (its server is gone), the waiter ends within seconds, so the next session's wait gets the lock.
+// When that session is over (its server is gone), the waiter gives the lock and the heartbeat back at once (giveBack), so the next
+// session's wait can start. The process ends when a pulse step that holds the auto-transitions lock has finished (endStep).
 //
 // One waiter at a time: <dataFolder>/.waitLock (a lib/queueLock.js lock, token with pid and startedAt). A second
 // `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n) as <mode>: <next step>" and exits 0 (HF-FLOW-A:
@@ -82,6 +83,7 @@
 //
 // Used by: queue.mjs (dispatch).
 // Tested in: lib/__tests__/ownerWait.test.ts, lib/__tests__/waitMode.test.ts (heartbeat, stepHoldsLock),
+// lib/__tests__/codexWake.test.ts (leaver, sessionOver, giveBack, endStep),
 // __tests__/waitModeFlow.test.ts (the event pulse).
 // =============================================================
 
@@ -371,7 +373,7 @@ let stepChild = null;
 /**
  * Does the pulse step that runs now hold <folder>/auto-transitions.lock (lib/autonomy.js takeLock)? Only a missing file or
  * another pid says no. Any other failure (EBUSY or EPERM on Windows, text not written yet) counts as held until the next
- * look, since a wrong no ends a step that holds it; finish() stops asking after LOCK_STALE_MS. Exported for tests.
+ * look, since a wrong no ends a step that holds it; endStep stops asking after LOCK_STALE_MS. Exported for tests.
  */
 export function stepHoldsLock({ pid = stepChild?.pid, read = () => fs.readFileSync(path.join(FOLDER, 'auto-transitions.lock'), 'utf8') } = {}) {
   try {
@@ -405,6 +407,38 @@ function runWakeStep(scratch) {
   });
 }
 
+/**
+ * The end of a wait whose session is over (its server is gone): no wake message, since nobody would get it. `hold` stops the
+ * wait's own looks, `free` (giveBack) lets the next session's wait start at once, and `step` (endStep) lets the pulse step that
+ * runs now finish before the process ends. Exported for tests.
+ */
+export function sessionOver({ hold, free, step, say, exit }) {
+  return async (line) => {
+    hold();
+    free();
+    say(line);
+    await step();
+    exit(0);
+  };
+}
+
+/**
+ * Lets the pulse step that runs now end before the wait does, for an owner action and for a session that is over. `pulsing` is
+ * the check it belongs to, or null. Exported for tests.
+ */
+export async function endStep(pulsing, { child = () => stepChild, holds = stepHoldsLock, graceMs = FINISH_WAIT_MS, staleMs = require('./lib/autonomy.js').LOCK_STALE_MS, lookMs = 200, say = console.log } = {}) {
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  // The step's output comes before this waiter ends, but the owner waits at most FINISH_WAIT_MS for it. A step that goes
+  // on is ended: it marks a receive's output read only after printing it, so the next pulse-check names what it had not.
+  await Promise.race([pulsing, pause(graceMs)]);
+  // A step that holds the auto-transitions lock runs a resume or a defer: ended now, its entry would stay "started" and
+  // the lock would stand until it is stale. So the lock is waited for, at most as long as it counts as live.
+  for (const from = Date.now(); child() && holds() && Date.now() - from < staleMs; ) await pause(lookMs);
+  if (!child()) return;
+  child().kill();
+  say(`(a pulse step was still running and was ended; ${CLI} pulse-check says what it found)`);
+}
+
 /** What the heartbeat file holds: this waiter, now, and its mode (a plain waiter runs no pulse). Exported for tests. */
 export function heartbeat({ startedAt, pulse }) {
   return { pid: process.pid, startedAt, beatAt: new Date().toISOString(), mode: pulse ? 'pulse' : 'plain' };
@@ -417,6 +451,16 @@ function removeOwn(file) {
   } catch {
     /* already gone */
   }
+}
+
+/**
+ * Ends this waiter's hold on the wait: no more beats, then its heartbeat file and its lock go, so another waiter can start.
+ * Safe to call again (the exit does, after sessionOver): only what is this waiter's own is removed. Exported for tests.
+ */
+export function giveBack({ me, beats, lockDir = LOCK_DIR, heartbeatFile = HEARTBEAT }) {
+  clearInterval(beats); // first: a beat without the lock says HANDED OVER and exits
+  removeOwn(heartbeatFile);
+  QL.release(lockDir, me);
 }
 
 /**
@@ -450,10 +494,9 @@ export async function cmdWait() {
     console.log(alreadyWaitingLine(held, { pulse }));
     process.exit(0);
   }
-  process.on('exit', () => {
-    removeOwn(HEARTBEAT);
-    QL.release(LOCK_DIR, me); // only this waiter's own token (a waiter that took over must not lose it to the old one)
-  });
+  let beats = null;
+  const free = () => giveBack({ me, beats });
+  process.on('exit', free);
   // process.exit runs the exit handler above; 128 + the signal number, as a shell reports it.
   process.on('SIGINT', () => process.exit(130));
   process.on('SIGTERM', () => process.exit(143));
@@ -492,7 +535,7 @@ export async function cmdWait() {
     process.exit(0);
   };
   beat();
-  setInterval(beat, BEAT_MS);
+  beats = setInterval(beat, BEAT_MS);
   console.log(
     `Waiting for the owner (pid ${process.pid}, after changelog no. ${base.nr}, ` +
       `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h${pulse ? `, pulse every ${checkMs / 60_000} min` : ''}).`,
@@ -500,10 +543,6 @@ export async function cmdWait() {
   const host = require('./lib/hostSession.js').hostClient();
   const wake = host?.wake?.(process.env) ?? null;
   for (const l of wakeAdvice(host, { pulse, wake })) console.log(l);
-  wake?.watch((line) => {
-    console.log(line);
-    process.exit(0);
-  });
   // The questions open now are known to the session already: only one opened later is a QUESTION item.
   const pulseBase = { questions: new Set() };
   if (pulse) {
@@ -518,19 +557,11 @@ export async function cmdWait() {
   let first = [];
   let pulsing = null; // --pulse: the check that runs now (a promise)
   let pulseAgain = false;
-  const leave = leaver({ wake, hold: () => (acting = true), say: (line) => console.log(line), exit: (code) => process.exit(code) });
+  const ending = { hold: () => (acting = true), say: (line) => console.log(line), exit: (code) => process.exit(code) };
+  const leave = leaver({ wake, ...ending });
+  wake?.watch(sessionOver({ ...ending, free, step: () => endStep(pulsing) }));
   const finish = async () => {
-    // The step's output comes before this waiter ends, but the owner waits at most FINISH_WAIT_MS for it. A step that goes
-    // on is ended: it marks a receive's output read only after printing it, so the next pulse-check names what it had not.
-    await Promise.race([pulsing, new Promise((r) => setTimeout(r, FINISH_WAIT_MS))]);
-    // A step that holds the auto-transitions lock runs a resume or a defer: ended now, its entry would stay "started" and
-    // the lock would stand until it is stale. So the lock is waited for, at most as long as it counts as live.
-    const { LOCK_STALE_MS } = require('./lib/autonomy.js');
-    for (const from = Date.now(); stepChild && stepHoldsLock() && Date.now() - from < LOCK_STALE_MS; ) await new Promise((r) => setTimeout(r, 200));
-    if (stepChild) {
-      stepChild.kill();
-      console.log(`(a pulse step was still running and was ended; ${CLI} pulse-check says what it found)`);
-    }
+    await endStep(pulsing);
     const now = readQueue() ?? queue;
     const acts = W.ownerActions(now, base);
     const all = acts.length ? acts : first;

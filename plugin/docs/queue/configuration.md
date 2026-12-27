@@ -257,10 +257,12 @@ leads the queue:
 "clientRoutes": { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
 ```
 
-- A name is a reviewer type, `review` (every reviewer without a line of its own), `triage` or `adversarial`. A model is optional.
+- A name is a reviewer type, `review` (every reviewer without a line of its own), `triage`, `adversarial` or `findings`. A model is optional.
 - `adversarial` is the adversarial review ([Adversarial review of the base branch](checks-and-gates.md#adversarial-review-of-the-base-branch)):
-  its client comes before the list `adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
+  its client comes before the list `adversarialReview.agents`. A new choice of reviewer takes it away, wherever it is made: `ravenseat route`, the Routing tab, Settings on the board or `ravenseat settings set adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
   that review sends the base branch, plans and reports, not one task's diff.
+- `findings` is the helper that checks the findings of that review against the code. It is read from this setting only, and
+  `review` does not cover it. Without it, the client that leads the queue does the check.
 - `client_routes` on a task is the same map for that task only, and comes before the setting. A track cannot set it with `edit`, and
   such a task is not packed or folded with others. `ravenseat proposals` and `ravenseat approve` show it in one line.
 - **What is sent:** a review sends the task's diff, its mission and the files the reviewer reads to the company behind that client
@@ -269,7 +271,25 @@ leads the queue:
 - When that client is not installed, not signed in or out of quota, one line says so and the client that leads the queue does it. It
   never goes to a third one.
 - An unknown client is refused in a task, and named by `ravenseat doctor` in the setting; nothing is sent then.
-- An investigation (class U) goes to another client with `client` on the task.
+
+#### Tasks on another client
+
+`clientRoutes` also takes `build` and `investigate` (class U): the client that starts the tasks naming no client of their own.
+
+```json
+"clientRoutes": { "build": "codex", "investigate": { "client": "codex", "model": "<model>" } }
+```
+
+- **Order:** `client` on the task, then this choice, then the client that leads the queue. It is read when a task starts and not
+  written on the task, so a changed setting moves the tasks that wait, never one that has started.
+- The choice is the yes to start that client: `clients.<id>.autoLaunch` is not needed for these tasks. It runs by itself, with full
+  access to your machine. With Antigravity that is not tried in a real queue run yet.
+- **Model:** the task's own, then the one in this choice, then `models.byClass` when that client knows the name, else the client's own
+  default. A Claude model name is never sent to another client.
+- When that client is not installed, not signed in or cannot build, the client that leads the queue does the task, and `fill` and
+  `start` say why in one line.
+- **What is sent:** the mission and the code the task works on, to the company behind that client.
+- `client_routes` on a task does not take these two names: use `client`.
 
 ### Board and advice
 
@@ -496,7 +516,7 @@ with `ravenseat helpers on|off triage`.
 | `receiveChecks.planBudgetSec` | `{ "U": 20, "K": 45, "D": 180, "D+": 300 }` | With gates.byClass the receive probe is the class's own test command plus --list (a U list with no test command runs none); a narrow pick whose `estimate <n> s` line is over the class's seconds is deferred to the batch/pre-push gate, recorded unverified. 0 or false: off | Advanced |
 | `tracks.launch` | `null` | Optional argv-only external launcher (`string[]`, no shell string) started through `lib/clients/` for `fill`, `start`, `resume` and cloud sends (`RAVENSEAT_LAUNCH_MODE=local\|cloud`). Writes `RAVENSEAT_LAUNCH_FILE` JSON (`ravenseat.launch.v1`) plus allowlisted `RAVENSEAT_*` env vars and opt-in `tracks.launchEnvPass`. Launch failure rolls the task back to `waiting` and marks the attempt `launch-failed`. `receive`, gates and `merge` stay the safety boundary. See [Headless and server use](../headless.md). | Advanced |
 | `tracks.launchTimeoutSec`, `tracks.launchEnvPass`, `tracks.launchRoles`, `tracks.launchPrepareWorktree` | `60`, `[]`, `["track"]`, `true` | Timeout (1 to 300 s), opt-in env var allowlist, allowed roles (`track`, `reviewer`, `triage`) and worktree preparation for `tracks.launch` | Advanced |
-| `clients.codex.autoLaunch`, `clients.antigravity.autoLaunch` | `false`, `false` | Off: a Codex or Antigravity task waits for a hand run (`ravenseat pick`). On: `fill` starts a ready task for that client in the background (Codex: every class, with full access to your machine; Antigravity: the same, not tried in a real queue run yet), through Ravenseat's own runner or, when it is set, `clients.<id>.launch` or `tracks.launch`, while Claude tasks keep their Agent line. A failed launch puts the task back to `waiting` | Advanced |
+| `clients.codex.autoLaunch`, `clients.antigravity.autoLaunch` | `false`, `false` | Off: a task that names Codex or Antigravity waits for a hand run (`ravenseat pick`); one that names no client still starts there when `clientRoutes.build` or `.investigate` says so. On: `fill` starts a ready task for that client in the background (Codex: every class, with full access to your machine; Antigravity: the same, not tried in a real queue run yet), through Ravenseat's own runner or, when it is set, `clients.<id>.launch` or `tracks.launch`, while Claude tasks keep their Agent line. A failed launch puts the task back to `waiting` | Advanced |
 | `clients.codex.launch`, `clients.antigravity.launch` | `null`, `null` | Optional argv list (`string[]`, no shell string) for that client's tasks only, used instead of `tracks.launch` when its `autoLaunch` is on. `null` uses `tracks.launch` | Advanced |
 | `clients.hostSetup` | `false` | For Antigravity only; `ravenseat setup --client codex --apply` works with any value here. Off: Antigravity as the orchestrator is not finished or tried in a real run yet, so `ravenseat setup --client antigravity` shows its plan and `--apply` writes nothing. On: `--apply` sets it up. An `--undo` always works, and tasks for Antigravity are not affected. A weakened guard (`--i-understand --by owner`): its hooks see less than those of Claude Code; doctor names it. Only `true` turns it on. See [Clients](../clients.md) | Advanced |
 | `tracks.overtimeFactor` | `2` | A running track over this many times its estimate gets a doctor WARN row and a Checks card, never a stop. `0` = off | Advanced |
@@ -742,13 +762,14 @@ the rows only so far: nothing reads them yet, and no rule is written (the rule g
 | `review.packs` | `[]` | Stack packs for the review signals: ids such as `core`, `nextjs`, `prisma`. A built-in pack is read from the plugin at run time, so it follows updates; an unknown id is ignored. The Checks tab suggests them from the manifests, and `ravenseat checks packs --apply` writes them ([orchestration](../orchestration.md#stack-packs)) | Advanced |
 | `receiveChecks.unregisteredQuestions` | `true` | At receive, a RESULT line with `ownerQuestions=<n>` and fewer than n questions registered by the track stops before review: one STOP line with the exact `ravenseat question` command and every card field, and a fix round as for a red done command. On although it can stop a merge: off, a free-text question reaches the owner with no context and no recommendation. Off (and for a PARTIAL delivery): one NOTE and a marked card | Advanced |
 | `decisionSignals.enabled` | `true` | Decision signals at receive, read from the diff (no tokens, never a stop): a new package (npm by name, other manifests "changed"), a migration or schema file, at least 3 deleted non-test files, and unstated choices (300 changed lines without Assumptions, or owner question text with `ownerQuestions=0`). A signal no owner question names is "not asked". One `SIGNALS:` line, `decision_signals` on the task, one `signal` time log row per delivery and an entry in [Decided for you](plan-quality.md#decided-for-you) | Advanced |
-| `adversarialReview.enabled` | `false` | Every few commits on the base branch, one or two agents try to prove the new code wrong, and the orchestrator gets one list to check against the code. Each review costs one or two agent runs and one wake-up. It never stops a merge, a start or a push and takes no track slot. `ravenseat xreview now` starts one by hand, also when this is off | Advanced |
+| `adversarialReview.enabled` | `false` | Every few commits on the base branch, one or two agents try to prove the new code wrong, one more checks what they found against the code, and you get one list. Each review costs one or two agent runs, one more when there are findings, and one or two wake-ups. It never stops a merge, a start or a push and takes no track slot. `ravenseat xreview now` starts one by hand, also when this is off | Advanced |
 | `adversarialReview.everyCommits` | `20` | How many new commits on the base branch, merges included, start a review: 1 to 500. The count starts at the present tip the first time, and again when the base branch is rewritten | Advanced |
 | `adversarialReview.agents` | `["claude"]` | One or two of `claude`, `codex` and `antigravity`. With `codex` the code is sent to OpenAI, with `antigravity` to Google; `claude` stays with the provider of your session. Files under `privatePaths` are left out of the package and secrets are masked, but the `codex` read-only sandbox can also read other files on your machine, `.env` files and `privatePaths` too. `antigravity` is refused until it has been tried in a real session | Advanced |
 | `architectureRules` | `[]` | Short rules copied into every mission | Advanced |
 | `attempts.reservationTtlMin` | `30` | A start reservation with no start for this long counts as expired | Advanced |
 | `review.signals.loosening.enabled` | `true` | A delivery that makes a gate, check or guard less strict lifts `reviewer-security` in (a review signal, see `review.signals`): in a file whose name holds `gate`, `guard`, `check`, `policy`, `allow` or `verify` (or a file `gates.quick` or `gates.full` runs), a removed guard line (if, throw, return false, exit(1)) not added back, a changed comparison or limit (not `==` to `===`), an added allow-list entry, or a new early return or skip. A path alone never hits; comments, renames and tests do not count. Each hit names `file:line` and the rule in the package (up to three). `review.signals.loosening.paths` and `.words` (more guard-line words) extend it. Costs one security review only when it fires, stops nothing. Off is a weakening | Advanced |
 | `review.catchableBy` | `false` | Each reviewer prompt gets one neutral line asking for `catchable_by: gate\|probe\|test\|instruction\|no` at the end of every H and M `FINDING` line (what could have caught it before review); the value is stored on the finding log row, as an imported review's is. A missing field is one warning line at merge, never a stop. Off by default since it costs a few tokens per finding; off, the prompts are unchanged byte for byte. Gate, probe, test and instruction feed the proposals (`learning.proposals`) | Advanced |
+| `adversarialReview.confirmed` | `propose` | What a finding becomes when the helper that checks it confirms it ([The check](checks-and-gates.md#adversarial-review-of-the-base-branch)). `propose`: a proposed task, and one yes takes the whole list. `auto`: an approved task with the severity the helper gives, but one that needs a choice of design, architecture or security, or names a protected path, is still proposed. One the helper would wait with or drop makes no task. Weakens a guard: with `auto`, tasks and the tokens they use start on the word of one agent, and doctor reports it | Advanced |
 | `adversarialReview.starts` | `[]` | What else starts one, each on its own and also when the count of commits is off: push (the commits to push), plan (a plan whose text changed), investigation (the report of a class U task) and dplus (a delivered class D+ task). One at a time: a start that comes while a review runs waits for it. Empty: none. | Advanced |
 
 <!-- settings-table:internal-review:end -->

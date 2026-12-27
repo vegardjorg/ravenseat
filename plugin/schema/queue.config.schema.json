@@ -28,6 +28,14 @@
           ],
           "type": "array"
         },
+        "confirmed": {
+          "description": "Confirmed findings of an adversarial review. One more read-only agent checks every finding against the code first. propose: each one it confirms and would build is a proposed task, and one yes takes the list. auto: it is approved at once, but one that needs a choice of design, architecture or security, or names a protected path, still waits for you. `findings` in clientRoutes says which client checks.",
+          "default": "propose",
+          "enum": [
+            "propose",
+            "auto"
+          ]
+        },
         "enabled": {
           "description": "Adversarial review by itself. Every few commits on the base branch one or two agents try to prove the new code wrong, and the orchestrator gets one list to check against the code. It costs one or two agent runs each time. Never a stop. `ravenseat xreview now` starts one by hand, also when this is off.",
           "default": false,
@@ -472,7 +480,7 @@
           "type": "object",
           "properties": {
             "autoLaunch": {
-              "description": "Launch Antigravity tasks in the background. Off (default): an Antigravity task waits for a hand run (ravenseat pick). On: fill starts a ready Antigravity task of any class itself, with full access to your machine; clients.antigravity.launch or tracks.launch is used instead when set. Not tried in a real queue run yet.",
+              "description": "Launch Antigravity tasks in the background. Off (default): a task that names Antigravity waits for a hand run (ravenseat pick). One that names no client still starts with Antigravity when the Routing tab says so; ravenseat route build standard (and investigate) takes that back. On: fill starts a ready Antigravity task of any class itself, with full access to your machine; clients.antigravity.launch or tracks.launch is used instead when set. Not tried in a real queue run yet.",
               "default": false,
               "type": "boolean"
             },
@@ -486,7 +494,7 @@
           "type": "object",
           "properties": {
             "autoLaunch": {
-              "description": "Launch Codex tasks in the background. Off (default): with Claude Code as the orchestrator, a Codex task waits for a hand run (ravenseat pick). On: fill starts a ready Codex task of any class itself, with full access to your machine; clients.codex.launch or tracks.launch is used instead when set. Claude tasks keep their Agent line. With Codex as the orchestrator, its own tasks start either way.",
+              "description": "Launch Codex tasks in the background. Off (default): with Claude Code as the orchestrator, a task that names Codex waits for a hand run (ravenseat pick). One that names no client still starts with Codex when the Routing tab says so; ravenseat route build standard (and investigate) takes that back. On: fill starts a ready Codex task of any class itself, with full access to your machine; clients.codex.launch or tracks.launch is used instead when set. Claude tasks keep their Agent line. With Codex as the orchestrator, its own tasks start either way.",
               "default": false,
               "type": "boolean"
             },

@@ -14,13 +14,17 @@
 // An agent outside the session is started without a shell, with an argument list, a time limit and an environment that
 // is an allowlist (lib/outsideEnv.js), so no token of this session reaches it.
 //
+// The findings of a review are checked by one more helper before anyone gets them (ADV-VERIFY-1, lib/advVerify.js); the
+// start, the verdicts and the tasks of that check are handed over here too.
+//
 // Used by: cli/xreview.mjs, cli/pulseCheck.mjs. Tested in: __tests__/xreviewFlow.test.ts, __tests__/waitModeFlow.test.ts, lib/__tests__/advReview.test.ts.
 // =============================================================
 
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
-import { BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, require } from './context.mjs';
+import { autoAcceptContext, BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, read, require } from './context.mjs';
+import { addTask } from './kickstart.mjs';
 import { autoEnv } from './pulse/act.mjs';
 import { fromTrackWorktree } from './pulse/collect.mjs';
 import { findTranscript, gitLarge, readTimeLog } from './tracks.mjs';
@@ -161,19 +165,39 @@ function deps() {
     logged: (since) => require('./lib/findingLog.js').read(null, { since }).rows,
     resolve: (bin, script) => AR().findProgram(bin, { script }),
     exec,
+    // ADV-VERIFY-1 (lib/advVerify.js): the helper that checks the findings, their verdicts and their tasks.
+    startCheck: (x, o) => require('./lib/reviewerStart.js').startCheck(x, { root: MAIN_TREE, cfg: CONFIG, ...o }),
+    checkRun: (prompt) => require('./lib/reviewerStart.js').checkRun(prompt),
+    record: (id, verdict, reason) => require('./lib/advVerify.js').storeVerdict(id, verdict, reason),
+    addTask: addFinding,
+    isProtected: (files, text) => require('./lib/advVerify.js').namesProtected(files, text, autoAcceptContext(read()).protectedPaths, MAIN_TREE),
+    hasTask: (id) => {
+      const queue = read();
+      return queue.tasks.find((t) => t.id === id) ?? require('./lib/queueArchive.js').archivedIds(queue).includes(id);
+    },
   };
+}
+
+/** The task of a confirmed finding, through `ravenseat add` and its checks: { ok, output }. */
+function addFinding(task, { approved }) {
+  const { batched, ...rest } = task;
+  const found = require('./lib/queueLogic.js').suggestProject(task, read().projects);
+  // Lite mode has no batch queue.
+  const own = { ...rest, ...(batched && !require('./lib/liteMode.js').isLite(CONFIG) ? { batched } : {}), ...(found?.pid && found.safe ? { project: found.pid } : {}) };
+  return addTask(own, { approved });
 }
 
 /**
  * The pulse's step: { items, lines, marks, runs }. Nothing from a track worktree: the state is the main session's. Never throws,
- * also when its own parts cannot be loaded. A run --once tick is not the orchestrator reading, so it claims no start line.
+ * also when its own parts cannot be loaded. A run --once tick is not the orchestrator reading, so it claims no start line;
+ * nor does a caller that prints nothing of it (`show` false: push-check while it waits).
  * runs: items that come on every pulse (runLines).
  */
-export function advReviewStep() {
+export function advReviewStep({ show = true } = {}) {
   try {
     if (fromTrackWorktree()) return { items: [], lines: [], marks: [] };
     keepUnrun();
-    const out = AR().tick({ ...deps(), show: process.env.QUEUE_TICK !== 'run-once' });
+    const out = AR().tick({ ...deps(), show: show && process.env.QUEUE_TICK !== 'run-once' });
     return { ...out, runs: runLines() };
   } catch (e) {
     return { items: [], lines: [`XREVIEW: the adversarial review was left out of this pulse (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}). Everything else goes on.`], marks: [] };

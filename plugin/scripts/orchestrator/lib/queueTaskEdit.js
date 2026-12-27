@@ -16,7 +16,7 @@
 const L = require('./queueLogic.js');
 const DESC = require('./taskDescription.js');
 const MR = require('./modelRouting.js');
-const { clientErrors, clientOf } = require('./taskFields.js');
+const { clientErrors, namedClient } = require('./taskFields.js');
 
 /** The statuses a task can be cancelled (or declined) from on the board and with `queue.mjs cancel`. */
 const CANCEL_STATUSES = new Set(['waiting', 'proposed']);
@@ -103,12 +103,18 @@ function flagText(value) {
 /**
  * The client a board form names (Add task and Edit), as stored: a known id, or null for the host's client (an empty
  * value or its own id), so a task for it looks as before. Claude Code named on another host is a real choice and is kept.
+ * So is the host's own id while a client is chosen for tasks on the Routing tab: it keeps the task from that client.
  * @returns {{ error: string[], value: string|null }}
  */
 function clientValue(raw) {
   const id = String(raw ?? '').trim().toLowerCase();
   const error = clientErrors({ client: id });
-  return { error, value: error.length || !id || id === require('./clients/index.js').currentHost() ? null : id };
+  return { error, value: error.length || !id ? null : shownClient(id) };
+}
+
+/** A task's own client as the board's forms show and store it: the host's own is null, unless clientRoutes chooses one for tasks. */
+function shownClient(id, cfg = require('./queueConfig.js').config({ fresh: true })) {
+  return id === require('./clients/index.js').currentHost() && !require('./clientRoutes.js').choosesTasks(cfg) ? null : id;
 }
 
 /**
@@ -177,13 +183,14 @@ function editFields(form) {
  * @param {object} task
  * @param {object|null} models config.models
  * @param {((cls: string, route: object) => { agent: string|null, model: string|null })|null} [start]
+ * @param {object|null} [chosen] for a task that follows clientRoutes: what it starts with (lib/routeTable.js modelFor)
  * @returns {string}
  */
-function runsWith(task, models, start = null) {
+function runsWith(task, models, start = null, chosen = null) {
   const own = MR.resolveTaskRouting(task);
-  const route = MR.resolveTaskRouting(task, models);
+  const route = chosen ?? MR.resolveTaskRouting(task, models);
   const from = (mine, any) => (mine ? 'task' : any ? 'task type' : 'default');
-  const modelFrom = from(own.model, route.model);
+  const modelFrom = chosen ? chosen.from : from(own.model, route.model);
   const started = start ? start(task.class, route) : null;
   const says = Boolean(started && (started.agent || started.model));
   const unused = says && route.model && started.model !== route.model ? ` This client does not take ${route.model} (${modelFrom}).` : '';
@@ -209,9 +216,8 @@ function editPlan(queue, id, form) {
   const r = editFields(form);
   if (r.error.length) return { error: r.error };
   const field = {};
-  // The client is compared by what the task names (also with the old alias `runner`), the host's own as none.
-  const own = clientOf(o);
-  const now = { ...o, client: own === require('./clients/index.js').currentHost() ? null : own };
+  // The client is compared by what the task names (also with the old alias `runner`), as the form shows it.
+  const now = { ...o, client: shownClient(namedClient(o)) };
   for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(now[k], v)) field[k] = v;
   if (!Object.keys(field).length) return { error: ['nothing changed'] };
   const fresh = { ...o, ...field };
@@ -231,6 +237,7 @@ module.exports = {
   EDIT_STATUSES,
   EDIT_FIELDS,
   clientValue,
+  shownClient,
   CLASSES,
   CONTENT_MIN_MAX,
   REASON_MAX,

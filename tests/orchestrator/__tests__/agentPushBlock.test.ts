@@ -67,7 +67,8 @@ function project(config: Record<string, unknown> = {}) {
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
   delete env.QUEUE_MERGE_RUNNING;
-  const g = (args: string[], cwd = repo) =>
+  for (const mark of ['RAVENSEAT_TASK_ID', 'RAVENSEAT_HELPER_RUN']) delete env[mark]; // set when a builder runs these tests
+  const g =(args: string[], cwd = repo) =>
     execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   execFileSync('git', ['init', '-q', '--bare', remote], { env });
   g(['init', '-q', '-b', 'develop']);
@@ -598,6 +599,34 @@ describe('a push from the main folder while another client is the recorded orche
       expect(p.onRemote(), name).toBe(p.tip());
     });
     expect(p.push(p.repo, 'new-branch', { ...noFile(), ...PLACES }).all).toMatch(UNCHECKED);
+  });
+
+  it('CDX-BUILDER-PUSH-1: with Codex as the host a builder, a helper run and a linked worktree with no track marker are refused, and the owner in the main folder pushes as before', () => {
+    const p = automatic({ mode: 'owner' });
+    p.merged('A-1');
+    const before = p.onRemote();
+    const mine = p.worktree('mine');
+    const agents: [string, string, NodeJS.ProcessEnv][] = [
+      ['a builder', p.repo, { RAVENSEAT_TASK_ID: 'A-1' }],
+      ['a helper run', p.repo, { RAVENSEAT_HELPER_RUN: '1' }],
+      ['a linked worktree', mine, {}],
+    ];
+    const through: string[] = [];
+    for (const [who, cwd, env] of agents)
+      for (const rows of [null, says('push')]) {
+        const r = p.push(cwd, 'develop', { ...codexChat(p, rows), ...PLACES, ...env });
+        if (r.code === 0 || !r.all.includes('your word in the Codex chat is not for those')) through.push(`${who}, ${rows ? 'word in the chat' : 'unread chat'}: exit ${r.code}`);
+      }
+    expect(through).toEqual([]);
+    expect(p.onRemote()).toBe(before);
+    const word = p.push(p.repo, 'develop', { ...codexChat(p, says('push')), ...PLACES });
+    expect([word.code, word.all]).toEqual([0, '']);
+    expect(p.onRemote()).toBe(p.tip());
+    p.merged('A-2');
+    const unread = p.push(p.repo, 'develop', { ...codexChat(p, null), ...PLACES });
+    expect(unread.code, unread.all).toBe(0);
+    expect(unread.all).toMatch(UNCHECKED);
+    expect(p.onRemote()).toBe(p.tip());
   });
 
   it('CDX-OWNER-NOTE-1: a red base stops the push also when the Codex session cannot be read, and only while it is red', () => {

@@ -114,9 +114,9 @@ describe('the Codex hook setup plan', () => {
     expect(() => buildHookPlan({ node: 'node', bridge: cwd, policy: cwd })).toThrow(/Absolute/);
   });
 
-  it('quotes each path for the platform and refuses one that cannot be quoted safely', () => {
+  it('quotes each path for the platform (on Windows after the PowerShell call operator, elsewhere with nothing in front) and refuses one that cannot be quoted safely', () => {
     const win = buildHookPlan({ node: 'C:\\n\\node.exe', bridge: 'C:\\b\\bridge.cjs', policy: 'C:\\p\\p.cjs', platform: 'win32' });
-    expect(win.hooks.Stop[0].hooks[0].command).toBe('"C:\\n\\node.exe" "C:\\b\\bridge.cjs" --policy "C:\\p\\p.cjs"');
+    expect(win.hooks.Stop[0].hooks[0].command).toBe('& "C:\\n\\node.exe" "C:\\b\\bridge.cjs" --policy "C:\\p\\p.cjs"');
     expect(() =>
       buildHookPlan({ node: 'C:\\n\\node.exe', bridge: 'C:\\b&c\\bridge.cjs', policy: 'C:\\p\\p.cjs', platform: 'win32' }),
     ).toThrow(/safely/);

@@ -13,6 +13,8 @@
 // CX-INT-1b: a Windows path with $ or backtick is refused (PowerShell), and so is a bridge or policy path inside one
 // of the listed worktrees (./bridge.cjs judges its policy by real path, but cannot tell that it runs from a worktree).
 // CX-SEC-1: a Windows UNC or device path and a path with a trailing backslash are refused too.
+// CDX-HOOK-PS-1: on Windows the command starts with PowerShell's call operator (`& `), measured with codex-cli 0.179.0:
+// without it every hook failed and no guard ran. ./setupApply.js OUR_COMMANDS knows the line with and without it.
 // Pure, no I/O. Tested in lib/__tests__/clientCodexBridge.test.ts and clientCodexHardening.test.ts.
 // =============================================================
 'use strict';
@@ -106,7 +108,9 @@ function worktreeRoots(worktrees, platform) {
  */
 function buildHookPlan({ node, bridge, policy, platform = process.platform, worktrees = [] }) {
   const roots = worktreeRoots(worktrees, platform);
-  const command = `${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
+  // Codex runs a hook in PowerShell on Windows, where a line that starts with a quoted path is a text: & makes it a call.
+  const call = platform === 'win32' ? '& ' : '';
+  const command = `${call}${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
   for (const file of [bridge, policy]) refuseInWorktree(file, roots, platform);
   const hooks = Object.fromEntries(
     PLAN_EVENTS.map((event) => [

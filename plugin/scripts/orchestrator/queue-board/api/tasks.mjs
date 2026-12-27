@@ -34,7 +34,8 @@ const SF = require('../../lib/stateFile.js');
 const T = require('../../lib/queueBoard.js');
 const TE = require('../../lib/queueTaskEdit.js');
 const TL = require('../../lib/trackLauncher.js');
-const { clientOf } = require('../../lib/taskFields.js');
+const { clientChoice, namedClient } = require('../../lib/taskFields.js');
+const { modelFor } = require('../../lib/routeTable.js');
 
 /**
  * The bulk action from the selection bar. The body: { action, ids[], val, dry, expect, confirm }.
@@ -366,19 +367,21 @@ export function runView(o) {
   const config = KK.config({ fresh: true });
   L.resetConfig(); // the dispatch reads models.<agent> through the logic's own copy (as api/settings.mjs)
   const host = CL.currentHost();
-  const client = clientOf(o) ?? host;
+  // The client that builds it, also one chosen on the Routing tab; the form below shows only what the task names itself.
+  const choice = clientChoice(o, { cfg: config });
+  const client = choice.client ?? host;
   // Launched by a command of the project's own (as a fill decides it): that command gets the two values as they are.
   const own = CLAUNCH.launchable(o, config);
   const start = (own.agent ? TL.isEnabled(config) : own.ok) ? null : MP.runner(client, (d) => CL.clientFor(d.client).dispatch(d));
   return {
     model: o.model ?? null,
     effort: o.effort ?? null,
-    // CLIENTS-UI-1: the Edit form's client choice (board/clients.js); null is the host's client.
-    client: client === host ? null : client,
+    // CLIENTS-UI-1: the Edit form's client choice (board/clients.js); null is the form's default.
+    client: TE.shownClient(namedClient(o), config),
     delivery: o.delivery ?? null,
     models: client === CL.clientIds()[0] ? [...L.AGENT_MODELS] : [],
     efforts: [...MR.EFFORT_LEVELS],
-    text: TE.runsWith(o, config.models, start),
+    text: TE.runsWith(o, config.models, start, choice.by === 'route' ? modelFor(o, { cfg: config }) : null),
   };
 }
 

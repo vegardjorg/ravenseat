@@ -3,7 +3,8 @@
 //
 // The rows come with every state (t.data.routing, data/routing.mjs), so a change made with `ravenseat route` shows on the
 // next poll. A change here runs that same command (POST /api/action, route-set and route-reset), so both save the same
-// setting. Which clients cannot be chosen, and why, is asked when the tab opens (GET /api/routing): it starts the clients'
+// setting. When the adversarial review starts is saved with `ravenseat settings set` (/api/setting, and adv-review-starts for
+// the list). Which clients cannot be chosen, and why, is asked when the tab opens (GET /api/routing): it starts the clients'
 // own sign-in check. Until it has answered no other client can be chosen.
 // When a save is refused the row keeps the value the server has, and the reason stands under it.
 //
@@ -154,9 +155,10 @@ function routingRow(r, d, locked) {
 
 /** The clients of one row: the standard first, then each client; one that cannot be chosen says why. */
 function routingClient(r, d, refused, locked, nameOf) {
-  const now = r.set ? r.clients.join(',') : 'standard';
+  // For tasks the client that leads is the standard itself; a model alone (`set`) does not make it a choice of client.
+  const now = r.set && !(r.ofTasks && r.clients[0] === d.host) ? r.clients.join(',') : 'standard';
   const why = (id) => refused[id] ?? (routing.looks || id === d.host ? null : routing.looksError ? 'not known if it can be used' : 'checking …');
-  const ids = d.companies.map((c) => c.id);
+  const ids = d.companies.map((c) => c.id).filter((id) => !r.ofTasks || id !== d.host);
   const free = ids.filter((id) => !why(id));
   // The adversarial review also takes two: every pair that can run, and the one that is set.
   const pairs = r.kind === 'adversarial' ? free.flatMap((a, i) => free.slice(i + 1).map((b) => `${a},${b}`)) : [];
@@ -166,7 +168,8 @@ function routingClient(r, d, refused, locked, nameOf) {
     'select',
     { id: `routing-client-${r.kind}`, 'aria-label': `Client for ${r.title}`, disabled: locked },
     el('option', { value: 'standard', selected: isNow('standard'), text: r.standard }),
-    ids.map((id) => el('option', { value: id, selected: isNow(id), disabled: !!why(id), text: why(id) ? `${nameOf(id)}: ${why(id)}` : nameOf(id) })),
+    // The closed list shows the chosen one and cuts a long text, so that one has its name only; its reason stands under the row's title.
+    ids.map((id) => el('option', { value: id, selected: isNow(id), disabled: !!why(id), text: why(id) && !isNow(id) ? `${nameOf(id)}: ${why(id)}` : nameOf(id) })),
     pairs.map((p) => el('option', { value: p, selected: isNow(p), text: p.split(',').map(nameOf).join(' and ') })),
   );
   select.addEventListener('change', () => routingSave(r.kind, { type: 'route-set', kind: r.kind, client: select.value }, `${r.title}: ${select.selectedOptions[0].textContent}`));
@@ -176,13 +179,13 @@ function routingClient(r, d, refused, locked, nameOf) {
 /** The model of one row: a list for a client whose names are known, else a field. A row on its standard has no model of its own. */
 function routingModel(r, d, locked) {
   const id = `routing-model-${r.kind}`;
-  const client = r.takesClient ? r.set?.client : d.host;
+  const client = r.set?.client ?? (r.ofTasks ? d.host : undefined);
   const known = r.models ?? routing.looks?.models[client] ?? [];
   const why = client ? r.mixed : 'Choose a client first.';
   const attr = { id, 'aria-label': `Model for ${r.title}`, 'aria-describedby': why ? `${id}-why` : null, disabled: locked || !client };
   const save = (model) => {
-    // A task class has no client to name: without a model it is back to its standard.
-    const back = !r.takesClient && !model;
+    // Tasks of the client that leads have no client to name: without a model they are back to the standard.
+    const back = r.ofTasks && client === d.host && !model;
     routingSave(r.kind, { type: 'route-set', kind: r.kind, client: back ? 'standard' : client, ...(model ? { model } : {}) }, `${r.title}: ${model || 'its usual model'}`);
   };
   if (client && !known.length) {
@@ -202,7 +205,29 @@ function routingModel(r, d, locked) {
   return why ? el('div', null, select, el('span', { id: `${id}-why`, class: 'routing-info', text: why })) : select;
 }
 
-/** When the adversarial review starts by itself: the two settings there are, as in Settings. */
+/** The label of each check box in routingStarts; the text above them (advStartsField) says what each one reads. */
+const ROUTING_STARTS = { push: 'Before a push', plan: 'When a plan has changed', investigation: 'When an investigation is delivered', dplus: 'When a critical (D+) task is delivered' };
+
+/** The other starts: the text of Settings with a check box for each. Each is on by itself, also when "Start by itself" is off. */
+function routingStarts(row, locked) {
+  const field = advStartsField(row);
+  if (!field) return null;
+  field.id = 'routing-adv-starts'; // Settings can be open beside the tab, with the same field in it
+  field.setAttribute('role', 'group');
+  field.setAttribute('aria-label', row.title);
+  const chosen = Array.isArray(row.value) ? row.value : [];
+  for (const kind of row.all) {
+    const box = el('input', { id: `routing-adv-start-${kind}`, type: 'checkbox', checked: chosen.includes(kind), disabled: locked });
+    box.addEventListener('change', () => {
+      const starts = row.all.filter((x) => (x === kind ? box.checked : chosen.includes(x)));
+      routingSave('triggers', { type: 'adv-review-starts', starts }, `${row.title}: ${starts.join(', ') || 'none'}`);
+    });
+    field.append(el('div', { class: 'routing-trigger' }, box, el('label', { for: box.id, text: ROUTING_STARTS[kind] ?? kind })));
+  }
+  return field;
+}
+
+/** When the adversarial review starts: the three settings there are, as in Settings. */
 function routingTriggers(d, locked) {
   const on = el('input', { id: 'routing-adv-on', type: 'checkbox', checked: d.triggers.enabled, disabled: locked });
   on.addEventListener('change', () => routingSave('triggers', { key: 'adversarialReview.enabled', value: on.checked ? 'on' : 'off' }, `Adversarial review by itself: ${on.checked ? 'on' : 'off'}`, '/api/setting'));
@@ -214,6 +239,7 @@ function routingTriggers(d, locked) {
     el('legend', { text: 'When the adversarial review starts' }),
     el('div', { class: 'routing-trigger' }, on, el('label', { for: on.id, text: 'Start by itself' })),
     el('div', { class: 'routing-trigger' }, el('label', { for: every.id, text: 'Merged commits between two reviews' }), every),
+    routingStarts(d.triggers.starts, locked),
     routingProblem('triggers'),
   );
 }
@@ -226,6 +252,7 @@ async function routingSave(kind, body, done, to = '/api/action') {
   try {
     const answer = await writeWithGuard(to, body);
     if (answer) messageWithInfo(done, answer);
+    clientsAsked = null; // board/clients.js: the next task form asks again who is the default
     await update(true);
   } catch (e) {
     routing.problems = { [kind]: e.message };
