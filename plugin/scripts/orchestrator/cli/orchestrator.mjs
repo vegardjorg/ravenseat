@@ -50,36 +50,6 @@ function pulseLimitLines() {
   }
 }
 
-/**
- * The pulse's lines about the usage limit (lib/usageLimit.js). During the pause: the stop and the tracks that were
- * running. The first pulse after the reset, or after a newer reading below 100 % (UL.dropLifted): which tracks to look
- * at, once, and the record goes.
- */
-function usageLimitLines() {
-  const rec = UL.read(FOLDER);
-  if (!rec) return [];
-  const running = UL.runningAtLimit(read().tasks, rec);
-  const lift = CONFIG.usageLimit?.pause === false ? null : UL.dropLifted(FOLDER);
-  if (lift) {
-    const look = running.length ? ` Tracks that were running when it hit: ${running.join(', ')} (a stopped one: ${CLI} resume <id> --reason context).` : '';
-    return [`${UL.liftText(lift)}${look}`, ...usageLimitLines()]; // the accounts still paused, if any
-  }
-  const stop = L.usageLimitGuard();
-  if (stop) return [stop.message, ...(running.length ? [`Running when it hit: ${running.join(', ')}.`] : [])];
-  // An account's limit under usageLimit.scope account (UL-2) pauses no start: say which, keep the record.
-  const accounts = UL.pausedAccounts(rec);
-  if (accounts.length && UL.scopeOf(CONFIG) === 'account' && CONFIG.usageLimit?.pause !== false)
-    return [`Accounts at their usage limit (the launcher gets them as paused_accounts): ${accounts.map((x) => `${x.account} until ${UL.whenText(x)}`).join(', ')}.`];
-  if (UL.isActive(rec) || accounts.length) return []; // turned off in the config: keep the record, say nothing
-  UL.clear(FOLDER);
-  return running.length
-    ? [
-        `The usage limit has reset. Tracks that were running when it hit: ${running.join(', ')}. An agent that stopped gets a new ` +
-          `one with ${CLI} resume <id> --reason context (not counted as a fix round).`,
-      ]
-    : ['The usage limit has reset.'];
-}
-
 // ---- queue.mjs handover: handover.json (lib/queueHandover.js) ------------------------------------------------------
 /**
  * `handover rule|note|drop|show|migrate`, all in lib/queueHandover.js handoverJsonCommand. HANDOVER-LOG-RETIRE-1: the
@@ -353,7 +323,8 @@ export function cmdOrchestrator() {
     const lows = lowsReviewLineNow();
     if (lows) console.log(lows);
     // The usage limit: new starts are paused until the reset, and after it the tracks that were running need a look.
-    for (const l of usageLimitLines()) console.log(l);
+    const limit = UL.pauseLines(FOLDER, { tasks: read().tasks, cfg: CONFIG, stopNow: L.usageLimitGuard, cli: CLI });
+    for (const l of [...limit.look, ...limit.lines]) console.log(l);
     // Cloud tracks that have finished or stopped: one read of the remote, at most every 5 minutes, and never a stop for the pulse.
     for (const l of cloudPulseLines()) console.log(l);
     // The inspection queue (cli/inspection.mjs): failures that repeat become one proposal; a scan at most once an hour.

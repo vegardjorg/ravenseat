@@ -888,7 +888,7 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     return { ...r, started: s.started, lines };
   }
   /** The detached half: each client answers with its own row. */
-  async function run(x: any, clients: any, rows: Record<string, Row | Row[]>) {
+  async function run(x: any, clients: any, rows: Record<string, Row | Row[]>, more: object = {}) {
     const calls: { args: string[]; input: string; env: Record<string, string> }[] = [];
     const next = (id: string) => (Array.isArray(rows[id]) ? (rows[id] as Row[]).shift() : rows[id]);
     const transport = (t: any) => ({
@@ -901,7 +901,7 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
       stop: () => {},
       finish: async () => ({ code: 0 }),
     });
-    return { state: await RS.runHelper(x.file, { clients, transport, program: PROGRAM }), calls };
+    return { state: await RS.runHelper(x.file, { clients, transport, program: PROGRAM, ...more }), calls };
   }
   const wait = (folder: string, clients: any) =>
     RS.helperItems(RS.helperRuns({ tasks: [{ id: 'T1', status: 'review', review_package: folder }] }, { isAlive: () => true, clients }), { cli: 'ravenseat' }).map((x: any) => x.line) as string[];
@@ -1209,6 +1209,34 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     const one = await receive(codexLeads, { types: ['reviewer'], setting: { review: 'claude' } });
     const r = await run(one.started[0], codexLeads, { claude: good(' '), codex: good() });
     expect([r.state.outcome, r.calls.length]).toEqual(['no-report', 1]);
+  });
+
+  it('CODEX-QUOTA-PAUSE-1 acceptance 1 and 2: a reviewer at the usage limit pauses the queue only when it ran on the client that leads', async () => {
+    const UL = require(`${LIB}/usageLimit.js`) as any; // eslint-disable-line @typescript-eslint/no-require-imports
+    const reset = Date.now() + 5 * 3600_000;
+    const until = new Date(reset).toISOString();
+    const limit = { ...failed('quota'), error: "You've hit your usage limit." };
+    const go = async (leads: any, setting: object, rows: Record<string, Row>) => {
+      const r = await receive(leads, { types: ['reviewer'], setting });
+      const asked: string[] = [];
+      const quota = async (client: string) => (asked.push(client), { windows: [{ minutes: 300, used: 100, resetsAt: reset }] });
+      const onQuota = (x: object) => UL.pauseAfterRun(x, { folder: r.folder, cfg: {}, host: leads.currentHost(), quota });
+      const { state } = await run(r.started[0], leads, rows, { onQuota });
+      const items = (now?: number) => RS.helperItems(RS.helperRuns({ tasks: [{ id: 'T1', status: 'review', review_package: r.folder }] }, { clients: leads }), { cli: 'ravenseat', now });
+      return { state, asked, items, rec: UL.read(r.folder) };
+    };
+    // Claude's run fails first and hands over to the host, whose own limit is the one that counts.
+    const led = await go(codexLeads, { review: 'claude' }, { claude: limit as Row, codex: limit as Row });
+    expect(led.asked).toEqual(['codex']);
+    expect(led.state).toMatchObject({ outcome: 'quota', client: 'codex', limit_until: until });
+    expect(led.rec).toMatchObject({ until, type: 'five_hour', source: 'client' });
+    expect(led.items()[0].line).toContain(` Next: wait until ${UL.whenText({ until })}, when the usage limit resets`);
+    const later = led.items(reset + 1)[0];
+    expect([later.key, later.line.includes('wait until')]).toEqual([`${led.items()[0].key} reset`, false]);
+
+    const worker = await go({ ...claudeLeads, currentHost: () => 'claude' }, { reviewer: 'codex' }, { codex: limit as Row });
+    expect([worker.state.outcome, worker.asked, worker.rec]).toEqual(['quota', [], null]);
+    expect(worker.items()[0].line).toContain('start it on claude instead');
   });
 
   it.each([

@@ -501,6 +501,19 @@ export function cutOffItems(queue, { skip = new Set(), folder = FOLDER, rows = (
   }
 }
 
+/**
+ * The usage limit pause as `orchestrator pulse` says it (lib/usageLimit.js pauseLines): { look: items, lines: display only }.
+ * A run --once tick is not the orchestrator reading, so it leaves the end of the pause for the next pulse.
+ */
+export function usageLimitSaid(queue, { folder = FOLDER, cfg = CONFIG, stopNow = L.usageLimitGuard, skip = false } = {}) {
+  if (skip) return { look: [], lines: [stopNow()?.message].filter(Boolean) };
+  try {
+    return require('./lib/usageLimit.js').pauseLines(folder, { tasks: queue.tasks, cfg, stopNow, cli: CLI });
+  } catch (e) {
+    return { look: [], lines: [`(the usage limit pause could not be read: ${e?.message ?? e})`] };
+  }
+}
+
 /** The key sayStaged keeps its memory under (lib/pulseSaid.js); the event pulse and the pulse's other lines only keep it. */
 const STAGED_KEY = 'staged files';
 
@@ -667,7 +680,8 @@ function pulseRound(args, ciRecheckLine) {
   // along); one display line only on a failure or a pause, never the exit code. AGY-WAIT-REST-1: on a host where the pulse
   // may start nothing, a push that is due is an item with its command.
   const push = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
-  const allItems = [...keptItems, ...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
+  const limit = usageLimitSaid(live, { skip: process.env.QUEUE_TICK === 'run-once' });
+  const allItems = [...limit.look, ...keptItems, ...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
   // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
@@ -681,6 +695,7 @@ function pulseRound(args, ciRecheckLine) {
   });
   const items = allItems.filter((l) => !said.hidden.has(l));
   const lines = items.length ? [`ACTION: ${items.length}`, ...items] : ['SILENT'];
+  lines.push(...limit.lines); // CODEX-QUOTA-PAUSE-1: display only, as the hold and drain lines
   if (sleepLine) lines.push(sleepLine); // SLEEP-GAP-1: display only, never an item or the exit code
   if (said.line) lines.push(said.line);
   lines.push(...helpers.lines);

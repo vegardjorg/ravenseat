@@ -83,6 +83,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With only Codex or only Antigravity, setup and `ravenseat init` now end with the right next step for that client, and help, doctor and check messages no longer assume Claude Code.
 - `ravenseat controls`, receive and merge name the `kickstart` command as you run it, so the hint also works in Codex, Antigravity and a copied install.
 - Work an agent on another machine leaves outside the task's branch is named in the task's report, and the run stays there until you throw it away. A branch or stash the agent made stays in the project's repo there until you remove the machine.
+- A queue led by Codex or Antigravity now waits when that client reaches its usage limit in a builder or reviewer: it says when the limit resets, starts nothing before that, and `ravenseat wait --pulse` ends after the reset so the work goes on.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

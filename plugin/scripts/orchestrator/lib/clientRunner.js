@@ -597,10 +597,12 @@ function appendEvent(file, type, more = {}) {
  * Runs the builder of one start file to its end and writes the finish file. Never throws for what the client does.
  * @param {object} p the start file, checked (checkStart)
  * @param {{ adapter: object, program: { command: string, pre: string[] }|null, transport?: Function, limitMs?: number,
- *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, uncommitted?: Function, onStop?: (stop: () => void) => void }} o
+ *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, uncommitted?: Function, onStop?: (stop: () => void) => void,
+ *   onQuota?: (run: { client: string, text: string|null, machine?: string|null }) => Promise<string|null> }} o onQuota: saves the
+ *   queue's pause when the client had no quota left, and gives its end (lib/usageLimit.js pauseAfterRun; runStarted hands it in)
  * @returns {Promise<object>} the result record
  */
-async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, ...deps }) {
+async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, onQuota = async () => null, ...deps }) {
   const d = { tipOf, newCommits, commitWork, uncommitted, ...deps };
   const proves = adapter.builder.proves ?? ['guarded'];
   const files = runFiles(p.report_file, p.attempt_id);
@@ -716,6 +718,8 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     outcome = 'runner-error'; // error-ignored: said as the outcome, and never done
     seen.error = str(e?.message) ?? seen.error; // such as a report that could not be written
   }
+  // Before the finish file: whoever reads that the run is over finds the pause on.
+  const limitUntil = outcome === 'quota' ? await onQuota({ client: adapter.id, text: seen.error ?? line?.errorText?.() ?? null, machine: p.machine ?? null }) : null;
   const record = {
     schema: RUN_SCHEMA,
     task_id: p.task_id,
@@ -726,6 +730,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     outcome,
     detail: OUTCOMES[outcome],
     error_tail: outcome === 'done' ? null : errorTail([seen.error, line?.errorText?.()]),
+    ...(limitUntil ? { limit_until: limitUntil } : {}),
     exit_code: code,
     signal,
     started_at: startedAt,
@@ -827,7 +832,7 @@ async function runStarted(startFile, o = {}) {
   if (!files || !sameDir(files.start, startFile)) throw new Error('not a run-start file of this runner');
   const why = checkStart(p);
   if (why) throw new Error(why);
-  return runBuilder(p, { ...programFor(p), ...o });
+  return runBuilder(p, { ...programFor(p), onQuota: require('./usageLimit.js').pauseAfterRun, ...o });
 }
 
 /** Has the command that stays with this run (`command_pid`) ended before it? Never for a run without one. */
@@ -882,6 +887,7 @@ function readFinish(file, taskId, attemptId) {
   return {
     done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at),
     ahead: num(r.ahead), uncommitted: r.uncommitted === true, wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
+    ...(r.outcome === 'quota' && str(r.limit_until) ? { limitUntil: r.limit_until } : {}), // judged as a time only (usageLimit.js waitsUntil)
   };
 }
 
@@ -950,8 +956,11 @@ function builderRuns(queue, { now = Date.now(), isAlive = require('./pidIdentity
 }
 
 /** How an ended run ended, in our own words, with the file its error text is in. */
-function endText(r) {
+function endText(r, now = Date.now()) {
+  const UL = require('./usageLimit.js');
+  const limit = UL.waitsUntil(r.limitUntil, now);
   const more = [
+    limit === null ? null : `the usage limit resets ${UL.whenText({ until: limit })}, and no new round starts before that`,
     r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null,
     r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null,
     r.uncommitted ? 'uncommitted work in its worktree' : null,
@@ -999,10 +1008,12 @@ function endedWithoutDelivery(task, { limits, ...o } = {}) {
 }
 
 /**
- * The wake lines for the runs that have ended, each with its next command and the key that says it once.
+ * The wake lines for the runs that have ended, each with its next command and the key that says it once. A run that ended
+ * at the usage limit is said twice: when it ended, with the time to wait for, and after the reset (its key changes then).
  * @returns {{ id: string, key: string, line: string }[]}
  */
-function builderItems(runs, { cli, scratch = null }) {
+function builderItems(runs, { cli, scratch = null, now = Date.now() }) {
+  const UL = require('./usageLimit.js');
   return runs
     .filter((r) => r.state !== 'live')
     .map((r) => {
@@ -1013,17 +1024,16 @@ function builderItems(runs, { cli, scratch = null }) {
       // resume refuses the running attempt, so there it is closed first.
       const at = scratch ? ` --scratchpad ${scratch}` : '';
       const resume = `${cli} resume ${r.id} --reason context${at}`;
-      const next = awaitsSync(r)
-        ? require('./logic/attempt.js').syncStep(r.id, cli)
-        : r.done || r.outcome === 'partial' || forReceive(r)
-          ? `${cli} receive ${r.id}${at}`
-          : r.goneOff
-            ? `commit what is left in its worktree, then ${cli} attempt close ${r.id} --outcome interrupted, then ${resume}`
-            : `${resume} (it ends the attempt, saves uncommitted work as one WIP commit and goes on)`;
+      const again = r.goneOff
+        ? `commit what is left in its worktree, then ${cli} attempt close ${r.id} --outcome interrupted, then ${resume}`
+        : `${resume} (it ends the attempt, saves uncommitted work as one WIP commit and goes on)`;
+      const receives = r.done || r.outcome === 'partial' || forReceive(r); // starts nothing, so it waits for no reset
+      const next = awaitsSync(r) ? require('./logic/attempt.js').syncStep(r.id, cli) : receives ? `${cli} receive ${r.id}${at}` : UL.afterReset(again, r.limitUntil, now);
+      const reset = r.limitUntil && !receives && UL.waitsUntil(r.limitUntil, now) === null;
       return {
         id: r.id,
-        key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}`,
-        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${endText(r)}. Next: ${next}`,
+        key: `builder ${r.id} ${r.attempt} ${r.outcome} ${r.at ?? ''}${reset ? ' reset' : ''}`,
+        line: `BUILDER ${r.done ? 'DONE' : 'NOT DONE'} ${r.id}: ${endText(r, now)}. Next: ${next}`,
       };
     });
 }

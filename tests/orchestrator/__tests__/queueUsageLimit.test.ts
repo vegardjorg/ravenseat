@@ -158,6 +158,103 @@ afterAll(() => {
   }
 });
 
+describe('CODEX-QUOTA-PAUSE-1: a run Ravenseat started ends at the usage limit', () => {
+  // Local times, as Codex writes them: 27 December 2026, 20:15 on this machine.
+  const now = new Date(2026, 11, 27, 20, 15).getTime();
+  const at = (h: number, m: number, day = 27) => new Date(2026, 11, day, h, m, 59).toISOString();
+  const LIMIT = "You've hit your usage limit. Upgrade to Pro, or try again at";
+  const saved = async (o: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => {
+    const folder = (more.folder as string) ?? fs.mkdtempSync(path.join(os.tmpdir(), 'queue-runlimit-'));
+    temporary.push(folder);
+    const until = await UL.pauseAfterRun({ client: 'codex', text: `${LIMIT} 10:53 PM.`, ...o }, { cfg: {}, host: 'codex', quota: async () => ({ windows: [] }), now, ...more, folder });
+    return { folder, until, rec: UL.read(folder) };
+  };
+
+  it('acceptance 1: the time in the message is the end of the pause, in the record as it was', async () => {
+    const { until, rec } = await saved();
+    expect(until).toBe(at(22, 53));
+    expect(rec).toEqual({ until: at(22, 53), at: new Date(now).toISOString(), type: null, source: 'client' });
+    expect(UL.guard(rec, now)).toMatchObject({ code: 12, until: at(22, 53) });
+  });
+
+  it.each([
+    ['11:05 PM', at(23, 5)],
+    ['22:53', at(22, 53)],
+    ['Dec 30th, 2026 12:07 AM', at(0, 7, 30)],
+  ])('reads "%s"', (words, until) => expect(UL.fromRunText(`${LIMIT} ${words}.`, { now })?.until).toBe(until));
+
+  it('the client\'s own reading wins: the full window that resets last', async () => {
+    const reset = now + 3 * 86_400_000;
+    const windows = [{ minutes: 300, used: 100, resetsAt: now + 3600_000 }, { minutes: 10080, used: 100, resetsAt: reset }, { minutes: 43200, used: 40, resetsAt: reset + 1 }];
+    expect((await saved({}, { quota: async () => ({ windows }) })).rec).toMatchObject({ until: new Date(reset).toISOString(), type: 'seven_day', source: 'client' });
+  });
+
+  it('acceptance 2: another client than the leader, a run on another machine and usageLimit.pause false save nothing', async () => {
+    for (const [o, more] of [[{ client: 'antigravity' }, {}], [{}, { host: 'claude' }], [{ machine: 'pc-2' }, {}], [{}, { cfg: { usageLimit: { pause: false } } }]])
+      expect(await saved(o, more)).toMatchObject({ until: null, rec: null });
+  });
+
+  it('failure path: no time in the message and nothing from the reader gives the default pause, but adds nothing to one that is on', async () => {
+    for (const quota of [async () => ({ windows: [] }), async () => { throw new Error('no reader'); }]) {
+      const { rec } = await saved({ text: 'Quota exceeded. Check your plan and billing details.' }, { quota });
+      expect(rec).toMatchObject({ until: new Date(now + UL.DEFAULT_PAUSE_MS).toISOString(), source: 'default' });
+    }
+    const first = await saved({ text: `${LIMIT} 8:20 PM.` });
+    expect(await saved({ text: "You've hit your usage limit." }, { folder: first.folder })).toMatchObject({ until: at(20, 20), rec: first.rec });
+  });
+
+  it('failure path: a reset that has passed gives no pause', async () => {
+    expect(await saved({ text: `${LIMIT} 8:10 PM.` })).toMatchObject({ until: null, rec: null });
+  });
+
+  it.each(['exceeded retry limit, last status: 429 Too Many Requests', 'RESOURCE_EXHAUSTED', 'Server is limiting requests (not your usage limit)', 'Quota exceeded: 10 requests per minute', null])(
+    'failure path: "%s" is a busy API and gives no pause',
+    async (text) => expect(await saved({ text })).toMatchObject({ until: null, rec: null }),
+  );
+
+  describe('Antigravity leads (its runs are marked quota by wider words)', () => {
+    const agy = (text: string | null, windows: object[] = []) => saved({ client: 'antigravity', text }, { host: 'antigravity', quota: async () => ({ windows }) });
+    const reset = now + 2 * 3600_000;
+    const full = { minutes: 300, used: 100, resetsAt: reset };
+
+    it.each(['You exceeded your current quota, please check your plan.', 'RESOURCE_EXHAUSTED', '429 Too Many Requests', 'Quota exceeded: 10 requests per minute', null])(
+      '"%s" with a full window pauses until that window resets',
+      async (text) => {
+        const until = new Date(reset).toISOString();
+        expect(await agy(text, [full])).toMatchObject({ until, rec: { until, type: 'five_hour', source: 'client' } });
+      },
+    );
+
+    it('a busy API without a full window that is still on gives no pause', async () => {
+      for (const windows of [[], [{ ...full, used: 99 }], [{ ...full, resetsAt: now - 1 }], [{ ...full, resetsAt: null }]])
+        expect(await agy('429 RESOURCE_EXHAUSTED', windows)).toMatchObject({ until: null, rec: null });
+    });
+
+    it('its real reader is asked anew: an answer kept from before the run does not hide the full window', async () => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-runlimit-'));
+      const kept = { measured: now - 9 * 60_000, windows: [{ ...full, used: 95 }] };
+      fs.writeFileSync(path.join(folder, 'antigravity-quota.json'), JSON.stringify(kept));
+      const buckets = [{ id: 'a', window: '5h', remaining_fraction: 0, reset_time: new Date(reset).toISOString() }];
+      const run = async () => JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [{ name: 'Gemini Models', buckets }] } } });
+      const quota = (client: string, o: object) => require('../../../plugin/scripts/orchestrator/lib/clientQuota.js').quotaOf(client, { ...o, run });
+      expect(await saved({ client: 'antigravity', text: 'RESOURCE_EXHAUSTED' }, { host: 'antigravity', quota, folder })).toMatchObject({ until: new Date(reset).toISOString() });
+    });
+
+    it('the words alone pause when the reader gives nothing: the time they name, else the default', async () => {
+      const after = (ms: number) => new Date(now + ms).toISOString();
+      expect((await agy('You exceeded your current quota, please check your plan.')).rec).toMatchObject({ until: after(UL.DEFAULT_PAUSE_MS), source: 'default' });
+      expect((await agy('Your quota will reset after 2h.')).rec).toMatchObject({ until: after(2 * 3600_000), source: 'client' });
+      expect((await agy('Your quota will reset after 1h15m30s.')).rec).toMatchObject({ until: after(4530_000), source: 'client' });
+      expect((await agy('You exceeded your current quota. Please retry in 34.5s.')).rec).toMatchObject({ until: after(34_500), source: 'client' });
+    });
+  });
+
+  it('failure path: a pause that cannot be written still gives its time', async () => {
+    const folder = path.join(os.tmpdir(), `queue-runlimit-gone-${process.pid}`);
+    expect(await saved({}, { folder })).toMatchObject({ until: at(22, 53), rec: null });
+  });
+});
+
 /** A temporary project with one waiting task and one running on a branch. */
 function project(config: Record<string, unknown> = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-usagelimit-'));
@@ -305,6 +402,11 @@ describe('during the pause', () => {
     const pulse = p.run('orchestrator', 'pulse');
     expect(pulse.out).toMatch(/USAGE LIMIT/);
     expect(pulse.out).toMatch(/Running when it hit: RUN/);
+    expect(fs.existsSync(p.file)).toBe(true);
+    // CODEX-QUOTA-PAUSE-1 acceptance 3: the check a host runs while it waits says the same.
+    const check = p.run('pulse-check').out;
+    expect(check).toContain(`the weekly limit is reached until ${UL.whenText(JSON.parse(fs.readFileSync(p.file, 'utf8')))}`);
+    expect(check).toMatch(/Running when it hit: RUN/);
     expect(fs.existsSync(p.file)).toBe(true);
   });
 

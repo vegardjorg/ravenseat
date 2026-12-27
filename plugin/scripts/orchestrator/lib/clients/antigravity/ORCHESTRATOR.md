@@ -10,13 +10,14 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 
 1. Read first, change nothing: `ravenseat takeover`, then `ravenseat show`.
 2. Tell the owner in a few plain lines what runs, what is delivered and what waits on them. Ask in chat whether to
-   start, and wait for the answer.
+   start, and wait for the answer. When `takeover` names an earlier session, name it in the same question, with how long
+   it has been quiet: one yes then means both "start" and "take over from that session". Never ask a second time.
 3. On yes: `ravenseat orchestrator pulse --session "<name>" --host antigravity`, with one name for the whole session.
    When it refuses this client as host, stop and tell the owner. Never go round it with another host name. Until
    this session is the recorded host, the hook lets only this line, exactly as written, and plain reads through:
    `takeover`, `show`, `info`, `status`, `blockers`, `decide`. It refuses every other line that names `ravenseat`. After
    two hours without a queue command, run the line again. Run each step from the project folder.
-4. If another orchestrator is active, stop and ask. Two at once start the same work twice.
+4. If another orchestrator is active that your question did not name, stop and ask. Two at once start the same work twice.
 
 ## Start a builder
 
@@ -48,7 +49,9 @@ CLI line at the end of this file in its place. Do what the output says: most ans
 ## Receive
 
 1. `ravenseat receive <id>` for every delivered track, before anything else is done with it. It runs the gates.
-2. A finished run or an exit code 0 is a delivery, never a proof that the work is right.
+2. A finished run or an exit code 0 is a delivery, never a proof that the work is right. When a
+   run says that no quota is left, tell the owner the reset time its line names. The queue starts nothing before that:
+   start `ravenseat wait --pulse` as above. It ends after the reset and wakes this conversation. Then go on.
 3. Read the long report only when the answer says PARTIAL, RED or open owner questions.
 
 ## Review

@@ -467,7 +467,8 @@ function helperRun(id, kind, prompt, { now, isAlive, clients }) {
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) {
     const takeOver = kind !== 'findings' && HOST_TAKES_OVER.has(mine.outcome) && !run.saved ? hostStart(p, { id, kind, role, prompt, client, clients }) : null;
-    return { ...run, state: 'ended', outcome: mine.outcome, takeOver };
+    const limit = mine.outcome === 'quota' && !takeOver && typeof mine.limit_until === 'string' ? { limitUntil: mine.limit_until } : {}; // judged as a time only
+    return { ...run, state: 'ended', outcome: mine.outcome, takeOver, ...limit };
   }
   if (p.prepared && !mine) return { ...run, state: 'prepared', outcome: null };
   // It says that it runs, or nothing yet. Past the longest run, a live pid is another program's.
@@ -564,10 +565,12 @@ function recordFlags({ triage, plan }) {
 }
 
 /**
- * The wake lines for the runs that have ended, each with its next step and the key that says it once.
+ * The wake lines for the runs that have ended, each with its next step and the key that says it once. One that ended at the
+ * usage limit is said once more after the reset, as in clientRunner.js builderItems.
  * @returns {{ id: string, key: string, line: string }[]}
  */
-function helperItems(runs, { cli, scratch = null }) {
+function helperItems(runs, { cli, scratch = null, now = Date.now() }) {
+  const UL = require('./usageLimit.js');
   const at = scratch ? ` --scratchpad ${scratch}` : '';
   return runs
     .filter((r) => r.state === 'ended')
@@ -587,8 +590,8 @@ function helperItems(runs, { cli, scratch = null }) {
       const where = r.takeOver ? ` (${r.client})` : r.before ? ` (on ${r.client}; ${r.before.client} did not do it: ${OUTCOMES[r.before.outcome]})` : '';
       return {
         id: r.id,
-        key: `helper ${r.id} ${r.role} ${r.run}`,
-        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${endOf(r)}${second}${where}. Next: ${next}`,
+        key: `helper ${r.id} ${r.role} ${r.run}${r.limitUntil && UL.waitsUntil(r.limitUntil, now) === null ? ' reset' : ''}`,
+        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${endOf(r)}${second}${where}. Next: ${UL.afterReset(next, r.limitUntil, now)}`,
       };
     });
 }
@@ -712,7 +715,7 @@ function againInput(p, answer, problem, note) {
  */
 async function runOnce(p, { runFile, adapter, transport, program, until, pollMs, stop, record, without }) {
   const proves = adapter.helper.proves ?? ['agent', 'readOnly'];
-  const seen = { success: false, text: '', shown: false, failure: null };
+  const seen = { success: false, text: '', shown: false, failure: null, error: null };
   let ended = null;
   let startError = false;
   let code = null;
@@ -734,6 +737,7 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
       return;
     }
     for (const [from, to] of [['session', 'session_id'], ['cost', 'cost_usd'], ['usage', 'usage']]) if (e[from] != null) record[to] = e[from];
+    if (e.error != null) seen.error = e.error;
     if (e.agent === false) end('no-agent');
     if (e.readOnly === false) end('not-read-only');
     if (proves.every((x) => e[x])) seen.shown = true;
@@ -776,7 +780,7 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
     stop.now = () => {};
     for (const t of timers) clearTimeout(t); // clears intervals too
   }
-  return { startError, ended, code, ...seen };
+  return { startError, ended, code, ...seen, error: seen.error ?? line?.errorText?.() ?? null };
 }
 
 /**
@@ -786,11 +790,11 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
  * Never throws for what the client does.
  * @param {string} runFile
  * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function,
- *   commandPid?: number|null, isAlive?: Function }} [o] commandPid: the command that stays with the run (runPrepared); when it
- *   is gone the run stops. The rest: tests
+ *   commandPid?: number|null, isAlive?: Function, onQuota?: Function }} [o] commandPid: the command that stays with the run (runPrepared);
+ *   when it is gone the run stops. onQuota: as in clientRunner.js runBuilder (main hands it in). The rest: tests
  * @returns {Promise<object>} the state record
  */
-async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, commandPid = null, isAlive } = {}) {
+async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, commandPid = null, isAlive, onQuota = async () => null } = {}) {
   let p = readObject(runFile);
   if (p?.schema !== SCHEMA || !p.run || p.state_file !== besides(p.prompt_file ?? '', 'state.json')) throw new Error('not a run file of a helper');
   let adapter = clients.clientFor(p.client);
@@ -875,14 +879,16 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     save({ outcome: 'running', client: p.client, model: p.model, effort: p.effort, fell_back: outcome });
     ({ run, outcome } = await turn());
   }
-  save({ outcome, exit_code: run.code, finished_at: new Date().toISOString() });
+  // The client that ran last: after a takeover it is the host. Before the state file, as in runBuilder.
+  const limitUntil = outcome === 'quota' && isMine() ? await onQuota({ client: adapter.id, text: run.error }) : null;
+  save({ outcome, exit_code: run.code, finished_at: new Date().toISOString(), ...(limitUntil ? { limit_until: limitUntil } : {}) });
   return record;
 }
 
 /** This file as a process: `--run <run file> [<pid of the command that stays with it>]`, as spawnRunner starts it. `o`: runHelper's. */
 async function main([mode, file, command], o = {}) {
   if (mode !== '--run' || !file) throw new Error('use --run <run file>');
-  return runHelper(file, { commandPid: Number(command) || null, ...o });
+  return runHelper(file, { commandPid: Number(command) || null, onQuota: require('./usageLimit.js').pauseAfterRun, ...o });
 }
 
 module.exports = { OUTCOMES, starterFor, startHelpers, startCheck, checkRun, reviewerLines, startedBlock, routedBlock, triageLines, runPrepared, helperRuns, reviewRuns, reviewStarted, runningReports, helperItems, runHelper, main };

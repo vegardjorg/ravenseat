@@ -23,7 +23,8 @@
 // reset in most setups. The agents' own transcripts do not show the limit, so the signal comes from the main session.
 //
 // Kept apart from queueLogic.js, so the hook loads next to nothing. Used by: hook-usage-limit.mjs, logic/guards.js
-// (startGuard, exit 12), cli/cost.mjs (limit usageLimit clear), cli/orchestrator.mjs (the pulse).
+// (startGuard, exit 12), cli/cost.mjs (limit usageLimit clear), cli/orchestrator.mjs and cli/pulseCheck.mjs (the pulse),
+// clientRunner.js and reviewerStart.js (a run Ravenseat started, pauseAfterRun).
 // Tested in: __tests__/queueUsageLimit.test.ts, lib/__tests__/review2212Small.test.ts (several kinds of limit, merge).
 // =============================================================
 'use strict';
@@ -166,6 +167,125 @@ function decide(input, { tail = '', observed = null, now = Date.now(), adapter =
     .filter(({ w }) => number(w?.used_percentage) !== null && w.used_percentage >= 100 && number(w?.resets_at) !== null && w.resets_at * 1000 > now)
     .sort((x, y) => y.w.resets_at - x.w.resets_at);
   return full.length ? record(full[0].w.resets_at * 1000, full[0].type, 'statusline') : null;
+}
+
+// ---- A run Ravenseat started itself (CODEX-QUOTA-PAUSE-1) ------------------------------------------------------------
+// Codex and Antigravity have no StopFailure hook here. Their runner (lib/clientRunner.js, lib/reviewerStart.js) sees the
+// client's own error text when a run ends without quota, and saves the pause from it. Only for the client that leads the
+// queue: another client's limit does not stop the leader. Nothing of the text is kept.
+
+/** The words of a used-up limit. A plain 429 has none of them. */
+const LIMIT_WORDS = /\busage[ _]limit|\bspend limit reached|\bhit your (?:[\w'\u2019 -]{1,40} )?limit\b|\bquota exceeded|\bexceeded your (?:[\w'\u2019 -]{1,40} )?quota\b|\bquota will reset\b|\binsufficient_quota\b|\bout of (?:extra usage|(?:usage )?credits)\b|\bcredit balance (?:is )?too low\b/i;
+/** The words of a busy API, also when the text names a limit or a quota. */
+const BUSY_WORDS = /\bnot your usage limit\b|\bper (?:second|minute)\b/i;
+const saysLimit = (text) => LIMIT_WORDS.test(String(text ?? '')) && !BUSY_WORDS.test(String(text ?? ''));
+/** "try again at 10:53 PM", and with the day in front when that is not today: "try again at Dec 30th, 2026 10:53 PM". */
+const TRY_AGAIN = /\btry again at (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? )?(\d{1,2}):(\d{2})(?:\s?([ap])\.?m\b)?/i;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** "will reset after 2h15m30s", "retry in 34.5s", "try again in 3 days 4 hours": how long until the reset. */
+const RESETS_IN = /\b(?:resets?|retry|try again) (?:after|in) ((?:\d+(?:\.\d+)?\s?(?:d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])[ ,]*)+)/i;
+const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+
+/** The reset a message names as a length of time from now, in ms, or null. */
+function resetAfter(text, now) {
+  const length = RESETS_IN.exec(text)?.[1];
+  if (!length) return null;
+  return [...length.matchAll(/(\d+(?:\.\d+)?)\s?([dhms])/gi)].reduce((at, [, n, unit]) => at + Number(n) * UNIT_MS[unit.toLowerCase()], now);
+}
+
+/**
+ * The reset a client's message names, in ms, or null: a time of day, else a length of time (resetAfter). The time of day is this
+ * machine's local time, and without a day it is today's. The message has no seconds, so the end of that minute counts: the limit
+ * still holds at its start.
+ */
+function resetInText(text, now = Date.now()) {
+  const m = TRY_AGAIN.exec(String(text ?? ''));
+  if (!m) return resetAfter(String(text ?? ''), now);
+  const [, month, day, year, h, min, half] = m;
+  const hour = half ? (Number(h) % 12) + (half.toLowerCase() === 'p' ? 12 : 0) : Number(h);
+  if (hour > 23 || Number(min) > 59 || (half && (Number(h) < 1 || Number(h) > 12))) return null;
+  const at = new Date(now);
+  if (month) {
+    if (!MONTHS.includes(month.toLowerCase())) return null;
+    at.setFullYear(Number(year), MONTHS.indexOf(month.toLowerCase()), Number(day));
+  }
+  return at.setHours(hour, Number(min), 59, 0);
+}
+
+/**
+ * The pause for a run that ended without quota, or null: no full window and no usage limit in its text, or a reset that has passed.
+ * @param {string|null} text what the client said when the run ended
+ * @param {{ windows?: { minutes: number, used: number, resetsAt: number|null }[], now?: number }} [o] windows: the client's own
+ *   quota reading (lib/clientQuota.js). A full window that has not reset decides alone, whatever the text says: a client's runs
+ *   are marked quota by wider words than LIMIT_WORDS (its FAILURES)
+ * @returns {{ until: string, at: string, type: string|null, source: 'client'|'default' } | null}
+ */
+function fromRunText(text, { windows = [], now = Date.now() } = {}) {
+  const [full] = windows.filter((w) => w.used >= 100 && number(w.resetsAt) !== null && w.resetsAt > now).sort((a, b) => b.resetsAt - a.resetsAt);
+  if (!full && !saysLimit(text)) return null;
+  const reset = full ? full.resetsAt : resetInText(text, now);
+  if (reset !== null && reset <= now) return null;
+  return {
+    until: new Date(reset ?? now + DEFAULT_PAUSE_MS).toISOString(),
+    at: new Date(now).toISOString(),
+    type: { 300: 'five_hour', 10080: 'seven_day' }[full?.minutes] ?? null,
+    source: reset === null ? 'default' : 'client',
+  };
+}
+
+/**
+ * Saves the pause after a run that ended without quota, and gives the time it ends, for the run's own file and its next step.
+ * Null: no pause (another client than the leader, a run on another machine, usageLimit.pause false, or fromRunText gives none).
+ * Never throws. A pause that could not be saved still gives its time.
+ * @param {{ client: string, text: string|null, machine?: string|null }} run
+ * @param {{ folder?: string, cfg?: object, host?: string, quota?: Function, now?: number }} [o] for the tests
+ * @returns {Promise<string|null>}
+ */
+async function pauseAfterRun({ client, text, machine = null }, { folder, cfg, host, quota, now = Date.now() } = {}) {
+  if (machine) return null;
+  try {
+    const at = folder ?? require('./queueConfig.js').dataFolder();
+    if (client !== (host ?? require('./clients/index.js').currentHost({ folder: at }))) return null;
+    if ((cfg ?? require('./queueConfig.js').config()).usageLimit?.pause === false) return null;
+    let reading = null;
+    try {
+      const ask = quota ?? require('./clientQuota.js').quotaOf;
+      // First without the data folder: Antigravity keeps its answer there for ten minutes, and one from before this run is not
+      // full yet. With it when that gives nothing (the status line's reading is only there).
+      reading = await ask(client, { now });
+      if (!reading?.windows?.length) reading = await ask(client, { folder: at, now });
+    } catch {
+      reading = null; // error-ignored: the time in the text counts, else the default pause
+    }
+    const next = fromRunText(text, { windows: reading?.windows ?? [], now });
+    if (!next) return null;
+    const before = read(at);
+    // A guess of an hour says nothing new about a pause that is on.
+    if (next.source === 'default' && isActive(before, now)) return before.until;
+    try {
+      write(at, recordFor(before, next, null, now));
+    } catch {
+      /* error-ignored: no pause for the other starts; the run is still marked and its next step names the time */
+    }
+    return next.until;
+  } catch {
+    return null; // error-ignored: no project config or an unreadable one: the run ends as before, without a pause
+  }
+}
+
+/**
+ * When the limit that ended this run resets, in ms, while that lies ahead; else null. `value` is from a run's own file, so only
+ * a time comes out of it.
+ */
+function waitsUntil(value, now = Date.now()) {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(at) && at > now ? at : null;
+}
+
+/** The next step of a run that ended at the limit: not before the reset. `step` as it is when nothing is waited for. */
+function afterReset(step, value, now = Date.now()) {
+  const at = waitsUntil(value, now);
+  return at === null ? step : `wait until ${whenText({ until: at })}, when the usage limit resets (a new run fails before that). After that: ${step}`;
 }
 
 /** Is the pause still on? */
@@ -457,7 +577,7 @@ function typeText(rec) {
 
 /**
  * The guard's stop while the pause is on, or null.
- * @returns {{ code: number, stop: 'usageLimit', summary: string, message: string } | null}
+ * @returns {{ code: number, stop: 'usageLimit', until: string, summary: string, message: string } | null}
  */
 function guard(rec, now = Date.now()) {
   if (!isActive(rec, now)) return null;
@@ -465,6 +585,7 @@ function guard(rec, now = Date.now()) {
   return {
     code: EXIT_CODE,
     stop: 'usageLimit',
+    until: rec.until,
     summary: `the usage limit is reached until ${when}`,
     message:
       `USAGE LIMIT: the ${typeText(rec)} is reached until ${when}. No new tracks or fix rounds start, because they would ` +
@@ -481,8 +602,40 @@ function runningAtLimit(tasks, rec) {
     .map((o) => o.id);
 }
 
+/**
+ * What a pulse says about the limit (cli/orchestrator.mjs, cli/pulseCheck.mjs). During the pause: the stop and the tracks that
+ * were running. The first pulse after the reset, or after a newer reading below 100 % (dropLifted): which tracks to look
+ * at, once, and the record goes.
+ * @param {string} folder the data folder
+ * @param {{ tasks: object[], cfg: object, stopNow: () => object|null, cli: string }} o stopNow: L.usageLimitGuard
+ * @returns {{ look: string[], lines: string[] }} look: the pause is over and there are tracks to look at (a next step); lines: to read
+ */
+function pauseLines(folder, { tasks, cfg, stopNow, cli }) {
+  const rec = read(folder);
+  if (!rec) return { look: [], lines: [] };
+  const off = cfg.usageLimit?.pause === false;
+  const running = runningAtLimit(tasks, rec);
+  const over = (text, how) => (running.length ? { look: [`${text} Tracks that were running when it hit: ${running.join(', ')}${how}`], lines: [] } : { look: [], lines: [text] });
+  const lift = off ? null : dropLifted(folder);
+  if (lift) {
+    const said = over(liftText(lift), ` (a stopped one: ${cli} resume <id> --reason context).`);
+    const rest = pauseLines(folder, { tasks, cfg, stopNow, cli }); // the accounts still paused, if any
+    return { look: [...said.look, ...rest.look], lines: [...said.lines, ...rest.lines] };
+  }
+  const stop = stopNow();
+  if (stop) return { look: [], lines: [stop.message, ...(running.length ? [`Running when it hit: ${running.join(', ')}.`] : [])] };
+  // An account's limit under usageLimit.scope account (UL-2) pauses no start: say which, keep the record.
+  const accounts = pausedAccounts(rec);
+  if (accounts.length && scopeOf(cfg) === 'account' && !off)
+    return { look: [], lines: [`Accounts at their usage limit (the launcher gets them as paused_accounts): ${accounts.map((x) => `${x.account} until ${whenText(x)}`).join(', ')}.`] };
+  if (isActive(rec) || accounts.length) return { look: [], lines: [] }; // turned off in the config: keep the record, say nothing
+  clear(folder);
+  return over('The usage limit has reset.', `. An agent that stopped gets a new one with ${cli} resume <id> --reason context (not counted as a fix round).`);
+}
+
 module.exports = {
   FILE, DEFAULT_PAUSE_MS, EXIT_CODE, CURSOR_EXPIRY_MS,
+  fromRunText, pauseAfterRun, waitsUntil, afterReset, pauseLines,
   readCursor, belongsToQueue, fromEntry, fromTranscriptTail, readTail, decide, isActive, merge, read, write, clear, whenText, guard, runningAtLimit,
   accountOf, scopeOf, accountForSession, recordFor, pausedAccounts, effective, liftedBy, observedFor, dropLifted, liftText,
 };
