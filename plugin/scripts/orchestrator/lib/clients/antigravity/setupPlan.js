@@ -24,12 +24,13 @@ const { PLUGIN_LAYOUT } =require('./facts.js');
 const { isPolicyHost } = require('../trust.cjs');
 
 /**
- * The skills and agents the plugin would carry (the queue's own). ./packageBuild.js ports every one on disk and writes a
- * PORT-NOTES line for a name missing here (tune, as of 18.12) or missing on disk (AG-HOST-SETUP-1).
+ * The skills and agents the plugin would carry (the queue's own). ./packageBuild.js ports every one in the plugin and writes
+ * a PORT-NOTES line for a name missing here or missing on disk (AG-HOST-SETUP-1). In a project with copied files the lists
+ * tell Ravenseat's from the project's own, so every shipped name must be here (hostSetupText.test.ts).
  */
 const SKILLS = Object.freeze([
   'setup', 'queue', 'parallel-wave', 'add-to-queue', 'decide', 'pick',
-  'review', 'ask', 'board', 'plans', 'add-helper', 'kickstart', 'start',
+  'review', 'ask', 'board', 'plans', 'add-helper', 'kickstart', 'start', 'tune',
 ]);
 const AGENTS = Object.freeze([
   'track', 'track-d', 'researcher', 'triage', 'ask',
@@ -176,10 +177,14 @@ function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', t
   };
 }
 
+/** Is this a version the plugin manifest can have (semver)? */
+const isVersion = (v) => typeof v === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(v);
+
 /**
- * @param {{ pluginName?: string, displayName?: string, version: string, description?: string,
+ * @param {{ pluginName?: string, displayName?: string, version: string|null, description?: string,
  *   hookPlan: ReturnType<typeof buildHookPlan>, cliPath: string }} o version: the Ravenseat version to stamp (the
- *   caller reads it from the plugin's manifest, so it never goes stale here); cliPath: absolute path to ravenseat.mjs
+ *   caller reads it from the install, so it never goes stale here), or null when it is unknown: the manifest then has
+ *   none; cliPath: absolute path to ravenseat.mjs
  */
 function buildPluginPlan({
   pluginName = 'ravenseat',
@@ -191,8 +196,8 @@ function buildPluginPlan({
   platform = process.platform,
 }) {
   if (!/^[a-z][a-z0-9-]*$/.test(pluginName)) throw new Error('pluginName must be lowercase kebab-case');
-  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
-    throw new Error('version must be a semver string from the plugin manifest');
+  if (version !== null && !isVersion(version)) {
+    throw new Error('version must be a semver string from the install, or null when it is unknown');
   }
   if (!hookPlan || typeof hookPlan.hooksJson !== 'object') throw new Error('hookPlan from buildHookPlan() is required');
   // By the target platform's rules, as the hook paths (AG-SEC-1, audit P1: this used the host's path.isAbsolute).
@@ -207,7 +212,7 @@ function buildPluginPlan({
       [PLUGIN_LAYOUT.manifest]: {
         name: pluginName,
         displayName,
-        version,
+        ...(version === null ? {} : { version }),
         description,
         suggestedPrompts: [
           'Take over the Ravenseat queue and show current status',
@@ -223,4 +228,4 @@ function buildPluginPlan({
   };
 }
 
-module.exports = { buildHookPlan, buildPluginPlan, SKILLS, AGENTS };
+module.exports = { buildHookPlan, buildPluginPlan, isVersion, SKILLS, AGENTS };

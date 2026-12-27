@@ -86,7 +86,7 @@ describe('the dry run (default)', () => {
     expect(code).toBe(0);
     expect(fs.existsSync(home)).toBe(false);
     const text = lines.join('\n');
-    expect(text).toMatch(/NOT VERIFIED/);
+    expect(text).toMatch(/^Tried in a real Codex .*Not tried: /);
     for (const event of PLAN_EVENTS) expect(text).toContain(`  ${event}: ${COMMAND}`);
     expect(text).toMatch(/Nothing written\. Add --apply/);
   });
@@ -713,8 +713,8 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(SA.cli({ args: ['--client', 'codex', '--scope', 'global'], pluginRoot: PLUGIN, out: () => {}, err: () => {} })).toBe(2);
   });
 
-  it('facts.js marks the hook file and format as not verified', () => {
+  it('facts.js marks the hook file as not verified while the text says that the file setup writes was not tried', () => {
     expect(HOOKS.verified).toBe(false);
-    expect(SA.UNVERIFIED).toMatch(/NOT VERIFIED/);
+    expect(SA.UNVERIFIED).toMatch(/Not tried: the whole hooks\.json/);
   });
 });

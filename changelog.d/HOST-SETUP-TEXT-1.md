@@ -1,0 +1,1 @@
+Fixed: `ravenseat setup --client codex --apply` says what it wrote instead of printing a plan, and what was tried in a real Codex; `--client antigravity` also works in a project where `scripts/install.mjs` put the files.
