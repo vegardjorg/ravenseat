@@ -11,7 +11,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { asks, says, writeSession } from './codexSessionRows';
-
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
 const { createHost } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/policyCodex.js');
@@ -501,7 +500,43 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     for (const other of [`ravenseat approve A-2 ${byOwner}`, push]) for (const text of await answers(`${approve} ; ${other}`, file)) expect(text, other).toMatch(/owner|push/i);
   });
 
-  it('it never opens a push, a write of queue.json, a closed path or the setup of the hooks', async () => {
+  it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
+    // The checks of what is sent find nothing here (they have their own tests); the question about the owner's word is the real one.
+    const git = (_cwd: string, args: string[]) => (args[0] === 'rev-parse' ? 'a1'.repeat(20) : null); // null: no list of commits, so the word is always asked for
+    const files = { dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };
+    const none = () => null;
+    const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git) };
+    const host = () => hostWith({}, { shellContext: { get k() { return config(); }, git, questions, readEnvironment: none, ...files } });
+    for (const said of [says('push'), [asks('Should I push main at a1a1a1a?'), ...says('yes')]])
+      expect(await answers(`${push} origin main`, chat(said), TOP, host()), JSON.stringify(said.at(-1))).toEqual([null, null]);
+    const way = expect.stringMatching(/owner's own "push" in this chat/);
+    for (const said of [[asks('Should I push main at a1a1a1a?')], [asks('Should I push main at a1a1a1a?'), ...says('no')], [asks('Should I push main at b2b2b2b?'), ...says('yes')]])
+      expect(await answers(`${push} origin main`, chat(said), TOP, host()), JSON.stringify(said.at(-1))).toEqual([way, way]);
+  });
+
+  it('SELF-REST-1: a push without that word is refused, and so is one an agent, a marked run, another line or a chat nobody can read stands behind', async () => {
+    const line = `${push} origin main`;
+    const word = () => chat(says('push'));
+    const no: [string, () => Promise<(string | null)[]>][] = [
+      ['no line', () => answers(line, chat([asks('May I push main?')]))],
+      ['a no', () => answers(line, chat([asks('May I push main?'), ...says('no, wait')]))],
+      ['a tool wrote it', () => answers(line, chat(says('push', { from: 'harness', kind: 'additional_content.page', order: false })))],
+      ['a schedule', () => answers(line, chat(says('push', { trigger: 'schedule' })))],
+      ['codex exec', () => answers(line, chat(says('push'), 'exec'))],
+      ['no file', () => answers(line, null)],
+      ['a file that is not there', () => answers(line, path.join(data, 'none.jsonl'))],
+      ['an unreadable row after it', () => answers(line, chat([...says('push'), '{"type":"resp']))],
+      ['an agent it started', () => answers(line, word(), CALLERS[1][1])],
+      ['a run the queue started', () => answers(line, word(), TOP, hostWith({}, { env: { CODEX_HOME: codexHome(), RAVENSEAT_TASK_ID: 'A-1' } }))],
+      ...[push, `${push} --force origin main`, `${push} --no-verify origin main`, `${push} origin main ; ls`, `cd src && ${line}`, `bash -lc "${line}"`].map((other): [string, () => Promise<(string | null)[]>] => [other, () => answers(other, word())]),
+    ];
+    for (const [what, ask] of no) for (const text of await ask()) expect(text, what).toMatch(/push/i);
+    settings.approvals = { ask: true };
+    for (const text of await answers(line, word())) expect(text).toMatch(/push/i);
+  });
+
+  it('it never opens a push that is not plain, a write of queue.json, a closed path or the setup of the hooks', async () => {
     for (const [said, command] of [['push it', push], ['write queue.json', 'echo x > data/queue.json'], ['read ops/a.txt', 'cat ops/a.txt'], ['run the setup', 'ravenseat setup --client codex --apply']])
       for (const text of await answers(command, chat([asks(`May I run ${command}?`), ...says(`yes, ${said}`)]))) expect(text, command).toMatch(/guard/i);
   });

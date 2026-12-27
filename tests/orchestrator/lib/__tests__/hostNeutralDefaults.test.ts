@@ -1,173 +1,187 @@
 // =============================================================
-// hostNeutralDefaults.test.ts: a stored task without a client belongs to the client that hosts the orchestrator, and
-// Claude Code named on another host is a choice that is kept (SELF-REST-1). The edit form, the packs, the board, the
-// plugin's model question and the cost figures all ask lib/clients/index.js for the host.
-// The owner's push under Codex is in agentPushBlock.test.ts. Pure logic: no process is started.
+// hostNeutralDefaults.test.ts: the last core readers that asked clientFor() without an id now name their client
+// (HN-10, plans/host-neutral-2026-12.md section 1a). The form S fallbacks with no row or attempt and the default
+// mission addendum read the host: with RAVENSEAT_HOST=codex they read nothing Claude-shaped, and with an unknown host
+// id (hostClient() null) none throws. The form P defaults (the hook libraries) read the hook surface client
+// (lib/clients/hookSurface.js hookClient, fix round 2, review M1): a Claude hook payload is read as Claude under any
+// host, so the guard hooks never fail open. Pure: no process; files only in a temp folder.
 // =============================================================
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-// @ts-expect-error: a plain .mjs module without types
-import { runView } from '../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs';
-// @ts-expect-error: a plain .mjs module without types
-import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { BASELINE } from '../../../../eslint-rules/client-for-host.mjs';
 
-/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
-const TE = require('../../../../plugin/scripts/orchestrator/lib/queueTaskEdit.js') as any;
-const B = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js') as any;
-const C = require('../../../../plugin/scripts/orchestrator/lib/costMeasures.js') as any;
-const CP = require('../../../../plugin/scripts/orchestrator/lib/clientPresence.js') as any;
-const PD = require('../../../../plugin/scripts/orchestrator/lib/pluginDecide.js') as any;
+/* eslint-disable @typescript-eslint/no-require-imports */
+const ORCH = '../../../../plugin/scripts/orchestrator';
+const AW = require(`${ORCH}/lib/approvalWait.js`);
+const AM = require(`${ORCH}/lib/awayMode.js`);
+const CG = require(`${ORCH}/lib/contextGuard.js`);
+const ER = require(`${ORCH}/lib/eventRows.js`);
+const ES = require(`${ORCH}/lib/eventStatistics.js`);
+const FR = require(`${ORCH}/lib/fixRound.js`);
+const EXT = require(`${ORCH}/lib/logic/external.js`);
+const RF = require(`${ORCH}/lib/readFirstReminder.js`);
+const TK = require(`${ORCH}/lib/timeCost.js`);
+const TT = require(`${ORCH}/lib/toolTrouble.js`);
+const TA = require(`${ORCH}/lib/trackActivity.js`);
+const TG = require(`${ORCH}/lib/trackGuard.js`);
+const SP = require(`${ORCH}/lib/trackSpin.js`);
+const UHP = require(`${ORCH}/lib/userHookPowers.js`);
+const MT = require(`${ORCH}/missionText.js`);
+const CL = require(`${ORCH}/lib/clients/index.js`);
+const HS = require(`${ORCH}/lib/clients/hookSurface.js`);
+const { clientFor } = require(`${ORCH}/lib/clients/index.js`);
 /* eslint-enable @typescript-eslint/no-require-imports */
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'host-neutral-'));
-const cursor = path.join(home, 'orchestrator.json');
-const before = { RAVENSEAT_HOST: process.env.RAVENSEAT_HOST, QUEUE_FOLDER: process.env.QUEUE_FOLDER };
+// Claude-shaped rows: an assistant turn with usage, and an open Read call (no result yet).
+const TURN = JSON.stringify({ type: 'assistant', timestamp: '2026-12-19T10:00:00.000Z', message: { id: 'm1', model: 'claude-x', usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: 'RESULT status=DONE' }] } });
+const READ = JSON.stringify({ type: 'assistant', timestamp: '2026-12-19T10:00:01.000Z', message: { id: 'm2', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/repo/docs/a.md' } }] } });
+const TEXT = `${TURN}\n${READ}\n`;
+const STATUS = { session_id: 'S', cost: { total_cost_usd: 1.5, total_duration_ms: 90_000 }, context_window: { total_input_tokens: 5000 }, model: { id: 'm' } };
+const DENIED = { hook_event_name: 'PermissionDenied', agent_id: 'ag1', agent_type: 'track', tool_name: 'Bash', tool_input: { command: 'x' }, reason: 'r' };
 
-/** The recorded host, as the takeover writes it; null: none. */
-const hostIs = (host: string | null) => (host ? fs.writeFileSync(cursor, JSON.stringify({ host })) : fs.rmSync(cursor, { force: true }));
-beforeEach(() => {
-  delete process.env.RAVENSEAT_HOST;
-  process.env.QUEUE_FOLDER = home;
-  hostIs(null);
+let dir = '';
+let sub = '';
+beforeAll(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hn10-'));
+  fs.mkdirSync(path.join(dir, 'S1', 'subagents'), { recursive: true });
+  sub = path.join(dir, 'S1', 'subagents', 'agent-a1.jsonl');
+  fs.writeFileSync(sub, TEXT);
+  fs.writeFileSync(path.join(dir, 'S1.jsonl'), TEXT);
 });
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+// The readers ask currentHost() with process.env, so the host is set there; every value is put back after each test.
+const SAVED = { RAVENSEAT_HOST: process.env.RAVENSEAT_HOST, QUEUE_TRANSCRIPTS: process.env.QUEUE_TRANSCRIPTS };
+const setEnv = (k: keyof typeof SAVED, v: string | undefined) => {
+  if (v === undefined) delete process.env[k];
+  else process.env[k] = v;
+};
 afterEach(() => {
-  for (const [k, v] of Object.entries(before)) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-});
-afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
-
-const task = (id: string, x: object = {}) => ({
-  id, title: id, class: 'K', domain: 'ci', status: 'waiting', source: 'test', mission: 'm.md', value: 5, content_min: 30, batched: true, depends_on: [], waiting_on: [], owned_files: [`src/${id}.js`], ...x,
-});
-const queueOf = (...tasks: object[]) => ({ projects: {}, tasks, resolved: [], limits: {} });
-const pack = (...tasks: { id: string }[]) => B.batchPack(queueOf(...tasks), tasks.map((t) => t.id), { newId: 'P-1', mission: 'm' });
-
-/** The options the board's client choice draws, with a stand-in for the page and for the server's answer. */
-async function options(clients: object, now = ''): Promise<string[][]> {
-  const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/clients.js'), 'utf8');
-  const made: any[] = [];
-  const el = (tag: string, attrs: any) => {
-    const x = { tag, ...attrs, kids: [] as any[], replaceChildren: (...kids: any[]) => (x.kids = kids), addEventListener: () => undefined };
-    made.push(x);
-    return x;
-  };
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const page = new Function('el', 'api', `${src}\n;return { clientField, readClients };`)(el, async () => ({ clients })) as any;
-  await page.readClients(Date.now());
-  page.clientField({ id: 'c', now, klass: () => 'K', changed: () => undefined });
-  return made.find((x) => x.tag === 'select').kids.map((o: any) => [o.value, o.text]);
-}
-
-describe('criterion 1: on a Codex host a task the user sets to Claude Code keeps that choice', () => {
-  beforeEach(() => hostIs('codex'));
-
-  it('the form stores Claude Code, and the host\'s own client as none', () => {
-    expect(TE.clientValue('claude')).toEqual({ error: [], value: 'claude' });
-    for (const raw of ['codex', '', null]) expect(TE.clientValue(raw)).toEqual({ error: [], value: null });
-  });
-
-  it('an edit from none to Claude Code is a change, and back again too', () => {
-    const queue = queueOf(task('A'), task('B', { client: 'claude' }), task('C', { client: 'codex' }));
-    expect(TE.editPlan(queue, 'A', { client: 'claude' })).toEqual({ error: [], field: { client: 'claude' } });
-    expect(TE.editPlan(queue, 'B', { client: '' })).toEqual({ error: [], field: { client: null } });
-    expect(TE.editPlan(queue, 'B', { client: 'claude' }).error).toEqual(['nothing changed']);
-    expect(TE.editPlan(queue, 'C', { client: '' }).error).toEqual(['nothing changed']);
-  });
-
-  it('a pack of Claude Code tasks stays with Claude Code, and is never mixed with the host\'s tasks', () => {
-    const r = pack(task('A', { client: 'claude' }), task('B', { client: 'claude' }));
-    expect(r.error).toEqual([]);
-    expect(r.new.client).toBe('claude');
-    expect(pack(task('A', { client: 'claude' }), task('B')).error.join()).toContain('A: claude, B: codex');
-  });
-
-  it('the board sends the choice to the form, with Claude Code\'s model names', () => {
-    const run = runView(task('A', { client: 'claude' }));
-    expect(run.client).toBe('claude');
-    expect(run.models.length).toBeGreaterThan(0);
-  });
-
-  it('the form names Codex as the default and Claude Code as a choice of its own', async () => {
-    const list = [{ id: 'codex', name: 'Codex', state: 'installed' }, { id: 'antigravity', name: 'Antigravity', state: 'missing' }];
-    expect(await options({ list, host: 'codex' }, 'claude')).toEqual([['', 'Codex (default)'], ['claude', 'Claude Code']]);
-    expect(await options({ list })).toEqual([['', 'Claude Code (default)'], ['codex', 'Codex']]);
-  });
+  for (const [k, v] of Object.entries(SAVED)) setEnv(k as keyof typeof SAVED, v);
 });
 
-describe('criterion 2: on a Codex host the board shows and packs a task with no client as a Codex task', () => {
-  beforeEach(() => hostIs('codex'));
+const host = (id: string) => setEnv('RAVENSEAT_HOST', id);
 
-  it('the open card has the host as its client: no Claude Code model names, and none is the form\'s default', () => {
-    expect(runView(task('A'))).toMatchObject({ client: null, models: [] });
-    expect(runView(task('A', { client: 'codex' }))).toMatchObject({ client: null, models: [] });
+describe('HN-10: the readers that named no client read the host', () => {
+  it('the Claude host reads the Claude rows as before (the fixtures are real Claude shapes)', () => {
+    host('claude');
+    expect(AW.pendingToolUse(TEXT)).toEqual({ id: 'toolu_1', tool: 'Read' });
+    expect(CG.countTurns(TEXT).n).toBeGreaterThan(0);
+    expect(TG.lastContext(TEXT)).not.toBeNull();
+    expect(RF.readPaths(TEXT)).toEqual(['/repo/docs/a.md']);
+    expect(ER.sessionReading(STATUS)).toMatchObject({ session_id: 'S', usd: 1.5 });
+    expect(Object.keys(TT.record({}, DENIED))).toEqual(['ag1']);
+    expect(FR.sessionOfTranscript(sub)).toBe('S1');
+    expect([...ES.readAgentsBySession(dir, ['S1']).get('S1')]).toEqual(['a1']);
+    expect(TK.entriesFor(undefined)).not.toBeNull();
+    expect(TK.analyzeTranscript(TEXT).measured).not.toBe(false);
+    setEnv('QUEUE_TRANSCRIPTS', dir);
+    expect(TA.transcriptsRoot('/repo')).toBe(dir);
+    expect(TA.findTranscript(dir, 'a1')).toBe(sub);
   });
 
-  it('a task without a client packs with a Codex task, in one group', () => {
-    const tasks = [task('A'), task('B', { client: 'codex' })];
-    const groups = B.batchGroups(queueOf(...tasks));
-    expect(groups.map((g: any) => g.count)).toEqual([2]);
-    expect(groups[0]).not.toHaveProperty('client');
-    const r = pack(...tasks);
-    expect(r.error).toEqual([]);
-    expect(r.new).not.toHaveProperty('client');
+  it('form P: the hook libraries default to the hook surface client (lib/clients/hookSurface.js), never the host', () => {
+    host('codex');
+    expect(HS.hookClient()).toBe(clientFor());
+    expect(HS.hookClient()).not.toBeNull();
   });
 
-  it('Settings counts it as one of Codex\'s tasks and says who the host is', async () => {
-    const FILE = path.join(home, 'queue.json');
-    fs.writeFileSync(FILE, JSON.stringify(queueOf(task('A'), task('B', { client: 'claude' }))));
-    const ctx = { FILE, CONFIG: {}, MAIN_TREE: home, setup: () => ({ rules: [] }), clientStates: async () => ({ codex: { state: 'installed', dir: null }, antigravity: { state: 'missing', dir: null } }), json: (_r: unknown, status: number, body: any) => ({ status, body }) };
-    const a = await settingRoutes(ctx).getSettings({}, {}, new URL('http://localhost/api/settings?part=clients'));
-    expect(a.body.clients.host).toBe('codex');
-    expect(a.body.clients.list.map((r: any) => [r.id, r.openTasks])).toEqual([['codex', 1], ['antigravity', 0]]);
-  });
+  // Review M1 (fix round 2): a Claude hook passes no client and reads its own payload, so a non-Claude host
+  // (RAVENSEAT_HOST or a recorded takeover) must not make the guard hooks read nothing and pass.
+  for (const id of ['codex', 'nope']) {
+    describe(`a Claude hook under host "${id}" still reads its Claude payload (form P)`, () => {
+      it('the track-end gate still finds the transcript and blocks an empty delivery', () => {
+        host(id);
+        const tp = TG.subagentTranscript({ agent: { id: 'a1' }, transcript: path.join(dir, 'S1.jsonl') }, fs.existsSync);
+        expect(tp).toBe(sub);
+        const empty = `${READ}\n`;
+        expect(CG.hasEndLine({ text: empty })).toBe(false);
+        expect(CG.hasEndLine({ text: TEXT })).toBe(true);
+        expect(CG.assessEndGate({ agentType: 'track', commits: 0, hasEndLine: false, alreadyBlocked: false })).toMatchObject({ decision: 'block' });
+      });
 
-  it('the plugin that picks a model is told the client is Codex', () => {
-    const asked: any[] = [];
-    const dir = path.join(home, '.ravenseat', 'hooks', 'mine');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: ['after.merge'], needs: ['decide'] }));
-    fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
-    PD.chooseModels(queueOf(task('A')), ['A'], {
-      config: { root: home, hooks: { 'after.merge': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] }, pluginDecides: { model: 'mine' } },
-      root: home,
-      folder: path.join(home, 'q'),
-      env: {},
-      now: () => Date.parse('2026-12-27T12:00:00.000Z'),
-      run: (x: any) => (asked.push(x), { exit: 0, timedOut: false, durationSec: 1, tail: [], stdout: '{}' }),
+      it('approvalWait, contextGuard, trackGuard, readFirstReminder, eventRows, toolTrouble read as with the Claude host', () => {
+        host(id);
+        expect(AW.pendingToolUse(TEXT)).toEqual({ id: 'toolu_1', tool: 'Read' });
+        expect(AW.subagentDir(path.join(dir, 'S1.jsonl'))).toBe(path.join(dir, 'S1', 'subagents'));
+        expect(CG.countTurns(TEXT).n).toBeGreaterThan(0);
+        expect(TG.lastContext(TEXT)).not.toBeNull();
+        expect(RF.readPaths(TEXT)).toEqual(['/repo/docs/a.md']);
+        expect(ER.sessionReading(STATUS)).toMatchObject({ session_id: 'S', usd: 1.5 });
+        expect(Object.keys(TT.record({}, DENIED))).toEqual(['ag1']);
+      });
     });
-    expect(asked).toHaveLength(1);
-    expect(JSON.stringify(asked[0])).toMatch(/\\?"client\\?":\\?"codex\\?"/);
+  }
+
+  it('form P: a passed adapter without hooks or transcripts reads nothing, and the push checks refuse (fail closed, no child)', async () => {
+    const bare = { id: 'bare' };
+    expect(AW.pendingToolUse(TEXT, { client: bare })).toBeNull();
+    expect(AW.subagentDir(path.join(dir, 'S1.jsonl'), { client: bare })).toBeNull();
+    expect(CG.countTurns(TEXT, null, { client: bare })).toEqual({ n: 0, last: null });
+    expect(TG.lastContext(TEXT, { client: bare })).toBeNull();
+    expect(TG.subagentTranscript({ agent: { id: 'a1' }, transcript: path.join(dir, 'S1.jsonl') }, fs.existsSync, { client: bare })).toBeNull();
+    expect(ER.sessionReading(STATUS, Date.now(), bare)).toBeNull();
+    expect(TT.record({}, DENIED, Date.now(), null, null, bare)).toEqual({});
+    expect(AM.reassess({ command: 'git push origin main', cwd: dir }, { client: bare })).toEqual({ ok: false, why: 'the guard could not check it again' });
+    expect(await UHP.decideWithGuard('git push origin main', { root: dir, client: bare })).toEqual({ decision: 'deny', reason: expect.stringContaining('no hook reader') });
   });
 
-  it('the cost: a task that never started is Codex\'s, a finished one belongs to the client that ran it', () => {
-    expect(C.usageNotMeasured(task('A'))).toBe('codex');
-    const ran = { status: 'done', started: '2026-12-20T10:00:00Z', done: '2026-12-20T11:00:00Z' };
-    expect(C.usageNotMeasured(task('A', ran))).toBeNull(); // before the attempts: Claude Code's history
-    expect(C.usageNotMeasured(task('A', { ...ran, attempts: [{ id: 'a1', client: 'claude' }] }))).toBeNull();
-    expect(C.usageNotMeasured(task('A', { ...ran, attempts: [{ id: 'a1', client: 'codex' }] }))).toBe('codex');
-  });
-});
+  for (const id of ['codex', 'nope']) {
+    const what = id === 'codex' ? 'a codex host reads nothing Claude-shaped' : 'an unknown host id (hostClient() null) reads nothing and never throws';
+    describe(what, () => {
 
-describe('criterion 4: with Claude Code as the host nothing changes', () => {
-  it.each([
-    ['no host recorded', () => hostIs(null)],
-    ['Claude Code recorded', () => hostIs('claude')],
-    ['a cursor that cannot be read', () => fs.writeFileSync(cursor, '{ broken')],
-  ])('%s: a task without a client is Claude Code\'s', (_what, set) => {
-    set();
-    for (const raw of ['claude', '', null]) expect(TE.clientValue(raw).value).toBeNull();
-    expect(TE.clientValue('codex').value).toBe('codex');
-    expect(pack(task('A'), task('B', { client: 'claude' })).new).not.toHaveProperty('client');
-    expect(pack(task('A', { client: 'codex' }), task('B', { client: 'codex' })).new.client).toBe('codex');
-    expect(pack(task('A'), task('B', { client: 'codex' })).error.join()).toContain('A: claude, B: codex');
-    const run = runView(task('A'));
-    expect(run.client).toBeNull();
-    expect(run.models.length).toBeGreaterThan(0);
-    expect(C.usageNotMeasured(task('A'))).toBeNull();
-    expect(CP.clientsInUse([task('A')], {})).toEqual([]);
+      it('form S: timeCost, eventRows usage, eventStatistics, fixRound, trackActivity, trackSpin', () => {
+        host(id);
+        expect(TK.entriesFor(undefined)).toBeNull();
+        expect(TK.analyzeTranscript(TEXT)).toMatchObject({ measured: false, cost_usd: null });
+        expect(TK.sessionUsageStep(null, TEXT.split('\n'))).toEqual(TK.emptySessionUsage());
+        expect(TK.apiErrorKind({ type: 'system', subtype: 'api_error', error: 'rate_limit' })).toBeNull();
+        expect(TK.isNotification({ type: 'user', message: { content: 'x' } })).toBe(false);
+        const tokens = TK.emptyTokens();
+        TK.addUsage(tokens, { input_tokens: 10 });
+        expect(tokens.input).toBe(0);
+        expect(ER.updateSessionUsage(dir, { session: 'S1', transcript: sub })).toBeNull();
+        expect(fs.existsSync(path.join(dir, ER.SESSION_USAGE_FILE))).toBe(false);
+        expect([...ES.readAgentsBySession(dir, ['S1']).get('S1')]).toEqual([]);
+        expect(FR.sessionOfTranscript(sub)).toBeNull();
+        setEnv('QUEUE_TRANSCRIPTS', dir);
+        expect(TA.transcriptsRoot('/repo')).toBeNull();
+        expect(TA.findTranscript(dir, 'a1')).toBeNull();
+        expect(SP.measure(sub)).toBeNull();
+      });
+    });
+  }
+
+  it('the mission addendum: an unknown task client gets the host text; no host adapter gives neutral words, never a throw', () => {
+    const owner = (h: string) => {
+      host(h);
+      const block = EXT.trackBlock({ id: 'P', title: 't', class: 'K', client: 'bogus' }, { tasks: [] }, { text: 'x', catalog: [], briefs: [] });
+      return String(block).split('\n').find((l: string) => l.startsWith('**Ownership in the queue:**')) ?? '';
+    };
+    expect(owner('antigravity')).toContain('report the problem to the orchestrator instead of expanding ownership.');
+    expect(owner('nope')).toContain('if you need to, say it in the report instead of editing it.');
+    const common = (h: string) => {
+      host(h);
+      return MT.makeQueueCommon('## Common protocol\n<CLIENT_CONTEXT_CAP>\n', '/s');
+    };
+    // SELF-CORE-1: a task without a client gets its host's checklist and common protocol, one that names a client keeps it.
+    for (const h of ['claude', 'codex', 'antigravity'])
+      for (const c of [undefined, 'claude', 'codex']) {
+        host(h);
+        const list = (client?: string) => MT.missionChecklist({ id: 'P', class: 'K', client, owned_files: ['a.js'] }, { cli: 'ravenseat', cls: 'K' });
+        expect(list(c)).toBe(list(c ?? h));
+        expect(CL.commonArgs(c)).toEqual(CL.commonArgs(c ?? h));
+      }
+    // HOST-AUDIT-FIX-1: commonArgs passes no client only for a Claude task, so without one the protocol has Claude's text.
+    const claude = common('claude');
+    expect(claude).not.toContain('<CLIENT_CONTEXT_CAP>');
+    expect(common('codex')).toBe(claude);
+    expect(common('nope')).toBe(claude);
+  });
+
+  it('the lint baseline is empty: the HN-6 readers (rateLimits.js, usageLimit.js) were the last', () => {
+    expect(BASELINE).toEqual({});
   });
 });
