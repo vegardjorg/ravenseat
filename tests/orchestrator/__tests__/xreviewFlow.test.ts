@@ -659,12 +659,62 @@ fs.writeSync(1, fs.readFileSync(${JSON.stringify(mode)}, 'utf8') === 'cut' ? all
     expect(p.rows()).toEqual([]);
 
     expect(review('AR-2', 'whole')).toMatch(/^AR-2 antigravity: answered$/m);
-    expect(p.runWith(only, 'pulse-check').out).toMatch(/^XREVIEW IN AR-2: 40 finding\(s\) \(H 0, M 40, L 0\) from antigravity on /m);
+    // XREVIEW-AGY-AUTO-1: the findings are in, and their check waits for its command.
+    expect(p.runWith(only, 'pulse-check').out).toMatch(/^XREVIEW RUN AR-2 check: /m);
+    expect(state().result.count).toBe('40 finding(s) (H 0, M 40, L 0)');
     expect(p.rows()).toHaveLength(40);
     expect(p.rows()[0]).toMatchObject({ caught_by: 'review:external:antigravity', excerpt: `finding 0 ${Array(6).fill(true).join()}` });
     expect(state().last).toBe(p.g('rev-parse', 'develop'));
     expect(fs.readdirSync(path.join(p.folder, 'adv-review')).filter((f) => f.endsWith('.out'))).toEqual([]);
   }, 120_000);
+
+  it('XREVIEW-AGY-AUTO-1: with Antigravity leading, a review starts at the count, the pulse prints the command that checks its findings, and a confirmed one is a proposal that does not start', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2 }, tracks: { launchEnvPass: ['NODE_OPTIONS'] } }));
+    const rows = ['one', 'two'].map((n) => JSON.stringify({ severity: 'M', class: 'unchecked-error', file: `${n}.ts`, line: 1, summary: `The ${n} case.` })).join('\n');
+    const verdicts = 'VERDICT 1 | confirmed | M | none | one.ts:1 | It is wrong | A wrong value | build: small\nVERDICT 2 | false | L | none | two.ts:1 | It is right | None | drop: no fault';
+    const agy = putAgy(p.folder, `const told = process.argv[process.argv.indexOf('-p') + 1];
+const out = (event, body) => JSON.stringify({ event, conversation_id: 'c-1', [event]: { conversation_id: 'c-1', ...body } }) + '\\n';
+require('fs').writeSync(1, out('init', {}) + out('result', { status: 'SUCCESS', response: told.includes('findings-check') ? ${JSON.stringify(verdicts)} : ${JSON.stringify(rows)}, denied_actions: [] }));
+`);
+    const run = (...args: string[]) => p.runWith(agy, ...args);
+    expect(run('pulse-check').out).not.toMatch(/XREVIEW/);
+    for (const n of ['three', 'four']) {
+      fs.writeFileSync(path.join(p.folder, 'repo', `${n}.ts`), `export const ${n} = 1;\n`);
+      p.g('add', '--', `${n}.ts`);
+      p.g('commit', '-q', '-m', n);
+    }
+    expect(run('pulse-check').out).toMatch(/^XREVIEW RUN AR-1 antigravity: .* xreview run AR-1 antigravity$/m);
+    expect(run('xreview', 'run', 'AR-1', 'antigravity').out).toMatch(/^AR-1 antigravity: answered$/m);
+
+    const COMMAND = /^XREVIEW RUN AR-1 check: .* xreview run AR-1 check$/m;
+    for (let i = 0; i < 2; i += 1) {
+      const { out } = run('pulse-check');
+      expect(out).toMatch(COMMAND); // each pulse, until it is run
+      expect(out).not.toMatch(/XREVIEW IN/);
+    }
+    expect(run('xreview', 'status').out).toMatch(/^The findings of AR-1 wait for their check: run .* xreview run AR-1 check/m);
+    const other = run('xreview', 'run', 'AR-9', 'check');
+    expect(other.code).not.toBe(0);
+    expect(other.error + other.out).toMatch(/Not run: the findings of AR-9 do not wait for a check/);
+
+    const check = run('xreview', 'run', 'AR-1', 'check');
+    expect(check.code, check.error + check.out).toBe(0);
+    expect(check.out).toMatch(/DONE AR-1 findings: it answered\.\nNext: .* pulse-check/);
+    const { out } = run('pulse-check');
+    expect(out).toMatch(/^XREVIEW IN AR-1: 2 finding\(s\) .* from antigravity, checked by antigravity: 1 confirmed, 0 exaggerated, 1 false, 0 known\./m);
+    expect(out).not.toMatch(COMMAND);
+
+    const tasks = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).tasks.slice(1).map((t: { id: string; status: string }) => [t.id, t.status]);
+    expect(tasks()).toEqual([['ADV-F-1', 'proposed']]);
+    const fill = run('fill', '--ids', 'ADV-F-1', '--over-load', '--scratchpad', path.join(p.folder, 'scratch'));
+    expect(fill.code, fill.out).not.toBe(0);
+    expect(fill.error + fill.out).toMatch(/ADV-F-1.*proposed/);
+    expect(tasks()).toEqual([['ADV-F-1', 'proposed']]);
+    const yes = run('decide', '--apply-recommended', '--ids', 'ADV-F-1');
+    expect(yes.code, yes.error + yes.out).toBe(0);
+    expect(tasks()).toEqual([['ADV-F-1', 'waiting']]);
+  }, 180_000);
 });
 
 describe('ADV-VERIFY-1: the findings of an adversarial review are checked by one helper, through the CLI', () => {

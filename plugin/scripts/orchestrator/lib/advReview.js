@@ -1663,7 +1663,8 @@ function statusLines(d) {
   if (s.failed) out.push(`Last try: ${s.failed.id ?? 'not started'} at ${s.failed.at} gave no answer${set.enabled ? `; the next one comes ${RETRY_COMMITS} commits after ${short(s.failed.tip)}, or with ${d.cli} xreview now` : ''}.`);
   if (s.result) out.push(`Last: ${s.result.id} at ${s.result.at}, ${s.result.count}${s.result.missing.length ? `; missing: ${s.result.missing.join('; ')}` : ''}. The list: ${s.result.file}`);
   const check = s.result?.check;
-  if (AV().isOpen(check)) out.push(`The findings of ${s.result.id} are being checked against the code since ${check.at}${check.client ? ` by ${check.client}` : ''}; the list comes when that is done.`);
+  if (AV().toRun(d, s.result)) out.push(`The findings of ${s.result.id} wait for their check: run ${d.cli} xreview run ${s.result.id} check as a background command.`);
+  else if (AV().isOpen(check)) out.push(`The findings of ${s.result.id} are being checked against the code since ${check.at}${check.client ? ` by ${check.client}` : ''}; the list comes when that is done.`);
   else if (check?.state === 'done') out.push(`Checked by ${check.client}: ${check.file}`);
   else if (check) out.push(`Its findings are not checked: ${check.why}.`);
   return out;
