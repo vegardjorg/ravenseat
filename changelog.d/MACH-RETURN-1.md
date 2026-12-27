@@ -1,0 +1,1 @@
+Added: groundwork for running tasks on another machine (not usable yet): returned work can only move the task's own branch, only when it is built on the commit that was sent, and only after git has checked every object.
