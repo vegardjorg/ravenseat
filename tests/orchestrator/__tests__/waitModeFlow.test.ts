@@ -895,7 +895,8 @@ const t = setInterval(() => {
     expect([await first.done, await second.done], first.out + second.out).toEqual([0, 0]);
     for (const r of [first, second]) expect(r.out).toMatch(/AR-1 codex: answered\nNext: \S.* pulse-check/);
     expect(p.ran()).toBe('run ');
-    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW IN AR-1: 1 finding/m);
+    // XREVIEW-AGY-AUTO-1: the finding is in, and its check is the next command.
+    expect((await p.run('pulse-check')).out).toMatch(/^XREVIEW RUN AR-1 check: /m);
   }, 180_000);
 
   it('a run that was killed never reads as answered, and a command nobody ran for 3 hours ends the wait', async () => {
