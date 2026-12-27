@@ -1,5 +1,6 @@
+/* e2e-ok: runs worker.mjs, a stand-in client and git as real processes in a temporary folder; a client that lives on without its parent, process groups and reused pids are the operating system's own behaviour */
 // =============================================================
-// machinesWorker.test.ts: the script on another machine (MACH-WORKER-1), hooks-examples/machines/worker.mjs.
+// machinesWorker.test.ts:the script on another machine (MACH-WORKER-1), hooks-examples/machines/worker.mjs.
 //
 // Locks: (1) a client goes on when the session that started it is killed; (2) `read` from a saved position gives exactly
 // the rest, also after a cut line; (3) `stop` ends the run's process group and nothing else, never a pid that belongs to
@@ -19,6 +20,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { VERBS, bornOf, makeContext, start } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
+import { pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
 
 const SOURCE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines', 'worker.mjs');
 const WINDOWS = process.platform === 'win32';
@@ -32,13 +34,13 @@ type Procs = { supervisor: { pid: number }; client: { pid: number; born: string 
 const temps: string[] = [];
 const pids = new Set<number>();
 const alive = (pid: number) => {
+  if (!pidAlive(pid)) return false;
+  if (process.platform !== 'linux') return true;
   try {
-    process.kill(pid, 0);
+    return !/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); // one that has ended but is not collected yet still answers
   } catch {
-    return false;
+    return false; // it ended just now
   }
-  // One that has ended but is not collected yet still answers.
-  return process.platform !== 'linux' || !/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
 };
 const end = (pid: number) => {
   try {

@@ -62,7 +62,16 @@ function writeWhole(file, text) {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(temp, file);
+    for (let tries = 0; ; tries++) {
+      try {
+        fs.renameSync(temp, file);
+        break;
+      } catch (e) {
+        // Only on Windows (the tests) does a reader stand in the way, for a moment.
+        if (process.platform !== 'win32' || tries >= 100) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
   } catch (e) {
     fs.rmSync(temp, { force: true });
     throw e;
@@ -105,13 +114,8 @@ export function bornOf(pid, platform = process.platform) {
     return `${fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${fields[19]}`;
   }
   if (platform === 'win32') {
-    // Not a supported worker: enough to start and follow a run in the tests. `stop` refuses, since this proves nothing.
-    try {
-      process.kill(pid, 0);
-    } catch (e) {
-      if (e.code === 'ESRCH') return null;
-    }
-    return 'alive';
+    // Not a supported worker: enough to start and follow a run in the tests. `stop` refuses, since this proves no birth.
+    return signalGroup(pid, 0) ? 'alive' : null;
   }
   const r = spawnSync('ps', ['-o', 'state=,lstart=', '-p', String(pid)], { encoding: 'utf8', windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } });
   const line = (r.stdout ?? '').trim();
