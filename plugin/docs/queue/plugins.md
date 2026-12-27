@@ -112,6 +112,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
 | `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
+| `machines` | `machine.slept` | runs a task on another Mac or Linux machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
@@ -473,7 +474,7 @@ how well it is tried, and how to check it. In the commands, write the plugin's n
 
 **Turn any of them off** with `ravenseat plugins disable <name>`. It stops from then on and its files stay. What it has already sent,
 moved or approved is not taken back. For one that uses a token, also revoke the token at the service when you no longer need it.
-`ravenseat plugins remove <name>` also deletes the folder of `discord`, `jira`, `linear`, `ntfy`, `slack` and `telegram`. The others are one file in
+`ravenseat plugins remove <name>` also deletes the folder of `discord`, `jira`, `linear`, `machines`, `ntfy`, `slack` and `telegram`. The others are one file in
 `.ravenseat/hooks/`: delete it yourself.
 
 ### Checks before a merge
@@ -524,6 +525,12 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 |---|---|---|---|---|
 | `linear`, `jira` | a token that can read and move issues | reads issues with the label and **adds proposed tasks**. Moves the issue when its task moves | not tried live | put the label on one issue and wait up to 5 minutes. `test` asks the service nothing |
 | `linear-sync`, `jira-sync` | a token that can create and move issues | sends each new task's id, title and class, **creates or links an issue**, moves it to done and comments commit ids | stand-in | `test` **creates a real issue** for the made-up task `SAMPLE-1`: delete it afterwards. Without the token it sends nothing and says so |
+
+### Tasks on another machine
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `machines` | SSH to a Mac or Linux machine of yours, with git, node and a signed-in client | **copies your code and its history there**, and runs an agent with full access to what its account can reach | stand-in | `ravenseat machines add <name> <user@host>`: it stores and sends nothing before you approve the fingerprint. `test` contacts only machines that have a task |
 
 ## The folder
 
@@ -970,7 +977,9 @@ The same plugin, or another one, can also choose the model and effort of a task 
 - Tracks started this way run outside Claude Code, without the agent guards. So no automatic merge takes a task a launcher
   started, also after you take the pick away, and also when the script ran and then failed: `run --once --auto-merge`, the
   pulse's batch and its merge of one all leave it to `ravenseat merge <id>`. `run --once --auto-merge` is refused altogether
-  while a plugin is picked for `launch`, also one that is off, paused or gone. `tracks.autoMerge` on lifts all of this.
+  while a plugin is picked for `launch`, also one that is off, paused or gone. `tracks.autoMerge` on lifts all of this,
+  except for work from [another machine](../machines.md): that waits for your yes. One yes covers later deliveries of the same task.
+  The yes is asked for the tip of that work; an older commit merged by hand, or rebased work, is not recognised.
 
 ## Acting back
 

@@ -441,13 +441,15 @@ describe('check', () => {
       'codex --version': { stdout: 'codex-cli 0.179.0', status: 0 },
       'codex login status': { stderr: `Not logged in ${secret}`, status: 1 },
     });
-    const look = (env: object = {}) => VERBS.check(m.context({ run, env }));
+    const look = (env: object = {}) => VERBS.check(m.context({ run, env: { PATH: '/usr/bin', ...env } }));
     const answer = look();
     expect(answer).toEqual({
       git: '2.51.0',
       node: process.versions.node,
       clients: { claude: { found: 'yes', version: '2.1.337', signed_in: 'yes' }, codex: { found: 'yes', version: '0.179.0', signed_in: 'no' }, antigravity: { found: 'no' } },
       account: os.userInfo().username,
+      platform: process.platform,
+      path: '/usr/bin',
       signs: { ssh_keys: 'yes', github_login: 'yes' },
     });
     const withToken = look({ CLAUDE_CODE_OAUTH_TOKEN: `${secret}-env` });

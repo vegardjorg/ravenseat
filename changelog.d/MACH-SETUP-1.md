@@ -1,0 +1,1 @@
+Added: `ravenseat machines add <name> <user@host>` sets up another Mac or Linux machine for your tasks: you approve its fingerprint, and a small test task proves that it works (plugin `machines`, not tried on a real machine yet)
