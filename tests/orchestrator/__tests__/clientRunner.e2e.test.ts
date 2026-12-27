@@ -64,8 +64,11 @@ else if (mission.startsWith('FAKE CRASHES')) {
 }
 `;
 
-/** A queue with task T1 whose attempt a1 is launched through the plan of an orchestrator on another host. */
-function launched(mission: string) {
+/**
+ * A queue with task T1 whose attempt a1 is launched through the plan of an orchestrator on another host. `more`: for its start
+ * file. `config`: the project's own, there before the launch, since the runner reads it once, as early as it needs it.
+ */
+function launched(mission: string, more: object = {}, config: object | null = null) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-builder-')));
   temporary.push(dir);
   const bin = path.join(dir, 'bin');
@@ -100,7 +103,8 @@ function launched(mission: string) {
   const d = { ...MD.missionDescriptor(task, { client: 'claude', promptFile, baseSha: 'abc1234', attemptId: 'a1' }), report_file: report };
   const otherHost = { ...CL, currentHost: () => 'codex', host: (id: string) => CL.clientFor(id), runsAsAgent: () => false };
   const [entry] = CLN.plan([d], {}, { clients: otherHost }).launch;
-  const payload = TL.buildLaunchPayload(entry.d, { root: repo, scratchpad: scratch, worktree, baseBranch: 'main' });
+  const payload = { ...TL.buildLaunchPayload(entry.d, { root: repo, scratchpad: scratch, worktree, baseBranch: 'main' }), ...more };
+  if (config) fs.writeFileSync(path.join(repo, 'queue.config.json'), JSON.stringify(config));
   const start = () => CL.launchThroughClient(payload, entry.cfg, { root: repo, launchDir: scratch, envFrom: env });
   const res = start();
   expect(res.ok, res.error ?? '').toBe(true);
@@ -214,6 +218,77 @@ else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: 
       // Whatever the test left ends itself: a runner without its run file stops its client.
       for (const a of agents) fs.rmSync(a.prompt.replace(/\.md$/, '.run.json'), { force: true });
     }
+  }, 120_000);
+});
+
+// e2e-ok: the printed command itself, with a fake client: its answer is the review file when the command has ended.
+describe('AGY-FOREGROUND-1: a reviewer of a host that cannot leave a run behind, as processes', () => {
+  it('the command receive printed runs the reviewer to its end and its answer is the review file; run again it starts none', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-incommand-')));
+    temporary.push(dir);
+    const fake = `
+const fs = require('fs'), path = require('path');
+fs.readFileSync(0, 'utf8');
+fs.appendFileSync(path.join(${JSON.stringify(dir)}, 'starts.txt'), 'x');
+const args = process.argv.slice(2);
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'fake-session', agents: [args[args.indexOf('--agent') + 1]], tools: ['Read', 'Grep', 'Glob'] }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'FINDINGS H=0 M=0 L=0' }));
+`;
+    const bin = path.join(dir, 'bin');
+    const script = path.join(bin, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, fake);
+    fs.writeFileSync(path.join(bin, 'claude.cmd'), '');
+    fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}\n${fake}`, { mode: 0o755 });
+    const folder = path.join(dir, 'queue');
+    const pack = path.join(dir, 'review');
+    fs.mkdirSync(folder);
+    fs.mkdirSync(pack);
+    const prompt = path.join(pack, 'reviewer-reviewer.md');
+    fs.writeFileSync(prompt, 'the task\n');
+    const config = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main', mode: 'lite', gates: { quick: [], full: [] } }));
+    const at = new Date().toISOString();
+    seedQueue(folder, {
+      projects: {},
+      tasks: [{ id: 'T1', title: 'T1', domain: 'd', class: 'K', status: 'review', started: at, review_at: at, review_package: pack, branch: 'queue/T1', mission: 'm', value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: ['new.txt'], added_by: 'owner', added_at: at }],
+    });
+    // A host with the fact, whose client is the fake Claude Code.
+    const clients = { ...CL, currentHost: () => 'claude', host: () => ({ ...CL.clientFor('claude'), runsEndWithCommand: true }), runsAsAgent: () => false };
+    const lines = RVS.reviewerLines([{ role: 'reviewer', prompt }], { id: 'T1', root: dir }, { clients, findProgram: () => ({ command: 'fake', pre: [] }) }) as string[];
+    const command = /^ {2}ravenseat (start T1 --run reviewer) {2}# /.exec(lines[1]);
+    expect(command, lines.join('\n')).not.toBeNull();
+
+    const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const env = cleanGitEnv({ [pathKey]: `${bin}${path.delimiter}${process.env[pathKey]}`, QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: dir, QUEUE_GIT: dir, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts') });
+    const run = () => spawnSync(process.execPath, [RAVENSEAT, ...command![1].split(' ')], { env, cwd: dir, encoding: 'utf8', windowsHide: true });
+    const first = run();
+    await breathe();
+    expect(first.stdout, first.stderr).toMatch(/^REVIEWER DONE T1 reviewer: it answered\. Next: \S.* pulse-check$/m);
+    expect(first.status).toBe(0);
+    expect(fs.readFileSync(path.join(pack, 'review-reviewer-claude.md'), 'utf8')).toBe('FINDINGS H=0 M=0 L=0\n');
+    expect(run().stdout).toMatch(/^T1 reviewer was started before, and has ended \(it answered\)\. Nothing new was started\./);
+    expect(fs.readFileSync(path.join(dir, 'starts.txt'), 'utf8')).toBe('x');
+    await breathe();
+
+    // The same for a triage helper: its command names the folder its prompt is in, and nothing starts without it.
+    const triage = path.join(pack, 'triage-T1.md');
+    fs.writeFileSync(triage, 'the triage task\n');
+    const said = RVS.triageLines([{ id: 'T1', role: 'triage', prompt: triage }], { root: dir }, { clients, findProgram: () => ({ command: 'fake', pre: [] }) }) as string[];
+    expect(said[1]).toContain(`ravenseat start T1 --run triage --scratchpad "${pack}"  # `);
+    const cli = async (...a: string[]) => {
+      const r = spawnSync(process.execPath, [RAVENSEAT, 'start', 'T1', '--run', ...a], { env, cwd: dir, encoding: 'utf8', windowsHide: true });
+      await breathe();
+      return { code: r.status, out: `${r.stdout}${r.stderr}` };
+    };
+    expect(await cli('triage')).toMatchObject({ code: 1, out: expect.stringContaining('needs the --scratchpad its line was printed with') });
+    expect(await cli('triage', '--scratchpad', pack)).toMatchObject({ code: 0, out: expect.stringMatching(/^TRIAGE DONE T1 triage: it answered\. Next: \S.* pulse-check$/m) });
+    expect(fs.readFileSync(path.join(pack, 'triage-T1.answer.md'), 'utf8')).toBe('FINDINGS H=0 M=0 L=0\n');
+    // A name that is no run of this task, or a path, starts nothing.
+    expect(await cli('../reviewer')).toMatchObject({ code: 1, out: expect.stringContaining('start <id> --run <attempt|reviewer|triage>') });
+    expect(await cli('reviewer-tests')).toMatchObject({ code: 1, out: expect.stringContaining('no reviewer or triage helper is prepared for this') });
+    expect(await cli('a7')).toMatchObject({ code: 1, out: expect.stringContaining('T1 has no attempt a7') });
+    expect(fs.readFileSync(path.join(dir, 'starts.txt'), 'utf8')).toBe('xx');
   }, 120_000);
 });
 
@@ -421,9 +496,14 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     expect(t.git('status', '--porcelain')).toBe('');
   }, 240_000);
 
-  // e2e-ok: the fill command itself, from the queue to the finish files. The shipped registry lets neither client host yet, so
-  // a file each process loads first gives this one a stand-in builder and lets it host; nothing in the product is switched.
-  it.each(['codex', 'antigravity'])('SELF-CORE-1: fill on a %s host starts its own client for K, D and D+, with no Claude Code on the machine', async (id) => {
+  type Task = { id: string; class: string; status: string; client?: string; attempts: { id: string; state: string; outcome?: string; client: string; guard: object; launched?: { report_file: string; pid: number } }[] };
+
+  /**
+   * A project whose orchestrator is this client, with one waiting task per class. The shipped registry lets neither client host
+   * yet, so a file each process loads first gives this one a stand-in builder and lets it host; nothing in the product is
+   * switched. `hangs`: the stand-in notes its pid and then waits. `fails`: it ends with exit code 1 and no work.
+   */
+  function hostedBy(id: string, classes: Record<string, string>, { hangs = false, fails = false } = {}) {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-fill-')));
     temporary.push(dir);
     const repo = path.join(dir, 'repo');
@@ -433,8 +513,14 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     const standin = `
 const fs = require('fs');
 fs.readFileSync(0, 'utf8');
-fs.writeFileSync(process.env.RAVENSEAT_TASK_ID + '.txt', 'work\\n');
-console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=' + process.env.RAVENSEAT_BRANCH + ' commits=0' }));
+if (${hangs}) {
+  fs.writeFileSync(${JSON.stringify(path.join(dir, 'builder.pid'))}, String(process.pid));
+  setTimeout(() => {}, 300_000);
+} else if (${fails}) process.exitCode = 1;
+else {
+  fs.appendFileSync(process.env.RAVENSEAT_TASK_ID + '.txt', 'work\\n');
+  console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=' + process.env.RAVENSEAT_BRANCH + ' commits=0' }));
+}
 `;
     fs.mkdirSync(path.join(bin, 'node_modules', 'standin'), { recursive: true });
     fs.writeFileSync(path.join(bin, 'node_modules', 'standin', 'cli.js'), standin);
@@ -466,7 +552,6 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
       QUEUE_FOLDER: dir, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'),
     });
     expect(findProgram('claude', { script: CL.clientFor('claude').builder.script, env })).toBeNull();
-    const classes = { T1: 'K', T2: 'D', T3: 'D+' };
     const at = new Date().toISOString();
     seedQueue(dir, {
       projects: {},
@@ -474,32 +559,194 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
       tasks: Object.entries(classes).map(([task, cls]) => ({ id: task, title: task, domain: `d-${task}`, class: cls, status: 'waiting', mission: `Write ${task}.txt.`, value: 5, content_min: 60, owned_files: [`${task}.txt`], added_by: 'owner', added_at: at })),
     });
 
-    const r = spawnSync(process.execPath, [RAVENSEAT, 'fill', '--over-load', '--scratchpad', scratch], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
-    await breathe();
-    const said = `${r.stdout}${r.stderr}`;
-    expect(r.status, said).toBe(0);
-    expect(said).not.toMatch(/LAUNCH FAILED|subagent_type=/);
-    const tasks = JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8')).tasks as { id: string; class: string; status: string; client?: string; attempts: { id: string; client: string; guard: object; launched: { report_file: string } }[] }[];
-    expect(tasks.map((t) => [t.id, t.class, t.status, t.client]), said).toEqual(Object.entries(classes).map(([task, cls]) => [task, cls, 'running', undefined]));
-    const finish = tasks.map((t) => CR.runFiles(t.attempts[0].launched.report_file, t.attempts[0].id).finish as string);
-    await until(() => finish.every((f) => fs.existsSync(f)), 60_000);
-    for (const [i, t] of tasks.entries()) {
-      expect(JSON.parse(fs.readFileSync(finish[i], 'utf8'))).toMatchObject({ task_id: t.id, done: true, client: id, commits: 1 });
+    const cli = async (...a: string[]) => {
+      const r = spawnSync(process.execPath, [RAVENSEAT, ...a], { env, cwd: repo, encoding: 'utf8', windowsHide: true });
+      await breathe();
+      return { code: r.status, out: `${r.stdout}${r.stderr}` };
+    };
+    /** A command as the host runs it: in the background, to its end. */
+    const background = (...a: string[]) => {
+      const child = spawn(process.execPath, [RAVENSEAT, ...a], { env, cwd: repo, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      for (const s of [child.stdout, child.stderr]) s.on('data', (x) => (out += x));
+      return { child, ended: new Promise<{ code: number | null; out: string }>((done) => child.on('close', (code) => done({ code, out }))) };
+    };
+    const tasks = () => JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8')).tasks as Task[];
+    return { dir, repo, scratch, cli, background, tasks, fill: () => cli('fill', '--over-load', '--scratchpad', scratch) };
+  }
+  /** The commands a host is told to run, as arguments: the lines `  <ravenseat> start <id> --run <attempt>`. */
+  const commandsIn = (out: string) => [...out.matchAll(/^ {2}\S.* (start \S+ --run \S+)$/gm)].map((m) => m[1].split(' '));
+  const CLASSES = { T1: 'K', T2: 'D', T3: 'D+' };
+  const finishOf = (t: Task) => CR.runFiles(t.attempts[0].launched!.report_file, t.attempts[0].id).finish as string;
+  const allDone = (tasks: Task[], id: string) => {
+    for (const t of tasks) {
+      expect(JSON.parse(fs.readFileSync(finishOf(t), 'utf8'))).toMatchObject({ task_id: t.id, done: true, client: id, commits: 1 });
       // The attempt belongs to the client that ran, with what that client can do.
       expect(t.attempts).toHaveLength(1);
       expect(t.attempts[0]).toMatchObject({ client: id, guard: AT.guardFor(CL.clientFor(id).capabilities) });
     }
+  };
+  const allRunning = Object.entries(CLASSES).map(([task, cls]) => [task, cls, 'running', undefined]);
+
+  // e2e-ok: the fill command itself, from the queue to the finish files.
+  it('SELF-CORE-1: fill on a codex host starts its own client for K, D and D+, with no Claude Code on the machine', async () => {
+    const h = hostedBy('codex', CLASSES);
+    const { code, out } = await h.fill();
+    expect(code, out).toBe(0);
+    expect(out).not.toMatch(/LAUNCH FAILED|subagent_type=/);
+    expect(commandsIn(out)).toEqual([]);
+    const tasks = h.tasks();
+    expect(tasks.map((t) => [t.id, t.class, t.status, t.client]), out).toEqual(allRunning);
+    await until(() => tasks.every((t) => fs.existsSync(finishOf(t))), 60_000);
+    allDone(tasks, 'codex');
+  }, 240_000);
+
+  // e2e-ok: the commands fill prints, as an Antigravity host runs them: in parallel, each to its end.
+  it('AGY-FOREGROUND-1: fill on an antigravity host starts nothing and prints one command per builder; each runs its builder to the end, once', async () => {
+    const h = hostedBy('antigravity', CLASSES);
+    const { code, out } = await h.fill();
+    expect(code, out).toBe(0);
+    expect(out).not.toMatch(/LAUNCHED|LAUNCH FAILED|subagent_type=/);
+    const commands = commandsIn(out);
+    expect(commands, out).toEqual(['T1', 'T2', 'T3'].map((t) => ['start', t, '--run', 'a1']));
+    expect(h.tasks().map((t) => [t.id, t.class, t.status, t.client]), out).toEqual(allRunning);
+    // Nothing runs, and no worktree hides from the pulse that nothing does.
+    expect(h.tasks().map((t) => [t.attempts[0].state, t.attempts[0].launched])).toEqual(Array(3).fill(['reserved', undefined]));
+    expect(fs.existsSync(path.join(h.repo, '.claude', 'worktrees'))).toBe(false);
+
+    // The first command twice at the same time: one builder.
+    const [again, ...ran] = await Promise.all([commands[0], ...commands].map((c) => h.background(...c).ended));
+    const [one, other] = [again, ran[0]].sort((x) => (x.out.includes('BUILDER DONE') ? -1 : 1));
+    expect(other, one.out).toMatchObject({ code: 0, out: expect.stringMatching(/^T1 a1 was started before .*Nothing new was started\./) });
+    for (const [i, r] of [one, ...ran.slice(1)].entries()) {
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).toMatch(new RegExp(`^BUILDER DONE T${i + 1}: .*1 new commit.* Next: \\S.* pulse-check`, 'm'));
+    }
+    allDone(h.tasks(), 'antigravity');
+    for (const t of h.tasks()) expect(PI.pidAlive(t.attempts[0].launched!.pid)).toBe(false);
+    // After the end: one line and no new run.
+    const after = await h.cli(...commands[0]);
+    expect(after).toEqual({ code: 0, out: expect.stringMatching(/^T1 a1 was started before .*Nothing new was started\..*\n$/) });
+    expect(execFileSync('git', ['-C', h.repo, 'show', 'queue/T1:T1.txt'], { env: cleanGitEnv(), encoding: 'utf8', windowsHide: true })).toBe('work\n');
+  }, 240_000);
+
+  // e2e-ok: the failure path: only real processes show that a command that is killed takes its builder with it.
+  it('AGY-FOREGROUND-1: a command that is stopped stops its builder, and resume prints the command of the next run', async () => {
+    const h = hostedBy('antigravity', { T1: 'K' }, { hangs: true });
+    const [command] = commandsIn((await h.fill()).out);
+    const { child, ended } = h.background(...command);
+    const pidFile = path.join(h.dir, 'builder.pid');
+    await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8') !== '', 60_000);
+    await until(() => h.tasks()[0].attempts[0].state === 'running');
+    const [t] = h.tasks();
+    child.kill('SIGKILL');
+    await until(() => fs.existsSync(finishOf(t)));
+    expect(JSON.parse(fs.readFileSync(finishOf(t), 'utf8'))).toMatchObject({ done: false, outcome: 'stopped' });
+    await ended;
+    await until(() => ![Number(fs.readFileSync(pidFile, 'utf8')), t.attempts[0].launched!.pid].some((p) => PI.pidAlive(p)));
+    const resumed = await h.cli('resume', 'T1', '--reason', 'context', '--scratchpad', h.scratch);
+    expect(resumed.code, resumed.out).toBe(0);
+    expect(commandsIn(resumed.out), resumed.out).toEqual([['start', 'T1', '--run', 'a2']]);
+    expect((await h.cli(...command)).out).toMatch(/^T1 a1 has ended .*Nothing new was started\./);
+  }, 240_000);
+
+  // e2e-ok: the exit code and the last line are all the host sees of a run that failed; only the real command shows them.
+  it('AGY-FOREGROUND-1: a builder that fails, and one that cannot start: exit 1, the reason in one line, and the attempt closed', async () => {
+    const h = hostedBy('antigravity', { T1: 'K', T2: 'K' }, { fails: true });
+    const [first, second] = commandsIn((await h.fill()).out);
+    const failed = await h.cli(...first);
+    expect(failed.out).toMatch(/^BUILDER NOT DONE T1: .* Next: \S.* pulse-check$/m);
+    expect(failed.code).toBe(1);
+    const t1 = () => h.tasks().find((t) => t.id === 'T1')!;
+    expect(JSON.parse(fs.readFileSync(finishOf(t1()), 'utf8'))).toMatchObject({ done: false, exit_code: 1, commits: 0 });
+    // The attempt is closed by the next step, and the next run is a command again.
+    const resumed = await h.cli('resume', 'T1', '--reason', 'context', '--scratchpad', h.scratch);
+    expect(resumed.code, resumed.out).toBe(0);
+    expect(commandsIn(resumed.out), resumed.out).toEqual([['start', 'T1', '--run', 'a2']]);
+    expect(t1().attempts.map((x) => x.state)).toEqual(['ended', 'reserved']);
+
+    // The runner refuses a project Ravenseat is copied into: the command itself says so and gives the task back.
+    fs.mkdirSync(path.join(h.repo, 'scripts', 'orchestrator'), { recursive: true });
+    fs.writeFileSync(path.join(h.repo, 'scripts', 'orchestrator', 'ravenseat.mjs'), '');
+    const refused = await h.cli(...second);
+    expect(refused.out).toMatch(/^LAUNCH FAILED T2: .*Ravenseat is copied into this project/m);
+    expect(refused.out).not.toContain('BUILDER');
+    expect(refused.code).toBe(1);
+    const t2 = h.tasks().find((t) => t.id === 'T2')!;
+    expect([t2.status, t2.attempts.map((x) => [x.state, x.outcome])], refused.out).toEqual(['waiting', [['ended', 'launch-failed']]]);
+  }, 240_000);
+
+  /** Takes the attempt as `start --run` does, `sec` seconds ago, by a command that was gone before it launched anything. */
+  function takenAgo(h: ReturnType<typeof hostedBy>, attempt: string, sec: number) {
+    const file = path.join(h.dir, 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const x = queue.tasks[0].attempts.find((y: { id: string }) => y.id === attempt);
+    const now = new Date(Date.now() - sec * 1000).toISOString();
+    if (x.prepared.taken) x.prepared.taken = now;
+    else expect(CLN.takePrepared(queue.tasks[0], attempt, { now })).toHaveProperty('prepared');
+    fs.writeFileSync(file, JSON.stringify(queue, null, 2));
+  }
+  const attemptsOf = (h: ReturnType<typeof hostedBy>) => h.tasks()[0].attempts.map((x) => [x.id, x.state, x.outcome]);
+
+  // e2e-ok: the advised way out, with the real fill: only the command itself shows that it reserves and prints a new attempt.
+  it('AGY-FOREGROUND-1: a first start whose command died before the launch: fill gives a new attempt after the launch limit, not before', async () => {
+    const h = hostedBy('antigravity', { T1: 'K' });
+    const [first] = commandsIn((await h.fill()).out);
+    const again = () => h.cli('fill', '--ids', 'T1', '--over-load', '--scratchpad', h.scratch);
+    takenAgo(h, 'a1', 5);
+    const early = await again();
+    expect(commandsIn(early.out), early.out).toEqual([first]);
+    expect((await h.cli(...first)).out).toMatch(/^T1 a1 was started before .*Nothing new was started\./);
+    expect(attemptsOf(h)).toEqual([['a1', 'reserved', undefined]]);
+
+    takenAgo(h, 'a1', 90);
+    expect((await h.cli('set', 'T1', 'waiting')).code).toBe(0);
+    const late = await again();
+    expect(late.code, late.out).toBe(0);
+    expect(commandsIn(late.out), late.out).toEqual([['start', 'T1', '--run', 'a2']]);
+    expect(attemptsOf(h)).toEqual([['a1', 'ended', 'launch-failed'], ['a2', 'reserved', undefined]]);
+    expect((await h.cli(...first)).out).toMatch(/^T1 a1 has ended \(launch-failed\)\. Nothing new was started\./);
+    const ran = await h.cli('start', 'T1', '--run', 'a2');
+    expect(ran.out).toMatch(/^BUILDER DONE T1: /m);
+    expect(ran.code).toBe(0);
+  }, 240_000);
+
+  // e2e-ok: the same for a round, with the real resume.
+  it('AGY-FOREGROUND-1: a round whose command died before the launch: resume gives the same round a new attempt after the launch limit, not before', async () => {
+    const h = hostedBy('antigravity', { T1: 'K' });
+    await h.fill();
+    execFileSync('git', ['-C', h.repo, 'branch', 'queue/T1'], { env: cleanGitEnv(), windowsHide: true });
+    const resume = () => h.cli('resume', 'T1', '--reason', 'context', '--scratchpad', h.scratch);
+    // The first start's command is still starting its builder: no round beside it.
+    takenAgo(h, 'a1', 5);
+    const refused = await resume();
+    expect(refused.code, refused.out).not.toBe(0);
+    expect(refused.out).toMatch(/T1: the command of attempt a1 was run at .* and is starting its builder/);
+    expect(attemptsOf(h)).toEqual([['a1', 'reserved', undefined]]);
+
+    takenAgo(h, 'a1', 90);
+    const round = await resume();
+    expect(commandsIn(round.out), round.out).toEqual([['start', 'T1', '--run', 'a2']]);
+    takenAgo(h, 'a2', 5);
+    expect(commandsIn((await resume()).out)).toEqual([['start', 'T1', '--run', 'a2']]);
+    expect((await h.cli('start', 'T1', '--run', 'a2')).out).toMatch(/^T1 a2 was started before /);
+    takenAgo(h, 'a2', 90);
+    const late = await resume();
+    expect(late.code, late.out).toBe(0);
+    expect(commandsIn(late.out), late.out).toEqual([['start', 'T1', '--run', 'a3']]);
+    expect(attemptsOf(h)).toEqual([['a1', 'ended', 'launch-failed'], ['a2', 'ended', 'launch-failed'], ['a3', 'reserved', undefined]]);
+    expect(h.tasks()[0].attempts.map((x) => (x as unknown as { round: number }).round)).toEqual([0, 2, 2]);
+    expect((await h.cli('start', 'T1', '--run', 'a3')).out).toMatch(/^BUILDER DONE T1: /m);
   }, 240_000);
 
   /**
    * A launched run whose client waits for release(). The project's own config turns the automatic steps on and names a data
    * folder outside the project: the runner has no QUEUE_ variable, so that file is its only way to the queue.
    */
-  function launchedSafe() {
+  function launchedSafe(more: object = {}) {
     const go = path.join(os.tmpdir(), `rs-go-${process.pid}-${temporary.length}`);
     temporary.push(go);
-    const t = launched(`do the work\nWAIT FOR ${go}`);
-    fs.writeFileSync(path.join(t.repo, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] }, autonomy: { transitions: 'safe' } }));
+    const t = launched(`do the work\nWAIT FOR ${go}`, more, { baseBranch: 'main', dataFolder: '..', mode: 'lite', gates: { quick: [], full: [] }, autonomy: { transitions: 'safe' } });
     const read = (name: string) => JSON.parse(fs.readFileSync(path.join(t.dir, name), 'utf8'));
     return { ...t, release: () => fs.writeFileSync(go, ''), read, status: () => read('queue.json').tasks[0].status as string };
   }
@@ -521,6 +768,19 @@ CL.host = (x) => ((x || CL.currentHost()) === '${id}' ? CL.clientFor('${id}') : 
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout).not.toContain('receive started');
     expect(receives()).toHaveLength(1);
+    await breathe();
+  }, 120_000);
+
+  // e2e-ok: the choice is made in client-runner.mjs itself, after the run; the same settings as above, so only command_pid differs.
+  it('AGY-FOREGROUND-1: a run that a command stays with starts no receive of its own', async () => {
+    const t = launchedSafe({ command_pid: process.pid });
+    t.release();
+    await until(() => fs.existsSync(t.files.finish) && !PI.pidAlive(t.res.pid));
+    expect(JSON.parse(fs.readFileSync(t.files.finish, 'utf8'))).toMatchObject({ done: true, outcome: 'done' });
+    const events = fs.readFileSync(t.files.events, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(events.at(-1)).toMatchObject({ type: 'auto_receive', started: false, reason: expect.stringContaining('the command that stays with this run') });
+    expect(fs.existsSync(path.join(t.dir, 'auto-transitions.json')) ? t.read('auto-transitions.json').entries.filter((e: { kind: string }) => e.kind === 'auto-receive') : []).toEqual([]);
+    expect(t.status()).toBe('running');
     await breathe();
   }, 120_000);
 

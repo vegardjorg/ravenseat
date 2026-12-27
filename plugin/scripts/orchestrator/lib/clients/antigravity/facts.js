@@ -59,6 +59,12 @@ const HOOK_RULES = Object.freeze({ failOpen: true, defaultTimeoutSec: 30, subage
 const WAKE = Object.freeze({ timer: true, message: true, finishedCommand: true });
 
 /**
+ * A command's end is the end of everything it started, a detached process too: run_command ends the whole process group
+ * (measured on Windows, 2026-12-27, with and without --sandbox). So a builder or reviewer lives only as long as its command.
+ */
+const RUNS_END_WITH_COMMAND = true;
+
+/**
  * Antigravity's tool names, grouped by what the queue cares about: the 17 tools agy 1.6.1 declares (AGW-3 hand run,
  * 2026-12-19) and the file, search and wait tools the start event of a 1.6.4 run lists (2026-12-27). The two versions name
  * their file tools differently, so both sets are here and no text for the agent names one. swarm starts subagents, so it is a
@@ -142,4 +148,4 @@ const PLUGIN_LAYOUT = Object.freeze({
   maxRuleBytes: 24000,
 });
 
-module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, FAILURES, PLUGIN_LAYOUT };
+module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, RUNS_END_WITH_COMMAND, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, FAILURES, PLUGIN_LAYOUT };

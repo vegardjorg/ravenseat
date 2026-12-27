@@ -136,14 +136,28 @@ function pausedAccountsNow() {
   }
 }
 
-function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true } = {}) {
+function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true, stays = false } = {}) {
   const plan = CLN.plan(descriptors, CONFIG, { noLaunch: a.includes('--no-launch') });
   CLN.releaseHeld(plan.held, edit);
+  // AGY-FOREGROUND-1: a host that cannot leave a run behind gets the commands; `stays` is that command itself (runInCommand).
+  const inCommand = stays ? [] : plan.launch.filter((x) => x.inCommand).map((x) => x.d);
+  if (inCommand.length) {
+    const now = new Date().toISOString();
+    edit((queue) => {
+      for (const d of inCommand) {
+        const t = queue.tasks.find((x) => x.id === d.task_id);
+        if (t) t.attempts = CLN.markPrepared(t.attempts, { d, now, reason, rollback: rollbackOnFail });
+      }
+    });
+    for (const l of CLN.commandLines(inCommand, { cli: CLI })) console.log(l);
+    plan.launch = plan.launch.filter((x) => !x.inCommand);
+  }
   // PLUGIN-DECIDE-2: the picked plugin does not start these tracks; one line says why.
   const notPlugin = descriptors.length && !a.includes('--no-launch') ? TL.launchConfig(CONFIG).line : null;
   if (notPlugin) console.log(notPlugin);
-  if (!plan.launch.length) return { unlaunched: plan.agent, failed: 0 };
+  if (!plan.launch.length) return { unlaunched: plan.agent, failed: 0, launched: [] };
   const unlaunched = plan.agent;
+  const launched = [];
   let failed = 0;
   // Hoist queue.json, paused accounts and `git worktree list` once per launch batch.
   const pausedAccounts = pausedAccountsNow();
@@ -227,11 +241,14 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     };
     try {
       payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: work, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts }));
+      if (stays) payload.command_pid = process.pid; // the runner stops when this command is gone (lib/clientRunner.js)
       edit((queue) => {
         const t = queue.tasks.find((x) => x.id === d.task_id);
         if (!t) return null;
+        const now = new Date().toISOString();
+        if (stays && !CLN.keepTaken(t, d.attempt_id, { now })) throw new Error(`attempt ${d.attempt_id} was given up while this command prepared it`);
         marked = { was: t.launcher_started };
-        return TL.markStarted(t, { now: new Date().toISOString(), mode: 'local' });
+        return TL.markStarted(t, { now, mode: 'local' });
       });
       res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: own });
     } catch (e) {
@@ -260,9 +277,56 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     });
     logEvent(TL.launchedRow({ time: now, track: d.track_id, mode: payload.mode, role: payload.role, pid: res.pid, externalId: res.externalId, note: res.note }));
     console.log(TL.launchedLine(payload, res));
+    launched.push(payload);
   }
   if (failed > 0) process.exitCode = 1;
-  return { unlaunched, failed };
+  return { unlaunched, failed, launched };
+}
+
+/**
+ * `ravenseat start <id> --run <attempt|reviewer|triage>` (AGY-FOREGROUND-1): runs one builder, reviewer or triage helper that
+ * fill, resume, receive or triage prepared, and ends when it has ended. For a host that ends all a command started when the
+ * command ends (the adapter's `runsEndWithCommand`); those commands print this one. The launch and the runner are the usual
+ * ones. Run twice, the second says so in one line and starts nothing. Exit 1: the run did not start, or is not done.
+ */
+async function runInCommand(id, run) {
+  if (!/^[A-Za-z0-9][\w.-]*$/.test(run ?? '')) die('start <id> --run <attempt|reviewer|triage>: fill, resume, receive and triage print the whole command');
+  const task = read().tasks.find((x) => x.id === id);
+  if (!task) die(`Unknown task ${id}`);
+  const wake = `Next: ${CLI} pulse-check`;
+  if (!/^a\d+$/.test(run)) {
+    const scratch = val('--scratchpad');
+    const triage = run === 'triage';
+    if (triage && !scratch) die('start <id> --run triage needs the --scratchpad its line was printed with.');
+    if (!triage && !task.review_package) die(`${id} has no review under way, so no reviewer to run.`);
+    const prompt = triage ? path.join(path.resolve(scratch), `triage-${id}.md`) : path.join(task.review_package, `reviewer-${run}.md`);
+    const r = await require('./lib/reviewerStart.js').runPrepared(prompt, { id, kind: triage ? 'triage' : 'review', cfg: CONFIG });
+    console.log(`${r.line} ${wake}`);
+    if (!r.ok) process.exitCode = 1;
+    return;
+  }
+  const now = new Date().toISOString();
+  const took = edit((queue) => {
+    const t = queue.tasks.find((x) => x.id === id);
+    return t ? CLN.takePrepared(t, run, { now }) : { error: `Unknown task ${id}` };
+  });
+  if (took.error) die(took.error);
+  if (took.said) {
+    console.log(`${took.said} ${wake}`);
+    return;
+  }
+  const { d, reason, rollback } = took.prepared;
+  const { launched, unlaunched } = launchDescriptors([d], { scratch: d.prompt_file ? path.dirname(d.prompt_file) : null, reason, rollbackOnFail: rollback, stays: true });
+  if (unlaunched.length) die(`${id} ${run} was not started: the settings no longer let Ravenseat start its client. Next: ${CLI} set ${id} waiting, then ${CLI} fill --ids ${id}`);
+  if (!launched.length) return; // LAUNCH FAILED said why, and the exit code is 1
+  const CR = require('./lib/clientRunner.js');
+  const files = CR.runFiles(launched[0].report_file, run);
+  const mine = { tasks: read().tasks.filter((x) => x.id === id) };
+  const look = () => CR.builderRuns(mine).find((x) => x.attempt === run);
+  await CR.followRun({ live: () => look()?.state === 'live', stop: () => CR.requestStop(files.start) });
+  const end = look();
+  console.log(`BUILDER ${end?.done ? 'DONE' : 'NOT DONE'} ${id}: ${end ? CR.endText(end) : 'its run cannot be read'}. ${wake}`);
+  if (!end?.done) process.exitCode = 1;
 }
 
 /**
@@ -455,6 +519,7 @@ function pluginModels(queue, ids, { launches = true } = {}) {
 export function cmdStart() {
   const id = a[1];
   if (!id) die('start <id>');
+  if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
   // The usage is read before the lock (the log is large enough that this should not happen with the queue file locked). The same applies to
@@ -646,7 +711,7 @@ function fillOnlyRounds(scratch) {
 
 /**
  * The descriptors fillOnlyRounds launches or prints: one per prepared round (findWithoutAgent) whose prompt file is
- * there, each with a ROUND line. A round without its prompt file gets the resume command instead.
+ * there, each with a ROUND line. A round without its prompt file, or whose command was already run, gets the resume command instead.
  */
 export function preparedRoundDescriptors(queue, rounds, scratch, log = console.log) {
   const descriptors = [];
@@ -657,11 +722,14 @@ export function preparedRoundDescriptors(queue, rounds, scratch, log = console.l
       .filter(Boolean)
       .map((s) => path.join(s, `prompt-${trackId}.md`))
       .find((f) => fs.existsSync(f));
-    if (!prompt) {
-      log(`${trackId}: no prompt file; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
+    const attempt = AT.current(o);
+    // AGY-FOREGROUND-1: an attempt whose command was run is never handed out again (lib/clientLaunch.js markPrepared).
+    const taken = attempt?.prepared?.taken;
+    if (!prompt || taken) {
+      const why = taken ? `its command was run ${L.ageText(x.age_ms)} ago, and no builder came` : 'no prompt file';
+      log(`${trackId}: ${why}; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
       continue;
     }
-    const attempt = AT.current(o);
     const route = MR.resolveTaskRouting(o, CONFIG.models);
     log(`ROUND ${trackId}: prepared ${L.ageText(x.age_ms)} ago, no agent; prompt ${prompt}`);
     descriptors.push(roundDescriptor(o, { client: adapterFor(o).id, trackId, branch: x.branch, promptFile: prompt, baseSha: attempt?.base_sha ?? null, attempt, route }));

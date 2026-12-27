@@ -24,6 +24,12 @@
 // A failed launch rolls the task back to waiting and closes the attempt as launch-failed (applyLaunchFailed), as for
 // tracks.launch (cli/run.mjs launchDescriptors, HL-0 / C1).
 //
+// AGY-FOREGROUND-1: a host whose adapter says `runsEndWithCommand` ends all a command started when that command ends, so
+// a builder fill started would die with fill. There plan marks the entry `inCommand` (Ravenseat's own launcher only; a
+// user's may start its track elsewhere), and launchDescriptors starts nothing: it stores the descriptor on the attempt
+// (markPrepared) and prints one `ravenseat start <id> --run <attempt>` per builder (commandLines). That command takes the
+// attempt once (takePrepared), launches it as fill does and stays until the runner has ended (clientRunner.js followRun).
+//
 // Used by cli/run.mjs launchDescriptors (plan, applyLaunchFailed) and by the fill sites only through fillWait (select.js
 // selectNext and its blocked reasons, run.mjs clientWaitLines and refuseOtherClient). select.js clientWait itself stays
 // as it is, so cloud routing (logic/cloud.js, cloudAutoSend.js), pick and resume never treat a launchable task as an
@@ -117,7 +123,7 @@ function buildsHere(cfg, id, host, clients) {
 function runnerCfg(cfg, builder) {
   const t = cfg?.tracks ?? {};
   const envPass = [...(Array.isArray(t.launchEnvPass) ? t.launchEnvPass : []), ...(builder.envPass ?? [])];
-  return { ...(cfg ?? {}), tracks: { ...t, launch: [process.execPath, require('./clientRunner.js').RUNNER], launchTimeoutSec: 60, launchRoles: ['track'], launchEnvPass: envPass } };
+  return { ...(cfg ?? {}), tracks: { ...t, launch: [process.execPath, require('./clientRunner.js').RUNNER], launchTimeoutSec: require('./trackLauncher.js').DEFAULT_TIMEOUT_SEC, launchRoles: ['track'], launchEnvPass: envPass } };
 }
 
 /**
@@ -185,7 +191,8 @@ function fillWait(o, cfg, clientWait, deps) {
  * @param {{ noLaunch?: boolean, clients?: object, hostId?: string|null }} [opts]
  * CLIENT-LAUNCH-FIX-2: with --no-launch a client task fill took a slot for (launchable) goes to `held`, never to
  * `agent` (the host cannot run it as its own agent); the caller puts it back to waiting (releaseHeld).
- * @returns {{ launch: { d: object, cfg: object, client: string|null }[], agent: object[], held: object[] }}
+ * @returns {{ launch: { d: object, cfg: object, client: string|null, inCommand?: true }[], agent: object[], held: object[] }}
+ *   inCommand: the host cannot leave this run behind, so it runs in a command of its own (runsInCommand)
  */
 function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {}) {
   const list = Array.isArray(descriptors) ? descriptors : [];
@@ -200,7 +207,7 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
   const agent = [];
   for (const d of list) {
     const c = launchable(d, cfg, { ...(clients ? { clients } : {}), hostId });
-    if (c.ok) launch.push({ d, cfg: c.cfg, client: c.client });
+    if (c.ok) launch.push({ d, cfg: c.cfg, client: c.client, ...(runsInCommand(c.cfg, clients ?? registry(), hostId) ? { inCommand: true } : {}) });
     // CLIENT-AUDIT-FIX-1: only a task the host runs as its own agent. One launchable refused (autoLaunch off, a writing
     // class on a read-only client, a bad launcher) stays refused, also when resume or fill --only-rounds brings it.
     else if (all && c.agent) launch.push({ d, cfg, client: d?.client ?? null });
@@ -208,6 +215,73 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
   }
   return { launch, agent, held: [] };
 }
+
+/** Must this launch stay in a command of its own: does the host end all a command started, and is the launcher Ravenseat's own? */
+function runsInCommand(cfg, clients, hostId) {
+  let host = null;
+  try {
+    host = typeof clients.host === 'function' ? clients.host(hostId || clients.currentHost()) : null;
+  } catch {
+    return false; // error-ignored: no usable host, so the launch goes as it always did
+  }
+  if (host?.runsEndWithCommand !== true) return false;
+  const argv = require('./trackLauncher.js').launchConfig(cfg).argv ?? [];
+  const own = require('node:path').resolve(require('./clientRunner.js').RUNNER);
+  return argv.some((x) => require('node:path').resolve(x) === own);
+}
+
+/**
+ * The attempts with this descriptor's run prepared: its command is printed and nothing runs yet, so it stays `reserved`.
+ * logic/monitor.js reservedWithoutAgent names one that is never started. Prepared again (fill --only-rounds) before its
+ * command was run, it gets the new descriptor. One a command has taken stays taken, also while it is still `reserved`: a
+ * second command would start a second builder. When nothing came of it within the launch limit, resume (a round) or fill (a
+ * first start) ends it and reserves a new attempt (logic/attempt.js reserve).
+ * @param {object[]} attempts
+ * @param {{ d: object, now: string, reason: string, rollback: boolean }} o d: the mission descriptor, with its attempt_id
+ */
+const markPrepared = (attempts, { d, now, reason, rollback }) =>
+  (attempts ?? []).map((x) => (x.id === d.attempt_id && x.state === 'reserved' && !x.prepared?.taken ? { ...x, prepared: { at: now, d, reason, rollback } } : x));
+
+/**
+ * Takes a prepared run for the command that will run it (under the queue lock): only the first command gets it.
+ * @param {object} t the queue task (changed in place)
+ * @returns {{ prepared: { d: object, reason: string, rollback: boolean } } | { said: string } | { error: string }} said: one
+ *   line why nothing starts, which is no error
+ */
+function takePrepared(t, attemptId, { now }) {
+  const x = (t.attempts ?? []).find((y) => y.id === attemptId);
+  if (!x) return { error: `${t.id} has no attempt ${attemptId}` };
+  const name = `${t.id} ${attemptId}`;
+  if (x.state === 'ended') return { said: `${name} has ended${x.outcome ? ` (${x.outcome})` : ''}. Nothing new was started.` };
+  const taken = x.launched?.at ?? x.prepared?.taken;
+  if (taken) return { said: `${name} was started before (${taken}). Nothing new was started.` };
+  if (!x.prepared?.d || x.state !== 'reserved') return { error: `${name} is not prepared to run in a command: fill, start and resume print the command when it is` };
+  if (!['running', 'review'].includes(t.status)) return { said: `${t.id} is ${t.status}, so ${attemptId} is not started.` };
+  const { d, reason, rollback } = x.prepared;
+  x.prepared = { at: x.prepared.at, taken: now };
+  return { prepared: { d, reason, rollback } };
+}
+
+/**
+ * Right before its launch the command takes the attempt again (under the queue lock), so the launch limit counts from here and
+ * not from before the worktree was made. False: resume or fill gave the attempt up meanwhile, and nothing may start.
+ * @param {object} t the queue task (changed in place)
+ */
+function keepTaken(t, attemptId, { now }) {
+  const x = (t.attempts ?? []).find((y) => y.id === attemptId);
+  if (x?.state !== 'reserved' || !x.prepared?.taken) return false;
+  x.prepared.taken = now;
+  return true;
+}
+
+/** What the host does with the commands below it (fill, resume, receive, triage), in the words of merge's own reminder. */
+const IN_COMMANDS = 'Start every line below in the SAME turn, each as its own background command, then end your turn. Its end wakes you: run';
+
+/** The commands of prepared builders, each on its own line. */
+const commandLines = (list, { cli }) => [
+  `PREPARED ${list.length} builder${list.length === 1 ? '' : 's'}; none runs yet. ${IN_COMMANDS} ${cli} pulse-check then.`,
+  ...list.map((d) => `  ${cli} start ${d.task_id} --run ${d.attempt_id}`),
+];
 
 /**
  * The held descriptors of a --no-launch plan back to waiting (CLIENT-LAUNCH-FIX-2): each attempt is closed as
@@ -240,7 +314,10 @@ function releaseHeld(held, edit, { now = new Date().toISOString(), log = console
  * @returns {object} the task
  */
 function applyLaunchFailed(t, { attemptId = null, now, rollback = true, ran = false } = {}) {
-  t.attempts = require('./logic/attempt.js').markLaunchFailed(t.attempts, { attemptId, now });
+  const AT = require('./logic/attempt.js');
+  const x = attemptId ? (t.attempts ?? []).find((y) => y.id === attemptId) : null;
+  if (x?.state === 'ended' && AT.current(t) !== x) return t; // given up (reserve): the task is a newer attempt's
+  t.attempts = AT.markLaunchFailed(t.attempts, { attemptId, now });
   if (ran) require('./trackLauncher.js').markStarted(t, { now, mode: 'local' });
   if (rollback && t.status === 'running') {
     t.status = 'waiting';
@@ -378,6 +455,11 @@ module.exports = {
   launchable,
   fillWait,
   plan,
+  markPrepared,
+  takePrepared,
+  keepTaken,
+  IN_COMMANDS,
+  commandLines,
   releaseHeld,
   applyLaunchFailed,
   rollsBack,

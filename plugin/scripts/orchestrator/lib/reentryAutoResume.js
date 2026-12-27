@@ -10,7 +10,7 @@
 //     conflict is code, so past the cap only errorRoute.hardCap or mode ask stops it), a free run
 //     slot, no owner block and a conflict that is not hard gets `resume <id> --reason fix` from the pulse, once per
 //     conflict (key reentry-fix:<id>:<tip at the check>, in auto-transitions.json), and one START REENTRY FIX item that
-//     wakes the session with the round's prompt;
+//     wakes the session with the round's prompt, or with the command that runs the round when resume printed one;
 //   - expire: a round prepared here that no agent took (the NO AGENT facts: cli/tracks.mjs findWithoutAgent, prepared)
 //     once its reservation passed attempts.reservationTtlMin (logic/attempt.js, default 30 min) gets
 //     `attempt close <id> --outcome abandoned`, so the task is back to waiting with its REENTRY CONFLICT line (the key
@@ -163,6 +163,15 @@ function promptOf(out) {
 }
 
 /**
+ * The command that runs the round, from resume's output, or null: a host that cannot leave a run behind gets one on a line
+ * of its own (AGY-FOREGROUND-1, lib/clientLaunch.js commandLines), and the pulse prints nothing else of that output. Pure.
+ */
+function commandOf(out, id) {
+  const lines = String(out ?? '').split(/\r?\n/).map((l) => /^ {2}(\S.* start (\S+) --run a\d+)$/.exec(l));
+  return lines.find((m) => m?.[2] === id)?.[1] ?? null;
+}
+
+/**
  * The step: expire, then prepare. `d` is injected: { mode, memory, write(entries), read() -> entries|null (optional),
  * run(args) -> { code, out },
  * attemptOf(id) -> attempt|null (after the resume), noAgent() -> list, ttlMin, slotsFree, busy, heldIds, cfg, now, cli,
@@ -229,10 +238,13 @@ function runStep(queue, d) {
     decisions.push({ task: act.taskId, head: act.headSha, kind: 'prepare', outcome: res.ok ? 'round prepared' : `failed: ${res.error ?? `exit ${code}`}` });
     if (res.ok) {
       const prompt = promptOf(out);
+      const command = commandOf(out, act.taskId);
+      const what = `START REENTRY FIX ${act.taskId}: back from a park with a conflict; the fix round is prepared (autonomy.transitions ${mode})`;
+      const back = `Not taken within ${d.ttlMin} min, it goes back to waiting.`;
       items.push(
-        `START REENTRY FIX ${act.taskId}: back from a park with a conflict; the fix round is prepared (autonomy.transitions ${mode}), ` +
-          `start its agent with the prompt ${prompt ?? `in its scratchpad (${cli} fill --only-rounds prints the line)`}. ` +
-          `Not taken within ${d.ttlMin} min, it goes back to waiting.`,
+        command
+          ? `${what}. ${back} Start it as its own background command, then end your turn: ${command}`
+          : `${what}, start its agent with the prompt ${prompt ?? `in its scratchpad (${cli} fill --only-rounds prints the line)`}. ${back}`,
       );
     } else {
       lines.push(`AUTO REENTRY ${act.taskId}: ${cli} resume ${act.taskId} --reason fix failed (exit ${code}): ${res.error ?? ''}; not tried again for this conflict, its REENTRY CONFLICT line stays.`);
@@ -241,4 +253,4 @@ function runStep(queue, d) {
   return { items, lines, decisions, changed, entries: state };
 }
 
-module.exports = { KIND, MAX_FILES, keyOf, hardReason, decideReentry, expireReentry, promptOf, runStep };
+module.exports = { KIND, MAX_FILES, keyOf, hardReason, decideReentry, expireReentry, promptOf, commandOf, runStep };
