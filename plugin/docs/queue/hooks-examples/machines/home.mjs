@@ -143,7 +143,7 @@ export async function bringHome({ worktree, branch, sentSha, remoteUrl, remoteBr
     const filters = [...new Set(keys.map((k) => k.slice(0, k.lastIndexOf('.'))))];
     const noFilters = filters.flatMap((f) => ['smudge=', 'clean=', 'process=', 'required=false'].flatMap((s) => ['-c', `${f}.${s}`]));
     // Files git does not track are left to the merge: it stops when one of them, ignored or not, would be overwritten.
-    const changed = await git(...noFilters, 'status','--porcelain', '--untracked-files=no');
+    const changed = await git(...noFilters, 'status', '--porcelain', '--untracked-files=no');
     if (changed.code !== 0) return notHome(`git could not read the worktree: ${words(changed)}`);
     if (changed.out) return notHome(`the worktree has changes that are not committed: ${worktree}`);
     const moved = await git(...noFilters, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--quiet', tip);
