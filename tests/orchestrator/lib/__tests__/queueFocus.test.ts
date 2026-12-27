@@ -948,6 +948,7 @@ describe('queue.mjs: a dependency on a parked task at add, edit and park (PARK-D
   let folder: string;
   const run = (args: string[]) => {
     const r = runNode(QUEUE_MJS, args, {
+      cwd: folder, // outside every git tree: on a queue/* branch add counts as a track and prints fewer warnings
       env: cleanEnv({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
     });
     return { code: r.code, out: r.stdout, error: r.stderr };

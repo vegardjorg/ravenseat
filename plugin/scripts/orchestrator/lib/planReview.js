@@ -154,7 +154,8 @@ const FILE_FIELDS = new Set([...GRANT_FIELDS, 'owner_db']);
  *   - the changelog holds every ownership change since the review, with its `before` (the files the review saw), and
  *     none of them changes owner_db (a database grant is the data model, point 1 of the checklist);
  *   - no newly granted file (owned_files or shared_patch, not in the review's set) is protected (lib/mergeGuard.js
- *     isProtected) or is the file a zone hit names (a zone the review had not seen through that file).
+ *     isProtected) or is the file a zone hit names (a zone the review had not seen through that file). A file the review
+ *     named itself (plan_review.files, PLANREV-FILES-1) is in its set, so adding what it asked for keeps it.
  * Reads (`reads`) are no ownership field, so a reads grant never voided the review.
  */
 function grantKeepsReview(o, queue, reviewed, { missionMtimeMs = null, zones = [], protectedPaths = undefined } = {}) {
@@ -185,6 +186,9 @@ function grantKeepsReview(o, queue, reviewed, { missionMtimeMs = null, zones = [
     for (const p of Object.hasOwn(seen, f) ? seen[f].files : cur) if (typeof p === 'string') before.add(norm(p));
     for (const p of cur) if (typeof p === 'string') now.push(p);
   }
+  // PLANREV-FILES-1: a file the review itself named (`path`, `path:12` or `path:12-20`) is one it has seen.
+  const named = o?.plan_review?.files;
+  for (const p of Array.isArray(named) ? named : []) if (typeof p === 'string') before.add(norm(p.replace(/:\d+(?:-\d+)?$/, '')));
   const added = now.filter((p) => norm(p) && !before.has(norm(p)));
   if (!added.length) return true;
   const MG = require('./mergeGuard.js');

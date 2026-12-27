@@ -122,6 +122,20 @@ describe('which tasks need a plan review (needsPlanReview)', () => {
       );
     });
 
+    it('PLANREV-FILES-1: a protected file the review named keeps it when added; one it did not name still voids it', () => {
+      const named = (...files: string[]) => ({ plan_review: { result: 'notes', at: ago(0.3), files } });
+      expect(need(granted(['.claude/settings.json'], named('src/a.ts', '.claude/settings.json:12')))).toBe(false);
+      expect(need(granted(['.claude/settings.json'], named('.Claude\\settings.json:12-20')))).toBe(false);
+      expect(need(granted(['.claude/settings.json'], named('src/other.ts:3')))).toBe(true);
+      // One named and one not: the one it did not name decides. A named folder is not every file in it.
+      expect(need(granted(['.claude/settings.json', '.claude/hooks/x.js'], named('.claude/settings.json')))).toBe(true);
+      expect(need(granted(['.claude/settings.json'], named('.claude/')))).toBe(true);
+      // The file of a zone hit counts as seen the same way.
+      expect(need(granted(['src/auth/a.ts'], named('src/auth/a.ts:4')), { zones: [zone] })).toBe(false);
+      // No readable list: as before.
+      expect(need(granted(['.claude/settings.json'], { plan_review: { result: 'ok', at: ago(0.3), files: '.claude/settings.json' } }))).toBe(true);
+    });
+
     it('fail safe: a content edit, a database grant or a grant the changelog no longer holds asks again', () => {
       const content = granted(['src/y.ts']);
       content.q.changelog.push({ nr: 2, at: ago(0.05), by: 'x', action: 'edit', changes: [{ id: 'DB1', field: 'mission' }] } as any);

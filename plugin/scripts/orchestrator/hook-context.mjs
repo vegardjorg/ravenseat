@@ -456,9 +456,10 @@ function reportJoin(input, { tail, queueJson, now }) {
       addTo(out) {
         if (out?.decision === 'block') return out;
         const notice = RJ.noticeOnce({ folder: QUEUE_FOLDER, queue: queueJson, session: input.session });
-        const used = (HK.contextOf(out) ?? '').length + notice.length + 2;
+        const note = r.note ?? ''; // PLANREV-FILES-1: this report has no FINDINGS line and does not count
+        const used = (HK.contextOf(out) ?? '').length + notice.length + note.length + 3;
         const joint = r.textFor?.(Math.max(0, RJ.JOINT_MAX - used)) ?? '';
-        const text = [joint, notice].filter(Boolean).join('\n');
+        const text = [note, joint, notice].filter(Boolean).join('\n');
         return text ? merge(out, { additionalContext: text }) : out;
       },
     };

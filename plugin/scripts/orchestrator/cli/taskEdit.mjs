@@ -34,7 +34,7 @@ import { settleOwnerSpend } from './decide.mjs';
 
 // The lock on the finish line and the ownership (done_when, acceptance, owned_files, shared_patch, owner_db, migr_block;
 // lib/doneCheck.js LOCKED_FIELDS and doneLockError): edit and undo refuse a change after the start unless --by is owner
-// or theBoard, and always from inside a track worktree.
+// or theBoard, and always from inside a track worktree. One exception: takesUnchangedFiles (FR-252).
 const D = require('./lib/doneCheck.js');
 // The wiring spec's open items stop `set <id> done` (lib/wiringItems.js; wiring.stop false turns it off).
 const WI = require('./lib/wiringItems.js');
@@ -99,6 +99,33 @@ const lockError = (o, changes) => {
     inTrack: locked ? trackBranchHere() : null,
   });
 };
+/**
+ * FR-252: does this locked edit only take files away from a started task that the task has not changed? Then the
+ * orchestrator may do it without the owner: nothing the track has built loses its owner. Not from a track worktree, not
+ * with another locked field or an added file, and not for a finished task. The files the task has changed are the ones in
+ * its branch's diff and the uncommitted ones in its worktree.
+ * @returns {{ ok: boolean, changed: string[] } | null} changed: the entries that stay because of a change; null when this
+ *   is no such edit, or git cannot answer (the lock holds as before)
+ */
+function takesUnchangedFiles(o, field, queue) {
+  if (trackBranchHere() || ['done', 'cancelled'].includes(o.status)) return null;
+  const { owned_files: next, ...rest } = field;
+  if (!Array.isArray(next) || !Array.isArray(o.owned_files) || lockError(o, rest)) return null;
+  const norm = (p) => String(p).trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '').toLowerCase();
+  const written = (p) => String(p).trim().replace(/\\/g, '/');
+  const had = new Set(o.owned_files.map(written));
+  const keep = new Set(next.map(norm));
+  const gone = o.owned_files.filter((p) => !keep.has(norm(p)));
+  // What stays must be an entry it had, as it was written: another spelling is a new entry.
+  if (!gone.length || next.some((p) => !had.has(written(p))) ||gone.some((p) => !norm(p) || /[*?]/.test(p))) return null;
+  const branch = o.branch ?? branchFor(o.id);
+  const diff = git(['diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', `refs/heads/${BASE}...refs/heads/${branch}`, '--']);
+  const open = diff == null ? null : D.uncommittedFiles(branch, git, queue.tasks);
+  if (diff == null || open == null) return null;
+  const files = [...diff.split('\0').filter(Boolean), ...open].map(norm);
+  const changed = gone.filter((p) => files.some((f) => f === norm(p) || f.startsWith(`${norm(p)}/`)));
+  return { ok: !changed.length, changed };
+}
 /**
  * The task with its attempts brought up to date with the time log (IN-10c #6): the lock starts with the agent's start
  * row, which reaches the attempt only at the next fill or start. Read only when a locked field is changed; never written
@@ -548,7 +575,8 @@ export function cmdEdit() {
     const fixesBefore = FX.fixesList(o.fixes) ?? [];
     // The finish line is fixed once the task has started (only the owner moves it, never a track).
     const locked = lockError(o, field);
-    if (locked) die(`Not changed: ${locked}`);
+    const taken = locked ? takesUnchangedFiles(o, field, queue) : null;
+    if (locked && !taken?.ok) die(`Not changed: ${locked}${taken?.changed.length ? `. Files changed by the task: ${taken.changed.join(', ')}` : ''}`);
     // PERM-APPLY-1 (bonus 08.12 part 2): --by owner on an edit that needs none (no field locked after the start, and a
     // bonus only on a task not started) is said, not accepted silently: the owner dialog was not needed for it.
     if (OWNER_BY.has(String(byName()).trim()) && !D.doneLockError(o, field, { by: null }) && (bonus == null || ['proposed', 'waiting'].includes(o.status)))

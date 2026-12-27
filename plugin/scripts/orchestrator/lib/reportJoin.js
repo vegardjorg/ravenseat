@@ -12,6 +12,8 @@
 //   ANY DOUBT LETS THE REPORT THROUGH: an unknown agent, task or round, no FINDINGS line, counts that differ between the
 //   message and the transcript, a transcript that cannot be read, another client, a lock or a write that fails, and no
 //   sign that the missing reviewer works. A track report, a triage answer and an owner message are never touched.
+//   A report of the current round with no FINDINGS line goes through with one line that says it does not count
+//   (PLANREV-FILES-1, noFindingsNote); REVIEW BLOCKED has its own path and gets none.
 //   The hold is written (<dataFolder>/report-join.json, under the store lock) before the block; no write, no block.
 //   A held report must not look like a dead reviewer: heldNotice names it after a compaction and once per session on the
 //   next message that passes, and pulseItems names it when it has waited HELD_MIN, or when all are in and nobody acted.
@@ -432,15 +434,30 @@ function roundFacts({ task, rows, queue, now, tail, fileOf }) {
 
 const NONE = Object.freeze({ action: 'none' });
 
+/** A start message longer than this, or on more than one line, is not repeated in the note (receive's is one short line). */
+const START_MAX = 500;
+
+/**
+ * PLANREV-FILES-1: the line for a report of the current round without a FINDINGS line, which the merge does not count.
+ * Said when it comes in, not first at the merge. The start line is the message the reviewer itself was started with. Pure.
+ */
+function noFindingsNote({ type, task, mission }) {
+  const start = String(mission ?? '').trim();
+  const again = start && start.length <= START_MAX && !/[\r\n]/.test(start) ? `. Start a new ${type} with: "${start}"` : '';
+  return `${type}'s report for ${task} has no FINDINGS line and does not count: run it again${again}`;
+}
+
 /**
  * The hook's step for one message (hook-context.mjs, main session only): 'none' (not a reviewer report it knows, or a
  * doubt), 'hold' with the block's reason, or 'pass' with textFor(room), the text of the reports held before it.
- * Never throws.
+ * 'none' and 'pass' may have `note`: one line to show with the message (noFindingsNote). Never throws.
  * @param {{ prompt: string, transcript: string, tail?: string, folder: string, queue: () => object|null,
  *   rows: (from: number) => object[], now?: number, fsImpl?: object, lockWaitMs?: number }} x
  */
 function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows: rowsOf, now = Date.now(), fsImpl, lockWaitMs }) {
   let withoutState = () => NONE; // what a failed lock or write gives
+  let note = '';
+  const noted = (r) => (note ? { ...r, note } : r);
   try {
     const agent = reportSender(prompt);
     if (!agent || !transcript) return NONE;
@@ -475,11 +492,16 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
     const type = require('./projectRoot.js').bareAgentType(mine[0]?.agent_type);
     if (!type || !chosen.includes(type) || mine.some((r) => r.client && r.client !== adapterOf().id)) return NONE;
     const current = task.status === 'review' && gate.sha === bound.sha && gate.round === bound.round;
+    // PLANREV-FILES-1: from here on every way out brings the note; `unread` is true with it, so the report is never held.
+    if (current && !own.report?.line && !said?.line && require('./findingLine.js').blockedReason(answer) === null) note = noFindingsNote({ type, task: task.id, mission });
+    withoutState = () => noted(NONE);
     const facts = current ? roundFacts({ task, rows, queue, now, tail, fileOf: (id) => transcriptOf(transcript, id) }) : { alive: [], delivered: [] };
     // Stored in the state file, so redacted first (lib/storeText.js); the full text is never stored here.
     const linesOf = (said) => require('./storeText.js').storeText(findingLines(said).join('\n'), { maxChars: LINES_MAX }).split('\n');
     const lines = linesOf(answer);
     const report = { agent, type, path: file, counts: unread ? null : own.report.counts, lines };
+    // Which answer the note was for: the separate message that the same agent finished does not say it once more.
+    if (note) report.noted = crypto.createHash('sha256').update(String(answer)).digest('hex').slice(0, 12);
     const key = keyOf({ task: task.id, ...bound });
     // The state file is only a claim. A held report is quoted when the time log says its agent is that reviewer, and its
     // transcript was started for this task, commit and round; its path and lines then come from the transcript.
@@ -517,7 +539,7 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
     withoutState = () => {
       const record = readState(folder).records[key];
       const held = listOf(record?.held).filter((h) => h.agent !== agent);
-      return held.length ? pass(record, held) : NONE;
+      return noted(held.length ? pass(record, held) : NONE);
     };
     const high = unread || said.counts.H > 0 || /\bH\s*=\s*0*[1-9]/.test(said.line);
     const r = updateState(
@@ -525,13 +547,14 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
       (state) => {
         // A report of a round that is over goes through; only what was held for that round comes with it.
         if (!current && !listOf(state.records[key]?.held).length) return null;
+        if (note && listOf(state.records[key]?.given).some((g) => g.agent === agent && g.noted === report.noted)) note = '';
         return applyReport(state, { task: task.id, ...bound, chosen, current, high, report, now, ...facts });
       },
       { fsImpl, lockWaitMs },
     );
     if (!r) return NONE;
     if (r.action === 'hold') return { action: 'hold', reason: holdReason(r.record) };
-    return pass(r.record, r.held);
+    return noted(pass(r.record, r.held));
   } catch {
     try {
       return withoutState(); // error-ignored: the report goes through; what was held before stays for the pulse

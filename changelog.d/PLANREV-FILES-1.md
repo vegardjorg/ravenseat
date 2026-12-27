@@ -1,0 +1,1 @@
+Fixed: less repeated review work: adding a file the plan review asked for keeps that review, a reviewer report without a FINDINGS line is named when it comes in instead of at the merge, and `edit --files` can take a file the task has not changed away from a started task.

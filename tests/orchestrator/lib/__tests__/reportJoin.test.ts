@@ -482,6 +482,66 @@ describe('REPORT-JOIN-1 A: failure paths', () => {
   });
 });
 
+describe('PLANREV-FILES-1: a report without a FINDINGS line is named at once', () => {
+  const PROSE = 'I read the change and it looks fine to me.';
+  const NOTE = "reviewer's report for A-4 has no FINDINGS line and does not count: run it again";
+
+  it('the line comes with the report and its start line, and the report is not held while another reviewer works', async () => {
+    agent('r1', 'reviewer', PROSE);
+    agent('r2', 'reviewer-tests');
+    const answer = await send(handBack('r1', PROSE));
+    expect(answer.decision).toBeUndefined();
+    expect(contextOf(answer)).toContain(NOTE);
+    expect(contextOf(answer)).toContain('Read C:/s/rev-A-4/reviewer-x.md and follow it.');
+    // The separate note that the same agent finished says nothing more.
+    const done = `<task-notification>\n<task-id>r1</task-id>\n<status>completed</status>\n<result>${PROSE}</result>\n</task-notification>`;
+    expect(contextOf(await send(done))).not.toContain('no FINDINGS line');
+  });
+
+  it('the only reviewer of the round gets it too, and what was held before still comes along', async () => {
+    setQueue(task({ review_reviewers: ['reviewer'] }));
+    agent('r1', 'reviewer', PROSE);
+    expect(contextOf(await send(handBack('r1', PROSE)))).toContain(NOTE);
+    setQueue(task());
+    fs.rmSync(stateFile());
+    agent('r1', 'reviewer', PROSE);
+    agent('r2', 'reviewer-tests', report('beta'));
+    agent('r3', 'reviewer');
+    expect((await send(handBack('r2', report('beta')))).decision).toBe('block');
+    const text = contextOf(await send(handBack('r1', PROSE)));
+    expect(text).toContain(NOTE);
+    expect(text).toContain('beta text of the report.');
+  });
+
+  it('a failed write still gives the line, and never holds the report', () => {
+    agent('r1', 'reviewer', PROSE);
+    agent('r2', 'reviewer-tests');
+    const fsImpl = { ...fs, writeFileSync: () => { throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); } };
+    const answer = direct(handBack('r1', PROSE), { fsImpl });
+    expect(answer.action).toBe('none');
+    expect(answer.note).toContain(NOTE);
+  });
+
+  it('no line for REVIEW BLOCKED, a report with FINDINGS, an unknown task, an older round or a task that left review', async () => {
+    const quiet = async (id: string, text: string) => {
+      const answer = await send(handBack(id, text));
+      expect(answer.decision, id).toBeUndefined();
+      expect(contextOf(answer), id).not.toContain('no FINDINGS line');
+    };
+    agent('b1', 'reviewer', 'REVIEW BLOCKED: the package is empty');
+    await quiet('b1', 'REVIEW BLOCKED: the package is empty');
+    agent('f1', 'reviewer', report('alpha'));
+    await quiet('f1', report('alpha'));
+    agent('u1', 'reviewer', PROSE, { taskId: 'NOT-HERE' });
+    await quiet('u1', PROSE);
+    agent('o1', 'reviewer', PROSE, { round: 7 });
+    await quiet('o1', PROSE);
+    setQueue(task({ status: 'running' }));
+    agent('r1', 'reviewer', PROSE);
+    await quiet('r1', PROSE);
+  });
+});
+
 describe('REPORT-JOIN-1 A: a held report is not a dead reviewer', () => {
   it('5: after a compaction the held reports are named, inside the text limit', async () => {
     agent('r1', 'reviewer', report('alpha'));
