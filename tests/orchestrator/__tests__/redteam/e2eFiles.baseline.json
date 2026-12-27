@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 364,
+  "max": 365,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
@@ -61,6 +61,10 @@
     {
       "file": "tests/orchestrator/lib/__tests__/machinesWorker.test.ts",
       "reason": "MACH-WORKER-1 (363 to 364; the mission names this file): that a client lives on when the session that started it is killed, that stop ends one process group and no reused pid, and that a cut stream is read on, are what the operating system does with real processes; no file there covers the worker script"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/machinesHome.test.ts",
+      "reason": "MACH-RETURN-1 (owner yes 27.12, 364 to 365; the mission names this file): git's object check, its hooks, its refs and its fast-forward are what is tested, between two real repositories; no process but git starts"
     }
   ]
 }
