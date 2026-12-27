@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { cleanGitEnv } from './fixtures/gitTemplate';
 
 const require = createRequire(import.meta.url);
 const D = require('../../../plugin/scripts/orchestrator/lib/doneCheck.js');
@@ -72,7 +73,7 @@ function setup() {
   const worktree = path.join(folder, 'wt-R');
   fs.mkdirSync(repo);
   const g = (args: string[], cwd = repo) =>
-    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', cwd, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv() }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', '--', 'README.md']);
@@ -291,7 +292,7 @@ describe('queue.mjs edit, undo, add and trackFile with the done lock', () => {
       q.tasks.find((o) => o.id === 'R')!.owned_files = files;
       fs.writeFileSync(file, JSON.stringify(q));
     };
-    const g = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...ID, ...args], { stdio: 'ignore' });
+    const g = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...ID, ...args], { stdio: 'ignore', env: cleanGitEnv() });
     const refused = (list: string, cwd?: string) => {
       const before = find('R').owned_files;
       const r = run(['edit', 'R', '--files', list], cwd);
