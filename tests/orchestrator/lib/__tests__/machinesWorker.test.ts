@@ -8,8 +8,8 @@
 // crashed, and is only named after a clean one; (5) `check` gives no value of a file, a variable or a client; (6) a start
 // that fails leaves nothing that blocks the next; (7) a second start and a clean of a live run are refused.
 //
-// Real processes and real git: what is tested is what the operating system does. The client is a script of this test. The
-// tests that need a process group are skipped on Windows, which has none; CI runs them on Linux and macOS.
+// Real processes and real git: what is tested is what the operating system does. The client is a script of this test. On Windows
+// a stand-in for its SSH server runs each command as that does: with cmd.exe or PowerShell, in a job that ends all in it with the session.
 // =============================================================
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -19,7 +19,9 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
-import { VERBS, bornOf, endRun, familyOf, makeContext, psProcesses, start } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
+import { bringHome } from '../../../../plugin/docs/queue/hooks-examples/machines/home.mjs';
+import { ALIAS, gitEnv, run as callThere, writeLink } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
+import { VERBS, bornOf, endRun, familyOf, makeContext, programFor, psProcesses, start, windowsProcesses } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
 import { pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
 
 const SOURCE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines', 'worker.mjs');
@@ -42,6 +44,8 @@ const alive = (pid: number) => {
     return false; // it ended just now
   }
 };
+/** Windows says that a process has ended a moment before the pipe it held is gone. */
+const gone = (p: { pid: number; born: string }) => !alive(p.pid) && (!WINDOWS || !fs.readdirSync('\\\\.\\pipe\\').includes(p.born));
 const end = (pid: number) => {
   try {
     process.kill(pid, 'SIGKILL');
@@ -93,7 +97,7 @@ const say = (o) => fs.writeSync(1, JSON.stringify(o) + '\\n');
 
 /** A worker's folder with the project pushed to it. */
 function machine() {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'mach-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), WINDOWS ? 'mach me ' : 'mach-')));
   temps.push(home);
   const root = path.join(home, '.ravenseat-worker', 'main1');
   fs.mkdirSync(root, { recursive: true });
@@ -347,7 +351,7 @@ describe('the list (MACH-MANY-1)', () => {
     await m.one('start', 'T-2-a1', onList(m, 2, 'exit=0'));
     const { supervisor, client } = m.procs('T-1-a1');
     for (const { pid } of [supervisor, client]) end(pid);
-    await until(() => !alive(supervisor.pid) && !alive(client.pid), 'both to be gone');
+    await until(() => gone(supervisor) && gone(client), 'both to be gone');
     expect(stateNow(m, 'T-2-a1')?.status).toBe('waiting');
     await m.one('list');
     expect(await m.ended('T-2-a1')).toMatchObject({ reason: 'done' });
@@ -466,7 +470,7 @@ fs.readFileSync = (f, ...a) => {
     await until(() => m.events('T-1-a1').length, 'the file');
     end(supervisor.pid);
     end(client.pid);
-    await until(() => !alive(supervisor.pid) && !alive(client.pid), 'the end of both');
+    await until(() => gone(supervisor) && gone(client), 'the end of both');
     // Two at once: one of them writes the end, and there is one commit.
     const [a, b] = await Promise.all([m.one('state', 'T-1-a1'), m.one('state', 'T-1-a1')]);
     expect(a).toMatchObject({ ok: true, state: { status: 'ended', reason: 'crashed', exit_code: null, uncommitted: false } });
@@ -482,7 +486,7 @@ fs.readFileSync = (f, ...a) => {
     await until(() => m.events('T-1-a1').length, 'the file');
     end(supervisor.pid); // as the supervisor that could not write the end: it is gone, and state.json still says running
     end(client.pid);
-    await until(() => !alive(supervisor.pid) && !alive(client.pid), 'the end of both');
+    await until(() => gone(supervisor) && gone(client), 'the end of both');
 
     const real = m.context();
     const write = (file: string, text: string) => {
@@ -580,7 +584,7 @@ describe('what a stop ends', () => {
   });
 });
 
-describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process groups, and is no worker)', () => {
+describe('stop', () => {
   it('ends the client and what it started, also what ignores the soft signal, and nothing else; the work is one WIP commit', async () => {
     const m = machine();
     await m.ready();
@@ -594,7 +598,7 @@ describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process grou
     const child = Number(await until(() => fs.existsSync(path.join(m.dir('T-1-a1'), 'child.pid')) && fs.readFileSync(path.join(m.dir('T-1-a1'), 'child.pid'), 'utf8'), 'the child'));
     pids.add(child);
 
-    expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true, state: { status: 'ended', reason: 'stopped', signal: 'SIGTERM', uncommitted: false } });
+    expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true, state: { status: 'ended', reason: 'stopped', ...(WINDOWS ? { exit_code: 1 } : { signal: 'SIGTERM' }), uncommitted: false } });
     await until(() => !alive(client.pid) && !alive(child), 'the end of the group');
     expect([other.pid as number, second.client.pid, second.supervisor.pid].map(alive)).toEqual([true, true, true]);
     expect(m.git(m.repo, 'log', '--format=%s', `${m.base}..queue/T-1`)).toBe('WIP: T-1-a1 (stopped)');
@@ -628,7 +632,7 @@ describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process grou
     expect(alive(other.pid as number)).toBe(true);
   }, TEST_MS);
 
-  it('a process is known by its pid and its birth (/proc on Linux, ps on macOS), and one that has ended has none', async () => {
+  it('a process is known by its pid and its birth (/proc on Linux, ps on macOS, its process list on Windows), and one that has ended has none', async () => {
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanEnvNoGit() });
     const pid = other.pid as number;
     pids.add(pid);
@@ -660,6 +664,201 @@ describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process grou
     expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: false, state: { status: 'ended', reason: 'crashed' } });
     await new Promise((r) => setTimeout(r, 300));
     expect(alive(other.pid as number)).toBe(true);
+  }, TEST_MS);
+});
+
+describe('Windows (MACH-WIN-1)', () => {
+  const ticks = (ms: number) => String(BigInt(ms + 62_135_596_800_000) * 10_000n);
+  const lines = (...rows: [number, number, number][]) => rows.map(([pid, ppid, ms]) => `${pid} ${ppid} ${ticks(ms)}\r\n`).join('');
+  const T = 1_800_000_000_000;
+
+  it('its process list: a client is known by the moment we started it, and a parent only counts when it is older', () => {
+    const client = { pid: 100, born: `${T - 50}-${T + 50}` };
+    // 101 comes from the client; 7 is older, and its real parent had the pid 100 before; 102 comes from 101.
+    const all = windowsProcesses(lines([100, 1, T], [101, 100, T + 900], [7, 100, T - 9000], [102, 101, T + 1000]), [client]);
+    expect(familyOf([client], all).map((p) => p.pid).sort()).toEqual([100, 101, 102]);
+    expect(all[0].born).toBe(client.born);
+    // The client has ended: what it started is still found. When its pid is another process now, nothing is.
+    expect(familyOf([client], windowsProcesses(lines([101, 100, T + 900], [7, 100, T - 9000]), [client])).map((p) => p.pid).sort()).toEqual([100, 101]);
+    expect(familyOf([client], windowsProcesses(lines([100, 1, T + 5000], [101, 100, T + 9000]), [client]))).toEqual([]);
+  });
+
+  it('a client by its name: an .exe as it is, what a .cmd from npm starts, variables in front, and a batch file we cannot read is refused', () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'mach me ')));
+    temps.push(dir);
+    const js = path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    fs.writeFileSync(path.join(dir, 'claude.exe'), '');
+    fs.writeFileSync(path.join(dir, 'codex.cmd'), '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n)\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+    fs.writeFileSync(path.join(dir, 'agy.bat'), '@start something\r\n');
+    const env = { Path: `relative;"${dir}"`, A: '1' };
+    const call = (program: string, ...args: string[]) => programFor(program, args, env, true);
+    const text = 'two\nlines "and" %PATH% & more';
+    expect(call('claude', text)).toEqual({ file: path.join(dir, 'claude.exe'), args: [text], env });
+    expect(call('env', 'RVS_REPORT_FILE=C:\\a b/report.md', 'X=a=b', 'codex', 'exec', '-c', 'k=v', text)).toEqual({ file: process.execPath, args: [js, 'exec', '-c', 'k=v', text], env: { ...env, RVS_REPORT_FILE: 'C:\\a b/report.md', X: 'a=b' } });
+    expect(call('missing')).toEqual({ file: 'missing', args: [], env });
+    expect(() => call('agy')).toThrow(/agy\.bat is a batch file.*install the client as an \.exe file, or with npm/);
+    expect(programFor('env', ['A=1', 'claude'], env, false)).toEqual({ file: 'env', args: ['A=1', 'claude'], env });
+  });
+
+  /**
+   * A stand-in for ssh and the SSH server of Windows, with the real ssh.mjs, worker.mjs and git. Each session is in a job of its own that
+   * ends all in it when the session ends, as that server is taken to do. What git starts itself is not in one.
+   */
+  async function server(m: ReturnType<typeof machine>) {
+    const box = path.join(m.home, 'server');
+    fs.mkdirSync(box);
+    const file = path.join(box, 'ssh.cjs');
+    fs.writeFileSync(
+      file,
+      `const fs = require('node:fs'); const cp = require('node:child_process'); const path = require('node:path');
+const args = process.argv.slice(2);
+const config = args[args.indexOf('-F') + 1];
+const text = fs.readFileSync(config, 'utf8');
+if (/PreferredAuthentications none/.test(text)) {
+  fs.writeFileSync(/UserKnownHostsFile "(.*)"/.exec(text)[1], 'ravenseat-machine ssh-ed25519 ' + process.env.FAKE_HOST_KEY + '\\n');
+  process.stderr.write('debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5\\nPermission denied (publickey).\\n');
+  process.exit(255);
+}
+const line = args.slice(args.indexOf('-F') + 3).join(' '); // as ssh sends it
+const go = () => {
+  if (process.env.FAKE_JOB && !fs.existsSync(path.join(__dirname, process.pid + '.go'))) return setTimeout(go, 20);
+  const power = process.env.FAKE_SHELL === 'powershell';
+  const shell = power ? process.env.SystemRoot + '\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe' : process.env.SystemRoot + '\\\\System32\\\\cmd.exe';
+  const rest = power ? ['-NoProfile', '-c', '"' + line.replaceAll('"', '\\\\"') + '"'] : ['/c', '"' + line + '"'];
+  cp.spawn(shell, rest, { stdio: 'inherit', windowsHide: true, windowsVerbatimArguments: true, cwd: process.env.USERPROFILE }).on('exit', (c) => process.exit(c));
+};
+go();
+`,
+    );
+    // Holds the jobs: "<pid>" puts a process in a new one, "end <pid>" ends that job.
+    const jobs = spawn(
+      `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+      [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `$k = Add-Type -PassThru -Name K -Namespace Rvs -MemberDefinition '
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateJobObject(IntPtr a, IntPtr n);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetInformationJobObject(IntPtr j, int c, byte[] i, int n);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(int a, bool i, int p);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr h);';
+$all = @{}; $limits = New-Object byte[] 144; $limits[17] = 0x20;
+[Console]::Out.WriteLine('up');
+while ($null -ne ($l = [Console]::In.ReadLine())) {
+  if ($l -like 'end *') { $id = $l.Substring(4); if ($all[$id]) { [void]$k::CloseHandle($all[$id]); $all.Remove($id) }; [Console]::Out.WriteLine($l); continue }
+  $j = $k::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero); $p = $k::OpenProcess(0x101, $false, [int]$l);
+  $ok = $k::SetInformationJobObject($j, 9, $limits, 144) -and $k::AssignProcessToJobObject($j, $p); [void]$k::CloseHandle($p); $all[$l] = $j;
+  [Console]::Out.WriteLine("$l $ok")
+}`,
+      ],
+      { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true },
+    );
+    pids.add(jobs.pid as number);
+    let said = '';
+    jobs.stdout!.setEncoding('utf8').on('data', (d: string) => (said += d));
+    await until(() => said.includes('up'), 'the holder of the jobs');
+    let shell = 'cmd';
+    const env = () => ({ ...m.env, USERPROFILE: m.home, FAKE_SHELL: shell, FAKE_HOST_KEY: Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64') });
+    const sessions: number[] = [];
+    const startThere = (program: string, args: string[], o: object) => {
+      if (program !== 'ssh') return spawn(program, args, o);
+      const child = spawn(process.execPath, [file, ...args], { ...o, env: { ...env(), FAKE_JOB: '1' } });
+      const pid = child.pid as number;
+      sessions.push(pid);
+      jobs.stdin!.write(`${pid}\n`);
+      until(() => said.includes(`${pid} True`), 'the job of a session').then(() => fs.writeFileSync(path.join(box, `${pid}.go`), ''), () => child.kill());
+      child.once('exit', () => jobs.stdin!.write(`end ${pid}\n`));
+      return child;
+    };
+    const ended = () => until(() => sessions.every((pid) => said.includes(`end ${pid}\r\n`)), 'the end of the sessions');
+    const forGit = (link: object) => {
+      const e = gitEnv(link as Parameters<typeof gitEnv>[0]) as Record<string, string>;
+      const node = `'${process.execPath.replaceAll('\\', '/')}' '${file.replaceAll('\\', '/')}'`;
+      return { ...env(), ...e, GIT_SSH_COMMAND: e.GIT_SSH_COMMAND.replace(/^ssh /, () => `${node} `) };
+    };
+    return { startThere, ended, forGit, use: (s: string) => (shell = s), close: () => jobs.stdin!.end() };
+  }
+
+  it.runIf(WINDOWS)('over a stand-in for its SSH server: two at once and the rest of the list go on after every session has ended with all in it, stop ends one, and the work comes home', async () => {
+    const m = machine();
+    const s = await server(m);
+    const deps = { home: path.join(m.home, 'here'), start: s.startThere as unknown as typeof spawn };
+    const first = await writeLink({ name: 'pc', target: 'ola@192.0.2.20' }, deps);
+    expect(first).toMatchObject({ code: 'not-approved', system: 'windows' });
+    const { link } = await writeLink({ name: 'pc', target: 'ola@192.0.2.20', fingerprint: first.fingerprint }, deps);
+    const ask = async (verb: string, run?: string, input?: object, o: object = {}) => (await callThere(link, verb, run, input, { start: deps.start, ...o })) as Answer & Record<string, any>;
+    expect(await ask('install', undefined, { source: fs.readFileSync(SOURCE, 'utf8') })).toEqual({ ok: true });
+
+    // The stand-in does end what a session leaves, also what is detached: without that the rest proves nothing.
+    const left = path.join(m.home, 'left.pid');
+    fs.writeFileSync(path.join(m.home, 'left.cjs'), `const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true }); c.unref(); require('node:fs').writeFileSync('left.pid', String(c.pid));`);
+    const plain = s.startThere('ssh', ['-F', path.join(link.dir, 'config'), ALIAS, 'node left.cjs'], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true });
+    await new Promise((resolve) => plain.once('exit', resolve));
+    await s.ended();
+    const control = Number(fs.readFileSync(left, 'utf8'));
+    pids.add(control);
+    await until(() => !alive(control), 'the end of what a session left');
+
+    const ready = await ask('prepare', undefined, { project: 'demo' });
+    expect(ready.repo).toContain('mach me ');
+    const remote = `${ALIAS}:${ready.repo}`;
+    const push = (n: number) => execFileSync('git', ['push', '-q', remote, `${m.base}:refs/ravenseat/sent/T-${n}-a1`], { cwd: m.src, env: { ...cleanGitEnv(), ...s.forGit(link) }, windowsHide: true });
+    const order = (n: number, ...steps: string[]) => ({ ...m.input(...steps), branch: `queue/T-${n}`, list: true, program: 'env', args: [`REPORT=x y`, process.execPath, ...m.input(...steps).args] });
+    const dir = (run: string) => path.join(m.home, '.ravenseat-worker', link.main, 'runs', run);
+    const state = (run: string) => JSON.parse(fs.readFileSync(path.join(dir(run), 'state.json'), 'utf8')) as State;
+    const over = (run: string) => until(() => state(run).status === 'ended' && state(run), `the end of ${run}`);
+    push(1);
+    expect(await ask('limit', undefined, { at_once: 2 })).toMatchObject({ ok: true, at_once: 2 });
+    expect(await ask('start', 'T-1-a1', order(1, 'mission', 'wait=go', 'commit', 'exit=0'))).toMatchObject({ ok: true, state: { status: 'running' } });
+    s.use('powershell');
+    push(2);
+    expect(await ask('start', 'T-2-a1', order(2, 'write=half.txt', 'daemon', 'wait=never'))).toMatchObject({ ok: true, state: { status: 'running' } });
+    s.use('cmd');
+    push(3);
+    expect(await ask('start', 'T-3-a1', order(3, 'commit', 'exit=0'))).toMatchObject({ ok: true, state: { status: 'waiting' } });
+
+    // One more connection, cut while it follows the run.
+    const cut = new AbortController();
+    expect(await ask('read', 'T-1-a1', { from: 0 }, { signal: cut.signal, onAnswer: () => cut.abort() })).toMatchObject({ code: 'stopped' });
+    await s.ended();
+    const procs = (run: string) => (JSON.parse(fs.readFileSync(path.join(dir(run), 'procs.json'), 'utf8')) as Procs);
+    for (const run of ['T-1-a1', 'T-2-a1']) {
+      const p = procs(run);
+      pids.add(p.supervisor.pid).add(p.client.pid);
+      expect([p.supervisor.pid, p.client.pid].map(alive), run).toEqual([true, true]);
+    }
+
+    // With nobody connected: the first ends, and the third starts by itself.
+    fs.writeFileSync(path.join(dir('T-1-a1'), 'go'), '');
+    expect(await over('T-1-a1')).toMatchObject({ reason: 'done', exit_code: 0 });
+    expect(await over('T-3-a1')).toMatchObject({ reason: 'done', exit_code: 0 });
+    expect(fs.readFileSync(path.join(dir('T-1-a1'), 'events.jsonl'), 'utf8')).toContain('do it: æøå');
+
+    const daemon = Number(await until(() => fs.existsSync(path.join(dir('T-2-a1'), 'daemon.pid')) && fs.readFileSync(path.join(dir('T-2-a1'), 'daemon.pid'), 'utf8'), 'the process the client started'));
+    pids.add(daemon);
+    const { client } = procs('T-2-a1');
+    expect(await ask('stop', 'T-2-a1')).toMatchObject({ ok: true, stopped: true, state: { reason: 'stopped', uncommitted: false } });
+    expect([client.pid, daemon].map(alive)).toEqual([false, false]);
+
+    for (const [n, with_] of [[3, 'cmd'], [2, 'powershell']] as const) {
+      s.use(with_);
+      m.git(m.src, 'checkout', '-q', '-B', `queue/T-${n}`, m.base);
+      const home = await bringHome({ worktree: m.src, branch: `queue/T-${n}`, sentSha: m.base, remoteUrl: remote, remoteBranch: `queue/T-${n}`, runId: `T-${n}-a1`, gitEnv: s.forGit(link) });
+      expect(home, JSON.stringify(home)).toMatchObject({ ok: true, tip: state(`T-${n}-a1`).tip });
+    }
+    expect(m.git(m.src, 'log', '-1', '--format=%s')).toBe('WIP: T-2-a1 (stopped)');
+    expect(await ask('uninstall', undefined, { known: ['T-1-a1', 'T-2-a1', 'T-3-a1'] })).toMatchObject({ ok: true, removed: true });
+    s.close();
+  }, 300_000);
+
+  it.runIf(WINDOWS)('a task that cannot be started outside the session is not started, and the answer says what to turn on', async () => {
+    const m = machine();
+    await m.ready();
+    // PowerShell is looked for in this folder, where it is not. Set after node has started, which needs the real one.
+    const file = path.join(m.home, 'elsewhere.cjs');
+    fs.writeFileSync(file, `process.env.SystemRoot = ${JSON.stringify(m.home)};\n`);
+    Object.assign(m.env, { SSH_CONNECTION: '192.0.2.1 1 192.0.2.2 22', NODE_OPTIONS: `--require "${file.replaceAll('\\', '/')}"` });
+    expect(await m.one('start', 'T-1-a1', m.input('exit=0'))).toMatchObject({ ok: false, code: 'outside', why: expect.stringMatching(/would end with the connection.*as administrator: .*Start-Service winmgmt.*allow node\.exe/) });
+    expect(fs.readdirSync(path.join(m.root, 'runs'))).toEqual([]);
   }, TEST_MS);
 });
 

@@ -112,7 +112,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
 | `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
-| `machines` | `machine.slept` | runs a task on another Mac or Linux machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
+| `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
@@ -531,7 +531,7 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `machines` | SSH to a Mac or Linux machine of yours, with git, node and a signed-in client | **copies your code and its history there**, and runs an agent with full access to what its account can reach | stand-in | `ravenseat machines add <name> <user@host>`: it stores and sends nothing before you approve the fingerprint. `test` contacts only machines that have a task |
+| `machines` | SSH to a Mac, Linux or Windows machine of yours, with git, node and a signed-in client | **copies your code and its history there**, and runs an agent with full access to what its account can reach | stand-in | `ravenseat machines add <name> <user@host>`: it stores and sends nothing before you approve the fingerprint. `test` contacts only machines that have a task |
 
 ## The folder
 

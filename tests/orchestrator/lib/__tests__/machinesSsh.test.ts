@@ -13,9 +13,10 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import vm from 'node:vm';
 import { afterAll, describe, expect, it } from 'vitest';
-import { ALIAS, VERBS, checkName, checkTarget, dropKeyLine, gitEnv, putWorker, readLink, removeLink, run, writeLink } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
+import { ALIAS, VERBS, checkName, checkTarget, dropKeyLine, gitEnv, putWorker, readLink, removeLink, run, windowsKeyLine, writeLink } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+const R = String.raw;
 const temps: string[] = [];
 afterAll(() => {
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -41,7 +42,7 @@ const pathIn = (value: string) => value.slice(1, -1).replaceAll('%%', '%');
 
 /** This computer and the other machine. `reply` is what the machine does with a command, once ssh has let the key in. */
 function setup() {
-  const w: Any = { home: temp(), there: temp(), key: HOST_KEY, down: false, says: '', missing: '', calls: [], commands: [], reply: () => ({ out: 'RVS1 {"ok":true}\n' }) };
+  const w: Any = { home: temp(), there: temp(), key: HOST_KEY, down: false, banner: '', says: '', missing: '', calls: [], commands: [], reply: () => ({ out: 'RVS1 {"ok":true}\n' }) };
   const ssh = (args: string[], input: string) => {
     if (w.down) return { code: 255, err: 'ssh: connect to host 192.168.1.20 port 22: Connection refused\r\n' };
     if (w.says) return { code: 255, err: w.says };
@@ -53,7 +54,7 @@ function setup() {
     else if (!known.includes(line) && o.StrictHostKeyChecking !== 'no') {
       return { code: 255, err: `@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nThe fingerprint for the ED25519 key sent by the remote host is\n${printOf(w.key)}.\r\nHost key verification failed.\r\n` };
     }
-    if (o.PreferredAuthentications === 'none') return { code: 255, err: 'ola@192.168.1.20: Permission denied (publickey,password).\r\n' };
+    if (o.PreferredAuthentications === 'none') return { code: 255, err: `${w.banner}ola@192.168.1.20: Permission denied (publickey,password).\r\n` };
     w.commands.push(args.at(-1));
     return w.reply(args.at(-1), input);
   };
@@ -428,6 +429,102 @@ describe('acceptance 5: removal', () => {
     w.reply = w.node;
     expect(await removeLink(link, { start: w.start })).toMatchObject({ ok: false, code: 'line-not-found', line: link.line });
     expect(filesIn(w.dir)).toBeNull();
+  });
+});
+
+describe('a Windows machine (MACH-WIN-1)', () => {
+  const windows = async () => {
+    const w = setup();
+    w.banner = 'debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5\r\n';
+    return { w, link: await w.link() };
+  };
+
+  it('is known from what its SSH server calls itself, and that is kept; another server is not Windows', async () => {
+    const { w, link } = await windows();
+    expect(link.system).toBe('windows');
+    expect(readLink('mac-mini', w.deps)!.system).toBe('windows');
+    const other = setup();
+    other.banner = 'debug1: Remote protocol version 2.0, remote software version OpenSSH_9.6p1 for_Windows\r\n';
+    expect((await other.link()).system).toBeUndefined();
+  });
+
+  it('a call has fixed text that cmd.exe and PowerShell read alike, and git goes through worker.mjs', async () => {
+    const { w, link } = await windows();
+    await w.run(link, 'start', RUN, { mission: 'x' });
+    expect(w.commands.at(-1)).toBe(
+      `cmd /c "set RVS_SSH=1& cd /d %USERPROFILE%& echo RVS1-PATH %PATH%& (where /q node || (echo RVS1-NO-NODE& exit 1))& node .ravenseat-worker/${link.main}/worker.mjs start ${RUN}"`,
+    );
+    const env = gitEnv(link);
+    expect(env.GIT_SSH_VARIANT).toBe('simple');
+    expect(env.GIT_SSH_COMMAND.endsWith(`/config' ${ALIAS} 'cmd /c "set RVS_SSH=1& cd /d %USERPROFILE%& node .ravenseat-worker/${link.main}/worker.mjs git"'`)).toBe(true);
+  });
+
+  it('no node: said by the line we print ourselves, in any language', async () => {
+    const { w, link } = await windows();
+    w.reply = () => ({ out: 'RVS1-PATH C:\\Windows;C:\\x\r\nRVS1-NO-NODE\r\n', code: 1 });
+    expect(await w.run(link, 'check')).toMatchObject({ ok: false, code: 'no-node', path: 'C:\\Windows;C:\\x' });
+  });
+
+  const OURS = ['restrict ssh-ed25519 ', blobOf('ours'), ' ravenseat:pc-1:mac-mini'].join('');
+  const OTHER = ['ssh-ed25519 ', blobOf('other'), ' ola@laptop'].join('');
+  /** windowsKeyLine on two folders here. The rights are only recorded. */
+  const keys = (admin: boolean, over: object = {}) => {
+    const w = setup();
+    const data = path.join(w.there, 'ProgramData');
+    const shared = path.join(data, 'ssh', 'administrators_authorized_keys');
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    const ran: Any[] = [];
+    const tools = (file: string, args: string[]) => (ran.push([file, ...args]), file === 'whoami' ? `Everyone S-1-1-0 ${admin ? 'BUILTIN\\Administratorer S-1-5-32-544' : ''}` : '');
+    const call = (what: object) => windowsKeyLine({ fs: { ...fs.promises, ...over }, home: w.there }, what as Any, { run: tools as Any, data });
+    return { own: w.keys, shared, ran, call };
+  };
+
+  it('an administrator: our line goes in the file for administrators, with rights for them and the system only, before it is in place', async () => {
+    const k = keys(true);
+    fs.writeFileSync(k.shared, OTHER); // no line end
+    await k.call({ add: OURS });
+    expect(fs.readFileSync(k.shared, 'utf8')).toBe(`${OTHER}\n${OURS}\n`);
+    expect(fs.existsSync(k.own)).toBe(false);
+    expect(k.ran.at(-1)).toEqual(['icacls', expect.stringMatching(/administrators_authorized_keys\.ravenseat-\d+$/), '/inheritance:r', '/grant', '*S-1-5-32-544:F', '/grant', '*S-1-5-18:F']);
+    await k.call({ add: OURS }); // once
+    expect(fs.readFileSync(k.shared, 'utf8')).toBe(`${OTHER}\n${OURS}\n`);
+    expect(await k.call({ drop: 'ravenseat:pc-1:mac-mini' })).toEqual({ removed: 1 });
+    expect(fs.readFileSync(k.shared, 'utf8')).toBe(`${OTHER}\n`);
+    expect(filesIn(path.dirname(k.shared))).toEqual(['administrators_authorized_keys']);
+  });
+
+  it('another account: its own file, and the closed one is left alone', async () => {
+    const readFile = async (file: string, enc: Any) => {
+      if (String(file).includes('administrators')) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      return fs.promises.readFile(file, enc);
+    };
+    const k = keys(false, { readFile });
+    await k.call({ add: OURS });
+    expect(fs.readFileSync(k.own, 'utf8')).toBe(`${OURS}\n`);
+    expect(await k.call({ drop: 'ravenseat:pc-1:mac-mini' })).toEqual({ removed: 1 });
+    expect(k.ran.some(([file]: string[]) => file === 'icacls')).toBe(false);
+  });
+
+  it('a file with keys that cannot be read, or rights that cannot be set, is never written over', async () => {
+    const closed = keys(true, { readFile: async () => Promise.reject(Object.assign(new Error('EPERM: not permitted'), { code: 'EPERM' })) });
+    fs.writeFileSync(closed.shared, OTHER);
+    await expect(closed.call({ add: OURS })).rejects.toThrow('EPERM');
+    expect(fs.readFileSync(closed.shared, 'utf8')).toBe(OTHER);
+    const w = keys(true);
+    fs.writeFileSync(w.shared, OTHER);
+    const run = (file: string) => {
+      if (file === 'icacls') throw new Error('icacls failed');
+      return 'S-1-5-32-544';
+    };
+    await expect(windowsKeyLine({ fs: fs.promises, home: path.dirname(path.dirname(w.own)) }, { add: OURS } as Any, { run: run as Any, data: path.dirname(path.dirname(w.shared)) })).rejects.toThrow('icacls');
+    expect(fs.readFileSync(w.shared, 'utf8')).toBe(OTHER);
+    expect(filesIn(path.dirname(w.shared))).toEqual(['administrators_authorized_keys']);
+  });
+
+  it('removal that cannot reach the machine names both files', async () => {
+    const { w, link } = await windows();
+    w.down = true;
+    expect((await removeLink(link, { start: w.start })).why).toContain(R`C:\ProgramData\ssh\administrators_authorized_keys (ola is an administrator there)`);
   });
 });
 

@@ -1,10 +1,10 @@
 # Tasks on another machine of yours
 
-The plugin `machines` runs a task on another Mac or Linux machine you own, over SSH, and brings the work home as commits on the task's
+The plugin `machines` runs a task on another Mac, Linux or Windows machine you own, over SSH, and brings the work home as commits on the task's
 branch. Your queue, your board and the merge stay on this computer. Nothing is installed there except one small script in a folder of
 its own.
 
-**Not tried on a real machine yet.** It is tried against a Linux container with a real SSH server and a stand-in client. See [What is not tried](#what-is-not-tried).
+**Not tried on a real machine yet.** It is tried against a Linux container with a real SSH server and a stand-in client, and on Windows without its SSH server. See [What is not tried](#what-is-not-tried).
 
 ## Before you start
 
@@ -23,7 +23,7 @@ keeps your own files apart, and does not limit the network or the rest of the ma
 You need:
 
 - this computer: `ssh`, `ssh-keygen` and `git`, with your name and email set in git (`user.name` and `user.email`)
-- the other machine: macOS or Linux with an SSH server, `git`, `node` 20 or newer, and at least one of Claude Code, Codex and
+- the other machine: macOS, Linux or Windows 10 or 11 ([what Windows needs](#a-windows-machine)) with an SSH server, `git`, `node` 20 or newer, and at least one of Claude Code, Codex and
   Antigravity, signed in as that user. SSH must answer on port 22: `add` takes no other port
 
 ## Set up
@@ -50,6 +50,35 @@ That is the only thing you are asked to approve. Then `add`:
 
 The machine is ready only after step 4, and only for the clients whose test task came home. You can run `add` again at any point: it goes on from where it was, and does not repeat a
 test task that passed.
+
+## A Windows machine
+
+The commands are the same. Do this once on that PC, in PowerShell opened with **Run as administrator**:
+
+```powershell
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+Set-Service sshd -StartupType Automatic
+Start-Service sshd
+winget install --id Git.Git -e
+winget install --id OpenJS.NodeJS.LTS -e
+Restart-Service sshd
+```
+
+The last line matters: the SSH server keeps the `Path` it started with, so restart it after each program you install.
+
+- **Which file has the keys** depends on the account. For an administrator, as most accounts on a PC of your own are, Windows reads
+  `C:\ProgramData\ssh\administrators_authorized_keys`, and only when nobody but administrators and the system can open it. For another account it is
+  `.ssh\authorized_keys` in its own folder. When your own sign-in works without a password, `add` picks the right one. Otherwise it prints a line for each, and says which is which.
+- **An account that is not an administrator** is the better choice for the tasks, as for the other systems.
+- **The name you give** is the short name of the account, without spaces and without a domain in front.
+- **PowerShell or cmd** as the shell of the SSH server: both work.
+- **A task goes on when the connection is gone.** The SSH server in Windows can end all that a session has started, so the task is started outside
+  the session, by the service Windows Management Instrumentation (`winmgmt`), which is on unless someone has turned it off. If that fails, the task is not started, and the line says what to turn on.
+- **Stop** ends the client and what it started at once. Windows has no way to ask such a program to end first, as Mac and Linux do.
+- **A PC that sleeps** answers nobody. Turn off sleep in its power settings if it is to work at night.
+- **Tried a Windows PC before version 1.4.0 of the plugin?** Run `ravenseat machines remove <name>` first, then `add`.
+- **WSL** answers as Linux: with an SSH server inside WSL, that Linux is the machine, and the Linux lines in this document are the ones that count. We have not tried it, and
+  Windows can shut WSL down when no window uses it.
 
 ## Daily use
 
@@ -112,7 +141,8 @@ for each machine. The other two:
 - **Online:** yes, or no with when it last answered. No answer within about 5 seconds counts as no, so a very slow machine can show as off.
 - **Works on** and **For:** the task and how long it has run, then the others that run there and how many wait, `free`, `busy with another project`, or `not ready` with the command to go on.
   It knows only what was sent from this computer.
-- **Load:** the average over the last minute, against the number of cores. More than the number of cores means that work is waiting.
+- **Load:** the average over the last minute, against the number of cores. More than the number of cores means that work is waiting. Windows has no such
+  average: there it is how many cores are busy right now, so it is never more than their number.
 - **Free:** memory and disk. On a Mac the memory is only what is unused right now. macOS can free more when it needs it, so the number reads low.
 
 **Going on there** has a row for each task of this project that runs on another machine, and a line below with how many wait on each. A row has the client, how long since it last said
@@ -132,14 +162,15 @@ the script there. When the identity of a machine has changed, its row says so an
 
 | What you see | What helps |
 |---|---|
-| Connection refused | No SSH server. Mac: System Settings > General > Sharing > Remote Login. Debian or Ubuntu: `sudo apt install openssh-server` |
-| did not answer in time | The machine is asleep, off or on another network |
+| Connection refused | No SSH server. Mac: System Settings > General > Sharing > Remote Login. Debian or Ubuntu: `sudo apt install openssh-server`. Windows: [turn it on](#a-windows-machine) |
+| did not answer in time | The machine is asleep, off or on another network. A Windows PC without an SSH server can say this too |
 | NOT the fingerprint you gave | Stop. Find out why before you approve another one |
-| does not let us in yet | Paste the line it prints on that machine, then run `add` again |
-| was not found over SSH | Add the program's folder to `PATH` in `~/.zshrc` (zsh) or `~/.bashrc` (bash) there. The line shows the `PATH` we saw |
+| does not let us in yet | Paste the line it prints on that machine, then run `add` again. Windows: an administrator has [another file](#a-windows-machine) than other accounts |
+| was not found over SSH | Add the program's folder to `PATH` in `~/.zshrc` (zsh) or `~/.bashrc` (bash) there. The line shows the `PATH` we saw. Windows: add it to `Path` under Environment Variables, then `Restart-Service sshd` as administrator |
 | node is too old | Install node 20 or newer there |
 | is not signed in over SSH | The line has the sign-in command for that client. A key in a variable, such as `GEMINI_API_KEY` with `modelProvider`, or `CLAUDE_CODE_OAUTH_TOKEN`, can work although a status command says no: then the test task decides |
-| ended when the connection dropped | Linux: `sudo loginctl enable-linger <user>`. If that is not enough: `KillUserProcesses=no` in `/etc/systemd/logind.conf` |
+| ended when the connection dropped | Linux: `sudo loginctl enable-linger <user>`. If that is not enough: `KillUserProcesses=no` in `/etc/systemd/logind.conf`. Windows: the next row |
+| could not be started outside the SSH session | Windows, in PowerShell as administrator: `Set-Service winmgmt -StartupType Automatic; Start-Service winmgmt`. If it runs already, a security program can be what stops it: allow `node.exe` there |
 | The identity has changed | A new system on it, or another machine. If you know why: `remove`, then `add` |
 | the disk there is full | The client has ended, but how it ended cannot be written. Make space there yourself: we delete nothing. Then `ravenseat machines sync`, or wait for the timer. A task that was done is then shown as crashed, since how it ended is lost |
 
@@ -197,4 +228,9 @@ Remove your machines before you remove the plugin itself: their settings are in 
   and what a client leaves behind when it ends by itself
 - whether a client that is signed in at the screen of a Mac is signed in over SSH too
 - the `enable-linger` advice. It is from general knowledge of systemd
-- Windows as the other machine is not supported
+- a Windows machine over its real SSH server. What is tried, on one Windows 11 PC: the worker with real processes and real git, two tasks at once and a third
+  that starts by itself, in folders with spaces, through a stand-in for the SSH server that runs each command with cmd or PowerShell and ends all that the
+  session started. Not tried there: a real client, an account that is not an administrator, Windows 10, and the lines for `administrators_authorized_keys`
+- the facts about the SSH server in Windows (how to turn it on, the file for administrators and its rights, that it ends what a session started). They are
+  from general knowledge, and were not compared with Microsoft's pages
+- on Windows, a process whose parent had already ended when we looked is not ended by `stop`

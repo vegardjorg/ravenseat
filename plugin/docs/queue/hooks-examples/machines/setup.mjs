@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { bringHome } from './home.mjs';
-import { ALIAS, checkTarget, gitEnv, readLink, removeLink, run, writeLink } from './ssh.mjs';
+import { ALIAS, addKeyOnWindows, checkTarget, gitEnv, readLink, removeLink, run, writeLink } from './ssh.mjs';
 
 const NODE_MIN = 20; // as Ravenseat itself (package.json engines)
 const PAUSE_MS = 5000; // after the cut: long enough for the other machine to end what belongs to the session
@@ -34,6 +34,13 @@ const SCRIPT = 'test-task.sh';
 // The wait keeps the client busy over the cut. The rest is what a task does: change a file and commit it.
 const SCRIPT_TEXT = `sleep 25\necho ok > ${HOME_FILE}\ngit add ${HOME_FILE}\ngit commit -q -m "Ravenseat test task"\n`;
 const MISSION = `This is a connection test. In this folder, run exactly this one command, in the foreground, and wait until it ends (about 25 seconds): sh ${SCRIPT}\nDo nothing else. Then answer: done\n`;
+
+/** The same for Windows, where only some clients have an sh: node is there in any case. */
+const ON_WINDOWS = {
+  script: 'test-task.cjs',
+  text: `const { execFileSync } = require('node:child_process');\nsetTimeout(() => {\n  require('node:fs').writeFileSync('${HOME_FILE}', 'ok\\n');\n  for (const args of [['add', '${HOME_FILE}'], ['commit', '-q', '-m', 'Ravenseat test task']]) execFileSync('git', args, { windowsHide: true });\n}, 25_000);\n`,
+};
+const taskFor = (platform) => (platform === 'win32' ? { ...ON_WINDOWS, mission: MISSION.replace(`sh ${SCRIPT}`, `node ${ON_WINDOWS.script}`) } : { script: SCRIPT, text: SCRIPT_TEXT, mission: MISSION });
 
 /** How each client is started there: with full access, as a task is, since nobody can answer a question. */
 const CLIENTS = {
@@ -61,13 +68,13 @@ const SIGN_IN = {
   codex: (mac) =>
     `Codex is not signed in over SSH. ${ON_IT} codex login --device-auth. If it is refused, turn on device code sign-in in your ChatGPT security settings, ` +
     `or ask your workspace admin. ${DECIDES}${mac ? ', also with a locked keychain' : ''}.`,
-  antigravity: (mac) =>
+  antigravity: (mac, win) =>
     `Antigravity is not signed in over SSH. ${ON_IT} agy login --no-browser. ${CODE_BACK} Check with: agy login --status. ${DECIDES}` +
     (mac
       ? ', also with a locked keychain.'
-      : '. Still not signed in? The SSH session may have no Secret Service, the place where Antigravity keeps its login. Then use a Gemini API key: ' +
+      : `. Still not signed in? ${win ? 'Then' : 'The SSH session may have no Secret Service, the place where Antigravity keeps its login. Then'} use a Gemini API key: ` +
         'put "modelProvider": "gemini" in ~/.gemini/antigravity-cli/settings.json (a new file: {"modelProvider": "gemini"}), ' +
-        "set GEMINI_API_KEY in that user's shell profile on that machine, and run add again."),
+        `set GEMINI_API_KEY ${win ? 'as an environment variable of that user in Windows' : "in that user's shell profile on that machine"}, and run add again.`),
 };
 const ROOT =
   'Claude Code with full access cannot run as root. Connect with a normal user account on that machine, sign in there, and run add again. ' +
@@ -76,26 +83,33 @@ const ROOT =
 /** Text from the other machine on one line, without control characters. */
 const oneLine = (text, max = 300) => String(text ?? '').replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(-max);
 
-const notFound = (program, seen) =>
+/** How the SSH server is turned on in Windows, as docs/machines.md has it. */
+const SSHD =
+  'in PowerShell as administrator: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd';
+
+const notFound = (program, seen, win) =>
+  win ?
+  `${program} was not found over SSH. Path there: ${oneLine(seen, 1500) || 'not seen'}. If it is installed, add its folder to Path under Environment Variables in Windows there, and restart the SSH server, ` +
+  'which keeps the old one (PowerShell as administrator: Restart-Service sshd); if not, install it. Then run add again.' :
   `${program} was not found over SSH. PATH there: ${oneLine(seen, 1500) || 'not seen'}. If it is installed, add its folder to PATH in ~/.zshrc (zsh) or ~/.bashrc (bash) of that user; ` +
   'if not, install it. Then run add again.';
 const oldNode = (version) => `node there is ${version ? `version ${version}, which is too old` : 'too old to run our script'}: ${NODE_MIN} or newer is needed. Install it on that machine, then run add again.`;
 
 /** The one line for a call that failed: what was seen, and what to do. */
-export function failureLine({ code, why, path: seen, said }) {
+export function failureLine({ code, why, path: seen, said }, win = false) {
   const seenWhy = String(why).replace(/\.$/, '');
   if (code === 'unreachable') {
     if (/refused/i.test(why))
-      return `${seenWhy}. No SSH server answers there. On a Mac: turn on System Settings > General > Sharing > Remote Login, and allow this user. On Linux (Debian, Ubuntu): sudo apt install openssh-server`;
+      return `${seenWhy}. No SSH server answers there. On a Mac: turn on System Settings > General > Sharing > Remote Login, and allow this user. On Windows, ${SSHD}. On Linux (Debian, Ubuntu): sudo apt install openssh-server`;
     if (/resolve|not known|no address/i.test(why)) return `${seenWhy}. That name is not known here: check the spelling, or use the machine's IP address.`;
-    if (/in time|timed out|no route|unreachable/i.test(why)) return `${seenWhy}. It is asleep, off or on another network: wake it, check the address, then run add again.`;
+    if (/in time|timed out|no route|unreachable/i.test(why)) return `${seenWhy}. It is asleep, off or on another network: wake it, check the address, then run add again. A Windows PC with no SSH server gives this too. To turn it on, ${SSHD}.`;
     return `${seenWhy}. Run add again when the machine can be reached.`;
   }
-  if (code === 'no-node') return notFound('node', seen);
+  if (code === 'no-node') return notFound('node', seen, win);
   // A node from before our script was possible stops on the script itself. Newer ones say their version then.
   if (code === 'no-answer' && /SyntaxError|Cannot find module '(?:node:|fs\/promises)/.test(said ?? '')) return oldNode(/Node\.js v([\d.]+)/.exec(said)?.[1]);
   if (code === 'no-program') return `${seenWhy}. Install OpenSSH on this computer, then run add again.`;
-  if (code === 'no-answer' || code === 'bad-answer') return `${seenWhy}. Sign in there with SSH and look for an error in that user's shell start files, then run add again.`;
+  if (code === 'no-answer' || code === 'bad-answer') return `${seenWhy}. Sign in there with SSH and look for an error in that user's ${win ? 'PowerShell profile' : 'shell start files'}, then run add again.`;
   if (code === 'failed') return `${seenWhy}. Fix that on that machine, then run add again.`;
   return why; // the others name the way on themselves
 }
@@ -175,6 +189,12 @@ export function checkedOf(link) {
 /** What the user pastes there when their own sign-in does not work from here. The key line has no quote in it. */
 const pasteLine = (line) => `umask 077; mkdir -p ~/.ssh; printf '\\n%s\\n' '${line}' >> ~/.ssh/authorized_keys`;
 
+/** The same for Windows, in PowerShell. The first is for an administrator, whose keys are in a file only administrators may open. */
+const pasteWindows = (line) => [
+  `$f = "$env:ProgramData\\ssh\\administrators_authorized_keys"; Add-Content -Path $f -Value '', '${line}'; icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'`,
+  `New-Item -ItemType Directory -Force "$HOME\\.ssh" | Out-Null; Add-Content -Path "$HOME\\.ssh\\authorized_keys" -Value '', '${line}'`,
+];
+
 const ADD_KEY = `exec sh -c 'umask 077; mkdir -p ~/.ssh && IFS= read -r line && { grep -qxF -- "$line" ~/.ssh/authorized_keys 2>/dev/null || printf "\\n%s\\n" "$line" >> ~/.ssh/authorized_keys; }'`;
 
 /**
@@ -189,8 +209,9 @@ function addKey(link, d) {
     'RemoteCommand=none', 'ConnectTimeout=10',
   ];
   const { user, host } = checkTarget(`${link.user}@${link.host}`); // no option can hide in it
+  const { command, input } = link.system === 'windows' ? addKeyOnWindows(link.line) : { command: ADD_KEY, input: `${link.line}\n` };
   return new Promise((resolve) => {
-    const child = d.start('ssh', ['-T', ...options.flatMap((o) => ['-o', o]), `${user}@${host}`, ADD_KEY], { cwd: link.dir, shell: false, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    const child = d.start('ssh', ['-T', ...options.flatMap((o) => ['-o', o]), `${user}@${host}`, command], { cwd: link.dir, shell: false, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
     const timer = setTimeout(() => child.kill(), 30_000);
     const done = (ok) => {
       clearTimeout(timer);
@@ -199,7 +220,7 @@ function addKey(link, d) {
     child.on('error', () => done(false));
     child.on('close', (code) => done(code === 0));
     child.stdin.on('error', () => {}); // error-ignored: ssh ended first, and its exit code says so
-    child.stdin.end(`${link.line}\n`);
+    child.stdin.end(input);
   });
 }
 
@@ -246,7 +267,7 @@ async function throughCut(link, runId, d) {
   };
   const first = await d.run(link, 'read', runId, { from }, { signal: cut.signal, limitMs: 60_000, onAnswer });
   if (first.ok && first.end) return ended(first.state, true);
-  if (first.code !== 'stopped') return { line: failureLine(first) };
+  if (first.code !== 'stopped') return { line: failureLine(first, link.system === 'windows') };
   await d.wait(PAUSE_MS);
 
   const until = d.now() + TRIAL_MS;
@@ -257,7 +278,7 @@ async function throughCut(link, runId, d) {
       if (!alive) await d.run(link, 'read', runId, { from }, { limitMs: 60_000, onAnswer: take }); // its last words, for the line
       return ended(r.state, !alive);
     }
-    if (!r.ok && r.code !== 'unreachable') return { line: failureLine(r) };
+    if (!r.ok && r.code !== 'unreachable') return { line: failureLine(r, link.system === 'windows') };
     if (d.now() >= until) return { line: `The test task was not done after ${TRIAL_MS / 60_000} minutes, so it was stopped. Run add again; if it happens again, try the client by hand on that machine.` };
     if (r.ok) {
       alive = true;
@@ -272,6 +293,8 @@ const SIGN_IN_ERROR = /not (?:logged|signed) in|run \/login|\b401\b|unauthori[sz
 /** Sends, starts, drops, connects again and brings home. Null when it came home, else the line that helps. */
 async function trial(link, id, { platform }, d) {
   const { label, program, args } = CLIENTS[id];
+  const win = platform === 'win32';
+  const task = taskFor(platform);
   const runId = `setup-${id}`;
   const branch = `setup-${randomBytes(6).toString('hex')}`; // a new one each time: nothing of an earlier try is in the way
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-setup-'));
@@ -281,24 +304,24 @@ async function trial(link, id, { platform }, d) {
     return r.out;
   };
   const must = (r) => {
-    if (!r.ok) throw new Error(failureLine(r));
+    if (!r.ok) throw new Error(failureLine(r, win));
     return r;
   };
   let started = false;
   try {
     const left = await clearRun(link, runId, d);
-    if (left) return failureLine(left);
+    if (left) return failureLine(left, win);
     const { repo } = must(await d.run(link, 'prepare', undefined, { project: PROJECT }));
     const HERE = 'The test repo could not be made on this computer';
     await git(HERE, ['init', '-q', '--template=', '-b', branch]);
-    fs.writeFileSync(path.join(dir, SCRIPT), SCRIPT_TEXT);
-    await git(HERE, ['add', SCRIPT]);
+    fs.writeFileSync(path.join(dir, task.script), task.text);
+    await git(HERE, ['add', task.script]);
     await git(HERE, ['commit', '-q', '-m', 'Ravenseat test repo']);
     const base = await git(HERE, ['rev-parse', 'HEAD']);
     const remoteUrl = `${ALIAS}:${repo}`;
     await git('The test repo could not be sent', ['push', '-q', '--no-verify', remoteUrl, `HEAD:refs/heads/${branch}`], gitEnv(link));
     started = true;
-    must(await d.run(link, 'start', runId, { project: PROJECT, branch, base, mission: MISSION, program, args, author: { name: 'Ravenseat', email: 'setup@ravenseat.invalid' } }));
+    must(await d.run(link, 'start', runId, { project: PROJECT, branch, base, mission: task.mission, program, args: args.map((a) => (a === MISSION ? task.mission : a)), author: { name: 'Ravenseat', email: 'setup@ravenseat.invalid' } }));
 
     const r = await throughCut(link, runId, d);
     if (r.line) return r.line;
@@ -307,11 +330,14 @@ async function trial(link, id, { platform }, d) {
         `${label} ended when the connection dropped, so a task would too. ` +
         (platform === 'linux'
           ? `On that machine, run: sudo loginctl enable-linger ${link.user}. If it still ends, set KillUserProcesses=no in /etc/systemd/logind.conf there and restart it. Then run add again.`
-          : 'Something there ends what a session started: look for it in the settings of that machine, then run add again.')
+          : win
+            ? 'The SSH server there ends what a session started, and the task was not outside it. In PowerShell as administrator on that PC: Set-Service winmgmt -StartupType Automatic; Start-Service winmgmt. ' +
+              'If a security program there stops what Windows Management Instrumentation starts, allow node.exe in it. Then run add again.'
+            : 'Something there ends what a session started: look for it in the settings of that machine, then run add again.')
       );
     const said = `Its last words: ${oneLine(r.words) || 'none'}`;
     const failed = r.state.reason !== 'done';
-    if ((failed || r.state.tip === base) && SIGN_IN_ERROR.test(r.words)) return SIGN_IN[id](platform === 'darwin');
+    if ((failed || r.state.tip === base) && SIGN_IN_ERROR.test(r.words)) return SIGN_IN[id](platform === 'darwin', win);
     if (failed) return `${label} started there but did not finish (${r.state.reason}, exit code ${r.state.exit_code}). ${said}. Try it by hand on that machine, then run add again.`;
     if (r.state.tip === base) return `${label} answered, but did not do the test task. ${said}. Run add again; if it happens again, try the client by hand on that machine.`;
     if (r.early) return `${label} was done before the connection could be dropped, so it is not known if a task survives that. Run add again.`;
@@ -344,17 +370,18 @@ function addArgs(args) {
 }
 
 /** The file on the other machine with the key that was shown. */
-const keyFile = (type) => `/etc/ssh/ssh_host_${type.startsWith('ecdsa-') ? 'ecdsa' : type.replace(/^ssh-/, '')}_key.pub`;
+const keyFile = (type, system) => `${system === 'windows' ? 'C:\\ProgramData\\ssh\\' : '/etc/ssh/'}ssh_host_${type.startsWith('ecdsa-') ? 'ecdsa' : type.replace(/^ssh-/, '')}_key.pub`;
 
 /** One line per finding. Gives the clients that can be tried, or null when the machine itself is not good enough. */
 function findings(c, d) {
   const mac = c.platform === 'darwin';
-  if (!mac && c.platform !== 'linux') {
-    d.out(`This works with macOS and Linux only, and that machine says it is ${oneLine(c.platform, 40)}. Use another machine.`);
+  const win = c.platform === 'win32';
+  if (!mac && !win && c.platform !== 'linux') {
+    d.out(`This works with macOS, Linux and Windows only, and that machine says it is ${oneLine(c.platform, 40)}. Use another machine.`);
     return null;
   }
   const row = (name, text) => d.out(`${name.padEnd(12)}  ${text}`);
-  row('git', c.git ? `${c.git}, ok` : `was not found or does not start. On that machine, run: ${mac ? 'xcode-select --install' : 'sudo apt install git (Debian, Ubuntu)'}. Then run add again.`);
+  row('git', c.git ? `${c.git}, ok` : `was not found or does not start. On that machine, run: ${mac ? 'xcode-select --install' : win ? 'winget install --id Git.Git -e, and then Restart-Service sshd as administrator' : 'sudo apt install git (Debian, Ubuntu)'}. Then run add again.`);
   const nodeOk = Number.parseInt(c.node, 10) >= NODE_MIN;
   row('node', nodeOk ? `${c.node}, ok` : oldNode(c.node));
   const usable = [];
@@ -367,13 +394,13 @@ function findings(c, d) {
     }
     found++;
     if (id === 'claude' && c.account === 'root') row(label, ROOT);
-    else if (at.signed_in === 'no') row(label, SIGN_IN[id](mac));
+    else if (at.signed_in === 'no') row(label, SIGN_IN[id](mac, win));
     else {
       usable.push(id);
       row(label, `${at.version ?? 'version unknown'}, ${at.signed_in === 'yes' ? 'signed in' : 'the test task shows if it is signed in'}`);
     }
   }
-  if (!found) d.out(notFound('A client (claude, codex or agy)', c.path));
+  if (!found) d.out(notFound('A client (claude, codex or agy)', c.path, win));
   if (c.account === d.user || c.signs?.ssh_keys === 'yes' || c.signs?.github_login === 'yes')
     d.out('NOTE: this looks like your normal account on that machine. Recommended: make a separate account there and add that one instead. You can go on without.');
   return c.git && nodeOk ? usable : null;
@@ -393,7 +420,7 @@ export async function add(args, deps = {}) {
   if (w.code === 'not-approved' || w.code === 'other-fingerprint') {
     if (w.code === 'other-fingerprint') d.out(`This is NOT the fingerprint you gave (${oneLine(o.fingerprint, 100)}). Do not go on before you know why.`);
     d.out(`${o.name} answers. Its fingerprint: ${w.fingerprint} (${w.type})`);
-    d.out(`Compare it with what this command shows on that machine itself: ssh-keygen -lf ${keyFile(w.type)}`);
+    d.out(`Compare it with what this command shows on that machine itself: ssh-keygen -lf ${keyFile(w.type, w.system)}`);
     d.out('If an assistant runs this: show the fingerprint to the user and wait for their yes.');
     d.out('Nothing is stored or sent yet. Only when it is the same, run:');
     d.out(`ravenseat machines add ${o.name} ${o.target} --fingerprint ${w.fingerprint}`);
@@ -404,12 +431,23 @@ export async function add(args, deps = {}) {
     return w.code === 'input' ? 2 : 1;
   }
   const { link } = w;
+  const win = link.system === 'windows';
   const notReady = () => {
     d.out(`${link.name} is not ready. What is done is kept. To go on: ravenseat machines add ${o.name} ${o.target}`);
     return 1;
   };
 
   const put = await install(link, d);
+  if (put.code === 'sign-in' && win) {
+    const [admin, other] = pasteWindows(link.line);
+    d.out('That machine does not let us in yet. Paste one line there, in PowerShell. Which one depends on the account:');
+    d.out(`${link.user} is an administrator there, as most accounts on a PC of your own are: open PowerShell with Run as administrator, and paste:`);
+    d.out(admin);
+    d.out(`${link.user} is not an administrator: open PowerShell as that user, and paste:`);
+    d.out(other);
+    d.out('Done already? Then it was most likely the line for the other kind of account: Windows reads another file for administrators.');
+    return notReady();
+  }
   if (put.code === 'sign-in') {
     d.out('That machine does not let us in yet. Paste this line in a terminal there, as that user:');
     d.out(pasteLine(link.line));
@@ -418,7 +456,7 @@ export async function add(args, deps = {}) {
   }
   const seen = put.ok ? await d.run(link, 'check') : put;
   if (!seen.ok) {
-    d.out(failureLine(seen));
+    d.out(failureLine(seen, win));
     return notReady();
   }
   keepChecked(link, seen.clients, d);
