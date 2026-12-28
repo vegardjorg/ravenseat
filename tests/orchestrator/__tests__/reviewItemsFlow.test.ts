@@ -1615,20 +1615,18 @@ describe('resume --reason fix with open review items and no findings file', () =
     // Fix round 2 (reviewer-security#2:M1): the id is spent, so the next question of the round gets another one.
     expect(queue().tasks[0].withdrawn_questions).toEqual(['A.fixcap0']);
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(open), question: {}, tasks: [{ ...JSON.parse(open).tasks[0], waiting_on: [], blocks: [], withdrawn_questions: ['A.fixcap0'] }] }));
-    // Printed for the owner (reviewer-security#2:L1): the orchestrator's own --reject never answers it.
+    // Printed for the owner (reviewer-security#2:L1): the orchestrator's own --reject no longer takes it away.
     expect(p.run(['review-item', 'A']).out).toContain('OWNER QUESTION A.fixcap0.2');
     // Closing another finding does not print it again (reviewer-tests#3:L2).
     const other = p.run(['review-item', 'A', 'L1', '--reject', 'false-positive', '--note', 'the name is clear as it is']);
     expect(other.code, other.all).toBe(0);
     expect(other.all).not.toContain('OWNER QUESTION');
-    // FIXCAP-MOOT-1 (FR-267): closed by the system with its text kept, so it neither waits on the owner nor holds the merge.
-    const moot = p.run(['review-item', 'A', 'M1', '--reject', 'wont-fix', '--note', 'the check is right as it is']);
-    expect(moot.code, moot.all).toBe(0);
-    expect(moot.error).toContain('closed A.fixcap0.2 (system: ');
+    expect(p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is']).code).toBe(0);
     expect(Object.keys(queue().question)).toEqual(['A.fixcap0.2']);
-    expect(queue().resolutions['A.fixcap0.2']).toMatchObject({ by: 'system', answer: 'no answer needed: reviewer#1:M1 closed' });
-    expect(p.find().waiting_on).toEqual([]);
-    expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toEqual([]);
+    // FIXCAP-MOOT-1 (reviewer-security#1:M1): nor does the system close it, so it still holds the merge for the owner.
+    expect(queue().resolved).toEqual([]);
+    expect(p.find().waiting_on).toEqual(['A.fixcap0.2']);
+    expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toMatchObject([{ code: 'owner-question', registered: ['A.fixcap0.2'] }]);
     fs.writeFileSync(file, open);
     const close = p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is', '--json']);
     expect(close.code, close.all).toBe(0);
@@ -1637,6 +1635,46 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(queue().question ?? {}).toEqual({});
     expect(p.find().waiting_on).toEqual([]);
     expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toEqual([]);
+  });
+
+  // FIXCAP-MOOT-1 (reviewer-tests#1:L1): which findings keep a question is a unit test in lib/__tests__/fixcapEarly.test.ts.
+  // e2e-ok: the close, git's own commit order and the report the stop hook's child registers decide together
+  it('FIXCAP-MOOT-1: a question the system closed is opened again when a finding it names is reported again, and no second one is asked', () => {
+    const M1 = 'FINDING M1 M fix-round security-design @ lib/A.ts:1 | the check refuses more than it must';
+    const p = reviewed({}, `FINDINGS H=0 M=2 L=0\n${M1}\nFINDING M2 M fix-round security-design @ src/routes.ts:1 | the list lets one path through`);
+    const file = path.join(p.folder, 'queue.json');
+    const queue = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const openBlocks = () => ((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to);
+    const ask = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(ask.code, ask.all).toBe(8);
+    const { question } = queue();
+    expect(Object.keys(question)).toEqual(['A.fixcap0']);
+    // A LOW in a question comes from a queue written before ERR-ROUTE-LOW-1, so it is written here.
+    const q = queue();
+    q.tasks[0].review_items.find((x: Item) => x.key === 'reviewer#1:M2').severity = 'L';
+    fs.writeFileSync(file, JSON.stringify(q));
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 2;\n');
+    p.g(['commit', '-q', '-am', 'fix: the check (reviewer#1:M1)'], p.worktree);
+    const fixed = p.run(['review-item', 'A', 'M1', '--commit', p.g(['rev-parse', 'queue/A'])]);
+    expect(fixed.code, fixed.all).toBe(0);
+    expect(p.find().waiting_on).toEqual(['A.fixcap0']);
+    const moot = p.run(['review-item', 'A', 'M2', '--reject', 'wont-fix', '--note', 'the list is right as it is']);
+    expect(moot.code, moot.all).toBe(0);
+    expect(moot.error).toContain('closed A.fixcap0 (system: ');
+    expect(queue().resolutions['A.fixcap0']).toMatchObject({ by: 'system', answer: 'no answer needed: reviewer#1:M1, reviewer#1:M2 closed' });
+    expect(p.find().waiting_on).toEqual([]);
+    expect(openBlocks()).toEqual([]);
+
+    // The review of the fix commit finds M1 again: the fix did not hold.
+    const again = p.run(['receive', 'A']);
+    expect(again.code, again.all).toBe(0);
+    p.reviewer('rev2', 'reviewer', `FINDINGS H=0 M=1 L=0\n${M1}`, after(p.find().review_at, 2));
+    expect(p.reviewerStopped()).toContain('A.fixcap0 is registered');
+    expect(queue().question).toEqual(question);
+    expect(queue().resolved).toEqual([]);
+    expect(queue().resolutions).toEqual({});
+    expect(p.find().waiting_on).toEqual(['A.fixcap0']);
+    expect(openBlocks()).toMatchObject([{ code: 'owner-question', registered: ['A.fixcap0'] }]);
   });
 
   // reviewer-tests#3:M1: which rounds count as text only is a unit test in lib/__tests__/doneCheck.test.ts (FR-186).

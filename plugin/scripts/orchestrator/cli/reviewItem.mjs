@@ -31,7 +31,8 @@
 //
 // FIXCAP-EARLY-1: when every chosen reviewer has reported and the next fix round needs the owner, the call ends with that
 // question in full (askCapEarly; `resume` would ask the same one). A close that leaves it nothing to ask about takes it
-// away, or closes it without an answer when the owner has seen it (settleRoundQuestions, FIXCAP-MOOT-1).
+// away, or closes it without an answer when the owner has seen it (settleRoundQuestions, FIXCAP-MOOT-1); a MEDIUM or HIGH
+// closed any other way than fixed keeps a seen one open.
 //
 // Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers),
 // cli/merge/receive.mjs (registerBeforeReceive, noteGivenReview), hook-time.mjs (askCapEarly, after a reviewer stops).
@@ -690,7 +691,8 @@ export function askCapEarly(id, { registered = false } = {}) {
 /**
  * The task's round questions after its findings changed. One nobody has seen, or whose findings are all fixed, is taken
  * away (doneCheck.js capNotNeeded). FIXCAP-MOOT-1: any other one is closed by the system when every finding it names is
- * closed (closeMootRounds), and opened again when one of them is. Mutates `queue`.
+ * closed as fixed or is a closed LOW (closeMootRounds), and opened again when one of them is open again. A MEDIUM or HIGH
+ * closed any other way keeps it, and its hold, until the owner answers. Mutates `queue`.
  * @returns {{ withdrawn: string[], closed: string[], opened: string[] }} the ids
  */
 export function settleRoundQuestions(queue, id) {

@@ -346,12 +346,13 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
   });
 });
 
-// FIXCAP-MOOT-1 (FR-267): the finding was closed as wont-fix and the round started, but the question the owner had seen
-// stayed open until the task was done.
-describe('settleRoundQuestions: a question the owner has seen closes with the last finding it names', () => {
+// FIXCAP-MOOT-1 (FR-267): a question the owner had seen stayed open until the task was done, also with nothing left to ask.
+// Fix round 1 (reviewer-security#1:M1): a MEDIUM or HIGH the orchestrator closed without a fix keeps it.
+describe('settleRoundQuestions: a question the owner has seen closes when each finding it names is fixed or a closed LOW', () => {
   const ID = 'T-1.fixcap0';
   const M2 = { key: 'reviewer#1:M2', code: 'M2', text: 'The refusal is too narrow.' };
-  const wontFix = { status: 'closed', disposition: { kind: 'rejected', ref: 'wont-fix' } };
+  const closedAs = (kind: string, more: Any = {}) => ({ status: 'closed', disposition: { kind, ref: kind === 'fixed' ? SHA : 'x' }, ...more });
+  const lowClosed = closedAs('rejected', { severity: 'L' });
   const two = (a: Any, b: Any) => [finding('security-design', a), finding('security-design', { ...M2, ...b })];
   const causes = (o: Any) => ({ causes: ER.resumeCauses(o) });
   /** Task T-1 with the question resume asked about `items`, so the owner has seen it. */
@@ -368,10 +369,10 @@ describe('settleRoundQuestions: a question the owner has seen closes with the la
 
   it('closed by the system with a note of why, never as an answer from the owner, and the task waits for it no more', () => {
     const { o, queue } = asked(two({}, {}));
-    o.review_items = two(wontFix, {});
+    o.review_items = two(closedAs('fixed'), { severity: 'L' });
     expect(settle(queue), 'one named finding is still open').toEqual(NOTHING);
     expect(queue.resolved).toEqual([]);
-    o.review_items = two(wontFix, { status: 'closed', disposition: { kind: 'task', ref: 'T-9' } });
+    o.review_items = two(closedAs('fixed'), closedAs('task', { severity: 'L' }));
     expect(settle(queue)).toEqual({ ...NOTHING, closed: [ID] });
     expect(queue.resolved).toEqual([ID]);
     expect(queue.resolutions?.[ID]).toEqual({ time: expect.any(String), answer: 'no answer needed: reviewer#1:M1, reviewer#1:M2 closed', by: 'system', logged: true });
@@ -380,29 +381,46 @@ describe('settleRoundQuestions: a question the owner has seen closes with the la
     expect(settle(queue), 'the second time nothing changes').toEqual(NOTHING);
   });
 
+  it.each(['rejected', 'task', 'batch'])('a named MEDIUM or HIGH closed as %s keeps the question and its hold until the owner answers', (kind) => {
+    // No severity, and an L that may be another finding's (`invalid`), count as more than a LOW.
+    for (const more of [{}, { severity: 'H' }, { severity: undefined }, { severity: 'L', invalid: 'no line' }])
+      for (const first of [lowClosed, closedAs('fixed')]) {
+        const { o, queue } = asked(two({}, {}));
+        const before = structuredClone(queue.question);
+        o.review_items = two(first, closedAs(kind, more));
+        expect(settle(queue), JSON.stringify(more)).toEqual(NOTHING);
+        expect(queue.question).toEqual(before);
+        expect(queue.resolved).toEqual([]);
+        expect(o.waiting_on).toEqual([ID]);
+        expect(openBlocks(o)).toMatchObject([{ code: 'owner-question', registered: [ID] }]);
+        expect(Q.resolve(queue, [ID], { choice: '1', by: 'owner' }).error).toEqual([]);
+        expect(openBlocks(o)).toEqual([]);
+      }
+  });
+
   it('it stays closed at the next resume, and is no yes to that round or a later one', () => {
     const { o, queue } = asked();
-    o.review_items = [finding('security-design', wontFix)];
+    o.review_items = [finding('security-design', lowClosed)];
     settle(queue);
     expect(DC.systemClosedRounds(queue, o)).toEqual([]);
     expect(DC.answerAllowsRound(queue, ID)).toBe(false);
     // Another finding for the owner in the same round, and in the next one: each gets a question of its own.
-    o.review_items = [finding('security-design', wontFix), finding('security-design', M2)];
+    o.review_items = [finding('security-design', lowClosed), finding('security-design', M2)];
     expect(DC.fixCap(o, queue, {}, causes(o))).toMatchObject({ allowed: false, questionId: 'T-1.fixcap0.2', openText: null });
     o.resumed = [{ round: 1, reason: 'fix', time: '2026-12-26T01:59:00.000Z' }];
     expect(DC.fixCap(o, queue, {}, causes(o))).toMatchObject({ allowed: false, questionId: 'T-1.fixcap1' });
     // The round limit names no finding: it asks too, and does not read the closed question as a no.
     o.resumed = [];
-    o.review_items = [finding('security-design', wontFix), finding('correctness', M2)];
+    o.review_items = [finding('security-design', lowClosed), finding('correctness', M2)];
     expect(DC.fixCap(o, queue, { maxFixRounds: 0, errorRoute: { mode: 'ask' } }, causes(o))).toMatchObject({ allowed: false, questionId: 'T-1.fixcap0.2' });
   });
 
   it('opened again with one of its findings, in its own round; in a later round that round asks', () => {
     const { o, queue } = asked(two({}, {}));
     const before = structuredClone(queue.question);
-    o.review_items = two(wontFix, wontFix);
+    o.review_items = two(closedAs('fixed'), lowClosed);
     settle(queue);
-    o.review_items = two({}, wontFix);
+    o.review_items = two({}, lowClosed);
     const later = structuredClone(queue) as typeof queue;
     expect(settle(queue)).toEqual({ ...NOTHING, opened: [ID] });
     expect(queue.question).toEqual(before);
@@ -424,12 +442,12 @@ describe('settleRoundQuestions: a question the owner has seen closes with the la
     const answered = asked();
     Q.resolve(answered.queue, [ID], { choice: '1', by: 'owner' });
     const said = structuredClone(answered.queue.resolutions);
-    answered.o.review_items = [finding('security-design', wontFix)];
+    answered.o.review_items = [finding('security-design', lowClosed)];
     expect(settle(answered.queue)).toEqual(NOTHING);
     expect(answered.queue.resolutions).toEqual(said);
 
     const cap = asked([finding('correctness')], { maxFixRounds: 0, errorRoute: { mode: 'ask' } });
-    cap.o.review_items = [finding('correctness', wontFix)];
+    cap.o.review_items = [finding('correctness', lowClosed)];
     expect(settle(cap.queue)).toEqual(NOTHING);
 
     const gone = asked();
@@ -444,7 +462,7 @@ describe('settleRoundQuestions: a question the owner has seen closes with the la
     queue.question['T-1.fixcap0.2'] = { ...queue.question[ID], text: String(queue.question[ID].text).replaceAll('reviewer#1:M1', 'reviewer#1:M2') };
     o.waiting_on = [ID, 'T-1.fixcap0.2', 'T-1.plateau1'];
     (o.blocks as Any[])[0].registered = [...(o.waiting_on as string[])];
-    o.review_items = two(wontFix, {});
+    o.review_items = two(lowClosed, {});
     expect(settle(queue)).toEqual({ ...NOTHING, closed: [ID] });
     expect(queue.resolved).toEqual([ID]);
     expect(o.waiting_on).toEqual(['T-1.fixcap0.2', 'T-1.plateau1']);
