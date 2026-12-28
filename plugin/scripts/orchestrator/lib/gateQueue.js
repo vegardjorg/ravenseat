@@ -39,7 +39,7 @@
 //     after two looks one beat interval apart, so a sleep or clock jump never takes a live holder. The evidence lock
 //     holder declares its own ceiling (LH-T2c: about 3 x the run's budget + 10 min, ceilingSec 0 only for a run without a
 //     budget): not taken over by age before it while it lives and beats. A `ravenseat heavy` run naming a few test
-//     files (vitest, jest, pytest, go test, cargo test, dotnet test: RUNNERS, ECO-2) gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
+//     files (vitest, jest, pytest, go test, cargo test, dotnet test, node --test: RUNNERS, ECO-2) gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
 //     An older Ravenseat sharing the store does not read ceilingSec: it still takes a live evidence lock holder after
 //     MAX_HELD_MS (6 h), as it always did.
 //   - LH-T2b: one process at a time takes over a stale slot (the guard <slot>.takeover, takeOver), and it renames the slot
@@ -1527,7 +1527,7 @@ const RUNNERS = Object.freeze([
 
 /**
  * Is this `ravenseat heavy` command a small targeted run? A run of one of RUNNERS (vitest run, jest, pytest, go test,
- * cargo test, dotnet test; never a watch mode) that names 1 to maxFiles targets (test files, packages, a crate, a test
+ * cargo test, dotnet test, node --test; never a watch mode) that names 1 to maxFiles targets (test files, packages, a crate, a test
  * project) and nothing else positional (no folder or name filter, which can match a whole suite), with no chained
  * command. Pure.
  */
