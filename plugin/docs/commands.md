@@ -56,6 +56,7 @@ ravenseat --version                 # the plugin's version
 ```
 ravenseat add --file task.json      # add tasks
 ravenseat fill --scratchpad <dir>   # start what the limits allow
+ravenseat start <id> <id> ... --machine <name>[,<name>...]   # send tasks to other machines of yours, each with a list of its own (docs/machines.md)
 ravenseat receive <ID>              # receive a finished track (with secretScan.atReceive on, also scans its commits for secrets: a hit blocks the merge)
 ravenseat merge <ID>                # merge it (--allow-secret: past a secret found at receive, owner only, logged)
 ravenseat merge <ID> --allow-no-test  # past the strict stop on a fix without a proven red test (gates.redOnBaseStrict), owner only, logged

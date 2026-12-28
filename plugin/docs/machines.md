@@ -55,13 +55,36 @@ test task that passed.
 
 | Command | What it does |
 |---|---|
-| `ravenseat start <id> --machine <name>` | starts a task there |
-| `ravenseat machines status` | the tasks that run on another machine, and the last contact |
-| `ravenseat machines stop <id>` | stops a task there, with what it started, and brings home what it committed |
+| `ravenseat start <id> --machine <name>` | sends a task there |
+| `ravenseat start <id> <id> ... --machine <name>,<name>` | sends many tasks, shared out over the machines you name |
+| `ravenseat machines limit <name> <number>` | how many tasks run at the same time there, 1 to 20. It is 1 until you change it |
+| `ravenseat machines status` | per machine: the tasks that run, with the last contact, and those that wait for their turn |
+| `ravenseat machines stop <id>` | stops a task there, with what it started, and brings home what it committed. One that waits is taken off the list |
 | `ravenseat machines sync` | follows a task again after a restart, and brings its work home |
 | `ravenseat machines list` | the machines you have added, and which are ready |
 
 The task goes on when this computer sleeps or loses the network. The plugin's timer follows it again, at the latest after five minutes.
+
+## Many tasks, one or several machines
+
+```bash
+ravenseat machines limit mac-mini 2
+ravenseat start A-1 A-2 A-3 A-4 A-5 --machine mac-mini,linux-box
+```
+
+Each task goes to the machine that has the fewest open tasks from this queue. The numbers from `limit` are not weighed in. You get one line for each task.
+
+**The list is on the other machine.** When a task ends there, the next one starts by itself, so you can turn this computer off once the
+tasks are sent. A task that fails does not stop the list. Each task has its own branch and folder there, and its commits come home to its own
+branch when this computer is on again. You merge as before.
+
+- **A task that depends on one that is not merged is not sent.** Its line says why, and the others go.
+- **A machine that is off gets nothing, and the others get its tasks.** When none is left, the tasks stay in your queue and are named on one line.
+- **The same command again is safe.** It sends only what is left, and no task runs twice.
+- **NOT SENT YET** after a task: the connection was lost on the way. This computer goes on trying, so leave it on until `status` says that the task runs or waits.
+- **After a restart of the other machine** the list goes on at the next contact from this computer, not before. The task that ran is then shown as crashed, and what it had done comes home.
+- **How many at once** is your call: each task is a client of its own, with its own memory and its own use of the plan that machine is signed in with.
+- **A machine you added before version 1.3.0 of the plugin** has a script without a list, and takes one task at a time. `ravenseat machines add <name> <user@host>` updates it.
 
 ## On the board
 
@@ -87,12 +110,12 @@ for each machine. The other two:
 **Machines** has a row for each machine you have added:
 
 - **Online:** yes, or no with when it last answered. No answer within about 5 seconds counts as no, so a very slow machine can show as off.
-- **Works on** and **For:** the task and how long it has run, `free`, `busy with another project`, or `not ready` with the command to go on.
+- **Works on** and **For:** the task and how long it has run, then the others that run there and how many wait, `free`, `busy with another project`, or `not ready` with the command to go on.
   It knows only what was sent from this computer.
 - **Load:** the average over the last minute, against the number of cores. More than the number of cores means that work is waiting.
 - **Free:** memory and disk. On a Mac the memory is only what is unused right now. macOS can free more when it needs it, so the number reads low.
 
-**Going on there** has a row for each task of this project that runs on another machine: the client, how long since it last said
+**Going on there** has a row for each task of this project that runs on another machine, and a line below with how many wait on each. A row has the client, how long since it last said
 something, the commits so far, and the last step. A step is only its kind or the name of a tool, such as `uses Bash`: never the text of a
 command, a prompt or an answer. The commits are from the last time the panel Machines got an answer.
 
@@ -167,6 +190,7 @@ Remove your machines before you remove the plugin itself: their settings are in 
 ## What is not tried
 
 - a real Mac or Linux machine, with any of the three clients
+- more than seven tasks at once in the list, or real clients side by side on one machine
 - macOS at all: its tests run only in a weekly job, and until that job is green a Mac is not a proven worker
 - whether a real client leaves something running after `stop`. `stop` and the time limit of 4 hours also end what the client started in a
   session of its own. Not ended: a process in its own session whose parent had already ended, since nothing shows that it is from the task,
