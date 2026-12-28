@@ -436,6 +436,31 @@ cache, and:
 
 A project without `catalog.index`, or without any `@shared` tag, gets the excerpt byte for byte as before.
 
+## Checklists for a kind of work
+
+Some work needs the same few reminders each time. Say "When a task touches billing, remind the agent to keep existing subscribers' terms." Your agent writes a short file in `docs/queue/briefs/` (`.ravenseat/queue/briefs/` in the one-folder layout), for example `B-billing.md`:
+
+```markdown
+---
+id: B
+title: billing
+paths:
+  - src/billing/**
+---
+1. Existing subscribers keep their current terms.
+2. Amounts are whole cents, never decimals.
+3. Test the day a trial ends.
+```
+
+The next task that owns, patches or reads a file under `src/billing/` gets these lines in its mission.
+
+- **When it applies:** `paths`, or `applies` with class, domain, project, feature or label (as in [By category](#by-category)), or `always: true`.
+- **Limits:** 12 lines for each checklist, and at most 3 checklists and about 600 tokens for each task. The most specific ones win, and the mission names those that were left out.
+- **Changes:** the folder is protected. A builder cannot change a checklist unless its task owns the file. Commit the file like any other.
+- `ravenseat doctor` warns when a path matches no file.
+
+A checklist is a reminder, not a check. For something that must never happen, write a test or a [check rule](#check-rules).
+
 ## Check rules
 
 A design choice can carry one plain rule that the queue checks mechanically, so a broken invariant is seen at

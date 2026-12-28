@@ -12,11 +12,11 @@
 - Does your agent forget what you agreed on after context compaction?
 - Does it sometimes overlook rules in `CLAUDE.md`, `AGENTS.md`, skills or memory?
 - Does your project drift away from the plan, one small change at a time?
-- Does your usage allowance disappear during long coding sessions?
+- Does every turn get more expensive as your conversation grows?
 
-**Ravenseat is a local-first work queue for coding agents.** Tell your agent what to build, what to leave alone and how to prove it works. Ravenseat keeps the plan on disk, gives each task its own Git worktree and runs your checks before merging changes locally.
+**Ravenseat is a local-first work queue for coding agents.** Tell your agent what to build, what to leave alone and how to prove it works. Ravenseat keeps the plan and decisions on disk, gives each agent the context its task needs and runs your checks before merging changes locally.
 
-**The conversation is the interface. The board is optional.** Start with one bug. When the work grows, run several agents in parallel and come back to the decisions that need you.
+**The conversation is the interface. The board is optional.** Start with one bug. When the work grows, run several agents in parallel, each in its own Git worktree, and come back to the decisions that need you.
 
 Claude Code, Codex and Antigravity can each run the whole queue. You can also mix them. Have Claude coordinate, Codex build and Antigravity review. If your laptop is the bottleneck, send a task to another machine.
 
@@ -72,7 +72,20 @@ Three days and two compactions later, a new agent picks up billing. Here's what 
 
 That last row keeps the scope clear. A good idea can go on the roadmap without becoming part of the work already underway.
 
-After compaction, Ravenseat brings active tasks, open questions, stop instructions and next steps back into the conversation. In a fresh session, say **“Take over the queue.”** The [project catalog](plugin/docs/catalog.md#the-excerpt-in-the-mission-and-the-review-package) gives builders and reviewers the decisions, conventions and reusable code relevant to their task.
+After compaction, Ravenseat brings active tasks, open questions, stop instructions and next steps back into the conversation. In a fresh session, say **“Take over the queue.”**
+
+### A growing project doesn't need a growing prompt
+
+Six months later, Pebble has payments, a mobile app and hundreds of decisions behind it. An agent fixing a button on the signup page doesn't need the history of your database migrations.
+
+| Task | What goes into its brief |
+|---|---|
+| Fix the signup form | UI conventions, existing form components, validation rules |
+| Change trial billing | The 14-day decision, the payment helper, the rules for existing subscribers |
+
+Keep `CLAUDE.md` and `AGENTS.md` short. Put decisions, conventions and reusable code in the [project catalog](plugin/docs/catalog.md), and add a [short checklist](plugin/docs/catalog.md#checklists-for-a-kind-of-work) for work that needs one. Ravenseat picks the excerpts from the task and the files it touches. That happens in code, within a fixed token budget. Builders and reviewers can look up the rest.
+
+Code moves on, and notes go stale. `ravenseat catalog check` warns when an entry points to a file or helper that no longer exists.
 
 ### Take your project to a new computer
 
@@ -251,6 +264,8 @@ Say **“Start the queue.”** Your agent shows you the proposed work and asks f
 | “Run at most two tasks at a time.” | Set the concurrency limit. |
 | “Stop starting new tasks. Let the running ones finish.” | Drain the queue. |
 | “Remember why we store dates in UTC.” | Propose a design decision for the project catalog. |
+| “We already have a payment helper. Make sure future agents find it.” | Add it to the project catalog for tasks in that part of the code. |
+| “When a task touches billing, remind the agent to keep existing subscribers' terms.” | Add a short billing checklist to those tasks. |
 | “What changed while I was away?” | Summarize deliveries, repairs and open decisions. |
 | “Where did we spend the most tokens this week?” | Inspect the cost reports by task and model. |
 
@@ -366,6 +381,7 @@ Earlier compaction accounted for much of the drop in the main conversation. You 
 [Full measurements, including 19 days against regular Claude Code at 300k](plugin/docs/costs.md)
 
 - **Compact earlier.** In Claude Code, setup recommends a 300k window and preserves existing values. Subagents normally inherit the window.
+- **Load project knowledge selectively.** Each task gets the decisions, conventions and checklists that match it. Catalog excerpts are capped at about 1,500 tokens and checklists at 600.
 - **Keep routine work in code.** Local scripts handle task selection, Git operations, configured checks and background waiting.
 - **Keep raw logs on disk.** Supported test runs return a short result with the failures and a path to the full log.
 - **Measure what remains.** `ravenseat cost` estimates cost per merged change. Use `--reads`, `--context` and `--polls` to investigate repeated reads, expensive output and agents repeatedly checking a running test.
