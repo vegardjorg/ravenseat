@@ -1000,11 +1000,9 @@ const SEARCHES = {
   'git grep': { value: 'efmABC', pattern: 'e', none: 'cached|untracked|no-index|heading|break|show-function|full-name|and|or|not|all-match' },
   'git log': { value: 'SGnLl', pattern: 'SG', none: 'oneline|all|stat|shortstat|numstat|name-status|no-merges|merges|first-parent|reverse|graph|decorate|no-decorate|patch|no-patch|follow|regexp-ignore-case|all-match|invert-grep|no-color|abbrev-commit|pickaxe-regex|pickaxe-all' },
 };
-for (const [name, s] of Object.entries(SEARCHES)) {
-  s.long = new RegExp(`^--(?:${SEARCH_SHARED}|${s.none})$`);
-  s.longValue = new RegExp(`^--(?:${SEARCH_VALUES}|regexp|file|grep|author)(?:=|$)`);
-  s.positional = name !== 'git log';
-}
+const SEARCH_LONG_VALUE = new RegExp(`^--(?:${SEARCH_VALUES}|regexp|file|grep|author)(?:=|$)`);
+/** Is it a long flag of this search that takes no value? */
+const plainLongFlag = (s, flag) => `${SEARCH_SHARED}|${s.none}`.split('|').includes(flag.slice(2));
 /** What may run before a search on its line (programs, and builtins that cannot change what a later name runs). */
 const BEFORE_SEARCH = new Set(['cd', 'echo', 'pwd', 'true', 'ls', 'cat', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'sed', 'git', 'node',
   'env', 'date', 'find', 'awk', 'jq', 'du', 'stat', 'grep', 'egrep', 'fgrep', 'rg', ...CLI_NAMES]);
@@ -1025,7 +1023,7 @@ function searchPatterns(words) {
   if (!Object.hasOwn(SEARCHES, name)) return [];
   const s = SEARCHES[name];
   const found = [];
-  let wanted = s.positional;
+  let wanted = name !== 'git log';
   let options = true;
   for (; k < words.length; k++) {
     const w = words[k];
@@ -1035,8 +1033,8 @@ function searchPatterns(words) {
       let isPattern = false;
       let attached = false;
       if (w.raw.startsWith('--')) {
-        if (s.long.test(w.text)) continue;
-        if (!s.longValue.test(w.text)) return null;
+        if (plainLongFlag(s, w.text)) continue;
+        if (!SEARCH_LONG_VALUE.test(w.text)) return null;
         isPattern = /^--(?:regexp|grep|author)(?:=|$)/.test(w.text);
         attached = w.text.includes('=') || /^--(?:colou?r|pretty)$/.test(w.text);
         if (/^--(?:regexp|file)(?:=|$)/.test(w.text)) wanted = false;
