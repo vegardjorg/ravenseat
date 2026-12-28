@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Many tasks sent to several machines go out to all of them at the same time, and a machine that runs more at once gets more of them.
 - `ravenseat machines sync` says how many commits came home, to which branch, and when the task is ready for review; `ravenseat edit --bonus` no longer warns that the text you added is a failure path without a test.
 - A track's mission names the files other running tasks hold in the same area, and `ravenseat info <id> --field` with an unknown field lists the fields the task has.
+- `ravenseat start <id> <id>... --machine <name>` sends your code once to each machine and then all its tasks in one go, so many tasks are sent much faster, and they no longer count in `maxPerDomain` here.
 
 ### Added
 - When external review confirms the same kind of fault twice and a program could find it, the list says that a check could be worth it, with both places.

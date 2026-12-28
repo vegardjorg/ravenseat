@@ -71,8 +71,10 @@ describe('a task that runs on another machine takes no slot here', () => {
     expect(picked(here('A', own))).toEqual(['C', 'B']);
   });
 
-  it('it still counts toward maxPerDomain and maxDb', () => {
-    expect(next([away('A', { domain: 'core' }), task('B', { domain: 'core' }), task('C')], { maxPerDomain: 1 })).toEqual(['C']);
+  it('it takes no room in its domain (MACH-MANY-3), and still counts toward maxDb', () => {
+    const core = { domain: 'core' };
+    expect(next([away('A', core), task('B', core), task('C', core)], { maxPerDomain: 1, maxConcurrent: 4 })).toEqual(['B']);
+    expect(next([here('A', core), task('B', core), task('C')], { maxPerDomain: 1, maxConcurrent: 4 })).toEqual(['C']);
     const db = { migr_tens: 1, class: 'D' };
     expect(next([away('A', db), task('B', db), task('C')], { maxDb: 1 })).toEqual(['C']);
   });
@@ -95,10 +97,10 @@ describe('a waiting task with a machine', () => {
     expect(next([sent({ class: 'D+' }), task('B', { class: 'D+' })])).toEqual(['M', 'B']);
   });
 
-  it('is still held by the free-disk floor, a full review column, maxPerDomain and maxDb', () => {
+  it('is still held by the free-disk floor, a full review column and maxDb, and not by maxPerDomain', () => {
     expect(next([sent()], {}, { freeMemoryPct: 90, cpuPct: null, freeDiskGb: 1 })).toEqual([]);
     expect(next([task('R', { status: 'review', review_at: iso(AT_MS) }), sent()], { maxReview: 1 })).toEqual([]);
-    expect(next([here('A', { domain: 'core' }), sent({ domain: 'core' })], { maxPerDomain: 1 })).toEqual([]);
+    expect(next([here('A', { domain: 'core' }), sent({ domain: 'core' })], { maxPerDomain: 1 })).toEqual(['M']);
     expect(next([here('A', { migr_tens: 1, class: 'D' }), sent({ migr_tens: 1, class: 'D' })], { maxDb: 1 })).toEqual([]);
   });
 });

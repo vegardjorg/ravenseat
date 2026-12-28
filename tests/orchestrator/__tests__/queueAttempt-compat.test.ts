@@ -121,7 +121,21 @@ describe('MACH-START-1: start --machine', () => {
         "if (how === 'fail') process.exit(4);",
         "if (how === 'off ' + f.machine) { console.error(f.machine + ' takes no task now: ' + f.machine + ' does not answer'); process.exit(1); }",
         "if (how === 'slow') setTimeout(() => {}, 60000);",
-        'else {',
+        // A list (MACH-MANY-3): each gets the start file and the state that the real plugin writes, and an answer. 'cut': none has an answer.
+        'else if (f.list) {',
+        '  const answers = {};',
+        '  for (const p of f.list.map((x) => JSON.parse(fs.readFileSync(x, "utf8")))) {',
+        '    const at = (n) => path.join(path.dirname(p.report_file), `run-${n}-${p.attempt_id}.json`);',
+        '    fs.mkdirSync(path.dirname(at("beat")), { recursive: true });',
+        '    fs.writeFileSync(at("start"), JSON.stringify(p));',
+        '    if (how === "cut") continue;',
+        '    fs.writeFileSync(at("beat"), JSON.stringify({ beatAt: new Date().toISOString() }));',
+        '    fs.writeFileSync(at("remote"), JSON.stringify({ asked: true, waits: true, home: null }));',
+        "    answers[p.task_id] = { heartbeat_file: at('beat'), note: 'on ' + f.machine + ', waits for its turn there' };",
+        '  }',
+        "  if (how === 'cut') process.exit(3);",
+        '  fs.writeFileSync(f.answers, JSON.stringify(answers));',
+        '} else {',
         '  const beat = path.join(path.dirname(f.report_file), `run-beat-${f.attempt_id}.json`);',
         '  fs.mkdirSync(path.dirname(beat), { recursive: true });',
         '  fs.writeFileSync(beat, JSON.stringify({ beatAt: new Date().toISOString() }));',
@@ -245,10 +259,42 @@ describe('MACH-START-1: start --machine', () => {
     ]);
     expect(r.code).toBe(1);
     expect(['A', 'B', 'C', 'E', 'D'].map((id) => [p.find(id).status, p.find(id).machine])).toEqual([['running', 'box3'], ['running', 'box3'], ['running', 'box1'], ['running', 'box3'], ['waiting', undefined]]);
-    for (const f of p.sent()) expect(fs.readFileSync(String(f.prompt_file), 'utf8')).toContain(`Mission text for ${f.task_id}.`);
+    // One launch for each machine and round, however many tasks it has, and no worktree before the work comes home.
+    const sent = p.sent().filter((f) => f.machine !== 'box2');
+    expect(sent.flatMap((f) => (f.list as string[]).map((x) => path.basename(x))).sort()).toEqual(['launch-A.json', 'launch-B.json', 'launch-C.json', 'launch-E.json']);
+    for (const f of sent.flatMap((x) => x.list as string[]).map((x) => JSON.parse(fs.readFileSync(x, 'utf8')) as Row)) {
+      expect(fs.readFileSync(String(f.prompt_file), 'utf8')).toContain(`Mission text for ${f.task_id}.`);
+      expect(f.later_worktree).toBe(true);
+      expect(fs.existsSync(String(f.worktree))).toBe(false);
+    }
     const before = p.sent().length;
     expect(p.withEnv(home, send).out).toContain('A: is on box3 already, so it was not sent again.');
     expect(p.sent()).toHaveLength(before);
+  }, 120_000);
+
+  // e2e-ok: only the real command shows one launch for the list and the same attempts after a cut. The domain rule with 50 tasks: machineStart.test.ts
+  it('tasks of one domain go in one launch; after a cut the same command sends the same runs, and local starts go on', () => {
+    const ids = ['M-1', 'M-2', 'M-3'];
+    const lost = task('BAD', { domain: 'core', mission: 'docs/not-there.md' });
+    const p = setUp([...ids.map((id) => task(id, { domain: 'core' })), lost, task('HERE', { domain: 'core' })], { config: { limits: { maxPerDomain: 1 } } });
+    const send = ['start', ...ids, 'BAD', '--machine', 'box1'];
+    p.ends('cut');
+    const cut = p.run(send);
+    expect(cut.out).toContain('BAD: NOT sent: BAD: could not find the mission file docs/not-there.md');
+    expect(p.sent()).toHaveLength(1);
+    expect(p.find('BAD')).toMatchObject({ status: 'waiting' });
+    expect(p.find('M-3')).toMatchObject({ status: 'running', machine: 'box1', attempts: [{ id: 'a1' }] });
+
+    p.ends('ok');
+    const again = p.run(send);
+    expect(again.out, again.error).toContain('Sent 3: box1 3.');
+    expect(p.sent().map((f) => (f.list as string[]).length)).toEqual([3, 3]);
+    expect(ids.map((id) => (p.find(id).attempts as Row[]).map((x) => `${x.id} ${x.state}`))).toEqual(ids.map(() => ['a1 running']));
+    expect(p.run(send).out).toContain('Sent 0: box1 0.');
+    expect(p.sent()).toHaveLength(2);
+
+    const local = p.run(['start', 'HERE']);
+    expect(local.code, local.error).toBe(0);
   }, 120_000);
 
   it('a run whose work is not home starts nothing here; once it has ended, resume starts the fix round here and leaves machine off the task', () => {

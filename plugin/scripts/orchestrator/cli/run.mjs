@@ -20,7 +20,7 @@ import { execFile, execFileSync, spawnSync } from 'node:child_process';
 
 import {
   a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, commitsText, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, gitRead, HERE, L, MAIN_TREE, MIGR,
-  missionFile, parallelWarning, positional, pulseCursor, read, readCursor, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
+  missionFile, parallelWarning, positional, pulseCursor, read, readCursor, readMission, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
   WIDTH, writeExternalWarning,
 } from './context.mjs';
 import {
@@ -366,6 +366,13 @@ function overlapLines(o, tasks) {
   return [...readsWarningLines(o, tasks), ...softLockLines(o, tasks)];
 }
 
+/** In a list (startList) a refusal stops one task, and not the command. */
+let inList = false;
+const refuse = (text, code) => {
+  if (inList) throw new Error(text);
+  return die(text, code);
+};
+
 /**
  * The worker adapter for a task's client (lib/clients/index.js worker, B1), or die with the registry's error (an unknown
  * client starts nothing).
@@ -374,7 +381,7 @@ function adapterFor(o) {
   try {
     return CL.worker(TF.clientOf(o));
   } catch (e) {
-    return die(`${o.id}: ${e.message}`);
+    return refuse(`${o.id}: ${e.message}`);
   }
 }
 
@@ -387,7 +394,7 @@ const choiceOf = (o, away) => TF.clientChoice(o, { cfg: CONFIG, out: away });
  */
 function refuseOtherClient(o) {
   const why = CLN.fillWait(o, CONFIG, L.clientWait);
-  if (why) die(`${o.id} cannot be started as an agent: ${why}. Nothing was started.`);
+  if (why) refuse(`${o.id} cannot be started as an agent: ${why}. Nothing was started.`);
 }
 
 /**
@@ -509,11 +516,11 @@ function baseCommitOrDie({ lenient = false } = {}) {
   if (!inTree && lenient) return null;
   const anyCommit = inTree && git(['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
   if (inTree && !anyCommit)
-    die(
+    refuse(
       `This repo has no commit yet, so an agent has nothing to start from (its worktree is made from ${BASE}). ` +
         'Ask Claude to make a first commit (with a .gitignore that keeps secrets and build output out), then start again. Nothing was started.',
     );
-  die(`Could not find baseBranch ${BASE} in the main tree (git rev-parse ${BASE}). Set baseBranch in queue.config.json to an existing branch. Nothing was started.`);
+  refuse(`Could not find baseBranch ${BASE} in the main tree (git rev-parse ${BASE}). Set baseBranch in queue.config.json to an existing branch. Nothing was started.`);
 }
 
 /**
@@ -576,25 +583,179 @@ function machineRefusal(o, machine) {
 }
 
 /**
- * `start <id> <id> ... --machine <name>[,<name>]` (MACH-MANY-1): each task is a start of its own, on the machine that has the
- * fewest for each it runs at once. Starts for different machines run side by side.
+ * `start <id> <id> ... --machine <name>[,<name>]` (MACH-MANY-1): shared out by lib/machineShare.js. Each machine gets its whole list from
+ * one command of its own (startList), and different machines get theirs side by side.
  */
 async function sendMany(ids, machines) {
   const SHARE = require('./lib/machineShare.js');
   const pass = [...(a.includes('--force') ? ['--force'] : []), ...(val('--scratchpad') ? ['--scratchpad', val('--scratchpad')] : [])];
-  const start = (id, machine) =>
+  const start = (list, machine) =>
     new Promise((resolve) => {
-      execFile(process.execPath, [process.argv[1], 'start', id, '--machine', machine, ...pass], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (e, out, err) =>
-        resolve({ ok: !e, note: /^LAUNCHED .*\bon [a-z0-9-]+(, [^)]*)?\)$/m.exec(out)?.[1], error: err.trim() ? err : e?.message }),
-      ).stdin?.end();
+      execFile(process.execPath, [process.argv[1], 'start', ...list, '--machine', machine, '--one-list', ...pass], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (e, out, err) => {
+        const said = /^RESULTS (.*)$/m.exec(out)?.[1];
+        const why = `${SHARE.reasonOf(err.trim() ? err : e?.message).replace(/\.$/, '')}. Run the same command again: a task that is there already is not started twice.`;
+        resolve(said ? JSON.parse(said) : Object.fromEntries(list.map((id) => [id, { ok: false, error: why }])));
+      }).stdin?.end();
     });
   const look = (id) => {
     const t = read().tasks.find((x) => x.id === id);
-    return { status: t?.status ?? null, machine: t?.machine ?? null };
+    return { status: t?.status ?? null, machine: t?.machine ?? null, ...(t?.status === 'running' && t.machine ? { where: sentWhere(t) } : {}) };
   };
   const open = (machine) => read().tasks.filter((x) => x.status === 'running' && x.machine === machine).map((x) => x.id);
   const places = (machine) => SHARE.placesOf(path.join(os.homedir(), '.ravenseat', 'machines', machine));
   process.exitCode = await SHARE.shareOut({ ids, machines, look, open, places, start, say: (l) => console.log(l) });
+}
+
+/** The launch file of the task's attempt now, or null: it was not written, or belongs to an earlier attempt. */
+function launchFileOf(o) {
+  const file = path.join(o.scratchpad ?? scratchpadFor(), `launch-${o.id}.json`);
+  const p = require('./lib/clientRunner.js').readObject(file);
+  return p && p.attempt_id === AT.current(o)?.id && p.machine === o.machine ? { file, p } : null;
+}
+
+/** What the plugin has written about the task's run: { start: was it given to the plugin?, remote: its state there }. */
+function runOf(o) {
+  const p = launchFileOf(o)?.p;
+  const CR = require('./lib/clientRunner.js');
+  const files = p && CR.runFiles(p.report_file, p.attempt_id);
+  return files ? { start: fs.existsSync(files.start), remote: CR.readObject(path.join(path.dirname(p.report_file), `run-remote-${p.attempt_id}.json`)) } : { start: false, remote: null };
+}
+
+/** Has the other machine this running task (lib/machineShare.js whereIs)? One that was sent, and has lost its files here, is never sent again. */
+function sentWhere(o) {
+  const x = AT.current(o);
+  if (x?.state === 'ended' || (x?.launched?.report_file && !launchFileOf(o))) return 'there';
+  return require('./lib/machineShare.js').whereIs(runOf(o).remote);
+}
+
+/** Makes the branch of each task that has none. The worktree is made when the work comes home (launch.mjs of the plugin `machines`). */
+function makeBranches(list) {
+  const have = new Set((git(['for-each-ref', '--format=%(refname)', 'refs/heads/']) ?? '').split(/\r?\n/));
+  const missing = list.filter((d) => !have.has(`refs/heads/${d.branch}`));
+  const make = (some) => spawnSync('git', ['update-ref', '--stdin'], { cwd: GIT_ROOT, input: some.map((d) => `create refs/heads/${d.branch} ${d.base_sha}\n`).join(''), encoding: 'utf8', timeout: 60_000, windowsHide: true });
+  if (!missing.length || make(missing).status === 0) return new Map();
+  // All or none: one at a time, so that one that cannot be made is named and stops no other.
+  return new Map(missing.map((d) => [d.task_id, make([d])]).filter(([, r]) => r.status !== 0).map(([id, r]) => [id, `its branch could not be made: ${String(r.stderr || r.error?.message || '').trim()}`]));
+}
+
+/**
+ * Starts all these tasks on one machine in one go (MACH-MANY-3; sendMany runs it, once for each machine): all are marked, and one call
+ * to the plugin sends them. The last line is RESULTS and an answer for each. A task that an earlier command marked, and that may not
+ * have got there, is sent again as the same run: the machine takes a run once.
+ */
+function startList(ids, machine, look) {
+  const answers = {};
+  const [{ cfg }] = CLN.plan([{ machine }], CONFIG).launch;
+  const no = (id, why) => void (answers[id] = { ok: false, error: why });
+  const time = () => new Date().toISOString();
+  const taskIn = (queue, id) => queue.tasks.find((x) => x.id === id);
+  const queue = read();
+  const again = ids.filter((id) => taskIn(queue, id)?.status === 'running' && taskIn(queue, id).machine === machine && sentWhere(taskIn(queue, id)) !== 'there');
+  // Given up before the machine was asked: that attempt is over, and the task starts afresh.
+  const never = again.filter((id) => sentWhere(taskIn(queue, id)) === 'never');
+  if (never.length) edit((q) => never.forEach((id) => CLN.applyLaunchFailed(taskIn(q, id), { attemptId: AT.current(taskIn(q, id))?.id, now: time() })));
+  const resend = again.filter((id) => !never.includes(id));
+
+  inList = true;
+  const before = lookBefore(ids);
+  const wanted = ids.filter((id) => !resend.includes(id));
+  const taken = [];
+  // A few at a time, so that no other command waits long for the lock.
+  for (let i = 0; i < wanted.length; i += 10)
+    taken.push(...edit((q) => wanted.slice(i, i + 10).flatMap((id) => {
+      const was = taskIn(q, id)?.machine;
+      try {
+        return [takeTask(q, id, machine, before, look).task];
+      } catch (e) {
+        const o = taskIn(q, id);
+        if (o && was) o.machine = was;
+        else delete o?.machine;
+        no(id, e.message);
+        return [];
+      }
+    })));
+  taken.forEach(logStart);
+  const scratch = scratchpadFor();
+  if (taken.length) pluginModels({ tasks: taken, projects: before.pre.projects }, taken.map((o) => o.id));
+
+  const now = read();
+  const old = resend.map((id) => launchFileOf(taskIn(now, id))).filter(Boolean);
+  const fresh = [...taken.map((o) => o.id), ...resend.filter((id) => !old.some((x) => x.p.task_id === id))];
+  const list = old.map((x) => ({ d: { task_id: x.p.task_id, attempt_id: x.p.attempt_id }, ...x }));
+  if (fresh.length) {
+    const descriptors = writeMissionFiles(now, fresh.map((id) => ({ id, new: true })), { scratch, head: baseCommitOrDie() })
+      .map((d) => ({ ...d, branch: d.branch ?? branchFor(d.task_id), base_sha: taskIn(now, d.task_id).head_start ?? d.base_sha }));
+    const trees = existingWorktreeMap();
+    const own = (d) => trees.has(d.branch) || fs.existsSync(TL.worktreePathFor(GIT_ROOT, d.task_id));
+    const noBranch = makeBranches(descriptors.filter((d) => !own(d)));
+    const pausedAccounts = pausedAccountsNow();
+    for (const d of descriptors) {
+      const tree = own(d) ? ensureLaunchWorktree(d, trees, cfg) : { worktree: TL.worktreePathFor(GIT_ROOT, d.task_id), error: noBranch.get(d.task_id) };
+      if (tree.error) {
+        no(d.task_id, tree.error);
+        continue;
+      }
+      const dir = path.dirname(d.prompt_file);
+      const p = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: workRootFor(dir), worktree: tree.worktree, mode: 'local', role: 'track', reason: 'start', pausedAccounts }));
+      if (!own(d)) p.later_worktree = true;
+      list.push({ d, p, file: TL.writeLaunchFile(p, dir) });
+    }
+  }
+  const attemptIn = (q, { d }) => (taskIn(q, d.task_id)?.attempts ?? []).find((x) => x.id === d.attempt_id && x.state !== 'ended');
+  if (list.length) {
+    edit((q) => {
+      for (const x of list) {
+        const at = attemptIn(q, x);
+        if (!at || at.launched) continue;
+        const o = taskIn(q, x.d.task_id);
+        o.scratchpad = path.dirname(x.file); // where the same command finds the launch file
+        o.attempts = CLN.markMachine(o.attempts, { attemptId: x.d.attempt_id, machine, now: time() });
+        TL.markStarted(o, { now: time(), mode: 'local' });
+      }
+    });
+    const name = `list-${machine}-${process.pid}`;
+    const file = path.join(scratch, `answers-${name}.json`);
+    const limit = Math.max(TL.launchConfig(CONFIG).timeoutSec, Math.min(TL.MAX_TIMEOUT_SEC, 60 + 3 * list.length));
+    const res = TL.launchTrack(
+      { ...list[0].p, schema: 'ravenseat.launch-list.v1', track_id: name, machine, list: list.map((x) => x.file), answers: file, limit_ms: limit * 1000 },
+      { ...cfg, tracks: { ...cfg.tracks, launchTimeoutSec: limit } },
+      { root: GIT_ROOT, launchDir: scratch },
+    );
+    // A copy of the plugin from before a list could be sent refuses it as a whole.
+    const old = /no launch file for a track/.test(res.error ?? '') ? 'the plugin machines in this project is older than this command. Next: move .ravenseat/hooks/machines out of .ravenseat/hooks, then ravenseat plugins enable machines' : null;
+    const said = require('./lib/clientRunner.js').readObject(file) ?? {};
+    for (const f of [file, res.launchFile]) if (f) fs.rmSync(f, { force: true });
+    const at = time();
+    edit((q) => {
+      for (const x of list) {
+        const o = taskIn(q, x.d.task_id);
+        const r = said[x.d.task_id] ?? { error: old ?? res.error ?? 'the plugin machines did not answer for it' };
+        if (r.error) no(o.id, r.error);
+        else answers[o.id] = { ok: true, note: r.note.slice(`on ${machine}`.length) };
+        if (!attemptIn(q, x)) continue;
+        if (!r.error) {
+          o.attempts = AT.markLaunched(o.attempts, { attemptId: x.d.attempt_id, now: at, pid: r.pid, mode: 'local', role: 'track', heartbeatFile: r.heartbeat_file, ...CLN.launchFacts(x.p, r) });
+          delete o.launcher_started; // its attempt says it now
+          continue;
+        }
+        const run = runOf(o);
+        // It can be on its way when nobody knows how far it came: it stays, and the same command takes it up again.
+        if (run.start && run.remote?.home !== 'none') continue;
+        o.attempts = CLN.markMachine(o.attempts, { attemptId: x.d.attempt_id });
+        CLN.applyLaunchFailed(o, { attemptId: x.d.attempt_id, now: at, ran: res.ran === true });
+      }
+    });
+    for (const x of list.filter((y) => answers[y.d.task_id]?.ok)) {
+      const r = said[x.d.task_id];
+      logEvent(TL.launchedRow({ time: at, track: x.d.task_id, mode: 'local', role: 'track', pid: r.pid, note: r.note }));
+      console.log(TL.launchedLine(x.p, r));
+    }
+  }
+  // Those that got no launch file at all.
+  const left = fresh.filter((id) => answers[id] && !list.some((x) => x.d.task_id === id));
+  if (left.length) edit((q) => left.forEach((id) => CLN.applyLaunchFailed(taskIn(q, id), { attemptId: AT.current(taskIn(q, id))?.id, now: time() })));
+  pulseCursor(`start ${ids.length} tasks`);
+  console.log(`RESULTS ${JSON.stringify(answers)}`);
 }
 
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
@@ -607,19 +768,21 @@ export function cmdStart() {
     die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
   const end = a.findIndex((x) => x.startsWith('-'));
   const ids = a.slice(1, end < 0 ? undefined : end);
-  if (machines.length > 1 || (machines.length && ids.length > 1)) return void sendMany(ids, machines).catch((e) => die(e?.message ?? String(e)));
+  const oneList = machines.length === 1 && a.includes('--one-list');
+  if (!oneList && (machines.length > 1 || (machines.length && ids.length > 1))) return void sendMany(ids, machines).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
   // ROUTE-BUILD-CLIENT-1: is the client chosen for this work here now? Asked before the lock, and only when there is one to ask.
   // SPARE-CLIENT-1: the same for the quota, when a spare is set.
-  const tasks = read().tasks.filter((x) => x.id === id);
+  const tasks = read().tasks.filter((x) => (oneList ? ids.includes(x.id) : x.id === id));
+  const go = (look) => (oneList ? startList(ids, machines[0], look) : startTask(id, look));
   if (RT.chosenFor(tasks, { cfg: CONFIG }).length || RT.spareOf(CONFIG))
-    return void RT.startLook(tasks, { cfg: CONFIG, folder: FOLDER }).then((look) => startTask(id, look)).catch((e) => die(e?.message ?? String(e)));
-  startTask(id, { away: {}, spare: null });
+    return void RT.startLook(tasks, { cfg: CONFIG, folder: FOLDER }).then(go).catch((e) => die(e?.message ?? String(e)));
+  go({ away: {}, spare: null });
 }
 
-/** The start itself. `away` and `spare`: the clients that should not get the task now, and the spare (lib/routeTable.js startLook). */
-function startTask(id, { away, spare }) {
+/** What a start reads before it takes the lock. */
+function lookBefore(ids) {
   // The usage is read before the lock (the log is large enough that this should not happen with the queue file locked). The same applies to
   // git status (uncommitted files in the main tree).
   // AUD-B1-4: one read for everything before the lock (only logs and the usage read it; nothing here writes the queue).
@@ -627,103 +790,114 @@ function startTask(id, { away, spare }) {
   const usage = dailyUsageFor(pre);
   const uncommitted = uncommittedForStart();
   const load = a.includes('--force') ? null : measureLoad();
-  const machine = a.includes('--machine') ? val('--machine') : null;
   // One load row per start (cli/events.mjs), before the guards can stop it, so a stop (exit 7) is recorded too.
   logLoad({ command: 'start', queue: pre, load });
   logQueueSession({ kind: 'active', command: 'start', queue: pre }); // AW-5: opens a queue session once
-  const attemptLog = attemptRows(pre.tasks.filter((x) => x.id === id));
-  let choice = null;
-  const r = edit((queue) => {
-    const o = queue.tasks.find((x) => x.id === id);
-    if (!o) die(`Unknown task ${id}`);
-    // MACH-START-1: set before selectNext is asked (it leaves such a task out of the slots); a refusal below writes nothing.
-    // A name an earlier start left is not this one's.
-    const no = sentAway(o) ?? (machine ? machineRefusal(o, machine) : null);
-    if (no) die(`${no} Nothing was started.`);
-    if (machine) o.machine = machine;
-    else delete o.machine;
-    const h = require('./lib/logic/conflicts.js').forcedBlockers(o, queue.tasks, queue.resolved, { force: a.includes('--force') });
-    if (h.length) die(`${id} cannot be started: ${h.join(' · ')}`);
-    // CX-0a: a task for another client is never started as an agent here, not even with --force.
-    refuseOtherClient(o);
-    // Budget guard (exit 4), night guard (exit 5) and load guard (exit 7): --force (the owner's word) overrides, as
-    // for the other limits.
-    // U2 (audit P0-4.4): a red base's fix task goes past the budget and the night (lib/logic/guards.js). The wind-down
-    // is a NOTE line only (PHONE-PATH-WINDDOWN-1).
-    if (!a.includes('--force')) windDownNote();
-    const guard = L.startGuard(queue, usage, {
-      force: a.includes('--force'),
-      cursor: readCursor(),
-      load: machine ? null : load, // its work is not done here; the free-disk floor is in selectNext, which gets the load
-      baseFix: L.fixesRedBase(o),
-    });
-    if (guard?.code === 7) guard.message += topProcessLines();
-    if (guard) die(guard.message, guard.code);
-    // Intake triage (lib/queueTriage.js): an old or agent-added task needs a verdict first; --force overrides.
-    const why = a.includes('--force') ? null : triageReason(queue, o);
-    if (why)
-      die(
-        `${id} needs an intake triage verdict before it starts (${why}): ravenseat fill prints the step, or ` +
-          `ravenseat triage ${id} --prompt --scratchpad <dir>. Or start --force on the owner's word.`,
+  return { pre, usage, uncommitted, load, attemptLog: attemptRows(pre.tasks.filter((x) => ids.includes(x.id))) };
+}
+
+/** Marks a task as started, under the lock, or refuses with the reason. `machine`: the other machine it goes to, or null. */
+function takeTask(queue, id, machine, { usage, uncommitted, load, attemptLog }, { away }) {
+  const o = queue.tasks.find((x) => x.id === id);
+  if (!o) refuse(`Unknown task ${id}`);
+  // MACH-START-1: set before selectNext is asked (it leaves such a task out of the slots); a refusal below writes nothing.
+  // A name an earlier start left is not this one's.
+  const no = sentAway(o) ?? (machine ? machineRefusal(o, machine) : null);
+  if (no) refuse(`${no} Nothing was started.`);
+  const lost = machine ? readMission(o).error : null; // the machine has only the text that is sent
+  if (lost) refuse(`${lost}. Nothing was started.`);
+  if (machine) o.machine = machine;
+  else delete o.machine;
+  const h = require('./lib/logic/conflicts.js').forcedBlockers(o, queue.tasks, queue.resolved, { force: a.includes('--force') });
+  if (h.length) refuse(`${id} cannot be started: ${h.join(' · ')}`);
+  // CX-0a: a task for another client is never started as an agent here, not even with --force.
+  refuseOtherClient(o);
+  // Budget guard (exit 4), night guard (exit 5) and load guard (exit 7): --force (the owner's word) overrides, as
+  // for the other limits.
+  // U2 (audit P0-4.4): a red base's fix task goes past the budget and the night (lib/logic/guards.js). The wind-down
+  // is a NOTE line only (PHONE-PATH-WINDDOWN-1).
+  if (!a.includes('--force')) windDownNote();
+  const guard = L.startGuard(queue, usage, {
+    force: a.includes('--force'),
+    cursor: readCursor(),
+    load: machine ? null : load, // its work is not done here; the free-disk floor is in selectNext, which gets the load
+    baseFix: L.fixesRedBase(o),
+  });
+  if (guard?.code === 7) guard.message += topProcessLines();
+  if (guard) refuse(guard.message, guard.code);
+  // Intake triage (lib/queueTriage.js): an old or agent-added task needs a verdict first; --force overrides.
+  const why = a.includes('--force') ? null : triageReason(queue, o);
+  if (why)
+    refuse(
+      `${id} needs an intake triage verdict before it starts (${why}): ravenseat fill prints the step, or ` +
+        `ravenseat triage ${id} --prompt --scratchpad <dir>. Or start --force on the owner's word.`,
+    );
+  // --force: the owner has asked for the task to go first. Overrides only the priority order in selectNext and
+  // the pause on the project, never the blockers above (dependencies, ownership, owner questions).
+  if (
+    !a.includes('--force') &&
+    !L.selectNext(queue, Date.now(), { uncommitted, load }).some((v) => v.id === id)
+  ) {
+    const register = queue.projects ?? {};
+    // PULSE-HOLD-2: the owner holds the task (pulse-check --hold); selectNext leaves it out, so say why.
+    const hold = require('./lib/logic/base.js').holdOf(o);
+    if (hold)
+      refuse(
+        `${id} cannot be started: the owner holds it (${hold.reason}). Clear it with ravenseat pulse-check --unhold ${id} ` +
+          `or ravenseat edit ${id} --unhold, or start --force on the owner's word.`,
       );
-    // --force: the owner has asked for the task to go first. Overrides only the priority order in selectNext and
-    // the pause on the project, never the blockers above (dependencies, ownership, owner questions).
-    if (
-      !a.includes('--force') &&
-      !L.selectNext(queue, Date.now(), { uncommitted, load }).some((v) => v.id === id)
-    ) {
-      const register = queue.projects ?? {};
-      // PULSE-HOLD-2: the owner holds the task (pulse-check --hold); selectNext leaves it out, so say why.
-      const hold = require('./lib/logic/base.js').holdOf(o);
-      if (hold)
-        die(
-          `${id} cannot be started: the owner holds it (${hold.reason}). Clear it with ravenseat pulse-check --unhold ${id} ` +
-            `or ravenseat edit ${id} --unhold, or start --force on the owner's word.`,
-        );
-      // Parked and outside focus (rest waiting) stop like a pause; --force (the owner's word) overrides.
-      const space = L.focusSpace(o, L.rankingContext(queue));
-      if (space.parked)
-        die(`${id} cannot be started: ${space.reason}. Or start --force on the owner's word.`);
-      if (L.projectPaused(o, register)) {
-        const pid = L.projectFor(o, register);
-        die(
-          `${id} belongs to the project ${pid}, which is paused (ravenseat project ${pid} --continue, or start --force).`,
-        );
-      }
-      if (space.out)
-        die(
-          `${id} cannot be started: ${space.reason}. Edit the focus (ravenseat focus set ...), or start --force on the owner's word.`,
-        );
-      const u = L.uncommittedCollision(o, uncommitted);
-      if (u)
-        die(
-          `${id} cannot be started: file ${u.path} is uncommitted in the main tree (another session is working in it). Wait, ask the session ` +
-            'to commit or register itself (ravenseat external add), or start --force on the owner\'s word.',
-        );
-      const shared = PD.sharedFileHolds(queue, o);
-      if (shared.length) die(`${id} cannot be started: it ${shared.join('; ')}. Wait, or start --force on the owner's word.`);
-      const loadLine = loadSlotsLine(queue, load);
-      const soft = softWaitText(queue, o, { uncommitted, chosen: L.selectNext(queue, Date.now(), { uncommitted, load }).map((v) => v.id) });
-      if (soft) die(`${id} cannot be started now: ${soft}. Wait, or start --force on the owner's word.${loadLine ? ` ${loadLine}` : ''}`);
-      die(
-        `${id} is not among those that can start now (the limits for concurrent, D+ or domain are reached). See \`next\`.` +
-          (loadLine ? ` ${loadLine}` : ''),
+    // Parked and outside focus (rest waiting) stop like a pause; --force (the owner's word) overrides.
+    const space = L.focusSpace(o, L.rankingContext(queue));
+    if (space.parked)
+      refuse(`${id} cannot be started: ${space.reason}. Or start --force on the owner's word.`);
+    if (L.projectPaused(o, register)) {
+      const pid = L.projectFor(o, register);
+      refuse(
+        `${id} belongs to the project ${pid}, which is paused (ravenseat project ${pid} --continue, or start --force).`,
       );
     }
-    // The client is checked before the start, so an unknown one never leaves a running task without an agent.
-    adapterFor(o);
-    // Last, after the other guards (wind-down, night, load, batch, focus), so their answer comes first.
-    if (!a.includes('--force') && CLN.launchable(o, CONFIG, { out: away }).ok && !scratchpadFor()) die(id + ' is launched from its mission file, and that needs a scratchpad. Nothing was started. Run: ravenseat fill --ids ' + id + ' --scratchpad <dir>');
-    const head = baseCommitOrDie({ lenient: !machine });
-    choice = choiceOf(o, away);
-    return markStarted(queue, o, {
-      away,
-      agent: val('--agent'),
-      head,
-      scratchpad: scratchpadFor(o.scratchpad), // the folder saved on the task stays
-      rows: attemptLog,
-    });
+    if (space.out)
+      refuse(
+        `${id} cannot be started: ${space.reason}. Edit the focus (ravenseat focus set ...), or start --force on the owner's word.`,
+      );
+    const u = L.uncommittedCollision(o, uncommitted);
+    if (u)
+      refuse(
+        `${id} cannot be started: file ${u.path} is uncommitted in the main tree (another session is working in it). Wait, ask the session ` +
+          'to commit or register itself (ravenseat external add), or start --force on the owner\'s word.',
+      );
+    const shared = PD.sharedFileHolds(queue, o);
+    if (shared.length) refuse(`${id} cannot be started: it ${shared.join('; ')}. Wait, or start --force on the owner's word.`);
+    const loadLine = loadSlotsLine(queue, load);
+    const soft = softWaitText(queue, o, { uncommitted, chosen: L.selectNext(queue, Date.now(), { uncommitted, load }).map((v) => v.id) });
+    if (soft) refuse(`${id} cannot be started now: ${soft}. Wait, or start --force on the owner's word.${loadLine ? ` ${loadLine}` : ''}`);
+    refuse(
+      `${id} is not among those that can start now (the limits for concurrent, D+ or domain are reached). See \`next\`.` +
+        (loadLine ? ` ${loadLine}` : ''),
+    );
+  }
+  // The client is checked before the start, so an unknown one never leaves a running task without an agent.
+  adapterFor(o);
+  // Last, after the other guards (wind-down, night, load, batch, focus), so their answer comes first.
+  if (!a.includes('--force') && CLN.launchable(o, CONFIG, { out: away }).ok && !scratchpadFor()) refuse(id + ' is launched from its mission file, and that needs a scratchpad. Nothing was started. Run: ravenseat fill --ids ' + id + ' --scratchpad <dir>');
+  const head = baseCommitOrDie({ lenient: !machine });
+  const choice = choiceOf(o, away);
+  const task = markStarted(queue, o, {
+    away,
+    agent: val('--agent'),
+    head,
+    scratchpad: scratchpadFor(o.scratchpad), // the folder saved on the task stays
+    rows: attemptLog,
   });
+  return { task, choice };
+}
+
+/** The start itself. `away` and `spare`: the clients that should not get the task now, and the spare (lib/routeTable.js startLook). */
+function startTask(id, { away, spare }) {
+  const machine = a.includes('--machine') ? val('--machine') : null;
+  const before = lookBefore([id]);
+  const { pre } = before;
+  const { task: r, choice } = edit((queue) => takeTask(queue, id, machine, before, { away }));
   logStart(r);
   for (const l of [RT.standInLine(id, choice, CL.currentHost()), RT.spareLine(spare, [choice], CL.currentHost())].filter(Boolean)) console.log(l);
   const scratch = a.includes('--force') || machine || CLN.launchable(r, CONFIG).ok ? scratchpadFor(r.scratchpad) : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too

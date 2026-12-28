@@ -1,4 +1,4 @@
-// machines 1.4.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). Tasks on another machine of yours, over SSH.
+// machines 1.5.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). Tasks on another machine of yours, over SSH.
 //
 // The one entry, but for the panels on the board (panel.mjs, run by the board itself). It only picks the file that does the work, and loads no other:
 //   add, list, remove        setup.mjs

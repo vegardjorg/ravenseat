@@ -10,7 +10,7 @@ its own.
 
 Two facts, which `add` also prints every time:
 
-- **Your code and its git history will be on that machine.** They are copied there for each task.
+- **Your code and its git history will be on that machine.** They are copied there when you send tasks, and again when main has changed.
 - **An agent there can read and change everything its account can.** It runs with full access, since nobody can answer a question there,
   and without the guards you have here.
 
@@ -92,7 +92,7 @@ The last line matters: the SSH server keeps the `Path` it started with, so resta
 | Command | What it does |
 |---|---|
 | `ravenseat start <id> --machine <name>` | sends a task there |
-| `ravenseat start <id> <id> ... --machine <name>,<name>` | sends many tasks, shared out over the machines you name |
+| `ravenseat start <id> <id> ... --machine <name>,<name>` | sends many tasks, shared out over the machines you name. Each machine gets your code once, and then all its tasks |
 | `ravenseat machines limit <name> <number>` | how many tasks run at the same time there, 1 to 20. It is 1 until you change it |
 | `ravenseat machines status` | per machine: the tasks that run, with the last contact, and those that wait for their turn |
 | `ravenseat machines stop <id>` | stops a task there, with what it started, and brings home what it committed. One that waits is taken off the list |
@@ -109,8 +109,11 @@ ravenseat start A-1 A-2 A-3 A-4 A-5 --machine mac-mini,linux-box
 ```
 
 Each task goes to the machine that has the fewest open tasks from this queue for each one it runs at once: a machine with `limit` 4 gets four
-times as many as one with 1. This computer knows the number from `limit` and from tasks it has sent, and counts 1 until then. The machines are
-sent to at the same time, one task at a time each. You get one line for each task, in the order they are sent.
+times as many as one with 1. This computer knows the number from `limit` and from tasks it has sent, and counts 1 until then.
+
+**Your code is sent once to each machine, however many tasks it gets.** First this computer sends main, and with it the branch of a task that has
+commits from before. Then it sends the texts of all the tasks in one go, and the machine says for each one that it has it. The machines are sent to at
+the same time. You get one line for each task when its machine has answered.
 
 **The list is on the other machine.** When a task ends there, the next one starts by itself, so you can turn this computer off once the
 tasks are sent. A task that fails does not stop the list. Each task has its own branch and folder there, and its commits come home to its own
@@ -128,12 +131,17 @@ each time main has changed, and the next task there starts from that one.
   and after an edit start the task again.
 - **A machine you added before this came** starts its tasks from the commit they were sent with, as before. `ravenseat machines add <name> <user@host>` updates it.
 
-- **A task that depends on one that is not merged is not sent.** Its line says why, and the others go.
+- **A task that cannot be sent is named, and the others go.** Examples: it depends on one that is not merged, or its mission file is gone.
+- **They take no room here.** Tasks on another machine do not count in `maxPerDomain` or in the number of tracks, so local tasks start as before. They count
+  in `maxReview` when they come home, as all work that waits for review.
+- **The worktree of a task is made here when its work comes home.** Until then it has only its branch.
 - **A machine that is off gets nothing, and the others get its tasks.** When none is left, the tasks stay in your queue and are named on one line.
-- **The same command again is safe.** It sends only what is left, and no task runs twice.
+- **The same command again is safe**, also when it was cut off in the middle. It asks the machine what it has, sends only what is left, and no task runs twice.
 - **NOT SENT YET** after a task: the connection was lost on the way. This computer goes on trying, so leave it on until `status` says that the task runs or waits.
 - **After a restart of the other machine** the list goes on at the next contact from this computer, not before. The task that ran is then shown as crashed, and what it had done comes home.
 - **How many at once** is your call: each task is a client of its own, with its own memory and its own use of the plan that machine is signed in with.
+- **A machine you added before version 1.5.0 of the plugin** gets the code once, and then the tasks one at a time. That works, but takes longer. Run
+  `ravenseat machines add <name> <user@host>` again to update it.
 - **A machine you added before version 1.3.0 of the plugin** has a script without a list, and takes one task at a time. `ravenseat machines add <name> <user@host>` updates it.
 
 ## On the board
@@ -242,7 +250,7 @@ Remove your machines before you remove the plugin itself: their settings are in 
 ## What is not tried
 
 - a real Mac or Linux machine, with any of the three clients
-- more than seven tasks at once in the list, or real clients side by side on one machine
+- more than 50 tasks in one command, or real clients side by side on one machine
 - macOS at all: its tests run only in a weekly job, and until that job is green a Mac is not a proven worker
 - whether a real client leaves something running after `stop`. `stop` and the time limit of 4 hours also end what the client started in a
   session of its own. Not ended: a process in its own session whose parent had already ended, since nothing shows that it is from the task,
