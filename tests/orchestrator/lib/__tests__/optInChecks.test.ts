@@ -6,7 +6,7 @@
 // when its setting is exactly true, setup tips about each only once, and an important gap raises its card to high (the
 // red marker) while a card set aside stays aside.
 // =============================================================
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,9 +14,7 @@ import path from 'node:path';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const OI = require('../../../../plugin/scripts/orchestrator/lib/optInChecks.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const BACKUP = require('../../../../plugin/scripts/orchestrator/lib/backup.js');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const KK =require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const CATALOG = require('../../../../plugin/scripts/orchestrator/lib/checksCatalog.js');
 
@@ -164,37 +162,6 @@ describe('the backup, offered like the checks but with its choice in backup.json
     fs.rmSync(path.join(folder, 'setup-tips.json'));
     fs.mkdirSync(path.join(folder, 'setup-tips.json')); // a folder in its place: it cannot be written
     expect(line()).toBeNull();
-  });
-
-  it('doctor\'s row while it is on: OK with the last one, WARN when the last try failed or something was left out', async () => {
-    const { checkBackup } = await import('../../../../plugin/scripts/orchestrator/cli/doctorBaseline.mjs');
-    // cli/context.mjs fixes its data folder at load, so the real status() is pointed at this test's folder instead.
-    const real = BACKUP.status;
-    const spy = vi.spyOn(BACKUP, 'status').mockImplementation(() => real({ folder }));
-    try {
-      const at = '2026-12-28T06:00:00.000Z';
-      const row = (state?: object) => {
-        if (state) put('backup-state.json', state);
-        const rows = checkBackup() as { status: string; name: string; message: string; fix: string | null }[];
-        expect(rows).toHaveLength(1);
-        expect(rows[0].name).toBe('backup');
-        return rows[0];
-      };
-      put('backup.json', { on: true });
-      expect(row()).toMatchObject({ status: 'OK', message: 'backup on, none made yet' });
-      expect(row({ lastSuccess: at })).toMatchObject({ status: 'OK', message: `backup on, last one ${at}`, fix: null });
-      const leftOut = [{ file: 'plans.json', why: 'held' }];
-      const left = row({ lastSuccess: at, leftOut });
-      expect(left).toMatchObject({ status: 'WARN', message: `the last backup (${at}) left out plans.json` });
-      expect(left.fix).toMatch(/backup status shows it$/);
-      // A failure is said first, also when the last good one left something out.
-      const failed = row({ lastSuccess: at, leftOut, failure: { text: 'no answer from the host' } });
-      expect(failed).toMatchObject({ status: 'WARN', message: `the last try failed: no answer from the host. Last backup: ${at}` });
-      expect(failed.fix).toMatch(/tried again by itself/);
-      expect(row({ failure: { text: 'no answer from the host' } }).message).toMatch(/Last backup: none yet$/);
-    } finally {
-      spy.mockRestore();
-    }
   });
 });
 

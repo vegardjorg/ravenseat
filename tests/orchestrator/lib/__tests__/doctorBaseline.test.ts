@@ -11,7 +11,7 @@
 // its loose files, and removes the loose files of the test before. Every test sets its own state, so the order does not
 // matter. A test whose fixture needs committed files (or changes git: branches, remotes) keeps its own project.
 // =============================================================
-import { describe, it, expect, afterAll, beforeAll } from 'vitest';
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -675,6 +675,45 @@ describe('ravenseat doctor: approved commands and the project gitignore', () => 
     expect(r.checks.filter((c) => c.name === 'gitignore').map((c) => c.status)).toEqual(['INFO']);
     expect(p.run('--all').checks.filter((c) => c.name === 'allowlist').map((c) => c.status)).toEqual(['INFO']);
   }, 60_000);
+});
+
+describe('ravenseat doctor: the backup row while the backup is on (QUEUE-BACKUP-4)', () => {
+  // In this process, no CLI: the off, the no and the unreadable rows go through the real doctor in checksFlow.test.ts.
+  it('OK with the last one, WARN when the last try failed or something was left out', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-baseline-backup-'));
+    temporary.push(folder);
+    const put = (name: string, value: object) => fs.writeFileSync(path.join(folder, name), JSON.stringify(value));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const BACKUP = require('../../../../plugin/scripts/orchestrator/lib/backup.js');
+    const { checkBackup } = await import('../../../../plugin/scripts/orchestrator/cli/doctorBaseline.mjs');
+    // cli/context.mjs fixes its data folder at load, so the real status() is pointed at this test's folder instead.
+    const real = BACKUP.status;
+    const spy = vi.spyOn(BACKUP, 'status').mockImplementation(() => real({ folder }));
+    try {
+      const at = '2026-12-28T06:00:00.000Z';
+      const row = (state?: object) => {
+        if (state) put('backup-state.json', state);
+        const rows = checkBackup() as Check[];
+        expect(rows).toHaveLength(1);
+        expect(rows[0].name).toBe('backup');
+        return rows[0];
+      };
+      put('backup.json', { on: true });
+      expect(row()).toMatchObject({ status: 'OK', message: 'backup on, none made yet' });
+      expect(row({ lastSuccess: at })).toMatchObject({ status: 'OK', message: `backup on, last one ${at}`, fix: null });
+      const leftOut = [{ file: 'plans.json', why: 'held' }];
+      const left = row({ lastSuccess: at, leftOut });
+      expect(left).toMatchObject({ status: 'WARN', message: `the last backup (${at}) left out plans.json` });
+      expect(left.fix).toMatch(/backup status shows it$/);
+      // A failure is said first, also when the last good one left something out.
+      const failed = row({ lastSuccess: at, leftOut, failure: { text: 'no answer from the host' } });
+      expect(failed).toMatchObject({ status: 'WARN', message: `the last try failed: no answer from the host. Last backup: ${at}` });
+      expect(failed.fix).toMatch(/tried again by itself/);
+      expect(row({ failure: { text: 'no answer from the host' } }).message).toMatch(/Last backup: none yet$/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 // TEST-CONSOL-1 fix round 1: loose files only here, on purpose. The row reads the main tree from disk and never asks git
