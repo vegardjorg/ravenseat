@@ -147,6 +147,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
 - With Codex as the host, a push from a builder, a reviewer or a linked worktree never goes out on your word in the chat or because the chat cannot be read; your own session in the main folder pushes as before.
+- A backup brought back on a new computer never puts the queue in a protected or private folder, and the preview names a folder that is not the default; a file behind a linked plan document stays out of the backup, and a short network fault no longer costs a new download.
 
 ## 0.35.1 (2026-12-26)
 

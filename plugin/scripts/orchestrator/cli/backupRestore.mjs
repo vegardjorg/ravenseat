@@ -63,6 +63,12 @@ function foundLines(f, docs) {
 
 const backLine = (back) => `waiting again: ${few(back.map((x) => R.show(x.id)))} (they ran on the other computer, or their branch is not in this clone).`;
 
+/** Where the queue goes, when that is not the default data folder: before init the backup's own settings may name it. */
+function placeLines(folder) {
+  const standard = path.join(CONFIG.root, require('./lib/queueConfig.js').STANDARD.dataFolder);
+  return require('./lib/projectRoot.js').samePath(folder, standard) ? [] : [`The queue goes into ${R.show(require('./lib/pathKey.js').shown(folder, CONFIG.root))}, not the default folder.`];
+}
+
 function hereLine(here) {
   if (here.tasks === null) return 'The queue here cannot be read. It would be replaced; its files are copied first.';
   if (!here.files) return 'There is no queue here yet.';
@@ -99,7 +105,7 @@ export async function cmdBackupRestore() {
     const found = await R.look({ ...at, folder: FOLDER, address: o.address, project: o.project, machine: o.machine });
     const folder = R.placeFor({ ...at, found, folder: FOLDER });
     const here = R.hereNow(folder);
-    const lines = [...foundLines(found, R.newDocs({ ...at, found })),hereLine(here)];
+    const lines = [...foundLines(found, R.newDocs({ ...at, found })), ...placeLines(folder), hereLine(here)];
     if (!o.yes) {
       if (found.back.length) lines.push(backLine(found.back));
       if (found.config) lines.push('The backup also has a queue.config.json. It names commands the queue runs, such as the gates; one that is here already stays.');

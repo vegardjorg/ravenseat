@@ -218,6 +218,8 @@ function list(dir) {
  * The text documents the plan register's sources name, inside the project only: never the data folder (the marks decide
  * there) and never under a private path (any case). git has not been asked yet whether it ignores them. A register that is
  * there and cannot be read stops the backup: read as "none", every document would leave the repo.
+ * No link is followed to another file of the project: the plan named the link, not that file (a .env, private notes), and a
+ * restore takes back only a document the register names.
  */
 function namedDocs({ folder, root, cfg = {}, wait }) {
   const file = FAM.family('plans').file;
@@ -237,7 +239,9 @@ function namedDocs({ folder, root, cfg = {}, wait }) {
   const { sourcePathError } = require('./queuePlan.js');
   const PP = require('./privatePaths.js');
   const PK = require('./pathKey.js');
+  const { fileRule } = require('./secretReads.js');
   const hidden = PP.entries(cfg).map((e) => e.path.toLowerCase());
+  const plain = (p) => p.normalize('NFC').toLowerCase();
   const out = new Map();
   for (const s of (Array.isArray(entries) ? entries : []).flatMap((e) => (Array.isArray(e?.sources) ? e.sources : []))) {
     if (sourcePathError(s?.path) || !DOC.test(s.path)) continue;
@@ -250,6 +254,7 @@ function namedDocs({ folder, root, cfg = {}, wait }) {
     }
     const rel = slash(path.relative(fs.realpathSync.native(root), real));
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel) || under(PK.key(real), PK.key(folder))) continue;
+    if (plain(rel) !== plain(PP.projectPath(s.path) ?? '') || !DOC.test(rel) || fileRule(rel)) continue;
     if (hidden.some((h) => under(rel.toLowerCase(), h) || under(s.path.toLowerCase(), h))) continue;
     out.set(rel, { from: real, to: `project/${rel}`, rel });
   }
@@ -571,11 +576,19 @@ async function lookAt(c, remote) {
   return { branch, tip };
 }
 
-/** Gets the tip into the clone when it is not there. `extra`: more words for the fetch (a restore needs no history). */
+/** What git says of a clone that is damaged, or that a killed run left a lock in. */
+const DAMAGED = /bad object|unable to read|missing (?:blob|tree|commit)|corrupt|invalid object|did not send all necessary objects|not a git repository: |bad shallow line|unexpected line in|cannot lock ref|unable to create '.*\.lock'/i;
+/** Does git itself say the clone is bad? What the repo's side says, and a download cut short, is not about the clone. */
+const cloneIsBad = (stderr) => stderr.split('\n').some((l) => DAMAGED.test(l) && !/^remote:|pack has bad object/i.test(l));
+
+/**
+ * Gets the tip into the clone when it is not there. `extra`: more words for the fetch (a restore needs no history). A
+ * failed fetch has the clone made again only when the clone is bad: a short network fault must not cost a whole download.
+ */
 async function fetchTip(c, remote, { branch, tip }, extra = []) {
   if (!tip || (await c.inClone(['cat-file', '-e', `${tip}^{commit}`])).code === 0) return;
   const r = await c.inClone(['fetch', '-q', '--no-tags', '--no-recurse-submodules', ...extra, remote, `+refs/heads/${branch}:${TRACKING}/${branch}`], { ms: SEND_MS });
-  if (r.code !== 0) throw Object.assign(sendFailure(r, 'reading the repo'), { local: true });
+  if (r.code !== 0) throw Object.assign(sendFailure(r, 'reading the repo'), { local: cloneIsBad(r.stderr) });
 }
 
 // ---- The address ---------------------------------------------------------------------------------------------------------
@@ -591,6 +604,17 @@ function hostOf(address) {
 
 const localPath = (address, base = process.cwd()) => (/^file:/i.test(address) ? require('node:url').fileURLToPath(address) : path.resolve(base, address));
 
+/** Can no path be read from this file: address (an encoded slash, another computer's name, a bad % code)? */
+function badFileAddress(address) {
+  if (!/^file:/i.test(address)) return false;
+  try {
+    // eslint-disable-next-line no-control-regex
+    return /[\u0000-\u001f]/.test(localPath(address));
+  } catch {
+    return true;
+  }
+}
+
 /** Why an address is never used, or null. */
 function addressProblem(address) {
   const a = String(address ?? '');
@@ -601,6 +625,7 @@ function addressProblem(address) {
   if (scheme && !['https', 'ssh', 'file'].includes(scheme)) return `${scheme}:// is not used for a backup: give an https or ssh address`;
   if (scheme === 'https' && /^https:\/\/[^/]*@/i.test(a)) return 'an address with a login in it would keep the login in a file: leave it out, git asks its own store for it';
   if (scheme === 'ssh' && /^ssh:\/\/[^/@]*:[^/@]*@/i.test(a)) return 'an address with a password in it would keep the password in a file: leave it out';
+  if (badFileAddress(a)) return 'this file:// address names no path on this computer: give the path itself';
   const host = hostOf(a);
   if (host && /(?:^|\.)(?:github|gitlab)\.com$/.test(host) && !require('./repoVisibility.js').parseRemote(a)) return `write the address as https://${/github/.test(host) ? 'github' : 'gitlab'}.com/<owner>/<name>.git, so its host can be asked whether it is private`;
   return null;
@@ -609,6 +634,8 @@ function addressProblem(address) {
 /** One name for the forms of an address (ssh and https, with and without .git, any case; a path as it really is). */
 function addressKey(address, base) {
   const host = hostOf(address);
+  // Only a remote of the project can be such an address here: addressProblem() has refused it as the target.
+  if (!host && badFileAddress(address)) return String(address);
   if (!host) return `path:${require('./pathKey.js').key(localPath(address, base))}`;
   const rest = String(address).replace(/^[a-z][a-z0-9+.-]+:\/\//i, '').replace(/^[^@/]*@/, '').replace(/^[^/:]*(?::\d+(?=\/))?[:/]/, '');
   return `${host}/${rest.replace(/\/+$/, '').replace(/\.git$/i, '')}`.toLowerCase();

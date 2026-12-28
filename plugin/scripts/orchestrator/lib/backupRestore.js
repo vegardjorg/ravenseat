@@ -25,7 +25,7 @@
 //   look(o)       { manifest, others, foundBy, queue, back, archived, files, ... }, or throws B.BackupError
 //   newDocs(o)    the plan documents a restore would write into the project
 //   hereNow(folder)   { tasks, running }: what a restore would replace; tasks null when it cannot be read
-//   placeFor(o)   the data folder to restore into (before init the backup's config may name another one)
+//   placeFor(o)   the data folder to restore into (before init the backup's config may name another one), or throws
 //   putBack(o)    { kept, config, docsKept }, or throws
 //
 // Used by: cli/backupRestore.mjs. Tested in: __tests__/backupRestore.test.ts.
@@ -227,10 +227,13 @@ async function look({ root, folder, configFile, address,project = null, machine 
     }
     const config = parsed.get(CONFIG) ?? null;
     if (config !== null && !isObj(config)) stop('files', `${CONFIG} in the backup holds no settings`);
-    const place = placeFor({ found: { config }, folder, root, configFile, env });
+    const place = placeFor({ found: { config, files }, folder, root, configFile, cfg, env });
     keepNamedDocs(files, parsed.get(PLANS), { root, cfg, config, folders: [folder, place] }, skipped);
 
-    const fit = fitQueue(queue, { ...(await branchesOf(c, root)), prefix: cfg.branchPrefix ?? config?.branchPrefix ?? 'queue/', now: new Date(now).toISOString() });
+    // The prefix in force after the restore: the backup's when its config is put in place, else the one here (cfg has a default).
+    const placed = !fs.existsSync(configFile) && !namesOther({ found: { config }, folder: place, root, env });
+    const prefix = (placed && typeof config?.branchPrefix === 'string' ? config.branchPrefix : cfg.branchPrefix) ?? 'queue/';
+    const fit = fitQueue(queue, { ...(await branchesOf(c, root)), prefix, now: new Date(now).toISOString() });
     files.set(QUEUE, Buffer.from(`${JSON.stringify(queue)}\n`, 'utf8'));
     const gone = listOf(it.m.files).map((f) => f.path).filter((f) => typeof f === 'string' && !own.some((r) => r.rel === f));
     return {
@@ -244,6 +247,21 @@ async function look({ root, folder, configFile, address,project = null, machine 
 }
 
 /**
+ * The paths in the project nothing of a backup is written to, asked of a path below the root: `isHidden` (a private path of
+ * either config) and `steers` (protected by the merge guard, or in node_modules). Only the config here may loosen the list.
+ */
+function keptOut({ cfg, config }) {
+  const MG = require('./mergeGuard.js');
+  const hidden = [cfg, config].filter(Boolean).flatMap((k) => require('./privatePaths.js').entries(k)).map((e) => `${e.path.toLowerCase()}/`);
+  return {
+    isHidden: (p) => hidden.some((h) => `${p}/`.startsWith(h)),
+    // The guard passes over node_modules/, but a skill or agent folder can hold a folder of that name. It does not name the
+    // two files either: Codex reads AGENTS.override.md before AGENTS.md, and every mission is made from mission-template.md.
+    steers: (p) => MG.isProtected(p, cfg.protectedPaths) || /(?:^|\/)(?:node_modules\/|(?:AGENTS\.override|mission-template)\.md$)/i.test(p),
+  };
+}
+
+/**
  * Takes out what is no plan document: one the plan register does not name, one under a private path of either config, one in
  * the data folder (`folders`), and one the merge guard protects, such as CLAUDE.md or a skill: the register comes from the
  * repo too, and those files steer the agents here. Only the config of this project may loosen that list, never the backup's.
@@ -251,11 +269,7 @@ async function look({ root, folder, configFile, address,project = null, machine 
 function keepNamedDocs(files, plans, { root, cfg, config, folders }, skipped) {
   const { sourcePathError } = require('./queuePlan.js');
   const PK = require('./pathKey.js');
-  const MG = require('./mergeGuard.js');
-  const hidden = [cfg, config].filter(Boolean).flatMap((k) => require('./privatePaths.js').entries(k)).map((e) => `${e.path.toLowerCase()}/`);
-  // The guard passes over node_modules/, but a skill or agent folder can hold a folder of that name. It does not name the
-  // two files either: Codex reads AGENTS.override.md before AGENTS.md, and every mission is made from mission-template.md.
-  const steers = (p) => MG.isProtected(p, cfg.protectedPaths) || /(?:^|\/)(?:node_modules\/|(?:AGENTS\.override|mission-template)\.md$)/i.test(p);
+  const { isHidden, steers } = keptOut({ cfg, config });
   const named = new Set(listOf(plans?.entries).flatMap((e) => listOf(e.sources)).map((s) => s.path).filter((p) => !sourcePathError(p)).map((p) => p.toLowerCase()));
   for (const rel of [...files.keys()]) {
     if (!rel.startsWith('project/') || rel === CONFIG) continue;
@@ -265,7 +279,7 @@ function keepNamedDocs(files, plans, { root, cfg, config, folders }, skipped) {
     const forms = [doc, ...PK.rels(at, root)];
     let why = null;
     if (!named.has(doc)) why = 'no plan names it';
-    else if (forms.some((f) => hidden.some((h) => `${f}/`.startsWith(h)))) why = 'it is under a private path';
+    else if (forms.some(isHidden)) why = 'it is under a private path';
     else if (folders.some((f) => PK.inside(at, f))) why = 'it is in the data folder, not a plan document';
     else if (forms.some(steers)) why = 'it is a protected file, such as agent instructions, not a plan document';
     if (!why) continue;
@@ -360,13 +374,26 @@ function hereNow(folder) {
 
 /**
  * The data folder to restore into. With no config and no queue here (before init), the backup's config decides, or the
- * restored queue would lie where nobody looks for it. Only a folder inside the project counts.
+ * restored queue would lie where nobody looks for it. Only a folder inside the project counts. One the plan documents are
+ * kept out of stops the restore: the missions are .md files, and in .claude/rules/ every agent would read them as rules.
  */
-function placeFor({ found, folder, root, configFile, env = process.env }) {
+function placeFor({ found, folder, root, configFile, cfg = {}, env = process.env }) {
   const named = found.config?.dataFolder;
   if (env.QUEUE_FOLDER != null || typeof named !== 'string' || fs.existsSync(configFile) || hereNow(folder).files) return folder;
   const rel = require('./privatePaths.js').projectPath(named);
-  return typeof rel === 'string' && rel && !leadsOut(rel) ? path.join(root, rel) : folder;
+  if (typeof rel !== 'string' || !rel || leadsOut(rel)) return folder;
+  const place = path.join(root, rel);
+  const { isHidden, steers } = keptOut({ cfg, config: found.config });
+  // .ravenseat/ is protected for its hooks and its config, but .ravenseat/data is the data folder of the one-folder layout.
+  const forms = [rel, ...require('./pathKey.js').rels(place, root)].map((f) => f.toLowerCase().replace(/^\.ravenseat\/data(?=\/|$)/, 'data'));
+  const files = [...(found.files?.keys() ?? [])].filter((f) => f.startsWith('data/')).map((f) => f.slice('data/'.length).toLowerCase());
+  // Asked of each folder written in, not of the file names: the default data folder takes those as they are.
+  const dirs = new Set(['', ...files.map((f) => f.slice(0, f.lastIndexOf('/') + 1))]);
+  const why = forms.some((f) => isHidden(f) || files.some((x) => isHidden(`${f}/${x}`))) ? 'which is or holds a private path'
+    : forms.some((f) => leadsOut(f) || steers(f) || [...dirs].some((d) => steers(`${f}/${d}x`))) ? 'which is a protected place, such as the folders agents read their rules from'
+      : null;
+  if (why) stop('path', `the settings in the backup put the queue in ${show(rel)}, ${why}. To restore into this project's own data folder, run init here first`);
+  return place;
 }
 
 /** Would the backup's config, put in place, name another data folder than the one restored into? */

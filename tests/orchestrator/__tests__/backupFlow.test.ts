@@ -330,6 +330,18 @@ describe('when something goes wrong', () => {
       expect(await p.once(), damage).toMatchObject({ result: 'saved' });
       expect(p.commits()).toBe(before + 1);
     }
+    // Damage only git sees, when it reads the repo again: a broken ref, and the lock of a run that was killed.
+    for (const [file, text] of [['main', 'noise\n'], ['main.lock', '']]) {
+      const meta = path.join(p.folder, B.CLONE_DIR, '.git');
+      fs.rmSync(path.join(meta, 'objects'), { recursive: true, force: true });
+      fs.mkdirSync(path.join(meta, 'objects'));
+      fs.rmSync(path.join(meta, 'refs', 'remotes', 'backup', 'main'));
+      fs.writeFileSync(path.join(meta, 'refs', 'remotes', 'backup', file), text);
+      p.change();
+      const before = p.commits();
+      expect(await p.once(), file).toMatchObject({ result: 'saved' });
+      expect(p.commits()).toBe(before + 1);
+    }
     // The project's own repo was never taken for the clone.
     expect(p.g(['status', '--porcelain'])).toBe('');
   }, 90_000);
@@ -361,6 +373,19 @@ describe('when something goes wrong', () => {
     const s = p.run('backup', 'status');
     expect(s.out).toMatch(/mission\/A\.md/);
     expect(s.out).not.toContain(token);
+  }, 90_000);
+
+  it('a git-ignored file reached through a linked plan document stays out of the repo; an ignored plan document goes in', async () => {
+    const p = backed();
+    for (const f of ['private/notes.md', 'plans/a.md']) {
+      fs.mkdirSync(path.dirname(path.join(p.repo, f)), { recursive: true });
+      fs.writeFileSync(path.join(p.repo, f), 'text\n');
+    }
+    fs.symlinkSync(path.join(p.repo, 'private'), path.join(p.repo, 'docs'), 'junction');
+    fs.appendFileSync(path.join(p.repo, '.git', 'info', 'exclude'), 'private/\nplans/\n');
+    p.set('plans.json', { version: 1, entries: [{ id: 'P-1', title: 'A plan', type: 'plan', sources: [{ path: 'docs/notes.md' }, { path: 'plans/a.md' }] }] });
+    expect(await p.once()).toMatchObject({ result: 'saved' });
+    expect(p.files().filter((f) => f.includes('/project/') && f.endsWith('.md')).map((f) => f.split('/project/')[1])).toEqual(['plans/a.md']);
   }, 90_000);
 
   it('acceptance 6: a private GitLab repo gets the backup, the same repo turned public does not', async () => {
