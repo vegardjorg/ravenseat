@@ -1734,12 +1734,18 @@ const askWords = (text) =>
     .split(/[\s,;:!?()[\]{}"'“”‘’«»*`—–]+/)
     .map((w) => w.replace(/[.…]+$/, ''))
     .filter(Boolean);
-/** PUSH-DOCS-1: does this owner line name the branch `name` as a word of its own? Pure. */
-const lineNames = (line, name) => askWords(line).includes(name);
 /** A version, the usual tag name: v0.35.0, 1.2.3-rc.1. */
 const VERSION_NAME = /^v?\d+(?:\.\d+)+(?:[.+-][\w.+-]*)?$/i;
 const sameVersion = (a, b) => a.replace(/^v/i, '').toLowerCase() === b.replace(/^v/i, '').toLowerCase();
 const COMMIT_NAME = /^(?=.*\d)[0-9a-f]{7,40}$/i;
+/**
+ * PUSH-DOCS-1: does this owner line name the branch `name` as a word of its own? `other`: what goes out is not that branch's
+ * own newest commit, so the line must name it too, by its source or its commit. Pure.
+ */
+function lineNames(line, name, other = null) {
+  const words = askWords(line);
+  return words.includes(name) && (!other || words.some((w) => w === other.src || (COMMIT_NAME.test(w) && other.tip.startsWith(w.toLowerCase()))));
+}
 const TAG_WORDS = new Set(['tag', 'taggen', 'tagen']);
 const PUSH_ORDER = new Set(['push', 'pushe', 'pusher', 'pushing']);
 const REMOTE_WORDS = new Set(['github', 'remote', 'origin']);

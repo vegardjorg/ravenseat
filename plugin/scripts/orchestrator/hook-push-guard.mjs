@@ -1266,7 +1266,8 @@ export function decideShell(p, ctx = {}) {
           const timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
           const w = PB.chatWordCheck({ cfg: k, transcript: p.transcript ?? null, folder: c.dataFolder(), tip, timeLog, cli: require('./lib/projectRoot.js').cliCommand(), reading });
           const asked = `a push of ${name} needs your word, and the use of your answer could not be recorded`;
-          if (w.skip && PB.lineNames(w.said, name)) {
+          const own = src === name || c.git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${name}^{commit}`]) === tip;
+          if (w.skip && PB.lineNames(w.said, name, own ? null : { src, tip })) {
             if (w.read) named.push(w.read);
             [chatLine, chatCommit, chatQuestion] = [w.line, w.commit, asked];
             return true;

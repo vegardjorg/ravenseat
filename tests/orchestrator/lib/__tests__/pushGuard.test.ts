@@ -3029,6 +3029,11 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
       const push = ['git', 'push', 'origin', 'side'].join(' ');
       expect(await chat(r, says('push side', 3)).push(push)).toMatchObject({ decision: null, used: [r.side] });
       expect((await chat(r, asks(`Did you mean push of side at ${r.side.slice(0, 7)}?`, 4), says('yes', 3)).push(push)).decision).toBeNull();
+      // Another commit sent under that name goes only when the word names it too; the branch's own tip by its sha is the same push.
+      const as = (src: string) => `git push origin ${src}:refs/heads/side`;
+      expect((await chat(r, says('push side', 3)).push(as(r.proven))).rule).toBe('push-branch');
+      expect(await chat(r, says(`push ${r.proven} to side`, 3)).push(as(r.proven))).toMatchObject({ decision: null, used: [r.proven] });
+      expect(await chat(r, says('push side', 3)).push(as(r.side))).toMatchObject({ decision: null, used: [r.side] });
       expect((await chat(r, says('push', 3)).push(push)).rule).toBe('push-branch');
       expect((await chat(r, says('push side', 3)).push(push, THRESHOLD)).rule).toBe('push-branch');
     });
