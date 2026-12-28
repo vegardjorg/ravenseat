@@ -1,1 +1,0 @@
-Changed: in push mode owner your word is enough for a push, also of one named commit or branch: a docs change on top of a commit CI proved needs no new run, a missing proof is one line, and a red check asks once; the main session may also cancel a CI run

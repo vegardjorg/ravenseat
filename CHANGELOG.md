@@ -5,29 +5,32 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
-### Changed
-- Agents write fewer tests: the mission and the tests reviewer now say when a test is needed and when not, and the reviewer may name tests to remove or join.
-- `show`, `state` and `decide` read the time log once per run, and `receive` starts fewer git processes, so they answer sooner.
-- Many tasks sent to several machines go out to all of them at the same time, and a machine that runs more at once gets more of them.
-- `ravenseat machines sync` says how many commits came home, to which branch, and when the task is ready for review; `ravenseat edit --bonus` no longer warns that the text you added is a failure path without a test.
-- A track's mission names the files other running tasks hold in the same area, and `ravenseat info <id> --field` with an unknown field lists the fields the task has.
-- `ravenseat start <id> <id>... --machine <name>` sends your code once to each machine and then all its tasks in one go, so many tasks are sent much faster, and they no longer count in `maxPerDomain` here.
+## 0.37.0 (2026-12-29)
 
 ### Added
-- When external review confirms the same kind of fault twice and a program could find it, the list says that a check could be worth it, with both places.
-- `ravenseat start <id> <id>... --machine <name>,<name>` sends many tasks to one or several machines of yours. Each machine works through its own list, also with this computer off, and `ravenseat machines limit <name> <number>` sets how many run at once.
-- A Windows 10 or 11 PC can be the other machine for `ravenseat start <id> --machine <name>`, with the same commands as a Mac or Linux machine; not tried over a real Windows SSH server yet.
-- `ravenseat add` and `edit` warn when a mission asks an agent to run a queue itself, for example from add to merge in a throwaway project, and say that the orchestrator must run it.
+- **Many tasks on several machines:** `ravenseat start <id> <id>... --machine <name>,<name>` sends your code once to each machine and then all its tasks in one go, to all machines at the same time. Each works through its own list, also with this computer off, and a cut connection sends only what is missing. `ravenseat machines limit <name> <number>` sets how many run at once, and a machine that runs more gets more of them. They do not count in `maxPerDomain` here. Tried with containers over SSH, not yet on real separate machines. If a project has its own copy of the machines plugin, update it to 1.5.0 (the command says how), and run `ravenseat machines add` again for machines you already use.
 - Tasks that wait on another machine start from your newest main, `edit` and `set` say when a machine still has the old task, and a conflict with main is found when the work comes home, before tests and review.
+- A Windows 10 or 11 PC can be the other machine for `ravenseat start <id> --machine <name>`, with the same commands as a Mac or Linux machine; not tried over a real Windows SSH server yet.
 - A queue session in Codex compacts at 200,000 tokens after `ravenseat setup --client codex --apply`, and the Antigravity builders and reviewers Ravenseat starts at 300,000; setup prints the line for your own Antigravity session, and a limit you have set is kept.
+- When external review confirms the same kind of fault twice and a program could find it, the list says that a check could be worth it, with both places.
+- `ravenseat add` and `edit` warn when a mission asks an agent to run a queue itself, for example from add to merge in a throwaway project, and say that the orchestrator must run it.
+
+### Changed
+- In push mode `owner` your word is enough for a push, also of one named commit or branch: a docs change on top of a commit CI proved needs no new run, a missing proof is one line, and a red check asks once. The main session may also cancel a CI run.
+- The CI setup Ravenseat suggests always cancels replaced runs and skips text-only pushes, and says when to leave the filter out so a required check on a pull request does not wait forever.
+- A failure that repeats in the gates or CI no longer becomes a task for you to approve; the Checks tab still counts it, and the task that fixes a red CI names the earlier commits that failed the same way. `ravenseat inspection snooze` is gone.
+- Agents write fewer tests: the mission and the tests reviewer now say when a test is needed and when not, and the reviewer may name tests to remove or join.
+- `show`, `state` and `decide` read the time log once per run, and `receive` starts fewer git processes, so they answer sooner.
+- `ravenseat machines sync` says how many commits came home, to which branch, and when the task is ready for review.
+- A track's mission names the files other running tasks hold in the same area, and `ravenseat info <id> --field` with an unknown field lists the fields the task has.
 
 ### Fixed
-- `ravenseat explain`, `start` and `fill --ids` name the shared file and the task that holds it when that puts a waiting task behind the others; `cancel` with two ids says that it takes one; and the hint to use `ravenseat heavy` puts `NAME=value` where it works on Windows too.
-- A plain yes such as "as recommended" to a numbered list of proposals now covers every item in it with one `decide` call, which ends with one line per recorded answer; a held call prints the whole command to run, and a newer unread message from you is named as the cause instead of you being asked again.
-- The hover help your editor shows for the inspection settings in queue.config.json matches what they do now.
-- The status line, setup and the gates also work when a folder is reached through a link, as macOS temp folders are.
-- Codex and Antigravity can be chosen in Routing and for the external review right after they are installed, and Ravenseat starts them from where they were found, without a restart first.
 - Plain searches, PowerShell that only reads, long quoted queue texts and `npx --prefix <folder>` in the same repository no longer stop in the guard, queue agents may run the views that write nothing and `--help` of any command, and `heavy --now` takes `node --test <file>`, `--silent`, `--disable-console-intercept` and `--testTimeout=<n>` and names the word that stopped it.
+- A plain yes such as "as recommended" to a numbered list of proposals now covers every item in it with one `decide` call, which ends with one line per recorded answer; a held call prints the whole command to run, and a newer unread message from you is named as the cause instead of you being asked again.
+- Codex and Antigravity can be chosen in Routing and for the external review right after they are installed, and Ravenseat starts them from where they were found, without a restart first.
+- `ravenseat explain`, `start` and `fill --ids` name the shared file and the task that holds it when that puts a waiting task behind the others; `cancel` with two ids says that it takes one; and the hint to use `ravenseat heavy` puts `NAME=value` where it works on Windows too.
+- The status line, setup and the gates also work when a folder is reached through a link, as macOS temp folders are.
+- `ravenseat edit --bonus` no longer warns that the text you added is a failure path without a test.
 
 ## 0.36.0 (2026-12-28)
 
