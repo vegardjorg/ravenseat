@@ -319,6 +319,41 @@ describe('external findings (XR-2)', () => {
   });
 });
 
+describe('two confirmed external findings of one class (REVIEW-TO-CHECK-1)', () => {
+  const ext = (o: Record<string, unknown> = {}) => row({ caught_by: 'review:external:codex', verdict: 'accepted', task: null, ...o });
+
+  it('the other one is of the same class: in the same area first, then the newest', () => {
+    const mine = ext();
+    const old = ext({ daysAgo: 40 });
+    const far = ext({ area: 'lib', files: ['lib/a.ts'], daysAgo: 2 });
+    const farOld = ext({ area: 'lib', files: ['lib/b.ts'], daysAgo: 9 });
+    expect(R.sameKind([farOld, far, old, mine], mine)).toBe(old);
+    expect(R.sameKind([farOld, far, mine], mine)).toBe(far);
+    expect(R.sameKind([far, old, mine], mine, (r: object) => r !== old)).toBe(far);
+    expect(R.sameKind([mine, ext({ class: 'null-undefined' })], mine)).toBeNull();
+  });
+
+  it('a row that is not confirmed, not external, low or without a file counts on neither side; catchable_by does not matter', () => {
+    const good = ext({ catchable_by: 'no' });
+    for (const o of [
+      { verdict: undefined },
+      { verdict: 'false-positive' },
+      { verdict: 'duplicate' },
+      { disposition: { kind: 'rejected', ref: 'false-positive' } },
+      { caught_by: 'review:reviewer' },
+      { severity: 'L', counts: false },
+      { class: 'other', counts: false },
+      { confidence: 'low' },
+      { files: [] },
+    ]) {
+      const bad = ext(o);
+      expect(R.sameKind([good, bad], good), JSON.stringify(o)).toBeNull();
+      expect(R.sameKind([good, bad], bad), JSON.stringify(o)).toBeNull();
+    }
+    expect(R.sameKind([good, ext()], good)).not.toBeNull();
+  });
+});
+
 describe('catchable findings feed the same proposal path (XR-3)', () => {
   const cat = (rows: object[]) => R.catchableEntries(rows, { now: NOW, setup: R.setupOf({}) });
 

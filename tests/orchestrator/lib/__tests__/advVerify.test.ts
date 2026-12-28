@@ -574,6 +574,154 @@ describe('acceptance 6: the owner gets one numbered list with a recommendation f
   });
 });
 
+describe('REVIEW-TO-CHECK-1: a fault that external review finds twice can become a suggested check', () => {
+  const LOOKS = 'a save whose result nobody reads';
+  const LINE = /^A check could be worth it/m;
+  /** A verdict with the answer about a check as its last field; `said` is that field as the helper wrote it. */
+  const withCheck = (n: number, word = 'confirmed', said = `check: yes, ${LOOKS}`, o = {}) => `${verdict(n, word, o)} | ${said}`;
+  const TWO = [finding(), finding({ file: 'src/b.ts', line: 1, summary: 'The loop never ends.' })];
+  const inB = { place: 'src/b.ts:1' };
+  /** A finding of an earlier external review as the finding log gives it. */
+  const before = (o: Record<string, unknown> = {}) => ({
+    ...FLOG.makeRow({ severity: 'H', class: 'unchecked-error', file: 'lib/old.ts', line: 7, excerpt: 'Old.', caught_by: 'review:external:codex', id: 'F-90', ...o }),
+    verdict: 'accepted',
+    ...('verdict' in o ? { verdict: o.verdict } : {}),
+  });
+  /** One world where the log is `past` and what this review logged, each with the verdict that was stored. */
+  const logged = (answers: Record<string, string[]>, past: object[] = [], o = {}) => {
+    const w = world(answers, o);
+    const own: any[] = [];
+    const { append } = w.deps;
+    w.deps.append = (x: any) => (own.push(append(x)), own.at(-1));
+    w.since = [];
+    w.deps.earlier = (since: number) => {
+      w.since.push(since);
+      return [...past, ...own.map((r) => ({ ...r, verdict: w.recorded.findLast(([id]: string[]) => id === r.id)?.[1] ?? undefined }))];
+    };
+    return w;
+  };
+
+  it('acceptance 1: two confirmed findings of the same kind in one review give one line with both places', () => {
+    const w = logged({ claude: TWO });
+    w.checked([withCheck(1), withCheck(2, 'confirmed', 'check: yes, a loop with no end', inB)].join('\n'));
+    expect(w.list().match(/^A check could be worth it.*$/gm)).toEqual([
+      `A check could be worth it: one that looks for ${LOOKS}. External review confirmed the class unchecked-error in two places: src/a.ts:2 (F-1) and src/b.ts:1 (F-2). Nothing is made of it unless you ask.`,
+    ]);
+    expect(fs.readFileSync(w.started[0].prompt, 'utf8')).toMatch(/<why> \| check: <yes, and what a program would look for; or no>$/m);
+  });
+
+  it('acceptance 1: an earlier review counts, also at the same place, and one in the same area is named first', () => {
+    const near = before({ id: 'F-80', file: 'src/z.ts', line: 3, time: '2026-11-01T10:00:00Z' });
+    const w = logged({ claude: [finding()] }, [near, before({ time: '2026-12-01T10:00:00Z' })]);
+    w.checked(withCheck(1));
+    expect(w.list()).toMatch(/in two places: src\/a\.ts:2 \(F-1\) and src\/z\.ts:3 \(F-80\)\./);
+    expect(w.since).toEqual([w.clock - 90 * 24 * 60 * MIN]);
+    const same = logged({ claude: [finding()] }, [before({ file: 'src/a.ts', line: 2 })]);
+    same.checked(withCheck(1));
+    expect(same.list()).toMatch(/src\/a\.ts:2 \(F-1\) and src\/a\.ts:2 \(F-90\)\./);
+  });
+
+  it('acceptance 1: through the real finding log, also when the first one is in last month\'s archive', () => {
+    const w = world({ claude: [finding()] });
+    const saved = process.env.QUEUE_FOLDER;
+    try {
+      process.env.QUEUE_FOLDER = w.folder;
+      const { verdict: _v, ...old } = before({ time: '2026-11-20T10:00:00Z' });
+      fs.writeFileSync(path.join(w.folder, 'findings-2026-11.jsonl'), `${JSON.stringify(old)}\n${JSON.stringify({ update: 'verdict', item: 'F-90', verdict: 'accepted', time: '2026-11-20T11:00:00Z' })}\n`);
+      w.deps.append = (x: any) => FLOG.append(null, x, { now: w.clock });
+      w.deps.record = AV.storeVerdict;
+      w.checked(withCheck(1));
+    } finally {
+      if (saved === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = saved;
+    }
+    expect(w.list()).toMatch(/in two places: src\/a\.ts:2 \(F-91\) and lib\/old\.ts:7 \(F-90\)\./);
+  });
+
+  it('acceptance 2: one finding gives no line, nor do two agents that found the same one, nor two findings with one place', () => {
+    const one = logged({ claude: [finding()], codex: [finding({ line: 3 })] });
+    one.checked(withCheck(1));
+    expect(one.recorded).toHaveLength(2);
+    expect(one.list()).not.toMatch(LINE);
+    const place = logged({ claude: TWO });
+    place.checked([withCheck(1), withCheck(2)].join('\n'));
+    expect(place.list()).not.toMatch(LINE);
+  });
+
+  it.each(['false', 'exaggerated', 'known'])('acceptance 2: a second one that is %s gives no line, whichever of the two it is', (word) => {
+    for (const [a, b] of [['confirmed', word], [word, 'confirmed']]) {
+      const w = logged({ claude: TWO });
+      w.checked([withCheck(1, a), withCheck(2, b, undefined, inB)].join('\n'));
+      expect(w.list()).not.toMatch(LINE);
+    }
+  });
+
+  it.each([
+    ['false or exaggerated', { verdict: 'false-positive' }],
+    ['known', { verdict: 'duplicate' }],
+    ['never judged', { verdict: undefined }],
+    ['of another class', { class: 'race-condition' }],
+    ['found by a review of our own', { caught_by: 'review:reviewer' }],
+    ['without a place', { file: '-' }],
+  ])('acceptance 2: an earlier one that is %s does not count', (_name, o) => {
+    const w = logged({ claude: [finding()] }, [before(o)]);
+    w.checked(withCheck(1));
+    expect(w.since).toHaveLength(1);
+    expect(w.list()).not.toMatch(LINE);
+  });
+
+  it.each(['propose', 'auto'])('acceptance 3: no task, question or setting is made for it with %s: only the line is new', (mode) => {
+    const run = (said: string) => {
+      const w = logged({ claude: TWO }, [], { mode });
+      const config = JSON.stringify(w.deps.config);
+      const r = w.checked([withCheck(1, 'confirmed', said), verdict(2, 'confirmed', inB)].join('\n'));
+      expect(JSON.stringify(w.deps.config)).toBe(config);
+      return { w, items: r.items.map((x: string) => x.replaceAll(w.folder, '')) };
+    };
+    const [yes, no] = [run(`check: yes, ${LOOKS}`), run('check: no')];
+    expect(yes.w.list()).toMatch(LINE);
+    expect(yes.w.list().split('\n').filter((l: string) => l && !LINE.test(l))).toEqual(no.w.list().split('\n').filter(Boolean));
+    expect(yes.w.tasks).toEqual(no.w.tasks);
+    expect(yes.w.tasks.map((t: any) => t.id)).toEqual(['ADV-F-1', 'ADV-F-2']);
+    expect(yes.w.recorded).toEqual(no.w.recorded);
+    expect(yes.items).toEqual(no.items);
+    expect(fs.readdirSync(yes.w.folder)).toEqual(fs.readdirSync(no.w.folder));
+  });
+
+  it.each([
+    ['has no word about a check', null],
+    ['says no', 'check: no'],
+    ['says no with a reason', 'check: no, too many false alarms'],
+    ['cannot be read', 'check: perhaps'],
+    ['says yes and not what', 'check: yes'],
+    ['answers it twice', `check: yes, ${LOOKS} | check: no`],
+  ])('an answer that %s gives the list as before, and the advice is read as before', (_name, said) => {
+    const w = logged({ claude: [finding()] }, [before()]);
+    w.checked(said === null ? verdict(1, 'confirmed') : withCheck(1, 'confirmed', said));
+    expect(w.since).toEqual([]);
+    expect(w.list()).not.toMatch(LINE);
+    expect(w.list()).toMatch(/^ {3}Recommend: build it\. it is a small fix \(task ADV-F-1, proposed\)$/m);
+    expect(w.tasks[0].mission).toMatch(/^Recommendation: build it\. it is a small fix$/m);
+  });
+
+  it('a finding log that cannot be read gives the list as before without the line', () => {
+    const w = logged({ claude: TWO });
+    w.deps.earlier = () => { throw new Error('locked'); };
+    const r = w.checked([withCheck(1), withCheck(2, 'confirmed', undefined, inB)].join('\n'));
+    expect(r.items).toEqual([expect.stringMatching(/^XREVIEW IN AR-1: 2 finding.* 2 confirmed, .*-owner\.md/)]);
+    expect(w.list()).not.toMatch(/A check could be worth it|locked/);
+    expect(w.tasks).toHaveLength(2);
+  });
+
+  it('what the helper would look for is stored redacted', () => {
+    const key = ['ghp', '_', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('');
+    const w = logged({ claude: [finding()] }, [before()]);
+    w.checked(withCheck(1, 'confirmed', `check: yes, the token ${key}`));
+    expect(w.list()).toMatch(LINE);
+    expect(w.list() + JSON.stringify(w.state())).not.toContain(key);
+  });
+});
+
 describe('the helper gives nothing to use: the leader gets the list as before, with the reason', () => {
   const asBefore = (r: any, why: RegExp) => {
     expect(r.items).toEqual([expect.stringMatching(/^XREVIEW IN AR-1: 1 finding\(s\) .*Next: read .*AR-1-list\.md, and check each finding against the code before you act on it\. The helper that checks the findings first gave nothing to use/)]);

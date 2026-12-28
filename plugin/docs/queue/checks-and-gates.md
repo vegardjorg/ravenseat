@@ -343,6 +343,9 @@ Three settings are all you need: on or off, every how many commits, and who revi
 - **What you get.** One `XREVIEW IN` line and one message: the verdict, a numbered list, and last what was wrong in the review. The list says what is wrong, the evidence, the effect and what to do
   (build it, wait or drop it). "As recommended" takes all of it. One that was closed or called exaggerated also shows how
   it was reported: its first severity, place and text.
+- **A check for it.** When external review has confirmed the same class of fault twice within 90 days (`learning.windowDays`), in two places or
+  two reviews, and the helper says a program could find it without many false alarms, the list gets one line: what a check would look for and
+  the two places. No task or question is made of it: ask for the check when you want it.
 - **When the check fails.** The helper does not start, gives no answer within 30 minutes (60 on another client) or answers
   in another form: the orchestrator gets the joint list with the reason and checks each finding itself. A real one becomes
   a task and is judged `accepted`; a false or known one gets

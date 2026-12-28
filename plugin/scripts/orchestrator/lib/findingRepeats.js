@@ -519,12 +519,29 @@ const INSTRUCTION_LABEL = 'instruction';
 /** Is the task a mission line proposal from the log? The `kind` for knownBugGate.decide. */
 const isInstruction = (o) => Array.isArray(o?.labels) && o.labels.includes(INSTRUCTION_LABEL) && o.labels.includes(LABEL);
 
-/** A finding that may feed a catchable proposal: it counts, it is H or M, and nobody judged it not real. */
-function catchableRow(r) {
+/** It counts, it is H or M, and nobody judged it not real. */
+function realRow(r) {
   if (!eligible(r) || (r.severity !== 'H' && r.severity !== 'M')) return false;
-  if (NOT_REAL.includes(r.verdict)) return false;
-  if (r.disposition?.kind === 'rejected' && NOT_REAL.includes(r.disposition.ref)) return false;
-  return CATCHABLE_GATE.includes(r.catchable_by) || r.catchable_by === CATCHABLE_INSTRUCTION;
+  return !NOT_REAL.includes(r.verdict) && !(r.disposition?.kind === 'rejected' && NOT_REAL.includes(r.disposition.ref));
+}
+
+/** A finding that may feed a catchable proposal. */
+const catchableRow = (r) => realRow(r) && (CATCHABLE_GATE.includes(r.catchable_by) || r.catchable_by === CATCHABLE_INSTRUCTION);
+
+/** A finding of an external review that was confirmed, with a file to name. */
+const confirmedExternal = (r) => realRow(r) && r.verdict === 'accepted' && String(r.caught_by).startsWith('review:external:') && Boolean(r.where?.files?.length);
+
+/**
+ * REVIEW-TO-CHECK-1: another confirmed external finding of the class of `row`: one in the same area first, then the newest;
+ * null when there is none, or `row` is not one itself. `other` says which rows may be it. For one line in the owner's list of
+ * an external review, never a proposal. The reviewer's catchable_by is not read: the helper that checked the finding says it.
+ */
+function sameKind(rows, row, other = () => true) {
+  if (!confirmedExternal(row)) return null;
+  const near = (r) => Number(areaOf(r) !== null && areaOf(r) === areaOf(row));
+  return rows
+    .filter((r) => r !== row && r.class === row.class && confirmedExternal(r) && other(r))
+    .sort((a, b) => near(b) - near(a) || ms(b.time) - ms(a.time))[0] ?? null;
 }
 
 /**
@@ -641,6 +658,7 @@ module.exports = {
   itemKey,
   guardsFrom,
   catchableEntries,
+  sameKind,
   instructionTitle,
   instructionTask,
   isInstruction,

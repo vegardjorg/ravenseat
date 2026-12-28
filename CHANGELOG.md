@@ -8,6 +8,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - Agents write fewer tests: the mission and the tests reviewer now say when a test is needed and when not, and the reviewer may name tests to remove or join.
 
+### Added
+- When external review confirms the same kind of fault twice and a program could find it, the list says that a check could be worth it, with both places.
+
 ## 0.36.0 (2026-12-28)
 
 ### Added
