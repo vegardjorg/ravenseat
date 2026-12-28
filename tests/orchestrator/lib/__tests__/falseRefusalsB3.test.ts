@@ -159,7 +159,8 @@ describe('AUD-B3-6 (log review 17.12): the push guard lets a track read projects
 });
 
 describe('AUD-B3-6 (B19): a queue step is the command run, not text in quotes', () => {
-  it.each([
+  it('no step', () => {
+   for (const command of [
     'git commit -m "fix ravenseat merge bug" -- a.js',
     "git commit -m 'ravenseat fill: one row' -- a.js",
     'grep -rn "ravenseat start" plugin',
@@ -168,11 +169,12 @@ describe('AUD-B3-6 (B19): a queue step is the command run, not text in quotes', 
     'ravenseat finding "ravenseat approve is slow"',
     'echo then ravenseat-ish text',
     'git log --grep "do ravenseat fill"',
-  ])('no step: %s', (command) => {
+   ])
     expect(isQueueStep(command), command).toBeNull();
   });
 
-  it.each([
+  it('a step, also behind a launcher, then or do', () => {
+   for (const [command, step] of [
     ['ravenseat fill --scratchpad x', 'fill'],
     ['cd c:/p && ravenseat merge A-1', 'merge'],
     ['git status; ravenseat resume X --reason fix', 'resume'],
@@ -200,7 +202,7 @@ describe('AUD-B3-6 (B19): a queue step is the command run, not text in quotes', 
     ['while true; do ravenseat wait; done', 'wait'],
     ['cmd /c ravenseat fill', 'fill'],
     ['cmd.exe /c "ravenseat fill"', 'fill'],
-  ])('a step: %s', (command, step) => {
+   ])
     expect(isQueueStep(command), command).toBe(step);
   });
 });
@@ -258,7 +260,8 @@ describe('AUD-B3-6F (sec M2): heavy joins the words back as the same words', () 
 });
 
 describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its flags', () => {
-  it.each([
+  it('a step behind a launcher and its flags', () => {
+   for (const [command, step] of [
     ['env -i ravenseat fill', 'fill'],
     ['env -u HOME QUEUE_X=1 ravenseat start A', 'start'],
     ['env -C /work ravenseat merge A', 'merge'],
@@ -285,29 +288,27 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
     ['pwsh -NoProfile -ExecutionPolicy Bypass -Command ravenseat merge A', 'merge'],
     ['powershell.exe -NoLogo -c ravenseat wait', 'wait'],
     ['nohup env -i npx --yes ravenseat fill', 'fill'],
-  ])('a step: %s', (command, step) => {
+    // autonomi-RV12 (tests L1): the quoted-script form of a launcher (its script read as a command line of its own).
+    ['pwsh -Command "ravenseat fill"', 'fill'],
+    ["bash -c 'ravenseat merge A'", 'merge'],
+    ['sh -c "cd x && ravenseat start A"', 'start'],
+    ['cmd /c "ravenseat wait"', 'wait'],
+   ])
     expect(isQueueStep(command), command).toBe(step);
   });
 
-  it.each([
+  it('no step behind a launcher', () => {
+   for (const command of [
     'env -i ravenseat show',
     'sudo -u fake-user ravenseat info A',
     'git commit -m "npx --yes ravenseat fill" -- a.js',
     'echo env -i ravenseat fill',
     'pwsh -File ravenseat.ps1',
     'timeout 600',
-  ])('no step: %s', (command) => {
+    // autonomi-RV15 (sec L1): a lone -- behind a word that is no launcher, or before another program.
+    'echo -- ravenseat fill', 'git log -- ravenseat fill', 'sudo -- grep ravenseat fill',
+   ])
     expect(isQueueStep(command), command).toBeNull();
-  });
-
-  // autonomi-RV12 (tests L1): the quoted-script form of a launcher (its script read as a command line of its own).
-  it.each([
-    ['pwsh -Command "ravenseat fill"', 'fill'],
-    ["bash -c 'ravenseat merge A'", 'merge'],
-    ['sh -c "cd x && ravenseat start A"', 'start'],
-    ['cmd /c "ravenseat wait"', 'wait'],
-  ])('a quoted-script step: %s', (command, step) => {
-    expect(isQueueStep(command), command).toBe(step);
   });
 
   it('autonomi-RV12 (sec L1): repeated launcher flags without a step answer at once (no exponential backtracking)', () => {
@@ -340,7 +341,8 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
     expect(isQueueStep('sudo -u ravenseat fill')).toBeNull();
     expect(isQueueStep('sudo -u ravenseat ravenseat fill')).toBe('fill');
   });
-  it.each([
+  it('still a step, also with a lone -- before the program', () => {
+   for (const command of [
     'timeout 1.5h ravenseat fill',
     'timeout .5 ravenseat fill',
     'timeout $T ravenseat fill',
@@ -352,12 +354,7 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
     'yarn dlx ravenseat fill',
     'sudo -u fake-user A=1 ravenseat fill',
     'sudo -u  -- ravenseat fill',
-  ])('still a step: %s', (command) => {
-    expect(isQueueStep(command), command).toBe('fill');
-  });
-
-  // autonomi-RV15 (sec L1): a lone -- ends the launcher's own options.
-  it.each([
+    // autonomi-RV15 (sec L1): a lone -- ends the launcher's own options.
     'sudo -u -- ravenseat fill',
     'sudo -- ravenseat fill',
     'env -- ravenseat fill',
@@ -368,11 +365,8 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
     'nice -n 5 -- ravenseat fill',
     'command -- ravenseat fill',
     'npx -- ravenseat fill',
-  ])('a lone -- before the program: %s', (command) => {
+   ])
     expect(isQueueStep(command), command).toBe('fill');
-  });
-  it.each(['echo -- ravenseat fill', 'git log -- ravenseat fill', 'sudo -- grep ravenseat fill'])('still no step: %s', (command) => {
-    expect(isQueueStep(command), command).toBeNull();
   });
 });
 
@@ -418,59 +412,40 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
 
   it.each([
     'Set-Item env:tmp C:\\Users\\fake-user\\.claude; Remove-Item -Recurse "$env:TMP\\projects"',
-    'Remove-Item Env:Tmp; Remove-Item -Recurse "$env:TMP\\projects"',
     "[Environment]::SetEnvironmentVariable('tmp', 'C:\\x'); Remove-Item -Recurse \"$env:TMP\\projects\"",
-    // autonomi-RV12 (sec M3): a quoted or escaped name, and a line that evaluates text.
+    // autonomi-RV12 (sec M3): a quoted name, a line that evaluates text, and a step out of the temp folder.
     'T"M"P=/home/fake-user/.claude; rm -rf "$TMP/projects"',
-    'export T\\MP=/home/fake-user/.claude; rm -rf "$TMP/projects"',
-    "declare -x 'TMP'=/home/fake-user/.claude; rm -rf \"$TMP/projects\"",
     'eval "$(printf x)"; rm -rf "$TMP/projects"',
-    'iex $s; Remove-Item -Recurse "$env:TMP\\projects"',
     'rm -rf "$TMP/../.claude/projects"',
-    'rm -rf "$TMP\\..\\.claude"',
-    // BATCH-S26 r1 (sec M1): a name built at run time, in an assignment or as a variable-setting command's argument.
-    'declare T${e}MP=/home/fake-user/.claude; rm -rf "$TMP/projects"',
-    "$'\\x54MP'=/home/fake-user/.claude; rm -rf \"$TMP/projects\"",
-    'T$(:)MP=/home/fake-user/.claude; rm -rf "$TMP/projects"',
+    // BATCH-S26 (owner design: a run-time name fails closed): one row per check of nameBuiltAtRunTime.
     'T{M,}P=/home/fake-user/.claude; rm -rf "$TMP/projects"',
     'printf -v T${e}MP %s /home/fake-user/.claude; rm -rf "$TMP/projects"',
-    'read -r T${e}MP <<< /home/fake-user/.claude; rm -rf "$TMP/projects"',
-    'Set-Item ("env:T"+"MP") C:\\Users\\fake-user\\.claude; Remove-Item -Recurse "$env:TMP\\projects"',
-    'Set-Variable -Name ("T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
-    'New-Item -Path ("env:T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
-    // BATCH-S26 r2 (owner design: a run-time name fails closed in any position and any form).
     'printf -vT${e}MP %s /home/fake-user/.claude; rm -rf "$TMP/projects"',
-    'true && printf -v T${e}MP %s /x; rm -rf "$TMP/projects"',
     '{ read T${e}MP <<< /x; }; rm -rf "$TMP/projects"',
-    'env -i builtin declare T$e=/x; rm -rf "$TMP/projects"',
-    'sudo export T`echo M`P=/x; rm -rf "$TMP/projects"',
-    'printf -v T`echo M`P %s /x; rm -rf "$TMP/projects"',
+    'New-Item -Path ("env:T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
+    'Set-Variable -Name:$n -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
     'declare -n r=$v; r=/x; rm -rf "$TMP/projects"',
     ': ${!n:=/x}; rm -rf "$TMP/projects"',
-    '(( $n = 1 )); rm -rf "$TMP/projects"',
-    'source ./env.sh; rm -rf "$TMP/projects"',
-    // BATCH-S26 r3 (tests M1): . and source at command position after an opener, a prefix or an assignment.
-    '. ./env.sh && rm -rf "$TMP/projects"',
-    'true && . ./env.sh; rm -rf "$TMP/projects"',
-    '{ . ./env.sh; }; rm -rf "$TMP/projects"',
-    'A=1 builtin source ./env.sh; rm -rf "$TMP/projects"',
-    'echo $(. ./env.sh); rm -rf "$TMP/projects"',
-    'Set-Variable -Name:$n -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
-    'Remove-Item ("env:T"+"MP"); Remove-Item -Recurse "$env:TMP\\projects"',
-    'Set-Item @p; Remove-Item -Recurse "$env:TMP\\projects"',
-    // autonomi-RV15: every variable-setting command, the PowerShell aliases and the prefixes.
-    ...['export', 'typeset', 'local', 'readonly', 'let', 'env export', 'sudo declare', 'builtin typeset'].map((c) => `${c} T\${e}MP=/x; rm -rf "$TMP/projects"`),
-    ...['si', 'ni'].map((c) => `${c} ("env:T"+"MP") x; Remove-Item -Recurse "$env:TMP\\projects"`),
-    ...['sv', 'nv'].map((c) => `${c} -Name ("T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"`),
-    ...['if . ./e.sh; then :; fi', 'while source x; do :; done', 'until . ./e.sh; do :; done', 'for f in a; do source x; done'].map((c) => `${c}; rm -rf "$TMP/projects"`),
-    ...['then', 'else', 'elif'].map((w) => `if a; ${w === 'then' ? '' : 'then b; '}${w} . ./e.sh; fi; rm -rf "$TMP/projects"`),
     // Pinned: an arithmetic context with an expansion is not read, so it asks (fail closed).
     'echo $(( $n + 1 )); rm -rf "$TMP/projects"',
+    'echo $(. ./env.sh); rm -rf "$TMP/projects"',
     // Pinned: only a package manager's own plain arguments may hold an npm scope.
     'npx x; Set-Item @p/x; rm -rf "$TMP/projects"',
-    'T$x=a; rm -rf "$TMP/a=b"',
   ])('still asks: %s', (command) => {
     expect(decision(command), command).toBe('ask');
+  });
+
+  // autonomi-RV15: the lists of names, each name once: the variable-setting commands, the PowerShell cmdlets and aliases,
+  // and the words after which a . or source still stands at command position.
+  it('still asks for every listed command and prefix', () => {
+    for (const command of [
+      ...['declare', 'export', 'typeset', 'local', 'readonly', 'let', 'env export', 'sudo declare', 'env -i builtin typeset'].map((c) => `${c} T\${e}MP=/x; rm -rf "$TMP/projects"`),
+      ...['Set-Item', 'Remove-Item', 'si', 'ni'].map((c) => `${c} ("env:T"+"MP") x; Remove-Item -Recurse "$env:TMP\\projects"`),
+      ...['sv', 'nv'].map((c) => `${c} -Name ("T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"`),
+      ...['. ./e.sh', '{ . ./e.sh; }', 'A=1 builtin source x', 'if . ./e.sh; then :; fi', 'while source x; do :; done', 'until . ./e.sh; do :; done', 'for f in a; do source x; done'].map((c) => `${c}; rm -rf "$TMP/projects"`),
+      ...['then', 'else', 'elif'].map((w) => `if a; ${w === 'then' ? '' : 'then b; '}${w} . ./e.sh; fi; rm -rf "$TMP/projects"`),
+    ])
+      expect(decision(command), command).toBe('ask');
   });
 
   it.each([

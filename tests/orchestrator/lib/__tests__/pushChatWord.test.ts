@@ -66,14 +66,10 @@ describe('guardQuestion (the batch question): PUSH-FRICTION-1 P0-1, the count pa
 describe('the push word (isPushWord)', () => {
   // Fix round 7 (owner 17.12, "move intent to the LLM"): a fact only, the word "push" (any case, word boundary). A
   // condition, a "no" or a delay is the orchestrator model's call, not the guard's.
-  it.each(['push', 'Push', 'PUSH', 'push.', 'push!', 'push on green', 'ingen push', 'push in 2 days', 'ok\npush', 'git push origin main', 'push-check'])(
-    '"%s" holds the word push',
-    (t) => {
-      expect(PB.isPushWord(t)).toBe(true);
-    },
-  );
-  it.each(['pushed it', 'pushes', 'pushe', 'pusher', 'thanks', '', 'show me the board'])('"%s" does not', (t) => {
-    expect(PB.isPushWord(t)).toBe(false);
+  it('is the whole word push, in any case and anywhere in the line', () => {
+    for (const t of ['push', 'Push', 'PUSH', 'push.', 'push!', 'push on green', 'ingen push', 'push in 2 days', 'ok\npush', 'git push origin main', 'push-check'])
+      expect(PB.isPushWord(t), t).toBe(true);
+    for (const t of ['pushed it', 'pushes', 'pushe', 'pusher', 'thanks', '', 'show me the board']) expect(PB.isPushWord(t), `"${t}"`).toBe(false);
   });
 });
 

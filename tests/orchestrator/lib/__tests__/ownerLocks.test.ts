@@ -299,20 +299,19 @@ describe('PHONE-PATH-1 registry: every owner action has a chat-line case', () =>
     expect(missingCases([...ownerCommands(), 'brand-new-owner-command'], CHAT_CASES)).toEqual(['brand-new-owner-command']);
   });
 
-  it.each(Object.keys(CHAT_CASES))('%s: the owner chat line passes it, with no board or terminal step', (name) => {
-    const c = CHAT_CASES[name];
-    const f = AA.overrideFinding(lineOf(c), opts(c.line));
-    expect(clean(f)).toBe(true);
+  it('the owner chat line passes every one, with no board or terminal step', () => {
+    for (const [name, c] of Object.entries(CHAT_CASES)) expect(clean(AA.overrideFinding(lineOf(c), opts(c.line))), name).toBe(true);
   });
 
   // LOCK-GUARD-1 (owner 17.12): a line that does not match runs the call with a note, never a deny or a dialog.
   // LOCK-GUARD-1 r6 (item 3): the trust-setting commands keep the one dialog on an unmatched line instead.
   const TRUST = new Set(['surface', 'owner-log', 'unlock', 'helpers']);
-  it.each(Object.keys(CHAT_CASES))('%s: an unmatched owner line runs it with a note, never a deny', (name) => {
-    const c = CHAT_CASES[name];
-    const f = AA.overrideFinding(lineOf(c), opts('something else entirely'));
-    if (TRUST.has(name)) expect(f?.decision).toBe('ask');
-    else expect(f?.decision ?? 'none').not.toMatch(/deny|ask/);
+  it('an unmatched owner line runs each with a note, never a deny', () => {
+    for (const [name, c] of Object.entries(CHAT_CASES)) {
+      const f = AA.overrideFinding(lineOf(c), opts('something else entirely'));
+      if (TRUST.has(name)) expect(f?.decision, name).toBe('ask');
+      else expect(f?.decision ?? 'none', name).not.toMatch(/deny|ask/);
+    }
   });
 
   it('every ask/deny rule of the guard has a chat path or keeps its guard on purpose (a new rule fails here)', () => {
