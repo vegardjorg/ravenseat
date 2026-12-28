@@ -253,7 +253,7 @@ describe('acceptance 8: a track worktree, a helper run and a hook never start on
   it('the push guard refuses every backup command to a queue agent, and the write guard its files', () => {
     const agent = { branch: 'queue/A', baseBranch: 'main', environment: null, agentType: 'track' };
     for (const c of ['backup on D:/x --yes', 'backup now', 'backup off', 'backup restore D:/x']) {
-    expect(PG.assess(['ravenseat', c].join(' '), { ...agent, agentGuard: { queueRules: false } })?.decision, c).toBe('deny');
+      expect(PG.assess(['ravenseat', c].join(' '), { ...agent, agentGuard: { queueRules: false } })?.decision, c).toBe('deny');
       expect(PG.assess(`ravenseat ${c}`, agent)?.decision, c).toBe('deny');
       expect(PG.assess(`ravenseat ${c}`, { ...agent, agentType: null }), c).toBeNull();
     }

@@ -94,6 +94,7 @@ The first check is the plan itself: `ravenseat setup --client codex` or `antigra
 `--apply` would write, and the `--undo` that takes it back, is under [Codex](#codex) and [Antigravity](#antigravity).
 
 **The queue's backup follows the leader:** with ravenseat backup on, the leading session starts a due backup whichever client leads. Under Claude Code and Codex, pulse-check, fill, receive and merge start it in the background. Antigravity ends what a command started when the command ends, so there ravenseat wait carries it, and pulse-check runs it itself, for at most 60 seconds, after two missed intervals.
+
 ## How a task reaches another client
 
 Other coding clients run tracks or reviews through the same deliver and receive path as any task. Each client is an adapter in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
