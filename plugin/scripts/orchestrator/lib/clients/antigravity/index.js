@@ -41,6 +41,7 @@ const facts = require('./facts.js');
 const hooks = require('./hooks.js');
 const cliEvents = require('./events.js');
 const work = require('./work.js');
+const { COMPACT } = require('./setupPlan.js');
 const worktreeHooks = require('./worktreeHooks.js');
 
 const EXECUTIONS = Object.freeze(['native', 'cli']);
@@ -325,7 +326,8 @@ function programPath(o) {
 /** What both kinds of run share. agy's events name no agent and no tool limits, so there is nothing of that kind to wait for. */
 const PROGRAM = {
   script: null,
-  envPass: Object.freeze([]),
+  envPass: Object.freeze([COMPACT.env]),
+  envDefaults: Object.freeze({ [COMPACT.env]: String(COMPACT.tokens) }), // the user's own value comes first
   proves: Object.freeze([]),
   readEvent: cliEvents.readEvent,
 };
@@ -404,7 +406,7 @@ const reviewNote = 'the code is sent to Google. It runs with full access and is 
 const reviewRun = ({ prompt, model }) => ({
   command: programPath(),
   script: PROGRAM.script,
-  envPass: [...PROGRAM.envPass],
+  envPass: [], // one short package: agy's own compaction limit does
   args: cliArgs({ folders: [], model, message: `${prompt}\n\n${helper.note}` }),
 });
 

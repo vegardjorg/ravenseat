@@ -12,6 +12,8 @@
 //                file and a rename), then the record (apply.json) undo reads
 //   instructionsChange, rulesChange   the two other files of one apply (CDX-HOST-1): ./ORCHESTRATOR.md in a marked block
 //                of the user's AGENTS.md (hostInstructions.js), and a rule file of our own, rules/ravenseat.rules
+//   compactChange   one line in the project's .codex/config.toml: compact at 200,000 tokens (COMPACT-CLIENTS-1). A limit the user has
+//                set, there or in their Codex folder, is kept. Undo takes that line out and leaves the rest of the file as it is then
 //   undoApply    puts the old files back byte for byte (or removes a file the apply made); also needs apply. It reads
 //                only from <data folder>/codex/backups (owner decision 19.12, option A): the store family codex-setup,
 //                track-denied like the Antigravity backups, so a track cannot plant a backup that undo would install
@@ -44,8 +46,10 @@ const CODEX_DIR = 'codex';
 /** The record of one apply, in its backup folder. */
 const RECORD_FILE = 'apply.json';
 /** The files an apply can change, by the name the record gives them: the old bytes' name in the backup folder, and a word for it. */
-const COPIES = Object.freeze({ hooks: 'previous', agents: 'previous-agents', override: 'previous-override', rules: 'previous-rules' });
-const LABELS = Object.freeze({ hooks: 'hook file', agents: 'instruction file', override: 'instruction file', rules: 'rule file' });
+const COPIES = Object.freeze({ hooks: 'previous', agents: 'previous-agents', override: 'previous-override', rules: 'previous-rules', config: 'previous-config' });
+const LABELS = Object.freeze({ hooks: 'hook file', agents: 'instruction file', override: 'instruction file', rules: 'rule file', config: 'config of this project' });
+/** The project's own Codex config, from its root. Codex reads it only in a project the user trusts. */
+const PROJECT_CONFIG = '.codex/config.toml';
 /** The instruction files Codex reads in a folder: the override instead of the other one when it is there and not blank. */
 const INSTRUCTIONS = Object.freeze({ override: 'AGENTS.override.md', agents: 'AGENTS.md' });
 /** Our block in an instruction file. */
@@ -341,11 +345,34 @@ function rulesChange({ home }) {
   return { name: 'rules', file, bytes, text: Buffer.from(`${RULES.lines.join('\n')}\n`) };
 }
 
-/** Puts the old bytes back (or removes the file when there were none), and a rules folder that is then empty. */
+/**
+ * COMPACT-CLIENTS-1: the compaction limit as a change of the project's Codex config: { change, note }, change null when nothing is to
+ * be written. A limit in that file or in a config of the user's Codex folder is theirs and stays. A config that cannot be read
+ * could hold one, so then nothing is written either; the note says so, and the rest of the setup goes on.
+ */
+function compactChange({ home, projectRoot }) {
+  const { COMPACT_LINE, setsCompactLimit, withCompactLine } = require('./setupPlan.js');
+  const kept = (file) => ({ change: null, note: `Automatic compaction: the limit you have set in ${file} is kept.` });
+  try {
+    const file = projectPlace(projectRoot, PROJECT_CONFIG);
+    if (path.relative(path.dirname(file), home) === '') throw new Error("this project's .codex is your own Codex folder, which every project reads");
+    const bytes = readText(file, LABELS.config);
+    const text = bytes?.toString('utf8') ?? '';
+    if (text.includes(COMPACT_LINE)) return { change: null, note: null };
+    if (setsCompactLimit(text)) return kept(file);
+    const own = lstatOrNull(home) ? fs.readdirSync(home).filter((name) => /^(?:.+\.)?config\.toml$/.test(name)) : [];
+    for (const name of own) if (setsCompactLimit(fs.readFileSync(path.join(home, name), 'utf8'))) return kept(path.join(home, name));
+    return { change: { name: 'config', file, bytes, text: Buffer.from(withCompactLine(text)) }, note: null };
+  } catch (e) {
+    return { change: null, note: `Automatic compaction: no limit was set, since the Codex config could not be used (${e.message}).` };
+  }
+}
+
+/** Puts the old bytes back (or removes the file when there were none), and a rules or .codex folder that is then empty. */
 function putBack({ name, file, bytes }, id) {
   if (bytes) writeAtomic(file, bytes, id);
   else fs.rmSync(file, { force: true });
-  if (name === 'rules' && !bytes && lstatOrNull(path.dirname(file)) && fs.readdirSync(path.dirname(file)).length === 0) fs.rmdirSync(path.dirname(file));
+  if (['rules', 'config'].includes(name) && !bytes && lstatOrNull(path.dirname(file)) && fs.readdirSync(path.dirname(file)).length === 0) fs.rmdirSync(path.dirname(file));
 }
 
 /** The name of a project file's old bytes in the backup folder, by its place in the record's list. */
@@ -506,13 +533,14 @@ function applyHooks({ plan, home, backupRoot, apply = false, now, extras = [], p
 }
 
 /** The files of an apply record with their pinned places: a name this file does not know, or another place, throws. */
-function recordedFiles(record, home, id) {
+function recordedFiles(record, home, id, projectRoot) {
   if (!isPlain(record) || !Array.isArray(record.files) || (record.files.length === 0 && !record.project)) throw new Error(`No apply record for ${id}`);
   const places = {
     hooks: path.join(home, HOOKS.file),
     agents: path.join(home, INSTRUCTIONS.agents),
     override: path.join(home, INSTRUCTIONS.override),
     rules: path.join(home, ...RULES.file),
+    ...(record.files.some((f) => f?.name === 'config') ? { config: projectPlace(projectRoot, PROJECT_CONFIG) } : {}),
   };
   return record.files.map((f) => {
     const file = isPlain(f) && Object.hasOwn(places, f.name) ? places[f.name] : null;
@@ -526,6 +554,11 @@ function undoStep(f, backup) {
   const st = lstatOrNull(f.file);
   if (st && (st.isSymbolicLink() || !st.isFile())) throw new Error(`The Codex ${LABELS[f.name]} is a link or not a file: ${f.file}`);
   const now = st ? fs.readFileSync(f.file) : null;
+  if (f.name === 'config') {
+    // Only our line goes, also when the user has changed the rest since. latin1 keeps every byte of a file in any encoding.
+    const rest = now && require('./setupPlan.js').withoutCompactLine(now.toString('latin1'));
+    return rest === null ? null : { name: f.name, file: f.file, bytes: rest || f.existed ? Buffer.from(rest, 'latin1') : null };
+  }
   if (f.existed ? now && sha(now) === f.previousSha256 : !now) return null; // an undo that stopped halfway, run again
   if (!now || sha(now) !== f.appliedSha256) throw new Error(`The Codex ${LABELS[f.name]} changed since the apply (or is gone): undo it by hand from ${backup}`);
   if (!f.existed) return { name: f.name, file: f.file, bytes: null };
@@ -561,13 +594,16 @@ function undoApply({ home, backupRoot, id, apply = false, projectRoot }) {
   } catch {
     throw new Error(`No apply record for ${id}`);
   }
-  const files = recordedFiles(record, home, id);
+  const files = recordedFiles(record, home, id, projectRoot);
   if (record.undone) throw new Error(`The apply ${id} is undone already`);
   const rulesDir = lstatOrNull(path.dirname(path.join(home, ...RULES.file)));
   if (rulesDir?.isSymbolicLink()) throw new Error(`A link or file is in the way: ${path.join(home, RULES.file[0])}`);
   const steps = files.map((f) => undoStep(f, backup)).filter(Boolean);
   const project = projectSteps(record, projectRoot, backup);
-  const preview = { applied: false, files, restores: files.some((f) => f.existed), removes: files.some((f) => !f.existed), backup, project: project.steps, kept: project.keep };
+  // The user changed or removed the limit since: their config stays as it is.
+  const theirs = files.filter((f) => f.name === 'config' && !steps.some((s) => s.name === 'config'));
+  const kept = [...project.keep, ...theirs.filter((f) => lstatOrNull(f.file)).map(() => PROJECT_CONFIG)];
+  const preview = { applied: false, files: files.filter((f) => !theirs.includes(f)), restores: files.some((f) => f.existed), removes: files.some((f) => !f.existed), backup, project: project.steps, kept };
   if (!apply) return preview;
   for (const { full, bytes } of project.steps) {
     if (bytes) writeAtomic(full, bytes, `${id}-undo`);
@@ -598,6 +634,7 @@ function changeLines(r) {
   for (const command of new Set(r.removed.map((x) => x.command))) lines.push(`  ${command}`);
   for (const c of r.changes) {
     if (c.name === 'rules') lines.push(`${dry}${c.file}: ${write} the command rules:`, ...RULES.lines.filter((l) => !l.startsWith('#')).map((l) => `  ${l}`));
+    else if (c.name === 'config') lines.push(`${dry}${c.file}: ${write} one line${how(c.existed, 'text stays')}: ${require('./setupPlan.js').COMPACT_LINE.split(' #')[0]}. Codex then compacts a session here at that many tokens, once you have trusted the project in Codex.`);
     else if (c.name !== 'hooks') lines.push(`${dry}${c.file}: ${write} the queue instructions in a block of their own${how(c.existed, 'text stays')}. Codex reads them in every project.`);
   }
   return lines;
@@ -608,7 +645,7 @@ function changeLines(r) {
  * --apply writes them (backup first), --undo <id> puts the old file back (with --apply). Returns the exit code (0 ok,
  * 1 refused, 2 usage). The backups go in <projectRoot>/<dataFolder>/codex/backups. plan: a hook plan to use instead of
  * the plugin's (tests). projectFiles: setup.mjs projectFiles, the queue files of a project that has none yet; without it
- * only the Codex folder is set up.
+ * only the Codex folder is set up, and the project's compaction limit.
  */
 function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, home = os.homedir(), platform = process.platform, node = process.execPath, git, out = console.log, err = console.error, now, plan, policyReady, projectFiles }) {
   const flags = args.filter((a) => a.startsWith('--'));
@@ -632,7 +669,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
       const id = valueOf('--undo');
       const r = undoApply({ home: folder, backupRoot, id, apply, projectRoot });
       const dry = r.applied ? '' : '[DRY] ';
-      for (const f of r.files) out(`${dry}${f.existed ? `restore the earlier ${LABELS[f.name]}` : `remove the ${LABELS[f.name]} the apply made`}: ${f.file}`);
+      for (const f of r.files) out(`${dry}${f.name === 'config' ? 'take the compaction limit out of the project\'s Codex config' : f.existed ? `restore the earlier ${LABELS[f.name]}` : `remove the ${LABELS[f.name]} the apply made`}: ${f.file}`);
       for (const f of r.project) out(`${dry}${f.bytes ? 'restore the earlier project file' : 'remove the project file setup made'}: ${f.file}${f.lines.length ? `, but keep ${f.lines.join(' ')} in it: that folder stays` : ''}`);
       for (const f of r.kept) out(`${dry}keep, it was changed after setup: ${f}`);
       out(r.applied ? `The backups stay in ${path.posix.join(dataFolder.split(path.sep).join('/'), CODEX_DIR)}; delete that folder when you do not need them.` : 'Nothing changed. Add --apply to undo.');
@@ -657,7 +694,9 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, env = process.env, hom
     out(UNVERIFIED);
     out(RULES_NOTE);
     checkFolders(folder, backupRoot); // before a file in them is read
-    const plannedChanges = { plan: hookPlan, home: folder, backupRoot, now, extras: [instructionsChange({ home: folder, projectRoot }), rulesChange({ home: folder })] };
+    const compact = compactChange({ home: folder, projectRoot });
+    if (compact.note) out(compact.note);
+    const plannedChanges = { plan: hookPlan, home: folder, backupRoot, now, extras: [instructionsChange({ home: folder, projectRoot }), rulesChange({ home: folder }), ...(compact.change ? [compact.change] : [])] };
     const r = applyHooks(plannedChanges);
     const own = projectFiles?.(path.resolve(projectRoot)) ?? null;
     if (r.changes.length === 0) {

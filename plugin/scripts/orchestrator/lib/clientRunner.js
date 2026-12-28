@@ -47,7 +47,8 @@
 // `text` (the final message: the report, with its RESULT line first, when the client wrote none). `proves` lists the proofs its stream can give; without
 // it `guarded` is demanded (SELF-CORE-1). `place(p, ask)` (optional) puts the client's own files in the worktree before a start and
 // gives what the line that the builder was launched says about them; `placed` (path -> exact text) names the files settingsWhy
-// lets through there though the main checkout has none (AGY-HOST-SETUP-1).
+// lets through there though the main checkout has none (AGY-HOST-SETUP-1). `envDefaults` (optional; a `helper` can have it too): variables
+// the client gets when they are not set here (COMPACT-CLIENTS-1).
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
@@ -674,7 +675,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     log('run_started', { pid: process.pid });
     if (!program) throw Object.assign(new Error('not installed'), { startError: true });
     const c = adapter.builder.command(p);
-    line = transport({ command: program.command, args: [...program.pre, ...c.args], cwd: p.worktree, onEvent });
+    line = transport({ command: program.command, args: [...program.pre, ...c.args], cwd: p.worktree, env: { ...adapter.builder.envDefaults, ...process.env }, onEvent });
     try {
       const pid = await line.start({ input: c.input });
       log('prompt_sent', { pid, prompt_file: p.prompt_file, bytes: Buffer.byteLength(c.input) });

@@ -765,7 +765,7 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
     if (found) {
       const c = h.command(p);
       // The mark tells the hooks in that session that its prompt is not the owner's (lib/ownerWait.js inTrackSession).
-      const env = { ...process.env, [require('./ownerWait.js').HELPER_RUN_ENV]: '1' };
+      const env = { ...h.envDefaults, ...process.env, [require('./ownerWait.js').HELPER_RUN_ENV]: '1' };
       for (const k of without) delete env[k];
       line = transport({ command: found.command, args: [...found.pre, ...c.args], cwd: p.root, env, onEvent });
       try {

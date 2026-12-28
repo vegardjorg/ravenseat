@@ -121,4 +121,34 @@ function buildHookPlan({ node, bridge, policy, platform = process.platform, work
   return { installed: false, verified: false, hooks, requiredChecks: [...REQUIRED_CHECKS] };
 }
 
-module.exports = { buildHookPlan, PLAN_EVENTS, HOOK_TIMEOUT_SEC };
+/**
+ * COMPACT-CLIENTS-1: where Codex compacts a session of a project that has a queue, as the one line setup adds to the project's
+ * .codex/config.toml. Seen with codex-cli 0.179.0 (28 Dec 2026, a limit of 25000): it compacted when the project is trusted, did
+ * not when it is not, and a key Codex does not know stopped nothing.
+ */
+const COMPACT_TOKENS = 200_000;
+const COMPACT_KEY = 'model_auto_compact_token_limit';
+const COMPACT_LINE = `${COMPACT_KEY} = ${COMPACT_TOKENS} # added by ravenseat setup; change the number as you like`;
+/** The key with a value on a line that is no comment, in any table (a profile too): then the user has chosen. */
+const HAS_LIMIT = new RegExp(`^(?![ \\t]*#).*\\b${COMPACT_KEY}["']?[ \\t]*=`, 'm');
+
+/** Does this TOML text set the limit? A mention that only looks like it counts too: then nothing is written. */
+const setsCompactLimit = (text) => HAS_LIMIT.test(text);
+
+/** The text with our line first, since a key after a table's header would belong to that table. Every other byte stays. */
+function withCompactLine(text) {
+  const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const eol = /\r\n/.test(text) ? '\r\n' : '\n';
+  return `${bom}${COMPACT_LINE}${eol}${text.slice(bom.length)}`;
+}
+
+/** The text without our line, or null when it is not there as setup wrote it (the user changed or removed it). */
+function withoutCompactLine(text) {
+  const at = text.indexOf(COMPACT_LINE);
+  if (at < 0 || !/^(?:\uFEFF|\u00EF\u00BB\u00BF)?$/.test(text.slice(text.lastIndexOf('\n', at) + 1, at))) return null; // nothing but a BOM before it, read as utf8 or latin1
+  const rest = text.slice(at + COMPACT_LINE.length);
+  const eol = rest.match(/^(?:\r?\n|$)/);
+  return eol ? text.slice(0, at) + rest.slice(eol[0].length) : null;
+}
+
+module.exports = { buildHookPlan, PLAN_EVENTS, HOOK_TIMEOUT_SEC, COMPACT_TOKENS, COMPACT_LINE, setsCompactLimit, withCompactLine, withoutCompactLine };

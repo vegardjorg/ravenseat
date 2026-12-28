@@ -95,6 +95,18 @@ The first check is the plan itself: `ravenseat setup --client codex` or `antigra
 
 **The queue's backup follows the leader:** with ravenseat backup on, the leading session starts a due backup whichever client leads. Setup offers it once, as recommended, for all three clients. Under Claude Code and Codex, pulse-check, fill, receive and merge start it in the background. Antigravity ends what a command started when the command ends, so there ravenseat wait carries it, and pulse-check runs it itself, for at most 60 seconds, after two missed intervals.
 
+### When Codex and Antigravity compact
+
+A shorter conversation costs less per turn, so a session that runs the queue is compacted before its window is full.
+**Codex, at 200,000 tokens:** `setup --client codex --apply` writes `model_auto_compact_token_limit = 200000` as the first line of the project's
+`.codex/config.toml`; Codex reads it once you have trusted the project. Change the number there. A limit you have set yourself, there or
+in your Codex folder, is kept, and `--undo` takes out only that line. **Antigravity, at 300,000 tokens:** it takes the limit only from the
+variable `AGY_CLI_AUTO_COMPACT_OVERRIDE`, which setup cannot set for a session you start. Start that one with
+`$env:AGY_CLI_AUTO_COMPACT_OVERRIDE="300000"; agy` in PowerShell, or `AGY_CLI_AUTO_COMPACT_OVERRIDE=300000 agy` in bash. The builders and reviewers
+Ravenseat starts get 300000 by themselves, or your own value when the variable is set; another number (`400000`, `400K`, `80%`) changes both.
+Tried on 28 December 2026 (codex-cli 0.179.0, agy 1.6.4, Windows) with a limit of 25,000 in short sessions: both compacted by
+themselves, and the reminder to run `ravenseat takeover` reached the model. The full 200,000 and 300,000 were not reached in a trial.
+
 ## How a task reaches another client
 
 Other coding clients run tracks or reviews through the same deliver and receive path as any task. Each client is an adapter in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
@@ -205,6 +217,7 @@ in `lib/clients/codex/facts.js`.
   Codex reads them in every project;
 - the command rules in `rules/ravenseat.rules`: `ravenseat` may run, `ravenseat heavy` and `bisect` ask, `git push --no-verify` may not. A rule
   file from before this version forbids every `git push`: run the setup with `--apply` again;
+- one line in the project's `.codex/config.toml`: the [compaction limit](#when-codex-and-antigravity-compact);
 - in a project without a `queue.config.json`, the queue's own files as well: the config, `CLAUDE.queue.md`, the templates in `docs/queue/`
   and lines in `.gitignore`. Nothing goes in `.claude/`.
 

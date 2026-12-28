@@ -1,0 +1,1 @@
+Added: a queue session in Codex compacts at 200,000 tokens after `ravenseat setup --client codex --apply`, and the Antigravity builders and reviewers Ravenseat starts at 300,000; setup prints the line for your own Antigravity session, and a limit you have set is kept.

@@ -31,7 +31,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
-const { buildHookPlan, buildPluginPlan, isVersion } = require('./setupPlan.js');
+const { buildHookPlan, buildPluginPlan, compactLine, isVersion } = require('./setupPlan.js');
 const PK = require('../../pathKey.js');
 const { parseJson, renameWithRetry } =require('../../stateFile.js');
 const { HOST_NOTE, HOST_WORDS, checkSize, needsHostNote, replaceWords } = require('../hostInstructions.js');
@@ -553,7 +553,7 @@ const USAGE = 'Use: ravenseat setup --client antigravity [--scope workspace|glob
  * --apply installs (backup first), --undo <id> puts an install back. Returns the exit code (0 ok, 1 refused, 2 usage).
  * buildRoot({ apply }) runs right before the build and can name another folder than the data folder to build in.
  */
-function cli({ args, pluginRoot, projectRoot, dataFolder, buildRoot, home = os.homedir(), platform = process.platform, git, out = console.log, err = console.error, now, policyReady = policyHostReady }) {
+function cli({ args, pluginRoot, projectRoot, dataFolder, buildRoot, home = os.homedir(), platform = process.platform, env = process.env, git, out = console.log, err = console.error, now, policyReady = policyHostReady }) {
   const flags = args.filter((a) => a.startsWith('--'));
   const known = ['--client', '--scope', '--shell', '--apply', '--undo', '--dry'];
   const bad = flags.filter((f) => !known.includes(f));
@@ -609,6 +609,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, buildRoot, home = os.h
       return 1;
     }
     const r = installPackage({ buildDir, target, backupRoot, bases, pluginName, apply, now, platform });
+    out(compactLine({ env, platform }));
     if (!r.applied) {
       out(`[DRY] install to ${target}: ${r.files.length} files${r.replaces ? `, the folder there is backed up to ${r.backup} first` : ''}.`);
       for (const f of r.files) out(`  ${f}`);
