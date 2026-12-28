@@ -3,10 +3,12 @@
 // stand-in program in a real process. What can be chosen: lib/__tests__/clientRoutes.test.ts.
 // =============================================================
 import { afterAll, expect, it } from 'vitest';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { noSavedPath } from './helpers/noSavedPath';
+import { cleanEnvNoGit } from './helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const AR = require('../../../plugin/scripts/orchestrator/lib/advReview.js') as any;
@@ -33,7 +35,7 @@ it('a review by Codex runs the program in the saved folder; when that is gone at
       now: () => Date.now(),
       resolve: (bin: string, script: string) => AR.findProgram(bin, { script, env: { PATH: root }, platform: 'win32', savedPath: () => saved }),
       exec: (command: string, args: string[], { cwd }: { cwd: string }) =>
-        new Promise((done) => execFile(command, args, { cwd, windowsHide: true, timeout: 30_000 }, (e, out, err) => done({ code: e ? 1 : 0, tail: `${out}${err}`, timedOut: false }))),
+        new Promise((done) => execFile(command, args, { cwd, env: cleanEnvNoGit(), windowsHide: true, timeout: 30_000 }, (e, out, err) => done({ code: e ? 1 : 0, tail: `${out}${err}`, timedOut: false }))),
     }, id, 'codex');
   };
 
@@ -43,4 +45,20 @@ it('a review by Codex runs the program in the saved folder; when that is gone at
 
   fs.rmSync(saved, { recursive: true, force: true });
   expect(await review('AR-2')).toMatchObject({ state: 'missing', reason: 'codex is not installed (no codex to start on PATH)' });
+}, 60_000);
+
+it.runIf(process.platform === 'win32')('a builder\'s program is looked for with the environment of its own process, and found in the folder npm installs to', () => {
+  const home = path.join(root, 'home');
+  const js = path.join(home, 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+  fs.mkdirSync(path.dirname(js), { recursive: true });
+  fs.writeFileSync(js, '');
+  fs.writeFileSync(path.join(home, 'npm', 'codex.cmd'), '');
+  const env = Object.fromEntries(Object.entries(cleanEnvNoGit()).filter(([k]) => k.toUpperCase() !== 'PATH'));
+  // As lib/clientRunner.js programFor asks.
+  const lib = path.resolve(__dirname, '../../../plugin/scripts/orchestrator/lib');
+  const script = path.join(home, 'ask.cjs');
+  fs.writeFileSync(script, `const { builder } = require(${JSON.stringify(path.join(lib, 'clients/index.js'))}).clientFor('codex');
+console.log(JSON.stringify(require(${JSON.stringify(path.join(lib, 'advReview.js'))}).findProgram(builder.program, { script: builder.script, env: process.env })));`);
+  const r = spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...env, PATH: home, ...noSavedPath(home) }, windowsHide: true, timeout: 30_000 });
+  expect(JSON.parse(r.stdout), r.stderr).toEqual({ command: process.execPath, pre: [js] });
 }, 60_000);
