@@ -298,7 +298,7 @@ function smallName(rel) {
   const { classify } = require('./store/families.js');
   const segs = rel.toLowerCase().split(/[\\/]/);
   const name = segs[segs.length - 1];
-  if (segs.some((s) => !s || s.startsWith('.')) || !/\.(?:md|txt|log|json|jsonl)$/.test(name)) return false;
+  if (segs.some((s) => !s || s.startsWith('.')) || !/\.(?:md|txt|log|json|jsonl|patch|diff)$/.test(name)) return false;
   const top = classify(segs[0], segs.length > 1);
   // A mission and a merge log are named after the task (BOARD-KEY-1), so a key word in their name says nothing.
   const taskNamed = /^missions/.test(top?.name ?? '') || (segs.length === 1 && /^merge-.+\.log$/.test(name));
@@ -348,7 +348,7 @@ function smallLine(command) {
 }
 
 /** The deny reason's way on, also the test's anchor. */
-const DATA_READ_FIX = 'use ravenseat info <id> --json, ravenseat show --filter, or the Read tool';
+const DATA_READ_FIX = 'use ravenseat info <id> --json, ravenseat show --filter, the Grep tool for a search, or the Read tool';
 
 /**
  * The deny reason for a shell line that runs a reader on a file in the data folder, else null. Fails open (null) on

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 
 import * as SW from '../../../../plugin/scripts/orchestrator/lib/approval/shellWrites';
+import { assess } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 import * as SC from '../../../../plugin/scripts/orchestrator/lib/shellCommands';
 
 const join = path.join;
@@ -1035,5 +1036,18 @@ describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () 
     'find . -exec env A=1 grep -l x {} ;',
   ])('a normal command stays free: %s', (command) => {
     expect(finding(command), command).toBeNull();
+  });
+});
+
+// FRICTION-CUT-1: the stored texts of an edit are left out of the reading, the owner's flags never are.
+describe('FRICTION-CUT-1: a made-up owner answer is still stopped', () => {
+  it.each([
+    `ravenseat edit T-1 --json '{"mission":"it'\\''s long; done"}' --by owner --owner-said 'yes'`,
+    `ravenseat edit T-1 --reason 'x' --by owner`,
+    `ravenseat resolve Q-1 --answer 'yes' --by owner --owner-said 'yes'`,
+  ])('%s', (command) => {
+    const f = assess(command, { baseBranch: 'main', migrations: {}, deployCommands: [], mainSession: true, branch: 'main', branchPrefix: 'queue/', tool: 'Bash', approvals: { ask: true, boardPort: 2000 } });
+    expect(f?.decision, command).toMatch(/^(ask|deny)$/);
+    expect(f?.rule).toMatch(/^o(verride|wner)-/);
   });
 });

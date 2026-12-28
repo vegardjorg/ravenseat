@@ -145,7 +145,8 @@ function shellCommands(text, shell = null, pairs = false) {
       let s = '';
       for (; j < n && text[j] !== '"'; j++) {
         // HOLD-YES-1: on a sure line, and in the pairs reading, \\ is one \ too, so the " after it ends the string, as in bash.
-        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`' || ((sure || pairs) && text[j + 1] === '\\'))) {
+        // FRICTION-CUT-1: \$ on a sure line is a $ that bash hands over, not a variable of its own.
+        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`' || ((sure || pairs) && text[j + 1] === '\\') || (sure && text[j + 1] === '$'))) {
           s += text[++j];
           continue;
         }
@@ -1177,7 +1178,11 @@ const PS_TOKENS = {
   variable: /\$(?:env:)?\w+(?![\w:])/iy,
   member: /\.[A-Za-z_]\w*|\[-?\d+(?:\.\.-?\d+)?\]/y,
   number: /\d+(?:\.\d+)?(?:[kmgtp]b)?(?![\w:\\]|\.(?!\.))/iy,
-  cast: /\[(?:int|long|double|decimal|string|bool|datetime|pscustomobject|ordered)\]/iy,
+  // FRICTION-CUT-1: calls that only work out a value from what they are given, on any object (.Replace is left out: a file
+  // object's writes the file). The ( stays for the bracket rule.
+  pure: /\[(?:System\.)?math\]::(?:Round|Min|Max|Floor|Ceiling|Abs|Truncate)(?=\()/iy,
+  method: /\.(?:Substring|ToString|Split|Trim|TrimStart|TrimEnd|Contains|StartsWith|EndsWith|IndexOf|ToLower|ToUpper|AddDays|AddHours|AddMinutes)(?=\()/iy,
+  cast: /\[(?:int|char|long|double|decimal|string|bool|datetime|pscustomobject|ordered)\]/iy,
   param: /-[A-Za-z][\w-]*:?/y,
   op: /\.\.|[-+*/%!](?![A-Za-z])/y,
   word: /(?:\.{1,2}(?=[\\/\w]))?[\w*?~\\/][\w.:*?~\\/-]*/y,
@@ -1185,7 +1190,7 @@ const PS_TOKENS = {
 
 /**
  * GUARD-RECORD-TOOL-1: does this line, which PowerShell is known to run, only read? A list of what may stand there, so
- * anything else (a call with & or a dot, a method or static call, a redirect, a comment, a splat, a property that is
+ * anything else (a call with & or a dot, a method or static call not named in PS_TOKENS, a redirect, a comment, a splat, a property that is
  * set, a command not in PS_READERS) is false and the line is read word by word as before. Each place where PowerShell
  * starts a command (line start, after ; | = ( { and after a block) must hold a value or a listed command. Pure.
  */
@@ -1240,6 +1245,13 @@ function psReadOnly(text) {
     } else if (ch === ',') {
       i++;
       prev = 'comma';
+    } else if (prev === 'target' && /^[-+*/]=/.test(text.slice(i, i + 2))) {
+      i += 2;
+      prev = 'equals';
+      command = true;
+    } else if (take('pure') || (joined && /^(?:value|variable|target)$/.test(prev) && take('method'))) {
+      prev = 'pure';
+      command = false;
     } else if (joined && /^(?:value|variable|target)$/.test(prev) && take('member')) {
       prev = 'value';
     } else if (take('string')) {
@@ -1283,11 +1295,11 @@ function psReadOnly(text) {
         if (!/[\s;|(){}]/.test(text[i] ?? ' ')) return false;
         prev = 'word';
         command = false;
-        if (word === 'if' || word === 'elseif' || (word === 'foreach' && /^\s*\(/.test(text.slice(i, i + 40)))) {
+        if (word === 'if' || word === 'elseif' || word === 'while' || (word === 'foreach' && /^\s*\(/.test(text.slice(i, i + 40)))) {
           prev = 'keyword';
           next = '(';
         } else if (word === 'else' || word === 'foreach' || word === 'foreach-object') next = '{';
-        else if (!PS_READERS.has(word)) return false;
+        else if (word !== 'break' && word !== 'continue' && !PS_READERS.has(word)) return false;
       }
     }
   }
@@ -1397,12 +1409,13 @@ function readLine(text, ctx, depth, subs) {
  * OWNER-RECORD-PROTECT-1: this reading is defence in depth, never the only guard. A line it cannot see through (code
  * built from text, a TMP/TEMP redirect) that deletes, cuts or changes the spent record is caught at the target: the
  * store's log and its witness (spend.js spentStore) read the loss, and every owner line said before it counts as spent.
- * bash (GUARD-EDIT-TEXT-1): the Bash tool runs the line, so the text of a `ravenseat edit --json` is not read as commands.
+ * bash (GUARD-EDIT-TEXT-1, FRICTION-CUT-1): the Bash tool runs the line, so a stored queue text and the pattern of a
+ * search are not read as commands (lib/shellCommands.js withoutInertText).
  * tool (GUARD-RECORD-TOOL-1): the tool that runs the line, 'PowerShell' or 'Bash', so it is not also read as the other
  * shell. Missing or any other name: both readings.
  */
 function ownerRecordShellFinding(command, { transcript = null, folderOf = null, cwd = null, platform = process.platform, tmp = undefined, env = process.env, bash = false, tool = null } = {}) {
-  const text = bash ? require('../shellCommands.js').withoutEditText(String(command ?? '')) : String(command ?? '');
+  const text = bash ? require('../shellCommands.js').withoutInertText(String(command ?? '')) : String(command ?? '');
   if (!text) return null;
   const path = require('node:path');
   const { dir, spent } = ownerRecordPlaces(transcript, folderOf);

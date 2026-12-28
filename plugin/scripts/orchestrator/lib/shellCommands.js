@@ -884,33 +884,212 @@ const ONE_BASH_CALL = new RegExp(
 );
 const oneBashCall = (s) => !/[$`<>\r\n]/.test(s) && ONE_BASH_CALL.test(s) && innerCommand(tokens(s, true), 0, false) == null;
 
-/** A single-quoted bash word, also with '\'' in it. */
-const QUOTED_WORD = String.raw`'[^']*'(?:\\''[^']*')*`;
-/** `ravenseat edit … --json '<value>'` at the start of a line, with only plain or quoted words before the value. */
-const EDIT_JSON = new RegExp(
-  String.raw`^([ \t]*(?:${CLI_NAMES.join('|')})[ \t]+edit(?:[ \t]+(?:[\w.,:=/-]+|"[^"\\$\x60]*"|${QUOTED_WORD}))*?[ \t]+--json[ \t]+)(${QUOTED_WORD})(?=[ \t\r\n;&|<>()]|$)`,
-);
 /** The task fields that are only stored. done_when is left out on purpose: a later gate run executes it. */
 const TEXT_FIELDS = new Set(['title', 'description', 'mission', 'acceptance', 'risk_first', 'no_criteria_reason', 'owned_files',
-  'shared_patch', 'reads', 'depends_on', 'labels', 'class', 'value', 'content_min', 'priority_bonus', 'model', 'effort']);
+  'shared_patch', 'reads', 'depends_on', 'labels', 'class', 'value', 'content_min', 'priority_bonus', 'model', 'effort', 'own_track']);
+
+/** Does a `${ … }` that is more than a plain name start at line[i]? Bash nests quotes in it (`"${x:-"'"}"`). */
+const braceExpansion = (line, i) => line[i] === '$' && line[i + 1] === '{' && !/^\w+\}/.test(line.slice(i + 2));
 
 /**
- * GUARD-EDIT-TEXT-1: a Bash tool line without the --json value of the `ravenseat edit` it starts with; the rest of the line
- * stays as written. Bash hands a single-quoted word over as it stands, so a mission text runs nothing. Any other line, a value
- * that is not fully quoted or no JSON object, and one with a field not in TEXT_FIELDS come back unchanged (judged as before).
- * Only for a line bash runs: PowerShell ends the quote at '\''.
+ * FRICTION-CUT-1: a line as bash splits it: segments { op, words } (op: the operator before it), each word { start, end,
+ * text, raw, tail }. tail: where a quoted rest that bash hands over as it stands begins (0: the whole word is quoted), -1 when
+ * there is none, or -2 when bash fills in a variable in the word (it can become other words, and flags).
+ * `sure` is false when a part is not read here (a substitution, a `${ … }` that is more than a name, a heredoc, a bracket, a
+ * comment, a redirect to a file, an open quote); the segments then hold only what stands before that part.
  */
-function withoutEditText(line) {
-  const m = EDIT_JSON.exec(line);
-  if (!m) return line;
-  try {
-    const fields = JSON.parse(m[2].slice(1, -1).replace(/'\\''/g, "'"));
-    if (!fields || typeof fields !== 'object' || !Object.keys(fields).every((k) => TEXT_FIELDS.has(k))) return line;
-  } catch {
-    return line; // error-ignored: no JSON, so the line is judged as written
+
+function bashSegments(line) {
+  const segments = [{ op: '', words: [] }];
+  const done = (sure) => ({ segments, sure });
+  let i = 0;
+  while (i < line.length) {
+    const rest = line.slice(i);
+    const skip = /^(?:[ \t]+|\d?>>?[ \t]*\/dev\/null(?=[\s;&|]|$)|2>&1(?=[\s;&|]|$))/.exec(rest);
+    if (skip) {
+      i += skip[0].length;
+      continue;
+    }
+    const op = /^(?:&&|\|\||\|&|[;&|\n])/.exec(rest);
+    if (op) {
+      segments.push({ op: op[0], words: [] });
+      i += op[0].length;
+      continue;
+    }
+    if (/^(?:[#<>()]|[{}](?=\s|$)|\d+[<>])/.test(rest)) return done(false);
+    const word = { start: i, end: i, text: '', raw: '', tail: -1 };
+    while (i < line.length && !/[\s;&|<>()]/.test(line[i])) {
+      const c = line[i];
+      if (c === '`' || (c === '$' && /['"([]/.test(line[i + 1] ?? '')) || braceExpansion(line, i)) return done(false);
+      if (c === "'" || (c === '\\' && line[i + 1] === "'")) {
+        if (word.tail === -1) word.tail = i - word.start;
+        const end = c === '\\' ? i + 1 : line.indexOf("'", i + 1);
+        if (end < 0) return done(false);
+        word.text += c === '\\' ? "'" : line.slice(i + 1, end);
+        i = end + 1;
+      } else if (c === '"') {
+        let plain = true;
+        if (word.tail === -1) word.tail = i - word.start;
+        for (i++; line[i] !== '"'; i++) {
+          if (i >= line.length || line[i] === '`' || (line[i] === '$' && /[([]/.test(line[i + 1] ?? '')) || braceExpansion(line, i)) return done(false);
+          if (line[i] === '$' && /[\w{@*#?!$-]/.test(line[i + 1] ?? '')) plain = false;
+          if (line[i] === '\\' && /["\\$`]/.test(line[i + 1] ?? '')) i++;
+          word.text += line[i];
+        }
+        i++;
+        if (!plain) word.tail = -2;
+      } else {
+        if (c === '\\') i++;
+        if (i >= line.length || line[i] === '\n') return done(false);
+        word.text += line[i++];
+        word.tail = word.tail === -2 || c === '$' ? -2 : -1; // a character outside the quotes: no quoted rest so far
+      }
+    }
+    if (i === word.start) return done(false); // white space of another kind (\r, \f)
+    word.end = i;
+    word.raw = line.slice(word.start, i);
+    segments.at(-1).words.push(word);
   }
-  return `${m[1]}''${line.slice(m[0].length)}`;
+  return done(true);
 }
+
+/** The line with the quoted rest of these words (bashSegments) emptied. */
+const withoutWords = (line, words) =>
+  [...words].sort((a, b) => b.start - a.start).reduce((s, w) => `${s.slice(0, w.start + w.tail)}''${s.slice(w.end)}`, line);
+
+/** The queue CLI flags whose value is only stored or shown, never run (add --done, bisect --cmd and settings are not here). */
+const QUEUE_TEXT_FLAGS = new Set(['--text', '--detail', '--context', '--answer', '--reading', '--recommendation', '--choice',
+  '--if-yes', '--if-no', '--reason', '--note', '--owner-said']);
+const QUEUE_TEXT_COMMANDS = new Set(['edit', 'question', 'finding', 'resolve', 'decide', 'ask', 'block', 'plan', 'review-item', 'approve']);
+/** Where a queue command takes its text as a plain word: `finding "<title>"`, `ask <id> "<text>"`. */
+const QUEUE_TEXT_AT = { finding: 2, ask: 3, block: 3 };
+
+/**
+ * GUARD-EDIT-TEXT-1, FRICTION-CUT-1: a Bash tool line without the quoted texts of the queue call it starts with; the rest of
+ * the line stays as written. Bash hands such a word over as it stands, so a mission text runs nothing. Any other line, a
+ * value not fully quoted, and edit's --json with no JSON object or a field not in TEXT_FIELDS stay (judged as before).
+ * Only for a line bash runs: PowerShell ends the quote at '\''. The owner's answers are checked on the line as written.
+ * bonus: also edit's --bonus (the push guard; the owner record check reads that text as before).
+ */
+function withoutEditText(line, { bonus = false } = {}) {
+  if (!QUEUE_START.test(line)) return line;
+  const { words } = bashSegments(line).segments[0];
+  if (!QUEUE_TEXT_COMMANDS.has(words[1]?.raw)) return line;
+  const stored = (text) => {
+    try {
+      const fields = JSON.parse(text);
+      return !!fields && typeof fields === 'object' && Object.keys(fields).every((k) => TEXT_FIELDS.has(k));
+    } catch {
+      return false; // error-ignored: no JSON, so the value is judged as written
+    }
+  };
+  const filled = words.findIndex((w) => w.tail === -2);
+  return withoutWords(line, words.slice(0, filled < 0 ? words.length : filled).filter((w, k) => {
+    const flag = words[k - 1]?.raw;
+    // A quoted flag (`--text "--by" owner`) is still a flag to the CLI, so it stays for the checks.
+    return w.tail === 0 && !w.text.startsWith('-') && (QUEUE_TEXT_FLAGS.has(flag) || (bonus && flag === '--bonus') || QUEUE_TEXT_AT[words[1].raw] === k || (flag === '--json' && words[1].raw === 'edit' && stored(w.text)));
+  }));
+}
+const QUEUE_START = new RegExp(String.raw`^[ \t]*(?:${CLI_NAMES.join('|')})[ \t]`);
+
+/**
+ * The searches whose pattern is only text. value: the short flags that take a value; pattern: those (and the long flags)
+ * whose value is the pattern; none: every long flag that takes no value. A flag not named here (rg --pre, git grep -O)
+ * leaves the line as written.
+ */
+const SEARCH_SHARED = 'ignore-case|line-number|count|extended-regexp|fixed-strings|perl-regexp|word-regexp|invert-match|only-matching|files-with-matches|files-without-match|quiet|text|name-only';
+const SEARCH_VALUES = 'max-count|context|after-context|before-context|include|exclude|exclude-dir|glob|iglob|type|type-not|since|until|after|before|color|colour|format|pretty|date|sort';
+const SEARCHES = {
+  grep: { value: 'efmABCdD', pattern: 'e', none: 'recursive|dereference-recursive|no-messages|with-filename|no-filename|line-regexp|silent' },
+  rg: { value: 'efmABCgtTjMrEd', pattern: 'e', none: 'no-heading|heading|hidden|no-ignore|smart-case|case-sensitive|multiline|multiline-dotall|pcre2|files|with-filename|no-filename|no-line-number|no-messages|trim|json|stats' },
+  'git grep': { value: 'efmABC', pattern: 'e', none: 'cached|untracked|no-index|heading|break|show-function|full-name|and|or|not|all-match' },
+  'git log': { value: 'SGnLl', pattern: 'SG', none: 'oneline|all|stat|shortstat|numstat|name-status|no-merges|merges|first-parent|reverse|graph|decorate|no-decorate|patch|no-patch|follow|regexp-ignore-case|all-match|invert-grep|no-color|abbrev-commit|pickaxe-regex|pickaxe-all' },
+};
+const SEARCH_LONG_VALUE = new RegExp(`^--(?:${SEARCH_VALUES}|regexp|file|grep|author)(?:=|$)`);
+/** Is it a long flag of this search that takes no value? */
+const plainLongFlag = (s, flag) => `${SEARCH_SHARED}|${s.none}`.split('|').includes(flag.slice(2));
+/** What may run before a search on its line (programs, and builtins that cannot change what a later name runs). */
+const BEFORE_SEARCH = new Set(['cd', 'echo', 'pwd', 'true', 'ls', 'cat', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'sed', 'git', 'node',
+  'env', 'date', 'find', 'awk', 'jq', 'du', 'stat', 'grep', 'egrep', 'fgrep', 'rg', ...CLI_NAMES]);
+/** A short variable of the line's own (`O=plugin/x;`), set alone; never PATH or another name a program reads. */
+const OWN_VARIABLE = /^(?:[A-Z]{1,3}|[a-z][a-z0-9_]*)=/;
+const beforeSearch = (words) => !words.length || BEFORE_SEARCH.has(words[0].raw) || (words.length === 1 && OWN_VARIABLE.test(words[0].raw));
+/** What may read a search's output: it prints text and runs none of it. */
+const SEARCH_READERS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'cat', 'grep', 'egrep', 'fgrep', 'rg']);
+
+/** The pattern words of one segment when it is a search: [] for any other command, null for a search not read here. */
+function searchPatterns(words) {
+  let name = words[0]?.raw;
+  let k = 1;
+  if (name === 'git') {
+    while (/^(?:-C|--no-pager)$/.test(words[k]?.raw)) k += words[k].raw === '-C' ? 2 : 1;
+    name = `git ${words[k++]?.raw}`;
+  } else if (name === 'egrep' || name === 'fgrep') name = 'grep';
+  if (!Object.hasOwn(SEARCHES, name)) return [];
+  const s = SEARCHES[name];
+  const found = [];
+  let wanted = name !== 'git log';
+  let options = true;
+  for (; k < words.length; k++) {
+    const w = words[k];
+    if (options && w.raw === '--') options = false;
+    else if (options && w.text.startsWith('-') && w.text !== '-') {
+      if (!w.raw.startsWith('-') || w.tail === -2) return null; // a quoted flag, or one with a variable in it
+      let isPattern = false;
+      let attached = false;
+      if (w.raw.startsWith('--')) {
+        if (plainLongFlag(s, w.text)) continue;
+        if (!SEARCH_LONG_VALUE.test(w.text)) return null;
+        isPattern = /^--(?:regexp|grep|author)(?:=|$)/.test(w.text);
+        attached = w.text.includes('=') || /^--(?:colou?r|pretty)$/.test(w.text);
+        if (/^--(?:regexp|file)(?:=|$)/.test(w.text)) wanted = false;
+      } else {
+        if (name === 'git grep' && /^-[A-Za-z]*O/.test(w.text)) return null;
+        const at = [...w.text].findIndex((c, j) => j > 0 && s.value.includes(c));
+        if (at < 0) continue;
+        isPattern = s.pattern.includes(w.text[at]);
+        attached = at < w.text.length - 1;
+        if (/[ef]/.test(w.text[at])) wanted = false;
+      }
+      const value = attached ? w : words[++k];
+      if (value?.tail === -2) return null;
+      if (isPattern && value && (attached ? value.tail > 0 : value.tail === 0)) found.push(value);
+    } else if (wanted) {
+      if (w.tail === -2) return null;
+      wanted = false;
+      if (w.tail === 0) found.push(w);
+    }
+  }
+  return found;
+}
+
+/**
+ * FRICTION-CUT-1: a Bash tool line without the quoted patterns of its searches (grep, rg, git grep, git log --grep): bash
+ * hands a pattern over as it stands, so a command word in it runs nothing. Only the pattern goes; every other word and
+ * command is judged as written. The whole line stays when a part is not read, when a command before the search can change
+ * what its name runs, when the output goes to a file or to anything but a reader, or when the line can take the pattern
+ * back ($_, BASH_COMMAND).
+ */
+function withoutSearchText(line) {
+  if (!/\b(?:[ef]?grep|rg|git)\b/.test(line) || /\$\{?_(?!\w)|\bBASH_|\$\{!/.test(line)) return line;
+  const { segments, sure } = bashSegments(line);
+  if (!sure) return line;
+  const out = [];
+  for (let k = 0; k < segments.length; k++) {
+    const found = searchPatterns(segments[k].words);
+    if (!found) return line;
+    if (!found.length) continue;
+    if (!segments.slice(0, k).every((s) => beforeSearch(s.words))) continue;
+    let end = k + 1;
+    while (end < segments.length && /^\|&?$/.test(segments[end].op)) end++;
+    if (!segments.slice(k + 1, end).every((s) => SEARCH_READERS.has(s.words[0]?.raw))) continue;
+    out.push(...found);
+  }
+  return withoutWords(line, out);
+}
+
+/** A Bash tool line without the words bash only hands over as text: search patterns and stored queue texts. */
+const withoutInertText = (line, opts) => withoutSearchText(withoutEditText(line, opts));
 
 /** commandList's reading itself (see there). */
 function readLine(command, depth, opts) {
@@ -1723,6 +1902,8 @@ module.exports = {
   ENCODED_FLAG,
   commandList,
   withoutEditText,
+  withoutSearchText,
+  withoutInertText,
   withoutComments,
   withoutHeredocBodies,
   HEREDOC_UNPAIRED,

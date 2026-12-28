@@ -901,6 +901,28 @@ describe('known packages: package.json, node_modules/.bin, every folder up to th
     expect(PG.npxDir(`cd ${slashed(wt)} && npx eslint x.js`, repo)).toBe(path.resolve(wt));
   });
 
+  it('FRICTION-CUT-1: npx --prefix <folder of this repository> looks the package up there; any other folder is judged as before', () => {
+    const { repo, wt, outside, scratch } = project();
+    const ctx = { ...track, cwd: wt, knownPackage: PG.knownPackageIn(wt) };
+    const at = (folder: string, rest: string) => assess(`npx --prefix ${folder} ${rest}`, { ...STD, ...ctx })?.rule ?? null;
+    const main = slashed(repo);
+    expect(at(main, `vitest run --root ${main} tests/a.test.ts -t "takes the token"`)).toBeNull();
+    expect(at(`"${main}"`, 'vitest run tests/a.test.ts')).toBeNull();
+    expect(assess(`npx --prefix=${main} vitest run a.test.ts`, { ...STD, ...ctx })).toBeNull();
+    expect(assess(`npx --prefix ${slashed(wt)} prettier x.js`, { ...STD, ...ctx, cwd: repo, knownPackage: PG.knownPackageIn(repo) })).toBeNull(); // a worktree
+    expect(at(main, UNKNOWN)).toBe('npx-unknown');
+    expect(at(main, `-p ${UNKNOWN} vitest`)).toBe('npx-unknown');
+    for (const folder of [slashed(outside), slashed(scratch), `${main}/missing`, 'plugin', '$X', `${main}/*`]) expect(at(folder, 'eslint x.js'), folder).toBe('npx-unknown');
+    // Two folders, or npm's other name for the option: which one counts is not read.
+    expect(at(main, `--prefix ${slashed(outside)} eslint x.js`)).toBe('npx-unknown');
+    expect(at(main, `-C ${slashed(outside)} eslint x.js`)).toBe('npx-unknown');
+    // The rules behind the package check read the line as plain npx.
+    const all = { ...STD, ...ctx, deployCommands: ['npx eslint publish'], migrations: { pushCommand: 'npx vitest migrate' } };
+    expect(assess(`npx --prefix ${main} eslint publish`, all)?.rule).toBe('deploy');
+    expect(assess(`npx --prefix ${main}/plugin/../../repo vitest migrate`, all)?.rule).toBe('migration-run');
+    expect(assess(`npx --prefix ${main} vitest run a.test.ts; ${['git', 'push'].join(' ')} origin main`, { ...STD, ...ctx })?.decision).toBe('deny');
+  });
+
   const hook = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
   const runHook = (env: NodeJS.ProcessEnv, command: string, cwd: string) => {
     const r = spawnSync(process.execPath, [hook], {
@@ -923,6 +945,7 @@ describe('known packages: package.json, node_modules/.bin, every folder up to th
     const env = envFor(root, q);
     expect(runHook(env, `cd ${slashed(repo)} && npx eslint x.js`, wt)).toBeNull();
     expect(runHook(env, 'npx eslint x.js', wt)).toBe('deny');
+    expect(runHook(env, `npx --prefix ${slashed(repo)} eslint x.js`, wt)).toBeNull(); // FRICTION-CUT-1
     expect(runHook(env, 'cd $X && npx eslint x.js', wt)).toBe('deny');
     expect(runHook(env, `cd ${slashed(repo)} && npx ${UNKNOWN}`, wt)).toBe('deny');
     expect(runHook(env, `cd ${slashed(outside)} && npx ${UNKNOWN}`, wt)).toBe('deny');
@@ -1110,7 +1133,8 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     for (const c of R2) expect(answer(c, { ...TRACK, tool: 'PowerShell' }), c).toBe('deny unread-push');
     expect(answer(R3[0], TRACK)).toBe('deny queue-command');
     expect(answer(R3[1], TRACK)).toBe('deny unread-queue');
-    expect(answer(R3[2], TRACK)).toBe('deny queue-command');
+    // FRICTION-CUT-1: `status` alone is a free view now, so the line is denied for its unread loop instead.
+    expect(answer(R3[2], TRACK)).toBe('deny unread-queue');
     expect(answer(R3[3], TRACK)).toBe('deny unread-queue');
     expect(answer(R4, TRACK)).toBe('deny queue-command');
   });
@@ -1836,29 +1860,52 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     ])
       for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();
   });
-  it('--help beside anything else, or on a script that would run, opens no command that changes the queue', () => {
+  // FRICTION-CUT-1: ravenseat.mjs prints the usage for each of these and runs nothing (asksHelp there).
+  it('--help first or last on a queue command, and anywhere on a script, is free', () => {
     for (const c of [
       `${R} merge T-1 --help`,
       `${R} merge --help T-1`,
       `${R} status T-1 done --help`,
       `${R} undo --help --help`,
-      `${R} stats prompts --fix`,
-      `${R} stats prompts comms`,
-      `${R} settings set guards.unreadCommand off --help`,
       `${R} doctor --fix --help`,
-      `${R} merge --help; ${R} merge T-1`,
-      // queue.mjs itself knows no --help, and these scripts run with it as an argument.
-      `node /c/r/plugin/scripts/orchestrator/queue.mjs undo --help`,
       `${R} merge-track --help`,
       `${R} setup --help`,
+      `${R} setup --update --help local`,
       `${R} takeover --help`,
+    ])
+      expect(answer(c), c).toBeNull();
+  });
+  it('--help where the CLI would still run the command opens nothing', () => {
+    for (const c of [
+      `${R} stats prompts --fix`,
+      `${R} stats prompts comms`,
+      `${R} merge --help; ${R} merge T-1`,
+      `${R} merge T-1 --help T-2`,
+      `${R} merge T-1 -- --help`,
+      `${R} merge-track T-1 -- --help`,
+      `${R} merge T-1 "$X" --help`,
+      `${R} setup $X --help`,
+      `${R} board --port 1 --help`,
+      // queue.mjs itself knows no --help.
+      `node /c/r/plugin/scripts/orchestrator/queue.mjs undo --help`,
     ])
       expect(answer(c), c).toBe('deny queue-command');
     expect(answer(`${R} merge --he${String.fromCharCode(92)}lp`)).toMatch(/^deny /);
-    // The refusal of a script's --help names the form that only prints.
-    expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain(`Next: \`${R} help merge-track\``);
-    // And its allowed list promises --help only where it passes (review r1, L1).
-    expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain('<queue command> --help');
+    expect(assess(`node /c/r/plugin/scripts/orchestrator/queue.mjs undo --help`, { ...STD, ...TRACK })?.reason).toContain(`Next: \`${R} help undo\``);
+  });
+  it('FRICTION-CUT-1: the views that write nothing are free, their writing forms are not', () => {
+    for (const c of [
+      'status', 'status --json --runs --all', 'state', 'state T-1 --json', 'explain T-1', 'resolutions T-1 T-2', 'forecast --days 14',
+      'calibrate --json', 'schedule --next 3', 'capacity --json', 'cost', 'cost --by-model --since 2026-12-20', 'guards', 'wiring T-1',
+      'context-measure --days 7', 'stats rounds', 'plan inbox',
+    ])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }]) expect(answer(`${R} ${c}`, ctx), c).toBeNull();
+    for (const c of [
+      'status T-1 done', 'resolutions --mark-logged', 'cost measure T-1', 'cost --json measure T-1', 'capacity --mode x', 'capacity --set 5',
+      'guards add x', 'guards retire x', 'wiring T-1 --apply', 'wiring T-1 W1 --done', 'limit maxConcurrent 9', 'decide', 'since', 'inspection',
+      'review-item T-1', 'helpers', 'cost "$X"', 'plan capture x',
+    ])
+      expect(answer(`${R} ${c}`), c).toBe('deny queue-command');
   });
   it('PC-1b: the read-only plan cleanup is free; the writing plan sub-words stay denied', () => {
     for (const c of [`${R} plan cleanup`, `${R} plan cleanup --json`, `${R} plan show`, `${R} plan get P-1`])
@@ -2620,7 +2667,7 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });
     fs.writeFileSync(path.join(data, rel), text);
   };
-  for (const f of ['mission/BOARD-KEY-1.md', 'missions/TOKEN-POLL-1.md', 'merge-BOARD-KEY-1.log', 'board-key-copy.md', 'follow.json', 'plans.json', 'handover.json', 'mission/A-1.md','ci-red-1.md', 'merge-A-1.log', 'effort.json', 'queue.json', 'queue.json.prev', 'queue-archive.json', 'times.jsonl', 'times-2026-12.jsonl', 'times.jsonl.pulse.idx', 'board.key', 'owner-log.json', 'queued-asks.json', 'snapshots/a.json', 'secrets-backup/a.txt', '.journal/a.json', 'tool.bin'])
+  for (const f of ['mission/BOARD-KEY-1.md', 'missions/TOKEN-POLL-1.md', 'merge-BOARD-KEY-1.log', 'board-key-copy.md', 'follow.json', 'plans.json', 'handover.json', 'mission/A-1.md','ci-red-1.md', 'merge-A-1.log', 'effort.json', 'queue.json', 'queue.json.prev', 'queue-archive.json', 'times.jsonl', 'times-2026-12.jsonl', 'times.jsonl.pulse.idx', 'board.key', 'owner-log.json', 'queued-asks.json', 'snapshots/a.json', 'secrets-backup/a.txt', '.journal/a.json', 'tool.bin', 'wip-A-1.patch', 'wip/A-1.diff', 'board-key.patch'])
     put(f);
   put('limit.md', 'x'.repeat(SH.SMALL_READ_BYTES));
   put('big.md', 'x'.repeat(SH.SMALL_READ_BYTES + 1));
@@ -2655,6 +2702,8 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     `cat ${D}/missions/TOKEN-POLL-1.md`,
     `tail -n 5 ${D}/merge-BOARD-KEY-1.log`,
     `grep one 2>/dev/null ${D}/mission/A-1.md`,
+    `head -n 5 ${D}/wip-A-1.patch`, // FRICTION-CUT-1
+    `grep -n one ${D}/wip/A-1.diff`,
   ])('passes: %s', (command) => {
     expect(rule(command)).toBeNull();
   });
@@ -2672,6 +2721,7 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     ['the board key', `cat ${D}/board.key`],
     ['another file with key in its name', `cat ${D}/board-key-copy.md`],
     // Review r1, L2: a slow pattern on a file written under the queue lock would hold up a queue write.
+    ['a patch with key in its name', `cat ${D}/board-key.patch`],
     ['a file under the queue lock (follow)', `grep one ${D}/follow.json`],
     // Review r1, L3: main read the line only up to the `>`, so the file after it was not seen. Kept refused on purpose.
     ['the time log after 2>&1', `grep one 2>&1 ${D}/times.jsonl`],
@@ -2702,6 +2752,10 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     ['a path through a link', `cat ${D}/linked/A-1.md`],
   ])('is refused as before, %s: %s', (_why, command) => {
     expect(rule(command)).toBe('data-folder-read');
+  });
+
+  it('FRICTION-CUT-1: the refusal names the Grep tool', () => {
+    expect(SH.dataReadDeny(`grep x ${D}/queue.json`, { dataFolder: data, cwd: root })?.reason).toContain('the Grep tool for a search');
   });
 
   it('a PowerShell read that waits for more, or of a list of files, is refused as before', () => {

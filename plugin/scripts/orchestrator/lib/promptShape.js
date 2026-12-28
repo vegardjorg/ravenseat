@@ -258,7 +258,7 @@ const SHAPES = [
   {
     kind: 'command substitution',
     test: (c, u) => /\$\(/.test(u) || /`/.test(u),
-    fix: "run the inner command on its own first and put its output into the next command as plain text; for file edits use the Edit tool; for a commit message with backticks use single quotes `git commit -m 'fix `foo`' -- <paths>` or plain double quotes `git commit -m \"<plain text, no backticks>\" -- <paths>` (or Write the message to a file and `git commit -F <file> -- <paths>`)",
+    fix: "for a search pattern, use single quotes; else run the inner command on its own first and put its output into the next command as plain text; for file edits use the Edit tool; for a commit message with backticks use single quotes `git commit -m 'fix `foo`' -- <paths>` or plain double quotes `git commit -m \"<plain text, no backticks>\" -- <paths>` (or Write the message to a file and `git commit -F <file> -- <paths>`)",
   },
   {
     kind: 'heredoc',

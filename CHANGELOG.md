@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The hover help your editor shows for the inspection settings in queue.config.json matches what they do now.
 - The status line, setup and the gates also work when a folder is reached through a link, as macOS temp folders are.
 - Codex and Antigravity can be chosen in Routing and for the external review right after they are installed, and Ravenseat starts them from where they were found, without a restart first.
+- Plain searches, PowerShell that only reads, long quoted queue texts and `npx --prefix <folder>` in the same repository no longer stop in the guard, queue agents may run the views that write nothing and `--help` of any command, and `heavy --now` takes `node --test <file>`, `--silent`, `--disable-console-intercept` and `--testTimeout=<n>` and names the word that stopped it.
 
 ## 0.36.0 (2026-12-28)
 

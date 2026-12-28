@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 const HC = require('../../../../plugin/scripts/orchestrator/lib/heavyCommand.js') as {
   TARGETED_MAX: number;
   nowFlag: (args: string[]) => boolean;
-  nowPlan: (x: { now: boolean; targeted: boolean; max?: number }) => {
+  nowPlan: (x: { now: boolean; targeted: boolean; max?: number; stop?: string | null }) => {
     now?: boolean;
     line?: string;
     refused?: { code: number; line: string };
@@ -21,6 +21,7 @@ const HC = require('../../../../plugin/scripts/orchestrator/lib/heavyCommand.js'
 };
 const GQ = require('../../../../plugin/scripts/orchestrator/lib/gateQueue.js') as {
   isTargetedRun: (words: string[], maxFiles: number) => boolean;
+  targetedStop: (words: string[], maxFiles: number) => string | null;
 };
 const T = require('../../../../plugin/scripts/orchestrator/lib/outputTrim.js') as {
   trim: (text: string, o?: { exitCode?: number | null; logPath?: string | null }) => { text: string; failNames: string[]; summary: string };
@@ -66,6 +67,42 @@ describe('nowFlag and nowPlan', () => {
     expect(t('npx vitest run a.test.ts | tail -5')).toBe(false);
     expect(t('npx vitest run a.test.ts && npm test')).toBe(false);
     expect(t(['npx', 'vitest', 'run', '--watch', 'a.test.ts'])).toBe(false);
+  });
+
+  // FRICTION-CUT-1: lines refused in the week before 2026-12-28.
+  it.each([
+    'node --test tests/guards/pluginPayload.test.mjs tests/guards/gate-36.test.mjs',
+    'npx vitest run tests/a.e2e.test.ts -t explore --reporter=verbose --disable-console-intercept',
+    'npx vitest run --silent --reporter=dot tests/a.test.ts tests/b.test.ts',
+    'npx vitest run tests/a.test.ts -t cap --silent',
+    'npx vitest run --silent=true tests/a.test.ts',
+    'npx vitest run --testTimeout=300000 tests/a.test.ts',
+  ])('is targeted: %s', (line) => {
+    expect(GQ.targetedStop(line.split(' '), HC.TARGETED_MAX)).toBeNull();
+  });
+
+  it.each([
+    ['npx vitest run a.test.ts pluginPayload', '`pluginPayload`'],
+    ['npx vitest run a.test.ts --retry 0', '`--retry`'],
+    ['npx vitest run a.test.ts --testTimeout=x', '`--testTimeout=x`'],
+    // vitest reads the file as the value of --silent.
+    ['npx vitest run --silent a.test.ts', '`--silent`'],
+    ['npx vitest list a.test.ts', '`list`'],
+    ['node C:/tmp/as-ci.mjs a.test.ts', '`C:/tmp/as-ci.mjs`'],
+    ['node --test', 'no test file'],
+    ['node --test --import ./x.mjs a.test.mjs', '`--import`'],
+    ['node --test tests', '`tests`'],
+    ['node --import ./x.mjs --test a.test.mjs', '`--import`'],
+    ['node --test *.test.mjs', '`*.test.mjs`'],
+    ['npx jest a.test.ts', '`--runTestsByPath`'],
+    ['npm test', '`test`'],
+    ['npx vitest run a.test.ts | tail', '`|`'],
+    ['npx vitest run', 'no test file'],
+  ])('the refusal names what stopped %s', (line, word) => {
+    const stop = GQ.targetedStop(line.split(' '), HC.TARGETED_MAX);
+    expect(stop).toContain(word);
+    const text = HC.nowPlan({ now: true, targeted: false, stop }).refused?.line;
+    expect(text).toContain(`this line is not one (${stop}), so nothing ran. Drop --now`);
   });
 });
 
