@@ -331,6 +331,24 @@ describe('the list (MACH-MANY-1)', () => {
     }
   }, TEST_MS);
 
+  it('many go on the list in one call, with an answer for each: a bad one stops no other, and one that is there is not started again (MACH-MANY-3)', async () => {
+    const m = machine();
+    await m.ready();
+    const add = [1, 2, 3].map((n) => ({ ...onList(m, n, 'say=here', 'wait=go', 'exit=0'), run: `T-${n}-a1` }));
+    const bad = { ...add[0], run: 'T-9-a1', author: { name: '', email: '' } };
+    const first = (await m.one('list', undefined, { add: [add[0], bad, add[1]] })) as Record<string, any>;
+    expect(first.added).toMatchObject({ 'T-1-a1': { ok: true }, 'T-9-a1': { ok: false, code: 'input' }, 'T-2-a1': { ok: true } });
+    expect(first.runs.map((r: Record<string, string>) => `${r.run} ${r.status}`)).toEqual(['T-1-a1 running', 'T-2-a1 waiting']);
+    const again = (await m.one('list', undefined, { add })) as Record<string, any>;
+    expect(again.added).toMatchObject({ 'T-1-a1': { code: 'exists' }, 'T-2-a1': { code: 'exists' }, 'T-3-a1': { ok: true } });
+    expect(await m.one('list')).not.toHaveProperty('added');
+    for (const { run } of add) m.release(run);
+    for (const { run } of add) {
+      expect(await m.ended(run)).toMatchObject({ reason: 'done' });
+      expect(m.events(run).toString()).toBe('{"text":"here"}\n');
+    }
+  }, TEST_MS);
+
   it('stop takes one that waits off the list, and clean does not', async () => {
     const m = machine();
     await m.ready();

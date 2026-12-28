@@ -59,6 +59,18 @@ describe('which start goes to the other machine', () => {
   });
 });
 
+describe('many tasks for another machine (MACH-MANY-3)', () => {
+  it('50 tasks of one domain can all be sent with maxPerDomain 1, and local starts in that domain go on', () => {
+    const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js') as { selectNext: (q: Row, now: number, o?: Row) => Row[] };
+    const waiting = (id: string, over: Row = {}): Row => ({ id, title: id, domain: 'core', class: 'K', status: 'waiting', mission: 'm', value: 5, owned_files: [`src/${id}.js`], ...over });
+    const sent = Array.from({ length: 50 }, (_x, i) => waiting(`M${i}`, { machine: 'box1' }));
+    const next = (tasks: Row[]) => SEL.selectNext({ tasks, limits: { maxConcurrent: 2, maxPerDomain: 1, maxDPlus: 1, maxDb: 1, maxReview: 5 }, resolved: [] }, Date.parse(NOW)).map((x) => x.id);
+    expect(next([...sent, waiting('L1'), waiting('L2')]).sort()).toEqual([...sent.map((x) => x.id), 'L1'].sort());
+    const running = sent.map((x) => ({ ...x, status: 'running', started: NOW }));
+    expect(next([...running, waiting('L1'), waiting('L2')])).toEqual(['L1']);
+  });
+});
+
 describe('the marks on the task', () => {
   it('the name goes on its own attempt before the launch, and comes off again', () => {
     const attempts = [{ id: 'a1', state: 'ended' }, { id: 'a2', state: 'reserved' }];

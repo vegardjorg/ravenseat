@@ -120,12 +120,12 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
     if (use.reviewFull && !unblocks(o) && !isFixTask(o)) return;
     // A fix task empties review, which now holds its slots (reviewTakesSlot): it may not wait on those slots itself.
     // MACH-COUNT-1: a task for another machine runs no agent here, so it needs and takes no slot (maxConcurrent, maxDPlus,
-    // the memory slots). Every other check holds for it too.
+    // the memory slots, and since MACH-MANY-3 maxPerDomain). Every other check holds for it too.
     const elsewhere = hasMachine(o);
     if (!elsewhere && available <= 0 && !unblocks(o) && !isFixTask(o)) return;
     if (!elsewhere && o.class === 'D+' && dPlus >= g.maxDPlus) return;
     if (hasMigr(o) && db >= g.maxDb) return;
-    if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) return;
+    if (!elsewhere && (perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) return;
     // conflict is symmetric (conflicts.js conflictPart: file, shared_patch, db, patch, hotspot and reads both ways), so
     // one call per pair (audit 11.12). sameRound: the chosen task still has the status waiting, but its reads count.
     if (selected.some((v) => conflict(o, v.o, { sameRound: true }))) return;
@@ -137,7 +137,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
     if (!elsewhere) available -= 1;
     if (!elsewhere && o.class === 'D+') dPlus += 1;
     if (hasMigr(o)) db += 1;
-    perDomain.set(o.domain, (perDomain.get(o.domain) ?? 0) + 1);
+    if (!elsewhere) perDomain.set(o.domain, (perDomain.get(o.domain) ?? 0) + 1);
   };
   for (const c of candidates) take(c, false);
   // PLUGIN-DECIDE-1: while a plugin decides, no two tasks that change the same file run together, soft lock or not. A fix

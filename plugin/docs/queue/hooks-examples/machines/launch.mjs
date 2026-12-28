@@ -25,6 +25,10 @@
 // `home` in run-remote: null (not ended), not-home (try again), home, refused, closed (the attempt was closed here, so nothing is
 // brought into its branch) and none (it never started, or is gone over there).
 //
+// MANY AT ONCE (`list` in the launch file, MACH-MANY-3): the launcher checks all and writes their start files, with `many`. The follower
+// sends all that are ready with one push and one call (sendTogether). `later_worktree`: the task has only its branch here, and gets its
+// worktree when the work comes home (makeWorktree).
+//
 // WHAT IS SENT: one commit with its history to one branch, the mission, the client's arguments and the name for the commits. While
 // runs wait there, also the newest base branch, each time it has changed (baseSender).
 // Tested in tests/orchestrator/lib/__tests__/machinesRun.test.ts.
@@ -53,7 +57,7 @@ const LATE_MS = 4.5 * 60 * MINUTE;
 const NEVER_MS = 2 ** 31 - 1;
 /** After this a follower that seems to live must show a new beat: the computer has slept, or the pid is another program's. */
 const BEAT_OLD_MS = 10 * MINUTE;
-const TIMES = Object.freeze({ poll: 1000, pause: 1000, pauseMax: MINUTE, stopTry: MINUTE, sendTry: 5 * MINUTE, look: 30_000, beatWait: 35_000, wait: 20_000, pick: 500 });
+const TIMES = Object.freeze({ poll: 1000, pause: 1000, pauseMax: MINUTE, stopTry: MINUTE, sendTry: 5 * MINUTE, look: 30_000, beatWait: 35_000, wait: 20_000, pick: 500, gather: 500 });
 /** How many runs that ended while they waited here are brought home at the same time. */
 const HOME_AT_ONCE = 4;
 const HOST_OLD_MS = MINUTE;
@@ -238,9 +242,29 @@ async function notSendable(cwd, sha) {
   return lfs.code === 0 ? 'the project uses Git LFS, and those files are not sent to another machine. Start it without --machine.' : `git could not look for Git LFS: ${lfs.err}`;
 }
 
-/** Sends one commit with its history to a ref in the repo over there. Gives why it did not work, or null. */
-async function push(p, link, repo, sha, ref) {
-  const r = await git(p.worktree, ['push', '--quiet', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', link.remote(repo), `+${sha}:${ref}`], link.gitEnv);
+/** Where git works for a task here: its worktree, or the project until the worktree is made. */
+const gitDir = (p) => (p.later_worktree && !fs.existsSync(p.worktree) ? p.root : p.worktree);
+
+let making = Promise.resolve();
+/** Makes the worktree of a task that was sent without one, one at a time. Gives why it did not work, or null. `r`: save and state of the run. */
+function makeWorktree(p, { state, save }) {
+  const made = making.then(async () => {
+    if (!p.later_worktree) return null;
+    const there = fs.existsSync(p.worktree);
+    if (there && !state.making) return null;
+    save({ making: true }); // cut off here, the next try fills the folder: nobody has worked in it yet
+    const r = there ? await git(p.worktree, ['reset', '--hard', '--quiet', p.branch]) : await git(p.root, ['worktree', 'add', '--quiet', p.worktree, p.branch]);
+    if (r.code !== 0) return `the worktree of ${p.task_id} could not be made here: ${r.err || 'git gave no reason'}`;
+    save({ making: false });
+    return null;
+  });
+  making = made.catch(() => {}); // error-ignored: the caller gets it, and the next one goes on
+  return made;
+}
+
+/** Sends commits with their history to refs in the repo over there, each `+<commit>:<ref>`, in one push. Gives why it did not work, or null. */
+async function push(p, link, repo, refs) {
+  const r = await git(gitDir(p), ['push', '--quiet', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', link.remote(repo), ...refs], link.gitEnv);
   return r.code === 0 ? null : `the commits could not be sent to ${p.machine}: ${r.err || 'git gave no reason'}`;
 }
 
@@ -335,6 +359,85 @@ function listOf(link, maxAgeMs) {
   const answer = link.run('list', undefined, {}, { limitMs: 2 * MINUTE });
   lists.set(link.dir, { at: Date.now(), answer });
   return answer;
+}
+
+/** The newest base branch that came through to a machine, by its folder. */
+const baseThere = new Map();
+/** Runs that are ready to be sent, by the machine's folder: { items, timer, busy }. */
+const ready = new Map();
+
+/** Sends a run together with all others that are ready within `wait`. Resolves to the worker's answer for this one. */
+function sendTogether(link, item, wait) {
+  return new Promise((resolve, reject) => {
+    const s = ready.get(link.dir) ?? { items: [], timer: null, busy: false };
+    ready.set(link.dir, s);
+    s.items.push({ ...item, resolve, reject });
+    const go = async () => {
+      if (s.busy) return void (s.timer = setTimeout(go, wait));
+      s.busy = true;
+      const items = s.items.splice(0);
+      try {
+        await sendAll(link, items);
+      } catch (e) {
+        for (const i of items) i.reject(e); // those that have their answer keep it
+      } finally {
+        s.busy = false;
+      }
+    };
+    clearTimeout(s.timer);
+    s.timer = setTimeout(go, wait);
+  });
+}
+
+/**
+ * One push and one call for all the items, each { p, call, order, resolve, reject }. `order()` marks the run as asked for and gives what
+ * the worker needs, or throws when it is not wanted any more. In a list only the newest base branch is pushed, and a branch of a
+ * task only when it has commits of its own.
+ */
+async function sendAll(link, items) {
+  const [{ p, call }] = items;
+  const all = (r) => items.forEach((i) => i.resolve(r));
+  const there = await call('prepare', { project: p.remote.project });
+  if (!there.ok) return all(there);
+  if (![there.repo, there.runs].every((v) => typeof v === 'string' && v !== '' && !/^-|\p{Cc}/u.test(v))) throw new Error(`${p.machine} gave no usable folder`);
+  const base = p.many ? tipOf(gitDir(p), p.base_branch) : null;
+  const usable = base !== null && (await notSendable(gitDir(p), base)) === null;
+  const inBase = new Map();
+  const refs = [];
+  for (const { p: x } of items) {
+    const { sent, run } = x.remote;
+    if (!inBase.has(sent)) inBase.set(sent, usable && (await git(gitDir(p), ['merge-base', '--is-ancestor', sent, base])).code === 0);
+    if (!inBase.get(sent)) refs.push(`+${sent}:refs/ravenseat/sent/${run}`);
+  }
+  if ([...inBase.values()].includes(true)) refs.unshift(`+${base}:${BASE_REF}`);
+  const failed = await push(p, link, there.repo, refs);
+  if (failed && !p.many) throw new Error(failed);
+  if (failed) return all({ ok: false, code: 'unreachable', why: failed }); // tried again: nothing is asked for yet
+  if (refs[0].endsWith(`:${BASE_REF}`)) baseThere.set(link.dir, base);
+  const asked = [];
+  for (const i of items) {
+    try {
+      asked.push({ i, order: i.order(there) });
+    } catch (e) {
+      i.reject(e);
+    }
+  }
+  if (!asked.length) return;
+  const oneByOne = async () => {
+    for (const { i, order } of asked) i.resolve(await i.call('start', order));
+  };
+  if (!p.many) return oneByOne();
+  const r = await link.run('list', undefined, { add: asked.map(({ i, order }) => ({ ...order, run: i.p.remote.run })) });
+  // Some can be there also when it says that it failed: the next look at the list tells.
+  if (!r.ok) return asked.forEach(({ i }) => i.resolve(LINK_CODES.has(r.code) ? r : { ...r, code: 'no-answer' }));
+  if (!r.added) return oneByOne(); // the script there is from before a list could be sent
+  for (const { i } of asked) {
+    const { run } = i.p.remote;
+    const status = r.runs.find((x) => x.run === run)?.status;
+    const said = r.added[run] ?? { ok: false, code: 'no-answer', why: `${p.machine} did not say whether it has the task` };
+    if (!said.ok) i.resolve(said);
+    else i.resolve(status === 'waiting' ? { ok: true, state: { status } } : await i.call('state'));
+  }
 }
 
 /** A few places for many: take() resolves when there is one, and give() frees it. */
@@ -529,20 +632,30 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   };
   /** Makes the repo there, sends the commits and starts the client. Gives the worker's answer; throws when nothing can start. */
   const begin = async (args, mission) => {
-    const ready = await call('prepare', { project });
-    if (!ready.ok) return ready;
-    if (![ready.repo, ready.runs].every((v) => typeof v === 'string' && v !== '' && !/^-|\p{Cc}/u.test(v))) throw new Error(`${p.machine} gave no usable folder`);
-    const failed = await push(p, link, ready.repo, sent, `refs/ravenseat/sent/${run}`);
-    if (failed) throw new Error(failed);
-    notWanted();
-    const dir = `${ready.runs}/${run}`;
-    save({ repo: ready.repo, asked: true });
-    const r = await call('start', { project, branch: p.branch, base: sent, mission, author, list: true, program: 'env', args: [`RVS_REPORT_FILE=${dir}/report.md`, ...args.map((a) => a.replaceAll(RUN_DIR, dir))] });
+    const order = (there) => {
+      notWanted();
+      const dir = `${there.runs}/${run}`;
+      save({ repo: there.repo, asked: true });
+      return { project, branch: p.branch, base: sent, mission, author, list: true, program: 'env', args: [`RVS_REPORT_FILE=${dir}/report.md`, ...args.map((a) => a.replaceAll(RUN_DIR, dir))] };
+    };
+    const r = p.many ? await sendTogether(link, { p, call, order }, times.gather) : await new Promise((resolve, reject) => sendAll(link, [{ p, call, order, resolve, reject }]).catch(reject));
+    if (r.ok) contact();
     const why = r.ok ? r.state?.not_started : r.why;
     if (!why || LINK_CODES.has(r.code) || r.code === 'exists' || r.code === 'disk-full') return r; // disk-full: it ran, and has ended already
     if (r.ok) await call('clean'); // it was tried there, and nothing began
     save({ asked: false });
     throw new Error(`${p.machine} did not start it: ${why}`);
+  };
+  let triedAt = 0;
+  /** Is the run there? For one of many all share one answer, but never one from before our last try. */
+  const lookThere = async () => {
+    if (!p.many) return call('state');
+    const r = await listOf(link, Math.min(times.wait, Date.now() - triedAt));
+    if (!r.ok) return r;
+    contact();
+    const there = r.runs.find((x) => x.run === run);
+    if (!there) return { ok: false, code: 'no-run', why: 'there is no such run there' };
+    return there.status === 'waiting' ? { ok: true, state: { status: 'waiting' } } : call('state');
   };
   /** Starts the client over there once. Resolves when it runs, or when nobody can say (`lost`); throws when it certainly does not. */
   const send = async (args, mission) => {
@@ -559,7 +672,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     };
     for (let pause = times.pause; !lost; pause = Math.min(pause * 2, times.pauseMax)) {
       // Asked first each time: an answer to `start` that was lost, or a follower that was killed, may have left it running.
-      let r = await call('state');
+      let r = await lookThere();
       if (r.ok) return started(r);
       if (r.code === 'no-run') {
         if (state.started_at) return undefined; // it ran there and is gone: never started again, and `read` says so
@@ -567,6 +680,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
         r = await begin(args, mission);
         if (r.ok) return started(r);
       }
+      triedAt = Date.now();
       const stuck = STUCK.has(r.code);
       if (!state.asked && (stuck || !LINK_CODES.has(r.code) || Date.now() - since > times.sendTry)) throw new Error(r.why);
       if (stuck) return lose(r.why);
@@ -604,6 +718,8 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     const open = isOpen(p);
     if (open === null) return notHome('the queue could not be read, so it is not known whether the attempt is still open');
     if (!open) return { home: 'closed', outcome: 'stopped', why: 'the attempt was closed here in the meantime, so nothing was brought into its branch' };
+    const noTree = await makeWorktree(p, { state, save });
+    if (noTree) return notHome(noTree);
     const r = await tries(() => bringHome({ worktree: p.worktree, branch: p.branch, sentSha: sent, remoteUrl: link.remote(state.repo), remoteBranch: p.branch, runId: run, gitEnv: link.gitEnv }));
     if (!r.ok) return { home: r.outcome === 'refused-work' ? 'refused' : 'not-home', outcome: r.outcome, why: r.why };
     if (r.note) note(r.note);
@@ -753,13 +869,13 @@ async function followRun(p, files, link, times, o) {
       pollMs: NEVER_MS, // it waits 20 s for an end after a stop, and the way home can take longer
       limitMs: NEVER_MS,
       // Its first question is where the branch was at the start. After a follower that was killed the branch may have moved.
-      tipOf(dir, branch) {
+      tipOf(_dir, branch) {
         const start = first;
         first = false;
-        return start ? p.remote.sent : tipOf(dir, branch);
+        return start ? p.remote.sent : tipOf(gitDir(p), branch);
       },
       // From the start: also without what came with a newer base branch, which may have been rewritten here since.
-      newCommits: ({ worktree, branch, before: from, base }) => (from && base ? countNew(worktree, branch, [from, base, ...(from === p.remote.sent ? [r.beganAt()] : [])]) : null),
+      newCommits: ({ branch, before: from, base }) => (from && base ? countNew(gitDir(p), branch, [from, base, ...(from === p.remote.sent ? [r.beganAt()] : [])]) : null),
       commitWork: () => 0,
       uncommitted: () => r.ended()?.uncommitted ?? null,
     });
@@ -785,7 +901,6 @@ async function followRun(p, files, link, times, o) {
 function baseSender(link, times, follows) {
   let lookedAt = 0;
   let busy = false;
-  let there = null; // the last commit that came through
   let said = null;
   const send = async () => {
     for (const on of runsOn(link.dir)) {
@@ -793,15 +908,15 @@ function baseSender(link, times, follows) {
       const files = filesOf(p);
       const state = files && readObject(files.remote);
       if (!state?.waits || !state.repo) continue;
-      const tip = tipOf(p.worktree, p.base_branch);
-      if (tip && tip === there) return;
+      const tip = tipOf(gitDir(p), p.base_branch);
+      if (tip && tip === baseThere.get(link.dir)) return;
       let why = tip ? null : `there is no branch ${p.base_branch} here`;
       try {
-        why ??= (await notSendable(p.worktree, tip)) ?? (await push(p, link, state.repo, tip, BASE_REF));
+        why ??= (await notSendable(gitDir(p), tip)) ?? (await push(p, link, state.repo, [`+${tip}:${BASE_REF}`]));
       } catch (e) {
         why = e.message;
       }
-      if (!why) there = tip;
+      if (!why) baseThere.set(link.dir, tip);
       else if (why !== said) core('clientRunner.js').appendEvent(files.events, 'note', { text: `the newest ${p.base_branch} is not on ${p.machine} yet, so what waits there starts from an older one: ${why}` });
       said = why;
       return;
@@ -840,18 +955,24 @@ export async function followAll(startFile, o = {}) {
       .finally(() => active.delete(run));
   };
   const stamp = (on) => fs.statSync(on.file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-  /** One more run that nobody has taken up, one at a time: many connections at once would be refused over there. */
+  /**
+   * One more run that nobody has taken up, one at a time: many connections at once would be refused over there. Those of a list that are
+   * not sent yet are taken all at once, since they share theirs.
+   */
   const pick = () => {
+    let took = false;
     for (const on of runsOn(link.dir)) {
       if (active.has(on.run) || on.root !== first.root || seen.get(on.run) >= stamp(on)) continue;
       const p = readObject(on.start);
       if (!p) continue; // the launcher writes it right after the file we saw
       seen.set(on.run, stamp(on));
       if (p.remote?.project !== first.remote.project) continue;
+      const unsent = p.many && !readObject(filesOf(p)?.remote)?.asked;
       go(on.run, on.start);
-      return true;
+      if (!unsent) return true;
+      took = true;
     }
-    return false;
+    return took;
   };
   const sendBase = baseSender(link, times, (run) => active.has(run));
   const own = runsOn(link.dir).find((x) => x.run === first.remote.run);
@@ -916,24 +1037,32 @@ async function readyOf({ link }) {
   return (await import(new URL('./setup.mjs', import.meta.url).href)).readyOf(link);
 }
 
-/** The checks that need no connection. Gives what the start file adds; throws why the task cannot be sent. */
-async function checkHere(p) {
+/** Is the worktree the task's own, and on its branch? Throws why not. */
+async function checkTree(p, real) {
+  if (real(await mustGit(p.worktree, 'rev-parse', '--show-toplevel')) !== real(p.worktree) || real(p.worktree) === real(p.root)) throw new Error('the worktree of the task is not one of its own');
+  const detached = core('clientRunner.js').takeBranch(p);
+  if (detached) throw new Error(detached);
+  if ((await mustGit(p.worktree, 'symbolic-ref', '--short', 'HEAD')) !== p.branch) throw new Error(`the worktree is not on ${p.branch}`);
+}
+
+/** The checks that need no connection. Gives what the start file adds; throws why the task cannot be sent. `known`: answers that many tasks share. */
+async function checkHere(p, known = new Map()) {
+  const once = (key, ask) => known.get(key) ?? known.set(key, ask()).get(key);
+  const later = p?.later_worktree === true && !fs.existsSync(p.worktree); // only its branch is here
   const CR = core('clientRunner.js');
   if (p?.schema !== 'ravenseat.launch.v1' || p.role !== 'track' || p.mode !== 'local') throw new Error('this is no launch file for a track');
   if (!p.machine) throw new Error('the plugin machines only starts a task that names a machine: ravenseat start <id> --machine <name>');
   const run = `${p.task_id}-${p.attempt_id}`;
   if (!RUN_ID.test(run)) throw new Error(`the task id ${plain(p.task_id)} is too long or has characters that cannot be used on another machine`);
   if (!CR.runFiles(p.report_file, p.attempt_id)) throw new Error('the launch file has no usable report path');
-  for (const k of ['root', 'worktree', 'prompt_file']) if (!path.isAbsolute(String(p[k])) || !fs.existsSync(p[k])) throw new Error(`the launch file has no usable ${k}`);
+  for (const k of ['root', ...(later ? [] : ['worktree']), 'prompt_file']) if (!path.isAbsolute(String(p[k])) || !fs.existsSync(p[k])) throw new Error(`the launch file has no usable ${k}`);
   const real = (f) => fs.realpathSync.native(f);
-  if (real(await mustGit(p.worktree, 'rev-parse', '--show-toplevel')) !== real(p.worktree) || real(p.worktree) === real(p.root)) throw new Error('the worktree of the task is not one of its own');
-  const detached = CR.takeBranch(p);
-  if (detached) throw new Error(detached);
-  if ((await mustGit(p.worktree, 'symbolic-ref', '--short', 'HEAD')) !== p.branch) throw new Error(`the worktree is not on ${p.branch}`);
-  const sent = await mustGit(p.worktree, 'rev-parse', '--verify', 'HEAD^{commit}');
-  const why = await notSendable(p.worktree, sent);
+  if (!later) await checkTree(p, real);
+  const sent = later ? tipOf(p.root, p.branch) : await mustGit(p.worktree, 'rev-parse', '--verify', 'HEAD^{commit}');
+  if (!sent) throw new Error(`there is no branch ${plain(p.branch)} here`);
+  const why = await once(sent, () => notSendable(gitDir(p), sent));
   if (why) throw new Error(why);
-  const setting = async (key) => (await git(p.worktree, ['config', '--get', key])).out.replace(/[<>\p{Cc}]/gu, '').trim();
+  const setting = (key) => once(key, async () => (await git(gitDir(p), ['config', '--get', key])).out.replace(/[<>\p{Cc}]/gu, '').trim());
   const author = { name: await setting('user.name'), email: await setting('user.email') };
   if (!author.name || !author.email) throw new Error('git has no user.name and user.email here, and the commits over there are made with them');
   const root = real(p.root);
@@ -985,13 +1114,17 @@ async function checkThere(p, link, ready, limitMs) {
   return true;
 }
 
-/** Notes the run on the machine. Throws when another run has it and the script there has no list to put this one on. */
-async function claim(p, link, run, startFile, hasList, o) {
+/** Tries again to clean the runs that are over. */
+async function cleanUp(link, o) {
   for (const other of runsOn(link.dir)) {
     const files = filesOf(readObject(other.start));
     // Over, but not cleaned: that is tried again now.
     if (files && isOver(readObject(files.remote), readObject(files.finish))) await follow(other.start, o);
   }
+}
+
+/** Notes the run on the machine. Throws when another run has it and the script there has no list to put this one on. */
+function claim(p, link, run, startFile, hasList) {
   const [busy] = runsOn(link.dir);
   if (busy && !hasList) throw new Error(`${noTask(p.machine)}${p.machine} still has ${plain(busy.run)}, and the script there is too old for more than one task. Next: ravenseat machines add ${p.machine} <user@host>`);
   for (let n = 1; ; n++) {
@@ -1031,7 +1164,8 @@ export async function launchFile(file, o = {}) {
   const link = (o.linkOf ?? linkOf)(p.machine);
   if (!link) throw new Error(`there is no machine named ${p.machine}. Next: ravenseat machines add ${p.machine} <user@host>`);
   const hasList = await checkThere(p, link, await (o.readyOf ?? readyOf)(link), Math.max(1000, (until - Date.now()) * 0.8));
-  await claim(p, link, remote.run, files.start, hasList, o);
+  await cleanUp(link, o);
+  claim(p, link, remote.run, files.start, hasList);
   try {
     fs.mkdirSync(path.dirname(files.start), { recursive: true });
     fs.writeFileSync(files.start, `${JSON.stringify(start, null, 2)}\n`, { flag: 'wx' });
@@ -1056,10 +1190,98 @@ export async function launchFile(file, o = {}) {
   );
 }
 
+/** Runs `work` for each, a few at a time. */
+async function eachOf(list, work, width = 6) {
+  const left = [...list];
+  await Promise.all(Array.from({ length: width }, async () => {
+    while (left.length) await work(left.shift());
+  }));
+}
+
+/**
+ * The launcher's work for a list (`list` in the launch file: the launch files of tasks for one machine). Resolves to an answer for each
+ * task: { pid, heartbeat_file, note }, or { error }: this one was not sent. One that was given before, and may not have got there, is
+ * taken up again as the same run, so the machine never has it twice.
+ */
+export async function launchList(list, o = {}) {
+  const until = Date.now() + (list.limit_ms ?? o.limitMs ?? launcherLimit()) * 0.8;
+  const answers = {};
+  const fail = (t, e) => void (answers[t.p.task_id] = { error: plain(e.message) });
+  const tasks = list.list.map((file) => ({ p: readObject(file) })).filter((t) => t.p);
+  const open = () => tasks.filter((t) => !answers[t.p.task_id]);
+  const known = new Map();
+  await eachOf(tasks, async (t) => {
+    try {
+      const files = filesOf({ ...t.p, remote: {} });
+      const before = files && readObject(files.start);
+      t.again = Boolean(before?.remote);
+      t.start = t.again ? before : { ...t.p, many: true, remote: await checkHere(t.p, known) };
+      t.files = filesOf(t.start);
+    } catch (e) {
+      fail(t, e);
+    }
+  });
+  if (!open().length) return answers;
+  const link = (o.linkOf ?? linkOf)(list.machine);
+  if (!link) throw new Error(`there is no machine named ${list.machine}. Next: ravenseat machines add ${list.machine} <user@host>`);
+  const proved = await (o.readyOf ?? readyOf)(link);
+  let hasList = true;
+  for (const client of new Set(open().map((t) => t.p.client))) {
+    const its = open().filter((t) => t.p.client === client);
+    try {
+      hasList = await checkThere(its[0].p, link, proved, Math.max(1000, (until - Date.now()) * 0.6));
+    } catch (e) {
+      const none = e.message.startsWith(noTask(list.machine)); // for no client: it is not asked again for the next one
+      (none ? open() : its).forEach((t) => fail(t, e));
+      if (none) break;
+    }
+  }
+  if (open().length) await cleanUp(link, o);
+  for (const t of open()) {
+    const { run } = t.start.remote;
+    let made = false;
+    try {
+      if (!t.again) {
+        fs.mkdirSync(path.dirname(t.files.start), { recursive: true });
+        fs.writeFileSync(t.files.start, `${JSON.stringify(t.start, null, 2)}\n`, { flag: 'wx' }); // refuses when another command was first
+        made = true;
+      }
+      const on = runsOn(link.dir).find((x) => x.run === run);
+      if (!on) claim(t.p, link, run, t.files.start, hasList);
+      else if ((await followerOf(t.files)) === null) fs.utimesSync(on.file, new Date(), new Date()); // asks the follower that lives
+    } catch (e) {
+      if (made) fs.rmSync(t.files.start, { force: true });
+      fail(t, e);
+    }
+  }
+  const [first] = open();
+  if (!first) return answers;
+  let pid = hostOf(link.dir, first.start.remote.project)?.pid;
+  if (!pid) {
+    const child = (o.startFollower ?? startFollower)(first.files.start, first.p.root);
+    if (await hasBeat(child, first.files, Math.max(5000, (until - Date.now()) / 2))) child.unref();
+    else if (child.pid) core('treeRun.js').killTree(child.pid);
+    pid = child.pid;
+  }
+  await Promise.all(open().map(async (t) => {
+    try {
+      // Without a follower it says NOT SENT YET, which is true: the timer, or the same command again, goes on with the same run.
+      const how = await isSent(t.files, Math.min(o.sentMs ?? Infinity, Math.max(0, until - Date.now())));
+      answers[t.p.task_id] = { pid, heartbeat_file: t.files.beat, note: `on ${list.machine}${how}` };
+    } catch (e) {
+      fail(t, e);
+    }
+  }));
+  return answers;
+}
+
 /** The plugin's answer to the point `launch`: one JSON line, or one line that says why not. Resolves to the exit code. */
 export async function launch() {
   try {
-    console.log(JSON.stringify(await launchFile(process.env.RAVENSEAT_LAUNCH_FILE)));
+    const file = process.env.RAVENSEAT_LAUNCH_FILE;
+    const list = readObject(file);
+    if (Array.isArray(list?.list)) writeObject(list.answers, await launchList(list));
+    else console.log(JSON.stringify(await launchFile(file)));
     return 0;
   } catch (e) {
     console.error(plain(e.message));

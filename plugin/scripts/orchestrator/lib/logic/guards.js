@@ -11,7 +11,7 @@
 // =============================================================
 
 const { cfg, DEFAULT_LIMITS, NIGHT_TZ, ACTIVE, hasMigr, isExternalRow } = require('./base.js');
-const { counterAsAgent, runsElsewhere, reviewHolder, hasLabel } = require('./projects.js');
+const { counterAsAgent, reviewHolder, hasLabel } = require('./projects.js');
 const RH = require('./reviewHold.js');
 const { orchestratorStatus } = require('./commits.js');
 /** Load-aware slots (pure rule + measurement; no dependency back on this file). */
@@ -496,11 +496,11 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const slotHolderIds = [...agents.map((o) => o.id), ...(takesSlot ? inReview.filter((id) => !asideIds.has(id)) : [])];
   // DOMAIN-CAP-REVIEW-1 (FR-248): maxPerDomain is tracks at once in one domain, so it counts the tasks maxConcurrent
   // counts, and the picked ones: a task set aside holds no domain slot. maxDb (db below) still counts every slotOwner.
-  // MACH-COUNT-1: a task that runs on another machine takes no run slot here, but is still work in its domain.
+  // MACH-MANY-3 (owner 28.12): a task that runs or waits on another machine takes no room here, in its domain neither.
   const holders = new Set(slotHolderIds);
   const perDomain = new Map();
   for (const o of slotOwners)
-    if (holders.has(o.id) || o.picked_by || o.status === 'picked' || runsElsewhere(o)) perDomain.set(o.domain, (perDomain.get(o.domain) ?? 0) + 1);
+    if (holders.has(o.id) || o.picked_by || o.status === 'picked') perDomain.set(o.domain, (perDomain.get(o.domain) ?? 0) + 1);
   return {
     limits: g,
     agents: agents.length,

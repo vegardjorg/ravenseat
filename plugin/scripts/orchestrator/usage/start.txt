@@ -10,8 +10,9 @@ node scripts/orchestrator/queue.mjs start <id> --machine <name>   (sends this on
 node scripts/orchestrator/queue.mjs start <id> <id> ... --machine <name>[,<name>...]
                                                               (sends many tasks, shared out over the machines named by how
                                                                many each runs at once (ravenseat machines limit); each
-                                                               machine works through its own list, also with this computer
-                                                               off; the same command again sends only what is left)
+                                                               machine gets the code once and then all its tasks, and
+                                                               works through its own list, also with this computer off;
+                                                               the same command again sends only what is left)
 node scripts/orchestrator/queue.mjs start <id> --run <attempt|reviewer|triage> [--scratchpad <dir>]
                                                               (runs one prepared builder, reviewer or triage helper to its
                                                                end; fill, resume, receive and triage print this command

@@ -12,7 +12,8 @@
 //   prepare           { project }: makes the bare repo main pushes to. Gives the full paths `repo` and `runs`
 //   start <run>       { project, branch, base, mission, program, args, author: { name, email }, list }: worktree and client. With
 //                     list: true the run goes on the list here, and starts when there is a place for it
-//   list              { at_once, runs }: how many may run at once, and each run's status. It starts the next one when there is a place
+//   list              { add }: how many may run at once (at_once), and each run's status (runs). It starts the next one when there is
+//                     a place. With add, many runs go on the list in one call, and `added` answers for each
 //   limit             { at_once }: sets how many of the list run at once
 //   read <run>        { from }: events.jsonl from that byte until the run ends: { at, next, data (base64) }, a line
 //                     { next, alive: true } when nothing came for a while, and last { end: true, next, state }
@@ -668,8 +669,23 @@ async function startNext(ctx) {
   });
 }
 
-/** Each run with its status. A place that is free is filled first. */
-async function list(ctx) {
+/**
+ * Each run with its status. A place that is free is filled first. `add`: runs to put on the list before that, each as `start` takes
+ * it, with its name in `run`. `added` says for each whether it is here now; one that cannot be added stops no other.
+ */
+async function list(ctx, _run, { add } = {}) {
+  let added;
+  if (Array.isArray(add)) {
+    added = {};
+    for (const x of add) {
+      try {
+        enter(ctx, x.run, { ...x, list: true });
+        added[x.run] = { ok: true };
+      } catch (e) {
+        added[x.run] = { ok: false, code: e instanceof Refused ? e.code : isFull(e) ? 'disk-full' : 'failed', why: e.message };
+      }
+    }
+  }
   await startNext(ctx);
   const runs = runNames(ctx).map((run) => {
     try {
@@ -679,7 +695,7 @@ async function list(ctx) {
       return { run, status: 'unreadable' }; // error-ignored: said as the status
     }
   });
-  return { at_once: atOnce(ctx), runs };
+  return { at_once: atOnce(ctx), runs, ...(added && { added }) };
 }
 
 async function limit(ctx, _run, { at_once }) {
@@ -828,7 +844,8 @@ function checkStart(input) {
   if (![author?.name, author?.email].every((v) => text(v) && !/[<>\r\n]/.test(v))) throw new Refused('input', 'author needs a name and an email');
 }
 
-export async function start(ctx, run, input) {
+/** Makes the run's folder. With `list` it then waits for its turn; else only start.json is in it. Gives what `begin` needs. */
+function enter(ctx, run, input) {
   const dir = runDir(ctx, run);
   const repo = repoOf(ctx, input.project);
   checkStart(input);
@@ -865,6 +882,12 @@ export async function start(ctx, run, input) {
     remove(fresh);
     throw fs.existsSync(dir) ? exists() : e;
   }
+  return { dir, repo, order };
+}
+
+export async function start(ctx, run, input) {
+  const { dir, repo, order } = enter(ctx, run, input);
+  const { branch, base, mission } = input;
   if (input.list) {
     await startNext(ctx);
     return { state: await stateOf(ctx, dir) };

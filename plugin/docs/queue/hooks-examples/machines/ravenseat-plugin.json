@@ -1,7 +1,7 @@
 {
   "format": 1,
   "name": "machines",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "title": "Tasks on another machine of yours",
   "description": "runs one or many tasks you send with ravenseat start <id> ... --machine <name> on other Mac, Linux or Windows machines over SSH, and brings the work home; start with ravenseat machines add; not tried on a real machine yet",
   "category": "other",

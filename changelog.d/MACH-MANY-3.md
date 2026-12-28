@@ -1,0 +1,1 @@
+Changed: `ravenseat start <id> <id> ... --machine <name>` sends your code once to each machine and then all its tasks in one go, so many tasks are sent much faster, and they no longer count in `maxPerDomain` here.
