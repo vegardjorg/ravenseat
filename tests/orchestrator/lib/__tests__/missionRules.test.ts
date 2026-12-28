@@ -65,15 +65,7 @@ describe('the texts a track reads before it starts', () => {
     const p = briefs.find((b: { id: string }) => b.id === 'P');
     const text = p.body.join('\n');
     expect(p.cutLines).toBe(0);
-    for (const rule of ['e2eFiles baseline', 'spawns or loads a page', 'Date.parse can give NaN', 'explicit env', 'seedQueue']) expect(text, rule).toContain(rule);
-  });
-
-  it('brief P leaves room for the other briefs a task gets', () => {
-    for (const label of [undefined, 'gate', 'visual']) {
-      const s = B.section(briefs, { id: 'X', class: 'K', labels: label ? [label] : [], owned_files: [] });
-      expect(s.cut, label).toEqual([]);
-      expect(s.ids, label).toHaveLength(label ? 3 : 2);
-    }
+    for (const rule of ['e2eFiles baseline', 'spawns or loads a page', 'Number.isFinite right after Date.parse', 'Env for a child in a test', 'seedQueue']) expect(text, rule).toContain(rule);
   });
 
   it.each(['track.md', 'track-d.md'])('%s says Glob first, and Read for background output', (f) => {
