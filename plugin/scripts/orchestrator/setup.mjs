@@ -60,10 +60,10 @@
 //      with --overwrite. Opt-in only: /ravenseat:setup asks first.
 //      On a GitHub remote it also writes templates/ci-full-github.yml to .github/workflows/ravenseat-full.yml (gates.full
 //      on a push to batch/**) and names it in an empty push.ciProofWorkflows; push.ciProof stays the owner's (writeCiProof).
-//   9. One TIP line for the opt-in checks that are off, then one line per check (lib/optInChecks.js tipLines: keys in
-//      approved commands, the project's own .gitignore, the secret scan at receive and the rest), so the setup skill
+//   9. One TIP line for the backup and the opt-in checks that are off, then one line each (lib/optInChecks.js tipLines: the
+//      backup as recommended, keys in approved commands, the project's own .gitignore, the secret scan at receive and the rest), so the setup skill
 //      asks one question for all; each check only once: <dataFolder>/setup-tips.json keeps the keys tipped.
-//      /ravenseat:setup asks the user, who may decline; nothing is turned on here.
+//      /ravenseat:setup asks the user, who may decline; nothing is turned on here. setup --client --apply prints the same.
 //   Hooks (install.mjs only, a plugin brings hooks/hooks.json): every hook in settings.queue.json is added next to the
 //   project's own, also hooks added in a later version (e.g. hook-track-end.mjs on SubagentStop). The two files must
 //   list the same scripts (__tests__/setup.test.ts checks it).
@@ -710,22 +710,15 @@ export function setupTipsFile(target) {
 export function setupTips(target, o = {}) {
   const OI = require('./lib/optInChecks.js');
   const file = setupTipsFile(target);
-  let asked = [];
-  try {
-    const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (Array.isArray(rec?.asked)) asked = rec.asked.filter((k) => typeof k === 'string');
-  } catch {
-    // error-ignored: no record yet, so nothing was asked
-  }
-  // The share tip is only for a repo known to be private: the cached answer (lib/repoVisibility.js), never a network call here.
-  const RV = require('./lib/repoVisibility.js');
-  const cached = RV.readCache(path.dirname(file), { any: true });
+  const folder = path.dirname(file);
+  const was = OI.readTips(folder).asked;
+  const asked = Array.isArray(was) ? was.filter((k) => typeof k === 'string') : [];
   const cfg = require('./lib/queueConfig.js').config({ root: target });
-  // The facts the tips' offer() reads, from files only: a database (the probe guard) and a shared settings file
+  // The facts the tips read, from files only: the backup's own choice and the cards set aside, a database (the probe guard) and a shared settings file
   // (the broad permissions check). A tip whose fact does not hold waits for a later setup.
   const has = (...p) => fs.existsSync(path.join(target, ...p));
   const facts = {
-    visibility: cached?.visibility ?? null,
+    ...OI.backupFacts(folder),
     hasDatabase: !!cfg.migrations?.folder || has('supabase') || has('prisma') || has('migrations'),
     sharedSettings: has('.claude', 'settings.json'),
     // The scope drift guards are offered in full mode only: a lite task names no files (lib/optInChecks.js).
@@ -734,8 +727,7 @@ export function setupTips(target, o = {}) {
   const give = OI.tipsToGive(cfg, asked, facts);
   if (give.length && !o.dry) {
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, `${JSON.stringify({ asked: [...asked, ...give.map((c) => c.key)] }, null, 2)}\n`);
+      OI.writeTips(folder, { asked: [...asked, ...give.map((c) => c.key)] });
     } catch {
       // error-ignored: the tip is still printed; it may come once more on the next setup
     }
@@ -1628,7 +1620,7 @@ export const presetExit = (out) => (out?.failed ? 1 : 0);
  *   write()  does it: { files: [{ file, before, after }], folders } for the client's backup and undo; before is null for a new
  *            file, and folders are the ones it made. A write that stops halfway is taken back.
  */
-function projectFiles(root) {
+function projectFiles(root, onTips = () => {}) {
   const { configHome } = require('./lib/projectRoot.js');
   if (configHome(root).exists) return null;
   const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -1657,6 +1649,7 @@ function projectFiles(root) {
         // Codex's setup prints no notes, so a .gitignore that cannot be written stops it here and is said.
         const log = setupProject({ target: root });
         if (log.ignoreFailed) throw new Error(log.notes.find((n) => n.startsWith('.gitignore: ')));
+        onTips(log.tips);
       } catch (e) {
         require('./lib/clients/codex/setupApply.js').takeBack(root, made());
         throw e;
@@ -1670,11 +1663,17 @@ function projectFiles(root) {
  * `setup --client codex|antigravity`: the client's own setup, a dry run unless --apply (CODEX-HOST-SETUP-1: Codex gets
  * its hook file in the user's Codex folder, and a new project its queue files, projectFiles; AGY-HOST-SETUP-1: Antigravity gets
  * its plugin in the project's .agents). No setting comes first. An --apply is the owner's: the command line asks
- * lib/approval/hostOwner.js first. Returns the exit code.
+ * lib/approval/hostOwner.js first. An --apply that went well ends with the same question as a plain setup about what is
+ * off, the backup first (setupTips, once). Returns the exit code.
  */
 export function clientSetup({ args, out = console.log, err = console.error, ...o }) {
   const CXS = require('./lib/clients/codex/setupApply.js');
-  return CXS.handles(args) ? CXS.cli({ args, out, err, projectFiles, ...o }) : antigravitySetup({ args, out, err, ...o });
+  let tips = null; // the ones setupProject gave (and recorded) for a new project
+  const files = (root) => projectFiles(root, (t) => (tips = t));
+  const code = CXS.handles(args) ? CXS.cli({ args, out, err, projectFiles: files, ...o }) : antigravitySetup({ args, out, err, ...o });
+  if (code === 0 && args.includes('--apply') && !args.includes('--undo') && !args.includes('--dry'))
+    for (const l of tips ?? setupTips(o.projectRoot)) out(l);
+  return code;
 }
 
 /**
@@ -1848,8 +1847,8 @@ if (isMain) {
     console.error(`setup: --root needs the folder name, --root ${PR.ROOT_FOLDER}`);
     process.exit(2);
   }
-  // The repo's visibility, so the share tip is given only in a private repo: asked once a day (cached in the data
-  // folder, lib/repoVisibility.js), with a short time limit; another host or no network is unknown, and no tip.
+  // The repo's visibility, for what reads the cached answer later (the push guard, posts to GitHub, a card with
+  // repo-private): asked once a day (lib/repoVisibility.js), with a short time limit; no answer is unknown.
   if (!flags.has('--dry')) {
     try {
       const RV = require('./lib/repoVisibility.js');
@@ -1857,7 +1856,7 @@ if (isMain) {
       const firstData = dataFolder ?? (root != null ? `${PR.ROOT_FOLDER}/data` : undefined);
       if (k.share?.queueData !== true) await RV.current({ folder: path.dirname(setupRecordFile(target, PR.configHome(target).exists ? undefined : firstData)), remoteUrl: RV.remoteUrlOf(target, k.remote) });
     } catch {
-      // error-ignored: without an answer there is simply no share tip
+      // error-ignored: without an answer the visibility stays unknown
     }
   }
   const later = !flags.has('--dry') && PR.configHome(target).exists; // read before setupProject writes the config

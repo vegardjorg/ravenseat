@@ -101,8 +101,8 @@ const ROWS = Object.freeze([
     'The folders the plan register looks for documents in.', { fullWhy: WHY_PLANS }),
   row('indexFile', 'plans', 'text', 'Document index',
     'The index file make-index maintains. Empty turns the index off.', { edit: 'file', fullWhy: WHY_PLANS }),
-  row('planBackup', 'plans', 'text', 'Plan backup script',
-    'A script that backs up the plan register (`plan backup`).', { edit: 'file', fullWhy: WHY_PLANS }),
+  row('planBackup', 'plans', 'text', 'Your own plan copy script',
+    'A script of your own that `plan backup` runs, for example to copy the plan register somewhere. Ravenseat\'s backup needs no script: see `ravenseat backup`.', { edit: 'file', fullWhy: WHY_PLANS }),
   row('links.doctor', 'plans', 'onoff', 'Task links in doctor',
     'Doctor shows one INFO row with counts for open tasks: dead links, anchors without a heading, gitignored sources ' +
     'and tasks with nothing to read. Counts only, never content. It stops nothing.'),
@@ -145,9 +145,9 @@ const ROWS = Object.freeze([
   // Owner decision B5: performance, not a guard (lib/timeLogArchive.js, lib/queueArchive.js).
   // Private and sharing (H3, H4: lib/queueShare.js, lib/privatePaths.js). share.queueData and share.publicOk are read
   // only here: turning sharing on is `ravenseat share on`, which explains what becomes visible and needs --yes (and
-  // --public-ok in a repo not known to be private), or the owner's "Turn on" on the Checks card in a private repo.
+  // --public-ok in a repo not known to be private).
   row('share.queueData', 'private', 'onoff', 'Queue files in git',
-    'Off by default. On: queue.json and the plan register (share.include) are kept in git as a backup; the rest of the data folder stays ignored. Turn it on with ravenseat share on, which explains first.',
+    'Off by default. On: queue.json and the plan register (share.include) are in this repo\'s git, for the people in it; the rest of the data folder stays ignored. Turn it on with ravenseat share on, which explains first. For a copy you can restore, use ravenseat backup.',
     { edit: 'read' }),
   row('share.include', 'private', 'list', 'Shared queue files',
     'The data folder files share on puts in git (default queue.json and plans.json). The time log, missions, reports, answers, locks and evidence can never be listed.'),

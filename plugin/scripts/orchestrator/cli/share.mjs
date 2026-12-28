@@ -16,12 +16,12 @@
 //        tracked until `git rm --cached`; this says which.
 // WHY explicit: on means anyone with access to the repo, and every fork, reads the queue and the plan register; in a
 // public repo that is anyone. So it is never a side effect of another setting: `settings set` cannot write
-// share.queueData (the row is read only), and `checks turn-on share-backup` (the board's "Turn on", the owner's click) is
-// offered only in a private repo and goes through enableShare below.
+// share.queueData (the row is read only), and nothing else turns it on. Sharing shows two files to the people in this repo;
+// the copy that can be restored is `ravenseat backup` (lib/backup.js), and only that is called the backup.
 // Refused from a track worktree like the other owner commands; the push guard denies `share` to queue agents (it is not
 // in lib/pushGuard.js AGENT_QUEUE_COMMANDS).
 //
-// Used by: queue.mjs, cli/checks.mjs (turn-on). Tested in: __tests__/shareCli.test.ts, redteam/rt30-share-guard.test.ts.
+// Used by: queue.mjs. Tested in: __tests__/shareCli.test.ts, redteam/rt30-share-guard.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
@@ -96,14 +96,15 @@ function explain(include, visibility, df) {
     'Everything else in the folder stays ignored: the time log, missions and prompt files, reports, transcript extracts, ' +
       "the owner's answers and questions, locks, the gate evidence, the board key and setup-tips.json can never be shared.",
     `Nothing is committed for you: after share on, git add ${include.map((f) => `${df}/${f}`).join(' ')} when you want them in.`,
+    `This shares two files with the people in this repo. To get the queue back after a lost disk, use ${CLI} backup.`,
   ].join('\n');
 }
 
 /**
  * Turns sharing on: the config, the .gitignore and the audit row. The caller has checked the confirmation. Returns
- * the lines to print. Used by `share on --yes` and by `checks turn-on share-backup` (private repo only).
+ * the lines to print.
  */
-export function enableShare({ include, publicOk = false, visibility = null, by = 'ravenseat' }) {
+function enableShare({ include, publicOk = false, visibility = null, by = 'ravenseat' }) {
   const cfg = writeShare({ queueData: true, include, publicOk });
   const edit = writeGitignore(cfg.root, cfg);
   logShare('share-on', { include, visibility, publicOk, by });
@@ -175,7 +176,7 @@ async function shareStatus() {
   if (breaches.length) console.log(`the push guard refuses commits with: ${breaches.join(', ')} (git rm --cached -- <file>)`);
   if (status.pushRefused) console.log(`push refused: ${status.pushRefused}`);
   if (!s.on && RV.isPrivate(vis.visibility))
-    console.log(`This repo is private: ${CLI} share on keeps queue.json and the plan register in git as a backup (it explains first).`);
+    console.log(`This repo is private: ${CLI} share on puts queue.json and the plan register in its git, for the people in it (it explains first). For a copy you can restore: ${CLI} backup.`);
 }
 
 /** `ravenseat share ...` (the usage is at the top of queue.mjs). */

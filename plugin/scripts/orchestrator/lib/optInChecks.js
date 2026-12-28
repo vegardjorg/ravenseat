@@ -17,23 +17,50 @@
 // A check counts as on only when its setting is exactly true: a missing or odd value is off, the default.
 // A no to a setup tip sets the Checks card aside (owner decision 2026-11-15): the tip names `ravenseat checks dismiss
 // <suggestion>`, the same "Set aside" as on the Checks tab, so the suggestion does not come back there either.
-// An entry may have `on` (the command that turns it on, when `settings set` cannot: share needs its confirmation) and
-// `offer(facts)` (tip only when it holds: share is offered as a backup only in a repo known to be private).
+// The backup (lib/backup.js) is in the list too, first and as recommended (owner, 2026-12-27: the queue and the plans can
+// be as important as the code): the same one question, the same No. It is no setting: the owner's choice is in
+// backup.json, so its entry has its own isOn(facts), its card asks (action: ask) and nothing here can turn it on.
+// An entry may have `on` (the command that turns it on, when `settings set` cannot), `offer(facts)` (tip only when it
+// holds), `isOn(facts)` (its state is not in the config) and `recommended`.
 //
 //   OPT_IN                 the checks, in the order setup and doctor name them
-//   isOn(config, key)      is the setting true?
+//   isOn(config, key, facts)   is the setting true (or the entry's own isOn)?
 //   byKey(key), bySuggestion(key)
-//   tipsToGive(config, asked)   the checks setup still has to tip about
+//   backupFacts(folder)    { backup: on|off|unknown, dismissed: [cards set aside] } from the data folder
+//   backupLine({ folder, tasks, plans })   show's one line while the backup is off, at most once in 30 days; it notes the time
+//   tipsToGive(config, asked, facts)   the checks setup still has to tip about
 //   tipLine(check)         one check as a line (its On and its No)
 //   tipLines(checks)       what setup prints: one TIP line, then one tipLine per check; [] for none
 //   offShown(check, { gap })   does plain doctor show the off line? (else only --all)
 //   offLine(check, gap)    doctor's INFO text while the check is off
 //
-// Used by: setup.mjs, cli/doctorBaseline.mjs, cli/checks.mjs. Tested in: lib/__tests__/optInChecks.test.ts.
+// Used by: setup.mjs, cli/doctorBaseline.mjs, cli/checks.mjs, cli/view.mjs. Tested in: lib/__tests__/optInChecks.test.ts.
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { parseJson } = require('./stateFile.js');
+
+/** What setup has asked about (`asked`), and when show last named the backup (`backupShownAt`). */
+const TIPS_FILE = 'setup-tips.json';
+/** show names the backup for a queue worth one: this many tasks, or one plan, and at most once in this time. */
+const BACKUP_TASKS = 10;
+const BACKUP_LINE_MS = 30 * 24 * 60 * 60 * 1000;
+
 const OPT_IN = Object.freeze([
+  Object.freeze({
+    key: 'backup',
+    row: 'backup',
+    suggestion: 'queue-backup',
+    recommended: true,
+    title: 'the backup of the queue and the plans',
+    tip: 'copy the queue, the plans, the missions and your answers to a private repo of their own or a folder on another disk, by itself every 6 hours, so a lost disk or a new computer does not cost you them; keys are masked',
+    on: 'backup on <repo or path>',
+    // Off only when it is known to be off: with a file that cannot be read, nothing is offered.
+    isOn: (facts) => facts?.backup !== 'off',
+  }),
   Object.freeze({
     key: 'secretScan.allowlist',
     row: 'allowlist',
@@ -56,17 +83,6 @@ const OPT_IN = Object.freeze([
     suggestion: 'secret-scan-receive',
     title: 'the secret scan at receive',
     tip: 'scan each track\'s commits for keys at receive, so a merge stops on one before it reaches the base branch',
-  }),
-  // Sharing queue.json and the plan register in git (lib/queueShare.js): a backup, offered only in a private repo
-  // (lib/repoVisibility.js, the cached answer). Never important: off is the safe side.
-  Object.freeze({
-    key: 'share.queueData',
-    row: 'share',
-    suggestion: 'share-backup',
-    title: 'the queue\'s files in git as a backup',
-    tip: 'keep queue.json and the plan register in git as a backup (this repo is private; the time log, missions and answers stay out)',
-    on: 'share on --yes',
-    offer: (facts) => facts?.visibility === 'private',
   }),
   // Broad rules in the tracked .claude/settings.json (lib/broadPermissions.js). Offered only where that file exists.
   Object.freeze({
@@ -122,17 +138,72 @@ function valueAt(config, key) {
   return key.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), config);
 }
 
-const isOn = (config, key) => valueAt(config ?? {}, key) === true;
 const byKey = (key) => OPT_IN.find((c) => c.key === key) ?? null;
 const bySuggestion = (key) => OPT_IN.find((c) => c.suggestion === key) ?? null;
+const isOn = (config, key, facts) => {
+  const own = byKey(key)?.isOn;
+  return own ? own(facts) : valueAt(config ?? {}, key) === true;
+};
+
+/**
+ * The backup's state and the cards set aside, from the data folder, also before init. An unreadable backup.json or
+ * queue.json gives `unknown`: the owner may have turned it on, or said no, so nothing is offered.
+ */
+function backupFacts(folder) {
+  const { choice, problem } = require('./backup.js').readChoice(folder);
+  const backup = problem ? 'unknown' : choice?.on === true ? 'on' : 'off';
+  try {
+    const list = parseJson(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'))?.checksPanel?.dismissed;
+    return { backup, dismissed: Array.isArray(list) ? list : [] };
+  } catch (e) {
+    return { backup: e?.code === 'ENOENT' ? backup : 'unknown', dismissed: [] };
+  }
+}
+
+/** setup-tips.json as an object; {} when it is missing or damaged. */
+function readTips(folder) {
+  try {
+    const rec = parseJson(fs.readFileSync(path.join(folder, TIPS_FILE), 'utf8'));
+    return rec && typeof rec === 'object' && !Array.isArray(rec) ? rec : {};
+  } catch {
+    return {}; // error-ignored: no record, so nothing was asked or shown
+  }
+}
+
+/** Changes some fields of setup-tips.json and keeps the rest. Throws when it cannot be written. */
+function writeTips(folder, fields) {
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, TIPS_FILE), `${JSON.stringify({ ...readTips(folder), ...fields }, null, 2)}\n`);
+}
+
+/**
+ * The one line `ravenseat show` prints while the backup is off, or null. Only for a queue with real content, never after
+ * a no, and at most once in 30 days: when the time cannot be written, the line is not shown, so it never comes each run.
+ */
+function backupLine({ folder, tasks = 0, plans = 0, now = Date.now(), cli = 'ravenseat' }) {
+  if (tasks < BACKUP_TASKS && plans < 1) return null;
+  const c = byKey('backup');
+  const facts = backupFacts(folder);
+  if (c.isOn(facts) || facts.dismissed.includes(c.suggestion)) return null;
+  const last = Date.parse(readTips(folder).backupShownAt ?? '');
+  if (Number.isFinite(last) && now - last < BACKUP_LINE_MS) return null;
+  try {
+    writeTips(folder, { backupShownAt: new Date(now).toISOString() });
+  } catch {
+    return null; // error-ignored: without the time it would come on every show
+  }
+  return `BACKUP: the queue and the plans are only on this computer. On: ${onCommand(c, cli)} (it explains first). No: ${cli} checks dismiss ${c.suggestion}`;
+}
 
 /**
  * The checks that are off and that setup has not tipped about yet. `asked` is the list of keys already tipped; `facts`
- * what the entries' offer() reads ({ visibility }). An entry whose offer does not hold is not tipped, and not recorded.
+ * what the entries' isOn() and offer() read, and `dismissed`, the cards set aside (a no given on the Checks tab). An
+ * entry whose offer does not hold is not tipped, and not recorded.
  */
 function tipsToGive(config, asked = [], facts = {}) {
   const done = new Set(Array.isArray(asked) ? asked : []);
-  return OPT_IN.filter((c) => !isOn(config, c.key) && !done.has(c.key) && (!c.offer || c.offer(facts)));
+  const no = new Set(facts?.dismissed ?? []);
+  return OPT_IN.filter((c) => !isOn(config, c.key, facts) && !done.has(c.key) && !no.has(c.suggestion) && (!c.offer || c.offer(facts)));
 }
 
 /** The command that turns a check on. */
@@ -140,7 +211,7 @@ const onCommand = (c, cli = 'ravenseat') => `${cli} ${c.on ?? `settings set ${c.
 
 /** One check for setup: what it would do, how to turn it on, and how to say no (which sets the Checks card aside too). */
 const tipLine = (c, cli = 'ravenseat') =>
-  `${c.key}: it would ${c.tip}. On: ${onCommand(c, cli)}. No: ${cli} checks dismiss ${c.suggestion}`;
+  `${c.key}${c.recommended ? ' (recommended)' : ''}: it would ${c.tip}. On: ${onCommand(c, cli)}. No: ${cli} checks dismiss ${c.suggestion}`;
 
 /**
  * What setup prints: ONE question for all the checks that are off (owner decision 2026-11-17, it asked up to seven
@@ -150,7 +221,7 @@ function tipLines(checks, cli = 'ravenseat') {
   const list = Array.isArray(checks) ? checks : [];
   if (!list.length) return [];
   return [
-    `TIP: ${list.length} checks are off. Turn any of them on? Ask once for all (any, all or none); for each one the user says no to, run its No`,
+    `TIP: ${list.length} ${list.length === 1 ? 'thing is' : 'things are'} off. Turn any of them on? Ask once for all (any, all or none); for each one the user says no to, run its No`,
     ...list.map((c) => `- ${tipLine(c, cli)}`),
   ];
 }
@@ -173,4 +244,4 @@ function offLine(c, { cli = 'ravenseat', gap = false } = {}) {
   );
 }
 
-module.exports = { OPT_IN, isOn, byKey, bySuggestion, tipsToGive, tipLine, tipLines, offShown, offLine, onCommand, valueAt };
+module.exports = { OPT_IN, TIPS_FILE, isOn, byKey, bySuggestion, backupFacts, backupLine, readTips, writeTips, tipsToGive, tipLine, tipLines, offShown, offLine, onCommand, valueAt };

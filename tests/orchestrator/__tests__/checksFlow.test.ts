@@ -6,9 +6,9 @@
 //     plan refusals, a project's own files in docs/queue/checks (a file with a mistake is named), the stack packs and the
 //     client format canary;
 // (2) the card lifecycle: set aside and bring back, plan an investigation once (and --approved in full mode), the opt-in
-//     cards and their tips, share-backup, and a card set aside that no longer applies;
-// (3) the switches: a project pack, the red marker, packs --apply, instructionSize and client.canary off, quiet guidance
-//     and checks off and on.
+//     cards and their tips, and a card set aside that no longer applies;
+// (3) the switches: a project pack, the red marker, packs --apply, instructionSize and client.canary off, a no to the
+//     backup (card, doctor and show), quiet guidance and checks off and on.
 // The rules behind the cards are unit tested in lib/__tests__/checksCatalog.test.ts, optInChecks.test.ts and
 // clientCanary.test.ts.
 // =============================================================
@@ -73,8 +73,10 @@ function project({ queue = true, config: own0 = {} as object, files = {} as Reco
   copyRepo(repo, { branch: 'main', files: {}, message: 'start' });
   g(['remote', 'add', 'origin', 'https://github.com/x/y.git']);
   if (queue) seedQueue(folder, { projects: {} });
-  const run = (...args: string[]) => {
-    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: repo });
+  const run = (...words: (string | NodeJS.ProcessEnv)[]) => {
+    const args = words.filter((w): w is string => typeof w === 'string');
+    const more = words.find((w) => typeof w !== 'string') as NodeJS.ProcessEnv | undefined;
+    const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env: { ...env, ...more }, cwd: repo });
     return { code: r.status, all: `${r.stdout ?? ''}${r.stderr ?? ''}`, out: r.stdout ?? '' };
   };
   const json = () => JSON.parse(run('checks', '--json').out);
@@ -154,9 +156,8 @@ describe('ravenseat checks: read-only views', () => {
     expect(text.all).toContain('Catalog problem: broken: no header');
     expect(text.all).toContain('categories.json');
     expect(text.all).toContain('first-test');
-    // The opt-in cards are there while off; share-backup only in a repo known to be private.
-    expect(keys).toEqual(expect.arrayContaining(OPT_IN));
-    expect(keys).not.toContain('share-backup');
+    // The opt-in cards and the backup's are there while off.
+    expect(keys).toEqual(expect.arrayContaining([...OPT_IN, 'queue-backup']));
     // The instruction size: a CLAUDE.md over the limit.
     expect(keys).toContain('slim-instructions');
     // The stack packs, found from the manifests.
@@ -260,7 +261,7 @@ describe('ravenseat checks: the card lifecycle', () => {
 });
 
 describe('ravenseat checks: the switches', () => {
-  it('a project pack, the red marker, packs --apply, instructionSize and client.canary off, share-backup, quiet guidance and checks off and on', () => {
+  it('a project pack, the red marker, packs --apply, instructionSize and client.canary off, a no to the backup, quiet guidance and checks off and on', () => {
     const WORD = String.raw`\breply\.setCookie\s*\(`;
     const own = {
       id: 'fastify',
@@ -314,15 +315,33 @@ describe('ravenseat checks: the switches', () => {
     const keys = p.keys();
     expect(keys).not.toContain('slim-instructions');
     expect(keys).toContain('client-format');
-    expect(keys).not.toContain('share-backup');
-    // share-backup (from the lifecycle chain): a card only in a repo known to be private; Turn on writes share and the .gitignore.
-    fs.writeFileSync(path.join(p.folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'private', remote: 'https://github.com/x/y.git', checkedAt: new Date().toISOString() }));
-    expect(p.card('share-backup')?.priority).toMatch(/^(low|medium)$/);
-    const share = p.run('checks', 'turn-on', 'share-backup');
-    expect(share.code, share.all).toBe(0);
-    expect(p.config().share).toMatchObject({ queueData: true, include: ['queue.json', 'plans.json'] });
-    expect(fs.readFileSync(path.join(p.repo, '.gitignore'), 'utf8')).toContain('!scripts/.queue/queue.json');
-    expect(p.keys()).not.toContain('share-backup');
+    // The backup: a card that asks and cannot be turned on as a setting; doctor and show name it. The No from the setup tip
+    // silences all three, and the card is only listed as set aside.
+    expect(p.card('queue-backup')).toMatchObject({ priority: 'low', action: 'ask', state: 'open' });
+    expect(p.run('checks', 'show', 'queue-backup').all).toMatch(/Settings, Backup/);
+    const on = p.run('checks', 'turn-on', 'queue-backup');
+    expect(on.code).toBe(1);
+    expect(p.config().backup).toBeUndefined();
+    const doctor = () => {
+      const r = p.run('doctor', '--json', '--all');
+      return (JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1)).checks as { name: string; status: string }[]).filter((c) => c.name === 'backup').map((c) => c.status);
+    };
+    expect(doctor()).toEqual(['INFO']);
+    fs.writeFileSync(path.join(p.folder, 'plans.json'), JSON.stringify({ version: 1, entries: [{ id: 'PL-1', title: 'A plan' }] }));
+    expect(p.run('show', { QUEUE_AGENT_ROLE: 'track' }).all).not.toMatch(/^BACKUP:/m);
+    expect(p.run('show').all).toMatch(/^BACKUP: .*ravenseat backup on/m);
+    expect(p.run('show', '--full').all).not.toMatch(/^BACKUP:/m); // once in 30 days, whichever view
+    const no = /No: ravenseat (.+)$/.exec(OI.tipLine(OI.byKey('backup')))?.[1].split(' ') ?? [];
+    expect(p.run(...no).code).toBe(0);
+    fs.rmSync(path.join(p.folder, 'setup-tips.json'));
+    expect(p.run('show').all).not.toMatch(/^BACKUP:/m);
+    expect(p.run('show', '--full').all).not.toMatch(/^BACKUP:/m);
+    expect(doctor()).toEqual([]);
+    expect(p.card('queue-backup')?.state).toBe('dismissed');
+    // On but failing is a problem, not an offer, so the no does not hide it.
+    fs.writeFileSync(path.join(p.folder, 'backup.json'), '{"on": ');
+    expect(doctor()).toEqual(['WARN']);
+    fs.rmSync(path.join(p.folder, 'backup.json'));
     // Quiet guidance stops the overview; checks off stops it too and on brings it back, and its own "on" wins over quiet.
     p.run('guidance', 'quiet');
     expect(p.json()).toEqual({ off: true });

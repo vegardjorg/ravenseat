@@ -2,9 +2,10 @@ node scripts/orchestrator/queue.mjs share status [--json]       (whether the que
                                                                visibility (cached 24 h) and what git tracks in the data
                                                                folder. cli/share.mjs, lib/queueShare.js)
 node scripts/orchestrator/queue.mjs share on [--include <file> ...] [--public-ok] [--yes]   (off by default: puts
-                                                               queue.json and plans.json (or --include) in git as a
-                                                               backup: <dataFolder>/* and !<dataFolder>/<file> in the
-                                                               .gitignore. Explains first and changes nothing without
+                                                               queue.json and plans.json (or --include) in this
+                                                               repo's git, for the people in it: <dataFolder>/* and
+                                                               !<dataFolder>/<file> in the .gitignore. For a copy you
+                                                               can restore: ravenseat backup. Explains first and changes nothing without
                                                                --yes; a public repo or one of unknown visibility also
                                                                needs --public-ok. The time log, missions, reports,
                                                                answers, locks and evidence can never be shared)

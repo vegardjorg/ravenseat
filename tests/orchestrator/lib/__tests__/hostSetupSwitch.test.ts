@@ -105,7 +105,9 @@ describe('setup --client codex needs no switch', () => {
   });
 
   it('ends with the approval in Codex on one line, how a yes is recognised, and then what to do next', () => {
-    const { lines } = setup('codex', ['--apply']);
+    const all = setup('codex', ['--apply']).lines;
+    // The one question about what is off comes after it: its No needs the queue that Next makes.
+    const lines = all.slice(0, all.findIndex((l) => l.startsWith('TIP:')));
     expect(lines.at(-3)).toMatch(/^In Codex: .*approve each Ravenseat hook.*\/hooks/);
     expect(lines.at(-2)).toMatch(/^Ravenseat takes your yes from what you type in the Codex chat/);
     expect(lines.at(-1)).toMatch(/^Next: .*ravenseat init/);
@@ -258,6 +260,24 @@ describe('setup --client codex needs no switch', () => {
     expect(r.code, r.text).toBe(1);
     expect(r.text).toMatch(/link/);
     expect(fs.existsSync(path.join(tmp, 'moved', 'queue', 'mission-template.md'))).toBe(true);
+  });
+});
+
+describe('the backup is offered here too, as in a plain setup', () => {
+  const offers = (text: string) => text.split('\n').filter((l) => l.startsWith('- backup (recommended): ')).length;
+  it.each([
+    ['codex', false],
+    ['codex', true],
+    ['antigravity', false],
+  ])('%s (a project with its config: %s): once at --apply, not in a dry run, at an undo or a second time', (client, config) => {
+    if (config) fs.writeFileSync(inProject('queue.config.json'), '{}\n');
+    expect(offers(setup(client, []).text)).toBe(0);
+    const first = setup(client, ['--apply']);
+    expect(first.code, first.text).toBe(0);
+    expect(offers(first.text)).toBe(1);
+    expect(first.text.match(/^TIP:/gm)).toHaveLength(1);
+    expect(offers(setup(client, ['--apply']).text)).toBe(0);
+    expect(offers(setup(client, ['--undo', undoId(first.text), '--apply']).text)).toBe(0);
   });
 });
 

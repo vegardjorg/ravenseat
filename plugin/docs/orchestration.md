@@ -1431,8 +1431,8 @@ fix round takes the key out of the branch history (it rewrites the commits that 
 the blocker. A false alarm: `merge --allow-secret`, which only the owner and the orchestrator may pass (the agent guard
 refuses it like `--allow-guard`), logged as `secret-overridden`. A scan that does not finish warns and blocks nothing.
 **Opt-in checks.** A new check comes off, so an update never adds a WARN or FAIL by itself: the scan at receive,
-`secretScan.allowlist`, `gitignoreCheck.enabled` and `share.queueData` (offered only in a private repo) below. Each is offered three quiet ways: `setup` prints one `TIP:`
-for all the checks that are off, with one line per check, so you get one question; each check is in it once ever
+`secretScan.allowlist` and `gitignoreCheck.enabled` below. Each is offered three quiet ways: `setup` (also `setup --client`) prints one `TIP:`
+for everything that is off, the backup (`ravenseat backup`) first and as recommended, with one line each, so you get one question; each is in it once ever
 (`<dataFolder>/setup-tips.json`); the Checks tab has a low card with "Turn on" (`ravenseat checks
 turn-on <card>`), which you may set aside for good (a no in setup runs `checks dismiss <card>`, the same
 set aside); and `doctor` shows one INFO line naming the setting, but only while an important gap is there, also when
@@ -1467,8 +1467,8 @@ GitHub's "Removing sensitive data from a repository"). `ravenseat secrets ignore
 (`secret-scan-ignore.json`). `doctor` (row `keyscan`) shows the last scan (WARN while one is open) and suggests a new one
 after `secretScan.rescanDays` (14); it never scans itself. Refused from a track worktree, and denied to queue agents.
 **The queue's files in git, and private paths.** The data folder is ignored as a whole by default. `share.queueData`
-(off) keeps `share.include` (default `queue.json`, `plans.json`) in git as a backup; only `ravenseat share on`
-turns it on, after it says who can read them, with `--yes`, and with `--public-ok` as well when the repo is not known
+(off) puts `share.include` (default `queue.json`, `plans.json`) in the project's own git, for the people in it (the copy
+you can restore is `ravenseat backup`); only `ravenseat share on` turns it on, after it says who can read them, with `--yes`, and with `--public-ok` as well when the repo is not known
 to be private (lib/repoVisibility.js asks `gh`, then the GitHub or GitLab API, with a short time limit; another host
 or no answer is unknown, which counts as public; the answer is cached 24 hours in `<dataFolder>/repo-visibility.json`).
 `settings set` cannot write it. A file that can never be shared (the time log, missions, reports, transcript extracts,

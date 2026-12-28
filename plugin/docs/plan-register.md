@@ -249,7 +249,7 @@ Each one starts with `ravenseat`. You can also ask Claude in your own words.
 | `plan merge <id> --into <to-id> --set-by owner` | The owner merges an Inbox item into an existing plan |
 | any `--set-by owner` command above with `--owner-said "<your latest chat message>"` | Keeps your chat line with the change (owner_said). With `approvals.ask` off under the queueRead allow rules, the call passes without the guard's question only when the line is your latest message word for word, and only once per message |
 | `plan undo` | Undo |
-| `plan backup` | Runs the script in `planBackup` (optional; for example a private backup repo) |
+| `plan backup` | Runs a copy script of your own, named in `planBackup` (optional). Without one it points to `ravenseat backup`, which backs up the plans together with the queue |
 | `plan doc …` | Optional register of controlled documents (versions, revisions, links) |
 | `finding "<title>" [--detail "…"] [--task <id>] [--cause <id>] [--files a,b]` | A track reports something outside its scope as an idea (see Findings); `--cause` names the merged task it is a defect of |
 | `finding list [--all]` | The findings nobody has triaged yet (`--all`: every one) |

@@ -6,8 +6,9 @@
 // when its setting is exactly true, setup tips about each only once, and an important gap raises its card to high (the
 // red marker) while a card set aside stays aside.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -24,7 +25,8 @@ describe('the opt-in checks', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
     const categories = JSON.parse(fs.readFileSync(path.join(BUILTIN, 'categories.json'), 'utf8')).map((c: { key: string }) => c.key);
-    for (const c of OI.OPT_IN) {
+    // The backup is no setting: its choice is in backup.json, and it has tests of its own below.
+    for (const c of OI.OPT_IN.filter((x: { key: string }) => x.key !== 'backup')) {
       expect(OI.valueAt(KK.STANDARD, c.key), c.key).toBe(false);
       expect(OI.isOn(KK.STANDARD, c.key)).toBe(false);
       expect(R.rowFor(c.key)?.type, c.key).toBe('onoff');
@@ -34,7 +36,7 @@ describe('the opt-in checks', () => {
       expect(t).toMatchObject({ action: 'setting', setting: c.key });
       // security for the secret and permission checks, database for the probe guard: a category the catalog has.
       expect(categories, c.key).toContain(t.category);
-      // The card applies while the check is off; an entry with offer() adds the fact it needs (share: repo-private).
+      // The card applies while the check is off; an entry with offer() adds the fact it needs (has-database).
       expect(t.when.split(',')[0], c.key).toBe(`off:${c.key}`);
     }
   });
@@ -44,10 +46,11 @@ describe('the opt-in checks', () => {
   });
 
   it('setup asks once: one TIP line for all the checks that are off, then one line per check with its On and No', () => {
-    const all = OI.tipsToGive({}, [], { visibility: 'private', hasDatabase: true, sharedSettings: true });
+    const all = OI.tipsToGive({}, [], { backup: 'off', hasDatabase: true, sharedSettings: true });
     const lines = OI.tipLines(all);
     expect(lines.filter((l: string) => l.startsWith('TIP:'))).toHaveLength(1);
-    expect(lines[0]).toMatch(new RegExp(`^TIP: ${all.length} checks are off`));
+    expect(lines[0]).toMatch(new RegExp(`^TIP: ${all.length} things are off`));
+    expect(OI.tipLines(all.slice(0, 1))[0]).toMatch(/^TIP: 1 thing is off/);
     expect(lines).toHaveLength(all.length + 1);
     for (const [i, c] of all.entries()) {
       expect(lines[i + 1]).toContain(`On: ${OI.onCommand(c)}`);
@@ -74,19 +77,19 @@ describe('the opt-in checks', () => {
   });
 
   it('setup tips about each check that is off, once: the ones already asked are not tipped again', () => {
-    const all = OI.tipsToGive({}, [], { visibility: 'private', hasDatabase: true, sharedSettings: true });
+    const all = OI.tipsToGive({}, [], { backup: 'off', hasDatabase: true, sharedSettings: true });
     expect(all.map((c: { key: string }) => c.key)).toEqual(OI.OPT_IN.map((c: { key: string }) => c.key));
     // The probe guard only in a project with a database, the permissions check only where a shared settings file is.
     const bare = OI.tipsToGive({}, [], {}).map((c: { key: string }) => c.key);
     expect(bare).not.toContain('dbGuard.localOnly');
     expect(bare).not.toContain('permissionsCheck.enabled');
-    // The share tip only in a repo known to be private: unknown and public get none.
-    for (const visibility of [null, 'unknown', 'public'])
-      expect(OI.tipsToGive({}, [], { visibility }).map((c: { key: string }) => c.key)).not.toContain('share.queueData');
-    expect(OI.tipLine(OI.byKey('share.queueData'))).toMatch(/On: ravenseat share on --yes\. No: ravenseat checks dismiss share-backup$/);
+    // Sharing the queue's files in git is no longer offered: the backup is the one offer (owner, 2026-12-27).
+    expect(OI.byKey('share.queueData')).toBeNull();
+    // A card set aside before setup asked is an answer too.
+    expect(OI.tipsToGive({}, [], { dismissed: ['allowlist-scan'] }).map((c: { key: string }) => c.key)).not.toContain('secretScan.allowlist');
     expect(OI.tipsToGive({}, ['secretScan.allowlist']).map((c: { key: string }) => c.key)).not.toContain('secretScan.allowlist');
     expect(OI.tipsToGive({ gitignoreCheck: { enabled: true } }, []).map((c: { key: string }) => c.key)).not.toContain('gitignoreCheck.enabled');
-    expect(OI.tipLine(all[0])).toMatch(/^secretScan\.allowlist: it would .*settings set secretScan\.allowlist on\. No: ravenseat checks dismiss allowlist-scan$/);
+    expect(OI.tipLine(OI.byKey('secretScan.allowlist'))).toMatch(/^secretScan\.allowlist: it would .*settings set secretScan\.allowlist on\. No: ravenseat checks dismiss allowlist-scan$/);
   });
 
   it('doctor\'s off line names the setting, and says a gap is there without saying what', () => {
@@ -94,6 +97,71 @@ describe('the opt-in checks', () => {
     expect(OI.offLine(c)).toContain('settings set gitignoreCheck.enabled on');
     expect(OI.offLine(c)).not.toMatch(/found something/);
     expect(OI.offLine(c, { gap: true })).toMatch(/found something to look at/);
+  });
+});
+
+describe('the backup, offered like the checks but with its choice in backup.json', () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opt-in-backup-'));
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const put = (name: string, value: unknown) => fs.writeFileSync(path.join(folder, name), typeof value === 'string' ? value : JSON.stringify(value));
+  const get = (name: string) => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+  const keys = (config = {}) => OI.tipsToGive(config, [], OI.backupFacts(folder)).map((c: { key: string }) => c.key);
+  const NO = { checksPanel: { dismissed: ['queue-backup'] } };
+  const DAY = 24 * 3600_000;
+  const now = Date.parse('2026-12-28T10:00:00Z');
+  const line = (o: object = {}) => OI.backupLine({ folder, tasks: 10, plans: 0, now, ...o });
+
+  it('is offered first and as recommended while it is off, before and after init; on, or a no, offers nothing', () => {
+    expect(keys()[0]).toBe('backup');
+    put('queue.json', { tasks: [] });
+    expect(keys()[0]).toBe('backup');
+    expect(OI.tipLine(OI.byKey('backup'))).toMatch(/^backup \(recommended\): it would .*On: ravenseat backup on <repo or path>\. No: ravenseat checks dismiss queue-backup$/);
+    put('backup.json', { on: false });
+    expect(keys()).toContain('backup');
+    put('backup.json', { on: true });
+    expect(keys()).not.toContain('backup');
+    fs.rmSync(path.join(folder, 'backup.json'));
+    put('queue.json', { tasks: [], ...NO });
+    expect(keys()).not.toContain('backup');
+  });
+
+  it('nothing is offered when its state cannot be read, and a "backup" key in the config means nothing', () => {
+    expect(OI.tipsToGive({}, [], {}).map((c: { key: string }) => c.key)).not.toContain('backup');
+    expect(keys({ backup: true })).toContain('backup');
+    put('queue.json', '{"tasks": [');
+    expect(keys()).not.toContain('backup');
+    put('queue.json', { tasks: [] });
+    put('backup.json', '{"on": ');
+    expect(keys()).not.toContain('backup');
+    expect(line()).toBeNull();
+  });
+
+  it('show says it once in 30 days, and only for a queue with 10 tasks or a plan', () => {
+    put('queue.json', { tasks: [] });
+    expect(line({ tasks: 9 })).toBeNull();
+    expect(fs.existsSync(path.join(folder, 'setup-tips.json'))).toBe(false); // a line not shown uses up nothing
+    put('setup-tips.json', { asked: ['backup'] });
+    expect(line()).toMatch(/ravenseat backup on <repo or path>.*ravenseat checks dismiss queue-backup/);
+    expect(get('setup-tips.json').asked).toEqual(['backup']);
+    expect(line({ now: now + 29 * DAY })).toBeNull();
+    expect(line({ tasks: 0, plans: 1, now: now + 31 * DAY })).toMatch(/backup on/);
+  });
+
+  it('show says nothing after a no, while the backup is on, or when the time cannot be kept; an odd time counts as never', () => {
+    put('queue.json', { tasks: [], ...NO });
+    expect(line()).toBeNull();
+    put('queue.json', { tasks: [] });
+    put('backup.json', { on: true });
+    expect(line()).toBeNull();
+    fs.rmSync(path.join(folder, 'backup.json'));
+    put('setup-tips.json', { asked: [], backupShownAt: 'soon' });
+    expect(line()).toMatch(/backup on/);
+    fs.rmSync(path.join(folder, 'setup-tips.json'));
+    fs.mkdirSync(path.join(folder, 'setup-tips.json')); // a folder in its place: it cannot be written
+    expect(line()).toBeNull();
   });
 });
 
@@ -108,7 +176,7 @@ describe('the cards on the Checks tab', () => {
     // The cards that apply in every project are low: a check that is off by choice is no medium advice by itself.
     // Their important_when raises them when a quiet look found a reason (below).
     // The guard proposals from the finding log have their own rule below: they need something due first.
-    for (const c of OI.OPT_IN.filter((x: { offer?: unknown; key: string }) => !x.offer && x.key !== 'learning.proposals'))
+    for (const c of OI.OPT_IN.filter((x: { offer?: unknown; key: string }) => !x.offer && !['learning.proposals', 'backup'].includes(x.key)))
       expect(card(r, c.suggestion), c.suggestion).toMatchObject({ priority: 'low', action: 'setting', setting: c.key, state: 'open' });
     // Guard proposals: low, and only while the finding log has a class that is due (nothing to propose otherwise).
     expect(card(r, 'learning-proposals')).toBeUndefined();
@@ -119,9 +187,10 @@ describe('the cards on the Checks tab', () => {
     expect(card(report({ ...OFF, hasDatabase: true }), 'db-shared-guard')).toMatchObject({ priority: 'medium', category: 'database', setting: 'dbGuard.localOnly' });
     expect(card(r, 'broad-permissions')).toBeUndefined();
     expect(card(report({ ...OFF, sharedSettings: true }), 'broad-permissions')).toMatchObject({ priority: 'low', setting: 'permissionsCheck.enabled' });
-    // share-backup: low (off is the safe side), and only in a repo known to be private.
-    expect(card(r, 'share-backup')).toBeUndefined();
-    expect(card(report({ ...OFF, repoPrivate: true }), 'share-backup')).toMatchObject({ priority: 'low', action: 'setting', setting: 'share.queueData', state: 'open' });
+    // The backup: low, in any repo, and it asks (Settings, Backup) instead of turning a setting on. No share card beside it.
+    expect(card(r, 'queue-backup')).toMatchObject({ priority: 'low', action: 'ask', state: 'open' });
+    expect(card(report(OFF, ['queue-backup']), 'queue-backup')).toMatchObject({ state: 'dismissed' });
+    expect(card(report({ ...OFF, repoPrivate: true }), 'share-backup')).toBeUndefined();
     expect(card(report({ optInOff: [] }), 'allowlist-scan')).toBeUndefined();
   });
 

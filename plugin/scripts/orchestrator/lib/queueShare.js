@@ -3,8 +3,8 @@
 //
 // WHY: the data folder (dataFolder, scripts/.queue/ by default) holds harmless data, queue.json and the plan register,
 // next to sensitive data: the time log, missions and prompt files, reports, transcript extracts, the owner's answers and
-// questions, locks, the gate evidence and the setup record. Some owners want queue.json in git as a backup (useful in a
-// private repo). So:
+// questions, locks, the gate evidence and the setup record. Some owners want queue.json in the project's git, for the
+// people in a private repo (a copy to restore from is lib/backup.js, not this). So:
 //   off (default)   everything in the data folder is private, as before: setup ignores the whole folder.
 //   on              only the files in share.include may be tracked. Setup, `ravenseat share on` and `doctor --fix` write
 //                   `<dataFolder>/*` and `!<dataFolder>/<file>` per file: an allow list, not a block list.

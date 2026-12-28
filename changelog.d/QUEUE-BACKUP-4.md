@@ -1,0 +1,1 @@
+Added: setup offers the backup of the queue and the plans as recommended, under Claude Code, Codex and Antigravity; a no is asked once and keeps doctor, show and the Checks tab quiet. Sharing files in the project's git is no longer called a backup.

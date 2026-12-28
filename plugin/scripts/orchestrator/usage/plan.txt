@@ -47,7 +47,8 @@ node scripts/orchestrator/queue.mjs plan areas [--link] [--prune] [--dry] [--jso
      area the proposal in config().projectAreaSuggestion (old name projectModuleSuggestion); it lists the areas the
      config no longer has, and --prune deletes those no project points at and no focus step names)
 node scripts/orchestrator/queue.mjs plan backup [--push] [--dry]   (runs the script in config().planBackup, with
-     QUEUE_ROOT = the project root; QUEUE_PLAN_BACKUP overrides the path. Not set up = explanation and exit 1)
+     QUEUE_ROOT = the project root; QUEUE_PLAN_BACKUP overrides the path. No script = exit 1 and a pointer to
+     ravenseat backup, which backs up the queue and the plans)
 
 node scripts/orchestrator/queue.mjs plan doc show [--group g ...] [--status s ...] [--audience m ...] [--priority p ...]
      [--problems] [--search "..."] [--all] [--json]   ("What must be done" at the top, then a table per group)

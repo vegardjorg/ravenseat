@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, branchFor, branchInfo, CE, CLI, commitsText, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, require,
+  a, branchFor, branchInfo, CE, CLI, commitsText, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, readPlans, require,
   saysFocusEnd, TIME_LOG, TK, uncommittedPaths, val, WIDTH,
 } from './context.mjs';
 import { activityFor, costEstimateState, dailyUsageFor, findSilent, findSpinning, findWithoutAgent, measureLoad, nextCostUsd } from './tracks.mjs';
@@ -84,6 +84,19 @@ function setupBehindLine() {
   }
 }
 
+/**
+ * One line while the backup is off and the queue holds real work, at most once in 30 days (lib/optInChecks.js backupLine).
+ * Never for an agent, a hook, CI or a track's worktree. Never stops the view.
+ */
+function backupOfferLine(queue) {
+  try {
+    if (require('./lib/queueUpdate.js').quietReason({ argv: a, env: process.env }) || require('./lib/backup.js').blockedHere()) return null;
+    return require('./lib/optInChecks.js').backupLine({ folder: FOLDER, tasks: qa().withArchive(queue, FOLDER).tasks.length, plans: readPlans().entries.length, cli: CLI });
+  } catch {
+    return null; // error-ignored: a plans.json that cannot be read is another command's message
+  }
+}
+
 /** show prints tables for people. Silently ignoring --json gave a script text it could not parse (test round 5, Q10). */
 function refuseJson() {
   if (a.includes('--json')) die('show has no --json. Use ravenseat state for JSON, or ravenseat info <id> --json for one task.');
@@ -145,6 +158,8 @@ export function cmdShowSummary() {
   // Follow-ups, new findings and unsorted captured plans in one line, only when a number changed (show --full has the
   // full lines). In the after-compact hook's show it is left to the pulse that follows.
   for (const l of countLines('counts-show')) console.log(l);
+  const backup = backupOfferLine(queue);
+  if (backup) console.log(backup);
 }
 
 /** `ravenseat show` (the usage is at the top of queue.mjs). */
@@ -356,7 +371,7 @@ export function cmdShow() {
   if (n.active) console.log(n.message);
   // Loose waits (free text or an unregistered question, or an answer that still blocks).
   for (const l of L.resolveWaitsLines(L.resolveWaits(queue), { max: 50 })) console.log(l);
-  for (const l of [...followLines(), findingsLineNow(), inboxLineNow()]) if (l) console.log(l);
+  for (const l of [...followLines(), findingsLineNow(), inboxLineNow(), backupOfferLine(queue)]) if (l) console.log(l);
 }
 
 /** `ravenseat state` (the usage is at the top of queue.mjs). */

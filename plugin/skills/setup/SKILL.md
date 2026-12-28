@@ -16,6 +16,6 @@ Fast path: steps 0 to 3 with ONE question; the rest on safe defaults.
 1. One question: Recommended, Local or Full mode; no answer: write nothing.
 2. Write: `ravenseat setup --claude-md --settings`, then `ravenseat doctor`.
 3. Queue: init, demo task, smoke test; commit with a pathspec; tell the user to start a new session, and how to start.
-Later, one question each: safety basics, parallel tracks and spending (or a preset), what the project has, checks that are off.
+Later, one question each: safety basics, parallel tracks and spending (or a preset), what the project has, what is off (the backup first, as recommended).
 Then the offers in ravenseat settings advise --json (offers, not the differences) as /ravenseat:tune step 2b asks them: each once, accept-only, Skip is the default, never a popup.
 4. Bring in the user's own work: ASK first, add only the yeses.

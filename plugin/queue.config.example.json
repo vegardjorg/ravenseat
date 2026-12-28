@@ -74,7 +74,7 @@
   "permissionsCheck": { "enabled": false },
   "_dbGuard": "localOnly: a database probe gate (pg_prove, supabase test db, sqlx test) runs only when its database is local (localhost, 127.0.0.1, ::1 or a Docker service name); otherwise the gate is refused. Off until you turn it on.",
   "dbGuard": { "localOnly": false },
-  "_share": "queueData: keep the files in include (from the data folder) in git as a backup; the rest of the folder stays ignored. Off by default, and only ravenseat share on turns it on (it explains who can read them and needs --yes; a public repo or one of unknown visibility also needs --public-ok, which writes publicOk). The time log, missions, reports, answers, locks and evidence can never be listed.",
+  "_share": "queueData: put the files in include (from the data folder) in this repo's git, for the people in it; the rest of the folder stays ignored. For a copy you can restore, use ravenseat backup. Off by default, and only ravenseat share on turns it on (it explains who can read them and needs --yes; a public repo or one of unknown visibility also needs --public-ok, which writes publicOk). The time log, missions, reports, answers, locks and evidence can never be listed.",
   "share": { "queueData": false, "include": ["queue.json", "plans.json"], "publicOk": false },
   "_privatePaths": "Your own private folders (trailing /) and files: kept out of git by the .gitignore, the push guard and merge, and hidden from the cloud. { \"path\": \"docs/internal/\", \"read\": false } also keeps the queue's agents from reading it. ravenseat private add|remove|list.",
   "privatePaths": [],

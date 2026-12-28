@@ -29,6 +29,8 @@
 //              decision 2026-11-18); `doctor --all` shows every off line (owner decision 2026-11-17: off is the
 //              normal state, not a reminder).
 //              allowlistFacts() and gitignoreFacts() are the same reads for the Checks tab (cli/checks.mjs).
+//   backup     the backup of the queue and the plans: OK with the last one, WARN when it failed or left a file out, one INFO
+//              row while it is off, none after a no (the card queue-backup set aside).
 //   base      the base branch does not exist: FAIL (in an empty repo: WARN).
 //   gates      gates.quick and gates.full both empty: WARN (the agents run no checks before delivery). A gate naming a
 //              package.json script that does not exist: FAIL (red on every run). A gate whose program is not found on
@@ -489,15 +491,15 @@ export function checkGitignore() {
 /**
  * The queue's own files in git (H3, lib/queueShare.js). Share on: FAIL when git tracks a data folder file outside
  * share.include (the push guard refuses it), WARN when the repo is not known to be private and the owner has not
- * confirmed that (share.publicOk), else OK. Share off: one INFO line that offers it, only in a repo known to be private
- * (the cached answer, never a network call here); elsewhere nothing, as off is the safe side.
+ * confirmed that (share.publicOk), else OK. Share off: no row, as off is the safe side; what is offered is the backup
+ * (checkBackup).
  */
 export function checkShare() {
   const QS = require('./lib/queueShare.js');
   const RV = require('./lib/repoVisibility.js');
   const s = QS.shareOf(CONFIG);
+  if (!s.on) return [];
   const cache = RV.readCache(FOLDER, { any: true });
-  if (!s.on) return RV.isPrivate(cache?.visibility) ? offRow('share.queueData', false) : [];
   const df = QS.dataFolderOf(CONFIG);
   const tracked = df ? (gitList(['ls-files', '-z', '--', df]) ?? []) : [];
   const out = [];
@@ -515,6 +517,27 @@ export function checkShare() {
   if (pub) out.push(warn('share', pub, `${CLI} share status checks the repo again`));
   if (!out.length) out.push(ok('share', `share on: ${s.include.join(', ')} in git, the repo is private (checked ${cache?.checkedAt ?? 'earlier'})`));
   return out;
+}
+
+/**
+ * The backup of the queue and the plans (lib/backup.js), one row: OK with the last one, WARN when the last try failed,
+ * left something out, or the choice cannot be read. Off: one INFO row, in plain doctor too (what is lost with the disk is
+ * worth one line), until the owner says no (its card set aside); then no row.
+ */
+export function checkBackup() {
+  const OI = require('./lib/optInChecks.js');
+  const s = require('./lib/backup.js').status({ folder: FOLDER });
+  const see = `${CLI} backup status shows it`;
+  if (s.problem) return [warn('backup', s.problem, `${CLI} backup on <repo or path> writes the choice again`)];
+  if (!s.on) {
+    const c = OI.byKey('backup');
+    const facts = OI.backupFacts(FOLDER);
+    if (OI.isOn(CONFIG, c.key, facts) || facts.dismissed.includes(c.suggestion)) return [];
+    return [info('backup', 'off: the queue and the plans are only on this computer', `${OI.onCommand(c, CLI)} (it explains first), or ${CLI} checks dismiss ${c.suggestion} if you do not want it`)];
+  }
+  if (s.failure) return [warn('backup', `the last try failed: ${s.failure.text}. Last backup: ${s.lastSuccess ?? 'none yet'}`, `it is tried again by itself; ${see}`)];
+  if (s.leftOut.length) return [warn('backup', `the last backup (${s.lastSuccess}) left out ${list(s.leftOut.map((x) => x.file))}`, see)];
+  return [ok('backup', s.lastSuccess ? `backup on, last one ${s.lastSuccess}` : 'backup on, none made yet')];
 }
 
 /** The base branch must exist: tracks branch from it and merge into it. An empty repo has no branch yet, and only a warning. */
@@ -865,4 +888,4 @@ export function checkAgentsMd() {
 }
 
 /** The baseline checks in the order doctor prints them. */
-export const BASELINE_CHECKS = [checkBaseBranch, checkIdentity, checkSecrets, checkAllowlistSecrets, checkMcpSecrets, checkBroadPermissions, checkGitignore, checkShare, checkGates, checkCi, checkLockfile, checkDockerignore, checkProductionBranch, checkLargeFiles, checkInstructions, checkAgentsMd];
+export const BASELINE_CHECKS = [checkBaseBranch, checkIdentity, checkSecrets, checkAllowlistSecrets, checkMcpSecrets, checkBroadPermissions, checkGitignore, checkShare, checkBackup, checkGates, checkCi, checkLockfile, checkDockerignore, checkProductionBranch, checkLargeFiles, checkInstructions, checkAgentsMd];

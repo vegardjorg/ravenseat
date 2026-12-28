@@ -22,7 +22,8 @@ fix.
 - [Can a task disappear, or be marked done without being done?](#can-a-task-disappear-or-be-marked-done-without-being-done)
 - [Can two sessions, or two agents, trip over each other?](#can-two-sessions-or-two-agents-trip-over-each-other)
 - [What happens when the orchestrator itself misses a step?](#what-happens-when-the-orchestrator-itself-misses-a-step)
-- [Can I keep the queue's files in git as a backup?](#can-i-keep-the-queues-files-in-git-as-a-backup)
+- [How do I back up the queue and the plans, and get them back?](#how-do-i-back-up-the-queue-and-the-plans-and-get-them-back)
+- [Can I share the queue's files with others in the project's git?](#can-i-share-the-queues-files-with-others-in-the-projects-git)
 - [What can Ravenseat not protect me against?](#what-can-ravenseat-not-protect-me-against)
 
 **Trusting a green result**
@@ -256,9 +257,33 @@ commands.
 [`allowlistSecrets`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/allowlistSecrets.test.ts),
 [`secretsCleanCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/secretsCleanCli.test.ts).
 
-### Can I keep the queue's files in git as a backup?
+### How do I back up the queue and the plans, and get them back?
 
-Yes, if you say so: the whole data folder (`scripts/.queue/`) is ignored by default. `ravenseat share on` explains who
+`ravenseat backup on <repo or path>`, or Settings, Backup on the board. Setup offers it as recommended. It is off until
+you turn it on, explains first and changes nothing without `--yes`. After that it copies by itself every 6 hours, when
+something changed.
+
+- **What goes in:** the queue and its archive, the plans, the missions, follow-ups, your answers and accepted choices, the
+  findings and the handover notes. `queue.config.json` and the plan documents go in only when the project's git does not
+  have them already.
+- **What never goes in:** the time log, the board key and other key files, and your private paths. A key Ravenseat knows
+  inside a file is masked in the copy; `ravenseat backup status` names the file.
+- **Where it goes:** a private repo of its own. A public repo, and the project's own repo, are refused. No GitHub? Give it a
+  folder instead, for example `ravenseat backup on D:/queue-backup`: a new or empty folder becomes a repo. Use another
+  disk, since a folder on the same one is lost with it.
+- **Getting it back:** in a clone of the project, run `ravenseat backup restore <repo or path>`. It works before
+  `ravenseat init` and only shows what it found until you add `--yes`. The queue that is there is copied to
+  `before-restore/` in the data folder and then replaced whole. Tasks that ran wait again.
+- **Two computers:** both can use the same backup repo, and each has its own copy in it. They are never mixed, and it is
+  no sync: restore takes the newest copy and names the others (`--machine <name>` picks one). Work on one at a time.
+- **Statistics start empty after a restore,** because the time log stays on the computer it was made on.
+
+**Verified by:** [`optInChecks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/optInChecks.test.ts) (how it is offered).
+
+### Can I share the queue's files with others in the project's git?
+
+Yes, if you say so. This is for the people in the repo; to get the queue back after a lost disk, use the backup above. As
+it is, the whole data folder (`scripts/.queue/`) is ignored by default. `ravenseat share on` explains who
 can read the files once pushed (everyone with access to the repo, and every fork) and changes nothing without `--yes`;
 in a repo that is public or of unknown visibility it also needs `--public-ok`. It then shares `queue.json` and
 `plans.json` (or what `--include` names): the `.gitignore` gets `scripts/.queue/*` and one `!` line per file. The time
@@ -266,7 +291,7 @@ log, missions, reports, the owner's answers, locks and the gate evidence can nev
 `merge` refuse a commit that tracks any other file in the folder, and refuse the shared files too if the repo later
 turns public (the visibility is cached for a day; the push guard never asks the network). Your own private folders
 go in `privatePaths` (`ravenseat private add docs/internal/`): the same guard keeps them out of git, and `--no-read`
-keeps the queue's agents from reading them. In a private repo, setup and the Checks tab offer sharing once.
+keeps the queue's agents from reading them.
 
 **Verified by:** [`rt30-share-guard`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt30-share-guard.test.ts),
 [`rt31-private-paths`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt31-private-paths.test.ts),

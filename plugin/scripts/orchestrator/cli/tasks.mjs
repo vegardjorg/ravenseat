@@ -162,6 +162,7 @@ export function cmdInit() {
     );
     if (next) console.log(next);
   }
+  console.log(`A backup of this queue from another computer? ${CLI} backup restore <repo or path> brings it back (it shows what first).`);
 }
 
 /** `ravenseat mode` (the usage is at the top of queue.mjs). */
