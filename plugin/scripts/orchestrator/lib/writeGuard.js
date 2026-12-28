@@ -162,7 +162,7 @@ const PROTECTED = Object.freeze([
   // that undo copies back into the Antigravity folder, lib/clients/antigravity/packageBuild.js). `re` matches no name (a
   // folder entry only), so a project's own install.json or PORT-NOTES.md stays free.
   {
-    re: /(?!)/, dir: /^antigravity$/i, anywhere: false, what: 'part of the Antigravity package (its build or an install backup)', how: 'only ravenseat setup --client antigravity writes it, in the main session (lib/clients/antigravity/packageBuild.js)',
+    re: /(?!)/, dir: /^antigravity$/i, anywhere: false, what: 'part of the Antigravity package (its build or an install backup)', how: 'only ravenseat setup --client antigravity writes it: an install only in the main session, while an agent with --dry builds the build folder again (lib/clients/antigravity/packageBuild.js)',
     next: 'put the change you propose to the Antigravity package in track-result.md; the orchestrator runs ravenseat setup --client antigravity',
   },
   // CODEX-HOST-SETUP-1 r1: the Codex setup folder directly under the data folder (backups/<id>/previous, the user's old
