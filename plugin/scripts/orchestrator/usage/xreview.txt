@@ -1,3 +1,12 @@
+node scripts/orchestrator/queue.mjs xreview now [--agents <a>[,<b>]] [--from <commit>]   (an external review of the
+     base branch at once, by one or two of claude, codex and antigravity; ADV-REVIEW-1, lib/advReview.js. --agents is
+     required while adversarialReview.enabled is off. Without it and with none chosen in the settings: the one of
+     another provider that was named when the review was turned on. codex sends the code to OpenAI, antigravity to Google)
+node scripts/orchestrator/queue.mjs xreview status   (the last verdict, the count of commits, the running review and the last result)
+node scripts/orchestrator/queue.mjs xreview judge <F-id> accepted|false-positive|duplicate [--reason "<why>"]   (the verdict)
+node scripts/orchestrator/queue.mjs xreview list --sources [--json]   (per review source: H/M, unique, overlap,
+     false positives and duplicates, with the time and cost entered by hand; owner only)
+A manual copy-paste tool for one task, not a second review engine: pack makes the text to paste, import reads the answer.
 node scripts/orchestrator/queue.mjs xreview pack <id> [--out <dir>] [--max-bytes <n>]   (a neutral change package
      bound to the branch tip for a review run by hand: diff without privatePaths, masked and capped, the locked
      criteria, a report excerpt and the fixed answer format; XR-1, cli/xreview.mjs)
@@ -5,12 +14,4 @@ node scripts/orchestrator/queue.mjs xreview import <id> --source <name> <file>  
      review:external:<name>, stage review, the package's sha; a half row refuses the call, nothing written)
 node scripts/orchestrator/queue.mjs xreview list [<id>] [--json] [--fix-file <file>]   (packages, imports and
      verdicts per task; --fix-file writes plain file:line findings for resume --findings-file)
-node scripts/orchestrator/queue.mjs xreview judge <F-id> accepted|false-positive|duplicate [--reason "<why>"]   (the verdict)
-node scripts/orchestrator/queue.mjs xreview list --sources [--json]   (per review source: H/M, unique, overlap,
-     false positives and duplicates, with the time and cost entered by hand; owner only)
 node scripts/orchestrator/queue.mjs xreview cost <source> --minutes N [--usd X]   (the owner's time for a run, in the data folder)
-node scripts/orchestrator/queue.mjs xreview now [--agents <a>[,<b>]] [--from <commit>]   (an adversarial review of the
-     base branch at once, by one or two of claude, codex and antigravity; ADV-REVIEW-1, lib/advReview.js. --agents is
-     required while adversarialReview.enabled is off. Without it and with none chosen in the settings: the one of
-     another provider that was named when the review was turned on. codex sends the code to OpenAI, antigravity to Google)
-node scripts/orchestrator/queue.mjs xreview status   (the count of commits, the running review and the last result)

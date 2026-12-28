@@ -315,9 +315,43 @@ const helper = Object.freeze({
  * The prompt comes right after -p, since that run gets no stdin and --tools takes every argument after it. `reviewNote`: what is
  * said of such a run; not of the session's own agent (lib/advReview.js noteOf, lib/routeTable.js notesOf).
  */
-const reviewNote = 'the code is sent to Anthropic. Its tools can only read. That they cannot reach other files on this machine is not tested, so count on it that they can.';
+const reviewNote = 'the code is sent to Anthropic. Its tools can only read, and it is started with rules that keep it out of .env files, key files and privatePaths in the project (Codex and Antigravity are only told to stay out). These rules are not tested with a real Claude Code, and neither is that it cannot reach other files on this machine, so count on it that it can.';
 const reviewReady = () => ({ ok: true, reason: null });
-function reviewRun({ prompt, model }) {
+
+/** Files with secrets by their names, closed wherever they are in the project (lib/ownedFilesAdd.js TRACK_SECRET_FILE; board.key is one of them). */
+const SECRET_NAMES = [
+  '.env', '.env.*', '*.env', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
+  '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.pgpass', '.yarnrc', '.yarnrc.yml', 'secrets*.json', 'credentials*.json',
+];
+
+/**
+ * The Read rules (Claude Code holds Grep and Glob to them too) that close the secret files and the `closed` paths below `root`, also in
+ * the worktrees there. They go on the command line: with -p a settings file with a fault is ignored without a word. null when a
+ * rule could not say the path as it is (a pattern character, a parenthesis, a network path): then the folder is not given.
+ */
+function closedReads(root, closed) {
+  const path = require('node:path');
+  if (!Array.isArray(closed)) return null;
+  const own = path.resolve(root);
+  const bases = new Set([own]);
+  try {
+    bases.add(require('node:fs').realpathSync.native(own)); // a rule on a link does not have to hold for the folder it leads to
+  } catch {
+    /* error-ignored: a folder that cannot be resolved has no second name to close */
+  }
+  const rules = [];
+  for (const base of bases) {
+    const at = (path.sep === '\\' ? base.replace(/\\/g, '/') : base).replace(/^([A-Za-z]):/, (_, c) => `/${c.toLowerCase()}`).replace(/\/$/, '');
+    if (at.startsWith('//') || [at, ...closed].some((p) => /[()[\]*?\\]/.test(p))) return null;
+    rules.push(...SECRET_NAMES.map((n) => `${at}/**/${n}`));
+    for (const tree of [at, `${at}/.claude/worktrees/*`]) rules.push(...closed.flatMap((p) => [`${tree}/${p}`, `${tree}/${p}/**`]));
+  }
+  return rules.map((r) => `Read(/${r})`);
+}
+
+/** `root` with `closed`: the project folder it may read around in, and the paths there it may not (lib/advReview.js aroundOf). */
+function reviewRun({ prompt, model, root = null, closed = null }) {
+  const deny = root ? closedReads(root, closed) : null;
   const own = helper.settings({ role: require('../../advReview.js').REVIEWER });
   const effort = own.effort === 'low' ? 'medium' : own.effort;
   return {
@@ -326,9 +360,11 @@ function reviewRun({ prompt, model }) {
     envPass: [...helper.envPass],
     args: [
       '-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk',
-      '--tools', READ_TOOLS.join(','), '--disallowed-tools', NOT_READ_ONLY.join(','), '--strict-mcp-config',
+      '--tools', READ_TOOLS.join(','), '--disallowed-tools', NOT_READ_ONLY.join(','), ...(deny ?? []), '--strict-mcp-config',
       ...(effort ? ['--effort', effort] : []),
       ...(model ?? own.model ? ['--model', model ?? own.model] : []),
+      // The assignment asks for the code around the changes, and dontAsk refuses a read outside the folder it starts in.
+      ...(deny ? ['--add-dir', root] : []),
     ],
   };
 }

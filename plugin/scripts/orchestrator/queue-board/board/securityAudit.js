@@ -179,7 +179,7 @@ function securityAuditSection() {
       'section',
       { class: 'checks-audit', 'aria-labelledby': 'checks-audit' },
       el('h3', { id: 'checks-audit', class: 'decide-group-title', tabindex: '-1', 'data-focus': 'checks:audit', text: 'Security audit' }),
-      el('p', { class: 'checks-text', text: 'The security audit goes through the code you choose with a checklist, unit by unit (one folder and one part of the checklist); the adversarial review reads only the new commits.' }),
+      el('p', { class: 'checks-text', text: 'The security audit goes through the code you choose with a checklist, unit by unit (one folder and one part of the checklist); the external review reads only the new commits.' }),
       none
         ? el('p', { class: v?.error ? 'setting-error' : 'checks-text', role: v && !v.error ? null : 'status', text: none })
         : [

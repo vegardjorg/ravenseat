@@ -123,7 +123,7 @@ async function serve(url: string, body: any, s: { file: string; refuse: string |
 
 /** The tab on a config text kept here; a save goes through the server's handler (serve). */
 function tab(own: object, { demo = false } = {}) {
-  const s = { file: JSON.stringify(own), refuse: null as string | null, posts: [] as any[], ran: [] as string[][], says: '', shown: [] as string[][] };
+  const s = { file: JSON.stringify(own), refuse: null as string | null, posts: [] as any[], ran: [] as string[][], says: '', shown: [] as string[][], done: [] as string[] };
   const config = () => QC.merge(QC.STANDARD, JSON.parse(s.file));
   const page: any = { createElement: (tag: string) => Object.assign(new El(tag), { page }) };
   const main = page.createElement('main');
@@ -131,7 +131,7 @@ function tab(own: object, { demo = false } = {}) {
   const byId = (id: string) => main.all().find((n: El) => n.id === id) ?? null;
   const t: any = { view: 'routing', data: { routing: routingNow(config(), { host: 'claude' }) } };
   const given: Record<string, unknown> = {
-    document: page, $: byId, main, t, demoOn: () => demo, messageWithInfo: (_done: string, answer: any) => void s.shown.push(answer.info ?? []), pluginDialog: async () => false,
+    document: page, $: byId, main, t, demoOn: () => demo, messageWithInfo: (done: string, answer: any) => void (s.done.push(done), s.shown.push(answer.info ?? [])), pluginDialog: async () => false,
     api: async () => ({}),
     update: async () => void (t.data = { routing: routingNow(config(), { host: 'claude' }) }),
     writeWithGuard: async (url: string, body: any) => {
@@ -144,7 +144,7 @@ function tab(own: object, { demo = false } = {}) {
   const source = (f: string) => fs.readFileSync(path.join(CLIENT, 'board', f), 'utf8');
   const elCode = /^function el\([\s\S]*?^\}/m.exec(source('core.js'))![0];
   // eslint-disable-next-line no-new-func
-  const code = new Function(...Object.keys(given), [elCode, source('advReview.js').replace(/^document\.addEventListener\([\s\S]*?^\}\);/m, ''), source('routing.js'), 'return { drawRouting, advStartsField };'].join('\n'))(...Object.values(given));
+  const code = new Function(...Object.keys(given), [elCode, /^function foldable\([\s\S]*?^\}/m.exec(source('settings.js'))![0], 'const isOpen = () => false; const rememberOpen = () => undefined;', source('advReview.js').replace(/^document\.addEventListener\([\s\S]*?^\}\);/m, ''), source('routing.js'), 'return { drawRouting, advStartsField };'].join('\n'))(...Object.values(given));
   code.drawRouting();
   const press = async (id: string) => {
     byId(id).press();
@@ -183,7 +183,7 @@ describe('the other starts of the adversarial review on the Routing tab', () => 
   });
 
   it('XREVIEW-OTHER-MODEL-1: turned on from the tab, by itself or by another start, it shows who reads the code and which company gets it', async () => {
-    const line = 'codex reads the code for the adversarial review: it goes to OpenAI.';
+    const line = 'codex reads the code for the external review: it goes to OpenAI.';
     for (const id of ['routing-adv-on', 'routing-adv-start-push']) {
       const p = tab({});
       p.s.says = line;
@@ -195,6 +195,16 @@ describe('the other starts of the adversarial review on the Routing tab', () => 
     const s = { file: '{}', refuse: 'no\nmore', ran: [] as string[][] };
     expect((await serve('/api/setting', { key: 'adversarialReview.enabled', value: 'on' }, s)).answer.info).toBeUndefined();
     expect((await serve('/api/setting', { key: 'adversarialReview.everyCommits', value: '5' }, { ...s, refuse: null })).answer.info).toEqual([]);
+  });
+
+  it('L3: the messages after a save of the switch and of the number read as sentences', async () => {
+    const p = tab({});
+    await p.press('routing-adv-on');
+    const every = p.byId('routing-adv-every')!;
+    every.value = '30';
+    every.press();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(p.s.done).toEqual(['External review by itself: on', 'External review every 30 commits']);
   });
 
   it('a refused save shows the old value and the reason', async () => {

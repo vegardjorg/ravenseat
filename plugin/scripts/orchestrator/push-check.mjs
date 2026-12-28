@@ -30,7 +30,7 @@
 // (the proof push, the cut point, the first push, the NOT YET override) is printed only after the owner's "push".
 // PUSH-HOLD-FLOW-1: a "Secret scan:" line after the verdict (JSON: secret_scan) runs the push guard's own scan on what
 // a push of the tip sends and names every finding (file, line, rule, commit, never the value).
-// ADV-TRIGGERS-2: with push in adversarialReview.starts (off by default), the adversarial review of those commits starts
+// ADV-TRIGGERS-2: with push in adversarialReview.starts (off by default), the external review of those commits starts
 // after the report, and push-check waits for it for at most 30 minutes (reviewPush). It changes no verdict and no exit code.
 //
 // Use: node scripts/orchestrator/push-check.mjs [--feature <name>] [--from <remote>/<baseBranch>] [--to <baseBranch>] [--json]
@@ -68,7 +68,7 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
       '  --watch-ci     watch CI on a pushed commit: exit 0 green or an owner question, 9 a failed check, 10 timeout',
       '  --ci-recheck   only recheck an open CI red',
       '',
-      'With push in adversarialReview.starts, the text form also starts an adversarial review of these commits and waits for',
+      'With push in adversarialReview.starts, the text form also starts an external review of these commits and waits for',
       'it, at most 30 minutes, after the report is printed. What it finds stops nothing.',
       '',
       'Exit: 0 checked, 1 error, 2 the owner decides first (commits not from the queue in mode threshold, changed git hooks',
@@ -447,7 +447,7 @@ process.exitCode = (OUTSIDE.held && SETUP.mode !== 'owner') || PREPUSH.blocked ?
 if (plan.total && !AS_JSON && require('./lib/advReview.js').startOn(K, 'push')) await reviewPush();
 
 /**
- * ADV-TRIGGERS-2 (adversarialReview.starts has push): starts the adversarial review of what the push sends and waits for it,
+ * ADV-TRIGGERS-2 (adversarialReview.starts has push): starts the external review of what the push sends and waits for it,
  * for at most 30 minutes (lib/advReview.js pushReview). It prints its lines and changes no verdict and no exit code.
  */
 async function reviewPush() {

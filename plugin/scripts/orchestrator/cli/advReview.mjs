@@ -7,6 +7,7 @@
 //   xreviewNow({ agents, from })    `ravenseat xreview now`: one review at once, also with the setting off
 //   xreviewStatus()                 `ravenseat xreview status`: the count, the running review, the last result
 //   advReviewTurnedOn(config)       who reads the code, said when a setting turns the review on (XREVIEW-OTHER-MODEL-1)
+//   advReviewChosen(config)         an agent was named in a setting: the one that was shown before is forgotten
 //   xreviewRun(id, agent)           `ravenseat xreview run <id> <agent>`: the background process of an agent outside this
 //                                   session, started by launch below; not for people. On a host that ends a run with
 //                                   its command (AGY-WAIT-REST-1) launch starts nothing, and the command that asked for
@@ -215,7 +216,7 @@ export function advReviewStep({ show = true } = {}) {
     const out = AR().tick({ ...deps(), show: show && process.env.QUEUE_TICK !== 'run-once' });
     return { ...out, runs: runLines() };
   } catch (e) {
-    return { items: [], lines: [`XREVIEW: the adversarial review was left out of this pulse (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}). Everything else goes on.`], marks: [] };
+    return { items: [], lines: [`XREVIEW: the external review was left out of this pulse (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}). Everything else goes on.`], marks: [] };
   }
 }
 
@@ -251,7 +252,7 @@ function stateHere() {
   try {
     return AR().readState(FOLDER);
   } catch (e) {
-    return die(`The state of the adversarial review in ${FOLDER} cannot be read, so nothing was done (${String(e?.message ?? e).split('\n')[0]}).`);
+    return die(`The state of the external review in ${FOLDER} cannot be read, so nothing was done (${String(e?.message ?? e).split('\n')[0]}).`);
   }
 }
 
@@ -328,6 +329,18 @@ export function advReviewTurnedOn(config) {
     for (const l of AR().turnedOn({ ...deps(), config })) console.log(l);
   } catch (e) {
     console.log(`Who reads the code could not be found (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}), so nothing is sent until you turn it on again or name one with ${CLI} settings set adversarialReview.agents.`);
+  }
+}
+
+/**
+ * An agent was named in the settings (cli/settings.mjs): the client that was shown before is forgotten at once, not at the next pulse.
+ * Never throws and says nothing: a state that cannot be read starts no review either.
+ */
+export function advReviewChosen(config) {
+  try {
+    AR().forgetReader({ folder: FOLDER, config });
+  } catch {
+    // error-ignored: the next tick and the next start do it too (lib/advReview.js)
   }
 }
 

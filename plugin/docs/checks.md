@@ -115,7 +115,7 @@ From the top down:
    `"check": "tsc && eslint ."` is a type check and a lint.
    When there are any, the last row is **Gates from known bugs**: how many wait for your yes, how many are approved and
    how many are done (see [Known bugs become gates](queue.md#known-bugs-become-gates)). Under the table stand the last
-   security audit and the last adversarial reviews.
+   security audit and the last external reviews, with the newest verdict first.
 5. **Guards and failures**: the failures that went red the same way more than once and the guard registry (see
    [below](#the-guard-registry-and-repeated-failures)).
 6. **Secret reads**: how often an agent printed a secret file or all environment variables, per track, in the last 7

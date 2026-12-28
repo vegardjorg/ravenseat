@@ -1,6 +1,6 @@
 // =============================================================
-// cli/xreview.mjs: `ravenseat xreview`, a neutral change package for a review the owner runs by hand, and the way its
-// findings come back in a fixed form (XR-1), and the adversarial review of the base branch (ADV-REVIEW-1).
+// cli/xreview.mjs: `ravenseat xreview`: the external review of the base branch (ADV-REVIEW-1), and a manual copy-paste tool for one
+// task (XR-1): a neutral change package to paste into another tool, and the way its findings come back in a fixed form.
 //
 //   ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>] [--scratchpad <dir>]
 //        writes <dir>/<id>-<sha12>.md (default <dataFolder>/xreview/): the track branch's diff against the base, bound
@@ -15,7 +15,7 @@
 //        (with an id) writes the findings not judged false-positive or duplicate as plain file:line lines, with nothing
 //        about where they came from, for `ravenseat resume <id> --reason fix --findings-file <file>`.
 //   ravenseat xreview judge <F-id> accepted|false-positive|duplicate [--reason "<why>"]
-//        the verdict on an imported finding or one from an adversarial review, a follow-up row in the finding log
+//        the verdict on an imported finding or one from an external review, a follow-up row in the finding log
 //        (lib/findingLog.js setVerdict). --reason goes with the two that reject it, and is kept as its outcome `left`.
 //   ravenseat xreview list --sources [--json]
 //        per review source: H/M findings, unique, overlap with other sources, false positives and duplicates from the
@@ -23,7 +23,7 @@
 //   ravenseat xreview cost <source> --minutes N [--usd X]
 //        appends the owner's time (and money) for a run to <dataFolder>/xreview/costs.jsonl, never to the queue.
 //
-// The adversarial review of the base branch (ADV-REVIEW-1; cli/advReview.mjs, rules in lib/advReview.js):
+// The external review of the base branch (ADV-REVIEW-1; cli/advReview.mjs, rules in lib/advReview.js):
 //   ravenseat xreview now [--agents <a>[,<b>]] [--from <commit>]
 //        starts one at once with claude, codex or antigravity, one or two of them. With adversarialReview.enabled off,
 //        --agents is required. --from: the commit it starts after (default the last reviewed one).
@@ -34,7 +34,7 @@
 //
 // pack, import, judge, cost, now and run refuse inside a track worktree: the packages, the finding log and the review
 // are the main session's. list and status only read. Friction note: pack, import, list, judge and cost are manual and
-// cost no tokens, so they have no setting. The adversarial review costs agent runs: `now` runs only when typed, and what
+// cost no tokens, so they have no setting. The external review costs agent runs: `now` runs only when typed, and what
 // starts by itself is off until adversarialReview.enabled is on.
 //
 // Used by: queue.mjs (dispatch). Tested in: __tests__/xreviewFlow.test.ts, lib/__tests__/xreview.test.ts.
@@ -248,7 +248,7 @@ function judge() {
   if (reason && verdict === 'accepted') die('--reason goes with false-positive and duplicate; an accepted finding becomes a task.');
   const row = FLOG.read(null, { includeArchive: true }).rows.find((r) => r.id === fid);
   if (!row) die(`Unknown finding ${fid}.`);
-  if (!XR.sourceOf(row)) die(`${fid} is not from ${CLI} xreview import or an adversarial review; judge only those.`);
+  if (!XR.sourceOf(row)) die(`${fid} is not from ${CLI} xreview import or an external review; judge only those.`);
   require('./lib/advVerify.js').storeVerdict(fid, verdict, reason);
   console.log(`${fid}: ${verdict}.`);
 }

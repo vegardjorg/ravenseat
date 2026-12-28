@@ -143,7 +143,7 @@ each row's level is a pill: red for high, orange for medium, yellow for low. The
 repeat are under **Guards and failures**. Every part and rule: [The Checks tab](checks.md).
 
 **Routing.** Who does what: one row per kind of work (build, investigate, spare, review, security review, plan check,
-adversarial review, check of findings) with the client and the model that does it now, and which company gets the code.
+external review, check of findings) with the client and the model that does it now, and which company gets the code.
 "Standard" is the client that runs the queue, by name. A client that is not installed or not signed in is shown with the
 reason and cannot be chosen; if it was set already, the row says who does the work until then. A client that is refused
 for another reason may still run, so its row keeps the company it sends code to. A line above the table says what a
@@ -584,7 +584,7 @@ top, seen from every tab; under them the settings are in four tabs named after w
 
 | Tab | What is in it |
 |---|---|
-| **Run & Cost** | **Models**, Limits and cost (concurrent tracks, daily quota, night run, the agents' context), Machine load, **Other clients**, **Auto-accept proposals**, **Helper agents**, **Adversarial review**, Review and agents, Scope and catalog |
+| **Run & Cost** | **Models**, Limits and cost (concurrent tracks, daily quota, night run, the agents' context), Machine load, **Other clients**, **Auto-accept proposals**, **Helper agents**, **External review**, Review and agents, Scope and catalog |
 | **Quality & Safety** | Gates (the gate time limits among them), Tests and evidence, the **Show the Checks tab** switch, Checks tab and learning, File and read guards, Command and secret guards, Permission prompts |
 | **Git & Push** | Project and git, Merge and push (who pushes, pull requests, migrations), **Tidy**, Private and sharing, History and storage, **Undo last** |
 | **Board & Interface** | **Guidance**, Board and advice (owner questions, writing style), Theme, Plans and focus, **Keyboard shortcuts**, **Cloud**, and **Logo and mascot** last |
@@ -1108,7 +1108,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and its count), `checks.js` (the Checks tab), `routing.js` (the Routing tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the external review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and its count), `checks.js` (the Checks tab), `routing.js` (the Routing tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint), `learn.js` (the Learn coach) and `start.js` (update banner, logo and
@@ -1135,5 +1135,5 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   files run only on the server and are never served (`STATIC` is an allow list).
 - `data/`: what those routes send, built on the server, one module per group: `tracks.mjs` (git, base health, push
   batch and the agent badges), `state.mjs` (the board's state), `statistics.mjs` (the time log, Statistics, History,
-  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the adversarial review), `securityAudit.mjs` (the last security audit) and `setup.mjs` (the update
+  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the external review), `securityAudit.mjs` (the last security audit) and `setup.mjs` (the update
   banner and the setup panel). Each keeps its own caches; like `api/`, never served.

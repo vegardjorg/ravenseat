@@ -23,6 +23,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When commits you made yourself hold a push, the push verdict and the automatic push line call them yours, and name the author of anyone else's.
 - With only Antigravity, `ravenseat setup --client antigravity --apply` sets it up with no setting first, and each builder Ravenseat starts there gets the same hooks in its worktree, where git does not see them. An old `clients.hostSetup` is ignored.
 - With no agent chosen, the adversarial review is done by another provider than the one that built the code; turning it on says who reads the code and which company gets it, and nothing is sent before that.
+- The review that starts every few commits is now called External review. It reads the new work with fresh eyes, and its short verdict comes first, marked as the reviewer's opinion.
 
 ### Fixed
 - An owner action during `ravenseat wait --pulse` no longer ends an automatic step midway when its lock file cannot be read for a moment.

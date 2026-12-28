@@ -392,8 +392,12 @@ function setSetting() {
   reviewLines(key, p.value);
 }
 
-/** XREVIEW-OTHER-MODEL-1: the adversarial review was turned on, so who reads the code and which company gets it is said here, before any start. */
+/**
+ * XREVIEW-OTHER-MODEL-1: the external review was turned on, so who reads the code and which company gets it is said here, before any
+ * start. An agent that is named makes it forget the one it showed before.
+ */
 function reviewLines(key, value) {
+  if (key === 'adversarialReview.agents') void import('./advReview.mjs').then((m) => m.advReviewChosen(KK.config({ fresh: true })));
   const on = key === 'adversarialReview.enabled' ? value === true : key === 'adversarialReview.starts' && value.length > 0;
   if (on) void import('./advReview.mjs').then((m) => m.advReviewTurnedOn(KK.config({ fresh: true })));
 }

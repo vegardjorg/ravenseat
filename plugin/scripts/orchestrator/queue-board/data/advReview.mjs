@@ -1,5 +1,5 @@
 // =============================================================
-// queue-board/data/advReview.mjs: the adversarial review for the board (ADV-REVIEW-2), the part `advReview` of GET
+// queue-board/data/advReview.mjs: the external review for the board (ADV-REVIEW-2), the part `advReview` of GET
 // /api/state: the settings, which agents can be chosen, the count of commits, the running review and the last results.
 //
 // Every rule is lib/advReview.js; this module only reads. With the setting off no git is read. What cannot be read is an
@@ -54,7 +54,23 @@ function unformedIn(lines, at) {
 }
 
 /**
- * One joint list (lib/advReview.js listText) as numbers: { from, to, findings, missing, unformed, left, groups }.
+ * The verdicts of the reviewers: [{ agent, lines }]. They are read only where Ravenseat writes them, right after the title, so a
+ * heading further down (in an answer) is no verdict. [] for a list without one, also one that an earlier version wrote.
+ */
+function verdictsIn(lines) {
+  const out = [];
+  let i = 2;
+  for (let m; (m = /^## The verdict of ([a-z]+) \(/.exec(lines[i] ?? '')); i += 1) {
+    const said = [];
+    for (i += 2; (lines[i] ?? '').startsWith('>'); i += 1) if (lines[i].slice(2)) said.push(lines[i].slice(2));
+    if (said.length) out.push({ agent: m[1], lines: said });
+  }
+  return out;
+}
+
+/**
+ * One joint list (lib/advReview.js listText) as numbers: { from, to, findings, missing, unformed, left, groups }, and `verdicts` when
+ * a reviewer gave one.
  * `groups`: the finding ids of each finding. `unformed`: the agents whose answer is not all in the asked form, so
  * `findings` does not hold all they said. `left`: the files that were left out: for size, or in a review of a plan or a
  * report (`from` and `to` are null) for the reason after the name. Of the whole answers only the agent's name is read: they
@@ -64,7 +80,8 @@ export function readList(text) {
   const lines = String(text).split(/\r?\n/);
   const at = lines.indexOf('## Findings');
   if (at < 0) return null;
-  const range = /^# Adversarial review AR-\d+: ([0-9a-f]+)\.\.([0-9a-f]+)$/.exec(lines[0]) ?? [];
+  // A list from before the review was called External review has its old name.
+  const range = /^# (?:Adversarial|External) review AR-\d+: ([0-9a-f]+)\.\.([0-9a-f]+)$/.exec(lines[0]) ?? [];
   const under = (heading) => {
     const out = [];
     const first = lines.indexOf(heading);
@@ -74,7 +91,9 @@ export function readList(text) {
   const end = lines.findIndex((l, i) => i > at && l.startsWith('## '));
   const rows = lines.slice(at + 1, end < 0 ? undefined : end).filter((l) => l.startsWith('- ['));
   const groups = rows.map((l) => [...l.slice(l.lastIndexOf('] From: ') + 1).matchAll(/\((F-\d+)\)/g)].map((m) => m[1]));
+  const verdicts = verdictsIn(lines);
   return {
+    ...(verdicts.length ? { verdicts } : {}),
     from: range[1] ?? null,
     to: range[2] ?? null,
     findings: rows.length,
