@@ -3,9 +3,13 @@
 // that account's limit is saved under it, pauses only it with usageLimit.scope "account", and reaches the launcher as
 // paused_accounts. The default scope "queue" keeps the old rule: any limit pauses every start.
 // =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const Q = require('../../../../plugin/scripts/orchestrator/lib/clientQuota.js') as any;
 const UL = require('../../../../plugin/scripts/orchestrator/lib/usageLimit.js') as any;
 const TL = require('../../../../plugin/scripts/orchestrator/lib/trackLauncher.js') as any;
 const AT = require('../../../../plugin/scripts/orchestrator/lib/logic/attempt.js') as any;
@@ -197,6 +201,35 @@ describe('QUOTA-PAUSE-REST-1: whose limit is saved', () => {
   it("with scope account a named account's limit is still saved for the launcher, and pauses no start", () => {
     expect(saves('claude', 'codex', 'account', 'work-2')).toBe(true);
     expect(UL.effective(UL.recordFor(null, limit(3), 'work-2', NOW), 'account', NOW)).toBeNull();
+  });
+});
+
+describe('the quota of an Antigravity run that ended at its limit', () => {
+  /** pauseAfterRun with the real reader; `calls`: how often agy usage was started. It fails each time. */
+  const ended = async (kept: object | null) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-agy-'));
+    let calls = 0;
+    const run = async () => {
+      calls += 1;
+      throw new Error('killed');
+    };
+    try {
+      if (kept) fs.writeFileSync(path.join(folder, 'antigravity-quota.json'), JSON.stringify(kept));
+      const quota = (client: string, o: object) => Q.quotaOf(client, { env: {}, run, ...o });
+      const until = await UL.pauseAfterRun({ client: 'antigravity', text: null }, { folder, cfg: {}, host: 'antigravity', quota, now: NOW });
+      return { calls, until };
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  };
+
+  it('a failing agy usage is started once', async () => {
+    expect(await ended(null)).toEqual({ calls: 1, until: null });
+  });
+
+  it('the saved answer still counts when agy usage fails', async () => {
+    const resetsAt = NOW + 3_600_000;
+    expect(await ended({ measured: NOW - 60_000, windows: [{ minutes: 300, used: 100, resetsAt }] })).toEqual({ calls: 1, until: new Date(resetsAt).toISOString() });
   });
 });
 

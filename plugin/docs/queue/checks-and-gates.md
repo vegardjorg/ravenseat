@@ -352,7 +352,7 @@ Three settings are all you need: on or off, every how many commits, and who revi
   agent that is not ready says why and cannot be chosen. The recommended one is marked, with the reason. While it is on, the top shows `Review 6/20`, or
   `Review running, 1 of 2 in` (`Review 1/2 in` in a narrow window). A press shows the last result with its verdict first, what is not in it
   (a missing answer, one that is not in the asked form, files left out for size), who gets the code and where it goes,
-  and Run now, which is the same as `xreview now`. A review started there gets its Claude agent at the next pulse. The last results are listed under Checks > In place.
+  and Run now, which is the same as `xreview now`. When Claude leads, a review started there gets its Claude agent at the next pulse. The last results are listed under Checks > In place.
 - **When nobody answers.** The count stands, one line says why, and the next try comes after 5 more commits or with
   `xreview now`.
 
