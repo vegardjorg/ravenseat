@@ -613,13 +613,30 @@ function readBoundFile(file) {
 }
 
 /**
+ * YES-LIST-1: what a decide --apply recorded, one line per id: the answer in words, and whether it is the recommended one. The
+ * owner said yes to a list, not to this file, so a wrong answer must be seen at once. done: applied entries of DEC.answerPlan.
+ */
+function recordedLines(items, done) {
+  if (!done.length) return [];
+  const shown = (s) => `"${cut(String(s ?? '').replace(/\s+/g, ' ').trim(), 80)}"`;
+  const lines = done.map((p) => {
+    const options = items.filter((x) => x.id === p.id).flatMap((x) => x.options ?? []);
+    const advised = options.filter((o) => o.recommended).map((o) => o.label);
+    const own = !options.some((o) => o.label === p.label);
+    const mark = !advised.length ? 'no recommendation' : advised.includes(p.label) ? 'as recommended' : `NOT the recommendation: ${shown(advised[0])}`;
+    return `  ${p.id} = ${shown(own ? (p.action?.answer ?? p.label) : p.label)} (${mark})`;
+  });
+  return ['', `Recorded (${done.length}); check each answer against what the owner said yes to:`, ...lines];
+}
+
+/**
  * `ravenseat decide --apply <file> --by owner` (PERM-10): the owner's answers of a whole /decide round in ONE call, so
  * the permission dialog comes once per round, not once per item. The file is JSON the skill writes with Write:
  * `[{ "id": "Q-1", "answer": "recommended" | "<option number or label>" | "<own words>", "note": "<text>" }]`; an id
  * may also be a number of the list decide printed last (pickIds, the same stale-list check). Every entry is checked
  * first (DEC.answerPlan): one bad entry stops it all before anything is written and is named by its place and id. Then
  * each answer runs as its own queue.mjs child, the command the single answer runs, so every answer is its own owner
- * row with the same actor. A "Seen" answer is recorded as Seen (U4). Exit 1 when anything failed.
+ * row with the same actor. A "Seen" answer is recorded as Seen (U4). It ends with recordedLines. Exit 1 when anything failed.
  * Friction: none for the owner; one write file for the skill.
  */
 function applyAnswers(j, queue) {
@@ -652,9 +669,11 @@ function applyAnswers(j, queue) {
   }
   let failed = 0;
   const seen = [];
+  const done = [];
   for (const p of plan.apply) {
     if (p.args) {
-      if (!runChild(p)) failed += 1;
+      if (runChild(p)) done.push(p);
+      else failed += 1;
       continue;
     }
     const x = j.items.find((it) => it.id === p.id);
@@ -662,6 +681,7 @@ function applyAnswers(j, queue) {
     else {
       console.log(`Left ${p.id} as is: "${p.label}" writes nothing.`);
       APPLIED.n += 1; // the owner's answer was carried out (it writes nothing): the line stays spent
+      done.push(p);
     }
   }
   if (seen.length) {
@@ -671,7 +691,9 @@ function applyAnswers(j, queue) {
     for (const r of s.refused) console.error(`Failed ${r.id}: ${r.why}`);
     if (s.error) console.error(`Failed to record Seen (${s.error}): ${seen.join(', ')}`);
     failed += s.refused.length + (s.error ? seen.length : 0);
+    done.push(...plan.apply.filter((p) => s.marked.includes(p.id)));
   }
+  for (const l of recordedLines(j.items, done)) console.log(l);
   if (failed) process.exit(1);
 }
 

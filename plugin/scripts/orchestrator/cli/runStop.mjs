@@ -20,7 +20,6 @@
 // =============================================================
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -183,11 +182,4 @@ export async function cmdRunStopDispatch() {
   process.exit(cmdRunStop(a.slice(1), { cli: CLI }));
 }
 
-const isMain = (() => {
-  try {
-    return path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url);
-  } catch {
-    return false;
-  }
-})();
-if (isMain) process.exit(cmdRunStop(process.argv.slice(2)));
+if (require('../lib/projectRoot.js').startedAs(import.meta.url)) process.exit(cmdRunStop(process.argv.slice(2)));

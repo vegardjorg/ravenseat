@@ -388,6 +388,8 @@ function commonGitDir(dir) {
 function inProject(filePath) {
   const rel = path.relative(K.root, filePath);
   if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return true;
+  // The root can be named through a link (macOS /var is /private/var): the real paths decide.
+  if (require('./lib/pathKey.js').inside(filePath, K.root)) return true;
   const mine = commonGitDir(filePath);
   return mine !== null && mine === commonGitDir(K.root);
 }

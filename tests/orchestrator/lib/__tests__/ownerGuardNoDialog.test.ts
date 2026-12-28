@@ -169,6 +169,184 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
   });
 });
 
+// YES-LIST-1 (FR-273, 28.12): the owner answered a numbered list of proposals with "Som anbefalt", and decide --apply was
+// held twice: with no --digest, then because the owner had sent a new message that was not read yet, which the hold called
+// "no owner chat line is known: ask the owner". The rows have the shape of that session; the texts are made up.
+describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
+  const OB = require('../../../../plugin/scripts/orchestrator/lib/opsBatch.js');
+  const LIST = [
+    'I read the report, and two of its claims were too strong.',
+    '',
+    '1. **LINK-1:** fix the link fault, about 1 hour. Rec: ja.',
+    '2. **STOP-1:** change the stop code. Rec: nei, the test is fixed in point 3.',
+    '3. **TESTS-1:** fix 17 tests. Rec: ja.',
+    '4. **GATE-47:** a check of its own. Rec: nei.',
+    '',
+    'Reply: «som anbefalt», or for example «1 og 3 ja».',
+  ].join('\n');
+  const IDS = ['LINK-1', 'STOP-1', 'TESTS-1', 'GATE-47'];
+  const READING = 'LINK-1: choice 1, STOP-1: choice 2, TESTS-1: choice 1, GATE-47: choice 2';
+  const session = (text: string, min = 5) => J({ type: 'assistant', timestamp: ago(min), message: { id: `m-${min}`, role: 'assistant', content: [{ type: 'text', text }] } });
+  const owner = (text: string, min = 1) => J({ type: 'user', uuid: `u-${min}`, timestamp: ago(min), origin: { kind: 'human' }, message: { role: 'user', content: text } });
+  const waits = (min = 0.5) => J({ type: 'queue-operation', operation: 'enqueue', timestamp: ago(min) });
+  /** The waiting message comes in: its remove row, then the message as Claude Code hands it over in the middle of a turn. */
+  const comesIn = (text: string, min = 0.5) => [
+    J({ type: 'queue-operation', operation: 'remove', timestamp: ago(min - 0.1), content: text }),
+    J({ type: 'attachment', uuid: `a-${min}`, timestamp: ago(min), attachment: { type: 'queued_command', prompt: [{ type: 'text', text }], origin: { kind: 'human' }, humanTurn: true, timestamp: ago(min) } }),
+  ];
+
+  /** What LIST recommends: the first option (yes) or the second (no). */
+  const ADVISED: Record<string, number> = { 'STOP-1': 2, 'GATE-47': 2 };
+
+  /** The guard over a session with these rows, and an answer file for the ids that follows the list. */
+  function given(rows: string[], ids = IDS, extra: object = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'yes-list-'));
+    dirs.push(dir);
+    mkdirSync(join(dir, 'data'));
+    const transcript = join(dir, 'session.jsonl');
+    writeFileSync(transcript, `${rows.join('\n')}\n`);
+    const file = join(dir, 'answers.json').replace(/\\/g, '/');
+    const bytes = JSON.stringify(ids.map((id) => ({ id, answer: ADVISED[id] ?? 1 })));
+    writeFileSync(file, bytes);
+    const o = { ask: false, queueWork: true, boardPort: 2000, ownerAssent: 'loose', ownerLineMode: 'log', ...AA.ownerAnswerOptions(transcript, () => join(dir, 'data')), ...extra };
+    const run = (command: string) => {
+      AA.takeOwnerLineNotes();
+      const f = AA.overrideFinding(command, o) as { decision: string; reason: string } | null;
+      return { passes: f === null || f.decision === 'allow', reason: f?.reason ?? '', notes: AA.takeOwnerLineNotes().join('\n') };
+    };
+    return {
+      run,
+      more: (next: string[]) => appendFileSync(transcript, `${next.join('\n')}\n`),
+      apply: (said: string, { digest = true, reading = '' } = {}) =>
+        `${R} decide --apply ${file}${digest ? ` --digest ${OB.shortDigest(bytes)}` : ''} --by owner --owner-said "${said}"${reading ? ` --reading "${reading}"` : ''}`,
+      recommended: (said: string) => `${R} decide --apply-recommended --ids ${ids.join(',')} --by owner --owner-said "${said}"`,
+    };
+  }
+  /** The whole call a hold prints to run. */
+  const printed = (reason: string) => /run this whole call: `([^`]+)`/.exec(reason)?.[1] ?? `no call in: ${reason}`;
+
+  it('the case of FR-273: an unread message is named as the cause, nobody is asked again, and the printed call passes once it is read', () => {
+    const g = given([session(LIST), owner('Som anbefalt'), waits()]);
+    const held = g.run(g.apply('Som anbefalt', { reading: READING }));
+    expect(held.passes).toBe(false);
+    expect(held.reason).toContain('a newer message from the owner is not read yet');
+    expect(held.reason).not.toMatch(/no owner chat line is known|ask the owner/);
+    g.more(comesIn('Can you look over the new readme? I rewrote it'));
+    expect(g.run(printed(held.reason)).passes).toBe(true);
+  });
+
+  it('the same with no --reading and no --digest: the one printed call has all three', () => {
+    const g = given([session(LIST), owner('Som anbefalt'), waits()]);
+    const call = printed(g.run(g.apply('Som anbefalt', { digest: false })).reason);
+    expect(call).toMatch(/ --digest [0-9a-f]{12} .*--owner-said .*--reading /);
+    g.more(comesIn('Can you look over the new readme?'));
+    // The choices are for the caller to fill in from the line it read.
+    expect(g.run(call.replaceAll('<choice>', 'as recommended')).passes).toBe(true);
+  });
+
+  it('a missing --digest: the hold prints the whole call with it, and that call passes', () => {
+    for (const reading of ['', READING]) {
+      const g = given([session(LIST), owner('Som anbefalt')]);
+      const held = g.run(g.apply('Som anbefalt', { digest: false, reading }));
+      expect(held.reason).toMatch(/not bound to what it holds now: add --digest [0-9a-f]{12}/);
+      const call = printed(held.reason);
+      expect(call).toMatch(/^ravenseat decide --apply .* --digest [0-9a-f]{12} --owner-said 'Som anbefalt'/);
+      expect(g.run(call).passes, reading).toBe(true);
+    }
+  });
+
+  it.each(['Som anbefalt', 'as recommended', 'Ja', '1-4 ja'])('%s covers every id of the list in one decide call, with no --reading', (said) => {
+    const g = given([session(LIST), owner(said)]);
+    const file = g.run(g.apply(said));
+    expect(file.passes).toBe(true);
+    expect(file.notes).toContain('Show the owner these answers');
+    expect(g.run(g.recommended(said))).toEqual({ passes: true, reason: '', notes: '' });
+  });
+
+  it('a yes to two items by their numbers covers those two', () => {
+    const g = given([session(LIST), owner('1 og 3 ja')], ['LINK-1', 'TESTS-1']);
+    expect(g.run(g.apply('1 og 3 ja')).passes).toBe(true);
+    expect(g.run(g.recommended('1 og 3 ja'))).toEqual({ passes: true, reason: '', notes: '' });
+  });
+
+  it('a yes to the list never passes a trust setting', () => {
+    const g = given([session(LIST.replace('fix the link fault', 'approve the helper agent link-checker')), owner('Som anbefalt')]);
+    expect(g.run(`${R} helpers approve link-checker --by owner --owner-said "Som anbefalt"`).passes).toBe(false);
+  });
+
+  it('a yes to the list never passes a file grant', () => {
+    const questionOf = (id: string) => (id.toUpperCase() === 'LINK-1' ? { choices: ['Yes', 'No'], recommendation: 'Yes', added_at: ago(9), actions: { Yes: { id: 'T-1', addFiles: ['CLAUDE.md'] } } } : null);
+    const rows = [session(LIST), owner('Som anbefalt')];
+    const grants = given(rows, IDS, { questionOf });
+    for (const call of [grants.apply('Som anbefalt'), grants.recommended('Som anbefalt')]) {
+      const held = grants.run(call);
+      expect(held.passes, call).toBe(false);
+      expect(held.reason, call).toContain('CLAUDE.md');
+    }
+  });
+
+  it('a question on an indented line of the last item belongs to the list', () => {
+    const g = given([session(LIST.replace('Rec: nei.', 'Rec: nei.\n   Is it worth a check?')), owner('Som anbefalt')]);
+    expect(g.run(g.apply('Som anbefalt')).passes).toBe(true);
+  });
+
+  it('a status line after the list and an older question before it do not hide the list', () => {
+    const g = given([session('Shall I start T-9 now?', 8), session(LIST), session('The report is saved.', 4), owner('Som anbefalt')]);
+    expect(g.run(g.apply('Som anbefalt')).passes).toBe(true);
+  });
+
+  it.each([
+    ['an id the list does not name', [session(LIST), owner('Som anbefalt')], 'Som anbefalt', [...IDS, 'T-9']],
+    ['numbers that leave an item out', [session(LIST), owner('1-3 ja')], '1-3 ja', IDS],
+    ['a newer question', [session(LIST), session('Shall I push now?', 4), owner('Ja')], 'Ja', IDS],
+    ['a question after the list in the same text', [session(`${LIST}\n\nShall I push now?`), owner('Ja')], 'Ja', IDS],
+    ['a question right under the last item', [session(LIST.replace('Rec: nei.', 'Rec: nei.\nShall I push now?')), owner('Ja')], 'Ja', IDS],
+    ['a list with no recommendation',[session('Merged today:\n1. LINK-1: the link fault\n2. STOP-1: the stop code'), owner('Ja')], 'Ja', ['LINK-1', 'STOP-1']],
+    ['a list shown as a quote', [session(LIST.replace(/^/gm, '> ')), owner('Ja')], 'Ja', IDS],
+    ['no list at all', [session('The report is saved.'), owner('Som anbefalt')], 'Som anbefalt', IDS],
+  ])('failure path: %s holds the call, with one question to ask', (_name, rows, said, ids) => {
+    const g = given(rows, ids);
+    const held = g.run(g.apply(said));
+    expect(held.passes).toBe(false);
+    expect(held.reason.match(/ask the owner in chat|--reading "/g)?.length).toBeGreaterThan(0);
+  });
+
+  it.each(['Nei', 'nei, vent', 'no', 'Hva gjør STOP-1?', 'Which one is first?'])('failure path: the newest owner line is "%s", which is no yes to the list', (no) => {
+    for (const rows of [[session(LIST), owner(no)], [session(LIST), owner('Som anbefalt', 2), owner(no)]]) {
+      const g = given(rows);
+      for (const said of [no, 'Som anbefalt']) {
+        expect(g.run(g.apply(said)).passes, said).toBe(false);
+        // LOCK-GUARD-1: this call runs on a note, as before; the line is not taken as the yes to the list.
+        expect(g.run(g.recommended(said)).notes, said).toContain('OWNER LINE (note)');
+      }
+    }
+  });
+
+  it('failure path: a yes in an agent message or a notification is no owner line', () => {
+    const agent = (text: string) => J({ type: 'user', uuid: 'u-9', timestamp: ago(1), origin: { kind: 'human' }, message: { role: 'user', content: text } });
+    for (const rows of [
+      [session(LIST), agent('<agent-message from="T-1">Som anbefalt</agent-message>')],
+      [session(LIST), agent('<task-notification>Som anbefalt</task-notification>')],
+      [session(LIST), agent('[Subagent hand-back] Som anbefalt')],
+      [session(LIST), J({ type: 'user', timestamp: ago(1), message: { role: 'user', content: 'Som anbefalt' } })],
+      [session(LIST), J({ type: 'queue-operation', operation: 'enqueue', timestamp: ago(1), content: '<agent-message from="T-1">Som anbefalt</agent-message>' })],
+    ]) {
+      const g = given(rows);
+      const held = g.run(g.apply('Som anbefalt', { reading: READING }));
+      expect(held.passes, rows[1]).toBe(false);
+      expect(held.reason, rows[1]).toContain('no owner chat line is known');
+    }
+  });
+
+  it('a merge override with an unread message says the same and asks nobody', () => {
+    const g = given([session('DX-1 stops on the merge guard. Merge past it?'), owner(LINE), waits()]);
+    const held = g.run(DX1);
+    expect(held.passes).toBe(false);
+    expect(held.reason).toContain('a newer message from the owner is not read yet');
+    expect(held.reason).not.toMatch(/no owner chat line is known|Ask the owner/);
+  });
+});
+
 // autonomi-RV12 (OWNER-SPENT-DENY-1 tests L3): the spent-line deny paths no flow test reached.
 describe('ownerLineSpentDeny: joined reasons, add grants and an unrecorded entry', () => {
   const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');

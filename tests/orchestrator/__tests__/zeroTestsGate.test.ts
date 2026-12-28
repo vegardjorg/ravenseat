@@ -30,6 +30,7 @@ const GATE_JS = [
   'const mode = process.argv[2];',
   "if (mode === 'none') console.log('No test files found, exiting with code 0');",
   "if (mode === 'tests') console.log(' Test Files  3 passed (3)\\n      Tests  12 passed (12)');",
+  "if (mode === 'where') require('node:fs').writeFileSync('../ran-in.txt', require('node:fs').realpathSync.native(process.cwd()));",
   "if (mode === 'unittest0') console.log('Ran 0 tests in 0.000s\\n\\nOK');",
   'process.exit(0);',
   '',
@@ -116,8 +117,8 @@ function project(config: Record<string, unknown>, taskExtra: Record<string, unkn
     const r = spawnSync(process.execPath, [QUEUE, ...args], { encoding: 'utf8', env, cwd: folder });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
-  const gates = (cwd = worktree) => {
-    const r = spawnSync(process.execPath, [GATES, '--quick'], { encoding: 'utf8', env, cwd });
+  const gates = (cwd = worktree, extra: NodeJS.ProcessEnv = {}) => {
+    const r = spawnSync(process.execPath, [GATES, '--quick'], { encoding: 'utf8', env: { ...env, ...extra }, cwd });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   const find = () => (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as Queue).tasks[0];
@@ -136,8 +137,35 @@ function project(config: Record<string, unknown>, taskExtra: Record<string, unkn
     }
   };
   const pkg = () => fs.readFileSync(path.join(String(find().review_package), '00-package.md'), 'utf8');
-  return { run, gates, find, report, evidence, pkg };
+  return { run, gates, find, report, evidence, pkg, folder, repo };
 }
+
+// MACOS-LINK-1: on macOS the temp folder is reached through a link (/var is /private/var), a junction on Windows.
+describe('QUEUE_ROOT through a link to a folder that is not a git repo', () => {
+  const linkTo = (folder: string) => {
+    const link = `${folder}-link`;
+    fs.symlinkSync(folder, link, process.platform === 'win32' ? 'junction' : 'dir');
+    temporary.unshift(link); // removed before its target
+    return link;
+  };
+
+  it('the gate commands run in the repo under it that the call stands in', () => {
+    const p = project({ gates: { quick: [gate('where')] } });
+    const repo = fs.realpathSync.native(p.repo);
+    const r = p.gates(repo, { QUEUE_ROOT: linkTo(p.folder) });
+    expect(r.out).toContain('ALL GREEN');
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(p.folder, 'ran-in.txt'), 'utf8')).toBe(repo);
+  }, 120_000);
+
+  it('a data folder named through the link, inside the checked tree and not ignored, gets no gate log', () => {
+    const p = project({ gates: { quick: [gate('tests')] } });
+    const link = linkTo(p.folder);
+    const r = p.gates(fs.realpathSync.native(p.repo), { QUEUE_FOLDER: path.join(link, 'repo', 'data') });
+    expect(r.out).toContain('ALL GREEN');
+    expect(fs.existsSync(path.join(p.repo, 'data', 'gate-logs'))).toBe(false);
+  }, 120_000);
+});
 
 describe('green, but no tests ran', () => {
   it('a quick gate that ran no test: NOTE, evidence, gate_check.zeroTests, package section; receive goes on', () => {

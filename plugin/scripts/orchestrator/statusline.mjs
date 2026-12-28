@@ -40,7 +40,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const MISSING = '-';
@@ -207,7 +206,4 @@ async function main() {
 }
 
 // Run as a script (not when a test imports the functions).
-const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
-const isMain =
-  process.platform === 'win32' ? started.toLowerCase() === import.meta.url.toLowerCase() : started === import.meta.url;
-if (isMain) main().catch(() => process.stdout.write('statusline: -\n'));
+if (require('./lib/projectRoot.js').startedAs(import.meta.url)) main().catch(() => process.stdout.write('statusline: -\n'));

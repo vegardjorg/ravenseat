@@ -619,6 +619,12 @@ describe('ravenseat decide --apply <file> --by owner (PERM-10)', () => {
       'Applied T-5: ravenseat approve T-5 --by owner',
       'Applied T-9: ravenseat qa deviation T-9 "the button is cut off on mobile" --by owner',
     ]);
+    // YES-LIST-1: one line per id with the answer in words, and whether it is the recommended one.
+    expect(r.out.slice(r.out.indexOf('Recorded (3)')).trim().split('\n').slice(1)).toEqual([
+      '  Q-1 = "Vendor A" (NOT the recommendation: "Vendor B")',
+      '  T-5 = "Approve" (as recommended)',
+      '  T-9 = "Deviation" (NOT the recommendation: "QA ok")',
+    ]);
     // Three writes, each recorded as the owner's, exactly as the three single commands record them.
     expect(queue().resolved).toContain('Q-1');
     expect(task('T-5').approved_by).toBe('owner');
