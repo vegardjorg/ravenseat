@@ -22,6 +22,8 @@ import * as AG from './antigravitySessionRows';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
+const { HOOK_TIMEOUT_SEC } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/setupPlan.js');
+const { BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
@@ -196,6 +198,28 @@ describe('The Codex bridge as a process', () => {
       expect(r.code, r.out).toBe(0);
       expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
     }, 30_000);
+
+    // AGY-PUSH-BUDGET-1: the policy may take 11 s, so an answer after the bridge's old 4 s still counts.
+    it.each([
+      ['a git call blocks the timer', 'block();'],
+      ['a scan is awaited', 'await new Promise((done) => setTimeout(done, 4500));'],
+      ['a git call blocks the timer and something is awaited after it', 'block(); await new Promise((done) => setTimeout(done, 1));'],
+    ])('gives an answer that took over 4 s: %s', (_, wait) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdx-bridge-'));
+      try {
+        const file = path.join(dir, 'slow.cjs');
+        fs.writeFileSync(file, `const block = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500);
+require(${JSON.stringify(BRIDGE)}).serve({
+  resolveContext: (raw) => ({ client: 'codex', session: raw.session_id, role: 'track' }),
+  decide: async () => { ${wait} return { kind: 'deny', reason: 'fake-slow-answer' }; },
+});\n`);
+        const r = runNode(file, [], { input: payload, timeoutMs: 20_000 });
+        expect(r.code, r.out).toBe(0);
+        expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason).toBe('fake-slow-answer');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }, 30_000);
   });
 
   // CDX-HOOK-PS-1: Codex runs a hook command in PowerShell on Windows, where a line that starts with a quoted path is a text.
@@ -250,12 +274,18 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  /** The bridge's arguments as the installed hooks.json has them; `timeout` null: as a hook installed before the flag. */
+  const bridgeArgs = (timeout: string | null = String(HOOK_TIMEOUT_SEC)) => [
+    '--policy',
+    path.join(orch, 'lib', 'clients', 'antigravity', 'policyAntigravity.js'),
+    ...(timeout === null ? [] : ['--timeout', timeout]),
+  ];
   /** One tool call through the installed bridge and host, started in the folder of hooks.json as Antigravity does. */
   const call = (conversationId: string, name: string, args: object, cwd = project, workspacePaths = [cwd], rootConversationId?: string) => {
     const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId, rootConversationId, cwd, workspacePaths, toolCall: { id: 't', name, args } });
     const ag = path.join(orch, 'lib', 'clients', 'antigravity');
     // CQ_TEST_DIALOG off: the shipped default, where an ask is a deny with one line.
-    const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
+    const r = runNode(path.join(ag, 'bridge.cjs'), bridgeArgs(), { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
     expect(r.code, r.out).toBe(0);
     expect(r.stderr, r.out).toBe('');
     return JSON.parse(r.stdout) as { decision?: string; reason?: string };
@@ -270,7 +300,12 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
 
   it('setup --apply installs into the temp project and names the shipped host', () => {
     expect(applied.code, applied.lines.join('\n')).toBe(0);
-    expect(fs.readFileSync(path.join(hooksDir, 'hooks.json'), 'utf8')).toContain('policyAntigravity.js');
+    const [group] = Object.values(JSON.parse(fs.readFileSync(path.join(hooksDir, 'hooks.json'), 'utf8'))) as { PreToolUse: { hooks: { command: string; timeout: number }[] }[] }[];
+    const [{ command, timeout }] = group.PreToolUse[0].hooks;
+    expect(command).toContain('policyAntigravity.js');
+    // What the command says is what Antigravity goes by.
+    expect(timeout).toBe(HOOK_TIMEOUT_SEC);
+    expect(command.endsWith(` --timeout ${timeout}`), command).toBe(true);
   });
 
   it('a queue run: a write to a guarded file and a forced push are denied with the rule; a clean read and write pass', () => {
@@ -326,14 +361,25 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     fs.mkdirSync(path.join(repo, 'data'));
     execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'more'], { env: cleanGitEnv(), windowsHide: true });
     const ag = path.join(orch, 'lib', 'clients', 'antigravity');
-    const send = (rows: AG.Row[] | null, more: string[] = []) => {
+    const send = (rows: AG.Row[] | null, more: string[] = [], { timeout, env = {} }: { timeout?: string | null; env?: Record<string, string> } = {}) => {
       const transcriptPath = rows ? AG.writeTranscript(path.join(tmp, 'home'), rows) : path.join(tmp, 'none.jsonl');
       const CommandLine = ['git', 'push', ...more, 'origin', 'main'].join(' ');
       const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: AG.CONV, cwd: repo, workspacePaths: [repo], transcriptPath, toolCall: { id: 't', name: 'run_command', args: { CommandLine, Cwd: repo } } });
-      const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
+      const r = runNode(path.join(ag, 'bridge.cjs'), bridgeArgs(timeout), { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined, ...env }), timeoutMs: 30_000 });
       expect(r.code, r.out).toBe(0);
       return { answer: JSON.parse(r.stdout) as { decision?: string; reason?: string }, stderr: r.stderr };
     };
+    // AGY-PUSH-BUDGET-1: at 7 s, on a clock that stands still there, so a busy PC changes nothing: the new hook lets an
+    // approved push through, a hook installed before the flag does not.
+    const still = path.join(tmp, 'still.cjs');
+    fs.writeFileSync(still, `const at = Date.now();
+Date.now = () => at;
+performance.now = () => 7000;
+Object.defineProperty(performance, 'timeOrigin', { value: at - 7000 });\n`);
+    const at7 = { NODE_OPTIONS: `--require "${still.replace(/\\/g, '/')}"`, QUEUE_SECRET_SCANNER: 'builtin' };
+    expect(send([AG.says('push')], [], { env: at7 })).toEqual({ answer: {}, stderr: '' });
+    expect(send([AG.says('push')], [], { timeout: null, env: at7 }).answer).toMatchObject({ decision: 'deny', reason: expect.stringContaining('setup --client antigravity') });
+
     const without = send([AG.asks('The build is green.')]);
     expect(without.answer.decision).toBe('deny');
     expect(without.answer.reason).toContain('own "push" in this chat');
@@ -342,7 +388,38 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     expect(unread.answer).toEqual({});
     expect(unread.stderr).toMatch(/^ravenseat: this push goes on\. The Antigravity chat could not be read here[^\n]*\n$/);
     for (const rows of [[AG.says('push')], null]) expect(send(rows, [['--', 'force'].join('')]).answer.decision).toBe('deny');
+
+    // AGY-PUSH-BUDGET-1: the same approved push, in a process that has already used its time: never let through.
+    const used = (ms: number) => {
+      const file = path.join(tmp, `used-${ms}.cjs`);
+      fs.writeFileSync(file, `const now = performance.now.bind(performance); const start = performance.timeOrigin;
+performance.now = () => now() + ${ms};
+Object.defineProperty(performance, 'timeOrigin', { value: start - ${ms} });\n`);
+      return { NODE_OPTIONS: `--require "${file.replace(/\\/g, '/')}"` };
+    };
+    const slow = send([AG.says('push')], [], { env: used(BUDGET_MS) }).answer;
+    expect(slow.decision).toBe('deny');
+    expect(slow.reason).toContain('ran out of time');
+    expect(slow.reason).not.toContain('setup --client');
+    // A hook installed with 10 s and no flag: denied at the old 6 s, before Antigravity stops it, with the way on.
+    const old = send([AG.says('push')], [], { timeout: null, env: used(6000) }).answer;
+    expect(old.decision).toBe('deny');
+    expect(old.reason).toContain('ravenseat setup --client antigravity --apply');
+    const unreadable = send([AG.says('push')], [], { timeout: 'x' });
+    expect(unreadable.answer.decision).toBe('deny');
+    expect(unreadable.stderr).toMatch(/^Usage/);
   }, 120_000);
+
+  it('the bridge of a hook with the --timeout flag has the long total, and of one without it the short (AGY-PUSH-BUDGET-1)', () => {
+    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
+    const file = path.join(tmp, 'limits.cjs');
+    // The policy reads the command line of the process it is loaded in, which here is the hook's.
+    fs.writeFileSync(file, `const { limitsFor } = require(${JSON.stringify(path.join(ag, 'bridge.cjs'))});
+console.log(JSON.stringify(limitsFor({}, require(process.argv[3]))));\n`);
+    const limits = (timeout?: string | null) => JSON.parse(runNode(file, bridgeArgs(timeout), { cwd: hooksDir, env: cleanEnv(), timeoutMs: 30_000 }).stdout);
+    expect(limits()).toMatchObject({ totalMs: bridge.TOTAL_TIMEOUT_MS, hardMs: bridge.HARD_EXIT_MS });
+    expect(limits(null)).toMatchObject({ totalMs: 8000, hardMs: 9000 });
+  }, 60_000);
 
   it('the installed hook lets the queue commands of the main session through, whatever host they name (SELF-ACCESS-1)', () => {
     const line = (CommandLine: string) => call('conv-user', 'run_command', { CommandLine });

@@ -710,7 +710,7 @@ describe('antigravity setup plan (data only)', () => {
     expect(group.PreToolUse[0].matcher).toBe('*');
     for (const ev of ['SessionStart', 'PreInvocation', 'Stop']) {
       expect(group[ev][0].type).toBe('command');
-      expect(group[ev][0].timeout).toBe(10);
+      expect(group[ev][0].timeout).toBe(20);
     }
     expect(() => buildHookPlan({ node: 'node', bridge: abs('b'), policy: abs('p') })).toThrow(/Absolute/);
     expect(() => buildHookPlan({ node: abs('n'), bridge: abs('b'), policy: abs('p'), timeout: 0 })).toThrow(/timeout/);
@@ -724,10 +724,10 @@ describe('antigravity setup plan (data only)', () => {
     const cmd = buildHookPlan(win);
     expect(cmd.shell).toBe('cmd');
     // AG-SEC-1: cmd /c strips the outer quotes of a line that starts with one, so the cmd form starts with `call`.
-    expect(cmdOf(cmd)).toBe('call "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs"');
+    expect(cmdOf(cmd)).toBe('call "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs" --timeout 20');
     const ps = buildHookPlan({ ...win, shell: 'powershell' });
     expect(ps.shell).toBe('powershell');
-    expect(cmdOf(ps)).toBe('& "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs"');
+    expect(cmdOf(ps)).toBe('& "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policy.cjs" --timeout 20');
     for (const plan of [cmd, ps]) expect(plan.requiredChecks.join(' ')).toMatch(new RegExp(`shell.*${plan.shell}`));
 
     for (const shell of ['cmd', 'powershell']) {

@@ -60,8 +60,9 @@
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), and the soft write warnings
 // (PreToolUse takes no context here).
 // An error is thrown on purpose: the bridge turns it into a deny. Time: the push guard's git calls block the bridge's own
-// timers, and Antigravity lets a hook that is too slow through, so the budget here is below the bridge's 8 s, and a
-// write or a shell line that is not decided by then is a deny.
+// timers, and Antigravity lets a hook that is too slow through, so the budget here is below the bridge's own, and a
+// write or a shell line that is not decided by then is a deny. A hook installed before AGY-PUSH-BUDGET-1 is stopped after
+// 10 s, so it keeps the old budget (limitsOf) until setup runs again.
 // Loading this file has no side effect (setup loads it to check it, packageBuild.js policyHostReady).
 // Tested in antigravityHooks.test.ts, and as the real child process in antigravityBridge.e2e.test.ts.
 // =============================================================
@@ -73,6 +74,7 @@ const { fileURLToPath, pathToFileURL } = require('node:url');
 const { createPolicy, shellDirs, typedTexts, localPath, localPaths } = require('./policy.js');
 const { ALLOWED_ROLES } = require('./hooks.js');
 const { WRITE_TOOLS, targets } = require('./toolPaths.js');
+const { HOOK_TIMEOUT_SEC } = require('./setupPlan.js');
 const PR = require('../../projectRoot.js');
 const PK = require('../../pathKey.js');
 const SC = require('../../shellCommands.js');
@@ -81,8 +83,18 @@ const CALLS = require('../../approval/calls.js');
 
 const CLIENT = 'antigravity';
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..');
-/** Milliseconds from the start of the process: the push guard's git calls end by then, and a later answer is a deny. */
-const BUDGET_MS = 6000;
+/**
+ * Milliseconds from the start of the process: the push guard's git calls and secret scan end by then, and a later answer
+ * is a deny. On a busy PC the git calls alone took over 6 s, and the scan takes 3 s more. Codex uses it too, under its 15 s
+ * hook timeout, which also has to hold the start of PowerShell and node: so not higher.
+ */
+const BUDGET_MS = 11_000;
+/** The budget and the bridge's total for a hook that is stopped after 10 s. */
+const SHORT = Object.freeze({ budgetMs: 6000, totalMs: 8000 });
+/** The limits of this run, from the bridge's command line: the long budget only when the hook says it has the time for it. */
+const limitsOf = (argv) => (argv[4] === '--timeout' && Number(argv[5]) >= HOOK_TIMEOUT_SEC ? { budgetMs: BUDGET_MS } : SHORT);
+const LIMITS = limitsOf(process.argv);
+const OLD_HOOK = 'This hook was installed with a short time limit. The owner can give the checks more time: `ravenseat setup --client antigravity --apply`.';
 const PASS = Object.freeze({ kind: 'pass' });
 const LATE = Object.freeze({
   kind: 'deny',
@@ -279,11 +291,11 @@ function pathForms(text) {
 
 let guardsLoading = null;
 /** Claude's guards as libraries (as lib/userHookPowers.js decideWithGuard loads one), with this hook's time budget. */
-function loadGuards() {
+function loadGuards(budgetMs) {
   guardsLoading ??= (async () => {
     globalThis.RAVENSEAT_HOOK_LIBRARY = true;
     const before = process.env.QUEUE_PUSH_GUARD_BUDGET_MS;
-    process.env.QUEUE_PUSH_GUARD_BUDGET_MS = String(BUDGET_MS); // the push guard reads it once, while it loads
+    process.env.QUEUE_PUSH_GUARD_BUDGET_MS = String(budgetMs); // the push guard reads it once, while it loads
     try {
       const { decideWrite } = await import(pathToFileURL(path.join(SCRIPTS, 'hook-write-guard.mjs')).href);
       const { decideShell, pushVerdict } = await import(pathToFileURL(path.join(SCRIPTS, 'hook-push-guard.mjs')).href);
@@ -573,14 +585,15 @@ function mainControlAsk(p, reads) {
  * The host. Every option is for the tests; the bridge uses the defaults.
  * @param {{ reads?: object, guards?: () => Promise<object>, shellContext?: object, env?: object, enter?: (dir: string) => void,
  *   elapsed?: () => number, record?: (row: object) => void, readings?: (p: string, base: string) => string[], startedIn?: string }} [o]
- *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start;
+ *   enter: makes the project the process's own, so the config and the guards read that one; elapsed: ms since the start; budgetMs: see BUDGET_MS;
  *   readings, startedIn: see HERE; ownerChat ('antigravity' or 'codex'): the client whose chat holds the owner's words (see the header);
  *   onNote: gets the one line about a push that goes on with that chat unread or with no gates (ownerPush). Antigravity's answer to
  *   a tool call has no place for a text beside a pass, so there it goes to stderr; git's own pre-push prints it too
  */
 function createHost({
   reads = projectReads,
-  guards = loadGuards,
+  budgetMs = LIMITS.budgetMs,
+  guards = () => loadGuards(budgetMs),
   shellContext = {},
   env = process.env,
   enter = (dir) => process.chdir(dir),
@@ -737,7 +750,7 @@ function createHost({
     try {
       const folders = { cwd: input.cwd, workspacePaths: input.workspacePaths };
       const projects = input.rootConversationId ? [] : projectsOf(folders, env, from);
-      if (projects.length !== 1 || namedFolders(folders, from).includes(null) || elapsed() >= BUDGET_MS / 2) return PASS;
+      if (projects.length !== 1 || namedFolders(folders, from).includes(null) || elapsed() >= budgetMs / 2) return PASS;
       enter(projects[0]);
       const text = require('./takeoverReminder.js').takeoverLine({
         conversationId: input.conversationId,
@@ -772,7 +785,7 @@ function createHost({
     let tried = 0;
     let noted = null;
     for (const p of named) {
-      if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
+      if (tried++ && elapsed() >= budgetMs) return LATE; // a list made long enough would else end in the bridge's kill
       const r = decideRead({ cwd: input.cwd, tool: { name: 'Read', input: { file_path: p } } }, ctx);
       const answer = answerOf(r, 'read');
       if (answer.kind !== 'pass') return answer;
@@ -839,7 +852,7 @@ function createHost({
         }
         if (SR.shellReadsBoardKey(command, { folder: reads.dataFolder(), cwd, shell: 'powershell' })) return KEY_DENY;
         if (answer.kind !== 'pass') worst = answer;
-        if (elapsed() >= BUDGET_MS) break; // decide() makes it a deny
+        if (elapsed() >= budgetMs) break; // decide() makes it a deny
       }
       if (noted && worst.kind === 'pass') record({ guard: 'secrets', rule: noted, decision: 'log', input: payloadOf(input, context, input.tool) });
       return worst;
@@ -871,7 +884,7 @@ function createHost({
       let answer = await policy.decide(input, context);
       const { name } = input.tool;
       const acts = WRITE_TOOLS.has(name) || name === 'run_command' || Boolean(typedTexts(input.tool)?.length);
-      if (acts && answer.kind !== 'deny' && elapsed() >= BUDGET_MS) answer = LATE;
+      if (acts && answer.kind !== 'deny' && elapsed() >= budgetMs) answer = LATE;
       if (own && answer.kind === 'pass') require('../../approvalAsk.js').settleOwnerSpends('allow'); // the call runs: a yes it used stays used
       if (answer.kind === 'pass') {
         if (goesLine) onNote(goesLine);
@@ -888,9 +901,10 @@ function createHost({
       const byChat = way && (!own || input.transcript) && (shellContext.k ?? reads.config()).approvals?.ask !== true;
       // The shared words for a held post say that no yes in chat can open it, which holds for Claude Code.
       if (asks && byChat && rule === POST_RULE) return { kind: 'deny', reason: `Held (${rule}): ${heldStep(answer.reason)} ${way}` };
-      return { kind: 'deny', reason: asks ? `${reason} ${byChat ? way : OWNER_ONLY}` : reason };
+      const old = own && budgetMs < BUDGET_MS && elapsed() >= budgetMs ? ` ${OLD_HOOK}` : '';
+      return { kind: 'deny', reason: `${reason}${asks ? ` ${byChat ? way : OWNER_ONLY}` : ''}${old}` };
     },
   };
 }
 
-module.exports = { ...createHost(), createHost, textNaming, localInput, BUDGET_MS };
+module.exports = { ...createHost(), limits: { totalMs: LIMITS.totalMs }, createHost, limitsOf, textNaming, localInput, BUDGET_MS };

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // =============================================================
 // clients/antigravity/bridge.cjs: the command an Antigravity hooks.json entry would run (`type: "command"`):
-// `node bridge.cjs --policy <absolute trusted policy module>`. It reads one hook payload from stdin, asks the policy
+// `node bridge.cjs --policy <absolute trusted policy module> [--timeout <the hook's limit in seconds>]`. It reads one hook payload from stdin, asks the policy
 // module for the trusted run context and the decision (./hooks.js evaluate), and writes the answer as one JSON line.
 //
 // Bounds (the waitBounds guard): stdin is read up to MAX_BYTES and for at most STDIN_TIMEOUT_MS; the whole evaluation
-// (stdin, resolveContext, decide) has TOTAL_TIMEOUT_MS, under the 10 s hook timeout ./setupPlan.js proposes; and as a
+// (stdin, resolveContext, decide) has TOTAL_TIMEOUT_MS, under the hook timeout ./setupPlan.js proposes (HOOK_TIMEOUT_SEC); and as a
 // last line, main() exits on its own at HARD_EXIT_MS if a handle the policy opened keeps the process alive. The policy
-// module may only tighten the limits (`limits: { stdinMs, totalMs }`, each used when smaller), never widen them.
+// module may only tighten the limits (`limits: { stdinMs, totalMs }`, each used when smaller), never widen them;
+// ./policyAntigravity.js does so for a hook installed with the old 10 s timeout, whose command has no --timeout.
 // It starts no process and opens no network.
 //
 // Fail closed (AGW-FIX-1, agy 1.6.1 docs hooks.md "Error handling"): a user or workspace hook that exits non-zero, times
@@ -44,8 +45,8 @@ const jsonAnswer = require('../jsonAnswer.cjs');
 const { TRUSTED_ROOT, POLICY_HOST } = trust;
 const MAX_BYTES = 1024 * 1024;
 const STDIN_TIMEOUT_MS = 3000;
-const TOTAL_TIMEOUT_MS = 8000;
-const HARD_EXIT_MS = 9000;
+const TOTAL_TIMEOUT_MS = 13_000;
+const HARD_EXIT_MS = 14_000;
 const FAILED = 'Ravenseat Antigravity bridge failed to evaluate this hook event. Check trusted policy and conversationId binding.\n';
 const DENY_REASON = 'Ravenseat guard could not evaluate this tool call, so it is denied (fail closed).';
 
@@ -229,11 +230,13 @@ async function main() {
   hardDeadline(HARD_EXIT_MS);
   // B8-4: the flag check is on its own line, so the line that names the computed path has no literal (the test picker's
   // seam check, scripts/codeScanner.mjs REPO_BOUND, would read a quote there as a repo path).
-  const hasPolicy = process.argv.length === 4 && process.argv[2] === '--policy';
+  const [, , flag, , ...rest] = process.argv;
+  const timed = rest.length === 2 && rest[0] === '--timeout' && /^\d{1,3}$/.test(rest[1]);
+  const hasPolicy = flag === '--policy' && process.argv.length > 3 && (!rest.length || timed);
   const file = hasPolicy ? trustedPolicyPath(process.argv[3]) : null;
   // AGW-FIX-1: a refused or unloadable policy is a deny (exit 0), not exit 2, which Antigravity would let through.
   if (!file) {
-    return failProcess('Usage: node bridge.cjs --policy <absolute trusted policy host (policy*.js or .cjs) in the orchestrator folder>\n');
+    return failProcess('Usage: node bridge.cjs --policy <absolute trusted policy host (policy*.js or .cjs) in the orchestrator folder> [--timeout <seconds>]\n');
   }
   let policyModule;
   try {

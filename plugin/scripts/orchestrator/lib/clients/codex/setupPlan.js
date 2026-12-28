@@ -34,8 +34,9 @@ const PLAN_EVENTS = Object.freeze(['PreToolUse', 'PermissionRequest', 'SessionSt
 const NO_CONTEXT = new Set(['PermissionRequest']);
 /**
  * The hook timeout in seconds. ./bridge.cjs DEADLINE_MS stays under it, and so does the policy's budget: a git call in the
- * guards blocks the bridge's own timer until then (antigravity/policyAntigravity.js BUDGET_MS, 6 s), and what Codex does
- * with a hook that is too slow is not known.
+ * guards blocks the bridge's own timer until then (antigravity/policyAntigravity.js BUDGET_MS, 11 s), and what Codex does
+ * with a hook that is too slow is not known. A new value reaches an installed hook only at the next setup, so the budget
+ * cannot simply grow with it.
  */
 const HOOK_TIMEOUT_SEC = 15;
 const REQUIRED_CHECKS = Object.freeze([

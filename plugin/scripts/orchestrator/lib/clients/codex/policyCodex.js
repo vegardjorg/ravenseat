@@ -322,7 +322,8 @@ function createHost(opts = {}) {
   };
   /** The line about a push this call lets go on although the chat could not be read (CDX-HOOK-UNREAD-1), or ''. */
   let note = '';
-  const shared = AG.createHost({ ...opts, readings, ownerChat: 'codex', onNote: (line) => (note = line) });
+  // The long budget: every Codex hook was installed with 15 s (./setupPlan.js HOOK_TIMEOUT_SEC).
+  const shared = AG.createHost({ ...opts, budgetMs: AG.BUDGET_MS, readings, ownerChat: 'codex', onNote: (line) => (note = line) });
   const env = opts.env ?? process.env;
   /** Did the queue start this run itself? */
   const isMarked = () => OW.isHelperRun(env) || Boolean(env.RAVENSEAT_TASK_ID);

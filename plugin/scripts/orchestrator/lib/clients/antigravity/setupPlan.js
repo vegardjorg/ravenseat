@@ -38,6 +38,13 @@ const AGENTS = Object.freeze([
   'reviewer-design', 'reviewer-docs', 'reviewer-challenger', 'reviewer-area', 'reviewer-light',
 ]);
 
+/**
+ * The hook timeout in seconds. Antigravity lets a hook that is too slow through, so everything ends before it:
+ * ./policyAntigravity.js BUDGET_MS, then ./bridge.cjs TOTAL_TIMEOUT_MS and HARD_EXIT_MS. The command carries it too
+ * (`--timeout`): a hook installed before that has 10 s and no such flag, and the policy keeps the old, shorter budget there.
+ */
+const HOOK_TIMEOUT_SEC = 20;
+
 /** The shells a Windows hook command can be written for; the plan names the one it assumes (AG-INT-1b, review L3). */
 const WIN_SHELLS = Object.freeze(['cmd', 'powershell']);
 /**
@@ -125,14 +132,14 @@ function shellFor(platform, shell) {
 /**
  * @param {{ node: string, bridge: string, policy: string, groupName?: string, timeout?: number, platform?: string,
  *   shell?: string }} o
- *   node, bridge, policy: absolute paths (setup passes ./policyAntigravity.js as the policy); timeout: seconds per hook run (1-120, default 10, above bridge.cjs's own cap);
+ *   node, bridge, policy: absolute paths (setup passes ./policyAntigravity.js as the policy); timeout: seconds per hook run (1-120, default HOOK_TIMEOUT_SEC; a shorter one gets the old budget);
  *   shell: the shell Antigravity runs the hook command with. On win32 'cmd' (default, as the prototype read the hooks
  *   doc) or 'powershell' (the command then starts with the call operator `&`: a quoted path alone is only a string
  *   there); elsewhere 'sh'. Which one Antigravity really uses is a required check before B2 installs anything.
  *   worktrees: the absolute roots of the repo's worktrees (`git worktree list`); a bridge or policy inside one, or under
  *   `.claude/worktrees/`, is refused, and the policy must be a policy host by ./bridge.cjs's rule (AG-SEC-1).
  */
-function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', timeout = 10, platform = process.platform, shell, worktrees = [] }) {
+function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', timeout = HOOK_TIMEOUT_SEC, platform = process.platform, shell, worktrees = [] }) {
   if (typeof groupName !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(groupName)) throw new Error('Invalid hook groupName');
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 120) {
     throw new Error('timeout must be an integer between 1 and 120 seconds');
@@ -144,7 +151,7 @@ function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', t
   // `"node" "bridge" --policy "policy"`; a line that starts with `call` keeps every quote (WIN_UNSAFE already refuses the
   // % and ^ that call would read again).
   const call = hookShell === 'powershell' ? '& ' : hookShell === 'cmd' ? 'call ' : '';
-  const command = `${call}${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)}`;
+  const command = `${call}${quote(node, platform)} ${quote(bridge, platform)} --policy ${quote(policy, platform)} --timeout ${timeout}`;
   checkPolicyHost(policy);
   for (const file of [bridge, policy]) refuseInWorktree(file, roots, platform);
   const handler = Object.freeze({ type: 'command', command, timeout });
@@ -228,4 +235,4 @@ function buildPluginPlan({
   };
 }
 
-module.exports = { buildHookPlan, buildPluginPlan, isVersion, SKILLS, AGENTS };
+module.exports = { buildHookPlan, buildPluginPlan, isVersion, SKILLS, AGENTS, HOOK_TIMEOUT_SEC };

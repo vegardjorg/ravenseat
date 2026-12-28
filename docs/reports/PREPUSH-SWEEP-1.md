@@ -1,7 +1,8 @@
 # PREPUSH-SWEEP-1: early full check of main
 
 Three test files are red on the checked commit. Two are old tests, and main already has a fix for both. One is a real
-fault, seen on a busy PC: an Antigravity push can be denied because its check runs out of time. It has no fix yet.
+fault, seen on a busy PC: an Antigravity or Codex push can be denied because its check runs out of time. AGY-PUSH-BUDGET-1
+fixes it.
 
 This is not proof for a push. It covers one commit, and main has moved on since.
 
@@ -40,17 +41,22 @@ The portions add up to 1053, because `lintGuards.test.ts` ran both as a unit fil
 - Runs: red in the portion, red alone, and red twice more with only this test. CPU was 82 to 99 % busy in all four.
 - Error: `expected 'push-guard: The push guard could not …' to contain 'own "push" in this chat'`. The answer it got
   says "the push guard ran out of time".
-- Cause: the push guard has 6 s on Antigravity (`BUDGET_MS`, `lib/clients/antigravity/policyAntigravity.js:84`) and 25 s
-  on Claude. The tests' own time limits grow on a busy PC, but this one does not. Measured in a tiny repo on this PC:
-  one git call took 124 to 159 ms, and the secret scan (gitleaks) took 2.7 and 3.2 s, about half the budget.
+- Cause: the push guard has 6 s on Antigravity and on Codex, which uses the same `BUDGET_MS`
+  (`lib/clients/antigravity/policyAntigravity.js`), and 25 s on Claude. The tests' own time limits grow on a busy PC, but
+  this one does not. The 6 s were gone in the git calls that find what the push would send, before the secret scan
+  started. Measured in a tiny repo on this PC: one git call took 124 to 159 ms, and the scan (gitleaks) 2.7 and 3.2 s.
+  The scan comes on top.
 - Effect: the test failed where the guard should ask for the owner's "push". From the code, a push the owner has approved
-  meets the same limit and is denied. It fails closed, so nothing gets out unchecked. Not tried in a live Antigravity session.
-- Not known: whether the test passes on a calm PC. There was no calm moment to try it in.
+  meets the same limit and is denied. Not tried in a live Antigravity session.
+- It fails closed only while the guard answers before the hook's own limit (10 s). Antigravity lets a hook that is
+  stopped there through, so a longer budget under an old 10 s hook could let a push out unchecked.
+- The test is green on a calmer PC (28.12.2026).
 - From: the 6 s came with `59ee0a8c7` (AGW-POLICY-HOST-1, 22.12), the test with `4089b48ca` (AGY-PUSH-CHAT-1, 27.12).
-- Smallest fix, not tried: raise the 6 s together with the bridge's 8 s and 9 s (`bridge.cjs:47-48`) and the hook's 10 s
-  (`setupPlan.js:135`), in that order. A hook that is already installed keeps its old 10 s until setup runs again; the
-  fix must handle that.
-- Task: none had it. Proposed as AGY-PUSH-BUDGET-1. The 6 s limit is still on main.
+- Fix (AGY-PUSH-BUDGET-1): 11 s for the guard, 13 and 14 s for the bridge, 20 s for the Antigravity hook. The Codex hook
+  keeps its 15 s, above them all, and the Codex bridge has 12 s (was 4 s, which could throw away a later answer). The hook command now says its limit (`--timeout 20`). An Antigravity hook installed
+  before that has no such word and keeps 6, 8 and 9 s: a slow push is still denied there, and the answer names the setup
+  command that gives it more time.
+- Task: none had it when this was written. Proposed as AGY-PUSH-BUDGET-1.
 
 ### 2. The Routing tab: old test, fixed on main
 

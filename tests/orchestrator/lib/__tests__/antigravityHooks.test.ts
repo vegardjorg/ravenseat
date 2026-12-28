@@ -21,7 +21,9 @@ import { pathToFileURL } from 'node:url';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
 const { createPolicy, shellDirs, localPath, localPaths } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
-const { createHost, textNaming, localInput, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
+const { createHost, limitsOf, textNaming, localInput, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
+const { HOOK_TIMEOUT_SEC } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/setupPlan.js');
+const { HOOK_TIMEOUT_SEC: CODEX_TIMEOUT_SEC } = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/setupPlan.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
 const { shellReadsBoardKey } = require('../../../../plugin/scripts/orchestrator/lib/secretReads.js');
 const guardLog = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
@@ -1116,6 +1118,10 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     const late = hostWith({}, { elapsed: () => BUDGET_MS });
     expect((await ask(late, 'conv-track', 'run_command', { CommandLine: 'git status' })).reason).toContain('ran out of time');
     expect((await ask(late, 'conv-track', 'write_file', { Path: path.join(root, 'src', 'a.js') })).reason).toContain('ran out of time');
+    // Between the old budget and the new: a deny with the way on in an old hook, an answer in a new one.
+    const between = (budgetMs?: number) => ask(hostWith({}, { elapsed: () => 6000, ...(budgetMs ? { budgetMs } : {}) }), 'conv-track', 'run_command', { CommandLine: 'git status' });
+    expect((await between()).reason).toContain('ravenseat setup --client antigravity --apply');
+    expect(await between(BUDGET_MS)).toEqual({});
     expect(await ask(late, 'conv-track', 'read_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
     // The budget has to end before the bridge's own, or Antigravity kills the hook and lets the call through.
     expect(BUDGET_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
@@ -1290,11 +1296,26 @@ describe('antigravity bridge', () => {
     });
   });
 
-  it('the limits stay under the 10 s hook timeout the setup plan proposes', () => {
+  it('the limits end in order, under the hook timeouts the setup plans of Antigravity and Codex propose', () => {
     expect(bridge.STDIN_TIMEOUT_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
+    expect(BUDGET_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
     expect(bridge.TOTAL_TIMEOUT_MS).toBeLessThan(bridge.HARD_EXIT_MS);
-    expect(bridge.HARD_EXIT_MS).toBeLessThan(10_000);
+    for (const seconds of [HOOK_TIMEOUT_SEC, CODEX_TIMEOUT_SEC]) expect(bridge.HARD_EXIT_MS).toBeLessThan(seconds * 1000);
     expect(bridge.MAX_BYTES).toBe(1024 * 1024);
+  });
+
+  it('a hook installed with 10 s, or that does not say its time, keeps limits under 10 s (AGY-PUSH-BUDGET-1)', () => {
+    const argv = (...more: string[]) => ['node', 'bridge.cjs', '--policy', 'policyAntigravity.js', ...more];
+    for (const old of [argv(), argv('--timeout', '10'), argv('--timeout', '19'), argv('--timeout', 'x'), argv('--timeout')]) {
+      const limits = limitsOf(old);
+      const { totalMs, hardMs } = bridge.limitsFor({}, { limits });
+      expect(limits.budgetMs, old.join(' ')).toBeLessThan(totalMs);
+      expect(totalMs).toBeLessThan(hardMs);
+      expect(hardMs).toBeLessThan(10_000);
+    }
+    const now = limitsOf(argv('--timeout', String(HOOK_TIMEOUT_SEC)));
+    expect(now.budgetMs).toBe(BUDGET_MS);
+    expect(bridge.limitsFor({}, { limits: now })).toMatchObject({ totalMs: bridge.TOTAL_TIMEOUT_MS, hardMs: bridge.HARD_EXIT_MS });
   });
 });
 
