@@ -212,9 +212,9 @@ const NUMBERED = /^[ \t]*(?:[-*#]+[ \t]+)?(\d{1,2})[.):][ \t]+/;
  * The questions an assistant text ends with, each { n, text, upToNext } (upToNext: with what follows it before the next
  * question, where its advice may stand): the last paragraph that asks and those right before it
  * (as questionPart), a numbered list as one question per number, with every numbered question before it back to number 1.
- * Quotes, code blocks and block quotes are no question (ownWords).
+ * Quotes, code blocks and block quotes are no question (ownWords). all: every question in the text, also one before a statement.
  */
-function askedItems(text) {
+function askedItems(text, all = false) {
   // Bold marks go (a glob's "/**" stays): "**1. May T-1 change a.js?**" ends in a question mark.
   const own = ownWords(withPaths(String(text ?? '')).replace(/(?<!\/)\*\*/g, '').replace(PATH_CODE, (_, p) => `${MARK}${p}${MARK}`));
   const items = [];
@@ -229,6 +229,7 @@ function askedItems(text) {
   const asks = (x) => hasQuestionMark(x.text);
   const last = items.filter(asks).pop();
   if (!last) return [];
+  if (all) return items.filter(asks);
   // An advice belongs to the question it stands after, also in a paragraph of its own: up to the next question.
   let of = null;
   for (const x of items) {
@@ -347,7 +348,7 @@ function trustWords(call) {
   return [String(call?.name ?? ''), ...args.filter((x, i) => !/^--by(?:=|$)/.test(x) && args[i - 1] !== '--by')].join(' ');
 }
 
-/** The questions of `items` an owner message says yes to, each { item, only, advised } (only: the ids its line gave), or []. */
+/** The questions of `items` an owner message says yes to, each { item, only, advised, picked } (only: the ids its line gave; picked: by its number), or []. */
 function yesTo(text, items) {
   const raw = String(text ?? '');
   const lines = messageLines(raw).map(yesLine);
@@ -362,7 +363,7 @@ function yesTo(text, items) {
       for (const n of l.nums) {
         const hit = numbered.filter((x) => x.n === n);
         if (hit.length !== 1) return [];
-        out.push({ item: hit[0], only: null, advised: l.advised });
+        out.push({ item: hit[0], only: null, advised: l.advised, picked: true });
       }
     } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.map((item) => ({ item, only: l.ids, advised: l.advised })));
     else return []; // two bare yes lines to three questions: which one has no answer is not known
@@ -474,21 +475,31 @@ function askedNames(items, call, ids) {
   return names;
 }
 
+/** The question sentences of one item. One over two lines is one: askedQuestions alone reads only its last line. */
+function sentencesOf(item) {
+  const { askedQuestions } = require('./ownerCall.js');
+  return askedQuestions(noPaths(item.text, '¤').replace(/(?<![.!?\s])[ \t]*\n\s*/g, ' ')).split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
+/** Does the yes answer more than one question? With no number or id in it, it answers every question of the text. */
+function answersSeveral(answered, asked) {
+  const items = answered.every((x) => x.picked || x.only) ? new Set(answered.map((x) => x.item)) : askedItems(asked, true);
+  return [...items].flatMap(sentencesOf).length > 1 || [...items].length > 1;
+}
+
 /** Does this item ask, in plain words and on no condition, to merge the task `id`, and nothing else? */
 function asksToMerge(item, id) {
-  const { askedQuestions } = require('./ownerCall.js');
   const own = new RegExp(String.raw`(?<![\p{L}\p{N}_-])${id.replace(/[.*+?^$()[\]{}|\\]/g, '\\$&')}(?![\p{L}\p{N}_-])`, 'giu');
   const whole = noPaths(item.upToNext.replace(NO_BRANCH, ' '));
   if (/n['’]t\b/i.test(whole) || plainWords(whole).split(' ').some((w) => HOLD_WORDS.has(w) || MERGE_LATER.has(w))) return false;
-  // A question over two lines is one: askedQuestions reads only its last line.
-  const text = askedQuestions(noPaths(item.text, '¤').replace(/(?<![.!?\s])[ \t]*\n\s*/g, ' '));
-  const asks = text.split('\n').map((s) => s.trim()).filter(Boolean);
-  return !UNCLEAR.test(text) && asks.length > 0 && asks.every((s) => ASKS_MERGE.test(s.replace(own, '§')));
+  const [text = '', ...more] = sentencesOf(item);
+  return !more.length && !UNCLEAR.test(text) && ASKS_MERGE.test(text.replace(own, '§'));
 }
 
 /**
  * What the questions the owner's yes answers (yes: yesTo's list) lack to be a plain question about merging the call's one
- * task, as the end of "the question it answers ...", or null. A question the yes does not answer is never read.
+ * task, as the end of "the question it answers ...", or null. A yes to more than one question, with or without an id in
+ * them, is no plain yes to the merge. A question the yes does not answer is never read.
  */
 function plainLack(yes, asked, call, ids) {
   const shown = ids[0].toUpperCase();
@@ -496,22 +507,23 @@ function plainLack(yes, asked, call, ids) {
   const names = askedNames(answered.map((x) => x.item), call, ids);
   if (!names.size) return `does not name ${shown}`;
   if (names.size > 1 || !names.has(ids[0])) return `names ${[...names.values()].slice(0, 5).join(' and ')}, not ${shown} alone`;
-  const about = answered.filter(({ item }) => askedNames([item], call, ids).has(ids[0]));
-  const tokens = lineTokens(about.map((x) => x.item.text).join('\n'));
+  const tokens = lineTokens(answered.map((x) => x.item.text).join('\n'));
   const flags = allowFlags(call).filter((f) => !tokens.has(f.slice(2)));
   if (flags.length && (flags.length < allowFlags(call).length || flags.join() !== '--allow-guard' || [...tokens].some((t) => t.startsWith('allow-')))) return `does not name ${flags.join(' and ')}`;
-  if (about.some(({ item, advised }) => adviceStops(item, asked, advised))) return 'does not count, since its advice is no plain yes';
-  if (about.every(({ item }) => asksToMerge(item, ids[0]))) return null;
+  if (flags.length && answersSeveral(answered, asked)) return 'is more than one question, so the yes must pick one by its number (1 ja) or the question must name --allow-guard';
+  if (answered.some(({ item, advised }) => adviceStops(item, asked, advised))) return 'does not count, since its advice is no plain yes';
+  if (answered.every(({ item }) => asksToMerge(item, ids[0]))) return null;
   return `does not plainly ask to merge ${shown}${flags.length ? '; one with other words than the count or file raised, higher, accepted or as it is must name --allow-guard' : ''}`;
 }
 
 /**
- * MERGE-YES-PLAIN-1: true when the questions the yes answers name the call's one task and no other, name no override flag,
- * and ask to merge it. Only for a merge whose one override is --allow-guard, the only one the merge records a stop for.
+ * MERGE-YES-PLAIN-1: true when the yes answers one question in all, and that one names the call's one task and no other, names
+ * no override flag, and asks to merge it. Only for a merge whose one override is --allow-guard, the only one the merge records a stop for.
  */
 function plainMerge(yes, asked, call, ids) {
   if (String(call?.name ?? '').toLowerCase() !== 'merge' || ids.length !== 1 || allowFlags(call).join() !== '--allow-guard') return false;
-  return !yes.some(({ item }) => /--?allow-/i.test(item.text)) && plainLack(yes, asked, call, ids) === null;
+  // Any "allow-" word, dashes or not: plainLack counts the questions only when none of them names the flag.
+  return !yes.some(({ item }) => /allow-/i.test(item.text)) && plainLack(yes, asked, call, ids) === null;
 }
 
 /**
