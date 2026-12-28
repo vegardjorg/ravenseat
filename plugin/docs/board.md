@@ -49,7 +49,7 @@ How to start it:
   the foreground: it is a server and would block the chat), and the board opens itself in your browser. It stops with
   the session.
 - **From your own terminal** (keeps running on its own): in the project folder,
-  `node "<plugin folder>/scripts/orchestrator/ravenseat.mjs" board`. `ravenseat` itself is only on the PATH inside Claude Code;
+  `node "<plugin folder>/scripts/orchestrator/ravenseat.mjs" board`. `ravenseat` is on the PATH inside Claude Code, and in every new terminal after the install.mjs --user install;
   `/ravenseat:board` prints the full path. In a vendored install: `node scripts/orchestrator/ravenseat.mjs board`.
 
 It listens on 127.0.0.1 only. There is no user login, but every request needs the key. The key is kept in a file and
