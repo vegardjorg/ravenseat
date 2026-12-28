@@ -880,6 +880,16 @@ async function checkHere(p) {
   return { run, sent, project, author };
 }
 
+/** Keeps here how many the machine runs at once, as it said it itself. lib/machineShare.js weighs by it. False when it could not be written. */
+export function noteLimit(dir, atOnce) {
+  try {
+    writeObject(path.join(dir, 'limit.json'), { at_once: atOnce });
+    return true;
+  } catch {
+    return false; // error-ignored: tasks are shared out by the number from before, and the machine keeps its own
+  }
+}
+
 /** The start of a message that says that nothing was sent and why this machine is no use now. lib/machineShare.js reads it. */
 const noTask = (machine) => `${machine} takes no task now: `;
 const noClient = (machine, client) => `${machine} takes no ${client} task now: `;
@@ -899,6 +909,7 @@ async function checkThere(p, link, ready, limitMs) {
   if (age >= 0 && age < CHECK_KEPT_MS && last.clients?.includes(p.client)) {
     const there = await link.run('list', undefined, {}, { limitMs });
     if (!there.ok) throw new Error(noTask(p.machine) + there.why);
+    noteLimit(link.dir, there.at_once);
     return true;
   }
   const r = await link.run('check', undefined, {}, { limitMs });

@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { core, filesOf, followerOf, git, handOver, hasBeat, isOver, linkOf, plain, readObject, readQueue, release, runsOn, startFollower } from './launch.mjs';
+import { core, filesOf, followerOf, git, handOver, hasBeat, isOver, linkOf, noteLimit, plain, readObject, readQueue, release, runsOn, startFollower } from './launch.mjs';
 
 const MINUTE = 60_000;
 const QUIET_CONTACT_MS = 5 * MINUTE;
@@ -213,11 +213,7 @@ export async function limit(args = [], o = {}) {
   const old = r.code === 'input' && /^unknown verb/.test(r.why ?? '');
   say(r.ok ? `${name} runs up to ${r.at_once} task(s) at the same time.` : `Not changed: ${old ? `the script on ${name} is older. Next: ravenseat machines add ${name} <user@host>` : r.why}`);
   if (!r.ok) return 1;
-  try {
-    core('store/fileBackend.js').writeJson(path.join(link.dir, 'limit.json'), { at_once: r.at_once }); // lib/machineShare.js weighs by it
-  } catch (e) {
-    say(`It could not be noted here (${e.code ?? e.message}), so ravenseat start with several machines does not count with it. Run the same command again.`);
-  }
+  if (!noteLimit(link.dir, r.at_once)) say('It could not be noted here, so ravenseat start with several machines does not count with it. Run the same command again.');
   return 0;
 }
 

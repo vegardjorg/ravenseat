@@ -73,7 +73,7 @@ ravenseat start A-1 A-2 A-3 A-4 A-5 --machine mac-mini,linux-box
 ```
 
 Each task goes to the machine that has the fewest open tasks from this queue for each one it runs at once: a machine with `limit` 4 gets four
-times as many as one with 1. This computer knows the number from the last `limit` you ran here, and counts 1 when it has none. The machines are
+times as many as one with 1. This computer knows the number from `limit` and from tasks it has sent, and counts 1 until then. The machines are
 sent to at the same time, one task at a time each. You get one line for each task, in the order they are sent.
 
 **The list is on the other machine.** When a task ends there, the next one starts by itself, so you can turn this computer off once the

@@ -889,9 +889,13 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     const { w, tasks, control, finish, began, subject } = many(4, (n) => ['say hello', `wait g${n}`, `commit made${n}.txt`, 'report', 'success']);
     expect(await C.limit(['box1', '2'], control())).toBe(0);
     expect(w.printed).toEqual(['box1 runs up to 2 task(s) at the same time.']);
-    expect(readJson(path.join(w.machineDir, 'limit.json'))).toEqual({ at_once: 2 }); // machineShare.js weighs by it
+    // machineShare.js weighs by the number that is kept here: from `limit`, and from each answer when a task is sent.
+    const kept = path.join(w.machineDir, 'limit.json');
+    expect(readJson(kept)).toEqual({ at_once: 2 });
+    fs.rmSync(kept);
     const notes = [];
     for (const t of tasks) notes.push((await w.launch(t.over)).note);
+    expect(readJson(kept)).toEqual({ at_once: 2 });
     expect(notes).toEqual(['on box1', 'on box1', 'on box1, waits for its turn there', 'on box1, waits for its turn there']);
     expect(w.mine).toHaveLength(1); // one follower for all
     await until(() => began().length === 2, 'two clients');
