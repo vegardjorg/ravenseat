@@ -4,7 +4,8 @@ node scripts/orchestrator/queue.mjs backup status [--json]      (where the queue
 node scripts/orchestrator/queue.mjs backup on <repo or path> [--every <hours>] [--create-private] [--yes]   (off by
                                                                default: copies the queue, the plans, the missions and the
                                                                rest that cannot be made again to a private repo of its
-                                                               own, every 6 hours, by itself. Explains first and changes
+                                                               own, every 6 hours, by itself while a session leads the
+                                                               queue or the board is open. Explains first and changes
                                                                nothing without --yes; a public repo and the project's own
                                                                remotes are refused. A new or empty folder becomes a repo;
                                                                --create-private makes <owner>/<name> on GitHub with gh;
