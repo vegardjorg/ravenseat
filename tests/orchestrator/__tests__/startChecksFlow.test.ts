@@ -502,6 +502,21 @@ describe('the checks before a task starts, at add and start', () => {
     expect(hard.out).toContain('P2 shares owned files with P1 (waiting: README.md) and no depends_on path joins them');
   }, 60_000);
 
+  // e2e-ok: only the real edit joins the added text to the mission after it is saved (BONUS-FP-1; the rules are in missionBonusFp.test.ts)
+  it('edit --bonus on a mission that ends with "Failure paths" names a line without a test, never the added text', () => {
+    const p = setup();
+    const k = (id: string, last: string) =>
+      JSON.stringify({ id, title: `Task ${id}`, domain: 'ui', class: 'K', content_min: 90, mission: `Do it.\n\nFailure paths:\n- a -> b (test)\n- ${last}`, owned_files: ['src/widgets/a.ts'] });
+    for (const [id, last, named] of [['G1', 'c -> d (test)', false], ['B1', 'c -> d', true]] as const) {
+      expect(p.run('add', '--approved', '--json', k(id, last)).code).toBe(0);
+      const r = p.run('edit', id, '--bonus', 'Also look at the second list.\n\n- and at the third');
+      expect(r.code, r.error).toBe(0);
+      expect(r.out).toContain(`${id} changed: bonus`);
+      if (named) expect(r.out).toContain('"Failure paths" line 2 names no test');
+      else expect(r.out).not.toContain('FP2');
+    }
+  }, 60_000);
+
   // e2e-ok: draft-result, prepare-track and receive each choose the folder themselves, and prepare-track needs a real worktree
   it('with the default folder: --out never reaches another task\'s prompt, a fix round\'s context pack reads its prompt, and receive finds the plans in temp (SCRATCH-OUT-TEMP)', () => {
     const p = setup({}, { dataInRepo: true });

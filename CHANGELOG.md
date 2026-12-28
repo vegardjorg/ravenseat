@@ -9,6 +9,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Agents write fewer tests: the mission and the tests reviewer now say when a test is needed and when not, and the reviewer may name tests to remove or join.
 - `show`, `state` and `decide` read the time log once per run, and `receive` starts fewer git processes, so they answer sooner.
 - Many tasks sent to several machines go out to all of them at the same time, and a machine that runs more at once gets more of them.
+- `ravenseat machines sync` says how many commits came home, to which branch, and when the task is ready for review; `ravenseat edit --bonus` no longer warns that the text you added is a failure path without a test.
 
 ### Added
 - When external review confirms the same kind of fault twice and a program could find it, the list says that a check could be worth it, with both places.

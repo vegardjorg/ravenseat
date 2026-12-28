@@ -411,6 +411,23 @@ function failurePaths(text) {
 }
 
 /**
+ * BONUS-FP-1: the mission without the text `edit --bonus` has just added. The edit joins it to the end after an empty line,
+ * where it would be read as part of the last section. It is the newest entry in `task.bonus`; a plugin's is saved on one
+ * line with its name in front (lib/pluginActions.js signedText). A text that does not end with it comes back whole. Pure.
+ */
+function withoutAddition(task, body) {
+  const line = (s) => String(s ?? '').replace(/[\s\u0085]+/g, ' ').trim();
+  const added = line(Array.isArray(task.bonus) ? task.bonus.at(-1)?.text : '').replace(/^\(from hook:[^)]*\) /, '');
+  if (!added) return body;
+  for (let at = body.lastIndexOf('\n\n'); at > 0; at = body.lastIndexOf('\n\n', at - 1)) {
+    const tail = line(body.slice(at));
+    if (tail === added) return body.slice(0, at);
+    if (tail.length > added.length) break;
+  }
+  return body;
+}
+
+/**
  * The findings for add: [] for a U task (or any class outside K, D, D+; no class counts as K), a task with no mission
  * text, or a section with a test per line. `text` is the mission as add read it (a mission file); null falls back to
  * an inline `task.mission`. Pure.
@@ -422,7 +439,8 @@ function failurePathsFindings(task, text) {
   if (!FAILURE_PATHS_CLASSES.includes(cls)) return [];
   const body = typeof text === 'string' ? text : typeof task.mission === 'string' ? task.mission : null;
   if (body === null || !body.trim()) return [];
-  const fp = failurePaths(body);
+  const own = failurePaths(withoutAddition(task, body));
+  const fp = own.lines.length ? own : failurePaths(body); // the added text may be what brings the section or its lines
   if (!fp.found) return [{ rule: 'FP1', detail: `class ${cls} mission has no "Failure paths" section` }];
   if (!fp.lines.length) return [{ rule: 'FP2', detail: 'the "Failure paths" section names no failure path' }];
   const bad = fp.lines.map((l, i) => (l.test ? 0 : i + 1)).filter(Boolean);

@@ -67,8 +67,20 @@ function allRuns({ home = os.homedir(), root = core('projectRoot.js').roots().ma
 /** This project's runs, or those of one task. */
 const ourRuns = (id, o) => allRuns(o).filter((r) => r.ours && (id === undefined || r.on.task === id));
 
+/**
+ * What a run that ended brought home, in words. The count in the finish file is of new commits on the branch here, so it says
+ * something about the other machine's work only when that work is home.
+ */
+export function cameHome(finish, state, branch) {
+  if (!finish || !state?.home) return `it is not known what came home to ${branch}`;
+  if (state.home !== 'home') return `nothing came home to ${branch}`;
+  const n = finish.commits;
+  if (!Number.isInteger(n)) return `the work came home to ${branch}, but its commits could not be counted`;
+  return n === 0 ? `no new commits came home to ${branch}` : `${n} commit${n === 1 ? '' : 's'} came home to ${branch}`;
+}
+
 /** One run in words. */
-async function describe({ machine, on, files }, times) {
+async function describe({ machine, on, p, files }, times) {
   const head = `${on.task} on ${machine}`;
   if (!files) return `${head}: its start file cannot be read here, so it is not known whether it runs there. Next: ravenseat machines sync ${on.task}`;
   const state = readObject(files.remote);
@@ -78,11 +90,11 @@ async function describe({ machine, on, files }, times) {
   const sync = `Next: ravenseat machines sync ${on.task}`;
   const why = state?.why ? `: ${state.why}` : '';
   const stop = state?.stop === 'unconfirmed' && !state.full ? 'the stop is not confirmed, so it may still run there; ' : '';
-  if (isOver(state, finish)) return `${head}: ended (${finish.outcome})${why}.${state.left ? '' : ` It is not removed there yet. ${sync}`}`;
+  if (isOver(state, finish)) return `${head}: ended (${finish.outcome}), ${cameHome(finish, state, p.branch)}${why}.${state.left ? '' : ` It is not removed there yet. ${sync}`}`;
   const pid = await followerOf(files, times);
   // With a full disk over there the client has ended, also while a follower tries again.
   if (state?.full) return `${head}: not home, ${last}: ${state.full}. ${sync}`;
-  if (finish && pid === null) return `${head}: not home, ${stop}${last}${why}. ${sync}`;
+  if (finish && pid === null) return `${head}: not home, ${finish.commits === 0 ? `no new commits on ${p.branch}, ` : ''}${stop}${last}${why}. ${sync}`;
   const unsent = state?.asked === false && !state.started_at;
   const parts = [state?.waits ? 'waits for its turn there' : unsent ? 'not sent yet' : `running ${ago(state?.started_at ?? on.at) ?? 'for an unknown time'}`];
   parts.push(pid === null ? 'NOT followed' : pid > 0 ? `followed by pid ${pid}` : 'followed');
@@ -355,11 +367,10 @@ export async function sync(args = [], { quiet = false, ...o } = {}) {
       if (quiet) continue; // the end of the run wakes the queue by itself
       if (how !== 'followed' && !readObject(r.files.remote)?.waits) await settled(r, Math.max(0, settleBy - Date.now()), times);
       const finish = readObject(r.files.finish);
-      if (runsOn(r.dir).some((x) => x.run === r.on.run)) tell(await describe(r, times));
-      else {
-        const why = readObject(r.files.remote)?.why;
-        tell(`${r.on.task} on ${r.machine}: ended (${finish?.outcome ?? 'unknown'}), and the machine is free${why ? `: ${why}` : ''}.`);
-      }
+      const state = readObject(r.files.remote);
+      const ready = finish?.done === true && state?.home === 'home' ? ` The task is ready for review. Next: ravenseat receive ${r.on.task}` : '';
+      if (runsOn(r.dir).some((x) => x.run === r.on.run)) tell(`${await describe(r, times)}${ready}`);
+      else tell(`${r.on.task} on ${r.machine}: ended (${finish?.outcome ?? 'unknown'}), ${cameHome(finish, state, r.p.branch)}, and the machine is free${state?.why ? `: ${state.why}` : ''}.${ready}`);
     } catch (e) {
       warn(`${r.on.task} on ${r.machine} could not be looked at: ${e.message}`);
       code = 1;
