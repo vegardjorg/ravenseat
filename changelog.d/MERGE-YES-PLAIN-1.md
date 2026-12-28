@@ -1,0 +1,1 @@
+Fixed: a short yes to a plain question like "Can T-1 be merged with the count raised?" now counts after the merge guard stopped that task; when a short yes does not count, the refusal says what the question lacked.

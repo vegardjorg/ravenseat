@@ -304,10 +304,12 @@ function addText(list, { id, at, text }) {
  * question set as a block quote, in code or in quotes ends the search too (every line is read as a quoted one, so only a
  * URL's "?" is none); a bare yes to it passes nothing (assentNamesCall reads own words).
  */
-function askedOf(list) {
+const askedOf = (list) => askedEntry(list)?.text ?? null;
+/** askedOf with its time: the { id, at, text } it is. */
+function askedEntry(list) {
   const asks = (text) => asksQuestion(text) || quotesQuestion(text.replace(/^/gm, '> '));
-  for (let i = list.length - 1; i >= 0; i -= 1) if (asks(list[i].text)) return list[i].text;
-  return list.length ? list[list.length - 1].text : null;
+  for (let i = list.length - 1; i >= 0; i -= 1) if (asks(list[i].text)) return list[i];
+  return list[list.length - 1] ?? null;
 }
 
 /**
@@ -350,7 +352,8 @@ function readAnswer(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] 
     }
     const at = Date.parse(atText ?? '');
     const seen = texts.filter((t) => !Number.isFinite(at) || !Number.isFinite(t.at) || t.at <= at);
-    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: askedOf(seen), at });
+    const q = askedEntry(seen);
+    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: q?.text ?? null, askedAt: q?.at, at });
     texts.length = 0;
     if (lines.length > 20) lines.shift();
   };
@@ -467,7 +470,8 @@ function readAnswer(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] 
     earlier.push({ text: l.text, key: l.key, ...(l.asked ? { asked: l.asked } : {}), looseAsked: l.looseAsked, at: l.at });
   }
   const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
-  if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };
+  // MERGE-YES-PLAIN-1: the question's time, so a yes to one asked before a merge guard stop never covers that stop.
+  if (looseAsked || earlier.length) out.loose = { asked: looseAsked, ...(looseAsked && Number.isFinite(newest.askedAt) ? { askedAt: newest.askedAt } : {}), earlier };
   return { answer: out, final: false };
 }
 

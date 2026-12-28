@@ -792,6 +792,18 @@ function ownerAnswerOptions(transcript, folderOf) {
         return null; // error-ignored: no queue read; resolve reads the same file and applies no action it cannot read
       }
     },
+    // MERGE-YES-PLAIN-1: the task a merge names, from the same file, for its open merge guard stop (ownerCall.js guardStop).
+    taskOf: (id) => {
+      try {
+        const folder = folderNow();
+        if (typeof folder !== 'string' || !folder) return null;
+        const tasks = JSON.parse(require('node:fs').readFileSync(require('node:path').join(folder, 'queue.json'), 'utf8'))?.tasks;
+        const want = String(id ?? '').toLowerCase();
+        return (Array.isArray(tasks) ? tasks : []).find((t) => String(t?.id ?? '').toLowerCase() === want) ?? null;
+      } catch {
+        return null; // error-ignored: no queue read, so no stop is known and the question must name the flag
+      }
+    },
     // PHONE-PATH-1 r1 (security L2): an away ask the chat path just applied is closed, so away apply never runs it twice.
     decideList: () => decideListAt(folderOf),
     onChatApply: (keys) => {

@@ -95,6 +95,7 @@ function ownerLineFrom(ownerLine, memo) {
       if (loose) {
         memo.value.loose = {
           asked: typeof loose.asked === 'string' && loose.asked ? loose.asked : null,
+          ...(Number.isFinite(loose.askedAt) ? { askedAt: loose.askedAt } : {}), // MERGE-YES-PLAIN-1: when it was asked
           earlier: Array.isArray(loose.earlier) ? loose.earlier.filter((e) => e && typeof e.text === 'string' && typeof e.key === 'string' && e.key) : [],
         };
       }
@@ -883,13 +884,43 @@ function ownerLineSpentDeny(entries, line) {
 }
 
 /**
+ * MERGE-YES-PLAIN-1 (FR-268): did the merge guard stop this very merge before the question the owner's line answers? { open:
+ * true }, or { open: false, why } (why: the end of "the question it answers ..."). It needs the task's open merge-guard
+ * blocker with the stop the merge recorded in it (cli/tracks.mjs mergeBlock; one set by hand has none), the same commit on
+ * the branch now, and a question asked after that stop. taskOf(id): the task in the queue or null; tipOf(id): the short
+ * commit of its branch or null. Anything unread is no open stop. Never throws.
+ */
+function guardStop(call, line, { taskOf = null, tipOf = null } = {}) {
+  const c = callIds(call);
+  const shown = c.ids.length === 1 ? c.ids[0].toUpperCase() : 'the task';
+  const no = (why) => ({ open: false, why: `${why}, and it does not name --allow-guard` });
+  const none = `does not count, since no open merge guard stop of ${shown} is known`;
+  try {
+    const task = c.ids.length === 1 && typeof taskOf === 'function' ? taskOf(c.ids[0]) : null;
+    const block = require('../logic/base.js').openBlockOf(task);
+    const at = Date.parse(block?.stop?.at ?? '');
+    const stopTip = String(block?.stop?.tip ?? '').toLowerCase();
+    if (block?.code !== 'merge-guard' || !Number.isFinite(at) || !/^[0-9a-f]{40,64}$/.test(stopTip)) return no(none);
+    if (!(line?.at > at) || !(line?.loose?.askedAt > at)) return no(`was asked before the merge guard stopped ${shown}`);
+    // tipOf reads the branch named after the task; a task on another branch has no commit it can read.
+    const ownBranch = !task.branch || String(task.branch).endsWith(`/${task.id}`);
+    const tip = ownBranch && typeof tipOf === 'function' ? String(tipOf(task.id) ?? '').trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{7,64}$/.test(tip)) return no(`does not count, since the commit of ${shown} cannot be read`);
+    return stopTip.startsWith(tip) ? { open: true } : no(`does not count, since the merge guard stopped an older commit of ${shown}`);
+  } catch {
+    return no(none); // error-ignored: no stop is known, so the question must name the flag
+  }
+}
+
+/**
  * OWNER-GUARD-NODIALOG-1 (FR-91, owner 17.12 NO-DIALOG-1): the deny for a merge override flag the owner's line may pass
  * (flagOwnerCall) that has no line to pass on: no --owner-said, no owner line known, a quote that is none of the owner's
  * lines, or a line that does not name the task. The call does not run and no dialog is raised. why: 'missing',
  * 'noline', 'stale', 'unnamed' or 'quotes' (saidNeedsSingleQuotes). line: the owner line a ready --reading quotes
- * (readyFlagStep). Never throws.
+ * (readyFlagStep). lack: what the question of a short yes lacked (assent.js mergeYesLack): said as the reason, and then no
+ * --reading is offered, since the question to ask is known. Never throws.
  */
-function ownerFlagLineDeny(call, why, line = null) {
+function ownerFlagLineDeny(call, why, line = null, lack = null) {
   let ids = [];
   try {
     const c = callIds(call);
@@ -900,20 +931,20 @@ function ownerFlagLineDeny(call, why, line = null) {
   const shown = ids.length ? ids.join(', ') : 'the task';
   const flags = (call?.args ?? []).map(String).filter((x) => /^--allow-/.test(x)).map((x) => x.split('=')[0]);
   const flag = [...new Set(flags)].join(' ') || 'the override flag';
-  const what = {
+  const what = lack ? `their short yes does not cover it: the question it answers ${lack}` : {
     missing: 'it has no --owner-said',
     noline: 'no owner chat line is known',
     stale: "its --owner-said is not one of the owner's chat lines of the last 30 minutes",
     unnamed: `no owner line of the last 30 minutes names ${shown}`,
     quotes: SINGLE_QUOTES_WHY,
   }[why] ?? 'no owner line passes it';
-  const ready = why === 'quotes' ? null : readyFlagStep(call, line, why !== 'unnamed');
+  const ready = lack || why === 'quotes' ? null : readyFlagStep(call, line, why !== 'unnamed');
   const next =
     why === 'quotes'
       ? `I${SINGLE_QUOTES_FIX.slice(1)}.`
       : `${ready ? `I${ready.slice(1)}. Else ask` : 'Ask'} the owner in chat "Merge ${shown} with ${flag}?" (a plain yes to it is enough, and so is a line that names ${shown}), then run the merge once with --owner-said "<their line, word for word>" ` +
         '(batch several answers into one owner line where you can).' +
-        (!ready && plainWords(line?.text) ? " If the owner's line is a no to this call, do not run it." : '');
+        (!ready && !lack && plainWords(line?.text) ? " If the owner's line is a no to this call, do not run it." : '');
   // refusal: owner-flag-line
   return {
     decision: 'deny',
@@ -928,6 +959,7 @@ module.exports = {
   ownerLineLateDeny,
   ownerLineIdsDeny,
   ownerFlagLineDeny,
+  guardStop,
   answerIds,
   lateQuestions,
   lateNamed,

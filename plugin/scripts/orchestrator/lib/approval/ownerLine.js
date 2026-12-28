@@ -413,9 +413,10 @@ function quotesQuestion(text) {
  * least one readable id, and the verbs rule of lineNamesCall holds on that text. Anything else is false (fail closed).
  * SHORT-YES-ANY-1 (FR-178): a question about T-1 names T-1.fixcap1 too (namesId), as the owner's own line does, one id of
  * the call per id asked: "T-1 and T-2?" never covers T-1.fixcap1 with T-1.plateau1.
- * OWNER-ASK-FIX-1: a merge override passes only when the question names each of its --allow-* flags.
+ * OWNER-ASK-FIX-1: a merge override passes only when the question names each of its --allow-* flags. MERGE-YES-PLAIN-1: or,
+ * when the merge guard stopped this very merge before the question (stopped), when it plainly asks to merge the task.
  */
-function assentNamesCall(line, call) {
+function assentNamesCall(line, call, { stopped = false } = {}) {
   if (!line || typeof line.asked !== 'string' || !isBareAssent(line.text)) return false;
   if (!asksQuestion(line.asked)) return false;
   const asked = ownWords(line.asked);
@@ -425,7 +426,8 @@ function assentNamesCall(line, call) {
   if (named.size !== c.ids.length || !c.ids.every((id) => namesId(named, id))) return false;
   if (![...named].every((n) => c.ids.some((id) => namesId(new Set([n]), id)))) return false;
   const tokens = lineTokens(asked); // it drops the dashes before a flag
-  return allowFlags(call).every((f) => tokens.has(f.slice(2))) && lineNamesCall(asked, call, { question: true });
+  if (!lineNamesCall(asked, call, { question: true })) return false;
+  return allowFlags(call).every((f) => tokens.has(f.slice(2))) || (stopped && require('./assent.js').yesCovers(line, call, { ids: c.ids, stopped }));
 }
 
 module.exports = {
