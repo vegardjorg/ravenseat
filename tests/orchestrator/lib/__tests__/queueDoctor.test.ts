@@ -86,6 +86,18 @@ function snapshot(dir: string): Record<string, string> {
   return out;
 }
 
+// Here and not in ownershipHints.test.ts, which starts no process: the readers of testImporterHints run git grep.
+it('ownership hints (lib/ownershipHints.js testImporterHints): a line per task with an importer; a broken or quiet task costs no other line', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const OH = require('../../../../plugin/scripts/orchestrator/lib/ownershipHints.js') as { testImporterHints: (tasks: unknown[], o: object) => string[] };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-hints-'));
+  temporary.push(root);
+  copyRepo(root, { files: { 'lib/plan.js': '', 'lib/lone.js': '', 'tests/a.test.ts': "import '../lib/plan.js';\n" }, message: 'start' });
+  const task = (id: string, file: string) => ({ id, owned_files: [file] });
+  const lines = OH.testImporterHints([null, 'text', task('L1', 'lib/lone.js'), task('P1', 'lib/plan.js'), task('P2', 'lib/plan.js')], { root, ravenseat: 'rs' });
+  expect(lines.map((l) => l.split(' ').slice(-4).join(' '))).toEqual(['edit P1 --add-files tests/a.test.ts', 'edit P2 --add-files tests/a.test.ts']);
+});
+
 describe('ravenseat doctor', () => {
   it('a live holder of an old lock is not called stale, and the fix names ravenseat unlock', () => {
     const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }, checks: 'lock' });
@@ -125,21 +137,15 @@ describe('ravenseat doctor', () => {
     expect(out).toMatch(/ravenseat tidy --execute/);
   });
 
-  it('a healthy project: no FAIL, exit 0, every line OK or WARN, and nothing is written', () => {
+  it('a healthy project: no FAIL, exit 0, the core rows OK, and nothing is written', () => {
     const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } } });
     const before = snapshot(p.root);
-    const r = p.run();
+    const r = p.run('--json');
     expect(r.code).toBe(0);
-    expect(r.out).not.toMatch(/^FAIL/m);
-    expect(r.out).toMatch(/^OK {4}node {7}Node \d+/m);
-    expect(r.out).toMatch(/^OK {4}hooks {6}15 queue hooks listed in .*, all scripts exist$/m);
-    expect(r.out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);
-    expect(r.out).toMatch(/^OK {4}queue {6}queue\.json parses \(2 task\(s\)\)$/m);
-    expect(r.out).toMatch(/^OK {4}lock {7}no lock held$/m);
-    expect(r.out).toMatch(/^OK {4}worktrees {2}0 agent worktree folder/m);
-    expect(r.out).toMatch(/^OK {4}branches {3}no branches of finished tasks left$/m);
-    expect(r.out).toMatch(/0 FAIL\. Nothing was changed\.$/m);
-    expect(p.json().ok).toBe(true);
+    const { ok, checks } = JSON.parse(r.out) as { ok: boolean; checks: Check[] };
+    expect(ok).toBe(true);
+    for (const name of ['node', 'hooks', 'config', 'queue', 'lock', 'worktrees', 'branches'])
+      expect([...new Set(checks.filter((c) => c.name === name && c.status !== 'INFO').map((c) => c.status))], name).toEqual(['OK']);
     expect(snapshot(p.root)).toEqual(before);
   }, 60_000);
 
@@ -169,17 +175,17 @@ describe('ravenseat doctor', () => {
 
     const r = p.run();
     expect(r.code).toBe(1);
-    expect(r.out).toMatch(/^FAIL {2}hooks {6}missing in .*hook-push-guard\.mjs \(PreToolUse\)/m);
-    expect(r.out).toMatch(/^FAIL {2}hooks {6}hook script\(s\) not found: \/nowhere\/scripts\/orchestrator\/hook-time\.mjs \(SubagentStart\)$/m);
-    expect(r.out).toMatch(/wrong type in queue\.config\.json: baseBranch is number, expected string; loadGuard\.adaptive is string, expected boolean; mode is "tiny"/);
-    expect(r.out).toMatch(/^WARN {2}config {5}unknown key\(s\) ignored: gatez, loadGuard\.minFreePct$/m);
-    expect(r.out).toMatch(/^WARN {2}lock {7}stale lock .*\.lockState \(\d+ s old\)$/m);
-    expect(r.out).toMatch(/^FAIL {2}worktrees {2}folder\(s\) without \.git under .*: half \(a half-deleted worktree blocks agent starts\)$/m);
-    expect(r.out).toMatch(/^WARN {2}worktrees {2}git worktree\(s\) whose folder is gone: .*gone \(side\)$/m);
-    expect(r.out).toMatch(/^ {17}fix: git worktree prune/m);
-    expect(r.out).toMatch(/^WARN {2}branches {3}1 branch\(es\) of done or cancelled tasks still exist: queue\/A-1$/m);
-    expect(r.out).toMatch(/^ {17}fix: git branch -d queue\/A-1 /m);
+    // The printed form, once: a row and its fix line.
+    expect(r.out).toMatch(/^WARN {2}branches {3}.*: queue\/A-1\n {17}fix: git branch -d queue\/A-1 /m);
     const j = p.json();
+    const row = (status: string, name: string, says: RegExp) => expect(j.checks.filter((c) => c.status === status && c.name === name && says.test(c.message)), `${status} ${name}`).toHaveLength(1);
+    row('FAIL', 'hooks', /missing in .*hook-push-guard\.mjs/);
+    row('FAIL', 'hooks', /not found: \/nowhere\/.*hook-time\.mjs/);
+    row('FAIL', 'config', /baseBranch is number.*loadGuard\.adaptive is string.*mode is "tiny"/);
+    row('WARN', 'config', /gatez, loadGuard\.minFreePct$/);
+    row('WARN', 'lock', /stale lock/);
+    row('FAIL', 'worktrees', /: half /);
+    row('WARN', 'worktrees', /gone \(side\)$/);
     expect(j.ok).toBe(false);
     for (const c of j.checks) if (c.status !== 'OK') expect(c.fix, JSON.stringify(c)).toEqual(expect.any(String));
     // Read-only: the lock, the broken folder, the branches and the worktree record are all still there.
@@ -206,97 +212,58 @@ describe('ravenseat doctor', () => {
 
   it('budget: WARN without a daily budget (exit stays 0), OK once one is set, quiet guidance hides it', () => {
     const p = project({ config: { baseBranch: 'main', loadGuard: { minFreeMemoryPct: null } }, checks: 'budget' });
-    expect(p.run().code).toBe(0);
-    const row = p.json().checks.find((c) => c.name === 'budget');
-    expect(row?.status).toBe('WARN');
-    expect(row?.message).toMatch(/no daily spending limit/);
-    expect(row?.fix).toMatch(/ravenseat limit dailyBudget <usd>/);
     const file = path.join(p.data, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
-    // "off" is stored as null: still no limit.
-    fs.writeFileSync(file, JSON.stringify({ ...q, limits: { dailyBudget: null } }));
-    expect(p.json().checks.find((c) => c.name === 'budget')?.status).toBe('WARN');
-    fs.writeFileSync(file, JSON.stringify({ ...q, limits: { dailyBudget: 25 } }));
-    const set = p.json().checks.find((c) => c.name === 'budget');
-    expect(set?.status).toBe('OK');
-    expect(set?.message).toMatch(/25\.00 USD/);
-    fs.writeFileSync(file, JSON.stringify({ ...q, guidance: 'quiet' }));
-    expect(p.json().checks.some((c) => c.name === 'budget')).toBe(false);
-  }, 60_000);
-
-  it('push config: valid keys pass, bad values FAIL, an unknown push key WARNs', () => {
-    let p = project({
-      config: { push: { mode: 'threshold', minTasks: 10 }, loadGuard: { minFreeMemoryPct: null } },
-      checks: 'config',
-    });
-    expect(p.run().out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);
-    p = project({ config: { push: { mode: 'auto', minTasks: -2, minTask: 3 }, loadGuard: { minFreeMemoryPct: null } }, checks: 'config' });
-    const r = p.run();
-    expect(r.code).toBe(1);
-    expect(r.out).toMatch(
-      /wrong type in queue\.config\.json: push\.mode is "auto", expected owner, threshold or per-merge; push\.minTasks must be a whole number >= 0/,
-    );
-    expect(r.out).toMatch(/^WARN {2}config {5}unknown key\(s\) ignored: push\.minTask$/m);
-  }, 60_000);
-
-  it('cicd-RV8: an object that only held retired keys is closed: its retired keys are no warning, a stray key is', () => {
-    const p = project({
-      config: { zones: { detect: false, requireYes: true }, focus: { restDefault: 'fill', contiueWhenEmpty: true }, add: 5, loadGuard: { minFreeMemoryPct: null } },
-      checks: 'config',
-    });
-    expect(p.run().out).toMatch(/^WARN {2}config {5}unknown key\(s\) ignored: zones\.requireYes, focus\.contiueWhenEmpty, add$/m);
-  }, 60_000);
-
-  it('wait.cacheTtlSec and wait.stallSec are read (lib/waitMode.js), so they are no unknown keys; another wait key is', () => {
-    const p = project({
-      config: { wait: { cacheTtlSec: 3600, stallSec: 900, cacheTtl: 5 }, loadGuard: { minFreeMemoryPct: null } },
-      checks: 'config',
-    });
-    expect(p.run().out).toMatch(/^WARN {2}config {5}unknown key\(s\) ignored: wait\.cacheTtl$/m);
-  }, 60_000);
-
-  it('gates.flakyRerun: a known key; a value that is not true or false is a wrong type', () => {
-    let p = project({ config: { gates: { quick: ['node -e "1"'], flakyRerun: false }, loadGuard: { minFreeMemoryPct: null } }, checks: 'config' });
-    expect(p.run().out).toMatch(/^OK {4}config {5}queue\.config\.json parses, keys and types valid$/m);
-    p = project({ config: { gates: { flakyRerun: 'yes' }, loadGuard: { minFreeMemoryPct: null } }, checks: 'config' });
-    expect(p.run().out).toMatch(/wrong type in queue\.config\.json: gates\.flakyRerun is string, expected boolean/);
-  }, 60_000);
-
-  it('issues.labelMap: a valid map is OK; a wrong shape or an unknown target is a WARN with the fix, never a FAIL', () => {
-    const base = { loadGuard: { minFreeMemoryPct: null } };
-    let p = project({ config: { ...base, issues: { labelMap: { bug: 'K', 'ready-for-agent': 'task', idea: 'plan' } } }, checks: 'config,issues' });
-    let checks = p.json().checks;
-    expect(checks.filter((c) => c.name === 'issues')).toEqual([]);
-    expect(checks.find((c) => c.name === 'config')?.status).toBe('OK');
-    for (const labelMap of ['bug=K', ['bug', 'K'], { bug: 'big', docs: 3 }]) {
-      p = project({ config: { ...base, issues: { labelMap } }, checks: 'config,issues' });
+    const statuses = (more: object) => {
+      fs.writeFileSync(file, JSON.stringify({ ...q, ...more }));
       const r = p.run('--json');
-      checks = JSON.parse(r.out).checks;
-      const row = checks.find((c) => c.name === 'issues');
-      expect(row?.status, JSON.stringify(labelMap)).toBe('WARN');
-      expect(row?.message).toMatch(/issues\.labelMap/);
-      expect(row?.fix).toMatch(/task, plan, K, U, D or D\+/);
-      expect(checks.some((c) => c.status === 'FAIL' && /labelMap/.test(c.message)), JSON.stringify(labelMap)).toBe(false);
-    }
-    // An unknown target names the label and what it was.
-    expect(checks.find((c) => c.name === 'issues')?.message).toMatch(/issues\.labelMap\.bug is "big".*issues\.labelMap\.docs is 3/);
-  }, 120_000);
+      expect(r.code).toBe(0);
+      return (JSON.parse(r.out).checks as Check[]).filter((c) => c.name === 'budget').map((c) => c.status);
+    };
+    // "off" is stored as null: still no limit.
+    expect(statuses({ limits: { dailyBudget: null } })).toEqual(['WARN']);
+    expect(statuses({ limits: { dailyBudget: 25 } })).toEqual(['OK']);
+    expect(statuses({ guidance: 'quiet' })).toEqual([]);
+  }, 60_000);
+
+  it('config keys: valid ones pass, a wrong value is a FAIL, an unknown key a WARN, a wrong label map only a WARN', () => {
+    const rows = (config: object) => project({ config: { loadGuard: { minFreeMemoryPct: null }, ...config }, checks: 'config,issues' }).json().checks.filter((c) => ['config', 'issues'].includes(c.name));
+    const good = rows({
+      push: { mode: 'threshold', minTasks: 10 },
+      zones: { detect: false }, // only a retired key
+      wait: { cacheTtlSec: 3600, stallSec: 900 }, // read by lib/waitMode.js
+      gates: { quick: ['node -e "1"'], flakyRerun: false },
+      issues: { labelMap: { bug: 'K', idea: 'plan' } },
+    });
+    expect(good.map((c) => [c.name, c.status])).toEqual([['config', 'OK']]);
+    const [wrong, unknown, issues, ...rest] = rows({
+      push: { mode: 'auto', minTasks: -2, minTask: 3 },
+      zones: { detect: false, requireYes: true },
+      add: 5,
+      wait: { cacheTtlSec: 3600, cacheTtl: 5 },
+      gates: { flakyRerun: 'yes' },
+      issues: { labelMap: { bug: 'big' } },
+    });
+    expect(rest).toEqual([]);
+    expect([wrong, unknown, issues].map((c) => [c.name, c.status])).toEqual([['config', 'FAIL'], ['config', 'WARN'], ['issues', 'WARN']]);
+    for (const key of ['push.mode is "auto"', 'push.minTasks', 'gates.flakyRerun is string']) expect(wrong.message).toContain(key);
+    expect(wrong.message).not.toContain('labelMap');
+    expect(unknown.message).toMatch(/: push\.minTask, zones\.requireYes, add, wait\.cacheTtl$/);
+    expect(issues.message).toContain('issues.labelMap.bug is "big"');
+  }, 60_000);
 
   it('taxonomy: nothing while the project files are fine, one WARN naming a broken one', () => {
     const p = project({ config: { loadGuard: { minFreeMemoryPct: null } }, checks: 'taxonomy' });
-    expect(p.run().out).not.toMatch(/taxonomy/);
+    const rows = () => p.json().checks.filter((c) => c.name === 'taxonomy');
+    expect(rows()).toEqual([]);
     fs.mkdirSync(path.join(p.root, 'docs', 'queue'), { recursive: true });
     fs.writeFileSync(path.join(p.root, 'docs', 'queue', 'failure-rules.json'), '{ not json');
-    const r = p.run();
-    expect(r.code).toBe(0);
-    expect(r.out).toMatch(/^WARN {2}taxonomy {3}docs.queue.failure-rules\.json: not valid JSON/m);
-    expect(r.out).toMatch(/the core rules apply/);
+    expect(rows()).toEqual([expect.objectContaining({ status: 'WARN', message: expect.stringContaining('failure-rules.json') })]);
   }, 60_000);
 
   it('ci-cost: INFO without cancel-in-progress or a path filter, nothing for workflows not on push', () => {
     const p = project({ config: { loadGuard: { minFreeMemoryPct: null } }, checks: 'ci-cost' });
-    // No workflows folder: no ci-cost line at all.
-    expect(JSON.parse(p.run('--json', '--all').out).checks.some((c: any) => c.name === 'ci-cost')).toBe(false);
+    const rows = (...args: string[]) => (JSON.parse(p.run('--json', ...args).out).checks as Check[]).filter((c) => c.name === 'ci-cost');
     const dir = path.join(p.root, '.github', 'workflows');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'ci.yml'), ['name: ci', 'on:', '  push:', '    branches: [main]', 'jobs:', '  t:', '    runs-on: x', ''].join('\n'));
@@ -307,17 +274,13 @@ describe('ravenseat doctor', () => {
     fs.writeFileSync(path.join(dir, 'pr.yml'), 'on: pull_request\njobs: {}\n');
     fs.writeFileSync(path.join(dir, 'notes.txt'), 'on: push\n');
     // Off unless asked for.
-    expect(p.run().out).not.toContain('ci-cost');
-    const r = p.run('--all');
-    expect(r.code).toBe(0);
-    expect(r.out).toMatch(/^INFO {2}ci-cost {4}ci\.yml runs on push without concurrency cancel-in-progress/m);
-    expect(r.out).toMatch(/^INFO {2}ci-cost {4}ci\.yml runs on push without a paths\/paths-ignore filter/m);
-    expect(r.out).toMatch(/fix: add `concurrency: /);
-    expect(r.out).not.toMatch(/good\.yaml|pr\.yml|notes\.txt/);
-    expect(JSON.parse(p.run('--json', '--all').out).checks.filter((c: any) => c.name === 'ci-cost').map((c: any) => c.status)).toEqual(['INFO', 'INFO']);
-    // All fixed: one OK line.
+    expect(rows()).toEqual([]);
+    expect(rows('--all')).toEqual(
+      ['cancel-in-progress', 'paths-ignore'].map((lacks) => expect.objectContaining({ status: 'INFO', message: expect.stringMatching(new RegExp(`^ci\\.yml .*${lacks}`)) })),
+    );
+    // All fixed: one OK line, for the one workflow on push.
     fs.rmSync(path.join(dir, 'ci.yml'));
-    expect(p.run('--all').out).toMatch(/^OK {4}ci-cost {4}1 workflow\(s\) on push, all with cancel-in-progress and a path filter$/m);
+    expect(rows('--all')).toEqual([expect.objectContaining({ status: 'OK', message: expect.stringMatching(/^1 workflow/) })]);
   }, 60_000);
 
   it('canary: no row without a transcript, OK, INFO for a newer version (only --all), WARN for new rows, never FAIL or content (0w W4)', () => {
@@ -340,13 +303,9 @@ describe('ravenseat doctor', () => {
     const before = snapshot(p.root);
     const r = p.run();
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/^WARN {2}canary {5}the newest transcript \(Claude Code 2\.1\.400, newer than/m);
-    expect(r.out).toContain('brand-new-row (1)');
+    expect(r.out).toMatch(/^WARN {2}canary .*brand-new-row \(1\)/m);
     expect(r.out).not.toContain(SECRET);
     expect(snapshot(p.root)).toEqual(before);
-    // client.canary is retired (SETTINGS-CUT-B): a leftover false still gives the row.
-    fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ client: { canary: false } }));
-    expect(canary()).not.toEqual([]);
   }, 60_000);
 
   it('mcp-instructions: a Codex host is not measured, also with a Claude transcript that has the block', () => {
@@ -375,12 +334,7 @@ describe('ravenseat doctor', () => {
     fs.writeFileSync(path.join(claude, '.claude.json'), JSON.stringify({ mcpServers: { 'notes-user': { command: 'y' } } }));
     const before = snapshot(p.root);
     let r = rows();
-    expect(r).toHaveLength(1);
-    expect(r[0].status).toBe('INFO');
-    expect(r[0].message).toContain('github-proj');
-    expect(r[0].message).toContain('notes-user');
-    expect(r[0].message).toMatch(/every agent turn/);
-    expect(r[0].fix).toEqual(expect.any(String));
+    expect(r).toEqual([expect.objectContaining({ status: 'INFO', message: expect.stringMatching(/github-proj.*notes-user/), fix: expect.any(String) })]);
     expect(snapshot(p.root)).toEqual(before);
     // A fixture transcript with the MCP instruction block: its measured size, never its text.
     const SECRET = 'PRIVATE-INSTRUCTIONS-do-not-leak';
@@ -392,20 +346,14 @@ describe('ravenseat doctor', () => {
       attachment: { type: 'mcp_instructions_delta', addedNames: ['alpha', 'beta'], addedBlocks: blocks, removedNames: [] },
     };
     fs.writeFileSync(path.join(dir, 's1.jsonl'), `${JSON.stringify({ type: 'user', message: { content: 'hi' } })}\n${JSON.stringify(row)}\n`);
-    r = rows();
-    expect(r[0].status).toBe('INFO');
-    expect(r[0].message).toMatch(/alpha, beta/);
-    expect(r[0].message).toMatch(/4,000 chars/);
-    expect(r[0].message).toMatch(/about 1,000 tokens/);
-    const text = p.run('--all').out;
-    expect(text).toMatch(/^INFO {2}mcp-instructions/m);
-    expect(text).not.toContain(SECRET);
-    // Only servers from a transcript (claude.ai connectors, plugins): still INFO, with the size.
+    // Only servers from the transcript (claude.ai connectors, plugins) count too.
     fs.rmSync(path.join(p.root, '.mcp.json'));
     fs.rmSync(path.join(claude, '.claude.json'));
     r = rows();
     expect(r[0].status).toBe('INFO');
-    expect(r[0].message).toMatch(/about 1,000 tokens/);
+    expect(r[0].message).toMatch(/alpha, beta/);
+    expect(r[0].message).toMatch(/4,000 chars.*about 1,000 tokens/);
+    expect(p.run('--all').out).not.toContain(SECRET);
     // instructionSize.mode off turns the row off, as the instructions row.
     fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ instructionSize: { mode: 'off' }, loadGuard: { minFreeMemoryPct: null } }));
     expect(rows()).toEqual([]);

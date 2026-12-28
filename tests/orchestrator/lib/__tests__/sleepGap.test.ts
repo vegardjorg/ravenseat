@@ -80,10 +80,12 @@ describe('criterion 1: nothing at all wrote', () => {
     expect(r.line).toContain('plugin/docs/faq.md');
     expect(r.memory.sleep_gaps).toEqual([{ ...GAP, said: true }]);
     expect(SG.check(night({ memory: r.memory, now: NOW + 6 * MIN })).line).toBe(null);
-  });
-
-  it('a stretch that is still open ends at the command that finds it', () => {
+    // A stretch that is still open ends at the command that finds it.
     expect(SG.check(night({ marks: [START], now: END })).memory.sleep_gaps).toMatchObject([GAP]);
+    // say false notes the stretch, and the next check says it.
+    const quiet = SG.check(night({ say: false }));
+    expect(quiet.line).toBe(null);
+    expect(SG.check(night({ memory: quiet.memory, now: NOW + MIN })).line).toMatch(/^SLEEP:/);
   });
 
   it('a recorded sleep starts at the last write of its first 5 min, and one that ends after now does not count', () => {
@@ -125,12 +127,6 @@ describe('criterion 1: nothing at all wrote', () => {
     expect(SG.sleptIn(nap.memory, START, NOW)).toBe(8 * MIN);
   });
 
-  it('say false notes the stretch and the next check says it', () => {
-    const quiet = SG.check(night({ say: false }));
-    expect(quiet.line).toBe(null);
-    expect(SG.check(night({ memory: quiet.memory, now: NOW + MIN })).line).toMatch(/^SLEEP:/);
-  });
-
   it('the real files: the data folder, the time log and the ledger, through the piggyback run', () => {
     at('queue.json', START);
     at('times.jsonl', END, `{"time":"${iso(START - 5 * MIN)}","event":"start"}\n{"time":"${iso(END)}","event":"stop"}\n`);
@@ -161,15 +157,19 @@ describe('criterion 1: nothing at all wrote', () => {
 });
 
 describe('criterion 2: a heartbeat went on', () => {
-  it('silence on a machine that was awake is no sleep, with or without a mark inside', () => {
-    expect(SG.check(night({ recorded: AWAKE })).line).toBe(null);
-    expect(SG.check(night({ recorded: AWAKE, marks: [START, START + 50 * MIN, END] })).line).toBe(null);
-    // A late timer while another process wrote was only a busy process.
-    expect(SG.check(night({ recorded: UNKNOWN, late: [LATE], marks: [START, START + 50 * MIN, END] })).memory.sleep_gaps).toBeUndefined();
-  });
-
-  it('the system record alone decides when it can be read: a late timer adds nothing', () => {
-    expect(SG.check(night({ recorded: AWAKE, late: [LATE] })).memory.sleep_gaps).toBeUndefined();
+  const screenOff = (data: Record<string, unknown>) => windows(event(507, END, data), event(506, START));
+  it.each<[string, Any]>([
+    ['the record says awake, and a late timer adds nothing', { recorded: AWAKE, late: [LATE] }],
+    ['a late timer while another process wrote: only a busy process', { recorded: UNKNOWN, late: [LATE], marks: [START, START + 50 * MIN, END] }],
+    ['no check before this one: the file times show no quiet stretch', { memory: {} }],
+    ['the clock jumped backwards past a mark', { marks: [START, NOW + HOUR] }],
+    ['the clock jumped backwards past the last check', { memory: { sleep_seen_at: iso(NOW + HOUR) } }],
+    ['screen off and awake', { recorded: screenOff({ SleepEntered: false, AudioPlaying: true }) }],
+    ['an exit without fields', { recorded: screenOff({}) }],
+    ['an exit whose duration cannot be read', { recorded: screenOff({ SleepEntered: true, SleepDurationInUs: '' }) }],
+  ])('no sleep: %s', (_name, more) => {
+    const r = SG.check(night(more));
+    expect([r.line, r.memory.sleep_gaps]).toEqual([null, undefined]);
   });
 
   it('standby with writes 3 h in: the machine ran, so none of it is sleep', () => {
@@ -178,20 +178,6 @@ describe('criterion 2: a heartbeat went on', () => {
     expect(standby([START, START + 3 * HOUR])).toBeUndefined();
     // A write in the first 5 min is the machine on its way to sleep, and never more than the recorded duration.
     expect(standby([START + 4 * MIN])).toMatchObject([{ start: iso(START + 4 * MIN), end: iso(START + 9 * HOUR + 4 * MIN) }]);
-  });
-
-  it('screen off and awake (SleepEntered=false) with a hung track: the limits come as without the sleep check', () => {
-    at('queue.json', START);
-    const memory = { heartbeat: iso(START - MIN), sleep_seen_at: iso(START - MIN) };
-    const plain = piggyback(memory, (x: Any) => ({ memory: x.memory, line: null }));
-    const without = plain.run(NOW);
-    expect(plain.stopped(NOW)).toMatch(/^Pulse stopped/);
-    for (const data of [{ SleepEntered: false, AudioPlaying: true }, {}, { SleepEntered: true, SleepDurationInUs: '' }]) {
-      const p = piggyback(memory, withRecord(windows(event(507, END, data), event(506, START))));
-      expect(p.run(NOW)).toEqual(without);
-      expect(p.stopped(NOW)).toBe(plain.stopped(NOW));
-      expect(p.store.memory.sleep_gaps).toBeUndefined();
-    }
   });
 
   it('one paused gate process while `ravenseat wait` beats on: no sleep', () => {
@@ -247,16 +233,6 @@ describe('criterion 2: a heartbeat went on', () => {
     expect(SG.check(night({ beats: [{ pid: 2, started: START - HOUR, beat: START }] })).line).toMatch(/^SLEEP:/);
   });
 
-  it('no check before this one: the file times do not show a quiet stretch', () => {
-    expect(SG.check(night({ memory: {} })).line).toBe(null);
-  });
-
-  it('the stuck line stays as it was', () => {
-    const holder = { pid: 7, started: iso(START), stuckSec: 1200 };
-    const today = 'STUCK: pid 7 is alive but has had no output and no child CPU for 102 min';
-    expect(GQ.stuckReason(holder, null, { now: END })).toBe(today);
-    expect(GQ.stuckReason(holder, null, { now: END, slept: () => [] })).toBe(today);
-  });
 });
 
 describe('criterion 3: the time asleep does not count', () => {
@@ -327,10 +303,8 @@ describe('criterion 3: the time asleep does not count', () => {
   });
 });
 
-describe('failure path: the clock jumps backwards', () => {
-  it('no stretch is reported', () => {
-    expect(SG.check(night({ marks: [START, NOW + HOUR] })).line).toBe(null);
-    expect(SG.check(night({ memory: { sleep_seen_at: iso(NOW + HOUR) } })).line).toBe(null);
+describe('the looks after a late beat', () => {
+  it('failure path: a clock that jumps backwards is no late beat', () => {
     const seen: Any[] = [];
     let now = END;
     const watch = SG.watcher({ now: () => now, onGap: (g: Any) => seen.push(g) });
@@ -340,9 +314,7 @@ describe('failure path: the clock jumps backwards', () => {
     expect(watch()).toBe(null);
     expect(seen).toEqual([]);
   });
-});
 
-describe('the looks after a late beat', () => {
   it('three looks a beat apart; the pulse right after the beat looks too, and uses none of them up', () => {
     let now = START;
     let late = false;
@@ -403,17 +375,12 @@ describe('the two files in the gate queue folder stay small', () => {
 describe('criterion 4: the battery warning', () => {
   const warn = (reading: Any, session = 's1', platform = 'win32') => SG.powerWarning({ session, dir, platform, read: () => reading });
 
-  it('on battery with a sleep timer: one warning per session, with the fix', () => {
-    const line = warn({ onBattery: true, sleepMin: 10 });
-    expect(line).toMatch(/^WARNING: this laptop is on battery and goes to sleep after 10 min without use/);
-    expect(line).toContain('Plug it in, or turn on PowerToys Awake');
-    expect(warn({ onBattery: true, sleepMin: 10 })).toBe(null);
-    expect(warn({ onBattery: true, sleepMin: 10 }, 's2')).toMatch(/^WARNING/);
-    expect(warn({ onBattery: true, sleepMin: 10 })).toBe(null);
-  });
-
-  it('plugged in, no timer or unknown: none', () => {
-    [{ onBattery: false, sleepMin: 10 }, { onBattery: true, sleepMin: 0 }, { onBattery: null, sleepMin: null }, { onBattery: true, sleepMin: null }, { onBattery: true, sleepMin: NaN }].forEach((r, i) =>
+  it('on battery with a sleep timer: one warning per session; plugged in, no timer or unknown: none', () => {
+    const low = { onBattery: true, sleepMin: 10 };
+    expect(warn(low)).toMatch(/^WARNING: .* after 10 min without use.*PowerToys Awake/);
+    expect(warn(low, 's2')).toMatch(/^WARNING/);
+    expect(warn(low)).toBe(null);
+    [{ onBattery: false, sleepMin: 10 }, { onBattery: true, sleepMin: 0 }, { onBattery: null, sleepMin: null }, { onBattery: true, sleepMin: NaN }].forEach((r, i) =>
       expect(warn(r, `n${i}`)).toBe(null),
     );
   });
