@@ -1,0 +1,1 @@
+Added: `ravenseat start <id> <id> ... --machine <name>,<name>` sends many tasks to one or several machines of yours. Each machine works through its own list, also with this computer off, and `ravenseat machines limit <name> <number>` sets how many run at once.
