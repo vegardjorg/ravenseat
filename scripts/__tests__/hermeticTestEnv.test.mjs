@@ -152,6 +152,30 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(env.RAVENSEAT_TEST_LIVE_LOG).toBeUndefined();
   });
 
+  // REDTEAM-RETRY-1: the counts of a real vitest run reach red-team-run.mjs. The first run is red only on the message of a
+  // busy PC, the second is green.
+  it('a real red team run red only on a worker timeout runs once more; with a failed test beside it, once', async () => {
+    const { runRedteam } = await import('../red-team-run.mjs');
+    const root = path.join(DIR, 'redteam-retry');
+    fs.mkdirSync(root);
+    const runsFile = path.join(root, 'runs.txt');
+    const base = cleanEnv({ CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '', RAVENSEAT_TEST_RUNS: 'off' });
+    const go = (failing) => {
+      fs.writeFileSync(runsFile, '');
+      fs.writeFileSync(
+        path.join(root, 'one.test.mjs'),
+        `import fs from 'node:fs';\nit('runs', () => {\n  fs.appendFileSync(${JSON.stringify(runsFile)}, 'x');\n` +
+          `  if (fs.readFileSync(${JSON.stringify(runsFile)}, 'utf8') === 'x') Promise.reject(new Error('[vitest-worker]: Timeout calling "onTaskUpdate"'));\n` +
+          `  expect(1).toBe(${failing ? 2 : 1});\n});\n`,
+      );
+      const said = [];
+      const exit = runRedteam({ args: ['run', '--globals', '--root', root], say: (l) => said.push(l), env: base, stdio: 'ignore' });
+      return { exit, runs: fs.readFileSync(runsFile, 'utf8').length, infra: said.filter((l) => l.includes('INFRA')).length };
+    };
+    expect(go(false)).toEqual({ exit: 0, runs: 2, infra: 1 });
+    expect(go(true)).toEqual({ exit: 1, runs: 1, infra: 0 });
+  }, 120_000);
+
   it('P1-5: the GATE PARTIAL line comes once per full run: from the main phase, never from the consistency phase', () => {
     const PHASE_PROBE = path.join(DIR, 'phase-probe.mjs');
     fs.writeFileSync(PHASE_PROBE, "import { pathToFileURL } from 'node:url';\nawait import(pathToFileURL(process.env.PROBE_CONFIG).href);\n");

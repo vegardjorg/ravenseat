@@ -87,7 +87,7 @@ function explain({ where, make, host, every }) {
       ? 'Everyone with access to that repo can read it. Before every upload its host is asked whether it is private, and a public one gets nothing.'
       : `Everyone with access to that repo can read it. ${host} cannot be asked whether it is private, so --yes also confirms that it is.`;
   return [
-    `backup on copies the queue's data to ${where}${make ? ' (a new repo, made there)' : ''}, ${hours(every)}, by itself while a session leads the queue.`,
+    `backup on copies the queue's data to ${where}${make ? ' (a new repo, made there)' : ''}, ${hours(every)}, by itself while a session leads the queue or the board is open.`,
     'What goes in: the queue and its archive, the plans, the missions, the follow up reports, your answers to the queue, the accepted choices, the ids, ' +
       'the findings, the suggestions and the handover notes; also queue.config.json and the documents the plans name, when git leaves them out.',
     'What never goes in: the time log, the board key and the other keys, private paths, and any file nobody has marked for it. Keys found in the files are masked in the copy.',
