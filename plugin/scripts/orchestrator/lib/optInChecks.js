@@ -209,9 +209,9 @@ function tipsToGive(config, asked = [], facts = {}) {
 /** The command that turns a check on. */
 const onCommand = (c, cli = 'ravenseat') => `${cli} ${c.on ?? `settings set ${c.key} on`}`;
 
-/** One check for setup: what it would do, how to turn it on, and how to say no (which sets the Checks card aside too). */
+/** One check for setup: what it can do ("would" reads as a plan in the output of an --apply), how to turn it on, and how to say no (which sets the Checks card aside too). */
 const tipLine = (c, cli = 'ravenseat') =>
-  `${c.key}${c.recommended ? ' (recommended)' : ''}: it would ${c.tip}. On: ${onCommand(c, cli)}. No: ${cli} checks dismiss ${c.suggestion}`;
+  `${c.key}${c.recommended ? ' (recommended)' : ''}: it can ${c.tip}. On: ${onCommand(c, cli)}. No: ${cli} checks dismiss ${c.suggestion}`;
 
 /**
  * What setup prints: ONE question for all the checks that are off (owner decision 2026-11-17, it asked up to seven

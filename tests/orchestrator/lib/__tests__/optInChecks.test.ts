@@ -89,7 +89,7 @@ describe('the opt-in checks', () => {
     expect(OI.tipsToGive({}, [], { dismissed: ['allowlist-scan'] }).map((c: { key: string }) => c.key)).not.toContain('secretScan.allowlist');
     expect(OI.tipsToGive({}, ['secretScan.allowlist']).map((c: { key: string }) => c.key)).not.toContain('secretScan.allowlist');
     expect(OI.tipsToGive({ gitignoreCheck: { enabled: true } }, []).map((c: { key: string }) => c.key)).not.toContain('gitignoreCheck.enabled');
-    expect(OI.tipLine(OI.byKey('secretScan.allowlist'))).toMatch(/^secretScan\.allowlist: it would .*settings set secretScan\.allowlist on\. No: ravenseat checks dismiss allowlist-scan$/);
+    expect(OI.tipLine(OI.byKey('secretScan.allowlist'))).toMatch(/^secretScan\.allowlist: it can.*settings set secretScan\.allowlist on\. No: ravenseat checks dismiss allowlist-scan$/);
   });
 
   it('doctor\'s off line names the setting, and says a gap is there without saying what', () => {
@@ -118,7 +118,7 @@ describe('the backup, offered like the checks but with its choice in backup.json
     expect(keys()[0]).toBe('backup');
     put('queue.json', { tasks: [] });
     expect(keys()[0]).toBe('backup');
-    expect(OI.tipLine(OI.byKey('backup'))).toMatch(/^backup \(recommended\): it would .*On: ravenseat backup on <repo or path>\. No: ravenseat checks dismiss queue-backup$/);
+    expect(OI.tipLine(OI.byKey('backup'))).toMatch(/^backup \(recommended\): it can.*On: ravenseat backup on <repo or path>\. No: ravenseat checks dismiss queue-backup$/);
     put('backup.json', { on: false });
     expect(keys()).toContain('backup');
     put('backup.json', { on: true });
