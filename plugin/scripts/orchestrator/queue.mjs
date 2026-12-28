@@ -252,6 +252,8 @@ if (command === 'init') {
   await (await import('./cli/share.mjs')).cmdShare();
 } else if (command === 'private') {
   (await import('./cli/private.mjs')).cmdPrivate();
+} else if (command === 'backup' && a[1] === 'restore') {
+  await (await import('./cli/backupRestore.mjs')).cmdBackupRestore();
 } else if (command === 'backup') {
   await (await import('./cli/backup.mjs')).cmdBackup();
 } else if (command === 'secrets') {

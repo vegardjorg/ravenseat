@@ -59,6 +59,7 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
       ['plugins', 'pair', 'phone', '--may', 'owner-answer'],
       ['settings', 'set', 'baseGate.enabled', 'false'],
       ['share', 'on', '--public-ok', '--yes'],
+      ['backup', 'restore', 'D:/x', '--yes'],
     ]) {
       const r = run('queue.mjs', args, UNDER_CODEX);
       expect(r.code, r.out).toBe(1);

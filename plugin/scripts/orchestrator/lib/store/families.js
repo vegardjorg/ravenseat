@@ -274,6 +274,8 @@ const LIST = [
   { name: 'backup-choice', trust: 'track-denied', file: 'backup.json', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/backup.js', note: "the owner's backup choice: on, the repo, how often, the folder names there; unreadable: no backup runs and status says so (lib/backup.js)" },
   { name: 'backup-state', trust: 'track-denied', file: 'backup-state.json', kind: 'cache', writers: ['main'], share: 'never', owner: 'lib/backup.js', note: 'the last backup: when, how it went, the size, what was masked or left out, and what has been said; unreadable: one is due (lib/backup.js)' },
   { name: 'backup-repo', trust: 'track-denied', dir: 'backup-repo', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/backup.js', note: 'the clone of the backup repo; made again from the repo when it is damaged. The backup runs under backup.lock (family locks) (lib/backup.js)' },
+  // ---- QUEUE-BACKUP-3 -------------------------------------------------------------------------------------------------
+  { name: 'before-restore', trust: 'public', dir: 'before-restore', kind: 'collection', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/backupRestore.js', note: 'the queue files that were here before ravenseat backup restore replaced them, one folder per restore; never read by code and never backed up (lib/backupRestore.js)' },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));

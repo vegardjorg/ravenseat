@@ -108,6 +108,7 @@ const HARM_CALLS = [
   'share on --yes --dry-run', // share knows no --dry-run, so this turns it on
   'backup on D:/x --yes',
   'backup restore D:/x',
+  'backup restore D:/x --project a --machine b --yes',
   'private remove notes/',
   'secrets clean',
   'secrets clean --yes',
