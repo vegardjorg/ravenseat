@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
 
 const require = createRequire(import.meta.url);
 const AW = require('../../../plugin/scripts/orchestrator/lib/approvalWait.js');
@@ -24,6 +25,7 @@ const TC = require('../../../plugin/scripts/orchestrator/lib/timeCost.js');
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const HOOK = path.join(ROOT, 'scripts', 'orchestrator', 'hook-approval-wait.mjs');
 
+const iso0 = '2026-01-01T00:00:00.000Z';
 const temporary: string[] = [];
 afterAll(() => {
   for (const f of temporary) fs.rmSync(f, { recursive: true, force: true });
@@ -269,4 +271,102 @@ describe('the board and the decision overview', () => {
     const b = T.board(queue, {});
     expect(b.inbox.stuck.find((x: { id: string }) => x.id === 'RUN')).toBeUndefined();
   });
+});
+
+describe('CLIENT-SIGNIN-1: the pulse line of a quiet track that waits for an approval', () => {
+  const HOUR = 3_600_000;
+  const started = Date.now() - 4 * HOUR;
+  const iso = (ms: number) => new Date(ms).toISOString();
+
+  // e2e-ok: the line as the real pulse-check prints it, with the track's worktree, time log and transcript on disk
+  it('names the tool and the wait; without a wait, and with a stale one, the line is as before', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-approval-pulse-'));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    const wt = path.join(folder, 'wt-A');
+    copyRepoWithWorktree(repo, wt, { branch: 'main', extraBranch: { name: 'queue/A', files: { 'a.txt': 'a\n' }, message: 'work' } });
+    // The newest commit is a sign of life too, so it gets the old time.
+    const dated = spawnSync('git', ['-C', wt, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', 'commit', '-q', '--amend', '--no-edit', '--date', iso(started)], {
+      encoding: 'utf8', env: cleanGitEnv({ GIT_COMMITTER_DATE: iso(started) }), windowsHide: true,
+    });
+    expect(dated.status, dated.stderr).toBe(0);
+    const transcripts = path.join(folder, 'transcripts');
+    const transcript = path.join(transcripts, 'sess', 'subagents', 'agent-agentA.jsonl');
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, `${call('w1', 'Write')}\n`);
+    fs.writeFileSync(path.join(folder, 'times.jsonl'), `${line({ time: iso(started), event: 'start', agent_id: 'agentA', track: 'A', agent_type: 'track' })}\n`);
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      line({
+        created: iso(started), limits: {}, next_migr: 3600, resolved: [],
+        tasks: [{ id: 'A', title: 'Task A', domain: 'dom-a', class: 'K', status: 'running', branch: 'queue/A', started: iso(started), value: 5, content_min: 60, depends_on: [], waiting_on: [], owned_files: ['a.txt'] }],
+      }),
+    );
+    // The sweep would resume a silent track, and a snapshot would list the processes here.
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), line({ baseBranch: 'main', stuck: { silent: false }, silentSnapshot: { enabled: false } }));
+    const env = {
+      ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(folder, 'queue.config.json'), QUEUE_ROOT: folder, QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: transcripts,
+    };
+    /** The SILENT line when the transcript was last written at `wrote`. */
+    const silent = (wrote: number) => {
+      // Everything lastActivity looks at is old: the files of the worktree, the transcript and the commit.
+      const old = (p: string, ms: number) => fs.utimesSync(p, ms / 1000, ms / 1000);
+      old(transcript, wrote);
+      for (const f of fs.readdirSync(wt)) old(path.join(wt, f), started);
+      old(wt, started);
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'pulse-check', '--session', 'test', '--scratchpad', folder], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
+      const found = r.stdout.split('\n').find((l) => l.startsWith('SILENT A:'));
+      expect(found, r.stdout + r.stderr).toBeDefined();
+      return String(found).trim();
+    };
+    const plain = /^SILENT A: no sign of life for .+ \(limit \d+ min\)\. Next: \S+ explain A, then \S+ resume A --reason context \(or \S+ set A waiting\)$/;
+
+    expect(silent(started)).toMatch(plain);
+    const at = Date.now() - 3 * HOUR;
+    fs.writeFileSync(path.join(folder, AW.FILE), line({ agentA: { at: iso(at), tool: 'Write', call: 'w1' } }));
+    const clock = `${String(new Date(at).getHours()).padStart(2, '0')}:${String(new Date(at).getMinutes()).padStart(2, '0')}`;
+    const waits = silent(at - 6000);
+    expect(waits).toMatch(new RegExp(`^SILENT A: .*it waits for the owner to approve a Write call, since ${clock} \\(3 h \\d+ min ago\\)`));
+    expect(waits).not.toMatch(/explain|resume|set A waiting/);
+    // The agent moved on after the prompt, and is quiet for another reason.
+    expect(silent(at + HOUR)).toMatch(plain);
+  }, 120_000);
+});
+
+describe('CLIENT-SIGNIN-1: doctor asks the clients in use if they are signed in', () => {
+  // e2e-ok: the rows of the real doctor command; the clients are stand-ins that come first on PATH, so no real one runs
+  it('signed in, and not signed in with the command, and nothing a client answered is printed or saved', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-signin-doctor-'));
+    temporary.push(folder);
+    const person = 'fake-person@example.invalid';
+    const bin = path.join(folder, 'bin');
+    fs.mkdirSync(bin);
+    /** A client program: on Windows what an npm install puts there, elsewhere one file node runs. */
+    const standIn = (name: string, script: string, body: string) => {
+      const js = path.join(bin, 'node_modules', ...script.split('/'));
+      fs.mkdirSync(path.dirname(js), { recursive: true });
+      fs.writeFileSync(js, body);
+      fs.writeFileSync(path.join(bin, `${name}.cmd`), '');
+      fs.writeFileSync(path.join(bin, name), `#!${process.execPath}\n${body}`, { mode: 0o755 });
+    };
+    standIn('claude', '@anthropic-ai/claude-code/cli.js', `console.log(JSON.stringify({ loggedIn: true, email: '${person}' }));\n`);
+    standIn('codex', '@openai/codex/bin/codex.js', `console.error('Not logged in, was ${person}');\nprocess.exitCode = 1;\n`);
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), '{}');
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      line({ created: iso0, limits: {}, resolved: [], tasks: [{ id: 'A', title: 'A', domain: 'd', class: 'K', status: 'waiting', client: 'codex', value: 5, content_min: 5, depends_on: [], waiting_on: [], owned_files: ['a.txt'] }] }),
+    );
+    const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(folder, 'queue.config.json'), QUEUE_ROOT: folder, QUEUE_DOCTOR_CHECKS: 'sign-in' };
+    for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete env[k];
+    const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    env[key] = `${bin}${path.delimiter}${env[key]}`;
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'doctor', '--all'], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^OK +sign-in +Claude Code is signed in$/m);
+    expect(r.stdout).toMatch(/^WARN +sign-in +Codex is not signed in.*\n +fix: .*: codex login$/m);
+    expect(r.stdout + r.stderr).not.toContain(person);
+    fs.rmSync(bin, { recursive: true, force: true });
+    for (const f of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) if (f.isFile()) expect(fs.readFileSync(path.join(f.parentPath, f.name), 'utf8'), f.name).not.toContain(person);
+  }, 60_000);
 });

@@ -202,3 +202,57 @@ describe('the clients doctor asks about', () => {
     expect(CP.clientsInUse([], {})).toEqual([]);
   });
 });
+
+describe('CLIENT-SIGNIN-1: is each client in use signed in (signInRows)', () => {
+  const task = (id: string, client: string, more: object = {}) => ({ id, status: 'waiting', client, ...more });
+  const ALL = [task('A', 'claude'), task('B', 'codex'), task('C', 'antigravity')];
+  const LOGIN: [string, string, string][] = [
+    ['claude', 'Claude Code', 'claude auth login'],
+    ['codex', 'Codex', 'codex login'],
+    ['antigravity', 'Antigravity', 'agy login'],
+  ];
+  /** `says`: the answer per client; one that is not named is signed in. No program is started. */
+  const rows = async (tasks: object[], says: Record<string, unknown> = {}, o: object = {}, config: object = {}) => {
+    const asked: string[] = [];
+    const signedIn = async (id: string) => {
+      asked.push(id);
+      const answer = id in says ? says[id] : true;
+      if (answer instanceof Error) throw answer;
+      return answer as boolean | null;
+    };
+    const list = await CP.signInRows(tasks, config, { host: 'claude', find: (bin: string) => ({ command: bin, pre: [] }), signedIn, ...o });
+    return { list, asked };
+  };
+
+  it.each(LOGIN)('%s: signed in, not signed in with its own command, or cannot tell', async (id, name, command) => {
+    const rowOf = async (answer: unknown) => {
+      const { list } = await rows(ALL, { [id]: answer });
+      expect(list).toHaveLength(3);
+      return list[LOGIN.findIndex(([x]) => x === id)];
+    };
+    expect(await rowOf(true)).toEqual({ status: 'OK', name: 'sign-in', message: `${name} is signed in`, fix: null });
+    const no = await rowOf(false);
+    expect(no).toMatchObject({ status: 'WARN', message: expect.stringContaining(`${name} is not signed in`) });
+    expect(no.fix).toMatch(new RegExp(`: ${command}$`));
+    for (const unclear of [null, new Error('spawn failed')]) {
+      expect(await rowOf(unclear)).toMatchObject({ status: 'INFO', message: expect.stringContaining(`cannot tell if ${name} is signed in`) });
+    }
+  });
+
+  it('a client that is not installed is not asked: cannot tell', async () => {
+    const { list, asked } = await rows([task('B', 'codex')], {}, { find: (bin: string) => (bin === 'claude' ? { command: bin, pre: [] } : null) });
+    expect(asked).toEqual(['claude']);
+    expect(list[1]).toMatchObject({ status: 'INFO', message: 'cannot tell if Codex is signed in: its program was not found' });
+  });
+
+  it('asks the client that leads and those in use, and an optional one that no task uses is never WARN', async () => {
+    expect((await rows([])).asked).toEqual(['claude']);
+    expect((await rows([], {}, { host: 'codex' })).asked).toEqual(['codex']);
+    expect((await rows([task('B', 'codex', { status: 'done' })])).asked).toEqual(['claude']);
+    for (const config of [{ clientRoutes: { review: 'codex' } }, { clients: { codex: { autoLaunch: true } } }]) {
+      const { list, asked } = await rows([], { codex: false }, {}, config);
+      expect(asked).toEqual(['claude', 'codex']);
+      expect(list[1]).toMatchObject({ status: 'INFO', message: expect.stringContaining('Codex is not signed in') });
+    }
+  });
+});

@@ -607,6 +607,31 @@ describe('check', () => {
     expect(JSON.stringify([answer, withToken])).not.toContain(secret);
   });
 
+  it('CLIENT-SIGNIN-1: agy login --status answers with its exit code, and a slow one is unknown', () => {
+    const m = machine();
+    const person = 'fake-person@example.invalid';
+    const seen = (status: number | null, over: object = {}, env: object = {}) => {
+      const run = (program: string, args: string[]) => {
+        if (program !== 'agy') return { stdout: '', stderr: '', status: null, error: Object.assign(new Error('x'), { code: 'ENOENT' }) };
+        if (args[0] === '--version') return { stdout: '1.6.4', stderr: '', status: 0 };
+        expect(args).toEqual(['login', '--status']);
+        return { stdout: `Signed in as ${person} (Google OAuth).`, stderr: '', status, ...over };
+      };
+      const answer = VERBS.check(m.context({ run, env: { PATH: '/usr/bin', ...env } })) as { clients: { antigravity: { signed_in: string } } };
+      expect(JSON.stringify(answer)).not.toContain(person);
+      return answer.clients.antigravity.signed_in;
+    };
+    expect(seen(0)).toBe('yes');
+    expect(seen(1)).toBe('no');
+    expect(seen(2)).toBe('unknown');
+    expect(seen(null, { error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }), signal: 'SIGTERM' })).toBe('unknown');
+    // docs/machines.md: a key in a variable can work although the status command says no, so the test task decides.
+    for (const env of [{ GEMINI_API_KEY: 'fake-key' }, { AGY_ADC_AUTH: 'true' }]) {
+      expect(seen(1, {}, env)).toBe('unknown');
+      expect(seen(0, {}, env)).toBe('yes');
+    }
+  });
+
   it('through the real entry: one answer line, and stdin that is not JSON is not repeated', async () => {
     const m = machine();
     expect(await m.ask('check')).toMatchObject([{ ok: true, node: process.versions.node, signs: { ssh_keys: 'no', github_login: 'no' } }]);

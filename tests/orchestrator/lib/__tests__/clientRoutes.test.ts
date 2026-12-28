@@ -175,6 +175,52 @@ describe('clientChoice: which client builds a task (ROUTE-BUILD-CLIENT-1)', () =
   });
 });
 
+describe('CLIENT-SIGNIN-1: is Antigravity signed in (lib/routeTable.js askSignedIn)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const RT = require(`${LIB}/routeTable.js`) as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const PERSON = 'fake-person@example.invalid';
+  const calls: unknown[] = [];
+  const ask = (e: object | null, out = '', env = {}, client = 'antigravity') =>
+    RT.askSignedIn(client, { command: 'agy', pre: [] }, {
+      env,
+      runFile: (cmd: string, args: string[], _o: object, done: (...a: unknown[]) => void) => {
+        calls.push([cmd, ...args]);
+        done(e, out, '');
+      },
+    });
+
+  it('the exit code is the answer: 0 is yes, 1 is no, and a timeout or another end is cannot tell', async () => {
+    expect(await ask(null, `Signed in as ${PERSON} (Google OAuth).`)).toBe(true);
+    expect(calls).toEqual([['agy', 'login', '--status']]);
+    expect(await ask({ code: 1 }, 'a text nobody knows')).toBe(false);
+    for (const e of [{ code: null, killed: true, signal: 'SIGTERM' }, { code: 1, killed: true }, { code: 2 }, { code: 'ENOENT' }]) expect(await ask(e), JSON.stringify(e)).toBeNull();
+  });
+
+  it('a key in a variable is never a yes on its own, and with one a no is cannot tell', async () => {
+    for (const env of [{ GEMINI_API_KEY: 'fake-key' }, { AGY_ADC_AUTH: 'true' }]) {
+      expect(await ask({ code: 1 }, '', env)).toBeNull();
+      expect(await ask(null, '', env)).toBe(true);
+    }
+  });
+
+  it('exit 1 without a known text is still cannot tell for Claude and Codex', async () => {
+    for (const client of ['claude', 'codex']) expect(await ask({ code: 1 }, 'something else', {}, client)).toBeNull();
+  });
+
+  it('what the client answered is in no result of the look', async () => {
+    const looks = await RT.clientLooks({
+      host: 'claude',
+      states: async () => ({ antigravity: { state: 'installed' } }),
+      find: () => ({ command: 'agy', pre: [] }),
+      signedIn: () => ask({ code: 1 }, `Signed out, was ${PERSON}`),
+      ids: ['antigravity'],
+    });
+    expect(looks.antigravity).toMatchObject({ why: 'it is not signed in', out: true });
+    expect(JSON.stringify(looks)).not.toContain(PERSON);
+  });
+});
+
 describe('what is refused when a route is written', () => {
   const BAD: [string, unknown, RegExp][] = [
     ['an unknown client', { reviewer: 'codexx' }, /unknown client "codexx" \(known: claude, codex/],

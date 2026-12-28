@@ -193,6 +193,56 @@ export function notDeliveredReports(queue, ids) {
   return out;
 }
 
+/**
+ * CLIENT-SIGNIN-1: the quiet tracks among `ids` whose agent stands on a permission prompt now, as a Map id -> { tool, since },
+ * by the board's own rule (lib/approvalWait.js waitingTasks; queue-board/data/tracks.mjs approvalNow): a wait the agent's
+ * transcript has moved past, or whose agent has ended, is none. Never throws: an error leaves the lines as they are.
+ */
+function approvalWaits(queue, ids, rows) {
+  try {
+    const AW = require('./lib/approvalWait.js');
+    const waits = ids.length ? AW.read(FOLDER) : {};
+    if (!Object.keys(waits).length) return new Map();
+    const log = rows ? rows() : readTimeLog({ from: activeFrom(queue.tasks.filter((o) => ids.includes(o.id))) });
+    const agentTask = new Map();
+    for (const [id, x] of require('./lib/trackActivity.js').agentsByTask(log, ids)) for (const a of x.agents) agentTask.set(a, id);
+    const endedAt = new Map();
+    for (const r of log) {
+      const t = r?.event === 'done' && r.agent_id ? Date.parse(r.time ?? '') : NaN;
+      if (Number.isFinite(t) && t > (endedAt.get(r.agent_id) ?? -Infinity)) endedAt.set(r.agent_id, t);
+    }
+    const clients = require('./lib/clients/index.js').clientsByAgent(log);
+    const transcriptOf = (agentId) => findTranscript(agentId, clients.get(agentId));
+    const list = AW.waitingTasks(waits, {
+      agentTask,
+      endedAt,
+      // The log's start row can lack the task: then the mission at the start of the transcript names it.
+      taskOf: (agentId) => {
+        const file = transcriptOf(agentId);
+        return file ? AW.missionTask(AW.readHead(file), ids, TK) : null;
+      },
+      mtimeOf: (agentId) => {
+        const file = transcriptOf(agentId);
+        return file ? (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? null) : null;
+      },
+    });
+    return new Map(list.map((x) => [x.id, x]));
+  } catch {
+    return new Map(); // error-ignored: the SILENT line is then the one without a wait
+  }
+}
+
+/** What the SILENT line says of such a wait. Only the owner can answer it, so it names no command. */
+function approvalText({ tool, since }) {
+  const at = new Date(since);
+  const clock = [at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
+  const call = /^[\w.:-]{1,80}$/.test(tool) ? `${tool} call` : 'tool call';
+  return (
+    `; it waits for the owner to approve a ${call}, since ${clock} (${L.ageText(Date.now() - at.getTime())} ago). ` +
+    'Next: tell the owner to answer the prompt in the session that started the agent, and start no new agent for it'
+  );
+}
+
 /** Tracks no agent took and silent tracks, with the next command each. */
 export function hungItems(queue, scratch, { silentAll = findSilent(queue), goneList = findGone(queue), drop = new Set(), waiting = new Set(), rows = null, badReports = new Map() } = {}) {
   const none = findWithoutAgent(queue).map((x) =>
@@ -212,13 +262,17 @@ export function hungItems(queue, scratch, { silentAll = findSilent(queue), goneL
   const gone = goneLines(goneList, { waiting, drop, badReports });
   const silentList = silentAll.filter((x) => !goneIds.has(x.id));
   // JAM-9: a silent track the sweep resumed, or that waits in the gate queue (1e), has its own line instead.
-  const silent = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id)).map(
+  const quiet = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id));
+  const approvals = approvalWaits(queue, quiet.map((x) => x.id), rows);
+  const silent = quiet.map(
     (x) =>
       `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min)` +
-      (x.unanswered ? `; ${require('./lib/logic/monitor.js').unansweredText(x)}` : '') +
-      (badReports.has(x.id)
-        ? `, and ${notDeliveryText(badReports.get(x.id))}. Next: ${notDeliveryNext(x.id, badReports.get(x.id))}`
-        : `. Next: ${CLI} explain ${x.id}, then ${CLI} resume ${x.id} --reason context (or ${CLI} set ${x.id} waiting)`) +
+      (approvals.has(x.id)
+        ? approvalText(approvals.get(x.id))
+        : (x.unanswered ? `; ${require('./lib/logic/monitor.js').unansweredText(x)}` : '') +
+          (badReports.has(x.id)
+            ? `, and ${notDeliveryText(badReports.get(x.id))}. Next: ${notDeliveryNext(x.id, badReports.get(x.id))}`
+            : `. Next: ${CLI} explain ${x.id}, then ${CLI} resume ${x.id} --reason context (or ${CLI} set ${x.id} waiting)`)) +
       (x.snapshot ? `. Evidence: ${x.snapshot}` : ''),
   );
   // SPINNING (lib/trackSpin.js): busy without real work for limits.spinMin minutes. A line to look at, never a stop.

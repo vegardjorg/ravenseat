@@ -87,6 +87,10 @@
 //               where the plugin's bin folder is not on PATH (OWNER-SHELL-1); PATH is never changed
 //   clients     only when a task or clients.<id>.autoLaunch uses codex or antigravity: is its program on PATH, installed
 //               but not on this session's PATH, or not found (lib/clientPresence.js); never WARN or FAIL
+//   sign-in     per client in use, and the one that leads: OK signed in, WARN not signed in, with the command (INFO when no
+//               task uses it), or INFO when it cannot be told. It asks the client's own status command and never prints
+//               what that answered (lib/clientPresence.js signInRows); never FAIL. The tests ask no client unless
+//               QUEUE_DOCTOR_CHECKS names this row
 //   the safety baseline (cli/doctorBaseline.mjs, offline): secrets (a tracked .env or private key is FAIL), gates,
 //               ci, lockfile, prod (productionBranch vs baseBranch), largefile
 // Exit code 1 when any check FAILs, otherwise 0. It never changes anything: no lock, no write, no git command that
@@ -1404,6 +1408,15 @@ function checkClients() {
   return require('./lib/clientPresence.js').doctorRows(readJson(FILE)?.value?.tasks, CONFIG);
 }
 
+/** The sign-in rows (lib/clientPresence.js signInRows). A crash is one INFO row without its text: it could quote a client. */
+async function doctorSignInRows() {
+  try {
+    return await require('./lib/clientPresence.js').signInRows(readJson(FILE)?.value?.tasks, CONFIG);
+  } catch {
+    return [info('sign-in', 'cannot tell if the clients in use are signed in: the check failed', null)];
+  }
+}
+
 /**
  * The gh row (TH-1, lib/ghStatus.js): whether gh is missing, not signed in, or a GH_TOKEN / GITHUB_TOKEN is the one
  * GitHub rejects. Zero rows, and no gh call at all, when no gh feature is in use. A crash is no row: gh is optional.
@@ -1511,6 +1524,8 @@ export async function cmdDoctor() {
       return [fail(f.name.replace(/^check/, '').toLowerCase(), `the check failed: ${e?.message ?? e}`, fix)];
     }
   });
+  // CLIENT-SIGNIN-1: is each client in use signed in. Here, not in allChecks: the clients are asked side by side.
+  if (onlySet ? onlySet.has('sign-in') : !process.env.VITEST) every.push(...(await doctorSignInRows()));
   // A newer ravenseat (cli/update.mjs): one INFO row, never WARN or FAIL. It may check GitHub with a 3 s timeout when
   // the cache is old; quiet in --json and in agent or CI context.
   // A pinned copy gets its own update command in the row (finding #18); the global install keeps the plain one.

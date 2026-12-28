@@ -450,11 +450,14 @@ function undoStart(ctx, dir) {
 
 // ---- The verbs --------------------------------------------------------------------------------------------------------------
 
-/** Each client's own command that says whether it is signed in, and the variables that sign it in without a saved login. */
+/**
+ * Each client's own command that says whether it is signed in, and the variables that sign it in without a saved login. `exit`:
+ * exit code 1 is its no, whatever it prints, and a variable needs a setting too: with one, only the no is unsure.
+ */
 const CLIENTS = {
   claude: { program: 'claude', ask: ['auth', 'status'], keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] },
   codex: { program: 'codex', ask: ['login', 'status'], keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'] },
-  antigravity: { program: 'agy' }, // has no such command
+  antigravity: { program: 'agy', ask: ['login', '--status'], keys: ['GEMINI_API_KEY', 'AGY_ADC_AUTH'], exit: true },
 };
 const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
 
@@ -462,9 +465,11 @@ const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
 function check(ctx) {
   const ask = (program, args) => ctx.run(program, args, { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: ctx.env });
   const versionOf = (r) => (!r.error && r.status === 0 && /\d{1,5}(?:\.\d{1,5}){1,3}/.exec(r.stdout)?.[0]) || null;
-  const signedIn = ({ program, ask: args, keys }) => {
-    if (!args || keys.some((k) => ctx.env[k])) return 'unknown';
+  const signedIn = ({ program, ask: args, keys, exit }) => {
+    const key = keys.some((k) => ctx.env[k]);
+    if (key && !exit) return 'unknown';
     const r = ask(program, args);
+    if (exit) return r.error || ![0, 1].includes(r.status) || (key && r.status === 1) ? 'unknown' : r.status === 0 ? 'yes' : 'no';
     if (SIGNED_OUT.test(`${r.stdout ?? ''}\n${r.stderr ?? ''}`)) return 'no';
     return !r.error && r.status === 0 ? 'yes' : 'unknown';
   };

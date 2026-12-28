@@ -94,21 +94,31 @@ function modelFor(task, { cfg, clients = registry(), hostId = null }) {
 
 // ---- Can a client be used now --------------------------------------------------------------------------------------------
 
-/** The client's own command that says if it is signed in (it exits with 0 when it is), and the variables that sign it in without. */
+/**
+ * The client's own command that says if it is signed in (it exits with 0 when it is), and the variables that sign it in without.
+ * `exit`: exit code 1 is its no, whatever it prints, and a variable does not sign it in alone: with one, only the no is unsure.
+ */
 const SIGN_IN = {
   claude: { args: ['auth', 'status'], keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] },
   codex: { args: ['login', 'status'], keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'] },
+  // agy 1.6.4 took about 6 seconds to answer, so it gets longer.
+  antigravity: { args: ['login', '--status'], keys: ['GEMINI_API_KEY', 'AGY_ADC_AUTH'], exit: true, timeout: 15_000 },
 };
 const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
 const ABSENT = { missing: 'it is not installed', restart: 'it is installed, but Claude Code, its terminal and the board must be restarted first' };
 
-/** true, false, or null when it cannot be told: a sign-in is only called missing when the client says so itself. */
+/**
+ * true, false, or null when it cannot be told: a sign-in is only called missing when the client says so itself. Nothing else of
+ * its answer leaves this function: it can hold an email address.
+ */
 function askSignedIn(client, program, { env = process.env, runFile = require('node:child_process').execFile } = {}) {
   const ask = SIGN_IN[client];
-  if (!ask || !program || ask.keys.some((k) => env[k])) return Promise.resolve(null);
+  const key = ask?.keys.some((k) => env[k]);
+  if (!ask || !program || (key && !ask.exit)) return Promise.resolve(null);
   return new Promise((resolve) => {
-    runFile(program.command, [...program.pre, ...ask.args], { encoding: 'utf8', timeout: 8000, windowsHide: true, env }, (e, out, err) => {
-      if (SIGNED_OUT.test(`${out ?? ''}\n${err ?? ''}`)) resolve(false);
+    runFile(program.command, [...program.pre, ...ask.args], { encoding: 'utf8', timeout: ask.timeout ?? 8000, windowsHide: true, env }, (e, out, err) => {
+      if (ask.exit) resolve(e ? (e.code === 1 && !e.killed && !key ? false : null) : true);
+      else if (SIGNED_OUT.test(`${out ?? ''}\n${err ?? ''}`)) resolve(false);
       else resolve(e ? null : true);
     });
   });

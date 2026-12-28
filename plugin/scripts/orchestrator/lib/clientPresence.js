@@ -10,7 +10,9 @@
 // its hooks, its open tasks, what its adapter says it can do (factsOf), the setup commands as text, and why a launch
 // cannot work yet. presenceStates adds installed, restart, missing or unknown without blocking the server.
 //
-// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs, cli/orchestrator.mjs hostTakeoverLines (hooksSetUp),
+// CLIENT-SIGNIN-1: signInRows says for doctor whether each client in use is signed in.
+//
+// Used by: cli/doctor.mjs (rows `clients` and `sign-in`), queue-board/api/settings.mjs, cli/orchestrator.mjs hostTakeoverLines (hooksSetUp),
 // cli/tasks.mjs (initNext), and the setup of each client in clients/ (setupNext).
 // Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts and boardClients.test.ts.
 // =============================================================
@@ -167,14 +169,55 @@ function clientsInUse(tasks, config) {
   return Object.keys(PROGRAMS).filter((c) => openTasks(c, tasks) > 0 || config?.clients?.[c]?.autoLaunch === true);
 }
 
+/** The clients a route names: the setting clientRoutes, or an open task's client_routes. */
+function routedClients(tasks, config) {
+  const maps = [config?.clientRoutes, ...(tasks ?? []).filter((t) => t && t.status !== 'done' && t.status !== 'cancelled').map((t) => t.client_routes)];
+  return maps.flatMap((m) => Object.values(m ?? {})).map((v) => String(v?.client ?? v).trim().toLowerCase());
+}
+
+/** The command that signs each client in, and its name in doctor's sign-in row. */
+const SIGN_IN_WITH = { claude: ['Claude Code', 'claude auth login'], codex: ['Codex', 'codex login'], antigravity: ['Antigravity', 'agy login'] };
+
 /**
- * doctor's rows: one per client in use, and for a client that only a route names (the setting clientRoutes, or an open
- * task's client_routes), or that leads the queue (`host`), one when it has a fault: its reviewers meet that fault too.
+ * doctor's sign-in rows (CLIENT-SIGNIN-1): one per client in use, one a route names, and the one that leads (`host`), asked
+ * with Routing's own check (lib/routeTable.js askSignedIn). WARN only for a client that leads or has an open task. The row
+ * never holds what the client answered. The other options are for tests.
+ */
+async function signInRows(tasks, config, {
+  clients = require('./clients/index.js'),
+  host = clients.currentHost(),
+  find = (bin, o) => require('./advReview.js').findProgram(bin, o),
+  signedIn = require('./routeTable.js').askSignedIn,
+} = {}) {
+  const needed = (id) => id === host || openTasks(id, tasks) > 0;
+  const used = new Set([...clientsInUse(tasks, config), ...routedClients(tasks, config)]);
+  const rowOf = async (id) => {
+    const [name, command] = SIGN_IN_WITH[id];
+    const row = (status, message, fix = null) => ({ status, name: 'sign-in', message, fix });
+    const unsure = (why) => row('INFO', `cannot tell if ${name} is signed in: ${why}`);
+    let answer = null;
+    try {
+      const { program, script } = clients.clientFor(id).helper;
+      const found = find(program, { script });
+      if (!found) return unsure('its program was not found');
+      answer = await signedIn(id, found);
+    } catch {
+      answer = null; // error-ignored: the row says that it cannot be told
+    }
+    if (answer === true) return row('OK', `${name} is signed in`);
+    if (answer === false) return row(needed(id) ? 'WARN' : 'INFO', `${name} is not signed in, so work it is given stops at once`, `run this in your own terminal: ${command}`);
+    return { ...unsure('it gave no clear answer in time, or a key in a variable is set'), fix: `if its work stops at once, run this in your own terminal: ${command}` };
+  };
+  return Promise.all(Object.keys(SIGN_IN_WITH).filter((id) => needed(id) || used.has(id)).map(rowOf));
+}
+
+/**
+ * doctor's rows: one per client in use, and for a client that only a route names, or that leads the queue (`host`), one when
+ * it has a fault: its reviewers meet that fault too.
  */
 function doctorRows(tasks, config, { host = require('./clients/index.js').currentHost(), ...o } = {}) {
   const used = clientsInUse(tasks, config);
-  const maps = [config?.clientRoutes, ...(tasks ?? []).filter((t) => t && t.status !== 'done' && t.status !== 'cancelled').map((t) => t.client_routes)];
-  const routed = new Set([host, ...maps.flatMap((m) => Object.values(m ?? {})).map((v) => String(v?.client ?? v).trim().toLowerCase())]);
+  const routed = new Set([host, ...routedClients(tasks, config)]);
   const only = Object.keys(PROGRAMS)
     .filter((c) => routed.has(c) && !used.includes(c))
     .map((c) => [c, PROGRAMS[c].fault?.(o)])
@@ -325,4 +368,4 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, clientsInUse, presenceStates, factsOf, hooksSetUp, setupNext, initNext, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, signInRows, clientsInUse, presenceStates, factsOf, hooksSetUp, setupNext, initNext, clientRows };
