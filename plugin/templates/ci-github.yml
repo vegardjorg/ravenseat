@@ -3,8 +3,9 @@
 # It runs YOUR project's own check commands, the same ones the agents run: `gates.quick` in queue.config.json.
 # Nothing here is stack specific. Two things are left to you:
 #   1. the runtime setup (Node, Python, Go, ...) and the install step: see the commented placeholder below;
-#   2. making this check required for merges on your host (Settings > Branches or Rules), if you want that.
-# Cost: superseded runs are cancelled, and docs-only pushes are skipped (paths-ignore). Adjust the filter to your repo.
+#   2. making this check required for merges on your host (Settings > Branches or Rules), if you want that. Then remove
+#      paths-ignore under pull_request: a required check that never starts keeps a text-only pull request waiting.
+# Cost: replaced runs are cancelled, and text-only pushes are skipped (paths-ignore). Adjust the filter to your repo.
 # Every action is pinned to a commit SHA (the tag is in the comment): a tag can be moved to other code, a SHA cannot.
 # Dependabot or Renovate can keep the SHAs current.
 name: gates
@@ -15,6 +16,7 @@ on:
     # Remove '**/*.md' (here and under pull_request) when your gates check markdown files.
     paths-ignore: ['**/*.md', 'docs/**']
   pull_request:
+    # Remove this line when the check is required for merges (see 2 above).
     paths-ignore: ['**/*.md', 'docs/**']
 
 concurrency:

@@ -806,7 +806,7 @@ function checkCiCost() {
         info(
           'ci-cost',
           `${f} runs on push without a paths/paths-ignore filter: a docs-only push runs it too`,
-          'add `paths-ignore: ["**/*.md", "docs/**"]` under on.push (or `paths:` for what it really tests)',
+          'add `paths-ignore: ["**/*.md", "docs/**"]` under on.push (or `paths:` for what it really tests); not under pull_request when the check is required for merges, a skipped workflow leaves it waiting',
         ),
       );
   }

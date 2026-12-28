@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanGitEnv, copyRepo } from '../../tests/orchestrator/__tests__/fixtures/gitTemplate.ts';
 import { checkShards } from '../ci-shard-coverage.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ci-shard-coverage.mjs');
@@ -197,5 +198,43 @@ describe('the command: exit codes', () => {
     const { root, rdir } = setUp({ 'vitest-shard-1.json': '{ broken' });
     expect(run(['--list', path.join(dir, 'list.json'), '--root', root, '--reports', rdir, '--shards', '1']).status).toBe(1);
     expect(run(['--shards', '1']).status).toBe(2);
+  });
+});
+
+// CI-DOCS-1: the other CI script, as ci.yml's dedupe job starts it, on a real git repo (the rules: ciDocsOnly.test.mjs).
+describe('ci-docs-only.mjs: what it prints for $GITHUB_OUTPUT', () => {
+  let tmp;
+  let repo;
+  const opts = () => ({ cwd: repo, encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], opts());
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout.trim();
+  };
+  const commit = (file, text) => {
+    fs.writeFileSync(path.join(repo, file), text);
+    git('commit', '-q', '-m', file, '--', file);
+    return git('rev-parse', 'HEAD');
+  };
+  const decide = (runsFile, tip) => {
+    const r = spawnSync(process.execPath, [path.join(path.dirname(SCRIPT), 'ci-docs-only.mjs'), '--runs', runsFile, '--tip', tip, '--root', repo], opts());
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout;
+  };
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-docs-only-'));
+    repo = path.join(tmp, 'repo');
+    copyRepo(repo, { files: { 'README.md': 'start\n', 'app.js': '1;\n' } });
+  });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }));
+
+  it('README only since the green commit: skip; no readable run list, or a code file: everything runs', () => {
+    const green = git('rev-parse', 'HEAD');
+    const runs = path.join(tmp, 'runs.json');
+    fs.writeFileSync(runs, JSON.stringify({ workflow_runs: [{ event: 'push', status: 'completed', conclusion: 'success', head_branch: 'main', head_sha: green }] }));
+    const text = commit('README.md', 'new text\n');
+    expect(decide(runs, text)).toBe(`skip=true\nbase=${green}\n`);
+    expect(decide(path.join(tmp, 'missing.json'), text)).toBe('skip=false\nbase=\n');
+    expect(decide(runs, commit('app.js', '2;\n'))).toBe('skip=false\nbase=\n');
   });
 });

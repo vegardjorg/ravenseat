@@ -36,14 +36,19 @@ jobs:
   # of this workflow on a batch/ branch (the CI proof the push rested on) skips the heavy jobs below; lint still runs.
   # Only a push run on batch/** with conclusion success counts: not a pull_request run, not a cancelled or partial one.
   # The only job that may read the Actions API; the top-level permissions stay contents: read.
+  # CI-DOCS-1 (owner 28.12): the heavy jobs are also skipped when only text changed since the newest green commit
+  # (scripts/ci-docs-only.mjs says what counts); docs-tests then runs the tests that read that text. Those steps have
+  # continue-on-error: one that fails gives no answer, and everything runs.
   dedupe:
-    name: dedupe (batch/ run green on this commit)
+    name: dedupe (green on this commit, or only text since a green one)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
-      skip: ${{ steps.look.outputs.skip }}
+      skip: ${{ steps.look.outputs.skip == 'true' || steps.docs.outputs.skip == 'true' }}
+      docs-base: ${{ steps.docs.outputs.base }}
     steps:
       - id: look
         shell: bash
@@ -62,6 +67,50 @@ jobs:
             echo "green batch/ push runs of CI on $SHA: ${n:-0}"
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
+      # The whole history: the green commit can be many commits back. A run by hand always runs everything.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: steps.look.outputs.skip != 'true' && github.event_name != 'workflow_dispatch'
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: docs
+        if: steps.look.outputs.skip != 'true' && github.event_name != 'workflow_dispatch'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&status=success&per_page=100" > "$RUNNER_TEMP/runs.json"
+          node scripts/ci-docs-only.mjs --runs "$RUNNER_TEMP/runs.json" --tip "$SHA" >> "$GITHUB_OUTPUT"
+
+  # CI-DOCS-1: only text changed, so one Linux job runs the tests that read it (test-changed picks them) instead of the
+  # heavy jobs below.
+  docs-tests:
+    name: tests that read the changed text
+    needs: dedupe
+    if: needs.dedupe.outputs.docs-base != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Git identity for test repos
+        run: |
+          git config --global user.name "ravenseat-ci"
+          git config --global user.email "ravenseat-ci@example.invalid"
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: node scripts/test-changed.mjs "$BASE"
+        env:
+          BASE: ${{ needs.dedupe.outputs.docs-base }}
 
   # ESLint with only bug-catching rules (eslint.config.js, LINT-1); about 5 s, so it is its own job and names a lint
   # failure apart from a test failure.
@@ -233,12 +282,12 @@ jobs:
           --needs-result ${{ needs.test-windows.result }}
 
   # CIPROOF-PREPUSH-1: one rollup a branch rule can require. Green when every job passed, or when the heavy jobs were
-  # skipped by the dedupe rule (a green batch/ push run on this exact commit); any failure or cancel, or a skip without
-  # that rule, is red. A run cancelled as a whole (cancel-in-progress, a newer push to the same ref) skips it instead of
+  # skipped by the dedupe rule (a green batch/ push run on this exact commit, or only text since a green commit and
+  # docs-tests green); any failure or cancel, or a skip without that rule, is red. A run cancelled as a whole (cancel-in-progress, a newer push to the same ref) skips it instead of
   # turning the cancel red; a job cancelled on its own (its timeout) still makes it red.
   ci-ok:
     name: ci-ok
-    needs: [dedupe, lint, redteam, test, test-windows, shards-complete]
+    needs: [dedupe, lint, docs-tests, redteam, test, test-windows, shards-complete]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -248,11 +297,14 @@ jobs:
           SKIP: ${{ needs.dedupe.outputs.skip }}
           DEDUPE: ${{ needs.dedupe.result }}
           LINT: ${{ needs.lint.result }}
+          DOCS_BASE: ${{ needs.dedupe.outputs.docs-base }}
+          DOCS: ${{ needs.docs-tests.result }}
           HEAVY: ${{ needs.redteam.result }} ${{ needs.test.result }} ${{ needs.test-windows.result }} ${{ needs.shards-complete.result }}
         run: |
-          echo "dedupe=$DEDUPE (skip=$SKIP) lint=$LINT heavy=$HEAVY"
+          echo "dedupe=$DEDUPE (skip=$SKIP) lint=$LINT docs-tests=$DOCS (base=$DOCS_BASE) heavy=$HEAVY"
           [ "$DEDUPE" = "success" ] || { echo "dedupe did not pass"; exit 1; }
           [ "$LINT" = "success" ] || { echo "lint did not pass"; exit 1; }
+          if [ -n "$DOCS_BASE" ] && [ "$DOCS" != "success" ]; then echo "docs-tests is $DOCS"; exit 1; fi
           for r in $HEAVY; do
             if [ "$r" = "success" ]; then continue; fi
             if [ "$r" = "skipped" ] && [ "$SKIP" = "true" ]; then continue; fi
