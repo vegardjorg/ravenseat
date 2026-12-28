@@ -1,0 +1,1 @@
+Fixed: a plain yes such as "as recommended" to a numbered list of proposals now covers every item in it with one `decide` call, a held call prints the whole command to run, and a newer unread message from you is named as the cause instead of you being asked again.

@@ -2051,6 +2051,8 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
   const row = (o: object) => JSON.stringify(o);
   const owner = (text: unknown, uuid: string, extra: object = {}) =>
     row({ type: 'user', uuid, origin: { kind: 'human' }, message: { role: 'user', content: text }, ...extra });
+  /** The time of a row, minutes ago: only a row with a time is an older line of the 30-minute window. */
+  const at = (min: number) => ({ timestamp: new Date(Date.now() - min * 60_000).toISOString() });
   const assistant = (text: string) => row({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
   const withDir = (fn: (dir: string) => void) => {
     const dir = mkdtempSync(join(tmpdir(), 'owner-line-3-'));
@@ -2078,7 +2080,7 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
   // LOCK-GUARD-1 (item 2): an owner line of the last 30 minutes that names the call passes, even under a later message.
   it('criterion 1: --owner-said that is an older owner line naming the call passes (LOCK-GUARD-1)', () => {
     withDir((dir) => {
-      transcript(dir, [owner('approve GATE-22', 'u-1'), assistant('ok'), owner('vent litt', 'u-2')]);
+      transcript(dir, [owner('approve GATE-22', 'u-1', at(2)), assistant('ok'), owner('vent litt', 'u-2', at(1))]);
       expect(AA.overrideFinding(`${R} approve GATE-22 --by owner --owner-said "approve GATE-22"`, wired(dir))).toBeNull();
     });
   });
@@ -2203,10 +2205,14 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
     });
   });
 
-  it('a missing owner line (a newer owner message still waits in the input queue) asks once, never a deny (LOCK-GUARD-1)', () => {
+  it('YES-LIST-1: a newer owner message that still waits in the input queue holds the call and asks the owner nothing', () => {
     withDir((dir) => {
       transcript(dir, [owner('ja', 'u-1'), row({ type: 'queue-operation', operation: 'enqueue', content: 'nei, stopp' })]);
-      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja"`, wired(dir))?.decision).toBe('ask');
+      const call = `${R} resolve Q-1 --answer yes --by owner --owner-said "ja"`;
+      const held = AA.overrideFinding(call, wired(dir));
+      expect(held?.decision).toBe('deny');
+      expect(held?.reason).toContain('a newer message from the owner is not read yet');
+      expect(AA.overrideFinding(call, wired(dir, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
     });
   });
 
@@ -2227,9 +2233,13 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
 
   it('two stale calls on one line both run, each named in a note (LOCK-GUARD-1)', () => {
     withDir((dir) => {
+      const both = `${R} approve A-1 --by owner --owner-said "ja"; ${R} approve B-2 --by owner --owner-said "ja"`;
+      // YES-LIST-1: a newer no approves nothing, on a note neither.
       transcript(dir, [owner('ja', 'u-1'), owner('nei', 'u-2')]);
+      expect(AA.overrideFinding(both, wired(dir))?.decision).toBe('ask');
+      transcript(dir, [owner('ja', 'u-1'), owner('takk', 'u-2')]);
       AA.takeOwnerLineNotes();
-      expect(AA.overrideFinding(`${R} approve A-1 --by owner --owner-said "ja"; ${R} approve B-2 --by owner --owner-said "ja"`, wired(dir))).toBeNull();
+      expect(AA.overrideFinding(both, wired(dir))).toBeNull();
       const notes = AA.takeOwnerLineNotes().join('\n');
       expect(notes).toContain(`\`${R} approve A-1\``);
       expect(notes).toContain(`\`${R} approve B-2\``);
@@ -2277,8 +2287,11 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
       // The next turn: the assistant answered and a hand-back came in; the line still covers B-2.
       transcript(dir, [owner(LINE, 'u-1'), assistant('A-1 approved.'), owner('<agent-message from="x">done</agent-message>', 'u-9')]);
       expect(AA.overrideFinding(`${R} approve B-2 --by owner --owner-said "${LINE}"`, wired(dir))).toBeNull();
-      // A newer owner line (rows with no time, so no window): the quote is no current line and runs with a note.
+      // A newer owner line (rows with no time, so no window): the quote is no current line and runs with a note, but on a
+      // no it is held (YES-LIST-1).
       transcript(dir, [owner(LINE, 'u-1'), owner('stopp', 'u-3')]);
+      expect(AA.overrideFinding(`${R} approve C-3 --by owner --owner-said "${LINE}"`, wired(dir))?.decision).toBe('ask');
+      transcript(dir, [owner(LINE, 'u-1'), owner('takk', 'u-3')]);
       noted(() => AA.overrideFinding(`${R} approve C-3 --by owner --owner-said "${LINE}"`, wired(dir)));
     });
   });
@@ -2289,7 +2302,7 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
     it('an owner line that mentions pulse-check --until is the newest line; the older line still passes the call it names', () => {
       withDir((dir) => {
         const hold = 'hold T-1, wait for pulse-check --until 18:00';
-        transcript(dir, [owner('approve T-1', 'u-1'), assistant('ok'), owner(hold, 'u-2')]);
+        transcript(dir, [owner('approve T-1', 'u-1', at(2)), assistant('ok'), owner(hold, 'u-2', at(1))]);
         expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), owner(hold, 'u-2')].join('\n'))).toBe(hold);
         expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "approve T-1"`, wired(dir))).toBeNull();
       });
@@ -2345,7 +2358,7 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
       for (const [text, words] of salvaged) {
         expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), owner(text, 'u-2')].join('\n')), text).toBe(words);
         withDir((dir) => {
-          transcript(dir, [owner('approve T-1', 'u-1'), owner(text, 'u-2')]);
+          transcript(dir, [owner('approve T-1', 'u-1', at(2)), owner(text, 'u-2', at(1))]);
           expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "approve T-1"`, wired(dir)), text).toBeNull();
         });
       }
@@ -2370,7 +2383,7 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
       ];
       expect(AA.ownerLineOf([owner('approve T-1', 'u-1'), owner(mixed, 'u-2')].join('\n'))).toBe('nei, park T-1');
       withDir((dir) => {
-        transcript(dir, [owner('approve T-1', 'u-1'), owner(mixed, 'u-2')]);
+        transcript(dir, [owner('approve T-1', 'u-1', at(2)), owner(mixed, 'u-2', at(1))]);
         expect(AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "approve T-1"`, wired(dir))).toBeNull();
       });
       // A block that is not whole but holds a system tag makes the row BLIND (no line).
@@ -2766,11 +2779,13 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     ])
       withDir((dir) => {
         transcript(dir, [assistant(ASKED, 'm-1', 10), owner(YES, 'u-1', 9), owner(newer, 'u-2', 4)]);
-        noted(() => AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir)), why);
+        // YES-LIST-1: a newer no or question approves nothing; another message still gives the note.
+        if (newer === 'ok') noted(() => AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir)), why);
+        else expect(AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir))?.decision, why).toBe('ask');
       });
     withDir((dir) => {
       // Past the 30-minute window: no owner line any more, so the quote runs with a note (LOCK-GUARD-1).
-      transcript(dir, [assistant(ASKED, 'm-1', 40), owner(YES, 'u-1', 31), owner('How is the queue?', 'u-2', 4)]);
+      transcript(dir, [assistant(ASKED, 'm-1', 40), owner(YES, 'u-1', 31), owner('takk', 'u-2', 4)]);
       noted(() => AA.overrideFinding(approve('ARCHIVE-GATE-1', YES), wired(dir)));
     });
   });
@@ -2930,11 +2945,11 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
     });
   });
 
-  it('criterion 3 (LOCK-GUARD-1): a missing newest line asks once; an older line of the window passes with its reading', () => {
+  it('criterion 3 (LOCK-GUARD-1): an unread newest line holds; an older line of the window passes with its reading', () => {
     withDir((dir) => {
       const r = `--reading "Q-1: yes because 'ja'"`;
       transcript(dir, [owner('ja', 'u-1'), row({ type: 'queue-operation', operation: 'enqueue', content: 'nei, stopp' })]);
-      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja" ${r}`, wired(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja" ${r}`, wired(dir))?.decision).toBe('deny'); // YES-LIST-1
       transcript(dir, [owner('ja', 'u-1'), owner('vent', 'u-2')]);
       expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja" ${r}`, wired(dir))).toBeNull();
       // A reading known only at run time keeps the dialog.
@@ -3203,8 +3218,9 @@ describe('PUSH-FRICTION-1: the last owner-line dialogs (cancel, decide --apply-r
     expect(AA.overrideFinding(range, listed(L))?.decision ?? 'none').not.toMatch(/deny|ask/);
     expect(AA.takeOwnerLineNotes().join(' ')).toMatch(/--reading/);
     expect(AA.overrideFinding(`${range} --reading "Q-1, Q-2, Q-3: as recommended because 'as recommended'"`, listed(L))).toBeNull();
-    // Another line: it runs with a note.
-    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --owner-said "${L}"`, opts('no'))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    // Another line: it runs with a note, but a no approves nothing (YES-LIST-1).
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --owner-said "${L}"`, opts('thanks'))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --owner-said "${L}"`, opts('no'))?.decision).toBe('ask');
     // Bulk forms keep their dialog: no --ids, a run-time --ids, and --apply <file>.
     expect(AA.overrideFinding(`${R} decide --apply-recommended --owner-said "${L}"`, opts(L))?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} decide --apply-recommended --ids $IDS --owner-said "${L}"`, opts(L))?.decision).toBe('ask');

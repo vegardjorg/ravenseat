@@ -100,12 +100,14 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     expect(OS.readingBindsLine(`T-13: merge because '${line}'`, line, ['t-12']), 'another id').toBe(false);
   });
 
-  it.each(['Nei', 'Nein', 'Vent', 'Ja'])('SHORT-YES-ANY-1: %s is no yes on its own: no merge without a --reading, and one answer runs only with the note', (line) => {
+  it.each(['Nei', 'Nein', 'Vent', 'Ja'])('SHORT-YES-ANY-1: %s is no yes on its own: no merge without a --reading; one answer runs only with the note, on a no not at all', (line) => {
     expect(onLine(line, mergeOf(line))).toBe('deny');
     expect(onLine(line, mergeOf(line, 'T-12: merge'))).toBe('deny');
     withDir((dir) => {
       transcript(dir, [assistant('Approve T-12?'), owner(line, 'u-1')]);
-      noted(() => AA.overrideFinding(approve('T-12', line), wired(dir)));
+      // YES-LIST-1: a no approves nothing.
+      if (line !== 'Ja') expect(AA.overrideFinding(approve('T-12', line), wired(dir))?.decision).toBe('ask');
+      else noted(() => AA.overrideFinding(approve('T-12', line), wired(dir)));
     });
   });
 
