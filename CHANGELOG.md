@@ -97,6 +97,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With Codex or Antigravity, hints name the `ravenseat` command first and a cost is never shown as $0 when the client reports none; a track that waits for your approval gets no advice to restart it.
 - The pulse no longer calls a long `ravenseat heavy` run stuck while its command still writes output.
 - On a busy PC, a push you approved in Antigravity or Codex is no longer denied because its check ran out of time (in Antigravity, run `ravenseat setup --client antigravity --apply` once to get the longer limit)
+- A long task text in `ravenseat edit --json` is no longer held as a write to your saved answers when your quoted line on the same call has quotation marks, a backslash or a dollar sign in it.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`
