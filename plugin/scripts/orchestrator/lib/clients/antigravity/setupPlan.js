@@ -184,6 +184,21 @@ function buildHookPlan({ node, bridge, policy, groupName = 'ravenseat-guards', t
   };
 }
 
+/**
+ * COMPACT-CLIENTS-1: where Antigravity compacts a session of the queue. agy reads it from this variable only (its own changelog names
+ * it; settings.json has no key for it), and a hook cannot set a variable of the agy that runs it. So the runs Ravenseat starts
+ * get it (./index.js PROGRAM.envDefaults), and setup prints the line for the session the user starts. Seen with agy 1.6.4
+ * (28 Dec 2026, a limit of 25000): it compacted, and did not without the variable.
+ */
+const COMPACT = Object.freeze({ env: 'AGY_CLI_AUTO_COMPACT_OVERRIDE', tokens: 300_000 });
+
+/** What setup says about it. A value the user has set is theirs, and the runs Ravenseat starts get that one. */
+function compactLine({ env = process.env, platform = process.platform } = {}) {
+  if (env[COMPACT.env]) return `Automatic compaction: your own ${COMPACT.env} is kept.`;
+  const start = platform === 'win32' ? `$env:${COMPACT.env}="${COMPACT.tokens}"; agy   (PowerShell)` : `${COMPACT.env}=${COMPACT.tokens} agy`;
+  return `Automatic compaction: setup cannot set it for a session you start yourself. To have the one that runs the queue compact at ${COMPACT.tokens} tokens, start it with: ${start}. Builders and reviewers that Ravenseat starts get it by themselves.`;
+}
+
 /** Is this a version the plugin manifest can have (semver)? */
 const isVersion = (v) => typeof v === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(v);
 
@@ -235,4 +250,4 @@ function buildPluginPlan({
   };
 }
 
-module.exports = { buildHookPlan, buildPluginPlan, isVersion, SKILLS, AGENTS, HOOK_TIMEOUT_SEC };
+module.exports = { buildHookPlan, buildPluginPlan, isVersion, COMPACT, compactLine,SKILLS, AGENTS, HOOK_TIMEOUT_SEC };

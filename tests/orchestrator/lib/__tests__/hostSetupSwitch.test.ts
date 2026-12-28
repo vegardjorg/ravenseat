@@ -155,11 +155,11 @@ describe('setup --client codex needs no switch', () => {
     expect(fs.readFileSync(inProject('.gitignore'), 'utf8')).toBe(`${DATA}/\n`); // setup made it, so only that line is left
   });
 
-  it('a project that has its config keeps its files as they are: only the Codex folder is written', () => {
+  it('a project that has its config keeps its files as they are: only the Codex folder and the compaction limit are written', () => {
     fs.writeFileSync(inProject('queue.config.json'), '{}\n');
     const r = setup('codex', ['--apply']);
     expect(r.code, r.text).toBe(0);
-    expect(installed().filter((f) => f.startsWith(project))).toEqual([inProject('queue.config.json')]);
+    expect(installed().filter((f) => f.startsWith(project))).toEqual([inProject('.codex', 'config.toml'), inProject('queue.config.json')]);
     expect(fs.readFileSync(inProject('queue.config.json'), 'utf8')).toBe('{}\n');
   });
 

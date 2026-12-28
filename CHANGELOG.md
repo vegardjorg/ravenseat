@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Windows 10 or 11 PC can be the other machine for `ravenseat start <id> --machine <name>`, with the same commands as a Mac or Linux machine; not tried over a real Windows SSH server yet.
 - `ravenseat add` and `edit` warn when a mission asks an agent to run a queue itself, for example from add to merge in a throwaway project, and say that the orchestrator must run it.
 - Tasks that wait on another machine start from your newest main, `edit` and `set` say when a machine still has the old task, and a conflict with main is found when the work comes home, before tests and review.
+- A queue session in Codex compacts at 200,000 tokens after `ravenseat setup --client codex --apply`, and the Antigravity builders and reviewers Ravenseat starts at 300,000; setup prints the line for your own Antigravity session, and a limit you have set is kept.
 
 ### Fixed
 - `ravenseat explain`, `start` and `fill --ids` name the shared file and the task that holds it when that puts a waiting task behind the others; `cancel` with two ids says that it takes one; and the hint to use `ravenseat heavy` puts `NAME=value` where it works on Windows too.
