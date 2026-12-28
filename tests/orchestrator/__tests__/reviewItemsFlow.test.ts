@@ -1615,14 +1615,20 @@ describe('resume --reason fix with open review items and no findings file', () =
     // Fix round 2 (reviewer-security#2:M1): the id is spent, so the next question of the round gets another one.
     expect(queue().tasks[0].withdrawn_questions).toEqual(['A.fixcap0']);
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(open), question: {}, tasks: [{ ...JSON.parse(open).tasks[0], waiting_on: [], blocks: [], withdrawn_questions: ['A.fixcap0'] }] }));
-    // Printed for the owner (reviewer-security#2:L1): the orchestrator's own --reject no longer takes it away.
+    // Printed for the owner (reviewer-security#2:L1): the orchestrator's own --reject never answers it.
     expect(p.run(['review-item', 'A']).out).toContain('OWNER QUESTION A.fixcap0.2');
     // Closing another finding does not print it again (reviewer-tests#3:L2).
     const other = p.run(['review-item', 'A', 'L1', '--reject', 'false-positive', '--note', 'the name is clear as it is']);
     expect(other.code, other.all).toBe(0);
     expect(other.all).not.toContain('OWNER QUESTION');
-    expect(p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is']).code).toBe(0);
+    // FIXCAP-MOOT-1 (FR-267): closed by the system with its text kept, so it neither waits on the owner nor holds the merge.
+    const moot = p.run(['review-item', 'A', 'M1', '--reject', 'wont-fix', '--note', 'the check is right as it is']);
+    expect(moot.code, moot.all).toBe(0);
+    expect(moot.error).toContain('closed A.fixcap0.2 (system: ');
     expect(Object.keys(queue().question)).toEqual(['A.fixcap0.2']);
+    expect(queue().resolutions['A.fixcap0.2']).toMatchObject({ by: 'system', answer: 'no answer needed: reviewer#1:M1 closed' });
+    expect(p.find().waiting_on).toEqual([]);
+    expect(((p.find().blocks ?? []) as { to?: string }[]).filter((b) => !b.to)).toEqual([]);
     fs.writeFileSync(file, open);
     const close = p.run(['review-item', 'A', 'M1', '--reject', 'false-positive', '--note', 'the check is right as it is', '--json']);
     expect(close.code, close.all).toBe(0);

@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { capQuestionFromStop, startCapCheck } from '../../../../plugin/scripts/orchestrator/hook-time.mjs';
-import { chosenReviewersDone, itemsAfterReview } from '../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs';
+import { chosenReviewersDone, itemsAfterReview, settleRoundQuestions } from '../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs';
 
 const require = createRequire(import.meta.url);
 const Q = require('../../../../plugin/scripts/orchestrator/lib/logic/questions.js');
@@ -343,6 +343,119 @@ describe('capNotNeeded: the question goes away with the finding it asked about',
     DC.askCapQuestion(queue, o, capOf(o, { queue }), { early: true });
     expect(Object.keys(queue.question)).toEqual(['T-1.fixcap0']);
     expect(o.blocks).toEqual([{ code: 'gate-red', from: REVIEW_AT }]);
+  });
+});
+
+// FIXCAP-MOOT-1 (FR-267): the finding was closed as wont-fix and the round started, but the question the owner had seen
+// stayed open until the task was done.
+describe('settleRoundQuestions: a question the owner has seen closes with the last finding it names', () => {
+  const ID = 'T-1.fixcap0';
+  const M2 = { key: 'reviewer#1:M2', code: 'M2', text: 'The refusal is too narrow.' };
+  const wontFix = { status: 'closed', disposition: { kind: 'rejected', ref: 'wont-fix' } };
+  const two = (a: Any, b: Any) => [finding('security-design', a), finding('security-design', { ...M2, ...b })];
+  const causes = (o: Any) => ({ causes: ER.resumeCauses(o) });
+  /** Task T-1 with the question resume asked about `items`, so the owner has seen it. */
+  const asked = (items: Any[] = [finding('security-design')], cfg: Any = {}) => {
+    const o = task({ review_items: items }) as Any;
+    const queue = queueOf(o) as Any & { question: Record<string, Any>; resolved: string[]; resolutions?: Record<string, Any> };
+    expect(DC.askCapQuestion(queue, o, DC.fixCap(o, queue, cfg, causes(o))).error).toEqual([]);
+    expect(Object.keys(queue.question)).toEqual([ID]);
+    return { o, queue };
+  };
+  const settle = (queue: Any) => settleRoundQuestions(queue, 'T-1');
+  const NOTHING = { withdrawn: [], closed: [], opened: [] };
+  const openBlocks = (o: Any) => (o.blocks as Any[]).filter((b) => !b.to);
+
+  it('closed by the system with a note of why, never as an answer from the owner, and the task waits for it no more', () => {
+    const { o, queue } = asked(two({}, {}));
+    o.review_items = two(wontFix, {});
+    expect(settle(queue), 'one named finding is still open').toEqual(NOTHING);
+    expect(queue.resolved).toEqual([]);
+    o.review_items = two(wontFix, { status: 'closed', disposition: { kind: 'task', ref: 'T-9' } });
+    expect(settle(queue)).toEqual({ ...NOTHING, closed: [ID] });
+    expect(queue.resolved).toEqual([ID]);
+    expect(queue.resolutions?.[ID]).toEqual({ time: expect.any(String), answer: 'no answer needed: reviewer#1:M1, reviewer#1:M2 closed', by: 'system', logged: true });
+    expect(o.waiting_on).toEqual([]);
+    expect(openBlocks(o)).toEqual([]);
+    expect(settle(queue), 'the second time nothing changes').toEqual(NOTHING);
+  });
+
+  it('it stays closed at the next resume, and is no yes to that round or a later one', () => {
+    const { o, queue } = asked();
+    o.review_items = [finding('security-design', wontFix)];
+    settle(queue);
+    expect(DC.systemClosedRounds(queue, o)).toEqual([]);
+    expect(DC.answerAllowsRound(queue, ID)).toBe(false);
+    // Another finding for the owner in the same round, and in the next one: each gets a question of its own.
+    o.review_items = [finding('security-design', wontFix), finding('security-design', M2)];
+    expect(DC.fixCap(o, queue, {}, causes(o))).toMatchObject({ allowed: false, questionId: 'T-1.fixcap0.2', openText: null });
+    o.resumed = [{ round: 1, reason: 'fix', time: '2026-12-26T01:59:00.000Z' }];
+    expect(DC.fixCap(o, queue, {}, causes(o))).toMatchObject({ allowed: false, questionId: 'T-1.fixcap1' });
+    // The round limit names no finding: it asks too, and does not read the closed question as a no.
+    o.resumed = [];
+    o.review_items = [finding('security-design', wontFix), finding('correctness', M2)];
+    expect(DC.fixCap(o, queue, { maxFixRounds: 0, errorRoute: { mode: 'ask' } }, causes(o))).toMatchObject({ allowed: false, questionId: 'T-1.fixcap0.2' });
+  });
+
+  it('opened again with one of its findings, in its own round; in a later round that round asks', () => {
+    const { o, queue } = asked(two({}, {}));
+    const before = structuredClone(queue.question);
+    o.review_items = two(wontFix, wontFix);
+    settle(queue);
+    o.review_items = two({}, wontFix);
+    const later = structuredClone(queue) as typeof queue;
+    expect(settle(queue)).toEqual({ ...NOTHING, opened: [ID] });
+    expect(queue.question).toEqual(before);
+    expect(queue.resolved).toEqual([]);
+    expect(queue.resolutions).toEqual({});
+    expect(o.waiting_on).toEqual([ID]);
+    expect(openBlocks(o)).toMatchObject([{ code: 'owner-question', registered: [ID] }]);
+    expect(DC.fixCap(o, queue, {}, causes(o))).toMatchObject({ allowed: false, questionId: ID, openText: before[ID].text });
+    expect(Q.resolve(queue, [ID], { choice: '1', by: 'owner' }).error).toEqual([]);
+    expect(openBlocks(o)).toEqual([]);
+
+    const x = (later as unknown as { tasks: Any[] }).tasks[0];
+    x.resumed = [{ round: 1, reason: 'fix', time: '2026-12-26T01:59:00.000Z' }];
+    expect(settle(later)).toEqual(NOTHING);
+    expect(DC.fixCap(x, later, {}, causes(x))).toMatchObject({ allowed: false, questionId: 'T-1.fixcap1' });
+  });
+
+  it('left alone: answered, about the number of rounds, a plateau, and a named finding the task no longer has', () => {
+    const answered = asked();
+    Q.resolve(answered.queue, [ID], { choice: '1', by: 'owner' });
+    const said = structuredClone(answered.queue.resolutions);
+    answered.o.review_items = [finding('security-design', wontFix)];
+    expect(settle(answered.queue)).toEqual(NOTHING);
+    expect(answered.queue.resolutions).toEqual(said);
+
+    const cap = asked([finding('correctness')], { maxFixRounds: 0, errorRoute: { mode: 'ask' } });
+    cap.o.review_items = [finding('correctness', wontFix)];
+    expect(settle(cap.queue)).toEqual(NOTHING);
+
+    const gone = asked();
+    gone.o.review_items = [];
+    expect(settle(gone.queue)).toEqual(NOTHING);
+    expect(settleRoundQuestions(gone.queue, 'T-2'), 'an unknown task').toEqual(NOTHING);
+  });
+
+  it('several questions on one task: only the one whose findings are all closed', () => {
+    const { o, queue } = asked();
+    queue.question['T-1.plateau1'] = { type: 'question', text: 'T-1 (x): stuck?', source: 'fix-round plateau (T-1)' };
+    queue.question['T-1.fixcap0.2'] = { ...queue.question[ID], text: String(queue.question[ID].text).replaceAll('reviewer#1:M1', 'reviewer#1:M2') };
+    o.waiting_on = [ID, 'T-1.fixcap0.2', 'T-1.plateau1'];
+    (o.blocks as Any[])[0].registered = [...(o.waiting_on as string[])];
+    o.review_items = two(wontFix, {});
+    expect(settle(queue)).toEqual({ ...NOTHING, closed: [ID] });
+    expect(queue.resolved).toEqual([ID]);
+    expect(o.waiting_on).toEqual(['T-1.fixcap0.2', 'T-1.plateau1']);
+    expect(openBlocks(o)).toMatchObject([{ registered: ['T-1.fixcap0.2', 'T-1.plateau1'] }]);
+  });
+
+  it('every finding fixed: the question is withdrawn, as before', () => {
+    const { o, queue } = asked();
+    o.review_items = [finding('security-design', { status: 'closed', disposition: { kind: 'fixed', ref: SHA } })];
+    expect(settle(queue)).toEqual({ ...NOTHING, withdrawn: [ID] });
+    expect(queue.question).toEqual({});
   });
 });
 
