@@ -147,8 +147,9 @@ describe('missionText.readFirstList: links first, then the mission paths, one ca
  * and a plan register with PL-A (every kind of source) and PL-CAP (eleven tracked documents).
  */
 function project(queueRules: 'none' | 'ignored' | 'untracked' | 'tracked' = 'none') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-mission-links-'));
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-mission-links-home-'));
+  // The real path, as git and the mission give it (macOS: /private/var, not the link /var).
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-mission-links-')));
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-mission-links-home-')));
   temporary.push(root, home);
   const g = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {

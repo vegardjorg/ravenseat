@@ -243,14 +243,14 @@ describe('enable and disable', () => {
     const { root, configFile } = project();
     const copy = path.join(root, '.ravenseat', 'hooks', 'bundle-size.mjs');
     const notices = () => HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env: {} }).plugins.flatMap((p: object) => HC.noticeLines(p));
-    expect(HC.enableSample('bundle-size', { root, configFile, block: true }).lines.join('\n')).not.toMatch(/older/);
+    expect(HC.enableSample('bundle-size', { root, configFile, block: true }).lines.join('\n')).not.toMatch(/is older than/); // not /older/: the macOS temp path has /folders/
     expect(notices()).toEqual([]);
     const old = '// bundle-size: a sample user hook for before.merge\n// mine\n';
     fs.writeFileSync(copy, old);
     const line = 'Your copy .ravenseat/hooks/bundle-size.mjs is older than the sample (1.0.0, now 1.1.0) and is kept. To update: rename it, then run ravenseat plugins enable bundle-size --block';
     expect(notices()).toEqual([line]);
     const lines: string[] = HC.enableSample('bundle-size', { root, configFile, block: true }).lines;
-    expect(lines.filter((l) => /older|differs/.test(l))).toEqual([line]);
+    expect(lines.filter((l) => /is older than|differs/.test(l))).toEqual([line]);
     expect(fs.readFileSync(copy, 'utf8')).toBe(old);
     // One the user changed after this version is no older one.
     fs.writeFileSync(copy, `${fs.readFileSync(path.join(HC.SAMPLE_DIR, 'bundle-size.mjs'), 'utf8')}// mine\n`);

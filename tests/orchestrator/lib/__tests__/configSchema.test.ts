@@ -15,8 +15,11 @@ const REG = require(path.join(LIB, 'settingsRegistry.js'));
 const { row } = require(path.join(LIB, 'settings/rowKit.js'));
 
 describe('configSchema: built from the registry and the defaults', () => {
+  // The committed file has the defaults of Windows and Linux; on macOS these two are null (queueConfig.js loadGuard).
+  const standard = QC.merge(QC.STANDARD, { loadGuard: { minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 } });
+
   it('the committed schema file is the build (regenerate: node plugin/scripts/orchestrator/lib/configSchema.js --write)', () => {
-    expect(fs.readFileSync(CS.SCHEMA_FILE, 'utf8').replace(/\r\n/g, '\n')).toBe(CS.schemaText());
+    expect(fs.readFileSync(CS.SCHEMA_FILE, 'utf8').replace(/\r\n/g, '\n')).toBe(CS.schemaText({ standard }));
   });
 
   it('a change to the defaults or a row changes the build (drift is red)', () => {

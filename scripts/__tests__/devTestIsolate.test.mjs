@@ -11,7 +11,8 @@ import { devRepoRefusal, DEV_REPO_NAME } from '../test-changed.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const temps = [];
 function tmp() {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'devtest-isolate-'));
+  // The real path: on macOS the temp folder is reached through a link (/var), and a script started through it is not "main".
+  const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'devtest-isolate-')));
   temps.push(d);
   return d;
 }

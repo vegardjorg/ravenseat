@@ -72,7 +72,9 @@ const ENV = ['QUEUE_ROOT', 'QUEUE_CONFIG', 'QUEUE_FOLDER'];
 const envBefore = ENV.map((k) => [k, process.env[k]] as const);
 const PICKED = { order: 'mine', slots: 'mine' };
 let home: Any;
-const configure = (over: Any = {}) => fs.writeFileSync(path.join(home.root, 'queue.config.json'), JSON.stringify({ hooks: home.hooks, pluginDecides: PICKED, ...over }));
+/** The memory guard is off by default on macOS. In every config here, since the guard keeps the first one it reads. */
+const loadGuard = { minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 };
+const configure = (over: Any = {}) => fs.writeFileSync(path.join(home.root, 'queue.config.json'), JSON.stringify({ hooks: home.hooks, pluginDecides: PICKED, loadGuard, ...over }));
 beforeAll(() => {
   home = project();
   Object.assign(process.env, { QUEUE_ROOT: home.root, QUEUE_CONFIG: path.join(home.root, 'queue.config.json'), QUEUE_FOLDER: home.folder });
@@ -165,8 +167,7 @@ describe('the number of tracks a plugin gave', () => {
     expect([at(1), at(4)]).toEqual([1, 4]);
   });
 
-  it('never passes the memory guard', () => {
-    const q = decided(queue(), answer('slots', 4));
+  it('never passes the memory guard', () => {    const q = decided(queue(), answer('slots', 4));
     expect(chosen(q, { load: { freeMemoryPct: 100, cpuPct: null } })).toHaveLength(4);
     expect(chosen(q, { load: { freeMemoryPct: 11, cpuPct: null } })).toHaveLength(1);
   });

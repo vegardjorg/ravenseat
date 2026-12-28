@@ -95,7 +95,7 @@ describe('loadGuard', () => {
   // IN-14 (#51): with no track running, the guard lets one through unless free memory is below the idle floor
   // (loadGuard.idleFloorFreeMemoryPct, default 5).
   it('8 % free and none running gives one slot, and the note says why (#51)', () => {
-    const queue = queueWith({ minFreeMemoryPct: 10 });
+    const queue = queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 }); // the ramp is off by default on macOS
     const load = { freeMemoryPct: 8 };
     const g = L.loadGuard(queue, load) as { stop: boolean; note?: string };
     expect(g.stop).toBe(false);
@@ -273,7 +273,7 @@ describe('queue.mjs: the load guard', () => {
     // At 16 % free with all slots from 15 %, every slot is open.
     const q = queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 15 });
     expect(L.loadSlotsFor(q, { freeMemoryPct: 16 }).limited).toBe(false);
-    expect(L.loadSlotsFor(queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 }), { freeMemoryPct: 16 }).limited).toBe(process.platform !== 'darwin');
+    expect(L.loadSlotsFor(queueWith({ minFreeMemoryPct: 10, allSlotsFreeMemoryPct: 40 }), { freeMemoryPct: 16 }).limited).toBe(true);
   });
 
   it('none running at 8 % free: next proposes one and says why (#51)', () => {
