@@ -341,6 +341,9 @@ describe('the panel Machine details (MACH-BOARD-2)', () => {
     w.task('a', 'T-1', { events: [row({ kind: 'assistant' }), row({ kind: 'assistant', tools: ['Read'] }), row({ kind: 'assistant', tools: ['Read'] }), row({ kind: 'user' }), row({ kind: 'assistant', tools: ['Bash'] })] });
     w.add('b'); // ready since 3 hours, from before the check was kept
     w.add('c', { ready: false });
+    const check = (machine: string, clients: Obj) => w.put(path.join(machine, 'checked.json'), { v: 1, at: before(60 * MINUTE), clients });
+    check(w.add('d', { ready: false }), { claude: { found: 'yes', signed_in: 'yes' } }); // no client passed
+    check(w.add('e'), { claude: { found: 'yes', signed_in: 'yes' }, codex: { found: 'yes', signed_in: 'unknown' } });
     const tasks = [
       ended('T-2', 'a', 60 * MINUTE, 'failed'),
       ended('T-3', 'a', 10 * MINUTE, 'delivered'),
@@ -355,6 +358,8 @@ describe('the panel Machine details (MACH-BOARD-2)', () => {
       ['a', 'Claude Code: signed in, test task passed; Codex: found, not signed in; Antigravity: not found', '2 h 0 min ago', 'uses Bash; uses Read; writes', 'T-3: delivered, 10 min ago; T-2: failed, 60 min ago'],
       ['b', 'Claude Code: signed in, test task passed; Codex: not known; Antigravity: not known', '3 h 0 min ago', '', 'T-4: ended, 5 min ago'],
       ['c', 'not checked yet. Next: ravenseat machines add c ola@192.168.1.20', '', '', ''],
+      ['d', 'Claude Code: signed in, test task not passed; Codex: not known; Antigravity: not known', '60 min ago', '', ''],
+      ['e', 'Claude Code: signed in, test task passed; Codex: found, sign-in not known; Antigravity: not known', '60 min ago', '', ''],
     ]);
   });
 

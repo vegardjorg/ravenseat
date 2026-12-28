@@ -13,7 +13,7 @@
 // that answers four questions with copies, and the menu the user makes. jsdom enforces no sandbox: a hostile page is tried
 // in a real browser in __tests__/pluginRoutes.test.ts, and the server is in pluginPages.test.ts.
 // =============================================================
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +35,11 @@ const main = () => $('board');
 const text = (e: Element | null | undefined) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
 const button = (label: string, inside: Element = document.body) =>
   [...inside.querySelectorAll('button')].find((b) => text(b).startsWith(label) || b.getAttribute('aria-label') === label) as HTMLButtonElement;
+/** From here the timers go only when a test says so. After board(), which puts the window's own timers back. */
+const stopClock = () => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const settle = async () => {
+  if (vi.isFakeTimers()) return void (await pass(0));
   for (let i = 0; i < 12; i++) await Promise.resolve();
   await new Promise((r) => setTimeout(r, 0));
 };
@@ -155,6 +159,7 @@ beforeEach(() => {
   catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
   onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
 });
+afterEach(() => void vi.useRealTimers());
 afterAll(() => resetBoardWindow());
 
 // The Routing tab (queue-board/board/routing.js, ROUTE-BOARD-1). It is here because it needs the whole page, and a new jsdom file
@@ -717,33 +722,46 @@ describe('the own pages of plugins', () => {
       await settle();
       expect([a.got[0].data, asked()]).toEqual([[], []]);
 
-      await new Promise((r) => setTimeout(r, 2100)); // over the hold of the question before
-      const b = await openPage();
+      const b = await openPage(); // a new board, so nothing is held
       (window as any).fetch = async () => ({ ok: false, status: 500, json: async () => ({ ok: false, message: 'no' }) });
       b.say({ get: 'panels', id: 2 });
       await settle();
       expect(b.got).toEqual([{ ravenseat: 1, get: 'panels', id: 2, data: null }]);
     });
 
-    it('questions without end ask the server once in 2 seconds, and a page that is left gets no answer', async () => {
+    it('questions without end ask the server once in 2 seconds, and the newest gets the answer', async () => {
       const { got, say } = await openPage();
+      stopClock();
       for (let i = 1; i <= 30; i++) say({ get: 'panels', id: i });
       await settle();
       expect([got.map((x) => x.id), asked().length]).toEqual([[1], 1]);
-      await new Promise((r) => setTimeout(r, 2100));
+      await pass(1999);
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1], 1]);
+      await pass(1);
       expect([got.map((x) => x.id), asked().length]).toEqual([[1, 30], 2]);
-      await new Promise((r) => setTimeout(r, 2100));
-      say({ get: 'panels', id: 31 });
-      $('room-queue').click(); // before the server has answered
+    });
+
+    it.each([
+      ['held: the server is not asked for it', 1999, 1],
+      ['at the server: its answer goes nowhere', 2000, 2],
+    ])('a page that is left gets no answer, with a question %s', async (_, wait, asks) => {
+      const { got, say } = await openPage();
+      stopClock();
+      say({ get: 'panels', id: 1 });
       await settle();
-      expect(got.map((x) => x.id)).toEqual([1, 30]);
+      await pass(wait); // the hold is 2000
+      say({ get: 'panels', id: 2 });
+      $('room-queue').click(); // before the server has answered
+      await pass(5000);
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1], asks]);
     });
   });
 
   it('a page that asks without end is answered a few times a second, and the newest question wins', async () => {
     const { got, say } = await openPage();
     const ids = () => got.map((x) => `${x.get} ${x.id}`);
-    const pause = () => new Promise((r) => setTimeout(r, 400)); // over one hold (300 ms)
+    const pause = () => pass(300); // one hold
+    stopClock();
     for (let i = 1; i <= 50; i++) say({ get: 'tasks', id: i });
     say({ get: 'focus', id: 'x' }); // another kind does not wait for it
     expect(ids()).toEqual(['tasks 1', 'focus x']);
@@ -869,18 +887,23 @@ describe('the page Machines of the plugin machines (MACH-BOARD-2)', () => {
   const windows: { close: () => void }[] = [];
   afterAll(() => windows.forEach((x) => x.close()));
 
-  /** The page in a window of its own, with what it asked the board for. give: an answer from the board. */
+  /** The page in a window of its own, with what it asked the board for. give: an answer from the board. It has the test's stopped clock. */
   function page({ hidden = false } = {}) {
     const asked: any[] = [];
-    const { window: win } = new JSDOM(HTML, { runScripts: 'dangerously', pretendToBeVisual: !hidden, beforeParse: (x: any) => void Object.assign(x, { postMessage: (m: any) => asked.push(m), scrollTo: () => {} }) }) as any;
+    const clock = vi.isFakeTimers() ? { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (id: any) => clearTimeout(id) } : {};
+    const { window: win } = new JSDOM(HTML, { runScripts: 'dangerously', pretendToBeVisual: !hidden, beforeParse: (x: any) => void Object.assign(x, { postMessage: (m: any) => asked.push(m), scrollTo: () => {}, ...clock }) }) as any;
     windows.push(win);
     const doc = win.document as Document;
+    const turn = (to: 'hidden' | 'shown') => {
+      Object.defineProperty(doc, 'hidden', { value: to === 'hidden', configurable: true });
+      doc.dispatchEvent(new win.Event('visibilitychange'));
+    };
     const message = (data: unknown, source: unknown = win) => win.dispatchEvent(new win.MessageEvent('message', { data, source }));
     const give = (data: unknown) => message({ ravenseat: 1, get: 'panels', id: null, data });
     const card = (name: string) => doc.querySelector(`.card[data-machine="${name}"]`) as HTMLElement;
     const part = (title: string) => [...doc.querySelectorAll('section')].find((x) => text(x.querySelector('h2')) === title)!;
     const items = (title: string) => [...part(title).querySelectorAll('li')].map(text);
-    return { win, doc, asked, message, give, card, part, items, shown: () => text(doc.querySelector('main')), state: () => text(doc.getElementById('state')) };
+    return { win, doc, asked, turn, message, give, card, part, items, shown: () => text(doc.querySelector('main')), state: () => text(doc.getElementById('state')) };
   }
 
   it('acceptance 1: a click on a machine shows its figures, run now, last steps, clients and last runs', () => {
@@ -960,6 +983,44 @@ describe('the page Machines of the plugin machines (MACH-BOARD-2)', () => {
     expect(p.state()).toBe('machines: from 10 min ago.');
     p.doc.getElementById('back')!.click();
     expect(p.doc.activeElement).toBe(p.card('box'));
+  });
+
+  it('asks again 30 s after an answer, and after 3 s with none or while a panel is at work', async () => {
+    stopClock();
+    const p = page();
+    /** It asks after ms, and not before. */
+    const asksAfter = async (ms: number) => {
+      const before = p.asked.length;
+      await pass(ms - 1);
+      expect(p.asked.length - before, `before ${ms}`).toBe(0);
+      await pass(1);
+      expect(p.asked.length - before, `at ${ms}`).toBe(1);
+    };
+    expect(p.asked).toHaveLength(1);
+    await asksAfter(3000); // the board said nothing
+    p.give(answers());
+    await asksAfter(30_000);
+    p.give([...answers().slice(0, 2), table('details', DETAILS, [], { running: true })]);
+    await asksAfter(3000);
+    p.give(null);
+    await asksAfter(3000);
+    expect(p.asked.every((m) => m.get === 'panels')).toBe(true);
+  });
+
+  it('asks nothing while it is hidden, and at once when it is shown again', async () => {
+    stopClock();
+    const p = page();
+    p.give(answers());
+    p.turn('hidden');
+    await pass(60_000);
+    expect(p.asked).toHaveLength(1);
+    p.turn('shown');
+    expect(p.asked).toHaveLength(2);
+    p.give(answers());
+    await pass(29_999); // the time from before it was shown is gone
+    expect(p.asked).toHaveLength(2);
+    await pass(1);
+    expect(p.asked).toHaveLength(3);
   });
 
   it('a message that is not from the board is not looked at', () => {
