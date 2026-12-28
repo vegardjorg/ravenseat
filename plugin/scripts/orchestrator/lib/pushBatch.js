@@ -1652,6 +1652,7 @@ function branchWordCheck({ cfg = {}, transcript = null, folder = null, name, src
     const word = chatWordDecision({ scan, now, reading });
     if (!word.skip) return no(word.why, { names: true, reading: word.reading ?? null, waiting: word.waiting === true });
     const at = Date.parse(word.word.at);
+    if (!Number.isFinite(at)) return no('that "push" has no readable time', { names: true });
     const key = `${word.word.key}\u0000branch\u0000${name}\u0000${layer}`;
     const spend = require('./approval/spend.js');
     if (spend.ownerLineUnspentWhy(folder, key, { atOf: () => at, now }) !== true) return no('that "push" has already sent this branch, or its record cannot be read', { names: true });
