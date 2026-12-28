@@ -399,7 +399,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(h.permissionDecision).toBe('ask');
     // PCV: push-check's verdict for the tip is BLOCKED, and its reason holds the red base (no second question).
     expect(h.permissionDecisionReason).toBe(
-      `push-guard: push-check says BLOCKED for main at ${at}: base is red at ${at}. Run \`ravenseat push-check\` to see it; a push stays the owner's word. Say yes only if you mean to push past it.`,
+      `push-guard: push-check says BLOCKED for main at ${at}: base is red at ${at}. Run \`ravenseat push-check\` to see it; a push stays the owner's word. Say yes only if you mean to push past it (push.mode).`,
     );
     // PUSH-HOLDS-CUT-2: an old config that turned the retired questions off changes nothing, in owner mode too.
     for (const mode of ['owner', 'threshold']) {
@@ -433,7 +433,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const h = (await ask());
     expect(h?.permissionDecision).toBe('ask');
     expect(h.permissionDecisionReason).toBe(
-      `push-guard: push-check says BLOCKED for main at ${tip.slice(0, 7)}: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes). Run \`ravenseat push-check\` to see it; a push stays the owner's word. Say yes only if you mean to push past it.`,
+      `push-guard: push-check says BLOCKED for main at ${tip.slice(0, 7)}: no green full gate recorded on ${tip.slice(0, 7)} (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes). Run \`ravenseat push-check\` to see it; a push stays the owner's word. Say yes only if you mean to push past it (push.mode).`,
     );
     // The orchestrator's own full gate in the main checkout records the evidence: no question any more.
     expect((await p.gates(['--full'])).status).toBe(0);
@@ -721,20 +721,22 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
   // FEEDBACK #68: BLOCKED only by a missing full gate names the one command that runs it (and pushes nothing); NOT YET
   // only by the batch size says the owner's word overrides it. Always on since SETTINGS-CUT-B (push.nextStep is retired).
   it('#68: the Next line after BLOCKED (missing full gate) and NOT YET (batch size), and in --json', async () => {
-    const p = project({ mode: 'owner', minTasks: 2, prepush: 'npm t' }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
+    const p = project({ mode: 'threshold', minTasks: 2, prepush: 'npm t' }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
     let c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
     expect(c.out).toContain('Next: ravenseat gates --full in the main checkout (runs the full gate on the tip, pushes nothing), then ravenseat push-check again.');
     expect(JSON.parse((await p.pushCheck('--json')).out).batch.next_step).toContain('ravenseat gates --full');
-    expect((await p.gates(['--full'])).status).toBe(0);
+    // PUSH-DOCS-1: in push mode owner the missing proof holds nothing, so the same tip is only below the batch size.
+    const cfg = JSON.parse(fs.readFileSync(p.env.QUEUE_CONFIG, 'utf8'));
+    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...cfg, push: { ...cfg.push, mode: 'owner' } }));
     c = (await p.pushCheck());
     expect(c.out).toContain('Verdict: NOT YET (1 of 2 merged tasks).');
     // PUSH-WORD-ONLY-1: no owner word in the chat, so no push step.
     expect(c.out).not.toMatch(/push now|git push/);
     ownerWord(p);
     expect((await p.pushCheck()).out).toContain(
-      'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 2): push now; the full gate proof above still applies.',
+      'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 2): push now.',
     );
   }, 240_000);
   it('a required pre-push run: BLOCKED without a green full gate from ravenseat on the tip, READY after ravenseat gates --full in the main checkout', async () => {
@@ -755,7 +757,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(JSON.parse((await p.pushCheck('--json')).out).batch.full_gate).toBe('green');
   }, 240_000);
   it('PUSH-PROOF-CMD-1: with the CI proof on and no proof, one ready push command to the next free batch/ name on the remote; push-check never pushes, and --push is refused', async () => {
-    const p = project({ mode: 'owner', minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm t' }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
+    const p = project({ mode: 'threshold', minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm t' }, { extra: { gates: { full: ['node -e "process.exit(0)"'] } } });
     p.queueMerge('A-1');
     const tip = p.g(['rev-parse', 'main']);
     // gh stand-in: no CI runs at all, so the tip has no proof (never the real gh).
@@ -768,15 +770,16 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     for (const n of [1, 3]) p.g(['branch', `batch/${day}-${n}`, 'main'], {}, bare);
     const heads = () => p.g(['for-each-ref', '--format=%(refname)', 'refs/heads/'], {}, bare);
     const before = heads();
-    // PUSH-WORD-ONLY-1: without the owner's word, the state only: no push command.
+    const config = fs.readFileSync(p.env.QUEUE_CONFIG, 'utf8');
+    // PUSH-DOCS-1: in push mode owner the missing proof holds nothing, so there is no proof step, with or without the word.
+    // (The free name before the word, for a red full run: queueHandover.test.ts FR-195.)
+    fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), push: { ...JSON.parse(config).push, mode: 'owner' } }));
     const quiet = await p.pushCheck();
-    expect(quiet.out).toContain('Verdict: BLOCKED (no green full gate recorded on');
-    expect(quiet.out).not.toMatch(/git push|Next: push/);
+    expect(quiet.out).toContain('Verdict: READY (1 of 1 merged tasks).');
+    expect(quiet.out).not.toMatch(/git push|Next: push|CI proof branch/);
     expect(JSON.parse((await p.pushCheck('--json')).out).batch.proof_push).toBeUndefined();
-    expect(quiet.out).toContain('CI proof branch: the next free name is');
     // PUSH-HOLDS-CUT-2: with no pre-push run set up the missing full gate blocks nothing, so a push blocked by the base
     // gets no line about a proof.
-    const config = fs.readFileSync(p.env.QUEUE_CONFIG, 'utf8');
     const { prepush: _prepush, ...push } = JSON.parse(config).push;
     fs.writeFileSync(p.env.QUEUE_CONFIG, JSON.stringify({ ...JSON.parse(config), push }));
     const health = path.join(p.data, 'base-health.json');
@@ -847,6 +850,26 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(c.out).not.toContain('CI proof');
     expect((await p.hook('git push origin main', agent))?.permissionDecision).toBe('deny');
     expect(calls()).toBe(before);
+  }, 240_000);
+  // e2e-ok: acceptance 1 is what push-check prints and what the hook lets through on one real git range
+  it('PUSH-DOCS-1: green CI on the remote tip and one README commit on top: READY with the proven commit named, no batch/ step, and the push goes on the word', async () => {
+    const { p, tip, runs, calls } = ciProject({ mode: 'owner' });
+    p.g(['update-ref', 'refs/remotes/origin/main', tip]);
+    runs();
+    p.commit('README.md', 'docs: the readme', '');
+    ownerWord(p);
+    const c = await p.pushCheck();
+    const at = tip.slice(0, 7);
+    expect(c.out).toContain(`full gate by CI proof: CI GREEN at ${at} (CI), only docs changed since (no new run needed)`);
+    expect(c.out).toContain(`Verdict: READY (only docs changed since ${at}, which CI proved).`);
+    expect(c.out).not.toMatch(/refs\/heads\/batch|CI proof branch|^CI proof:|gates --full|^Next:/m);
+    // One question to GitHub for the tip, one for the commit on the remote.
+    expect(calls()).toBe(2);
+    expect(JSON.parse((await p.pushCheck('--json')).out).batch).toMatchObject({ verdict: 'READY', full_gate: 'green', full_gate_proof: 'ci', docs_since: tip });
+    const h = await p.hook('git push origin main', { transcript_path: path.join(String(p.env.QUEUE_TRANSCRIPTS), 'session.jsonl') });
+    expect(h?.permissionDecision, JSON.stringify(h)).toBeUndefined();
+    expect(h?.additionalContext).toMatch(/I pushed on your chat word "push"/);
+    expect(h?.additionalContext).not.toContain('No green full gate or CI run is recorded');
   }, 240_000);
   /**
    * dp1 r2 #3: a stand-in quick gate that reads the test files under src/__tests__ (fixtures aside) and prints vitest's
@@ -1141,9 +1164,9 @@ describe('the held-push line (IN-20 FL-4)', { concurrent: true, timeout: 240_000
  * process with gh's 4 s limit); with hang.flag present the script never answers. Never the real gh. The remote's URL
  * is set to a GitHub one after the first push (gh gets --repo from it; nothing is pushed again here).
  */
-function ciProject() {
+function ciProject(push: object = {}) {
   const p = project(
-    { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm t' },
+    { minTasks: 1, ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm t', ...push },
     { extra: { gates: { full: ['node -e "process.exit(0)"'] }, agentGuard: { enabled: true, queueRules: false } } },
   );
   p.queueMerge('A-1');

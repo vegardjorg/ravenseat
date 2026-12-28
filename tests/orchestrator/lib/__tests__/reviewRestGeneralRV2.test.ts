@@ -20,7 +20,7 @@ const SF = require('../../../../plugin/scripts/orchestrator/lib/stateFile.js') a
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const TIP = 'c'.repeat(40);
-const cfg = { push: { ciProof: true, prepush: 'npm run prepush' } };
+const cfg = { push: { mode: 'threshold', ciProof: true, prepush: 'npm run prepush' } }; // in mode owner a stale run blocks nothing (PUSH-DOCS-1)
 
 describe('prepushEvidence.verdict: another command (review AUD-B2-1 tests#1 L2)', () => {
   it('a red or timed-out record of another command is stale, not red; the same command keeps red', () => {

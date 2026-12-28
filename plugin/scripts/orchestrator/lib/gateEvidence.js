@@ -1666,6 +1666,27 @@ function ciProof({ sha, cfg, gh, git = null }) {
   return c.ok ? { ok: true, names: s.workflows, checks: c.checks } : { ok: false, why: c.reason, red };
 }
 
+/** PUSH-DOCS-1: the one text for a docs-only change since a commit CI proved. */
+const ciDocsText = (base, names) => `CI GREEN at ${String(base).slice(0, 7)} (${names.join(', ')}), only docs changed since (no new run needed)`;
+
+/**
+ * PUSH-DOCS-1: the docs-only rule (deltaCheck's docsOnly) on a base that CI proved: the newest commit the remote base
+ * branch has (the tracking ref). It must be before `sha` in git's history, the change since it only plain docs
+ * (lib/deltaClass.js), and CI green on exactly it (ciProof). GitHub is asked last, once, and only for such a change.
+ * The recorded CI rows are not read here: neither ci-health.json nor the time log says that every workflow in
+ * push.ciProofWorkflows passed. null: the rule does not apply (nothing was asked).
+ * @returns {null | { ok: true, base: string, names: string[], checks: object[] } | { ok: false, base: string, why: string }}
+ */
+function ciDocsProof({ sha, cfg, gh, git }) {
+  if (typeof git !== 'function' || !deltaProofOn(cfg) || !require('./ciWatch.js').ciProofSetup(cfg).enabled) return null;
+  const base = String(git(['rev-parse', '-q', '--verify', `refs/remotes/${cfg.remote || 'origin'}/${cfg.baseBranch || 'main'}^{commit}`]) ?? '').trim();
+  if (!/^[0-9a-f]{40}$/.test(base) || base === sha || git(['merge-base', '--is-ancestor', base, sha]) == null) return null;
+  const cls = require('./deltaClass.js').readDelta({ git, base, tip: sha });
+  if (cls.kind !== 'delta' || cls.tests.length || !cls.docs.length) return null;
+  const ci = ciProof({ sha: base, cfg, gh, git });
+  return ci?.ok ? { ok: true, base, names: ci.names, checks: ci.checks } : { ok: false, base, why: ci?.why ?? 'no CI proof' };
+}
+
 /**
  * The push proof for a tip (the push check and the push guard): fullGateVerdict, and when that is "missing", the delta
  * proof (deltaCheck) under gates.deltaProof, then DP-5's CI proof (ciProof) under push.ciProof when a `gh` runner is
@@ -1679,11 +1700,13 @@ function ciProof({ sha, cfg, gh, git = null }) {
  * missing proof pass can still stop on them (lib/pushBatch.js pushHolds). PUSH-RED-1: also on "off" (no
  * full gate set up), and on a "green" local proof the red runs recorded after it. PUSH-HOLDS-CUT-2: also the red runs on
  * a commit before the tip that no later green run covers (redBefore), except when a run or CI on the tip itself proves it.
+ * PUSH-DOCS-1: with `gh` and push.ciProof, only plain docs since a remote base commit CI proved is proof 'ci' too, with
+ * `docsOnly` and that commit as `base` (ciDocsProof).
  * @param {{ folder: string, sha: string, cfg: object, git?: ((args: string[]) => string|null) | null,
  *   gh?: ((args: string[]) => { missing?: boolean, code: number|null, out: string, timedOut?: boolean }) | null }} q
  * @returns {{ verdict: 'green'|'red'|'missing'|'off', proof: 'full'|'delta'|'ci'|null, base?: string, tests?: number,
  *   text: string|null, why: string|null, ciWhy: string|null, checks?: object[], deltaBase?: string|null,
- *   flaky?: string[], failing?: string[], repaired?: { base: string, files: string[], line: string },
+ *   docsOnly?: boolean, flaky?: string[], failing?: string[], repaired?: { base: string, files: string[], line: string },
  *   repairable?: { base: string, files: string[] }, redSignals?: string[], unread?: string }}  flaky: the full run's test files that were green only on the file
  *   rerun (rf1, the entry's flaky_files; on a red run the ones that passed while others stayed red), or a red delta
  *   base's; failing: a red full run's failing test files; repaired (RP-1): a delta proof on a red base, its failing files
@@ -1759,7 +1782,22 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
         ...known([...redHere(), ...before.red, ...(ci?.red ?? [])], before.unread ?? (ci?.unread ? 'the CI runs' : null)),
       };
       if (!ci) return none;
-      if (!ci.ok) return { ...none, ciWhy: ci.why };
+      if (!ci.ok) {
+        // PUSH-DOCS-1: only docs since a commit CI proved. Not when the tip's own runs are red or GitHub gave no answer.
+        const docs = ci.unread || ci.red?.length ? null : ciDocsProof({ sha, cfg, gh, git });
+        if (!docs?.ok) return { ...none, ciWhy: docs ? `${ci.why}; only docs changed since ${docs.base.slice(0, 7)}, but ${docs.why}` : ci.why };
+        return {
+          verdict: 'green',
+          proof: 'ci',
+          docsOnly: true,
+          base: docs.base,
+          text: ciDocsText(docs.base, docs.names),
+          checks: docs.checks,
+          why: null,
+          ciWhy: null,
+          ...known([...redHere(), ...before.red], before.unread),
+        };
+      }
       return {
         verdict: 'green',
         proof: 'ci',

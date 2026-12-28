@@ -189,8 +189,8 @@ const ROWS = Object.freeze([
   // push.allowBranches. ask (default) is one approval question for the main session; agents are denied either way, and
   // a delete and a forced push keep their own deny. deny is the stricter value, so no value weakens a guard.
   row('push.otherBranches', 'push', 'choice', 'Push of another branch',
-    'ask (default): the main session\'s plain git push of a branch other than the base asks first; the secret scan and ' +
-    'the tracking check still run. deny: denied unless the branch is in push.allowBranches. Agents never push either way.', {
+    'ask (default): the main session\'s plain git push of a branch other than the base asks first, unless (push mode ' +
+    'owner) your "push" names that branch; the secret scan and the tracking check still run. deny: denied unless the branch is in push.allowBranches. Agents never push either way.', {
       choices: ['ask', 'deny'],
       choiceLabels: { ask: 'Ask first', deny: 'Deny unless allowed' },
     }),
@@ -286,7 +286,8 @@ const ROWS = Object.freeze([
   row('push.ciProof', 'push', 'onoff', 'Green CI on the tip counts as the full gate',
     'On: push-check and the push guard accept a tip with no local full gate when every workflow in ' +
     'push.ciProofWorkflows already finished green on exactly that commit (one gh call, never a wait; for a commit CI ran ' +
-    'on a pushed branch, such as a PR branch). Off (default): only a local full gate or delta proof counts.', {
+    'on a pushed branch, such as a PR branch), or on the remote base commit when only plain docs changed since. Off ' +
+    '(default): only a local full gate or delta proof counts.', {
       weakens: onWeakens,
       protects: 'The local full gate before a push: what it runs is what the push is judged on.',
       whyNot: 'The CI workflow decides what was tested, and it can run less than gates.full; a green CI is only as good as it.',
@@ -304,10 +305,11 @@ const ROWS = Object.freeze([
     }),
   // PREPUSH-1 (owner 15.12: "this one needs an on/off option"). Friction: one proof run per new tip before a push of the
   // base, only while push.prepush names a command. PUSH-HOLDS-CUT-2: it also decides whether a missing full gate blocks
-  // (lib/pushBatch.js pushSetup localGate), in every push mode and with push.ciProof off too.
+  // (lib/pushBatch.js pushSetup localGate), with push.ciProof off too. PUSH-DOCS-1 (owner 28.12): in push mode owner the
+  // owner's word decides, so a missing proof holds nothing there; an agent's push and the other modes keep the rule.
   row('push.prepushRequired', 'push', 'onoff', 'Require a proof run on the tip before a push',
-    'With push.prepush set, a plain push of the base is BLOCKED until the tip has a green full gate; a delta proof or, ' +
-    'with CI proof on, a green CI run counts too. With CI proof on and no gates.full, a green `ravenseat prepush` on the ' +
+    'With push.prepush set, a plain push of the base is BLOCKED until the tip has a green full gate (with push mode ' +
+    'owner your word decides, and only a red run holds); a delta proof or, with CI proof on, a green CI run counts too. With CI proof on and no gates.full, a green `ravenseat prepush` on the ' +
     'tip is what is needed. Off: a missing full gate or pre-push run blocks nothing, in any push mode (the same with no ' +
     'push.prepush). A red full gate still does.', {
       weakens: offWeakens,

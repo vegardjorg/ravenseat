@@ -1332,8 +1332,8 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   - `READY`: at least `push.minTasks` merged tasks;
   - `NOT YET (n of minTasks)`: below the threshold;
   - `BLOCKED`: the base is red at the tip (the [base gate](#the-base-gate-a-red-base-stops-the-merges)), the full gate
-    or another run or CI run is red, a check record cannot be read, a required pre-push run is missing, the remote has
-    commits the base branch does not, or (not in mode `owner`) there are commits outside the queue;
+    or another run or CI run is red, a check record cannot be read, the remote has commits the base branch does not, or
+    (not in mode `owner`) a required pre-push run is missing or there are commits outside the queue;
   - `LARGE`: at least 50 merged tasks (fixed): push recommended (a large batch makes a red CI harder to bisect).
     A warning, never a block;
   - `NOTHING`: nothing to push.
@@ -1348,7 +1348,10 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   [The three push modes](queue/configuration.md#the-three-push-modes).
 - **The push guard.** It reads the same verdict before a plain `git push` of the base branch by the orchestrator, and
   holds the push in every mode when that says `BLOCKED` or cannot be read; no setting turns that off. In mode `owner` the
-  push also needs the owner's word. In mode `threshold` a push below `push.minTasks` asks first: `4 of 10 merged tasks
+  owner's word decides: a missing or old proof is one line with the push, and a docs change on a commit that CI proved
+  needs no new run. A red or unread check asks once, and after a plain yes the same command goes through. A bare "push"
+  sends the local base; another branch, or a commit that is not on the local base, goes when the owner names it. A possible
+  secret, a forced or deleting push, a remote that is ahead, and a "wait" from the owner still hold it. In mode `threshold` a push below `push.minTasks` asks first: `4 of 10 merged tasks
   since the last push ...; push anyway?`; `minTasks: 0` turns that question off. The other modes never ask about the
   count. Tracks never push, and nothing changes for them.
 - **One feature.** `ravenseat push-check --feature <name>` first says if that feature is done, its open tasks and what else
@@ -1374,8 +1377,7 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
 | `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `60`, `90` | The CI watch's poll interval and its cap (exit 10 after it) |
 | `push.pr` | `"off"` | `"draft"`: push-check points to `ravenseat pr`, one draft pull request per batch from `ravenseat/batch-<date>`. `"off"`: no hint; the command still works on request |
 
-**The CI watch (optional).** The local gates are the rule (a push needs a green `ravenseat gates --full` on the tip), but CI
-can still go red on what a batch push sent. `push.ciWatch: "github"` (default `"off"`, needs the `gh` CLI) turns on
+**The CI watch (optional).** The local gates are the rule, but CI can still go red on what a batch push sent. `push.ciWatch: "github"` (default `"off"`, needs the `gh` CLI) turns on
 a safety net: right after a batch push the orchestrator starts `ravenseat push-check --watch-ci <sha>` in the background
 (`run_in_background`; push-check prints the command when the watch is on). It polls `gh run list --commit <sha>`
 every `push.ciWatchIntervalSec` (60) and exits when the runs are done, like `ravenseat wait`:

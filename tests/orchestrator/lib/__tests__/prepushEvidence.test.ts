@@ -2,7 +2,7 @@
 // prepushEvidence.test.ts: the pre-push record and the push verdict on it (lib/prepushEvidence.js, PREPUSH-1).
 //
 // Locks: with push.ciProof on and push.prepush set, a push is BLOCKED unless a green record of exactly the tip exists
-// (missing, red, timed out and another tip all block, each with the fix line); ciProof off adds nothing; push.prepush
+// (in push mode owner only a red one blocks; else missing, red, timed out and another tip all block, each with the fix line); ciProof off adds nothing; push.prepush
 // unset says "not set up" and blocks nothing. The record round-trips through the data folder; a broken file is no
 // record. A dirty tree is read from git's porcelain output (tracked changes, renames, and untracked files only under the
 // source folders, so a foreign untracked folder such as .codex-attachments/ does not block a run).
@@ -18,7 +18,8 @@ const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.
 
 const TIP = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
-const cfg = { push: { ciProof: true, prepush: 'npm run prepush' } };
+// PUSH-DOCS-1: in push mode owner only a red run blocks (its own describe); the other modes keep the rule tested here.
+const cfg = { push: { mode: 'threshold', ciProof: true, prepush: 'npm run prepush' } };
 const rec = (o: object = {}) => ({ v: 1, sha: TIP, ok: true, exit: 0, timedOut: false, command: 'npm run prepush', sec: 90, ...o });
 
 describe('verdict: ciProof on and push.prepush set', () => {
@@ -60,6 +61,30 @@ describe('verdict: ciProof on and push.prepush set', () => {
       expect(PE.verdict({ cfg, evidence: rec({ command }), sha: TIP })).toMatchObject({ state: 'stale', blocked: true });
     // the configured command is compared trimmed, as commandOf reads it
     expect(PE.verdict({ cfg: { push: { ...cfg.push, prepush: '  npm run prepush ' } }, evidence: rec(), sha: TIP }).state).toBe('green');
+  });
+});
+
+describe('PUSH-DOCS-1: push mode owner, where the word of the owner decides', () => {
+  // No push.mode is owner (the default), so both forms are the same.
+  for (const [name, push] of [['owner', { ...cfg.push, mode: 'owner' }], ['the default', { ciProof: true, prepush: 'npm run prepush' }]] as const)
+    it(`${name}: a missing or old run is said and blocks nothing, a red one blocks, and an agent keeps the rule`, () => {
+      const old = { missing: null, stale: rec({ sha: OTHER }) };
+      for (const [state, evidence] of Object.entries(old)) {
+        const v = PE.verdict({ cfg: { push }, evidence, sha: TIP });
+        expect(v).toMatchObject({ state, blocked: false });
+        expect(v.text).toMatch(/run ravenseat prepush/);
+        expect(PE.verdict({ cfg: { push }, evidence, sha: TIP, agent: true })).toMatchObject({ state, blocked: true });
+      }
+      expect(PE.verdict({ cfg: { push }, evidence: rec({ command: 'npm run old-prepush' }), sha: TIP })).toMatchObject({ state: 'stale', blocked: false });
+      expect(PE.verdict({ cfg: { push }, evidence: rec({ ok: false, exit: 1 }), sha: TIP })).toMatchObject({ state: 'red', blocked: true });
+      // A red run holds also while the tip has no full or CI proof; for an agent that proof is the one next step.
+      const proof = { verdict: 'missing', proof: null };
+      expect(PE.verdict({ cfg: { push }, evidence: rec({ ok: false, exit: 1 }), sha: TIP, proof })).toMatchObject({ state: 'red', blocked: true });
+      expect(PE.verdict({ cfg: { push }, evidence: null, sha: TIP, proof, agent: true })).toMatchObject({ state: 'after-proof', blocked: false });
+    });
+  it('only docs since a commit CI proved: covered, with that commit named', () => {
+    const v = PE.verdict({ cfg, evidence: null, sha: TIP, proof: { verdict: 'green', proof: 'ci', docsOnly: true, base: OTHER } });
+    expect(v).toEqual({ state: 'covered', blocked: false, text: 'pre-push: covered by the green CI run on bbbbbbbb, only docs since' });
   });
 });
 
@@ -133,6 +158,24 @@ describe('the record in the data folder', () => {
     fs.writeFileSync(PE.fileIn(dir), JSON.stringify({ sha: TIP, ok: true }));
     expect(PE.read(dir)).toBeNull();
     expect(PE.check({ cfg, folder: dir, sha: TIP }).state).toBe('missing');
+  });
+
+  it('PUSH-DOCS-1: a record that is there and cannot be read holds in every push mode; no record holds nothing in mode owner', () => {
+    const owner = { push: { ...cfg.push, mode: 'owner' } };
+    for (const text of ['{ not json', JSON.stringify({ sha: TIP, ok: true })]) {
+      fs.writeFileSync(PE.fileIn(dir), text);
+      for (const c of [owner, { push: { ...cfg.push, mode: 'threshold' } }]) {
+        const v = PE.check({ cfg: c, folder: dir, sha: TIP });
+        expect(v).toMatchObject({ state: 'missing', blocked: true });
+        expect(v.text).toContain('could not be read, so a red run may be hidden');
+      }
+    }
+    // A file the disk refuses is there too; a green proof of the tip covers it, as it covers a red run.
+    const denied = { fs: { readFileSync: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); }, statSync: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); } } };
+    expect(PE.check({ cfg: owner, folder: dir, sha: TIP }, denied).blocked).toBe(true);
+    expect(PE.check({ cfg: owner, folder: dir, sha: TIP, proof: { verdict: 'green', proof: 'ci' } }, denied).blocked).toBe(false);
+    fs.rmSync(PE.fileIn(dir));
+    expect(PE.check({ cfg: owner, folder: dir, sha: TIP })).toMatchObject({ state: 'missing', blocked: false });
   });
 });
 

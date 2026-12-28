@@ -2741,6 +2741,7 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
 // PUSH-PROVEN-SHA-1 (FR-223): a merge moved main past the commit whose CI proof ran, and the guard then held the push of
 // the proven commit. A temporary repo with real git; gh, the secret scan and the data folder are passed in.
 describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the base has moved on', () => {
+  const ND = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
   const roots: string[] = [];
   afterAll(() => roots.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
@@ -2777,20 +2778,21 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
   const ghFor = (sha: string, x: object = {}) => (args: string[]) => ({ missing: false, code: 0, out: JSON.stringify(args.includes(sha) ? [runOf(sha, x)] : []) });
   const wordRow = () => JSON.stringify({ type: 'user', origin: { kind: 'human' }, uuid: 'u-1', timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: 'user', content: 'push' } });
 
-  type Opts = { word?: boolean; push?: object; gh?: unknown; agent?: object; health?: object };
+  /** `data`: a chat of its own (PUSH-DOCS-1), with its transcript there already; `hits`: what the secret scan finds. */
+  type Opts = { word?: boolean; push?: object; gh?: unknown; agent?: object; health?: object; data?: string; hits?: object[]; controls?: string; queueRules?: boolean; full?: string[] };
   /** The hook's own decision for one line; the owner has said "push" unless `word` is false. */
   async function ask(r: Repo, command: string, o: Opts = {}) {
     (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
     const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     delete (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY;
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
-    const data = fs.mkdtempSync(path.join(r.root, 'data-'));
+    const data = o.data ?? fs.mkdtempSync(path.join(r.root, 'data-'));
     if (o.health) fs.writeFileSync(path.join(data, 'base-health.json'), JSON.stringify(o.health));
     const transcript = path.join(data, 'session.jsonl');
-    fs.writeFileSync(transcript, o.word === false ? '' : `${wordRow()}\n`);
+    if (!o.data) fs.writeFileSync(transcript, o.word === false ? '' : `${wordRow()}\n`);
     const k = {
-      baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: r.dir, gates: { full: ['npm test'] },
-      push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['CI'], ...o.push }, agentGuard: { enabled: true, queueRules: false },
+      baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: r.dir, gates: { full: o.full ?? ['npm test'] },
+      push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['CI'], ...o.push }, agentGuard: { enabled: true, queueRules: o.queueRules === true },
     };
     const seams = { gh: o.gh ?? ghFor(r.proven), folder: () => data, memo: new Map() };
     const scanned: string[] = [];
@@ -2801,14 +2803,15 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
         pushVerdict: (cwd: string, kk: object, info: object, main: boolean) => hook.pushVerdict(cwd, kk, info, main, seams),
         batchQuestion: (cwd: string, kk: object, sent: object) => hook.batchQuestion(cwd, kk, sent, seams),
         secretQuestion: (cwd: string, kk: object, branch: string, src: string, chat: object) =>
-          hook.secretQuestion(cwd, kk, branch, src, chat, { scan: (x: { source: string }) => (scanned.push(x.source), { hits: [], scanner: 'built-in' }) }),
+          hook.secretQuestion(cwd, kk, branch, src, chat, { scan: (x: { source: string }) => (scanned.push(x.source), { hits: o.hits ?? [], scanner: 'built-in' }) }),
         trackingDeny: () => null,
-        controlsQuestion: () => null,
+        controlsQuestion: () => o.controls ?? null,
       },
     });
+    const line = ND.held(a.decision ?? undefined, a.reason, { cfg: { ...k, approvals: { dialog: false } }, rule: a.rule, env: {}, push: a.push });
     const marks = path.join(data, PB.CHAT_WORD_MARK_DIR);
-    const used = (fs.existsSync(marks) ? fs.readdirSync(marks) : []).filter((f) => f.startsWith('push-chat-')).map((f) => JSON.parse(fs.readFileSync(path.join(marks, f), 'utf8')).tips).flat();
-    return { decision: a.decision ?? null, rule: a.rule ?? null, reason: String(a.reason ?? ''), note: String(a.note ?? ''), used, scanned };
+    const used = (fs.existsSync(marks) ? fs.readdirSync(marks) : []).filter((f) => f.startsWith('push-chat-')).map((f) => JSON.parse(fs.readFileSync(path.join(marks, f), 'utf8')).tips).flat().filter(Boolean);
+    return { decision: a.decision ?? null, rule: a.rule ?? null, reason: String(a.reason ?? ''), note: String(a.note ?? ''), used, scanned, held: { decision: line.decision ?? null, reason: String(line.reason ?? '') } };
   }
   const line = (src: string) => `git push origin ${src}:refs/heads/main`;
   /** Held by push-check's rule with the owner's word in the chat, and the word is not used up. */
@@ -2836,24 +2839,28 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
     expect((await ask(r, line(r.proven), { push: { mode: 'threshold', minTasks: 1 } })).decision).toBeNull();
     expect((await ask(r, line(r.proven), { push: { mode: 'threshold', minTasks: 2 } })).reason).toContain('1 of 2 merged tasks');
   });
-  it('acceptance 2: a commit with no green proof of its own is held', async () => {
+  /** The other push modes keep their rules (PUSH-DOCS-1 changed push mode owner alone). */
+  const THRESHOLD = { push: { mode: 'threshold', minTasks: 1 } };
+  it('acceptance 2: a commit with no green proof of its own is held; in push mode owner only a red or unread check holds', async () => {
     const r = one();
-    await held(r, line(r.tip), /no green proof/);
-    await held(r, line(r.proven), /no green proof/, { gh: ghFor(r.tip) });
-    await held(r, line(r.proven), /no green proof/, { gh: ghFor(r.proven, { status: 'in_progress', conclusion: '' }) });
+    await held(r, line(r.tip), /no green proof/, THRESHOLD);
+    await held(r, line(r.proven), /no green proof/, { ...THRESHOLD, gh: ghFor(r.tip) });
+    await held(r, line(r.proven), /no green proof/, { ...THRESHOLD, gh: ghFor(r.proven, { status: 'in_progress', conclusion: '' }) });
     await held(r, line(r.proven), /BLOCKED/, { gh: ghFor(r.proven, { conclusion: 'failure' }) });
     await held(r, line(r.proven), /BLOCKED.*CI runs could not be read/, { gh: () => ({ missing: true, code: null, out: '' }) });
     await held(r, line(r.proven), /BLOCKED.*base is red/, { health: { current: { tip: r.proven, status: 'red' }, history: [] } });
   });
   it('acceptance 2: a commit that is not on the local base is held, green or not', async () => {
     const r = one();
-    await held(r, line(r.side), /not main itself/, { gh: ghFor(r.side) });
+    await held(r, line(r.side), /not main itself/, { ...THRESHOLD, gh: ghFor(r.side) });
     await held(r, line('c'.repeat(40)), /not main itself/, { gh: ghFor('c'.repeat(40)) });
   });
   it('only a full lower-case sha counts: a name, a short sha and an expression are held', async () => {
     const r = one();
     r.g('branch', 'named', r.proven);
-    for (const src of ['named', r.proven.slice(0, 12), r.proven.toUpperCase(), `${r.proven}~0`, `${r.tip}^`]) await held(r, line(src), /not main itself/);
+    for (const src of ['named', r.proven.slice(0, 12), r.proven.toUpperCase(), `${r.proven}~0`, `${r.tip}^`]) await held(r, line(src), /not main itself/, THRESHOLD);
+    // Push mode owner reads a name or a short sha too, never an expression or another spelling.
+    for (const src of [r.proven.toUpperCase(), `${r.proven}~0`, `${r.tip}^`]) await held(r, line(src), /not main itself/);
   });
   it('a commit the remote has already, another remote, two sources and a ref moved earlier in the line are held', async () => {
     const r = one();
@@ -2885,7 +2892,7 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
   });
   it('fix round 1: the held text says how a commit on the local base goes out', async () => {
     const r = one();
-    const a = await ask(r, line(r.proven.slice(0, 12)));
+    const a = await ask(r, line(r.proven.slice(0, 12)), THRESHOLD);
     expect(a).toMatchObject({ decision: 'ask', rule: 'push-verdict' });
     expect(a.reason).toContain('a commit on the local main goes by its full 40-character sha, in a push alone on its line, when it has a green proof');
     expect(a.reason).not.toContain('reads main only');
@@ -2941,7 +2948,213 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
     r.g('update-ref', '-d', 'refs/remotes/origin/main');
     await held(r, line(r.proven), /no origin\/main tracking ref/);
   });
-  it('through the hook itself: the proven commit passes, the tip by its sha asks', () => {
+  // PUSH-DOCS-1: in push mode owner the owner's word decides. The whole flow in one chat: the push, the guard's line back in
+  // the chat, the question, the yes, the same command. Dialogs off, as a session sees it.
+  describe('PUSH-DOCS-1: what the owner asked for goes out', () => {
+    let n = 0;
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const says = (text: string, minutes: number) => ({ type: 'user', origin: { kind: 'human' }, uuid: `pd-${++n}`, timestamp: ago(minutes), message: { role: 'user', content: text } });
+    const asks = (text: string, minutes: number) => ({ type: 'assistant', uuid: `pd-${++n}`, timestamp: ago(minutes), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+    /** A chat that keeps its rows and its data folder from one push to the next. */
+    function chat(r: Repo, ...rows: object[]) {
+      const data = fs.mkdtempSync(path.join(r.root, 'chat-'));
+      const file = path.join(data, 'session.jsonl');
+      const add = (...more: object[]) => fs.appendFileSync(file, more.map((x) => `${JSON.stringify(x)}\n`).join(''));
+      add(...rows);
+      const push = (command: string, o: Opts = {}) => ask(r, command, { ...o, data });
+      /** A held push; the guard's line comes back into the chat 5 minutes ago. */
+      const stopped = async (command: string, o: Opts = {}) => {
+        const a = await push(command, o);
+        expect(a.held.decision, JSON.stringify(a)).toBe('deny');
+        add({ type: 'user', uuid: `pd-${++n}`, timestamp: ago(5), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: `PreToolUse:Bash hook error: ${a.held.reason}` }] } });
+        return a.held.reason;
+      };
+      return { add, push, stopped, data };
+    }
+    const MAIN = ['git', 'push', 'origin', 'main'].join(' ');
+    const redAt = (tip: string) => ({ health: { current: { tip, status: 'red' }, history: [] } });
+    /** The question the held line of a red check gives (redWay). */
+    const past = (tip: string) => asks(`The base check is red.\nPush main at ${tip.slice(0, 7)} past the red check?`, 4);
+
+    it('acceptance 3: a red check asks once, and after one plain yes the same command goes through', async () => {
+      const r = one();
+      const c = chat(r, says('push', 20));
+      const why = await c.stopped(MAIN, redAt(r.tip));
+      expect(why).toContain(`base is red at ${r.tip.slice(0, 7)}`);
+      expect(why).toContain(`"Push main at ${r.tip.slice(0, 7)} past the red check"`);
+      c.add(past(r.tip), says('yes', 3));
+      const on = await c.push(MAIN);
+      expect(on.held, on.held.reason).toEqual({ decision: null, reason: '' });
+      expect(on.used).toEqual([r.tip]);
+      expect(on.note).toContain('goes out on the owner\'s answer "yes"');
+    });
+    it('a red check: no yes, a no, a wait, a yes to something else and a yes for another commit hold', async () => {
+      const r = one();
+      const rows: [string, object[]][] = [
+        ['no answer', []],
+        ['no', [past(r.tip), says('no', 3)]],
+        ['wait', [past(r.tip), says('yes, but wait for CI', 3)]],
+        ['another question', [asks('Shall I fix the red test?', 4), says('yes', 3)]],
+        ['an order for another branch', [past(r.tip), says('push side', 3)]],
+        ['an order for a tag', [past(r.tip), says('push tag v1.0.0', 3)]],
+        ['a yes to a push of another branch', [asks(`The base check is red.\nPush side at ${r.side.slice(0, 7)}?`, 4), says('yes', 3)]],
+      ];
+      for (const [what, more] of rows) {
+        const c = chat(r, says('push', 20));
+        await c.stopped(MAIN, redAt(r.tip));
+        c.add(...more);
+        const again = await c.push(MAIN);
+        expect(again, what).toMatchObject({ held: { decision: 'deny' }, used: [] });
+      }
+      const c = chat(r, says('push', 20));
+      await c.stopped(MAIN, redAt(r.tip));
+      c.add(past(r.tip), says('yes', 3));
+      expect((await c.push(line(r.proven), redAt(r.proven))).held.decision).toBe('deny');
+    });
+    it('one question covers a missing word and a red check, and the yes to it lets the same command through', async () => {
+      const r = one();
+      const c = chat(r, says('is main ready to go out?', 20));
+      const why = await c.stopped(MAIN, redAt(r.tip));
+      expect(why).toContain('ask for both at once');
+      c.add(past(r.tip), says('yes', 3));
+      expect((await c.push(MAIN, redAt(r.tip))).held).toEqual({ decision: null, reason: '' });
+    });
+    it('a pre-push run that is missing or of another tip is one line, also with no gates.full; an unreadable record asks once', async () => {
+      const r = one();
+      const o = { push: { prepush: 'npm t' }, gh: () => ({ missing: false, code: 0, out: '[]' }) };
+      for (const full of [['npm test'], []]) {
+        const old = chat(r, says('push', 20));
+        fs.writeFileSync(path.join(old.data, 'prepush-evidence.json'), JSON.stringify({ v: 1, sha: r.start, ok: true, exit: 0, command: 'npm t' }));
+        for (const c of [chat(r, says('push', 20)), old]) {
+          const a = await c.push(MAIN, { ...o, full });
+          expect(a.decision, a.reason).toBeNull();
+          expect(a.note).toMatch(new RegExp(`No (?:green full gate or CI|pre-push) run is recorded for ${r.tip.slice(0, 7)}\\.`));
+        }
+      }
+      const c = chat(r, says('push', 20));
+      fs.writeFileSync(path.join(c.data, 'prepush-evidence.json'), '{ cut');
+      expect(await c.stopped(MAIN, o)).toContain('could not be read, so a red run may be hidden');
+      c.add(past(r.tip), says('yes', 3));
+      expect((await c.push(MAIN, o)).held).toEqual({ decision: null, reason: '' });
+    });
+    it('a commit that is not on the local base goes to the remote base only when the line, or the question, names it', async () => {
+      const r = repo();
+      r.g('branch', 'docs-fix', r.side);
+      const short = r.side.slice(0, 7);
+      for (const src of [r.side, short, 'docs-fix']) {
+        const bare = await chat(r, says('push', 3)).push(line(src));
+        expect(bare, src).toMatchObject({ decision: 'ask', rule: 'push-questions', used: [] });
+        expect(bare.reason, src).toContain(`${short} is not on the local main, and that line does not name it`);
+        expect((await chat(r, says('push main', 3)).push(line(src))).decision, src).toBe('ask');
+        expect((await chat(r, says('push', 30), asks(`Did you mean push of main at ${short}?`, 4), says('yes', 3)).push(line(src))).decision, src).toBeNull();
+      }
+    });
+    it('acceptance 2: one named commit goes out on the word with no proof recorded, by sha, short sha or branch', async () => {
+      const r = repo();
+      r.g('branch', 'docs-fix', r.side);
+      const none = { gh: () => ({ missing: false, code: 0, out: '[]' }) };
+      const rows = [
+        [r.proven, r.proven, 'push'],
+        [r.proven.slice(0, 9), r.proven, 'push'],
+        [r.side, r.side, `push ${r.side.slice(0, 7)} to main`],
+        [r.side, r.side, 'push docs-fix to main'],
+        ['docs-fix', r.side, 'push docs-fix to main'],
+      ];
+      for (const [src, sha, said] of rows) {
+        const a = await chat(r, says(said, 3)).push(line(src), none);
+        expect(a, src).toMatchObject({ decision: null, used: [sha] });
+        expect(a.scanned.length, src).toBe(1);
+        expect(a.note, src).toContain(`No green full gate or CI run is recorded for ${sha.slice(0, 7)}.`);
+      }
+      expect((await ask(r, line(r.side), { ...none, word: false })).decision).toBe('ask');
+    });
+    it('a commit that is not on top of the remote base branch is held', async () => {
+      const r = repo();
+      r.g('checkout', '-q', '-b', 'theirs', r.start);
+      r.g('commit', '-q', '--allow-empty', '-m', 'chore: theirs');
+      r.g('update-ref', 'refs/remotes/origin/main', 'theirs');
+      await held(r, line(r.side), /not main itself/);
+    });
+    it('a branch goes out on a word that names it, or on a yes to the question that names it; a bare word asks', async () => {
+      const r = one();
+      const push = ['git', 'push', 'origin', 'side'].join(' ');
+      expect((await chat(r, says('push side', 3)).push(push)).decision).toBeNull();
+      expect((await chat(r, asks(`Did you mean push of side at ${r.side.slice(0, 7)}?`, 4), says('yes', 3)).push(push)).decision).toBeNull();
+      // Another commit sent under that name goes only when the word names it too; the branch's own tip by its sha is the same push.
+      const as = (src: string) => `git push origin ${src}:refs/heads/side`;
+      expect((await chat(r, says('push side', 3)).push(as(r.proven))).rule).toBe('push-branch');
+      expect((await chat(r, says(`push ${r.proven} to side`, 3)).push(as(r.proven))).decision).toBeNull();
+      expect((await chat(r, says('push side', 3)).push(as(r.side))).decision).toBeNull();
+      expect((await chat(r, says('push', 3)).push(push)).rule).toBe('push-branch');
+      expect((await chat(r, says('push side', 3)).push(push, THRESHOLD)).rule).toBe('push-branch');
+    });
+    it('a word that names a branch sends that branch once and never opens main, before or after', async () => {
+      const r = one();
+      const push = ['git', 'push', 'origin', 'side'].join(' ');
+      const c = chat(r, says('push side', 3));
+      expect((await c.push(MAIN)).reason).toContain('that line names side, not main');
+      expect((await c.push(push)).decision).toBeNull();
+      const main = await c.push(MAIN);
+      expect(main).toMatchObject({ decision: 'ask', rule: 'push-questions', used: [] });
+      expect(main.reason).toContain('let another branch through');
+      expect((await c.push(push)).rule).toBe('push-branch');
+      // A line that names both sends both, each once; and a yes that says push is used by the branch it answered for.
+      const both = chat(r, says('push main and side', 3));
+      expect((await both.push(push)).decision).toBeNull();
+      expect((await both.push(MAIN)).decision).toBeNull();
+      const yes = chat(r, asks(`Did you mean push of side at ${r.side.slice(0, 7)}?`, 4), says('yes, push', 3));
+      expect((await yes.push(push)).decision).toBeNull();
+      expect((await yes.push(MAIN)).decision).toBe('ask');
+    });
+    it('a branch push asks when the owner wrote more after the word, until the push names that line', async () => {
+      const r = one();
+      const push = ['git', 'push', 'origin', 'side'].join(' ');
+      const c = chat(r, says('push side', 20), says('looks good to me', 3));
+      const why = await c.stopped(push);
+      expect(why).toContain('looks good to me');
+      expect((await c.push(`${push} # reading: looks good to me`)).decision).toBeNull();
+    });
+    it('a branch push goes on the word only alone on its line, since a command before it can move the branch', async () => {
+      const r = one();
+      const push = ['git', 'push', 'origin', 'side'].join(' ');
+      for (const c of [`git branch -f side ${r.proven} && ${push}`, `git status; ${push}`, `${push} && git status`])
+        expect((await chat(r, says('push side', 3)).push(c)).held.decision, c).toBe('deny');
+    });
+    it('acceptance 4: a secret, and a forced or deleting push hold the main session, also on the word', async () => {
+      const r = one();
+      const secret = await ask(r, MAIN, { hits: [{ file: 'a.txt', line: 1, rule: 'fake-rule' }] });
+      expect(secret).toMatchObject({ rule: 'push-questions', used: [] });
+      expect(secret.held.decision).toBe('deny');
+      const f = '--fo' + 'rce';
+      for (const c of [`git push ${f} origin main`, 'git push origin +main', 'git push origin :main', `git push ${f} origin side`, 'git push origin :side'])
+        expect((await chat(r, says('push main and side', 3)).push(c)).held.decision, c).toBe('deny');
+    });
+    it('acceptance 4: a remote that is ahead holds, also after a yes', async () => {
+      const r = repo();
+      r.g('checkout', '-q', '-b', 'theirs', r.start);
+      r.g('commit', '-q', '--allow-empty', '-m', 'chore: theirs');
+      r.g('update-ref', 'refs/remotes/origin/main', 'theirs');
+      const c = chat(r, says('push', 20));
+      await c.stopped(MAIN);
+      c.add(past(r.tip), says('yes', 3));
+      expect((await c.push(MAIN)).held.decision).toBe('deny');
+    });
+    it('acceptance 5: an agent is refused every push and every stop of a CI run; the main session may stop one by its number', async () => {
+      const r = one();
+      const stop = ['gh', 'run', 'cancel'].join(' ');
+      for (const agent_type of ['track', 'general-purpose'])
+        for (const c of [MAIN, line(r.proven), 'git push origin side', `${stop} 123`])
+          expect((await ask(r, c, { queueRules: true, agent: { agent_type, agent_id: 'a1' } })).held.decision, `${agent_type}: ${c}`).toBe('deny');
+      // With the queue rules off an agent may push the base, and there a required pre-push run still holds it.
+      const free = { push: { prepush: 'npm t' }, agent: { agent_type: 'general-purpose', agent_id: 'a1' } };
+      expect((await ask(r, MAIN, free)).reason).toContain('push-check says BLOCKED');
+      expect((await ask(r, MAIN, { push: free.push })).decision).toBeNull();
+      expect((await ask(r, `${stop} 123`)).decision).toBeNull();
+      for (const c of [stop, `${stop} 123 --repo a/b`, `${stop} 123 456`, `GH_REPO=a/b ${stop} 123`, `cd ../other && ${stop} 123`, `git status; ${stop} 123`, `${stop} $ID`, 'gh run rerun 123', 'gh run delete 123'])
+        expect((await ask(r, c)).held.decision, c).toBe('deny');
+    });
+  });
+  it('through the hook itself: the proven commit passes on the word, and the word is used up for the next one', () => {
     const r = one();
     const data = fs.mkdtempSync(path.join(r.root, 'hook-'));
     seedQueue(data, { projects: {} });
@@ -2961,9 +3174,9 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
     const passed = run(line(r.proven));
     expect(passed.hookSpecificOutput?.permissionDecision, JSON.stringify(passed)).toBeUndefined();
     expect(JSON.stringify(passed)).toContain('I pushed on your chat word');
-    const asked = run(line(r.tip)).hookSpecificOutput;
+    const asked = run(line(`${r.tip}~0`)).hookSpecificOutput;
     expect(['ask', 'deny']).toContain(asked?.permissionDecision);
-    expect(asked.permissionDecisionReason).toContain('no green proof');
+    expect(asked.permissionDecisionReason).toContain('not main itself');
   }, 60_000);
 });
 

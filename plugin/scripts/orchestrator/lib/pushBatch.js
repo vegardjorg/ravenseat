@@ -397,9 +397,11 @@ function ciProofOn(cfg) {
 
 /**
  * A missing full gate stops nothing, in any mode, unless a pre-push run is required (pushSetup localGate): only red
- * stops a push (PPM-1, PUSH-HOLDS-CUT-2). A red gate still does, and so do the red runs in pushHolds.
+ * stops a push (PPM-1, PUSH-HOLDS-CUT-2). A red gate still does, and so do the red runs in pushHolds. PUSH-DOCS-1 (owner
+ * 28.12): in mode owner the owner's word decides, so there a required run that is missing holds nothing either; the push
+ * guard says it in one line of the push.
  */
-const missingGateIsFine = (setup, fullGate) => setup?.localGate !== true && fullGate === 'missing';
+const missingGateIsFine = (setup, fullGate, agent = false) => fullGate === 'missing' && (setup?.localGate !== true || (setup.mode === 'owner' && !agent));
 
 /**
  * PUSH-HOLDS-CUT-1: the first check record in the data folder that is there but cannot be read, or null: the evidence
@@ -471,13 +473,15 @@ function pushHolds({ cfg, folder, tip, proof = null }) {
  *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[] }} x  blocked = push-check's own failing
  *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required);
  *   deltaBase = pushProof's base when only the delta run is missing (fullGateText); failing = a red full run's failing
- *   test files (rf1, fullGateText)
+ *   test files (rf1, fullGateText); docsBase (PUSH-DOCS-1) = the commit CI proved when only docs changed since (pushProof's
+ *   base with docsOnly): in mode owner such a push is ready whatever minTasks says; agent = an agent pushes, so the owner's
+ *   word does not stand in for a missing gate
  * @returns {{ verdict: 'NOTHING'|'BLOCKED'|'LARGE'|'READY'|'NOT_YET', reason: string }}
  */
-function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null, ciProof = false }) {
+function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null, ciProof = false, docsBase = null, agent = false }) {
   const n = batch?.taskCount ?? 0;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push' };
-  const gateText = missingGateIsFine(setup, fullGate) ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
+  const gateText = missingGateIsFine(setup, fullGate, agent) ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
@@ -494,6 +498,7 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
     };
   // PPM-1: per-merge has no batch size; anything unpushed is ready for the background push.
   if (setup.mode === 'per-merge') return { verdict: 'READY', reason: `${n} merged task(s) unpushed (push mode per-merge)` };
+  if (docsBase && setup.mode === 'owner') return { verdict: 'READY', reason: `only docs changed since ${String(docsBase).slice(0, 7)}, which CI proved` };
   if (n >= setup.minTasks) return { verdict: 'READY', reason: `${n} of ${setup.minTasks} merged tasks` };
   return { verdict: 'NOT_YET', reason: `${n} of ${setup.minTasks} merged tasks` };
 }
@@ -536,7 +541,7 @@ function nextStep({ verdict, batch, setup, health = 'unknown', fullGate: gate = 
   const proof = setup.localGate ? '; the full gate proof above still applies' : '';
   return setup.mode === 'threshold'
     ? `Next: the orchestrator does not push by itself below minTasks (${count}). When the owner has said "push", their word overrides it: push now (the push guard asks once)${proof}.`
-    : `Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (${count}): push now${proof}.`;
+    : `Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (${count}): push now.`;
 }
 
 /**
@@ -1033,7 +1038,8 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
     if (hold) add(hold, e, line, words, typed);
     if (words !== BLIND && isPushWord(words)) {
       const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
-      word = { key: keyOf(e, line), at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
+      // full (PUSH-DOCS-1): the whole line when `line` is cut, for what the line names.
+      word = { key: keyOf(e, line), at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start, ...(pushLine.length > 60 ? { full: pushLine } : {}) };
       since = { later: [], blind: false, holds: [] };
     } else add(since, e, line, words, typed);
   };
@@ -1192,6 +1198,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   if (!Number.isFinite(at) || now - at > CHAT_WORD_MAX_MS) return { skip: false, why: 'your "push" is over 24 h old or has no readable time' };
   if (mark === CHAT_WORD_BAD_MARK || (mark !== null && !isObject(mark))) return { skip: false, why: 'the record of your "push" cannot be read' };
   if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: TAG_TOOK_WORD };
+  if (mark?.spent === true && mark.spentBy === 'branch') return { skip: false, why: BRANCH_TOOK_WORD };
   if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
   if (mark) {
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
@@ -1211,6 +1218,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
 }
 
 const TAG_TOOK_WORD = 'your "push" was the answer that let a tag through, and no earlier "push" counts after it: this push needs a new "push"';
+const BRANCH_TOOK_WORD = 'your "push" let another branch through, and it counts for that push alone: this push needs a new "push"';
 /** The marker that cannot be read: chatWordDecision asks. */
 const CHAT_WORD_BAD_MARK = Symbol('bad-mark');
 
@@ -1375,7 +1383,7 @@ function wordRowAt(fs, file, offset, size, active) {
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
  *   now?: number, cli?: string, fsImpl?: object, reading?: string|null }} x  reading: pushReadingOf the push line
- * @returns {{ skip: true, line: string, at: string, commit: () => true|string|false, read?: string } |
+ * @returns {{ skip: true, line: string, at: string, said: string, commit: () => true|string|false, read?: string } |
  *   { skip: false, why: string, reading?: string, waiting?: true }}
  *   `reading`: the text that would let the word count, when only that is missing (chatWordDecision). `read`: the owner
  *   lines after the word that the push named. `commit` records the use (call it only
@@ -1487,7 +1495,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
         return false; // error-ignored: no marker, so the hook asks the owner question (fail closed)
       }
     };
-    return { skip: true, line: chatWordLine(decision.word, cli, decision.read), at: decision.word.at, commit, ...(decision.read ? { read: decision.read } : {}) };
+    return { skip: true, line: chatWordLine(decision.word, cli, decision.read), at: decision.word.at, commit, said: decision.word.full ?? decision.word.line, ...(decision.read ? { read: decision.read } : {}) };
   } catch (e) {
     return { skip: false, why: `the chat word could not be checked (${e?.code ?? e?.message ?? 'error'})` };
   }
@@ -1524,6 +1532,143 @@ function secretYesCheck({ transcript = null, code, reading = null, now = Date.no
     return { ...no, named, answered: answers.length > 0 };
   } catch {
     return no; // error-ignored: the secret question stays (fail closed)
+  }
+}
+
+// ---- PUSH-DOCS-1: a red check asks once in push mode owner -----------------------------------------------------------------
+//
+// Why: the held line said "say yes only if you mean to push past it", and no yes in the chat could count for it, so the owner
+// had to push by hand. The push guard now shows a code for this commit and these checks; the owner's plain yes after that
+// hold lets the same command through. A new commit or another red check is another code, so it asks again.
+
+/** The code of a red hold: the commit and what push-check says is red on it. Pure. */
+const redCode = (tip, reason) => `red ${shortHash(`${tip}\n${reason}`, 12)}`;
+
+/** What a push question or order may say about the check, beside the push itself (pushQuestionOf knows no such words). */
+const PAST_CHECK = /[ \t]+(?:(?:past|forbi)[ \t]+(?:the|this|den|denne)[ \t]+(?:(?:red|unread|røde)[ \t]+)?(?:checks?|sjekken)|anyway|likevel)(?=[ \t?.!,]|$)/giu;
+const pastCheckOff = (text) => String(text ?? '').replace(PAST_CHECK, '');
+/** Does the message with the question name the check? */
+const NAMES_CHECK = /(?<!\p{L})(?:red|unread|checks?|røde?|sjekk(?:en)?)(?!\p{L})/iu;
+
+/**
+ * Is this owner line an order to push the base and nothing else ("push main", "push main at 1234567 anyway", "ok, push")?
+ * Every word must be known (namesPush, BARE_PUSH), so another branch, a tag, a "not" or a "wait" is no such order. A bare
+ * "push" is none when it answers a question about another push (`asked`). Pure.
+ */
+function ordersBase(text, asked, target) {
+  const words = askWords(pastCheckOff(text));
+  const lead = words.join(' ').toLowerCase().match(ORDER_OPENING);
+  const order = words.slice(lead ? lead[0].trim().split(' ').length : 0);
+  if (!PUSH_ORDER.has(String(order[0] ?? '').toLowerCase())) return false;
+  if (order.some((w) => w === target.base || w === `${target.remote}/${target.base}`)) return namesPush(order, target).ok;
+  if (!BARE_PUSH.test(order.join(' ').toLowerCase()) || order.some((w) => TAG_WORDS.has(w.toLowerCase()))) return false;
+  return !/\bpush/i.test(require('./approval/ownerCall.js').askedQuestions(String(asked ?? '')));
+}
+
+/**
+ * Did the owner say yes to this red hold? Only their newest line counts, typed after the guard's own line that showed
+ * `code`, within 24 hours: a plain yes to the one question that names the push of the base, in a message that names the
+ * check, or a new order to push the base (ordersBase). A question mark, or a message still on its way, holds. `named`:
+ * every owner line since the hold, which the yes answers for, so the push word before it still counts. Never throws (fail closed).
+ * @returns {{ ok: true, named: string, said: string } | { ok: false }}
+ */
+function redYesCheck({ cfg = {}, transcript = null, code, tip, now = Date.now(), fsImpl = null }) {
+  const no = { ok: false };
+  if (!chatWordOn(cfg) || typeof transcript !== 'string' || !transcript) return no;
+  try {
+    const fs = fsImpl ?? require('node:fs');
+    const own = require('node:path').resolve(transcript);
+    const size = fs.statSync(own).size;
+    const rows = clientRows(own) ?? rowsFrom(fs, own, Math.max(0, size - CHAT_WORD_REGION_MAX), size);
+    if (!rows.text.includes(code)) return no;
+    const hold = chatWordScan(rows.text, rows.start > 0 ? scheduledBefore(fs, own, rows.start) : [], code, now).hold;
+    if (!hold || hold.waiting || hold.unread || !(hold.later.at(-1)?.typed > hold.at)) return no;
+    const { answer = null, asked = null } = newestAnswer(cfg, own) ?? {};
+    if (!answer || !(answer.at > hold.at) || !(now - answer.at <= CHAT_WORD_MAX_MS) || /[?？]/.test(answer.text)) return no;
+    const base = cfg.baseBranch || 'main';
+    const target = { kind: 'base', name: base, base, remote: cfg.remote || 'origin', tip };
+    const words = askWords(answer.text).map((w) => w.toLowerCase());
+    const plain = YES_LINE.test(words.join(' ')) && !words.some((w) => TAG_WORDS.has(w));
+    const yes = plain && NAMES_CHECK.test(String(asked ?? '')) && pushQuestionOf(pastCheckOff(asked), target) !== null;
+    if (!yes && !ordersBase(answer.text, asked, target)) return no;
+    return { ok: true, named: pushReadingText(hold.later), said: String(answer.text).replace(/\s+/g, ' ').trim().slice(0, 60) };
+  } catch {
+    return no; // error-ignored: the red check keeps holding the push (fail closed)
+  }
+}
+
+/**
+ * The way on in the held line of a red check, for the model. `wordToo`: the push lacks the owner's word as well, and the
+ * line before this one says when to ask for it: then this is the one question for both. Pure.
+ */
+const redWay = ({ code, base, tip }, wordToo = false) =>
+  `${wordToo ? 'A check holds this push too' : 'This check holds the push once'} (${code}). ${wordToo ? 'If you ask, ask for both at once: tell' : 'Tell'} the owner in the chat what it says, and end that message with one question on a line of its own, in these words: ` +
+  `"Push ${base} at ${String(tip).slice(0, 7)} past the red check", with a question mark. After a plain yes, run the same command again. The yes counts for this commit and these checks.`;
+
+/**
+ * PUSH-DOCS-1: why the owner's "push" line (`said`) lets no push of the base through, or null when it does. A line that names
+ * another branch and not the base is about that branch (batch/ sends the base's own commit, so it stays). A commit that is
+ * not on the local base (`src`: the source the push names) goes only when the line names it: by that source, by its sha,
+ * or by a branch that stands on it. A bare "push" means the local base. Git that gives no answer: a reason (fail closed).
+ */
+function baseWordWhy({ said, base, remote, src = null, tip, git }) {
+  const words = askWords(said);
+  const heads = (more) => {
+    const out = git(['for-each-ref', ...more, '--format=%(refname:lstrip=2)', 'refs/heads/']);
+    return typeof out === 'string' ? out.split(/\r?\n/).filter(Boolean) : null;
+  };
+  const known = [PUSH_FILLER, TAG_WORDS, SEND_VERBS, REMOTE_WORDS];
+  const other = words.filter((w) => !w.startsWith('batch/') && !known.some((set) => set.has(w.toLowerCase())));
+  if (other.length && !words.some((w) => w === base || w === `${remote}/${base}`)) {
+    const all = heads([]);
+    if (!all) return 'git could not list the branches, and that line may name one';
+    const named = other.find((w) => all.includes(w));
+    if (named) return `that line names ${named}, not ${base}`;
+  }
+  if (!src || git(['merge-base', '--is-ancestor', tip, `refs/heads/${base}`]) !== null) return null;
+  const names = [src, ...(heads(['--points-at', tip]) ?? [])];
+  return names.some((n) => lineNames(said, n)) || namesCommit(words, tip) ? null : `${String(tip).slice(0, 7)} is not on the local ${base}, and that line does not name it`;
+}
+
+/**
+ * PUSH-DOCS-1: does the owner's "push" that names the branch `name` let this one push of it go? The word is read as for the
+ * base (chatWordDecision: under 24 hours, and each newer owner line named as read), but never as one used before. A word
+ * sends each branch it names once, by a record of its own for each `layer` (pushYesCheck). `commit` writes that record and
+ * marks the word as used for the base too, unless it names the base as a push of its own ("push main and docs-fix").
+ * The same answer as chatWordCheck, plus `names`: the line names this branch. Never throws (fail closed).
+ */
+function branchWordCheck({ cfg = {}, transcript = null, folder = null, name, src, tip, git, reading = null, layer = 'push', now = Date.now(), cli = 'ravenseat' }) {
+  const no = (why, more = {}) => ({ skip: false, why, names: false, ...more });
+  if (!chatWordOn(cfg) || typeof transcript !== 'string' || !transcript) return no('no line of yours can be read');
+  try {
+    const fs = require('node:fs');
+    const own = require('node:path').resolve(transcript);
+    const size = fs.statSync(own).size;
+    const rows = clientRows(own) ?? rowsFrom(fs, own, Math.max(0, size - CHAT_WORD_TAIL), size);
+    const scan = chatWordScan(rows.text, rows.start > 0 ? scheduledBefore(fs, own, rows.start) : [], null, now);
+    const said = scan.word ? (scan.word.full ?? scan.word.line) : '';
+    // What goes out is the branch's own newest commit, or the line names that other commit too.
+    const isTip = src === name || String(git(['rev-parse', '-q', '--verify', `refs/heads/${name}^{commit}`]) ?? '').trim() === tip;
+    if (!scan.word || !lineNames(said, name, isTip ? null : { src, tip })) return no(`no "push" of yours names ${name}`);
+    const word = chatWordDecision({ scan, now, reading });
+    if (!word.skip) return no(word.why, { names: true, reading: word.reading ?? null, waiting: word.waiting === true });
+    const at = Date.parse(word.word.at);
+    if (!Number.isFinite(at)) return no('that "push" has no readable time', { names: true });
+    const key = `${word.word.key}\u0000branch\u0000${name}\u0000${layer}`;
+    const spend = require('./approval/spend.js');
+    if (spend.ownerLineUnspentWhy(folder, key, { atOf: () => at, now }) !== true) return no('that "push" has already sent this branch, or its record cannot be read', { names: true });
+    const base = cfg.baseBranch || 'main';
+    const forBase = pushesBase(askWords(said), { name, base, remote: cfg.remote || 'origin' });
+    return {
+      skip: true,
+      names: true,
+      line: `${chatWordLine(word.word, cli, word.read)} It sends ${name} once.`,
+      at: word.word.at,
+      ...(word.read ? { read: word.read } : {}),
+      commit: () => (forBase || spendChatWord(folder, word.word.key, now, 'branch')) && spend.spendOwnerLineWhy(folder, key, { atOf: () => at }) === true,
+    };
+  } catch (e) {
+    return no(`the chat word could not be checked (${e?.code ?? e?.message ?? 'error'})`); // error-ignored: the push asks (fail closed)
   }
 }
 
@@ -1685,6 +1830,15 @@ const askWords = (text) =>
 const VERSION_NAME = /^v?\d+(?:\.\d+)+(?:[.+-][\w.+-]*)?$/i;
 const sameVersion = (a, b) => a.replace(/^v/i, '').toLowerCase() === b.replace(/^v/i, '').toLowerCase();
 const COMMIT_NAME = /^(?=.*\d)[0-9a-f]{7,40}$/i;
+/**
+ * PUSH-DOCS-1: does this owner line name the branch `name` as a word of its own? `other`: what goes out is not that branch's
+ * own newest commit, so the line must name it too, by its source or its commit. Pure.
+ */
+function lineNames(line, name, other = null) {
+  const words = askWords(line);
+  return words.includes(name) && (!other || words.includes(other.src) || namesCommit(words, other.tip));
+}
+const namesCommit = (words, tip) => words.some((w) => COMMIT_NAME.test(w) && tip.startsWith(w.toLowerCase()));
 const TAG_WORDS = new Set(['tag', 'taggen', 'tagen']);
 const PUSH_ORDER = new Set(['push', 'pushe', 'pusher', 'pushing']);
 const REMOTE_WORDS = new Set(['github', 'remote', 'origin']);
@@ -1742,7 +1896,7 @@ function endsSentence(text) {
 }
 
 /**
- * Do these words name exactly the push of `target` ({ kind: 'tag'|'batch'|'base', name, base, remote, tip }) and hold no
+ * Do these words name exactly the push of `target` ({ kind: 'tag'|'batch'|'base'|'branch', name, base, remote, tip }) and hold no
  * unknown word? One target per question, the most specific one named: a tag, then batch/, then the base. A commit named must
  * be the one that goes out. For the base and batch/, what is sent is the base: a word that can mean another source holds
  * (OTHER_SOURCE, a branch word not beside the name, a commit word with no commit). Pure. { ok, shas } (shas: a commit is named).
@@ -1756,7 +1910,7 @@ function namesPush(words, { kind, name, base, remote, tip }) {
   const isBase = (w) => w === base || w === `${remote}/${base}`;
   const otherSource = (l, i) =>
     OTHER_SOURCE.has(l) ||
-    (BRANCH_WORDS.has(l) && ![words[i - 1], words[i + 1]].some((w) => w && (isBase(w) || isBatch(w)))) ||
+    (BRANCH_WORDS.has(l) && ![words[i - 1], words[i + 1]].some((w) => w && (w === name || isBase(w) || isBatch(w)))) ||
     (COMMIT_WORDS.has(l) && !shas.length);
   const known = (w, i) => {
     const l = w.toLowerCase();
@@ -1767,7 +1921,9 @@ function namesPush(words, { kind, name, base, remote, tip }) {
   const right =
     kind === 'tag'
       ? words.includes(name) && versions.every((v) => sameVersion(v, name)) && (tagged || VERSION_NAME.test(name)) && !batches.length
-      : !versions.length && !tagged && (kind === 'batch' ? batches.length > 0 && batches.every((b) => b === 'batch/' || b === name) : !batches.length && words.some(isBase));
+      : kind === 'branch'
+        ? words.includes(name) && versions.every((v) => v === name) && !tagged && !batches.length && !words.some(isBase)
+        : !versions.length && !tagged && (kind === 'batch' ? batches.length > 0 && batches.every((b) => b === 'batch/' || b === name) : !batches.length && words.some(isBase));
   return { ok: right && words.every(known) && shas.every((s) => String(tip ?? '').startsWith(s.toLowerCase())), shas: shas.length > 0 };
 }
 
@@ -1958,8 +2114,9 @@ function tagStoodAt(git, name, at) {
  * REVIEW-2612-REST-2: a line that let a tag through and says "push" is the chat word of a base or batch/ push too
  * (chatWordCheck, under a key of its own). This marks that word as spent, so the one answer sends one thing out. False
  * when it could not be recorded. answerKey: ownerAnswerOf's key; a row without a uuid has a shorter hash as chat word.
+ * PUSH-DOCS-1: the same for a line that let another branch through (`by` 'branch').
  */
-function spendChatWord(folder, answerKey, now) {
+function spendChatWord(folder, answerKey, now, by) {
   if (typeof folder !== 'string' || !folder) return false;
   const fs = require('node:fs');
   const path = require('node:path');
@@ -1974,7 +2131,7 @@ function spendChatWord(folder, answerKey, now) {
       old = null; // error-ignored: no marker, or a broken one, which the spent one replaces
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify({ ...(isObject(old) ? old : {}), key, spent: true, spentBy: 'tag', spentAt: new Date(now).toISOString() }, null, 2)}\n`);
+    fs.writeFileSync(file, `${JSON.stringify({ ...(isObject(old) ? old : {}), key, spent: true, spentBy: by, spentAt: new Date(now).toISOString() }, null, 2)}\n`);
     return require('./approval/spend.js').recordSpentKey(folder, name, { now }) !== false;
   } catch {
     return false; // error-ignored: not recorded, so the caller holds the push
@@ -2011,7 +2168,7 @@ const onChatLine = (text, question) =>
  * names neither tag nor commit; and a cd into the main folder may stand in front of the push (afterMainCd).
  * `ask`: a yes to a question can let this push through, so the held line may say how to ask (lib/noDialog.js).
  * @param {{ cfg?: object, transcript?: string|null, folderOf?: () => string|null, command?: string, powershell?: boolean,
- *   kind: 'tag'|'batch'|'base', name: string, tip?: string|null, git?: (args: string[]) => string|null, now?: number }} x
+ *   kind: 'tag'|'batch'|'base'|'branch', name: string, tip?: string|null, git?: (args: string[]) => string|null, now?: number }} x
  *   tip: the commit that goes out; powershell: the line is for the PowerShell tool; layer: who checks (saidPush), each once
  * @returns {{ ok: true, line: string, at: number, commit: () => boolean } | { ok: false, why: string|null, ask: boolean }}  why null: no such line
  */
@@ -2023,7 +2180,10 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const base = cfg.baseBranch || 'main';
     const remote = cfg.remote || 'origin';
     const alone = pushAlone(kind === 'tag' ? afterMainCd(command, git, powershell) : command);
-    const fits = alone !== null && alone.remote === remote && (kind !== 'base' || alone.src.replace(/^refs\/heads\//, '') === base);
+    // PUSH-DOCS-1: a push of one named commit to the base fits too, when it is the commit that goes out (`tip`).
+    const plain = (ref) => ref.replace(/^refs\/heads\//, '');
+    const sends = (ref) => plain(ref) === name || (plain(alone.dst) === name && tip !== null && String(git(['rev-parse', '-q', '--verify', `${ref}^{commit}`]) ?? '').trim() === tip);
+    const fits = alone !== null && alone.remote === remote && (!['base', 'branch'].includes(kind) || sends(alone.src));
     const { ASSENT_KEEP_MS } = require('./approval/assent.js');
     const { answer = null, asked = null, lately = [] } = newestAnswer(cfg, transcript) ?? {};
     // No owner line to read (none, or a newer message waits: read that one first), another remote or source: no yes can count.
@@ -2031,7 +2191,8 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     if (!answer || /[?？]/.test(answer.text)) return no();
     const target = { kind, name, base, remote, tip };
     const saysYes = YES_LINE.test(askWords(answer.text).filter((w) => kind !== 'tag' || w !== name).join(' ').toLowerCase());
-    const question = saysYes ? pushQuestionOf(asked, target) : null;
+    // PUSH-DOCS-1: the question of a red hold (redWay) names the push too, so one yes answers both.
+    const question = saysYes ? pushQuestionOf(kind === 'base' ? pastCheckOff(asked) : asked, target) : null;
     const bare = kind === 'tag' && BARE_PUSH.test(askWords(answer.text).join(' ').toLowerCase());
     if (bare && asksOther(asked, answer.text, target, git)) return no(`the question your "push" answers is about another tag or commit, or about a push of ${base}`);
     const named = question ?? (bare ? { shas: false } : kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
@@ -2041,7 +2202,8 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
       return no(kind === 'tag' ? "your line counts only for a plain push of that one tag, alone on its line or right after `cd <the project's main folder> &&`" : 'a yes counts only for a plain push of that one target, alone on its line');
     if (!named.shas && !bare) {
       const at = question ? askedAt(transcript, question.text, answer.at) : answer.at;
-      if (!(kind === 'tag' ? tagStoodAt(git, name, at) : baseStoodAt(git, base, tip, at)))
+      const byName = !['base', 'branch'].includes(kind) || plain(alone.src) === name;
+      if (!byName || !(kind === 'tag' ? tagStoodAt(git, name, at) : baseStoodAt(git, kind === 'branch' ? name : base, tip, at)))
         return no('it named no commit, and what goes out may have moved since; ask again with the commit named');
     }
     const spend = require('./approval/spend.js');
@@ -2054,12 +2216,12 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const answerWords = askWords(answer.text);
     const onlyTag = answerWords.some((w) => w === name || TAG_WORDS.has(w.toLowerCase()));
     const forBase = pushesBase(answerWords, target) || (question !== null && !onlyTag && pushesBase(askWords(question.text), target));
-    const wordToo = kind === 'tag' && isPushWord(answer.text) && !forBase;
+    const wordToo = ['tag', 'branch'].includes(kind) && isPushWord(answer.text) && !forBase;
     return {
       ok: true,
       line: `I pushed ${what} (${String(tip ?? '').slice(0, 7)}) ${onChatLine(answer.text, question?.text)}. It counts for this one push only.`,
       at: answer.at,
-      commit: () => (!wordToo || spendChatWord(folderOf?.() ?? null, answer.key, now)) && spend.ownerAnswerOptions(transcript, folderOf).ownerSpend(key) === true,
+      commit: () => (!wordToo || spendChatWord(folderOf?.() ?? null, answer.key, now, kind)) && spend.ownerAnswerOptions(transcript, folderOf).ownerSpend(key) === true,
     };
   } catch {
     return no('the owner line could not be checked'); // error-ignored: the push asks (fail closed)
@@ -2164,17 +2326,25 @@ function chatSaysPush({ cfg, transcript, folder, command, git, layer, timeLog = 
   if (!alone) return no('it is not one plain "git push <remote> <branch or tag>", alone on its line');
   const to = alone.dst.replace(/^refs\/heads\//, '');
   const base = cfg.baseBranch || 'main';
-  const kind = to === base ? 'base' : to.startsWith('batch/') ? 'batch' : git(['rev-parse', '-q', '--verify', `refs/tags/${alone.src}`]) ? 'tag' : null;
+  const kind = to === base ? 'base' : to.startsWith('batch/') ? 'batch' : git(['rev-parse', '-q', '--verify', `refs/tags/${alone.src}`]) ? 'tag' : 'branch';
   const tip = git(['rev-parse', '-q', '--verify', `${alone.src}^{commit}`])?.trim() || null;
   // A tag goes on its own reading of the line, as in the push guard, so one "push" never sends a tag and the base.
-  const word = kind === 'tag' ? { skip: false, why: 'no line of yours lets this tag through' } : chatWordCheck({ cfg, transcript, folder, tip, timeLog, now, reading: read?.reading ?? null });
-  if (word.skip) {
+  // PUSH-DOCS-1: another branch goes on the word that names it, once here too; one in push.allowBranches on any "push".
+  const branch = kind === 'branch' && tip ? branchWordCheck({ cfg, transcript, folder, name: to, src: alone.src, tip, git, reading: read?.reading ?? null, layer, now }) : null;
+  const word =
+    kind === 'tag'
+      ? { skip: false, why: 'no line of yours lets this tag through' }
+      : branch?.names
+        ? branch
+        : chatWordCheck({ cfg, transcript, folder, tip, timeLog, now, reading: read?.reading ?? null });
+  // The pre-push does not see what is pushed (chatLetsPush), so what the line names is judged in the approval event alone.
+  const other = word.skip && kind === 'base' && layer !== 'pre-push' ? baseWordWhy({ said: word.said, base, remote: alone.remote, src: alone.src === base ? null : alone.src, tip, git }) : null;
+  if (word.skip && !other) {
     const at = Date.parse(word.at);
     return Number.isFinite(at) ? { ok: true, at, commit: word.commit } : no('your "push" has no readable time');
   }
-  if (!kind) return no(word.why);
   const yes = pushYesCheck({ cfg, transcript, folderOf: () => folder, command: line, kind, name: to, tip, git, now, layer });
-  return yes.ok ? { ok: true, at: yes.at, commit: yes.commit } : no(yes.why ?? word.why);
+  return yes.ok ? { ok: true, at: yes.at, commit: yes.commit } : no(yes.why ?? other ?? word.why);
 }
 
 /**
@@ -2192,8 +2362,8 @@ function chatLetsPush({ cfg, transcript, folder, git, now = Date.now() }) {
   const first = reads(base);
   const newest = first.ok || require('./approvalAsk.js').setupOf(cfg).ask ? null : newestAnswer(cfg, transcript);
   if (!newest) return first.ok ? { ok: true } : first;
-  // The guard let a tag go on this very line, and marked its "push" as used for the base.
-  if (isPushWord(newest.answer.text) && chatWordCheck({ cfg, transcript, folder, now }).why === TAG_TOOK_WORD) return { ok: true };
+  // The guard let a tag or another branch go on this very line, and marked its "push" as used for the base.
+  if (isPushWord(newest.answer.text) && [TAG_TOOK_WORD, BRANCH_TOOK_WORD].includes(chatWordCheck({ cfg, transcript, folder, now }).why)) return { ok: true };
   const tags = new Set(String(git(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/tags/']) ?? '').split(/\r?\n/).filter(Boolean));
   const named = new Set([newest.answer.text, ...newest.lately].flatMap(askWords).map((w) => w.replace(`${remote}/`, '')));
   // A question may say only "batch/": the branch gets its name at the push.
@@ -2538,6 +2708,12 @@ module.exports = {
   pushReadingWay,
   SECRET_SLOT,
   secretYesCheck,
+  lineNames,
+  baseWordWhy,
+  branchWordCheck,
+  redCode,
+  redYesCheck,
+  redWay,
   recordSecretYes,
   dropSecretYes,
   readSecretYes,

@@ -78,6 +78,7 @@ function chat(...rows: object[]) {
       if (args.includes('--abbrev-ref')) return 'main';
       if (args.includes('--git-common-dir')) return gitDir;
       if (args[0] === 'for-each-ref' && args.includes('refs/tags/')) return o.tags === undefined ? 'refs/tags/nightly\nrefs/tags/release/34\nrefs/tags/v0.34.0\nrefs/tags/v0.35.0' : o.tags;
+      if (args[0] === 'for-each-ref' && args.includes('refs/heads/')) return 'main\nfeat'; // PUSH-DOCS-1: a word may name a branch
       if (args[0] === 'remote') return o.remotes === undefined ? remoteRows('origin', 'https://github.com/o/r.git') : o.remotes;
       if (args[0] === 'config') return o.remoteConfig === undefined ? 'remote.origin.url https://github.com/o/r.git' : o.remoteConfig;
       if (args[0] === 'rev-parse') return tip;
@@ -359,13 +360,14 @@ describe('acceptance 4: a yes that answers no push question is still held', () =
   });
   it('the held line says how to ask only where a yes can count', async () => {
     const asks = 'ask one short question that names what goes out';
-    for (const command of [TAG, MAIN, BATCH]) {
-      expect((await chat(owner('hello')).push(command)).reason, command).toContain(asks);
+    // PUSH-DOCS-1: a branch pushed as itself is one of them in push mode owner.
+    for (const command of [TAG, MAIN, BATCH, 'git push origin feat']) {
+      expect((await chat(owner('hello')).push(command, command.endsWith('feat') ? { onBase: false } : {})).reason, command).toContain(asks);
       const off = await chat(owner('hello')).push(command, { push: { chatWord: false } });
       expect(off.decision, command).toBe('deny');
       expect(off.reason, command).not.toContain(asks);
     }
-    for (const [command, o] of [['git push --tags', {}], ['git push origin feat', { onBase: false }], [BATCH, { push: { ciProof: false } }], ['git push other v0.35.0', {}]] as [string, Opts][]) {
+    for (const [command, o] of [['git push --tags', {}], ['git push other feat', { onBase: false }], ['git push origin feat', { onBase: false, push: { mode: 'threshold' } }], [BATCH, { push: { ciProof: false, mode: 'threshold' } }], ['git push other v0.35.0', {}]] as [string, Opts][]) {
       const r = await chat(owner('hello')).push(command, o);
       expect(r.decision, command).toBe('deny');
       expect(r.reason, command).not.toContain(asks);

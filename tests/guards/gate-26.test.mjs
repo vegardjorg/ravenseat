@@ -23,7 +23,8 @@ const PB = require(path.join(ORCH, 'lib', 'pushBatch.js'));
 const PE = require(path.join(ORCH, 'lib', 'prepushEvidence.js'));
 
 const TIP = 'c'.repeat(40);
-const CFG = { remote: 'origin', baseBranch: 'main', push: { ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm run prepush', prepushRequired: true } };
+// PUSH-DOCS-1: mode threshold, since in mode owner a missing proof holds nothing, so there is no proof step to count.
+const CFG = { remote: 'origin', baseBranch: 'main', push: { mode: 'threshold', ciProof: true, ciProofWorkflows: ['CI'], prepush: 'npm run prepush', prepushRequired: true } };
 const batch = { taskCount: 3, firstParent: 3, tip: TIP };
 const setup = PB.pushSetup(CFG);
 const NOW = Date.parse('2026-12-16T20:00:00Z');

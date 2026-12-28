@@ -1509,6 +1509,102 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
     expect(holds(quietOff)).toBeNull();
   });
 
+  describe('PUSH-DOCS-1: only docs changed since the remote base commit, which CI proved', () => {
+    /** git with A as the remote base commit and B on top of it; `raw`: the files that changed between them. */
+    const docsGit = ({ raw = ['README.md'], onTop = true, remote = A as string | null } = {}) => (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.at(-1) === 'refs/remotes/origin/main^{commit}') return remote;
+      if (args[0] === 'merge-base') return onTop ? '' : null;
+      if (args.includes('diff') && args.includes('--raw')) return raw.map((f) => `:100644 100644 1111111 2222222 M\t${f}\n`).join('');
+      return remoteGit()(args);
+    };
+    /** gh answers for each commit on its own: nothing on B, and `onA` on A. */
+    const ghAt = (onA: unknown[], r: Record<string, unknown> = {}, onB: unknown[] = []) => (args: string[]) =>
+      ghWith(args[3] === A ? onA : onB, args[3] === A ? r : {})(args);
+    const green = (x: Record<string, unknown> = {}) => run({ headSha: A, ...x });
+    const asked = () => calls.map((c) => c[3]);
+
+    it('is a green CI proof that names the proven commit; GitHub is asked for the tip and once for that commit', () => {
+      const r = proof([], ghAt([green()]), cfg, docsGit());
+      expect(r).toMatchObject({ verdict: 'green', proof: 'ci', docsOnly: true, base: A, why: null, ciWhy: null });
+      expect(r.text).toBe(`CI GREEN at ${A.slice(0, 7)} (CI), only docs changed since (no new run needed)`);
+      expect(asked()).toEqual([B, A]);
+    });
+
+    it('gh missing or silent: no proof, and the base is not asked about after an answer that did not come', () => {
+      for (const r of [{ missing: true, code: null }, { timedOut: true, code: null }, { code: 1 }]) {
+        expect(proof([], ghWith([], r), cfg, docsGit())).toMatchObject({ verdict: 'missing', proof: null, unread: 'the CI runs' });
+        expect(asked()).toEqual([B]);
+        // The tip was answered, and the base was not.
+        const late = proof([], ghAt([], r), cfg, docsGit());
+        expect(late).toMatchObject({ verdict: 'missing', proof: null });
+        expect(late.docsOnly).toBeUndefined();
+        expect(late.ciWhy).toMatch(/only docs changed since aaaaaaa, but /);
+      }
+      // No gh runner, or the CI proof off: nothing is asked.
+      expect(proof([], null, cfg, docsGit())).toMatchObject({ verdict: 'missing', ciWhy: null });
+      expect(proof([], ghAt([green()]), { ...cfg, push: {} }, docsGit())).toMatchObject({ verdict: 'missing', ciWhy: null });
+      expect(calls).toEqual([]);
+    });
+
+    it('a base whose CI was red, cancelled, pending, partial or for another commit is no base', () => {
+      const two = { ...cfg, push: { ciProof: true, ciProofWorkflows: ['CI', 'Lint'] } };
+      const cases: [string, unknown[], object][] = [
+        ['red', [green({ conclusion: 'failure' })], cfg],
+        ['cancelled', [green({ conclusion: 'cancelled' })], cfg],
+        ['pending', [green({ status: 'in_progress', conclusion: '' })], cfg],
+        ['partial', [green()], two],
+        ['another commit', [run({ headSha: 'c'.repeat(40) })], cfg],
+        ['none', [], cfg],
+      ];
+      for (const [name, runs, c] of cases) {
+        const r = proof([], ghAt(runs), c, docsGit());
+        expect(r, name).toMatchObject({ verdict: 'missing', proof: null });
+        expect(r.docsOnly, name).toBeUndefined();
+      }
+    });
+
+    it('a code file, a test, or a doc that something reads: as before, and the base is not asked about', () => {
+      for (const raw of [['README.md', 'src/app.js'], ['src/__tests__/a.test.ts'], ['docs/queue/mission-template.md'], []]) {
+        expect(proof([], ghAt([green()]), cfg, docsGit({ raw })), raw.join()).toMatchObject({ verdict: 'missing', proof: null });
+        expect(asked(), raw.join()).toEqual([B]);
+      }
+    });
+
+    it('not on top of the remote base, no remote base, a red run on the tip, or gates.deltaProof off: no docs proof', () => {
+      const deltaOff = { ...cfg, gates: { ...cfg.gates, deltaProof: false } };
+      const redTip = ghAt([green()], {}, [run({ conclusion: 'failure' })]);
+      const cases: [string, unknown, object, unknown][] = [
+        ['not on top', ghAt([green()]), cfg, docsGit({ onTop: false })],
+        ['no remote base', ghAt([green()]), cfg, docsGit({ remote: null })],
+        ['a red tip', redTip, cfg, docsGit()],
+        ['deltaProof off', ghAt([green()]), deltaOff, docsGit()],
+      ];
+      for (const [name, gh, c, git] of cases) {
+        const r = proof([], gh, c, git);
+        expect(r, name).toMatchObject({ verdict: 'missing', proof: null });
+        expect(asked(), name).toEqual([B]);
+      }
+      expect(proof([], redTip, cfg, docsGit()).redSignals).toEqual(['the CI run CI on bbbbbbb is red']);
+    });
+
+    it('a red local full run on the tip still holds the push beside the green docs proof', () => {
+      const c = { ...cfg, push: { ...cfg.push, mode: 'owner' } };
+      const folder = path.join(os.tmpdir(), 'ravenseat-gate-evidence-none');
+      const S = GE.setupHash(cfg.gates);
+      const cases: [string, Record<string, unknown>][] = [
+        ['the same gates', { gates: ['npm test'], setupHash: S }],
+        ['another setup', { gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }) }],
+      ];
+      for (const [name, x] of cases) {
+        const p = proof([e({ sha: B, kind: 'full', exit: 1, failed: ['npm test'], ...x })], ghAt([green()]), c, docsGit());
+        const blocked = PB.pushHolds({ cfg: c, folder, tip: B, proof: p } as never);
+        const v = PB.batchVerdict({ batch: { firstParent: 1, taskCount: 1, tip: B }, setup: PB.pushSetup(c), fullGate: p.verdict, blocked, docsBase: p.docsOnly ? p.base : null } as never);
+        expect(v.verdict, `${name}: ${JSON.stringify(p)}`).toBe('BLOCKED');
+        expect(v.reason, name).toMatch(/full gate.*bbbbbbb.*red|full gate is red at bbbbbbb/);
+      }
+    });
+  });
+
   it('the settings rows: off by default, turning it on weakens the push check and needs the confirmation', () => {
     const on = R.rowFor('push.ciProof');
     const names = R.rowFor('push.ciProofWorkflows');

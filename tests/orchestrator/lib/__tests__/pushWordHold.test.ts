@@ -65,6 +65,7 @@ function chat(...rows: object[]) {
     const git = (_cwd: string, args: string[]) => {
       if (args.includes('--abbrev-ref')) return 'main';
       if (o.unread === 'throws') throw new Error('git broke');
+      if (args[0] === 'for-each-ref' && args.includes('refs/heads/')) return o.unread ? null : 'main'; // PUSH-DOCS-1: a word may name a branch
       return args[0] === 'rev-parse' && !o.unread ? (o.tip ?? TIP1) : null;
     };
     const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: o.dialog === true }, push: { mode: o.mode ?? 'owner', ...(o.proof ? { ciProof: true, ciProofWorkflows: ['ci'] } : {}) } };
