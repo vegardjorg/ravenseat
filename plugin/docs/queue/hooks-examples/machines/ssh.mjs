@@ -39,7 +39,7 @@ import path from 'node:path';
 export const ALIAS = 'ravenseat-machine';
 
 /** The verbs, and whether they take a run id. All but install are those of worker.mjs. */
-export const VERBS = Object.freeze({ install: false, check: false, prepare: false, start: true, read: true, state: true, stop: true, report: true, clean: true, uninstall: false });
+export const VERBS = Object.freeze({ install: false, check: false, prepare: false, start: true, read: true, state: true, stop: true, report: true, clean: true, uninstall: false, stats: false });
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const USER = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;

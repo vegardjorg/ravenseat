@@ -63,6 +63,30 @@ test task that passed.
 
 The task goes on when this computer sleeps or loses the network. The plugin's timer follows it again, at the latest after five minutes.
 
+## On the board
+
+The plugin has two panels. They show in Statistics until you move or hide them on the Plugins tab. They only show: nothing is
+started, stopped or synced from them.
+
+**Machines** has a row for each machine you have added:
+
+- **Online:** yes, or no with when it last answered. No answer within about 5 seconds counts as no, so a very slow machine can show as off.
+- **Works on** and **For:** the task and how long it has run, `free`, `busy with another project`, or `not ready` with the command to go on.
+  It knows only what was sent from this computer.
+- **Load:** the average over the last minute, against the number of cores. More than the number of cores means that work is waiting.
+- **Free:** memory and disk. On a Mac the memory is only what is unused right now. macOS can free more when it needs it, so the number reads low.
+
+**Going on there** has a row for each task of this project that runs on another machine: the client, how long since it last said
+something, the commits so far, and the last step. A step is only its kind or the name of a tool, such as `uses Bash`: never the text of a
+command, a prompt or an answer. The commits are from the last time the panel Machines got an answer.
+
+**How often they ask:** while the board shows them, at most once a minute. Machines asks all machines at the same time over SSH, so one that
+is off does not delay the others. Going on there asks no machine: it reads what has come home already. Each shows at most 20 rows, and a
+machine after the 20th is not asked.
+
+A machine you added before version 1.1.0 of the plugin shows as online without figures. `ravenseat machines add <name> <user@host>` updates
+the script there. When the identity of a machine has changed, its row says so and nothing is sent: see the table below.
+
 ## When something is wrong
 
 `add` prints one line that says what to do. The most common ones:

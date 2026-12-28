@@ -130,6 +130,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With your yes in the chat, a session led by Codex or Antigravity posts an issue report, draft pull request or draft release to GitHub itself, one post per yes. This needs a session whose programs Ravenseat can see; a sandbox can hide them, and you then post from your own terminal.
 - `ravenseat backup on <repo>` copies the queue, plans and missions to a private git repo of your own, by itself and whichever client leads; keys it knows are masked in the copy, and a public repo gets nothing. Off by default.
 - `ravenseat doctor` says if each client you use is signed in, with the command that signs it in; Routing and `machines` now check Antigravity too, and the pulse says when a quiet track only waits for you to approve a call.
+- The board shows your other machines: which are online, what each works on and its last step, and how loaded it is (two panels of the plugin `machines`)
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

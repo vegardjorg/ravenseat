@@ -1,0 +1,296 @@
+// =============================================================
+// panel.mjs: the other machines on the board (plugin `machines`, MACH-BOARD-1). The board runs it and draws what it prints: one
+// JSON object, in the shape and within the limits of Ravenseat's own lib/pluginPanels.js.
+//
+//   node panel.mjs machines    each machine: online or not, what it works on, how loaded it is. Asks all of them at the same
+//                              time over SSH (the verb `stats` of worker.mjs), about 5 s each
+//   node panel.mjs going-on    each task that runs there: client, last sign of life, last step. From files here: no machine is asked
+//
+// It starts, stops and syncs nothing. Its one own file is seen.json in the machine's folder: when the worker there last answered,
+// and the commits it counted then.
+//
+// NO TEXT OF THE WORK: a step is a fixed phrase of ours or the name of a tool, one word. It comes from the run's events file, which
+// has no text of a command, a prompt or an answer (readEvent in lib/clients); an event we do not know is not shown.
+// Tested in tests/orchestrator/lib/__tests__/machinesPanel.test.ts.
+// =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ago, runAt } from './control.mjs';
+import { core, isOver, plain, readObject } from './launch.mjs';
+import { readyOf } from './setup.mjs';
+import { readLink, run } from './ssh.mjs';
+
+const ROWS_MAX = 20;
+const TEXT_MAX = 200;
+const ASK_MS = 5000;
+/** An ssh that does not even end when it is told to is not waited for longer than this. */
+const HANG_MS = 1000;
+const QUIET_MS = 5 * 60_000;
+const TAIL_BYTES = 32 * 1024;
+const GB = 1024 ** 3;
+
+const NONE = { kind: 'list', items: ['No machine is added. Add one: ravenseat machines add <name> <user@host>'] };
+
+/** A text as one line that fits in a cell. */
+const cell = (text) => {
+  const line = plain(text).replace(/\s+/g, ' ').trim();
+  return line.length > TEXT_MAX ? `${line.slice(0, TEXT_MAX - 3)}...` : line;
+};
+const table = (columns, rows, notes) => {
+  const note = cell(notes.filter(Boolean).join(' '));
+  return { kind: 'table', columns, rows: rows.map((r) => r.map(cell)), ...(note && { note }) };
+};
+const isTime = (text) => Number.isFinite(Date.parse(text ?? ''));
+
+/** The machines here: { name, dir, link }. link is null when its settings are damaged. One that is half made counts as none. */
+function machinesHere(home) {
+  const base = path.join(home, '.ravenseat', 'machines');
+  const names = fs.existsSync(base) ? fs.readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : [];
+  return names.flatMap((name) => {
+    const dir = path.join(base, name);
+    try {
+      const link = readLink(name, { home });
+      return link ? [{ name, dir, link }] : [];
+    } catch {
+      return [{ name, dir, link: null }]; // error-ignored: its row says so
+    }
+  });
+}
+
+// ---- Machines -----------------------------------------------------------------------------------------------------------------
+
+const seenFile = (dir) => path.join(dir, 'seen.json');
+
+/** Asks one machine. Never throws, and never takes much longer than askMs. */
+async function askOne(link, { ask, askMs }) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, code: 'unreachable', why: 'no answer' }), askMs + HANG_MS);
+  });
+  try {
+    return await Promise.race([ask(link, askMs), late]);
+  } catch (e) {
+    return { ok: false, code: 'failed-here', why: e.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The runs a worker told of, each with a name and a status we can print. */
+const runsOf = (r) => (Array.isArray(r.runs) ? r.runs : []).filter((x) => /^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$/.test(x?.run ?? '') && typeof x.status === 'string');
+
+/** A worker from before `stats`: it answered, so the machine is online. */
+const isOld = (r) => r.code === 'input' && /^unknown verb/.test(r.why ?? '');
+
+/** { online, figures }: is it there, and why there are no figures (null: there are). */
+function contactOf({ name, dir, link }, r, o) {
+  const add = `ravenseat machines add ${name} ${link.user}@${link.host}`;
+  if (r.ok) return { online: 'yes', figures: null };
+  if (isOld(r)) return { online: 'yes', figures: `not known: the script there is older. This updates it: ${add}` };
+  switch (r.code) {
+    case 'identity-changed':
+      return { online: `not known: its identity (host key) has CHANGED, so nothing was sent. Only if you know why: ravenseat machines remove ${name}, then add it again`, figures: '' };
+    case 'sign-in':
+      return { online: `yes, but it does not let us in. Next: ${add}`, figures: '' };
+    case 'no-worker':
+    case 'no-node':
+      return { online: 'yes', figures: `not known: ${r.code === 'no-node' ? 'node' : 'our script'} was not found there. Next: ${add}` };
+    case 'unreachable': {
+      const times = [readObject(seenFile(dir))?.at, readObject(runAt(name, o)?.files?.remote ?? '')?.contact_at, readyOf(link)?.at];
+      const last = times.filter(isTime).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+      return { online: last ? `no, last answered ${ago(last)} ago` : 'no, and it has not answered before', figures: '' };
+    }
+    case 'no-answer':
+    case 'bad-answer':
+    case 'failed':
+    case 'place':
+      return { online: 'yes', figures: `not known: ${r.why}` };
+    default:
+      return { online: `not known: ${r.why}`, figures: '' };
+  }
+}
+
+/** [what it works on, for how long]. */
+function workOf({ name, dir, link }, r, o) {
+  const theirs = runsOf(r);
+  const busy = theirs.find((x) => x.status === 'running');
+  const since = (text) => ago(text) ?? 'not known';
+  const mine = runAt(name, o);
+  if (mine && !mine.ours) return ['busy with another project', since(mine.on.at)];
+  if (mine) {
+    const task = plain(mine.on.task);
+    const there = theirs.find((x) => x.run === mine.on.run);
+    const ended = there && ['ended', 'gone'].includes(there.status);
+    return [ended ? `${task}: ended there, not home yet. Next: ravenseat machines sync ${task}` : task, since(readObject(mine.files?.remote ?? '')?.started_at ?? mine.on.at)];
+  }
+  const file = path.join(dir, 'run.json');
+  const unread = fs.existsSync(file);
+  if (busy) return [`${busy.run}, which is ${unread ? 'not readable' : 'not known'} here. To stop it: ravenseat machines stop ${busy.run} --machine ${name}`, since(busy.started_at)];
+  if (unread) return [`not known: its run.json here cannot be read. If nothing runs there, delete it: ${file}`, ''];
+  if (!readyOf(link)) return [`not ready. To go on: ravenseat machines add ${name} ${link.user}@${link.host}`, ''];
+  return [r.ok || isOld(r) ? 'free' : 'nothing from here', ''];
+}
+
+const size = (bytes) => (bytes / GB < 10 ? (bytes / GB).toFixed(1) : String(Math.round(bytes / GB)));
+const isPair = (x) => Number.isFinite(x?.free) && Number.isFinite(x?.total);
+
+function figuresOf(r) {
+  const load = Number.isFinite(r.load) && Number.isFinite(r.cores) ? `${r.load.toFixed(1)} on ${r.cores} cores` : 'not known';
+  const memory = isPair(r.memory) ? `memory ${r.platform === 'darwin' ? 'at least ' : ''}${size(r.memory.free)} of ${size(r.memory.total)} GB` : 'memory not known';
+  return [load, `${memory}, disk ${isPair(r.disk) ? `${size(r.disk.free)} of ${size(r.disk.total)} GB` : 'not known'}`];
+}
+
+/** Keeps when the worker answered. A folder that was removed meanwhile is not made again. */
+function keepSeen(dir, r) {
+  const runs = runsOf(r).filter((x) => x.status === 'running').map((x) => ({ run: x.run, commits: Number.isSafeInteger(x.commits) ? x.commits : null }));
+  try {
+    core('store/fileBackend.js').writeJson(seenFile(dir), { v: 1, at: new Date().toISOString(), runs }, { mkdir: false });
+  } catch {
+    // error-ignored: the time it last answered is then an older one
+  }
+}
+
+async function machineRow(m, o) {
+  if (!m.link) return { row: [m.name, 'not known: its settings here are damaged. Add it again: ravenseat machines add <name> <user@host>', '', '', '', ''] };
+  const r = await askOne(m.link, o);
+  try {
+    if (r.ok || isOld(r)) keepSeen(m.dir, r);
+    const { online, figures } = contactOf(m, r, o);
+    return { row: [m.name, online, ...workOf(m, r, o), ...(figures === null ? figuresOf(r) : [figures, ''])], mac: r.ok && r.platform === 'darwin' };
+  } catch (e) {
+    return { row: [m.name, r.ok ? 'yes' : 'not known', `could not be read here: ${e.message}`, '', '', ''] };
+  }
+}
+
+async function machines(o) {
+  const all = machinesHere(o.home);
+  if (!all.length) return NONE;
+  const rows = await Promise.all(all.slice(0, ROWS_MAX).map((m) => machineRow(m, o)));
+  return table(
+    ['Machine', 'Online', 'Works on', 'For', 'Load', 'Free'],
+    rows.map((x) => x.row),
+    [
+      all.length > ROWS_MAX && `${all.length - ROWS_MAX} more machines are not shown or asked.`,
+      rows.some((x) => x.mac) && 'On a Mac, free memory is only what is unused right now: macOS can free more when it needs it.',
+    ],
+  );
+}
+
+// ---- Going on there -------------------------------------------------------------------------------------------------------------
+
+const LABELS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+const WORD = /^[A-Za-z][\w.:-]{0,79}$/;
+const isWord = (v) => typeof v === 'string' && WORD.test(v);
+/** Codex's own names for what an item is. */
+const ITEMS = { command_execution: 'runs a command', file_change: 'changes files', agent_message: 'writes', reasoning: 'thinks', mcp_tool_call: 'uses a tool', web_search: 'searches the web', todo_list: 'updates its plan' };
+const KINDS = { assistant: 'writes', result: 'has finished', init: 'starts', 'thread.started': 'starts', 'turn.started': 'starts', 'turn.completed': 'has finished', 'turn.failed': 'reports an error', error: 'reports an error' };
+const TYPES = { run_started: 'starts', prompt_sent: 'starts', stop_sent: 'is being stopped', work_done: 'has finished', work_committed: 'has finished', run_finished: 'has finished' };
+const own = (map, key) => (Object.hasOwn(map, key ?? '') ? map[key] : null);
+
+/** One row of the events file as a step, or null when it tells nothing. */
+export function stepOf(e) {
+  if (e?.type !== 'client_event') return own(TYPES, e?.type);
+  if (Array.isArray(e.tools)) return e.tools.some(isWord) ? `uses ${e.tools.filter(isWord).slice(-3).join(', ')}` : 'uses a tool';
+  if (e.kind === 'system') return e.subtype === 'init' ? 'starts' : null;
+  if (typeof e.kind === 'string' && e.kind.startsWith('item.')) return own(ITEMS, e.item);
+  if (e.item !== undefined) return isWord(e.item) ? `uses ${e.item}` : 'uses a tool';
+  return own(KINDS, e.kind);
+}
+
+/** The last rows of an events file, the newest first. None when there is no such file. */
+function lastEvents(file) {
+  const bytes = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+  if (!bytes) return [];
+  const piece = Buffer.alloc(Math.min(bytes, TAIL_BYTES));
+  const fd = fs.openSync(file, 'r');
+  let n;
+  try {
+    n = fs.readSync(fd, piece, 0, piece.length, bytes - piece.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const rows = piece.toString('utf8', 0, n).split('\n').reverse();
+  return rows.flatMap((text) => {
+    try {
+      return [JSON.parse(text)];
+    } catch {
+      return []; // error-ignored: the first one is cut, and the last one can be half written
+    }
+  });
+}
+
+/** [last sign of life, last step] of a run that goes on. */
+function lifeOf(files) {
+  const state = readObject(files.remote);
+  const raw = fs.statSync(files.raw, { throwIfNoEntry: false }); // grows with each thing the client says
+  const said = raw?.size ? raw.mtimeMs : null;
+  const quiet = isTime(state?.contact_at) && Date.now() - Date.parse(state.contact_at) > QUIET_MS;
+  const life = `${said === null ? 'none yet' : `${ago(new Date(said).toISOString())} ago`}${quiet ? `, and no contact with the machine for ${ago(state.contact_at)}` : ''}`;
+  const events = lastEvents(files.events);
+  const at = Date.parse(events[0]?.at ?? '');
+  // The runner stops writing events of the client at a limit, and then the last one is not the last step.
+  if (said !== null && Number.isFinite(at) && said - at > QUIET_MS) return [life, 'not known: its list of steps is full'];
+  for (const e of events) {
+    const step = stepOf(e);
+    if (step) return [life, step];
+  }
+  return [life, 'not known'];
+}
+
+function taskRow({ machine, dir, on, p, files }) {
+  const [task, name] = [plain(on.task), plain(machine)];
+  const next = `Next: ravenseat machines sync ${task}`;
+  if (!files) return [task, name, 'not known', 'not known', '', `not known: its start file cannot be read here. ${next}`];
+  const client = own(LABELS, p.client) ?? 'not known';
+  const [state, finish] = [readObject(files.remote), readObject(files.finish)];
+  const commits = readObject(seenFile(dir))?.runs?.find?.((x) => x?.run === on.run)?.commits;
+  const [life, step] = lifeOf(files);
+  const end = isOver(state, finish) ? `has ended, but is not removed there yet. ${next}` : finish || state?.full ? `has ended, but is not home yet. ${next}` : step;
+  return [task, name, client, life, Number.isSafeInteger(commits) ? String(commits) : 'not known', end];
+}
+
+function goingOn(o) {
+  const all = machinesHere(o.home);
+  if (!all.length) return NONE;
+  let others = 0;
+  const unread = [];
+  const rows = all.flatMap(({ name, dir }) => {
+    try {
+      const r = runAt(name, o);
+      if (!r && fs.existsSync(path.join(dir, 'run.json'))) unread.push(name);
+      if (r && !r.ours) others += 1;
+      return r?.ours ? [taskRow(r)] : [];
+    } catch {
+      unread.push(name); // error-ignored: said in the note, and the others are still shown
+      return [];
+    }
+  });
+  const notes = [
+    rows.length > ROWS_MAX && `${rows.length - ROWS_MAX} more tasks are not shown.`,
+    unread.length > 0 && `Its files here cannot be read: ${unread.join(', ')}. See the panel Machines.`,
+    others > 0 && `${others} busy with another project.`,
+  ];
+  if (!rows.length) return { kind: 'list', items: ['No task of this project runs on another machine.', ...notes.filter(Boolean).map(cell)] };
+  return table(['Task', 'Machine', 'Client', 'Last sign of life', 'Commits', 'Last step'], rows.slice(0, ROWS_MAX), notes);
+}
+
+/**
+ * The answer of one panel.
+ * @param {string} name machines or going-on
+ * @param {{ home?: string, root?: string, askMs?: number, start?: Function, ask?: (link: object, limitMs: number) => Promise<object> }} [o]
+ *   another home, project, time, way to start ssh (as in ssh.mjs) or way to ask, for the tests
+ */
+export async function panel(name, o = {}) {
+  const ask = (link, limitMs) => run(link, 'stats', undefined, {}, { limitMs, start: o.start });
+  const all = { home: os.homedir(), root: o.root ?? core('projectRoot.js').roots().main, askMs: ASK_MS, ask, ...o };
+  if (name === 'machines') return machines(all);
+  if (name === 'going-on') return goingOn(all);
+  throw new Error(`there is no panel ${name}: machines or going-on`);
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const answer = JSON.stringify(await panel(process.argv[2]));
+  process.stdout.write(`${answer}\n`, () => process.exit(0)); // an ssh that hangs must not keep us here
+}

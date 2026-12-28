@@ -8,6 +8,7 @@
 //
 //   check             versions, the clients found, signed in or not, the system, the PATH, the account's name, signs of a
 //                     normal account
+//   stats             how loaded it is, and its runs. It writes nothing
 //   prepare           { project }: makes the bare repo main pushes to. Gives the full paths `repo` and `runs`
 //   start <run>       { project, branch, base, mission, program, args, author: { name, email } }: worktree and client
 //   read <run>        { from }: events.jsonl from that byte until the run ends: { at, next, data (base64) }, a line
@@ -500,6 +501,51 @@ function check(ctx) {
   };
 }
 
+/** One run for `stats`: { run, status, started_at, commits }. It is only looked at: unlike `state`, no end is written here. */
+function glance(ctx, run) {
+  const dir = path.join(ctx.root, 'runs', run);
+  let seen;
+  try {
+    seen = lookAt(dir);
+    if (seen.kind !== 'run') return { run, status: seen.kind };
+    const { status, started_at } = seen.state;
+    if (status !== 'running') return { run, status, started_at };
+    const procs = readJson(path.join(dir, 'procs.json'));
+    if (!isThere(procs?.supervisor) && !isThere(procs?.client)) return { run, status: 'gone', started_at };
+  } catch {
+    return { run, status: 'unreadable' }; // error-ignored: said as the status, and the other runs are still told
+  }
+  let commits = null; // could not be counted
+  try {
+    const { base, branch } = readJson(path.join(dir, 'start.json'));
+    const count = Number(mustGit(ctx, path.join(dir, 'tree'), ['rev-list', '--count', `${base}..refs/heads/${branch}`]));
+    if (Number.isSafeInteger(count)) commits = count;
+  } catch {
+    // error-ignored: it stays null, and the run is still told
+  }
+  return { run, status: 'running', started_at: seen.state.started_at, commits };
+}
+
+/** Load, cores, memory and disk in bytes, and the runs. Only numbers, names and times. */
+function stats(ctx) {
+  const runs = path.join(ctx.root, 'runs');
+  let disk = null; // could not be told
+  try {
+    const d = fs.statfsSync(ctx.root);
+    disk = { free: d.bavail * d.bsize, total: d.blocks * d.bsize };
+  } catch {
+    // error-ignored: it stays null
+  }
+  return {
+    platform: process.platform, // what "free" means for the memory
+    load: os.loadavg()[0],
+    cores: os.cpus().length,
+    memory: { free: os.freemem(), total: os.totalmem() },
+    disk,
+    runs: (fs.existsSync(runs) ? fs.readdirSync(runs) : []).filter((n) => NAME.test(n)).map((run) => glance(ctx, run)),
+  };
+}
+
 function prepare(ctx, _run, { project }) {
   const repo = repoOf(ctx, project);
   const runs = path.join(ctx.root, 'runs');
@@ -764,7 +810,7 @@ async function uninstall(ctx, _run, { known = [] } = {}) {
   return { removed: true };
 }
 
-export const VERBS = { check, prepare, start, read, state: async (ctx, run) => ({ state: await stateOf(ctx, runDir(ctx, run)) }), stop, report, clean, uninstall };
+export const VERBS = { check, stats, prepare, start, read, state: async (ctx, run) => ({ state: await stateOf(ctx, runDir(ctx, run)) }), stop, report, clean, uninstall };
 
 // ---- The entry ---------------------------------------------------------------------------------------------------------------
 

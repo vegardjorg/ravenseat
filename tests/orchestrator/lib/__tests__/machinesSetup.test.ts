@@ -406,7 +406,7 @@ describe('acceptance 5: the plugin', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(FOLDER, 'ravenseat-plugin.json'), 'utf8'));
     expect(manifest.wants).toBeUndefined();
     expect(manifest.commands.map((c: Any) => c.name)).toEqual(['add', 'list', 'remove', 'status', 'stop', 'sync']);
-    expect([...manifest.needs].sort()).toEqual(['commands', 'decide', 'events.all', 'poll']);
+    expect([...manifest.needs].sort()).toEqual(['commands', 'decide', 'events.all', 'panels', 'poll']);
     const root = temp();
     const configFile = path.join(root, 'queue.config.json');
     fs.writeFileSync(configFile, '{}\n');
