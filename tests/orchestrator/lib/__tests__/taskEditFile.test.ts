@@ -1,3 +1,4 @@
+/* e2e-ok: runs queue.mjs edit in a temporary folder (--file against --json, and what a refused edit leaves, through the real CLI) */
 // =============================================================
 // taskEditFile.test.ts: EDIT-FILE-1, `ravenseat edit <id> --file <json>` reads the same object as --json, with the same
 // checks. Runs queue.mjs against a seeded queue in a temporary folder (never the real queue). Last: the owner dialog for a
