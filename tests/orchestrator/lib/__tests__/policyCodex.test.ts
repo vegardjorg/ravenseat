@@ -625,23 +625,6 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     }
   });
 
-  it('AGY-FIX-GUARDS-1: a short yes to a plain merge question opens the merge the guard stopped, on both events, and no newer commit', async () => {
-    const tip = 'a1'.repeat(20);
-    const host = await pushHost(); // its git gives that commit
-    const at = new Date(Date.now() - 60_000).toISOString();
-    const merge = async (stopped: string) => {
-      const blocks = [{ code: 'merge-guard', from: at, stop: { tip: stopped, at } }];
-      fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T-1', status: 'review', blocks }] }));
-      return answers('ravenseat merge T-1 --allow-guard --owner-said yes', chat([asks('Can T-1 be merged now?'), ...says('yes')]), TOP, host());
-    };
-    try {
-      expect(await merge(tip)).toEqual([null, null]);
-      for (const text of await merge('b'.repeat(40))) expect(text).toMatch(/owner/i);
-    } finally {
-      fs.rmSync(path.join(data, 'queue.json'), { force: true });
-    }
-  });
-
   it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
     const host = await pushHost();
     for (const said of [says('push'), [asks('Should I push main at a1a1a1a?'), ...says('yes')]])

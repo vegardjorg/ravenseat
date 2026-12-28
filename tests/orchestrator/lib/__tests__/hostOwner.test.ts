@@ -348,47 +348,6 @@ describe("AGY-OWNER-APP-1: the owner's yes in the Antigravity chat, read by the 
   });
 });
 
-describe('AGY-FIX-GUARDS-1: a short yes to a plain merge question after the merge guard stopped the task', () => {
-  const HOME = path.join(TMP, 'merge-home');
-  const command = 'merge T-1 --allow-guard --by owner';
-  const tip = 'a1'.repeat(20);
-  /** A repository with the one branch queue/T-1 at tip; with a real one: hostOwner.e2e.test.ts. */
-  const git = (args: string[]) => (args[0] === 'rev-parse' && args.at(-1) === 'refs/heads/queue/T-1' ? `${tip.slice(0, 7)}\n` : null);
-  const CLIENTS: [string, (question: string) => { list: Row[]; env: object; transcript: string }][] = [
-    ['codex', (q) => ({ list: CODEX, env: { CODEX_THREAD_ID: THREAD }, transcript: writeSession(HOME, [asks(q), ...says('yes'), runs(`ravenseat ${command} --owner-said yes`)]) })],
-    ['antigravity', (q) => ({
-      list: AGY,
-      env: { ANTIGRAVITY_CONVERSATION_ID: AG.CONV, ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.CONV },
-      transcript: AG.writeTranscript(HOME, [AG.asks(q), AG.says('yes'), AG.runs(`ravenseat ${command} --owner-said yes`)]),
-    })],
-  ];
-  /** Does the yes count, for the hook (which uses it up) and for the command after it? stop: the commit the merge guard stopped. */
-  const counts = (client: string, stop: string | null, { question = 'Can T-1 be merged now?', config = {} } = {}) => {
-    fs.rmSync(HOME, { recursive: true, force: true });
-    const FOLDER = fs.mkdtempSync(path.join(TMP, 'merge-data-')); // a new one each time: a removed one reads as lost records of used lines
-    const at = new Date(Date.now() - 60_000).toISOString();
-    const blocks = stop ? [{ code: 'merge-guard', from: at, stop: { tip: stop, at } }] : [];
-    fs.writeFileSync(path.join(FOLDER, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T-1', status: 'review', blocks }] }));
-    const { list, env, transcript } = CLIENTS.find(([name]) => name === client)![1](question);
-    const k = { branchPrefix: 'queue/', ...config };
-    const argv = [...command.split(' '), '--owner-said', 'yes'];
-    const hook = HO.saidYes(`ravenseat ${argv.join(' ')}`, { transcript, folder: FOLDER, config: k, use: true, git });
-    const cli = HO.check({ ...line(command), config: k }, { list: () => list, host: client, board: () => null, pid: 100, folder: FOLDER, env, home: HOME, cwd: TMP, argv, git });
-    return [hook, cli === null];
-  };
-
-  it.each(CLIENTS.map(([client]) => client))('%s: it counts for the commit that was stopped, and for no other', (client) => {
-    expect(counts(client, tip)).toEqual([true, true]);
-    expect(counts(client, 'b'.repeat(40)), 'another commit').toEqual([false, false]);
-    expect(counts(client, null), 'no stop').toEqual([false, false]);
-    expect(counts(client, tip, { question: 'Can T-2 be merged now?' }), 'another task').toEqual([false, false]);
-  });
-
-  it.each(CLIENTS.map(([client]) => client))('%s: with no readable tip of the task branch it does not count', (client) => {
-    expect(counts(client, tip, { config: { branchPrefix: 'other/' } })).toEqual([false, false]);
-  });
-});
-
 describe("CLIENT-GH-POST-1: a GitHub post with the owner's yes, in a session Codex or Antigravity leads", () => {
   // Built at run time: no file holds the split form itself.
   const P = ['--po', 'st'].join('');

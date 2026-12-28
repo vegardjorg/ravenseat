@@ -14,8 +14,9 @@ import path from 'node:path';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
+import * as AG from './antigravitySessionRows';
+import * as CX from './codexSessionRows';
 import { boardOpen, boardOrigin, START_LINE } from './boardKey';
-import { asks, says, writeSession } from './codexSessionRows';
 import { startBoard } from './helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -212,21 +213,33 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
     expect(ownerCall().stderr).not.toContain('Refused:');
   });
 
-  it('AGY-FIX-GUARDS-1: a short yes after a merge guard stop is held against the real tip of the task branch', () => {
-    const { saidYes } = load(path.join(SCRIPTS, 'lib', 'approval', 'hostOwner.js'));
+  // The hook (saidYes with use) and the command after it (check), with the real git of the task's branch.
+  it.each(['codex', 'antigravity'])('AGY-FIX-GUARDS-1, %s: a short yes after a merge guard stop counts for the commit that was stopped, and for no other', (client) => {
+    const { saidYes, check } = load(path.join(SCRIPTS, 'lib', 'approval', 'hostOwner.js'));
     const repo = path.join(root, 'repo');
     copyRepo(repo, { extraBranch: { name: 'queue/EX-1', files: { 'a.txt': 'a\n' }, message: 'a' } });
     const tip = fs.readFileSync(path.join(repo, '.git', 'refs', 'heads', 'queue', 'EX-1'), 'utf8').trim();
-    const transcript = writeSession(root, [asks('Can EX-1 be merged now?'), ...says('yes')]);
-    const counts = (stopped: string, config: object) => {
+    const args = ['EX-1', '--allow-guard', '--by', 'owner'];
+    const argv = ['merge', ...args, '--owner-said', 'yes'];
+    const command = `ravenseat ${argv.join(' ')}`;
+    const above = ['bash.exe', client === 'codex' ? 'codex.exe' : 'agy.exe', 'WindowsTerminal.exe'].map((name, i) => ({ pid: 100 + i, ppid: 101 + i, name, cmd: name, started: 1000 - i }));
+    const counts = (stopped: string, { question = 'Can EX-1 be merged now?', config = {} } = {}) => {
+      const home = fs.mkdtempSync(path.join(root, 'home-'));
+      const data = path.join(home, 'data'); // a new one each time: a removed one reads as lost records of used lines
       const at = new Date(Date.now() - 60_000).toISOString();
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [{ ...TASK, blocks: [{ code: 'merge-guard', from: at, stop: { tip: stopped, at } }] }] }));
-      return saidYes('ravenseat merge EX-1 --allow-guard --owner-said yes', { transcript, folder, config });
+      seedQueue(data, { tasks: [{ ...TASK, status: 'review', blocks: [{ code: 'merge-guard', from: at, stop: { tip: stopped, at } }] }] });
+      const transcript = client === 'codex' ? CX.writeSession(home, [CX.asks(question), ...CX.says('yes'), CX.runs(command)]) : AG.writeTranscript(home, [AG.asks(question), AG.says('yes'), AG.runs(command)]);
+      const env = client === 'codex' ? { CODEX_THREAD_ID: CX.THREAD } : { ANTIGRAVITY_CONVERSATION_ID: AG.CONV, ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.CONV };
+      const k = { root: repo, branchPrefix: 'queue/', ...config };
+      const hook = saidYes(command, { transcript, folder: data, config: k, use: true });
+      const refused = check({ name: 'merge', args, config: k }, { list: () => above, host: client, board: () => null, pid: 100, folder: data, env, home, cwd: root, argv });
+      return [hook, refused === null];
     };
-    expect(counts(tip, { root: repo })).toBe(true);
-    expect(counts('b'.repeat(40), { root: repo })).toBe(false);
-    expect(counts(tip, { root: repo, branchPrefix: 'other/' })).toBe(false); // no such branch
-    expect(counts(tip, { root: path.join(root, 'not-there') })).toBe(false); // git cannot run
+    expect(counts(tip)).toEqual([true, true]);
+    expect(counts('b'.repeat(40)), 'another commit').toEqual([false, false]);
+    expect(counts(tip, { question: 'Can EX-2 be merged now?' }), 'another task').toEqual([false, false]);
+    expect(counts(tip, { config: { branchPrefix: 'other/' } }), 'no such branch').toEqual([false, false]);
+    expect(counts(tip, { config: { root: path.join(root, 'not-there') } }), 'git cannot run').toEqual([false, false]);
   });
 
   it('a click on the running board is written with Codex recorded and the board\'s terminal closed', async () => {

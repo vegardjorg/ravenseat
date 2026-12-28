@@ -723,7 +723,7 @@ function createHost({
       // A held step alone on its line: the owner's yes to it opens it. Beside another command, that one could be what is held.
       if (!SC.commandList(command).readings.every((commands) => commands.length === 1)) return main;
       const line = withoutEscapes(command);
-      const said = { transcript: input.transcript, folder: reads.dataFolder(), config: cfg, use: input.useYes, git: shellContext.git && ((args) => shellContext.git(cfg.root, args)) };
+      const said = { transcript: input.transcript, folder: reads.dataFolder(), config: cfg, use: input.useYes };
       if (!opened.has(line)) opened.set(line, require('../../approval/hostOwner.js').saidYes(line, said));
       if (!opened.get(line)) return main;
     }

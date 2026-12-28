@@ -230,9 +230,9 @@ function whyNow({ folder, cwd, list = HP.readProcesses, host = null, last = null
  * @param {{ transcript: string, folder: string, config?: object, use?: boolean, tool?: string }} o use: uses the yes up, as the
  *   hook does before the call runs; the command itself only looks. tool: 'Bash' or 'PowerShell', whose quotes the line has;
  *   left out by the Codex hook, which does not know the shell, so an owner flag that either of them sees counts.
- *   post: this is the GitHub post itself, about to go out (postRefusal), which ends its yes; git: (args) => output or null, for tests
+ *   post: this is the GitHub post itself, about to go out (postRefusal), which ends its yes
  */
-function saidYes(command, { transcript, folder, config = {}, use = false, tool, post = false, git = null }) {
+function saidYes(command, { transcript, folder, config = {}, use = false, tool, post = false }) {
   const AA = require('../approvalAsk.js');
   if (AA.setupOf(config).ask) return false; // approvals.ask on: a yes in the chat does not count, and there is no dialog here
   const chat =AA.ownerAnswerOptions(transcript, () => folder);
@@ -251,7 +251,7 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool, 
     protectedPaths: Array.isArray(config.protectedPaths) ? config.protectedPaths : [],
     pluginMay: (name) => require('../pluginFetch.js').powersNow(config, name, config.root),
     // The task branch's commit, as hook-push-guard.mjs reads it: a short yes after a merge guard stop counts for that commit only.
-    tipOf: (id) => (git ?? require('../queueGit.js').makeGit(config.root ?? process.cwd()))(['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${config.branchPrefix || 'queue/'}${id}`]),
+    tipOf: (id) => require('../queueGit.js').makeGit(config.root ?? process.cwd())(['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${config.branchPrefix || 'queue/'}${id}`]),
   };
   const found = AA.overrideFinding(command, { ...rules, tool, ...chat, ownerSpend, ...(use ? {} : { ownerRecord: () => false, onChatApply: null }) });
   AA.takeOwnerLineNotes(); // they are Claude Code's words about a call that ran with no yes
@@ -394,13 +394,13 @@ function ownChat(client, { env, home, cwd }) {
  * owner's line, so naming another session opens nothing. Never for setup: what guards a session is not changed from inside
  * it. argv: the command's own words, with --owner-said; cwd: the folder the command stands in.
  */
-function saidInChat(client, call, { folder, argv = process.argv.slice(2), env, home, cwd, post = false, git }) {
+function saidInChat(client, call, { folder, argv = process.argv.slice(2), env, home, cwd, post = false }) {
   if (call.name === 'setup') return false;
   try {
     const { transcript, answer } = ownChat(client, { env, home, cwd });
     if (!answer || !CHATS[client].reader().ranHere(transcript, argv, answer.at)) return false;
     const line = ['ravenseat', ...argv].map((w) => (/^[\w./:=@,+-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
-    return saidYes(line, { transcript, folder: folder ?? require('../queueConfig.js').dataFolder(), config: call.config, tool: 'Bash', post, git });
+    return saidYes(line, { transcript, folder: folder ?? require('../queueConfig.js').dataFolder(), config: call.config, tool: 'Bash', post });
   } catch {
     return false; // error-ignored: no yes known, so the refusal stands
   }
