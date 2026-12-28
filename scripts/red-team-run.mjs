@@ -104,7 +104,7 @@ function vitestRun(args, { env, stdio }) {
     if (res.error) console.error(`red-team-run: could not start vitest: ${res.error.message}`);
     let counts = {};
     try {
-      counts = JSON.parse(fs.readFileSync(file, 'utf8'));
+      counts = JSON.parse(fs.readFileSync(file, 'utf8')); // node-safety-ok: CountsReporter above wrote it, without a BOM
     } catch {
       // error-ignored: unknown counts, so a red run stays red
     }
