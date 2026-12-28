@@ -888,13 +888,17 @@ const oneBashCall = (s) => !/[$`<>\r\n]/.test(s) && ONE_BASH_CALL.test(s) && inn
 const TEXT_FIELDS = new Set(['title', 'description', 'mission', 'acceptance', 'risk_first', 'no_criteria_reason', 'owned_files',
   'shared_patch', 'reads', 'depends_on', 'labels', 'class', 'value', 'content_min', 'priority_bonus', 'model', 'effort', 'own_track']);
 
+/** Does a `${ … }` that is more than a plain name start at line[i]? Bash nests quotes in it (`"${x:-"'"}"`). */
+const braceExpansion = (line, i) => line[i] === '$' && line[i + 1] === '{' && !/^\w+\}/.test(line.slice(i + 2));
+
 /**
  * FRICTION-CUT-1: a line as bash splits it: segments { op, words } (op: the operator before it), each word { start, end,
  * text, raw, tail }. tail: where a quoted rest that bash hands over as it stands begins (0: the whole word is quoted), -1 when
  * there is none, or -2 when bash fills in a variable in the word (it can become other words, and flags).
- * `sure` is false when a part is not read here (a substitution, a heredoc, a bracket, a comment, a redirect to a file, an
- * open quote); the segments then hold only what stands before that part.
+ * `sure` is false when a part is not read here (a substitution, a `${ … }` that is more than a name, a heredoc, a bracket, a
+ * comment, a redirect to a file, an open quote); the segments then hold only what stands before that part.
  */
+
 function bashSegments(line) {
   const segments = [{ op: '', words: [] }];
   const done = (sure) => ({ segments, sure });
@@ -916,7 +920,7 @@ function bashSegments(line) {
     const word = { start: i, end: i, text: '', raw: '', tail: -1 };
     while (i < line.length && !/[\s;&|<>()]/.test(line[i])) {
       const c = line[i];
-      if (c === '`' || (c === '$' && /['"([]/.test(line[i + 1] ?? ''))) return done(false);
+      if (c === '`' || (c === '$' && /['"([]/.test(line[i + 1] ?? '')) || braceExpansion(line, i)) return done(false);
       if (c === "'" || (c === '\\' && line[i + 1] === "'")) {
         if (word.tail === -1) word.tail = i - word.start;
         const end = c === '\\' ? i + 1 : line.indexOf("'", i + 1);
@@ -927,7 +931,7 @@ function bashSegments(line) {
         let plain = true;
         if (word.tail === -1) word.tail = i - word.start;
         for (i++; line[i] !== '"'; i++) {
-          if (i >= line.length || line[i] === '`' || (line[i] === '$' && /[([]/.test(line[i + 1] ?? ''))) return done(false);
+          if (i >= line.length || line[i] === '`' || (line[i] === '$' && /[([]/.test(line[i + 1] ?? '')) || braceExpansion(line, i)) return done(false);
           if (line[i] === '$' && /[\w{@*#?!$-]/.test(line[i + 1] ?? '')) plain = false;
           if (line[i] === '\\' && /["\\$`]/.test(line[i + 1] ?? '')) i++;
           word.text += line[i];
@@ -982,7 +986,8 @@ function withoutEditText(line, { bonus = false } = {}) {
   const filled = words.findIndex((w) => w.tail === -2);
   return withoutWords(line, words.slice(0, filled < 0 ? words.length : filled).filter((w, k) => {
     const flag = words[k - 1]?.raw;
-    return w.tail === 0 && (QUEUE_TEXT_FLAGS.has(flag) || (bonus && flag === '--bonus') || QUEUE_TEXT_AT[words[1].raw] === k || (flag === '--json' && words[1].raw === 'edit' && stored(w.text)));
+    // A quoted flag (`--text "--by" owner`) is still a flag to the CLI, so it stays for the checks.
+    return w.tail === 0 && !w.text.startsWith('-') && (QUEUE_TEXT_FLAGS.has(flag) || (bonus && flag === '--bonus') || QUEUE_TEXT_AT[words[1].raw] === k || (flag === '--json' && words[1].raw === 'edit' && stored(w.text)));
   }));
 }
 const QUEUE_START = new RegExp(String.raw`^[ \t]*(?:${CLI_NAMES.join('|')})[ \t]`);

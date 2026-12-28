@@ -43,7 +43,20 @@ describe('a search is a read', () => {
     [`grep() { eval "$2"; }; grep -n "${PUSH} origin main"`],
     [`grep -n "${PUSH} origin main" x.txt; eval "$_"`],
     [`grep -n "a" x.txt; ${R} merge T-1`],
+    // Bash nests quotes in a brace expansion, so what looks like the pattern here is a live command.
+    [`echo "\${x:-"'"}" '; grep -n ' ; ${PUSH} origin main ; echo ' f ' \\'`],
+    [`env \${x:-A=1;grep 'bash' -c '${PUSH} origin main'}`],
+    [`env \${x:-A=1;grep '${PUSH} origin main;' x.txt}`],
   ])('is still stopped: %s', (command) => expect(stops(command)).not.toBe(''));
+
+  it('a brace expansion outside quotes keeps the question the main session gets', () => {
+    const main = (c: string) => assess(c, { baseBranch: 'main', tool: 'Bash' })?.rule;
+    expect(main(`env \${x:-A=1;grep '${PUSH} origin main;' x.txt}`)).toBe('unread-push');
+    expect(main(`echo \${x:-"\${y:-"'"}"} '; grep ' ; ${PUSH} origin main ; echo ' f ' \\'`)).toBe('unread-push');
+  });
+  it('a plain variable name in braces changes nothing', () => {
+    for (const x of ['"${x}"', '${HOME}', "'${x:-a}'", '"\\${x:-a}"']) expect(stops(`echo ${x}; grep -n '${PUSH} origin main' x.txt`), x).toBe('');
+  });
 });
 
 describe('a stored text runs nothing', () => {
@@ -57,6 +70,17 @@ describe('a stored text runs nothing', () => {
     // In double quotes bash runs the backticks, so the line is judged as before.
     expect(record(`${R} edit T-1 --reason "\`cp x ${RECORDS.transcript}\`"`)?.rule).toBe('owner-record-write');
   });
+});
+
+describe('a quoted flag is a flag, also where a queue command takes a text', () => {
+  it.each([
+    `${R} question T-1 --text "--by" owner`,
+    `${R} question T-1 --text '--by=owner'`,
+    `${R} question T-1 --text "--owner-said" "yes"`,
+    `${R} finding "--by" owner`,
+    `${R} finding "--force"`,
+    `${R} edit T-1 --reason "--force"`,
+  ])('is still stopped: %s', (command) => expect(stops(command)).not.toBe(''));
 });
 
 describe('a queue command that only reads', () => {
