@@ -390,10 +390,50 @@ describe('MERGE-YES-PLAIN-1 (FR-268): a short yes to a plain merge question afte
   });
 
   it.each([
-    'Merge T-1 with the count raised?', 'Shall I merge T-1?', 'OK to merge T-1 anyway?', 'Is it ok to merge T-1 now?', '**1. T-1: merge it with the count raised?**\nRec: yes, because it is one test.',
-    'The merge guard stopped T-1 on one count. Merge it with the count raised?', 'T-1 can go in. May T-1 be merged with 4 tests?', 'Kan T-1 merges med tallet hevet?', 'Skal jeg merge T-1 med tallet hevet fra 3 til 4?', 'T-2 is done. Merge T-1 with the count raised?',
+    'Merge T-1 with the count raised?', 'Shall I merge T-1?', 'Is it ok to merge T-1 now?', '**1. T-1: merge it with the count raised?**\nRec: yes, because it is one test.',
+    'The merge guard stopped T-1 on one count. Merge it with the count raised?', 'T-1 can go in. May T-1 be merged with the higher count?', 'Kan T-1 merges med tallet hevet?', 'Skal jeg merge T-1 med tallet hevet fra 3 til 4?', 'T-2 is done. Merge T-1 with the count raised?',
+    'Merge T-1 with hooks.json as it is?', 'Merge T-1 with `plugin/hooks/hooks.json` accepted?', 'Merge T-1 now with the file plugin/hooks/hooks.json as is?', 'Can T-1 be merged now?', 'Kan T-1 merges nå med det høyere antallet?', 'Merge T-1 med fila hooks.json som den er?', 'Skal jeg merge T-1 med hooks.json godtatt?',
+    'Merge T-1 with the count raised?\nRec: yes, because it is one test. If no, it waits.\nReply: yes / no',
   ])('passes: %s', (q) => {
     expect(ask({ q })?.decision).toBe('allow');
+  });
+
+  // reviewer-security#1:H1: the yes is for the question it answers, not for another one about the same task.
+  it('a yes with a number or an id counts only for the question it answers', () => {
+    const two = '1. Merge T-1 with the count raised?\n2. Shall I start a fix round for T-1?';
+    expect(ask({ q: two, said: '1 ja' })?.decision).toBe('allow');
+    for (const said of ['2 ja', '2: yes', 'ja', '1-2 ja']) refused({ q: two, said }, /does not plainly ask to merge T-1/);
+    refused({ q: '1. Merge T-1?\n2. Merge T-2?', said: '2 ja' }, /names T-2, not T-1 alone/);
+    expect(ask({ q: '1. Merge T-1?\n2. Merge T-2?', said: '1 ja' })?.decision).toBe('allow');
+    // An id before the yes picks its questions too (the guard also reads such a line as one that names the task).
+    const byId = (asked: string) => A.yesCovers({ text: 'T-1: ja', asked }, { name: 'merge', args: ['T-1', '--allow-guard'] }, { ids: ['t-1'], stopped: true });
+    expect(['1. Merge T-1?\n2. Merge T-2?', 'Merge T-1 and T-2?', two].map(byId)).toEqual([true, false, false]);
+    refused({ q: '1. Merge T-1?\nRec: yes.\n2. Merge T-1 with the count raised?\nRec: no.', said: '2 ja' }, /its advice is no plain yes/);
+    expect(ask({ q: two, said: '2 yes', mode: 'rigid' })?.decision).toBe('deny');
+  });
+
+  it.each(['Shall I merge main into T-1?', 'Shall I start a fix round for T-1 before the merge?', 'Shall I ask a reviewer to read T-1 again and merge T-1 with its fixes?'])('"2 ja" to another question with a merge in it: %s', (other) => {
+    refused({ q: `1. Merge T-1 with the count raised?\n2. ${other}`, said: '2 ja' }, /does not plainly ask to merge T-1/);
+  });
+
+  // reviewer-security#1:M1: any other ending may be a changed or a different merge.
+  it.each([
+    'Merge T-1 with the log test dropped?', 'Merge T-1 and delete the branch?', 'Merge T-1 into release?', 'Merge T-1 to production?', 'Merge T-1 by squashing it?', 'Merge T-1 anyway?', 'Merge T-1, with a new test added?', 'Merge T-1 (minus the log)?', 'Merge T-1: only the docs?',
+    'Can T-1 be merged with the log test dropped?', 'Can T-1 be merged into release?', 'Can T-1 be merged and the branch deleted?', 'Can T-1 be merged by hand?', 'Kan T-1 merges med loggen fjernet?', 'Kan T-1 merges og grenen slettes?', 'T-1: merge it and drop the log?', 'T-1: can it be merged into release?',
+    'Merge T-1 with the count lowered?', 'Merge T-1 with the count raised and the log dropped?', 'Merge T-1 with 4 tests?', 'Merge T-1 with the count?', 'Merge T-1 with hooks.json changed?', 'Merge T-1 with hooks.json?', 'Merge T-1 med tallet senket?',
+    'Merge T-1 "with the log dropped"?', 'Shall I "drop the log and" merge T-1?', 'Merge T-1 `minus the log`?', 'Shall I drop the log and\nmerge T-1?', 'Merge T-1\nwith the log dropped?', 'Merge T-1? With the log dropped?', 'Merge past T-1?',
+  ])('an ending outside the closed set needs the flag: %s', (q) => {
+    refused({ q }, /does not plainly ask to merge T-1.*other words.*must name --allow-guard/);
+  });
+
+  it.each([
+    'Merge T-1? I drop the log first.', 'Merge T-1 with the count raised? But the log goes out.', "T-1 shouldn't go in as it stands. Merge T-1?", 'Merge T-1?\n\nI wait until CI is green.', 'Merge T-1? Rec: yes, because it runs after the fix.', 'Kan T-1 merges? Jeg venter til CI er ferdig, men det går fort.', 'Merge T-1? It goes in tomorrow.', 'Merge T-1? If yes, I drop the log.',
+  ])('a hold word anywhere in the question holds: %s', (q) => {
+    refused({ q }, /does not plainly ask to merge T-1/);
+  });
+
+  it('the flag in the question still passes any ending', () => {
+    expect(ask({ q: 'Merge T-1 with --allow-guard and delete the branch?' })?.decision).toBe('allow');
   });
 
   it('passes in the rigid mode on its own short yes, and holds on one it does not know', () => {
