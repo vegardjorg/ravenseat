@@ -12,4 +12,11 @@ node scripts/orchestrator/queue.mjs backup on <repo or path> [--every <hours>] [
                                                                --every alone changes the hours)
 node scripts/orchestrator/queue.mjs backup off                  (no more backups; the copies already sent stay)
 node scripts/orchestrator/queue.mjs backup now                  (one backup at once)
-node scripts/orchestrator/queue.mjs backup restore              (brings a backup back into this project)
+node scripts/orchestrator/queue.mjs backup restore <repo or path> [--project <name>] [--machine <name>] [--yes]   (brings
+                                                               a backup back into this project, also before init. Shows
+                                                               what it found and changes nothing without --yes. The newest
+                                                               of several computers is taken; the queue here is replaced
+                                                               whole and copied to before-restore/ first. Tasks that ran
+                                                               come back as waiting. Plan documents that are not here are
+                                                               listed and written; agent instruction files never are.
+                                                               cli/backupRestore.mjs)
