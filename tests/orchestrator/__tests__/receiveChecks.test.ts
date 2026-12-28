@@ -199,10 +199,8 @@ describe('receive: the git processes of one run (TEST-FAST-2)', { timeout: 120_0
   const traced = (p: ReturnType<typeof project>, preload: string | null = null) => {
     const trace = fs.mkdtempSync(path.join(p.folder, 'trace-'));
     p.env.GIT_TRACE2_EVENT = trace;
-    if (preload) p.env.NODE_OPTIONS = `--import=${preload}`;
+    if (preload) p.env.NODE_OPTIONS = `${p.env.NODE_OPTIONS ?? ''} --import=${preload}`.trim();
     const r = p.run('receive', 'A');
-    delete p.env.GIT_TRACE2_EVENT;
-    delete p.env.NODE_OPTIONS;
     const calls = fs.readdirSync(trace).flatMap((f) => {
       const start = fs.readFileSync(path.join(trace, f), 'utf8').split('\n').find((l) => l.includes('"event":"start"'));
       const row = start ? (JSON.parse(start) as { sid: string; argv: string[] }) : null;
