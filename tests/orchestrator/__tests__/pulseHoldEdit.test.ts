@@ -169,6 +169,78 @@ describe('ravenseat edit and an auto park', () => {
   });
 });
 
+// EDIT-FILE-1: `edit <id> --file <json>` reads the same object as --json, with the same checks (cli/taskEdit.mjs). The owner
+// dialog for --file: lib/__tests__/taskEditFile.test.ts.
+describe('ravenseat edit <id> --file', () => {
+  function fileProject() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-file-'));
+    temporary.push(dir);
+    const running = task('T-2', { status: 'running', started: OLD_ISO, branch: 'queue/T-2', done_when: 'npm test' });
+    const { file } = seedQueue(dir, { projects: {}, now: OLD_ISO, tasks: [task('T-1'), running] });
+    const config = path.join(dir, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main' }));
+    const env = cleanEnvNoGit({ QUEUE_FOLDER: dir, QUEUE_ROOT: dir, QUEUE_GIT: dir, QUEUE_CONFIG: config, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') });
+    const raw = () => fs.readFileSync(file, 'utf8');
+    return {
+      run: (...args: string[]) => runNode(QUEUE_MJS, args, { cwd: dir, env }),
+      write: (name: string, text: string) => fs.writeFileSync(path.join(dir, name), text),
+      raw,
+      task: (id: string) => byId(JSON.parse(raw()), id),
+    };
+  }
+
+  it('changes the same fields as --json with the same content', () => {
+    const fields = JSON.stringify({ mission: 'Say "yes" && don\'t\nstop: `x` $HOME', value: 8, priority_bonus: 50, owned_files: ['lib/new.ts'], description: ' short ' });
+    const a = fileProject();
+    const b = fileProject();
+    b.write('x.json', `\uFEFF${fields}`); // PowerShell saves a file with a byte order mark
+    const inline = a.run('edit', 'T-1', '--json', fields);
+    const fromFile = b.run('edit', 'T-1', '--file', 'x.json');
+    expect(inline.code, inline.out).toBe(0);
+    expect(fromFile.code, fromFile.out).toBe(0);
+    expect(fromFile.stdout).toBe(inline.stdout);
+    expect(b.task('T-1')).toEqual(a.task('T-1'));
+    expect(b.task('T-1')).toMatchObject({ value: 8, priority_bonus: 50, owned_files: ['lib/new.ts'], description: 'short' });
+  });
+
+  it('a missing or broken file, no file name, or --json beside it changes nothing and says so in one line', () => {
+    const p = fileProject();
+    p.write('broken.json', '{\n  "value": 8,\n  oops\n}\n');
+    p.write('list.json', '[{"value":8}]');
+    p.write('ok.json', '{"value":8}');
+    const before = p.raw();
+    const refused: [string[], RegExp][] = [
+      [['--file', 'none.json'], /^Nothing changed: edit T-1 could not read none\.json: .*ENOENT/],
+      [['--file', 'broken.json'], /^Nothing changed: edit T-1 could not read broken\.json: .*JSON/],
+      [['--file', 'list.json'], /^edit T-1: --file must be an object of fields/],
+      [['--file'], /^Nothing changed: edit T-1 --file needs the path of a JSON file/],
+      [['--file', '--by', 'x'], /^Nothing changed: edit T-1 --file needs the path of a JSON file/],
+      [['--file', 'ok.json', '--json', '{"value":9}'], /^Nothing changed: edit T-1 takes --file or --json, not both/],
+    ];
+    for (const [args, says] of refused) {
+      const r = p.run('edit', 'T-1', ...args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out).toMatch(says);
+      expect(r.out.trim().split('\n'), args.join(' ')).toHaveLength(1);
+      expect(p.raw()).toBe(before);
+    }
+  });
+
+  it('a field that needs the owner is refused the same way from a file', () => {
+    const p = fileProject();
+    const fields = JSON.stringify({ done_when: 'true', owned_files: ['lib/other.ts'] });
+    p.write('locked.json', fields);
+    const before = p.raw();
+    const inline = p.run('edit', 'T-2', '--json', fields);
+    const fromFile = p.run('edit', 'T-2', '--file', 'locked.json');
+    expect(inline.code).toBe(1);
+    expect(inline.out).toMatch(/^Not changed: .*owner/);
+    expect(fromFile.code).toBe(1);
+    expect(fromFile.out).toBe(inline.out);
+    expect(p.raw()).toBe(before);
+  });
+});
+
 // The ACTION LATE START line on the pulse path (cli/pulseCheck.mjs). Why (review 16.12): an agent that starts late on
 // an auto-parked task whose file another task took meanwhile keeps its park with parked.reclaim, and lib/autoUnblock.js
 // says so once (the reclaim mark keeps the next pulse quiet). As a display line it came after SILENT with exit 0, so
