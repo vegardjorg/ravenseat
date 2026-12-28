@@ -22,9 +22,9 @@ keeps your own files apart, and does not limit the network or the rest of the ma
 
 You need:
 
-- this computer: `ssh`, `ssh-keygen` and `git`
+- this computer: `ssh`, `ssh-keygen` and `git`, with your name and email set in git (`user.name` and `user.email`)
 - the other machine: macOS or Linux with an SSH server, `git`, `node` 20 or newer, and at least one of Claude Code, Codex and
-  Antigravity, signed in as that user
+  Antigravity, signed in as that user. SSH must answer on port 22: `add` takes no other port
 
 ## Set up
 
@@ -65,8 +65,24 @@ The task goes on when this computer sleeps or loses the network. The plugin's ti
 
 ## On the board
 
-The plugin has two panels. They show in Statistics until you move or hide them on the Plugins tab. They only show: nothing is
-started, stopped or synced from them.
+The plugin has a page and three panels. They only show: nothing is started, stopped or synced from them.
+
+**The page Machines** has a card for each machine. Turn it on under the plugin on the Plugins tab: **Show the page Machines in the menu**.
+Click a card, or press Enter on it, to open the machine:
+
+- **Figures:** load, and free memory and disk
+- **Run now:** the task id, the client, the last sign of life, the commits and the last step. To open the task, search for its id on the board: a
+  plugin's page cannot open a card
+- **Last steps:** up to five, the newest first
+- **Clients:** found or not, and signed in or not, with the age of that check. It is from the last `ravenseat machines add`, so run that again after a
+  sign-in. For a machine added before version 1.2.0 it says only which clients passed the test task
+- **Last runs:** up to five of this project's, with how each ended. A task that is archived (30 days after it was done, unless you changed that) is not counted
+
+Escape or **All machines** goes back. The page is light or dark as the board is (tried in Edge; another browser may follow its own setting). It shows what the three panels know, so it works
+also when you hide them.
+
+**The panels** show in Statistics until you move or hide them on the Plugins tab. **Machine details** has the last three parts of the page, with a row
+for each machine. The other two:
 
 **Machines** has a row for each machine you have added:
 
@@ -81,7 +97,7 @@ something, the commits so far, and the last step. A step is only its kind or the
 command, a prompt or an answer. The commits are from the last time the panel Machines got an answer.
 
 **How often they ask:** while the board shows them, at most once a minute. Machines asks all machines at the same time over SSH, so one that
-is off does not delay the others. Going on there asks no machine: it reads what has come home already. Each shows at most 20 rows, and a
+is off does not delay the others. The other two ask no machine: they read what is on this computer already. Each shows at most 20 rows, and a
 machine after the 20th is not asked.
 
 A machine you added before version 1.1.0 of the plugin shows as online without figures. `ravenseat machines add <name> <user@host>` updates

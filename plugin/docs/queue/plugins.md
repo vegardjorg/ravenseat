@@ -284,7 +284,8 @@ PAGE_SHOTS_WIDTHS=1440,390
 
 ### Run ravenseat in your own terminal
 
-`ravenseat` is found only inside Claude Code. Where a step below says your own terminal, open one in the project folder and write
+After `node scripts/install.mjs --user`, a new terminal finds `ravenseat` by itself, and you can skip this part. With the Claude Code
+plugin alone, `ravenseat` is found only inside Claude Code. Where a step below says your own terminal, open one in the project folder and write
 `node "<plugin folder>/scripts/orchestrator/ravenseat.mjs"` instead of `ravenseat`. In Claude Code, the `terminal` row of
 `ravenseat doctor` shows that line with the right folder.
 

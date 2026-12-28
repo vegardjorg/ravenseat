@@ -235,7 +235,8 @@ const STANDARD = Object.freeze({
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
   // The session log line (SESSION-SIZE-WARN-1, lib/sessionLogSize.js DEFAULT_MB): at most one line a day on what the size
-  // costs (disk space and reading time, not tokens) when the orchestrator's own session log passes warnMb MB. 0 = off.
+  // costs (the file: disk space and reading time; what each compaction carries over: tokens on every turn) when the
+  // orchestrator's own session log passes warnMb MB. 0 = off.
   sessionLog: { warnMb: 200 },
   // Commands that deploy (e.g. "vercel --prod", "fly deploy"). The push guard ASKS before any command that starts with
   // one of them, from an agent or the main session (a simple prefix match after env prefixes; never complete, so keep

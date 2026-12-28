@@ -369,6 +369,30 @@ function write(folder, waits) {
 }
 
 /**
+ * SWEEP-APPROVAL-1: the waits less those older than the start of another agent on the same task: the waiting one was stopped
+ * and replaced. A reviewer replaces nobody. Shared by the pulse (cli/pulse/collect.mjs approvalWaits) and the board.
+ * @param {Record<string, {at: string}>} waits
+ * @param {{ rows: object[], agentTask: Map<string, string|null>, taskOf?: (agentId: string) => string|null }} io  rows: the time
+ *   log; agentTask and taskOf as in waitingTasks
+ */
+function withoutReplaced(waits, { rows, agentTask, taskOf = () => null }) {
+  const { bare } = require('./agentGuard.js');
+  const reviewers = require('./queueLogic.js').REVIEWER_TYPES;
+  const starts = (rows ?? []).filter((r) => r?.event === 'start' && r.agent_id && !reviewers.includes(bare(r.agent_type)));
+  const idOf = (agentId) => agentTask.get(agentId) ?? taskOf(agentId);
+  const replaced = ([agentId, w]) => {
+    const id = idOf(agentId);
+    const since = Date.parse(w?.at ?? '');
+    if (id == null || !Number.isFinite(since)) return false;
+    return starts.some((r) => {
+      const t = Date.parse(r.time ?? '');
+      return Number.isFinite(t) && t > since && r.agent_id !== agentId && idOf(r.agent_id) === id;
+    });
+  };
+  return Object.fromEntries(Object.entries(waits ?? {}).filter((x) => !replaced(x)));
+}
+
+/**
  * The tasks that wait on an approval now: a saved wait whose agent belongs to a running task (`agentTask`, from the time
  * log) and whose transcript has not been written since the notification.
  * @param {Record<string, {at: string, tool: string}>} waits
@@ -418,5 +442,6 @@ module.exports = {
   read,
   merge,
   write,
+  withoutReplaced,
   waitingTasks,
 };

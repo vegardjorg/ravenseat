@@ -330,6 +330,7 @@ that opens a push, and a compaction that Antigravity starts by itself.
   the whole command in it opens one post, when the preview you saw has not changed since. The hooks must be installed, and
   Ravenseat must see the programs of the session. A sandbox can hide them (it did in a run of agy 1.6.4 without full access):
   then the post is refused, and you run it in your own terminal.
+  - **A backup back on a new computer:** "ravenseat backup restore <repo>" replaces the whole queue, so under Codex and Antigravity you run it in your own terminal. It works before "ravenseat init", and the backup may come from any of the three clients.
 - Full access, for every task. Measured with agy 1.6.4: hooks run in the session, in its subagents and in a reviewer, but in a
   builder's worktree only when that folder has `.agents` too. So before it starts a builder, Ravenseat copies the hook files of the
   project's `.agents/plugins/ravenseat` there (`worktreeHooks.js`), with a `.gitignore` of their own that keeps them out of git.

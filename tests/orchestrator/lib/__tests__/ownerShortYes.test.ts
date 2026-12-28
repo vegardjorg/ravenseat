@@ -361,6 +361,171 @@ describe('a held step prints a question a plain yes answers', () => {
   });
 });
 
+describe('MERGE-YES-PLAIN-1 (FR-268): a short yes to a plain merge question after the merge guard stopped the task', () => {
+  const TIP = 'abcdef1234567890abcdef1234567890abcdef12';
+  const PLAIN = 'Can T-1 be merged with the test count raised from 3 to 4?';
+  const STOPPED = { code: 'merge-guard', from: ago(9), stop: { tip: TIP, at: ago(5) } };
+  type Setup = { q?: string; said?: string; block?: object | null; tip?: string | null; queue?: string | null; mode?: string; command?: string; rows?: string[] };
+  const setup = ({ q = PLAIN, said = 'Ja', block = STOPPED, tip = TIP.slice(0, 7), queue, mode = 'loose', rows }: Setup) => {
+    const dir = mkdtempSync(join(tmpdir(), 'merge-yes-'));
+    dirs.push(dir);
+    const text = queue === undefined ? JSON.stringify({ tasks: [{ id: 'T-1', status: 'review', blocks: block ? [block] : [] }, { id: 'T-2', status: 'review' }] }) : queue;
+    if (text !== null) writeFileSync(join(dir, 'queue.json'), text);
+    writeFileSync(join(dir, 'session.jsonl'), `${(rows ?? [assistant(q), owner(said)]).join('\n')}\n`);
+    const o = { ask: false, queueWork: true, boardPort: 2000, ownerAssent: mode, ownerLineMode: 'log', ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => dir), tipOf: (id: string) => (id === 'T-1' ? tip : null) };
+    return (command: string) => AA.overrideFinding(command, o) as { decision: string; rule: string; reason: string } | null;
+  };
+  const ask = (s: Setup) => setup(s)(s.command ?? mergeSaid('T-1', s.said ?? 'Ja'));
+  const refused = (s: Setup, lacked: RegExp) => {
+    const f = ask(s);
+    expect(f, JSON.stringify(s)).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(f!.reason).toMatch(lacked);
+    expect(f!.reason).not.toContain('--reading');
+  };
+
+  it('the case of FR-268 passes on the first short yes, once', () => {
+    const run = setup({});
+    expect(run(mergeSaid('T-1', 'Ja'))?.decision).toBe('allow');
+    expect(run(mergeSaid('T-1', 'Ja'))).toMatchObject({ decision: 'deny', rule: 'owner-line-one-pass' });
+  });
+
+  it.each([
+    'Merge T-1 with the count raised?', 'Shall I merge T-1?', 'Is it ok to merge T-1 now?', '**1. T-1: merge it with the count raised?**\nRec: yes, because it is one test.',
+    'The merge guard stopped T-1 on one count. Merge it with the count raised?', 'T-1 can go in. May T-1 be merged with the higher count?', 'Kan T-1 merges med tallet hevet?', 'Skal jeg merge T-1 med tallet hevet fra 3 til 4?', 'T-2 is done. Merge T-1 with the count raised?',
+    'Merge T-1 with hooks.json as it is?', 'Merge T-1 with `plugin/hooks/hooks.json` accepted?', 'Merge T-1 now with the file plugin/hooks/hooks.json as is?', 'Can T-1 be merged now?', 'Kan T-1 merges nå med det høyere antallet?', 'Merge T-1 med fila hooks.json som den er?', 'Skal jeg merge T-1 med hooks.json godtatt?',
+    'Merge T-1 with the count raised?\nRec: yes, because it is one test. If no, it waits.\nReply: yes / no',
+  ])('passes: %s', (q) => {
+    expect(ask({ q })?.decision).toBe('allow');
+  });
+
+  // reviewer-security#1:H1: the yes is for the question it answers, not for another one about the same task.
+  it('a yes with a number or an id counts only for the question it answers', () => {
+    const two = '1. Merge T-1 with the count raised?\n2. Shall I start a fix round for T-1?';
+    expect(ask({ q: two, said: '1 ja' })?.decision).toBe('allow');
+    for (const said of ['2 ja', '2: yes']) refused({ q: two, said }, /does not plainly ask to merge T-1/);
+    for (const said of ['ja', '1-2 ja', '1 ja\n2 ja']) refused({ q: two, said }, /is more than one question.*by its number \(1 ja\).*must name --allow-guard/);
+    refused({ q: '1. Merge T-1?\n2. Merge T-2?', said: '2 ja' }, /names T-2, not T-1 alone/);
+    expect(ask({ q: '1. Merge T-1?\n2. Merge T-2?', said: '1 ja' })?.decision).toBe('allow');
+    // An id before the yes picks its questions too (the guard also reads such a line as one that names the task).
+    const byId = (asked: string) => A.yesCovers({ text: 'T-1: ja', asked }, { name: 'merge', args: ['T-1', '--allow-guard'] }, { ids: ['t-1'], stopped: true });
+    expect(['1. Merge T-1?\n2. Merge T-2?', 'Merge T-1 and T-2?', two].map(byId)).toEqual([true, false, false]);
+    refused({ q: '1. Merge T-1?\nRec: yes.\n2. Merge T-1 with the count raised?\nRec: no.', said: '2 ja' }, /its advice is no plain yes/);
+    expect(ask({ q: two, said: '2 yes', mode: 'rigid' })?.decision).toBe('deny');
+  });
+
+  it.each(['Shall I merge main into T-1?', 'Shall I start a fix round for T-1 before the merge?', 'Shall I ask a reviewer to read T-1 again and merge T-1 with its fixes?'])('"2 ja" to another question with a merge in it: %s', (other) => {
+    refused({ q: `1. Merge T-1 with the count raised?\n2. ${other}`, said: '2 ja' }, /does not plainly ask to merge T-1/);
+  });
+
+  // reviewer-security#2:M1: a yes that answers more than one question, with or without an id in it, is no plain yes to the merge.
+  it.each([
+    '1. Merge T-1 with the count raised?\n2. Shall I drop the log test first?', '1. Shall I drop the log test?\n2. Merge T-1?', 'Shall I drop the log test?\n\nMerge T-1?', 'Merge T-1?\n\nShall I drop the log test too?',
+    'Merge T-1? Shall I drop the log test too?', 'Shall I drop the log test? Merge T-1?', 'Merge T-1?\n- Drop the log test too?', 'Shall I drop the log test?\n\nIt is slow.\n\nMerge T-1?', '1. Merge T-1?\n2. Merge it with the count raised?', 'Merge T-1? With the log dropped?',
+  ])('more than one question needs a picked number or the flag: %s', (q) => {
+    for (const said of ['Ja', 'yes']) refused({ q, said }, /is more than one question.*by its number \(1 ja\).*must name --allow-guard/);
+    expect(ask({ q, said: 'yes', mode: 'rigid' })?.decision).toBe('deny');
+  });
+
+  it('a picked number passes the plain merge question beside one with no id, and never the other', () => {
+    const q = '1. Merge T-1 with the count raised?\n2. Shall I drop the log test?';
+    for (const said of ['1 ja', '1: yes']) expect(ask({ q, said })?.decision, said).toBe('allow');
+    refused({ q, said: '2 ja' }, /does not name T-1/);
+    refused({ q, said: '1-2 ja' }, /is more than one question/);
+    expect(ask({ q: `Shall I start the next one?\n\nIt is small.\n\n${q}`, said: '1 ja' })?.decision).toBe('allow');
+    // The flag's name outside the question sentence names it for no question.
+    expect(ask({ q: '1. The stop is allow-guard. Merge T-1?\n2. Shall I drop the log test?' })?.decision).toBe('deny');
+    expect(ask({ q: '1. Merge T-1 with --allow-guard?\n2. Shall I drop the log test?' })?.decision).toBe('allow');
+  });
+
+  // reviewer-security#1:M1: any other ending may be a changed or a different merge.
+  it.each([
+    'Merge T-1 with the log test dropped?', 'Merge T-1 and delete the branch?', 'Merge T-1 into release?', 'Merge T-1 to production?', 'Merge T-1 by squashing it?', 'Merge T-1 anyway?', 'Merge T-1, with a new test added?', 'Merge T-1 (minus the log)?', 'Merge T-1: only the docs?',
+    'Can T-1 be merged with the log test dropped?', 'Can T-1 be merged into release?', 'Can T-1 be merged and the branch deleted?', 'Can T-1 be merged by hand?', 'Kan T-1 merges med loggen fjernet?', 'Kan T-1 merges og grenen slettes?', 'T-1: merge it and drop the log?', 'T-1: can it be merged into release?',
+    'Merge T-1 with the count lowered?', 'Merge T-1 with the count raised and the log dropped?', 'Merge T-1 with 4 tests?', 'Merge T-1 with the count?', 'Merge T-1 with hooks.json changed?', 'Merge T-1 with hooks.json?', 'Merge T-1 med tallet senket?',
+    'Merge T-1 "with the log dropped"?', 'Shall I "drop the log and" merge T-1?', 'Merge T-1 `minus the log`?', 'Shall I drop the log and\nmerge T-1?', 'Merge T-1\nwith the log dropped?', 'Merge past T-1?',
+  ])('an ending outside the closed set needs the flag: %s', (q) => {
+    refused({ q }, /does not plainly ask to merge T-1.*other words.*must name --allow-guard/);
+  });
+
+  it.each([
+    'Merge T-1? I drop the log first.', 'Merge T-1 with the count raised? But the log goes out.', "T-1 shouldn't go in as it stands. Merge T-1?", 'Merge T-1?\n\nI wait until CI is green.', 'Merge T-1? Rec: yes, because it runs after the fix.', 'Kan T-1 merges? Jeg venter til CI er ferdig, men det går fort.', 'Merge T-1? It goes in tomorrow.', 'Merge T-1? If yes, I drop the log.',
+  ])('a hold word anywhere in the question holds: %s', (q) => {
+    refused({ q }, /does not plainly ask to merge T-1/);
+  });
+
+  it('the flag in the question still passes any ending', () => {
+    expect(ask({ q: 'Merge T-1 with --allow-guard and delete the branch?' })?.decision).toBe('allow');
+  });
+
+  it('passes in the rigid mode on its own short yes, and holds on one it does not know', () => {
+    expect(ask({ mode: 'rigid', said: 'yes' })?.decision).toBe('allow');
+    expect(ask({ mode: 'rigid', said: 'Ja' })?.decision).toBe('deny');
+    refused({ mode: 'rigid', said: 'yes', block: null }, /no open merge guard stop/);
+  });
+
+  it.each(['yes', 'Ja', 'som anbefalt'])('two tasks in the question (%s)', (said) => {
+    for (const q of ['Merge T-1 and T-2 with the count raised? Rec: yes.', '1. Merge T-1 with the count raised?\nRec: yes.\n2. Merge T-2?\nRec: yes.', 'Merge T-1, which T-2 waits for? Rec: yes.'])
+      refused({ q, said }, /names T-1 and T-2, not T-1 alone/);
+  });
+
+  it.each([
+    'Shall I start a fix round for T-1 before the merge?', 'The merge guard stopped T-1. Shall I start a fix round?', 'Is T-1 merged?', 'Why was T-1 not merged?', 'Merge T-1 when CI is green?', 'Merge T-1 or park it?', 'Park T-1 and merge main?',
+    'Can T-1 wait until the merge?', 'Should I merge T-1 findings with the log?', 'T-1 stopped. Go on?', 'Merge T-1 without the raised count?', 'Should I ask who can merge T-1?',
+    'Shall I merge main into T-1?', 'Shall I merge it into T-1?', "Shall I merge it into T-1's branch?", "Merge T-1's findings?", 'Merge T-1.md?', 'Merge T-1 tomorrow?','Do you want to merge T-1 yourself?',
+  ])('another subject: %s', (q) => {
+    refused({ q }, /does not plainly ask to merge T-1/);
+  });
+
+  it('a question that does not name the task, or names another override', () => {
+    refused({ q: 'Shall I start the next one?' }, /does not name T-1/);
+    refused({ q: 'Merge T-2 with the count raised?' }, /names T-2, not T-1 alone/);
+    refused({ q: 'Merge T-1 with --allow-unreviewed?' }, /does not name --allow-guard/);
+  });
+
+  it.each(['Nei', 'no', 'ja, men vent', 'Ja?', 'ja hvis CI er grønn'])('a no, a condition or a question holds: %j', (said) => {
+    expect(ask({ said })?.decision).toBe('deny');
+  });
+
+  it('a question whose advice is no holds', () => {
+    refused({ q: `${PLAIN} Recommend: no.` }, /its advice is no plain yes/);
+    refused({ q: `${PLAIN} Rec: not sure.`, said: 'som anbefalt' }, /its advice is no plain yes/);
+  });
+
+  it('an owner line over 30 minutes old holds', () => {
+    const old = [row({ type: 'assistant', timestamp: ago(33), message: { role: 'assistant', id: 'm-1', content: [{ type: 'text', text: PLAIN }] } }), owner('Ja', { timestamp: ago(31) })];
+    expect(ask({ rows: old, block: { ...STOPPED, stop: { tip: TIP, at: ago(40) } } })).toMatchObject({ decision: 'deny', rule: 'owner-line-old' });
+  });
+
+  it.each<[string, Setup, RegExp]>([
+    ['no blocker recorded', { block: null }, /no open merge guard stop of T-1 is known/],
+    ['a closed one', { block: { ...STOPPED, to: ago(3) } }, /no open merge guard stop of T-1 is known/],
+    ['another blocker', { block: { ...STOPPED, code: 'gate-red' } }, /no open merge guard stop of T-1 is known/],
+    ['one set by hand, with no stopped merge behind it', { block: { code: 'merge-guard', from: ago(9), note: `tip ${TIP}` } }, /no open merge guard stop of T-1 is known/],
+    ['an older commit of the branch', { tip: '1234567' }, /the merge guard stopped an older commit of T-1/],
+    ['a branch that cannot be read', { tip: null }, /the commit of T-1 cannot be read/],
+    ['a stop after the question', { block: { ...STOPPED, stop: { tip: TIP, at: ago(1.5) } } }, /was asked before the merge guard stopped T-1/],
+    ['a stop after the answer', { block: { ...STOPPED, stop: { tip: TIP, at: ago(0.5) } } }, /was asked before the merge guard stopped T-1/],
+    ['no queue file', { queue: null }, /no open merge guard stop of T-1 is known/],
+    ['a queue that does not parse', { queue: '{ "tasks": [' }, /no open merge guard stop of T-1 is known/],
+  ])('no open stop for the tip that is merged: %s', (_, s, lacked) => {
+    refused(s, lacked);
+  });
+
+  it('--allow-unreviewed has no such stop, alone or beside --allow-guard', () => {
+    for (const flags of ['--allow-unreviewed', '--allow-guard --allow-unreviewed']) refused({ command: `${R} merge T-1 ${flags} --owner-said "Ja"` }, /does not name --allow-/);
+  });
+
+  it('a --reading a refusal does print passes as printed', () => {
+    for (const rows of [[owner('Ja')], [assistant('Status only.'), owner('Som anbefalt')]]) {
+      const said = rows.length === 1 ? 'Ja' : 'Som anbefalt';
+      const run = setup({ rows });
+      const reading = /--reading "([^"]+)"/.exec(run(mergeSaid('T-1', said))?.reason ?? '')?.[1];
+      expect(reading).toBeTruthy();
+      expect(run(`${mergeSaid('T-1', said)} --reading "${reading}"`)?.decision).toBe('allow');
+    }
+  });
+});
+
 describe('FR-217: a grant that added nothing gives the yes back', () => {
   it('the receipt of the grant returns its one pass, once', () => {
     const o = chat(assistant(`May T-1 change ${HOOKS}?`), owner('ja'));

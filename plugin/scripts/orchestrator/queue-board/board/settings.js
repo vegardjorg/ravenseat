@@ -556,7 +556,7 @@ const SETTINGS_TABS = [
     text: 'Quality & Safety',
     parts: ['cat:gates', 'cat:tests', 'checks', 'cat:learning', 'cat:files', 'cat:guards', 'cat:permissions'],
   },
-  { id: 'project', text: 'Git & Push', parts: ['cat:project', 'cat:push', 'tidy', 'cat:private', 'cat:history', 'undo'] },
+  { id: 'project', text: 'Git & Push', parts: ['backup', 'cat:project', 'cat:push', 'tidy', 'cat:private', 'cat:history', 'undo'] },
   {
     id: 'board',
     text: 'Board & Interface',
@@ -602,6 +602,8 @@ const OWN_PARTS = {
     at: (k) => advControlId(k),
     draw: (d) => advReviewSection(d),
   },
+  // Covers no registry row: the choice is the owner's own file, and only `ravenseat backup` writes it (board/backup.js).
+  backup: { draw: () => backupSection() },
   helperAdd: { draw: () => helperAddForm() },
   helperRuns: { draw: (d) => helperRunsSection(d) },
   keys: { draw: () => keysSection() },
@@ -1552,6 +1554,8 @@ const SEARCH_SECTIONS = [
     keywords: ['model', 'effort', 'thinking', 'opus', 'sonnet', 'haiku', 'save tokens', 'cheaper model', 'quality'], when: (d) => !!d.modelChoices },
   { part: 'clients', id: 'setting-clients', title: 'Other clients', what: 'Codex and Antigravity: installed or not, what they can do and how to set them up.',
     keywords: ['codex', 'antigravity', 'openai', 'google', 'client', 'runner'], when: (d) => !!d.clients },
+  { part: 'backup', id: 'setting-backup', title: 'Backup', what: 'A copy of the queue’s data in a private repo or a folder of your own, and how to get it back.',
+    keywords: ['backup', 'back up', 'restore', 'lost computer', 'new computer', 'recover', 'copy'], when: () => !!t.data?.backup },
   { part: 'theme', id: 'setting-theme', title: 'Theme', what: 'Light, dark or the system’s colors for the board.',
     keywords: ['dark mode', 'light mode', 'colors', 'contrast', 'appearance'] },
   { part: 'motion', id: 'setting-motion', title: 'Board animations', what: 'Cards slide to their new place when the queue changes.',

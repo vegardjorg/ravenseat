@@ -513,6 +513,13 @@ describe('what it says', () => {
   });
 });
 
+describe('REDTEAM-RETRY-1: when the backup runs by itself', () => {
+  it('the command and its usage text name both the session that leads the queue and the open board', () => {
+    for (const f of ['cli/backup.mjs', 'usage/backup.txt'])
+      expect(fs.readFileSync(path.join(LIB, f), 'utf8').replace(/\s+/g, ' '), f).toContain('by itself while a session leads the queue or the board is open');
+  });
+});
+
 describe('acceptance 9: the core names no client', () => {
   it('lib/backup.js, cli/backup.mjs and its usage text name none of the clients', () => {
     for (const f of ['lib/backup.js', 'cli/backup.mjs', 'usage/backup.txt'])

@@ -21,7 +21,7 @@ The commands in the middle column only look. The ones to the right change someth
 | Change settings and limits | `settings`, `limit`, `machine`, `route` | `settings set`, `limit <name> <value>`, `route <kind> <client>` |
 | Use plugins | `plugins` | `plugins new`, `add`, `update`, `remove`, `enable`, `disable`, `pair`, `unpair`; `plugins test` runs one for real |
 | Check and clean up | `doctor`, `tidy`, `undo <id> --dry` | `tidy --execute` |
-| Keep a copy of the queue off this computer | `backup status` | `backup on <repo>`, `backup now`, `backup off` |
+| Keep a copy of the queue off this computer | `backup status` | `backup on <repo>`, `backup now`, `backup off`, `backup restore <repo>` |
 
 | Command | What it does |
 |---|---|
@@ -49,6 +49,7 @@ The commands in the middle column only look. The ones to the right change someth
 | `set <id> <status>` | Sets status by hand. `done` warns (never stops) when the task never started or its branch has commits that are not in the base, names the tasks it frees and gives the way back (`set <id> review`, then `merge <id>`) |
 | `cancel <id> [--remark "…"]` | Cancels a waiting or proposed task (decline a proposal with `--remark "declined: …"`); logged, so `undo` puts it back. Running and review tasks: `set <id> cancelled` |
 | `edit <id> --json '{…}'` [`--answer-json`] | Changes fields (logged; `undo` rolls it back). An edit that writes `plan`, `sources` or `source` gets the same task links line as `add`; `--answer-json` carries it as `linkProblems` |
+| `edit <id> --file <fields.json>` | The same object as `--json`, read from a file, with the same checks: for a long mission or text with quotes. Not together with `--json`, and refused with `--by owner`: use `--json` for an owner answer |
 | `edit <id> --description "…"` | Sets or replaces the [description](tasks.md#the-description); `--description ""` removes it. Logged like any edit |
 | `add … --model <name>` / `add … --effort low\|medium\|high\|max` | What the one task added runs with, instead of the setting for its type or the default (the `model` and `effort` [fields](tasks.md#a-task)). Works with a title alone in lite too. An empty value is no choice; with several tasks, put `model` and `effort` in each task |
 | `edit <id> --model <name>` / `edit <id> --effort low\|medium\|high\|max` | Sets or replaces the task's model or effort; `--model ""` or `--effort ""` removes it, and so does the flag without a value (last, or followed by another flag). The open card on the board says what a waiting or proposed task will run with |
@@ -117,6 +118,7 @@ The commands in the middle column only look. The ones to the right change someth
 | `qa evidence <id> <type>[=<ref>]` / `qa auto [--run]` | Sets the QA evidence by hand (`receive` reads the `EVIDENCE` line in `track-result.md`) / runs `qa.autoCommand` for auto evidence and closes the green entries |
 | `follow [add\|log\|show\|report\|close\|extend]` | Follow-up entries: observations with a start, an end, goals, a log and a fixed report template (see below) |
 | `backup on <repo or path> [--every <hours>] [--create-private] [--yes]` / `backup now` / `backup status [--json]` / `backup off` | Copies the queue and its archive, the plans, the missions, the follow-ups, the owner's answers, the findings and the handover notes to a private git repo of their own, every 6 hours by itself when something changed (off until you turn it on). `on` explains first and changes nothing without `--yes`. The session that leads the queue starts it, whichever client that is; a track, a helper run and a hook never do. The board key and the other key files, the time log, the gate logs and the review packages stay out, and a key it knows inside a file is masked in the copy: `status` names the file and the count. A public repo, and a remote of the project itself, get nothing. A failed try is said once and tried again; a file another program holds keeps its last copy in the repo until it can be read. Another repo starts anew |
+| `backup restore <repo or path> [--project <name>] [--machine <name>] [--yes]` | Brings a backup back into this project, also in a fresh clone before `init`. Without `--yes` it only shows what it found (project, computer, age, how many tasks and plans, whether it is complete) and how many tasks are here now. The project is found by its first commit, then by the folder's name; of several computers the newest is taken and the others are named. The queue here is replaced whole, never mixed, after its files are copied to `before-restore/<time>/` in the data folder; a restore that stops half way is finished by the next command. Tasks that ran, and delivered ones whose branch is not in this clone, wait again. A `queue.config.json` here stays, and the backup's is saved beside it. A backup made by a newer Ravenseat is refused. Under Codex and Antigravity you run it in your own terminal |
 
 ### Forecast
 

@@ -221,7 +221,7 @@ export function tracksData(ctx) {
       const p = transcriptOf(agentId);
       return p ? AW.missionTask(AW.readHead(p), running, TK) : null;
     };
-    const value = { agentTask, taskOf, endedAt, transcriptOf };
+    const value = { rows, agentTask, taskOf, endedAt, transcriptOf };
     mappingCache = { key: cacheKey, value };
     return value;
   }
@@ -247,8 +247,8 @@ export function tracksData(ctx) {
       if (!Object.keys(waits).length) return [];
       const m = agentMapping(queue);
       if (!m) return [];
-      const { agentTask, taskOf, endedAt, transcriptOf } = m;
-      return AW.waitingTasks(waits, {
+      const { rows, agentTask, taskOf, endedAt, transcriptOf } = m;
+      return AW.waitingTasks(AW.withoutReplaced(waits, { rows, agentTask, taskOf }), {
         agentTask,
         taskOf,
         endedAt,

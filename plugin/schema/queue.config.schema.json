@@ -2967,7 +2967,7 @@
       "type": "object",
       "properties": {
         "warnMb": {
-          "description": "Session log warning (MB). When the orchestrator session's own log grows past this size, one line a day says what that costs (disk space and reading time, not tokens) and what a new session clears. 200 by default; 0 = off.",
+          "description": "Session log warning (MB). When the orchestrator session's own log grows past this size, one line a day says what that costs (the file: disk space and reading time; what each compaction carries over: tokens on every turn) and what a new session clears. 200 by default; 0 = off.",
           "default": 200,
           "type": "number"
         }

@@ -10,13 +10,14 @@
 // and demo mode each say what they are. The panels of plugins (queue-board/board/pluginPanels.js, PLUGIN-PANELS-1): one shows
 // in the place and the order the user picked, and markup in its data is text; what the server does is in pluginPanels.test.ts.
 // Their own pages (queue-board/board/pluginPages.js, PLUGIN-PAGES-1): a frame with allow-scripts and nothing more, a channel
-// that answers three questions with copies, and the menu the user makes. jsdom enforces no sandbox: a hostile page is tried
+// that answers four questions with copies, and the menu the user makes. jsdom enforces no sandbox: a hostile page is tried
 // in a real browser in __tests__/pluginRoutes.test.ts, and the server is in pluginPages.test.ts.
 // =============================================================
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { JSDOM } from 'jsdom';
 import { mountBoard, resetBoardWindow } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -34,7 +35,11 @@ const main = () => $('board');
 const text = (e: Element | null | undefined) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
 const button = (label: string, inside: Element = document.body) =>
   [...inside.querySelectorAll('button')].find((b) => text(b).startsWith(label) || b.getAttribute('aria-label') === label) as HTMLButtonElement;
+/** From here the timers go only when a test says so. After board(), which puts the window's own timers back. */
+const stopClock = () => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const settle = async () => {
+  if (vi.isFakeTimers()) return void (await pass(0));
   for (let i = 0; i < 12; i++) await Promise.resolve();
   await new Promise((r) => setTimeout(r, 0));
 };
@@ -154,6 +159,7 @@ beforeEach(() => {
   catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
   onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
 });
+afterEach(() => void vi.useRealTimers());
 afterAll(() => resetBoardWindow());
 
 // The Routing tab (queue-board/board/routing.js, ROUTE-BOARD-1). It is here because it needs the whole page, and a new jsdom file
@@ -683,10 +689,79 @@ describe('the own pages of plugins', () => {
     expect(calls).toHaveLength(before); // nothing a page says reaches the server
   });
 
+  describe('get "panels" (MACH-BOARD-2)', () => {
+    const panel = (id: string, over: object = {}) => ({ id, plugin: id.split('/')[0], pluginTitle: 'x', name: id.split('/')[1], title: 'A panel', data: { kind: 'number', value: '1' }, ageSec: 5, error: null, running: false, ...over });
+    const asked = () => calls.filter((c) => c.path.includes('panels=')).map((c) => c.path);
+    beforeEach(() => {
+      installed = [withPages({ panels: [{ name: 'a', title: 'A' }, { name: 'b', title: 'B' }] }), withPages({ name: 'pong', panels: [{ name: 'secret', title: 'S' }] })];
+      panelRows = [panel('ping/a'), panel('ping/b', { data: null, ageSec: null, running: true }), panel('pong/secret')];
+    });
+
+    it('acceptance 2: a page gets only the panel answers of its own plugin', async () => {
+      const { got, say } = await openPage();
+      say({ get: 'panels', id: 1, only: 'pong/secret', plugin: 'pong' }); // what else it says is not looked at
+      await settle();
+      const row = { name: 'a', title: 'A panel', data: { kind: 'number', value: '1' }, ageSec: 5, error: null, running: false };
+      expect(got).toEqual([{ ravenseat: 1, get: 'panels', id: 1, data: [row, { ...row, name: 'b', data: null, ageSec: null, running: true }] }]);
+      expect(asked()).toEqual(['/api/plugins?panels=1&only=ping%2Fa%2Cping%2Fb']); // so no other plugin is run for it
+    });
+
+    it('a server that answers with more than was asked for gives the page no more', async () => {
+      const { got, say } = await openPage();
+      const real = (window as any).fetch;
+      (window as any).fetch = async (p: string, init?: object) => (p.includes('panels=') ? { ok: true, status: 200, json: async () => ({ ok: true, panels: panelRows }) } : real(p, init));
+      say({ get: 'panels', id: 1 });
+      await settle();
+      expect(got[0].data.map((r: any) => r.name)).toEqual(['a', 'b']);
+    });
+
+    it('a plugin with no panels gets an empty list and runs nothing; no answer from the server is null', async () => {
+      installed = [withPages()];
+      const a = await openPage();
+      a.say({ get: 'panels', id: 1 });
+      await settle();
+      expect([a.got[0].data, asked()]).toEqual([[], []]);
+
+      const b = await openPage(); // a new board, so nothing is held
+      (window as any).fetch = async () => ({ ok: false, status: 500, json: async () => ({ ok: false, message: 'no' }) });
+      b.say({ get: 'panels', id: 2 });
+      await settle();
+      expect(b.got).toEqual([{ ravenseat: 1, get: 'panels', id: 2, data: null }]);
+    });
+
+    it('questions without end ask the server once in 2 seconds, and the newest gets the answer', async () => {
+      const { got, say } = await openPage();
+      stopClock();
+      for (let i = 1; i <= 30; i++) say({ get: 'panels', id: i });
+      await settle();
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1], 1]);
+      await pass(1999);
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1], 1]);
+      await pass(1);
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1, 30], 2]);
+    });
+
+    it.each([
+      ['held: the server is not asked for it', 1999, 1],
+      ['at the server: its answer goes nowhere', 2000, 2],
+    ])('a page that is left gets no answer, with a question %s', async (_, wait, asks) => {
+      const { got, say } = await openPage();
+      stopClock();
+      say({ get: 'panels', id: 1 });
+      await settle();
+      await pass(wait); // the hold is 2000
+      say({ get: 'panels', id: 2 });
+      $('room-queue').click(); // before the server has answered
+      await pass(5000);
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1], asks]);
+    });
+  });
+
   it('a page that asks without end is answered a few times a second, and the newest question wins', async () => {
     const { got, say } = await openPage();
     const ids = () => got.map((x) => `${x.get} ${x.id}`);
-    const pause = () => new Promise((r) => setTimeout(r, 400)); // over one hold (300 ms)
+    const pause = () => pass(300); // one hold
+    stopClock();
     for (let i = 1; i <= 50; i++) say({ get: 'tasks', id: i });
     say({ get: 'focus', id: 'x' }); // another kind does not wait for it
     expect(ids()).toEqual(['tasks 1', 'focus x']);
@@ -724,7 +799,7 @@ describe('the own pages of plugins', () => {
       for (const data of [{ get: 'key' }, { get: 'constructor' }, { get: '__proto__' }, { set: 'limit', value: 9 }, 'tasks', null, undefined, 7, ['tasks'], { get: ['tasks'] }]) say(data);
       expect(got).toEqual([]);
       expect(calls).toHaveLength(before);
-      expect(lines.filter((l) => l.includes('plugin page'))).toEqual(['The plugin page ping/week sent a message the board does not know. It can ask for: tasks, focus, figures.']);
+      expect(lines.filter((l) => l.includes('plugin page'))).toEqual(['The plugin page ping/week sent a message the board does not know. It can ask for: tasks, focus, figures, panels.']);
     } finally {
       console.warn = warn;
     }
@@ -791,6 +866,168 @@ describe('the own pages of plugins', () => {
       expect(menu(), pages).toEqual([]);
       expect(asks(), pages).toEqual([]);
     }
+  });
+});
+
+// It is here because it needs a page to draw on, and a new jsdom file would be one more E2E file. What the panels answer is in
+// machinesPanel.test.ts.
+describe('the page Machines of the plugin machines (MACH-BOARD-2)', () => {
+  const HTML = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/hooks-examples/machines/machines.html'), 'utf8');
+  const MACHINES = ['Machine', 'Online', 'Works on', 'For', 'Load', 'Free'];
+  const GOING = ['Task', 'Machine', 'Client', 'Last sign of life', 'Commits', 'Last step'];
+  const DETAILS = ['Machine', 'Clients', 'Checked', 'Last steps', 'Last runs'];
+  const table = (name: string, columns: string[], rows: string[][], over: object = {}) => ({ name, title: name, data: { kind: 'table', columns, rows }, ageSec: 0, error: null, running: false, ...over });
+  const MINI = ['mac-mini', 'yes', 'T-1', '10 min', '1.2 on 8 cores', 'memory 12 of 16 GB, disk 200 of 500 GB'];
+  const BOX = ['box', 'no, last answered 3 h 0 min ago', 'nothing from here', '', '', ''];
+  const answers = () => [
+    table('machines', MACHINES, [BOX, MINI]),
+    table('going-on', GOING, [['T-1', 'mac-mini', 'Codex', '4 s ago', '2', 'runs a command']]),
+    table('details', DETAILS, [['box', '', '', '', ''], ['mac-mini', 'Claude Code: not found; Codex: signed in, test task passed', '2 h 0 min ago', 'runs a command; thinks', 'T-0: delivered, 3 h 0 min ago; T-9: failed, 5 h 0 min ago']]),
+  ];
+  const windows: { close: () => void }[] = [];
+  afterAll(() => windows.forEach((x) => x.close()));
+
+  /** The page in a window of its own, with what it asked the board for. give: an answer from the board. It has the test's stopped clock. */
+  function page({ hidden = false } = {}) {
+    const asked: any[] = [];
+    const clock = vi.isFakeTimers() ? { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (id: any) => clearTimeout(id) } : {};
+    const { window: win } = new JSDOM(HTML, { runScripts: 'dangerously', pretendToBeVisual: !hidden, beforeParse: (x: any) => void Object.assign(x, { postMessage: (m: any) => asked.push(m), scrollTo: () => {}, ...clock }) }) as any;
+    windows.push(win);
+    const doc = win.document as Document;
+    const turn = (to: 'hidden' | 'shown') => {
+      Object.defineProperty(doc, 'hidden', { value: to === 'hidden', configurable: true });
+      doc.dispatchEvent(new win.Event('visibilitychange'));
+    };
+    const message = (data: unknown, source: unknown = win) => win.dispatchEvent(new win.MessageEvent('message', { data, source }));
+    const give = (data: unknown) => message({ ravenseat: 1, get: 'panels', id: null, data });
+    const card = (name: string) => doc.querySelector(`.card[data-machine="${name}"]`) as HTMLElement;
+    const part = (title: string) => [...doc.querySelectorAll('section')].find((x) => text(x.querySelector('h2')) === title)!;
+    const items = (title: string) => [...part(title).querySelectorAll('li')].map(text);
+    return { win, doc, asked, turn, message, give, card, part, items, shown: () => text(doc.querySelector('main')), state: () => text(doc.getElementById('state')) };
+  }
+
+  it('acceptance 1: a click on a machine shows its figures, run now, last steps, clients and last runs', () => {
+    const p = page();
+    expect(p.asked).toEqual([{ get: 'panels' }]);
+    expect(page({ hidden: true }).asked).toEqual([]); // in the background it asks for nothing
+    p.give(answers());
+    expect(text(p.card('mac-mini'))).toContain('Online');
+    expect(text(p.card('box'))).toContain('Not online');
+    expect(p.card('mac-mini').tagName).toBe('BUTTON'); // so Enter and Space are a click, by the browser itself
+    p.card('mac-mini').click();
+    expect(text(p.doc.activeElement)).toBe('mac-mini');
+    expect(text(p.part('Figures'))).toContain('1.2 on 8 cores');
+    expect(text(p.part('Figures'))).toContain('disk 200 of 500 GB');
+    expect([...p.part('Run now').querySelectorAll('dd')].map(text)).toEqual(['T-1', '10 min', 'Codex', '4 s ago', '2', 'runs a command']);
+    expect(p.items('Last steps')).toEqual(['runs a command', 'thinks']);
+    expect(p.items('Clients')).toEqual(['Claude Code: not found', 'Codex: signed in, test task passed']);
+    expect(text(p.part('Clients'))).toContain('From the setup check, 2 h 0 min ago.');
+    expect(p.items('Last runs')).toEqual(['T-0: delivered, 3 h 0 min ago', 'T-9: failed, 5 h 0 min ago']);
+  });
+
+  it('goes back with the button or Escape to the card it came from, and a new answer leaves the focus', () => {
+    const p = page();
+    p.give(answers());
+    for (const back of [() => p.doc.getElementById('back')!.click(), () => p.win.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape' }))]) {
+      p.card('mac-mini').click();
+      back();
+      expect((p.doc.activeElement as HTMLElement).dataset.machine).toBe('mac-mini');
+    }
+    p.give([table('machines', MACHINES, [BOX, [...MINI.slice(0, 4), '7.0 on 8 cores', '']])]);
+    expect(p.doc.activeElement).toBe(p.card('mac-mini'));
+    expect(p.shown()).toContain('7.0 on 8 cores');
+  });
+
+  it('acceptance 3: text from a machine that holds HTML is shown as text', () => {
+    const tag = ['im', 'g'].join('');
+    const markup = `<${tag} src=x><b>bold</b>`;
+    const cells = (n: number) => Array.from({ length: n }, () => markup);
+    const p = page();
+    p.give([
+      table('machines', MACHINES, [], { title: markup, error: markup, data: { kind: 'table', columns: MACHINES, rows: [['m', ...cells(5)]], note: markup } }),
+      table('going-on', GOING, [[markup, 'm', ...cells(4)]]),
+      table('details', DETAILS, [['m', ...cells(4)]]),
+    ]);
+    const clean = () => expect(p.doc.body.querySelector(`${tag}, b`)).toBeNull();
+    expect(p.shown()).toContain(markup);
+    clean();
+    p.card('m').click();
+    for (const title of ['Figures', 'Run now', 'Last steps', 'Clients', 'Last runs']) expect(text(p.part(title)), title).toContain(markup);
+    expect(p.state()).toContain(markup);
+    clean();
+  });
+
+  it('no answer yet, no machine, no panels and a failed panel each say what they are', () => {
+    const p = page();
+    expect(p.shown()).toBe('Waiting for the first answer …');
+    p.give(null);
+    expect(p.state()).toBe('The board has no answer now. This page asks again by itself.');
+    p.give([table('machines', [], [], { data: null, ageSec: null, running: true })]);
+    expect([p.shown(), p.state()]).toEqual(['Waiting for the first answer …', '']);
+    p.give([table('machines', [], [], { data: null, ageSec: null, error: 'it did not answer' })]);
+    expect([p.shown(), p.state()]).toEqual(['', 'machines could not be updated: it did not answer.']);
+    p.give([table('machines', [], [], { data: { kind: 'list', items: ['No machine is added.'] } })]);
+    expect(p.shown()).toBe('No machine is added.');
+    p.give([]);
+    expect(p.shown()).toContain('the plugin is off');
+  });
+
+  it('a machine that goes away while it is open is said, and old figures say how old they are', () => {
+    const p = page();
+    p.give(answers());
+    p.card('mac-mini').click();
+    p.give(null); // keeps what it has
+    expect(text(p.part('Figures'))).toContain('1.2 on 8 cores');
+    p.give([table('machines', MACHINES, [BOX], { ageSec: 600 })]);
+    expect(p.shown()).toContain('mac-mini is not among your machines any more');
+    expect(p.state()).toBe('machines: from 10 min ago.');
+    p.doc.getElementById('back')!.click();
+    expect(p.doc.activeElement).toBe(p.card('box'));
+  });
+
+  it('asks again 30 s after an answer, and after 3 s with none or while a panel is at work', async () => {
+    stopClock();
+    const p = page();
+    /** It asks after ms, and not before. */
+    const asksAfter = async (ms: number) => {
+      const before = p.asked.length;
+      await pass(ms - 1);
+      expect(p.asked.length - before, `before ${ms}`).toBe(0);
+      await pass(1);
+      expect(p.asked.length - before, `at ${ms}`).toBe(1);
+    };
+    expect(p.asked).toHaveLength(1);
+    await asksAfter(3000); // the board said nothing
+    p.give(answers());
+    await asksAfter(30_000);
+    p.give([...answers().slice(0, 2), table('details', DETAILS, [], { running: true })]);
+    await asksAfter(3000);
+    p.give(null);
+    await asksAfter(3000);
+    expect(p.asked.every((m) => m.get === 'panels')).toBe(true);
+  });
+
+  it('asks nothing while it is hidden, and at once when it is shown again', async () => {
+    stopClock();
+    const p = page();
+    p.give(answers());
+    p.turn('hidden');
+    await pass(60_000);
+    expect(p.asked).toHaveLength(1);
+    p.turn('shown');
+    expect(p.asked).toHaveLength(2);
+    p.give(answers());
+    await pass(29_999); // the time from before it was shown is gone
+    expect(p.asked).toHaveLength(2);
+    await pass(1);
+    expect(p.asked).toHaveLength(3);
+  });
+
+  it('a message that is not from the board is not looked at', () => {
+    const p = page();
+    p.message({ ravenseat: 1, get: 'panels', data: answers() }, null);
+    p.message({ get: 'panels', data: answers() });
+    expect(p.shown()).toBe('Waiting for the first answer …');
   });
 });
 

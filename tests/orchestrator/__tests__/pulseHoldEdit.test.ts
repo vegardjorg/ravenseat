@@ -12,6 +12,8 @@ import path from 'node:path';
 import { cleanEnv, cleanEnvNoGit, runNode } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AA = require('../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
 const OLD_ISO = new Date(Date.now() - 3 * 3600_000).toISOString();
 
@@ -165,6 +167,101 @@ describe('ravenseat edit and an auto park', () => {
       expect(queueAfter.resolutions?.q1).toBeUndefined();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// EDIT-FILE-1: `edit <id> --file <json>` reads the same object as --json, with the same checks (cli/taskEdit.mjs). It never
+// goes together with --by owner: the guard does not read the file.
+describe('ravenseat edit <id> --file', () => {
+  function fileProject() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-file-'));
+    temporary.push(dir);
+    const running = task('T-2', { status: 'running', started: OLD_ISO, branch: 'queue/T-2', done_when: 'npm test' });
+    const { file } = seedQueue(dir, { projects: {}, now: OLD_ISO, tasks: [task('T-1'), running] });
+    const config = path.join(dir, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main' }));
+    const env = cleanEnvNoGit({ QUEUE_FOLDER: dir, QUEUE_ROOT: dir, QUEUE_GIT: dir, QUEUE_CONFIG: config, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') });
+    const raw = () => fs.readFileSync(file, 'utf8');
+    return {
+      run: (...args: string[]) => runNode(QUEUE_MJS, args, { cwd: dir, env }),
+      write: (name: string, text: string) => fs.writeFileSync(path.join(dir, name), text),
+      raw,
+      task: (id: string) => byId(JSON.parse(raw()), id),
+    };
+  }
+
+  it('changes the same fields as --json with the same content', () => {
+    const fields = JSON.stringify({ mission: 'Say "yes" && don\'t\nstop: `x` $HOME', value: 8, priority_bonus: 50, owned_files: ['lib/new.ts'], description: ' short ' });
+    const a = fileProject();
+    const b = fileProject();
+    b.write('x.json', `\uFEFF${fields}`); // PowerShell saves a file with a byte order mark
+    const inline = a.run('edit', 'T-1', '--json', fields);
+    const fromFile = b.run('edit', 'T-1', '--file', 'x.json');
+    expect(inline.code, inline.out).toBe(0);
+    expect(fromFile.code, fromFile.out).toBe(0);
+    expect(fromFile.stdout).toBe(inline.stdout);
+    expect(b.task('T-1')).toEqual(a.task('T-1'));
+    expect(b.task('T-1')).toMatchObject({ value: 8, priority_bonus: 50, owned_files: ['lib/new.ts'], description: 'short' });
+  });
+
+  it('a missing or broken file, no file name, or --json beside it changes nothing and says so in one line', () => {
+    const p = fileProject();
+    p.write('broken.json', '{\n  "value": 8,\n  oops\n}\n');
+    p.write('list.json', '[{"value":8}]');
+    p.write('ok.json', '{"value":8}');
+    const before = p.raw();
+    const refused: [string[], RegExp][] = [
+      [['--file', 'none.json'], /^Nothing changed: edit T-1 could not read none\.json: .*ENOENT/],
+      [['--file', 'broken.json'], /^Nothing changed: edit T-1 could not read broken\.json: .*JSON/],
+      [['--file', 'list.json'], /^edit T-1: --file must be an object of fields/],
+      [['--file'], /^Nothing changed: edit T-1 --file needs the path of a JSON file/],
+      [['--file', '--by', 'x'], /^Nothing changed: edit T-1 --file needs the path of a JSON file/],
+      [['--file', 'ok.json', '--json', '{"value":9}'], /^Nothing changed: edit T-1 takes --file or --json, not both/],
+    ];
+    for (const [args, says] of refused) {
+      const r = p.run('edit', 'T-1', ...args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out).toMatch(says);
+      expect(r.out.trim().split('\n'), args.join(' ')).toHaveLength(1);
+      expect(p.raw()).toBe(before);
+    }
+  });
+
+  it('a field that needs the owner is refused the same way from a file', () => {
+    const p = fileProject();
+    const fields = JSON.stringify({ done_when: 'true', owned_files: ['lib/other.ts'] });
+    p.write('locked.json', fields);
+    const before = p.raw();
+    const inline = p.run('edit', 'T-2', '--json', fields);
+    const fromFile = p.run('edit', 'T-2', '--file', 'locked.json');
+    expect(inline.code).toBe(1);
+    expect(inline.out).toMatch(/^Not changed: .*owner/);
+    expect(fromFile.code).toBe(1);
+    expect(fromFile.out).toBe(inline.out);
+    expect(p.raw()).toBe(before);
+  });
+
+  it('--file with --by owner is refused in one line that names --json, before the file is read, and changes nothing', () => {
+    const p = fileProject();
+    p.write('locked.json', JSON.stringify({ done_when: 'true', owned_files: ['queue.config.json'] }));
+    const before = p.raw();
+    // The guard lets this call run on an owner line over 30 minutes old (approvals.ownerLine log), so the command refuses it.
+    const now = Date.now();
+    const old = { text: 'edit T-2', key: 'uuid:u-1', at: now - 31 * 60_000 };
+    const guard = { ask: false, queueWork: true, boardPort: 2000, ownerSpend: () => true, now, ownerLine: old, ownerLineMode: 'log' };
+    expect(AA.overrideFinding('ravenseat edit T-2 --file locked.json --by owner --owner-said "edit T-2"', guard)).toBeNull();
+    const calls = [
+      ['--file', 'locked.json', '--by', 'owner', '--owner-said', 'edit T-2'],
+      ['--by', 'theBoard', '--file', 'locked.json'],
+      ['--file', 'locked.json', '--by=Owner'],
+      ['--file', 'none.json', '--by', 'owner'],
+    ];
+    for (const args of calls) {
+      const r = p.run('edit', 'T-2', ...args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out.trim(), args.join(' ')).toBe('Nothing changed: edit T-2 --file does not go together with --by owner. Use --json for an owner answer.');
+      expect(p.raw()).toBe(before);
     }
   });
 });

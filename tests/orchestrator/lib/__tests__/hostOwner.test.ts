@@ -108,6 +108,7 @@ const HARM_CALLS = [
   'share on --yes --dry-run', // share knows no --dry-run, so this turns it on
   'backup on D:/x --yes',
   'backup restore D:/x',
+  'backup restore D:/x --project a --machine b --yes',
   'private remove notes/',
   'secrets clean',
   'secrets clean --yes',
@@ -310,7 +311,7 @@ describe("AGY-OWNER-APP-1: the owner's yes in the Antigravity chat, read by the 
   });
 
   it('opens nothing for a run Ravenseat started or a subagent, also when its first row is the prompt it was given', () => {
-    const rows = [AG.says('approve A-1'), ran];
+    const rows = [AG.says('approve A-1'), AG.runs(`ravenseat ${text}`)]; // both from one clock: ran is as old as the file's load
     expect(run(text, { rows })).toBeNull();
     for (const env of [{ RAVENSEAT_TASK_ID: 'B-1' }, { RAVENSEAT_HELPER_RUN: '1' }, { ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.OTHER }])
       expect(run(text, { rows, env }), JSON.stringify(env)).toMatch(/runs under "antigravity"/);

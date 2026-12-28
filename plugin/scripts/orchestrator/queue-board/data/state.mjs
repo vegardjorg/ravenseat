@@ -22,6 +22,7 @@ import { createRequire } from 'node:module';
 // cicd-RV76 (UXD-3 review gap L1): one stampOf for both data modules (time and size, NO_STAMP when missing).
 import { NO_STAMP, stampOf } from './plans.mjs';
 import { advReviewReader } from './advReview.mjs';
+import { backupReader } from './backup.mjs';
 import { routingNow } from './routing.mjs';
 import { securityAuditReader } from './securityAudit.mjs';
 
@@ -294,6 +295,7 @@ export function stateData(ctx) {
   // diff is cached on the base and branch commits, so a poll only asks git rev-parse. Demo mode has no git: empty.
   const realGitRead = G.makeGit(ctx.REAL?.GIT_ROOT ?? ctx.GIT_ROOT);
   const advReviewNow = advReviewReader(); // data/advReview.mjs; never asks git in demo mode
+  const backupNow = backupReader(); // data/backup.mjs; reads nothing in demo mode
   const securityAuditNow = securityAuditReader(); // data/securityAudit.mjs; reads nothing in demo mode
   const BRANCH_OK = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
   let changedCache = new Map();
@@ -658,6 +660,9 @@ export function stateData(ctx) {
     // AU-4: the last security audit, in the key and in the data in the same way.
     const securityAudit = securityAuditNow({ folder: ctx.FOLDER, demo: ctx.demoOn === true });
     const securityAuditKey = JSON.stringify(securityAudit);
+    // The backup (a few small files), in the key and in the data in the same way.
+    const backup = backupNow({ folder: ctx.FOLDER, demo: ctx.demoOn === true });
+    const backupKey = JSON.stringify(backup);
     // PROJECTS-GLANCE-1: the other projects' own summaries (a few small files, read only), in the key and in the data, so
     // a new question there shows on the next poll. Never in demo mode. ctx.machineDir: a test's folder.
     const otherProjects = ctx.demoOn
@@ -689,6 +694,7 @@ export function stateData(ctx) {
       quick.advReviewKey === advReviewKey &&
       quick.routingKey === routingKey &&
       quick.securityAuditKey === securityAuditKey &&
+      quick.backupKey === backupKey &&
       quick.otherProjectsKey === otherProjectsKey &&
       quick.notBuildingKey === notBuilding.key &&
       quick.doorOn === doorOn &&
@@ -849,6 +855,7 @@ export function stateData(ctx) {
     data.advReview = advReview;
     data.routing = routing;
     data.securityAudit = securityAudit;
+    data.backup = backup;
     data.otherProjects = otherProjects;
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
     data.notBuilding = notBuilding.list;
@@ -864,6 +871,7 @@ export function stateData(ctx) {
       advReviewKey,
       routingKey,
       securityAuditKey,
+      backupKey,
       otherProjectsKey,
       mtime,
       gitKey,

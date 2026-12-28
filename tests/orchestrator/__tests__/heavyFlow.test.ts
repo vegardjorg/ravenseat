@@ -97,6 +97,39 @@ describe('ravenseat heavy', () => {
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
   });
 
+  it('REDTEAM-RETRY-1: its output is a sign of life while it runs, in the slot and on the output file of its wait-mode run', () => {
+    const p = project();
+    const out = path.join(p.folder, 'heavy-abc.out');
+    fs.writeFileSync(out, '');
+    fs.utimesSync(out, 1_700_000_000, 1_700_000_000);
+    const script = path.join(p.folder, 'work.js');
+    fs.writeFileSync(
+      script,
+      `const fs = require('fs');
+console.log('one file done');
+const end = Date.now() + 20000;
+const look = () => {
+  let p = {};
+  try { p = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(p.queueRoot, 'slot-0', 'progress.json'))}, 'utf8')); } catch {}
+  if (p.outputAt && fs.statSync(${JSON.stringify(out)}).mtimeMs > 1700000001000) process.exit(0);
+  if (Date.now() > end) { console.log('no sign of life: ' + JSON.stringify(p)); process.exit(6); }
+  console.log('.');
+  setTimeout(look, 500);
+};
+look();
+`,
+    );
+    const r = spawnSync(process.execPath, [QUEUE, 'heavy', '--', 'node', script], {
+      encoding: 'utf8',
+      env: { ...p.env, RAVENSEAT_WAIT_CREDIT: path.join(p.folder, 'heavy-abc.wait') },
+      cwd: p.folder,
+      timeout: 50_000,
+      windowsHide: true,
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(fs.existsSync(path.join(p.queueRoot, 'slot-0'))).toBe(false);
+  });
+
   it('WT-BUSY-1: its row has the cwd and the worktrees of the whole command, so a long command from the main checkout keeps the folder it names', () => {
     const p = project();
     const copy = path.join(p.folder, 'row.json');

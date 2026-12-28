@@ -1181,6 +1181,27 @@ function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SH
 }
 
 /**
+ * REDTEAM-RETRY-1: a sign of life for the wait-mode run this process runs under (waitRunOutFile), called at each output of
+ * a command whose text is printed only at the end (cli/heavy.mjs). It gives the run's output file the time of now, at most
+ * every PROGRESS_WRITE_MS, and writes no text; lib/pulseRuns.js runFacts reads that time. Outside such a run: nothing.
+ * @returns {() => void}
+ */
+function runLife({ env = process.env, now = Date.now, touch = (file, t) => fs.utimesSync(file, t, t) } = {}) {
+  const file = waitRunOutFile(env);
+  let last = -Infinity;
+  return () => {
+    const t = now();
+    if (!file || t - last < PROGRESS_WRITE_MS) return;
+    last = t;
+    try {
+      touch(file, new Date(t));
+    } catch {
+      // error-ignored: the pulse may then name the run as quiet
+    }
+  };
+}
+
+/**
  * The slot count, read again from the config file on every call (cached by the file's mtime), so raising
  * gateQueue.slots reaches runs that already wait. `fallback` (the count at the start) when the file has no valid value
  * or cannot be read.
@@ -2104,6 +2125,7 @@ module.exports = {
   psTimeMs,
   treeCpuMs,
   startProgress,
+  runLife,
   slotsReader,
   parentMark,
   childMark,

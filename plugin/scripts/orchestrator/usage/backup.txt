@@ -4,11 +4,19 @@ node scripts/orchestrator/queue.mjs backup status [--json]      (where the queue
 node scripts/orchestrator/queue.mjs backup on <repo or path> [--every <hours>] [--create-private] [--yes]   (off by
                                                                default: copies the queue, the plans, the missions and the
                                                                rest that cannot be made again to a private repo of its
-                                                               own, every 6 hours, by itself. Explains first and changes
+                                                               own, every 6 hours, by itself while a session leads the
+                                                               queue or the board is open. Explains first and changes
                                                                nothing without --yes; a public repo and the project's own
                                                                remotes are refused. A new or empty folder becomes a repo;
                                                                --create-private makes <owner>/<name> on GitHub with gh;
                                                                --every alone changes the hours)
 node scripts/orchestrator/queue.mjs backup off                  (no more backups; the copies already sent stay)
 node scripts/orchestrator/queue.mjs backup now                  (one backup at once)
-node scripts/orchestrator/queue.mjs backup restore              (brings a backup back into this project)
+node scripts/orchestrator/queue.mjs backup restore <repo or path> [--project <name>] [--machine <name>] [--yes]   (brings
+                                                               a backup back into this project, also before init. Shows
+                                                               what it found and changes nothing without --yes. The newest
+                                                               of several computers is taken; the queue here is replaced
+                                                               whole and copied to before-restore/ first. Tasks that ran
+                                                               come back as waiting. Plan documents that are not here are
+                                                               listed and written; agent instruction files never are.
+                                                               cli/backupRestore.mjs)

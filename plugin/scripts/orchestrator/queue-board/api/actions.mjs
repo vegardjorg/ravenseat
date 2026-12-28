@@ -85,6 +85,38 @@ export function linesAsInfo(r) {
   return r;
 }
 
+/** How `backup on` without --yes ends: what it would do, then the command that does it. A refusal has no such command. */
+const BACKUP_ASKS = /\s*Nothing was changed\. To (?:turn it on|make the private repo and turn it on|change it): .* --yes\s*$/;
+
+/**
+ * The backup from the board: backup-on { address, create, yes }, backup-hours { hours }, backup-now and backup-off, each the
+ * terminal's own `ravenseat backup` command, which holds every rule and refusal. backup-on without `yes` changes nothing:
+ * the command's explanation comes back as `explain`. Demo mode refuses them all (lib/demoMode.js).
+ */
+async function backupAction(type, b, { no, run }) {
+  let args = ['backup', type === 'backup-now' ? 'now' : 'off'];
+  if (type === 'backup-hours') {
+    const hours = typeof b.hours === 'number' || typeof b.hours === 'string' ? String(b.hours).trim() : '';
+    if (!hours || hours.length > 20 || hours.startsWith('--')) return no('Write the number of hours between backups.');
+    args = ['backup', 'on', '--every', hours, '--yes'];
+  }
+  if (type === 'backup-on') {
+    const address = typeof b.address === 'string' ? b.address.trim() : '';
+    if (!address) return no('Write where the backup goes: the address of a private repo, or a folder outside the project.');
+    if (address.startsWith('-') || address.length > 2000) return no('This is not the address of a repo or a folder.');
+    args = ['backup', 'on', address, ...(b.create === true ? ['--create-private'] : []), ...(b.yes === true ? ['--yes'] : [])];
+  }
+  const r = await run(args, args.slice(0, 2).join(' '));
+  if (r.status === 200) return r;
+  const message = String(r.answer.message);
+  if (type === 'backup-on' && b.yes !== true && BACKUP_ASKS.test(message))
+    return { status: 200, answer: { ok: true, explain: message.replace(BACKUP_ASKS, '').replace(/^backup on copies /, 'This copies ').replace('so --yes also confirms', 'so your yes also confirms') } };
+  // writeTools.mjs gaveUpText speaks of a task.
+  if (message.startsWith('The board stopped waiting'))
+    r.answer.message = 'The backup took longer than the board waits, so it was stopped. A backup that is due is started again by itself and gets the time it needs; or run ravenseat backup now in a terminal.';
+  return r;
+}
+
 /** POST /api/action. */
 function action(ctx, b, c) {
   const { no, queueNow, run } = c;
@@ -207,6 +239,7 @@ function action(ctx, b, c) {
   if (type === 'merges-lift') return run(['pause', '--merges', '--off'], 'pause --merges --off');
   if (type === 'queue-resume') return run(['resume'], 'resume (drain lifted)');
   if (type === 'adv-review-now' || type === 'adv-review-agents') return advReviewAction(ctx, type, b, c);
+  if (['backup-on', 'backup-hours', 'backup-now', 'backup-off'].includes(type)) return backupAction(type, b, c);
   // ROUTE-ADV-SAVE-1: the other starts of that review, { starts: [...] }, from the Routing tab. The row is a list, which
   // /api/setting refuses; the parser of `settings set` checks the names here, before the command runs.
   if (type === 'adv-review-starts') {

@@ -6,8 +6,10 @@
 //    the summary, the kept messages. Every turn until the next compaction pays for that start.
 // 2. The log line (SESSION-SIZE-WARN-1): the transcript file passed sessionLog.warnMb (default 200 MB; 0 turns it off).
 //
-// What the file size costs: disk space and the time to read the file, not tokens. Checked 24.12.2026: the start stayed
-// near 87k over about 40 compactions while the file grew. A restart with continue goes on in the same session and the same
+// What it costs: the file itself costs disk space and the time to read it. What each compaction carries over (the summary,
+// the kept messages, loaded skills) costs tokens on every turn. Measured 27.12.2026 in one session with 56 compactions (the
+// first model call after each): the first ten started at about 81k tokens, the last ten at about 91k, flat after about
+// 120 MB. So the log line names the start after the newest compaction when it can be read (LOG-SIZE-TEXT-1). A restart with continue goes on in the same session and the same
 // file, so it clears nothing: in a 233 MB transcript the last call before two such restarts was 210k and 193k tokens and the
 // first one after 212k and 197k, with the same skill bodies back at the next compaction. A new session (/clear, or a start
 // without continue) has its own file and none of it (first call 50k to 53k in four of five). The older advice here,
@@ -17,8 +19,8 @@
 //
 // Which file: only the current session's own transcript, from the hook payload's transcript_path (the brief) or the
 // session id the orchestrator cursor holds (the pulse), as <transcripts folder>/<session id>.jsonl
-// (clients/claude/transcript.js). Never a guess across other sessions. The log line reads only its size (stat), the start
-// line only its last START_TAIL_BYTES.
+// (clients/claude/transcript.js). Never a guess across other sessions. The brief reads only its size (stat); the
+// start line and the number in the pulse's log line come from its last START_TAIL_BYTES.
 //
 // WHEN the start can be measured: Claude Code writes the compaction row after the SessionStart(compact) hooks have run, and
 // the first call comes later still. So the brief could only see the start of the period that just ended: it gives the log
@@ -106,11 +108,15 @@ function measure({ file, config, fs = nodeFs } = {}) {
 /** What a new session clears and a restart with continue does not; the queue resumes by itself when nothing runs. */
 const NEW_SESSION = 'A new session (/clear when no task runs)';
 
-/** The plain advice line for a size in bytes. */
-function warningLine(bytes) {
+/** A token or character count as "91k". */
+const k = (n) => `${Math.round(n / 1000)}k`;
+
+/** The plain advice line for a size in bytes; `tokens`: the measured start after the newest compaction (startTokens), when known. */
+function warningLine(bytes, tokens = null) {
   return (
-    `The session log is ${Math.round(bytes / MB)} MB. That costs disk space and reading time, not tokens: only the last summary, ` +
-    `what was kept with it and what came after is in the context. ${NEW_SESSION} clears those and the loaded skills; a restart with continue keeps them.`
+    `The session log is ${Math.round(bytes / MB)} MB, which costs disk space and reading time. What a compaction carries over costs tokens on every turn` +
+    `${tokens > 0 ? `: the context started at about ${k(tokens)} tokens after the newest one` : ''}. ` +
+    `${NEW_SESSION} drops the summary, the kept messages and the loaded skills; a restart with continue keeps them.`
   );
 }
 
@@ -150,6 +156,28 @@ function newestStart(lines, E) {
   return null;
 }
 
+/** The input tokens of a call, cached ones too. */
+const inputTokens = (usage) => (usage.input || 0) + (usage.cacheRead || 0) + (usage.cacheWritten || 0);
+
+/** The input tokens of the first real call after the newest compaction in the text, or null when it cannot be told. Pure. */
+function startTokens(text, { host } = {}) {
+  const E = require('./hostSession.js').hostPart('entries', host);
+  if (!E || typeof E.parse !== 'function') return null;
+  const s = newestStart(String(text ?? '').split('\n'), E);
+  return s ? inputTokens(s.usage) : null;
+}
+
+/** The log line with the measured start in it; a transcript that cannot be read gives the line without the number. */
+function logLine(bytes, file, tail) {
+  let tokens = null;
+  try {
+    tokens = startTokens(tail(file));
+  } catch {
+    tokens = null; // error-ignored: the line still says what the size costs
+  }
+  return warningLine(bytes, tokens);
+}
+
 /**
  * The start line for transcript text, or null: the newest compaction, the input tokens of the first real call after it
  * (over `limit`), and the largest parts it carried over. No compaction in the text, no call after it yet, or a row that
@@ -164,7 +192,7 @@ function startLine(text, { limit = START_LIMIT, now = Date.now(), host } = {}) {
   const lines = String(text ?? '').split('\n');
   const s = newestStart(lines, E);
   if (!s) return null;
-  const tokens = (s.usage.input || 0) + (s.usage.cacheRead || 0) + (s.usage.cacheWritten || 0);
+  const tokens = inputTokens(s.usage);
   if (!(tokens > limit)) return null;
   const period = lines.slice(s.from + 1, s.to);
   // The large skills as OUTPUT-REPEAT-1 names them, with the name reduced to plain characters (a foreign skill wrote it).
@@ -175,7 +203,6 @@ function startLine(text, { limit = START_LIMIT, now = Date.now(), host } = {}) {
   if (summary) parts.push(['summary', contentChars(E, summary)]);
   const kept = keptChars(lines.slice(0, s.from), s.row.raw?.compactMetadata?.preservedMessages?.uuids, E);
   if (kept) parts.push(['kept messages', kept]);
-  const k = (n) => `${Math.round(n / 1000)}k`;
   const largest = parts.filter(([, n]) => n >= 1000).sort((a, b) => b[1] - a[1]).slice(0, 3);
   const day = s.row.at == null || dayOf(s.row.at) === dayOf(now) ? '' : ` on ${dayOf(s.row.at)}`;
   const at = s.row.at == null ? '' : `${day} at ${new Date(s.row.at).toTimeString().slice(0, 5)}`;
@@ -244,15 +271,23 @@ function warnOnce({ file, config, folder = null, now = Date.now(), fs = nodeFs, 
     const m = measure({ file, config, fs });
     if (m.bytes == null) return null;
     let start = null;
+    let text = null; // the tail is read once, also when it cannot be read
+    const tailOnce = (f) => {
+      if (text === null) {
+        text = '';
+        text = String(tail(f) ?? '');
+      }
+      return text;
+    };
     if (withStart && !(seen?.waiting === true && m.over)) {
       try {
-        start = startLine(tail(file), { now });
+        start = startLine(tailOnce(file), { now });
       } catch {
         start = null; // error-ignored: a transcript that cannot be read gives no start line
       }
     }
     if (!start && !m.over) return null;
-    const line = start ?? warningLine(m.bytes);
+    const line = start ?? (withStart ? logLine(m.bytes, file, tailOnce) : warningLine(m.bytes));
     if (folder) {
       try {
         const record = { day, bytes: m.bytes, kind: start ? 'start' : 'log', waiting: Boolean(start) && m.over, session, owner };
@@ -282,7 +317,7 @@ function ownerLine({ file, config, folder = null, session = null, now = Date.now
     if (r.kind === 'start') line = startLine(tail(file), { now });
     else if (r.kind === 'log') {
       const m = measure({ file, config, fs });
-      line = m.over ? warningLine(m.bytes) : null;
+      line = m.over ? logLine(m.bytes, file, tail) : null;
     }
     if (!line) return null;
     fs.writeFileSync(path.join(folder, STATE_FILE), JSON.stringify({ ...r, owner: true }) + '\n');
@@ -333,6 +368,7 @@ module.exports = {
   measure,
   warningLine,
   readStartTail,
+  startTokens,
   startLine,
   dayOf,
   warnOnce,

@@ -119,6 +119,7 @@
 //                   planEffectOf) and "Since you left" (sinceData)
 //   plans.mjs       plans() for GET /api/plans, the plan document readers, the live update (waitOnPlans)
 //   advReview.mjs   the adversarial review: its count, what runs and the last results
+//   backup.mjs      the backup: on or off, where to, the last result, and the start of one that is due
 //   routing.mjs     which client and model does each kind of work, and why a client cannot be chosen
 //   securityAudit.mjs the last security audit: its coverage, open findings, changes and cost
 //   setup.mjs       the update banner, the setup panel, the tidy line, readJson
@@ -157,6 +158,7 @@ import { settingRoutes } from './queue-board/api/settings.mjs';
 import { hookRoutes } from './queue-board/api/hooks.mjs';
 import { PAGE_ROUTE } from './queue-board/api/pluginPages.mjs';
 import { powerRoutes } from './queue-board/api/pluginPowers.mjs';
+import { startDueBackup } from './queue-board/data/backup.mjs';
 import { tracksData } from './queue-board/data/tracks.mjs';
 import { stateData } from './queue-board/data/state.mjs';
 import { statisticsData } from './queue-board/data/statistics.mjs';
@@ -597,6 +599,7 @@ const BOARD_SCRIPTS = [
   'projectsGlance.js',
   'clients.js',
   'advReview.js',
+  'backup.js',
   'securityAudit.js',
   'hooks.js',
   'pluginPanels.js',
@@ -1111,7 +1114,10 @@ const server = http.createServer(async (req, res) => {
     if (!b || typeof b !== 'object' || Array.isArray(b))
       return json(res, 400, { ok: false, message: 'invalid body' });
     // A fetch or a test of a plugin can take minutes, so /api/plugin takes the write chain itself, only for its quick parts.
-    const r = await (filePath === '/api/plugin' ? plugin(b, oneAtATime) : oneAtATime(() => writeOrDemo(filePath, b)));
+    // So can a backup: it starts in the chain, where demo mode is never half on, and is waited for outside it (it writes
+    // no queue file and has its own lock).
+    const long = filePath === '/api/action' && String(b.type).startsWith('backup-');
+    const r = await (filePath === '/api/plugin' ? plugin(b, oneAtATime) : long ? (await oneAtATime(async () => ({ done: writeOrDemo(filePath, b) }))).done : oneAtATime(() => writeOrDemo(filePath, b)));
     return json(res, r.status, r.answer);
   } catch (e) {
     return json(res, 500, { ok: false, message: `internal error (${e?.message ?? e})` });
@@ -1228,4 +1234,14 @@ server.on('listening', () => {
   };
   watchPlugins();
   setInterval(watchPlugins, 60_000).unref();
+  // A backup that is due starts from the board too, whichever client leads and also when none runs. Never in demo mode.
+  const watchBackup = () => {
+    try {
+      startDueBackup({ demoOn, root: MAIN_TREE, folder: FOLDER, configFile: KK.configFile() });
+    } catch (e) {
+      console.error(`the backup could not start: ${e?.message ?? e}`); // it stays due, and the board runs on
+    }
+  };
+  watchBackup();
+  setInterval(watchBackup, 60_000).unref();
 });

@@ -9,7 +9,8 @@
 //
 // facts: { now, deliveries: [{ id, status, mtimeMs, file }], finished: lib/pulseRuns.js finishedRuns items,
 //          runs: lib/pulseRuns.js runFacts (running), reviews: [{ id, at, started }], questions: [id],
-//          noAgent: cli/tracks.mjs findWithoutAgent, silent: findSilent }
+//          noAgent: cli/tracks.mjs findWithoutAgent, silent: findSilent, each with `approval` ({ tool, since }) when it
+//          waits for the owner to approve a call (cli/pulse/collect.mjs approvalWaits) }
 // setup: lib/stuckSweep.js setupFrom (runQuietMin, and on.stuckRun: off = no STUCK item).
 //
 // WAKE-ONCE-1: also what makes one delivery one wake-up: receiveEnds (the waiter sees a receive run end within its 2 s
@@ -130,6 +131,17 @@ function receiveNote({ prompt = '', tasks = [], runs = [], starts = [], now = Da
   );
 }
 
+/** What a SILENT line says of a track that waits for an approval. Only the owner can answer it, so it names no command. */
+function approvalText({ tool, since }, now = Date.now()) {
+  const at = new Date(since);
+  const clock = [at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
+  const call = /^[\w.:-]{1,80}$/.test(tool) ? `${tool} call` : 'tool call';
+  return (
+    `; it waits for the owner to approve a ${call}, since ${clock} (${require('./queueLogic.js').ageText(now - at.getTime())} ago). ` +
+    'Next: tell the owner to answer the prompt in the session that started the agent, and start no new agent for it'
+  );
+}
+
 /** The pulse items in `facts` ({ keys, fresh }): `keys` all current ones, `fresh` the items whose key is not in `seen`. */
 function pulseWake(facts = {}, { seen = [], cli = 'ravenseat', scratch = null, setup = null } = {}) {
   const L = require('./queueLogic.js');
@@ -169,9 +181,14 @@ function pulseWake(facts = {}, { seen = [], cli = 'ravenseat', scratch = null, s
       line: `NO AGENT ${x.id}: ${x.prepared ? `round ${x.round} prepared` : 'marked running'}, no agent started. Next: ${cli} pulse-check`,
     });
   for (const x of facts.silent ?? [])
-    items.push({ key: W.trackKeys([], [x])[0], line: `SILENT ${x.id}: no sign of life for ${age(Number(x.silent_ms ?? 0))}${x.unanswered ? `; ${require('./logic/monitor.js').unansweredText(x)}` : ''}. Next: ${cli} explain ${x.id}` });
+    items.push({
+      key: W.trackKeys([], [x])[0],
+      line:
+        `SILENT ${x.id}: no sign of life for ${age(Number(x.silent_ms ?? 0))}` +
+        (x.approval ? approvalText(x.approval, now) : `${x.unanswered ? `; ${require('./logic/monitor.js').unansweredText(x)}` : ''}. Next: ${cli} explain ${x.id}`),
+    });
   const known = new Set(seen);
   return { keys: items.map((x) => x.key), fresh: items.filter((x) => !known.has(x.key)) };
 }
 
-module.exports = { REVIEWERS_GRACE_MIN, actedLines, busyFrom, inflightReceives, pulseWake, receiveEnds, receiveNote, wakeKey };
+module.exports = { REVIEWERS_GRACE_MIN, actedLines, approvalText, busyFrom, inflightReceives, pulseWake, receiveEnds, receiveNote, wakeKey };

@@ -489,6 +489,47 @@ describe('GQ-1 item 3: a holder alive but without progress is STUCK', () => {
     pr.stop();
   });
 
+  // REDTEAM-RETRY-1: `ravenseat heavy` prints its output only at the end, so the output file of its wait-mode run stood
+  // still and the pulse named a live run STUCK. runLife gives that file the time of the last output.
+  it('a run whose log was just written is not called stuck; a run with no output for the whole limit is', () => {
+    const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
+    const PR = require('../../../../plugin/scripts/orchestrator/lib/pulseRuns.js');
+    const S = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js');
+    const data = rootDir();
+    fs.mkdirSync(data, { recursive: true });
+    const folder = W.runsFolder(data);
+    fs.mkdirSync(folder, { recursive: true });
+    const now = Date.now();
+    const old = new Date(now - 26 * MINUTE);
+    const file = (ext: string) => path.join(folder, `heavy-abc123${ext}`);
+    fs.writeFileSync(file('.json'), JSON.stringify({ id: 'heavy-abc123', command: 'heavy', what: 'ravenseat heavy', args: ['--', 'npx'], startedAt: old.toISOString(), pid: process.pid, runnerPid: process.pid }));
+    fs.writeFileSync(file('.pid'), String(process.pid));
+    for (const ext of ['.out', '.err']) fs.writeFileSync(file(ext), '');
+    for (const ext of ['.json', '.pid', '.out', '.err']) fs.utimesSync(file(ext), old, old);
+    const stuck = () => S.detect({ now, tasks: [], runs: PR.runFacts(data, now) }).filter((f: { state: string }) => f.state === 'stuckRun');
+    expect(stuck()).toHaveLength(1);
+    expect(stuck()[0].text).toMatch(/no output for 26 min/);
+    GQ.runLife({ env: { [GQ.WAIT_CREDIT_ENV]: file('.wait') }, now: () => now })();
+    expect(fs.readFileSync(file('.out'), 'utf8')).toBe('');
+    expect(stuck()).toEqual([]);
+  });
+
+  it('runLife writes at most once in 15 s, and does nothing outside a wait-mode run or without its file', () => {
+    const touched: number[] = [];
+    let now = NOW;
+    const life = GQ.runLife({ env: { [GQ.WAIT_CREDIT_ENV]: 'x.wait' }, now: () => now, touch: (_f: string, t: Date) => touched.push(t.getTime()) });
+    life();
+    now += 14_000;
+    life();
+    now += 1_000;
+    life();
+    expect(touched).toEqual([NOW, NOW + 15_000]);
+    GQ.runLife({ env: {}, touch: () => { throw new Error('never'); } })();
+    const gone = path.join(rootDir(), 'gone');
+    GQ.runLife({ env: { [GQ.WAIT_CREDIT_ENV]: `${gone}.wait` } })();
+    expect(fs.existsSync(`${gone}.out`)).toBe(false);
+  });
+
   it('EX-S10 (GQ-1 review L1): progress.json holds the command with its secrets removed, never the token itself', () => {
     const root = rootDir();
     const got = GQ.tryAcquire({ root, slots: 1, who, now: NOW, alive });

@@ -104,8 +104,21 @@ before and after.
 - **A real client was not tried**: not Claude Code, Codex or Antigravity, and no real login. So it is not known if one of them leaves a
   process behind after `stop`. The stand-in shows only that it can happen, and that what is still below the client is ended.
 - **A real network was not tried**: no Wi-Fi, no sleep, no other computer.
-- `ravenseat start <id> --machine <name>`, turning the plugin on, the plugin's timer, and `ravenseat merge` on the branch from the container.
+- The plugin's timer, and a merge after the owner's yes. The rest of the way was tried on 28.12, see below.
 - systemd and `enable-linger`: the container has no systemd.
+
+## 28.12: the whole way, as a user goes it
+
+On main `2b92cb43b`, from a new project on Windows, with `plugins enable machines`, `machines add` and `start <id> --machine <name>`. The same
+container, on port 22 of this computer only, with the stand-in client.
+
+- `add` showed the fingerprint, stopped until it was given, printed the line to paste, and was ready after the test task.
+- The first task started, came home as one commit, and `receive` asked for the merge. `merge` stopped until the owner answers.
+- While it ran, the three panels showed the task, the last step, one commit, and the load, memory and disk of the machine.
+- The container was stopped in the middle of a second task. The panel said "no, last answered 35 s ago". After it was started again, the
+  commit came home by itself, and `pulse-check` said that the client had crashed and which command goes on. `ravenseat show` still said
+  "running" until that check.
+- `remove` cleaned both sides.
 
 ## Later, on a real Mac
 

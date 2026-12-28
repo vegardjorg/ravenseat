@@ -93,7 +93,18 @@ describe('pulseWake: the items that wake the orchestrator', () => {
     expect(lines(w)[0]).toMatch(/^SILENT D: no sign of life for .+; Bash call "taskkill \/PID" has no result after 50 min, may be waiting for a permission dialog\. Next: ravenseat explain D$/);
   });
 
-  it('a key seen already never wakes again; nothing at all is no item (SILENT)', () => {
+  it('SWEEP-APPROVAL-1: the SILENT item of a track that waits for an approval names the tool, under the same key, and no explain', () => {
+    const approval = { tool: 'Write', since: new Date(NOW - 50 * MIN).toISOString() };
+    const unanswered = { tool: 'Write', command: 'x', since: 'x', waited_ms: 50 * MIN };
+    const w = PW.pulseWake({ now: NOW, silent: [{ id: 'D', silent_ms: 50 * MIN, unanswered, approval }] });
+    expect(w.keys).toEqual(['silent D']);
+    expect(lines(w)[0]).toMatch(/^SILENT D: no sign of life for [^;]+; it waits for the owner to approve a Write call, since \d\d:\d\d \(50 min ago\)\. Next: tell the owner to answer the prompt .+, and start no new agent for it$/);
+    // A tool name that is no plain name is never printed.
+    const odd = PW.pulseWake({ now: NOW, silent: [{ id: 'D', silent_ms: 50 * MIN, approval: { ...approval, tool: 'a b\nc' } }] });
+    expect(lines(odd)[0]).toContain('to approve a tool call, since');
+  });
+
+  it('a key seen already never wakes again;nothing at all is no item (SILENT)', () => {
     const facts = { now: NOW, noAgent: [{ id: 'B' }], questions: ['Q7'] };
     const w = PW.pulseWake(facts, { seen: ['no-agent B'] });
     expect(w.keys).toEqual(['question Q7', 'no-agent B']);

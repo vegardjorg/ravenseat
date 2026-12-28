@@ -1312,14 +1312,16 @@ function clientReportsUsage(id) {
 }
 
 /**
- * The client a task ran or will run in: its own; without one the client of its last attempt; a start older than the
- * attempts is history and belongs to source()'s client; a task that never started belongs to the host.
+ * The client a task ran or will run in: for one that started, the client of its last attempt, whatever the task names since
+ * (CLIENT-RESTS-1; one a person picked goes by what it names); else its own; a start older than the attempts is history and
+ * belongs to source()'s client; a task that never started belongs to the host.
  */
 function clientRan(task) {
   const CL = require('./clients/index.js');
+  const last = Array.isArray(task.attempts) ? task.attempts.at(-1) : null;
+  if (last?.client && (task.started || task.done) && !task.picked_by) return last.client;
   const own = require('./taskFields.js').clientOf(task);
   if (own) return own;
-  const last = Array.isArray(task.attempts) ? task.attempts.at(-1) : null;
   return last || task.started || task.done ? last?.client || CL.source(null).id : CL.currentHost();
 }
 

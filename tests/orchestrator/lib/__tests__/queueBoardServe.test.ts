@@ -184,6 +184,49 @@ describe('the board server: an owner question answered with a choice button', ()
   }, 60_000);
 });
 
+describe('the board server: the backup', () => {
+  it('Turn on explains first and changes nothing, then takes the first backup; with only the board open the next due one starts', async () => {
+    const own = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-board-backup-')));
+    const folder = path.join(own, 'project', 'q');
+    const to = path.join(own, 'copy', 'backup.git').replace(/\\/g, '/');
+    fs.mkdirSync(folder, { recursive: true });
+    const project = path.join(own, 'project');
+    const e: NodeJS.ProcessEnv = { ...env, QUEUE_ROOT: project, QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(project, 'no-config.json'), QUEUE_TIME_LOG: path.join(own, 'times.jsonl'), QUEUE_GIT: project };
+    for (const k of ['RAVENSEAT_TASK_ID', 'RAVENSEAT_HELPER_RUN', 'RAVENSEAT_HOST', 'QUEUE_HOOK', 'QUEUE_TICK']) delete e[k];
+    const file = (name: string) => path.join(folder, name);
+    const read = (name: string) => JSON.parse(fs.readFileSync(file(name), 'utf8'));
+    seedQueue(folder, { tasks: [] } as never);
+    let board = await startBoard(project, e);
+    const post = async (body: object) => {
+      const r = await fetch(`${board.base}/api/action`, { method: 'POST', headers: { 'content-type': 'application/json', origin: board.base, 'x-queue-key': board.key }, body: JSON.stringify(body) });
+      return { status: r.status, body: (await r.json()) as { message?: string; explain?: string } };
+    };
+    try {
+      const ask = await post({ type: 'backup-on', address: to });
+      expect(ask.status, ask.body.message).toBe(200);
+      expect(ask.body.explain).toContain(`data to ${to} (a new repo, made there), every 6 hours`);
+      expect(ask.body.explain).not.toContain('--yes');
+      expect(fs.existsSync(to)).toBe(false);
+      const on = await post({ type: 'backup-on', address: to, yes: true });
+      expect(on.status, on.body.message).toBe(200);
+      const state = (await (await fetch(`${board.base}/api/state`, { headers: { 'x-queue-key': board.key } })).json()) as { data: { backup: object } };
+      expect(state.data.backup).toMatchObject({ on: true, remote: to, result: 'saved', error: null });
+
+      await board.stop();
+      const old = new Date(Date.now() - 7 * 3_600_000).toISOString();
+      fs.writeFileSync(file('backup-state.json'), JSON.stringify({ ...read('backup-state.json'), lastTry: old, lastSuccess: old }));
+      fs.writeFileSync(file('queue.json'), JSON.stringify({ ...read('queue.json'), limits: { maxConcurrent: 2 } }));
+      board = await startBoard(project, e);
+      for (let i = 0; i < 300 && (read('backup-state.json').lastSuccess === old || fs.existsSync(file('backup.lock'))); i += 1) await new Promise((r) => setTimeout(r, 100));
+      expect(Date.parse(read('backup-state.json').lastSuccess)).toBeGreaterThan(Date.parse(old));
+      expect(read('backup-state.json')).toMatchObject({ result: 'saved', failures: 0 });
+    } finally {
+      await board.stop();
+      fs.rmSync(own, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  }, 120_000);
+});
+
 describe('the board server: a QA deviation records the owner', () => {
   it('POST /api/action { type: qa-deviation } runs qa deviation --by owner: the decision row says owner', async () => {
     const queueFile = path.join(root, 'q', 'queue.json');

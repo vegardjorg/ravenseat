@@ -4,7 +4,8 @@
 // Locks: (1) which agent waits: the subagent transcript whose last tool call has no result; (2) the hook
 // (hook-approval-wait.mjs) saves that agent, only for a permission prompt, never the prompt text, and saves nothing
 // when the prompt is the main session's own; (3) the board shows the task until the agent's transcript moves, and the
-// decision overview gives it its own card.
+// decision overview gives it its own card; (4) the pulse, the stuck sweep and the event pulse (`wait --pulse`) leave such a
+// track alone, and take a stale wait, or one of an agent that was replaced, as none.
 // The input shape is the one Claude Code sent in the feasibility test of 2026-11-08 (no agent_id in a Notification).
 // Runs against a temporary project (QUEUE_FOLDER, QUEUE_ROOT). Never the main repo or the real queue.
 // =============================================================
@@ -273,13 +274,15 @@ describe('the board and the decision overview', () => {
   });
 });
 
-describe('CLIENT-SIGNIN-1: the pulse line of a quiet track that waits for an approval', () => {
+describe('CLIENT-SIGNIN-1 and SWEEP-APPROVAL-1: a quiet track that waits for an approval', () => {
   const HOUR = 3_600_000;
   const started = Date.now() - 4 * HOUR;
+  const at = Date.now() - 3 * HOUR;
   const iso = (ms: number) => new Date(ms).toISOString();
+  const plain = /^SILENT A: no sign of life for .+ \(limit \d+ min\)\. Next: \S+ explain A, then \S+ resume A --reason context \(or \S+ set A waiting\)$/;
 
-  // e2e-ok: the line as the real pulse-check prints it, with the track's worktree, time log and transcript on disk
-  it('names the tool and the wait; without a wait, and with a stale one, the line is as before', () => {
+  /** A running task A, quiet since `started`, with its worktree, time log and transcript on disk. `stuck`: the sweep's settings. */
+  function quietProject(stuck: object) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-approval-pulse-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -291,46 +294,115 @@ describe('CLIENT-SIGNIN-1: the pulse line of a quiet track that waits for an app
     });
     expect(dated.status, dated.stderr).toBe(0);
     const transcripts = path.join(folder, 'transcripts');
-    const transcript = path.join(transcripts, 'sess', 'subagents', 'agent-agentA.jsonl');
-    fs.mkdirSync(path.dirname(transcript), { recursive: true });
-    fs.writeFileSync(transcript, `${call('w1', 'Write')}\n`);
-    fs.writeFileSync(path.join(folder, 'times.jsonl'), `${line({ time: iso(started), event: 'start', agent_id: 'agentA', track: 'A', agent_type: 'track' })}\n`);
+    const timeLog = path.join(folder, 'times.jsonl');
+    fs.mkdirSync(path.join(transcripts, 'sess', 'subagents'), { recursive: true });
+    /** An agent's start row and its transcript, last written at `wrote`. */
+    const agent = (id: string, start: number, wrote: number, { track = 'A', type = 'track', rows = [call('w1', 'Write')] } = {}) => {
+      fs.appendFileSync(timeLog, `${line({ time: iso(start), event: 'start', agent_id: id, track, agent_type: type })}\n`);
+      fs.writeFileSync(path.join(transcripts, 'sess', 'subagents', `agent-${id}.jsonl`), `${rows.join('\n')}\n`);
+      touch(id, wrote);
+    };
+    const old = (p: string, ms: number) => fs.utimesSync(p, ms / 1000, ms / 1000);
+    const touch = (id: string, wrote: number) => old(path.join(transcripts, 'sess', 'subagents', `agent-${id}.jsonl`), wrote);
+    const queueFile = path.join(folder, 'queue.json');
     fs.writeFileSync(
-      path.join(folder, 'queue.json'),
+      queueFile,
       line({
         created: iso(started), limits: {}, next_migr: 3600, resolved: [],
         tasks: [{ id: 'A', title: 'Task A', domain: 'dom-a', class: 'K', status: 'running', branch: 'queue/A', started: iso(started), value: 5, content_min: 60, depends_on: [], waiting_on: [], owned_files: ['a.txt'] }],
       }),
     );
-    // The sweep would resume a silent track, and a snapshot would list the processes here.
-    fs.writeFileSync(path.join(folder, 'queue.config.json'), line({ baseBranch: 'main', stuck: { silent: false }, silentSnapshot: { enabled: false } }));
+    // A snapshot would list the processes here.
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), line({ baseBranch: 'main', stuck, silentSnapshot: { enabled: false } }));
     const env = {
       ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: path.join(folder, 'queue.config.json'), QUEUE_ROOT: folder, QUEUE_GIT: repo,
-      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: transcripts,
+      QUEUE_TIME_LOG: timeLog, QUEUE_TRANSCRIPTS: transcripts,
     };
-    /** The SILENT line when the transcript was last written at `wrote`. */
-    const silent = (wrote: number) => {
-      // Everything lastActivity looks at is old: the files of the worktree, the transcript and the commit.
-      const old = (p: string, ms: number) => fs.utimesSync(p, ms / 1000, ms / 1000);
-      old(transcript, wrote);
+    const run = (...args: string[]) => {
+      // Everything lastActivity looks at is old: the files of the worktree too.
       for (const f of fs.readdirSync(wt)) old(path.join(wt, f), started);
       old(wt, started);
-      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'pulse-check', '--session', 'test', '--scratchpad', folder], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
-      const found = r.stdout.split('\n').find((l) => l.startsWith('SILENT A:'));
-      expect(found, r.stdout + r.stderr).toBeDefined();
-      return String(found).trim();
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args, '--scratchpad', folder], { encoding: 'utf8', env, cwd: folder, windowsHide: true });
+      return r.stdout + r.stderr;
     };
-    const plain = /^SILENT A: no sign of life for .+ \(limit \d+ min\)\. Next: \S+ explain A, then \S+ resume A --reason context \(or \S+ set A waiting\)$/;
+    const silentIn = (out: string) => out.split('\n').find((l) => l.startsWith('SILENT A:'))?.trim();
+    return {
+      agent, touch, run, silentIn,
+      pulse: () => run('pulse-check', '--session', 'test'),
+      /** The hook's saved wait of agentA, from `at`. */
+      wait: () => fs.writeFileSync(path.join(folder, AW.FILE), line({ agentA: { at: iso(at), tool: 'Write', call: 'w1' } })),
+      task: () => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks[0],
+    };
+  }
+  /** The SILENT line of a pulse. */
+  const silent = (p: ReturnType<typeof quietProject>) => {
+    const out = p.pulse();
+    const found = p.silentIn(out);
+    expect(found, out).toBeDefined();
+    return String(found);
+  };
 
-    expect(silent(started)).toMatch(plain);
-    const at = Date.now() - 3 * HOUR;
-    fs.writeFileSync(path.join(folder, AW.FILE), line({ agentA: { at: iso(at), tool: 'Write', call: 'w1' } }));
+  // e2e-ok: the line as the real pulse-check prints it, with the track's worktree, time log and transcript on disk
+  it('names the tool and the wait; without a wait, and with a stale one, the line is as before', () => {
+    const p = quietProject({ silent: false }); // the sweep would resume a silent track
+    p.agent('agentA', started, started);
+    expect(silent(p)).toMatch(plain);
+    p.wait();
     const clock = `${String(new Date(at).getHours()).padStart(2, '0')}:${String(new Date(at).getMinutes()).padStart(2, '0')}`;
-    const waits = silent(at - 6000);
+    p.touch('agentA', at - 6000);
+    const waits = silent(p);
     expect(waits).toMatch(new RegExp(`^SILENT A: .*it waits for the owner to approve a Write call, since ${clock} \\(3 h \\d+ min ago\\)`));
     expect(waits).not.toMatch(/explain|resume|set A waiting/);
     // The agent moved on after the prompt, and is quiet for another reason.
-    expect(silent(at + HOUR)).toMatch(plain);
+    p.touch('agentA', at + HOUR);
+    expect(silent(p)).toMatch(plain);
+  }, 120_000);
+
+  // e2e-ok: the real sweep of pulse-check and the real waiter, which each read the wait from disk
+  it('the sweep (stuck.silent on, a scratchpad) and the event pulse leave a waiting track alone; a stale wait is resumed', () => {
+    const p = quietProject({ silent: true });
+    p.agent('agentA', started, at - 6000);
+    p.wait();
+    const before = p.task();
+    expect(silent(p)).toMatch(/it waits for the owner to approve a Write call/);
+    expect(p.task()).toEqual(before);
+    const woke = p.run('wait', '--pulse', '--check-min', '0.01', '--timeout', '0.01');
+    expect(p.silentIn(woke), woke).toMatch(/it waits for the owner to approve a Write call, since .* start no new agent for it$/);
+    expect(p.task()).toEqual(before);
+
+    p.touch('agentA', at + HOUR);
+    const out = p.pulse();
+    expect(p.silentIn(out), out).toBeUndefined();
+    expect(p.task().resumed, out).toHaveLength(1);
+  }, 120_000);
+
+  // e2e-ok: the lines as the real `orchestrator pulse` prints them, with the wait read from disk
+  it('orchestrator pulse gives a waiting track no resume advice; a stale wait gets the general text (CLIENT-RESTS-1)', () => {
+    const p = quietProject({ silent: false });
+    p.agent('agentA', started, at - 6000);
+    p.wait();
+    const pulse = () => p.run('orchestrator', 'pulse', '--session', 'test');
+    const out = pulse();
+    expect(p.silentIn(out), out).toMatch(/it waits for the owner to approve a Write call, since .* start no new agent for it$/);
+    expect(out).not.toMatch(/^SILENT \(|resume (A|<id>)/m);
+    p.touch('agentA', at + HOUR);
+    const stale = pulse();
+    expect(p.silentIn(stale), stale).toBeUndefined();
+    expect(stale).toMatch(/^SILENT \(1\): .*resume <id> --reason context/m);
+  }, 120_000);
+
+  // e2e-ok: the time log and the transcripts of both agents are read from disk by the real pulse-check
+  it('an unanswered prompt of a stopped first agent does not count once a later agent has started on the task', () => {
+    // The second row lacks the task, as a start row written before the transcript exists does: the mission names it.
+    for (const track of ['A', 'agentB']) {
+      const p = quietProject({ silent: false });
+      p.agent('agentA', started, at - 6000);
+      p.wait();
+      p.agent('agentR', at + HOUR / 2, at + HOUR / 2, { type: 'ravenseat:reviewer-security' }); // a reviewer replaces nobody
+      expect(silent(p)).toMatch(/it waits for the owner to approve a Write call/);
+      p.agent('agentB', at + HOUR, at + HOUR, { track, rows: [line({ type: 'user', message: { content: 'You are track A.' } })] });
+      expect(silent(p), track).toMatch(plain);
+    }
   }, 120_000);
 });
 

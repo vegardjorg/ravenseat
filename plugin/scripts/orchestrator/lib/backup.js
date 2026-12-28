@@ -51,6 +51,10 @@ const STATE_FILE = FAM.family('backup-state').file;
 const CLONE_DIR = FAM.family('backup-repo').dir;
 const LOCK_NAME = 'backup.lock';
 const MANIFEST = 'manifest.json';
+/** The manifest's format. A restore refuses a higher one, so raise it only when an older restore would read it wrong. */
+const FORMAT = 1;
+/** The documents that go in when the plan register names them. */
+const DOC = /\.(?:md|mdx|markdown|txt|rst|adoc|org)$/i;
 
 const HOUR_MS = 3_600_000;
 const EVERY_HOURS = 6;
@@ -236,7 +240,7 @@ function namedDocs({ folder, root, cfg = {}, wait }) {
   const hidden = PP.entries(cfg).map((e) => e.path.toLowerCase());
   const out = new Map();
   for (const s of (Array.isArray(entries) ? entries : []).flatMap((e) => (Array.isArray(e?.sources) ? e.sources : []))) {
-    if (sourcePathError(s?.path) || !/\.(?:md|mdx|markdown|txt|rst|adoc|org)$/i.test(s.path)) continue;
+    if (sourcePathError(s?.path) || !DOC.test(s.path)) continue;
     let real;
     try {
       real = fs.realpathSync.native(path.join(root, s.path));
@@ -454,7 +458,7 @@ function gitEnv(env = process.env) {
   };
 }
 
-/** One git call: { code, stdout, stderr, timedOut }. Never throws; past its time the call and all it started is ended. */
+/** One git call: { code, stdout, stderr, bytes (stdout as it came), timedOut }. Never throws; past its time the call and all it started is ended. */
 function runGit(args, { env = process.env, input = null, timeoutMs = LOCAL_MS, cwd } = {}) {
   return new Promise((resolve) => {
     let child;
@@ -472,7 +476,8 @@ function runGit(args, { env = process.env, input = null, timeoutMs = LOCAL_MS, c
     }, timeoutMs);
     const done = (code, timedOut = false) => {
       clearTimeout(timer);
-      resolve({ code: code ?? 128, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), timedOut });
+      const bytes = Buffer.concat(out);
+      resolve({ code: code ?? 128, bytes, stdout: bytes.toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), timedOut });
     };
     child.stdout.on('data', (d) => out.push(d));
     child.stderr.on('data', (d) => err.push(d));
@@ -566,10 +571,10 @@ async function lookAt(c, remote) {
   return { branch, tip };
 }
 
-/** Gets the tip into the clone when it is not there. */
-async function fetchTip(c, remote, { branch, tip }) {
+/** Gets the tip into the clone when it is not there. `extra`: more words for the fetch (a restore needs no history). */
+async function fetchTip(c, remote, { branch, tip }, extra = []) {
   if (!tip || (await c.inClone(['cat-file', '-e', `${tip}^{commit}`])).code === 0) return;
-  const r = await c.inClone(['fetch', '-q', '--no-tags', '--no-recurse-submodules', remote, `+refs/heads/${branch}:${TRACKING}/${branch}`], { ms: SEND_MS });
+  const r = await c.inClone(['fetch', '-q', '--no-tags', '--no-recurse-submodules', ...extra, remote, `+refs/heads/${branch}:${TRACKING}/${branch}`], { ms: SEND_MS });
   if (r.code !== 0) throw Object.assign(sendFailure(r, 'reading the repo'), { local: true });
 }
 
@@ -822,7 +827,7 @@ async function backupOnce(c, o) {
         if (d.code === 0) return { result: 'unchanged', ...sum, sizeBytes: await sizeOf(c) };
       }
       const manifest = {
-        format: 1, time: new Date(now).toISOString(), version: require('./projectFiles.js').pluginVersion(path.resolve(__dirname, '..', '..', '..')),
+        format: FORMAT, time: new Date(now).toISOString(), version: require('./projectFiles.js').pluginVersion(path.resolve(__dirname, '..', '..', '..')),
         project: choice.project, machine: choice.machine, projectId: await firstCommit(c, root), place: placeOf(root),
         complete: sum.complete, counts: { ...got.counts, files: got.files.length + kept.length }, leftOut, masked: got.masked, files: [...got.files, ...kept],
       };
@@ -1093,6 +1098,8 @@ module.exports = {
   CHOICE_FILE, STATE_FILE, CLONE_DIR, LOCK_NAME, EVERY_HOURS, BackupError,
   readChoice, changeChoice, isDue, nextTry, dataFiles, namedDocs, maskFile, addressProblem, targetProblem, hostOf, chooseNames, runGit, ownKeys, decode,
   plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice,
+  // For lib/backupRestore.js, which reads the same repo with the same git rules.
+  MANIFEST, FORMAT, DOC, caller, openClone, lookAt, fetchTip, firstCommit, localPath, leftAlone, slug, said,
 };
 
 // `node backup.js run <json>`: the hidden process startDue starts.

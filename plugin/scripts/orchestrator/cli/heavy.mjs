@@ -191,9 +191,9 @@ export function notStarted({ errHead = '', outHead = '' } = {}) {
 /**
  * Runs the command under the tree guard (guardArgs: TR.guardShellArgs or TR.guardExecArgs), output passed through.
  * Resolves to its exit code, unchanged (1 without one, and 1 when the shell could not start it or rejected the line
- * yet ended 0: FR-27, HEAVY-EXIT).
+ * yet ended 0: FR-27, HEAVY-EXIT). `onOutput()` is called at each piece of output.
  */
-function runCommand(guardArgs, onChild, tempDir = null) {
+function runCommand(guardArgs, onChild, tempDir, onOutput) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, guardArgs, {
       // DRIVE-CASE-1: an upper-case drive letter, so `ravenseat heavy -- npx vitest run` works from a c:\ folder.
@@ -210,11 +210,13 @@ function runCommand(guardArgs, onChild, tempDir = null) {
     activeSink = sink;
     let outStart = '';
     child.stdout.on('data', (d) => {
+      onOutput();
       if (outStart.length < 400) outStart += String(d);
       sink.out(d);
     });
     let errStart = '';
     child.stderr.on('data', (d) => {
+      onOutput();
       if (errStart.length < 400) errStart += String(d);
       sink.err(d);
     });
@@ -286,6 +288,8 @@ export async function cmdHeavy() {
   const lane = GQ.heavyLane(words, setup);
   let slot = null;
   let beat = null;
+  // REDTEAM-RETRY-1: the slot declares after how long without progress it is STUCK, so it notes its progress as a gate run does.
+  let progress = null;
   let nowRow = null;
   let child = null;
   let tempDir = null;
@@ -299,6 +303,8 @@ export async function cmdHeavy() {
   const release = () => {
     beat?.stop();
     beat = null;
+    progress?.stop();
+    progress = null;
     if (slot) GQ.release(slot);
     slot = null;
     GQ.leaveLine(nowRow);
@@ -354,17 +360,24 @@ export async function cmdHeavy() {
     if (got.failedOpen) console.error(`GATE QUEUE: ${setup.root} cannot be used, so this command runs without the queue.`);
     else if (got.waitSec >= 1) console.error(`GATE QUEUE: waited ${Math.round(got.waitSec)} s for a slot.`);
     if (slot && setup.staleMin > 0) beat = GQ.startBeat(slot);
+    if (slot && setup.stuckMin > 0) progress = GQ.startProgress(slot);
   } else console.error('GATE QUEUE: off (gateQueue.enabled false or QUEUE_GATE_QUEUE=off), so the command runs at once.');
 
   const cap = GQ.startLaneCap(setup.enabled && !now.now ? lane : null, { onOver: () => child && TR.killTree(child.pid) });
   // FR-22: made after the wait, so a run in line holds no folder; gateTemp.enabled false keeps the shared temp folder.
   tempDir = CONFIG?.gateTemp?.enabled === false ? null : GT.create();
+  const life = GQ.runLife();
   const code = await runCommand(
     guardArgs,
     (c) => {
       child = c;
+      progress?.command(shownCommand(command), c.pid);
     },
     tempDir,
+    () => {
+      progress?.output();
+      life();
+    },
   );
   child = null;
   release();
