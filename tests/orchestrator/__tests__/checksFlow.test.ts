@@ -324,7 +324,7 @@ describe('ravenseat checks: the switches', () => {
     expect(on.code).toBe(1);
     expect(p.config().backup).toBeUndefined();
     const doctor = () => {
-      const r = p.run('doctor', '--json', '--all');
+      const r = p.run('doctor', '--json'); // plain doctor: the row needs no --all
       return (JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1)).checks as { name: string; status: string }[]).filter((c) => c.name === 'backup').map((c) => c.status);
     };
     expect(doctor()).toEqual(['INFO']);
@@ -332,6 +332,8 @@ describe('ravenseat checks: the switches', () => {
     expect(p.run('show', { QUEUE_AGENT_ROLE: 'track' }).all).not.toMatch(/^BACKUP:/m);
     expect(p.run('show').all).toMatch(/^BACKUP: .*ravenseat backup on/m);
     expect(p.run('show', '--full').all).not.toMatch(/^BACKUP:/m); // once in 30 days, whichever view
+    fs.rmSync(path.join(p.folder, 'setup-tips.json')); // as on a fresh data folder: nothing shown yet
+    expect(p.run('show', '--full').all).toMatch(/^BACKUP: .*ravenseat backup on/m);
     const no = /No: ravenseat (.+)$/.exec(OI.tipLine(OI.byKey('backup')))?.[1].split(' ') ?? [];
     expect(p.run(...no).code).toBe(0);
     fs.rmSync(path.join(p.folder, 'setup-tips.json'));
