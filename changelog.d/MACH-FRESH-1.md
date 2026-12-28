@@ -1,0 +1,1 @@
+Added: tasks that wait on another machine start from your newest main, `edit` and `set` say when a machine still has the old task, and a conflict with main is found when the work comes home, before tests and review.

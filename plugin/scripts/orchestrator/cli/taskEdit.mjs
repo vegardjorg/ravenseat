@@ -142,6 +142,19 @@ function withAgentStart(o) {
 }
 
 /**
+ * MACH-FRESH-1: one line when the task was sent to another machine and its run there is not over here (as cli/run.mjs
+ * sentAway asks), else null. Nothing changes over there by itself, so the line names the command. `then`: what comes after the stop.
+ */
+function stillThere(o, then = '') {
+  const x = require('./lib/logic/attempt.js').current(o);
+  if (!x?.launched?.machine || x.state === 'ended') return null;
+  const CR = require('./lib/clientRunner.js');
+  const run = CR.builderRuns({ tasks: [o] }).find((r) => r.attempt === x.id);
+  if (run?.state === 'finished' && !CR.awaitsSync(run)) return null;
+  return `${o.id}: ${require('./lib/machineHold.js').machineOf(o)} still has the task as it was sent. Next: ${CLI} machines stop ${o.id}${then}`;
+}
+
+/**
  * The success question for the plan of task `id` (PG-6), or null: no plan, no decision section with a success
  * measure, or anything unreadable. Read-only; fail open, since it must never stop a done.
  * @returns {null | { entry: object, id: string, question: object }}
@@ -266,6 +279,8 @@ export function cmdSet() {
   let roundsClosed = [];
   // WT-RELEASE-1: the status before this set (a running task with no attempt on record may still have an agent).
   let statusBefore = null;
+  // The line for a task another machine still has, or null.
+  let there = null;
   // REVIEW-GATE-HOLES-1: the reviewers' findings registered and their reports read, before the lock (reviewForDone).
   const review = status === 'done' ? reviewForDone(id) : null;
   const r = edit((queue) => {
@@ -277,6 +292,7 @@ export function cmdSet() {
     if (expectStatus && o.status !== expectStatus)
       die(`${id} is ${o.status}, not ${expectStatus}: it changed since; nothing was changed.`, 6);
     statusBefore = o.status;
+    if (['done', 'cancelled'].includes(status)) there = stillThere(o); // before a gone attempt is ended below
     orchestratorStep = !o.picked_by && !L.isExternalRow(o);
     // The wiring spec (lib/wiringItems.js): done waits until each item is closed by a commit or rejected with a reason.
     if (status === 'done' && o.status !== 'done') {
@@ -357,6 +373,7 @@ export function cmdSet() {
   console.log(
     `${id}: ${status}${qa ? ' · label visual: now in the owner QA list (ravenseat qa)' : ''}`,
   );
+  if (there) console.log(there);
   for (const l of tolLines) console.log(l);
   if (roundsClosed.length) console.log(RQ.closedRoundLine(roundsClosed, status));
   if (goneClosed)
@@ -745,6 +762,7 @@ export function cmdEdit() {
   // TASKQ-HINTS-1 (5): an edit of the mission or a --bonus gets add's light check lines, warnings only (the report's 28
   // gaps that came in through an edit after add). Never from a track worktree, as add skips a track's proposal.
   const editChecks = 'mission' in field || bonus != null ? editCheckWarnings(id, bonus) : [];
+  const there = stillThere(read().tasks.find((x) => x.id === id), ', then start it again to send the new one');
   // --answer-json (the board): one JSON line with the changelog no., so "Undo" rolls back exactly this edit.
   if (a.includes('--answer-json'))
     console.log(
@@ -762,10 +780,12 @@ export function cmdEdit() {
         ...(ownerNotNeeded ? { ownerNotNeeded: true } : {}),
         ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
         ...(editChecks.length ? { addChecks: editChecks } : {}),
+        ...(there ? { stillThere: there } : {}),
       }),
     );
   else {
     console.log(`${id} changed: ${changedField.join(', ')}`);
+    if (there) console.log(there);
     // OUTPUT-REPEAT-1: of the advice warnings, only the ones the last edit of this task did not say already.
     const warned = {};
     if ('mission' in field || bonus != null) warned.checks = editChecks;
