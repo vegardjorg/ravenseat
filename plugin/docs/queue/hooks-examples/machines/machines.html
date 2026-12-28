@@ -7,7 +7,8 @@
 
   EVERY TEXT GOES IN AS TEXT (textContent, in el below), never as HTML: names, steps and reasons can come from another machine.
   It runs in a sandboxed frame (queue-board/board/pluginPages.js), so it can load nothing: the colours are a copy of the board's
-  own (PALETTE in lib/queueBoard.js), and the sizes of those in board.css. Tested in tests/orchestrator/lib/__tests__/machinesPanel.test.ts.
+  own (PALETTE in lib/queueBoard.js), and the sizes of those in board.css. Tested in boardPlugins.test.ts and
+  machinesPanel.test.ts (tests/orchestrator/lib/__tests__).
 -->
 <html lang="en">
 <head>

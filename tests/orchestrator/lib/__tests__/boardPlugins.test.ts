@@ -17,6 +17,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { JSDOM } from 'jsdom';
 import { mountBoard, resetBoardWindow } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -847,6 +848,125 @@ describe('the own pages of plugins', () => {
       expect(menu(), pages).toEqual([]);
       expect(asks(), pages).toEqual([]);
     }
+  });
+});
+
+// It is here because it needs a page to draw on, and a new jsdom file would be one more E2E file. What the panels answer is in
+// machinesPanel.test.ts.
+describe('the page Machines of the plugin machines (MACH-BOARD-2)', () => {
+  const HTML = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/hooks-examples/machines/machines.html'), 'utf8');
+  const MACHINES = ['Machine', 'Online', 'Works on', 'For', 'Load', 'Free'];
+  const GOING = ['Task', 'Machine', 'Client', 'Last sign of life', 'Commits', 'Last step'];
+  const DETAILS = ['Machine', 'Clients', 'Checked', 'Last steps', 'Last runs'];
+  const table = (name: string, columns: string[], rows: string[][], over: object = {}) => ({ name, title: name, data: { kind: 'table', columns, rows }, ageSec: 0, error: null, running: false, ...over });
+  const MINI = ['mac-mini', 'yes', 'T-1', '10 min', '1.2 on 8 cores', 'memory 12 of 16 GB, disk 200 of 500 GB'];
+  const BOX = ['box', 'no, last answered 3 h 0 min ago', 'nothing from here', '', '', ''];
+  const answers = () => [
+    table('machines', MACHINES, [BOX, MINI]),
+    table('going-on', GOING, [['T-1', 'mac-mini', 'Codex', '4 s ago', '2', 'runs a command']]),
+    table('details', DETAILS, [['box', '', '', '', ''], ['mac-mini', 'Claude Code: not found; Codex: signed in, test task passed', '2 h 0 min ago', 'runs a command; thinks', 'T-0: delivered, 3 h 0 min ago; T-9: failed, 5 h 0 min ago']]),
+  ];
+  const windows: { close: () => void }[] = [];
+  afterAll(() => windows.forEach((x) => x.close()));
+
+  /** The page in a window of its own, with what it asked the board for. give: an answer from the board. */
+  function page({ hidden = false } = {}) {
+    const asked: any[] = [];
+    const { window: win } = new JSDOM(HTML, { runScripts: 'dangerously', pretendToBeVisual: !hidden, beforeParse: (x: any) => void Object.assign(x, { postMessage: (m: any) => asked.push(m), scrollTo: () => {} }) }) as any;
+    windows.push(win);
+    const doc = win.document as Document;
+    const message = (data: unknown, source: unknown = win) => win.dispatchEvent(new win.MessageEvent('message', { data, source }));
+    const give = (data: unknown) => message({ ravenseat: 1, get: 'panels', id: null, data });
+    const card = (name: string) => doc.querySelector(`.card[data-machine="${name}"]`) as HTMLElement;
+    const part = (title: string) => [...doc.querySelectorAll('section')].find((x) => text(x.querySelector('h2')) === title)!;
+    const items = (title: string) => [...part(title).querySelectorAll('li')].map(text);
+    return { win, doc, asked, message, give, card, part, items, shown: () => text(doc.querySelector('main')), state: () => text(doc.getElementById('state')) };
+  }
+
+  it('acceptance 1: a click on a machine shows its figures, run now, last steps, clients and last runs', () => {
+    const p = page();
+    expect(p.asked).toEqual([{ get: 'panels' }]);
+    expect(page({ hidden: true }).asked).toEqual([]); // in the background it asks for nothing
+    p.give(answers());
+    expect(text(p.card('mac-mini'))).toContain('Online');
+    expect(text(p.card('box'))).toContain('Not online');
+    expect(p.card('mac-mini').tagName).toBe('BUTTON'); // so Enter and Space are a click, by the browser itself
+    p.card('mac-mini').click();
+    expect(text(p.doc.activeElement)).toBe('mac-mini');
+    expect(text(p.part('Figures'))).toContain('1.2 on 8 cores');
+    expect(text(p.part('Figures'))).toContain('disk 200 of 500 GB');
+    expect([...p.part('Run now').querySelectorAll('dd')].map(text)).toEqual(['T-1', '10 min', 'Codex', '4 s ago', '2', 'runs a command']);
+    expect(p.items('Last steps')).toEqual(['runs a command', 'thinks']);
+    expect(p.items('Clients')).toEqual(['Claude Code: not found', 'Codex: signed in, test task passed']);
+    expect(text(p.part('Clients'))).toContain('From the setup check, 2 h 0 min ago.');
+    expect(p.items('Last runs')).toEqual(['T-0: delivered, 3 h 0 min ago', 'T-9: failed, 5 h 0 min ago']);
+  });
+
+  it('goes back with the button or Escape to the card it came from, and a new answer leaves the focus', () => {
+    const p = page();
+    p.give(answers());
+    for (const back of [() => p.doc.getElementById('back')!.click(), () => p.win.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape' }))]) {
+      p.card('mac-mini').click();
+      back();
+      expect((p.doc.activeElement as HTMLElement).dataset.machine).toBe('mac-mini');
+    }
+    p.give([table('machines', MACHINES, [BOX, [...MINI.slice(0, 4), '7.0 on 8 cores', '']])]);
+    expect(p.doc.activeElement).toBe(p.card('mac-mini'));
+    expect(p.shown()).toContain('7.0 on 8 cores');
+  });
+
+  it('acceptance 3: text from a machine that holds HTML is shown as text', () => {
+    const tag = ['im', 'g'].join('');
+    const markup = `<${tag} src=x><b>bold</b>`;
+    const cells = (n: number) => Array.from({ length: n }, () => markup);
+    const p = page();
+    p.give([
+      table('machines', MACHINES, [], { title: markup, error: markup, data: { kind: 'table', columns: MACHINES, rows: [['m', ...cells(5)]], note: markup } }),
+      table('going-on', GOING, [[markup, 'm', ...cells(4)]]),
+      table('details', DETAILS, [['m', ...cells(4)]]),
+    ]);
+    const clean = () => expect(p.doc.body.querySelector(`${tag}, b`)).toBeNull();
+    expect(p.shown()).toContain(markup);
+    clean();
+    p.card('m').click();
+    for (const title of ['Figures', 'Run now', 'Last steps', 'Clients', 'Last runs']) expect(text(p.part(title)), title).toContain(markup);
+    expect(p.state()).toContain(markup);
+    clean();
+  });
+
+  it('no answer yet, no machine, no panels and a failed panel each say what they are', () => {
+    const p = page();
+    expect(p.shown()).toBe('Waiting for the first answer …');
+    p.give(null);
+    expect(p.state()).toBe('The board has no answer now. This page asks again by itself.');
+    p.give([table('machines', [], [], { data: null, ageSec: null, running: true })]);
+    expect([p.shown(), p.state()]).toEqual(['Waiting for the first answer …', '']);
+    p.give([table('machines', [], [], { data: null, ageSec: null, error: 'it did not answer' })]);
+    expect([p.shown(), p.state()]).toEqual(['', 'machines could not be updated: it did not answer.']);
+    p.give([table('machines', [], [], { data: { kind: 'list', items: ['No machine is added.'] } })]);
+    expect(p.shown()).toBe('No machine is added.');
+    p.give([]);
+    expect(p.shown()).toContain('the plugin is off');
+  });
+
+  it('a machine that goes away while it is open is said, and old figures say how old they are', () => {
+    const p = page();
+    p.give(answers());
+    p.card('mac-mini').click();
+    p.give(null); // keeps what it has
+    expect(text(p.part('Figures'))).toContain('1.2 on 8 cores');
+    p.give([table('machines', MACHINES, [BOX], { ageSec: 600 })]);
+    expect(p.shown()).toContain('mac-mini is not among your machines any more');
+    expect(p.state()).toBe('machines: from 10 min ago.');
+    p.doc.getElementById('back')!.click();
+    expect(p.doc.activeElement).toBe(p.card('box'));
+  });
+
+  it('a message that is not from the board is not looked at', () => {
+    const p = page();
+    p.message({ ravenseat: 1, get: 'panels', data: answers() }, null);
+    p.message({ get: 'panels', data: answers() });
+    expect(p.shown()).toBe('Waiting for the first answer …');
   });
 });
 
