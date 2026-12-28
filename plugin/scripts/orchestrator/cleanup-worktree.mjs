@@ -47,7 +47,6 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { trackLinks } = require('./lib/orchestratorHelp.js');
@@ -696,10 +695,5 @@ function mainProgram() {
   process.exit(results.some((r) => r.status === 'error') ? 1 : 0);
 }
 
-// Run the CLI only when the file is started directly (not on import from merge-track.mjs or the test). The case of
-// the drive letter can vary on Windows, so the comparison ignores case there.
-const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
-const equal = WIN
-  ? started.toLowerCase() === import.meta.url.toLowerCase()
-  : started === import.meta.url;
-if (equal) mainProgram();
+// Run the CLI only when the file is started directly (not on import from merge-track.mjs or the test).
+if (require('./lib/projectRoot.js').startedAs(import.meta.url)) mainProgram();

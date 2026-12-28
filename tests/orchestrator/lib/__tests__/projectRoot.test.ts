@@ -195,6 +195,52 @@ describe('overrides and fallback', () => {
   });
 });
 
+// MACOS-LINK-1: on macOS the temp folder /var is a link to /private/var, so QUEUE_ROOT held one spelling and the cwd the
+// other. A junction on Windows is the same case.
+describe('a folder reached through a link', () => {
+  const linkDir = (target: string, at: string) => fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
+  const linked = path.join(base, 'project-link');
+  const scripts = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+  const scriptsLink = path.join(base, 'scripts-link');
+  beforeAll(() => {
+    linkDir(project, linked);
+    linkDir(scripts, scriptsLink);
+  });
+  // The links go first, so removing `base` never reaches the real scripts.
+  afterAll(() => {
+    fs.unlinkSync(linked);
+    fs.unlinkSync(scriptsLink);
+  });
+
+  it('QUEUE_ROOT through a link, cwd in the real main checkout: tree and main are the same text', () => {
+    const r = resolveRoots({ cwd: path.join(project, 'src'), env: { QUEUE_ROOT: linked }, scriptDir: plugin });
+    expect(r.main).toBe(linked);
+    expect(r.tree).toBe(r.main);
+  });
+
+  it('QUEUE_ROOT through a link, cwd in a linked worktree: tree is still the worktree', () => {
+    const r = resolveRoots({ cwd: worktree, env: { QUEUE_ROOT: linked }, scriptDir: plugin });
+    expect(r.main).toBe(linked);
+    expect(r.tree).toBe(worktree);
+  });
+
+  // Each script answers a harmless call; with a start guard that misses the link it exits 0 and says nothing.
+  it.each([
+    ['statusline.mjs', [], 0, /^ctx - \|/],
+    ['setup.mjs', ['--no-such-option'], 2, /unknown option/],
+    ['cleanup-worktree.mjs', [], 2, /use: cleanup-worktree/],
+    ['make-mission.mjs', [], 2,/--common/],
+    ['cli/testRun.mjs', [], 2, /test <id>/],
+    ['cli/runStop.mjs', ['stop'], 2, /Usage: ravenseat run stop/],
+  ] as [string, string[], number, RegExp][])('%s started through a folder link runs', (script, args, code, says) => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith('QUEUE_')) delete env[k];
+    const r = spawnSync(process.execPath, [path.join(scriptsLink, script), ...args], { cwd: project, input: '{}', encoding: 'utf8', env, windowsHide: true });
+    expect(`${r.stdout}${r.stderr}`).toMatch(says);
+    expect(r.status).toBe(code);
+  });
+});
+
 describe('queueActive (the hooks exit at once when it is false)', () => {
   it('false in a repo without queue.config.json, true with it', () => {
     expect(queueActive({ env: noEnv, main: project })).toBe(false);

@@ -201,4 +201,4 @@ export async function cmdTest(argv = process.argv.slice(3)) {
 }
 
 // Started as a file of its own (`node cli/testRun.mjs <id> <files...>`, the tests): the same command.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await cmdTest(process.argv.slice(2));
+if (require('../lib/projectRoot.js').startedAs(import.meta.url)) await cmdTest(process.argv.slice(2));
