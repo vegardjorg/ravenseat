@@ -14,6 +14,7 @@ import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
+const REV = require('../../../../plugin/scripts/orchestrator/lib/reviewerStart.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const QUEUE_MJS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
@@ -93,6 +94,47 @@ describe('lib/supervisor.js (ravenseat run --once, SEAM-5)', () => {
     const takeover = SUP.acquireTickLock(dir, { pid: process.pid + 2, isAlive: () => false });
     expect(takeover.ok).toBe(true);
     takeover.release();
+  });
+});
+
+// Another runOnce: the function in lib/reviewerStart.js that starts a reviewer's client. No process: a fake transport takes the environment.
+describe('runOnce of lib/reviewerStart.js: the environment of an Antigravity reviewer (COMPACT-CLIENTS-1)', () => {
+  const NAME = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
+
+  // With a fallback the run drops the names only the other client may have (`without`); its own must stay.
+  it.each([
+    ['300000 by default', undefined, {}, '300000'],
+    ["the user's own value", '80%', {}, '80%'],
+    ['300000 by default, with a second client to fall back on', undefined, { fallback: { client: 'codex' } }, '300000'],
+    ["the user's own value, with a second client to fall back on", '80%', { fallback: { client: 'codex' } }, '80%'],
+  ])('it gets %s', async (_name, value, more, expected) => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-reviewer-env-')));
+    temps.push(dir);
+    const at = (name: string) => path.join(dir, name);
+    const file = at('reviewer-reviewer.run.json');
+    fs.writeFileSync(file, JSON.stringify({ schema: 'ravenseat.helper.v1', run: 'r1', role: 'reviewer', root: dir, client: 'antigravity', review: true, instructions: 'Review.', input: 'T1', prompt_file: at('reviewer-reviewer.md'), report_file: at('review-reviewer-antigravity.md'), state_file: at('reviewer-reviewer.state.json'), ...more }));
+    const envs: Record<string, string>[] = [];
+    const transport = (t: { env: Record<string, string>; onEvent: (e: object) => void }) => {
+      envs.push(t.env);
+      return {
+        start: async () => {
+          t.onEvent({ event: 'init', conversation_id: 'c-1', init: {} });
+          t.onEvent({ event: 'result', result: { conversation_id: 'c-1', status: 'SUCCESS', response: 'FINDINGS H=0 M=0 L=0' } });
+        },
+        stop: () => {},
+        finish: async () => ({ code: 0 }),
+      };
+    };
+    const old = process.env[NAME];
+    if (value === undefined) delete process.env[NAME];
+    else process.env[NAME] = value;
+    try {
+      expect((await REV.runHelper(file, { transport, program: { command: 'fake', pre: [] }, pollMs: 5 })).outcome).toBe('done');
+    } finally {
+      if (old === undefined) delete process.env[NAME];
+      else process.env[NAME] = old;
+    }
+    expect(envs.map((e) => e[NAME])).toEqual([expected]);
   });
 });
 

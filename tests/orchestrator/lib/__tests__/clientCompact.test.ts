@@ -168,6 +168,7 @@ describe('Antigravity: the variable', () => {
       expect(outsideEnv({ allowPass: run.envPass, from: { [NAME]: '80%' } })).toEqual({ [NAME]: '80%' });
       expect(run.envDefaults).toEqual({ [NAME]: '300000' });
     }
+    expect(AGY.reviewRun({ prompt: 'p', model: null }).envPass).toEqual([]); // xreview: one short package, no limit of ours
   });
 
   it('AC2: setup prints the line for the session the user starts, and says so when they have set it', () => {
