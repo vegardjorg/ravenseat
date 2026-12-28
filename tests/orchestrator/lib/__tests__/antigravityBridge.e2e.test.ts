@@ -198,6 +198,28 @@ describe('The Codex bridge as a process', () => {
       expect(r.code, r.out).toBe(0);
       expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
     }, 30_000);
+
+    // AGY-PUSH-BUDGET-1: the policy may take 11 s, so an answer after the bridge's old 4 s still counts.
+    it.each([
+      ['a git call blocks the timer', 'block();'],
+      ['a scan is awaited', 'await new Promise((done) => setTimeout(done, 4500));'],
+      ['a git call blocks the timer and something is awaited after it', 'block(); await new Promise((done) => setTimeout(done, 1));'],
+    ])('gives an answer that took over 4 s: %s', (_, wait) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdx-bridge-'));
+      try {
+        const file = path.join(dir, 'slow.cjs');
+        fs.writeFileSync(file, `const block = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500);
+require(${JSON.stringify(BRIDGE)}).serve({
+  resolveContext: (raw) => ({ client: 'codex', session: raw.session_id, role: 'track' }),
+  decide: async () => { ${wait} return { kind: 'deny', reason: 'fake-slow-answer' }; },
+});\n`);
+        const r = runNode(file, [], { input: payload, timeoutMs: 20_000 });
+        expect(r.code, r.out).toBe(0);
+        expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason).toBe('fake-slow-answer');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }, 30_000);
   });
 
   // CDX-HOOK-PS-1: Codex runs a hook command in PowerShell on Windows, where a line that starts with a quoted path is a text.
@@ -372,10 +394,30 @@ Object.defineProperty(performance, 'timeOrigin', { value: start - ${ms} });\n`);
     const old = send([AG.says('push')], [], { timeout: null, env: used(6000) }).answer;
     expect(old.decision).toBe('deny');
     expect(old.reason).toContain('ravenseat setup --client antigravity --apply');
+    // Both at 7 s, on a clock that stands still there, so a busy PC changes nothing: the new hook lets the push through, the old one does not.
+    const still = path.join(tmp, 'still.cjs');
+    fs.writeFileSync(still, `const at = Date.now();
+Date.now = () => at;
+performance.now = () => 7000;
+Object.defineProperty(performance, 'timeOrigin', { value: at - 7000 });\n`);
+    const at7 = { NODE_OPTIONS: `--require "${still.replace(/\\/g, '/')}"`, QUEUE_SECRET_SCANNER: 'builtin' };
+    expect(send([AG.says('push')], [], { env: at7 })).toEqual({ answer: {}, stderr: '' });
+    expect(send([AG.says('push')], [], { timeout: null, env: at7 }).answer).toMatchObject({ decision: 'deny', reason: expect.stringContaining('setup --client antigravity') });
     const unreadable = send([AG.says('push')], [], { timeout: 'x' });
     expect(unreadable.answer.decision).toBe('deny');
     expect(unreadable.stderr).toMatch(/^Usage/);
   }, 120_000);
+
+  it('the bridge of a hook with the --timeout flag has the long total, and of one without it the short (AGY-PUSH-BUDGET-1)', () => {
+    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
+    const file = path.join(tmp, 'limits.cjs');
+    // The policy reads the command line of the process it is loaded in, which here is the hook's.
+    fs.writeFileSync(file, `const { limitsFor } = require(${JSON.stringify(path.join(ag, 'bridge.cjs'))});
+console.log(JSON.stringify(limitsFor({}, require(process.argv[3]))));\n`);
+    const limits = (timeout?: string | null) => JSON.parse(runNode(file, bridgeArgs(timeout), { cwd: hooksDir, env: cleanEnv(), timeoutMs: 30_000 }).stdout);
+    expect(limits()).toMatchObject({ totalMs: bridge.TOTAL_TIMEOUT_MS, hardMs: bridge.HARD_EXIT_MS });
+    expect(limits(null)).toMatchObject({ totalMs: 8000, hardMs: 9000 });
+  }, 60_000);
 
   it('the installed hook lets the queue commands of the main session through, whatever host they name (SELF-ACCESS-1)', () => {
     const line = (CommandLine: string) => call('conv-user', 'run_command', { CommandLine });

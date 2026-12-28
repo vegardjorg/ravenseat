@@ -53,7 +53,7 @@ The portions add up to 1053, because `lintGuards.test.ts` ran both as a unit fil
 - The test is green on a calmer PC (28.12.2026).
 - From: the 6 s came with `59ee0a8c7` (AGW-POLICY-HOST-1, 22.12), the test with `4089b48ca` (AGY-PUSH-CHAT-1, 27.12).
 - Fix (AGY-PUSH-BUDGET-1): 11 s for the guard, 13 and 14 s for the bridge, 20 s for the Antigravity hook. The Codex hook
-  keeps its 15 s, above them all. The hook command now says its limit (`--timeout 20`). An Antigravity hook installed
+  keeps its 15 s, above them all, and the Codex bridge has 12 s (was 4 s, which could throw away a later answer). The hook command now says its limit (`--timeout 20`). An Antigravity hook installed
   before that has no such word and keeps 6, 8 and 9 s: a slow push is still denied there, and the answer names the setup
   command that gives it more time.
 - Task: none had it when this was written. Proposed as AGY-PUSH-BUDGET-1.

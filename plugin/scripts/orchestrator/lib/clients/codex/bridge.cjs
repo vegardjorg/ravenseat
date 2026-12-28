@@ -10,7 +10,8 @@
 //
 // Bounds (the waitBounds guard): stdin is read up to MAX_BYTES (1 MiB) and the whole run (read, resolve, decide) has a
 // deadline of DEADLINE_MS, under the 15 s hook timeout in ./setupPlan.js; on the deadline the input is destroyed and the
-// run fails. A git call in the policy's guards blocks that timer, so the policy has a time budget of its own. This file starts
+// run fails. A git call in the policy's guards blocks that timer, so the policy has a time budget of its own, which ends
+// first: with a deadline under it, an answer awaited after a slow git call was thrown away (AGY-PUSH-BUDGET-1). This file starts
 // no process, opens no network and writes no file.
 // Exit code as a process (fix round 1, M1): it is 2 from the start of main() and turns 0 only after the answer is
 // written; main() then ends the process with process.exit, so a policy that never settles (with or without a live
@@ -40,7 +41,8 @@ const trust = require('../trust.cjs');
 const jsonAnswer = require('../jsonAnswer.cjs');
 
 const MAX_BYTES = 1024 * 1024;
-const DEADLINE_MS = 4000;
+/** Over the policy's budget (antigravity/policyAntigravity.js BUDGET_MS, 11 s), so an answer given within it is never cut off. */
+const DEADLINE_MS = 12_000;
 /**
  * The trust rule's constants, from ../trust.cjs (CLIENT-TRUST-SHARE-1): TRUSTED_ROOT is plugin/scripts/orchestrator. It
  * holds ./fixtures/ too: the fixtures are kept out by NOT_HOST_DIRS (policyDeny.cjs and the hanging policies), not by

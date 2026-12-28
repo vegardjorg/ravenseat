@@ -626,6 +626,13 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       expect(await answers(`${push} origin main`, chat(said), TOP, host()), JSON.stringify(said.at(-1))).toEqual([way, way]);
   });
 
+  it('AGY-PUSH-BUDGET-1: an approved push whose checks have used 7 s goes on, and at the end of the budget it is refused', async () => {
+    const host = await pushHost();
+    const at = (ms: number) => answers(`${push} origin main`, chat(says('push')), TOP, host({ elapsed: () => ms }));
+    expect(await at(7000)).toEqual([null, null]);
+    for (const text of await at(BUDGET_MS)) expect(text).toMatch(/ran out of time/);
+  });
+
   it('SELF-REST-1: a push without that word is refused, and so is one an agent, a marked run, another line or a chat with an unreadable row stands behind', async () => {
     const line = `${push} origin main`;
     const word = () => chat(says('push'));
@@ -992,7 +999,8 @@ describe('AC3: a policy that throws or hangs gives a deny', () => {
   it('a call that is not decided inside the time budget is a deny, and Codex waits longer than that budget', async () => {
     const late = hostWith({}, { elapsed: () => BUDGET_MS });
     for (const event of EVENTS) expect(refusal(await call(event, TOP, 'Bash', { command: 'ls' }, late))).toMatch(/ran out of time/);
-    expect(HOOK_TIMEOUT_SEC * 1000).toBeGreaterThan(BUDGET_MS);
+    expect(bridge.DEADLINE_MS).toBeGreaterThan(BUDGET_MS);
+    expect(HOOK_TIMEOUT_SEC * 1000).toBeGreaterThan(bridge.DEADLINE_MS);
   });
 
   it('time that runs out after the shared checks have passed is a deny too', async () => {
