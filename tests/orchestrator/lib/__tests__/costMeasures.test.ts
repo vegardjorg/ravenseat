@@ -529,6 +529,14 @@ describe('7. by model: the split per model (or any row setting) and class', () =
   });
 });
 
+describe('CLIENT-RESTS-1: a finished task with no client and no attempt data', () => {
+  it('is read as Claude Code\'s, so its cost stays', () => {
+    const o = { id: 'OLD', class: 'K', status: 'done', started: daysAgo(3), done: daysAgo(2), cost: { usd: 4, agents: [] } };
+    for (const attempts of [undefined, [], [{ id: 'a1' }]]) expect(C.usageNotMeasured({ ...o, attempts })).toBeNull();
+    expect(C.measuredQueue({ tasks: [o] })).toMatchObject({ queue: { tasks: [o] }, notMeasured: [] });
+  });
+});
+
 describe('main transcripts skipped for size are named', () => {
   it('lists each main session transcript over the cap, never a subagent or one under it', () => {
     const MiB = 1024 * 1024;

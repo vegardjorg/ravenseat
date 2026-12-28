@@ -125,7 +125,8 @@ default) a person runs it in Codex. (When Codex is the orchestrator, `fill` star
   not cmd: `codex exec --sandbox danger-full-access -c approval_policy=never --cd '<worktree>' --output-last-message '<scratch>/<id>/a<N>/track-result.md' '<prompt>'`.
   The prompt points Codex at the mission file and asks for the report as its final message, with the RESULT line
   first; Codex writes that message to `track-result.md`, where `receive` finds it.
-- `ravenseat` is on PATH only inside Claude Code. The `terminal` row of `ravenseat doctor` prints the full `node`
+- With the Claude Code plugin alone, `ravenseat` is on PATH only inside Claude Code; after `node scripts/install.mjs --user`
+  it is on your own PATH too, so a new terminal finds it. The `terminal` row of `ravenseat doctor` prints the full `node`
   command for your own terminal, and its `clients` row says whether the client's program is on PATH, installed but
   waiting for a restart, or not found.
 - Delivery is the usual path: `ravenseat deliver <id>`, then `receive`, which reruns the gates as for any track, and the

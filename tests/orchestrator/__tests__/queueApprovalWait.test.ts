@@ -376,6 +376,21 @@ describe('CLIENT-SIGNIN-1 and SWEEP-APPROVAL-1: a quiet track that waits for an 
     expect(p.task().resumed, out).toHaveLength(1);
   }, 120_000);
 
+  // e2e-ok: the lines as the real `orchestrator pulse` prints them, with the wait read from disk
+  it('orchestrator pulse gives a waiting track no resume advice; a stale wait gets the general text (CLIENT-RESTS-1)', () => {
+    const p = quietProject({ silent: false });
+    p.agent('agentA', started, at - 6000);
+    p.wait();
+    const pulse = () => p.run('orchestrator', 'pulse', '--session', 'test');
+    const out = pulse();
+    expect(p.silentIn(out), out).toMatch(/it waits for the owner to approve a Write call, since .* start no new agent for it$/);
+    expect(out).not.toMatch(/^SILENT \(|resume (A|<id>)/m);
+    p.touch('agentA', at + HOUR);
+    const stale = pulse();
+    expect(p.silentIn(stale), stale).toBeUndefined();
+    expect(stale).toMatch(/^SILENT \(1\): .*resume <id> --reason context/m);
+  }, 120_000);
+
   // e2e-ok: the time log and the transcripts of both agents are read from disk by the real pulse-check
   it('an unanswered prompt of a stopped first agent does not count once a later agent has started on the task', () => {
     // The second row lacks the task, as a start row written before the transcript exists does: the mission names it.

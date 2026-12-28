@@ -101,7 +101,8 @@ describe('ravenseat controls dismiss', () => {
     p.origin();
     expect(reason(p)).toMatch(/push\.mode is owner/);
     expect(reason(p)).not.toContain('no CI config');
-    expect(p.pushCheck()).toContain('Controls: no CI config, so nothing automatic checks this push');
+    // CLIENT-RESTS-1: the command comes before the slash command, which only Claude Code has.
+    expect(p.pushCheck()).toMatch(/^Controls: no CI config, so nothing automatic checks this push\. .* kickstart shows the next check to add, .*\(in Claude Code: \/ravenseat:kickstart\)\.$/m);
     const status = p.ravenseat('controls').out;
     expect(status).toContain('A push does not ask about it');
     expect(status).toMatch(/ kickstart shows the next check to add, .*\(in Claude Code: \/ravenseat:kickstart\)\./);

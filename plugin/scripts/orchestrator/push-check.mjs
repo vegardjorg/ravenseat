@@ -601,7 +601,7 @@ function batchLines() {
       ? [
           controlsDismissed
             ? require('./lib/controls.js').dismissedLine(missingControls, require('./lib/projectRoot.js').cliCommand())
-            : `Controls: ${missingControls.join(', ')}, so nothing automatic checks this push (/ravenseat:kickstart).`,
+            : `Controls: ${missingControls.join(', ')}, so nothing automatic checks this push. ${require('./lib/controls.js').addChecks(require('./lib/projectRoot.js').cliCommand())}.`,
         ]
       : []),
     ...(CI.enabled

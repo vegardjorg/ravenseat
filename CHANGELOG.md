@@ -94,6 +94,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `init` and Antigravity's setup add the same `.gitignore` lines as setup, now with `CLAUDE.local.md`, also after you move the data folder and run `init` again, and doctor names the first private file git would take
 - Codex reviewers can read the change also on a Windows PC where no Codex sandbox has been chosen; Codex no longer warns about a Ravenseat hook at each start, and a Codex session whose orchestrator marker has expired goes on as the host.
 - A quiet track that waits for you to approve a call is no longer resumed with a second agent, and `ravenseat wait --pulse` names the call it waits for.
+- With Codex or Antigravity, hints name the `ravenseat` command first and a cost is never shown as $0 when the client reports none; a track that waits for your approval gets no advice to restart it.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

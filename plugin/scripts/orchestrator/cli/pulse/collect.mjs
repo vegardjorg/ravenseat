@@ -197,7 +197,7 @@ export function notDeliveredReports(queue, ids) {
  * CLIENT-SIGNIN-1: the quiet tracks among `ids` whose agent stands on a permission prompt now, as a Map id -> { tool, since },
  * by the board's own rule (lib/approvalWait.js waitingTasks; queue-board/data/tracks.mjs approvalNow): a wait the agent's
  * transcript has moved past, or whose agent has ended, is none. SWEEP-APPROVAL-1: nor is one older than the start of
- * another agent on the task (the waiting one was stopped and replaced; a reviewer replaces nobody). The SILENT lines, the
+ * another agent on the task (lib/approvalWait.js withoutReplaced). The SILENT lines (also of `orchestrator pulse`), the
  * stuck sweep (stuckFacts) and the event pulse (cli/wait.mjs) all ask here. Never throws: an error leaves the lines as they are.
  */
 export function approvalWaits(queue, ids, rows = null) {
@@ -223,18 +223,7 @@ export function approvalWaits(queue, ids, rows = null) {
       }
       return agentTask.get(agentId);
     };
-    const { bare } = require('./lib/agentGuard.js');
-    const starts = log.filter((r) => r?.event === 'start' && r.agent_id && !L.REVIEWER_TYPES.includes(bare(r.agent_type)));
-    const replaced = ([agentId, w]) => {
-      const id = taskOf(agentId);
-      const since = Date.parse(w?.at ?? '');
-      if (id == null || !Number.isFinite(since)) return false;
-      return starts.some((r) => {
-        const t = Date.parse(r.time ?? '');
-        return Number.isFinite(t) && t > since && r.agent_id !== agentId && taskOf(r.agent_id) === id;
-      });
-    };
-    const list = AW.waitingTasks(Object.fromEntries(Object.entries(waits).filter((x) => !replaced(x))), {
+    const list = AW.waitingTasks(AW.withoutReplaced(waits, { rows: log, agentTask, taskOf }), {
       agentTask,
       endedAt,
       taskOf,
