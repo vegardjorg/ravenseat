@@ -750,7 +750,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
   [Console]::Out.WriteLine("$l $ok")
 }`,
       ],
-      { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true },
+      { stdio: ['pipe', 'pipe', 'inherit'], env: cleanGitEnv(), windowsHide: true },
     );
     pids.add(jobs.pid as number);
     let said = '';
@@ -760,7 +760,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     const env = () => ({ ...m.env, USERPROFILE: m.home, FAKE_SHELL: shell, FAKE_HOST_KEY: Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]).toString('base64') });
     const sessions: number[] = [];
     const startThere = (program: string, args: string[], o: object) => {
-      if (program !== 'ssh') return spawn(program, args, o);
+      if (program !== 'ssh') return spawn(program, args, { env: cleanGitEnv(), ...o });
       const child = spawn(process.execPath, [file, ...args], { ...o, env: { ...env(), FAKE_JOB: '1' } });
       const pid = child.pid as number;
       sessions.push(pid);
