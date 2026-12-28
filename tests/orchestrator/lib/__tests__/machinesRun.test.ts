@@ -889,6 +889,7 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     const { w, tasks, control, finish, began, subject } = many(4, (n) => ['say hello', `wait g${n}`, `commit made${n}.txt`, 'report', 'success']);
     expect(await C.limit(['box1', '2'], control())).toBe(0);
     expect(w.printed).toEqual(['box1 runs up to 2 task(s) at the same time.']);
+    expect(readJson(path.join(w.machineDir, 'limit.json'))).toEqual({ at_once: 2 }); // machineShare.js weighs by it
     const notes = [];
     for (const t of tasks) notes.push((await w.launch(t.over)).note);
     expect(notes).toEqual(['on box1', 'on box1', 'on box1, waits for its turn there', 'on box1, waits for its turn there']);
@@ -935,52 +936,72 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
 
 describe('one command for several machines (MACH-MANY-1), lib/machineShare.js', () => {
   const S = createRequire(import.meta.url)(path.join(ORCH, 'lib', 'machineShare.js'));
-  /** A queue and machines; `says` gives why a start fails, or null. */
-  function share(ids: string[], machines: string[], says: (id: string, machine: string, sent: string[]) => string | null = () => null, on: Record<string, string> = {}) {
+  /** A queue and machines; `says` gives why a start fails, or null. `atOnce`: how many a machine runs at once, 1 when not named. */
+  async function share(ids: string[], machines: string[], says: (id: string, machine: string, tried: string[]) => string | null = () => null, on: Record<string, string> = {}, atOnce: Record<string, number> = {}) {
     const lines: string[] = [];
     const tried: string[] = [];
-    const code = S.shareOut({
+    const busy = new Set<string>();
+    let most = 0; // machines that were sent to at the same time
+    const code = await S.shareOut({
       ids,
       machines,
       look: (id: string) => ({ status: on[id] ? 'running' : 'waiting', machine: on[id] ?? null }),
-      load: (m: string) => Object.values(on).filter((x) => x === m).length,
-      start: (id: string, m: string) => {
+      open: (m: string) => Object.keys(on).filter((id) => on[id] === m),
+      places: (m: string) => atOnce[m] ?? 1,
+      start: async (id: string, m: string) => {
+        expect(busy.has(m), `two starts at once for ${m}`).toBe(false);
+        busy.add(m);
+        most = Math.max(most, busy.size);
         tried.push(`${id} ${m}`);
         const error = says(id, m, tried);
-        if (error) return { ok: false, error };
-        on[id] = m;
-        return { ok: true };
+        if (!error) on[id] = m; // the queue has it before the start has ended
+        await new Promise((r) => setImmediate(r));
+        busy.delete(m);
+        return error ? { ok: false, error } : { ok: true };
       },
       say: (l: string) => lines.push(l),
     });
-    return { code, lines, tried, on };
+    return { code, lines, tried, on, most };
   }
 
-  it('gives each task to the machine with the fewest, and the same command again sends nothing twice', () => {
-    const r = share(['A', 'B', 'C', 'D', 'E', 'A'], ['m1', 'm2', 'm3'], undefined, { X: 'm1' });
+  it('gives each task to the machine with the fewest, and the same command again sends nothing twice', async () => {
+    const r = await share(['A', 'B', 'C', 'D', 'E', 'A'], ['m1', 'm2', 'm3'], undefined, { X: 'm1' });
     expect(r.on).toEqual({ X: 'm1', A: 'm2', B: 'm3', C: 'm1', D: 'm2', E: 'm3' });
-    expect(r.code).toBe(0);
-    const again = share(['A', 'B', 'C', 'D', 'E'], ['m1', 'm2', 'm3'], undefined, r.on);
+    expect([r.code, r.most]).toEqual([0, 3]);
+    const again = await share(['A', 'B', 'C', 'D', 'E'], ['m1', 'm2', 'm3'], undefined, r.on);
     expect([again.code, again.tried]).toEqual([0, []]);
     expect(again.lines[0]).toBe('A: is on m2 already, so it was not sent again.');
   });
 
-  it('a machine that is off is tried once and the others get its tasks; when all are off, one line names what stays in the queue', () => {
-    const off = (m: string) => `LAUNCH FAILED A: the plugin machines exited 1: ${m} takes no task now: ${m} does not answer\n`;
-    const one = share(['A', 'B', 'C'], ['m1', 'm2', 'm3'], (_id, m) => (m === 'm1' ? off(m) : null));
-    expect(one.tried).toEqual(['A m1', 'A m2', 'B m3', 'C m2']);
-    expect([one.code, one.lines[0]]).toEqual([0, 'm1 takes no task now: m1 does not answer']);
-    // The second is lost after the first task.
-    const all = share(['A', 'B', 'C'], ['m1', 'm2'], (id, m) => (m === 'm1' || id !== 'A' ? off(m) : null));
-    expect(all.code).toBe(1);
-    expect(all.on).toEqual({ A: 'm2' });
-    expect(all.lines.filter((l) => l.startsWith('NOT sent'))).toEqual(['NOT sent, since no machine takes tasks now: B, C. They wait in the queue: run the same command again later.']);
+  it('weighs the open tasks by how many a machine runs at once', async () => {
+    const r = await share(['A', 'B', 'C', 'D', 'E'], ['m1', 'm2'], undefined, {}, { m1: 4 });
+    expect(r.on).toEqual({ A: 'm1', B: 'm1', C: 'm1', D: 'm1', E: 'm2' });
+    // Two open on m2 of three places is less than one open on m1, which has one.
+    expect((await share(['A'], ['m1', 'm2'], undefined, { X: 'm1', Y: 'm2', Z: 'm2' }, { m2: 3 })).on.A).toBe('m2');
+    const dir = temp('mrun-');
+    expect(S.placesOf(path.join(dir, 'none'))).toBe(1);
+    for (const [text, places] of [['{"at_once":4}', 4], ['{"at_once":0}', 1], ['{"at_once":"4"}', 1], ['{', 1]] as const) {
+      fs.writeFileSync(path.join(dir, 'limit.json'), text);
+      expect(S.placesOf(dir), text).toBe(places);
+    }
   });
 
-  it('a task that cannot be sent is named with the reason and stops no other, and an unclear end is never tried on another machine', () => {
-    const r = share(['A', 'B', 'C'], ['m1', 'm2'], (id, m) => (id === 'A' ? 'A cannot be started: depends on X, which is not merged' : id === 'B' && m === 'm2' ? 'LAUNCH FAILED B: the follower did not start' : id === 'B' ? 'm1 takes no codex task now: codex is not tested on m1' : null));
-    expect(r.tried).toEqual(['A m1', 'B m1', 'B m2', 'C m1']);
-    expect(r.lines.slice(0, 3)).toEqual(['A: NOT sent: A cannot be started: depends on X, which is not merged', 'B: NOT sent: the follower did not start', 'C: sent to m1.']);
+  it('a machine that is off is tried once and the others get its tasks; when all are off, one line names what stays in the queue', async () => {
+    const off = (m: string) => `LAUNCH FAILED A: the plugin machines exited 1: ${m} takes no task now: ${m} does not answer\n`;
+    const one = await share(['A', 'B', 'C'], ['m1', 'm2', 'm3'], (_id, m) => (m === 'm1' ? off(m) : null));
+    expect(one.tried).toEqual(['A m1', 'B m2', 'C m3', 'A m2']);
+    expect([one.code, one.lines[0]]).toEqual([0, 'm1 takes no task now: m1 does not answer']);
+    // The second is lost after its first task.
+    const all = await share(['A', 'B', 'C'], ['m1', 'm2'], (_id, m, tried) => (m === 'm1' || tried.filter((x) => x.endsWith(' m2')).length > 1 ? off(m) : null));
+    expect(all.code).toBe(1);
+    expect(all.on).toEqual({ B: 'm2' });
+    expect(all.lines.filter((l) => l.startsWith('NOT sent'))).toEqual(['NOT sent, since no machine takes tasks now: A, C. They wait in the queue: run the same command again later.']);
+  });
+
+  it('a task that cannot be sent is named with the reason and stops no other, and an unclear end is never tried on another machine', async () => {
+    const r = await share(['A', 'B', 'C'], ['m1', 'm2', 'm3'], (id, m) => (id === 'A' ? 'A cannot be started: depends on X, which is not merged' : id === 'B' && m === 'm1' ? 'LAUNCH FAILED B: the follower did not start' : id === 'B' ? `${m} takes no codex task now: codex is not tested on ${m}` : null));
+    expect(r.tried).toEqual(['A m1', 'B m2', 'C m3', 'B m1']);
+    expect(r.lines.slice(0, 3)).toEqual(['A: NOT sent: A cannot be started: depends on X, which is not merged', 'C: sent to m3.', 'B: NOT sent: the follower did not start']);
     expect(r.code).toBe(1);
     expect(S.namesOf('a,b,a')).toEqual(['a', 'b']);
     for (const bad of ['a,,b', 'A', '-a', '', undefined, 'a b']) expect(S.namesOf(bad)).toBeNull();

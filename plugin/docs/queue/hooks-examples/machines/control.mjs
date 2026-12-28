@@ -4,7 +4,7 @@
 //   status(args)            what runs where, who follows it, and when the machine last answered
 //   stop([<task id>])       ends the client over there; work it had committed comes home
 //   stop([<run id>, '--machine', <name>])   ends that run only. One with no run.json here any more, which `remove` names, leaves its work there
-//   limit([<name>, <number>])  how many tasks run at the same time there. The number is kept on that machine
+//   limit([<name>, <number>])  how many tasks run at the same time there. The number is kept on that machine, with a copy in its folder here
 //   sync([<task id>], o)    follows again each run that nobody follows. Safe at any time: the plugin's timer calls it too
 //   sync([<task id>, '--discard'])   removes one run that ended and was left over there, and says first what is thrown away
 //
@@ -212,7 +212,13 @@ export async function limit(args = [], o = {}) {
   const r = link ? await link.run('limit', undefined, { at_once: Number(number) }, { limitMs: TIMES.ask }) : { ok: false, why: `there is no machine ${name} on this computer` };
   const old = r.code === 'input' && /^unknown verb/.test(r.why ?? '');
   say(r.ok ? `${name} runs up to ${r.at_once} task(s) at the same time.` : `Not changed: ${old ? `the script on ${name} is older. Next: ravenseat machines add ${name} <user@host>` : r.why}`);
-  return r.ok ? 0 : 1;
+  if (!r.ok) return 1;
+  try {
+    core('store/fileBackend.js').writeJson(path.join(link.dir, 'limit.json'), { at_once: r.at_once }); // lib/machineShare.js weighs by it
+  } catch (e) {
+    say(`It could not be noted here (${e.code ?? e.message}), so ravenseat start with several machines does not count with it. Run the same command again.`);
+  }
+  return 0;
 }
 
 /** A launcher makes run.json first and the start file right after it: until this is over, a missing one says nothing. */
