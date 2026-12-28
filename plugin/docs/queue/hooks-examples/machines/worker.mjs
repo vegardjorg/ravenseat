@@ -35,6 +35,10 @@
 // the list goes on with nobody connected. Only one process looks at the list at a time (withLock). When the machine restarts, or
 // a supervisor is killed, the next call from main starts the list again.
 //
+// WHERE A RUN BEGINS: main keeps its newest base branch in the repo here (BASE_REF). A run of the list begins there when that has
+// the commit it was sent with, and else at that commit. `base` in start.json and state.json is the commit it began from; in
+// start.json `sent` is the one it was sent with.
+//
 // Who lives how long: `start` starts a supervisor in its own session, and the supervisor starts the client in another. So
 // neither ends with the SSH connection, and the client's group can be ended without ending the supervisor.
 //
@@ -578,6 +582,17 @@ const runsRoot = (ctx) => path.join(ctx.root, 'runs');
 const runNames = (ctx) => (fs.existsSync(runsRoot(ctx)) ? fs.readdirSync(runsRoot(ctx)).filter((n) => NAME.test(n)) : []);
 /** Where main puts the start commit: no branch, so the end of another run does not take it for work of its own. */
 const sentRef = (run) => `refs/ravenseat/sent/${run}`;
+/** Where main puts its newest base branch, one for each project: a run that waits starts from it (startCommit). */
+export const BASE_REF = 'refs/ravenseat/base';
+
+/**
+ * The commit a run that waits starts from: the newest base we have, when it has the commit the run was sent with. Else that one:
+ * the branch has commits from before, the base was rewritten, or none was sent.
+ */
+function startCommit(ctx, repo, sent) {
+  const newest = ctx.git(repo, ['rev-parse', '--verify', '--quiet', `${BASE_REF}^{commit}`]);
+  return newest.status === 0 && ctx.git(repo, ['merge-base', '--is-ancestor', sent, newest.out]).status === 0 ? newest.out : sent;
+}
 
 /** How many runs of the list may go at once. */
 function atOnce(ctx) {
@@ -639,10 +654,12 @@ async function startNext(ctx) {
       try {
         const info = readJson(path.join(dir, 'start.json'));
         const repo = repoOf(ctx, info.project);
-        const before = checkBranch(ctx, repo, info.branch, info.base);
-        // What is in the repo now, not when it was sent: other runs have ended since.
-        ctx.write(path.join(dir, 'start.json'), JSON.stringify({ ...info, before, refs: refsOf(ctx, repo, info.author) }));
-        await begin(ctx, run, dir, { ...info, repo }, { ...readJson(path.join(dir, 'order.json')), limitMs: ctx.limitMs, graceMs: ctx.graceMs });
+        // Chosen once: after a start that was cut off, the branch can be at that commit already.
+        const base = info.sent ? info.base : startCommit(ctx, repo, info.base);
+        const before = checkBranch(ctx, repo, info.branch, base);
+        // What is in the repo now, not when it was sent: other runs have ended since. From here `base` is where it began.
+        ctx.write(path.join(dir, 'start.json'), JSON.stringify({ ...info, sent: info.sent ?? info.base, base, before, refs: refsOf(ctx, repo, info.author) }));
+        await begin(ctx, run, dir, { ...info, base, repo },{ ...readJson(path.join(dir, 'order.json')), limitMs: ctx.limitMs, graceMs: ctx.graceMs });
       } catch (e) {
         if (isFull(e)) return; // it waits until there is space, and the next look tries again
         ctx.write(path.join(dir, 'state.json'), JSON.stringify({ ...state, status: 'ended', reason: 'failed', tip: state.base, uncommitted: false, not_started: e.message, ended_at: new Date().toISOString() }));

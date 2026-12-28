@@ -66,13 +66,20 @@ Restart-Service sshd
 
 The last line matters: the SSH server keeps the `Path` it started with, so restart it after each program you install.
 
-- **Which file has the keys** depends on the account. For an administrator, as most accounts on a PC of your own are, Windows reads
-  `C:\ProgramData\ssh\administrators_authorized_keys`, and only when nobody but administrators and the system can open it. For another account it is
-  `.ssh\authorized_keys` in its own folder. When your own sign-in works without a password, `add` picks the right one. Otherwise it prints a line for each, and says which is which.
+- **Which file has the keys** depends on the account. When your own sign-in works without a password, `add` picks the right one. Otherwise it prints a line for each, and says which is which.
+  - **An administrator**, as most accounts on a PC of your own are: `C:\ProgramData\ssh\administrators_authorized_keys`, one file for all administrators.
+    Only `SYSTEM` and the group Administrators may have rights to it. If you make the file yourself, this sets them:
+
+    ```powershell
+    icacls.exe "C:\ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"
+    ```
+
+    In a Windows that is not in English the group has another name: write `"*S-1-5-32-544:F"` in place of `"Administrators:F"`.
+  - **Another account**: `C:\Users\<name>\.ssh\authorized_keys`.
 - **An account that is not an administrator** is the better choice for the tasks, as for the other systems.
 - **The name you give** is the short name of the account, without spaces and without a domain in front.
-- **PowerShell or cmd** as the shell of the SSH server: both work.
-- **A task goes on when the connection is gone.** The SSH server in Windows can end all that a session has started, so the task is started outside
+- **PowerShell or cmd** as the shell of the SSH server: both work. It is cmd until you change it.
+- **A task goes on when the connection is gone.** Microsoft's pages do not say what happens to a program when its session ends. We count on the SSH server in Windows to end all that a session has started, so the task is started outside
   the session, by the service Windows Management Instrumentation (`winmgmt`), which is on unless someone has turned it off. If that fails, the task is not started, and the line says what to turn on.
 - **Stop** ends the client and what it started at once. Windows has no way to ask such a program to end first, as Mac and Linux do.
 - **A PC that sleeps** answers nobody. Turn off sleep in its power settings if it is to work at night.
@@ -108,6 +115,18 @@ sent to at the same time, one task at a time each. You get one line for each tas
 **The list is on the other machine.** When a task ends there, the next one starts by itself, so you can turn this computer off once the
 tasks are sent. A task that fails does not stop the list. Each task has its own branch and folder there, and its commits come home to its own
 branch when this computer is on again. You merge as before.
+
+**A task that waits starts from your newest main.** You merge while the list runs, so main moves. While tasks wait on a machine, this computer sends it main
+each time main has changed, and the next task there starts from that one.
+
+- **With no contact** the next task starts from the last main the machine got. It gets the newest one when there is contact again.
+- **A task that runs is never changed**, and gets nothing new. It is finished on the main it started from.
+- **A task whose branch has commits from an earlier round** starts from its own branch, as it was sent. The same goes for all that wait if you have rewritten main.
+- **When the work comes home**, `receive` first looks for a text conflict with main, before tests and review. If there is one, a fix round starts
+  here, with the names of the files. Two changes that do not touch the same lines can still be wrong together: that is for the tests and the review.
+- **You change, cancel or finish a task that a machine still has:** the machine keeps the old one, and `edit` and `set` say so. Run `ravenseat machines stop <id>`,
+  and after an edit start the task again.
+- **A machine you added before this came** starts its tasks from the commit they were sent with, as before. `ravenseat machines add <name> <user@host>` updates it.
 
 - **A task that depends on one that is not merged is not sent.** Its line says why, and the others go.
 - **A machine that is off gets nothing, and the others get its tasks.** When none is left, the tasks stay in your queue and are named on one line.
@@ -233,6 +252,6 @@ Remove your machines before you remove the plugin itself: their settings are in 
 - a Windows machine over its real SSH server. What is tried, on one Windows 11 PC: the worker with real processes and real git, two tasks at once and a third
   that starts by itself, in folders with spaces, through a stand-in for the SSH server that runs each command with cmd or PowerShell and ends all that the
   session started. Not tried there: a real client, an account that is not an administrator, Windows 10, and the lines for `administrators_authorized_keys`
-- the facts about the SSH server in Windows (how to turn it on, the file for administrators and its rights, that it ends what a session started). They are
-  from general knowledge, and were not compared with Microsoft's pages
+- that the SSH server in Windows ends what a session started. Microsoft's pages do not say it. How to turn the server on, its shell, and the file for
+  administrators with its rights are from Microsoft's pages, read on 28 December 2026
 - on Windows, a process whose parent had already ended when we looked is not ended by `stop`

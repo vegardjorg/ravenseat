@@ -964,6 +964,25 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     expect(began().sort()).toEqual(['T-1', 'T-2', 'T-3', 'T-4']);
   });
 
+  it('a machine with an older worker works as before: main moves, and what waits starts from the commit it was sent with', async () => {
+    const { w, tasks, finish, subject } = many(2, (n) => [`wait g${n}`, `commit made${n}.txt`, 'report', 'success']);
+    const file = path.join(w.workerRoot, 'worker.mjs');
+    const now = fs.readFileSync(file, 'utf8');
+    const older = now.replace('startCommit(ctx, repo, info.base)', 'info.base');
+    expect(older).not.toBe(now);
+    fs.writeFileSync(file, older);
+    for (const t of tasks) await w.launch(t.over);
+    w.git(w.root, 'commit', '-q', '--allow-empty', '-m', 'main moved');
+    const repos = path.join(w.workerRoot, 'repos');
+    await until(() => w.git(path.join(repos, fs.readdirSync(repos)[0]), 'for-each-ref', 'refs/ravenseat/base'), 'main over there');
+    for (const n of [1, 2]) w.put(`g${n}`);
+    for (const n of [1, 2]) {
+      expect(await finish(n)).toMatchObject({ outcome: 'done', commits: 1 });
+      expect(subject(n)).toBe(`work made${n}.txt`);
+      expect(w.git(w.root, 'rev-parse', `queue/T-${n}~1`)).toBe(w.sent);
+    }
+  });
+
   it('stop on a task that waits takes it off the list, and the others are not touched', async () => {
     const { w, tasks, control, finish, began } = many(3, (n) => [`wait g${n}`, `commit made${n}.txt`, 'report', 'success']);
     for (const t of tasks) await w.launch(t.over);

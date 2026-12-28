@@ -25,7 +25,8 @@
 // `home` in run-remote: null (not ended), not-home (try again), home, refused, closed (the attempt was closed here, so nothing is
 // brought into its branch) and none (it never started, or is gone over there).
 //
-// WHAT IS SENT: one commit with its history to one branch, the mission, the client's arguments and the name for the commits.
+// WHAT IS SENT: one commit with its history to one branch, the mission, the client's arguments and the name for the commits. While
+// runs wait there, also the newest base branch, each time it has changed (baseSender).
 // Tested in tests/orchestrator/lib/__tests__/machinesRun.test.ts.
 // =============================================================
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -37,6 +38,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { bringHome, saveReport } from './home.mjs';
 import * as ssh from './ssh.mjs';
+import { BASE_REF } from './worker.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const require = createRequire(import.meta.url);
@@ -234,6 +236,22 @@ async function notSendable(cwd, sha) {
   const lfs = await git(cwd, ['grep', '-l', '-E', 'filter=lfs', sha, '--', ':(glob)**/.gitattributes']);
   if (lfs.code === 1) return null;
   return lfs.code === 0 ? 'the project uses Git LFS, and those files are not sent to another machine. Start it without --machine.' : `git could not look for Git LFS: ${lfs.err}`;
+}
+
+/** Sends one commit with its history to a ref in the repo over there. Gives why it did not work, or null. */
+async function push(p, link, repo, sha, ref) {
+  const r = await git(p.worktree, ['push', '--quiet', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', link.remote(repo), `+${sha}:${ref}`], link.gitEnv);
+  return r.code === 0 ? null : `the commits could not be sent to ${p.machine}: ${r.err || 'git gave no reason'}`;
+}
+
+/** How many commits the branch has that none of these has, or null. runBuilder does not wait for a promise. */
+function countNew(dir, branch, without) {
+  try {
+    const out = execFileSync('git', ['-C', dir, 'rev-list', '--count', `refs/heads/${branch}`, ...without.map((x) => `^${x}`), '--'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return /^\d+$/.test(out) ? Number(out) : null;
+  } catch {
+    return null; // error-ignored: not counted, and the run is then not done
+  }
 }
 
 // ---- The client over there -------------------------------------------------------------------------------------------------------
@@ -501,10 +519,6 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   };
 
   // -- The start
-  const push = async (repo) => {
-    const r = await git(p.worktree, ['push', '--quiet', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', link.remote(repo), `+${sent}:refs/ravenseat/sent/${run}`], link.gitEnv);
-    return r.code === 0 ? null : `the commits could not be sent to ${p.machine}: ${r.err || 'git gave no reason'}`;
-  };
   const notWanted = () => {
     if (wanted) throw new Error('it was stopped before it was started');
     const open = isOpen(p); // asked now: `look` asks only now and then
@@ -518,7 +532,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     const ready = await call('prepare', { project });
     if (!ready.ok) return ready;
     if (![ready.repo, ready.runs].every((v) => typeof v === 'string' && v !== '' && !/^-|\p{Cc}/u.test(v))) throw new Error(`${p.machine} gave no usable folder`);
-    const failed = await push(ready.repo);
+    const failed = await push(p, link, ready.repo, sent, `refs/ravenseat/sent/${run}`);
     if (failed) throw new Error(failed);
     notWanted();
     const dir = `${ready.runs}/${run}`;
@@ -562,7 +576,9 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   };
 
   // -- The end
-  const tries = async (work) => {
+  /** The commit the client began from: a newer base branch than what was sent, when the run waited for its turn (worker.mjs). */
+  const beganAt = () => (/^[0-9a-f]{40,64}$/.test(ended?.base ?? '') ? ended.base : sent);
+  const tries =async (work) => {
     for (let i = 1; ; i++) {
       const r = await work();
       if (r.ok || i === 3 || r.outcome === 'refused-work' || STUCK.has(r.code)) return r;
@@ -604,7 +620,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   /** Marks a run that must stay over there, since something in it is not here, and says so in `why`. */
   const leave = (how) => {
     if (how.home === 'not-home') return how; // tried again
-    if (!mustStay() && (how.home === 'home' || (how.home === 'closed' && ended.tip === sent))) return how;
+    if (!mustStay() && (how.home === 'home' || (how.home === 'closed' && ended.tip === beganAt()))) return how;
     const text = leftWords();
     return { ...how, left: true, why: how.why ? `${how.why}; ${text}` : text };
   };
@@ -660,7 +676,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
       return r;
     },
   });
-  return { state, save, call, note, transport, look, ended: () => ended, onFinal: (text) => (final = text), onStop: (stop) => (stopRunner = stop) };
+  return { state, save, call, note, transport, look, beganAt, ended: () => ended, onFinal: (text) => (final = text), onStop: (stop) => (stopRunner = stop) };
 }
 
 /**
@@ -742,6 +758,8 @@ async function followRun(p, files, link, times, o) {
         first = false;
         return start ? p.remote.sent : tipOf(dir, branch);
       },
+      // From the start: also without what came with a newer base branch, which may have been rewritten here since.
+      newCommits: ({ worktree, branch, before: from, base }) => (from && base ? countNew(worktree, branch, [from, base, ...(from === p.remote.sent ? [r.beganAt()] : [])]) : null),
       commitWork: () => 0,
       uncommitted: () => r.ended()?.uncommitted ?? null,
     });
@@ -756,6 +774,47 @@ async function followRun(p, files, link, times, o) {
   }
   await tidy(p, link, r);
   return { record };
+}
+
+/**
+ * Keeps the newest base branch on a machine for as long as runs wait there, so that they start from it (worker.mjs BASE_REF).
+ * Gives a function to call often: it looks every `times.wait`, and sends only what is new. What goes wrong is one line in the log
+ * of a run that waits, and is tried again at the next look; until then the runs start from the last one that came through.
+ * @param {(run: string) => boolean} follows does this process follow the run?
+ */
+function baseSender(link, times, follows) {
+  let lookedAt = 0;
+  let busy = false;
+  let there = null; // the last commit that came through
+  let said = null;
+  const send = async () => {
+    for (const on of runsOn(link.dir)) {
+      const p = follows(on.run) ? readObject(on.start) : null;
+      const files = filesOf(p);
+      const state = files && readObject(files.remote);
+      if (!state?.waits || !state.repo) continue;
+      const tip = tipOf(p.worktree, p.base_branch);
+      if (tip && tip === there) return;
+      let why = tip ? null : `there is no branch ${p.base_branch} here`;
+      try {
+        why ??= (await notSendable(p.worktree, tip)) ?? (await push(p, link, state.repo, tip, BASE_REF));
+      } catch (e) {
+        why = e.message;
+      }
+      if (!why) there = tip;
+      else if (why !== said) core('clientRunner.js').appendEvent(files.events, 'note', { text: `the newest ${p.base_branch} is not on ${p.machine} yet, so what waits there starts from an older one: ${why}` });
+      said = why;
+      return;
+    }
+  };
+  return () => {
+    if (busy || Date.now() - lookedAt < times.wait) return;
+    lookedAt = Date.now();
+    busy = true;
+    send()
+      .catch(() => {}) // error-ignored: a file that could not be read or written now is tried again at the next look
+      .finally(() => (busy = false));
+  };
 }
 
 /**
@@ -794,6 +853,7 @@ export async function followAll(startFile, o = {}) {
     }
     return false;
   };
+  const sendBase = baseSender(link, times, (run) => active.has(run));
   const own = runsOn(link.dir).find((x) => x.run === first.remote.run);
   if (own) seen.set(own.run, stamp(own));
   go(first.remote.run, startFile);
@@ -805,6 +865,7 @@ export async function followAll(startFile, o = {}) {
           writeObject(mine, { pid: process.pid, started: new Date(Date.now() - process.uptime() * 1000).toISOString(), at: new Date().toISOString() });
           saidAt = Date.now();
         }
+        sendBase();
         if (pick() || active.size) continue;
         fs.rmSync(mine, { force: true });
         if (!pick()) break; // one that was sent just before the file went

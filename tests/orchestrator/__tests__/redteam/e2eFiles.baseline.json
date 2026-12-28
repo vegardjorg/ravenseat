@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 368,
+  "max": 369,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
@@ -77,6 +77,10 @@
     {
       "file": "tests/orchestrator/__tests__/backupRestore.test.ts",
       "reason": "QUEUE-BACKUP-3 (367 to 368; the mission names this file): that a backup comes back in another clone, before init and with another client as leader, that a restore which stopped half way is finished by the next command, and that a path in the repo leading out writes nothing, shows only with the real queue.mjs and a real git repo"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/machineFresh.test.ts",
+      "reason": "MACH-FRESH-1 (368 to 369; the mission names this file): that a waiting task starts by itself from the newest main that has arrived, with nobody connected, and that receive finds a text conflict before review, shows only with the real worker, the real queue.mjs and real git"
     }
   ]
 }

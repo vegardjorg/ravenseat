@@ -16,13 +16,13 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
-import { attemptRows, gitLarge, gitShowAt, keepResult, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport, withWorkRoot } from '../tracks.mjs';
+import { a, BASE, branchFor, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, pulseCursor, read, require, ROOT, val } from '../context.mjs';
+import { attemptRows, gitLarge, gitShowAt, keepResult, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, syncAttempts, taskAgents, trackReport, withWorkRoot } from '../tracks.mjs';
 import { printFreeSlotsLast } from '../freeSlots.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
-import { stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
+import { doneCommandRed, stopOnDrift, stopOnMovedPin, stopOnOwnerRows } from './evidence.mjs';
 import {
-  catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, redOnBaseCheck, regressionCheck, reviewNewNames, scopeNotesFor,
+  catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, recordCommits, redOnBaseCheck, regressionCheck, reviewNewNames, scopeNotesFor,
   logSecretTestFakes, secretScanLines,
 } from './receiveChecks.mjs';
 import { commitFixesOf } from './receiveRecord.mjs';
@@ -227,6 +227,69 @@ export function askedInReport(queue, o, asked) {
 /** For tests: forget the tap of this process (the CLI never calls it). */
 export function resetSummary() {
   summaryTap = null;
+}
+
+/**
+ * MACH-FRESH-1: work from another machine was built on the base that machine had, so a text conflict with the base here is
+ * looked for now, before the checks and the reviewers. A conflict is a fix round here: the delivery is recorded as with a
+ * red done command, and the conflict record puts the files in the fix brief. Returns when there is none; a check that
+ * could not run is said and stops nothing, since the merge makes its own trial.
+ */
+function machineConflictStop({ id, o0, branch, gi, scratch, folder, trackFound, result, attemptLog, pin, freshPackage }) {
+  const machine = require('./lib/machineHold.js').machineOf(o0);
+  if (!machine) return;
+  const PR = require('./lib/parkReentry.js');
+  const run = require('./lib/conflictPredict.js').makeRunner(GIT_ROOT);
+  const outcome = PR.reenter({ run, task: o0, tasks: read().tasks, base: `refs/heads/${BASE}`, branch, prefix: CONFIG.branchPrefix ?? 'queue/', cli: CLI, sync: false });
+  if (outcome.state === 'error') {
+    console.log(`NOTE ${id}: whether its work from ${machine} conflicts with ${BASE} could not be checked (${outcome.check.error}). The merge checks it again.`);
+    return;
+  }
+  if (outcome.state !== 'conflict') {
+    // An earlier round's conflict is solved.
+    if (o0.reentry || o0.merge_conflict?.source === 'reentry') edit((queue) => PR.applyOutcome(queue.tasks.find((x) => x.id === id), outcome));
+    return;
+  }
+  const files = outcome.check.conflicts;
+  const lines = [`The work from ${machine} conflicts with ${BASE} in ${files.length} file(s):`, ...files, `Merge ${BASE} into the branch, keep both intents in each file, and run the tests.`];
+  const file = path.join(scratch, `conflict-${id}.md`);
+  fs.writeFileSync(file, `# Conflict with ${BASE} (${id})\n\n${lines[0]}\n\n${files.map((f) => `- ${f}`).join('\n')}\n\n${lines.at(-1)}\n`);
+  freshPackage();
+  edit((queue) => {
+    const o = queue.tasks.find((x) => x.id === id);
+    stopOnMovedPin(id, pin, { task: o });
+    const now = new Date().toISOString();
+    if (o.status !== 'review') {
+      const s = L.setStatus(o, 'review', now);
+      if (s.error) die(s.error);
+    }
+    if (result) o.result = result;
+    recordCommits(o, gi);
+    o.review_package = folder;
+    require('./lib/logic/pick.js').markReceived(o);
+    if (trackFound.report) {
+      o.report_received = trackFound.report.mtimeMs;
+      o.report_seen = Math.max(Number(o.report_seen ?? 0), trackFound.report.mtimeMs);
+    }
+    o.t_receive ??= now;
+    PR.applyOutcome(o, outcome);
+    L.openBlock(o, 'gate-red', { note: `conflicts with ${BASE} at receive (${files.length} file(s))` });
+    if (o.attempts?.length) {
+      syncAttempts(o, attemptLog);
+      o.attempts = AT.recordReceive(o.attempts, {
+        sha: pin.tip,
+        outcome: AT.receiveOutcome({ status: result?.status ?? null, doneRed: true }),
+        evidenceId: null,
+        now,
+        report: trackFound.report?.path ?? null,
+        handover: trackFound.handover?.path ?? null,
+        usage: result?.client_usage ?? null,
+      });
+    }
+    return o;
+  });
+  if (!o0.picked_by) pulseCursor(`receive ${id} conflicts with ${BASE}`);
+  doneCommandRed(id, { run: { tail: lines }, file }, { scratch, what: `trial merge with ${BASE}` });
 }
 
 /**
@@ -485,6 +548,7 @@ export function receiveIntake() {
   // IN-16: a missing report is not an unfinished track; uncommitted files in the worktree are named (lines only).
   for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!reportPath && fs.existsSync(reportPath), status: saidStatus }))
     console.log(l);
+  if (gi.commits > 0 && result?.status !== 'PARTIAL') machineConflictStop({ id, o0, branch, gi, scratch, folder, trackFound, result, attemptLog, pin, freshPackage });
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
     trackFound, reportText, result, asked, suspicious, assumptions, claims, pin, freshPackage, reportOnly,
