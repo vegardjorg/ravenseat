@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -109,6 +110,21 @@ describe('acceptance 5: only marked files go in', () => {
     }
     const docs = B.namedDocs({ folder: p.folder, root: p.root, cfg: { privatePaths: ['vault/'] } });
     expect(docs.map((d: Any) => d.to)).toEqual(['project/plans/a.md']);
+  });
+
+  it('a plan document that is a link, or lies in a linked folder, brings no other file in; the same file under its own name does', () => {
+    const p = place({ 'plans.json': JSON.stringify({ entries: [{ id: 'A', sources: [{ path: 'docs/notes.txt' }, { path: 'spec.md' }, { path: 'PLANS/a.md' }] }] }) });
+    for (const [f, text] of Object.entries({ 'own/notes.txt': 'x', 'api/.env': 'A=b', 'PLANS/a.md': 'x' })) {
+      fs.mkdirSync(path.dirname(path.join(p.root, f)), { recursive: true });
+      fs.writeFileSync(path.join(p.root, f), text);
+    }
+    fs.symlinkSync(path.join(p.root, 'own'), path.join(p.root, 'docs'), 'junction');
+    try {
+      fs.symlinkSync(path.join(p.root, 'api', '.env'), path.join(p.root, 'spec.md'), 'file');
+    } catch (e: Any) {
+      if (e.code !== 'EPERM') throw e; // Windows without the right to make file links: the linked folder is still tested
+    }
+    expect(B.namedDocs({ folder: p.folder, root: p.root }).map((d: Any) => d.to)).toEqual(['project/PLANS/a.md']);
   });
 });
 
@@ -308,6 +324,14 @@ describe('the address', () => {
       expect(B.addressProblem(a), a).toBeNull();
   });
 
+  it('a file:// address that names no path is answered with a reason, never an error; so is a project remote of that kind', () => {
+    const bad = ['file:///C:/a%2Fb.git', 'file:///C:/a%zz.git', 'file:///C:/a%00b.git', 'file://['];
+    for (const a of bad) expect(B.addressProblem(a), a).toMatch(/file:\/\/ address/);
+    expect(B.addressProblem(pathToFileURL(path.join(os.tmpdir(), 'q.git')).href)).toBeNull();
+    const p = place();
+    expect(B.targetProblem(path.join(p.root, '..', 'other.git'), { root: p.root, folder: p.folder, remotes: bad })).toBeNull();
+  });
+
   it('acceptance 6: the project folder, a folder in it or above it, and a project remote in any form are refused', () => {
     const p = place();
     const remotes = ['git@github.com:Acme/Tool.git', '../beside.git', 'https://git.example.org/a/b'];
@@ -439,6 +463,47 @@ describe('failure path: a push the repo does not take, and a file another progra
     expect(starts(p).r).toEqual({ started: true });
     p.state({ ...at, unread: 0 });
     expect(starts(p).r).toEqual({ started: false, reason: 'not-due' });
+  });
+});
+
+describe('failure path: the repo cannot be read', () => {
+  /** One backup whose every fetch fails with this text: how often the clone was made, and what the run said. */
+  const fetched = async (stderr: string) => {
+    const p = place();
+    p.choice({ remote: 'https://github.com/acme/backup.git' });
+    let made = 0;
+    const git = async (args: string[]) => {
+      if (args.includes('init')) {
+        made += 1;
+        fs.mkdirSync(path.join(p.folder, B.CLONE_DIR, '.git', 'objects'), { recursive: true });
+        fs.writeFileSync(path.join(p.folder, B.CLONE_DIR, '.git', 'HEAD'), '');
+      }
+      if (args.includes('ls-remote')) return { code: 0, stdout: `ref: refs/heads/main\tHEAD\n${'b'.repeat(40)}\trefs/heads/main\n`, stderr: '' };
+      if (args.includes('fetch')) return { code: 128, stdout: '', stderr };
+      return { code: args.includes('cat-file') ? 1 : 0, stdout: '', stderr: '' };
+    };
+    const r = await B.runBackup({ folder: p.folder, root: p.root, cfg: {}, now: () => T0, git });
+    return { made, kind: r.failure?.kind };
+  };
+
+  it('a passing network fault keeps the clone; it is made again, once, only when git says the clone is bad', async () => {
+    for (const passing of [
+      "fatal: unable to access 'https://github.com/acme/backup.git/': Could not resolve host: github.com",
+      'error: RPC failed; curl 56 Recv failure: Connection was reset\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output',
+      'ssh: connect to host github.com port 22: Connection refused\nfatal: Could not read from remote repository.',
+      'remote: fatal: bad object HEAD\nfatal: the remote end hung up unexpectedly',
+    ])
+      expect((await fetched(passing)).made, passing).toBe(1);
+    // As git 2.x says it of a clone damaged by hand; the last one is what a killed run leaves.
+    for (const damaged of [
+      'fatal: bad object refs/remotes/backup/main',
+      'fatal: loose object 0abe94a8e30d75a8556623d9e75063d5f80e49c3 (stored in x) is corrupt',
+      "fatal: not a git repository: 'C:/network/backup-repo/.git'",
+      'fatal: bad shallow line: noise',
+      'fatal: unexpected line in x/.git/packed-refs: noise',
+      "error: cannot lock ref 'refs/remotes/backup/main': Unable to create 'x/main.lock': File exists.",
+    ])
+      expect((await fetched(damaged)).made, damaged).toBe(2);
   });
 });
 

@@ -81,6 +81,18 @@ function newComputer() {
   return p;
 }
 
+/** The same as a real clone, before init: nothing names a data folder or a config file to its commands. */
+function cloned(old: { repo: string }) {
+  const repo = tmp('br-clone-');
+  fs.rmSync(repo, { recursive: true });
+  execFileSync('git', ['clone', '-q', old.repo, repo], { env: cleanGitEnv(), stdio: 'ignore' });
+  const run = (...args: string[]) => {
+    const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { cwd: repo, encoding: 'utf8', env: cleanGitEnv({ CLAUDE_PROJECT_DIR: undefined }), timeout: 170_000, windowsHide: true });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  return { repo, run };
+}
+
 const git = (bare: string, args: string[], input?: string) => execFileSync('git', ['--git-dir', bare, ...args], { encoding: 'utf8', env: cleanGitEnv({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t.invalid' }), input, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
 /** Puts one file in the repo at any path git can store, also one no working folder could hold; null takes it out. */
 function putInRepo(bare: string, parts: string[], text: string | null, mode = '100644') {
@@ -147,13 +159,10 @@ describe('what comes back (acceptance)', () => {
     const old = oldComputer();
     fs.writeFileSync(old.configFile, JSON.stringify({ dataFolder: '.ravenseat/data', branchPrefix: 'q/' }));
     expect(old.run('backup', 'now').code).toBe(0);
-    const repo = tmp('br-clone-');
-    fs.rmSync(repo, { recursive: true });
-    execFileSync('git', ['clone', '-q', old.repo, repo], { env: cleanGitEnv(), stdio: 'ignore' });
-    const run = (...args: string[]) => {
-      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), ...args], { cwd: repo, encoding: 'utf8', env: cleanGitEnv({ CLAUDE_PROJECT_DIR: undefined }), timeout: 170_000 });
-      return { code: r.status, out: `${r.stdout}${r.stderr}` };
-    };
+    const { repo, run } = cloned(old);
+    // The folder is named before --yes: it is not the default.
+    expect(run('backup', 'restore', old.bare).out).toMatch(/The queue goes into \.ravenseat\/data\b/);
+    expect(fs.existsSync(path.join(repo, '.ravenseat'))).toBe(false);
     const r = run('backup', 'restore', old.bare, '--yes');
     expect(r.code, r.out).toBe(0);
     expect(read(path.join(repo, '.ravenseat', 'data', 'queue.json')).tasks).toHaveLength(5);
@@ -190,6 +199,18 @@ describe('what comes back (acceptance)', () => {
     // No path of the old computer is left where a command would use it.
     expect(JSON.stringify(p.queue())).not.toContain('old-computer');
     expect(r.out).toMatch(/waiting again: RUN, PICK, GONE/);
+  });
+
+  it('3b: before init a delivered task is looked for under the backup\'s own branch prefix; a config that is here keeps its own', async () => {
+    const R = require('../../../plugin/scripts/orchestrator/lib/backupRestore.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const old = oldComputer({ tasks: [{ ...task('OWN'), status: 'review', delivered: '2026-12-01T11:00:00.000Z' }] });
+    putInRepo(old.bare, [...old.own.split('/'), 'project', 'queue.config.json'], JSON.stringify({ branchPrefix: 'q/' }));
+    const p = newComputer();
+    p.g(['branch', 'q/OWN']);
+    const back = async () => (await R.look({ folder: p.folder, root: p.repo, cfg: { branchPrefix: 'queue/' }, configFile: p.configFile, address: old.bare, env: p.env })).back;
+    expect(await back()).toEqual([]);
+    fs.writeFileSync(p.configFile, '{}');
+    expect(await back()).toMatchObject([{ id: 'OWN', why: expect.stringContaining('queue/OWN') }]);
   });
 
   it('4: a queue with tasks is never replaced without --yes, and the old files are kept', () => {
@@ -381,6 +402,34 @@ describe('what changes nothing', () => {
     expect(refused(other)).toMatch(/no backup/);
     expect(refused(path.join(tmp('br-none-'), 'none.git'))).toMatch(/no repo at/);
     expect(refused('https://fake-user:fake-pass@example.invalid/a.git')).toMatch(/login/);
+    expect(refused('file:///C:/a%2Fb.git').trim()).toMatch(/^.*file:\/\/ address.*Nothing was changed\.$/);
+  });
+
+  it('a backup whose settings put the queue among the agents\' own files: refused before anything is written, with or without --yes', () => {
+    const old = oldComputer();
+    putInRepo(old.bare, [...old.own.split('/'), 'project', 'queue.config.json'], JSON.stringify({ dataFolder: '.claude/rules', protectedPaths: [] }));
+    const { repo, run } = cloned(old);
+    const before = all(repo);
+    for (const more of [[], ['--yes']]) {
+      const r = run('backup', 'restore', old.bare, ...more);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(/the queue in \.claude\/rules.*Nothing was changed/);
+      expect(all(repo)).toEqual(before);
+    }
+  });
+
+  it('the data folder a backup may name before init: none that is protected, private or in node_modules, in any spelling', () => {
+    const R = require('../../../plugin/scripts/orchestrator/lib/backupRestore.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const root = tmp('br-place-');
+    fs.mkdirSync(path.join(root, '.claude'));
+    fs.symlinkSync(path.join(root, '.claude'), path.join(root, 'linked'), 'junction');
+    const files = new Map([['data/queue.json', ''], ['data/mission/A.md', '']]);
+    const at = (dataFolder: string) =>
+      R.placeFor({ found: { config: { dataFolder, privatePaths: ['Vault/', 'notes/mission/'], protectedPaths: [] }, files }, folder: path.join(root, 'scripts', '.queue'), root, configFile: path.join(root, 'queue.config.json'), cfg: { privatePaths: ['own/'] }, env: {} });
+    const bad = ['.claude', '.Claude/Rules', 'app/.claude/q', 'linked/rules', '.agents/skills', '.github/q', '.ravenseat', '.ravenseat/hooks', 'node_modules', 'app/node_modules/q', 'vault', 'vault/q', 'own/q', 'notes', 'docs/queue/catalog'];
+    if (process.platform === 'win32') bad.push('.claude./rules', '.git./hooks');
+    for (const d of bad) expect(() => at(d), d).toThrow(/the settings in the backup put the queue in/);
+    for (const d of ['.ravenseat/data', 'data/q', 'queue-data']) expect(at(d), d).toBe(path.join(root, d));
   });
 
   it('a queue under a track or a helper run is not replaced', () => {

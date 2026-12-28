@@ -1,0 +1,1 @@
+Hardened: a backup brought back on a new computer never puts the queue in a protected or private folder, and the preview names a folder that is not the default; a file behind a linked plan document stays out of the backup, and a short network fault no longer costs a new download.
