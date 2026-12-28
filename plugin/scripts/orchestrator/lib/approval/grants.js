@@ -216,9 +216,10 @@ function editGrantsProtected(args, extra = [], shapeOnly = false) {
   }
 }
 
-/** OWNER-SAID-ALL-1: true when an edit or add call may grant a protected file (add --file always). Fails closed. */
+/** OWNER-SAID-ALL-1: true when an edit or add call may grant a protected file (--file always). Fails closed. */
 function grantsProtected(name, args, extra = [], shapeOnly = false) {
-  if (name === 'edit') return editGrantsProtected(args, extra, shapeOnly);
+  // EDIT-FILE-1: edit --file is read at run time too (cli/taskEdit.mjs), so its owned_files are not seen here.
+  if (name === 'edit') return args.some((x) => flagName(x) === '--file') || editGrantsProtected(args, extra, shapeOnly);
   if (name !== 'add') return false;
   try {
     if (args.some((x) => flagName(x) === '--file')) return true; // the task file is read at run time (tasks.mjs)

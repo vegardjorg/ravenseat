@@ -1,5 +1,7 @@
 node scripts/orchestrator/queue.mjs edit <id> --json '{"value":8,"priority_bonus":50}' [--by "..."] [--answer-json]
      (logged in the changelog, so `undo` rolls it back; --answer-json: the answer as JSON with the changelog no.)
+node scripts/orchestrator/queue.mjs edit <id> --file <fields.json>   (the same object as --json, read from a file: for a
+     long mission or text with quotes. Same checks; not together with --json. With --by owner it always asks in a dialog.)
 node scripts/orchestrator/queue.mjs edit <id> --files a,b [--by owner]   (replaces the files the task owns; "" empties the
      list. Locked after the start, like done_when: only --by owner or the board then, except to take away files the
      task has not changed, in its branch or its worktree, from outside a track worktree. An edit that changes nothing is an error.)

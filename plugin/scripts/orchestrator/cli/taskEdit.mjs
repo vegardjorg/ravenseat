@@ -490,6 +490,19 @@ export function cmdCancel() {
   }
 }
 
+/** EDIT-FILE-1: what `edit <id> --file <json>` holds, read as add and edit-many read theirs. Refused in one line. */
+function fieldsFromFile(id) {
+  if (a.includes('--json')) die(`Nothing changed: edit ${id} takes --file or --json, not both.`);
+  const file = val('--file');
+  if (!file || file.startsWith('--')) die(`Nothing changed: edit ${id} --file needs the path of a JSON file.`);
+  try {
+    return SF.parseJson(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    // The parser quotes the text around the error, line breaks too.
+    return die(`Nothing changed: edit ${id} could not read ${file}: ${e.message.replace(/\s+/g, ' ')}`);
+  }
+}
+
 /** `ravenseat edit` (the usage is at the top of queue.mjs). */
 export function cmdEdit() {
   const [, id] = a;
@@ -497,11 +510,12 @@ export function cmdEdit() {
   if (a.includes('--add-files')) return addFilesEdit(id);
   // CMD-HINTS-1: there is no --remove-files (removing is replacing the list); say the exact --files command instead.
   if (a.includes('--remove-files')) die(removeFilesHint(id, read().tasks.find((x) => x.id === id), val('--remove-files')));
-  const field = JSON.parse(val('--json') ?? '{}');
+  const fromFile = a.includes('--file');
+  const field = fromFile ? fieldsFromFile(id) : JSON.parse(val('--json') ?? '{}');
   // AUD-B4-3: --json is a set of fields; null, an array, a string or a number is refused (Object.assign would skip it or
   // spread an array's indexes into the task).
   if (field === null || typeof field !== 'object' || Array.isArray(field))
-    die(`edit ${id}: --json must be an object of fields, like '{"priority_bonus":2}'.`);
+    die(`edit ${id}: ${fromFile ? '--file' : '--json'} must be an object of fields, like '{"priority_bonus":2}'.`);
   // --accept "<criterion>" (repeatable) replaces the acceptance criteria (null in --json removes them).
   const accepts = values('--accept');
   if (accepts.length) field.acceptance = accepts;
@@ -552,11 +566,11 @@ export function cmdEdit() {
   if (PLUGIN_BY && Object.hasOwn(field, 'added_by')) die(`Not changed: ${PLUGIN_BY} cannot set added_by of ${id}: it says who added the task.`);
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
   const unknownFlags = a.filter(
-    (x) => x.startsWith('--') && !['--json', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--unhold', '--by', '--reason'].includes(x),
+    (x) => x.startsWith('--') && !['--json', '--file', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--unhold', '--by', '--reason'].includes(x),
   );
   if (!Object.keys(field).length && bonus == null && !read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
   if (!Object.keys(field).length && bonus == null)
-    die(`Nothing changed: ${unknownFlags.length ? `edit does not know ${unknownFlags.join(', ')}. ` : ''}edit ${id} needs --json '{...}', --files a,b, --accept "<criterion>", --description "<text>" or --bonus "<text>". Status: ${CLI} set ${id} <status>.`);
+    die(`Nothing changed: ${unknownFlags.length ? `edit does not know ${unknownFlags.join(', ')}. ` : ''}edit ${id} needs --json '{...}', --file <json>, --files a,b, --accept "<criterion>", --description "<text>" or --bonus "<text>". Status: ${CLI} set ${id} <status>.`);
   // OWN-3: a glob in owned_files (--files or --json) becomes the exact tracked paths; no match refuses the edit.
   const ownedGlobs = expandOwnedGlobs([field], { label: id });
   if (ownedGlobs.errors.length) die(`Invalid change: ${ownedGlobs.errors.join('; ')}`);
