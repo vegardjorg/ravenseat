@@ -44,10 +44,12 @@ const PS_VALUE = new Set(['-value', '-encoding', '-inputobject', '-itemtype', '-
 
 /**
  * GUARD-BONUS-TEXT-1 (FR-264): a whole line whose quotes bash can read in one way only: single quotes, double quotes with
- * no \, $ or backtick in them, \' between them, and outside them no other \, no $, backtick, #, < or (. Only on such a
- * line is \' a literal quote, so 'it'\''s; $x' is one argument. Any other line is read as before.
+ * no backtick, $(, ${ or $[ in them (each can hold quotes of its own), \' between them, and outside them no other \, no $,
+ * backtick, #, < or (. Only on such a line is \' a literal quote, so 'it'\''s; $x' is one argument. Any other line is read
+ * as before. HOLD-YES-1 (FR-272): in double quotes a \ takes the next character with it and a $name is allowed, so an
+ * owner line with \" in it no longer turns the task text beside it into commands.
  */
-const SURE_QUOTES = /^(?:'[^']*'|"[^"\\$`]*"|\\'|[^'"\\$`#<(])*$/;
+const SURE_QUOTES = /^(?:'[^']*'|"(?:[^"\\$`]|\\[^\r\n]|\$(?![({[]))*"|\\'|[^'"\\$`#<(])*$/;
 
 /**
  * PERM-12B r4: a small shell lexer for what a line writes: [{ words, targets }], each word { text, unread } (unread:
@@ -141,7 +143,8 @@ function shellCommands(text, shell = null) {
       let j = i + 1;
       let s = '';
       for (; j < n && text[j] !== '"'; j++) {
-        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`')) {
+        // HOLD-YES-1: on a sure line \\ is one \ too, so the " after it ends the string, as in bash.
+        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`' || (sure && text[j + 1] === '\\'))) {
           s += text[++j];
           continue;
         }
