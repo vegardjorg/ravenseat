@@ -81,7 +81,7 @@ describe('sweepOldTempFolders (TSTL-7)', () => {
       'queue-track', 'queue-track-end', 'queue-track-context-guard', 'queue-write-warn', 'queue-read-hint', 'queue-loop-hint',
       'queue-skill-hint', 'queue-read-first', 'ravenseat-heavy', 'ravenseat-gate-queue-vegard', 'ravenseat-gate-queue-abcdef',
       'ravenseat-owner-ack-a1b2c3', 'ravenseat-kickstart-Ab12Cd', 'ravenseat-issues-Ab12Cd', 'ravenseat-review-rest-Ab12Cd',
-      'ravenseat-setup-merge-Ab12Cd', 'rs-away-Ab12Cd', 'rs-batch-Ab12Cd',
+      'ravenseat-setup-merge-Ab12Cd', 'ravenseat-restore-Ab12Cd', 'ravenseat-antigravity-Ab12Cd', 'rs-away-Ab12Cd', 'rs-batch-Ab12Cd',
     ];
     for (const n of product) folder(n, OLD);
     expect(sweepOldTempFolders({ root, now: NOW }).removed).toEqual([]);

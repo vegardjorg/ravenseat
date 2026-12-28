@@ -44,7 +44,6 @@ const REFUSED: [string, string, string[]][] = [
   ['cli/backup.mjs', "logBackup('backup-on', { every, by: 'owner' })", ['backup on']],
   ['cli/backup.mjs', "logBackup('backup-on', { every: n, by: 'owner' })", ['backup on']],
   ['cli/backup.mjs', "logBackup('backup-off', { by: 'owner' })", ['backup off']],
-  ['cli/checks.mjs', "by: 'owner (checks)'", ['checks turn-on']],
   ['cli/private.mjs', "...row, by: 'owner' })", ['private add', 'private remove']],
   ['cli/run.mjs', "L.addToBonus(x, `The owner's answer: ", ['resume --answer']],
   ['cli/run.mjs', "L.addToBonus(x, `The owner's answer: ", ['resume --answer']],
@@ -220,7 +219,8 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
 
   it('a command that always writes the owner is refused with any power, its reads are not', () => {
     const p = project(['all']);
-    for (const args of [...new Set(REFUSED.flatMap(([, , commands]) => commands))].map((c) => c.split(' ')))
+    // checks turn-on writes a setting with no author at all, so it stays refused though the scan below has no line for it.
+    for (const args of [...new Set([...REFUSED.flatMap(([, , commands]) => commands), 'checks turn-on'])].map((c) => c.split(' ')))
       for (const list of [args, ['queue', ...args, 'x']]) expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/always recorded as you/);
     for (const args of [['share', 'status'], ['backup', 'status'], ['private', 'list'], ['qa'], ['checks', 'show'], ['plan', 'show'], ['issues', 'list'], ['resume', 'A-1', '--reason', 'fix']]) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
   });

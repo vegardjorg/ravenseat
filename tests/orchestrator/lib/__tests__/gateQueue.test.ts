@@ -502,7 +502,9 @@ describe('GQ-1 item 3: a holder alive but without progress is STUCK', () => {
     const now = Date.now();
     const old = new Date(now - 26 * MINUTE);
     const file = (ext: string) => path.join(folder, `heavy-abc123${ext}`);
-    fs.writeFileSync(file('.json'), JSON.stringify({ id: 'heavy-abc123', command: 'heavy', what: 'ravenseat heavy', args: ['--', 'npx'], startedAt: old.toISOString(), pid: process.pid, runnerPid: process.pid }));
+    // No startedAt: a time before this machine's boot, or before this process on Linux, reads as a reused pid, and a CI
+    // machine is younger than 26 minutes.
+    fs.writeFileSync(file('.json'), JSON.stringify({ id: 'heavy-abc123', command: 'heavy', what: 'ravenseat heavy', args: ['--', 'npx'], pid: process.pid, runnerPid: process.pid }));
     fs.writeFileSync(file('.pid'), String(process.pid));
     for (const ext of ['.out', '.err']) fs.writeFileSync(file(ext), '');
     for (const ext of ['.json', '.pid', '.out', '.err']) fs.utimesSync(file(ext), old, old);

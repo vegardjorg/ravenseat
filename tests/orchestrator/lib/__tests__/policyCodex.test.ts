@@ -124,8 +124,12 @@ describe('AC1, AC2: with documented payloads each of these is a deny, never an a
   it('PL-FINDING-530: a PowerShell line that only reads AGENTS.md or GEMINI.md passes; a write is held, also behind a read', async () => {
     const reads = [
       'Get-FileHash AGENTS.md', '(Get-FileHash AGENTS.md,docs/ORCHESTRATOR.md).Hash', `(Get-FileHash AGENTS.md,'${root}\\GEMINI.md').Hash`, 'Get-FileHash -Algorithm SHA256 -Path AGENTS.md, GEMINI.md | Select-Object Hash, Path',
-      'Get-Content -Raw AGENTS.md', 'Get-Content AGENTS.md | Select-Object -First 5; Get-Item GEMINI.md', 'Select-String -Path AGENTS.md -Pattern "two words"', '(Get-Item AGENTS.md)[0].Length',
+      'Get-Content -Raw AGENTS.md', 'Get-Content AGENTS.md | Select-Object -First 5; Get-Item GEMINI.md', 'Select-String -Path AGENTS.md -Pattern "two words"',
     ];
+    // Read as PowerShell on Windows only (approval/shellWrites.js readLine): to bash and zsh the [0] is a glob, so it is held there.
+    const indexed = '(Get-Item AGENTS.md)[0].Length';
+    if (process.platform === 'win32') reads.push(indexed);
+    else await lines([indexed], /guard/i);
     for (const [, ids] of CALLERS) for (const command of reads) await passes('Bash', { command }, ids);
     const read = 'Get-FileHash AGENTS.md';
     await lines(

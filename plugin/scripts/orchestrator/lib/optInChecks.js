@@ -69,6 +69,8 @@ const OPT_IN = Object.freeze([
     // MCP servers in .mcp.json (lib/mcpSecrets.js). Same risk, same patterns, same FAIL/WARN rule, so one tip.
     title: 'keys in the commands Claude Code has approved and in .mcp.json',
     tip: 'look for keys in the commands Claude Code has approved ("Yes, and don\'t ask again" stores the whole command) and in the MCP servers in .mcp.json',
+    // Not where another client was set up and Claude Code has no files (setup.mjs setupTips).
+    offer: (facts) => facts?.claudeFiles !== false,
   }),
   Object.freeze({
     key: 'gitignoreCheck.enabled',

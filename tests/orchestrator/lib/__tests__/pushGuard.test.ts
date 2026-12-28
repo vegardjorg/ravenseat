@@ -1777,7 +1777,8 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     const writing = (module: string) => {
       if (writers.has(module)) return writers.get(module)!;
       const parts = fs.readFileSync(path.join(orch, 'cli', module), 'utf8').split(/^(?=(?:export )?(?:async )?function )/m);
-      const fns = parts.map((text) => ({ name: /^(?:export )?(?:async )?function (\w+)/.exec(text)?.[1] ?? '', text })).filter((f) => f.name);
+      // The config path given to the start of a backup (lib/backup.js startDue) is only read there: it is copied.
+      const fns = parts.map((text) => ({ name: /^(?:export )?(?:async )?function (\w+)/.exec(text)?.[1] ?? '', text: text.replace(/\.startDue\(\{.*\}\)/g, '') })).filter((f) => f.name);
       const found = new Set(fns.filter((f) => /\bconfigFile\b/.test(f.text) && /\b(?:writeFileSync|writeText|writeConfigAtomic|writeMode|enableSample)\(/.test(f.text)).map((f) => f.name));
       for (let size = -1; size !== found.size; ) {
         size = found.size;

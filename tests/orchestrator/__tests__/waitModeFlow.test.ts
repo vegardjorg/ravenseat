@@ -848,6 +848,8 @@ const t = setInterval(() => {
     fs.writeFileSync(script, body);
     fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
     if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
+    // The host's own program, which checks the findings: only looked for here, never started.
+    for (const name of ['agy', 'agy.exe']) fs.writeFileSync(path.join(bin, name), '', { mode: 0o755 });
     const env = { ...p.env, RAVENSEAT_HOST: 'antigravity' } as NodeJS.ProcessEnv;
     // Windows keeps one PATH whatever its case: the test's own goes first.
     for (const k of Object.keys(env)) if (k.toUpperCase() === 'PATH') delete env[k];

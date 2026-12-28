@@ -624,7 +624,7 @@ export function setupProject(o) {
 
   // 9: one tip for the opt-in checks that are off (lib/optInChecks.js), each check only once: the keys tipped are kept in
   // setup-tips.json in the queue's data folder, so a second setup or --update does not ask again.
-  log.tips.push(...setupTips(t, { dry: o.dry }));
+  log.tips.push(...setupTips(t, { dry: o.dry, client: o.client }));
   return log;
 }
 
@@ -705,7 +705,8 @@ export function setupTipsFile(target) {
 /**
  * The tips for the opt-in checks that are off and not tipped about yet, and records them (unless dry). WHY once: the
  * owner decided a new check is offered, never nagged; declining is an answer, and the Checks tab keeps the card.
- * An unreadable record counts as empty; a record that cannot be written gives the tips anyway.
+ * An unreadable record counts as empty; a record that cannot be written gives the tips anyway. `client`: another client is
+ * set up, so what is only about Claude Code's own files waits until the project has some.
  */
 export function setupTips(target, o = {}) {
   const OI = require('./lib/optInChecks.js');
@@ -721,6 +722,7 @@ export function setupTips(target, o = {}) {
     ...OI.backupFacts(folder),
     hasDatabase: !!cfg.migrations?.folder || has('supabase') || has('prisma') || has('migrations'),
     sharedSettings: has('.claude', 'settings.json'),
+    claudeFiles: !o.client || has('.claude') || has('.mcp.json'),
     // The scope drift guards are offered in full mode only: a lite task names no files (lib/optInChecks.js).
     lite: require('./lib/liteMode.js').isLite(cfg),
   };
@@ -1647,7 +1649,7 @@ function projectFiles(root, onTips = () => {}) {
       };
       try {
         // Codex's setup prints no notes, so a .gitignore that cannot be written stops it here and is said.
-        const log = setupProject({ target: root });
+        const log = setupProject({ target: root, client: true });
         if (log.ignoreFailed) throw new Error(log.notes.find((n) => n.startsWith('.gitignore: ')));
         onTips(log.tips);
       } catch (e) {
@@ -1674,7 +1676,7 @@ export function clientSetup({ args, out = console.log, err = console.error, ...o
   const say = (l) => (closing.length || /^(?:In Codex|Next): /.test(l) ? closing.push(l) : out(l));
   const code = CXS.handles(args) ? CXS.cli({ args, out: say, err, projectFiles: files, ...o }) : antigravitySetup({ args, out: say, err, ...o });
   if (code === 0 && args.includes('--apply') && !args.includes('--undo') && !args.includes('--dry'))
-    for (const l of tips ?? setupTips(o.projectRoot)) out(l);
+    for (const l of tips ?? setupTips(o.projectRoot, { client: true })) out(l);
   for (const l of closing) out(l);
   return code;
 }

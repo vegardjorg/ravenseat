@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- Setup for Codex or Antigravity no longer offers a check of Claude Code's own files in a project that has none.
+
 ## 0.36.0 (2026-12-28)
 
 ### Added
