@@ -788,6 +788,9 @@ export function cmdEdit() {
       const t = read().tasks.find((x) => x.id === id);
       const hidden = t?.mission == null ? null : require('./lib/helperScan.js').hiddenCharWarning(id, readMission(t).text, 'mission');
       if (hidden) console.log(hidden);
+      // TRIAL-IN-TRACK-1: and the same line as add when the new mission asks the track to run a queue itself.
+      const queueRun = t?.mission == null ? null : require('./missionText.js').queueRunWarning(id, readMission(t).text);
+      if (queueRun) console.log(queueRun);
     }
     if (bonus != null)
       console.log(

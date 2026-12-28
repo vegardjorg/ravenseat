@@ -34,6 +34,7 @@
 //     and the mission's own paths fill what is left under the same cap of 12 (missionText.js readFirstList).
 //   - A prompt with invisible or control characters (bidi overrides and the like) gets one WARNING line on stdout per
 //     track, naming the code points only (FEEDBACK #77, lib/helperScan.js hiddenCharWarning).
+//   - A track block that asks the track to run a queue itself gets one WARNING line too (missionText.js queueRunWarning).
 //   - Every relative path in the list is placed for the agent's worktree, which is made from --head: a file that is
 //     not in git at --head (gitignored, or not committed) gets its absolute path in the tree that has it, and a file
 //     under privatePaths with read: false becomes a private line. Without git (or an unknown --head) paths stay as
@@ -392,6 +393,9 @@ for (let i = 0; i < parts.length; i += 2) {
   // agent unseen. One WARNING line naming the code points (lib/helperScan.js); fill and resume pass it on.
   const hidden = require('./lib/helperScan.js').hiddenCharWarning(id, prompt, 'prompt');
   if (hidden) console.log(hidden);
+  // TRIAL-IN-TRACK-1: from the track block only; the shared protocol names queue commands of its own.
+  const queueRun = O.queueRunWarning(id, raw);
+  if (queueRun) console.log(queueRun);
   // The catalog excerpt's size from its own heading (lib/catalogExcerpt.js), so its cost shows per track.
   const excerpt = require('./lib/catalogExcerpt.js').tokensInMission(body);
   console.log(
