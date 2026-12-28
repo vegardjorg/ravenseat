@@ -110,7 +110,7 @@ async function backupAction(type, b, { no, run }) {
   if (r.status === 200) return r;
   const message = String(r.answer.message);
   if (type === 'backup-on' && b.yes !== true && BACKUP_ASKS.test(message))
-    return { status: 200, answer: { ok: true, explain: message.replace(BACKUP_ASKS, '').replace('so --yes also confirms', 'so your yes also confirms') } };
+    return { status: 200, answer: { ok: true, explain: message.replace(BACKUP_ASKS, '').replace(/^backup on copies /, 'This copies ').replace('so --yes also confirms', 'so your yes also confirms') } };
   // writeTools.mjs gaveUpText speaks of a task.
   if (message.startsWith('The board stopped waiting'))
     r.answer.message = 'The backup took longer than the board waits, so it was stopped. A backup that is due is started again by itself and gets the time it needs; or run ravenseat backup now in a terminal.';

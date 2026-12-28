@@ -129,7 +129,7 @@ describe('the server: the actions run the terminal\'s own command', () => {
 
   it('acceptance 2: Turn on without a yes gives the explanation of the command; with it the command gets --yes', async () => {
     const ask = await post({ type: 'backup-on', address: ' D:/my copy ' }, { fails: `backup on copies it.\nWhat goes in: the queue.\n\n${TAIL}` });
-    expect(ask).toMatchObject({ status: 200, ran: [['backup', 'on', 'D:/my copy']], answer: { ok: true, explain: 'backup on copies it.\nWhat goes in: the queue.' } });
+    expect(ask).toMatchObject({ status: 200, ran: [['backup', 'on', 'D:/my copy']], answer: { ok: true, explain: 'This copies it.\nWhat goes in: the queue.' } });
     expect((await post({ type: 'backup-on', address: 'D:/copy', yes: true })).ran).toEqual([['backup', 'on', 'D:/copy', '--yes']]);
     // Only a real true is a yes.
     expect((await post({ type: 'backup-on', address: 'D:/copy', yes: 'true' }, { fails: TAIL })).ran[0]).not.toContain('--yes');

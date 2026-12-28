@@ -5289,6 +5289,12 @@ body.with-option-line .board {
   min-width: 0;
 }
 
+/* The label wraps beside its box, not under it. */
+.backup-create {
+  flex-wrap: nowrap;
+  margin-top: var(--distance-sm);
+}
+
 /* What a yes would do, with the yes in it. */
 .backup-explain {
   margin-top: var(--distance-md);

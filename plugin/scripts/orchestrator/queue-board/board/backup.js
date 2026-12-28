@@ -171,7 +171,7 @@ function backupTarget(v) {
     v.gh
       ? el(
         'div',
-        { class: 'registry-head' },
+        { class: 'registry-head backup-create' },
         el('input', { id: 'backup-create', type: 'checkbox', checked: backupUi.create, disabled: demoOn(), onchange: (e) => backupTyped({ create: e.target.checked }) }),
         el('label', { for: 'backup-create', text: 'Make a new private repo on GitHub: write it as owner/name' }),
       )
