@@ -15,6 +15,7 @@ import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { boardOpen, boardOrigin, START_LINE } from './boardKey';
+import { asks, says, writeSession } from './codexSessionRows';
 import { startBoard } from './helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -209,6 +210,23 @@ describe('owner calls at the real entries', { timeout: 180_000 }, () => {
     // A recorded Claude Code answers by itself, whatever the marker says.
     fs.writeFileSync(marker, own);
     expect(ownerCall().stderr).not.toContain('Refused:');
+  });
+
+  it('AGY-FIX-GUARDS-1: a short yes after a merge guard stop is held against the real tip of the task branch', () => {
+    const { saidYes } = load(path.join(SCRIPTS, 'lib', 'approval', 'hostOwner.js'));
+    const repo = path.join(root, 'repo');
+    copyRepo(repo, { extraBranch: { name: 'queue/EX-1', files: { 'a.txt': 'a\n' }, message: 'a' } });
+    const tip = fs.readFileSync(path.join(repo, '.git', 'refs', 'heads', 'queue', 'EX-1'), 'utf8').trim();
+    const transcript = writeSession(root, [asks('Can EX-1 be merged now?'), ...says('yes')]);
+    const counts = (stopped: string, config: object) => {
+      const at = new Date(Date.now() - 60_000).toISOString();
+      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [{ ...TASK, blocks: [{ code: 'merge-guard', from: at, stop: { tip: stopped, at } }] }] }));
+      return saidYes('ravenseat merge EX-1 --allow-guard --owner-said yes', { transcript, folder, config });
+    };
+    expect(counts(tip, { root: repo })).toBe(true);
+    expect(counts('b'.repeat(40), { root: repo })).toBe(false);
+    expect(counts(tip, { root: repo, branchPrefix: 'other/' })).toBe(false); // no such branch
+    expect(counts(tip, { root: path.join(root, 'not-there') })).toBe(false); // git cannot run
   });
 
   it('a click on the running board is written with Codex recorded and the board\'s terminal closed', async () => {

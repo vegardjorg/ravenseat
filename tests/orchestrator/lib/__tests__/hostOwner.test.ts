@@ -4,12 +4,11 @@
 // On process lists, a recorded host and a board note passed in: no process is started and no process list is read. The real
 // entries (queue.mjs, setup.mjs, merge-track.mjs, the board) are in hostOwner.e2e.test.ts.
 // =============================================================
-import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import * as AG from './antigravitySessionRows';
 import { asks, runs, says, THREAD, writeSession } from './codexSessionRows';
 
@@ -350,15 +349,11 @@ describe("AGY-OWNER-APP-1: the owner's yes in the Antigravity chat, read by the 
 });
 
 describe('AGY-FIX-GUARDS-1: a short yes to a plain merge question after the merge guard stopped the task', () => {
-  const REPO = path.join(TMP, 'merge-repo');
-  const REF = path.join(REPO, '.git', 'refs', 'heads', 'queue', 'T-1');
   const HOME = path.join(TMP, 'merge-home');
   const command = 'merge T-1 --allow-guard --by owner';
-  let tip = '';
-  beforeAll(() => {
-    copyRepo(REPO, { extraBranch: { name: 'queue/T-1', files: { 'a.txt': 'a\n' }, message: 'a' } });
-    tip = fs.readFileSync(REF, 'utf8').trim();
-  });
+  const tip = 'a1'.repeat(20);
+  /** A repository with the one branch queue/T-1 at tip; with a real one: hostOwner.e2e.test.ts. */
+  const git = (args: string[]) => (args[0] === 'rev-parse' && args.at(-1) === 'refs/heads/queue/T-1' ? `${tip.slice(0, 7)}\n` : null);
   const CLIENTS: [string, (question: string) => { list: Row[]; env: object; transcript: string }][] = [
     ['codex', (q) => ({ list: CODEX, env: { CODEX_THREAD_ID: THREAD }, transcript: writeSession(HOME, [asks(q), ...says('yes'), runs(`ravenseat ${command} --owner-said yes`)]) })],
     ['antigravity', (q) => ({
@@ -375,10 +370,10 @@ describe('AGY-FIX-GUARDS-1: a short yes to a plain merge question after the merg
     const blocks = stop ? [{ code: 'merge-guard', from: at, stop: { tip: stop, at } }] : [];
     fs.writeFileSync(path.join(FOLDER, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T-1', status: 'review', blocks }] }));
     const { list, env, transcript } = CLIENTS.find(([name]) => name === client)![1](question);
-    const k = { root: REPO, branchPrefix: 'queue/', ...config };
+    const k = { branchPrefix: 'queue/', ...config };
     const argv = [...command.split(' '), '--owner-said', 'yes'];
-    const hook = HO.saidYes(`ravenseat ${argv.join(' ')}`, { transcript, folder: FOLDER, config: k, use: true });
-    const cli = HO.check({ ...line(command), config: k }, { list: () => list, host: client, board: () => null, pid: 100, folder: FOLDER, env, home: HOME, cwd: TMP, argv });
+    const hook = HO.saidYes(`ravenseat ${argv.join(' ')}`, { transcript, folder: FOLDER, config: k, use: true, git });
+    const cli = HO.check({ ...line(command), config: k }, { list: () => list, host: client, board: () => null, pid: 100, folder: FOLDER, env, home: HOME, cwd: TMP, argv, git });
     return [hook, cli === null];
   };
 
@@ -390,8 +385,7 @@ describe('AGY-FIX-GUARDS-1: a short yes to a plain merge question after the merg
   });
 
   it.each(CLIENTS.map(([client]) => client))('%s: with no readable tip of the task branch it does not count', (client) => {
-    expect(counts(client, tip, { config: { branchPrefix: 'other/' } }), 'no such branch').toEqual([false, false]);
-    expect(counts(client, tip, { config: { root: path.join(TMP, 'not-there') } }), 'no repository').toEqual([false, false]);
+    expect(counts(client, tip, { config: { branchPrefix: 'other/' } })).toEqual([false, false]);
   });
 });
 
