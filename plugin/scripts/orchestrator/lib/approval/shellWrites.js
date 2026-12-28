@@ -54,9 +54,9 @@ const SURE_QUOTES = /^(?:'[^']*'|"(?:[^"\\$`]|\\[^\r\n]|\$(?![({[]))*"|\\'|[^'"\
 /**
  * PERM-12B r4: a small shell lexer for what a line writes: [{ words, targets }], each word { text, unread } (unread:
  * part only known at run time, quoted: how many of its characters came from quotes). Here-document bodies are skipped.
- * Never throws. shell 'bash': SURE_QUOTES applies.
+ * Never throws. shell 'bash': SURE_QUOTES applies. pairs: \\ in double quotes is one \ (shellWriteReach).
  */
-function shellCommands(text, shell = null) {
+function shellCommands(text, shell = null, pairs = false) {
   const sure = shell === 'bash' && SURE_QUOTES.test(text);
   const cmds = [];
   let cur = { words: [], targets: [] };
@@ -143,8 +143,8 @@ function shellCommands(text, shell = null) {
       let j = i + 1;
       let s = '';
       for (; j < n && text[j] !== '"'; j++) {
-        // HOLD-YES-1: on a sure line \\ is one \ too, so the " after it ends the string, as in bash.
-        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`' || (sure && text[j + 1] === '\\'))) {
+        // HOLD-YES-1: on a sure line, and in the pairs reading, \\ is one \ too, so the " after it ends the string, as in bash.
+        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '`' || ((sure || pairs) && text[j + 1] === '\\'))) {
           s += text[++j];
           continue;
         }
@@ -1010,8 +1010,14 @@ function codeFromText(words, depth) {
  * PERM-12B r4: why a shell line's write may reach an owner record (an unread target, or targetReach), or null.
  * Fix round 1 (sec M3): bash drops a backslash-newline before it reads the line (r\<LF>m is rm); PowerShell keeps it,
  * so both readings are checked.
+ * HOLD-YES-1: `echo "C:\\"; $x …` hid the command after the ; (the \" of \\" was read as an escaped quote). Bash reads \\
+ * in double quotes as one \, so such a line is read that way too, and either reading that writes asks.
  */
 function shellWriteReach(text, ctx, depth = 0, subs = 0) {
+  if (!ctx.pairs && ctx.shell !== 'powershell' && String(text).includes('\\\\')) {
+    const paired = shellWriteReach(text, { ...ctx, pairs: true }, depth, subs);
+    if (paired) return paired;
+  }
   const joined = String(text).replace(/\\\r?\n/g, '');
   // GUARD-RECORD-TOOL-1: PowerShell joins no lines at a backslash. Bash keeps both: a comment or a quoted here-document does not join.
   if (joined === text || ctx.shell === 'powershell') return readLine(text, ctx, depth, subs);
@@ -1306,7 +1312,7 @@ function readLine(text, ctx, depth, subs) {
   let lost = !!ctx.lost;
   let moved = false;
   let conds = null;
-  for (const cmd of shellCommands(text, ctx.shell)) {
+  for (const cmd of shellCommands(text, ctx.shell, ctx.pairs)) {
     // Fix round 1 (owner design 18.12): a command word that is not a plain literal name, or code built from text, asks.
     const head = commandHead(cmd, here);
     if (head.code) return BUILT_CODE;

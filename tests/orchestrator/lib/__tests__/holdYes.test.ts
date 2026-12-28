@@ -94,6 +94,11 @@ describe('HOLD-YES-1: a write to the saved answers is still held (criterion 3)',
     expect(finding(`echo 'a'\\''b' "c\\"; rm ${spent.replace('owner-said-spent', 'other')} \\"d"`)).toBeNull();
   });
 
+  it('a \\\\ before the closing quote hides no command after it, on any line bash may run', () => {
+    for (const tail of ['', ' # c', ' "$(date)"']) for (const tool of ['Bash', null]) expect(finding(`echo "C:\\\\"; $x ${spent}${tail}`, tool), tail).toMatchObject(HELD);
+    expect(finding('echo "C:\\\\"; ls "$(date)"')).toBeNull();
+  });
+
   it('a double quote that can hold its own quotes, and a quote bash decodes, are judged as before', () => {
     for (const c of [`echo 'a'\\''$b; c' "\${x:-"'"}"`, `echo 'a'\\''; $b' "$(echo "'")"`, `echo 'a'\\''; $b' "$["1"]"`, `echo 'a'\\''; $b' $'\\''`]) expect(finding(c), c).toMatchObject(HELD);
   });
