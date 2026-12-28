@@ -272,8 +272,9 @@ describe('MACH-START-1: start --machine', () => {
     expect(p.sent()).toHaveLength(before);
   }, 120_000);
 
-  it('50 tasks of one domain go in one launch; after a cut the same command sends the same runs, and local starts go on', () => {
-    const ids = Array.from({ length: 50 }, (_x, i) => `M-${i + 1}`);
+  // e2e-ok: only the real command shows one launch for the list and the same attempts after a cut. The domain rule with 50 tasks: machineStart.test.ts
+  it('tasks of one domain go in one launch; after a cut the same command sends the same runs, and local starts go on', () => {
+    const ids = ['M-1', 'M-2', 'M-3'];
     const lost = task('BAD', { domain: 'core', mission: 'docs/not-there.md' });
     const p = setUp([...ids.map((id) => task(id, { domain: 'core' })), lost, task('HERE', { domain: 'core' })], { config: { limits: { maxPerDomain: 1 } } });
     const send = ['start', ...ids, 'BAD', '--machine', 'box1'];
@@ -282,19 +283,19 @@ describe('MACH-START-1: start --machine', () => {
     expect(cut.out).toContain('BAD: NOT sent: BAD: could not find the mission file docs/not-there.md');
     expect(p.sent()).toHaveLength(1);
     expect(p.find('BAD')).toMatchObject({ status: 'waiting' });
-    expect(p.find('M-50')).toMatchObject({ status: 'running', machine: 'box1', attempts: [{ id: 'a1' }] });
+    expect(p.find('M-3')).toMatchObject({ status: 'running', machine: 'box1', attempts: [{ id: 'a1' }] });
 
     p.ends('ok');
     const again = p.run(send);
-    expect(again.out, again.error).toContain('Sent 50: box1 50.');
-    expect(p.sent().map((f) => (f.list as string[]).length)).toEqual([50, 50]);
+    expect(again.out, again.error).toContain('Sent 3: box1 3.');
+    expect(p.sent().map((f) => (f.list as string[]).length)).toEqual([3, 3]);
     expect(ids.map((id) => (p.find(id).attempts as Row[]).map((x) => `${x.id} ${x.state}`))).toEqual(ids.map(() => ['a1 running']));
     expect(p.run(send).out).toContain('Sent 0: box1 0.');
     expect(p.sent()).toHaveLength(2);
 
     const local = p.run(['start', 'HERE']);
     expect(local.code, local.error).toBe(0);
-  }, 240_000);
+  }, 120_000);
 
   it('a run whose work is not home starts nothing here; once it has ended, resume starts the fix round here and leaves machine off the task', () => {
     const p = setUp();

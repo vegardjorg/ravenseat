@@ -136,7 +136,10 @@ export const linkOf = (box) => (name) => {
       if (!input.add) return verb1(verb, run, verb === 'start' ? ours(input) : input, o);
       const lost = { ok: false, code: 'unreachable', why: 'the connection to box1 was lost' };
       if (has('cut-before')) return lost; // the list never got there
-      const r = await verb1(verb, run, { add: input.add.map(ours) }, o);
+      // Once: only the first is taken (half-taken), or all are and only the first has an answer (half-said).
+      const once = (f) => has(f) && (fs.rmSync(path.join(box, f)), true);
+      const r = await verb1(verb, run, { add: (once('half-taken') ? input.add.slice(0, 1) : input.add).map(ours) }, o);
+      if (once('half-said')) r.added = Object.fromEntries(Object.entries(r.added).slice(0, 1));
       return has('cut-after') ? lost : r; // it did, and the answer did not come back
     },
   };
@@ -1054,6 +1057,97 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     for (const n of [1, 2, 3]) w.put(`g${n}`);
     for (const n of [1, 2, 3]) expect(await finish(n)).toMatchObject({ outcome: 'done', commits: 1 });
     expect(began().sort()).toEqual(['T-1', 'T-2', 'T-3']);
+  });
+
+  it.each([
+    ['takes only the first', 'half-taken', ['T-2-a1', 'T-3-a1']],
+    ['takes all and answers only for the first', 'half-said', []],
+  ])('a machine that %s: the same command sends what is missing, and starts nothing twice', async (_what, half, sentAgain) => {
+    const { w, send, added, finish, began } = manyAtOnce(3);
+    w.put(half);
+    const answers = await send();
+    expect([1, 2, 3].map((n) => answers[`T-${n}`].note)).toEqual(['on box1', 'on box1, waits for its turn there', 'on box1, waits for its turn there']);
+    const [first, ...more] = added().map((c) => c.input.add.map((x: Obj) => x.run));
+    expect(first).toEqual(['T-1-a1', 'T-2-a1', 'T-3-a1']);
+    expect(more.flat().sort()).toEqual(sentAgain);
+    for (const n of [1, 2, 3]) w.put(`g${n}`);
+    for (const n of [1, 2, 3]) expect(await finish(n)).toMatchObject({ outcome: 'done', commits: 1 });
+    expect(began().sort()).toEqual(['T-1', 'T-2', 'T-3']);
+  });
+
+  /** Sends the list and kills the follower, as if it was cut off right after it noted that it makes the worktree of each of `cut`. */
+  async function cutWhileMaking(m: ReturnType<typeof manyAtOnce>, cut: number[]) {
+    await m.send();
+    m.w.mine[0].kill('SIGKILL');
+    await m.w.gone(m.w.mine[0]);
+    for (const n of cut) {
+      const file = path.join(path.dirname(m.tasks[n - 1].files.start), 'run-remote-a1.json');
+      fs.writeFileSync(file, JSON.stringify({ ...readJson(file), making: true }));
+    }
+  }
+  const ends = (m: ReturnType<typeof manyAtOnce>, n: number, outcome: string) =>
+    until(() => {
+      const record = readJson(m.tasks[n - 1].files.finish);
+      return record?.outcome === outcome && record;
+    }, `T-${n} to be ${outcome}`);
+
+  it('a leftover folder that is no worktree is never reset: the main checkout keeps its uncommitted work, and the task is not home', async () => {
+    const m = manyAtOnce(2);
+    const { w } = m;
+    const folder = path.join(w.root, 'left', 'wt2'); // inside the project, so git finds the main checkout from it
+    const launchFile = w.at('launch-T-2.json');
+    fs.writeFileSync(launchFile, JSON.stringify({ ...readJson(launchFile), worktree: folder }));
+    await cutWhileMaking(m, [2]);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(w.root, 'README.md'), 'not committed\n');
+    const main = w.git(w.root, 'rev-parse', 'HEAD');
+    for (const n of [1, 2]) w.put(`g${n}`);
+    await m.send();
+    await ends(m, 2, 'not-home');
+    expect(fs.readFileSync(path.join(w.root, 'README.md'), 'utf8')).toBe('not committed\n');
+    expect([w.git(w.root, 'rev-parse', 'HEAD'), w.git(w.root, 'symbolic-ref', '--short', 'HEAD')]).toEqual([main, 'main']);
+    const state = readJson(path.join(path.dirname(m.tasks[1].files.start), 'run-remote-a1.json'));
+    expect(state?.why).toContain(`${folder} is in the way: the worktree of the task is not one of its own`);
+
+    fs.rmSync(folder, { recursive: true });
+    await m.send();
+    await ends(m, 2, 'done');
+    expect(fs.existsSync(path.join(folder, 'made2.txt'))).toBe(true);
+    expect(m.began().sort()).toEqual(['T-1', 'T-2']);
+  });
+
+  it('a worktree that git cannot make leaves the task not home with the reason, and the next try brings it home', async () => {
+    const m = manyAtOnce(2);
+    const { w } = m;
+    w.git(w.root, 'worktree', 'add', '-q', w.at('trees', 'other'), 'queue/T-2'); // git has a branch in one worktree only
+    await m.send();
+    for (const n of [1, 2]) w.put(`g${n}`);
+    await ends(m, 2, 'not-home');
+    const state = readJson(path.join(path.dirname(m.tasks[1].files.start), 'run-remote-a1.json'));
+    expect(state).toMatchObject({ making: false, home: 'not-home', why: expect.stringContaining('the worktree of T-2 could not be made here: ') });
+    expect(m.subject(2)).not.toBe('work made2.txt');
+
+    w.git(w.root, 'worktree', 'remove', w.at('trees', 'other'));
+    await m.send();
+    await ends(m, 2, 'done');
+    expect(m.subject(2)).toBe('work made2.txt');
+    expect(m.began().sort()).toEqual(['T-1', 'T-2']);
+  });
+
+  it('a cut while the worktree is made: the next try fills a half-made one, or makes the one that is missing', async () => {
+    const m = manyAtOnce(3);
+    const { w, tasks } = m;
+    await cutWhileMaking(m, [2, 3]);
+    w.git(w.root, 'worktree', 'add', '-q', tasks[1].over.worktree, 'queue/T-2');
+    fs.rmSync(path.join(tasks[1].over.worktree, 'README.md'));
+    for (const n of [1, 2, 3]) w.put(`g${n}`);
+    await m.send();
+    for (const n of [2, 3]) {
+      await ends(m, n, 'done');
+      expect(['README.md', `made${n}.txt`].map((f) => fs.existsSync(path.join(tasks[n - 1].over.worktree, f)))).toEqual([true, true]);
+      expect(w.git(tasks[n - 1].over.worktree, 'status', '--porcelain')).toBe('');
+    }
+    expect(m.began().sort()).toEqual(['T-1', 'T-2', 'T-3']);
   });
 
   it('a machine whose script does not know a list gets the tasks one at a time, after the same push', async () => {

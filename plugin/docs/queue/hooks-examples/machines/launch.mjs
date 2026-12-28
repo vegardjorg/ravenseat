@@ -250,13 +250,21 @@ let making = Promise.resolve();
 function makeWorktree(p, { state, save }) {
   const made = making.then(async () => {
     if (!p.later_worktree) return null;
+    const failed = (why) => `the worktree of ${p.task_id} could not be made here: ${why || 'git gave no reason'}`;
     const there = fs.existsSync(p.worktree);
-    if (there && !state.making) return null;
+    if (there) {
+      // In a folder that is no worktree of its own, git would work in the project's main checkout.
+      try {
+        await checkTree(p, (f) => fs.realpathSync.native(f));
+      } catch (e) {
+        return failed(`${p.worktree} is in the way: ${e.message}`);
+      }
+      if (!state.making) return null;
+    }
     save({ making: true }); // cut off here, the next try fills the folder: nobody has worked in it yet
     const r = there ? await git(p.worktree, ['reset', '--hard', '--quiet', p.branch]) : await git(p.root, ['worktree', 'add', '--quiet', p.worktree, p.branch]);
-    if (r.code !== 0) return `the worktree of ${p.task_id} could not be made here: ${r.err || 'git gave no reason'}`;
-    save({ making: false });
-    return null;
+    if (r.code === 0 || !there) save({ making: false }); // after a failed add, a folder that comes there is not ours to reset
+    return r.code === 0 ? null : failed(r.err);
   });
   making = made.catch(() => {}); // error-ignored: the caller gets it, and the next one goes on
   return made;
