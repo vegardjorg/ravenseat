@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, branchInfo, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
+import { a, BASE, branchFor, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, read, require, ROOT, val } from '../context.mjs';
 import { attemptRows, gitLarge, gitShowAt, keepResult, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, taskAgents, trackReport, withWorkRoot } from '../tracks.mjs';
 import { printFreeSlotsLast } from '../freeSlots.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
@@ -248,25 +248,23 @@ export function receiveIntake() {
   const scratch = scratchpadFor(o0.scratchpad ?? null);
   if (!scratch) die('receive needs --scratchpad <folder> (or QUEUE_SCRATCHPAD).');
   const branch = o0.branch ?? branchFor(id);
-  const giName = branchInfo(branch);
-  if (!giName.exists) die(`Branch ${branch} does not exist.`);
   // RECEIVE-SNAPSHOT-1 (lib/receivePin.js, LOG-2): the branch tip, the base and the merge base are pinned once, here, as
   // commit ids; the commit count, the diff, the files, the gates, the package and the record all read these, never the
   // branch name again (KS-S26, review gap#2 L2: the count was read by name before the pin).
   const pinTip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
-  if (!pinTip) die(`${id}: git could not read the tip of ${branch}. Nothing changed; run ${CLI} receive ${id} again.`);
+  if (!pinTip) die(`Branch ${branch} does not exist.`);
   // The full ref, never the bare name: git resolves refs/tags/<name> before refs/heads/<name>, so a tag named like the
   // base (refs are shared across worktrees) would pin the track's own tip and empty the diff and the secret scan. No
   // local base branch is a stop, never a fall back to the bare name (KS-S26, review security#3 L1).
   const pinBase = git(['rev-parse', '--verify', `refs/heads/${BASE}^{commit}`]);
   if (!pinBase)
     die(`${id}: the base branch ${BASE} has no local branch (refs/heads/${BASE}), so receive cannot pin it. Nothing changed; create or fetch it, then run ${CLI} receive ${id} again.`);
-  const gi = { ...giName, commits: commitCount(git(['rev-list', '--count', `${pinBase}..${pinTip}`])) };
+  const gi = { exists: true, commits: commitCount(git(['rev-list', '--count', `${pinBase}..${pinTip}`])) };
   // A count git could not make is no empty delivery: nothing is judged on it.
   if (gi.commits === null) die(`${id}: git could not count the commits of ${branch}. Nothing changed; run ${CLI} receive ${id} again.`);
   // LOG-6 (RCV-DEDUP-1): one receive per track, claimed before the first write (the queue, the package folder rev-<id>
   // below), so a second receive of the same id is refused with ALREADY RECEIVING and leaves the live one's package alone.
-  claimReceive(id);
+  claimReceive(id, { tip: pinTip });
   // RECEIVE-SUMMARY-1: from here every line receive prints passes the tap, and the run ends with the summary block.
   startSummary(id);
   /**

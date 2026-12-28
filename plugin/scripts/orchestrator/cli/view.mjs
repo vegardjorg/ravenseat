@@ -18,7 +18,7 @@ import {
   a, branchFor, branchInfo, CE, CLI, commitsText, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, readPlans, require,
   saysFocusEnd, TIME_LOG, TK, uncommittedPaths, val, WIDTH,
 } from './context.mjs';
-import { activityFor, costEstimateState, dailyUsageFor, findSilent, findSpinning, findWithoutAgent, measureLoad, nextCostUsd } from './tracks.mjs';
+import { activityFor, costEstimateState, dailyUsageFor, findSilent, findSpinning, findWithoutAgent, measureLoad, nextCostUsd, timeLogOnce } from './tracks.mjs';
 import { batchGroupLine } from './batch.mjs';
 import { countLines, followLines } from './orchestrator.mjs';
 import { findingsLineNow, findingsStateNow } from './finding.mjs';
@@ -111,15 +111,18 @@ export function cmdShowSummary() {
   // The owner's drain (IN-18), first of all: one line, so nobody starts new tracks while it is on.
   const drain = L.drainLine(queue, CLI);
   if (drain) console.log(drain);
+  // The checks below and the budget share one read of the time log.
+  const log = timeLogOnce(queue);
   // First, so it survives when the after-compact hook trims the show output.
-  const withoutAgent = L.withoutAgentLines(findWithoutAgent(queue));
+  const noAgentList = findWithoutAgent(queue, { rows: log.rows });
+  const withoutAgent = L.withoutAgentLines(noAgentList);
   if (withoutAgent.length) console.log(`${withoutAgent.join('\n')}\n`);
   // Silent tracks (an agent worktree, but no sign of life), right after.
-  const silentList = findSilent(queue);
+  const silentList = findSilent(queue, { rows: log.rows, withoutAgent: noAgentList });
   const silent = L.silentLines(silentList);
   if (silent.length) console.log(`${silent.join('\n')}\n`);
   // SPINNING (lib/trackSpin.js): busy, but no real work. Shown only; nothing is stopped.
-  const spinning = require('./lib/trackSpin.js').spinLines(findSpinning(queue, { silent: silentList }), { cli: CLI });
+  const spinning = require('./lib/trackSpin.js').spinLines(findSpinning(queue, { silent: silentList, rows: log.rows }), { cli: CLI });
   if (spinning.length) console.log(`${spinning.join('\n')}\n`);
   const onCancelled = L.waitingOnCancelledLines(L.waitingOnCancelled(queue));
   if (onCancelled.length) console.log(`${onCancelled.join('\n')}\n`);
@@ -140,7 +143,7 @@ export function cmdShowSummary() {
   for (const l of L.summaryView(queue, {
     minutesFor: require('./lib/queueSchedule.js').shownMinutes(measuredQueue),
     uncommitted: uncommittedPaths(),
-    dailyUsage: dailyUsageFor(queue),
+    dailyUsage: dailyUsageFor(queue, { log }),
     width: WIDTH,
     cursor: readCursor(),
     load: measureLoad(),
@@ -204,8 +207,9 @@ export function cmdShow() {
   // A pending task without other blockers that owns an uncommitted file is skipped by `next`; say why.
   // A ready task that does not start now gets the reason state() gives it: the load guard ("ready, waiting on the
   // load guard (...)", finding #40) or another start guard. Without this the row had no reason at all.
+  const log = timeLogOnce(queue); // one read of the time log for the budget and the track checks below
   const held = new Map(
-    L.state(queue, dailyUsageFor(queue), { uncommitted, load: measureLoad(), cursor: readCursor() }).blocked.map((b) => [b.id, b.blockers]),
+    L.state(queue, dailyUsageFor(queue, { log }), { uncommitted, load: measureLoad(), cursor: readCursor() }).blocked.map((b) => [b.id, b.blockers]),
   );
   const blockersFor = (o) => {
     const h = L.blockersWithPause(o, queue, rk);
@@ -238,13 +242,14 @@ export function cmdShow() {
   };
   // First, so it survives when the after-compact hook trims the show output. A filtered show prints only its rows.
   if (!filt) {
-    const withoutAgent = L.withoutAgentLines(findWithoutAgent(queue));
+    const noAgentList = findWithoutAgent(queue, { rows: log.rows });
+    const withoutAgent = L.withoutAgentLines(noAgentList);
     if (withoutAgent.length) console.log(`${withoutAgent.join('\n')}\n`);
-    const silentList = findSilent(queue);
+    const silentList = findSilent(queue, { rows: log.rows, withoutAgent: noAgentList });
     const silent = L.silentLines(silentList);
     if (silent.length) console.log(`${silent.join('\n')}\n`);
     // SPINNING (lib/trackSpin.js): busy, but no real work. Shown only; nothing is stopped.
-    const spinning = require('./lib/trackSpin.js').spinLines(findSpinning(queue, { silent: silentList }), { cli: CLI });
+    const spinning = require('./lib/trackSpin.js').spinLines(findSpinning(queue, { silent: silentList, rows: log.rows }), { cli: CLI });
     if (spinning.length) console.log(`${spinning.join('\n')}\n`);
     // PARK-RELEASE-1: one line when parked tasks released their file claims.
     const released = L.releasedLines(queue.tasks, { cli: CLI });
@@ -354,7 +359,7 @@ export function cmdShow() {
   }
   // A filtered show ends with its rows: the status, focus, budget and waits lines below are the unfiltered view's.
   if (filt) return;
-  const usage = dailyUsageFor(queue);
+  const usage = dailyUsageFor(queue, { log });
   const t = L.state(queue, usage, { uncommitted, cursor: readCursor(), load: measureLoad() });
   console.log(`\n${L.stateLine(t)}`);
   // The base branch's health (lib/baseHealth.js), one line under the status line.
@@ -377,7 +382,8 @@ export function cmdShow() {
 /** `ravenseat state` (the usage is at the top of queue.mjs). */
 export function cmdState() {
   const queue = read();
-  const usage = dailyUsageFor(queue);
+  const log = timeLogOnce(queue); // one read of the time log for the budget and the track checks below
+  const usage = dailyUsageFor(queue, { log });
   const uncommitted = uncommittedPaths();
   const t = L.state(queue, usage, {
     uncommitted,
@@ -390,11 +396,11 @@ export function cmdState() {
   // A separate list of loose waits (always included; empty list when everything is in order).
   t.resolveWaits = L.resolveWaits(queue);
   // Running tracks without an agent (always included; empty list when all is well).
-  t.withoutAgent = findWithoutAgent(queue);
+  t.withoutAgent = findWithoutAgent(queue, { rows: log.rows });
   // Silent tracks: an agent worktree, but no sign of life for limits.silentMin (always included; empty when all is well).
-  t.silent = findSilent(queue);
+  t.silent = findSilent(queue, { rows: log.rows, withoutAgent: t.withoutAgent });
   // SPINNING tracks: busy without real work (lib/trackSpin.js; always included, empty when all is well).
-  t.spinning = findSpinning(queue, { silent: t.silent });
+  t.spinning = findSpinning(queue, { silent: t.silent, rows: log.rows });
   // The parallelism (active ones, max, share, threshold, low) always; the findings only when it is low.
   // With the load, so `parallel.loadLimit` says when the load guard is the limit (finding #34).
   const par = D.parallelDiagnose(queue, { load: measureLoad() });
