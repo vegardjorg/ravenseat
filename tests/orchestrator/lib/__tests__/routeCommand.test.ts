@@ -411,10 +411,13 @@ describe('the spare', () => {
 describe('can a client be used now', () => {
   const looks = (o: object) => RT.clientLooks({ host, find: () => ({ command: 'codex', pre: [] }), signedIn: async () => true, states: async () => ({ codex: { state: 'installed' }, antigravity: { state: 'installed' } }), ...o });
 
-  it('not installed, a restart, not signed in and a look that failed each have their own reason', async () => {
+  it('not installed, not signed in and a look that failed each have their own reason; a program found outside PATH has none', async () => {
     expect((await looks({})).codex.why).toBeNull();
     expect((await looks({ states: async () => ({ codex: { state: 'missing' } }) })).codex.why).toBe('it is not installed');
-    expect((await looks({ states: async () => ({ codex: { state: 'restart' } }) })).codex.why).toMatch(/restarted/);
+    const elsewhere = { states: async () => ({ codex: { state: 'restart' } }) };
+    expect((await looks(elsewhere)).codex).toMatchObject({ why: null, restart: false });
+    expect((await looks({ ...elsewhere, signedIn: async () => false })).codex.why).toBe('it is not signed in');
+    expect((await looks({ ...elsewhere, find: () => null })).codex).toMatchObject({ why: null, restart: true });
     expect((await looks({ signedIn: async () => false })).codex.why).toBe('it is not signed in');
     // Not known is no proof that it is signed out: the start of the helper says it then.
     expect((await looks({ signedIn: async () => null })).codex.why).toBeNull();

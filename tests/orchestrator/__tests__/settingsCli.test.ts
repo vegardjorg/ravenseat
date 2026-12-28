@@ -573,7 +573,8 @@ describe('ravenseat route', () => {
     expect(saved().clientRoutes).toEqual({ review: { client: 'claude', model: 'haiku' } });
     expect((await ravenseat(['route'])).out).toContain('Review (review): Claude, model haiku.');
 
-    const refused = await ravenseat(['route', 'security', 'antigravity']);
+    // A name that is refused on every machine, whatever is installed on it.
+    const refused = await ravenseat(['route', 'security', 'gemini']);
     expect(refused.code).toBe(1);
     expect(refused.err).toContain('Nothing was changed.');
     expect(saved().clientRoutes).toEqual({ review: { client: 'claude', model: 'haiku' } });

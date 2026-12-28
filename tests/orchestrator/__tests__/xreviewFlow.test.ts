@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { noSavedPath } from './helpers/noSavedPath';
 import { cleanEnvNoGit } from './helpers/runNode';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -75,9 +76,9 @@ function setup() {
     QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-    // No client of this machine can be started: none on the PATH, none in the folder of agy's installer, no Codex home.
+    // No client of this machine can be started: none on the PATH, none outside it, no Codex home.
     PATH: without(CLIENTS),
-    LOCALAPPDATA: folder,
+    ...noSavedPath(folder),
     CODEX_HOME: path.join(folder, 'codex-home'),
   } as NodeJS.ProcessEnv;
   for (const k of Object.keys(env)) if (k !== 'PATH' && k.toUpperCase() === 'PATH') delete env[k];
