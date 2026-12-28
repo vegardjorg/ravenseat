@@ -10,7 +10,7 @@
 // and demo mode each say what they are. The panels of plugins (queue-board/board/pluginPanels.js, PLUGIN-PANELS-1): one shows
 // in the place and the order the user picked, and markup in its data is text; what the server does is in pluginPanels.test.ts.
 // Their own pages (queue-board/board/pluginPages.js, PLUGIN-PAGES-1): a frame with allow-scripts and nothing more, a channel
-// that answers three questions with copies, and the menu the user makes. jsdom enforces no sandbox: a hostile page is tried
+// that answers four questions with copies, and the menu the user makes. jsdom enforces no sandbox: a hostile page is tried
 // in a real browser in __tests__/pluginRoutes.test.ts, and the server is in pluginPages.test.ts.
 // =============================================================
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -683,6 +683,62 @@ describe('the own pages of plugins', () => {
     expect(calls).toHaveLength(before); // nothing a page says reaches the server
   });
 
+  describe('get "panels" (MACH-BOARD-2)', () => {
+    const panel = (id: string, over: object = {}) => ({ id, plugin: id.split('/')[0], pluginTitle: 'x', name: id.split('/')[1], title: 'A panel', data: { kind: 'number', value: '1' }, ageSec: 5, error: null, running: false, ...over });
+    const asked = () => calls.filter((c) => c.path.includes('panels=')).map((c) => c.path);
+    beforeEach(() => {
+      installed = [withPages({ panels: [{ name: 'a', title: 'A' }, { name: 'b', title: 'B' }] }), withPages({ name: 'pong', panels: [{ name: 'secret', title: 'S' }] })];
+      panelRows = [panel('ping/a'), panel('ping/b', { data: null, ageSec: null, running: true }), panel('pong/secret')];
+    });
+
+    it('acceptance 2: a page gets only the panel answers of its own plugin', async () => {
+      const { got, say } = await openPage();
+      say({ get: 'panels', id: 1, only: 'pong/secret', plugin: 'pong' }); // what else it says is not looked at
+      await settle();
+      const row = { name: 'a', title: 'A panel', data: { kind: 'number', value: '1' }, ageSec: 5, error: null, running: false };
+      expect(got).toEqual([{ ravenseat: 1, get: 'panels', id: 1, data: [row, { ...row, name: 'b', data: null, ageSec: null, running: true }] }]);
+      expect(asked()).toEqual(['/api/plugins?panels=1&only=ping%2Fa%2Cping%2Fb']); // so no other plugin is run for it
+    });
+
+    it('a server that answers with more than was asked for gives the page no more', async () => {
+      const { got, say } = await openPage();
+      const real = (window as any).fetch;
+      (window as any).fetch = async (p: string, init?: object) => (p.includes('panels=') ? { ok: true, status: 200, json: async () => ({ ok: true, panels: panelRows }) } : real(p, init));
+      say({ get: 'panels', id: 1 });
+      await settle();
+      expect(got[0].data.map((r: any) => r.name)).toEqual(['a', 'b']);
+    });
+
+    it('a plugin with no panels gets an empty list and runs nothing; no answer from the server is null', async () => {
+      installed = [withPages()];
+      const a = await openPage();
+      a.say({ get: 'panels', id: 1 });
+      await settle();
+      expect([a.got[0].data, asked()]).toEqual([[], []]);
+
+      await new Promise((r) => setTimeout(r, 2100)); // over the hold of the question before
+      const b = await openPage();
+      (window as any).fetch = async () => ({ ok: false, status: 500, json: async () => ({ ok: false, message: 'no' }) });
+      b.say({ get: 'panels', id: 2 });
+      await settle();
+      expect(b.got).toEqual([{ ravenseat: 1, get: 'panels', id: 2, data: null }]);
+    });
+
+    it('questions without end ask the server once in 2 seconds, and a page that is left gets no answer', async () => {
+      const { got, say } = await openPage();
+      for (let i = 1; i <= 30; i++) say({ get: 'panels', id: i });
+      await settle();
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1], 1]);
+      await new Promise((r) => setTimeout(r, 2100));
+      expect([got.map((x) => x.id), asked().length]).toEqual([[1, 30], 2]);
+      await new Promise((r) => setTimeout(r, 2100));
+      say({ get: 'panels', id: 31 });
+      $('room-queue').click(); // before the server has answered
+      await settle();
+      expect(got.map((x) => x.id)).toEqual([1, 30]);
+    });
+  });
+
   it('a page that asks without end is answered a few times a second, and the newest question wins', async () => {
     const { got, say } = await openPage();
     const ids = () => got.map((x) => `${x.get} ${x.id}`);
@@ -724,7 +780,7 @@ describe('the own pages of plugins', () => {
       for (const data of [{ get: 'key' }, { get: 'constructor' }, { get: '__proto__' }, { set: 'limit', value: 9 }, 'tasks', null, undefined, 7, ['tasks'], { get: ['tasks'] }]) say(data);
       expect(got).toEqual([]);
       expect(calls).toHaveLength(before);
-      expect(lines.filter((l) => l.includes('plugin page'))).toEqual(['The plugin page ping/week sent a message the board does not know. It can ask for: tasks, focus, figures.']);
+      expect(lines.filter((l) => l.includes('plugin page'))).toEqual(['The plugin page ping/week sent a message the board does not know. It can ask for: tasks, focus, figures, panels.']);
     } finally {
       console.warn = warn;
     }

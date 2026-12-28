@@ -1,18 +1,20 @@
 {
   "format": 1,
   "name": "machines",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "Tasks on another machine of yours",
   "description": "runs a task you send with ravenseat start <id> --machine <name> on another Mac or Linux machine over SSH, and brings the work home; start with ravenseat machines add; not tried on a real machine yet",
   "category": "other",
   "run": ["node", "index.mjs"],
   "events": ["machine.slept"],
-  "needs": ["events.all", "commands", "decide", "panels", "poll"],
+  "needs": ["events.all", "commands", "decide", "panels", "pages", "poll"],
   "board": {
     "panels": [
       { "name": "machines", "title": "Machines", "run": ["node", "panel.mjs", "machines"] },
-      { "name": "going-on", "title": "Going on there", "run": ["node", "panel.mjs", "going-on"] }
-    ]
+      { "name": "going-on", "title": "Going on there", "run": ["node", "panel.mjs", "going-on"] },
+      { "name": "details", "title": "Machine details", "run": ["node", "panel.mjs", "details"] }
+    ],
+    "pages": [{ "name": "machines", "title": "Machines", "file": "machines.html" }]
   },
   "poll": 300,
   "timeoutSec": 120,

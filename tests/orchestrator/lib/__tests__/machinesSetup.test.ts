@@ -15,7 +15,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import * as HC from '../../../../plugin/scripts/orchestrator/lib/hookCatalog.js';
 import { stop } from '../../../../plugin/docs/queue/hooks-examples/machines/control.mjs';
 import { main } from '../../../../plugin/docs/queue/hooks-examples/machines/index.mjs';
-import { add, list, readyOf, remove } from '../../../../plugin/docs/queue/hooks-examples/machines/setup.mjs';
+import { add, checkedOf, list, readyOf, remove } from '../../../../plugin/docs/queue/hooks-examples/machines/setup.mjs';
 import { readLink, run } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -311,6 +311,17 @@ describe('acceptance 3: the test task', () => {
     expect(readyOf(w.link())).toBeNull();
   });
 
+  it('keeps what the check found of each client, also when no client is ready, and only our own words of it', async () => {
+    const w = setup({ clients: { claude: client('no'), codex: NONE, antigravity: { found: 'yes', signed_in: 'x\n<b>' }, other: client() } });
+    w.deps.git = async () => ({ code: 1, out: '', err: 'no' });
+    expect(checkedOf({ dir: w.dir })).toBeNull();
+    expect(await w.approve()).toBe(1);
+    expect(checkedOf(w.link())).toEqual({
+      at: expect.any(String),
+      clients: { claude: { found: 'yes', signed_in: 'no' }, codex: { found: 'no', signed_in: 'unknown' }, antigravity: { found: 'yes', signed_in: 'unknown' } },
+    });
+  });
+
   it('a short loss of contact after the cut is tried again, a long one is not ready', async () => {
     const w = setup();
     let n = 0;
@@ -406,13 +417,13 @@ describe('acceptance 5: the plugin', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(FOLDER, 'ravenseat-plugin.json'), 'utf8'));
     expect(manifest.wants).toBeUndefined();
     expect(manifest.commands.map((c: Any) => c.name)).toEqual(['add', 'list', 'remove', 'status', 'stop', 'sync']);
-    expect([...manifest.needs].sort()).toEqual(['commands', 'decide', 'events.all', 'panels', 'poll']);
+    expect([...manifest.needs].sort()).toEqual(['commands', 'decide', 'events.all', 'pages', 'panels', 'poll']);
     const root = temp();
     const configFile = path.join(root, 'queue.config.json');
     fs.writeFileSync(configFile, '{}\n');
     const on = HC.enableSample('machines', { root, configFile, env: {} });
     expect(on.code, on.lines.join('\n')).toBe(0);
-    expect(fs.existsSync(path.join(root, '.ravenseat', 'hooks', 'machines', 'setup.mjs'))).toBe(true);
+    for (const file of ['setup.mjs', 'machines.html']) expect(fs.existsSync(path.join(root, '.ravenseat', 'hooks', 'machines', file)), file).toBe(true);
     expect(fs.readFileSync(configFile, 'utf8')).not.toContain('"may"');
   });
 

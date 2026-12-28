@@ -1,0 +1,1 @@
+Added: the plugin `machines` has a page on the board. Click a machine to see its load and free space, the task it runs, the last steps, which clients are signed in, and its last runs. A plugin's page can now also ask the board for what its own panels last answered.

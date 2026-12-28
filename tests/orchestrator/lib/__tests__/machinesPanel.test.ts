@@ -3,6 +3,7 @@
 //
 // The machines are folders in a temporary home, and what one answers is a function of the test: no SSH and no network. Each answer
 // is read with the board's own reader (lib/pluginPanels.js readAnswer), so one the board would refuse fails here.
+// The page machines.html runs in jsdom with answers of the test; what the board gives it is in boardPlugins.test.ts.
 // One test asks through the real ssh.mjs, with a stand-in for the ssh program. The real entry is started in machinesWorker.test.ts.
 // =============================================================
 import { EventEmitter } from 'node:events';
@@ -11,10 +12,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
+import { JSDOM } from 'jsdom';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { VERBS as WORKER_VERBS } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
 import PP from '../../../../plugin/scripts/orchestrator/lib/pluginPanels.js';
 import PM from '../../../../plugin/scripts/orchestrator/lib/pluginManifest.js';
+import QB from '../../../../plugin/scripts/orchestrator/lib/queueBoard.js';
+import { pagesProblem } from '../../../../plugin/scripts/orchestrator/queue-board/api/pluginPages.mjs';
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const CLI = path.join(ROOT, 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
@@ -327,11 +331,193 @@ describe('the real way to ask, and the rest of the answers', () => {
   });
 });
 
+describe('the panel Machine details (MACH-BOARD-2)', () => {
+  const ended = (id: string, machine: string, ms: number, outcome: string, over: Obj = {}) => ({ id, attempts: [{ id: 'a1', state: 'ended', ended: before(ms), outcome, launched: { machine }, ...over }] });
+  const row = (over: Obj) => ({ at: before(1000), type: 'client_event', ...over });
+
+  it('has the clients with the age of the check, the last steps and the last runs, and asks no machine', async () => {
+    const w = world();
+    const dir = w.add('a');
+    w.put(path.join(dir, 'checked.json'), { v: 1, at: before(2 * 60 * MINUTE), clients: { claude: { found: 'yes', signed_in: 'yes' }, codex: { found: 'yes', signed_in: 'no' }, antigravity: { found: 'no', signed_in: 'unknown' } } });
+    w.task('a', 'T-1', { events: [row({ kind: 'assistant' }), row({ kind: 'assistant', tools: ['Read'] }), row({ kind: 'assistant', tools: ['Read'] }), row({ kind: 'user' }), row({ kind: 'assistant', tools: ['Bash'] })] });
+    w.add('b'); // ready since 3 hours, from before the check was kept
+    w.add('c', { ready: false });
+    const tasks = [
+      ended('T-2', 'a', 60 * MINUTE, 'failed'),
+      ended('T-3', 'a', 10 * MINUTE, 'delivered'),
+      ended('T-4', 'b', 5 * MINUTE, '<b>x</b>'),
+      ended('T-5', 'a', MINUTE, 'delivered', { state: 'running' }),
+      ended('T-6', 'a', MINUTE, 'delivered', { launched: undefined }),
+      { id: 'T-7' },
+    ];
+    const d = await w.show('details', () => { throw new Error('asked'); }, { readQueue: () => ({ tasks }) });
+    expect(d.columns).toEqual(['Machine', 'Clients', 'Checked', 'Last steps', 'Last runs']);
+    expect(d.rows).toEqual([
+      ['a', 'Claude Code: signed in, test task passed; Codex: found, not signed in; Antigravity: not found', '2 h 0 min ago', 'uses Bash; uses Read; writes', 'T-3: delivered, 10 min ago; T-2: failed, 60 min ago'],
+      ['b', 'Claude Code: signed in, test task passed; Codex: not known; Antigravity: not known', '3 h 0 min ago', '', 'T-4: ended, 5 min ago'],
+      ['c', 'not checked yet. Next: ravenseat machines add c ola@192.168.1.20', '', '', ''],
+    ]);
+  });
+
+  it('says it when the queue cannot be read, and damaged settings do not hide the others', async () => {
+    const w = world();
+    w.put(path.join(w.add('a'), 'machine.json'), '{');
+    w.add('b');
+    const { rows } = await w.show('details', {}, { readQueue: () => null });
+    expect(rows[0][1]).toBe('not known: its settings here are damaged');
+    expect(rows[1][4]).toBe('not known: the queue could not be read');
+  });
+
+  it('twenty machines with long names and full lists stay within what the board takes, and no run is cut in two', async () => {
+    const w = world();
+    const names = Array.from({ length: 21 }, (_, i) => `m-${i + 10}-${'x'.repeat(27)}`);
+    const events = Array.from({ length: 8 }, (_, i) => row({ kind: 'assistant', tools: [`${i}`.replace(/\d/, (n) => 'abcdefgh'[Number(n)]) + 't'.repeat(70)] }));
+    for (const [i, n] of names.entries()) {
+      w.add(n);
+      w.task(n, `T-${i}`, { events });
+    }
+    const tasks = names.flatMap((n) => Array.from({ length: 6 }, (_, i) => ended(`${'L'.repeat(60)}-${i}`, n, (i + 1) * MINUTE, 'delivered')));
+    const d = await w.show('details', {}, { readQueue: () => ({ tasks }) }); // over 16 KB would be an error
+    expect([d.rows.length, d.note]).toEqual([20, '1 more machines are not shown.']);
+    expect(d.rows[0][4].split('; ')).toEqual([0, 1].map((i) => `${'L'.repeat(60)}-${i}: delivered, ${i ? '2 min' : '60 s'} ago`));
+    expect(d.rows[0][3].split('; ')).toHaveLength(2);
+  });
+});
+
+describe('the page machines.html (MACH-BOARD-2)', () => {
+  const HTML = fs.readFileSync(path.join(FOLDER, 'machines.html'), 'utf8');
+  const MACHINES = ['Machine', 'Online', 'Works on', 'For', 'Load', 'Free'];
+  const GOING = ['Task', 'Machine', 'Client', 'Last sign of life', 'Commits', 'Last step'];
+  const DETAILS = ['Machine', 'Clients', 'Checked', 'Last steps', 'Last runs'];
+  const table = (name: string, columns: string[], rows: string[][], over: Obj = {}) => ({ name, title: name, data: { kind: 'table', columns, rows }, ageSec: 0, error: null, running: false, ...over });
+  const MINI = ['mac-mini', 'yes', 'T-1', '10 min', '1.2 on 8 cores', 'memory 12 of 16 GB, disk 200 of 500 GB'];
+  const BOX = ['box', 'no, last answered 3 h 0 min ago', 'nothing from here', '', '', ''];
+  const answers = () => [
+    table('machines', MACHINES, [BOX, MINI]),
+    table('going-on', GOING, [['T-1', 'mac-mini', 'Codex', '4 s ago', '2', 'runs a command']]),
+    table('details', DETAILS, [['box', '', '', '', ''], ['mac-mini', 'Claude Code: not found; Codex: signed in, test task passed', '2 h 0 min ago', 'runs a command; thinks', 'T-0: delivered, 3 h 0 min ago; T-9: failed, 5 h 0 min ago']]),
+  ];
+  const windows: { close: () => void }[] = [];
+  afterAll(() => windows.forEach((x) => x.close()));
+
+  /** The page, with what it asked the board for. give: an answer from the board. */
+  function page({ hidden = false } = {}) {
+    const asked: Obj[] = [];
+    const { window } = new JSDOM(HTML, { runScripts: 'dangerously', pretendToBeVisual: !hidden, beforeParse: (win) => void Object.assign(win, { postMessage: (m: Obj) => asked.push(m), scrollTo: () => {} }) });
+    windows.push(window);
+    const doc = window.document;
+    const give = (data: unknown, over: Obj = {}) => window.dispatchEvent(new window.MessageEvent('message', { data: { ravenseat: 1, get: 'panels', id: null, data }, source: window as never, ...over }));
+    const text = () => doc.body.querySelector('main')!.textContent!.replace(/\s+/g, ' ').trim();
+    const card = (name: string) => doc.querySelector<HTMLElement>(`.card[data-machine="${name}"]`)!;
+    const part = (title: string) => [...doc.querySelectorAll('section')].find((s) => s.querySelector('h2')!.textContent === title)!;
+    const items = (title: string) => [...part(title).querySelectorAll('li')].map((x) => x.textContent);
+    const state = () => doc.getElementById('state')!.textContent;
+    return { window, doc, asked, give, text, card, part, items, state };
+  }
+
+  it('acceptance 1: a click on a machine shows its figures, run now, last steps, clients and last runs', () => {
+    const p = page();
+    expect(p.asked).toEqual([{ get: 'panels' }]);
+    expect(page({ hidden: true }).asked).toEqual([]); // in the background it asks for nothing
+    p.give(answers());
+    expect(p.card('mac-mini').textContent).toContain('Online');
+    expect(p.card('box').textContent).toContain('Not online');
+    expect(p.card('mac-mini').tagName).toBe('BUTTON'); // so Enter and Space are a click, by the browser itself
+    p.card('mac-mini').click();
+    expect(p.doc.activeElement!.textContent).toBe('mac-mini');
+    expect(p.part('Figures').textContent).toContain('1.2 on 8 cores');
+    expect(p.part('Figures').textContent).toContain('disk 200 of 500 GB');
+    expect([...p.part('Run now').querySelectorAll('dd')].map((x) => x.textContent)).toEqual(['T-1', '10 min', 'Codex', '4 s ago', '2', 'runs a command']);
+    expect(p.items('Last steps')).toEqual(['runs a command', 'thinks']);
+    expect(p.items('Clients')).toEqual(['Claude Code: not found', 'Codex: signed in, test task passed']);
+    expect(p.part('Clients').textContent).toContain('From the setup check, 2 h 0 min ago.');
+    expect(p.items('Last runs')).toEqual(['T-0: delivered, 3 h 0 min ago', 'T-9: failed, 5 h 0 min ago']);
+  });
+
+  it('goes back with the button or Escape to the card it came from, and a new answer leaves the focus', () => {
+    const p = page();
+    p.give(answers());
+    for (const back of [() => p.doc.getElementById('back')!.click(), () => p.window.dispatchEvent(new p.window.KeyboardEvent('keydown', { key: 'Escape' }))]) {
+      p.card('mac-mini').click();
+      back();
+      expect((p.doc.activeElement as HTMLElement).dataset.machine).toBe('mac-mini');
+    }
+    const next = answers();
+    next[0].data.rows[1] = [...MINI.slice(0, 4), '7.0 on 8 cores', ''];
+    p.give(next);
+    expect(p.doc.activeElement).toBe(p.card('mac-mini'));
+    expect(p.text()).toContain('7.0 on 8 cores');
+  });
+
+  it('acceptance 3: text from a machine that holds HTML is shown as text', () => {
+    const tag = ['im', 'g'].join('');
+    const markup = `<${tag} src=x><b>bold</b>`;
+    const p = page();
+    p.give([
+      table('machines', MACHINES, [['m', markup, markup, markup, markup, markup]], { title: markup, error: markup, data: { kind: 'table', columns: MACHINES, rows: [['m', markup, markup, markup, markup, markup]], note: markup } }),
+      table('going-on', GOING, [[markup, 'm', markup, markup, markup, markup]]),
+      table('details', DETAILS, [['m', markup, markup, markup, markup]]),
+    ]);
+    const clean = () => expect(p.doc.body.querySelector(`${tag}, b`)).toBeNull();
+    expect(p.text()).toContain(markup);
+    clean();
+    p.card('m').click();
+    for (const title of ['Figures', 'Run now', 'Last steps', 'Clients', 'Last runs']) expect(p.part(title).textContent, title).toContain(markup);
+    expect(p.state()).toContain(markup);
+    clean();
+  });
+
+  it('no answer yet, no machine, no panels and a failed panel each say what they are', () => {
+    const p = page();
+    expect(p.text()).toBe('Waiting for the first answer …');
+    p.give(null);
+    expect(p.state()).toBe('The board has no answer now. This page asks again by itself.');
+    p.give([table('machines', [], [], { data: null, ageSec: null, running: true })]);
+    expect([p.text(), p.state()]).toEqual(['Waiting for the first answer …', '']);
+    p.give([table('machines', [], [], { data: null, ageSec: null, error: 'it did not answer' })]);
+    expect([p.text(), p.state()]).toEqual(['', 'machines could not be updated: it did not answer.']);
+    p.give([table('machines', [], [], { data: { kind: 'list', items: ['No machine is added.'] } })]);
+    expect(p.text()).toBe('No machine is added.');
+    p.give([]);
+    expect(p.text()).toContain('the plugin is off');
+  });
+
+  it('a machine that goes away while it is open is said, and old figures say how old they are', () => {
+    const p = page();
+    p.give(answers());
+    p.card('mac-mini').click();
+    p.give(null); // keeps what it has
+    expect(p.part('Figures').textContent).toContain('1.2 on 8 cores');
+    p.give([table('machines', MACHINES, [BOX], { ageSec: 600 })]);
+    expect(p.text()).toContain('mac-mini is not among your machines any more');
+    expect(p.state()).toBe('machines: from 10 min ago.');
+    p.doc.getElementById('back')!.click();
+    expect(p.doc.activeElement).toBe(p.card('box'));
+  });
+
+  it('a message that is not from the board is not looked at', () => {
+    const p = page();
+    p.give(answers(), { source: null });
+    p.window.dispatchEvent(new p.window.MessageEvent('message', { data: { get: 'panels', data: answers() }, source: p.window as never }));
+    expect(p.text()).toBe('Waiting for the first answer …');
+  });
+
+  it('its colours are those of the board, light and dark', () => {
+    const [light, dark] = HTML.split('@media (prefers-color-scheme: dark)').map((css) => [...css.matchAll(/--color-([\w-]+): (#\w+);/g)].map((m) => [m[1], m[2]]));
+    expect(light.length).toBeGreaterThan(5);
+    expect(dark.map(([name]) => name)).toEqual(light.map(([name]) => name));
+    for (const [mode, all] of [['light', light], ['dark', dark]] as const) for (const [name, value] of all) expect(value, `${mode} ${name}`).toBe((QB.PALETTE as Obj)[mode][name]);
+    expect(HTML.replace(/--color-[\w-]+: #\w+;/g, '')).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+  });
+});
+
 describe('on the board', () => {
-  it('the plugin file names both panels, the board may run them, and each is one panel.mjs knows', async () => {
+  it('the plugin file names the panels and the page, the board may show them, and each panel is one panel.mjs knows', async () => {
     const plugin = PM.checkManifest(JSON.parse(fs.readFileSync(path.join(FOLDER, 'ravenseat-plugin.json'), 'utf8'))).plugin as Obj;
     expect(PP.mayRun(plugin)).toBe(true);
-    expect(plugin.panels.map((p: Obj) => p.name)).toEqual(['machines', 'going-on']);
+    expect(pagesProblem(plugin)).toBeNull();
+    expect(plugin.pages.map((p: Obj) => p.file)).toEqual(['machines.html']);
+    expect(plugin.panels.map((p: Obj) => p.name)).toEqual(['machines', 'going-on', 'details']);
     const w = world();
     for (const p of plugin.panels) {
       expect(p.run.slice(0, 2)).toEqual(['node', 'panel.mjs']);

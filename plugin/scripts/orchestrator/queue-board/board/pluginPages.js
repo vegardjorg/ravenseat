@@ -7,8 +7,9 @@
 //
 // The page asks for data with a message, and gets a copy back:
 //   parent.postMessage({ get: 'tasks', id: 1 }, '*')  →  { ravenseat: 1, get: 'tasks', id: 1, data: [...] }
-// PLUGIN_PAGE_DATA is all it can ask for, and none of it changes anything. Each kind is answered a few times a second at
-// most, the newest question first. Any other message is ignored, and logged once.
+// PLUGIN_PAGE_KINDS is all it can ask for, and none of it changes anything: PLUGIN_PAGE_DATA, and "panels", which is what the
+// panels of its OWN plugin last answered, never those of another. Each kind is answered a few times a second at most ("panels"
+// every 2 seconds), the newest question first. Any other message is ignored, and logged once.
 //
 // The user turns each page on and moves it on the Plugins tab (pluginPagePicker, drawn by board/hooks.js). Kept in this browser,
 // as the places of the panels are. The tabs stand after the built-in ones. The list is read again now and then: a page whose
@@ -39,6 +40,7 @@ const pluginPages = {
   shown: null, // what the block shows: 'frame', or the line of a page that did not load
   frame: null,
   waits: new Map(), // each kind of data answered just now → the newest question since, or null
+  panels: null, // { frame, ids }: the panels of the open page's own plugin, once it has asked for them
   logged: new Set(), // the pages that sent a message the channel does not know
 };
 
@@ -184,14 +186,32 @@ const PLUGIN_PAGE_DATA = {
   figures: (d) => ({ ...Object.fromEntries(Object.entries(d.columns ?? {}).map(([column, cards]) => [column, cards.length])), openTasks: d.openTasks ?? 0, waitingOnYou: d.inbox?.count ?? 0 }),
 };
 
+const PLUGIN_PAGE_KINDS = [...Object.keys(PLUGIN_PAGE_DATA), 'panels'];
+
+/**
+ * What the board has kept of the panels of ONE plugin, the open page's own: checked plain data (lib/pluginPanels.js). Asked for as the
+ * panels themselves are, so a plugin runs at most once a minute. The names are read once for each time the page is opened.
+ */
+async function pluginPagePanels(plugin, frame) {
+  if (pluginPages.panels?.frame !== frame) {
+    const { installed } = await api('/api/plugins');
+    const own = installed.find((p) => p.name === plugin)?.panels ?? [];
+    pluginPages.panels = { frame, ids: own.map((x) => `${plugin}/${x.name}`) };
+  }
+  const { ids } = pluginPages.panels;
+  if (!ids.length) return [];
+  const { panels } = await api(`/api/plugins?panels=1&only=${encodeURIComponent(ids.join(','))}`);
+  return panels.filter((r) => r.plugin === plugin).map(({ name, title, data, ageSec, error, running }) => ({ name, title, data, ageSec, error, running }));
+}
+
 /** A message from the open page's own frame. One from anywhere else is not looked at. */
 function pluginPageMessage(e) {
   const from = pluginPages.frame?.contentWindow;
   if (!from || e.source !== from) return;
   const get = e.data?.get;
-  if (typeof get !== 'string' || !Object.hasOwn(PLUGIN_PAGE_DATA, get)) {
+  if (typeof get !== 'string' || !PLUGIN_PAGE_KINDS.includes(get)) {
     const page = pluginPages.root.dataset.page;
-    if (!pluginPages.logged.has(page)) console.warn(`The plugin page ${page} sent a message the board does not know. It can ask for: ${Object.keys(PLUGIN_PAGE_DATA).join(', ')}.`);
+    if (!pluginPages.logged.has(page)) console.warn(`The plugin page ${page} sent a message the board does not know. It can ask for: ${PLUGIN_PAGE_KINDS.join(', ')}.`);
     pluginPages.logged.add(page);
     return;
   }
@@ -203,17 +223,30 @@ function pluginPageMessage(e) {
 /**
  * Answers a question, and holds the next one of its kind for a moment: each answer is a new copy made on the board's own
  * thread, so a page that asks without end must not slow the board. The newest of the held questions gets the answer.
+ * "panels" asks the server, so it is held as long as the board itself waits between two such questions, counted from the answer.
  */
 function pluginPageAnswer({ from, get, id }) {
   pluginPages.waits.set(get, null);
-  setTimeout(() => {
-    const next = pluginPages.waits.get(get);
-    pluginPages.waits.delete(get);
-    const { frame } = pluginPages;
-    if (next && frame?.isConnected && next.from === frame.contentWindow) pluginPageAnswer(next);
-  }, PLUGIN_PAGE_ANSWER_MS);
+  const hold = (ms) =>
+    setTimeout(() => {
+      const next = pluginPages.waits.get(get);
+      pluginPages.waits.delete(get);
+      const { frame } = pluginPages;
+      if (next && frame?.isConnected && next.from === frame.contentWindow) pluginPageAnswer(next);
+    }, ms);
   // '*': the frame's origin is no one's, so it cannot be named. Only that frame gets it.
-  from.postMessage({ ravenseat: 1, get, id, data: t.data ? PLUGIN_PAGE_DATA[get](t.data) : null }, '*');
+  const give = (data) => from.postMessage({ ravenseat: 1, get, id, data }, '*');
+  if (get !== 'panels') {
+    hold(PLUGIN_PAGE_ANSWER_MS);
+    return give(t.data ? PLUGIN_PAGE_DATA[get](t.data) : null);
+  }
+  const { frame, root } = pluginPages;
+  pluginPagePanels(root.dataset.page.split('/')[0], frame)
+    .catch(() => null) // error-ignored: null says that there is no answer now, and the page keeps what it has
+    .then((data) => {
+      hold(PLUGIN_PANEL_SOON_MS);
+      if (pluginPages.frame === frame && frame.isConnected) give(data);
+    });
 }
 window.addEventListener('message', pluginPageMessage);
 

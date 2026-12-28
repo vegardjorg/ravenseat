@@ -5,6 +5,9 @@
 //   node panel.mjs machines    each machine: online or not, what it works on, how loaded it is. Asks all of them at the same
 //                              time over SSH (the verb `stats` of worker.mjs), about 5 s each
 //   node panel.mjs going-on    each task that runs there: client, last sign of life, last step. From files here: no machine is asked
+//   node panel.mjs details     each machine: its clients, the last steps and the last runs. From files here too
+//
+// The page machines.html shows the three together, one machine at a time. It finds each value by the name of its column.
 //
 // It starts, stops and syncs nothing. Its one own file is seen.json in the machine's folder: when the worker there last answered,
 // and the commits it counted then.
@@ -18,8 +21,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ago, runAt } from './control.mjs';
-import { core, isOver, plain, readObject } from './launch.mjs';
-import { readyOf } from './setup.mjs';
+import { core, isOver, plain, readObject, readQueue } from './launch.mjs';
+import { checkedOf, readyOf } from './setup.mjs';
 import { readLink, run } from './ssh.mjs';
 
 const ROWS_MAX = 20;
@@ -276,18 +279,87 @@ function goingOn(o) {
   return table(['Task', 'Machine', 'Client', 'Last sign of life', 'Commits', 'Last step'], rows.slice(0, ROWS_MAX), notes);
 }
 
+// ---- Machine details --------------------------------------------------------------------------------------------------------------
+
+const LAST = 5;
+/** Between the parts of one cell. machines.html splits on it, so no part may hold it. */
+const PART = '; ';
+
+/** As many of the parts as fit in one cell, whole ones only: a cut one could read as something else. */
+function parts(all) {
+  let text = '';
+  for (const part of all) {
+    const next = text ? `${text}${PART}${part}` : part;
+    if (next.length > TEXT_MAX) break;
+    text = next;
+  }
+  return text;
+}
+
+/** Each client in words, and how old that is. From files that `add` wrote: nothing is asked. */
+function clientsOf(link) {
+  const [ready, checked] = [readyOf(link), checkedOf(link)];
+  if (!ready && !checked) return [`not checked yet. Next: ravenseat machines add ${link.name} ${link.user}@${link.host}`, ''];
+  const words = (id) => {
+    if (ready?.clients.includes(id)) return 'signed in, test task passed';
+    const c = checked?.clients[id];
+    if (c?.found === 'no') return 'not found';
+    if (c?.found !== 'yes') return 'not known';
+    if (c.signed_in === 'yes') return 'signed in, test task not passed';
+    return c.signed_in === 'no' ? 'found, not signed in' : 'found, sign-in not known';
+  };
+  const age = ago(checked?.at ?? ready?.at);
+  return [parts(Object.entries(LABELS).map(([id, label]) => `${label}: ${words(id)}`)), age ? `${age} ago` : 'not known'];
+}
+
+/** The last steps of the run that goes on, the newest first; the same step in a row counts once. */
+function stepsOf(name, o) {
+  const r = runAt(name, o);
+  if (!r?.ours || !r.files) return '';
+  const steps = lastEvents(r.files.events).map(stepOf).filter(Boolean);
+  return parts(steps.filter((x, i) => x !== steps[i - 1]).slice(0, LAST));
+}
+
+/** The last ended runs of this project on a machine, the newest first. attempts: [{ task, x }] of the whole queue. */
+function runsEnded(name, attempts) {
+  if (!attempts) return 'not known: the queue could not be read';
+  const mine = attempts.filter(({ x }) => x?.launched?.machine === name && x.state === 'ended' && isTime(x.ended));
+  return parts(
+    mine
+      .sort((a, b) => Date.parse(b.x.ended) - Date.parse(a.x.ended))
+      .slice(0, LAST)
+      .map(({ task, x }) => `${plain(task)}: ${isWord(x.outcome) ? x.outcome : 'ended'}, ${ago(x.ended)} ago`),
+  );
+}
+
+function details(o) {
+  const all = machinesHere(o.home);
+  if (!all.length) return NONE;
+  const tasks = o.readQueue()?.tasks;
+  const attempts = tasks?.flatMap((t) => (Array.isArray(t?.attempts) ? t.attempts : []).map((x) => ({ task: t.id, x }))) ?? null;
+  const rows = all.slice(0, ROWS_MAX).map(({ name, link }) => {
+    try {
+      return [name, ...(link ? clientsOf(link) : ['not known: its settings here are damaged', '']), stepsOf(name, o), runsEnded(name, attempts)];
+    } catch (e) {
+      return [name, `could not be read here: ${e.message}`, '', '', '']; // error-ignored: its row says so, and the others are still shown
+    }
+  });
+  return table(['Machine', 'Clients', 'Checked', 'Last steps', 'Last runs'], rows, [all.length > ROWS_MAX && `${all.length - ROWS_MAX} more machines are not shown.`]);
+}
+
 /**
  * The answer of one panel.
- * @param {string} name machines or going-on
- * @param {{ home?: string, root?: string, askMs?: number, start?: Function, ask?: (link: object, limitMs: number) => Promise<object> }} [o]
- *   another home, project, time, way to start ssh (as in ssh.mjs) or way to ask, for the tests
+ * @param {string} name machines, going-on or details
+ * @param {{ home?: string, root?: string, askMs?: number, start?: Function, ask?: (link: object, limitMs: number) => Promise<object>, readQueue?: () => object|null }} [o]
+ *   another home, project, time, way to start ssh (as in ssh.mjs), way to ask or queue, for the tests
  */
 export async function panel(name, o = {}) {
   const ask = (link, limitMs) => run(link, 'stats', undefined, {}, { limitMs, start: o.start });
-  const all = { home: os.homedir(), root: o.root ?? core('projectRoot.js').roots().main, askMs: ASK_MS, ask, ...o };
+  const all = { home: os.homedir(), root: o.root ?? core('projectRoot.js').roots().main, askMs: ASK_MS, ask, readQueue, ...o };
   if (name === 'machines') return machines(all);
   if (name === 'going-on') return goingOn(all);
-  throw new Error(`there is no panel ${name}: machines or going-on`);
+  if (name === 'details') return details(all);
+  throw new Error(`there is no panel ${name}: machines, going-on or details`);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

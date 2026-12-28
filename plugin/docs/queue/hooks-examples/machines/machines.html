@@ -1,0 +1,271 @@
+<!doctype html>
+<!--
+  machines.html: the page Machines on the board (plugin `machines`, MACH-BOARD-2). A card per machine; a click or Enter opens one.
+
+  It only shows. All it knows is what panel.mjs answered: it asks the board for "panels" and gets the kept answers of this plugin.
+  The three panels are joined by the name of the machine, and each value is found by the name of its column.
+
+  EVERY TEXT GOES IN AS TEXT (textContent, in el below), never as HTML: names, steps and reasons can come from another machine.
+  It runs in a sandboxed frame (queue-board/board/pluginPages.js), so it can load nothing: the colours are a copy of the board's
+  own (PALETTE in lib/queueBoard.js), and the sizes of those in board.css. Tested in tests/orchestrator/lib/__tests__/machinesPanel.test.ts.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Machines</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --color-surface: #f8f9fb;
+    --color-surface-container-lowest: #ffffff;
+    --color-surface-container-high: #e9ebef;
+    --color-on-surface: #1b1d21;
+    --color-on-surface-variant: #5b616b;
+    --color-outline: #808792;
+    --color-outline-variant: #e1e4e8;
+    --color-primary: #2f5d8a;
+    --color-tone-neutral: #eceef1;
+    --color-on-tone-neutral: #3d434c;
+    --color-tone-ok: #e2f1e4;
+    --color-on-tone-ok: #1e5a2b;
+    --color-tone-warn: #fbefd2;
+    --color-on-tone-warn: #6b4a00;
+    --text-xs: 12px;
+    --text-sm: 14px;
+    --text-md: 16px;
+    --text-lg: 20px;
+    --distance-xs: 4px;
+    --distance-sm: 8px;
+    --distance-md: 16px;
+    --distance-lg: 24px;
+    --radius: 4px;
+    --radius-lg: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-surface: #181b1f;
+      --color-surface-container-lowest: #1c1f24;
+      --color-surface-container-high: #262a30;
+      --color-on-surface: #e3e5e9;
+      --color-on-surface-variant: #a3a9b3;
+      --color-outline: #6e7580;
+      --color-outline-variant: #2e333a;
+      --color-primary: #8fb8e6;
+      --color-tone-neutral: #2a2e35;
+      --color-on-tone-neutral: #d0d4da;
+      --color-tone-ok: #1d3a22;
+      --color-on-tone-ok: #bfe3c3;
+      --color-tone-warn: #3d3014;
+      --color-on-tone-warn: #f3d9a0;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: var(--distance-md);
+    background: var(--color-surface);
+    color: var(--color-on-surface);
+    font: var(--text-sm) / 1.5 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+  }
+  h1, h2, p, dl, dd, ul, ol { margin: 0; }
+  h1 { font-size: var(--text-lg); font-weight: 600; }
+  h2 { margin-bottom: var(--distance-sm); font-size: var(--text-md); font-weight: 600; }
+  ul, ol { padding-left: var(--distance-lg); }
+  .cards, .parts { display: grid; gap: var(--distance-md); }
+  .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); padding: 0; list-style: none; }
+  .parts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); margin-top: var(--distance-md); }
+  .card, .parts section {
+    padding: var(--distance-md);
+    border: 1px solid var(--color-outline-variant);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface-container-lowest);
+  }
+  button { border: 1px solid var(--color-outline); border-radius: var(--radius); background: var(--color-surface-container-lowest); color: inherit; font: inherit; cursor: pointer; }
+  button:hover { background: var(--color-surface-container-high); }
+  button:focus-visible, h1:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+  .card { display: flex; flex-direction: column; gap: var(--distance-xs); width: 100%; height: 100%; text-align: left; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--distance-sm); }
+  .name { font-size: var(--text-md); font-weight: 600; }
+  .back { margin-bottom: var(--distance-md); padding: var(--distance-xs) var(--distance-sm); }
+  .badge { padding: 0 var(--distance-sm); border-radius: var(--radius); background: var(--color-tone-neutral); color: var(--color-on-tone-neutral); font-size: var(--text-xs); font-weight: 600; }
+  .badge.ok { background: var(--color-tone-ok); color: var(--color-on-tone-ok); }
+  .badge.warn { background: var(--color-tone-warn); color: var(--color-on-tone-warn); }
+  .quiet { color: var(--color-on-surface-variant); }
+  .warning { padding: var(--distance-sm); border-radius: var(--radius); background: var(--color-tone-warn); color: var(--color-on-tone-warn); }
+  dl { display: grid; grid-template-columns: minmax(96px, max-content) 1fr; gap: var(--distance-xs) var(--distance-md); }
+  dt { color: var(--color-on-surface-variant); }
+  #state { display: grid; gap: var(--distance-sm); margin-top: var(--distance-md); }
+</style>
+</head>
+<body>
+<main id="view"></main>
+<div id="state" role="status"></div>
+<script>
+'use strict';
+const SOON_MS = 3000; // while there is no answer yet, or a panel is at work
+const AGAIN_MS = 30000;
+const OLD_SEC = 180;
+
+const view = document.getElementById('view');
+const state = document.getElementById('state');
+let panels = null; // name -> the board's row of that panel, with landed; null before the first answer
+let silent = false; // the board had no answer the last time
+let open = null; // the name of the machine that is open
+let look = '';
+let timer = 0;
+
+/** An element. Text is only ever set as text. */
+function el(tag, props, ...children) {
+  const e = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (key === 'text') e.textContent = value;
+    else if (key === 'onclick') e.addEventListener('click', value);
+    else e.setAttribute(key, value);
+  }
+  e.append(...children.flat(Infinity).filter((x) => x !== null));
+  return e;
+}
+
+// ---- What the panels say ----
+
+/** The rows of a table panel, each as { column: text }. None for another kind of answer. */
+function rowsOf(name) {
+  const d = panels?.get(name)?.data;
+  return d?.kind === 'table' ? d.rows.map((r) => Object.fromEntries(d.columns.map((c, i) => [c, r[i]]))) : [];
+}
+const machineIn = (name, machine) => rowsOf(name).find((r) => r.Machine === machine) ?? {};
+const partsOf = (text) => (text ? text.split('; ') : []);
+
+/** The badge: a sign and a word, so the colour is never alone. */
+function badge(online) {
+  const [tone, sign, word] = online === 'yes' ? ['ok', '●', 'Online'] : /^yes/.test(online) ? ['warn', '▲', 'Online, needs you'] : /^no,/.test(online) ? ['', '○', 'Not online'] : ['warn', '?', 'Not known'];
+  return el('span', { class: `badge ${tone}` }, el('span', { 'aria-hidden': 'true', text: `${sign} ` }), word);
+}
+/** The words after yes or no, when there are more. */
+const more = (online) => (online === 'yes' ? null : el('span', { class: 'quiet', text: online }));
+
+// ---- Drawing ----
+
+function facts(pairs) {
+  return el('dl', null, pairs.filter(([, value]) => value).map(([name, value]) => [el('dt', { text: name }), el('dd', { text: value })]));
+}
+const part = (title, ...children) => el('section', null, el('h2', { text: title }), ...children);
+const none = (text) => el('p', { class: 'quiet', text });
+const listOf = (tag, items, empty) => (items.length ? el(tag, null, items.map((x) => el('li', { text: x }))) : none(empty));
+
+function drawList() {
+  const rows = rowsOf('machines');
+  if (rows.length)
+    return [
+      el('ul', { class: 'cards' }, rows.map((r) =>
+        el('li', null, el('button', { type: 'button', class: 'card', 'data-machine': r.Machine, onclick: () => show(r.Machine) },
+          el('span', { class: 'head' }, el('span', { class: 'name', text: r.Machine }), badge(r.Online)),
+          more(r.Online),
+          el('span', { text: `Now: ${r['Works on'] || 'not known'}${r.For ? `, for ${r.For}` : ''}` }),
+          el('span', { class: 'quiet', text: `Load: ${r.Load || 'not known'}` }))))),
+    ];
+  const row = panels?.get('machines');
+  if (row?.data) return (row.data.items ?? ['No machine to show.']).map((x) => el('p', { text: x }));
+  if (panels && !row) return [el('p', { text: 'There is nothing to show: the plugin is off, or its panels are not run. See the Plugins tab.' })];
+  return row?.error ? [] : [el('p', { class: 'quiet', text: 'Waiting for the first answer …' })]; // an error has its line below
+}
+
+function drawOne(name) {
+  const back = el('button', { type: 'button', class: 'back', id: 'back', onclick: () => show(null), text: '← All machines' });
+  const r = machineIn('machines', name);
+  if (!r.Machine) return [back, el('h1', { id: 'name', tabindex: -1, text: name }), el('p', { text: `${name} is not among your machines any more, or is not shown.` })];
+  const [run, d] = [machineIn('going-on', name), machineIn('details', name)];
+  const waits = !panels.get('details')?.data;
+  const nothing = (text) => (waits ? 'No answer yet.' : text);
+  return [
+    back,
+    el('div', { class: 'head' }, el('h1', { id: 'name', tabindex: -1, text: name }), badge(r.Online)),
+    more(r.Online),
+    el('div', { class: 'parts' },
+      part('Figures', facts([['Load', r.Load || 'not known'], ['Free', r.Free || 'not known']])),
+      part('Run now', facts([
+        ['Task', run.Task ?? ''],
+        ['Status', run.Task === r['Works on'] ? '' : r['Works on']],
+        ['For', r.For],
+        ['Client', run.Client],
+        ['Last sign of life', run['Last sign of life']],
+        ['Commits', run.Commits],
+        ['Last step', run['Last step']],
+      ])),
+      part('Last steps', listOf('ol', partsOf(d['Last steps']), nothing('No steps: nothing of this project runs there now.'))),
+      part('Clients', listOf('ul', partsOf(d.Clients), nothing('Not known.')), d.Checked ? none(`From the setup check, ${d.Checked}.`) : null),
+      part('Last runs', listOf('ol', partsOf(d['Last runs']), nothing('No run of this project has ended there.')))),
+  ];
+}
+
+/** The lines below: what could not be updated, what is old, and the notes of the panels. */
+function lines() {
+  const out = silent ? [['warning', 'The board has no answer now. This page asks again by itself.']] : [];
+  for (const r of panels?.values() ?? []) {
+    const sec = r.ageSec === null ? null : r.ageSec + (Date.now() - r.landed) / 1000;
+    const age = sec === null ? '' : sec < 60 ? 'less than a minute ago' : sec < 3600 ? `${Math.floor(sec / 60)} min ago` : `${Math.floor(sec / 3600)} h ago`;
+    if (r.error) out.push(['warning', `${r.title} could not be updated: ${r.error}.${r.data ? ` This is from ${age}.` : ''}`]);
+    else if (sec >= OLD_SEC) out.push(['quiet', `${r.title}: from ${age}.`]);
+    if (r.data?.note) out.push(['quiet', r.data.note]);
+  }
+  return out;
+}
+
+/** Draws what changed. The focus stays where it was. */
+function draw() {
+  const now = JSON.stringify([open, silent && !panels, [...(panels ?? [])].map(([name, r]) => [name, r.data, !!r.error])]);
+  if (now !== look) {
+    look = now;
+    const { id, dataset } = document.activeElement ?? {};
+    const machine = dataset?.machine;
+    view.replaceChildren(...(open === null ? drawList() : drawOne(open)).filter((x) => x !== null));
+    if (machine) cardOf(machine)?.focus();
+    else if (id) document.getElementById(id)?.focus();
+  }
+  const said = lines();
+  const text = JSON.stringify(said);
+  if (state.dataset.said === text) return;
+  state.dataset.said = text;
+  state.replaceChildren(...said.map(([kind, words]) => el('p', { class: kind, text: words })));
+}
+const cardOf = (machine) => [...view.querySelectorAll('.card')].find((x) => x.dataset.machine === machine);
+
+/** Opens a machine, or the list again with the focus on the card it came from. */
+function show(name) {
+  const from = open;
+  open = name;
+  draw();
+  if (name !== null) document.getElementById('name').focus();
+  else (cardOf(from) ?? view.querySelector('.card'))?.focus();
+  scrollTo(0, 0);
+}
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && open !== null) show(null);
+});
+
+// ---- The board ----
+
+function ask() {
+  clearTimeout(timer);
+  timer = setTimeout(ask, SOON_MS); // an answer sets its own time
+  if (!document.hidden) parent.postMessage({ get: 'panels' }, '*');
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) ask();
+});
+addEventListener('message', (e) => {
+  if (e.source !== parent || e.data?.ravenseat !== 1 || e.data.get !== 'panels') return;
+  const rows = e.data.data;
+  silent = !Array.isArray(rows);
+  if (!silent) panels = new Map(rows.map((r) => [r.name, { ...r, landed: Date.now() }]));
+  draw();
+  clearTimeout(timer);
+  timer = setTimeout(ask, silent || rows.some((r) => r.running) ? SOON_MS : AGAIN_MS);
+});
+draw();
+ask();
+</script>
+</body>
+</html>
