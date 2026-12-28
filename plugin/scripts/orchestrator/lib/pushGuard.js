@@ -1280,7 +1280,7 @@ function scriptCopyReason(copy) {
 }
 
 /** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
-const CONFIG_WRITERS = Object.freeze(['settings', 'route', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor', 'hooks', 'plugins']);
+const CONFIG_WRITERS = Object.freeze(['settings', 'route', 'share', 'backup', 'private', 'checks', 'cloud', 'kickstart', 'doctor', 'hooks', 'plugins']);
 
 /** PLUGIN-FORMAT-1: the plain hooks and plugins list (no word, `list` or `help`) only reads. Free with queueRules off only. */
 const hooksListOnly = (name, args) =>
