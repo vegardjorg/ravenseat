@@ -1,0 +1,1 @@
+Added: `ravenseat doctor` says if each client you use is signed in, with the command that signs it in; Routing and `machines` now check Antigravity too, and the pulse says when a quiet track only waits for you to approve a call.
