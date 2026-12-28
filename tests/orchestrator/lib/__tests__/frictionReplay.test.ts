@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 
 import * as SW from '../../../../plugin/scripts/orchestrator/lib/approval/shellWrites';
+import { shapeOf } from '../../../../plugin/scripts/orchestrator/lib/promptShape';
 import { assess } from '../../../../plugin/scripts/orchestrator/lib/pushGuard';
 
 const R = 'raven' + 'seat';
@@ -55,6 +56,22 @@ describe('a stored text runs nothing', () => {
     expect(record(`${R} edit T-1 --json '${mission(text)}'; cp x ${RECORDS.transcript}`)?.rule).toBe('owner-record-write');
     // In double quotes bash runs the backticks, so the line is judged as before.
     expect(record(`${R} edit T-1 --reason "\`cp x ${RECORDS.transcript}\`"`)?.rule).toBe('owner-record-write');
+  });
+});
+
+describe('a queue command that only reads', () => {
+  it('is free for an agent, and the same command with a word or flag that writes is not', () => {
+    expect(stops(`${R} status --json`)).toBe('');
+    expect(stops(`${R} guards`)).toBe('');
+    for (const c of ['status T-1 done', 'guards add x', 'resolutions --mark-logged', 'wiring T-1 --apply', 'doctor --fix'])
+      expect(stops(`${R} ${c}`), c).toBe('queue-command');
+  });
+});
+
+describe('the refusal of a backtick in double quotes', () => {
+  it('names single quotes for a search pattern', () => {
+    expect(shapeOf('grep -n "a `b` c" x.md')?.fix).toContain('for a search pattern, use single quotes');
+    expect(shapeOf("grep -n 'a `b` c' x.md")).toBeNull();
   });
 });
 

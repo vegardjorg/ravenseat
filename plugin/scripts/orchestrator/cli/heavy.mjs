@@ -278,7 +278,8 @@ export async function cmdHeavy() {
     process.exit(tooLong.code);
   }
   // TOKEN-16: --now starts a targeted run at once, without a slot; on any other line it is refused before the queue.
-  const now = HC.nowPlan({ now: HC.nowFlag(args), targeted: GQ.isTargetedRun(words, HC.TARGETED_MAX) });
+  const stop = GQ.targetedStop(words, HC.TARGETED_MAX);
+  const now = HC.nowPlan({ now: HC.nowFlag(args), targeted: stop === null, stop });
   if (now.refused) {
     console.error(now.refused.line);
     process.exit(now.refused.code);

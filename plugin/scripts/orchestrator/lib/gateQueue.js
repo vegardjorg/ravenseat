@@ -1398,7 +1398,7 @@ const CHAIN = /[;&|<>`$()]/;
  * cargo --lib/--bins/--tests over the whole workspace). Only vitest keeps its value flags from before ECO-2
  * (VITEST_VALUE_FLAG, VITEST_INLINE: AUD-B3-6 and LH-T2 rely on them).
  */
-const VITEST_NO_VALUE = Object.freeze(['--run', '--passWithNoTests', '--no-coverage', '--no-color', '--no-file-parallelism', '--no-isolate']);
+const VITEST_NO_VALUE = Object.freeze(['--run', '--passWithNoTests', '--no-coverage', '--no-color', '--no-file-parallelism', '--no-isolate', '--disable-console-intercept']);
 const JEST_NO_VALUE = Object.freeze(['-i', '--runInBand', '--ci', '--passWithNoTests', '--no-cache', '--detectOpenHandles', '--forceExit', '--runTestsByPath']);
 const PYTEST_NO_VALUE = Object.freeze(['-q', '-qq', '-v', '-vv', '-x', '-s', '--lf', '--ff', '--no-header']);
 const GO_TEST_NO_VALUE = Object.freeze(['-v', '-short', '-race', '-failfast', '-cover', '-json']);
@@ -1407,7 +1407,9 @@ const DOTNET_TEST_NO_VALUE = Object.freeze(['--no-build', '--no-restore', '--nol
 /** vitest flags whose next word is their one value (a name filter, a folder, a reporter), not a test file (AUD-B3-6). */
 const VITEST_VALUE_FLAG = /^(?:-t|--testNamePattern|--root|-r|--dir|--reporter|--config|-c|--project|--pool|--environment|--outputFile)$/;
 /** vitest flags given as one name=value word, so no next word is taken (--reporter=dot, --bail=1). */
-const VITEST_INLINE = /^(?:--testNamePattern|--root|--dir|--reporter|--config|--project|--pool|--environment|--outputFile|--bail)=[^=]+$/;
+const VITEST_INLINE = /^(?:--testNamePattern|--root|--dir|--reporter|--config|--project|--pool|--environment|--outputFile|--bail)=[^=]+$|^--testTimeout=\d+$|^--silent=(?:true|false|passed-only)$/;
+/** vitest reads a bare word after --silent as its value, so --silent is allowed last or before another flag only. */
+const VITEST_MAYBE_VALUE = /^--silent$/;
 
 /**
  * Fix 3 (sec r3 M2, fail closed): a target word counts only when it is literal, so no glob or regex character (* ? + [ ]
@@ -1457,6 +1459,15 @@ const RUNNERS = Object.freeze([
     noValue: VITEST_NO_VALUE,
     valueFlag: VITEST_VALUE_FLAG,
     inline: VITEST_INLINE,
+    maybeValue: VITEST_MAYBE_VALUE,
+    target: (w) => TEST_FILE.test(w),
+  },
+  {
+    // FRICTION-CUT-1: `node --test <file>`, with no other flag (a second one can load or run more).
+    name: 'node --test',
+    find: (list) => (/^node(\.exe)?$/i.test(list[0]) && list[1] === '--test' ? { at: 0, start: 2 } : null),
+    launcher: /^--$/,
+    noValue: Object.freeze([]),
     target: (w) => TEST_FILE.test(w),
   },
   {
@@ -1521,9 +1532,15 @@ const RUNNERS = Object.freeze([
  * command. Pure.
  */
 function isTargetedRun(words, maxFiles) {
+  return targetedStop(words, maxFiles) === null;
+}
+
+/** What makes the command no targeted run (isTargetedRun), as the end of a sentence that names the word; null = it is one. */
+function targetedStop(words, maxFiles) {
+  const at_ = (w) => `it stopped at \`${String(w).replace(/\s+/g, ' ').slice(0, 80)}\``;
   const argv = words.length !== 1;
   const list = (argv ? words.map(String) : String(words[0]).trim().split(/\s+/)).map((w) => w.replace(/^["']|["']$/g, ''));
-  if (!list.length) return false;
+  if (!list.length) return 'it names no command';
   // The runner that comes first in the words: a runner name later on is an argument (a -t value), not the command.
   let runner = null;
   let hit = null;
@@ -1531,38 +1548,49 @@ function isTargetedRun(words, maxFiles) {
     const h = r.find(list);
     if (h && (!hit || h.at < hit.at)) [runner, hit] = [r, h];
   }
-  if (!runner) return false;
+  if (!runner) {
+    const k = list.findIndex((w) => !LAUNCHER.test(w));
+    // `vitest list` stops at `list`: only `vitest run` ends by itself with test results.
+    const other = /(^|[\\/])vitest(\.[cm]?js)?$/i.test(list[k] ?? '') ? list[k + 1] : undefined;
+    return at_(other ?? list[k] ?? list[0]);
+  }
   const { at, start } = hit;
   // AUD-B3-6 (log review 17.12, 22 refusals): the value of a runner flag (-t <name>, --root <dir>, --filter <expr>) is no
   // test file. As its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text. Fix
   // round 2 (sec M2): a quote, backslash, $, backtick or % anywhere in the word as given (before the quote strip above)
   // can end or expand that quoting in cmd.exe, so such a value makes no targeted run.
   const isValue = (k) => argv && k > start && flagKind(runner, list[k - 1]) === 'value';
-  if (list.some((w, k) => (isValue(k) ? /[`$"'\\%]/.test(String(words[k])) : CHAIN.test(w)))) return false;
-  if (!list.slice(0, at).every((w) => runner.launcher.test(w))) return false;
-  if (runner.needs && !list.slice(start).includes(runner.needs)) return false;
+  const chain = list.findIndex((w, k) => (isValue(k) ? /[`$"'\\%]/.test(String(words[k])) : CHAIN.test(w)));
+  if (chain >= 0) return at_(list[chain]);
+  const before = list.slice(0, at).find((w) => !runner.launcher.test(w));
+  if (before !== undefined) return at_(before);
+  if (runner.needs && !list.slice(start).includes(runner.needs)) return `${runner.name} needs \`${runner.needs}\``;
   let targets = 0;
   for (let k = start; k < list.length; k++) {
     const w = list[k];
     // fix 3 (sec r3 M1, fail closed): a `--` after the runner start is never targeted (vitest and dotnet do not read the
     // words after it as targets, cargo hands them to its harness).
-    if (w === '--') return false;
+    if (w === '--') return at_(w);
     if (w.startsWith('-') && w.length > 1) {
       if (runner.targetFlag?.test(w)) {
         const value = list[++k];
-        if (value == null || !runner.targetValue(value)) return false;
+        if (value == null || !runner.targetValue(value)) return at_(value ?? w);
         targets++;
         continue;
       }
+      if (runner.maybeValue?.test(w)) {
+        if (list[k + 1] === undefined || list[k + 1].startsWith('-')) continue;
+        return `${at_(w)} (the tool takes the next word as its value; put it last)`;
+      }
       const kind = flagKind(runner, w);
-      if (!kind) return false; // not on the tool's allow list (sec M1, owner design answer 17.12)
-      if (kind === 'value' && ++k >= list.length) return false;
+      if (!kind) return at_(w); // not on the tool's allow list (sec M1, owner design answer 17.12)
+      if (kind === 'value' && ++k >= list.length) return at_(w);
       continue;
     }
-    if (!isLiteralTarget(w, argv && runner.name === 'pytest') || !runner.target(w)) return false;
-    targets++;
+    if (!isLiteralTarget(w, argv && runner.name === 'pytest') || !runner.target(w)) return at_(w);
+    if (++targets > maxFiles) return `${at_(w)} (over ${maxFiles} targets)`;
   }
-  return targets >= 1 && targets <= maxFiles;
+  return targets >= 1 ? null : 'it names no test file';
 }
 
 /**
@@ -2073,6 +2101,7 @@ module.exports = {
   heartbeat,
   heavyLane,
   isTargetedRun,
+  targetedStop,
   startLaneCap,
   lostLine,
   takesGoneOnly,

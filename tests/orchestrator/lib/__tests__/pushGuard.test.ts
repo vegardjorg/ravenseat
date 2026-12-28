@@ -901,6 +901,28 @@ describe('known packages: package.json, node_modules/.bin, every folder up to th
     expect(PG.npxDir(`cd ${slashed(wt)} && npx eslint x.js`, repo)).toBe(path.resolve(wt));
   });
 
+  it('FRICTION-CUT-1: npx --prefix <folder of this repository> looks the package up there; any other folder is judged as before', () => {
+    const { repo, wt, outside, scratch } = project();
+    const ctx = { ...track, cwd: wt, knownPackage: PG.knownPackageIn(wt) };
+    const at = (folder: string, rest: string) => assess(`npx --prefix ${folder} ${rest}`, { ...STD, ...ctx })?.rule ?? null;
+    const main = slashed(repo);
+    expect(at(main, `vitest run --root ${main} tests/a.test.ts -t "takes the token"`)).toBeNull();
+    expect(at(`"${main}"`, 'vitest run tests/a.test.ts')).toBeNull();
+    expect(assess(`npx --prefix=${main} vitest run a.test.ts`, { ...STD, ...ctx })).toBeNull();
+    expect(assess(`npx --prefix ${slashed(wt)} prettier x.js`, { ...STD, ...ctx, cwd: repo, knownPackage: PG.knownPackageIn(repo) })).toBeNull(); // a worktree
+    expect(at(main, UNKNOWN)).toBe('npx-unknown');
+    expect(at(main, `-p ${UNKNOWN} vitest`)).toBe('npx-unknown');
+    for (const folder of [slashed(outside), slashed(scratch), `${main}/missing`, 'plugin', '$X', `${main}/*`]) expect(at(folder, 'eslint x.js'), folder).toBe('npx-unknown');
+    // Two folders, or npm's other name for the option: which one counts is not read.
+    expect(at(main, `--prefix ${slashed(outside)} eslint x.js`)).toBe('npx-unknown');
+    expect(at(main, `-C ${slashed(outside)} eslint x.js`)).toBe('npx-unknown');
+    // The rules behind the package check read the line as plain npx.
+    const all = { ...STD, ...ctx, deployCommands: ['npx eslint publish'], migrations: { pushCommand: 'npx vitest migrate' } };
+    expect(assess(`npx --prefix ${main} eslint publish`, all)?.rule).toBe('deploy');
+    expect(assess(`npx --prefix ${main}/plugin/../../repo vitest migrate`, all)?.rule).toBe('migration-run');
+    expect(assess(`npx --prefix ${main} vitest run a.test.ts; ${['git', 'push'].join(' ')} origin main`, { ...STD, ...ctx })?.decision).toBe('deny');
+  });
+
   const hook = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
   const runHook = (env: NodeJS.ProcessEnv, command: string, cwd: string) => {
     const r = spawnSync(process.execPath, [hook], {
@@ -923,6 +945,7 @@ describe('known packages: package.json, node_modules/.bin, every folder up to th
     const env = envFor(root, q);
     expect(runHook(env, `cd ${slashed(repo)} && npx eslint x.js`, wt)).toBeNull();
     expect(runHook(env, 'npx eslint x.js', wt)).toBe('deny');
+    expect(runHook(env, `npx --prefix ${slashed(repo)} eslint x.js`, wt)).toBeNull(); // FRICTION-CUT-1
     expect(runHook(env, 'cd $X && npx eslint x.js', wt)).toBe('deny');
     expect(runHook(env, `cd ${slashed(repo)} && npx ${UNKNOWN}`, wt)).toBe('deny');
     expect(runHook(env, `cd ${slashed(outside)} && npx ${UNKNOWN}`, wt)).toBe('deny');
@@ -2644,7 +2667,7 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });
     fs.writeFileSync(path.join(data, rel), text);
   };
-  for (const f of ['mission/BOARD-KEY-1.md', 'missions/TOKEN-POLL-1.md', 'merge-BOARD-KEY-1.log', 'board-key-copy.md', 'follow.json', 'plans.json', 'handover.json', 'mission/A-1.md','ci-red-1.md', 'merge-A-1.log', 'effort.json', 'queue.json', 'queue.json.prev', 'queue-archive.json', 'times.jsonl', 'times-2026-12.jsonl', 'times.jsonl.pulse.idx', 'board.key', 'owner-log.json', 'queued-asks.json', 'snapshots/a.json', 'secrets-backup/a.txt', '.journal/a.json', 'tool.bin'])
+  for (const f of ['mission/BOARD-KEY-1.md', 'missions/TOKEN-POLL-1.md', 'merge-BOARD-KEY-1.log', 'board-key-copy.md', 'follow.json', 'plans.json', 'handover.json', 'mission/A-1.md','ci-red-1.md', 'merge-A-1.log', 'effort.json', 'queue.json', 'queue.json.prev', 'queue-archive.json', 'times.jsonl', 'times-2026-12.jsonl', 'times.jsonl.pulse.idx', 'board.key', 'owner-log.json', 'queued-asks.json', 'snapshots/a.json', 'secrets-backup/a.txt', '.journal/a.json', 'tool.bin', 'wip-A-1.patch', 'wip/A-1.diff', 'board-key.patch'])
     put(f);
   put('limit.md', 'x'.repeat(SH.SMALL_READ_BYTES));
   put('big.md', 'x'.repeat(SH.SMALL_READ_BYTES + 1));
@@ -2679,6 +2702,8 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     `cat ${D}/missions/TOKEN-POLL-1.md`,
     `tail -n 5 ${D}/merge-BOARD-KEY-1.log`,
     `grep one 2>/dev/null ${D}/mission/A-1.md`,
+    `head -n 5 ${D}/wip-A-1.patch`, // FRICTION-CUT-1
+    `grep -n one ${D}/wip/A-1.diff`,
   ])('passes: %s', (command) => {
     expect(rule(command)).toBeNull();
   });
@@ -2696,6 +2721,7 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     ['the board key', `cat ${D}/board.key`],
     ['another file with key in its name', `cat ${D}/board-key-copy.md`],
     // Review r1, L2: a slow pattern on a file written under the queue lock would hold up a queue write.
+    ['a patch with key in its name', `cat ${D}/board-key.patch`],
     ['a file under the queue lock (follow)', `grep one ${D}/follow.json`],
     // Review r1, L3: main read the line only up to the `>`, so the file after it was not seen. Kept refused on purpose.
     ['the time log after 2>&1', `grep one 2>&1 ${D}/times.jsonl`],
@@ -2726,6 +2752,10 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     ['a path through a link', `cat ${D}/linked/A-1.md`],
   ])('is refused as before, %s: %s', (_why, command) => {
     expect(rule(command)).toBe('data-folder-read');
+  });
+
+  it('FRICTION-CUT-1: the refusal names the Grep tool', () => {
+    expect(SH.dataReadDeny(`grep x ${D}/queue.json`, { dataFolder: data, cwd: root })?.reason).toContain('the Grep tool for a search');
   });
 
   it('a PowerShell read that waits for more, or of a list of files, is refused as before', () => {

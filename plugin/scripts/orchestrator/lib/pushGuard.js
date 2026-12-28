@@ -679,19 +679,45 @@ const CD_WORD = /(^|[\s;&|(])(cd|set-location|sl|push-location|pushd|popd|pop-lo
 function npxDir(command, cwd) {
   const m = LEADING_CD.exec(String(command ?? ''));
   if (!m) return cwd;
-  let p = m[1] ?? m[2] ?? m[3] ?? '';
-  if (!p || /[$~*?`[\]{}()]/.test(p)) return cwd;
   if (CD_WORD.test(String(command).slice(m[0].length))) return cwd;
+  return sameRepoFolder(m[1] ?? m[2] ?? m[3] ?? '', cwd) ?? cwd;
+}
+
+/** The real path of a literal absolute folder in cwd's repository (its worktrees included), or null: the rules of npxDir. */
+function sameRepoFolder(folder, cwd) {
+  let p = folder;
+  if (!p || /[$~*?`[\]{}()]/.test(p)) return null;
   if (process.platform === 'win32' && /^\/[a-z]\//i.test(p)) p = `${p[1].toUpperCase()}:${p.slice(2)}`;
-  if (!path.isAbsolute(p) || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(p))) return cwd;
+  if (!path.isAbsolute(p) || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(p))) return null;
   try {
-    if (!fs.statSync(p).isDirectory()) return cwd;
+    if (!fs.statSync(p).isDirectory()) return null;
     // Junctions, symlinks and `..` resolved first, then only a folder of the same repo (fix round 1, item 5).
     const real = fs.realpathSync.native(p);
-    return sameRepoTarget(real, cwd) ? real : cwd;
+    return sameRepoTarget(real, cwd) ? real : null;
   } catch {
-    return cwd;
+    return null; // error-ignored: not readable, so the folder does not count (fail closed)
   }
+}
+
+/**
+ * FRICTION-CUT-1: npx's own `--prefix <folder>` (before the package; after it the words belong to the package). Gives
+ * { folder, t }: the folder as written and the line's words without the option, so `npx --prefix X tool` is judged as
+ * `npx tool`. null: another program, no --prefix or more than one.
+ */
+function npxPrefix(t, i0) {
+  if (commandWord(t[i0]) !== 'npx') return null;
+  let hit = null;
+  for (let i = i0 + 1; i < t.length && t[i].startsWith('-') && t[i] !== '--'; i++) {
+    const inline = t[i].startsWith('--prefix=');
+    if (inline || t[i] === '--prefix') {
+      if (hit || (!inline && t[i + 1] === undefined)) return null;
+      const n = inline ? 1 : 2;
+      hit = { folder: (inline ? t[i].slice('--prefix='.length) : t[i + 1]).replace(/^(['"])(.*)\1$/, '$2'), t: [...t.slice(0, i), ...t.slice(i + n)] };
+      i += n - 1;
+    } else if (t[i] === '-p' || t[i] === '--package') i++;
+    else if (/^(?:--prefi|-C)/.test(t[i])) return null; // npm's other names of --prefix: which folder counts is not read here
+  }
+  return hit;
 }
 
 /**
@@ -886,7 +912,11 @@ function assessNetwork(command, context) {
       });
       continue;
     }
-    const unknown = unknownPackages(t, i0, context.knownPackage, agentPackagesOf(context.agentPackages).names);
+    const extra = agentPackagesOf(context.agentPackages).names;
+    let unknown = unknownPackages(t, i0, context.knownPackage, extra);
+    const prefix = unknown.length > 0 ? npxPrefix(t, i0) : null;
+    const folder = prefix && sameRepoFolder(prefix.folder, context.cwd || process.cwd());
+    if (folder) unknown = unknownPackages(prefix.t, i0, knownPackageIn(folder), extra);
     if (unknown.length > 0) {
       // deny under guards.agentNetwork deny (tc1, owner 05.12; it was a question before); assess turns it into a
       // question under ask and drops it under off, like every other network finding.
@@ -1955,7 +1985,9 @@ function assess(line, context = {}) {
   // read.all (pcv item 3): one entry per reading, as before the list was made once per place, since `moved` below
   // depends on the order (a cd in one reading before a queue call in the next).
   for (const c of read.all ?? read.commands) {
-    const { t, i0 } = c;
+    const { i0 } = c;
+    // FRICTION-CUT-1: a deploy or a migration behind an agent's `npx --prefix <folder>` is judged as behind plain npx.
+    const t = (guarded && npxPrefix(c.t, i0)?.t) || c.t;
     if (c.opaque) unread.push(c.opaque);
 
     const g = SC.gitInvocation(t, i0);
