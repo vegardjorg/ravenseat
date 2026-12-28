@@ -6,6 +6,7 @@
 //   list(args)      what is stored here. Asks no machine
 //   remove(args)    <name>. Refused while a task runs there, which is while launch.mjs keeps run.json in the folder
 //   readyOf(link)   { at, clients } once a test task came home, else null. launch.mjs asks this before it sends a task
+//   checkedOf(link) what the last add found of each client: there or not, signed in or not. panel.mjs shows it
 //
 // NO QUESTION IS READ. add can be run from a chat, where nobody can type an answer: it says the command that goes on, and ends.
 // NOTHING IS STORED OR SENT before the user has given the fingerprint back (writeLink in ssh.mjs decides that).
@@ -148,6 +149,25 @@ export function readyOf(link) {
 function keepReady(link, clients, d) {
   if (clients.length) fs.writeFileSync(readyFile(link), `${JSON.stringify({ v: 1, at: new Date(d.now()).toISOString(), clients })}\n`, { mode: 0o600 });
   else fs.rmSync(readyFile(link), { force: true });
+}
+
+const checkedFile = (link) => path.join(link.dir, 'checked.json');
+
+/** Keeps what the check said of each client, for the board (panel.mjs). Only our own words of it, since it comes from there. */
+function keepChecked(link, seen, d) {
+  const word = (v) => (['yes', 'no'].includes(v) ? v : 'unknown');
+  const clients = Object.fromEntries(Object.keys(CLIENTS).map((id) => [id, { found: word(seen?.[id]?.found), signed_in: word(seen?.[id]?.signed_in) }]));
+  fs.writeFileSync(checkedFile(link), `${JSON.stringify({ v: 1, at: new Date(d.now()).toISOString(), clients })}\n`, { mode: 0o600 });
+}
+
+/** { at, clients: { <id>: { found, signed_in } } } from the last `add` that could check the machine, or null. */
+export function checkedOf(link) {
+  try {
+    const { at, clients } = JSON.parse(fs.readFileSync(checkedFile(link), 'utf8'));
+    return clients && typeof clients === 'object' ? { at, clients } : null;
+  } catch {
+    return null; // error-ignored: checked before this was kept, or half written: not known, and the next add writes it
+  }
 }
 
 // ---- Our key line -------------------------------------------------------------------------------------------------------------
@@ -401,6 +421,7 @@ export async function add(args, deps = {}) {
     d.out(failureLine(seen));
     return notReady();
   }
+  keepChecked(link, seen.clients, d);
   const usable = findings(seen, d);
   let proved = (readyOf(link)?.clients ?? []).filter((id) => usable?.includes(id));
   keepReady(link, proved, d); // a client that no longer works there does not stay proved

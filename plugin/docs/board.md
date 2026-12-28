@@ -892,12 +892,17 @@ file or address, only `data:` pictures and fonts. It has no storage of its own. 
 | `tasks` | the cards on the board: `id`, `title`, `status`, `column`, `project`, `feature`, `class`, `ready` |
 | `focus` | the steps in focus: `title`, `now`, `waiting`, `ready`, `minutesLeft` |
 | `figures` | how many cards each column has, `openTasks` and `waitingOnYou` |
+| `panels` | what the panels of the page's own plugin last answered, never those of another plugin: `name`, `title`, `data` (as the panel gave it, checked), `ageSec`, `error`, `running`. An empty list: the plugin has no panels that run |
 
 The columns, in `column` and as the names in `figures`, are `queue`, `proposed`, `batch`, `inProgress`, `review` and `built`.
 
 The answer repeats `get` and `id`. Before the board has read the queue, `data` is `null`. Ask again when you want newer
 data, but not in a loop: each `get` is answered at most about three times a second. Of the questions that come in between, only the
 newest gets an answer. Any other message is ignored, and noted once in the browser's console.
+
+`panels` is answered at most every 2 seconds, and `data` is `null` when the board could not get an answer. Asking works as when the panels
+are on the screen: each one runs at most once a minute, also one you have set to **Not shown**. A panel that has not answered yet
+has `data: null` and `running: true`. The page of the plugin [`machines`](machines.md#on-the-board) is an example.
 
 The sandbox keeps the page from the board key, the board's storage and every owner action. It does not make the page honest or
 quick: it can show what it likes inside its frame (the board writes the plugin's name above it), and it can be slow. **It can

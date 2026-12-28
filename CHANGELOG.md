@@ -133,6 +133,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat doctor` says if each client you use is signed in, with the command that signs it in; Routing and `machines` now check Antigravity too, and the pulse says when a quiet track only waits for you to approve a call.
 - The board shows your other machines: which are online, what each works on and its last step, and how loaded it is (two panels of the plugin `machines`)
 - A Backup section on the board, first under Settings > Git & Push: turn the backup on or off, see where it goes, how often and how the last one went, back up now, and copy the command that restores it on a new computer. An open board also starts a backup that is due.
+- The plugin `machines` has a page on the board. Click a machine to see its load and free space, the task it runs, the last steps, which clients are signed in, and its last runs. A plugin's page can now also ask the board for what its own panels last answered.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.
