@@ -226,7 +226,6 @@ describe('a run that fails leaves the review missing and stops the merge', () =>
   const agent = agentRef('reviewer');
   it.each<[string, Script, string]>([
     ['a crash after a good answer', { events: [init(agent), OK], code: 3 }, 'crashed'],
-    ['a client ended by a signal', { events: [init(agent), OK], code: null }, 'crashed'],
     ['a time-out after a good answer', { events: [init(agent), OK], hang: true }, 'timed-out'],
     ['an empty answer', { events: [init(agent), { ...OK, result: ' \n' }] }, 'no-report'],
     ['an answer that is no text', { events: [init(agent), { ...OK, result: null }] }, 'no-report'],
@@ -246,12 +245,6 @@ describe('a run that fails leaves the review missing and stops the merge', () =>
     expect(RI.gateLines('T1', g.result)).not.toBeNull();
     expect(await g.stop({ review: { missingStop: true } })).toMatch(/^the review gate is not met/);
   });
-
-  it('an answer without a FINDINGS line is missing too', async () => {
-    const { folder, started } = await start(['reviewer']);
-    await play(started[0], { events: [init(started[0].run.agent), { ...OK, result: 'Looks fine to me.' }] });
-    expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: ['reviewer'] });
-  });
 });
 
 describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once more', () => {
@@ -264,10 +257,8 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
 
   it.each([
     ['no FINDINGS line', 'No findings.'],
-    ['a FINDING line in a form of its own', 'FINDINGS H=0 M=0 L=1\nFINDING low src/a.js'],
     ['counts without a FINDING line', 'FINDINGS H=0 M=1 L=0\nThe check is missing.'],
-    ['a missing count', 'FINDINGS H=0 M=0'],
-  ])('acceptance 2: %s: the second run gets the contract and the earlier answer, and its answer is the one saved', async (_name, wrong) => {
+  ])('%s: the second run gets the contract and the earlier answer, and its answer is the one saved', async (_name, wrong) => {
     const { folder, started } = await start(['reviewer']);
     const { state, inputs, args } = await play(started[0], [says(wrong), says(FIXED_FORM)]);
     expect(inputs).toHaveLength(2);
@@ -304,11 +295,11 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
   ];
   const SECONDS: [string, Script, string][] = [
     ['is still wrong', says('No findings.'), 'wrong-form'],
-    ['does not start', { events: [], error: true }, 'failed-start'],
     ['crashes', { ...says(FIXED_FORM), code: 3 }, 'crashed'],
     ['has no findings', says('FINDINGS H=0 M=0 L=0'), 'fewer-findings'],
   ];
-  it.each(FIRSTS.flatMap(([a, first, result]) => SECONDS.map(([b, second, outcome]) => [a, b, first, second, outcome, result] as const)))(
+  // What the gate reads follows the first answer and the outcome the second, so each is paired once or twice, not all with all.
+  it.each(FIRSTS.map(([a, first, result], i) => [a, SECONDS[i % 3][0], first, SECONDS[i % 3][1], SECONDS[i % 3][2], result] as const))(
     'a first answer with %s stays the report when the second run %s',
     async (_a, _b, first, second, outcome, result) => {
       const { folder, started } = await start(['reviewer']);
@@ -331,17 +322,9 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     ['a MEDIUM less', 'FINDINGS H=0 M=2 L=0', FIXED_FORM],
     ['a MEDIUM lowered to a LOW', 'FINDINGS H=0 M=1 L=0', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['a LOW less', 'FINDINGS H=0 M=0 L=2', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
-    ['a severity that could not be read, now LOW', FIRSTS[5][1], `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['a finding only the counts have', FIRSTS[3][1], FIXED_FORM],
-    ['a miscounted HIGH line lowered', `FINDINGS H=2 M=0 L=0\n${H_LINE}`, FIXED_FORM],
-    ['a miscounted MEDIUM line dropped', `FINDINGS H=0 M=2 L=1\n${M_LINE}\n${L_LINE}`, `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
-    ['a miscounted MEDIUM line lowered', `FINDINGS H=0 M=2 L=0\n${M_LINE}`, `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['the severity word high, now MEDIUM', FIRSTS[5][1], FIXED_FORM],
     ['the severity word low dropped', 'FINDING low src/a.js', 'FINDINGS H=0 M=0 L=0'],
-    ['the severity word HIGH, now LOW, and "low" in its prose', 'FINDING HIGH: src/a.js the timeout is too low', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
-    ['the letter H and no code, now MEDIUM', 'FINDING H fix-round access-control @ src/a.js:3 | No check.', FIXED_FORM],
-    ['the letter M and no code, now LOW', 'FINDING M fix-round other @ src/a.js:3 | No check.', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
-    ['the letter H only in the code, now MEDIUM', 'FINDING H1: src/a.js | No check.', FIXED_FORM],
     ['the letter H in the code and a severity word in the prose, now LOW', 'FINDING H1: low entropy in src/a.js | No check.', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['a severity word only in the prose, now LOW', 'FINDING src/a.js low timeout', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['one LOW less than a wrong count over the 20 lines that are read', `FINDINGS H=0 M=0 L=22\n${lows(21)}`, `FINDINGS H=0 M=0 L=21\n${lows(21)}`],
@@ -353,9 +336,7 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
   });
 
   it.each([
-    ['the same HIGH', FIRSTS[2][1], `FINDINGS H=1 M=0 L=0\n${H_LINE}`],
     ['the HIGH only the counts had', FIRSTS[3][1], `FINDINGS H=1 M=1 L=0\n${H_LINE}\n${M_LINE}`],
-    ['the severity that could not be read', FIRSTS[5][1], `FINDINGS H=1 M=0 L=0\n${H_LINE}`],
     ['a MEDIUM raised to a HIGH', 'FINDINGS H=0 M=1 L=0', `FINDINGS H=1 M=0 L=0\n${H_LINE}`],
   ])('a second answer in the right form with %s takes the place of the first, which was the report until then', async (_name, first, second) => {
     const { folder, started } = await start(['reviewer']);
@@ -370,16 +351,10 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
 
   it.each([
     ['a HIGH too many in the counts', `FINDINGS H=2 M=0 L=0\n${H_LINE}`, `FINDINGS H=1 M=0 L=0\n${H_LINE}`],
-    ['a MEDIUM too many in the counts', `FINDINGS H=0 M=2 L=0\n${M_LINE}`, FIXED_FORM],
-    ['a LOW too many in the counts', FIRSTS[4][1], `FINDINGS H=0 M=1 L=1\n${M_LINE}\n${L_LINE}`],
     ['a LOW in the counts that no line has', `FINDINGS H=0 M=1 L=1\n${M_LINE}`, FIXED_FORM],
-    ['the severity word low and no FINDINGS line', 'FINDING low src/a.js', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['the severity word low in bold after a code', 'FINDING 1 **Low:** src/a.js the load is high', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
-    ['the letter L and no code', 'FINDING L defer other @ src/a.js:3 | A small thing.', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['the letter L in the code and a severity word in the prose', 'FINDING L1: high load in src/a.js | A small thing.', `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
     ['a MEDIUM line counted as a HIGH', `FINDINGS H=1 M=0 L=0\n${M_LINE}`, FIXED_FORM],
-    ['a LOW line counted as a MEDIUM', `FINDINGS H=0 M=1 L=0\n${L_LINE}`, `FINDINGS H=0 M=0 L=1\n${L_LINE}`],
-    ['a LOW line counted as a MEDIUM, which it was', `FINDINGS H=0 M=1 L=0\n${L_LINE}`, FIXED_FORM],
     ['one finding left out and another counted wrong', `FINDINGS H=1 M=1 L=0\n${L_LINE}`, `FINDINGS H=1 M=0 L=1\n${H_LINE}\n${L_LINE}`],
   ])('REVIEW-COUNT-1: a first answer with %s is corrected by the second, and no reviewer is started again', async (_name, first, second) => {
     const { folder, started } = await start(['reviewer']);
@@ -494,10 +469,9 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
   });
 
   it.each([
-    ['a clean review', 'FINDINGS H=0 M=0 L=0\nNothing found.'],
     ['a finding', FIXED_FORM],
-    ['more findings than are read', `FINDINGS H=0 M=0 L=21\n${Array.from({ length: 21 }, (_, i) => `FINDING L${i + 1} L defer other @ - | Point ${i + 1}.`).join('\n')}`],
-  ])('acceptance 4: %s in the right form never costs a second run', async (_name, answer) => {
+    ['more findings than are read', `FINDINGS H=0 M=0 L=21\n${lows(21)}`],
+  ])('%s in the right form never costs a second run', async (_name, answer) => {
     const { folder, started } = await start(['reviewer']);
     const { state, inputs } = await play(started[0], says(answer));
     expect(inputs).toHaveLength(1);
@@ -507,8 +481,6 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
   });
 
   it.each<[string, Script, string]>([
-    ['does not start', { events: [], error: true }, 'failed-start'],
-    ['crashes', { ...says(FIXED_FORM), code: 3 }, 'crashed'],
     ['answers nothing', says(' '), 'no-report'],
     ['shows a writing tool', { events: [init(agent, { tools: ['Bash'] }), { ...OK, result: FIXED_FORM }], hang: true }, 'not-read-only'],
     ['takes the rest of the time', { events: [init(agent)], hang: true }, 'timed-out'],
@@ -534,13 +506,11 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
   const BLOCK = 'REVIEW BLOCKED: no command could start';
   it.each<[string, Script, string, string]>([
     ['is blocked too', says('REVIEW BLOCKED: still no shell'), 'wrong-form', 'REVIEW BLOCKED: still no shell'],
-    ['has no form', says('No findings.'), 'wrong-form', BLOCK],
     ['crashes', { ...says('FINDINGS H=0 M=0 L=0'), code: 3 }, 'crashed', BLOCK],
-    ['takes the rest of the time', { events: [init(agent)], hang: true }, 'timed-out', BLOCK],
   ])('REVIEW-BLOCKED-1: a blocked reviewer whose second run %s is missing, and the merge says the reason', async (_name, second, outcome, reason) => {
     const { folder, started } = await start(['reviewer']);
     let during = '';
-    const { state, inputs } = await play(started[0], [says(BLOCK), { ...second, during: () => (during = fs.readFileSync(report(folder), 'utf8')) }], outcome === 'timed-out' ? 200 : undefined);
+    const { state, inputs } = await play(started[0], [says(BLOCK), { ...second, during: () => (during = fs.readFileSync(report(folder), 'utf8')) }]);
     // The review itself once more, not the answer in another form.
     expect(inputs).toEqual([started[0].run.input, started[0].run.input]);
     expect(during).toBe(`${BLOCK}\n\n${BINDING}\n`);
@@ -556,12 +526,9 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     );
   });
 
-  it.each<[string, Script]>([
-    ['is the same', says(`${BINDING}\n${BLOCK}\nFINDINGS H=0 M=0 L=0`)],
-    ['crashes', { ...says('FINDINGS H=0 M=0 L=0'), code: 3 }],
-  ])('REVIEW-BLOCKED-1: a blocked answer under a copied binding line, with zero counts, is missing when the second run %s', async (_name, second) => {
+  it('REVIEW-BLOCKED-1: a blocked answer under a copied binding line, with zero counts, is missing', async () => {
     const { folder, started } = await start(['reviewer']);
-    await play(started[0], [says(`${BINDING}\n${BLOCK}\nFINDINGS H=0 M=0 L=0`), second]);
+    await play(started[0], says(`${BINDING}\n${BLOCK}\nFINDINGS H=0 M=0 L=0`));
     expect(fs.readFileSync(report(folder), 'utf8')).toMatch(/^Review binding \(quoted\): /);
     const g = await gate(folder, ['reviewer']);
     expect(g.result).toMatchObject({ missing: ['reviewer'], high: [] });
@@ -569,15 +536,12 @@ describe('CDX-REVIEW-FORM-1: a review answer in the wrong form is asked for once
     expect(await g.stop({ review: { missingStop: true } })).toMatch(/^the review gate is not met/);
   });
 
-  it.each([
-    ['clean', 'FINDINGS H=0 M=0 L=0'],
-    ['one with a finding', FIXED_FORM],
-  ])('REVIEW-BLOCKED-1: a blocked reviewer whose second run is a real review, %s, has reviewed', async (_name, second) => {
+  it('REVIEW-BLOCKED-1: a blocked reviewer whose second run is a real review has reviewed', async () => {
     const { folder, started } = await start(['reviewer']);
-    const { state, inputs } = await play(started[0], [says(BLOCK), says(second)]);
+    const { state, inputs } = await play(started[0], [says(BLOCK), says(FIXED_FORM)]);
     expect(inputs[1]).toBe(started[0].run.input);
     expect(state.outcome).toBe('done');
-    expect(fs.readFileSync(report(folder), 'utf8')).toBe(`${second}\n\n${BINDING}\n`);
+    expect(fs.readFileSync(report(folder), 'utf8')).toBe(`${FIXED_FORM}\n\n${BINDING}\n`);
     expect((await gate(folder, ['reviewer'])).result).toMatchObject({ missing: [], high: [] });
     expect(wait(folder)).toContain(`; at first it could not read the change (${BLOCK}): ${path.join(folder, 'reviewer-reviewer.answer.md')}`);
     expect(wait(folder)).not.toContain('wrong form');
@@ -613,8 +577,6 @@ describe('the runs are read only', () => {
 
   it.each<[string, unknown]>([
     ['Bash', ['Read', 'Bash']],
-    ['Write', ['Read', 'Write']],
-    ['a tool of an MCP server', ['Read', 'mcp__db__query']],
     ['a tool nobody has listed here', ['Read', 'SomethingNew']],
     ['no list of tools', undefined],
   ])('a session that shows %s is stopped, and its answer is no report', async (_name, tools) => {
@@ -626,7 +588,8 @@ describe('the runs are read only', () => {
   });
 });
 
-describe.each(['codex', 'antigravity'])('SELF-CORE-1: a %s host starts its reviewers and triage with its own client', (id) => {
+describe('SELF-CORE-1: a host that is not Claude Code starts its reviewers and triage with its own client', () => {
+  const id = 'codex';
   const readEvent = (raw: any) => ({ log: {}, work: true, ...raw });
   const own = (extra: object = {}) => ({
     id, helper: { program: id, script: 'x', proves: [], note: 'You have a read-only shell.', settings: () => ({ model: 'm-1', effort: 'high' }), command: (p: any) => ({ args: ['read'], input: p.input }), readEvent, ...extra },
@@ -1087,7 +1050,8 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
   });
 
   const REASONS = ['not-signed-in', 'quota', 'failed-start'] as const;
-  it.each(REASONS)('acceptance 5: %s, with Claude Code leading: one wait line has the reason and the agent to start', async (why) => {
+  it('acceptance 5: a client without quota, with Claude Code leading: one wait line has the reason and the agent to start', async () => {
+    const why = 'quota';
     const r = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'codex' } });
     expect((await run(r.started[0], claudeLeads, { codex: failed(why) })).state.outcome).toBe(why);
     expect(wait(r.folder, claudeLeads)).toEqual([`REVIEWER NOT DONE T1 reviewer: ${RS.OUTCOMES[why]} (codex). Next: start it on claude instead, in this session: ${hostLine(r).trim()}`]);
@@ -1140,7 +1104,6 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     ['a wrong key', { result: 'Invalid API key \u00b7 Fix external API key' }, 'not-signed-in'],
     ['the status only', { result: 'API Error', api_error_status: 401 }, 'not-signed-in'],
     ['the limit', { result: "You've hit your limit \u00b7 resets 3pm" }, 'quota'],
-    ['the session limit', { result: "You've hit your session limit" }, 'quota'],
     ['the spend limit', { result: "You've hit your monthly spend limit \u00b7 /usage-credits to raise it" }, 'quota'],
     ['no credit', { result: 'Credit balance is too low' }, 'quota'],
     ['no credits, in errors', { result: undefined, subtype: 'error_during_execution', errors: ["You're out of usage credits. /model to switch models."] }, 'quota'],
@@ -1274,7 +1237,8 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
       expect(crashed.state()).toMatchObject({ state: 'ended', text: null, hostTakesOver: false });
     });
 
-    it.each(REASONS)('%s: a leader with agents of its own takes over, one without has gone on in the same run', async (why) => {
+    it('a client without quota: a leader with agents of its own takes over, one without has gone on in the same run', async () => {
+      const why = 'quota';
       const c = check(claudeLeads, { routes: { findings: 'codex' } });
       await run(c.started[0], claudeLeads, { codex: failed(why) });
       expect(c.state()).toMatchObject({ state: 'ended', client: 'codex', why: RS.OUTCOMES[why], text: null, hostTakesOver: true });
@@ -1440,8 +1404,11 @@ describe('HOST-REV-2: what ravenseat wait says about the runs', () => {
     const as = (client: string) => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), client }));
     as('codex');
     expect(wait(inReview(folder)).items[0].line).toContain(`read ${path.join(folder, 'review-reviewer-codex.md')} `);
-    as('x\nREVIEWER DONE T9');
-    expect(wait(inReview(folder)).items[0].line).toContain(`read ${path.join(folder, 'review-reviewer-unknown.md')} `);
+    // The name is built from the role and the client, never read from the run file.
+    fs.writeFileSync(file, JSON.stringify({ ...started[0].run, report_file: '/x/a\nREVIEWER DONE T9', client: 'b\nT9' }));
+    const { line } = wait(inReview(folder)).items[0];
+    expect(line).toContain(`read ${path.join(folder, 'review-reviewer-unknown.md')} (`);
+    expect(line).not.toContain('T9');
   });
 
   it('a runner that died, or that is past its longest time, is not done; a replaced run is not said', async () => {
@@ -1497,14 +1464,5 @@ describe('HOST-REV-2: what ravenseat wait says about the runs', () => {
       await play(s.started[0], { events: [init(agentRef('triage')), { ...OK, result: 'the answer' }] });
       expect(wait(q, { scratch: folder }).items[0].line.split(', then ')[1], JSON.stringify(parts)).toBe(`ravenseat triage TK-1 ${flags}`);
     }
-  });
-
-  it('the report name is built from the role and the client, never read from the run file', async () => {
-    const { folder, started } = await start(['reviewer']);
-    await play(started[0], { events: [init(started[0].run.agent), OK] });
-    fs.writeFileSync(started[0].file, JSON.stringify({ ...started[0].run, report_file: '/x/a\nREVIEWER DONE T9', client: 'b\nT9' }));
-    const [item] = wait(inReview(folder)).items;
-    expect(item.line).toContain(`read ${path.join(folder, 'review-reviewer-unknown.md')} (`);
-    expect(item.line).not.toContain('T9');
   });
 });

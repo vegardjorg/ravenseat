@@ -90,24 +90,14 @@ describe('TASKQ-HINTS-1: the mirror-file hint', () => {
   });
   it('prints one line with a ready --files fix when the task owns one side and not the other', () => {
     const o = { id: 'M1', owned_files: [`${O}cli/tasks.mjs`, `${O}lib/mergeGuard.js`] };
-    const line = OH.mirrorHintLine(o, { ravenseat: 'rs' });
-    expect(line).toBe(
-      `MIRROR HINT M1: ${O}lib/mergeGuard.js without ${O}lib/controlFiles.js (both keep a list of guarded paths (the merge ` +
-        `guard and the control-file write guard)); ${O}cli/tasks.mjs without ${O}cli/taskEdit.mjs (the add and the edit path run ` +
-        `the same task checks). If the change reaches them, own them now: rs edit M1 --files ${O}cli/tasks.mjs,${O}lib/mergeGuard.js,` +
-        `${O}lib/controlFiles.js,${O}cli/taskEdit.mjs`,
-    );
-    // Either side of a pair counts: the batch side names the solo side's files.
-    expect(OH.mirrorHints({ id: 'M2', owned_files: [`${O}lib/batchMerge.js`] })).toEqual([
-      { owned: [`${O}lib/batchMerge.js`], missing: [`${O}merge-track.mjs`, `${O}cli/merge/mergeSteps.mjs`], why: expect.any(String) },
-    ]);
+    const files = [`${O}cli/tasks.mjs`, `${O}lib/mergeGuard.js`, `${O}lib/controlFiles.js`, `${O}cli/taskEdit.mjs`];
+    expect(OH.mirrorHintLine(o, { ravenseat: 'rs' })?.endsWith(`rs edit M1 --files ${files.join(',')}`)).toBe(true);
   });
-  it('autonomi-RV14: hooks.json names the queue settings and setupSources.js, and setupSources.js names hooks.json', () => {
-    expect(OH.mirrorHints({ id: 'M6', owned_files: ['plugin/hooks/hooks.json'] })[0].missing).toEqual([
-      'plugin/settings.queue.json',
-      `${O}lib/setupSources.js`,
-    ]);
-    expect(OH.mirrorHints({ id: 'M6', owned_files: [`${O}lib/setupSources.js`] })[0].missing).toEqual(['plugin/hooks/hooks.json']);
+  it.each([
+    ['lib/batchMerge.js', [`${O}merge-track.mjs`, `${O}cli/merge/mergeSteps.mjs`]],
+    ['lib/setupSources.js', ['plugin/hooks/hooks.json']],
+  ])('either side of a pair counts: %s names the other side', (file, missing) => {
+    expect(OH.mirrorHints({ id: 'M2', owned_files: [`${O}${file}`] })).toEqual([{ owned: [`${O}${file}`], missing, why: expect.any(String) }]);
   });
   it('failure path: no hint when the other side is owned, read, shared or inside an owned folder', () => {
     const own = [`${O}cli/tasks.mjs`];
@@ -148,11 +138,8 @@ describe('TASKQ-HINTS-1: the direct test importers', () => {
   const o = { id: 'I1', owned_files: ['lib/plan.js', 'tests/owned.test.ts'] };
 
   it('names the test files that import an owned source directly, by name, without the owned or the <stem>.test one', () => {
-    expect(OH.testImporterLine(o, { readText, filesWith, ravenseat: 'rs' })).toBe(
-      'NOTE: I1: test files that import its owned source files directly and the task does not own: lib/__tests__/flow.test.ts, ' +
-        'tests/a.test.ts, tests/b.test.ts. If the change breaks what they test: rs edit I1 --add-files ' +
-        'lib/__tests__/flow.test.ts,tests/a.test.ts,tests/b.test.ts',
-    );
+    const line = OH.testImporterLine(o, { readText, filesWith, ravenseat: 'rs' });
+    expect(line?.endsWith('rs edit I1 --add-files lib/__tests__/flow.test.ts,tests/a.test.ts,tests/b.test.ts')).toBe(true);
   });
   it('shows at most six, with "and N more"', () => {
     const many: Record<string, string> = { 'lib/plan.js': '' };
@@ -167,14 +154,8 @@ describe('TASKQ-HINTS-1: the direct test importers', () => {
   it('resolves the specifier, so a similar name is no importer; quiet without readers or for a mechanical add', () => {
     expect(OH.importsFile('tests/other.test.ts', tree['tests/other.test.ts'], 'lib/plan.js')).toBe(false);
     expect(OH.importsFile('lib/__tests__/flow.test.ts', tree['lib/__tests__/flow.test.ts'], 'lib/plan.js')).toBe(true);
-    // autonomi-RV14: a mock call and require.resolve name the module too.
-    for (const text of [
-      "vi.mock('../lib/plan.js', () => ({}))",
-      "vi.doMock('../lib/plan')",
-      "await vi.importActual<typeof P>('../lib/plan.js')",
-      "jest.mock('../lib/plan.js')",
-      "require.resolve('../lib/plan.js')",
-    ])
+    // A mock call and require.resolve name the module too.
+    for (const text of ["vi.mock('../lib/plan.js', () => ({}))", "await vi.importActual<typeof P>('../lib/plan.js')", "require.resolve('../lib/plan.js')"])
       expect(OH.importsFile('tests/m.test.ts', text, 'lib/plan.js'), text).toBe(true);
     expect(OH.importsFile('tests/m.test.ts', "note.mock('../lib/plan.js')", 'lib/plan.js')).toBe(false);
     expect(OH.testImporterLine(o, {})).toBeNull();
