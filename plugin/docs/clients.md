@@ -10,7 +10,7 @@ machine without Claude Code, see [Start with only Codex](#start-with-only-codex)
 | Lead the queue | yes | yes, tried in one small queue ([what was tried](#codex)) | yes, tried in one small queue without its window; [set up with one command](#codex-or-antigravity-as-the-orchestrator) |
 | Do a task that ends in a report (class U) | yes | yes | yes |
 | Write code (class K, D or D+) | yes | yes, with full access to your machine | yes, with full access to your machine |
-| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | when Antigravity leads the queue, or when you choose it for reviews (not tried); told to change nothing, an instruction and not a block |
+| Review what a track delivered | yes | when Codex leads the queue, or when you choose it for reviews; read-only where its sandbox starts ([Codex](#codex)) | when Antigravity leads the queue, or when you choose it for reviews (tried in a small project, 28 December 2026); told to change nothing, an instruction and not a block |
 | Review with `ravenseat xreview` (the external review; runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | yes, tried twice; told to change nothing, an instruction and not a block |
 | What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | one live round on Windows with codex-cli 0.179.0 as the only client: small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#codex)) | one live round on Windows with agy 1.6.4 as the only client: three small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#antigravity)) |
 
@@ -110,7 +110,7 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 
 | Leads the queue | Reviews and triage can go to ([how to choose](queue/configuration.md#reviews-and-triage-on-another-client)) | Tasks and investigations can go to |
 | --- | --- | --- |
-| Claude Code | Claude Code; Codex when `clientRoutes` or the task names it | Claude Code; Codex when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.codex.autoLaunch`; Antigravity the same way, by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
+| Claude Code | Claude Code; Codex or Antigravity when `clientRoutes` names it | Claude Code; Codex when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.codex.autoLaunch`; Antigravity the same way, by hand, or by itself with `clients.antigravity.autoLaunch`. Tried on 28 December 2026 with `clientRoutes`, in a small project on Windows: Codex built and Antigravity reviewed, then the other way round, each with a fix round and a merge |
 | Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
 | Antigravity | Antigravity (tried); another client only when `clientRoutes` or the task names it (not tried) | Antigravity, as commands the session runs in the background (tried); another client when a task names it (not tried) |
 
