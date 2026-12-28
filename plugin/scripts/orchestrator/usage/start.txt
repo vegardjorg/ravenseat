@@ -7,6 +7,10 @@ node scripts/orchestrator/queue.mjs start <id> [--agent <name>] [--force]   (mar
 node scripts/orchestrator/queue.mjs start <id> --machine <name>   (sends this one task to another machine through the plugin
                                                                machines; the load guard and the number of tracks do not
                                                                stop it, every other check does; a later round runs here)
+node scripts/orchestrator/queue.mjs start <id> <id> ... --machine <name>[,<name>...]
+                                                              (sends many tasks, shared out over the machines named; each
+                                                               machine works through its own list, also with this computer
+                                                               off; the same command again sends only what is left)
 node scripts/orchestrator/queue.mjs start <id> --run <attempt|reviewer|triage> [--scratchpad <dir>]
                                                               (runs one prepared builder, reviewer or triage helper to its
                                                                end; fill, resume, receive and triage print this command

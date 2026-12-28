@@ -296,7 +296,7 @@ describe('acceptance 3: the test task', () => {
     expect(fs.existsSync(w.home_.worktree)).toBe(false);
     const said = w.out.findIndex((l: string) => /one very small model call with that machine's own login/.test(l));
     expect(said).toBeGreaterThan(0);
-    expect(w.out.slice(said + 1)).toEqual(['It started, survived a dropped connection and came home.', 'mac-mini is ready for tasks with Claude Code.', 'Next: ravenseat start <id> --machine mac-mini']);
+    expect(w.out.slice(said + 1)).toEqual(['It started, survived a dropped connection and came home.', 'mac-mini is ready for tasks with Claude Code.', 'Next: ravenseat start <id> --machine mac-mini', 'It runs one task at a time. For more: ravenseat machines limit mac-mini <number>']);
   });
 
   it('a second add does not pay for a client that is proved, tries a new one, and drops one that is gone', async () => {
@@ -420,7 +420,7 @@ describe('acceptance 5: the plugin', () => {
     expect(p).toBeTruthy();
     const manifest = JSON.parse(fs.readFileSync(path.join(FOLDER, 'ravenseat-plugin.json'), 'utf8'));
     expect(manifest.wants).toBeUndefined();
-    expect(manifest.commands.map((c: Any) => c.name)).toEqual(['add', 'list', 'remove', 'status', 'stop', 'sync']);
+    expect(manifest.commands.map((c: Any) => c.name)).toEqual(['add', 'list', 'remove', 'status', 'stop', 'sync', 'limit']);
     expect([...manifest.needs].sort()).toEqual(['commands', 'decide', 'events.all', 'pages', 'panels', 'poll']);
     const root = temp();
     const configFile = path.join(root, 'queue.config.json');
@@ -497,7 +497,10 @@ describe('list and remove', () => {
     expect(await w.remove()).toBe(1);
     expect(w.text()).toMatch(/Nothing was removed\. First: ravenseat machines sync/);
     expect(w.verbs).toEqual([]);
-    fs.rmSync(path.join(w.dir, 'run.json'));
+    fs.renameSync(path.join(w.dir, 'run.json'), path.join(w.dir, 'run-2.json')); // one of more
+    expect(await w.remove()).toBe(1);
+    expect(w.verbs).toEqual([]);
+    fs.rmSync(path.join(w.dir, 'run-2.json'));
     w.there.uninstall = { ok: false, code: 'running', why: 'A-1-a1 is still going: stop it first' };
     expect(await w.remove()).toBe(1);
     expect(w.verbs).toEqual(['uninstall']); // it does not stop a real task

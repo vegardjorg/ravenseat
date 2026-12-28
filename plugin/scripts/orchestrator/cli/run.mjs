@@ -567,12 +567,27 @@ function machineMission(o, queue, dir) {
  * MACH-START-1: why this task cannot start on that machine, or null. Asked under the lock, and --force does not pass it: none
  * of these is a limit the owner can lift.
  */
-function machineRefusal(queue, o, machine) {
+function machineRefusal(o, machine) {
   if (o.status !== 'waiting') return `${o.id} has status ${o.status}, and only a waiting task can be sent to another machine.`;
   if (o.migr_block || L.migrTens(o) > 0) return `${o.id} has migrations, and those are only made here. Start it without --machine.`;
   if (CLN.hostEndsRuns()) return `${CL.currentHost()} ends every run when its command ends, so nothing would follow ${o.id} on ${machine}. Start it from another client, or without --machine.`;
-  const busy = queue.tasks.find((x) => x.id !== o.id && x.status === 'running' && x.machine === machine);
-  return busy ? `${machine} already has ${busy.id}, and a machine takes one task at a time. Next: wait for ${busy.id}, or name another machine.` : null;
+  return null; // a machine that has a task already puts this one on its list
+}
+
+/** `start <id> <id> ... --machine <name>[,<name>]` (MACH-MANY-1): each task is a start of its own, on the machine with the fewest. */
+function sendMany(ids, machines) {
+  const pass = [...(a.includes('--force') ? ['--force'] : []), ...(val('--scratchpad') ? ['--scratchpad', val('--scratchpad')] : [])];
+  const start = (id, machine) => {
+    const r = spawnSync(process.execPath, [process.argv[1], 'start', id, '--machine', machine, ...pass], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    const note = /^LAUNCHED .*\bon [a-z0-9-]+(, [^)]*)?\)$/m.exec(r.stdout ?? '')?.[1];
+    return { ok: r.status === 0, note, error: r.error ? r.error.message : r.stderr };
+  };
+  const look = (id) => {
+    const t = read().tasks.find((x) => x.id === id);
+    return { status: t?.status ?? null, machine: t?.machine ?? null };
+  };
+  const load = (machine) => read().tasks.filter((x) => x.status === 'running' && x.machine === machine).length;
+  process.exitCode = require('./lib/machineShare.js').shareOut({ ids, machines, look, load, start, say: (l) => console.log(l) });
 }
 
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
@@ -580,8 +595,12 @@ export function cmdStart() {
   const id = a[1];
   if (!id) die('start <id>');
   if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));
-  if (a.includes('--machine') && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(val('--machine') ?? ''))
+  const machines = a.includes('--machine') ? require('./lib/machineShare.js').namesOf(val('--machine')) : [];
+  if (!machines)
     die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
+  const end = a.findIndex((x) => x.startsWith('-'));
+  const ids = a.slice(1, end < 0 ? undefined : end);
+  if (machines.length > 1 || (machines.length && ids.length > 1)) return sendMany(ids, machines);
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
   // ROUTE-BUILD-CLIENT-1: is the client chosen for this work here now? Asked before the lock, and only when there is one to ask.
@@ -612,7 +631,7 @@ function startTask(id, { away, spare }) {
     if (!o) die(`Unknown task ${id}`);
     // MACH-START-1: set before selectNext is asked (it leaves such a task out of the slots); a refusal below writes nothing.
     // A name an earlier start left is not this one's.
-    const no = sentAway(o) ?? (machine ? machineRefusal(queue, o, machine) : null);
+    const no = sentAway(o) ?? (machine ? machineRefusal(o, machine) : null);
     if (no) die(`${no} Nothing was started.`);
     if (machine) o.machine = machine;
     else delete o.machine;

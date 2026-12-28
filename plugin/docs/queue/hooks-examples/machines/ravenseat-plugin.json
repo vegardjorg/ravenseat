@@ -1,9 +1,9 @@
 {
   "format": 1,
   "name": "machines",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "title": "Tasks on another machine of yours",
-  "description": "runs a task you send with ravenseat start <id> --machine <name> on another Mac or Linux machine over SSH, and brings the work home; start with ravenseat machines add; not tried on a real machine yet",
+  "description": "runs one or many tasks you send with ravenseat start <id> ... --machine <name> on other Mac or Linux machines over SSH, and brings the work home; start with ravenseat machines add; not tried on a real machine yet",
   "category": "other",
   "run": ["node", "index.mjs"],
   "events": ["machine.slept"],
@@ -24,6 +24,7 @@
     { "name": "remove", "run": ["node", "index.mjs", "remove"], "help": "<name>: removes our folder and key, there and here; the clients' session logs there stay" },
     { "name": "status", "run": ["node", "index.mjs", "status"], "help": "The tasks that run on another machine, and the last contact" },
     { "name": "stop", "run": ["node", "index.mjs", "stop"], "help": "<id>: stops a task there and brings home what it committed" },
-    { "name": "sync", "run": ["node", "index.mjs", "sync"], "help": "[<id>]: follows a task again after a restart, and brings its work home" }
+    { "name": "sync", "run": ["node", "index.mjs", "sync"], "help": "[<id>]: follows a task again after a restart, and brings its work home" },
+    { "name": "limit", "run": ["node", "index.mjs", "limit"], "help": "<name> <number>: how many tasks run at the same time on that machine; it is 1 until you change it" }
   ]
 }

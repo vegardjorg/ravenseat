@@ -440,6 +440,7 @@ export async function add(args, deps = {}) {
   if (!proved.length) return notReady();
   d.out(`${link.name} is ready for tasks with ${labels(proved)}.`);
   d.out(`Next: ravenseat start <id> --machine ${link.name}`);
+  d.out(`It runs one task at a time. For more: ravenseat machines limit ${link.name} <number>`);
   return 0;
 }
 
@@ -484,8 +485,9 @@ export async function remove(args, deps = {}) {
     return say(e.code === 'input' ? 2 : 1, e.message);
   }
   if (!link) return say(1, `There is no machine named ${oneLine(name, 40)}. See: ravenseat machines list`);
-  const sent = path.join(link.dir, 'run.json'); // from launch.mjs: there until the work is home
-  if (fs.existsSync(sent))
+  // From launch.mjs, one for each task: there until the work is home.
+  const sent = fs.readdirSync(link.dir).filter((f) => /^run(-\d+)?\.json$/.test(f)).map((f) => path.join(link.dir, f)).join(' and ');
+  if (sent)
     return say(1, `A task runs on ${name}, or its work is not home yet. Nothing was removed. First: ravenseat machines sync. Only if that machine is gone for good: delete ${sent}, then run remove again.`);
 
   let r = await d.run(link, 'uninstall');

@@ -142,6 +142,23 @@ describe('acceptance 1: the panel Machines', () => {
     expect(JSON.stringify(d)).not.toContain('X-1');
   });
 
+  it('MACH-MANY-1: says what runs on a machine and how many wait there, and only what runs is a row of its own', async () => {
+    const w = world();
+    const dir = w.add('a');
+    for (const [i, id] of ['T-1', 'T-2', 'T-3', 'T-4'].entries()) {
+      const t = w.task('a', id);
+      if (i) fs.renameSync(path.join(dir, 'run.json'), path.join(dir, `run-${i + 1}.json`));
+      else fs.renameSync(path.join(dir, 'run.json'), path.join(dir, 'run-9.json'));
+      if (i > 1) w.put(t.at('remote'), { v: 1, waits: true, started_at: null, contact_at: before(1000), home: null });
+    }
+    const runs = ['T-1', 'T-2'].map((id) => ({ run: `${id}-a1`, status: 'running', started_at: before(MINUTE), commits: 0 }));
+    const d = await w.show('machines', { a: stats({ runs }) });
+    expect(d.rows[0][2]).toBe('T-2; also T-1; 2 wait');
+    const going = await w.show('going-on', { a: stats({ runs }) }, { readQueue: () => null });
+    expect(going.rows.map((r: string[]) => r[0]).sort()).toEqual(['T-1', 'T-2']);
+    expect(going.note).toContain('Waiting for their turn: 2 on a.');
+  });
+
   it('a broken run.json is never shown as free, and damaged settings do not hide the others', async () => {
     const w = world();
     w.put(path.join(w.add('a'), 'run.json'), '{"run":');

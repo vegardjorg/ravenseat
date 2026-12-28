@@ -4,6 +4,7 @@
 //   status(args)            what runs where, who follows it, and when the machine last answered
 //   stop([<task id>])       ends the client over there; work it had committed comes home
 //   stop([<run id>, '--machine', <name>])   ends that run only. One with no run.json here any more, which `remove` names, leaves its work there
+//   limit([<name>, <number>])  how many tasks run at the same time there. The number is kept on that machine
 //   sync([<task id>], o)    follows again each run that nobody follows. Safe at any time: the plugin's timer calls it too
 //   sync([<task id>, '--discard'])   removes one run that ended and was left over there, and says first what is thrown away
 //
@@ -13,7 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { core, filesOf, followerOf, git, hasBeat, isOver, linkOf, plain, readObject, readQueue, release, runOn, startFollower } from './launch.mjs';
+import { core, filesOf, followerOf, git, handOver, hasBeat, isOver, linkOf, plain, readObject, readQueue, release, runsOn, startFollower } from './launch.mjs';
 
 const MINUTE = 60_000;
 const QUIET_CONTACT_MS = 5 * MINUTE;
@@ -42,21 +43,25 @@ const real = (dir) => {
 
 const baseOf = (home) => path.join(home, '.ravenseat', 'machines');
 
-/** The run that is on one machine: { machine, dir, on, ours, p, files }, or null. p and files are null without a start file. */
-export function runAt(machine, { home = os.homedir(), root = core('projectRoot.js').roots().main } = {}) {
+/**
+ * The runs that are on one machine, each { machine, dir, on, ours, waits, p, files }. p and files are null without a start file.
+ * waits: it is on the list there and has not begun.
+ */
+export function runsAt(machine, { home = os.homedir(), root = core('projectRoot.js').roots().main } = {}) {
   const dir = path.join(baseOf(home), machine);
-  const on = runOn(dir);
-  if (!on) return null;
   const here = real(root);
-  const p = readObject(on.start);
-  return { machine, dir, on, ours: here !== null && real(on.root) === here, p, files: filesOf(p) };
+  return runsOn(dir).map((on) => {
+    const p = readObject(on.start);
+    const files = filesOf(p);
+    return { machine, dir, on, ours: here !== null && real(on.root) === here, waits: Boolean(files && readObject(files.remote)?.waits && !readObject(files.finish)), p, files };
+  });
 }
 
 /** The runs that are on a machine, each as runAt gives it. */
 function allRuns({ home = os.homedir(), root = core('projectRoot.js').roots().main } = {}) {
   const base = baseOf(home);
   const names = fs.existsSync(base) ? fs.readdirSync(base).sort() : [];
-  return names.map((machine) => runAt(machine, { home, root })).filter(Boolean);
+  return names.flatMap((machine) => runsAt(machine, { home, root }));
 }
 
 /** This project's runs, or those of one task. */
@@ -78,7 +83,8 @@ async function describe({ machine, on, files }, times) {
   // With a full disk over there the client has ended, also while a follower tries again.
   if (state?.full) return `${head}: not home, ${last}: ${state.full}. ${sync}`;
   if (finish && pid === null) return `${head}: not home, ${stop}${last}${why}. ${sync}`;
-  const parts = [`running ${ago(state?.started_at ?? on.at) ?? 'for an unknown time'}`];
+  const unsent = state?.asked === false && !state.started_at;
+  const parts = [state?.waits ? 'waits for its turn there' : unsent ? 'not sent yet' : `running ${ago(state?.started_at ?? on.at) ?? 'for an unknown time'}`];
   parts.push(pid === null ? 'NOT followed' : pid > 0 ? `followed by pid ${pid}` : 'followed');
   const seen = Date.parse(state?.contact_at ?? on.at);
   if (Number.isFinite(seen) && Date.now() - seen > QUIET_CONTACT_MS) parts.push('NO CONTACT');
@@ -92,7 +98,17 @@ export async function status(_args = [], o = {}) {
   const say = printer(o);
   const runs = allRuns(o);
   if (!runs.length) say('Nothing runs on another machine.');
-  for (const r of runs) say(r.ours ? await describe(r, o.times) : `${r.machine} is busy with a task of another project.`);
+  for (const machine of new Set(runs.map((r) => r.machine))) {
+    const here = runs.filter((r) => r.machine === machine);
+    if (here.some((r) => !r.ours)) say(`${machine} is busy with a task of another project.`);
+    const waiting = [];
+    for (const r of here.filter((x) => x.ours)) {
+      // One line for all that wait, but for one with something to say.
+      if (r.waits && (await followerOf(r.files, o.times)) !== null && readObject(r.files.remote).stop === null) waiting.push(r.on.task);
+      else say(await describe(r, o.times));
+    }
+    if (waiting.length) say(`${machine}: ${waiting.length} ${waiting.length === 1 ? 'waits for its' : 'wait for their'} turn there: ${waiting.join(', ')}.`);
+  }
   return 0;
 }
 
@@ -101,6 +117,7 @@ export async function status(_args = [], o = {}) {
  */
 async function ensureFollower(r, o, times) {
   if ((await followerOf(r.files, times)) !== null) return 'followed';
+  if (await handOver(r.dir, r.on.run, r.files, times.start)) return 'started';
   const child = (o.startFollower ?? startFollower)(r.on.start, r.on.root);
   const beats = await hasBeat(child, r.files, times.start);
   child.unref();
@@ -113,7 +130,7 @@ async function ensureFollower(r, o, times) {
 /** Waits until the follower has done all it can: the machine is free, or it wrote how the run ended and is gone. */
 async function settled({ dir, on, files }, limitMs, times) {
   for (const until = Date.now() + limitMs; Date.now() < until; await sleep(200)) {
-    if (runOn(dir)?.run !== on.run || (fs.existsSync(files.finish) && (await followerOf(files, times)) === null)) return;
+    if (!runsOn(dir).some((x) => x.run === on.run) || (fs.existsSync(files.finish) && (await followerOf(files, times)) === null)) return;
   }
 }
 
@@ -181,6 +198,21 @@ export async function stop(args = [], o = {}) {
     }
   }
   return code;
+}
+
+/** Sets how many tasks run at the same time on a machine. Exit 0 only when the machine has it. */
+export async function limit(args = [], o = {}) {
+  const say = printer(o);
+  const [name, number] = args;
+  if (args.length !== 2 || !/^\d{1,2}$/.test(number) || Number(number) < 1 || Number(number) > 20) {
+    say('Usage: ravenseat machines limit <name> <number from 1 to 20>');
+    return 1;
+  }
+  const link = (o.linkOf ?? linkOf)(name);
+  const r = link ? await link.run('limit', undefined, { at_once: Number(number) }, { limitMs: TIMES.ask }) : { ok: false, why: `there is no machine ${name} on this computer` };
+  const old = r.code === 'input' && /^unknown verb/.test(r.why ?? '');
+  say(r.ok ? `${name} runs up to ${r.at_once} task(s) at the same time.` : `Not changed: ${old ? `the script on ${name} is older. Next: ravenseat machines add ${name} <user@host>` : r.why}`);
+  return r.ok ? 0 : 1;
 }
 
 /** A launcher makes run.json first and the start file right after it: until this is over, a missing one says nothing. */
@@ -286,6 +318,7 @@ export async function sync(args = [], { quiet = false, ...o } = {}) {
   const runs = ourRuns(id, o);
   if (!runs.length) tell(id ? `${id} does not run on another machine.` : 'Nothing runs on another machine.');
   let code = 0;
+  const settleBy = Date.now() + times.settle; // for all of them together
   for (const r of runs) {
     try {
       if (!r.files) {
@@ -318,9 +351,9 @@ export async function sync(args = [], { quiet = false, ...o } = {}) {
         continue;
       }
       if (quiet) continue; // the end of the run wakes the queue by itself
-      if (how !== 'followed') await settled(r, times.settle, times);
+      if (how !== 'followed' && !readObject(r.files.remote)?.waits) await settled(r, Math.max(0, settleBy - Date.now()), times);
       const finish = readObject(r.files.finish);
-      if (runOn(r.dir)?.run === r.on.run) tell(await describe(r, times));
+      if (runsOn(r.dir).some((x) => x.run === r.on.run)) tell(await describe(r, times));
       else {
         const why = readObject(r.files.remote)?.why;
         tell(`${r.on.task} on ${r.machine}: ended (${finish?.outcome ?? 'unknown'}), and the machine is free${why ? `: ${why}` : ''}.`);

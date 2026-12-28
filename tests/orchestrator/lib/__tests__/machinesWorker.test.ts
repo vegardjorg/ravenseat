@@ -256,6 +256,104 @@ describe('start', () => {
   }, TEST_MS);
 });
 
+describe('the list (MACH-MANY-1)', () => {
+  const onList = (m: ReturnType<typeof machine>, n: number, ...steps: string[]) => ({ ...m.input(...steps), branch: `queue/T-${n}`, list: true });
+  const stateNow = (m: ReturnType<typeof machine>, run: string) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(m.dir(run), 'state.json'), 'utf8')) as Record<string, any>;
+    } catch {
+      return null; // being written: the caller looks again
+    }
+  };
+  const running = (m: ReturnType<typeof machine>, run: string) => until(() => stateNow(m, run)?.status === 'running', `${run} to run`);
+  const statuses = async (m: ReturnType<typeof machine>) => ((await m.one('list')) as Record<string, any>).runs.map((r: { status: string }) => r.status);
+
+  it('with no call from main the next starts by itself, one at a time, also after one that failed and one that could not begin', async () => {
+    const m = machine();
+    await m.ready();
+    expect(await m.one('start', 'T-1-a1', onList(m, 1, 'wait=go', 'exit=3'))).toMatchObject({ ok: true, state: { status: 'running' } });
+    expect(await m.one('start', 'T-2-a1', { ...onList(m, 2), program: 'no-such-client-here' })).toMatchObject({ ok: true, state: { status: 'waiting', started_at: null } });
+    expect(await m.one('start', 'T-3-a1', onList(m, 3, 'mission', 'commit', 'exit=0'))).toMatchObject({ state: { status: 'waiting' } });
+    expect(await m.one('list')).toMatchObject({ ok: true, at_once: 1, runs: [{ run: 'T-1-a1', status: 'running' }, { run: 'T-2-a1', status: 'waiting' }, { run: 'T-3-a1', status: 'waiting' }] });
+    expect(await m.one('read', 'T-3-a1', { from: 0 })).toMatchObject({ ok: false, code: 'waiting' });
+    m.procs('T-1-a1');
+
+    m.release('T-1-a1'); // from here only files are read
+    const third = await m.ended('T-3-a1');
+    expect(third).toMatchObject({ reason: 'done', exit_code: 0 });
+    expect(stateNow(m, 'T-1-a1')).toMatchObject({ status: 'ended', reason: 'failed', exit_code: 3 });
+    expect(stateNow(m, 'T-2-a1')).toMatchObject({ status: 'ended', reason: 'failed', not_started: expect.stringContaining('ENOENT'), uncommitted: false });
+    expect(Date.parse(stateNow(m, 'T-3-a1')!.started_at)).toBeGreaterThanOrEqual(Date.parse(stateNow(m, 'T-1-a1')!.ended_at));
+    expect(m.events('T-3-a1').toString()).toContain('do it: æøå');
+    expect(m.git(m.repo, 'log', '-1', '--format=%s', 'queue/T-3')).toBe('work');
+    expect(await m.one('read', 'T-2-a1', { from: 0 })).toMatchObject({ ok: true, end: true, state: { not_started: expect.any(String) } });
+  }, TEST_MS);
+
+  it('with the number two, two go at once, and a place that gets free is filled with no call from main', async () => {
+    const m = machine();
+    await m.ready();
+    for (const at_once of [0, 21, 1.5, '2', undefined]) expect(await m.one('limit', undefined, { at_once })).toMatchObject({ ok: false, code: 'input' });
+    for (const n of [1, 2, 3, 4]) await m.one('start', `T-${n}-a1`, onList(m, n, 'wait=go', 'exit=0'));
+    expect(await statuses(m)).toEqual(['running', 'waiting', 'waiting', 'waiting']);
+    // A higher number starts the next at once.
+    expect(await m.one('limit', undefined, { at_once: 2 })).toMatchObject({ ok: true, at_once: 2 });
+    expect(await statuses(m)).toEqual(['running', 'running', 'waiting', 'waiting']);
+    for (const run of ['T-1-a1', 'T-2-a1']) m.procs(run);
+
+    m.release('T-2-a1');
+    await m.ended('T-2-a1');
+    await running(m, 'T-3-a1');
+    expect([stateNow(m, 'T-1-a1')?.status, stateNow(m, 'T-4-a1')?.status]).toEqual(['running', 'waiting']);
+    for (const run of ['T-1-a1', 'T-3-a1', 'T-4-a1']) m.release(run);
+    for (const run of ['T-1-a1', 'T-3-a1', 'T-4-a1']) expect(await m.ended(run)).toMatchObject({ reason: 'done' });
+  }, TEST_MS);
+
+  it('a list that was cut off half sent and is sent again, by several at once, runs each task once', async () => {
+    const m = machine();
+    await m.ready();
+    const send = (n: number) => m.one('start', `T-${n}-a1`, onList(m, n, 'say=here', 'wait=go', 'exit=0'));
+    await send(1);
+    const cut = m.call('start', 'T-2-a1', onList(m, 2, 'say=here', 'wait=go', 'exit=0'));
+    await until(() => fs.existsSync(m.dir('T-2-a1')), 'the second to be on the list');
+    cut.child.kill('SIGKILL');
+    await cut.ended;
+    const again = await Promise.all([send(1), send(2), send(3), send(3), m.one('list'), m.one('list')]);
+    expect(again.slice(0, 2)).toMatchObject([{ code: 'exists' }, { code: 'exists' }]);
+    expect(again.slice(2, 4).filter((r) => r.ok)).toHaveLength(1);
+    for (const run of ['T-1-a1', 'T-2-a1', 'T-3-a1']) m.release(run);
+    for (const run of ['T-1-a1', 'T-2-a1', 'T-3-a1']) {
+      expect(await m.ended(run)).toMatchObject({ reason: 'done' });
+      expect(m.events(run).toString()).toBe('{"text":"here"}\n');
+    }
+  }, TEST_MS);
+
+  it('stop takes one that waits off the list, and clean does not', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', onList(m, 1, 'wait=go', 'exit=0'));
+    await m.one('start', 'T-2-a1', onList(m, 2, 'exit=0'));
+    expect(await m.one('clean', 'T-2-a1')).toMatchObject({ ok: false, code: 'running' });
+    expect(await m.one('stop', 'T-2-a1')).toMatchObject({ ok: true, stopped: true, state: { status: 'ended', reason: 'stopped', not_started: expect.any(String) } });
+    expect(fs.existsSync(m.dir('T-2-a1'))).toBe(false);
+    m.release('T-1-a1');
+    await m.ended('T-1-a1');
+    expect(await statuses(m)).toEqual(['ended']);
+  }, TEST_MS);
+
+  it('after a restart there, or a supervisor that was killed, the next call goes on with the list', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', onList(m, 1, 'wait=never'));
+    await m.one('start', 'T-2-a1', onList(m, 2, 'exit=0'));
+    const { supervisor, client } = m.procs('T-1-a1');
+    for (const { pid } of [supervisor, client]) end(pid);
+    await until(() => !alive(supervisor.pid) && !alive(client.pid), 'both to be gone');
+    expect(stateNow(m, 'T-2-a1')?.status).toBe('waiting');
+    await m.one('list');
+    expect(await m.ended('T-2-a1')).toMatchObject({ reason: 'done' });
+  }, TEST_MS);
+});
+
 describe('read', () => {
   const bytes = (list: Answer[]) => Buffer.concat(list.filter((a) => a.data !== undefined).map((a) => Buffer.from(a.data as string, 'base64')));
 
@@ -633,6 +731,7 @@ describe('check', () => {
     const look = (env: object = {}) => VERBS.check(m.context({ run, env: { PATH: '/usr/bin', ...env } }));
     const answer = look();
     expect(answer).toEqual({
+      list: true,
       git: '2.51.0',
       node: process.versions.node,
       clients: { claude: { found: 'yes', version: '2.1.337', signed_in: 'yes' }, codex: { found: 'yes', version: '0.179.0', signed_in: 'no' }, antigravity: { found: 'no' } },
