@@ -27,7 +27,8 @@
 //                 a prepared round names fill --only-rounds (FR-46), which prints its agent line and starts nothing new
 //   GONE <id>      a running attempt whose agent is gone: quiet for limits.silentMin and its session ended or another
 //                  session took over (findGone, IN-16); replaces that task's SILENT line; resume --reason context recovers it
-//   SILENT <id>    a running track with no sign of life for limits.silentMin minutes (findSilent; 0 = off)
+//   SILENT <id>    a running track with no sign of life for limits.silentMin minutes (findSilent; 0 = off);
+//                  one that waits for the owner to approve a call names it, and the sweep does not resume it
 //   START <n>      free slots and tasks that can start now (selectNext, after the start guards: budget, night pause,
 //                  wind-down, load, usage limit; tasks waiting on an intake triage verdict count when its step is due)
 //   JAMMED <id>    PULSE-IDLE-1 (lib/pulseJammed.js): more free slots than tasks that can start (PULSE-JAMMED-2), and a

@@ -196,9 +196,11 @@ export function notDeliveredReports(queue, ids) {
 /**
  * CLIENT-SIGNIN-1: the quiet tracks among `ids` whose agent stands on a permission prompt now, as a Map id -> { tool, since },
  * by the board's own rule (lib/approvalWait.js waitingTasks; queue-board/data/tracks.mjs approvalNow): a wait the agent's
- * transcript has moved past, or whose agent has ended, is none. Never throws: an error leaves the lines as they are.
+ * transcript has moved past, or whose agent has ended, is none. SWEEP-APPROVAL-1: nor is one older than the start of
+ * another agent on the task (the waiting one was stopped and replaced; a reviewer replaces nobody). The SILENT lines, the
+ * stuck sweep (stuckFacts) and the event pulse (cli/wait.mjs) all ask here. Never throws: an error leaves the lines as they are.
  */
-function approvalWaits(queue, ids, rows) {
+export function approvalWaits(queue, ids, rows = null) {
   try {
     const AW = require('./lib/approvalWait.js');
     const waits = ids.length ? AW.read(FOLDER) : {};
@@ -213,14 +215,29 @@ function approvalWaits(queue, ids, rows) {
     }
     const clients = require('./lib/clients/index.js').clientsByAgent(log);
     const transcriptOf = (agentId) => findTranscript(agentId, clients.get(agentId));
-    const list = AW.waitingTasks(waits, {
+    // The log's start row can lack the task: then the mission at the start of the transcript names it.
+    const taskOf = (agentId) => {
+      if (!agentTask.has(agentId)) {
+        const file = transcriptOf(agentId);
+        agentTask.set(agentId, file ? AW.missionTask(AW.readHead(file), ids, TK) : null);
+      }
+      return agentTask.get(agentId);
+    };
+    const { bare } = require('./lib/agentGuard.js');
+    const starts = log.filter((r) => r?.event === 'start' && r.agent_id && !L.REVIEWER_TYPES.includes(bare(r.agent_type)));
+    const replaced = ([agentId, w]) => {
+      const id = taskOf(agentId);
+      const since = Date.parse(w?.at ?? '');
+      if (id == null || !Number.isFinite(since)) return false;
+      return starts.some((r) => {
+        const t = Date.parse(r.time ?? '');
+        return Number.isFinite(t) && t > since && r.agent_id !== agentId && taskOf(r.agent_id) === id;
+      });
+    };
+    const list = AW.waitingTasks(Object.fromEntries(Object.entries(waits).filter((x) => !replaced(x))), {
       agentTask,
       endedAt,
-      // The log's start row can lack the task: then the mission at the start of the transcript names it.
-      taskOf: (agentId) => {
-        const file = transcriptOf(agentId);
-        return file ? AW.missionTask(AW.readHead(file), ids, TK) : null;
-      },
+      taskOf,
       mtimeOf: (agentId) => {
         const file = transcriptOf(agentId);
         return file ? (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? null) : null;
@@ -230,17 +247,6 @@ function approvalWaits(queue, ids, rows) {
   } catch {
     return new Map(); // error-ignored: the SILENT line is then the one without a wait
   }
-}
-
-/** What the SILENT line says of such a wait. Only the owner can answer it, so it names no command. */
-function approvalText({ tool, since }) {
-  const at = new Date(since);
-  const clock = [at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
-  const call = /^[\w.:-]{1,80}$/.test(tool) ? `${tool} call` : 'tool call';
-  return (
-    `; it waits for the owner to approve a ${call}, since ${clock} (${L.ageText(Date.now() - at.getTime())} ago). ` +
-    'Next: tell the owner to answer the prompt in the session that started the agent, and start no new agent for it'
-  );
 }
 
 /** Tracks no agent took and silent tracks, with the next command each. */
@@ -268,7 +274,7 @@ export function hungItems(queue, scratch, { silentAll = findSilent(queue), goneL
     (x) =>
       `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min)` +
       (approvals.has(x.id)
-        ? approvalText(approvals.get(x.id))
+        ? require('./lib/pulseWake.js').approvalText(approvals.get(x.id))
         : (x.unanswered ? `; ${require('./lib/logic/monitor.js').unansweredText(x)}` : '') +
           (badReports.has(x.id)
             ? `, and ${notDeliveryText(badReports.get(x.id))}. Next: ${notDeliveryNext(x.id, badReports.get(x.id))}`
@@ -812,8 +818,13 @@ export function baseFact() {
   }
 }
 
-/** What the sweep looks at (lib/stuckSweep.js detect). `silent` and `gone` only from the full pulse (it reads git). */
+/**
+ * What the sweep looks at (lib/stuckSweep.js detect). `silent` and `gone` only from the full pulse (it reads git).
+ * SWEEP-APPROVAL-1: a silent track that waits for the owner's approval is left out, so it is not resumed (a second agent
+ * beside the waiting one) and keeps its SILENT line.
+ */
 export function stuckFacts(queue, { scratch = null, found = null, silent = [], gone = [], gate = {}, now = Date.now() } = {}) {
+  const approvals = approvalWaits(queue, silent.map((x) => x.id));
   const deliveries = [];
   const reports = {};
   for (const d of found ?? findDeliveries(queue)) {
@@ -859,7 +870,7 @@ export function stuckFacts(queue, { scratch = null, found = null, silent = [], g
         return []; // error-ignored: the rest of the sweep
       }
     })(),
-    silent,
+    silent: silent.filter((x) => !approvals.has(x.id)),
     gone,
     gate,
     runs: runFacts(now),

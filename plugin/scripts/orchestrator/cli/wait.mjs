@@ -93,6 +93,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { a, CLI, CONFIG, die, FILE, FOLDER, HERE, L, require, TIME_LOG, TK, val } from './context.mjs';
+import { approvalWaits } from './pulse/collect.mjs';
 import { findDeliveries, findSilent, findWithoutAgent, readTimeLog } from './tracks.mjs';
 
 const W = require('./lib/ownerWait.js');
@@ -362,6 +363,8 @@ function pulseFacts(queue, base, now = Date.now()) {
     ? PR.gateSnapshot({ onError: (e) => console.error(`(pulse: the gate queue could not be read: ${e?.message ?? e}; silent tracks count as silent)`) })
     : {};
   const SW = require('./lib/stuckSweep.js');
+  const quiet = silent.filter((x) => !SW.waitingForGate(x.id, gate));
+  const approvals = approvalWaits(queue, quiet.map((x) => x.id));
   return {
     now,
     // The report's own file name (d.path), so the line reads as pulse-check's; the waiter never reads its text.
@@ -373,7 +376,8 @@ function pulseFacts(queue, base, now = Date.now()) {
     questions: SS.openQuestions(queue).map((q) => q.id).filter((id) => !base.questions.has(id)),
     noAgent: findWithoutAgent(queue),
     // A track that waits in the gate queue (a live ticket, or a slot it holds) is alive: wait-only, never a wake.
-    silent: silent.filter((x) => !SW.waitingForGate(x.id, gate)),
+    // One that waits for the owner to approve a call says so (SWEEP-APPROVAL-1).
+    silent: quiet.map((x) => (approvals.has(x.id) ? { ...x, approval: approvals.get(x.id) } : x)),
   };
 }
 
