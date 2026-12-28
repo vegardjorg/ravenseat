@@ -12,9 +12,9 @@ const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKe
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags } = require('./ownerLine.js');
-const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, choiceAsked, trustWords, lineMode } = require('./assent.js');
+const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, mergeYesLack, choiceAsked, trustWords, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
-const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
+const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, guardStop } = require('./ownerCall.js');
 const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine, SPENT } = require('./ownerCall.js');
 const { quoteFolded, readyReading, readyStep, saidNeedsSingleQuotes, SINGLE_QUOTES_WHY, SINGLE_QUOTES_FIX } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
@@ -1073,6 +1073,7 @@ function findingOf(
     now = Date.now(),
     onChatApply = null,
     questionOf = null,
+    taskOf = null,
     decideList = null,
     tool = undefined,
     pluginMay = () => [],
@@ -1263,11 +1264,14 @@ function findingOf(
       const yesIds = (answered?.length ? answered : callIds(call).ids).map((id) => String(id).toLowerCase());
       const files = filesOf(call, qFiles);
       const itsChoice = String(call.name ?? '') !== 'resolve' || typeof questionOf !== 'function' || choiceAsked(newest, call, questionOf(yesIds[0]));
+      // MERGE-YES-PLAIN-1 (FR-268): the merge guard's own stop of this merge, so a plain question about it needs no flag.
+      const stop = flagCall && newest && !byLine && !byReading ? guardStop(call, newest, { taskOf, tipOf }) : null;
+      const stopped = stop?.open === true;
       const byYes =
         loose && itsChoice && !byLine && !isBulk && newest != null && !lineIsOld(newest, now) &&
         (autoSaid || sameOwnerLine(raw, newest.text) || answerLines(newest.text).some((l) => sameOwnerLine(raw, l))) &&
         lineOwnerCall(said(newest.text), o, protectedPaths, false) &&
-        yesCovers(newest, call, { ids: yesIds, files, trusted });
+        yesCovers(newest, call, { ids: yesIds, files, trusted, stopped });
       if (byYes) [line, cur, matches, byReading] = [newest, said(newest.text), true, false];
       // OWNER-SPENT-DECIDE-1 (orchestrator 18.12, the owner's one-line answers): a line answers only questions asked
       // before it; an answer (resolve or decide) to a question registered after the line is a deny, never a dialog.
@@ -1292,7 +1296,7 @@ function findingOf(
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       // OWNER-ASK-FIX-1: with loose, yesCovers alone reads a short yes to a merge override (its flag, its advice).
       const short = matches && itsChoice && !byYes && !byLine && !byReading && !(loose && flagCall);
-      const byAssent = short && assentNamesCall(line, call);
+      const byAssent = short && assentNamesCall(line, call, { stopped });
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
       const byLoose = loose && short && !byAssent && looseAssentNamesCall(line, call);
       // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
@@ -1371,7 +1375,9 @@ function findingOf(
         const why = !hasSaid ? 'missing' : !line ? 'noline' : needsQuotes ? 'quotes' : !matches && !quotedReal ? 'stale' : 'unnamed';
         // SHORT-YES-ANY-1: with no --owner-said the owner's fresh line is read for the text only (the ready flags), never for a pass.
         const known = quotedLine ?? newest ?? (hasSaid ? null : ownerLineFrom(ownerLine, memo));
-        flagDenies.push(ownerFlagLineDeny(call, why, lineIsOld(known, now) ? null : known));
+        // A short yes to a known question: the refusal says what the question lacked.
+        const lack = why === 'unnamed' && matches && line === newest ? mergeYesLack(newest, call, { stopWhy: stop?.why, short: !loose }) : null;
+        flagDenies.push(ownerFlagLineDeny(call, why, lineIsOld(known, now) ? null : known, lack));
         continue;
       }
       // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps

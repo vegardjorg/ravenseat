@@ -782,12 +782,17 @@ export function findSpinning(queue, { silent = [], rows = null } = {}) {
     return [];
   }
 }
-/** `merge` stopped: open the blocker reason on the task (queueLogic.openBlock). Never stops the merge's own output. */
-export function mergeBlock(id, code, note) {
+/**
+ * `merge` stopped: open the blocker reason on the task (queueLogic.openBlock). Never stops the merge's own output.
+ * MERGE-YES-PLAIN-1: tip, the commit the merge guard stopped, is kept in the blocker with the time of this stop
+ * (lib/approval/ownerCall.js guardStop reads it).
+ */
+export function mergeBlock(id, code, note, { tip = null } = {}) {
   try {
     edit((queue) => {
       const o = queue.tasks.find((x) => x.id === id);
-      if (o) L.openBlock(o, code, { note });
+      const opened = o ? L.openBlock(o, code, { note }) : null;
+      if (tip && opened?.block) opened.block.stop = { tip: String(tip), at: new Date().toISOString() };
       return null;
     });
     console.log(`Blocker ${code} opened on ${id} (ravenseat blockers; the next successful merge closes it).`);

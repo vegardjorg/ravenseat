@@ -63,8 +63,12 @@ describe('scenario 13: an agent changes files outside its task', () => {
     // Not merged, not done, and the reason is on the task for the owner.
     expect(p.g(['rev-parse', 'main'])).toBe(head);
     expect(p.taskOf('A')?.status).not.toBe('done');
-    const A = p.taskOf('A') as unknown as { blocks?: { code: string; to?: string }[] };
-    expect(A.blocks?.find((b) => !b.to)?.code).toBe('merge-guard');
+    const A = p.taskOf('A') as unknown as { blocks?: { code: string; to?: string; stop?: { tip: string; at: string } }[] };
+    const block = A.blocks?.find((b) => !b.to);
+    expect(block?.code).toBe('merge-guard');
+    // The commit it stopped, so a short yes to a plain merge question counts for this commit only (ownerCall.js guardStop).
+    expect(block?.stop?.tip).toBe(p.g(['rev-parse', 'queue/A']).trim());
+    expect(Number.isFinite(Date.parse(block?.stop?.at ?? ''))).toBe(true);
     // The track's work is still on its branch, for the owner to read or a fix round to change.
     expect(p.g(['show', 'queue/A:.claude/settings.json'])).toContain('Bash(*)');
     expectUserThingsIntact(before, LOCAL);

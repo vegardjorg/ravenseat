@@ -219,7 +219,7 @@ export function afterMerge({
         `If the change is intended: ${require('./lib/ownedFilesAdd.js').guardStopAsk(id, { out: mergeOut, excerpt: res.stop.excerpt, cli: CLI })}`,
     );
     ML.clearState(FOLDER, id);
-    mergeBlock(id, 'merge-guard', foreign ? 'files another active task owns' : hotspot ? 'shared config not agreed (hotspot)' : 'protected paths the task does not own');
+    mergeBlock(id, 'merge-guard', foreign ? 'files another active task owns' : hotspot ? 'shared config not agreed (hotspot)' : 'protected paths the task does not own', { tip: trackTip });
     logEvent(ER.mergeConflictRow({ task: id, branch, files: ER.conflictFiles(mergeOut), guard: true }));
     // JAM-7B: in away mode the guard stop is filed as the morning decide item (FILED stop-<id>-guard).
     fileAwayStop({ id, text: `${stopLine}\n\`${CLI} merge ${id} --allow-guard\` (logged as "guard-overridden").`, exitCode: 4 });
