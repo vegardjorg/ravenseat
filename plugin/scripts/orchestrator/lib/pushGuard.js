@@ -707,7 +707,8 @@ function sameRepoFolder(folder, cwd) {
 function npxPrefix(t, i0) {
   if (commandWord(t[i0]) !== 'npx') return null;
   let hit = null;
-  for (let i = i0 + 1; i < t.length && t[i].startsWith('-') && t[i] !== '--'; i++) {
+  let i = i0 + 1;
+  for (; i < t.length && t[i].startsWith('-') && t[i] !== '--'; i++) {
     const inline = t[i].startsWith('--prefix=');
     if (inline || t[i] === '--prefix') {
       if (hit || (!inline && t[i + 1] === undefined)) return null;
@@ -717,7 +718,7 @@ function npxPrefix(t, i0) {
     } else if (t[i] === '-p' || t[i] === '--package') i++;
     else if (/^(?:--prefi|-C)/.test(t[i])) return null; // npm's other names of --prefix: which folder counts is not read here
   }
-  return hit;
+  return i < t.length ? hit : null; // no package after it: judged as before
 }
 
 /**
