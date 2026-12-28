@@ -278,7 +278,8 @@ something changed.
   no sync: restore takes the newest copy and names the others (`--machine <name>` picks one). Work on one at a time.
 - **Statistics start empty after a restore,** because the time log stays on the computer it was made on.
 
-**Verified by:** [`optInChecks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/optInChecks.test.ts) (how it is offered).
+**Verified by:** [`optInChecks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/optInChecks.test.ts) (how it is offered),
+[`backupRestore`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/backupRestore.test.ts) (getting it back).
 
 ### Can I share the queue's files with others in the project's git?
 

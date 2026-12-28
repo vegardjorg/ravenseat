@@ -104,6 +104,9 @@ test below deletes it again; to keep it as your first project instead, run
 `node scripts/orchestrator/ravenseat.mjs project example --rename <your-id>` (it moves the id everywhere). The plan register file is created on the first `plan` write. Then run
 `node scripts/orchestrator/ravenseat.mjs plan areas` to create the areas from `queue.config.json`.
 
+Is there a backup of the queue from another computer? `node scripts/orchestrator/ravenseat.mjs backup restore <repo or path>`
+shows what is in it, and brings it back with `--yes`.
+
 ## 5. Smoke test
 
 Write this to `scripts/.queue/demo-task.json` with the Write tool (a quoted `--json '...'` breaks in PowerShell and cmd):

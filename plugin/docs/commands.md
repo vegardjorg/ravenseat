@@ -164,7 +164,7 @@ ravenseat machine [--measure]       # cores, memory, free memory and a suggested
 
 ```
 ravenseat share status             # whether the queue's own files are in git, the repo's visibility and what git tracks in the data folder
-ravenseat share on [--include <file> ...] --yes   # off by default: queue.json and plans.json in git as a backup; explains first, a public or unknown repo also needs --public-ok
+ravenseat share on [--include <file> ...] --yes   # off by default: queue.json and plans.json in this repo's git, for the people in it (a copy to restore: ravenseat backup); explains first, a public or unknown repo also needs --public-ok
 ravenseat share off                # the whole data folder is private again
 ravenseat backup on <repo or path> [--every <hours>] [--create-private] --yes   # off by default: the queue, plans and missions to a private repo of their own, every 6 hours, by itself; explains first; a public repo is refused
 ravenseat backup status|now|off    # when the last one was and what was masked or left out; one backup at once; no more backups (the copies sent stay)

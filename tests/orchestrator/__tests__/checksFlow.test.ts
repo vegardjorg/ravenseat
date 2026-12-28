@@ -261,6 +261,7 @@ describe('ravenseat checks: the card lifecycle', () => {
 });
 
 describe('ravenseat checks: the switches', () => {
+  // e2e-ok: no new test, the backup part takes share-backup's place in this chain; it checks that one no reaches the card, doctor and show, three commands that each read the data folder at start (the rules are in optInChecks.test.ts)
   it('a project pack, the red marker, packs --apply, instructionSize and client.canary off, a no to the backup, quiet guidance and checks off and on', () => {
     const WORD = String.raw`\breply\.setCookie\s*\(`;
     const own = {
