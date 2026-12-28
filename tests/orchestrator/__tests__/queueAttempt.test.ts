@@ -120,6 +120,23 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
   }, 120_000);
 });
 
+// ---- FR-275: a file shared with a running task puts a task behind the others. The rules: explainShared.test.ts. ----
+// e2e-ok: the refusal of the real start and fill --ids
+it('start, fill --ids and explain name the file and the running task that put a task behind the others', () => {
+  const p = project([task('A', { status: 'running', owned_files: ['src/same.ts'] }), task('B', { value: 9, owned_files: ['src/same.ts'] }), task('C', { value: 3 })]);
+  const file = path.join(p.folder, 'queue.json');
+  const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...q, limits: { ...q.limits, maxConcurrent: 2 } }));
+  for (const args of [['start', 'B'], ['fill', '--ids', 'B']]) {
+    const r = p.run(args);
+    expect(r.code, args[0]).not.toBe(0);
+    expect(r.error, args[0]).toContain('it shares src/same.ts with A (running)');
+    expect(r.error, args[0]).not.toMatch(/limits for concurrent|nothing blocks it/);
+  }
+  expect(p.run(['explain', 'B']).out).toContain('It shares src/same.ts with A (running)');
+  expect(p.queue().tasks.map((t) => t.status)).toEqual(['running', 'waiting', 'waiting']);
+}, 120_000);
+
 // ---- CLIENT-QUOTA-1: the client lines of a real `ravenseat capacity`. The rules: lib/__tests__/clientQuota.test.ts. ----
 // e2e-ok: that the command waits for the readings and prints them shows only in the real command
 it('capacity prints one line per installed client, with Codex\'s own percentage and the client that cannot tell', () => {

@@ -437,6 +437,12 @@ export function cmdCancel() {
   const TE = require('./lib/queueTaskEdit.js');
   const [, id] = a;
   if (!id || id.startsWith('--')) die('cancel <id> [--remark "..."] [--keep] [--by "..."] [--expect-changed <iso>] [--json]');
+  // One task a call: a second id was dropped without a word. Read before the first option and after one without a value,
+  // so the value of an option is never taken for an id.
+  const rest = a.slice(2);
+  const firstOption = rest.findIndex((x) => x.startsWith('--'));
+  const more = rest.filter((x, i) => !x.startsWith('--') && (firstOption < 0 || i < firstOption || ['--keep', '--json'].includes(rest[i - 1])));
+  if (more.length) die(`Nothing was cancelled: cancel takes one task a call, and this names ${[id, ...more].join(', ')}. Run it once for each.`);
   const json = a.includes('--json');
   const remark = val('--remark') ?? null;
   // --keep (roadmap 0f): the no also becomes a proposed "Not building" entry in the catalog, the remark's reason as its

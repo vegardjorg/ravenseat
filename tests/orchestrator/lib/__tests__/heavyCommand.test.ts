@@ -111,6 +111,13 @@ describe('the answer', () => {
     expect(a.text).toMatch(/processGuard\.heavyQueue/);
   });
 
+  it('puts NAME=value before ravenseat, since cmd.exe reads one after -- as the program', () => {
+    const text = (command: string) => H.answer({ command, match: { label: 'vitest' }, mode: 'deny', cli: 'ravenseat' }).text;
+    expect(text('FOO=1 BAR="a b" npx vitest run')).toContain('`FOO=1 BAR="a b" ravenseat heavy -- npx vitest run`');
+    // One further in belongs to the command and stays there.
+    expect(text('npx vitest run --env X=1')).toContain('`ravenseat heavy -- npx vitest run --env X=1`');
+  });
+
   it('off: no answer', () => {
     expect(H.answer({ command: 'npm test', match: { label: 'npm test' }, mode: 'off', cli: 'ravenseat' })).toBe(null);
   });

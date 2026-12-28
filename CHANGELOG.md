@@ -12,6 +12,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Added
 - When external review confirms the same kind of fault twice and a program could find it, the list says that a check could be worth it, with both places.
 
+### Fixed
+- `ravenseat explain`, `start` and `fill --ids` name the shared file and the task that holds it when that puts a waiting task behind the others; `cancel` with two ids says that it takes one; and the hint to use `ravenseat heavy` puts `NAME=value` where it works on Windows too.
+
 ## 0.36.0 (2026-12-28)
 
 ### Added

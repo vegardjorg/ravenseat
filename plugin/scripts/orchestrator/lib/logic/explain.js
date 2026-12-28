@@ -116,8 +116,41 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
   const place = wide.findIndex((x) => x.id === id);
   if (place >= 0) lines.push(`Place ${place + 1} of ${wide.length} among the tasks that could start (by focus step, then score).`);
   else lines.push('A task picked ahead of it in the same round conflicts with it (files or DB objects).');
+  const soft = softLockWaits(queue, o, { L, now, uncommitted, chosen: next.map((x) => x.id) });
+  for (const s of soft) lines.push(`It ${s}: the ready tasks that share no file start before it, whatever its score.`);
   if (guard) return head(`waiting, and held by ${guard.stop}`);
-  return head(heldByReview ? 'waiting: the review column is full (maxReview)' : 'waiting for a slot');
+  if (heldByReview) return head('waiting: the review column is full (maxReview)');
+  return head(soft.length ? 'waiting for a slot, after the tasks that share no file' : 'waiting for a slot');
+}
+
+/** The limits with none of them full, so selectNext answers with every task that nothing else holds. */
+const noLimits = (queue) => ({ ...queue.limits, maxConcurrent: (queue.tasks ?? []).length + 1, maxDPlus: Infinity, maxDb: Infinity, maxPerDomain: Infinity, maxReview: null });
+
+/**
+ * FR-275: what puts a ready task behind the others although no limit names it: selectNext tries a task with a soft-locked
+ * file after every task without one (select.js `deferred`). One text per task it shares a file with, from the same checks
+ * (softLockOverlaps for the active ones, softLockParts for the ones chosen in this round), for explain, start and fill
+ * --ids. [] when no file is shared, or when something else holds the task (then the file is not what it waits for).
+ * @param {object} queue
+ * @param {object} o a waiting task selectNext did not choose
+ * @param {{ L: object, now?: number, uncommitted?: string[], skip?: Set<string>|null, chosen?: string[] }} io chosen: the
+ *   ids selectNext chose
+ * @returns {string[]}
+ */
+function softLockWaits(queue, o, { L, now = Date.now(), uncommitted = [], skip = null, chosen = [] }) {
+  const RC = require('./conflicts.js');
+  const tasks = queue.tasks ?? [];
+  const byId = new Map(tasks.map((x) => [x.id, x]));
+  const files = new Map();
+  const add = (s, state) => {
+    const key = `${s.with} (${state})`;
+    files.set(key, [...(files.get(key) ?? []), s.name]);
+  };
+  for (const s of RC.softLockOverlaps(o, tasks)) add(s, byId.get(s.with)?.status ?? 'active');
+  for (const id of chosen) if (id !== o.id && byId.has(id)) for (const s of RC.softLockParts(o, byId.get(id))) add(s, 'starts first');
+  if (!files.size) return [];
+  if (!L.selectNext({ ...queue, limits: noLimits(queue) }, now, { uncommitted, skip }).some((x) => x.id === o.id)) return [];
+  return [...files].map(([who, names]) => `shares ${names.join(', ')} with ${who}`);
 }
 
 /**
@@ -151,9 +184,8 @@ function limitWaitLine(queue, { L, now = Date.now(), load = null, usage, cursor 
   if (!(free > 0)) return null;
   const GU = require('./guards.js');
   const tasks = queue.tasks ?? [];
-  const lifted = { maxConcurrent: tasks.length + 1, maxDPlus: Infinity, maxDb: Infinity, maxPerDomain: Infinity, maxReview: null };
   const held = [];
-  for (const v of L.selectNext({ ...queue, limits: { ...queue.limits, ...lifted } }, now, { uncommitted, skip })) {
+  for (const v of L.selectNext({ ...queue, limits: noLimits(queue) },now, { uncommitted, skip })) {
     const o = tasks.find((x) => x.id === v.id);
     const why = fullLimits(o, use);
     if (use.reviewFull && !GU.unblocks(o) && !GU.isFixTask(o)) why.unshift(`${use.review} task(s) are in review (limit maxReview ${use.maxReview})`);
@@ -164,4 +196,4 @@ function limitWaitLine(queue, { L, now = Date.now(), load = null, usage, cursor 
   return `HELD BY A LIMIT ${held[0].id}: a slot is free, but ${held[0].why.join(' and ')}.${more ? ` ${more} more ready task(s) wait on a limit too.` : ''}`;
 }
 
-module.exports = { explainTask, limitWaitLine };
+module.exports = { explainTask, limitWaitLine, softLockWaits };

@@ -354,6 +354,12 @@ function softLockLines(o, tasks) {
   return require('./lib/logic/conflicts.js').softLockLines(o, tasks);
 }
 
+/** FR-275: why start and fill --ids refuse a task whose shared file puts it behind the others, as explain says it, or null. */
+function softWaitText(queue, o, io) {
+  const waits = require('./lib/logic/explain.js').softLockWaits(queue, o, { L, ...io });
+  return waits.length ? `it ${waits.join('; ')}, so the ready tasks that share no file start before it, and no slot is left or a limit is full` : null;
+}
+
 /** The warning lines after a start or a fill: the read overlaps (reads.mode warn), then the soft locks. */
 function overlapLines(o, tasks) {
   return [...readsWarningLines(o, tasks), ...softLockLines(o, tasks)];
@@ -671,6 +677,8 @@ function startTask(id, { away, spare }) {
       const shared = PD.sharedFileHolds(queue, o);
       if (shared.length) die(`${id} cannot be started: it ${shared.join('; ')}. Wait, or start --force on the owner's word.`);
       const loadLine = loadSlotsLine(queue, load);
+      const soft = softWaitText(queue, o, { uncommitted, chosen: L.selectNext(queue, Date.now(), { uncommitted, load }).map((v) => v.id) });
+      if (soft) die(`${id} cannot be started now: ${soft}. Wait, or start --force on the owner's word.${loadLine ? ` ${loadLine}` : ''}`);
       die(
         `${id} is not among those that can start now (the limits for concurrent, D+ or domain are reached). See \`next\`.` +
           (loadLine ? ` ${loadLine}` : ''),
@@ -970,10 +978,13 @@ export async function cmdFill() {
           const loadLine = o.status === 'waiting' ? loadSlotsLine(queue, load) : null;
           const blocks = o.status === 'waiting' ? L.blockers(o, queue.tasks, queue.resolved) : [];
           const shared = o.status === 'waiting' && !blocks.length ? PD.sharedFileHolds(queue, o) : [];
+          const soft = o.status === 'waiting' && !blocks.length && !shared.length ? softWaitText(queue, o, { uncommitted, skip: triage.skip, chosen: can }) : null;
           const why = blocks.length
             ? `: ${blocks.join('; ')}`
             : shared.length
               ? `: it ${shared.join('; ')}`
+              : soft
+              ? `: ${soft}`
               : o.status === 'waiting'
               ? ': nothing blocks it directly, but other tasks rank ahead of it for the free slots, or a limit is full'
               : '';
