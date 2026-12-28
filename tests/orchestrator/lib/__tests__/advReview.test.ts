@@ -1355,7 +1355,7 @@ describe('XREVIEW-OTHER-MODEL-1: Claude as the reviewer in a queue that another 
     const { args } = claude.reviewRun({ prompt: 'P', model: null, root, closed: ['notes', 'docs/own list.md'] });
     const at = `/${root.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, c) => `/${c.toLowerCase()}`)}`;
     expect(args.slice(-2)).toEqual(['--add-dir', root]);
-    for (const p of ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/id_rsa*', '**/.npmrc', '**/credentials*.json', 'notes', 'notes/**', 'docs/own list.md', '.claude/worktrees/*/notes/**']) expect(denied(args), p).toContain(`Read(${at}/${p})`);
+    for (const p of ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/id_rsa*', '**/.npmrc', '**/credentials*.json', '**/credentials', '**/secrets*.yml', '**/secret.toml', 'notes', 'notes/**', 'docs/own list.md', '.claude/worktrees/*/notes/**']) expect(denied(args), p).toContain(`Read(${at}/${p})`);
     expect(args[args.indexOf('--disallowed-tools') + 1]).toMatch(/^Bash,.*Write/); // what was denied before still is
   });
 
