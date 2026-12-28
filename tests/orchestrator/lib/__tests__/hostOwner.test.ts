@@ -124,9 +124,11 @@ const file = (name: string, text: string) => {
   fs.writeFileSync(path.join(TMP, name), text);
   return path.join(TMP, name);
 };
-/** One form each of a command that is routine otherwise (HOST-OWNER-2), and the forms next to it that pass. */
+/**
+ * One form each of a command that is routine otherwise (HOST-OWNER-2), and the forms next to it that pass. `checks turn-on`
+ * for a card that shares the queue files is tested below with a project's own card: no built-in card does.
+ */
 const ONE_FORM: Call[] = [
-  line('checks turn-on share-backup'),
   ...['private add notes/', 'private add notes', 'private add .\\notes\\', 'private add --json notes/'].map((t) => ({ ...line(t), config: NO_READ })),
   // A list that cannot be read may have the path.
   { ...line('private add x/'), config: { privatePaths: { path: 'x/', read: false } } },
@@ -145,8 +147,9 @@ const JSON_CALLS: Call[] = [
 const NEAR: Call[] = [
   line('checks turn-on allowlist-scan'),
   line('checks turn-on no-such-card'),
-  line('checks show share-backup'),
-  line('checks dismiss share-backup'),
+  line('checks turn-on queue-backup'), // the backup's card asks, and the command itself refuses to turn it on
+  line('checks show queue-backup'),
+  line('checks dismiss queue-backup'),
   ...['private add notes/ --no-read', 'private add open/', 'private add notes/sub/', 'private add new/', 'private list'].map((t) => ({ ...line(t), config: NO_READ })),
   line('secrets unignore 0123456789abcdef'),
   json('add', '--json', '{"id":"A-2","added_by":"codex"}', '--approved'),
@@ -553,7 +556,7 @@ describe('under Codex or Antigravity', () => {
       for (const c of POWER_CALLS) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
     });
 
-    it(`${client}: the sharing card, a no-read path made readable and JSON that names the owner are refused; the forms next to them are not`, () => {
+    it(`${client}: a no-read path made readable and JSON that names the owner are refused; the forms next to them are not`, () => {
       for (const c of [...ONE_FORM, ...JSON_CALLS]) expect(ask(c, list), words(c)).toContain(`runs under "${client}"`);
       for (const c of NEAR) expect(ask(c, list), words(c)).toBeNull();
     });
@@ -596,11 +599,11 @@ describe('under Codex or Antigravity', () => {
     const card = (setting: string) => `---\ntitle: T\ncategory: security\npriority: low\nwhy: W\naction: setting\nsetting: ${setting}\n---\n`;
     fs.writeFileSync(path.join(cards, 'mine.md'), card('share.queueData'));
     fs.writeFileSync(path.join(cards, 'other.md'), card('gitignoreCheck.enabled'));
-    const turnOn = (key: string) => ask({ ...line(`checks turn-on ${key}`), config: { root: TMP } }, CODEX);
-    expect(turnOn('mine')).toContain('the card that shares the queue files');
-    expect(turnOn('other')).toBeNull();
+    const checks = (text: string, list: Row[] = CODEX) => ask({ ...line(`checks ${text}`), config: { root: TMP } }, list);
+    for (const list of [CODEX, AGY]) expect(checks('turn-on mine', list)).toContain('the card that shares the queue files');
+    for (const text of ['turn-on other', 'show mine', 'dismiss mine']) expect(checks(text), text).toBeNull();
     fs.mkdirSync(path.join(cards, 'broken.md'));
-    expect(turnOn('other')).toContain('the card that shares the queue files');
+    expect(checks('turn-on other')).toContain('the card that shares the queue files');
   });
 
   it('a queue.json that cannot be read leaves a weakening the owner\'s', () => {

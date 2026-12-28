@@ -15,6 +15,7 @@ import { basename, dirname, join } from 'path';
 import { clientSetup, copyPairs, denyRecordFile, fillConfigFromProject, fillExampleFields, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
 import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
 import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
+import { seedQueue } from './helpers/seedQueue';
 import * as AW from '../../../plugin/scripts/orchestrator/lib/awayMode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
@@ -594,12 +595,13 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   it('tips about each opt-in check that is off, once: a second setup gives none, and one turned on is never tipped', () => {
     execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ gitignoreCheck: { enabled: true } }));
-    // Five: the two secret scans, the finding-log guard proposals (step 7) and the two scope drift guards (V6, V7, a
-    // full mode project), each off by default. One question for all five: one TIP line, then one line per check.
-    expect(setupProject({ target, dry: true }).tips).toHaveLength(6);
+    // Six: the backup, the two secret scans, the finding-log guard proposals (step 7) and the two scope drift guards (V6,
+    // V7, a full mode project), each off by default. One question for all six: one TIP line, then one line each.
+    expect(setupProject({ target, dry: true }).tips).toHaveLength(7);
     const first = setupProject({ target });
-    expect(first.tips).toHaveLength(6);
-    expect(first.tips.filter((t: string) => t.startsWith('TIP:'))).toEqual([expect.stringMatching(/^TIP: 5 checks are off/)]);
+    expect(first.tips).toHaveLength(7);
+    expect(first.tips.filter((t: string) => t.startsWith('TIP:'))).toEqual([expect.stringMatching(/^TIP: 6 things are off/)]);
+    expect(first.tips[1]).toMatch(/^- backup \(recommended\): /);
     expect(first.tips.join('\n')).toMatch(/settings set scopeNotes\.driftGap on/);
     expect(first.tips.join('\n')).toMatch(/settings set scopeNotes\.driftWarn on/);
     expect(first.tips.join('\n')).toMatch(/settings set learning\.proposals on/);
@@ -616,19 +618,26 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(tips).toMatch(/No: ravenseat checks dismiss secret-scan-receive/);
   });
 
-  it('share: offered once and only in a repo known to be private (the cached visibility); never on its own', () => {
+  it('the backup: offered once, never turned on by setup, not after a no or while it is on; sharing in git is not offered', () => {
     execFileSync('git', ['init', '-q'], { cwd: target, env: cleanEnv() });
     const folder = join(target, 'scripts', '.queue');
+    const tips = join(folder, 'setup-tips.json');
     mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'public', remote: null, checkedAt: new Date().toISOString() }));
-    expect(setupProject({ target, dry: true }).tips.join('\n')).not.toMatch(/share on/);
     writeFileSync(join(folder, 'repo-visibility.json'), JSON.stringify({ visibility: 'private', remote: null, checkedAt: new Date().toISOString() }));
+    writeFileSync(join(folder, 'backup.json'), JSON.stringify({ on: true }));
+    expect(setupProject({ target, dry: true }).tips.join('\n')).not.toMatch(/backup on/);
+    rmSync(join(folder, 'backup.json'));
+    seedQueue(folder, { extra: { checksPanel: { dismissed: ['queue-backup'] } } });
+    expect(setupProject({ target, dry: true }).tips.join('\n')).not.toMatch(/backup on/);
+    rmSync(join(folder, 'queue.json'));
+    // The time show last named it (lib/optInChecks.js backupLine) stays when setup writes the same file.
+    writeFileSync(tips, JSON.stringify({ backupShownAt: '2026-12-01T00:00:00.000Z' }));
     const first = setupProject({ target }).tips.join('\n');
-    expect(first).toMatch(/On: ravenseat share on --yes/);
-    expect(first).toMatch(/No: ravenseat checks dismiss share-backup/);
+    expect(first).toMatch(/On: ravenseat backup on <repo or path>\. No: ravenseat checks dismiss queue-backup/);
+    expect(first).not.toMatch(/share/);
+    expect(JSON.parse(readFileSync(tips, 'utf8')).backupShownAt).toBe('2026-12-01T00:00:00.000Z');
     expect(setupProject({ target }).tips).toEqual([]);
-    // The tip never turns it on: the config setup writes (from the example) keeps share off.
-    expect(JSON.parse(readFileSync(join(target, 'queue.config.json'), 'utf8')).share?.queueData ?? false).toBe(false);
+    expect(existsSync(join(folder, 'backup.json'))).toBe(false);
   });
 
   it('.gitignore with share on: <dataFolder>/* and an exception per file instead of the folder line; off takes the exceptions out', () => {
@@ -1429,8 +1438,17 @@ describe('the private files are ignored on every way in', () => {
     put(target, { '.claude/settings.local.json': '{}', 'CLAUDE.local.md': 'mine\n', '.ravenseat/hooks/linear-sync.json': '{}', '.ravenseat/hooks/linear-sync.json.lock': '', '.ravenseat/hooks/linear-sync.mjs': '//\n' });
     const r = ravenseat('init');
     expect(r.code, r.text).toBe(0);
+    expect(r.text.match(/ backup restore <repo or path>/g)).toHaveLength(1);
     expect(existsSync(join(target, 'scripts', '.queue', 'queue.json'))).toBe(true);
     expect(wouldAdd().sort()).toEqual(['.gitignore', '.ravenseat/hooks/linear-sync.mjs', 'queue.config.json']);
+  });
+
+  it("a no to the backup given before Antigravity's setup counts there too", () => {
+    seedQueue(join(target, 'scripts', '.queue'), { extra: { checksPanel: { dismissed: ['queue-backup'] } } });
+    const r = antigravity('--apply');
+    expect(r.code, r.text).toBe(0);
+    expect(r.text).toMatch(/^TIP: /m);
+    expect(r.text).not.toMatch(/^- backup/m);
   });
 
   it("Antigravity's setup without --apply leaves nothing in the project, and says what it would add to .gitignore", () => {

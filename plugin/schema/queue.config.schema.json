@@ -2080,7 +2080,7 @@
       }
     },
     "planBackup": {
-      "description": "Plan backup script. A script that backs up the plan register (`plan backup`).",
+      "description": "Your own plan copy script. A script of your own that `plan backup` runs, for example to copy the plan register somewhere. Ravenseat's backup needs no script: see `ravenseat backup`.",
       "default": null
     },
     "planChecks": {
@@ -3003,7 +3003,7 @@
           "type": "boolean"
         },
         "queueData": {
-          "description": "Queue files in git. Off by default. On: queue.json and the plan register (share.include) are kept in git as a backup; the rest of the data folder stays ignored. Turn it on with ravenseat share on, which explains first.",
+          "description": "Queue files in git. Off by default. On: queue.json and the plan register (share.include) are in this repo's git, for the people in it; the rest of the data folder stays ignored. Turn it on with ravenseat share on, which explains first. For a copy you can restore, use ravenseat backup.",
           "default": false,
           "type": "boolean"
         },

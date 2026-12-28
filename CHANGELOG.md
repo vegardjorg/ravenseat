@@ -138,6 +138,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The plugin `machines` has a page on the board. Click a machine to see its load and free space, the task it runs, the last steps, which clients are signed in, and its last runs. A plugin's page can now also ask the board for what its own panels last answered.
 - `ravenseat edit <id> --file <json>` changes a task from a file, with the same checks as `--json`, so a long mission with quotes needs no quoting on the command line. An owner answer (`--by owner`) still takes `--json`.
 - `ravenseat backup restore <repo>` brings the queue, plans and notes back on a new computer; it shows what it found first and keeps a copy of what it replaces.
+- Setup offers the backup of the queue and the plans as recommended, under Claude Code, Codex and Antigravity; a no is asked once and keeps doctor, show and the Checks tab quiet. Sharing files in the project's git is no longer called a backup.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

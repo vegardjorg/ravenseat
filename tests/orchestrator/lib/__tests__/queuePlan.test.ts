@@ -1485,7 +1485,7 @@ describe('queue.mjs: add --plan, edit-many, project --phase, plan check, modules
     );
     const r = run(['plan', 'backup', '--push']);
     expect(r.code).toBe(0);
-    expect(r.out).toContain('Backup done and pushed.');
+    expect(r.out).toContain('sync.mjs is done, and was asked to push.');
     const called = JSON.parse(readFileSync(join(folder, 'argv.json'), 'utf8')) as {
       argv: string[];
       root: string;

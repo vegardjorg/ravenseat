@@ -93,7 +93,7 @@ gap, so they stop mistakes, not a session that tries to get round them:
 The first check is the plan itself: `ravenseat setup --client codex` or `antigravity` without `--apply` writes nothing. What an
 `--apply` would write, and the `--undo` that takes it back, is under [Codex](#codex) and [Antigravity](#antigravity).
 
-**The queue's backup follows the leader:** with ravenseat backup on, the leading session starts a due backup whichever client leads. Under Claude Code and Codex, pulse-check, fill, receive and merge start it in the background. Antigravity ends what a command started when the command ends, so there ravenseat wait carries it, and pulse-check runs it itself, for at most 60 seconds, after two missed intervals.
+**The queue's backup follows the leader:** with ravenseat backup on, the leading session starts a due backup whichever client leads. Setup offers it once, as recommended, for all three clients. Under Claude Code and Codex, pulse-check, fill, receive and merge start it in the background. Antigravity ends what a command started when the command ends, so there ravenseat wait carries it, and pulse-check runs it itself, for at most 60 seconds, after two missed intervals.
 
 ## How a task reaches another client
 

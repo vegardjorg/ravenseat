@@ -261,6 +261,24 @@ describe('setup --client codex needs no switch', () => {
   });
 });
 
+describe('the backup is offered here too, as in a plain setup', () => {
+  const offers = (text: string) => text.split('\n').filter((l) => l.startsWith('- backup (recommended): ')).length;
+  it.each([
+    ['codex', false],
+    ['codex', true],
+    ['antigravity', false],
+  ])('%s (a project with its config: %s): once at --apply, not in a dry run, at an undo or a second time', (client, config) => {
+    if (config) fs.writeFileSync(inProject('queue.config.json'), '{}\n');
+    expect(offers(setup(client, []).text)).toBe(0);
+    const first = setup(client, ['--apply']);
+    expect(first.code, first.text).toBe(0);
+    expect(offers(first.text)).toBe(1);
+    expect(first.text.match(/^TIP:/gm)).toHaveLength(1);
+    expect(offers(setup(client, ['--apply']).text)).toBe(0);
+    expect(offers(setup(client, ['--undo', undoId(first.text), '--apply']).text)).toBe(0);
+  });
+});
+
 it('an unknown client gets the usage error', () => {
   expect(setup('nobody', ['--apply']).code).toBe(2);
 });

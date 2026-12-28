@@ -48,9 +48,13 @@ const state = () => fs.readFileSync(path.join(folder, 'queue.json'), 'utf8') + f
 describe('owner calls at the real entries', { timeout: 180_000 }, () => {
   it('queue.mjs refuses them under Codex before the command runs, and changes nothing', () => {
     fs.writeFileSync(config, '{ "privatePaths": [{ "path": "notes/", "read": false }] }\n');
+    // A project's own card that shares the queue files: no built-in card does.
+    const cards = path.join(root, 'docs', 'queue', 'checks', 'suggestions');
+    fs.mkdirSync(cards, { recursive: true });
+    fs.writeFileSync(path.join(cards, 'mine.md'), '---\ntitle: T\ncategory: security\npriority: low\nwhy: W\naction: setting\nsetting: share.queueData\n---\n');
     const before = state();
     for (const args of [
-      ['checks', 'turn-on', 'share-backup'],
+      ['checks', 'turn-on', 'mine'],
       ['private', 'add', 'notes/'],
       ['secrets', 'ignore', '0123456789abcdef'],
       ['add', '--json', '{"id":"EX-2","title":"T","mission":"M","added_by":"owner"}'],

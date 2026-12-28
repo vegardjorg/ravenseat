@@ -47,7 +47,6 @@ import { addTask, ensureProject, PROJECT, readFacts } from './kickstart.mjs';
 import { ciParityFacts, guardById, guardRecord, guardsBoard, ledgerScan } from './inspection.mjs';
 import { allowlistFacts, broadFacts, gitignoreFacts, lockfileFacts, mcpFacts, unrunnableGates } from './doctorBaseline.mjs';
 import { guardWeakening, trackBranchHere } from './settings.mjs';
-import { enableShare } from './share.mjs';
 import { keepAsNotBuilding, keepRefused } from './notBuilding.mjs';
 import { depAuditSummary } from './depsAudit.mjs';
 
@@ -63,7 +62,7 @@ const QG = require('./lib/quickGate.js');
 const GR = require('./lib/guardRegistry.js');
 const OSV = require('./lib/osv.js');
 
-/** The cached visibility (any age, never a network call here): the share card is offered only in a private repo. */
+/** The cached visibility (any age, never a network call here), for a card with the condition repo-private. */
 const cachedVisibility = () => RV.readCache(FOLDER, { any: true })?.visibility ?? null;
 
 const BUILTIN = fileURLToPath(new URL('../checks-catalog', import.meta.url));
@@ -89,12 +88,13 @@ function instructionsLarge() {
  * are (cli/doctorBaseline.mjs, read only). An error leaves a gap unknown, never invented.
  */
 function optInFacts(git) {
-  const off = OI.OPT_IN.filter((c) => !OI.isOn(CONFIG, c.key)).map((c) => c.key);
+  const facts = OI.backupFacts(FOLDER);
+  const off = OI.OPT_IN.filter((c) => !OI.isOn(CONFIG, c.key, facts)).map((c) => c.key);
   const out = { optInOff: off, allowlistTrackedHit: false, gitignoreGap: false, repoPrivate: false };
   try {
     out.repoPrivate = RV.isPrivate(cachedVisibility());
   } catch {
-    // error-ignored: unknown is not private, so no share card
+    // error-ignored: unknown is not private, so no card that needs it
   }
   if (!git) return out;
   try {
@@ -653,15 +653,8 @@ function turnOn(key) {
   if (track) die(`${CLI} checks turn-on cannot be run from inside a track worktree (branch ${track}); ask the owner. Nothing was changed.`);
   const s = applying(makeReport(queueNow()), key);
   const c = s.action === 'setting' ? OI.byKey(s.setting) : null;
-  if (!c) die(`${key} has no setting to turn on. ${CLI} checks show ${key} says what it needs.`);
-  // Sharing is never a plain setting write: the owner's click on the card (offered only in a private repo) is the
-  // confirmation, and it goes through the same enableShare as `share on --yes` (config, .gitignore, audit row).
-  if (c.key === 'share.queueData') {
-    const vis = cachedVisibility();
-    if (!RV.isPrivate(vis)) die(`${key}: this repo is not known to be private, so ${CLI} share on explains and confirms first. Nothing was changed.`);
-    for (const l of enableShare({ include: require('./lib/queueShare.js').shareOf(CONFIG).include, visibility: vis, by: 'owner (checks)' })) console.log(l);
-    return;
-  }
+  // An entry with its own isOn (the backup) is no setting, also when a project's own card names its key.
+  if (!c || c.isOn) die(`${key} has no setting to turn on. ${CLI} checks show ${key} says what it needs.`);
   const SV = require('./lib/settingsView.js');
   const file = KK.configFile();
   let text = null;

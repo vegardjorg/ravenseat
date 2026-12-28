@@ -16,7 +16,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import {
-  a, byName, CONFIG, cut, die, editLogged, FOLDER, G, HERE, KK, L, MAIN_TREE, P, read, readPlans, readQueueForPlan, S,
+  a, byName, CLI, CONFIG, cut, die, editLogged, FOLDER, G, HERE, KK, L, MAIN_TREE, P, read, readPlans, readQueueForPlan, S,
   undoHint, val, WIDTH, withLock, writePlans,
 } from './context.mjs';
 import { docFindingsLine, existsSource, planError, readDoc, SOURCE_ROOT } from './planShared.mjs';
@@ -242,7 +242,7 @@ export function planModules(json) {
     );
 }
 /**
- * The backup script for the plan register: config().planBackup (path relative to the project root or absolute), null = not
+ * The project's own copy script for the plan register: config().planBackup (path relative to the project root or absolute), null = not
  * set up. QUEUE_PLAN_BACKUP overrides (tests).
  */
 const SYNC = process.env.QUEUE_PLAN_BACKUP
@@ -251,7 +251,8 @@ const SYNC = process.env.QUEUE_PLAN_BACKUP
     ? path.resolve(MAIN_TREE, CONFIG.planBackup)
     : null;
 /**
- * `plan backup [--push] [--dry]`: runs the project's backup script (e.g. a script that copies the queue,
+ * `plan backup [--push] [--dry]`: runs the project's own copy script; without one it points to `ravenseat backup`, which
+ * is the backup (e.g. a script that copies the queue,
  * the plan register and the time log to a separate repo and commits there). The script gets QUEUE_ROOT = the project root and the flag
  * --push passed on. No automatic execution: propose it at the end of a session.
  */
@@ -259,8 +260,8 @@ export function planBackup() {
   const push = a.includes('--push');
   if (!SYNC)
     die(
-      'plan backup is not set up: set "planBackup" in queue.config.json to the path of a backup script (a node script ' +
-        'that gets QUEUE_ROOT = the project root and, if any, --push), or QUEUE_PLAN_BACKUP.',
+      `Nothing was run: plan backup only runs a copy script of your own (planBackup in queue.config.json), and there is none. ` +
+        `The backup of the queue and the plans is ${CLI} backup on <repo or path>; ${CLI} backup status shows it.`,
     );
   const name = path.basename(SYNC);
   if (!fs.existsSync(SYNC))
@@ -285,8 +286,8 @@ export function planBackup() {
     die(`${name} stopped (exit ${s.status}); see the output above.`, s.status ?? 1);
   console.log(
     push
-      ? 'Backup done and pushed.'
-      : 'Backup done (push with ravenseat plan backup --push).',
+      ? `${name} is done, and was asked to push.`
+      : `${name} is done (ravenseat plan backup --push asks it to push too).`,
   );
 }
 /**

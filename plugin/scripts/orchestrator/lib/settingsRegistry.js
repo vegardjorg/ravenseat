@@ -282,7 +282,7 @@ const TIPS = Object.freeze({
   'issues.poll.interval': 'The time between two GitHub issue fetches while the timer is on, from every 15 minutes to once a day. Default: 1h.',
   'cloud.collect': 'When a cloud session finishes. off: you run the steps. ask: the orchestrator asks. auto: it fetches and runs the local gates without asking. Default: ask.',
   'cloud.send': 'auto: ravenseat fill sends suitable tasks to your cloud routine by itself, up to cloud.maxSessions. off: you start cloud sessions yourself. Default: off.',
-  'share.queueData': 'On: queue.json and the plan register are kept in git as a backup. Turn it on with ravenseat share on, which explains first. Default: off.',
+  'share.queueData': 'On: queue.json and the plan register are in this repo\'s git, for the people in it. Turn it on with ravenseat share on, which explains first. For a copy you can restore: ravenseat backup. Default: off.',
   'history.archiveDoneAfterDays': 'Done and cancelled tasks untouched this many days move to queue-archive.json, where info and statistics still find them. None keeps all. Default: 30.',
 });
 

@@ -112,6 +112,6 @@ confirms each one on the board (Accept, Edit, Decline or Merge). You never apply
 ## 6. End of session
 
 - `plan active <entry-id> --end` for the entries you marked.
-- If a backup script is configured (`planBackup` in `queue.config.json`), offer `ravenseat plan backup` when the register
+- If the project has its own copy script (`planBackup` in `queue.config.json`), offer `ravenseat plan backup` when the register
   changed. Run it only when the owner says yes.
 - Short closing line: what changed and the change-log number from `ravenseat` (undo with `ravenseat plan undo`).
