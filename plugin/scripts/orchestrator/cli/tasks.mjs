@@ -813,6 +813,8 @@ export function cmdAdd() {
     if (!track && sc().failurePathsWanted(n, { lite: LITE }))
       warned.push(...require('./missionText.js').failurePathsCheck(n, readMission(n).text).lines);
     warned.push(require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission'));
+    // TRIAL-IN-TRACK-1: also for a track's proposal, which is where MIX-LIVE-1 style missions come from.
+    warned.push(require('./missionText.js').queueRunWarning(n.id, readMission(n).text));
   }
   // Better ownership from the start: files earlier tasks changed together with the new task's files (lib/ownershipHints.js).
   const all = read().tasks ?? [];

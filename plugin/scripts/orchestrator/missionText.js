@@ -19,6 +19,7 @@
 //   missionFlags({ task, body, cls })  those flags: fix round, gate task, QA evidence, security (unknown task = all on;
 //                                security also for an owned raise-path file, guardFileHit, PROC-GUARD-1)
 //   mustNeverWarning(task, cfg)  add's warning for a guard task without a "must never" criterion (warn only)
+//   queueRunWarning(id, text)   the warning for a mission that asks the track to run a queue itself (add, edit, prompt)
 //   failurePathsCheck(task, text)  add's check that a K, D or D+ mission has a "Failure paths" section with a test per
 //                                line (warn, or errors in refuse mode; TASKQ-MISSION-1); failurePaths(text) reads it
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
@@ -325,6 +326,48 @@ function mustNeverWarning(task, cfg = {}) {
   return (
     `WARNING: ${task.id ?? '?'}: a guard task (${why}) has no acceptance criterion that says what must never happen. ` +
     'Add one with never, must not or fails closed (for example "a command it cannot read fails closed"), or an "invariant" field. Added anyway.'
+  );
+}
+
+// TRIAL-IN-TRACK-1: a mission that asks the track to run a queue itself. The push guard refuses a track those commands,
+// also in a throwaway project (lib/pushGuard.js agentQueueReason), so such a round spent a track slot and never started.
+const ADD_TO_MERGE =
+  /\bfrom\s+[`'"]?(?:ravenseat\s+)?(?:add|init)\b[`'"]?\s+(?:all\s+the\s+way\s+)?(?:to|through|until)\s+[`'"]?(?:ravenseat\s+)?merge\b(?![-\w]|\.\w)/i;
+const THROWAWAY = /\b(?:throwaway|scratch|temporary|test)\s+(?:test\s+)?project\b/i;
+const QUEUE_CALL = /\bravenseat\s+([a-z][a-z-]*)/gi;
+// A sentence that gives the round to the orchestrator, or forbids it, asks the track for nothing.
+const NOT_FOR_TRACK = /\borchestrator\b|\bdo(?:\s+not|n't)\b|\bnever\b|\bmust\s+not\b/i;
+
+/**
+ * The one WARNING line for a mission that asks its track to run a queue round, or null. It asks for one when it says
+ * "from add to merge" (or init), or names a throwaway project and two or more queue commands a track is refused. The
+ * refused ones are every queue command missing from the guard's own allow-list. Advice only: nothing is stopped on it.
+ * @param {string} id
+ * @param {string|null|undefined} text the mission text
+ * @returns {string|null}
+ */
+function queueRunWarning(id, text) {
+  if (typeof text !== 'string') return null;
+  // By sentence, blank line and list item or heading; a sentence wrapped over two lines stays whole.
+  const asked = text
+    .split(/(?<=[.!?])\s+|\r?\n\s*(?=\r?\n|[-*+#]|\d+[.)])/)
+    .filter((s) => !NOT_FOR_TRACK.test(s))
+    .join('\n');
+  let why = ADD_TO_MERGE.test(asked) ? '"from add to merge"' : null;
+  if (!why && THROWAWAY.test(asked)) {
+    const { AGENT_QUEUE_COMMANDS } = require('./lib/pushGuard.js');
+    const { QUEUE_COMMANDS } = require('./lib/cliHelp.js');
+    // add and edit have their own rules in the guard: a track may run a form of both.
+    const open = new Set([...Object.keys(AGENT_QUEUE_COMMANDS), 'add', 'edit']);
+    const named = new Set([...asked.matchAll(QUEUE_CALL)].map((m) => m[1].toLowerCase()));
+    const refused = [...named].filter((c) => QUEUE_COMMANDS.includes(c) && !open.has(c));
+    if (refused.length > 1) why = `a throwaway project with ravenseat ${refused.join(', ')}`;
+  }
+  if (!why) return null;
+  return (
+    `WARNING: ${id}: the orchestrator must run the queue round this mission asks for (${why}). ` +
+    'The push guard refuses those queue commands to a track, also in a throwaway project. ' +
+    'Take the round out of the mission, or say in it that the orchestrator runs it.'
   );
 }
 
@@ -1235,6 +1278,7 @@ module.exports = {
   missionFlags,
   guardFileHit,
   mustNeverWarning,
+  queueRunWarning,
   FAILURE_PATHS_CLASSES,
   FAILURE_CHECK_HEADING,
   failurePaths,

@@ -13,6 +13,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When external review confirms the same kind of fault twice and a program could find it, the list says that a check could be worth it, with both places.
 - `ravenseat start <id> <id>... --machine <name>,<name>` sends many tasks to one or several machines of yours. Each machine works through its own list, also with this computer off, and `ravenseat machines limit <name> <number>` sets how many run at once.
 - A Windows 10 or 11 PC can be the other machine for `ravenseat start <id> --machine <name>`, with the same commands as a Mac or Linux machine; not tried over a real Windows SSH server yet.
+- `ravenseat add` and `edit` warn when a mission asks an agent to run a queue itself, for example from add to merge in a throwaway project, and say that the orchestrator must run it.
 
 ### Fixed
 - `ravenseat explain`, `start` and `fill --ids` name the shared file and the task that holds it when that puts a waiting task behind the others; `cancel` with two ids says that it takes one; and the hint to use `ravenseat heavy` puts `NAME=value` where it works on Windows too.

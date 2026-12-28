@@ -1256,6 +1256,38 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
     expect(other.out).not.toContain('invisible or control');
   });
 
+  it('add, edit and the prompt build warn on a mission that asks the track to run a queue itself (TRIAL-IN-TRACK-1)', () => {
+    const SAYS = 'the orchestrator must run the queue round this mission asks for';
+    const mission = 'Try it in a new throwaway project: a small task from add to merge.';
+    const file = join(folder, 'in.json');
+    writeFileSync(file, JSON.stringify([up('VA-7', { batched: true, mission }), up('VA-6', { batched: true, mission: 'Fix the text merge prints.' })]));
+    const added = run(['add', '--file', file]);
+    expect(added.code, added.error).toBe(0);
+    expect(added.out.split('\n').filter((l) => l.includes(SAYS))).toEqual([expect.stringMatching(/^WARNING: VA-7: /)]);
+
+    const edited = run(['edit', 'VA-4', '--json', JSON.stringify({ mission })]);
+    expect(edited.code, edited.error).toBe(0);
+    expect(edited.out).toContain(`WARNING: VA-4: ${SAYS}`);
+
+    const MAKE_MISSION = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'make-mission.mjs');
+    const common = join(folder, 'common.md');
+    writeFileSync(common, '## SHARED PROTOCOL\n\nTrack __TRACK__.\n');
+    const track = join(folder, 'track.md');
+    writeFileSync(
+      track,
+      ['=====T1=====', 'TITLE: TRACK T1 (a)', '', '## TRACK T1', '', mission, '=====T2=====', 'TITLE: TRACK T2 (b)', '', '## TRACK T2', '', 'Clean.', ''].join('\n'),
+    );
+    const out = execFileSync(process.execPath, [MAKE_MISSION, '--common', common, '--track', track, '--head', 'abc1234'], {
+      env: cleanEnvNoGit({ QUEUE_ROOT: folder, QUEUE_CONFIG: join(folder, 'no-config.json') }),
+      cwd: folder,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    expect(out).toContain(`WARNING: T1: ${SAYS}`);
+    expect(out).not.toContain('WARNING: T2');
+  });
+
   it('batch pack is all or nothing: an error leaves the queue file untouched and no mission file', () => {
     const snapshot = readFileSync(join(folder, 'queue.json'), 'utf8');
     const r = run(['batch', 'pack', 'VA-1', 'VA-4', '--id', 'VA-S1']);
