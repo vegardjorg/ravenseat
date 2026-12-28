@@ -1,0 +1,1 @@
+Changed: `ravenseat machines sync` says how many commits came home, to which branch, and when the task is ready for review; `ravenseat edit --bonus` no longer warns that the text you added is a failure path without a test.

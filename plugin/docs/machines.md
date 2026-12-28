@@ -89,7 +89,7 @@ The last line matters: the SSH server keeps the `Path` it started with, so resta
 | `ravenseat machines limit <name> <number>` | how many tasks run at the same time there, 1 to 20. It is 1 until you change it |
 | `ravenseat machines status` | per machine: the tasks that run, with the last contact, and those that wait for their turn |
 | `ravenseat machines stop <id>` | stops a task there, with what it started, and brings home what it committed. One that waits is taken off the list |
-| `ravenseat machines sync` | follows a task again after a restart, and brings its work home |
+| `ravenseat machines sync` | follows a task again after a restart, and brings its work home. For one that has ended it says how many commits came home, to which branch, and when the task is ready for review |
 | `ravenseat machines list` | the machines you have added, and which are ready |
 
 The task goes on when this computer sleeps or loses the network. The plugin's timer follows it again, at the latest after five minutes.

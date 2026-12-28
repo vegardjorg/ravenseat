@@ -56,7 +56,7 @@ fs.openSync = (file, ...a) => {
 `;
 
 /**
- * The link. Files in the box steer it: `away` (no answer), `changed` (another host key), `drops` (how many times `read` loses its
+ * The link. Files in the box steer it: `away` (no answer), `no-fetch` (it answers, but git finds no repo there), `changed` (another host key), `drops` (how many times `read` loses its
  * connection after an answer), `hold-start` (the start goes out first when the file is gone) and `hold-stop` (the answer to a stop
  * comes first when the file is gone).
  * Everything that is sent is a line in calls.jsonl.
@@ -119,7 +119,7 @@ export const linkOf = (box) => (name) => {
     name,
     dir: path.join(box, '.ravenseat', 'machines', name),
     link: { name, main: 'main1' },
-    remote: (repo) => (has('away') ? path.join(box, 'nowhere') : repo),
+    remote: (repo) => (has('away') || has('no-fetch') ? path.join(box, 'nowhere') : repo),
     gitEnv: {},
     async run(verb, run, input = {}, o = {}) {
       fs.appendFileSync(path.join(box, 'calls.jsonl'), JSON.stringify({ verb, run, input }) + '\\n');
@@ -395,7 +395,48 @@ describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
     await w.free();
     expect(w.starts()).toHaveLength(1);
     expect(texts(w)).toEqual(['system', 'one', 'two', 'result']);
-    expect(w.printed.join('\n')).toContain('ended (done), and the machine is free');
+    expect(w.printed).toEqual(['T-1 on box1: ended (done), 1 commit came home to queue/T-1, and the machine is free. The task is ready for review. Next: ravenseat receive T-1']);
+  });
+
+  it('sync says so when the run ended without a new commit, and does not call the task ready', async () => {
+    const w = world(['say one', 'wait go', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    w.put('go');
+    expect(await C.sync([], w.control())).toBe(0);
+    expect(w.printed).toEqual(['T-1 on box1: ended (no-commit), no new commits came home to queue/T-1, and the machine is free.']);
+  });
+
+  it('sync says so when the work could not be fetched, and the next sync brings it home', async () => {
+    const w = world(['say one', 'wait go', 'commit made.txt', 'report', 'success']);
+    await w.launch();
+    await contacted(w);
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    w.put('no-fetch');
+    w.put('go');
+    await C.sync([], w.control());
+    expect(w.printed).toHaveLength(1);
+    expect(w.printed[0]).toMatch(/^T-1 on box1: not home, no new commits on queue\/T-1, last contact .*: the work could not be fetched: .*Next: ravenseat machines sync T-1$/s);
+    expect(w.printed[0]).not.toMatch(/came home|ready for review/);
+    expect(tip(w)).toBe(w.sent);
+    w.drop('no-fetch');
+    w.printed.length = 0;
+    await C.sync([], w.control());
+    expect(w.printed.join('\n')).toContain('1 commit came home to queue/T-1');
+  });
+
+  it.each([
+    ['more than one', { commits: 2 }, { home: 'home' }, '2 commits came home to b'],
+    ['a count git could not give', { commits: null }, { home: 'home' }, 'the work came home to b, but its commits could not be counted'],
+    ['refused work, with commits made here', { commits: 2 }, { home: 'refused' }, 'nothing came home to b'],
+    ['an attempt that was closed here', { commits: 0 }, { home: 'closed' }, 'nothing came home to b'],
+    ['a client that never started', { commits: null }, { home: 'none' }, 'nothing came home to b'],
+    ['files that are gone', null, null, 'it is not known what came home to b'],
+  ])('what came home in words: %s', (_what, finish, state, text) => {
+    expect(C.cameHome(finish, state, 'b')).toBe(text);
   });
 
   it('stop ends the remote client, and work it had committed comes home', async () => {
