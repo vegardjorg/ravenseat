@@ -279,11 +279,12 @@ function goingOn(o) {
 /**
  * The answer of one panel.
  * @param {string} name machines or going-on
- * @param {{ home?: string, root?: string, askMs?: number, ask?: (link: object, limitMs: number) => Promise<object> }} [o] another
- *   home, project, time or way to ask, for the tests
+ * @param {{ home?: string, root?: string, askMs?: number, start?: Function, ask?: (link: object, limitMs: number) => Promise<object> }} [o]
+ *   another home, project, time, way to start ssh (as in ssh.mjs) or way to ask, for the tests
  */
 export async function panel(name, o = {}) {
-  const all = { home: os.homedir(), root: o.root ?? core('projectRoot.js').roots().main, askMs: ASK_MS, ask: (link, limitMs) => run(link, 'stats', undefined, {}, { limitMs }), ...o };
+  const ask = (link, limitMs) => run(link, 'stats', undefined, {}, { limitMs, start: o.start });
+  const all = { home: os.homedir(), root: o.root ?? core('projectRoot.js').roots().main, askMs: ASK_MS, ask, ...o };
   if (name === 'machines') return machines(all);
   if (name === 'going-on') return goingOn(all);
   throw new Error(`there is no panel ${name}: machines or going-on`);

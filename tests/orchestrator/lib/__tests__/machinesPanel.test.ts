@@ -3,13 +3,16 @@
 //
 // The machines are folders in a temporary home, and what one answers is a function of the test: no SSH and no network. Each answer
 // is read with the board's own reader (lib/pluginPanels.js readAnswer), so one the board would refuse fails here.
-// The real entry is started in machinesWorker.test.ts.
+// One test asks through the real ssh.mjs, with a stand-in for the ssh program. The real entry is started in machinesWorker.test.ts.
 // =============================================================
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { VERBS as WORKER_VERBS } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
 import PP from '../../../../plugin/scripts/orchestrator/lib/pluginPanels.js';
 import PM from '../../../../plugin/scripts/orchestrator/lib/pluginManifest.js';
 
@@ -68,7 +71,7 @@ function world() {
   };
   const show = async (name: string, answers: Obj | ((name: string) => unknown) = {}, o: Obj = {}) => {
     const ask = async (link: Obj) => (typeof answers === 'function' ? answers(link.name) : (answers[link.name] ?? stats()));
-    const r = PP.readAnswer(JSON.stringify(await P.panel(name, { home, root, ask, ...o }))) as Obj;
+    const r = PP.readAnswer(JSON.stringify(await P.panel(name, { home, root, ...(!o.start && { ask }), ...o }))) as Obj;
     expect(r.error).toBeUndefined();
     return r.data as Obj;
   };
@@ -267,6 +270,60 @@ describe('acceptance 3: a plain line with what to do', () => {
       'not known: our script was not found there. Next: ravenseat machines add b ola@192.168.1.20',
       'not known: node was not found there. Next: ravenseat machines add c ola@192.168.1.20',
     ]);
+  });
+});
+
+describe('the real way to ask, and the rest of the answers', () => {
+  it('asks through run in ssh.mjs: a stand-in for the ssh program runs the verb of worker.mjs, and the row has its figures', async () => {
+    const w = world();
+    w.put(path.join(w.add('a'), 'config'), 'Host x\n');
+    const started: string[] = [];
+    const start = (program: string, args: string[]) => {
+      started.push(program);
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+      const verb = /worker\.mjs (\S+)'$/.exec(args.at(-1)!)![1] as keyof typeof WORKER_VERBS;
+      const answer = { ok: true, ...(WORKER_VERBS[verb] as (ctx: Obj) => Obj)({ root: w.home }) };
+      child.stdout.end(`RVS1 ${JSON.stringify(answer)}\n`);
+      child.stdout.on('end', () => setImmediate(() => child.emit('close', 0)));
+      return child;
+    };
+    const { rows } = await w.show('machines', {}, { start });
+    expect(rows[0].slice(0, 4)).toEqual(['a', 'yes', 'free', '']);
+    expect(rows[0][4]).toMatch(/^\d+\.\d on \d+ cores$/);
+    expect(rows[0][5]).toMatch(/^memory (at least )?[\d.]+ of [\d.]+ GB, disk [\d.]+ of [\d.]+ GB$/);
+    expect(started).toEqual(['ssh']);
+  });
+
+  it('a machine that is removed while it is asked is not made again', async () => {
+    const w = world();
+    const dir = w.add('a');
+    const { rows } = await w.show('machines', () => {
+      fs.rmSync(dir, { recursive: true });
+      return stats();
+    });
+    expect(rows[0].slice(0, 2)).toEqual(['a', 'yes']);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect((await w.show('machines')).kind).toBe('list');
+  });
+
+  const failed = (code: string) => ({ ok: false, code, why: `why ${code}` });
+  const online = (d: Obj) => d.rows[0][1];
+  const figures = (d: Obj) => [d.rows[0][1], d.rows[0][4]];
+  const life = (d: Obj) => d.rows[0][3];
+  type Files = { at: (name: string, ext?: string) => string };
+  it.each([
+    ['place', 'machines', failed('place'), () => {}, figures, ['yes', 'not known: why place']],
+    ['no-answer', 'machines', failed('no-answer'), () => {}, figures, ['yes', 'not known: why no-answer']],
+    ['bad-answer', 'machines', failed('bad-answer'), () => {}, figures, ['yes', 'not known: why bad-answer']],
+    ['failed', 'machines', failed('failed'), () => {}, figures, ['yes', 'not known: why failed']],
+    ['unreachable, and the last contact was by its task', 'machines', AWAY, () => {}, online, 'no, last answered 20 min ago'],
+    ['the client has said nothing: an empty file', 'going-on', AWAY, (f: Files) => fs.writeFileSync(f.at('output', 'jsonl'), ''), life, 'none yet, and no contact with the machine for 20 min'],
+    ['the client has said nothing: no file', 'going-on', AWAY, (f: Files) => fs.rmSync(f.at('output', 'jsonl')), life, 'none yet, and no contact with the machine for 20 min'],
+  ])('%s', async (_what, name, answer, change, pick, text) => {
+    const w = world();
+    w.add('a'); // ready since 3 hours, so an older time than the contact
+    change(w.task('a', 'T-1', { contact: 20 * MINUTE }));
+    expect(pick(await w.show(name, { a: answer }))).toEqual(text);
   });
 });
 
