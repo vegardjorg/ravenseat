@@ -223,22 +223,31 @@ describe('MACH-START-1: start --machine', () => {
   });
 
   it('one command shares tasks out over three machines, past one that is off and a task that is blocked, and again sends nothing twice', () => {
-    const p = setUp([task('A'), task('B'), task('C'), task('D', { depends_on: ['X'] }), task('X')]);
+    const p = setUp([task('A'), task('B'), task('C'), task('E'), task('D', { depends_on: ['X'] }), task('X')]);
     p.ends('off box2');
-    const send = ['start', 'A', 'B', 'C', 'D', '--machine', 'box1,box2,box3'];
-    const r = p.run(send);
-    expect(r.out.trim().split('\n'), r.error).toEqual([
-      'A: sent to box1, waits for its turn there.',
-      'box2 takes no task now: box2 does not answer',
+    // box3 runs three at once, as its folder on this computer says.
+    const box3 = path.join(p.folder, 'home', '.ravenseat', 'machines', 'box3');
+    fs.mkdirSync(box3, { recursive: true });
+    fs.writeFileSync(path.join(box3, 'limit.json'), '{"at_once":3}\n');
+    const home = { HOME: path.join(p.folder, 'home'), USERPROFILE: path.join(p.folder, 'home') };
+    const send = ['start', 'A', 'B', 'C', 'E', 'D', '--machine', 'box1,box2,box3'];
+    const r = p.withEnv(home, send);
+    const lines = r.out.trim().split('\n');
+    expect(lines.at(-1), r.error).toBe('Sent 4: box1 1, box2 0, box3 3. What runs and what waits there: ravenseat machines status');
+    // The machines are sent to at the same time, so the lines come in the order the starts end.
+    expect(lines.slice(0, -1).sort()).toEqual([
+      'A: sent to box3, waits for its turn there.',
       'B: sent to box3, waits for its turn there.',
       'C: sent to box1, waits for its turn there.',
       expect.stringMatching(/^D: NOT sent: D cannot be started: .*X/),
-      'Sent 3: box1 2, box2 0, box3 1. What runs and what waits there: ravenseat machines status',
+      'E: sent to box3, waits for its turn there.',
+      'box2 takes no task now: box2 does not answer',
     ]);
     expect(r.code).toBe(1);
-    expect(['A', 'B', 'C', 'D'].map((id) => [p.find(id).status, p.find(id).machine])).toEqual([['running', 'box1'], ['running', 'box3'], ['running', 'box1'], ['waiting', undefined]]);
+    expect(['A', 'B', 'C', 'E', 'D'].map((id) => [p.find(id).status, p.find(id).machine])).toEqual([['running', 'box3'], ['running', 'box3'], ['running', 'box1'], ['running', 'box3'], ['waiting', undefined]]);
+    for (const f of p.sent()) expect(fs.readFileSync(String(f.prompt_file), 'utf8')).toContain(`Mission text for ${f.task_id}.`);
     const before = p.sent().length;
-    expect(p.run(send).out).toContain('A: is on box1 already, so it was not sent again.');
+    expect(p.withEnv(home, send).out).toContain('A: is on box3 already, so it was not sent again.');
     expect(p.sent()).toHaveLength(before);
   }, 120_000);
 

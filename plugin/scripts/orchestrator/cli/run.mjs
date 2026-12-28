@@ -14,8 +14,9 @@
 // =============================================================
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 
 import {
   a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, commitsText, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, gitRead, HERE, L, MAIN_TREE, MIGR,
@@ -574,20 +575,26 @@ function machineRefusal(o, machine) {
   return null; // a machine that has a task already puts this one on its list
 }
 
-/** `start <id> <id> ... --machine <name>[,<name>]` (MACH-MANY-1): each task is a start of its own, on the machine with the fewest. */
-function sendMany(ids, machines) {
+/**
+ * `start <id> <id> ... --machine <name>[,<name>]` (MACH-MANY-1): each task is a start of its own, on the machine that has the
+ * fewest for each it runs at once. Starts for different machines run side by side.
+ */
+async function sendMany(ids, machines) {
+  const SHARE = require('./lib/machineShare.js');
   const pass = [...(a.includes('--force') ? ['--force'] : []), ...(val('--scratchpad') ? ['--scratchpad', val('--scratchpad')] : [])];
-  const start = (id, machine) => {
-    const r = spawnSync(process.execPath, [process.argv[1], 'start', id, '--machine', machine, ...pass], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-    const note = /^LAUNCHED .*\bon [a-z0-9-]+(, [^)]*)?\)$/m.exec(r.stdout ?? '')?.[1];
-    return { ok: r.status === 0, note, error: r.error ? r.error.message : r.stderr };
-  };
+  const start = (id, machine) =>
+    new Promise((resolve) => {
+      execFile(process.execPath, [process.argv[1], 'start', id, '--machine', machine, ...pass], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (e, out, err) =>
+        resolve({ ok: !e, note: /^LAUNCHED .*\bon [a-z0-9-]+(, [^)]*)?\)$/m.exec(out)?.[1], error: err.trim() ? err : e?.message }),
+      ).stdin?.end();
+    });
   const look = (id) => {
     const t = read().tasks.find((x) => x.id === id);
     return { status: t?.status ?? null, machine: t?.machine ?? null };
   };
-  const load = (machine) => read().tasks.filter((x) => x.status === 'running' && x.machine === machine).length;
-  process.exitCode = require('./lib/machineShare.js').shareOut({ ids, machines, look, load, start, say: (l) => console.log(l) });
+  const open = (machine) => read().tasks.filter((x) => x.status === 'running' && x.machine === machine).map((x) => x.id);
+  const places = (machine) => SHARE.placesOf(path.join(os.homedir(), '.ravenseat', 'machines', machine));
+  process.exitCode = await SHARE.shareOut({ ids, machines, look, open, places, start, say: (l) => console.log(l) });
 }
 
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
@@ -600,7 +607,7 @@ export function cmdStart() {
     die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
   const end = a.findIndex((x) => x.startsWith('-'));
   const ids = a.slice(1, end < 0 ? undefined : end);
-  if (machines.length > 1 || (machines.length && ids.length > 1)) return sendMany(ids, machines);
+  if (machines.length > 1 || (machines.length && ids.length > 1)) return void sendMany(ids, machines).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
   // ROUTE-BUILD-CLIENT-1: is the client chosen for this work here now? Asked before the lock, and only when there is one to ask.
@@ -1292,11 +1299,15 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   // FILL-COMMON-PER-CLIENT-1: one common protocol and one track file per client, as resume does (commonFileName,
   // commonArgs), so a Codex or Antigravity task a fill launches gets its own client's wording, not Claude's. The
   // default client keeps queue-common.md and queue-track-fill.md. blocks[i] belongs to selected[i].
+  // A task for another machine gets machineMission's file alone. The files here have one name for all tasks, so two starts side by
+  // side (sendMany) would write over each other's.
+  const machineOf = (v) => (v.new && taskOf(v).machine) || null; // MACH-START-1: only this start, never a later round
   const groups = new Map();
   selected.forEach((v, i) => {
+    const out = scratchpadFor(taskOf(v).scratchpad);
+    if (machineOf(v)) return void fs.mkdirSync(out, { recursive: true });
     const client = TF.clientOf(taskOf(v));
     const own = CL.commonArgs(client);
-    const out = scratchpadFor(taskOf(v).scratchpad);
     const key = path.join(out, own.length ? CL.commonFileName(client) : 'queue-common.md');
     if (!groups.has(key)) {
       const trackName = own.length ? `queue-track-fill-${own[own.length - 1]}.md` : 'queue-track-fill.md';
@@ -1346,10 +1357,12 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
     const o = taskOf(v);
     const route = RT.modelFor(o, { cfg: CONFIG });
     const dir = scratchpadFor(o.scratchpad);
-    const machine = v.new && o.machine ? o.machine : null; // MACH-START-1: only this start, never a later round
+    const machine = machineOf(v);
+    const promptFile = machine ? machineMission(o, queue, dir) : path.join(dir, `prompt-${o.id}.md`);
+    if (machine) promptWarnings.push(...[require('./lib/helperScan.js').hiddenCharWarning(o.id, fs.readFileSync(promptFile, 'utf8'), 'prompt')].filter(Boolean));
     const d = descriptorOf(o, {
       client: adapterFor(o).id,
-      promptFile: machine ? machineMission(o, queue, dir) : path.join(dir, `prompt-${o.id}.md`),
+      promptFile,
       baseSha: head,
       attemptId: AT.current(o)?.id,
       model: route.model,
@@ -1362,10 +1375,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   });
   const track = descriptors.map((d) => CL.worker(d.client).fillEntry(d));
   const jsonFile = path.join(scratch, 'queue-fill.json');
-  fs.writeFileSync(
-    jsonFile,
-    JSON.stringify({ time: new Date().toISOString(), head, track }, null, 2) + '\n',
-  );
+  require('./lib/store/fileBackend.js').writeJson(jsonFile, { time: new Date().toISOString(), head, track }); // whole, also with two starts side by side
   console.log(`FILLED ${track.length} track(s) (head ${head.slice(0, 8)}); the details are in ${jsonFile}.`);
   // The minute estimate and the calibrated cost estimate (lib/costEstimate.js) per track, for the budget at a glance.
   const fillModel = CE.costModel(require('./lib/queueArchive.js').withArchive(queue, FOLDER));

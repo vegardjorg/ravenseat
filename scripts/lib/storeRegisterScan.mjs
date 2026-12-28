@@ -183,6 +183,7 @@ export const ELSEWHERE = {
   'sandbox.json': ['inside codex/ (family codex-setup): does the Codex sandbox start here', ['lib/clients/codex/index.js']],
   // AGY-OWNER-APP-1: read only, Antigravity's own conversation files under .gemini in the user's home folder.
   'transcript_full.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']], 'transcript.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']],
+  'limit.json': ["read only: a machine's folder in the user's home, ~/.ravenseat/machines/<name>/ (the plugin machines writes it)", ['lib/machineShare.js']],
   // RECEIVE-REGRESS-FAST-1: read only, from the project's scripts/ folder.
   'slow-e2e.json': ["the project's list of slow test files, scripts/slow-e2e.json (lib/testRegression.js)", ['lib/testRegression.js']],
   // HOST-REV-1: the ends of <prompt>.state.json, .stop.json and .answer.md, beside a helper's prompt in the scratchpad.

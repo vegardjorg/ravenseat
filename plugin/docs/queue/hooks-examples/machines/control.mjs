@@ -4,7 +4,7 @@
 //   status(args)            what runs where, who follows it, and when the machine last answered
 //   stop([<task id>])       ends the client over there; work it had committed comes home
 //   stop([<run id>, '--machine', <name>])   ends that run only. One with no run.json here any more, which `remove` names, leaves its work there
-//   limit([<name>, <number>])  how many tasks run at the same time there. The number is kept on that machine
+//   limit([<name>, <number>])  how many tasks run at the same time there. The number is kept on that machine, with a copy in its folder here
 //   sync([<task id>], o)    follows again each run that nobody follows. Safe at any time: the plugin's timer calls it too
 //   sync([<task id>, '--discard'])   removes one run that ended and was left over there, and says first what is thrown away
 //
@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { core, filesOf, followerOf, git, handOver, hasBeat, isOver, linkOf, plain, readObject, readQueue, release, runsOn, startFollower } from './launch.mjs';
+import { core, filesOf, followerOf, git, handOver, hasBeat, isOver, linkOf, noteLimit, plain, readObject, readQueue, release, runsOn, startFollower } from './launch.mjs';
 
 const MINUTE = 60_000;
 const QUIET_CONTACT_MS = 5 * MINUTE;
@@ -212,7 +212,9 @@ export async function limit(args = [], o = {}) {
   const r = link ? await link.run('limit', undefined, { at_once: Number(number) }, { limitMs: TIMES.ask }) : { ok: false, why: `there is no machine ${name} on this computer` };
   const old = r.code === 'input' && /^unknown verb/.test(r.why ?? '');
   say(r.ok ? `${name} runs up to ${r.at_once} task(s) at the same time.` : `Not changed: ${old ? `the script on ${name} is older. Next: ravenseat machines add ${name} <user@host>` : r.why}`);
-  return r.ok ? 0 : 1;
+  if (!r.ok) return 1;
+  if (!noteLimit(link.dir, r.at_once)) say('It could not be noted here, so ravenseat start with several machines does not count with it. Run the same command again.');
+  return 0;
 }
 
 /** A launcher makes run.json first and the start file right after it: until this is over, a missing one says nothing. */
