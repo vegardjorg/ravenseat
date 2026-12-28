@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+import * as AG from './antigravitySessionRows';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
@@ -506,6 +507,44 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
       expect(on, line).not.toContain('own "push" in this chat');
       expect(await reasonWith(false, line), line).toContain('own "push" in this chat');
     }
+  });
+
+  describe('AGY-FIX-GUARDS-1: the folder a push runs in is the Cwd of the call', () => {
+    const line = [['git', 'push'].join(' '), 'origin', 'main'].join(' ');
+    const TIP = 'a1'.repeat(20);
+    /** The answer to a push with this Cwd; the checks of what is sent find nothing, the question about the owner's word is the real one. */
+    const send = async (Cwd: string | undefined, rows: AG.Row[] | null, push: Row = {}) => {
+      const home = fs.mkdtempSync(path.join(path.dirname(root), 'cwd-home-'));
+      const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+      const none = () => null;
+      const git = (_cwd: string, args: string[]) => (args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? TIP : null);
+      const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (at: string, k: object, x: object) => ownerPushQuestion(at, k, x, git) };
+      const k = { ...config(), approvals: {}, push };
+      const { configFile, dataFolder } = guardContext();
+      const host = hostWith({ config: () => k }, { shellContext: { k, git, questions, readEnvironment: none, configFile, dataFolder }, onNote: none });
+      const raw = {
+        hookEventName: 'PreToolUse', conversationId: AG.CONV, cwd: root, workspacePaths: [root],
+        transcriptPath: rows && AG.writeTranscript(home, rows), toolCall: { id: 't', name: 'run_command', args: { CommandLine: line, ...(Cwd === undefined ? {} : { Cwd }) } },
+      };
+      return hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) });
+    };
+    const yes = () => [AG.asks('Should I push main at a1a1a1a?'), AG.says('yes')];
+
+    it("a push in another repository is refused in every push.mode, with the owner's word for this project and with a chat nobody can read", async () => {
+      for (const mode of ['owner', 'threshold', 'per-merge'])
+        for (const rows of [[AG.says('push')], yes(), null])
+          for (const Cwd of [outside, path.join('..', 'other'), path.dirname(root)]) {
+            const answer = await send(Cwd, rows, { mode });
+            expect(answer.decision, `${mode} ${Cwd}`).toBe('deny');
+            expect(answer.reason, `${mode} ${Cwd}`).toMatch(/workdir of this push is not in this project's repository/);
+          }
+    });
+
+    it('an approved push passes with one yes from a subfolder, as from the project folder and with a blank Cwd', async () => {
+      fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+      for (const Cwd of ['src', path.join(root, 'src'), root, ' ', undefined]) expect(await send(Cwd, yes()), String(Cwd)).toEqual({});
+      expect((await send('src', [AG.asks('Should I push main at b2b2b2b?'), AG.says('yes')])).reason).toContain('own "push" in this chat');
+    });
   });
 
   it('away mode: a control file write of the main session is a deny that queues the ask', async () => {

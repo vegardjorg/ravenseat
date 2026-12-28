@@ -59,6 +59,55 @@ describe('parseEdit', () => {
     expect(plan.files.get('a.md')?.after ?? 'a\n').toBe('a\n');
   });
 
+  // AGY-FIX-GUARDS-1: the real edit was dropped in silence, and a lone semicolon was written after the plus sign.
+  it.each([
+    'after `const x = 1;`: `const msg = `hello after` + `world`;`',
+    'before `const x = 1;`: `const msg = `hello before` + `world`;`',
+    'after `const x = 1;`: `const msg = tag`hello after` + `world`;`',
+    'after `const x = 1;`: `const msg = `replace` + `with` + `world`;`',
+  ])('an edit whose new text holds a second one is refused, and nothing is written: %s', (text) => {
+    expect(WA.parseEdit(text).error).toMatch(/more than one/);
+    const file = 'const x = 1;\nconst sum = a + b;\n';
+    const plan = WA.planApply({ items: itemsOf(`WIRE a.ts | ${text}`), reportText: '', readFile: () => file });
+    expect(plan).toMatchObject({ applied: [], failures: [{ id: 'W1' }] });
+    expect(plan.files.get('a.ts')?.after ?? file).toBe(file);
+  });
+  // The place is told in prose, so the false reading inside the new text is the only one, and it was applied.
+  it.each([
+    'under the imports add `const msg = `hello after` + `world`;`',
+    'under the imports add `const msg = `hello before` + `world`;`',
+    'under the imports add `const msg = `hello after` + `world`;` in the top',
+    'under the imports add `const msg = `replace` + `with` + `world`;`',
+    'under the imports add `const msg = tag`hello after` + `world`;`',
+    'under the imports add `const msg = tag`after`+`world`;`',
+    'under the imports add `const msg = ` after` + `world`;`',
+    'under the imports add `const msg = ` hello after ` + `world`;`',
+    'in `load`, under the imports add `const msg = `hello after` + `world`;`',
+  ])('a keyword inside a new text whose place is told in prose is no edit, and nothing is written: %s', (text) => {
+    expect(WA.parseEdit(text)).toEqual({ error: expect.stringMatching(/more than one way/) });
+    const file = 'const x = 1;\nconst sum = a + b;\n';
+    const plan = WA.planApply({ items: itemsOf(`WIRE a.ts | ${text}`), reportText: '', readFile: () => file });
+    expect(plan).toMatchObject({ applied: [], failures: [{ id: 'W1' }] });
+    expect(plan.files.get('a.ts')?.after ?? file).toBe(file);
+  });
+  it.each([
+    'in `load`, after `a`: `b`',
+    'in `load` after `a`: `b`',
+    'in the `load(` call, after `a`: `b`',
+    'in the `load`s loop, after `a`: `b`',
+    'in `x = ` after `a`: `b`',
+    'in `` `x` `` after `a`: `b`',
+    'in `load` after`a`: `b`',
+  ])('code named before the keyword does not stop an edit: %s', (text) => {
+    expect(WA.parseEdit(text)).toEqual({ kind: 'after', anchor: 'a', line: 'b' });
+  });
+  it('an anchor that starts with its indentation is read after code named before it', () => {
+    expect(WA.parseEdit('in `load`, after `  a`: `b`')).toEqual({ kind: 'after', anchor: '  a', line: 'b' });
+  });
+  it('the same new text between double backticks is one edit', () => {
+    expect(WA.parseEdit('after `const x = 1;`: `` const msg = `hello after` + `world`; ``')).toEqual({ kind: 'after', anchor: 'const x = 1;', line: 'const msg = `hello after` + `world`;' });
+  });
+
   it.each(['replace `a` with `b', 'replace `a` with `b (`c`) d', 'after `a`: `see `b`', 'replace `a` with `b (`c'])('no closing backtick: not applied, and receive names the open item: %s', (text) => {
     const items = itemsOf(`WIRE a.md | ${text}`);
     expect(WA.planApply({ items, reportText: '', readFile: () => 'a\n' })).toMatchObject({ applied: [], failures: [{ id: 'W1' }] });

@@ -617,6 +617,14 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     expect(text).not.toMatch(/workdir of this push/); // no word of the owner opens a push of a helper, so the folder is not the reason
   });
 
+  it('AGY-FIX-GUARDS-1: a blank workdir and none are the folder of the session, so one yes is enough there too', async () => {
+    const host = await pushHost();
+    for (const more of [{}, { workdir: '' }, { workdir: ' ' }, { workdir: root }]) {
+      const ids = { ...TOP, transcript_path: chat([asks('Should I push main at a1a1a1a?'), ...says('yes')]) };
+      expect(refusal(await call('PreToolUse', ids, 'Bash', { command: `${push} origin main`, ...more }, host())), JSON.stringify(more)).toBeNull();
+    }
+  });
+
   it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {
     const host = await pushHost();
     for (const said of [says('push'), [asks('Should I push main at a1a1a1a?'), ...says('yes')]])
