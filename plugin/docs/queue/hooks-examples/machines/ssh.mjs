@@ -25,6 +25,9 @@
 // config. Over there it is fixed text with a verb from VERBS, our id and a run id, each checked right before. All else
 // goes on stdin.
 //
+// WINDOWS OVER THERE is known from the first contact, by what its SSH server calls itself, and is kept in machine.json (link.system).
+// Its shell is cmd.exe or PowerShell, so it gets its own fixed text, which means the same in both (onWindows). The rest is the same.
+//
 // WHO WE TALK TO: only the key that was approved. It is stored under the alias, so a new address changes nothing, and the
 // system's own list of known hosts is not read. The way on after a changed key is to remove the machine and add it again.
 // =============================================================
@@ -176,8 +179,8 @@ export function readLink(name, { home = os.homedir() } = {}) {
     throw e;
   }
   try {
-    const { user, host, main, fingerprint, public_key } = JSON.parse(text);
-    const link = { name, user, host, main, fingerprint, dir };
+    const { user, host, main, fingerprint, public_key, system } = JSON.parse(text);
+    const link = { name, user, host, main, fingerprint, dir, ...(system === 'windows' && { system }) };
     checkLink(link);
     return { ...link, line: `restrict ${check(public_key, PUBLIC_KEY, 'no key')} ${commentOf(link)}` };
   } catch {
@@ -192,7 +195,7 @@ export function readLink(name, { home = os.homedir() } = {}) {
  * ended here: 'late', 'stopped' or 'big'. onLine gets each whole line it prints; when that throws, so does this.
  * cwd is always a folder of ours: Windows looks for a program there first.
  */
-function call(program, args, { start, cwd, input = '', limitMs = 0, signal, onLine = () => {} }) {
+function call(program, args, { start, cwd, input = '', limitMs = 0, errMax = ERR_MAX, signal, onLine = () => {} }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return resolve({ cut: 'stopped' });
     const child = start(program, args, { cwd, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -212,7 +215,7 @@ function call(program, args, { start, cwd, input = '', limitMs = 0, signal, onLi
     };
     child.on('error', (error) => done({ error }));
     child.on('close', (code) => done({ code, err }));
-    child.stderr.setEncoding('utf8').on('data', (text) => (err = (err + text).slice(-ERR_MAX)));
+    child.stderr.setEncoding('utf8').on('data', (text) => (err = (err + text).slice(-errMax)));
     child.stdout.setEncoding('utf8').on('data', (text) => {
       if (cut) return;
       const lines = (out + text).split('\n');
@@ -249,8 +252,12 @@ const lastLine = (text) => plain(text).split('\n').at(-1);
 
 const OTHER_KEY = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i;
 
+/** Where our line can be. The SSH server of Windows reads another file for an account that is an administrator. */
+const keyFiles = ({ system, user = 'that user' }) =>
+  system === 'windows' ? String.raw`C:\ProgramData\ssh\administrators_authorized_keys (${user} is an administrator there) or .ssh\authorized_keys in the home folder of ${user} (not one)` : `~/.ssh/authorized_keys of ${user}`;
+
 /** Why a call gave no answer that counts. `spoke`: the worker had answered, so the text can be its own and proves nothing. */
-function failure({ name, fingerprint }, r, spoke = false) {
+function failure({ name, fingerprint, system }, r, spoke = false) {
   if (r.error) return notStarted('ssh', r);
   if (r.cut === 'stopped') return no('stopped', `The call to ${name} was stopped here.`);
   if (r.cut === 'late') return no('unreachable', `${name} did not answer in time.`);
@@ -262,24 +269,26 @@ function failure({ name, fingerprint }, r, spoke = false) {
     const now = /SHA256:[A-Za-z0-9+/]{43}/.exec(r.err)?.[0];
     return no('identity-changed', `The identity of ${name} has changed: you approved ${fingerprint}, and it now shows ${now ?? 'another key'}. Nothing was sent. If you know why (a new system on it), remove the machine and add it again. If not, it can be another machine.`);
   }
-  if (!spoke && /Permission denied \(/.test(r.err)) return no('sign-in', `${name} answers, but does not let our key in. Its line must be in ~/.ssh/authorized_keys of that user.`);
+  if (!spoke && /Permission denied \(/.test(r.err)) return no('sign-in', `${name} answers, but does not let our key in. Its line must be in ${keyFiles({ system })}.`);
   return no('unreachable', spoke ? `The connection to ${name} was lost.` : `${name} cannot be reached: ${lastLine(r.err) || 'ssh gave no reason'}`);
 }
 
 // ---- The first contact ----------------------------------------------------------------------------------------------------------
 
-/** The host key ssh is shown, without signing in: { ok: true, type, blob, fingerprint }. It leaves nothing behind. */
+/** The host key ssh is shown, without signing in: { ok: true, type, blob, fingerprint, system }. It leaves nothing behind. */
 async function readHostKey({ user, host }, start) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-ssh-'));
   try {
     const knownHosts = path.join(dir, 'known_hosts');
     fs.writeFileSync(path.join(dir, 'config'), configText({ user, host, knownHosts }), { mode: 0o600 });
     // `exit` runs only on a machine that lets everyone in.
-    const r = await call('ssh', ['-T', '-F', path.join(dir, 'config'), ALIAS, 'exit'], { start, cwd: dir, limitMs: CONTACT_MS });
+    // -v: ssh then says which SSH server answers.
+    const said = await call('ssh', ['-v', '-T', '-F', path.join(dir, 'config'), ALIAS, 'exit'], { start, cwd: dir, limitMs: CONTACT_MS, errMax: 256 * 1024 });
+    const r = said.err === undefined ? said : { ...said, err: said.err.replace(/^debug\d: .*\n?/gm, '') };
     const seen = fs.existsSync(knownHosts) ? fs.readFileSync(knownHosts, 'utf8') : '';
     const [, type, blob] = new RegExp(`^${ALIAS} ([a-z0-9@.-]+) ([A-Za-z0-9+/]+={0,2})\\s*$`, 'm').exec(seen) ?? [];
     if (!blob) return failure({ name: host }, r);
-    return { ok: true, type, blob, fingerprint: `SHA256:${createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '')}` };
+    return { ok: true, type, blob, fingerprint: `SHA256:${createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '')}`, system: /^debug1: .*remote software version OpenSSH_for_Windows/m.test(said.err) ? 'windows' : undefined };
   } finally {
     removeDir(dir);
   }
@@ -303,7 +312,7 @@ async function makeLink({ name, user, host, hostKey, home, start }) {
     if (r.code !== 0) return no('no-key', `ssh-keygen made no key: ${lastLine(r.err) || r.cut || `exit code ${r.code}`}`);
     const public_key = fs.readFileSync(`${key}.pub`, 'utf8').split(' ').slice(0, 2).join(' ');
     check(public_key, PUBLIC_KEY, 'ssh-keygen made a key of another kind.');
-    const machine = { v: 1, name, user, host, main: link.main, fingerprint: hostKey.fingerprint, public_key };
+    const machine = { v: 1, name, user, host, main: link.main, fingerprint: hostKey.fingerprint, public_key, system: hostKey.system };
     fs.writeFileSync(path.join(dir, 'machine.json'), `${JSON.stringify(machine, null, 2)}\n`, { mode: 0o600 });
     return { ok: true, link: readLink(name, { home }) };
   } finally {
@@ -315,7 +324,7 @@ async function makeLink({ name, user, host, hostKey, home, start }) {
  * Stores a machine once its fingerprint is approved. A second call for the same machine gives the link that is there.
  * @param {{ name: string, target: string, fingerprint?: string }} o target: user@host. fingerprint: the one the user approved
  * @param {{ home?: string, start?: typeof spawn }} [deps]
- * @returns {Promise<object>} { ok: true, link }. Else also fingerprint and type (for example ssh-ed25519), as read now, with
+ * @returns {Promise<object>} { ok: true, link }. Else also fingerprint, type (for example ssh-ed25519) and system, as read now, with
  *   the codes not-approved and other-fingerprint. exists: the name is taken by another address or another approved identity
  */
 export const writeLink = ({ name, target, fingerprint } = {}, { home = os.homedir(), start = spawn } = {}) =>
@@ -335,7 +344,7 @@ export const writeLink = ({ name, target, fingerprint } = {}, { home = os.homedi
     }
     const hostKey = await readHostKey({ user, host }, start);
     if (!hostKey.ok) return hostKey;
-    const seen = { fingerprint: hostKey.fingerprint, type: hostKey.type };
+    const seen = { fingerprint: hostKey.fingerprint, type: hostKey.type, ...(hostKey.system && { system: hostKey.system }) };
     if (fingerprint === undefined) return no('not-approved', `${host} shows ${seen.fingerprint}. Nothing is stored before you approve it.`, seen);
     if (fingerprint !== seen.fingerprint) return no('other-fingerprint', `${host} shows ${seen.fingerprint}, which is not the one you approved. Nothing is stored.`, seen);
     return makeLink({ name, user, host, hostKey, home, start });
@@ -349,6 +358,15 @@ export const writeLink = ({ name, target, fingerprint } = {}, { home = os.homedi
  * a line that a start file left open. Each word here works in bash, zsh and fish.
  */
 const inShell = (command) => `exec "$SHELL" -l -i -c 'echo "RVS1-PATH $PATH"; ${command}'`;
+
+/**
+ * The same for Windows. The shell there is cmd.exe or PowerShell, and both give cmd the text between the quotes as it is. It says itself when
+ * node is missing, since the words for that are in the language of the machine. RVS_SSH tells worker.mjs that a session of the
+ * SSH server started it.
+ */
+const onWindows = (command, first = '') => `cmd /c "set RVS_SSH=1& cd /d %USERPROFILE%& ${first}${command.replace('~/', '')}"`;
+const WINDOWS_FIRST = 'echo RVS1-PATH %PATH%& (where /q node || (echo RVS1-NO-NODE& exit 1))& ';
+const isWindows = (link) => link.system === 'windows';
 
 /** A function of ours as a program for `node -`, with what it needs from node and its arguments in the text. */
 const program = (work, ...args) => `(${work})({ fs: require('node:fs/promises'), home: require('node:os').homedir() }, ...${JSON.stringify(args)}).then(
@@ -399,11 +417,54 @@ export async function dropKeyLine({ fs, home }, comment) {
   return { removed: lines.length - kept.length };
 }
 
+/**
+ * Runs on a Windows machine: adds our line to the file its SSH server reads for this account, or takes the lines with exactly our
+ * comment out of both files. An administrator has a file outside the home folder, which only administrators and the system may
+ * open, or it is not read. They are named by number, since the names are in the language of the machine. Exported for the test.
+ */
+export async function windowsKeyLine({ fs, home }, { add, drop }, { run = (file, args) => require('node:child_process').execFileSync(file, args, { encoding: 'utf8', windowsHide: true }), data = process.env.ProgramData } = {}) {
+  const own = `${home}/.ssh/authorized_keys`;
+  const shared = `${data}/ssh/administrators_authorized_keys`;
+  const none = (codes) => (e) => (codes.includes(e.code) ? '' : Promise.reject(e));
+  const write = async (name, text) => {
+    const file = await fs.realpath(name).catch(() => name); // it can be a link, or not there yet
+    const temp = `${file}.ravenseat-${process.pid}`;
+    try {
+      await fs.writeFile(temp, text, { encoding: 'latin1', flag: 'wx' });
+      if (name === shared) run('icacls', [temp.replaceAll('/', '\\'), '/inheritance:r', '/grant', '*S-1-5-32-544:F', '/grant', '*S-1-5-18:F']);
+      await fs.rename(temp, file);
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
+  };
+  if (add) {
+    const file = run('whoami', ['/groups']).includes('S-1-5-32-544') ? shared : own;
+    const text = await fs.readFile(file, 'latin1').catch(none(['ENOENT'])); // one we may not read is not written over
+    if (text.split(/\r?\n/).includes(add)) return { file };
+    await fs.mkdir(file.slice(0, file.lastIndexOf('/')), { recursive: true });
+    await write(file, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${add}\n`);
+    return { file };
+  }
+  let removed = 0;
+  for (const file of [own, shared]) {
+    const lines = (await fs.readFile(file, 'latin1').catch(none(['ENOENT', 'EPERM', 'EACCES']))).split(/(?<=\n)/); // closed to an account that is no administrator
+    const kept = lines.filter((l) => /^\s*(?:[^\s#].*\s)?ssh-ed25519\s+[A-Za-z0-9+/]+=*\s+(\S+)\s*$/.exec(l)?.[1] !== drop);
+    if (kept.length === lines.length) continue;
+    await write(file, kept.join(''));
+    removed += lines.length - kept.length;
+  }
+  return { removed };
+}
+
+/** What adds our line on a Windows machine: the command, and its program on stdin. */
+export const addKeyOnWindows = (line) => ({ command: onWindows('node -'), input: program(windowsKeyLine, { add: line }) });
+
 /** One call over the link. The last answer line counts, and only with an exit code that fits it. */
 async function talk(link, command, input, { start = spawn, signal, onAnswer = () => {}, limitMs = LIMIT_MS } = {}) {
   if (!fs.existsSync(configOf(link))) return no('no-link', `There are no settings for ${link.name} on this computer. Add the machine again.`);
-  let [last, bad, seenPath] = [null, false, null];
+  let [last, bad, seenPath, noNode] = [null, false, null, false];
   const onLine = (line) => {
+    noNode ||= line.trim() === 'RVS1-NO-NODE';
     const at = line.indexOf('RVS1-PATH ');
     if (at >= 0) seenPath ??= plain(line.slice(at + 10));
     if (at >= 0 || !line.startsWith('RVS1 ')) return; // the start files of a shell can print too
@@ -418,11 +479,11 @@ async function talk(link, command, input, { start = spawn, signal, onAnswer = ()
     last = answer;
     onAnswer(answer);
   };
-  const r = await call('ssh', ['-T', '-F', configOf(link), ALIAS, inShell(command)], { start, cwd: link.dir, input, limitMs, signal, onLine });
+  const r = await call('ssh', ['-T', '-F', configOf(link), ALIAS, isWindows(link) ? onWindows(command, WINDOWS_FIRST) : inShell(command)], { start, cwd: link.dir, input, limitMs, signal, onLine });
   const ended = !r.error && !r.cut && (r.code === 0 || r.code === 1);
   if (ended && bad) return no('bad-answer', `${link.name} gave an answer that cannot be read.`);
   if (ended && last && last.ok === (r.code === 0)) return last;
-  const f = failure(link, r, last !== null);
+  const f = noNode ? no('no-node', `node was not found on ${link.name}.`) : failure(link, r, last !== null);
   return seenPath === null ? f : { ...f, path: seenPath };
 }
 
@@ -449,7 +510,11 @@ export const run = (link, verb, runId, input = {}, { limitMs = verb === 'read' ?
 /** The variables that make git use the same config, so the same key and the same approved identity. git reads the text with a shell. */
 export function gitEnv(link) {
   checkLink(link);
-  return { GIT_SSH_COMMAND: `ssh -F '${slashes(configOf(link)).replaceAll("'", "'\\''")}'`, GIT_SSH_VARIANT: 'ssh' };
+  const ssh = `ssh -F '${slashes(configOf(link)).replaceAll("'", "'\\''")}'`;
+  // git puts the host and its own command after this text, and ssh sends all that comes after its first host: worker.mjs gets both.
+  // The variant "simple" adds no options between them.
+  if (isWindows(link)) return { GIT_SSH_COMMAND: `${ssh} ${ALIAS} '${onWindows(`node ~/.ravenseat-worker/${link.main}/worker.mjs git`)}'`, GIT_SSH_VARIANT: 'simple' };
+  return { GIT_SSH_COMMAND: ssh, GIT_SSH_VARIANT: 'ssh' };
 }
 
 /**
@@ -459,13 +524,13 @@ export function gitEnv(link) {
 export const removeLink = (link, o = {}) =>
   answered(async () => {
     checkLink(link);
-    const r = await talk(link, 'node -', program(dropKeyLine, commentOf(link)), o);
+    const r = await talk(link, 'node -', isWindows(link) ? program(windowsKeyLine, { drop: commentOf(link) }) : program(dropKeyLine, commentOf(link)), o);
     try {
       removeDir(link.dir);
     } catch (e) {
       return no('not-deleted', `The key of ${link.name} could not be deleted on this computer (${e.code}). Delete the folder ${link.dir}.`, r.ok && r.removed ? {} : { line: link.line });
     }
     if (r.ok && r.removed) return { ok: true };
-    const why = r.ok ? `Our line was not in ~/.ssh/authorized_keys on ${link.name}, but the key was let in, so it is in another file.` : r.why;
-    return no(r.ok ? 'line-not-found' : r.code, `${why} The key on this computer is deleted. Delete this line by hand, in ~/.ssh/authorized_keys of ${link.user} on ${link.host}: ${link.line}`, { line: link.line });
+    const why = r.ok ? `Our line was not in ${isWindows(link) ? keyFiles(link) : '~/.ssh/authorized_keys'} on ${link.name}, but the key was let in, so it is in another file.` : r.why;
+    return no(r.ok ? 'line-not-found' : r.code, `${why} The key on this computer is deleted. Delete this line by hand, in ${keyFiles(link)} on ${link.host}: ${link.line}`, { line: link.line });
   });

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { afterAll, describe, expect, it } from 'vitest';
 import * as HC from '../../../../plugin/scripts/orchestrator/lib/hookCatalog.js';
 import { stop } from '../../../../plugin/docs/queue/hooks-examples/machines/control.mjs';
@@ -50,7 +51,7 @@ const lines = (...answers: object[]) => ({ out: answers.map((a) => `RVS1 ${JSON.
 
 /** This computer and the other machine. `there[verb]` is an answer, a result of ssh, or a function that gives one. */
 function setup(change: object = {}) {
-  const w: Any = { home: temp(), out: [], calls: [], verbs: [], git: [], waits: 0, letIn: true, ownSsh: false, down: '', reads: 0 };
+  const w: Any = { home: temp(), out: [], calls: [], verbs: [], git: [], waits: 0, letIn: true, ownSsh: false, down: '', banner: '', reads: 0 };
   w.there = {
     install: { ok: true },
     check: { ...CHECK, ...change },
@@ -74,7 +75,7 @@ function setup(change: object = {}) {
     const config = fs.readFileSync(args[args.indexOf('-F') + 1], 'utf8');
     if (/PreferredAuthentications none/.test(config)) {
       fs.writeFileSync(/UserKnownHostsFile "(.*)"/.exec(config)![1], `ravenseat-machine ssh-ed25519 ${HOST_KEY}\n`);
-      return { code: 255, err: 'Permission denied (publickey).' };
+      return { code: 255, err: `${w.banner}Permission denied (publickey).` };
     }
     if (!w.letIn) return { code: 255, err: 'ola@192.0.2.20: Permission denied (publickey,password).' };
     const verb = /worker\.mjs (\w+)/.exec(args.at(-1)!)?.[1] ?? (input.includes('worker.mjs.${process.pid}') ? 'install' : 'dropKey');
@@ -200,7 +201,7 @@ describe('acceptance 2: each error gives one line that says what to do', () => {
     ['no git', (w) => (w.there.check.git = null), /^git +was not found.*sudo apt install git/],
     ['no git on a Mac', (w) => Object.assign(w.there.check, { git: null, platform: 'darwin' }), /^git +was not found.*xcode-select --install/],
     ['Claude Code as root', (w) => (w.there.check.account = 'root'), /^Claude Code +Claude Code with full access cannot run as root\. Connect with a normal user account/],
-    ['another system', (w) => (w.there.check.platform = 'win32'), /works with macOS and Linux only/],
+    ['another system', (w) => (w.there.check.platform = 'freebsd'), /works with macOS, Linux and Windows only/],
     ['a start file that breaks the call', (w) => (w.there.check = { code: 2, err: 'bashrc: line 3: oops' }), /oops\. Sign in there with SSH and look for an error in that user's shell start files/],
     ['a full disk', (w) => (w.there.prepare = bad('failed', 'ENOSPC: no space left')), /^ENOSPC: no space left\. Fix that on that machine, then run add again/],
     ['the client ends with the connection', (w) => (w.there.state = { ok: true, state: { status: 'ended', reason: 'crashed', tip: BASE } }), /ended when the connection dropped.*sudo loginctl enable-linger ola\./],
@@ -395,6 +396,85 @@ describe('acceptance 3: the test task', () => {
     const w = setup();
     await w.approve();
     expect(w.text()).not.toContain('NOTE');
+  });
+});
+
+describe('a Windows machine (MACH-WIN-1)', () => {
+  const windows = (change: object = {}) => {
+    const w = setup({ platform: 'win32', path: 'C:\\Windows\\system32', ...change });
+    w.banner = 'debug1: Remote protocol version 2.0, remote software version OpenSSH_for_Windows_9.5\r\n';
+    return w;
+  };
+  const commands = (w: Any) => w.calls.filter((c: Any) => c.program === 'ssh').map((c: Any) => c.args.at(-1));
+
+  it('is accepted with the same command: the fingerprint file of Windows, a test task without sh, and ready', async () => {
+    const w = windows();
+    expect(await w.add()).toBe(1);
+    expect(w.out).toContain('Compare it with what this command shows on that machine itself: ssh-keygen -lf C:\\ProgramData\\ssh\\ssh_host_ed25519_key.pub');
+    const files: string[] = [];
+    const { git } = w.deps;
+    w.deps.git = async (cwd: string, args: string[], env: object) => {
+      if (args[0] === 'add') files.push(args[1], fs.readFileSync(path.join(cwd, args[1]), 'utf8'));
+      return git(cwd, args, env);
+    };
+    expect(await w.approve(), w.text()).toBe(0);
+    expect(w.link().system).toBe('windows');
+    expect(w.out.slice(-3)[0]).toBe('mac-mini is ready for tasks with Claude Code.');
+    expect(files[0]).toBe('test-task.cjs');
+    expect(() => new vm.Script(files[1])).not.toThrow(); // read, not run
+    expect(w.order.mission).toContain('exactly this one command, in the foreground, and wait until it ends (about 25 seconds): node test-task.cjs\n');
+    for (const c of commands(w).slice(2)) expect(c).toMatch(/^cmd \/c "set RVS_SSH=1& cd \/d %USERPROFILE%& [^"]*"$/); // no text for sh
+  });
+
+  it('Antigravity gets the mission for Windows in its arguments too', async () => {
+    const w = windows({ clients: { claude: NONE, codex: NONE, antigravity: client() } });
+    expect(await w.approve(), w.text()).toBe(0);
+    expect(w.order.args.at(-1)).toBe(w.order.mission);
+    expect(w.order.mission).toContain('node test-task.cjs');
+  });
+
+  it('our key is not let in: the file for an administrator is named with its strict rights, and the one for another account', async () => {
+    const w = windows();
+    w.letIn = false;
+    expect(await w.approve()).toBe(1);
+    const { line } = w.link();
+    const admin = w.out.findIndex((l: string) => l.startsWith('ola is an administrator there'));
+    expect(w.out[admin]).toContain('Run as administrator');
+    expect(w.out[admin + 1]).toBe(
+      ['$f = "$env:ProgramData\\ssh\\administrators_authorized_keys"; Add-Content -Path $f -Value ', "'', '", line, "'; icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'"].join(''),
+    );
+    expect(w.out[admin + 2]).toContain('ola is not an administrator');
+    expect(w.out[admin + 3]).toContain(`"$HOME\\.ssh\\authorized_keys" -Value '', '${line}'`);
+    expect(w.text()).not.toMatch(/umask|chmod|undefined/);
+    expect(w.own.args.at(-1)).toBe('cmd /c "set RVS_SSH=1& cd /d %USERPROFILE%& node -"');
+    expect(w.own.input).toContain(line);
+    w.letIn = true; // pasted
+    expect(await w.add()).toBe(0);
+  });
+
+  const cases: [string, (w: Any) => void, RegExp][] = [
+    ['the task ends with the connection', (w) => (w.there.state = { ok: true, state: { status: 'ended', reason: 'crashed', tip: BASE } }), /ended when the connection dropped, so a task would too\. .*as administrator on that PC: .*Start-Service winmgmt\. .*allow node\.exe/],
+    ['the task cannot be started outside the session', (w) => (w.there.start = { ok: false, code: 'outside', why: 'the task could not be started outside the SSH session: Start-Service winmgmt' }), /^the task could not be started outside the SSH session: Start-Service winmgmt$/],
+    ['no node', (w) => (w.there.install = { out: 'RVS1-PATH C:\\Windows\r\nRVS1-NO-NODE\r\n', code: 1 }), /^node was not found over SSH\. Path there: C:\\Windows\. .*Environment Variables.*Restart-Service sshd/],
+    ['no client', (w) => (w.there.check.clients = { claude: NONE, codex: NONE, antigravity: NONE }), /^A client .* was not found over SSH\. Path there: C:\\Windows\\system32\. .*Restart-Service sshd/],
+    ['no git', (w) => (w.there.check.git = null), /^git +was not found.*winget install --id Git\.Git -e/],
+    ['not signed in', (w) => (w.there.check.clients = { claude: NONE, codex: NONE, antigravity: client('no') }), /^Antigravity +Antigravity is not signed in over SSH\. .*GEMINI_API_KEY as an environment variable of that user in Windows/],
+  ];
+  it.each(cases)('%s: one line that says what to do there', async (_name, change, line) => {
+    const w = windows();
+    change(w);
+    expect(await w.approve()).toBe(1);
+    expect(w.out.filter((l: string) => line.test(l)), w.text()).toHaveLength(1);
+    expect(w.text()).not.toMatch(/is ready|undefined|zshrc|loginctl|Secret Service|sudo/);
+  });
+
+  it('no SSH server: how to turn it on in Windows is named, also when nothing answers', async () => {
+    for (const why of ['Connection refused', 'Connection timed out']) {
+      const w = windows();
+      w.down = `ssh: connect to host 192.0.2.20 port 22: ${why}`;
+      expect(await w.approve()).toBe(1);
+      expect(w.text()).toContain('Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd');
+    }
   });
 });
 

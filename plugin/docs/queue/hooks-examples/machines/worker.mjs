@@ -4,7 +4,7 @@
 // Main calls it over SSH as `node ~/.ravenseat-worker/<main id>/worker.mjs <verb> [run id]`, with one JSON object on
 // stdin. Each answer line is `RVS1 ` and then JSON, since a login shell can print text of its own. The first answer has
 // ok: true, or ok: false with a code and why; the exit code is 0 or 1. Node built-ins only, no install, no server, no
-// open port, no shell. For macOS and Linux.
+// open port, no shell. For macOS, Linux and Windows.
 //
 //   check             versions, the clients found, signed in or not, the system, the PATH, the account's name, signs of a
 //                     normal account
@@ -37,14 +37,23 @@
 //
 // Who lives how long: `start` starts a supervisor in its own session, and the supervisor starts the client in another. So
 // neither ends with the SSH connection, and the client's group can be ended without ending the supervisor.
+//
+// WINDOWS has no sessions or groups of that kind. (1) Its SSH server can end all that a session started when the connection drops.
+// So a verb that can start a task is carried out by a process that Windows itself starts, outside the session (goOutside), and
+// the supervisor comes from that one. (2) One of our own processes is known by a named pipe it holds, which is gone when it is; a client by
+// its pid and the moment it was started. (3) A stop ends each process that comes from the client, and there is no soft signal:
+// it is ended at once.
 // =============================================================
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
+const WINDOWS = process.platform === 'win32';
 const LIMIT_MS = 4 * 60 * 60 * 1000;
 const GRACE_MS = 10_000;
 const PIECE_BYTES = 48 * 1024;
@@ -56,6 +65,8 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$/;
 const AT_ONCE_MAX = 20;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The same for code that cannot wait in another way. */
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** A refusal or failure with a word main can act on. `more` goes into the answer. */
 class Refused extends Error {
@@ -87,9 +98,9 @@ function writeWhole(file, text) {
         fs.renameSync(temp, file);
         break;
       } catch (e) {
-        // Only on Windows (the tests) does a reader stand in the way, for a moment.
-        if (process.platform !== 'win32' || tries >= 100) throw e;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        // Only on Windows does a reader stand in the way, for a moment.
+        if (!WINDOWS || tries >= 100) throw e;
+        pause(20);
       }
     }
   } catch (e) {
@@ -136,6 +147,44 @@ function ps(columns, which) {
   return r.stdout;
 }
 
+const PIPES = '\\\\.\\pipe\\';
+const pipeName = () => `ravenseat-${randomBytes(16).toString('hex')}`;
+const POWERSHELL = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+/** Windows: the processes as lines with pid, parent pid and start time (100 ns since the year 1). */
+function askWindows(only = '') {
+  const query =
+    `Get-CimInstance Win32_Process ${only} -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop | Where-Object { $_.CreationDate } | ` +
+    "ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToUniversalTime().Ticks }";
+  const r = spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60_000, windowsHide: true });
+  if (r.error || r.status !== 0) throw new Error(`Windows could not list its processes: ${r.error?.message ?? r.stderr.trim().slice(0, 500)}`);
+  return r.stdout;
+}
+
+/** Was it born at ms? "born" is that number, or "from-to" for a client: the moments right before and after we started it. */
+const isBorn = (born, ms) => {
+  const [from, to = from] = String(born).split('-').map(Number);
+  return ms >= from && ms <= to;
+};
+
+/**
+ * The lines of askWindows as processes() gives them. Windows has no groups, so each process is its own. It keeps the number of a parent
+ * that has ended, and gives that number to a new process: a parent counts only when it is older than the child. One of
+ * known ({ pid, born }) that has ended is in the list all the same, so what it started is still found.
+ */
+export function windowsProcesses(text, known = []) {
+  const all = [...text.matchAll(/^(\d+) (\d+) (\d+)\r?$/gm)].map(([, pid, ppid, ticks]) => ({ pid: Number(pid), ppid: Number(ppid), ms: Number(BigInt(ticks) / 10_000n) - 62_135_596_800_000 }));
+  const pids = new Set(all.map((p) => p.pid));
+  const gone = known.filter((k) => k.born && !pids.has(k.pid)).map(({ pid, born }) => ({ pid, ppid: 0, ms: Number.parseInt(born, 10), born }));
+  const at = new Map([...all, ...gone].map((p) => [p.pid, p]));
+  return [...at.values()].map(({ pid, ppid, ms, born }) => ({
+    pid,
+    ppid: at.get(ppid)?.ms <= ms ? ppid : 0,
+    pgid: pid,
+    born: born ?? known.find((k) => k.pid === pid && k.born && isBorn(k.born, ms))?.born ?? String(ms),
+  }));
+}
+
 /**
  * When the process with this pid was born, as text that no later process with the same pid can have; null when there is
  * none (one that has ended and waits to be collected counts as none). Throws when it cannot be told.
@@ -147,8 +196,8 @@ export function bornOf(pid, platform = process.platform) {
     return stat && `${bootId()}:${stat.start}`;
   }
   if (platform === 'win32') {
-    // Not a supported worker: enough to start and follow a run in the tests. `stop` refuses, since this proves no birth.
-    return signalGroup(pid, 0) ? 'alive' : null;
+    if (!signalGroup(pid, 0)) return null; // the question below takes seconds
+    return windowsProcesses(askWindows(`-Filter 'ProcessId=${pid}'`))[0]?.born ?? null;
   }
   const line = ps(['state', 'lstart'], ['-p', String(pid)]).trim();
   if (!line || line.startsWith('Z')) return null;
@@ -156,12 +205,29 @@ export function bornOf(pid, platform = process.platform) {
 }
 
 const who = (pid) => ({ pid, born: bornOf(pid) });
-const isThere = (p) => Boolean(p?.born) && bornOf(p.pid) === p.born;
+function isThere(p) {
+  if (!p?.born) return false;
+  if (!WINDOWS) return bornOf(p.pid) === p.born;
+  if (p.born.startsWith('ravenseat-')) return fs.readdirSync(PIPES).includes(p.born);
+  const born = bornOf(p.pid);
+  return born !== null && isBorn(p.born, Number(born));
+}
+
+let mine = null;
+/** This process, as another one can look for it. On Windows it holds a pipe with that name from now on. */
+function me(name = pipeName()) {
+  if (!WINDOWS) return who(process.pid);
+  if (!mine) {
+    net.createServer((socket) => socket.destroy()).listen(PIPES + name).unref();
+    mine = { pid: process.pid, born: name };
+  }
+  return mine;
+}
 
 /** Signals the group `pid` leads. False when nothing in it can be signalled. */
 function signalGroup(pid, signal) {
   try {
-    process.kill(process.platform === 'win32' ? pid : -pid, signal);
+    process.kill(WINDOWS ? pid : -pid, signal);
     return true;
   } catch (e) {
     if (e.code === 'ESRCH' || e.code === 'EPERM') return false;
@@ -177,8 +243,8 @@ export const psProcesses = (text) =>
   });
 
 /** The processes here: { pid, ppid, pgid, born }, `born` as bornOf gives it. Each is one read, so its parent and its birth belong together. */
-function processes() {
-  if (process.platform === 'win32') return [];
+function processes(known) {
+  if (WINDOWS) return windowsProcesses(askWindows(), known);
   if (process.platform !== 'linux') return psProcesses(ps(['pid', 'ppid', 'pgid', 'state', 'lstart'], ['-A']));
   const boot = bootId();
   return fs.readdirSync('/proc').flatMap((name) => {
@@ -217,7 +283,7 @@ export async function endRun(client, graceMs, { also = [], before = () => {}, li
   let reused = false; // the client has ended, and its pid is another process now
   const look = () => {
     try {
-      const all = list();
+      const all = list([...known.values()]);
       reused = all.some((p) => p.pid === client.pid && p.born !== client.born);
       const family = familyOf([...known.values()], all);
       for (const { pid, born } of family) known.set(pid, { pid, born });
@@ -280,6 +346,46 @@ function tipOf(ctx, cwd, branch) {
   return null;
 }
 
+// ---- Programs on Windows ------------------------------------------------------------------------------------------------------
+
+/**
+ * What to start for a program's name: { file, args, env }. Elsewhere that is the name itself. Windows starts only .exe files
+ * without a shell, and has no env program: the variables in front are set here. A client from npm is a .cmd file, which cannot be given
+ * every text as an argument, so the file it starts is read from it.
+ */
+export function programFor(program, args, env, windows = WINDOWS) {
+  if (!windows) return { file: program, args, env };
+  if (program === 'env') {
+    const n = args.findIndex((a) => !/^[A-Za-z_]\w*=/.test(a));
+    if (n < 0) throw new Error('there is no program after env');
+    const set = Object.fromEntries(args.slice(0, n).map((a) => a.split(/=(.*)/s).slice(0, 2)));
+    return programFor(args[n], args.slice(n + 1), { ...env, ...set }, windows);
+  }
+  if (/[\\/]/.test(program)) return { file: program, args, env };
+  const folders = String(Object.entries(env).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? '').split(';').map((d) => d.replaceAll('"', '').trim()).filter((d) => path.isAbsolute(d));
+  for (const folder of folders) {
+    for (const ext of ['.exe', '.cmd', '.bat']) {
+      const file = path.join(folder, `${program}${ext}`);
+      if (!fs.existsSync(file)) continue;
+      if (ext === '.exe') return { file, args, env };
+      const target = [...fs.readFileSync(file, 'utf8').matchAll(/"%(?:~dp0|dp0%)\\?([^"%]+\.(?:[cm]?js|exe))"/gi)].map((m) => path.join(folder, m[1])).filter((f) => !/[\\/]node\.exe$/i.test(f)).at(-1);
+      if (!target) throw new Error(`${file} is a batch file, and which program it starts cannot be read from it: install the client as an .exe file, or with npm`);
+      return /\.exe$/i.test(target) ? { file: target, args, env } : { file: process.execPath, args: [target, ...args], env };
+    }
+  }
+  return { file: program, args, env };
+}
+
+/** spawnSync, for a client by its name. */
+function runProgram(program, args, o) {
+  try {
+    const p = programFor(program, args, o.env);
+    return spawnSync(p.file, p.args, { ...o, env: p.env });
+  } catch (error) {
+    return { error, status: null, stdout: '', stderr: '' };
+  }
+}
+
 // ---- A run ----------------------------------------------------------------------------------------------------------------
 
 /** What the verbs work with. `over`: another folder, git or time limit, for the tests. */
@@ -288,7 +394,7 @@ export function makeContext(over = {}) {
   const root = path.dirname(self);
   // uninstall removes this folder, so nothing works from a place that is not ours.
   if (path.basename(path.dirname(root)) !== '.ravenseat-worker') throw new Refused('place', 'this file must be in ~/.ravenseat-worker/<main id>/');
-  return { self, root, home: os.homedir(), env: process.env, git: runGit, write: writeWhole, run: spawnSync, limitMs: LIMIT_MS, graceMs: GRACE_MS, say, ...over };
+  return { self, root, home: os.homedir(), env: process.env, git: runGit, write: writeWhole, run: runProgram, limitMs: LIMIT_MS, graceMs: GRACE_MS, say, ...over };
 }
 
 function checkName(value, what) {
@@ -392,10 +498,10 @@ function finish(ctx, dir, { exit_code = null, signal = null, reason, unseen = st
 /** One at a time in a run's folder; a lock whose holder is gone is taken over. */
 async function withLock(dir, work) {
   const file = path.join(dir, 'end.lock');
-  const me = JSON.stringify(who(process.pid));
+  const holds = JSON.stringify(me());
   for (let halfSeen = 0; ; ) {
     try {
-      fs.writeFileSync(file, me, { flag: 'wx' });
+      fs.writeFileSync(file, holds, { flag: 'wx' });
       break;
     } catch (e) {
       if (e.code !== 'EEXIST') {
@@ -654,6 +760,15 @@ function glance(ctx, run) {
   return { run, status: 'running', started_at: seen.state.started_at, commits };
 }
 
+/** The load over the last minute. Windows counts none: there it is how many cores are busy, over half a second. */
+function loadNow() {
+  if (!WINDOWS) return os.loadavg()[0];
+  const look = () => os.cpus().map(({ times }) => [times.idle, Object.values(times).reduce((a, b) => a + b, 0)]);
+  const before = look();
+  pause(500);
+  return look().reduce((sum, [idle, all], i) => sum + (all > before[i][1] ? 1 - (idle - before[i][0]) / (all - before[i][1]) : 0), 0);
+}
+
 /** Load, cores, memory and disk in bytes, and the runs. Only numbers, names and times. */
 function stats(ctx) {
   const runs = path.join(ctx.root, 'runs');
@@ -666,7 +781,7 @@ function stats(ctx) {
   }
   return {
     platform: process.platform, // what "free" means for the memory
-    load: os.loadavg()[0],
+    load: loadNow(),
     cores: os.cpus().length,
     memory: { free: os.freemem(), total: os.totalmem() },
     disk,
@@ -681,6 +796,7 @@ function prepare(ctx, _run, { project }) {
   fs.mkdirSync(runs, { recursive: true });
   fs.mkdirSync(path.dirname(repo), { recursive: true });
   mustGit(ctx, ctx.root, ['init', '--bare', '-q', '--template=', repo]);
+  if (WINDOWS) mustGit(ctx, repo, ['config', 'core.longpaths', 'true']); // the worktree is deep in the home folder
   return { repo, runs };
 }
 
@@ -717,7 +833,7 @@ export async function start(ctx, run, input) {
   const fresh = path.join(ctx.root, 'runs', `.new-${run}-${process.pid}`);
   try {
     fs.mkdirSync(fresh, { recursive: true });
-    ctx.write(path.join(fresh, 'start.json'), JSON.stringify({ project, branch, base, before, refs: refsOf(ctx, repo, author), author, starter: who(process.pid) }));
+    ctx.write(path.join(fresh, 'start.json'), JSON.stringify({ project, branch, base, before, refs: refsOf(ctx, repo, author), author, starter: me() }));
     if (input.list) {
       ctx.write(path.join(fresh, 'mission.md'), mission);
       ctx.write(path.join(fresh, 'order.json'), JSON.stringify(order));
@@ -754,8 +870,9 @@ export async function start(ctx, run, input) {
 async function startSupervisor(ctx, run, dir, order) {
   const log = fs.openSync(path.join(dir, 'stderr.log'), 'a', 0o600);
   let child;
+  const name = WINDOWS ? pipeName() : null; // it holds this pipe before it takes its order
   try {
-    child = spawn(process.execPath, [ctx.self, '_supervise', run], { cwd: ctx.root, detached: true, windowsHide: true, stdio: ['ignore', 'ignore', log, 'ipc'], env: ctx.env });
+    child = spawn(process.execPath, [ctx.self, '_supervise', run, ...(name ? [name] : [])], { cwd: ctx.root, detached: true, windowsHide: true, stdio: ['ignore', 'ignore', log, 'ipc'], env: ctx.env });
   } finally {
     fs.closeSync(log);
   }
@@ -771,7 +888,7 @@ async function startSupervisor(ctx, run, dir, order) {
   });
   done.catch(() => {}); // error-ignored: awaited below, also when writing procs.json throws first
   try {
-    if (child.pid) ctx.write(path.join(dir, 'procs.json'), JSON.stringify({ supervisor: who(child.pid) }));
+    if (child.pid) ctx.write(path.join(dir, 'procs.json'), JSON.stringify({ supervisor: name ? { pid: child.pid, born: name } : who(child.pid) }));
   } catch (e) {
     child.disconnect(); // without its order it ends
     await done;
@@ -785,7 +902,8 @@ async function startSupervisor(ctx, run, dir, order) {
 }
 
 /** The process that stays with the client: starts it, ends it at the time limit, and writes how it ended. */
-async function supervise(ctx, run) {
+async function supervise(ctx, run, name) {
+  if (name) me(name);
   const order = await new Promise((resolve) => {
     process.once('message', resolve);
     process.once('disconnect', () => resolve(null));
@@ -805,14 +923,17 @@ async function supervise(ctx, run) {
     );
     const files = [fs.openSync(path.join(dir, 'mission.md'), 'r'), fs.openSync(path.join(dir, 'events.jsonl'), 'a', 0o600), fs.openSync(path.join(dir, 'stderr.log'), 'a', 0o600)];
     // A leader of its own session: endRun counts on it.
-    client = spawn(order.program, order.args, { cwd: path.join(dir, 'tree'), detached: true, windowsHide: true, stdio: files, env: gitEnv(author) });
+    const { file, args, env } = programFor(order.program, order.args, gitEnv(author));
+    const from = Date.now() - 100; // the clock of the process list is a little behind
+    client = spawn(file, args, { cwd: path.join(dir, 'tree'), detached: true, windowsHide: true, stdio: files, env });
+    const to = Date.now() + 100;
     ended = new Promise((resolve) => client.once('exit', (exit_code, signal) => resolve({ exit_code, signal })));
     await new Promise((resolve, reject) => {
       client.once('spawn', resolve);
       client.on('error', reject);
     });
     files.forEach((fd) => fs.closeSync(fd));
-    known = who(client.pid);
+    known = WINDOWS ? { pid: client.pid, born: `${from}-${to}` } : who(client.pid);
     ctx.write(path.join(dir, 'procs.json'), JSON.stringify({ supervisor, client: known }));
   } catch (e) {
     if (client?.pid) signalGroup(client.pid, 'SIGKILL');
@@ -833,8 +954,9 @@ async function supervise(ctx, run) {
   clearTimeout(timer);
   const unseen = await ending;
   const stop = stopNote(dir);
-  // What the client left running could still write in the worktree: its own group, and what the stop is ending right now.
-  if (process.platform !== 'win32') await endRun(known, order.graceMs, { also: stop?.started });
+  // What the client left running could still write in the worktree: its own group, and what the stop is ending right now. On
+  // Windows only after a stop or the time limit: there is no group, and to look takes seconds.
+  if (!WINDOWS || stop || late) await endRun(known, order.graceMs, { also: stop?.started });
   finish(ctx, dir, { ...end, reason: late ? 'timeout' : stop ? 'stopped' : end.exit_code === 0 ? 'done' : 'failed', unseen: unseen ?? stop?.unseen });
   await startNext(ctx);
 }
@@ -883,7 +1005,6 @@ export async function stop(ctx, run) {
     if (off) return { stopped: true, state: off };
     state = await stateOf(ctx, dir);
   }
-  if (process.platform === 'win32') throw new Refused('platform', 'stop needs a process group, which Windows does not have');
   if (state.status === 'ended') return { stopped: false, state };
   // The supervisor reads it when the client has ended, and waits for the same processes.
   const note = (seen) => {
@@ -957,17 +1078,135 @@ async function uninstall(ctx, _run, { known = [] } = {}) {
 
 export const VERBS = { check, stats, prepare, start, list, limit, read, state: async (ctx, run) => ({ state: await stateOf(ctx, runDir(ctx, run)) }), stop, report, clean, uninstall };
 
+// ---- Outside the SSH session, on Windows ----------------------------------------------------------------------------------------
+
+/** The verbs that can start a task. */
+const STARTS = new Set(['start', 'list', 'limit']);
+const HOW_OUT =
+  'On that PC, in PowerShell as administrator: Set-Service winmgmt -StartupType Automatic; Start-Service winmgmt. If that service (Windows Management Instrumentation) runs already, ' +
+  'the account may not be allowed to use it, or a security program stops what it starts: allow node.exe there';
+const START_OUT =
+  "$ErrorActionPreference = 'Stop'; $s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }; " +
+  '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:RVS_LINE; CurrentDirectory = $env:RVS_DIR; ProcessStartupInformation = $s }; ' +
+  'if ($r.ReturnValue -ne 0) { throw "Windows answered $($r.ReturnValue)" }';
+
+/**
+ * Has a verb carried out by a process that Windows starts, so it is not one that the SSH server ends with the session. They talk
+ * over a named pipe. The other end must first say the key: other accounts can see a pipe, and the order has our variables.
+ */
+async function goOutside(ctx, verb, run, input) {
+  const name = pipeName();
+  const key = randomBytes(16).toString('hex');
+  const env = { ...process.env };
+  delete env.RVS_SSH;
+  const server = net.createServer();
+  let timer;
+  let ours = null;
+  try {
+    const answer = await new Promise((resolve, reject) => {
+      const fail = (why) => reject(new Refused('outside', `the task could not be started outside the SSH session, so it would end with the connection (${why}). ${HOW_OUT}`));
+      timer = setTimeout(() => fail('no answer in 60 seconds'), 60_000);
+      server.on('error', (e) => fail(e.message));
+      server.on('connection', (socket) => {
+        let text = '';
+        socket.on('error', () => {}); // error-ignored: 'close' comes after it
+        socket.on('close', () => ours === socket && fail('it ended without an answer'));
+        socket.setEncoding('utf8').on('data', (d) => {
+          text += d;
+          if (!text.includes('\n')) return;
+          const line = text.slice(0, text.indexOf('\n'));
+          text = text.slice(line.length + 1);
+          if (ours === socket) return resolve(JSON.parse(line));
+          if (ours || line !== key) return socket.destroy();
+          ours = socket;
+          clearTimeout(timer);
+          socket.write(`${JSON.stringify({ verb, run, input, env })}\n`);
+        });
+      });
+      server.listen(PIPES + name, () => {
+        const line = `"${process.execPath}" "${ctx.self}" _outside ${name} ${key}`;
+        execFile(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', START_OUT], { env: { ...process.env, RVS_LINE: line, RVS_DIR: ctx.root }, windowsHide: true, timeout: 60_000 }, (e, _out, err) => {
+          if (e) fail(err.replace(/\s+/g, ' ').trim().slice(0, 300) || e.message);
+        });
+      });
+    });
+    const { ok, code, why, ...more } = answer;
+    if (!ok) throw new Refused(code, why, more);
+    return more;
+  } finally {
+    clearTimeout(timer);
+    server.close();
+    ours?.destroy();
+  }
+}
+
+/** The other end of goOutside. */
+async function answerOutside(name, key) {
+  const socket = net.connect(PIPES + name);
+  const order = await new Promise((resolve) => {
+    let text = '';
+    socket.on('error', () => {}); // error-ignored: nobody waits for us, and 'close' comes after it
+    socket.on('close', () => resolve(null));
+    socket.setEncoding('utf8').on('data', (d) => {
+      text += d;
+      if (text.endsWith('\n')) resolve(JSON.parse(text));
+    });
+    socket.write(`${key}\n`);
+  });
+  if (!order) return;
+  for (const k of Object.keys(process.env)) delete process.env[k];
+  Object.assign(process.env, order.env);
+  const back = (answer) => new Promise((resolve) => (socket.destroyed ? resolve() : socket.write(`${JSON.stringify(answer)}\n`, () => resolve()))); // the connection may be gone: the task goes on
+  await tell(back, () => VERBS[order.verb](makeContext(), order.run, order.input));
+  socket.end();
+}
+
+/**
+ * git's own two programs for a push and a fetch, on Windows: its shell leaves the quotes that git puts around the path, and git-receive-pack is
+ * not on the PATH there. Only the repos in our folder.
+ */
+async function passGit(ctx, words) {
+  const [, pack, project] = /(git-(?:upload|receive)-pack) .*[\\/]([^\\/']+)\.git'?$/.exec(words) ?? [];
+  const repo = pack && repoOf(ctx, project);
+  if (!repo || !fs.existsSync(repo)) throw new Error('this is not a repo of ravenseat');
+  const child = spawn('git', [pack.slice('git-'.length), repo], { stdio: 'inherit', windowsHide: true });
+  process.exitCode = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => resolve(code ?? 1));
+  });
+}
+
 // ---- The entry ---------------------------------------------------------------------------------------------------------------
 
 function say(answer) {
   return new Promise((resolve) => process.stdout.write(`RVS1 ${JSON.stringify(answer)}\n`, () => resolve()));
 }
 
-async function main([verb, run]) {
-  process.stdout.on('error', () => process.exit(0)); // the connection is closed: nobody listens, and the run goes on
+/** Gives the answer of the work, or its error as one. False after an error. */
+async function tell(to, work) {
   try {
+    await to({ ok: true, ...(await work()) });
+    return true;
+  } catch (e) {
+    await to({ ok: false, ...e.more, code: e instanceof Refused ? e.code : 'failed', why: e.message });
+    return false;
+  }
+}
+
+async function main(argv) {
+  const words = argv.join(' '); // PowerShell can give more than one word as one argument
+  const [verb, run, more] = words.split(' ');
+  process.stdout.on('error', () => process.exit(0)); // the connection is closed: nobody listens, and the run goes on
+  if (['_supervise', '_outside', 'git'].includes(verb)) {
+    try {
+      return await (verb === 'git' ? passGit(makeContext(), words) : verb === '_outside' ? answerOutside(run, more) : supervise(makeContext(), run, more));
+    } catch (e) {
+      process.exitCode = 1;
+      return console.error(e.message);
+    }
+  }
+  const ok = await tell(say, async () => {
     const ctx = makeContext();
-    if (verb === '_supervise') return await supervise(ctx, run);
     if (!Object.hasOwn(VERBS, verb ?? '')) throw new Refused('input', `unknown verb; the verbs are ${Object.keys(VERBS).join(', ')}`);
     let text = '';
     for await (const chunk of process.stdin.setEncoding('utf8')) text += chunk;
@@ -978,12 +1217,9 @@ async function main([verb, run]) {
       throw new Refused('input', 'stdin is not JSON'); // the parser's own words would repeat a part of it
     }
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Refused('input', 'stdin must be one JSON object');
-    await say({ ok: true, ...(await VERBS[verb](ctx, run, input)) });
-  } catch (e) {
-    process.exitCode = 1;
-    if (verb === '_supervise') console.error(e.message);
-    else await say({ ok: false, ...e.more, code: e instanceof Refused ? e.code : 'failed', why: e.message });
-  }
+    return WINDOWS && STARTS.has(verb) && (process.env.RVS_SSH || process.env.SSH_CONNECTION) ? goOutside(ctx, verb, run, input) : VERBS[verb](ctx, run, input);
+  });
+  if (!ok) process.exitCode = 1;
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === SELF) await main(process.argv.slice(2));
