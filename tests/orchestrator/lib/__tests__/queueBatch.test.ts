@@ -1278,7 +1278,7 @@ describe('queue.mjs batch (against a copy of the queue)', () => {
       ['=====T1=====', 'TITLE: TRACK T1 (a)', '', '## TRACK T1', '', mission, '=====T2=====', 'TITLE: TRACK T2 (b)', '', '## TRACK T2', '', 'Clean.', ''].join('\n'),
     );
     const out = execFileSync(process.execPath, [MAKE_MISSION, '--common', common, '--track', track, '--head', 'abc1234'], {
-      env: { ...process.env, QUEUE_ROOT: folder, QUEUE_CONFIG: join(folder, 'no-config.json') },
+      env: cleanEnvNoGit({ QUEUE_ROOT: folder, QUEUE_CONFIG: join(folder, 'no-config.json') }),
       cwd: folder,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
