@@ -548,13 +548,17 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     return (extra: Row = {}) => hostWith({}, { ...extra, shellContext: { get k() { return config(); }, git, questions, readEnvironment: none, ...files } });
   };
 
-  it('SELF-REST-1: a push of another branch is refused also with the owner\'s word, and the refusal names their own terminal; one in push.allowBranches goes on "push"', async () => {
+  it('SELF-REST-1: a push of another branch goes on a word or a yes that names it (PUSH-DOCS-1), else the refusal says the way; one in push.allowBranches goes on "push"', async () => {
     const host = await pushHost();
-    for (const said of [says('push'), [asks('Should I push topic at a1a1a1a?'), ...says('yes')]]) {
-      const [text] = await answers(`${push} origin topic`, chat(said), TOP, host()); // before the call; Codex asks nothing after a refusal
-      expect(text).toMatch(/Push of topic: not the base branch.*No word in this chat opens it.*their own terminal/);
-      expect(text).not.toMatch(/Say yes|own "push" in this chat/);
-    }
+    const named = [says('push topic'), [asks('Should I push topic at a1a1a1a?'), ...says('yes')]];
+    // before the call; Codex asks nothing after a refusal
+    const first = async (said: ReturnType<typeof says>) => (await answers(`${push} origin topic`, chat(said), TOP, host()))[0];
+    const text = await first(says('push'));
+    expect(text).toMatch(/Push of topic: not the base branch.*"push" that names this branch.*their own terminal/);
+    expect(text).not.toMatch(/Say yes|No word in this chat/);
+    for (const said of named) expect(await answers(`${push} origin topic`, chat(said), TOP, host())).toEqual([null, null]);
+    settings.push = { mode: 'threshold' }; // the other modes keep the rule
+    for (const said of [says('push'), ...named]) expect(await first(said)).toMatch(/Push of topic: not the base branch.*No word in this chat opens it.*their own terminal/);
     settings.push = { allowBranches: ['topic'] };
     expect(await answers(`${push} origin topic`, chat(says('push')), TOP, host())).toEqual([null, null]);
   });
@@ -895,16 +899,20 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
       }
     });
 
-    it('AC4: the same call in Claude Code, which can ask, gets the question also with the word', async () => {
+    it('AC4: the same call in Claude Code, which can ask, gets the question without the word, and one line with it (PUSH-DOCS-1)', async () => {
       const { decideShell, controlsQuestion, ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
       const none = () => null;
       const git = (_cwd: string, args: string[]) => three(args);
       const questions = { pushVerdict: none, secretQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, controlsQuestion: (cwd: string, k: object, sent: null) => controlsQuestion(cwd, k, sent, git), ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git) };
-      const payload = { cwd: root, permissionMode: 'default', transcript: said(), agent: { id: null, type: null }, tool: { name: 'Bash', input: { command: main } } };
-      const answer = decideShell(payload, { k: config(), git, questions, readEnvironment: none, dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') });
+      const ask = (transcript: string | null) =>
+        decideShell({ cwd: root, permissionMode: 'default', transcript, agent: { id: null, type: null }, tool: { name: 'Bash', input: { command: main } } }, { k: config(), git, questions, readEnvironment: none, dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') });
+      const answer = ask(null);
       expect(answer).toMatchObject({ decision: 'ask', rule: 'push-questions' });
       expect(answer.reason).toMatch(NO_GATES);
-      expect(answer.reason).not.toContain(LINE);
+      const word = ask(said());
+      expect(word.decision ?? null).toBeNull();
+      expect(word.note).toContain('No gates are set up, so nothing automatic checked this push.');
+      for (const a of [answer, word]) expect(`${a.reason} ${a.note}`).not.toContain(LINE);
     });
   });
 

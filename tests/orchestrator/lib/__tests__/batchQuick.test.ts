@@ -428,8 +428,8 @@ describe('BATCH-FAST-1: with trusted evidence the batch reuses the green quick g
   const OWN = { gateEvidence: { mode: 'own' } };
 
   it('AC1, AC2, AC5, AC6: green U, K and D tasks with no shared file land with no gate run, and push-check still asks for the full gate', async () => {
-    // A required pre-push run, so a missing full gate blocks (PUSH-HOLDS-CUT-2: it does not by itself).
-    const p = project({ ...OWN, push: { prepush: 'npm t' } });
+    // A required pre-push run, so a missing full gate blocks (PUSH-HOLDS-CUT-2: not by itself; PUSH-DOCS-1: not in mode owner).
+    const p = project({ ...OWN, push: { mode: 'threshold', prepush: 'npm t' } });
     const origin = path.join(p.folder, 'origin.git');
     p.g(['init', '-q', '--bare', origin]);
     p.g(['remote', 'add', 'origin', origin]);

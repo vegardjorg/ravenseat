@@ -423,7 +423,7 @@ describe('G-1: the Push: line agrees with push-check', () => {
   });
 
   it('a missing pre-push proof: BLOCKED with the pre-push line', () => {
-    const cfg = { push: { mode: 'owner', ciProof: true, ciProofWorkflows: ['ci'], prepush: 'npm test' } };
+    const cfg = { push: { mode: 'threshold', ciProof: true, ciProofWorkflows: ['ci'], prepush: 'npm test' } };
     const proof = { verdict: 'off', proof: null };
     const pre = PE.check({ cfg, folder, sha: TIP, proof });
     expect(pre.blocked).toBe(true);
@@ -433,6 +433,10 @@ describe('G-1: the Push: line agrees with push-check', () => {
     expect(shown.reason).toBe(want.verdict.reason);
     expect(shown.text).toContain('pre-push: no run recorded');
     expect(shown.next).toBe(want.next);
+    // PUSH-DOCS-1: in push mode owner the word of the owner decides, so the missing run blocks nothing there.
+    const owner = { push: { ...cfg.push, mode: 'owner' } };
+    expect(pushVerdict({ batch, cfg: owner, folder, proof }).verdict).toBe(pushCheck(owner, [], proof).verdict.verdict);
+    expect(pushVerdict({ batch, cfg: owner, folder, proof }).verdict).not.toBe('BLOCKED');
   });
 
   it('an open merge hold: BLOCKED naming it, and the merge hold record for the Review header', () => {

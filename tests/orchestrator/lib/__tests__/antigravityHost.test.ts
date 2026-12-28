@@ -528,7 +528,7 @@ describe('AGY-PUSH-CHAT-1: an ordinary push from the Antigravity chat', () => {
     await refused('a red run', /base is red/, line, word(), { made, more: { ...gates, pushVerdict: () => 'made: base is red' } });
     await refused('a call out of time', /./, line, word(), { made, more: gates, elapsed: () => BUDGET_MS }); // the push itself passed, so its line is held back
     settings.approvals = { ask: true }; // no yes in the chat counts there
-    await refused('approvals.ask on', NO_GATES, line, word(), { made, more: gates });
+    await refused('approvals.ask on', /approvals\.ask is on/, line, word(), { made, more: gates });
     settings = {};
     expect(await send(line, word(), { made, more: gates })).toEqual({});
     expect(notes).toEqual(['ravenseat: this push goes on. This project has no gates, so no gate has checked this code.']);

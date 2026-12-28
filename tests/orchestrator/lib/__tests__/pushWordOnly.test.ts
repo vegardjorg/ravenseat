@@ -15,7 +15,7 @@ import path from 'node:path';
 
 import * as PB from '../../../../plugin/scripts/orchestrator/lib/pushBatch';
 
-// A pre-push run is required here, so a missing full gate blocks and has a next step (PUSH-HOLDS-CUT-2).
+// A pre-push run is required here, so a missing full gate blocks outside push mode owner (PUSH-HOLDS-CUT-2, PUSH-DOCS-1).
 const SETUP = PB.pushSetup({ push: { minTasks: 10, prepush: 'npm t' } });
 const batch = { taskCount: 1, commits: 3, firstParent: 1, tip: 'a'.repeat(40), tasks: ['A-1'], oldestAt: null } as never;
 const tip = 'c'.repeat(40);
@@ -64,9 +64,11 @@ describe('acceptance 1: no push command or push suggestion without the owner\'s 
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toMatch(
       /^Next: the orchestrator does not push by itself below minTasks .*When the owner has said "push"/,
     );
-    // A step that pushes nothing still prints.
-    expect(ci({ fullGate: 'missing', deltaBase: 'd'.repeat(40) })).toContain('ravenseat gates --delta');
-    expect(PB.nextStep({ verdict: v({ fullGate: 'missing' }), batch, setup: SETUP, fullGate: 'missing' })).toContain('ravenseat gates --full');
+    // A step that pushes nothing still prints, where a missing proof holds the push (PUSH-DOCS-1: not in push mode owner).
+    const step = (setup: object, x: object) => PB.nextStep({ verdict: PB.batchVerdict({ batch, setup, fullGate: 'missing', ...x } as never), batch, setup, fullGate: 'missing', ...x } as never);
+    expect(step(th, { deltaBase: 'd'.repeat(40), ciProof: true })).toContain('ravenseat gates --delta');
+    expect(step(th, {})).toContain('ravenseat gates --full');
+    expect(step(SETUP, {})).toBeNull();
   });
   it('the verdict and the full gate hint state the proof, never suggest a push', () => {
     for (const fullGate of ['missing', 'red'])
@@ -164,7 +166,8 @@ describe('acceptance 2: a batch/ push without the owner\'s word is refused in on
 
 describe('acceptance 3: after the owner\'s word, the CI proof steps and the main push as before', () => {
   it('nextStep with the word prints the proof push command, the watch and the NOT YET override', () => {
-    const step = PB.nextStep({ verdict: v({ fullGate: 'missing', ciProof: true }), batch, setup: SETUP, fullGate: 'missing', ciProof: true, now, tip, batchName: 'batch/2026-12-17-4', pushWord: true } as never);
+    // A red full run: in push mode owner a missing one holds nothing and has no step (PUSH-DOCS-1).
+    const step = PB.nextStep({ verdict: v({ fullGate: 'red', ciProof: true }), batch, setup: SETUP, fullGate: 'red', ciProof: true, now, tip, batchName: 'batch/2026-12-17-4', pushWord: true } as never);
     expect(step).toBe(
       `Next: push the tip to a new batch/2026-12-17-4 branch for the CI proof (git push origin ${tip}:refs/heads/batch/2026-12-17-4; main itself is not pushed; it needs the owner's push word), then watch CI there: ravenseat push-check --watch-ci ${tip} (run_in_background), then ravenseat push-check again.`,
     );

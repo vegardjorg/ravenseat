@@ -652,8 +652,11 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     g('commit', '-q', '-m', 'feat: a');
     seedQueue(folder, { projects: {} });
     const config = join(folder, 'queue.config.json');
-    // A required pre-push run, so a missing full gate blocks (PUSH-HOLDS-CUT-2: it does not by itself).
-    writeFileSync(config, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { prepush: 'npm t', controlsWarning: false, ciProof: true, ciProofWorkflows: ['CI'] }, gates: { full: ['node -v'] } }));
+    const gates = { full: ['node -v'] };
+    writeFileSync(config, JSON.stringify({ baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', push: { prepush: 'npm t', controlsWarning: false, ciProof: true, ciProofWorkflows: ['CI'] }, gates }));
+    // A red full run on the tip: in push mode owner a missing one blocks nothing (PUSH-DOCS-1), a red one does.
+    const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    GE.append(GE.storeFile(folder), GE.entry({ kind: 'full', sha: g('rev-parse', 'HEAD').trim(), clean: true, cleanAfter: true, exit: 1, gates: gates.full, setupHash: GE.setupHash(gates) }));
     const gh = join(folder, 'gh-none.mjs');
     writeFileSync(gh, "export default () => ({ code: 0, out: '[]' });\n");
     const heads = join(folder, 'heads.txt');

@@ -164,6 +164,8 @@ const PUSH_ASK = 'approvals.ask is on, so no word in this chat opens it: the own
 const NO_GATES = 'ravenseat: this push goes on. This project has no gates, so no gate has checked this code.';
 /** The same for a branch that is none of those: Claude Code asks in a dialog there (push.otherBranches), and here no dialog reaches a person. */
 const PUSH_BRANCH = 'No word in this chat opens it: the owner pushes this branch from their own terminal, or names it in push.allowBranches in queue.config.json, and then their "push" lets it through.';
+/** PUSH-DOCS-1: the same in push mode owner, where a word that names the branch counts (decideShell's branchWord). */
+const PUSH_BRANCH_WORD = 'The owner\'s own "push" that names this branch in this chat, or their yes to your one question that names it, lets it through. Without that they push it from their own terminal.';
 const PUSH_CHAT_DENY = Object.freeze({ ...PUSH_DENY, reason: `push-guard: this line pushes, or runs a git command the guard cannot read (an alias?), and it is not one plain push that can be checked against the owner's word. ${PUSH_CHAT}` });
 const PUSH_ASK_DENY = Object.freeze({ ...PUSH_CHAT_DENY, reason: PUSH_CHAT_DENY.reason.replace(PUSH_CHAT, () => PUSH_ASK) });
 const PUSH_ELSEWHERE_DENY = Object.freeze({ ...PUSH_DENY, reason: "push-guard: the workdir of this push is not in this project's repository, and the owner's word here is for this project alone. The owner pushes the other repository from their own terminal." });
@@ -652,7 +654,10 @@ function createHost({
     const free = unread && !cfg.configError && PB.wordNeeded(cfg) && HP.wordCounts(cfg) && alone.remote === (cfg.remote || 'origin');
     // Only a push that lacks the owner's word is told how to get it; a secret or a private file in it is not theirs to wave on.
     const wayOn = (why, rule) => {
-      if (rule === 'push-branch') return `${require('../../noDialog.js').heldStep(why)} ${PUSH_BRANCH}`; // without the dialog's "Say yes"
+      if (rule === 'push-branch') {
+        const byWord = !unread &&PB.ownerAskOn(cfg) && HP.wordCounts(cfg);
+        return `${require('../../noDialog.js').heldStep(why)} ${byWord ? PUSH_BRANCH_WORD : PUSH_BRANCH}`; // without the dialog's "Say yes"
+      }
       return !free && ['push-questions', 'push-tag'].includes(rule) ? `${why} ${asks ? PUSH_ASK : PUSH_CHAT}` : why;
     };
     const held = (why, rule = 'push-questions') => ({ kind: 'deny', rule, guard: 'push', reason: wayOn(why, rule) });
