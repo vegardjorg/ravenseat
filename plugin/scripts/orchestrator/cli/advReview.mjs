@@ -8,7 +8,7 @@
 //   xreviewStatus()                 `ravenseat xreview status`: the count, the running review, the last result
 //   advReviewTurnedOn(config)       who reads the code, said when a setting turns the review on (XREVIEW-OTHER-MODEL-1)
 //   advReviewChosen(config)         an agent was named in a setting: the one that was shown before is forgotten
-//   xreviewRun(id, agent)          `ravenseat xreview run <id> <agent>`: the background process of an agent outside this
+//   xreviewRun(id, agent)           `ravenseat xreview run <id> <agent>`: the background process of an agent outside this
 //                                   session, started by launch below; not for people. On a host that ends a run with
 //                                   its command (AGY-WAIT-REST-1) launch starts nothing, and the command that asked for
 //                                   the review and every pulse name this one for the orchestrator (runLines)

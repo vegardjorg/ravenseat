@@ -576,6 +576,7 @@ describe('Settings: External review', () => {
       { key: 'adversarialReview.everyCommits', value: '30' },
       { type: 'adv-review-agents', agents: ['claude', 'codex'] },
     ]);
+    expect(said).toContain('Agents for the external review: Claude, Codex');
   });
 
   it('ADV-TRIGGERS-1: the other starts are shown, and an answer without that row still draws', () => {

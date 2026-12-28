@@ -305,8 +305,11 @@ Three settings are all you need: on or off, every how many commits, and who revi
   `ravenseat secrets ignore <code>` sets a false alarm aside, and `xreview now --from <commit>` starts after it. A line
   with a value set aside is not sent: a fixed text stands in its place, so another secret on the same line stays here too.
   A large range is split by folder into at most three parts of 150,000 bytes, tests and docs last, and what was left out
-  is named. The agent is also told where the project is, so it can read the code around the changes, and not to open `.env` files, keys
-  or `privatePaths` there: an instruction, not a block. What it opens there goes to its company as it is, not masked. The answers are kept in the data folder, outside the packages; an agent is not pointed at the other's answer,
+  is named. In a review of commits the agent is also told where the project is, so it can read the code around the changes, and not to open
+  `.env` files, keys or `privatePaths` there. For Codex and Antigravity that is an instruction, not a block. Claude, when another client leads, is
+  started with rules that deny it those files (not tried with a real Claude Code yet); when `privatePaths` cannot be read, or the project's path has a
+  character such a rule cannot hold (a parenthesis, `[`, `]`), it gets no project folder. What an agent opens there goes to its company as it is, not masked. A
+  review of a plan or a report gets no project folder. The answers are kept in the data folder, outside the packages; an agent is not pointed at the other's answer,
   but the Codex sandbox does not stop it from reading that file.
 - **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google and with `claude` to Anthropic (when Claude Code leads, it stays with the provider of your session). The read-only sandbox stops
   Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and

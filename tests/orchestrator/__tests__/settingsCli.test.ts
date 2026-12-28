@@ -582,6 +582,17 @@ describe('ravenseat route', () => {
     expect(saved()).toEqual({ mode: 'full' });
   });
 
+  // XREVIEW-FRESH-EYES-1. e2e-ok: the state the command leaves in the data folder is the subject
+  it('L2: a chosen agent for the external review makes it forget the reader it showed before, also when the choice is taken away at once', async () => {
+    const state = path.join(root, 'q', 'adv-review.json');
+    fs.writeFileSync(state, JSON.stringify({ seq: 0, reader: { name: 'codex', at: '2026-12-27T10:00:00.000Z' } }));
+    const set = await ravenseat(['route', 'adversarial', 'claude']);
+    expect(set.code, set.err).toBe(0);
+    expect(JSON.parse(fs.readFileSync(state, 'utf8')).reader).toBeNull();
+    expect((await ravenseat(['route', 'reset'])).code).toBe(0);
+    expect(JSON.parse(fs.readFileSync(state, 'utf8')).reader).toBeNull();
+  });
+
   // ROUTE-ADV-SAVE-1: also the way Settings on the board saves (adv-review-agents). The review reads the client set by hand first.
   // e2e-ok: the file the command writes is the subject
   it('settings set adversarialReview.agents takes clientRoutes.adversarial away, also when the list itself is the same', async () => {

@@ -229,7 +229,7 @@ async function advSaveAgents(agents, id) {
   let problem = '';
   try {
     const answer = await writeWithGuard('/api/action', { type: 'adv-review-agents', agents });
-    messageWithInfo(`Agents for the external review:${agents.map(advName).join(', ')}`, answer);
+    messageWithInfo(`Agents for the external review: ${agents.map(advName).join(', ')}`, answer);
     await update(true);
     await getSettings();
   } catch (e) {

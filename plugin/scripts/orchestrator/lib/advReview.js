@@ -826,6 +826,15 @@ function privateProblem(config) {
   return unread.length ? `${unread[0]}, so no code was sent` : null;
 }
 
+/**
+ * The project folder an agent may look around in, and the paths there that stay closed (privatePaths): { root, closed }. Both are
+ * null for a plan or a report, whose files are all in the package, and when what is private cannot be read.
+ */
+function aroundOf(d, what) {
+  if (!d.root || what?.file || d.config?.configError || privateProblem(d.config)) return { root: null, closed: null };
+  return { root: d.root, closed: require('./privatePaths.js').entries(d.config).map((e) => e.path) };
+}
+
 /** Masks the parts, and writes the packages and one assignment per agent. Returns { left, parts } or { reason }. */
 function write(d, run, { parts, left, hidden }) {
   const texts = [];
@@ -841,7 +850,7 @@ function write(d, run, { parts, left, hidden }) {
   fs.mkdirSync(dir, { recursive: true });
   const files = texts.map((_, i) => path.join(dir, `package-${i + 1}.md`));
   texts.forEach((t, i) => fs.writeFileSync(files[i], t));
-  for (const agent of run.agents) fs.writeFileSync(path.join(dir, `assignment-${agent}.md`), assignmentText({ ...run, base: d.base, files, root: d.root }));
+  for (const agent of run.agents) fs.writeFileSync(path.join(dir, `assignment-${agent}.md`), assignmentText({ ...run, base: d.base, files, root: aroundOf(d, run.what).root }));
   return { left, parts: files.length };
 }
 
@@ -1534,12 +1543,14 @@ function noteOf(d, name) {
 async function runAgent(d, id, name) {
   let mine = false;
   let model = null;
+  let what = null;
   update(d.folder, (s) => {
     const a = s.running?.id === id && s.running.status === 'running' ? s.running.agents[name] : null;
     if (a?.state !== 'waiting' || a.pid || a.session) return null;
     Object.assign(a, { pid: process.pid, at: iso(d.now()) });
     mine = true;
     model = a.model ?? null;
+    what = s.running.what ?? null;
     return s;
   });
   if (!mine) return { ok: false, reason: `${name} is not waiting to run in ${id}` };
@@ -1549,7 +1560,7 @@ async function runAgent(d, id, name) {
   try {
     const cwd = path.join(dirOf(d.folder), id);
     const adapter = (d.clients ?? require('./clients/index.js')).clientFor(name);
-    const ask = { cwd, report, prompt: messageFor(d, id, name), model, root: d.root ?? null };
+    const ask = { cwd, report, prompt: messageFor(d, id, name), model, ...aroundOf(d, what) };
     let cmd = adapter.reviewRun(ask);
     const program = d.resolve(cmd.command, cmd.script);
     const { access, note, unsandboxed } = accessOf(d, adapter, program);

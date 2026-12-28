@@ -67,7 +67,9 @@ export async function cmdRoute() {
       die(`route: could not write ${file} (${e.message}). Nothing was changed.`);
     }
   }
-  const saved = changed ? `(${configSavedLine(file)})` : '(nothing changed)';
+  // As in `settings set` (cli/settings.mjs reviewLines): a chosen agent makes the external review forget the one it showed before.
+  if (kind === 'adversarial') (await import('./advReview.mjs')).advReviewChosen(KK.config({ fresh: true }));
+  const saved =changed ? `(${configSavedLine(file)})` : '(nothing changed)';
   if (kind === 'reset') return console.log(`Every row is back to its standard ${saved}.`);
   const row = RT.rowsOf({ cfg: KK.config({ fresh: true }), host }).find((r) => r.kind === kind);
   const [line, ...more] = RT.rowLines(row, refusals, host, out);

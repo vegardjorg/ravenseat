@@ -230,9 +230,9 @@ function routingStarts(row, locked) {
 /** When the adversarial review starts: the three settings there are, as in Settings. */
 function routingTriggers(d, locked) {
   const on = el('input', { id: 'routing-adv-on', type: 'checkbox', checked: d.triggers.enabled, disabled: locked });
-  on.addEventListener('change', () => routingSave('triggers', { key: 'adversarialReview.enabled', value: on.checked ? 'on' : 'off' }, `External review by itself:${on.checked ? 'on' : 'off'}`, '/api/setting'));
+  on.addEventListener('change', () => routingSave('triggers', { key: 'adversarialReview.enabled', value: on.checked ? 'on' : 'off' }, `External review by itself: ${on.checked ? 'on' : 'off'}`, '/api/setting'));
   const every = el('input', { id: 'routing-adv-every', type: 'number', min: 1, max: 500, value: d.triggers.every, disabled: locked || !d.triggers.enabled });
-  every.addEventListener('change', () => routingSave('triggers', { key: 'adversarialReview.everyCommits', value: every.value }, `External review every${every.value} commits`, '/api/setting'));
+  every.addEventListener('change', () => routingSave('triggers', { key: 'adversarialReview.everyCommits', value: every.value }, `External review every ${every.value} commits`, '/api/setting'));
   return el(
     'fieldset',
     { class: 'routing-triggers' },

@@ -1341,7 +1341,35 @@ describe('XREVIEW-OTHER-MODEL-1: Claude as the reviewer in a queue that another 
     expect(args.join(' ')).not.toMatch(/--effort low|skip-permissions/);
     expect(claude.reviewRun({ prompt: 'P', model: 'sonnet' }).args.join(' ')).toContain('--model sonnet');
     expect(args).not.toContain('--add-dir');
-    expect(claude.reviewRun({ prompt: 'P', model: null, root: '/p' }).args.slice(-2)).toEqual(['--add-dir', '/p']); // to read around the changes
+    expect(claude.reviewRun({ prompt: 'P', model: null, root: '/p', closed: [] }).args.slice(-2)).toEqual(['--add-dir', '/p']); // to read around the changes
+  });
+
+  /** The Read rules a run is started with; they stand in the list of --disallowed-tools. */
+  const denied = (args: string[]) => {
+    const list = args.slice(args.indexOf('--disallowed-tools') + 1);
+    return list.slice(0, list.findIndex((a) => a.startsWith('--'))).filter((a) => a.startsWith('Read('));
+  };
+
+  it('M1: with the project folder come rules that close .env files, key files and every private path, also in the worktrees', () => {
+    const root = path.join(os.tmpdir(), 'adv no such project');
+    const { args } = claude.reviewRun({ prompt: 'P', model: null, root, closed: ['notes', 'docs/own list.md'] });
+    const at = `/${root.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, c) => `/${c.toLowerCase()}`)}`;
+    expect(args.slice(-2)).toEqual(['--add-dir', root]);
+    for (const p of ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/id_rsa*', '**/.npmrc', '**/credentials.json', 'notes', 'notes/**', 'docs/own list.md', '.claude/worktrees/*/notes/**']) expect(denied(args), p).toContain(`Read(${at}/${p})`);
+    expect(args[args.indexOf('--disallowed-tools') + 1]).toMatch(/^Bash,.*Write/); // what was denied before still is
+  });
+
+  it('M1: a private list that is not known, or a path a rule cannot hold, gives no project folder', () => {
+    const root = path.join(os.tmpdir(), 'p');
+    for (const more of [{ root }, { root, closed: null }, { root: `${root} (old)`, closed: [] }, { root, closed: ['a(b'] }, { root: `${root}[1]`, closed: [] }, { root: null, closed: ['notes'] }]) {
+      const { args } = claude.reviewRun({ prompt: 'P', model: null, ...more });
+      expect(args, JSON.stringify(more)).not.toContain('--add-dir');
+      expect(denied(args)).toEqual([]);
+    }
+  });
+
+  it('M1: the note says what is kept out, and that the others are only told so', () => {
+    for (const part of ['.env files', 'key files', 'privatePaths', 'Codex and Antigravity are only told', 'not tested']) expect(claude.reviewNote).toContain(part);
   });
 
   it('it is said that the code goes to Anthropic, but not of the agent this session starts itself', () => {
@@ -1590,6 +1618,41 @@ describe('ADV-TRIGGERS-1: other starts than the count of commits', () => {
     await w.run(id, 'codex', 'NONE');
     w.pulse();
   };
+
+  it('M1 and L1: Claude as the reader gets the project folder for commits, with the private paths closed; not for a plan or a report, nor when the private list cannot be read', async () => {
+    const claude = CLIENTS.clientFor('claude');
+    /** The arguments the real adapter gives the run of this start; no client is started. */
+    const argsOf = async (kind: string, before: (w: any) => void = () => undefined) => {
+      const w = ready();
+      expect(w.begin(ofKind(w, kind)), kind).toMatchObject({ state: 'started' });
+      before(w);
+      let args: string[] = [];
+      const r = await AR.runAgent({
+        ...w.deps,
+        clients: { clientFor: () => claude },
+        resolve: () => ({ command: 'claude', pre: [] }),
+        exec: async (_c: string, a: string[], o: any) => {
+          args = a;
+          fs.writeFileSync(o.outFile, JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'NONE' }));
+          return { code: 0, tail: '', timedOut: false };
+        },
+      }, 'AR-1', 'codex');
+      expect(r, kind).toMatchObject({ ok: true, state: 'answered' });
+      return { w, args };
+    };
+    for (const kind of ['push', 'dplus']) {
+      const { w, args } = await argsOf(kind);
+      expect(args.slice(-2), kind).toEqual(['--add-dir', w.folder]);
+      expect(args.filter((a) => /^Read\(.*\/notes\/\*\*\)$/.test(a)).length, kind).toBeGreaterThan(0);
+    }
+    for (const kind of ['plan', 'investigation']) expect((await argsOf(kind)).args, kind).not.toContain('--add-dir');
+    const faults: ((w: any) => void)[] = [
+      (w) => (w.deps.config.privatePaths = 'notes/'),
+      (w) => (w.deps.config.privatePaths = ['../out']),
+      (w) => Object.defineProperty(w.deps.config, 'configError', { value: { message: 'half' }, enumerable: false }),
+    ];
+    for (const fault of faults) expect((await argsOf('push', fault)).args).not.toContain('--add-dir');
+  });
 
   describe('acceptance 1: each start has its own switch, and all are off by default', () => {
     it('with the default settings, or only the count on, each answers off, reads no git and writes nothing', () => {
