@@ -334,13 +334,13 @@ function advLastResult(r) {
 }
 
 /**
- * Starts one review, as `ravenseat xreview now`; who was not started comes with the answer. The focus goes to the box
- * first: action() turns the button off, and a button that is off loses it, so Esc would no longer close the box.
+ * Starts one review, as `ravenseat xreview now`; who was not started, and who starts at the next pulse, comes with the answer.
+ * The focus goes to the box first: action() turns the button off, and a button that is off loses it, so Esc would no longer
+ * close the box.
  */
 function advRunNow() {
   $('adv-review-box').focus();
-  const claude = advReaders(t.data.advReview).includes('claude');
-  return action({ type: 'adv-review-now' }, `External review started.${claude ? ' The Claude agent starts at the next pulse.' : ''}`);
+  return action({ type: 'adv-review-now' }, 'External review started.');
 }
 
 function advOpenBox() {

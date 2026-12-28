@@ -285,6 +285,33 @@ describe('the server: the actions', () => {
     expect(await post({ type: 'adv-review-agents', agents: ['antigravity'] }, { clientStates: async () => ({ antigravity: { state: 'missing' } }) })).toMatchObject({ status: 400, message: expect.stringMatching(/^antigravity cannot be chosen: /), ran: [] });
   });
 
+  it.each(['codex', 'antigravity'])('with %s leading, claude can be chosen when its program is on the PATH, and is not installed when it is not', async (host) => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-claude-'));
+    made.push(bin);
+    const env = { RAVENSEAT_HOST: process.env.RAVENSEAT_HOST, PATH: process.env.PATH };
+    try {
+      Object.assign(process.env, { RAVENSEAT_HOST: host, PATH: bin });
+      const choose = () => post({ type: 'adv-review-agents', agents: ['claude'] });
+      expect(await choose()).toMatchObject({ status: 400, message: 'claude cannot be chosen: it is not installed.', ran: [] });
+      for (const name of ['claude', 'claude.exe']) fs.writeFileSync(path.join(bin, name), '');
+      expect(await choose()).toMatchObject({ status: 200, ran: [['settings', 'set', 'adversarialReview.agents', 'claude']] });
+    } finally {
+      for (const [k, v] of Object.entries(env)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it("Run now says next pulse only for the session's own Claude agent, not for one started outside it", async () => {
+    const info = async (claude: object) => {
+      const folder = folderWith({ seq: 4, running: { id: 'AR-4', status: 'running', agents: { claude: { state: 'waiting', ...claude } } } });
+      return (await post({ type: 'adv-review-now' }, { folder })).answer.info;
+    };
+    expect(await info({ session: true })).toEqual(['The Claude agent starts at the next pulse.']);
+    expect(await info({ pid: 1 })).toEqual([]);
+  });
+
   it('demo mode refuses both', () => {
     for (const type of ['adv-review-now', 'adv-review-agents']) expect(DEMO.refusal('POST', '/api/action', { type }).status).toBe(409);
   });
@@ -760,6 +787,7 @@ describe('The counter at the top', () => {
     byId('adv-review-run').click();
     await flush();
     expect(said.join()).toContain('Not started: codex (gone).');
+    expect(said.join()).not.toContain('next pulse'); // the server says so, when it holds
     show({ config: configWith({ agents: ['antigravity'] }) });
     expect(byId('adv-review-where').textContent).toMatch(/Run now:Antigravity: The code is sent to Google\./);
     notReady('antigravity');

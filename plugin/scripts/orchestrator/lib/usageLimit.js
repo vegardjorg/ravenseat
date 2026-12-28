@@ -263,9 +263,10 @@ async function pauseAfterRun({ client, text, machine = null }, { folder, cfg, ho
     try {
       const ask = quota ?? require('./clientQuota.js').quotaOf;
       // First without the data folder: Antigravity keeps its answer there for ten minutes, and one from before this run is not
-      // full yet. With it when that gives nothing (the status line's reading is only there).
+      // full yet. With it when that gives nothing (the status line's reading is only there); agy, which has just failed and can
+      // take 15 seconds, is then not started again.
       reading = await ask(client, { now });
-      if (!reading?.windows?.length) reading = await ask(client, { folder: at, now });
+      if (!reading?.windows?.length) reading = await ask(client, { folder: at, now, run: () => Promise.reject(new Error('asked already')) });
     } catch {
       reading = null; // error-ignored: the time in the text counts, else the default pause
     }

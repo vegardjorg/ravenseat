@@ -99,6 +99,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On a busy PC, a push you approved in Antigravity or Codex is no longer denied because its check ran out of time (in Antigravity, run `ravenseat setup --client antigravity --apply` once to get the longer limit)
 - A long task text in `ravenseat edit --json` is no longer held as a write to your saved answers when your quoted line on the same call has quotation marks, a backslash or a dollar sign in it.
 - `ravenseat machines stop <run> --machine <name>` stops only that run, a loose file among the runs on the other machine no longer disturbs a run's cleanup, and damaged machine settings give one line instead of a stack trace.
+- Claude can be chosen for the external review on the board also when Codex or Antigravity leads the queue, and the board says that it starts at the next pulse only when it does.
 
 ### Added
 - Ravenseat can be installed and set up with only Codex on the machine: `node scripts/install.mjs --user`, then `ravenseat setup --client codex --apply` in your project; both have an `--undo`

@@ -95,6 +95,7 @@ describe('the state the board shows (presenceStates)', () => {
     const s = await states({}, async () => saved);
     expect(s.antigravity).toEqual({ state: 'restart', dir: saved });
     expect(s.codex).toEqual({ state: 'missing', dir: null });
+    expect(['claude', 'codex', 'antigravity'].filter(CP.looksFor)).toEqual(Object.keys(s));
   });
 
   it('a saved PATH that cannot be read: what is found still counts, the rest is unknown', async () => {

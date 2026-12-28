@@ -321,8 +321,8 @@ const reviewReady = () => ({ ok: true, reason: null });
 /** Files with secrets by their names, closed wherever they are in the project (lib/ownedFilesAdd.js TRACK_SECRET_FILE; board.key is one of them). */
 const SECRET_NAMES = [
   '.env', '.env.*', '*.env', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
-  '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.pgpass', '.yarnrc', '.yarnrc.yml', 'secrets*.json', 'credentials*.json',
-  'credentials', ...['yml', 'yaml', 'toml', 'ini'].flatMap((x) => [`secret.${x}`, `secrets*.${x}`, `credentials*.${x}`]),
+  '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.pgpass', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs',
+  'credentials', ...['json', 'yml', 'yaml', 'toml', 'ini'].flatMap((x) => [`secret.${x}`, `secrets*.${x}`, `credentials*.${x}`]),
 ];
 
 /**

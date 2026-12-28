@@ -35,12 +35,31 @@ const SV = require('../../lib/settingsView.js');
 /** Why an agent whose program is not `installed` (lib/clientPresence.js presenceStates) cannot be added. */
 const PROGRAM_WHY = { missing: 'it is not installed', restart: 'Claude Code, its terminal and this board must be restarted first' };
 
-/** Whether each client is installed; nothing known when the look failed, so no agent is added on a guess. */
-async function programStates(ctx) {
+/**
+ * Whether each of these agents is installed; nothing known when the look failed, so no agent is added on a guess. One that
+ * presenceStates does not look for (Claude) is looked for on the PATH, as the start of a review does.
+ */
+async function programStates(ctx, names) {
+  const onPath = (name) => {
+    const { program, script } = require('../../lib/clients/index.js').clientFor(name).helper;
+    return require('../../lib/advReview.js').findProgram(program, { script }) ? 'installed' : 'missing';
+  };
   try {
-    return await (ctx.clientStates ?? CP.presenceStates)();
+    const others = names.filter((n) => !CP.looksFor(n));
+    const states = others.length < names.length ? await (ctx.clientStates ?? CP.presenceStates)() : {};
+    return { ...states, ...Object.fromEntries(others.map((n) => [n, { state: onPath(n) }])) };
   } catch {
     return {}; // error-ignored: the refusal says that the board could not see it
+  }
+}
+
+/** What is said of the session's own Claude agent, which a pulse starts; one started outside the session runs already. */
+function sessionAgentInfo(AR, folder) {
+  try {
+    const claude = AR.readState(folder).running?.agents?.claude;
+    return claude?.session && !claude.told ? ['The Claude agent starts at the next pulse.'] : [];
+  } catch {
+    return []; // error-ignored: the review was started; only this line is missing
   }
 }
 
@@ -63,7 +82,7 @@ async function advReviewAction(ctx, type, b, { no, run }) {
     if (refused) return no(`${refused.name} cannot be chosen: ${refused.reason}.`);
     // An agent this session starts itself has no program to look for.
     const added = pick.agents.filter((n) => !now.includes(n) && !pick.session.includes(n));
-    const states = added.length ? await programStates(ctx) : {};
+    const states = added.length ? await programStates(ctx, added) : {};
     const absent = added.find((n) => states[n]?.state !== 'installed');
     if (absent) return no(`${absent} cannot be chosen: ${PROGRAM_WHY[states[absent]?.state] ?? 'the board could not see if it is installed'}.`);
     return run(['settings', 'set', 'adversarialReview.agents', names.join(',')], `settings set adversarialReview.agents ${names.join(',')}`);
@@ -73,7 +92,9 @@ async function advReviewAction(ctx, type, b, { no, run }) {
   } catch (e) {
     return no(`Nothing was started: the state of the external review cannot be read (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
   }
-  return linesAsInfo(await run(['xreview', 'now'], 'xreview now'));
+  const r = linesAsInfo(await run(['xreview', 'now'], 'xreview now'));
+  if (r.status === 200) r.answer.info.unshift(...sessionAgentInfo(AR, ctx.FOLDER));
+  return r;
 }
 
 /**
