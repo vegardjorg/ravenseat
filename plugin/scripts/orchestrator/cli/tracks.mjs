@@ -140,12 +140,13 @@ export const minutes = (from, to) => Math.round((Date.parse(to) - Date.parse(fro
 /**
  * Today's usage in USD (Norwegian day), only when a dailyBudget is set (otherwise the log is not read). If the log cannot
  * be read, the usage is unknown: that is reported on stderr (the budget guard then cannot kick in), and the number becomes 0.
+ * `log`: the command's one read (timeLogOnce); else read here.
  */
-export function dailyUsageFor(queue) {
+export function dailyUsageFor(queue, { log = null } = {}) {
   if (queue?.limits?.dailyBudget == null) return undefined;
   try {
     // Only today matters: the archives that ended before the last two days (and the margin) are not read.
-    const rows = readTimeLogOrThrow({ from: Date.now() - 2 * 86_400_000 });
+    const rows = log ? log.rowsOrThrow() : readTimeLogOrThrow({ from: Date.now() - USAGE_WINDOW_MS });
     return TK.dailyUsage(rows, TK.dayFor(new Date().toISOString()));
   } catch (e) {
     console.error(
@@ -241,6 +242,39 @@ export function readTimeLog({ from = null } = {}) {
 }
 /** The window for the rows of active tasks' agents (lib/timeLogArchive.js activeFrom). */
 export const activeFrom = (tasks) => require('./lib/timeLogArchive.js').activeFrom(tasks);
+/** How far back dailyUsageFor reads. */
+const USAGE_WINDOW_MS = 2 * 86_400_000;
+/**
+ * The time log for ONE command that only reads (show, state, decide), read at the first ask and then kept: the track
+ * checks and the budget share the rows. It starts at the earliest time one of them needs: the active tasks' first start,
+ * and two days back with a dailyBudget. A failed read is kept too: `rows()` is then empty, as readTimeLog, and
+ * `rowsOrThrow()` throws the same error, as readTimeLogOrThrow. Never for a command that waits or writes to the log.
+ */
+export function timeLogOnce(queue, { read = readTimeLogOrThrow, now = Date.now() } = {}) {
+  let kept = null;
+  const ask = () => {
+    if (kept) return kept;
+    const active = (queue?.tasks ?? []).some((o) => ['running', 'review', 'picked'].includes(o?.status));
+    const starts = active ? [activeFrom(queue.tasks)] : [];
+    if (queue?.limits?.dailyBudget != null) starts.push(now - USAGE_WINDOW_MS);
+    // activeFrom null: an active task without a start time, so everything is read.
+    const from = !starts.length || starts.includes(null) ? null : Math.min(...starts);
+    try {
+      kept = { rows: read({ from }) };
+    } catch (error) {
+      kept = { rows: [], error };
+    }
+    return kept;
+  };
+  return {
+    rows: () => ask().rows,
+    rowsOrThrow() {
+      const { rows, error } = ask();
+      if (error) throw error;
+      return rows;
+    },
+  };
+}
 /**
  * The agents that belonged to the task, with the transcript when it exists: the certain ones from the time log, plus the uncertain ones (unknown
  * track label) when their mission mentions the task id (queueLogic.agentsForTask and mentionsTask).
@@ -591,17 +625,19 @@ function lastCommitMs(o) {
  * this start, or an attempt or round that no agent ever took.
  * Read-only; `show`, `state` and `orchestrator pulse` use it, so the check also runs after every compaction (the
  * after-compact hook includes `show`). An error never stops the command it is attached to.
+ * `rows`: a function giving the time log rows (timeLogOnce); else read here. They must reach back before the first active
+ * start, as activeFrom's do: an older agent's start row says that the start hook works (reservedWithoutAgent).
  */
-export function findWithoutAgent(queue) {
+export function findWithoutAgent(queue, { rows = null } = {}) {
   try {
     const worktreeBranches = new Set(G.readWorktrees(gitShared).map((w) => w.branch).filter(Boolean));
     return L.noAgentTracks(queue, {
       worktreeBranches,
       reportOf: (o) => trackReport(o).report,
-      rows: () => readTimeLog({ from: activeFrom(queue.tasks) }),
+      rows: rows ?? (() => readTimeLog({ from: activeFrom(queue.tasks) })),
       lastCommitMs,
       // PULSE-AGENT-1: only asked for a task that would get the NO AGENT line.
-      activityMs: (o) => activityFor(queue, o).ms,
+      activityMs: (o) => activityFor(queue, o, { rows }).ms,
     });
   } catch (e) {
     console.error(`(The agent check failed: ${e?.message ?? e})`);
@@ -610,9 +646,9 @@ export function findWithoutAgent(queue) {
 }
 /**
  * The last sign of life of ONE active task and its source ({ ms, source }; ms null when nothing is found), measured
- * like findSilent but without a freshness cut, so the newest source wins (ravenseat explain).
+ * like findSilent but without a freshness cut, so the newest source wins (ravenseat explain). `rows` as in findWithoutAgent.
  */
-export function activityFor(queue, o) {
+export function activityFor(queue, o, { rows = null } = {}) {
   try {
     const ACT = require('./lib/trackActivity.js');
     const worktrees = G.readWorktrees(gitShared).filter((w) => w.branch);
@@ -620,7 +656,7 @@ export function activityFor(queue, o) {
       branch: o.branch,
       worktree: worktrees.find((w) => w.branch === o.branch)?.path ?? null,
       trackDirs: trackRoots(o).map((r) => path.join(r, o.id)),
-      agents: ACT.agentsByTask(readTimeLog({ from: activeFrom([o]) }), [o.id]).get(o.id) ?? null,
+      agents: ACT.agentsByTask(rows ? rows() : readTimeLog({ from: activeFrom([o]) }), [o.id]).get(o.id) ?? null,
       findTranscript,
       git: gitShared,
     });
@@ -637,8 +673,10 @@ const sleptIn = (from, to) => require('./lib/sleepGap.js').sleptIn(require('./li
  * minutes. The last activity is measured by lib/trackActivity.js (commit, track folder, time log and transcript,
  * worktree mtime; it stops at the first fresh source). Read-only, like findWithoutAgent; an error never stops the command.
  * `rows`: a function giving the time log rows (pulse-check reads the log once, cli/pulseCheck.mjs pulseLog); else read here.
+ * `withoutAgent`: the caller's findWithoutAgent list; else asked here, with a read of its own (the pulse's rows start too
+ * late for it).
  */
-export function findSilent(queue, { rows = null } = {}) {
+export function findSilent(queue, { rows = null, withoutAgent = null } = {}) {
   try {
     const limitMin = L.silentMinFor(queue);
     if (!(limitMin > 0)) return [];
@@ -675,7 +713,7 @@ export function findSilent(queue, { rows = null } = {}) {
     });
     if (!list.length) return list;
     // An old worktree can hold the branch of a track no agent took: that one has its own warning.
-    const none = new Set(findWithoutAgent(queue).map((x) => x.id));
+    const none = new Set((withoutAgent ?? findWithoutAgent(queue)).map((x) => x.id));
     const silent = list.filter((x) => !none.has(x.id));
     // The evidence snapshot (lib/silentSnapshot.js, silentSnapshot.enabled): one local, redacted, capped file per
     // silence, written by the first command that sees it; the SILENT line names it. It never stops the command.

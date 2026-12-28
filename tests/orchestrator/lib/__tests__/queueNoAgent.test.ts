@@ -521,7 +521,7 @@ ${unshared ? `register(${JSON.stringify(pathToFileURL(hooks).href)});` : ''}
     });
     // Not spawnSync: it would hold the test worker still for the whole run, and vitest calls that a hang.
     const r = await new Promise<{ code: number | string; out: string; error: string }>((done) => {
-      execFile(process.execPath, [path.join(CLI, 'queue.mjs'), command], { cwd: q.repo, env, timeout: 100_000, encoding: 'utf8' }, (e, out, error) =>
+      execFile(process.execPath, [path.join(CLI, 'queue.mjs'), ...command.split(' ')], { cwd: q.repo, env, timeout: 100_000, encoding: 'utf8' }, (e, out, error) =>
         done({ code: e ? (e.code ?? 'killed') : 0, out, error }),
       );
     });
@@ -571,7 +571,8 @@ ${unshared ? `register(${JSON.stringify(pathToFileURL(hooks).href)});` : ''}
   // The pulse has one worktree list more: the stuck sweep's own look for an empty worktree (lib/stuckSweep.js
   // noAgentFacts), a check of its own that asks through the pulse round and not through tracks.mjs.
   // e2e-ok: the printed text and the git processes of the two real commands are the acceptance criteria
-  it.each([['show', 1], ['pulse-check', 2]])('%s asks once per question and prints the same text as without the sharing', async (command, lists) => {
+  // show passes its NO AGENT list on (TEST-FAST-2), so it asks for a last commit once also without the sharing.
+  it.each([['show', 1, 1], ['pulse-check', 2, 2]])('%s asks once per question and prints the same text as without the sharing', async (command, lists, commits) => {
     const q = makeQueue();
     const now = Date.now();
     const start = path.join(q.folder, 'data-start');
@@ -586,11 +587,77 @@ ${unshared ? `register(${JSON.stringify(pathToFileURL(hooks).href)});` : ''}
     expect(after.error).toBe('');
     expect(after.code).toBe(before.code);
     for (const id of ['A', 'B', 'C']) {
-      expect(before.count(lastCommit(`queue/${id}`))).toBeGreaterThan(1);
+      expect(before.count(lastCommit(`queue/${id}`))).toBeGreaterThanOrEqual(commits);
       expect(after.count(lastCommit(`queue/${id}`)), after.argv.join('\n')).toBe(1);
     }
     expect(before.count(LIST)).toBeGreaterThan(lists);
     expect(after.count(LIST), after.argv.join('\n')).toBe(lists);
+  });
+
+  // TEST-FAST-2: the track checks and the budget share one read of the time log in a command (cli/tracks.mjs timeLogOnce).
+  /** A preload that notes every read of the time log in `reads`, and refuses each one when `refuse` is set. */
+  function countLogReads(q: ReturnType<typeof makeQueue>, refuse = false) {
+    const reads = path.join(q.folder, 'log-reads.txt');
+    const file = path.join(q.folder, `count-${refuse ? 'refuse' : 'read'}.mjs`);
+    fs.writeFileSync(reads, '');
+    fs.writeFileSync(
+      file,
+      `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const { openSync, readFileSync, appendFileSync } = fs;
+let inside = false;
+const see = (f) => {
+  if (inside || !/times[^\\\\/]*\\.jsonl$/.test(String(f))) return;
+  appendFileSync(${JSON.stringify(reads)}, 'read\\n');
+  if (${refuse}) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+};
+fs.openSync = (f, flags, ...r) => {
+  if ((flags ?? 'r') === 'r') see(f);
+  return openSync(f, flags, ...r);
+};
+fs.readFileSync = (f, ...r) => {
+  see(f);
+  inside = true;
+  try { return readFileSync(f, ...r); } finally { inside = false; }
+};
+syncBuiltinESMExports();
+`,
+    );
+    return { preload: pathToFileURL(file).href, count: () => fs.readFileSync(reads, 'utf8').split('\n').filter(Boolean).length };
+  }
+  function withBudget(q: ReturnType<typeof makeQueue>) {
+    const file = path.join(q.data, 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8')) as { limits: Record<string, unknown> };
+    queue.limits.dailyBudget = 50;
+    fs.writeFileSync(file, JSON.stringify(queue));
+  }
+
+  // e2e-ok: the acceptance criterion counts the reads of the real command
+  it.each(['show', 'show --full', 'state'])('%s reads the time log once, also with a daily budget', async (command) => {
+    const q = makeQueue();
+    withBudget(q);
+    const log = countLogReads(q);
+    const r = await runTraced(q, command, log.preload);
+    expect(r.code, r.error).toBe(0);
+    expect(r.error).toBe('');
+    // All three tracks are still found: B has no agent, A and C are rounds no agent took (that needs the older start row).
+    if (command === 'state') expect((JSON.parse(r.out) as { withoutAgent: Hit[] }).withoutAgent.map((x) => x.id).sort()).toEqual(['A', 'B', 'C']);
+    else for (const id of ['A', 'B', 'C']) expect(r.out).toMatch(new RegExp(`^\\s+${id}\\s+queue/${id}\\s`, 'm'));
+    expect(log.count()).toBe(1);
+  });
+
+  // e2e-ok: the refusal has to go through the real command to show that it still ends well
+  it('show goes on when the time log cannot be read, and says that the budget is unknown', async () => {
+    const q = makeQueue();
+    withBudget(q);
+    const log = countLogReads(q, true);
+    const r = await runTraced(q, 'show', log.preload);
+    expect(r.code, r.error).toBe(0);
+    expect(log.count()).toBeGreaterThan(0);
+    // Without rows a round no agent took is not known: B and C have no worktree, and A counts as silent.
+    expect(r.out).toMatch(/^STARTED WITHOUT AGENT \(2\)/);
+    expect(r.out).toMatch(/^SILENT \(1\)/m);
+    expect(r.error.trim().split(/\r?\n/)).toEqual([expect.stringMatching(/^WARNING: could not find the usage in .*\(EACCES\); the budget guard assumes 0 USD today\.$/)]);
   });
 });
 

@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { baseRedLine } from './baseHealth.mjs';
 import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
-import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
+import { findSilent, findSpinning, findWithoutAgent, timeLogOnce } from './tracks.mjs';
 import { issuesPulseLines } from './issues.mjs';
 import { loggedOwnerLine, quotedOwnerLine } from './owner.mjs';
 
@@ -65,13 +65,15 @@ function rawInbox(queue, { now }) {
   } catch {
     /* no time history: no aging */
   }
-  return T.board(showQueue, { now, branches, branchPrefix: PREFIX, ageLimits, withoutAgent: findWithoutAgent(queue), ...silentAndSpinning(queue), baseRed: !!baseRedLine() }).inbox;
+  return T.board(showQueue, { now, branches, branchPrefix: PREFIX, ageLimits, ...trackChecks(queue), baseRed: !!baseRedLine() }).inbox;
 }
 
-/** SILENT and SPINNING for the board inbox (a SILENT track is never also SPINNING). */
-function silentAndSpinning(queue) {
-  const silent = findSilent(queue);
-  return { silent, spinning: findSpinning(queue, { silent }) };
+/** The track checks for the board inbox, from one read of the time log (a SILENT track is never also SPINNING). */
+function trackChecks(queue) {
+  const { rows } = timeLogOnce(queue);
+  const withoutAgent = findWithoutAgent(queue, { rows });
+  const silent = findSilent(queue, { rows, withoutAgent });
+  return { withoutAgent, silent, spinning: findSpinning(queue, { silent, rows }) };
 }
 
 /** The JSON shape for the skill: each item with its impact line and the command per option. */

@@ -191,6 +191,105 @@ describe('receive: a delivered branch held by no worktree (FR-29)', () => {
   });
 });
 
+// TEST-FAST-2: receive reads the branch tip once at its start and the worktree list once per step. The list is read again
+// after anything that can change it (the probe, a lane wait, the gate), and the branch itself is still checked against the
+// pinned tip.
+describe('receive: the git processes of one run (TEST-FAST-2)', { timeout: 120_000 }, () => {
+  /** One receive with git's own trace: the git processes ravenseat started, without the ones git started itself. */
+  const traced = (p: ReturnType<typeof project>, preload: string | null = null) => {
+    const trace = fs.mkdtempSync(path.join(p.folder, 'trace-'));
+    p.env.GIT_TRACE2_EVENT = trace;
+    if (preload) p.env.NODE_OPTIONS = `--import=${preload}`;
+    const r = p.run('receive', 'A');
+    delete p.env.GIT_TRACE2_EVENT;
+    delete p.env.NODE_OPTIONS;
+    const calls = fs.readdirSync(trace).flatMap((f) => {
+      const start = fs.readFileSync(path.join(trace, f), 'utf8').split('\n').find((l) => l.includes('"event":"start"'));
+      const row = start ? (JSON.parse(start) as { sid: string; argv: string[] }) : null;
+      return row && !row.sid.includes('/') ? [row.argv.slice(1).join(' ')] : [];
+    });
+    return { ...r, calls };
+  };
+  /** The preload that takes the kept worktree list out of evidence.mjs: every ask goes to git, as before. */
+  const unshared = (p: ReturnType<typeof project>) => {
+    const hooks = path.join(p.folder, 'hooks.mjs');
+    fs.writeFileSync(
+      hooks,
+      `export async function load(url, context, next) {
+  const r = await next(url, context);
+  if (!url.endsWith('/cli/merge/evidence.mjs')) return r;
+  const text = String(Buffer.from(r.source));
+  const source = text.replaceAll('seen?.list ?? ', '');
+  if (source === text) throw new Error('receiveChecks.test: the kept list was not found in evidence.mjs');
+  return { ...r, source };
+}
+`,
+    );
+    const file = path.join(p.folder, 'unshared.mjs');
+    fs.writeFileSync(file, `import { register } from 'node:module';\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`);
+    return pathToFileURL(file).href;
+  };
+  /** The text without what differs between two runs: the folder, times, durations and ids. */
+  const plain = (p: ReturnType<typeof project>, text: string) =>
+    [JSON.stringify(p.folder).slice(1, -1), p.folder, p.folder.replace(/\\/g, '/')]
+      .reduce((t, f) => t.split(f).join('<F>'), text)
+      .replace(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:[\d.]+)?Z?/g, '<time>')
+      .replace(/\b\d+(\.\d+)? (s|ms)\b/g, '<duration>')
+      .replace(/"(duration_s|evidence_id|report_received|report_seen)":("[^"]*"|[\d.]+)/g, '"$1":"<n>"');
+  const LISTS = (calls: string[]) => calls.filter((c) => c === '-c core.quotepath=off worktree list --porcelain').length;
+
+  // e2e-ok: the git processes, the printed text and the stored task of the real command are the acceptance criterion
+  it('starts fewer git processes than before, with the same output and the same stored result', () => {
+    const [now, before] = [project({ done_when: GATE }), project({ done_when: GATE })];
+    for (const p of [now, before]) p.report(`${RES}\n\n# Report A\n`);
+    const r = traced(now);
+    expect(r.code, r.error + r.out).toBe(0);
+    // The tip and the commit count are read once at the start: no second count by name, and no last commit nobody reads.
+    expect(r.calls.filter((c) => /rev-list --count develop\.\.queue\/A$|log -1 --format=%cI queue\/A$/.test(c))).toEqual([]);
+    expect(r.calls.filter((c) => /rev-parse --verify (-q )?refs\/heads\/queue\/A(\^\{commit\})?$/.test(c))).toHaveLength(1);
+    const old = traced(before, unshared(before));
+    expect(old.code, old.error + old.out).toBe(0);
+    expect(LISTS(old.calls) - LISTS(r.calls), r.calls.join('\n')).toBe(2);
+    expect(r.calls.length).toBeLessThan(old.calls.length);
+    expect(plain(now, r.out)).toBe(plain(before, old.out));
+    expect(r.error).toBe(old.error);
+    expect(plain(now, JSON.stringify(now.find()))).toBe(plain(before, JSON.stringify(before.find())));
+    expect(now.find()).toMatchObject({ status: 'review', gate_check: { ok: true, tip: now.g(['rev-parse', 'queue/A']) }, done_check: { ok: true } });
+  });
+
+  /** A project whose wide probe (it runs after the worktree list was read, before the gate) runs `git` steps of its own. */
+  const probing = (steps: string[][]) => {
+    const p = project({}, { receiveChecks: { wideProbe: 'node ../probe.cjs' } });
+    fs.writeFileSync(
+      path.join(p.folder, 'probe.cjs'),
+      `for (const s of ${JSON.stringify(steps.map((s) => [...ID, ...s]))}) require('node:child_process').execFileSync('git', s, { windowsHide: true });\nconsole.log('1 of 100 test files');\n`,
+    );
+    p.report(`${RES}\n\n# Report A\n`);
+    return p;
+  };
+
+  // e2e-ok: only a real commit between two steps of the real command shows that the branch is still read
+  it('a commit added between two steps is still noticed: receive stops and records nothing', () => {
+    const p = probing([['commit', '-q', '--allow-empty', '-m', 'late']]);
+    const tip = p.g(['rev-parse', 'queue/A']);
+    const r = p.run('receive', 'A');
+    expect(p.g(['rev-parse', 'queue/A^'])).toBe(tip);
+    expect(r.code, r.error + r.out).toBe(1);
+    expect(r.error).toMatch(/moved during receive/);
+    expect(r.out).not.toContain('GATES (receive)');
+    expect(p.find().status).toBe('running');
+    expect(p.find()).not.toHaveProperty('gate_check');
+  });
+
+  // e2e-ok: a real probe has to move the branch to another worktree for the kept list to be wrong
+  it('a worktree that changed between two steps is read again: the gate runs where the branch is now', () => {
+    const p = probing([['switch', '-q', '--detach'], ['worktree', 'add', '-q', '../wt-new', 'queue/A']]);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/GATES \(receive\) for A in .*[\\/]wt-new: /);
+  });
+});
+
 // RECEIVE-REGRESS-FAST-1: the real measured times reach the regression check. The project's scripts/ re-export the real
 // e2e-growth.mjs and test-runs.mjs, so a change in what they export is caught here too.
 describe('receive: the regression check does not start a test file measured over its limit', () => {

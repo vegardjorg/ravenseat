@@ -76,11 +76,16 @@ const toldDetached = new Set();
  * Where receive and merge run a track's checks: --done-cwd, else the worktree with the branch checked out, else a
  * worktree whose HEAD is detached at exactly the branch's tip (lib/doneCheck.js trackWorktree), named in one line.
  * Null when there is none (the callers keep their refusal; a detached HEAD at another commit is not used).
+ * `seen` ({ list }): the worktree list receive read earlier in the same step, asked from git only when it is null. Whoever
+ * runs a command, adds a worktree or waits sets `seen.list = null`, so the next look asks git again. A list git could not
+ * give (null) is never kept.
  */
-export function trackCwd(branch, tip) {
+export function trackCwd(branch, tip, seen = null) {
   if (val('--done-cwd')) return path.resolve(val('--done-cwd'));
   const DC = require('./lib/doneCheck.js');
-  const found = DC.trackWorktree(git(['worktree', 'list', '--porcelain']), branch, tip);
+  const list = seen?.list ?? git(['worktree', 'list', '--porcelain']);
+  if (seen) seen.list = list;
+  const found = DC.trackWorktree(list, branch, tip);
   if (found?.detached && !toldDetached.has(branch)) {
     toldDetached.add(branch);
     console.log(`No worktree has ${branch} checked out; using ${found.path}, whose HEAD is detached at its tip ${String(tip).slice(0, 12)}.`);
@@ -96,14 +101,19 @@ export function trackCwd(branch, tip) {
  * an owner did by hand. Before this, receive stopped with "no worktree has <branch> checked out".
  * Does nothing (null) with --done-cwd, when the branch does not exist (the callers' refusal stays, with the same message),
  * or when a worktree holds the branch or is detached at its tip (trackCwd uses it). A failed `git worktree add` gives one
- * NOTE and null: the callers then refuse as before. Returns the new folder.
+ * NOTE and null: the callers then refuse as before. Returns the new folder. `tip` is receive's pinned tip, `seen` as in
+ * trackCwd: the list is kept there while nothing was added.
  */
-export function ensureTrackWorktree(o, { branch, scratch = null }) {
+export function ensureTrackWorktree(o, { branch, scratch = null, tip: pinned = null, seen = null }) {
   if (val('--done-cwd')) return null;
-  const tip = git(['rev-parse', '--verify', `refs/heads/${branch}`]);
+  const tip = tipFor(branch, pinned);
   if (!tip) return null;
   const DC = require('./lib/doneCheck.js');
-  if (DC.trackWorktree(git(['worktree', 'list', '--porcelain']), branch, tip)) return null;
+  const list = git(['worktree', 'list', '--porcelain']);
+  if (DC.trackWorktree(list, branch, tip)) {
+    if (seen) seen.list = list;
+    return null;
+  }
   const TL = require('./lib/trackLauncher.js');
   const first = TL.worktreePathFor(GIT_ROOT, o.id);
   let folder = first;
@@ -625,7 +635,7 @@ export function settledEntry(find, { withLock, tries = EVIDENCE_REREAD_TRIES, ba
  * record gets `flaky` and `flaky_times` (withFlaky), the FLAKY lines are printed, and a fresh run files the finding.
  * @returns {{ status: 'off' } | { status: 'green'|'red', record: object, tampered?: string, check?: { run: object, file: string } }}
  */
-export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive', pin = null }) {
+export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive', pin = null, seen = null }) {
   const GE = require('./lib/gateEvidence.js');
   const DC = require('./lib/doneCheck.js');
   // RECEIVE-SNAPSHOT-1: receive's pinned tip; merge reads the branch now.
@@ -657,7 +667,8 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     );
     return { status: 'green', record };
   }
-  const cwd = trackCwd(branch, tip);
+  const cwd = trackCwd(branch, tip, seen);
+  if (seen) seen.list = null; // the gate run below can change the worktrees
   if (!cwd || !fs.existsSync(cwd))
     die(
       `${o.id}: the quick gates cannot run: no worktree has ${branch} checked out${cwd ? ` (${cwd} is gone)` : ''}. ` +

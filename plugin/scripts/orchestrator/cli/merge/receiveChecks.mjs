@@ -72,11 +72,13 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // RCV-DEDUP-1: one receive per track at a time, claimed before anything runs (no worktree set-up, probe or gate), so a
   // second receive of the same id stops at once and names the live run to wait for.
   claimReceive(id);
+  // The worktree list this step has read (evidence.mjs trackCwd), forgotten at each probe, wait and gate.
+  const seen = { list: null };
   // FR-29: a branch no worktree holds gets one (git worktree add, prepare-track --continue) before anything runs on it.
   // CLW-2 (receive.mjs reportDelivery): a report delivery has no commits, so its tip is the base and no quick gate has
   // anything to check; the done command, the task's own definition of done, still runs below.
   if (result?.status !== 'PARTIAL' && ((!reportOnly && quickCommands(o0, branch, tip).length) || String(o0.done_when ?? '').trim()))
-    ensureTrackWorktree(o0, { branch, scratch });
+    ensureTrackWorktree(o0, { branch, scratch, tip, seen });
   if (reportOnly) console.log(`No quick gate for ${id}: a report delivery (no commits) has no code to check.`);
   else if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
@@ -88,7 +90,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
       ? { status: 'off' }
       : trackSaidGreen
         ? trackWordGates(branch, tip)
-        : (redGateReused(o0, { branch, scratch, tip }) ?? wideGateDeferred(o0, { branch, tip, scratch }) ?? receiveGatesLoadAware(o0, { branch, scratch, pin, tip }));
+        : (redGateReused(o0, { branch, scratch, tip }) ?? wideGateDeferred(o0, { branch, tip, scratch, seen }) ?? receiveGatesLoadAware(o0, { branch, scratch, pin, tip, seen }));
   // A run that changed what runs at the next git command (or the evidence store) is the owner's decision: no red path,
   // no blocker, no fix round, no attempt closed. The rerun hits the drift stop while the hook is there, else runs again.
   if (gateCheck.tampered)
@@ -378,7 +380,7 @@ export function wideLine(lines, share) {
  * (receiveChecks.planBudgetSec, lib/gateClass.js planBudget) is deferred too: to the batch/pre-push gate, marked
  * `unverified: true`. Without gates.byClass the fixed wideProbe runs as before (the fallback).
  */
-function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null }) {
+function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null, seen = null }) {
   const wide = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
   // LOG-10: --rerun-gates asks for a run now, so nothing is deferred.
@@ -386,7 +388,7 @@ function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null }) {
   const tip = tipFor(branch, pinned);
   const commands = quickCommands(o, branch, tip);
   if (!commands.length || greenKnown(o, branch, tip)) return null;
-  const cwd = trackCwd(branch, tip);
+  const cwd = trackCwd(branch, tip, seen);
   // No worktree with the branch: receiveGates says so and stops.
   if (!tip || !cwd || !fs.existsSync(cwd)) return null;
   // TEST-EFF-2: the track's one plan (evidence.mjs trackPlan): the class's own probe, the gate's base and its budget.
@@ -397,6 +399,7 @@ function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null }) {
     return null;
   }
   const base = plan.base;
+  if (seen) seen.list = null; // the probe is a project command: the worktrees are read again after it
   const run = runInTrack(o, { command: probe, cwd, base, timeoutSec: WIDE_PROBE_SEC, tailLines: WIDE_PROBE_LINES, what: 'the wide gate probe run at receive' });
   if (!run.ok) {
     console.log(
@@ -675,14 +678,14 @@ export const unclaimedNote = (id, { file, code, what = 'read' }) =>
   `NOTE: ${id}'s receive claim could not be ${what} (${code}): ${file}. This receive goes on without a claim, so ` +
   `another receive of ${id} may be running at the same time.`;
 
-export function claimReceive(id) {
+export function claimReceive(id, { tip: pinned = null } = {}) {
   if (claimedHere.has(String(id))) return;
   const dir = path.join(FOLDER, 'receive-claims');
   const project = String(CONFIG.projectName ?? path.basename(GIT_ROOT)).replace(/[^\w.-]+/g, '_');
   const file = path.join(dir, `${project}--${String(id).replace(/[^\w.-]+/g, '_')}.json`);
   const started = new Date(Date.now() - process.uptime() * 1000).toISOString();
   // RUN-STOP-1: the tip this receive gates, so a later receive on a moved tip can tell the claim is stale.
-  const tip = claimTip(id);
+  const tip = pinned ?? claimTip(id);
   const body = JSON.stringify({ pid: process.pid, id, started, at: new Date().toISOString(), tip });
   const alive = (held) => require('./lib/pidIdentity.js').holderAlive({ pid: held.pid, started: held.started ?? null });
   // Once per receive: receiveEvidence claims again, and may get the claim then.
@@ -1056,9 +1059,9 @@ function priorRedFiles(o, { branch, scratch, tip }) {
 }
 
 /** receiveGatesInLane, with the load check on a red run (see the block above). */
-function receiveGatesLoadAware(o, { branch, scratch, pin = null, tip }) {
+function receiveGatesLoadAware(o, { branch, scratch, pin = null, tip, seen = null }) {
   const before = priorRedFiles(o, { branch, scratch, tip });
-  const check = receiveGatesInLane(o, { branch, scratch, pin });
+  const check = receiveGatesInLane(o, { branch, scratch, pin, seen });
   if (check?.status !== 'red' || check.tampered || !before) return check;
   return loadRed(o, check, before, { branch, tip }) ?? check;
 }
@@ -1159,6 +1162,7 @@ function takeReceiveLane(id) {
       process.on('exit', () => GQ.release(r.slot));
       if (Date.now() - t0 >= 1000) console.log(`RECEIVE GATE QUEUE: ${id} has the lane after ${Math.round((Date.now() - t0) / 1000)} s; its gates start now.`);
       r.slot.waitSec = Math.round((Date.now() - t0) / 100) / 10;
+      r.slot.waited = said !== -Infinity; // another receive held the lane on the first try
       return r.slot;
     }
     if (r.failed && !r.holders.length) {
@@ -1199,14 +1203,15 @@ function takeReceiveLane(id) {
  * The fast lane skips gate slots, not the project's evidence lock: a same-project run that records evidence (a merge's
  * full run holds the lock for its whole run) still holds a fast-lane receive up, and GATE TIME names that wait.
  */
-function receiveGatesInLane(o, { branch, scratch, pin = null }) {
+function receiveGatesInLane(o, { branch, scratch, pin = null, seen = null }) {
   const GQ = require('./lib/gateQueue.js');
   const tip = tipFor(branch, pin?.tip);
   const commands = quickCommands(o, branch, tip);
   const runs = commands.length && !greenKnown(o, branch, tip);
-  const fast = runs ? fastLaneFor(o, { branch, commands, tip }) : null;
+  const fast = runs ? fastLaneFor(o, { branch, commands, tip, seen }) : null;
   if (fast?.line) console.log(fast.line);
   const lane = runs && !fast?.fast ? takeReceiveLane(o.id) : null;
+  if (seen && lane?.waited) seen.list = null; // the worktrees can have changed during the wait
   const laneWaitSec = lane?.waitSec ?? 0;
   const before = process.env[GQ.LANE_ENV];
   if (fast?.fast) process.env[GQ.LANE_ENV] = 'fast';
@@ -1215,7 +1220,7 @@ function receiveGatesInLane(o, { branch, scratch, pin = null }) {
   if (rerun && commands.length)
     console.log(`--rerun-gates: ${o.id}'s quick gates run anew on this tip; no earlier result is reused and nothing is deferred.`);
   try {
-    return receiveGates(o, { branch, scratch, reuse: !rerun, pin });
+    return receiveGates(o, { branch, scratch, reuse: !rerun, pin, seen });
   } finally {
     if (fast?.fast) {
       if (before === undefined) delete process.env[GQ.LANE_ENV];
@@ -1227,11 +1232,11 @@ function receiveGatesInLane(o, { branch, scratch, pin = null }) {
 }
 
 /** The fast-lane decision for a track's receive gate (lib/gateQueue.js receiveLane), from its plan. Never throws. */
-function fastLaneFor(o, { branch, commands, tip: pinned = null }) {
+function fastLaneFor(o, { branch, commands, tip: pinned = null, seen = null }) {
   try {
     const GQ = require('./lib/gateQueue.js');
     const tip = tipFor(branch, pinned);
-    const cwd = trackCwd(branch, tip);
+    const cwd = trackCwd(branch, tip, seen);
     const plan = tip ? trackPlan(o, { tip, cwd }) : null;
     const unitOnly = [plan?.probe?.command, ...commands].some((c) => /(^|\s)--unit-only(\s|$)/.test(String(c ?? '')));
     return GQ.receiveLane({ estimate: plan?.estimate ?? null, unitOnly, setup: GQ.setupFrom(CONFIG), id: o.id });
