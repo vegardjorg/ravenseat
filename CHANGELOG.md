@@ -5,9 +5,6 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
-### Fixed
-- Setup for Codex or Antigravity no longer offers a check of Claude Code's own files in a project that has none.
-
 ## 0.36.0 (2026-12-28)
 
 ### Added
@@ -73,6 +70,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - No stop command is printed for another program that has the pid of an old Ravenseat run.
 - A conflict check where git failed is tried again on the next run, and an owner action during `ravenseat wait --pulse` no longer ends a step midway.
 - A CI red whose watch was only started again is called "rechecking", not "fixed", and the line about a large session log says what it costs.
+- Setup for Codex or Antigravity no longer offers a check of Claude Code's own files in a project that has none.
 
 ### Hardened
 - The push guard also reads the command given to `ravenseat bisect --cmd`.
