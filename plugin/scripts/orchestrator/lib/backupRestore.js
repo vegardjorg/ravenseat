@@ -253,8 +253,9 @@ function keepNamedDocs(files, plans, { root, cfg, config, folders }, skipped) {
   const PK = require('./pathKey.js');
   const MG = require('./mergeGuard.js');
   const hidden = [cfg, config].filter(Boolean).flatMap((k) => require('./privatePaths.js').entries(k)).map((e) => `${e.path.toLowerCase()}/`);
-  // The guard passes over node_modules/, but a skill or agent folder can hold a folder of that name.
-  const steers = (p) => MG.isProtected(p, cfg.protectedPaths) || /(?:^|\/)node_modules\//i.test(p);
+  // The guard passes over node_modules/, but a skill or agent folder can hold a folder of that name. It does not name the
+  // two files either: Codex reads AGENTS.override.md before AGENTS.md, and every mission is made from mission-template.md.
+  const steers = (p) => MG.isProtected(p, cfg.protectedPaths) || /(?:^|\/)(?:node_modules\/|(?:AGENTS\.override|mission-template)\.md$)/i.test(p);
   const named = new Set(listOf(plans?.entries).flatMap((e) => listOf(e.sources)).map((s) => s.path).filter((p) => !sourcePathError(p)).map((p) => p.toLowerCase()));
   for (const rel of [...files.keys()]) {
     if (!rel.startsWith('project/') || rel === CONFIG) continue;

@@ -323,7 +323,7 @@ describe('what changes nothing', () => {
   it('only plan documents are written into the project: agent instructions and the data folder are left out and named, the rest is listed before --yes', () => {
     const old = oldComputer();
     const good = Array.from({ length: 14 }, (_, i) => `plans/more-${i}.md`);
-    const steer = ['CLAUDE.md', 'sub/agents.md', '.claude/skills/x/SKILL.md', '.claude/skills/node_modules/SKILL.md'];
+    const steer = ['CLAUDE.md', 'sub/agents.md', '.claude/skills/x/SKILL.md', '.claude/skills/node_modules/SKILL.md', 'AGENTS.override.md', 'sub/Agents.Override.md', 'docs/queue/mission-template.md', 'docs/Mission-Template.md'];
     const inData = 'notes/q/handover-ongoing.md';
     const docs = [...good, ...steer, inData];
     putInRepo(old.bare, [...old.own.split('/'), 'data', 'plans.json'], JSON.stringify({ version: 1, entries: [{ id: 'P-1', title: 'A plan', type: 'plan', sources: docs.map((d) => ({ path: d })) }] }));
