@@ -59,6 +59,38 @@ function readSlowTimes(root = ROOT) {
   }
 }
 
+// ---- TEST-FAST-1 (owner 28.12): the CI shard split has a time table of its own ---------------------------------------
+// slow-e2e.json also decides what the quick gate skips and holds local medians of the slow files only, so every other file
+// was guessed from its size. shard-times.json has the seconds of every file on Windows CI (scripts/shard-times.mjs makes
+// it) and is read for the split only. It is checked in, so every shard job packs by the same numbers.
+
+/** The shard split's time table, repo-relative. */
+export const SHARD_TIMES = 'scripts/shard-times.json';
+
+/** The table's text as a Map of repo path to seconds; an entry without a usable number is left out. Broken: empty. Pure. */
+export function parseShardTimes(text) {
+  try {
+    const files = JSON.parse(String(text ?? ''))?.files ?? {};
+    return new Map(Object.entries(files).filter(([, sec]) => Number.isFinite(sec) && sec >= 0));
+  } catch {
+    return new Map(); // error-ignored: no table, every file gets shardEstimate and the run goes on
+  }
+}
+
+function readShardTimes(root) {
+  try {
+    return parseShardTimes(fs.readFileSync(path.join(root, SHARD_TIMES), 'utf8'));
+  } catch {
+    return new Map(); // error-ignored: a missing table, as a broken one above
+  }
+}
+
+/** One file's time in ms for the shard split: the table's, else shardEstimate (slow-e2e.json, then the size). Pure. */
+export function shardTime(relPath, sizeBytes, { table = new Map(), slow = new Map() } = {}) {
+  const sec = table.get(relPath);
+  return Number.isFinite(sec) ? sec * 1000 : shardEstimate(relPath, sizeBytes, slow);
+}
+
 // ---- HEAVY-CI-1 (owner 13.12): some E2E files run in CI, not in the local full suite ---------------------------------
 // With push.ciProof the whole suite runs on GitHub Actions before main moves, so a local run leaves some E2E files out
 // (vitest.config.mjs) and says so in one informative GATE PARTIAL line (owner 13.12: the gate evidence is not changed by
@@ -83,7 +115,8 @@ export function namedPaths(argv, root = ROOT) {
 // HEAVY-CI-1's time rule (slow-e2e.json median HEAVY_E2E_SEC or more) sent high-risk files (queueBaseGate, batchMerge,
 // gitSurfaceBaseline, storeJournalFlow) to CI only and kept about 78 low-risk files local. Now scripts/e2e-risk.json
 // gives each E2E file a tier: core (always local), flow (only its flowSmoke files local) or low (CI only). A file no
-// pattern names is core. The slow list keeps its other job: test-changed's quick-gate skips and the shard estimate.
+// pattern names is core. The slow list keeps its other jobs: test-changed's quick-gate skips, and the shard
+// time of a file shard-times.json does not name.
 
 /** The risk list, repo-relative. */
 export const RISK_LIST = 'scripts/e2e-risk.json';
@@ -292,8 +325,9 @@ export function sequencerClass(BaseSequencer, { root = ROOT } = {}) {
   return class LongestFirst extends BaseSequencer {
     async shard(files) {
       const { index, count } = this.ctx.config.shard;
+      const table = readShardTimes(root);
       const key = (s) => rel(this.ctx.config.root, s.moduleId);
-      return balancedShard(files, { index, count, keyOf: key, timeOf: (s) => shardEstimate(key(s), size(s), slow) });
+      return balancedShard(files, { index, count, keyOf: key, timeOf: (s) => shardTime(key(s), size(s), { table, slow }) });
     }
     async sort(files) {
       const key = (s) => rel(this.ctx.config.root, s.moduleId);
