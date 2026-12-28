@@ -111,7 +111,7 @@ describe('writeGuard (pure)', () => {
   it('denies a queue agent the state and the folder of the adversarial review', () => {
     const ask = (agentType: string | null, filePath: string) => WG.assessWrite({ agentType, filePath, folder: FOLDER, guardedTypes: types });
     for (const f of ['adv-review.json', 'adv-review.json.9.ab12cd.tmp', 'adv-review/AR-1-codex.md', 'adv-review/AR-1/package-1.md']) {
-      expect(ask('track', path.join(FOLDER, f))?.reason, f).toMatch(/adversarial review/);
+      expect(ask('track', path.join(FOLDER, f))?.reason, f).toMatch(/external review/);
       expect(ask(null, path.join(FOLDER, f)), f).toBeNull();
     }
     expect(ask('track', path.join(os.tmpdir(), 'app', 'adv-review', 'a.md'))).toBeNull();
