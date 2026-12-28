@@ -375,10 +375,10 @@ function tipState(cwd, k, sha = null, { gh = ciGh, folder = dataFolder, memo = t
         if (setup.mode === 'per-merge') ({ held: external, why: externalWhy } = require('./lib/autoPush.js').heldExternal(commits, checks, k));
         else external = commits.filter((c) => c.source === 'external').length;
       }
-      const prepush = require('./lib/prepushEvidence.js').check({ cfg: k, folder: folder(), sha: batch.tip, proof, agent });
-      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: sha ? sha.slice(0, 7) : k.baseBranch, mode: setup.mode }), ...(prepush.blocked ? [prepush.text] : []), ...PB.pushHolds({ cfg: k, folder: folder(), tip: batch.tip, proof })];
+      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: sha ? sha.slice(0, 7) : k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: folder(), sha: batch.tip, proof, agent }), ...PB.pushHolds({ cfg: k, folder: folder(), tip: batch.tip, proof })];
       // rf1: a red full run's failing test files, as push-check names them.
       const verdict = PB.batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k), docsBase: proof.docsOnly ? proof.base : null, agent });
+      const prepush = require('./lib/prepushEvidence.js').check({ cfg: k, folder: folder(), sha: batch.tip, proof, agent });
       return { batch, setup, proof, prepush, verdict, behind };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };
