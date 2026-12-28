@@ -10,11 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ORCH, readScripts, storeRegisterOnce } from '../lib/storeRegisterScan.mjs';
 import { CHANGED_FLAG, checkStoreRegister, REGISTER_CASES_FLAG, REGISTER_TESTS, STORE_REGISTER_FLAG } from '../precheck-guards.mjs';
-import { CONSISTENCY_TESTS } from '../test-changed.mjs';
+import { groupOf, main as shardTimesMain, measure, repoPath, splitShards } from '../shard-times.mjs';
+import { CONSISTENCY_TESTS, readSlow, SLOW_LIST, slowSkips } from '../test-changed.mjs';
 import guardFileLines, { CONSISTENCY_LABEL, consistencyFiles, endTree, guardExtraSteps, guardTestsStep, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runStep, runSteps, SILENCE_MS, slowTimes, STALLED_EXIT, verdictLine } from '../test-phases.mjs';
 import { LIB_TESTS, RULE_TESTS, SIGN_DIRS } from '../test-pools.mjs';
 import { fileLine, fileText } from '../test-run-reporter.mjs';
-import { e2eCandidates } from '../test-sequencer.mjs';
+import { e2eCandidates, parseShardTimes, SHARD_TIMES, sequencerClass, shardEstimate, shardTime } from '../test-sequencer.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = fs.readFileSync(path.join(ROOT, 'scripts', 'test-phases.mjs'), 'utf8');
@@ -595,6 +596,140 @@ describe('longestFirst: the main suite order from the measured times', () => {
     expect(measuredTime('x.test.ts', { cached: null, slow })).toBe(200000);
     expect(measuredTime('y.test.ts', { slow })).toBeNull();
     expect(slowTimes('not json').size).toBe(0);
+  });
+});
+
+// TEST-FAST-1: the CI shards are packed by the measured seconds in scripts/shard-times.json.
+describe('the shard split reads its own time table', () => {
+  const NAMES = ['a', 'b', 'c', 'd', 'e', 'f'].map((n) => `tests/${n}.test.ts`);
+
+  /** A small repo with the test files (sizes in KB) and the table's text (null: no table). */
+  function repo(table, sizes = [60, 50, 40, 30, 20, 10]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-times-'));
+    fs.mkdirSync(path.join(root, 'scripts'));
+    fs.mkdirSync(path.join(root, 'tests'));
+    NAMES.forEach((f, i) => fs.writeFileSync(path.join(root, f), 'x'.repeat(sizes[i] * 1000)));
+    fs.writeFileSync(path.join(root, SLOW_LIST), '{"files":[]}');
+    if (table !== null) fs.writeFileSync(path.join(root, SHARD_TIMES), table);
+    return root;
+  }
+
+  /** What each of `count` shards runs, through the sequencer vitest itself calls. */
+  async function shards(root, count) {
+    const Seq = sequencerClass(class { constructor(ctx) { this.ctx = ctx; } }, { root });
+    const specs = NAMES.map((f) => ({ moduleId: path.join(root, f) }));
+    const out = [];
+    for (let index = 1; index <= count; index++) {
+      const mine = await new Seq({ config: { root, shard: { index, count } } }).shard(specs);
+      out.push(mine.map((s) => path.relative(root, s.moduleId).split(path.sep).join('/')).sort());
+    }
+    return out;
+  }
+
+  async function withRepo(table, fn) {
+    const root = repo(table);
+    try {
+      return await fn(root);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('the measured seconds decide the split, not the file size', async () => {
+    const table = JSON.stringify({ files: Object.fromEntries(NAMES.map((f, i) => [f, i === 5 ? 100 : 1])) });
+    await withRepo(table, async (root) => expect(await shards(root, 2)).toEqual([[NAMES[5]], NAMES.slice(0, 5)]));
+  });
+
+  it('every test file lands in exactly one shard, also one that is not in the table', async () => {
+    const table = JSON.stringify({ files: { [NAMES[0]]: 3, [NAMES[3]]: 90, 'tests/gone.test.ts': 500 } });
+    await withRepo(table, async (root) => {
+      for (const count of [1, 2, 3]) expect((await shards(root, count)).flat().sort()).toEqual(NAMES);
+    });
+    // the same for the real files and the real table, with a new file the table cannot know
+    const real = parseShardTimes(fs.readFileSync(path.join(ROOT, SHARD_TIMES), 'utf8'));
+    expect(real.size).toBeGreaterThan(500);
+    const files = [...e2eCandidates(ROOT), 'tests/new.test.ts'];
+    expect(real.has('tests/new.test.ts')).toBe(false);
+    const split = splitShards(files, 3, (f) => shardTime(f, 5000, { table: real }), () => 'e2e');
+    expect(split.flat().sort()).toEqual([...files].sort());
+  });
+
+  it('a missing or broken table: the estimate of today, and the run goes on', async () => {
+    const today = await withRepo(null, (root) => shards(root, 3));
+    expect(today).toEqual([[NAMES[0], NAMES[5]], [NAMES[1], NAMES[4]], [NAMES[2], NAMES[3]]]);
+    for (const broken of ['', '{ broken', 'null', '[]', '{"files":null}', `{"files":{"${NAMES[5]}":"100"}}`])
+      expect(await withRepo(broken, (root) => shards(root, 3)), broken).toEqual(today);
+  });
+
+  it('shardTime: the table in ms, else shardEstimate', () => {
+    const slow = new Map([['b', 7]]);
+    const table = new Map([['a', 0.2]]);
+    expect(shardTime('a', 90_000, { table, slow })).toBe(200);
+    expect(shardTime('b', 90_000, { table, slow })).toBe(shardEstimate('b', 90_000, slow));
+    expect(shardTime('c', 90_000, { table, slow })).toBe(9000);
+  });
+
+  it('what the quick gate skips comes from slow-e2e.json alone', () => {
+    const files = new Map([
+      ['a.test.ts', ''],
+      ['b.test.ts', ''],
+      [SLOW_LIST, JSON.stringify({ files: [{ file: 'a.test.ts', medianSec: 50 }] })],
+      [SHARD_TIMES, JSON.stringify({ files: { 'b.test.ts': 900 } })],
+    ]);
+    expect(SLOW_LIST).toBe('scripts/slow-e2e.json');
+    expect(slowSkips({ slow: readSlow(files.get(SLOW_LIST)), changed: [], files })).toEqual(['a.test.ts']);
+    expect(fs.readFileSync(path.join(ROOT, 'scripts', 'test-changed.mjs'), 'utf8')).not.toMatch(/shard-times|SHARD_TIMES/);
+  });
+});
+
+describe('shard-times.mjs makes the table from the shard reports', () => {
+  const report = (rows) => ({ startTime: 1000, testResults: rows.map(([name, ms]) => ({ name: `D:/a/r/r/${name}`, startTime: 1000, endTime: 1000 + ms })) });
+
+  it('repoPath finds the repo path in another machine\'s absolute path', () => {
+    const exists = (p) => p === 'tests/a.test.ts';
+    expect(repoPath('D:\\a\\r\\r\\tests\\a.test.ts', exists)).toBe('tests/a.test.ts');
+    expect(repoPath('/home/r/tests/gone.test.ts', exists)).toBeNull();
+  });
+
+  it('measure: seconds per file (a file run by two projects is added up), wall time per shard, files no longer here', () => {
+    const r = measure([{ file: '1', json: report([['a', 2000], ['a', 500], ['gone', 4000]]) }], (p) => p === 'a');
+    expect([...r.times]).toEqual([['a', 2.5]]);
+    expect(r.walls).toEqual([4]);
+    expect(r.gone).toEqual(['D:/a/r/r/gone']);
+    expect(() => measure([{ file: 'vitest-shard-2.json', json: { startTime: 1, testResults: [] } }], () => true)).toThrow('vitest-shard-2.json has no test results');
+  });
+
+  it('groupOf names the vitest project, and each project is packed on its own', () => {
+    expect(groupOf('tests/orchestrator/__tests__/x.test.ts', 'vi.setConfig({ maxConcurrency: 4 })')).toBe('e2e-concurrent');
+    expect(groupOf('tests/orchestrator/__tests__/x.test.ts', '')).toBe('e2e');
+    expect(splitShards(['u1', 'u2', 'e1', 'e2'], 2, (f) => (f === 'u1' ? 9000 : 1000), (f) => f[0])).toEqual([['u1', 'e1'], ['u2', 'e2']]);
+  });
+
+  it('main: --write saves the table and prints both numbers; a broken report writes nothing', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-times-cli-'));
+    try {
+      fs.mkdirSync(path.join(root, 'scripts'));
+      fs.writeFileSync(path.join(root, SLOW_LIST), '{"files":[]}');
+      const put = (i, text) => {
+        fs.mkdirSync(path.join(root, 'reports', `vitest-shard-${i}-attempt-1`), { recursive: true });
+        fs.writeFileSync(path.join(root, 'reports', `vitest-shard-${i}-attempt-1`, `vitest-shard-${i}.json`), text);
+      };
+      for (const f of ['a', 'b', 'c', 'd']) fs.writeFileSync(path.join(root, `${f}.test.ts`), '');
+      put(1, JSON.stringify(report([['a.test.ts', 60_000], ['c.test.ts', 40_000]])));
+      put(2, '{ broken');
+      const said = [];
+      const run = (...more) => shardTimesMain(['--reports', path.join(root, 'reports'), '--run', '7', ...more], { root, say: (l) => said.push(l) });
+      expect(run('--write')).toBe(1);
+      expect(said.at(-1)).toMatch(/^shard-times: nothing written: /);
+      expect(fs.existsSync(path.join(root, SHARD_TIMES))).toBe(false);
+      put(2, JSON.stringify(report([['b.test.ts', 2000], ['d.test.ts', 4]])));
+      expect(run('--write')).toBe(0);
+      expect(said.join('\n')).toMatch(/slowest shard: 60 s measured; simulated \d+ s with the estimate, \d+ s with the table \(\d+ s shorter\)/);
+      expect(JSON.parse(fs.readFileSync(path.join(root, SHARD_TIMES), 'utf8'))).toMatchObject({ run: 7, files: { 'a.test.ts': 60, 'b.test.ts': 2, 'c.test.ts': 40, 'd.test.ts': 0.1 } });
+      expect(shardTimesMain([], { root, say: () => {} })).toBe(2);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
