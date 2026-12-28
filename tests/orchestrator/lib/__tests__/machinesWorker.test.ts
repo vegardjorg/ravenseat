@@ -327,6 +327,29 @@ describe('the end of a run', () => {
     expect(await m.ended('T-3-a1')).toMatchObject({ reason: 'done', problem: "commits that are not on the task's branch: side (2)" });
   }, TEST_MS);
 
+  it('a loose file in runs/ does not disturb the cleanup of a run', async () => {
+    const m = machine();
+    await m.ready();
+    // Windows says ENOENT for a path below a file, where the systems a worker runs on say ENOTDIR.
+    const posix = path.join(m.home, 'posix.cjs');
+    fs.writeFileSync(
+      posix,
+      `const fs = require('node:fs'); const path = require('node:path'); const read = fs.readFileSync;
+fs.readFileSync = (f, ...a) => {
+  try { return read(f, ...a); } catch (e) {
+    if (e.code === 'ENOENT' && fs.statSync(path.dirname(String(f)), { throwIfNoEntry: false })?.isFile()) throw Object.assign(new Error('ENOTDIR: not a directory, open'), { code: 'ENOTDIR' });
+    throw e;
+  }
+};`,
+    );
+    m.env.NODE_OPTIONS = `--require "${posix.replaceAll('\\', '/')}"`;
+    for (const name of ['.DS_Store', 'notes.txt']) fs.writeFileSync(path.join(m.root, 'runs', name), 'x');
+    await m.one('start', 'T-1-a1', m.input('commit', 'exit=0'));
+    expect((await m.ended('T-1-a1')).problem).toBeUndefined();
+    expect(await m.one('clean', 'T-1-a1')).toEqual({ ok: true, removed: true });
+    expect(fs.readdirSync(path.join(m.root, 'runs')).sort()).toEqual(['.DS_Store', 'notes.txt']);
+  }, TEST_MS);
+
   it('work left in git stash is named as a problem; a stash from before the start is not', async () => {
     const m = machine();
     await m.ready();
@@ -408,7 +431,7 @@ describe('what a stop ends', () => {
   });
 
   /** endRun on processes that are only in a list. `stubborn` groups end only by SIGKILL. */
-  const play = async (all: ReturnType<typeof p>[], { stubborn = [] as number[], also = [] as object[], list = null as null | (() => never) } = {}) => {
+  const play = async (all: ReturnType<typeof p>[], { stubborn = [] as number[], also = [] as object[], list = null as null | (() => ReturnType<typeof p>[]) } = {}) => {
     const sent: [number, unknown][] = [];
     let now = all;
     let seen = {};
@@ -434,6 +457,18 @@ describe('what a stop ends', () => {
     const r = await play([p(200, 1, 200), p(300, 1, 300, 'later')], { also: [{ pid: 200, born: 'b200' }, { pid: 300, born: 'b300' }] });
     expect(r.sent).toEqual([[200, 'SIGTERM']]);
     expect(r.left).toEqual([300]);
+  });
+
+  it("the client's own pid is not signalled when the list shows it with another birth time, also when that is first seen after the grace", async () => {
+    const reused = [p(100, 1, 100, 'later')];
+    expect(await play(reused)).toMatchObject({ sent: [], left: [100] });
+    let looks = 0;
+    const late = await play(reused, { stubborn: [100], list: () => (looks++ ? reused : RUN) });
+    expect(late.sent.filter(([, s]) => s === 'SIGKILL')).toEqual([]);
+  });
+
+  it("when the client's pid is not in the list, its group is signalled, since children can still live", async () => {
+    expect(await play([p(101, 1, 100)])).toMatchObject({ sent: [[100, 'SIGTERM']], left: [] });
   });
 
   it('when the processes cannot be listed, the client is ended all the same, and why is told', async () => {

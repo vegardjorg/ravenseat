@@ -193,6 +193,7 @@ const PLUGIN_PAGE_KINDS = [...Object.keys(PLUGIN_PAGE_DATA), 'panels'];
  * panels themselves are, so a plugin runs at most once a minute. The names are read once for each time the page is opened.
  */
 async function pluginPagePanels(plugin, frame) {
+  if (!t.key || t.keyInvalid) return null; // no answer now: an open page asks again and again, and the server would refuse each
   if (pluginPages.panels?.frame !== frame) {
     const { installed } = await api('/api/plugins');
     const own = installed.find((p) => p.name === plugin)?.panels ?? [];

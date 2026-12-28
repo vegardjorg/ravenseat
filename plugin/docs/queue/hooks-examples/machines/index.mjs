@@ -33,7 +33,13 @@ export async function main([command, ...args], { env = process.env, load = loadF
       return 2;
     }
     const file = await load(COMMANDS[command]);
-    return file ? file[command](args) : missing(`run "${command}"`);
+    if (!file) return missing(`run "${command}"`);
+    try {
+      return await file[command](args);
+    } catch (e) {
+      err(`machines: ${e.message}`); // such as a damaged machine.json: one line that says what to do, no stack trace
+      return 1;
+    }
   }
   if (env.RAVENSEAT_HOOK_EVENT === 'launch') {
     const file = await load('launch.mjs');

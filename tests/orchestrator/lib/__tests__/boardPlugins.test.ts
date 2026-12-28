@@ -729,6 +729,20 @@ describe('the own pages of plugins', () => {
       expect(b.got).toEqual([{ ravenseat: 1, get: 'panels', id: 2, data: null }]);
     });
 
+    it('after a refused key a page that goes on asking gets null, and the server is not asked again', async () => {
+      const { got, say } = await openPage();
+      stopClock();
+      (window as any).fetch = async (p: string) => (calls.push({ path: p, body: null }), { ok: false, status: 401, json: async () => ({ ok: false, message: 'wrong key' }) });
+      say({ get: 'panels', id: 1 });
+      await settle();
+      const before = calls.length;
+      await pass(2000);
+      say({ get: 'panels', id: 2 });
+      await settle();
+      expect(got.map((x) => [x.id, x.data])).toEqual([[1, null], [2, null]]);
+      expect(calls.slice(before).map((c) => c.path)).toEqual([]);
+    });
+
     it('questions without end ask the server once in 2 seconds, and the newest gets the answer', async () => {
       const { got, say } = await openPage();
       stopClock();
