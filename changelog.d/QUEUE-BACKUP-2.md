@@ -1,0 +1,1 @@
+Added: a Backup section on the board, first under Settings > Git & Push: turn the backup on or off, see where it goes, how often and how the last one went, back up now, and copy the command that restores it on a new computer. An open board also starts a backup that is due.
