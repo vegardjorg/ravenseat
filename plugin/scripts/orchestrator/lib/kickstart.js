@@ -596,10 +596,13 @@ const TASKS = {
       'Write .github/workflows/ravenseat-gates.yml. It runs exactly the commands in gates.quick from queue.config.json on a push ' +
       'to the base branch and on pull requests, not a list of its own. Add the runtime setup and install step for this ' +
       'stack. Read the versions from the project (for example .nvmrc or engines). Set `permissions: contents: read`, ' +
-      'cancel superseded runs with `concurrency`, skip docs-only pushes with `paths-ignore`, and pin actions to a major ' +
-      `version. The first run can only be checked after the owner pushes: say so in track-result.md. ${NEVER_PUSH}`,
+      'cancel replaced runs with `concurrency` and `cancel-in-progress: true`, skip text-only pushes with `paths-ignore` ' +
+      'under `on.push`, and pin actions to a major version. Leave `paths-ignore` out under `on.pull_request` when the check ' +
+      'is required for merges: a required check that never starts keeps the pull request waiting. ' +
+      `The first run can only be checked after the owner pushes: say so in track-result.md. ${NEVER_PUSH}`,
     acceptance: [
       'The workflow runs the same commands as gates.quick',
+      'The workflow cancels replaced runs and skips text-only pushes',
       'The commands pass locally, and track-result.md says that the first CI run is still unverified',
     ],
   }),

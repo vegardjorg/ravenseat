@@ -1399,10 +1399,11 @@ the number is yours to choose. Projects that already push every merge, with chea
 
 **Cheaper CI per push.** `ravenseat doctor` scans `.github/workflows/*.yml` that run on push (a text scan, no YAML parser):
 
-- WARN without `concurrency` and `cancel-in-progress: true`: a newer push does not stop the older run. Add
+- INFO without `concurrency` and `cancel-in-progress: true`: a newer push does not stop the older run. Add
   `concurrency: { group: ${{ github.workflow }}-${{ github.ref }}, cancel-in-progress: true }` at the top level.
 - INFO without a `paths` or `paths-ignore` filter: a docs-only push runs the whole CI. Add for example
-  `paths-ignore: ["**/*.md", "docs/**"]` under `on.push`.
+  `paths-ignore: ["**/*.md", "docs/**"]` under `on.push`. Leave it out under `on.pull_request` when the check is required
+  for merges: a required check that never starts keeps the pull request waiting.
 
 **Secret check and deploy commands in the push guard.** Before a plain push of the base branch by the orchestrator,
 the guard scans the added lines of every commit the push sends (`git log -p --no-merges

@@ -17,5 +17,8 @@ why: Nothing checks the code on a clean machine, so "it works on my computer" is
 ## Plan and build
 
 - One workflow that runs exactly gates.quick on a push to the base branch and on pull requests, not a list of its own.
-- Least rights, superseded runs cancelled, docs-only pushes skipped, actions pinned.
+- Least rights, actions pinned.
+- Cancel replaced runs: `concurrency` with `cancel-in-progress: true`.
+- Skip text-only pushes: `paths-ignore` under `on.push`. Leave it out under `on.pull_request` when the check is required
+  for merges: a required check that never starts keeps the pull request waiting.
 - The first run can only be checked after the owner pushes: say so.
