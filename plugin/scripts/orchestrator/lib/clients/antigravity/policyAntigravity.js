@@ -837,9 +837,9 @@ function createHost({
       const own = context.agentType ? [command] : heavyLines(command);
       const lines = new Set(own.flatMap((line) => [line, withoutEscapes(line)]));
       const dirs = shellDirs(input, readings);
-      // Codex runs the line in `workdir` when the call has one; the other rules still read it from every folder it can name.
-      const { workdir } = input.tool.input;
-      const named = typeof workdir === 'string' && workdir.trim() ? dirs.slice(input.cwds.length) : [];
+      // The line runs in the folder the call names (Antigravity's Cwd, Codex's workdir), when it names one; the other rules still
+      // read it from every folder it can name.
+      const named = dirs.slice(input.cwds.length);
       const runsIn = new Set(named.length ? named : dirs); // never empty: a push no folder judges would pass
       if (named.length && !context.agentType && !inProject(input, named) && [...lines].some(canPush)) return PUSH_ELSEWHERE_DENY;
       const asOwner = { opened: new Map(), runsIn, pushVerdict, logSecretRead: (_p, _k, rule) => (noted = rule) };

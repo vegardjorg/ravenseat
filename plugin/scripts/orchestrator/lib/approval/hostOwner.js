@@ -250,6 +250,8 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool, 
     protectedGrantDialog: config.approvals?.protectedGrantDialog,
     protectedPaths: Array.isArray(config.protectedPaths) ? config.protectedPaths : [],
     pluginMay: (name) => require('../pluginFetch.js').powersNow(config, name, config.root),
+    // The task branch's commit, as hook-push-guard.mjs reads it: a short yes after a merge guard stop counts for that commit only.
+    tipOf: (id) => require('../queueGit.js').makeGit(config.root ?? process.cwd())(['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${config.branchPrefix || 'queue/'}${id}`]),
   };
   const found = AA.overrideFinding(command, { ...rules, tool, ...chat, ownerSpend, ...(use ? {} : { ownerRecord: () => false, onChatApply: null }) });
   AA.takeOwnerLineNotes(); // they are Claude Code's words about a call that ran with no yes

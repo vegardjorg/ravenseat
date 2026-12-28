@@ -135,18 +135,15 @@ function parseEdit(description) {
   const d = String(description ?? '');
   const spans = codeSpans(d);
   const found = [];
-  const longer = []; // after and before with more spans behind the new text: only right when they are all inside it
   for (let k = 0; k + 1 < spans.length; k += 1) {
     const lead = d.slice(k ? spans[k - 1].end : 0, spans[k].start);
     const kw = /\b(after|before|replace)\s*$/i.exec(lead)?.[1]?.toLowerCase();
     if (!kw) continue;
     const between = d.slice(spans[k].end, spans[k + 1].start);
     const e = { kind: kw, anchor: spans[k].text, line: between.includes('`') ? null : newTextOf(d, spans[k + 1]) };
-    if (kw === 'replace') {
-      if (/^\s*with\s*$/i.test(between)) found.push(e);
-    } else (k + 1 === spans.length - 1 ? found : longer).push(e);
+    // Every reading counts: a new text with backticks inside can hold a second one (`x after` + `y`), and which is meant is not known.
+    if (kw !== 'replace' || /^\s*with\s*$/i.test(between)) found.push(e);
   }
-  if (!found.length && longer.length === 1) found.push(longer[0]);
   if (!found.length) return { error: `not an exact-text WIRE line (the forms: ${FORMS})` };
   if (found.length > 1) return { error: `more than one edit in one WIRE line (one of: ${FORMS})` };
   const e = found[0];

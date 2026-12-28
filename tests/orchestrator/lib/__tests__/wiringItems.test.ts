@@ -112,6 +112,13 @@ describe('mergeItems', () => {
       expect(full(round(two, ...lines).items)).toEqual(['W1 after `old`: `one`', 'W2 after `old`: `two`', 'W3 after `old`: `three`']);
   });
 
+  // AGY-FIX-GUARDS-1: the false reading (after `+`) was taken as this item's place.
+  it('a line that holds two edits has no place, so it never takes over the open item of one of them', () => {
+    const one = round([], 'after `+`: `x`').items;
+    const two = 'after `const x = 1;`: `const msg = `hello after` + `world`;`';
+    expect(full(round(one, two).items)).toEqual(['W1 after `+`: `x`', `W2 ${two}`]);
+  });
+
   it('an item recorded before the whole text was stored is not added again', () => {
     const long = `after \`old\`: \`${'x'.repeat(300)}\``;
     const older = round([], long).items.map((x: Item) => ({ ...x, full: undefined }));

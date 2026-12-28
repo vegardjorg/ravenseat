@@ -1,0 +1,1 @@
+Fixed: in Antigravity an approved push from a subfolder needs one yes and a push in another repository is refused, a short yes after a merge guard stop counts under Codex and Antigravity, and a WIRE line that can be read as two edits is never applied

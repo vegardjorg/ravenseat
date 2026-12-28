@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { asks, says, waitingGit, writeSession } from './codexSessionRows';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/hooks.js');
@@ -615,6 +616,33 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     const text = refusal(await call('PreToolUse', { ...helper, transcript_path: chat(says('push')) }, 'Bash', { command: `${push} origin main`, workdir: other }, host()));
     expect(text).toMatch(/push/);
     expect(text).not.toMatch(/workdir of this push/); // no word of the owner opens a push of a helper, so the folder is not the reason
+  });
+
+  it('AGY-FIX-GUARDS-1: a blank workdir and none are the folder of the session, so one yes is enough there too', async () => {
+    const host = await pushHost();
+    for (const more of [{}, { workdir: '' }, { workdir: ' ' }, { workdir: root }]) {
+      const ids = { ...TOP, transcript_path: chat([asks('Should I push main at a1a1a1a?'), ...says('yes')]) };
+      expect(refusal(await call('PreToolUse', ids, 'Bash', { command: `${push} origin main`, ...more }, host())), JSON.stringify(more)).toBeNull();
+    }
+  });
+
+  it('AGY-FIX-GUARDS-1: a short yes to a plain merge question opens the merge the guard stopped, on both events, and no newer commit', async () => {
+    const repo = path.join(path.dirname(root), 'merge-repo');
+    copyRepo(repo, { extraBranch: { name: 'queue/T-1', files: { 'a.txt': 'a\n' }, message: 'a' } });
+    const tip = fs.readFileSync(path.join(repo, '.git', 'refs', 'heads', 'queue', 'T-1'), 'utf8').trim();
+    settings.root = repo;
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const merge = async (stopped: string) => {
+      const blocks = [{ code: 'merge-guard', from: at, stop: { tip: stopped, at } }];
+      fs.writeFileSync(path.join(data, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T-1', status: 'review', blocks }] }));
+      return answers('ravenseat merge T-1 --allow-guard --owner-said yes', chat([asks('Can T-1 be merged now?'), ...says('yes')]));
+    };
+    try {
+      expect(await merge(tip)).toEqual([null, null]);
+      for (const text of await merge('b'.repeat(40))) expect(text).toMatch(/owner/i);
+    } finally {
+      fs.rmSync(path.join(data, 'queue.json'), { force: true });
+    }
   });
 
   it('SELF-REST-1: the owner\'s "push", or a yes to the question that names it, opens one plain push on both events', async () => {

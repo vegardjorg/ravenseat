@@ -4,11 +4,12 @@
 // On process lists, a recorded host and a board note passed in: no process is started and no process list is read. The real
 // entries (queue.mjs, setup.mjs, merge-track.mjs, the board) are in hostOwner.e2e.test.ts.
 // =============================================================
-import { afterAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import * as AG from './antigravitySessionRows';
 import { asks, runs, says, THREAD, writeSession } from './codexSessionRows';
 
@@ -345,6 +346,52 @@ describe("AGY-OWNER-APP-1: the owner's yes in the Antigravity chat, read by the 
     const held = run(text, { rows: [...YES, ran], config: { approvals: { ask: true } } });
     expect(held).toMatch(/runs under "antigravity"/);
     expect(held).not.toMatch(/ chat /);
+  });
+});
+
+describe('AGY-FIX-GUARDS-1: a short yes to a plain merge question after the merge guard stopped the task', () => {
+  const REPO = path.join(TMP, 'merge-repo');
+  const REF = path.join(REPO, '.git', 'refs', 'heads', 'queue', 'T-1');
+  const HOME = path.join(TMP, 'merge-home');
+  const command = 'merge T-1 --allow-guard --by owner';
+  let tip = '';
+  beforeAll(() => {
+    copyRepo(REPO, { extraBranch: { name: 'queue/T-1', files: { 'a.txt': 'a\n' }, message: 'a' } });
+    tip = fs.readFileSync(REF, 'utf8').trim();
+  });
+  const CLIENTS: [string, (question: string) => { list: Row[]; env: object; transcript: string }][] = [
+    ['codex', (q) => ({ list: CODEX, env: { CODEX_THREAD_ID: THREAD }, transcript: writeSession(HOME, [asks(q), ...says('yes'), runs(`ravenseat ${command} --owner-said yes`)]) })],
+    ['antigravity', (q) => ({
+      list: AGY,
+      env: { ANTIGRAVITY_CONVERSATION_ID: AG.CONV, ANTIGRAVITY_ROOT_CONVERSATION_ID: AG.CONV },
+      transcript: AG.writeTranscript(HOME, [AG.asks(q), AG.says('yes'), AG.runs(`ravenseat ${command} --owner-said yes`)]),
+    })],
+  ];
+  /** Does the yes count, for the hook (which uses it up) and for the command after it? stop: the commit the merge guard stopped. */
+  const counts = (client: string, stop: string | null, { question = 'Can T-1 be merged now?', config = {} } = {}) => {
+    fs.rmSync(HOME, { recursive: true, force: true });
+    const FOLDER = fs.mkdtempSync(path.join(TMP, 'merge-data-')); // a new one each time: a removed one reads as lost records of used lines
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const blocks = stop ? [{ code: 'merge-guard', from: at, stop: { tip: stop, at } }] : [];
+    fs.writeFileSync(path.join(FOLDER, 'queue.json'), JSON.stringify({ tasks: [{ id: 'T-1', status: 'review', blocks }] }));
+    const { list, env, transcript } = CLIENTS.find(([name]) => name === client)![1](question);
+    const k = { root: REPO, branchPrefix: 'queue/', ...config };
+    const argv = [...command.split(' '), '--owner-said', 'yes'];
+    const hook = HO.saidYes(`ravenseat ${argv.join(' ')}`, { transcript, folder: FOLDER, config: k, use: true });
+    const cli = HO.check({ ...line(command), config: k }, { list: () => list, host: client, board: () => null, pid: 100, folder: FOLDER, env, home: HOME, cwd: TMP, argv });
+    return [hook, cli === null];
+  };
+
+  it.each(CLIENTS.map(([client]) => client))('%s: it counts for the commit that was stopped, and for no other', (client) => {
+    expect(counts(client, tip)).toEqual([true, true]);
+    expect(counts(client, 'b'.repeat(40)), 'another commit').toEqual([false, false]);
+    expect(counts(client, null), 'no stop').toEqual([false, false]);
+    expect(counts(client, tip, { question: 'Can T-2 be merged now?' }), 'another task').toEqual([false, false]);
+  });
+
+  it.each(CLIENTS.map(([client]) => client))('%s: with no readable tip of the task branch it does not count', (client) => {
+    expect(counts(client, tip, { config: { branchPrefix: 'other/' } }), 'no such branch').toEqual([false, false]);
+    expect(counts(client, tip, { config: { root: path.join(TMP, 'not-there') } }), 'no repository').toEqual([false, false]);
   });
 });
 
