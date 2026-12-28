@@ -23,6 +23,7 @@
 // paths lead nowhere. fitQueue() sends such tasks back to waiting and drops the paths.
 //
 //   look(o)       { manifest, others, foundBy, queue, back, archived, files, ... }, or throws B.BackupError
+//   newDocs(o)    the plan documents a restore would write into the project
 //   hereNow(folder)   { tasks, running }: what a restore would replace; tasks null when it cannot be read
 //   placeFor(o)   the data folder to restore into (before init the backup's config may name another one)
 //   putBack(o)    { kept, config, docsKept }, or throws
@@ -96,6 +97,8 @@ function when(x) {
   const ms = Date.parse(x.m.time);
   return Number.isFinite(ms) ? ms : 0;
 }
+/** The same as text, never the repo's own words: Date.parse takes a time with other text in brackets behind it. */
+const isoOf = (x) => new Date(when(x)).toISOString();
 
 /**
  * The backup to take: the newest of this project's, found by the first commit, else by the folder's name, or the ones
@@ -129,7 +132,7 @@ function choose({ all, projectId, name, project, machine }) {
     if (bad) stop('manifest', bad);
   }
   mine.sort((a, b) => when(b) - when(a));
-  return { it: mine[0], others: mine.slice(1).map((x) => ({ project: x.project, machine: x.machine, time: x.m.time })), foundBy };
+  return { it: mine[0], others: mine.slice(1).map((x) => ({ project: x.project, machine: x.machine, time: isoOf(x) })), foundBy };
 }
 
 // ---- Which files come back -----------------------------------------------------------------------------------------------
@@ -170,10 +173,10 @@ function mustParse(rel, bytes) {
 
 /**
  * The backup for this project, read and checked; nothing here is changed.
- * @param {{ root: string, address: string, project?: string|null, machine?: string|null, cfg?: object, prefix?: string,
- *   git?: Function, env?: object, now?: number }} o
+ * @param {{ root: string, folder: string, configFile: string, address: string, project?: string|null, machine?: string|null,
+ *   cfg?: object, git?: Function, env?: object, now?: number }} o
  */
-async function look({ root, address, project = null, machine = null, cfg = {}, git, env, now = Date.now() }) {
+async function look({ root, folder, configFile, address,project = null, machine = null, cfg = {}, git, env, now = Date.now() }) {
   const wrong = B.addressProblem(address);
   if (wrong) stop('target', wrong);
   const remote = B.hostOf(address) ? address : B.localPath(address).replace(/\\/g, '/');
@@ -224,13 +227,14 @@ async function look({ root, address, project = null, machine = null, cfg = {}, g
     }
     const config = parsed.get(CONFIG) ?? null;
     if (config !== null && !isObj(config)) stop('files', `${CONFIG} in the backup holds no settings`);
-    keepNamedDocs(files, parsed.get(PLANS), [cfg, config], skipped);
+    const place = placeFor({ found: { config }, folder, root, configFile, env });
+    keepNamedDocs(files, parsed.get(PLANS), { root, cfg, config, folders: [folder, place] }, skipped);
 
     const fit = fitQueue(queue, { ...(await branchesOf(c, root)), prefix: cfg.branchPrefix ?? config?.branchPrefix ?? 'queue/', now: new Date(now).toISOString() });
     files.set(QUEUE, Buffer.from(`${JSON.stringify(queue)}\n`, 'utf8'));
     const gone = listOf(it.m.files).map((f) => f.path).filter((f) => typeof f === 'string' && !own.some((r) => r.rel === f));
     return {
-      remote, project: it.project, machine: it.machine, time: it.m.time, foundBy, others,
+      remote, project: it.project, machine: it.machine, time: isoOf(it), foundBy, others,
       complete: it.m.complete === true && !gone.length, leftOut: [...listOf(it.m.leftOut), ...gone.map((file) => ({ file, why: 'named in the backup, but not there' }))],
       masked: listOf(it.m.masked), counts: countsOf(queue, parsed), back: fit, skipped, files, config,
     };
@@ -239,20 +243,38 @@ async function look({ root, address, project = null, machine = null, cfg = {}, g
   }
 }
 
-/** Takes out the documents the plan register does not name, and those under a private path of either config. */
-function keepNamedDocs(files, plans, configs, skipped) {
+/**
+ * Takes out what is no plan document: one the plan register does not name, one under a private path of either config, one in
+ * the data folder (`folders`), and one the merge guard protects, such as CLAUDE.md or a skill: the register comes from the
+ * repo too, and those files steer the agents here. Only the config of this project may loosen that list, never the backup's.
+ */
+function keepNamedDocs(files, plans, { root, cfg, config, folders }, skipped) {
   const { sourcePathError } = require('./queuePlan.js');
-  const hidden = configs.filter(Boolean).flatMap((k) => require('./privatePaths.js').entries(k)).map((e) => `${e.path.toLowerCase()}/`);
+  const PK = require('./pathKey.js');
+  const MG = require('./mergeGuard.js');
+  const hidden = [cfg, config].filter(Boolean).flatMap((k) => require('./privatePaths.js').entries(k)).map((e) => `${e.path.toLowerCase()}/`);
+  // The guard passes over node_modules/, but a skill or agent folder can hold a folder of that name.
+  const steers = (p) => MG.isProtected(p, cfg.protectedPaths) || /(?:^|\/)node_modules\//i.test(p);
   const named = new Set(listOf(plans?.entries).flatMap((e) => listOf(e.sources)).map((s) => s.path).filter((p) => !sourcePathError(p)).map((p) => p.toLowerCase()));
   for (const rel of [...files.keys()]) {
     if (!rel.startsWith('project/') || rel === CONFIG) continue;
     const doc = rel.slice('project/'.length).toLowerCase();
-    const why = !named.has(doc) ? 'no plan names it' : hidden.some((h) => `${doc}/`.startsWith(h)) ? 'it is under a private path' : null;
+    const at = path.join(root, rel.slice('project/'.length));
+    // Also as the disk names it: CLAUDE~1/ can be .claude/ on Windows.
+    const forms = [doc, ...PK.rels(at, root)];
+    let why = null;
+    if (!named.has(doc)) why = 'no plan names it';
+    else if (forms.some((f) => hidden.some((h) => `${f}/`.startsWith(h)))) why = 'it is under a private path';
+    else if (folders.some((f) => PK.inside(at, f))) why = 'it is in the data folder, not a plan document';
+    else if (forms.some(steers)) why = 'it is a protected file, such as agent instructions, not a plan document';
     if (!why) continue;
     files.delete(rel);
     skipped.push({ file: rel, why });
   }
 }
+
+/** The documents a restore would write into the project: those that are not here. What the preview lists. */
+const newDocs = ({ found, root }) => [...found.files.keys()].filter((rel) => rel.startsWith('project/') && rel !== CONFIG).map((rel) => rel.slice('project/'.length)).filter((doc) => bytesAt(path.join(root, doc)) === null);
 
 /** How many tasks, archived tasks and plans come back. A task in both the queue and the archive counts in the queue. */
 function countsOf(queue, parsed) {
@@ -487,4 +509,4 @@ function putBack({ found, folder, root, configFile, waitMs, ravenseat = 'ravense
   }
 }
 
-module.exports = { look, hereNow, placeFor, namesOther, putBack, show };
+module.exports = { look, hereNow, newDocs, placeFor, namesOther, putBack, show };

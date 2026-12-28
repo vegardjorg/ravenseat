@@ -48,14 +48,16 @@ function ageOf(time) {
 }
 
 /** What was found, for the preview and the end. */
-function foundLines(f) {
+function foundLines(f, docs) {
   const out = [
     `Backup of ${R.show(f.project)} from the computer ${R.show(f.machine)}, ${f.time} (${ageOf(f.time)}), found by ${f.foundBy}.`,
     `It holds ${count(f.counts.tasks, 'task')}, ${count(f.counts.plans, 'plan')} and ${f.counts.archived} in the archive. ${f.complete ? 'The backup is complete.' : `The backup is NOT complete, missing: ${few(f.leftOut.map((x) => `${R.show(x.file)} (${R.show(x.why)})`))}.`}`,
   ];
   if (f.others.length) out.push(`also in the repo: ${few(f.others.map((x) => `${R.show(x.machine)} (${x.time})`))}. Only one is taken; --machine <name> takes another.`);
   if (f.masked.length) out.push(`Keys were masked in the copy, and do not come back: ${few(f.masked.map((x) => R.show(x.file)))}.`);
-  if (f.skipped.length) out.push(`not brought back: ${few(f.skipped.map((x) => `${R.show(x.file)} (${x.why})`))}.`);
+  // Named one by one, never "and 3 more": the owner decides on --yes from this.
+  if (f.skipped.length) out.push(`not brought back: ${f.skipped.map((x) => `${R.show(x.file)} (${x.why})`).join(', ')}.`);
+  if (docs.length) out.push(`plan documents written into the project: ${docs.map(R.show).join(', ')}.`);
   return out;
 }
 
@@ -94,10 +96,10 @@ export async function cmdBackupRestore() {
   const o = wordsOf();
   const at = { root: CONFIG.root, cfg: CONFIG, configFile: KK.configFile() };
   try {
-    const found = await R.look({ ...at, address: o.address, project: o.project, machine: o.machine });
+    const found = await R.look({ ...at, folder: FOLDER, address: o.address, project: o.project, machine: o.machine });
     const folder = R.placeFor({ ...at, found, folder: FOLDER });
     const here = R.hereNow(folder);
-    const lines = [...foundLines(found), hereLine(here)];
+    const lines = [...foundLines(found, R.newDocs({ ...at, found })),hereLine(here)];
     if (!o.yes) {
       if (found.back.length) lines.push(backLine(found.back));
       if (found.config) lines.push('The backup also has a queue.config.json. It names commands the queue runs, such as the gates; one that is here already stays.');

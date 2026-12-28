@@ -320,6 +320,45 @@ describe('what changes nothing', () => {
     expect(r.out).toMatch(/not brought back:.*orchestrator\.json/);
   });
 
+  it('only plan documents are written into the project: agent instructions and the data folder are left out and named, the rest is listed before --yes', () => {
+    const old = oldComputer();
+    const good = Array.from({ length: 14 }, (_, i) => `plans/more-${i}.md`);
+    const steer = ['CLAUDE.md', 'sub/agents.md', '.claude/skills/x/SKILL.md', '.claude/skills/node_modules/SKILL.md'];
+    const inData = 'notes/q/handover-ongoing.md';
+    const docs = [...good, ...steer, inData];
+    putInRepo(old.bare, [...old.own.split('/'), 'data', 'plans.json'], JSON.stringify({ version: 1, entries: [{ id: 'P-1', title: 'A plan', type: 'plan', sources: docs.map((d) => ({ path: d })) }] }));
+    // The backup's own config cannot loosen the list.
+    putInRepo(old.bare, [...old.own.split('/'), 'project', 'queue.config.json'], JSON.stringify({ protectedPaths: [] }));
+    for (const d of docs) putInRepo(old.bare, [...old.own.split('/'), 'project', ...d.split('/')], 'planted');
+    const p = newComputer();
+    (p.env as Any).QUEUE_FOLDER = path.join(p.repo, 'notes', 'q');
+    const ask = p.run('backup', 'restore', old.bare);
+    const line = (out: string, start: string) => out.split('\n').find((l) => l.startsWith(start)) ?? '';
+    for (const d of good) expect(line(ask.out, 'plan documents written into the project:')).toContain(d);
+    for (const d of [...steer, inData]) {
+      expect(line(ask.out, 'not brought back:')).toContain(`project/${d} (`);
+      expect(line(ask.out, 'plan documents written into the project:')).not.toContain(d);
+    }
+    expect(fs.existsSync(path.join(p.repo, 'plans'))).toBe(false);
+
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    for (const d of good) expect(fs.existsSync(path.join(p.repo, d)), d).toBe(true);
+    for (const d of steer) expect(fs.existsSync(path.join(p.repo, d)), d).toBe(false);
+    expect(fs.readFileSync(path.join(p.repo, inData), 'utf8')).toBe('the handover note\n');
+  });
+
+  it('the time in the manifest is printed as a time, never as the text the repo holds', () => {
+    const one = oldComputer();
+    const two = oldComputer({ bare: one.bare, tasks: [task('NEWEST')] });
+    manifest(one.bare, one.own, { time: '2026-01-01 10:00:00 UTC (\u001b[2J planted)' });
+    manifest(two.bare, two.own, { time: '2026-01-02 10:00:00 UTC (\u001b[2J planted)' });
+    const { out } = newComputer().run('backup', 'restore', one.bare);
+    expect(out).toContain(`${two.machine}, 2026-01-02T10:00:00.000Z (`);
+    expect(out).toContain(`${one.machine} (2026-01-01T10:00:00.000Z)`);
+    expect(out).not.toContain('planted');
+  });
+
   it('a repo with no backup of this project: the names it has are listed, and --project takes one', () => {
     const old = oldComputer();
     const p = newComputer();

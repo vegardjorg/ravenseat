@@ -16,4 +16,6 @@ node scripts/orchestrator/queue.mjs backup restore <repo or path> [--project <na
                                                                what it found and changes nothing without --yes. The newest
                                                                of several computers is taken; the queue here is replaced
                                                                whole and copied to before-restore/ first. Tasks that ran
-                                                               come back as waiting. cli/backupRestore.mjs)
+                                                               come back as waiting. Plan documents that are not here are
+                                                               listed and written; agent instruction files never are.
+                                                               cli/backupRestore.mjs)
