@@ -24,6 +24,49 @@ const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts'
 const HOUR = 3_600_000;
 const SETUP = PB.pushSetup({});
 
+// PUSH-DOCS-1: the owner's yes past a red check, read from the chat after the guard's own held line with the code.
+describe('redYesCheck: the yes past a red check', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-red-yes-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const TIP = 'abc1234'.padEnd(40, '0');
+  const code = PB.redCode(TIP, 'base is red');
+  const NOW = Date.parse('2026-12-28T12:00:00.000Z');
+  const at = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+  let n = 0;
+  const says = (text: string, minutes: number) => ({ type: 'user', origin: { kind: 'human' }, uuid: `ry-${++n}`, timestamp: at(minutes), message: { role: 'user', content: text } });
+  const asks = (text: string, minutes: number) => ({ type: 'assistant', uuid: `ry-${++n}`, timestamp: at(minutes), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const hold = (minutes: number) => ({ type: 'user', uuid: `ry-${++n}`, timestamp: at(minutes), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: `PreToolUse:Bash hook error: Held (push-verdict): push-guard: push-check says BLOCKED for main. ${PB.redWay({ code, base: 'main', tip: TIP })}` }] } });
+  const cfg = { baseBranch: 'main', remote: 'origin', push: { mode: 'owner' } };
+  const check = (...rows: object[]) => {
+    const file = path.join(dir, `${++n}.jsonl`);
+    fs.writeFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    return PB.redYesCheck({ cfg, transcript: file, code, tip: TIP, now: NOW });
+  };
+  const ASKED = 'The base check is red.\nPush main at abc1234 past the red check?';
+
+  it('a plain yes to the question that names the push and the check counts, and so does a new order for the base', () => {
+    for (const answer of ['yes', 'ja', 'push', 'yes, push']) expect(check(says('push', 20), hold(5), asks(ASKED, 4), says(answer, 3)), answer).toMatchObject({ ok: true, said: answer });
+    for (const order of ['push', 'push main', 'ok, push main now', 'push main at abc1234', 'push main anyway'])
+      expect(check(says('push', 20), hold(5), asks('The base check is red, so the push is held.', 4), says(order, 3)), order).toMatchObject({ ok: true });
+  });
+  it('a line about another branch or tag, a condition, or a yes to another question does not count', () => {
+    for (const line of ['push side', 'push main and side', 'push tag v1.0.0', 'push the tag', 'push main when CI is green', 'do not push', 'push main at 7777777', 'no', 'later'])
+      expect(check(says('push', 20), hold(5), asks(ASKED, 4), says(line, 3)), line).toEqual({ ok: false });
+    for (const question of ['Shall I fix the red test?', 'The check is red.\nPush side at abc1234?', 'The check is red.\nPush main at 7777777?', 'Did you mean push of main at abc1234?', 'The check is red. Push main or fix it first?'])
+      expect(check(says('push', 20), hold(5), asks(question, 4), says('yes', 3)), question).toEqual({ ok: false });
+    expect(check(says('push', 20), hold(5), asks('The check is red.\nPush side at abc1234?', 4), says('push', 3))).toEqual({ ok: false });
+  });
+  it('too old, typed before the hold, a question back, no hold and no transcript do not count', () => {
+    const day = 24 * 60;
+    expect(check(hold(day + 10), asks(ASKED, day + 6), says('yes', day + 5))).toEqual({ ok: false });
+    expect(check(hold(day), asks(ASKED, day - 4), says('yes', day - 5))).toMatchObject({ ok: true });
+    expect(check(asks(ASKED, 7), says('yes', 6), hold(5))).toEqual({ ok: false });
+    for (const back of ['yes?', 'push main?', 'what is red?']) expect(check(hold(5), asks(ASKED, 4), says(back, 3)), back).toEqual({ ok: false });
+    expect(check(asks(ASKED, 4), says('yes', 3))).toEqual({ ok: false });
+    for (const transcript of [null, '', path.join(dir, 'none.jsonl')]) expect(PB.redYesCheck({ cfg, transcript, code, tip: TIP, now: NOW })).toEqual({ ok: false });
+  });
+});
+
 // rf1: a red full run with known failing files names them and the narrow next step, never a bare "run gates --full".
 describe('fullGateText with failing test files (rf1)', () => {
   it('names every file up to ten and the narrow next step; without files the old hint', async () => {

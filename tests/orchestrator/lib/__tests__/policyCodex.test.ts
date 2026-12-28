@@ -557,6 +557,10 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     expect(text).toMatch(/Push of topic: not the base branch.*"push" that names this branch.*their own terminal/);
     expect(text).not.toMatch(/Say yes|No word in this chat/);
     for (const said of named) expect(await answers(`${push} origin topic`, chat(said), TOP, host())).toEqual([null, null]);
+    // The word that names it sends it once, on both events, and never opens the base.
+    const one = chat(says('push topic'));
+    expect(await answers(`${push} origin topic`, one, TOP, host())).toEqual([null, null]);
+    for (const again of ['topic', 'main']) expect(await answers(`${push} origin ${again}`, one, TOP, host()), again).not.toContain(null);
     settings.push = { mode: 'threshold' }; // the other modes keep the rule
     for (const said of [says('push'), ...named]) expect(await first(said)).toMatch(/Push of topic: not the base branch.*No word in this chat opens it.*their own terminal/);
     settings.push = { allowBranches: ['topic'] };

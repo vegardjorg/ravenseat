@@ -19,11 +19,15 @@ Part of the `parallel-wave` skill. Read it when reprioritising, before a push, a
   with their answer as the guard says. If they take the answer back, run it at once without the reading: every
   `git push` command removes the kept answer unless it carries it. What holds a push: `docs/queue/configuration.md`,
   "The three push modes". The rest of this section is for `owner` and `threshold`.
-- **Push check** before every push: `ravenseat push-check`. Exit 0: push (when the owner has said "push", or in push
-  mode `threshold` when the verdict line says READY or LARGE; BLOCKED = never push, NOT YET = keep collecting). Exit 2
-  (mode threshold): external commits: ask the owner (take everything / push only the queue's part when a safe cut
-  point is printed / wait). History is never rewritten.
-- A push needs a green `ravenseat gates --full` run in the main checkout on the tip with no uncommitted changes, or,
+- **Push check** before every push: `ravenseat push-check`. In mode `threshold` push when the verdict line says READY or
+  LARGE (BLOCKED = never push, NOT YET = keep collecting). Exit 2 there: external commits: ask the owner (take everything /
+  push only the queue's part when a safe cut point is printed / wait). History is never rewritten.
+- **Mode `owner`:** push when the owner has said "push". The word covers a missing or old proof: the push says so in one
+  line. BLOCKED on a red or unread check asks once: put the question from the held line to the owner, and after a plain
+  yes run the same command again. A bare "push" sends the local base. Another branch, or a commit that is not on the local
+  base, goes only when the owner's line or the question names it, once. A possible secret, a forced or deleting push, a
+  remote that is ahead, and a wait or stop from the owner hold it.
+- In mode `threshold` a push needs a green `ravenseat gates --full` run in the main checkout on the tip with no uncommitted changes, or,
   when only tests and docs changed since the last full run, a green `ravenseat gates --delta` there (BLOCKED
   otherwise; the BLOCKED line names the one to run). A red full run has already rerun its failing test files once on
   the same commit (green then is green, with a FLAKY line naming them); when it stays red, fix the files it names and

@@ -477,8 +477,8 @@ function ghWriteFinding(command, read, { mainOnly = false, releaseYes = null, ma
     if (c.word !== 'gh') continue;
     const args = c.t.slice(c.i0 + 1).map(String);
     if (ghMainRead(args)) continue;
-    // Another repo (GH_REPO, --repo) or any option keeps the question.
-    if (mainOnly && c.i0 === 0 && !/GH_/.test(command) && /^run cancel \d+$/.test(args.join(' '))) continue;
+    // Only as the whole line: a cd, GH_REPO or --repo can point gh at another repo, so those keep the question.
+    if (mainOnly && /^gh[ \t]+run[ \t]+cancel[ \t]+\d+$/.test(command.trim())) continue;
     const sub = args.findIndex((x, k) => k > 0 && !x.startsWith('-') && !/^(-R|--repo)$/.test(args[k - 1]));
     const shown = ['gh', ...(args[0] === 'api' ? args.slice(0, 2) : args.slice(0, Math.min(sub >= 0 ? sub + 1 : 2, 5)))].join(' ');
     return {

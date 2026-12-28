@@ -95,9 +95,11 @@ function write(folder, r, o = {}) {
  *   Without `proof` (an older caller) the record alone decides, as before.
  * PUSH-DOCS-1 (owner 28.12): in push mode owner the owner's word decides, so 'missing' and 'stale' are said and hold
  * nothing. A red run still holds, also while the tip has no full or CI proof. Not for an agent's push (`agent`).
- * @param {{ cfg: object, evidence: object|null, sha: string, proof?: { verdict?: string, proof?: string|null } | null }} o
+ * `unread`: there is a record, and it could not be read. It stays 'missing' and holds as a red one does, which it may be.
+ * @param {{ cfg: object, evidence: object|null, sha: string, proof?: { verdict?: string, proof?: string|null } | null,
+ *   agent?: boolean, unread?: boolean }} o
  */
-function verdict({ cfg, evidence, sha, proof = null, agent = false }) {
+function verdict({ cfg, evidence, sha, proof = null, agent = false, unread = false }) {
   if (cfg?.push?.ciProof !== true) return { state: 'off', blocked: false, text: null };
   const command = commandOf(cfg);
   if (!command) return { state: 'not-set-up', blocked: false, text: 'pre-push: not set up (push.prepush in queue.config.json names the short local run CI proof does not replace)' };
@@ -119,6 +121,7 @@ function verdict({ cfg, evidence, sha, proof = null, agent = false }) {
     return { state: 'not-required', blocked: false, text: `pre-push: not required (push.prepushRequired off); ${last}` };
   }
   const fix = `run ${RUN} on the tip (it runs ${command})`;
+  if (!evidence && unread) return { state: 'missing', blocked: true, text: `pre-push: the record (${FILE}) could not be read, so a red run may be hidden; ${fix}` };
   if (!evidence) return { state: 'missing', blocked: !ownerDecides, text: `pre-push: no run recorded for ${tip}; ${fix}` };
   if (!sha || evidence.sha !== sha) return { state: 'stale', blocked: !ownerDecides, text: `pre-push: the last run was on ${String(evidence.sha).slice(0, 8)}, not on the tip ${tip}; ${fix}` };
   // AUD-B2-1 (audit claim 7a): a run of another push.prepush command proves nothing about this one (the record keeps the
@@ -137,7 +140,18 @@ function verdict({ cfg, evidence, sha, proof = null, agent = false }) {
 
 /** verdict() on the record in the data folder. Reads the file only. */
 function check({ cfg, folder, sha, proof = null, agent = false }, o = {}) {
-  return verdict({ cfg, evidence: read(folder, o), sha, proof, agent });
+  const evidence = read(folder, o);
+  return verdict({ cfg, evidence, sha, proof, agent, unread: evidence === null && isThere(folder, o) });
+}
+
+/** Is there a record file at all? Yes too when that cannot be seen: only a file that is not there is no record. */
+function isThere(folder, o = {}) {
+  try {
+    (o.fs ?? fs).statSync(fileIn(folder));
+    return true;
+  } catch (e) {
+    return e?.code !== 'ENOENT';
+  }
 }
 
 /** The BLOCKED texts of a tip (push guard and push-check add them to PB.blockedTexts): [] unless check() blocks. */

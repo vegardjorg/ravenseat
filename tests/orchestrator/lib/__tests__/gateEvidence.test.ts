@@ -1586,6 +1586,23 @@ describe('DP-5: a green CI run on exactly the tip as the full proof (pushProof, 
       }
       expect(proof([], redTip, cfg, docsGit()).redSignals).toEqual(['the CI run CI on bbbbbbb is red']);
     });
+
+    it('a red local full run on the tip still holds the push beside the green docs proof', () => {
+      const c = { ...cfg, push: { ...cfg.push, mode: 'owner' } };
+      const folder = path.join(os.tmpdir(), 'ravenseat-gate-evidence-none');
+      const S = GE.setupHash(cfg.gates);
+      const cases: [string, Record<string, unknown>][] = [
+        ['the same gates', { gates: ['npm test'], setupHash: S }],
+        ['another setup', { gates: ['npm test'], setupHash: GE.setupHash({ full: ['old'] }) }],
+      ];
+      for (const [name, x] of cases) {
+        const p = proof([e({ sha: B, kind: 'full', exit: 1, failed: ['npm test'], ...x })], ghAt([green()]), c, docsGit());
+        const blocked = PB.pushHolds({ cfg: c, folder, tip: B, proof: p } as never);
+        const v = PB.batchVerdict({ batch: { firstParent: 1, taskCount: 1, tip: B }, setup: PB.pushSetup(c), fullGate: p.verdict, blocked, docsBase: p.docsOnly ? p.base : null } as never);
+        expect(v.verdict, `${name}: ${JSON.stringify(p)}`).toBe('BLOCKED');
+        expect(v.reason, name).toMatch(/full gate.*bbbbbbb.*red|full gate is red at bbbbbbb/);
+      }
+    });
   });
 
   it('the settings rows: off by default, turning it on weakens the push check and needs the confirmation', () => {

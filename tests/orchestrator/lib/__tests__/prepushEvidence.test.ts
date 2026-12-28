@@ -159,6 +159,24 @@ describe('the record in the data folder', () => {
     expect(PE.read(dir)).toBeNull();
     expect(PE.check({ cfg, folder: dir, sha: TIP }).state).toBe('missing');
   });
+
+  it('PUSH-DOCS-1: a record that is there and cannot be read holds in every push mode; no record holds nothing in mode owner', () => {
+    const owner = { push: { ...cfg.push, mode: 'owner' } };
+    for (const text of ['{ not json', JSON.stringify({ sha: TIP, ok: true })]) {
+      fs.writeFileSync(PE.fileIn(dir), text);
+      for (const c of [owner, { push: { ...cfg.push, mode: 'threshold' } }]) {
+        const v = PE.check({ cfg: c, folder: dir, sha: TIP });
+        expect(v).toMatchObject({ state: 'missing', blocked: true });
+        expect(v.text).toContain('could not be read, so a red run may be hidden');
+      }
+    }
+    // A file the disk refuses is there too; a green proof of the tip covers it, as it covers a red run.
+    const denied = { fs: { readFileSync: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); }, statSync: () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); } } };
+    expect(PE.check({ cfg: owner, folder: dir, sha: TIP }, denied).blocked).toBe(true);
+    expect(PE.check({ cfg: owner, folder: dir, sha: TIP, proof: { verdict: 'green', proof: 'ci' } }, denied).blocked).toBe(false);
+    fs.rmSync(PE.fileIn(dir));
+    expect(PE.check({ cfg: owner, folder: dir, sha: TIP })).toMatchObject({ state: 'missing', blocked: false });
+  });
 });
 
 describe('config values', () => {

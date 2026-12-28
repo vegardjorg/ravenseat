@@ -375,10 +375,11 @@ function tipState(cwd, k, sha = null, { gh = ciGh, folder = dataFolder, memo = t
         if (setup.mode === 'per-merge') ({ held: external, why: externalWhy } = require('./lib/autoPush.js').heldExternal(commits, checks, k));
         else external = commits.filter((c) => c.source === 'external').length;
       }
-      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: sha ? sha.slice(0, 7) : k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: folder(), sha: batch.tip, proof, agent }), ...PB.pushHolds({ cfg: k, folder: folder(), tip: batch.tip, proof })];
+      const prepush = require('./lib/prepushEvidence.js').check({ cfg: k, folder: folder(), sha: batch.tip, proof, agent });
+      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: sha ? sha.slice(0, 7) : k.baseBranch, mode: setup.mode }), ...(prepush.blocked ? [prepush.text] : []), ...PB.pushHolds({ cfg: k, folder: folder(), tip: batch.tip, proof })];
       // rf1: a red full run's failing test files, as push-check names them.
       const verdict = PB.batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k), docsBase: proof.docsOnly ? proof.base : null, agent });
-      return { batch, setup, proof, verdict, behind };
+      return { batch, setup, proof, prepush, verdict, behind };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };
     }
@@ -423,6 +424,7 @@ export function pushVerdict(cwd, k, info = {}, main = true, seams = {}) {
     const tip = s.batch.tip;
     if (s.verdict.verdict === 'BLOCKED' && s.behind === 0 && info.red?.({ tip, reason: s.verdict.reason }) === true) return null;
     if (s.verdict.verdict !== 'BLOCKED' && s.proof?.verdict === 'missing') info.tell?.(`No green full gate or CI run is recorded for ${tip.slice(0, 7)}.`);
+    else if (s.verdict.verdict !== 'BLOCKED' && ['missing', 'stale'].includes(s.prepush?.state)) info.tell?.(`No pre-push run is recorded for ${tip.slice(0, 7)}.`);
   } else if (sha && !s.error && s.verdict?.verdict !== 'BLOCKED' && s.proof?.verdict !== 'green')
     return none(`a commit pushed by its sha needs a green proof of its own, and it has no green proof${s.proof?.ciWhy ? `: ${s.proof.ciWhy}` : ''}`);
   return PG.pushVerdictReason({
@@ -476,6 +478,8 @@ export function batchQuestion(cwd, k, sent = null, seams = {}) {
  * caller runs only when the push goes on (no other question or deny). Anything it cannot read asks as before, with the reason appended.
  * TAG-YES-1: with `chat.command` (the push line), the owner's yes to a question that named this push counts as the word
  * for this tip, once (lib/pushBatch.js pushYesCheck).
+ * PUSH-DOCS-1: a word that counts and is about another branch, or does not name a commit that is not on the local base
+ * (lib/pushBatch.js baseWordWhy), does not count for this push.
  * PUSHQ-SEAM-1: `readGit(cwd, args)` is the git seam (default: this hook's memoized git), so a test runs the function
  * with a fake git instead of pinning its source text.
  * PUSH-PROVEN-SHA-1: with `chat.sent` a commit on the base (baseCommit), the question names that commit and the word's
@@ -484,7 +488,8 @@ export function batchQuestion(cwd, k, sent = null, seams = {}) {
 export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   const PB = require('./lib/pushBatch.js');
   if (!PB.ownerAskOn(k)) return null;
-  const head = baseCommit(cwd, k, chat.sent, readGit) ?? `refs/heads/${k.baseBranch}`;
+  const commit = baseCommit(cwd, k, chat.sent, readGit);
+  const head = commit ?? `refs/heads/${k.baseBranch}`;
   let batch = null;
   try {
     batch = PB.readBatch((args) => readGit(cwd, args), {
@@ -513,14 +518,15 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   // before and nothing is recorded; only a counted word's line (pushBatch.js chatWordLine) carries the intent sentence.
   // PUSH-WORD-HOLD-1: `held` gets what would let the word count ({ reading, waiting }; a null reading: only a new word) and why it did not,
   // `named` the owner lines after it that this push named as read.
-  if (!word.skip) {
+  const other = word.skip ? PB.baseWordWhy({ said: word.said, base: k.baseBranch, remote: k.remote || 'origin', src: commit && chat.sent.otherSource, tip, git: (args) => readGit(cwd, args) }) : null;
+  if (!word.skip || other) {
     // TAG-YES-1: the owner's yes to the one question that names this push counts as the word, for this tip, once.
     const yes = PB.pushYesCheck({ cfg: k, transcript: chat.transcript ?? null, folderOf: () => folder, command: chat.command ?? '', kind: 'base', name: k.baseBranch, tip, git: (args) => readGit(cwd, args) });
     if (yes.ok && typeof chat.said === 'function') {
       chat.said(yes.line, yes.commit, `${question} (Your yes did not count: its use could not be recorded.)`);
       return null;
     }
-    const why = `(Your chat "push" did not count: ${word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
+    const why = `(Your chat "push" did not count: ${other ?? word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
     chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true, why });
     return `${question} ${why}`;
   }
@@ -1127,9 +1133,9 @@ export function decideShell(p, ctx = {}) {
   const redAnswered = ({ tip, reason }) => {
     const PB = require('./lib/pushBatch.js');
     const code = PB.redCode(tip, reason);
-    const yes = PB.redYesCheck({ cfg: k, transcript: p.transcript ?? null, code });
+    const yes = PB.redYesCheck({ cfg: k, transcript: p.transcript ?? null, code, tip });
     if (!yes.ok) {
-      redHeld = PB.redWay({ code, base: k.baseBranch, tip });
+      redHeld = { code, base: k.baseBranch, tip };
       return false;
     }
     // The yes is the newest owner line, so it answers for the lines before it too, as a reading that names them.
@@ -1259,21 +1265,23 @@ export function decideShell(p, ctx = {}) {
     // the answer to the question about a branch that is not the base. On the configured remote, named on the line.
     branchWord: mainSession && require('./lib/pushBatch.js').ownerAskOn(k)
       ? ({ name, src, remote }) => {
-          if (remote !== (k.remote || 'origin')) return false;
           const PB = require('./lib/pushBatch.js');
+          // Only a push alone on its line: a command before it can move the branch after its tip is read here.
+          const alone = PB.pushAlone(pushLine);
+          if (remote !== (k.remote || 'origin') || alone?.remote !== remote || alone.dst.replace(/^refs\/heads\//, '') !== name) return false;
           const tip = c.git(cwd, ['rev-parse', '-q', '--verify', `${src === name ? `refs/heads/${name}` : src}^{commit}`]);
           if (!tip) return false;
-          const timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
-          const w = PB.chatWordCheck({ cfg: k, transcript: p.transcript ?? null, folder: c.dataFolder(), tip, timeLog, cli: require('./lib/projectRoot.js').cliCommand(), reading });
+          const w = PB.branchWordCheck({ cfg: k, transcript: p.transcript ?? null, folder: c.dataFolder(), name, src, tip, git: (args) => c.git(cwd, args), cli: require('./lib/projectRoot.js').cliCommand(), reading });
           const asked = `a push of ${name} needs your word, and the use of your answer could not be recorded`;
-          const own = src === name || c.git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${name}^{commit}`]) === tip;
-          if (w.skip && PB.lineNames(w.said, name, own ? null : { src, tip })) {
+          if (w.skip) {
             if (w.read) named.push(w.read);
             [chatLine, chatCommit, chatQuestion] = [w.line, w.commit, asked];
             return true;
           }
           const yes = chatYes('branch', name, tip, asked);
           branchAskable = yes.ask === true;
+          // The word names this branch, and only newer lines of the owner hold it: the held line says how to name them.
+          if (!yes.ok && (w.reading || w.waiting)) wordHeld = { reading: w.reading, waiting: w.waiting, ask: branchAskable };
           return yes.ok;
         }
       : undefined,
@@ -1375,14 +1383,14 @@ export function decideShell(p, ctx = {}) {
   const push = {
     accepted: chatLine != null,
     // TAG-YES-1: only when the missing word is all that holds it (`git push --tags` on main misses more).
-    ask: (answer.rule === 'push-tag' && tagAskable) || (answer.rule === 'push-branch' && branchAskable) || (answer.rule === 'push-questions' && wordHeld?.ask === true),
+    ask: (answer.rule === 'push-tag' && tagAskable) || (answer.rule === 'push-branch' && branchAskable) || ((answer.rule === 'push-questions' || (answer.rule === 'push-verdict' && redHeld !== null)) && wordHeld?.ask === true),
     release: answer.rule === 'gh-write' && releaseAskable,
     waitsForWord: wordHeld !== null && !wordHeld.reading,
     way: held ? require('./lib/pushBatch.js').pushReadingWay({ word: wordHeld?.reading ?? null, named: named.filter(Boolean).join(' / '), said: reading, waiting, secrets: secretsHeld }) : null,
   };
-  // PUSH-DOCS-1: the red check's own way on, before the reading (which is copied from the end of the line). Not while the
-  // owner's word is missing or a message of theirs waits: that comes first.
-  if (redHeld && !push.waitsForWord && !waiting) push.way = [redHeld, push.way].filter(Boolean).join(' ');
+  // PUSH-DOCS-1: the red check's own way on, before the reading (which is copied from the end of the line). When the owner's
+  // word is missing too, one question covers both, if it may be asked. Not while a message of theirs waits: that comes first.
+  if (redHeld && !waiting && (!push.waitsForWord || push.ask)) push.way = [require('./lib/pushBatch.js').redWay(redHeld, push.waitsForWord), push.way].filter(Boolean).join(' ');
   if (waiting && answer.decision === 'ask') return { ...out('deny', `push-guard: ${push.way}`, 'push-questions', 'push'), push };
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
   // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the
