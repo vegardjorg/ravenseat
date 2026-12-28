@@ -107,6 +107,24 @@ describe('HOLD-YES-1: a write to the saved answers is still held (criterion 3)',
     for (const tool of ['PowerShell', null]) expect(finding(edit(ONE_LINE, SAID[1]), tool)).toMatchObject(HELD);
   });
 
+  // Fix round 1 (M1): bash fills in $1 before PowerShell sees the script, so the script is not the text on the line.
+  it.each(['1', '0', '@', '*', '#', '?', '!', '-', '$'])('a PowerShell script with $%s in double quotes is not read as known text', (p) => {
+    for (const c of [`powershell -c "$${p}"`, `pwsh -NoProfile -c "$${p}"`, `powershell -c "\\"$${p}\\""`, `powershell -c "\\"a $${p}\\"; Get-Date"`]) expect(finding(c), c).toMatchObject(HELD);
+  });
+
+  it('a parameter that can hold any text, in double quotes, is no known path, git command or script', () => {
+    for (const c of ['rm "$1"', 'rm -rf "a/$@"', 'echo a > "$*"', 'rm "scripts/.queue/owner-said$!-spent/x"', 'cd "$1" && rm x', 'git "$1" -fdx', 'bash -c "echo $@"'])
+      expect(finding(c), c).toMatchObject(HELD);
+  });
+
+  it('everyday lines with a parameter in double quotes pass', () => {
+    for (const c of [
+      'npm test; echo "exit $?"', 'echo "$?" > out.txt', 'echo "$# arguments"', 'echo "first: $1, all: $@"', 'bash -c "npm test; echo $?"', 'bash -c "echo $#"',
+      'awk "{print $1}" a.txt > b.txt', "awk '{print $1, $NF}' a.txt", `bash -c "awk '{print $1}' a.txt"`, 'sed -i "s/a$/b/" a.txt', 'sed "$!d" a.txt', 'sed -E "s/(a)/$1/" a.txt > b.txt',
+      'echo a > "/tmp-fake/log.$$"', 'powershell -c "Get-Date"', 'powershell -c "Write-Output $?"',
+    ]) expect(finding(c), c).toBeNull();
+  });
+
   it('a long line that fails at its end is read fast', () => {
     for (const line of [`echo ${'"\\\\\\"$a" '.repeat(8000)}"x`, `echo "${'\\"$'.repeat(20000)}`]) {
       const from = performance.now();

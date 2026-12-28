@@ -53,7 +53,8 @@ const SURE_QUOTES = /^(?:'[^']*'|"(?:[^"\\$`]|\\[^\r\n]|\$(?![({[]))*"|\\'|[^'"\
 
 /**
  * PERM-12B r4: a small shell lexer for what a line writes: [{ words, targets }], each word { text, unread } (unread:
- * part only known at run time, quoted: how many of its characters came from quotes). Here-document bodies are skipped.
+ * part only known at run time, quoted: how many of its characters came from quotes, param: 'text' or 'number' for a shell
+ * parameter such as $1 or $? in double quotes). Here-document bodies are skipped.
  * Never throws. shell 'bash': SURE_QUOTES applies. pairs: \\ in double quotes is one \ (shellWriteReach).
  */
 function shellCommands(text, shell = null, pairs = false) {
@@ -148,7 +149,10 @@ function shellCommands(text, shell = null, pairs = false) {
           s += text[++j];
           continue;
         }
-        if (text[j] === '`' || (text[j] === '$' && /[A-Za-z_{(]/.test(text[j + 1] ?? ''))) word().unread = true;
+        if (text[j] === '`' || (text[j] === '$' && /[A-Za-z_{(@*]/.test(text[j + 1] ?? ''))) word().unread = true;
+        // HOLD-YES-1 fix round 1 (M1): the other shell parameters. $? $# $$ hold a number; $1, $! and $- can be any text or
+        // nothing. They do not set unread, so `bash -c "x; echo $?"` and `bash -c "awk '{print $1}' f"` stay readable scripts.
+        else if (text[j] === '$' && /[0-9!?#$-]/.test(text[j + 1] ?? '')) word().param = /[?#$]/.test(text[j + 1]) ? w.param ?? 'number' : 'text';
         s += text[j];
       }
       word().text += s;
@@ -783,7 +787,7 @@ function writeTargets(cmd, ctx = {}) {
   if (name === 'git') {
     let j = 0;
     while (j < args.length && optionWord(args[j].text).startsWith('-')) j += /^-[Cc]$/.test(optionWord(args[j].text)) ? 2 : 1;
-    if (optionWord(args[j]?.text).toLowerCase() !== 'clean' && !args[j]?.unread) return out; // a subcommand only known at run time may be clean
+    if (optionWord(args[j]?.text).toLowerCase() !== 'clean' && !args[j]?.unread && args[j]?.param !== 'text') return out; // a subcommand only known at run time may be clean
     kind = 'remove';
     paths = args.slice(j + 1).filter((a) => !optionWord(a.text).startsWith('-'));
     if (!paths.length) paths = [{ text: '.', unread: false }];
@@ -919,7 +923,7 @@ function braceForms(text) {
  * ~N or ~user stay unread: such a word can still name any folder.
  */
 function targetForms(word) {
-  if (word.unread || /^~[^/\\]/.test(word.text)) return null;
+  if (word.unread || word.param === 'text' || /^~[^/\\]/.test(word.text)) return null;
   const forms = /[{}]/.test(word.text) ? braceForms(word.text) : [word.text];
   if (!forms) return null;
   const out = [];
@@ -1349,7 +1353,7 @@ function readLine(text, ctx, depth, subs) {
       // so is a word with any character outside quotes (bash can make several words of it) and a command xargs adds words to.
       const script = words[run.inner + 1];
       const psWord = !!run.ps && ctx.shell === 'bash' && !head.fed && words.length === run.inner + 2 && onlyPsSwitches(words.slice(1, run.inner))
-        && script.quoted === script.text.length && SURE_QUOTES.test(text);
+        && script.quoted === script.text.length && !script.param && SURE_QUOTES.test(text); // param: bash fills in $1 first (M1)
       const r = shellWriteReach(rest, { ...here, lost, inner: run.ps, shell: null, psWord }, depth + 1, subs);
       if (r) return r;
     }
