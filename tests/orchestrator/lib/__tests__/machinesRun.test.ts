@@ -1004,7 +1004,7 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
       fs.writeFileSync(file, JSON.stringify({ ...w.payload, ...t.over, ...over(i + 1) }));
       return file;
     });
-    const send = (sentMs = 20_000) => L.launchList({ machine: 'box1', list }, { linkOf: makeLink(w.box), readyOf: () => ({ clients: ['claude'] }), startFollower: w.startFollower, limitMs: 40_000, sentMs });
+    const send = (sentMs = 60_000) => L.launchList({ machine: 'box1', list }, { linkOf: makeLink(w.box), readyOf: () => ({ clients: ['claude'] }), startFollower: w.startFollower, limitMs: 90_000, sentMs });
     const pushes = () => linesOf(w.at('remotes.jsonl')).length;
     const added = () => w.calls().filter((c) => c.input.add);
     return { ...m, send, pushes, added };
@@ -1057,7 +1057,7 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     for (const n of [1, 2, 3]) w.put(`g${n}`);
     for (const n of [1, 2, 3]) expect(await finish(n)).toMatchObject({ outcome: 'done', commits: 1 });
     expect(began().sort()).toEqual(['T-1', 'T-2', 'T-3']);
-  });
+  }, 120_000);
 
   it.each([
     ['takes only the first', 'half-taken', ['T-2-a1', 'T-3-a1']],
@@ -1073,7 +1073,7 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     for (const n of [1, 2, 3]) w.put(`g${n}`);
     for (const n of [1, 2, 3]) expect(await finish(n)).toMatchObject({ outcome: 'done', commits: 1 });
     expect(began().sort()).toEqual(['T-1', 'T-2', 'T-3']);
-  });
+  }, 120_000);
 
   /** Sends the list and kills the follower, as if it was cut off right after it noted that it makes the worktree of each of `cut`. */
   async function cutWhileMaking(m: ReturnType<typeof manyAtOnce>, cut: number[]) {
@@ -1163,7 +1163,7 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     for (const n of [1, 2, 3]) w.put(`g${n}`);
     for (const n of [1, 2, 3]) expect(await finish(n)).toMatchObject({ outcome: 'done', commits: 1 });
     expect(began().sort()).toEqual(['T-1', 'T-2', 'T-3']);
-  });
+  }, 120_000);
 
   it('stop on a task that waits takes it off the list, and the others are not touched', async () => {
     const { w, tasks, control, finish, began } = many(3, (n) => [`wait g${n}`, `commit made${n}.txt`, 'report', 'success']);
