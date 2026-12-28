@@ -3,8 +3,8 @@
 // rescue pulse schedule are host adapter text (wakeLines, scheduleLines).
 //
 // Locks:
-//   - each adapter (claude, codex, antigravity) has wakeLines and scheduleLines; the Claude schedule lines are the
-//     /loop and CronCreate lines `rescue on` printed before the split, byte for byte;
+//   - each adapter (claude, codex, antigravity) has wakeLines and scheduleLines, checked by the commands and tool names in
+//     them, not by their sentences;
 //   - Codex claims no wake method and no schedule tool (unknown until a real run); Antigravity says that a finished background
 //     command wakes the conversation (seen in a run, SELF-AGY-1), with a timer from its schedule tool as a safety net;
 //   - no readiness flag turned true with this text (a flag flips only with a recorded real run).
@@ -36,44 +36,35 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     }
   });
 
-  it('claude: the /loop and CronCreate lines rescue on printed before HN-5, byte for byte', () => {
+  it('claude: the /loop line and the CronCreate job with its schedule, how to end it, and the wait in the background', () => {
     const s = REG.clientFor('claude').scheduleLines(loop);
-    expect(s.start).toEqual([
-      "Start it in the orchestrator session with Claude Code's /loop:",
-      `  ${loop.loop}`,
-      `Without /loop: CronCreate, cron "${loop.cron}", recurring, with this prompt:`,
-      `  ${loop.prompt}`,
-    ]);
-    expect(s.stop).toBe('CronDelete the job (CronList shows its id), or end the /loop');
-    expect(REG.clientFor('claude').wakeLines(ctx).join(' ')).toContain('run ravenseat wait --pulse with run_in_background');
+    const start = s.start.join('\n');
+    for (const part of [loop.loop, 'CronCreate', loop.cron]) expect(start).toContain(part);
+    expect(s.stop).toContain('CronDelete');
+    const w = REG.clientFor('claude').wakeLines(ctx).join(' ');
+    for (const part of [ctx.command, 'run_in_background']) expect(w).toContain(part);
   });
 
-  it('codex: the session waits in short steps, no wake-up and no schedule tool is claimed', () => {
+  it('codex: the session keeps the turn open, no wake-up and no schedule tool is claimed', () => {
     const c = REG.clientFor('codex');
     const w = c.wakeLines(ctx).join(' ');
-    // CDX-HOST-1: the turn stays open, and a resume by hand proves nothing.
-    expect(w).toContain('Codex promises none when a command ends');
-    expect(w).toContain('keep the turn open, run ravenseat wait --pulse, and wait on it with empty polls of at most five minutes each');
-    expect(w).toContain('run ravenseat pulse-check');
-    expect(w).toMatch(/codex queue --resume: .*its exit code proves nothing/);
-    expect(w).toContain('not tried in a real run');
+    // CDX-HOST-1: the turn stays open.
+    for (const part of ['turn open', ctx.command, 'ravenseat pulse-check']) expect(w).toContain(part);
     const s = c.scheduleLines(loop);
     // The prompt is lib/rescuePulse.js's (its LOOP END sentence still names CronDelete and /loop: a follow-up there).
     const all = `${w} ${s.start.join(' ').replace(loop.prompt, '')} ${s.stop}`;
     for (const claimed of ['run_in_background', 'CronCreate', '/loop', 'run_command', 'schedule tool']) expect(all).not.toContain(claimed);
   });
 
-  it('codex: with the wake message the turn ends; without it one line says why and keeps the short steps (CDX-WAKE-1)', () => {
+  it('codex: with the wake message the turn ends; without it the text says why and keeps the turn open (CDX-WAKE-1)', () => {
     const c = REG.clientFor('codex');
-    const on = c.wakeLines({ ...ctx, wake: { ok: true, why: null } });
-    expect(on).toHaveLength(1);
-    expect(on[0]).toContain('leave ravenseat wait --pulse running and end the turn');
-    expect(on[0]).toContain('run ravenseat pulse-check then, do what it lists and start ravenseat wait --pulse again');
-    // SELF-LIVE-CODEX: what the live round showed, and no more.
-    expect(on[0]).toContain('It woke an idle terminal twice on 27 December 2026, with codex-cli 0.179.0 on Windows.');
-    expect(on[0]).not.toMatch(/not tried/i);
-    const off = c.wakeLines({ ...ctx, wake: { ok: false, why: 'this session was not started with ravenseat open-codex' } });
-    expect(off).toEqual([`${c.wakeLines(ctx)[0]} No wake message here: this session was not started with ravenseat open-codex.`]);
+    const on = c.wakeLines({ ...ctx, wake: { ok: true, why: null } }).join(' ');
+    for (const part of ['end the turn', ctx.command, 'ravenseat pulse-check']) expect(on).toContain(part);
+    expect(on).not.toContain('turn open');
+    const why = 'this session was not started with ravenseat open-codex';
+    const off = c.wakeLines({ ...ctx, wake: { ok: false, why } }).join(' ');
+    expect(off).toContain(c.wakeLines(ctx).join(' '));
+    expect(off).toContain(why);
     // The other hosts have no wake of their own, so `ravenseat wait` ends as before for them.
     for (const id of ['claude', 'antigravity']) expect(REG.clientFor(id).wake).toBeUndefined();
   });
@@ -81,13 +72,10 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
   it('antigravity: a finished background command wakes the conversation, and a timer is the safety net', () => {
     const g = REG.clientFor('antigravity');
     const w = g.wakeLines(ctx).join(' ');
-    expect(w).toContain('start ravenseat wait --pulse with run_command and WaitMsBeforeAsync 500');
-    expect(w).toContain('end the turn: a finished background command wakes this conversation');
-    expect(w).toContain('set a one-time timer with the schedule tool, with the instruction to run ravenseat pulse-check');
-    expect(w).not.toMatch(/not tried|do not say/);
+    for (const part of [ctx.command, 'run_command', 'WaitMsBeforeAsync', 'end the turn', 'schedule tool', 'ravenseat pulse-check'])
+      expect(w).toContain(part);
     const s = g.scheduleLines(loop);
-    expect(s.start[0]).toContain('schedule tool');
-    expect(s.start[0]).toContain('not tried in a real run');
+    expect(s.start.join(' ')).toContain('schedule tool');
     expect(`${s.start.join(' ').replace(loop.prompt, '')} ${s.stop}`).not.toMatch(/CronCreate|CronDelete|\/loop/);
   });
 

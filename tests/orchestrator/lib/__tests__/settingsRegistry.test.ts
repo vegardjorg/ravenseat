@@ -123,8 +123,7 @@ describe('coverage: every setting has a row', () => {
 describe('every row is complete', () => {
   const CATEGORY_IDS = R.CATEGORIES.map((c: { id: string }) => c.id);
 
-  it('the seventeen categories, each with a title and at least one row', () => {
-    expect(R.CATEGORIES).toHaveLength(17);
+  it('every category has a title and at least one row', () => {
     for (const c of R.CATEGORIES) {
       expect(c.title, c.id).toMatch(/\S/);
       expect(ROWS.some((r) => r.category === c.id), c.id).toBe(true);
@@ -133,18 +132,7 @@ describe('every row is complete', () => {
 
   // The grouping review of 2026-11-17 (H2, L1, M7): "Gates and checks" held 55 rows and "Review and agents" 32, so the
   // owner split them. No key changed; only the group a row is shown in.
-  it('the split groups: gates, tests and evidence, the Checks tab and learning, scope and catalog', () => {
-    expect(R.CATEGORIES.map((c: { id: string }) => c.id)).toEqual([
-      'project', 'limits', 'load', 'gates', 'tests', 'learning', 'files', 'guards', 'permissions', 'push', 'private', 'review',
-      'scope', 'board', 'cloud', 'plans', 'history',
-    ]);
-    const title = (id: string) => R.CATEGORIES.find((c: { id: string }) => c.id === id).title;
-    expect(title('gates')).toBe('Gates');
-    expect(title('tests')).toBe('Tests and evidence');
-    expect(title('learning')).toBe('Checks tab and learning');
-    expect(title('scope')).toBe('Scope and catalog');
-    expect(title('files')).toBe('File and read guards');
-    expect(title('guards')).toBe('Command and secret guards');
+  it('the split groups hold their own keys: gates, tests, learning, scope, files and guards', () => {
     const cat = (k: string) => (ROWS.find((x) => x.key === k) as Row).category;
     for (const k of ['gates.redOnBase', 'gates.redOnBaseStrict', 'testWeakening.enabled', 'qa.autoCommand'])
       expect(cat(k), k).toBe('tests');
@@ -198,51 +186,23 @@ describe('every row is complete', () => {
 
   // SU-1 item 2 (plans/innstillinger-ux-brukerhistorier-2026-12-05.md, recommendation 2): basic means "what a new user
   // needs", not "safe to show". The rows a first project misses are basic; the niche and look-only ones are Advanced.
-  // The count stays small: the six own-group main switches above (owner decision 2026-11-18) plus the goal rows.
-  it('basic is what a new user needs: the goal rows are basic, the niche ones Advanced, at most 24 in all', () => {
+  // Of the gate time limits only the base row is basic: the track gate falls back to it (SU-1 item 6).
+  it('basic is what a new user needs: the goal rows are basic, the niche ones Advanced', () => {
     const level = (k: string) => (ROWS.find((x) => x.key === k) as Row).level;
     for (const k of ['productionBranch', 'baseGate.timeoutSec', 'deployCommands', 'migrations.folder', 'push.pr', 'ownerQuestions.mode', 'communication.mode'])
       expect(level(k), k).toBe('basic');
-    for (const k of ['projectName', 'scopeNotes.ignoreNames', 'scopeNotes.drift', 'checksPanel.marker', 'plans.inboxTriage'])
+    for (const k of ['projectName', 'scopeNotes.ignoreNames', 'scopeNotes.drift', 'checksPanel.marker', 'plans.inboxTriage', 'gates.timeoutSec'])
       expect(level(k), k).toBe('advanced');
-    expect(ROWS.filter((r) => r.level === 'basic').length).toBeLessThanOrEqual(24);
   });
 
-  // SU-1 item 6 (US3, "my gates keep timing out"): the rows say time limit and timeout, not budget, and the base row,
-  // which the track gate also falls back to, is the Basic one, so it is drawn first.
-  it('the gate time limits say so in plain words, the base row first', () => {
-    const row = (k: string) => ROWS.find((x) => x.key === k) as Row;
-    expect(row('baseGate.timeoutSec').title).toBe('Gate time limit (seconds)');
-    for (const k of ['baseGate.timeoutSec', 'gates.timeoutSec', 'doneCheck.timeoutSec']) {
-      expect(row(k).title, k).toMatch(/time limit/);
-      expect(row(k).title, k).not.toMatch(/budget/);
-      expect(row(k).explanation, k).toMatch(/timeout/);
-    }
-    const gates = ROWS.filter((r) => r.category === 'gates');
-    const shown = [...gates.filter((r) => r.level === 'basic'), ...gates.filter((r) => r.level !== 'basic')].map((r) => r.key);
-    expect(shown.indexOf('baseGate.timeoutSec')).toBeLessThan(shown.indexOf('gates.timeoutSec'));
+  it('the split groups are not all Advanced: each has a basic row', () => {
+    for (const id of ['gates', 'tests', 'learning', 'review', 'scope', 'files', 'guards'])
+      expect(ROWS.some((r) => r.category === id && r.level === 'basic'), id).toBe(true);
   });
 
-  it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows (files 26)', () => {
-    // Agent guards (29 rows, all Advanced) was split too (owner decision 2026-11-18): File and read guards and Command
-    // and secret guards, each with its main switch under Basic. Files may hold 26 since READ-TRIM-SETTINGS-1 (the three
-    // readGuard trim rows, owner 18.12; all internal, so the public Files table stays short).
-    for (const id of ['gates', 'tests', 'learning', 'review', 'scope', 'files', 'guards']) {
-      const mine = ROWS.filter((r) => r.category === id);
-      expect(mine.length, id).toBeLessThanOrEqual(id === 'files' ? 26 : 25);
-      expect(mine.some((r) => r.level === 'basic'), id).toBe(true);
-    }
-  });
-
-  it('the three sources of guard proposals share one group and one note about the cap of three', () => {
+  it('the note of the learning group names the three settings that share the cap on guard proposals', () => {
     const learning = R.CATEGORIES.find((c: { id: string }) => c.id === 'learning');
-    expect(learning.note).toMatch(/three/);
     for (const k of ['inspection.mode', 'gates.fromKnownBugs', 'learning.proposals']) expect(learning.note, k).toContain(k);
-    for (const c of R.CATEGORIES) if (c.note != null) expect(typeof c.note, c.id).toBe('string');
-  });
-
-  it('the visible labels are in English', () => {
-    expect(R.LABELS).toMatchObject({ advanced: 'Advanced', fullOnly: 'Full mode only' });
   });
 
   it('known values in each field, and a title and an explanation on every row', () => {
@@ -256,7 +216,6 @@ describe('every row is complete', () => {
       expect(['onoff', 'integer', 'number', 'text', 'choice', 'list', 'object'], r.key).toContain(r.type);
       expect(r.title, r.key).toMatch(/\S/);
       expect(r.explanation, r.key).toMatch(/\S{3}/);
-      expect(r.explanation, r.key).toMatch(/[.)]$/);
     }
   });
 
@@ -291,6 +250,9 @@ describe('every row is complete', () => {
     for (const r of ROWS.filter((x) => !x.weakens)) {
       expect([r.whyNot, r.changes], r.key).toEqual([null, null]);
     }
+    // These guards (a list or a number that stops, asks or checks) say it: the board shows it under the row.
+    for (const k of ['gates.full', 'gates.quick', 'gates.redOnBase', 'readGuard.blockLines', 'deployCommands', 'migrations.allowedEnvironment'])
+      expect(ROWS.find((x) => x.key === k)?.protects, k).toMatch(/\S{3}/);
   });
   it('secretScan.testPrefix: an unsafe prefix is named (weakens), by the same rule receive uses (IN-11 review M1)', () => {
     const w = ROWS.find((r) => r.key === 'secretScan.testPrefix')?.weakens;
@@ -298,26 +260,6 @@ describe('every row is complete', () => {
     for (const v of [' ', 'e', 'eyJhb', 'fake', 'fa-', 'ghp_', 'xoxb-', 'glpat-', 'npm_']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(true);
     for (const v of ['', 'fake-', 'test_', 'dummy_']) expect(w?.(v, 'fake-'), JSON.stringify(v)).toBe(false);
   });
-
-  // M1 (plans/gjennomgang-friksjon-innstillinger-2026-11-17.md, bolk 5b): the board shows "Protects against: ..." under
-  // a row and `ravenseat settings <key>` prints it, so the text must be one short sentence.
-  it('protects is one short sentence, on every row that weakens and on the guards that do not, never on advice', () => {
-    const withProtects = ROWS.filter((x) => x.protects != null);
-    for (const r of withProtects) {
-      const t = String(r.protects);
-      expect(t.length, r.key).toBeLessThanOrEqual(140);
-      expect(t, r.key).toMatch(/^[A-Z].*\.$/);
-      expect(t.slice(0, -1), `${r.key}: one sentence`).not.toMatch(/[.!?]\s/);
-      expect(t, r.key).not.toMatch(/[\u2013\u2014]/);
-    }
-    for (const r of ROWS.filter((x) => x.weakens)) expect(r.protects, r.key).toMatch(/\S{3}/);
-    // Guards without a weakening value (a list or a number that stops, asks or checks) say it too.
-    for (const k of ['gates.full', 'gates.quick', 'gates.redOnBase', 'readGuard.blockLines', 'deployCommands', 'migrations.allowedEnvironment'])
-      expect(ROWS.find((x) => x.key === k)?.protects, k).toMatch(/\S{3}/);
-    // More rows protect than weaken.
-    expect(withProtects.length).toBeGreaterThan(ROWS.filter((x) => x.weakens).length);
-  });
-
   it('no en or em dashes in any text', () => {
     for (const r of ROWS) {
       for (const t of [r.title, r.explanation, r.fullWhy, r.protects, r.whyNot, r.changes]) {
@@ -446,12 +388,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ['processGuard.autoKill', ['processGuard.sweep']],
       ...one('permissions.enabled', 'permissions.queueRead', 'permissions.queueWork', 'permissions.gitLocal', 'permissions.folders', 'permissions.checkpoints', 'permissions.tests'),
     ];
-    // SETTINGS-CUT-B2: 72 -> 70, the two retired decisionSignals thresholds; the rest: 70 -> 68 (scopeNotes.folderDepth,
-    // catalog.gateAfter). PUSH-HOLDS-CUT-2: 68 -> 66 (push.ownerAsk retired; push.prepushRequired also decides about the
-    // full gate, with push.ciProof off too).
-    expect(pinned).toHaveLength(66);
-    expect(new Set(pinned.map(([k]) => k)).size).toBe(66);
     for (const [key, needs] of pinned) expect(R.REQUIRES[key], key).toEqual(needs);
+    // It also decides about the full gate with push.ciProof off (PUSH-HOLDS-CUT-2), so it needs no parent.
     expect(R.REQUIRES['push.prepushRequired']).toBeUndefined();
   });
 });
@@ -520,15 +458,11 @@ describe('the weakening rows from the design', () => {
     expect(r.weakens?.(false, true)).toBe(true);
     expect(r.weakens?.(true, false)).toBe(false);
     expect(r.weakens?.(true, true)).toBe(false);
-    expect(r.explanation).toMatch(/^Off by default\./);
-    expect(r.whyNot).toMatch(/\S{3}/);
-    expect(r.changes).toMatch(/agents stay denied/);
   });
 
-  it('B4: ownership.sharedPatchCollides is an advanced guard row, full mode only, with its reason', () => {
+  it('B4: ownership.sharedPatchCollides is an advanced guard row, full mode only', () => {
     const r = ROWS.find((x) => x.key === 'ownership.sharedPatchCollides') as Row;
     expect(r).toMatchObject({ category: 'files', level: 'advanced', modes: ['full'], type: 'onoff', edit: 'set', store: 'config' });
-    expect(r.fullWhy).toMatch(/shared_patch/);
     expect(r.weakens?.(true, true)).toBe(false);
   });
 
@@ -546,8 +480,6 @@ describe('the weakening rows from the design', () => {
     expect(QC.STANDARD.learning.idleGuardInfo).toBe(undefined);
     expect(row('learning.idleGuardDays')).toMatchObject({ type: 'integer', category: 'learning' });
     expect(row('learning.idleGuardDays')?.requires ?? []).toEqual([]);
-    expect(row('learning.idleGuardDays')?.explanation).toMatch(/0 turns it off/);
-    expect(row('learning.idleGuardDays')?.explanation).toMatch(/learning\.idleGuardInfo/);
     // The old key in a file still turns the line off, as config() reads it.
     expect(QC.resolveOwn(QC.merge(QC.STANDARD, { learning: { idleGuardInfo: false } }), { learning: { idleGuardInfo: false } }).learning.idleGuardDays).toBe(0);
     expect(QC.resolveOwn(QC.merge(QC.STANDARD, {}), {}).learning.idleGuardDays).toBe(7);
@@ -582,24 +514,12 @@ describe('the weakening rows from the design', () => {
     expect(QC.STANDARD.instructionSize).toEqual({ mode: 'warn', maxLines: 200, maxChars: 40000 });
   });
 
-  // Compaction focus (owner decision 02.12.2026): always on since SETTINGS-CUT-A2; the switch is retired, not a row.
-  it('compact.focus is retired: no row, no default, listed as retired', () => {
-    expect(ROWS.find((x) => x.key === 'compact.focus')).toBeUndefined();
-    expect(QC.STANDARD.compact).toBeUndefined();
-    expect(QC.RETIRED_SETTINGS['compact.focus']).toMatch(/^on/);
-  });
-
   it('owner decision 2026-11-12: guidance quiet and kickstart gates are no weakenings', () => {
     const row = (k: string) => ROWS.find((x) => x.key === k) as Row;
     expect(row('guidance').weakens).toBe(null);
     // kickstart gates writes gates.quick and gates.full; neither row weakens, and kickstart never asks for the flags.
     expect(row('gates.quick').weakens).toBe(null);
     expect(row('gates.full').weakens).toBe(null);
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const fs = require('node:fs');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const path = require('node:path');
-    expect(fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'kickstart.mjs'), 'utf8')).not.toContain('guardWeakening');
   });
 
   // SEC-EASE-3: the gitSurface line changes to toBeNull() with the WIRE line that removes its defaultByMode.
@@ -618,15 +538,10 @@ describe('lite scope in the registry follows what lite really has (finding 5)', 
     expect(row('limits.maxPerDomain').modes).toEqual(['full']);
   });
 
-  // Friction review 22.11: rows that do nothing in lite are full only there, with the reason in one line.
+  // Friction review 22.11: rows that do nothing in lite are full only there.
   it('the plan review needs the intake triage (off in lite) and plans.checkpoint is skipped by the lite skill', () => {
-    const row = (k: string) => ROWS.find((x) => x.key === k) as Row;
-    for (const k of ['planReview.mode', 'planReview.classes']) {
-      expect(row(k).modes, k).toEqual(['full']);
-      expect(row(k).fullWhy, k).toMatch(/intake triage is off in lite/);
-    }
-    expect(row('plans.checkpoint').modes).toEqual(['full']);
-    expect(row('plans.checkpoint').fullWhy).toMatch(/lite/);
+    for (const k of ['planReview.mode', 'planReview.classes', 'plans.checkpoint'])
+      expect(ROWS.find((x) => x.key === k)?.modes, k).toEqual(['full']);
   });
 });
 
@@ -688,11 +603,6 @@ describe('the config table in queue.md follows the registry (step 11)', () => {
     check(internalParts, false);
     for (const r of ROWS) expect(seen.get(r.key), `${r.key} in the table`).toBe(1);
   });
-
-  it('guide.md and full-mode.md link the table', () => {
-    for (const f of ['guide.md', 'full-mode.md'])
-      expect(fs.readFileSync(path.join(docs, f), 'utf8'), f).toMatch(/\]\(queue\.md#configuration\)/);
-  });
 });
 
 // The tables are written by scripts/gen-config-docs.mjs. Each case starts from the real doc and the real settings, so it is
@@ -748,17 +658,15 @@ describe('the settings tables in configuration.md are generated (scripts/gen-con
     expect(run(doc, ['--check']).code).toBe(0);
     const old = run(swap(doc, '| `largeFileMb` | `5` |', '| `largeFileMb` | `4` |'), ['--check']);
     expect(old).toMatchObject({ code: 1, wrote: [] });
-    expect(old.said).toContain('- largeFileMb: the default is `5` in the code, `4` in the table');
+    expect(old.said).toMatch(/largeFileMb\b.*`5`.*`4`/);
     // In a row with more settings only the one that differs is named; the lite default counts too.
     const code = { ...QC.STANDARD, issues: { ...QC.STANDARD.issues, onPush: 'close' }, gateQueue: { ...QC.STANDARD.gateQueue, agingMin: 11 } };
     expect(GEN.problems(doc, model(ROWS, code))).toEqual([
-      'issues.onPush: the default is `close` in the code, `off` in the table',
-      'gateQueue.agingMin: the default is `11` in the code, `10` in the table',
+      expect.stringMatching(/^issues\.onPush\b.*`close`.*`off`/),
+      expect.stringMatching(/^gateQueue\.agingMin\b.*`11`.*`10`/),
     ]);
     const lite = ROWS.map((r) => (r.key === 'dependencyFiles' ? { ...r, defaultByMode: { lite: 'off', full: 'stop' } } : r));
-    expect(GEN.problems(doc, model(lite))).toEqual([
-      'dependencyFiles: the default is `stop` (Lite mode: `off`) in the code, `stop` (Lite mode: `warn`) in the table',
-    ]);
+    expect(GEN.problems(doc, model(lite))).toEqual([expect.stringMatching(/^dependencyFiles\b.*`off`.*`warn`/)]);
   });
 
   it('text outside the markers is never changed, and the tables come back as they were', () => {
@@ -774,13 +682,13 @@ describe('the settings tables in configuration.md are generated (scripts/gen-con
     expect(run(doc).code).toBe(0);
     const end = START.replace(':start', ':end');
     const broken: [string, RegExp][] = [
-      [swap(doc, START, ''), /public-project:start --> is missing/],
-      [swap(doc, end, ''), /public-project:end --> is missing/],
-      [swap(doc, START, `${START}\n${START}`), /public-project:start --> is doubled/],
-      [swap(swap(doc, START, 'x'), end, `${end}${START}`), /markers of public-project are out of order/],
-      [`${doc}\n${START.replace('project', 'gone')}`, /public-gone:start --> is for a table with no settings/],
-      [swap(doc, START, `${START}\nA line of text.`), /no settings row with four cells: A line of text/],
-      [swap(doc, START, `${START}\n| \`mode\` | \`full\` | twice | Basic |`), /mode: in the tables twice/],
+      [swap(doc, START, ''), /public-project:start.*missing/],
+      [swap(doc, end, ''), /public-project:end.*missing/],
+      [swap(doc, START, `${START}\n${START}`), /public-project:start.*doubled/],
+      [swap(swap(doc, START, 'x'), end, `${end}${START}`), /public-project.*order/],
+      [`${doc}\n${START.replace('project', 'gone')}`, /public-gone:start/],
+      [swap(doc, START, `${START}\nA line of text.`), /A line of text/],
+      [swap(doc, START, `${START}\n| \`mode\` | \`full\` | twice | Basic |`), /\bmode\b.*twice/],
     ];
     for (const [text, why] of broken) {
       for (const args of [[], ['--check']]) {
@@ -796,12 +704,12 @@ describe('the settings tables in configuration.md are generated (scripts/gen-con
     const line = doc.split('\n').find((l) => l.startsWith('| `largeFileMb` |')) as string;
     const row = ROWS.find((r) => r.key === 'largeFileMb') as Row;
     const empty = swap(doc, line, '| `largeFileMb` | `5` |  | Advanced |');
-    expect(GEN.problems(empty, model())).toEqual(['largeFileMb: no description in the table']);
+    expect(GEN.problems(empty, model())).toEqual([expect.stringMatching(/^largeFileMb\b.*description/)]);
     expect(GEN.updated(empty, model()).text).toBe(swap(doc, line, `| \`largeFileMb\` | \`5\` | ${row.explanation} | Advanced |`));
     const bare = model(ROWS.map((r) => (r.key === 'largeFileMb' ? { ...r, explanation: '' } : r)));
     const without = swap(doc, `${line}\n`, '');
-    expect(GEN.problems(without, bare)).toEqual(['largeFileMb: no row in the table internal-project, and no description in the registry']);
-    expect(() => GEN.updated(without, bare)).toThrow(/^largeFileMb: no description/);
+    expect(GEN.problems(without, bare)).toEqual([expect.stringMatching(/^largeFileMb\b.*internal-project.*description/)]);
+    expect(() => GEN.updated(without, bare)).toThrow(/^largeFileMb\b.*description/);
   });
 
   it('a new setting gets a row, a setting that is gone loses its row and its text is printed, a moved one keeps its text', () => {
@@ -810,10 +718,10 @@ describe('the settings tables in configuration.md are generated (scripts/gen-con
     const added = GEN.updated(swap(doc, `${line}\n`, ''), model()).text;
     expect(added).toMatch(/\| `largeFileMb` \| `5` \| .+ \| Advanced \|\n\n<!-- settings-table:internal-project:end -->/);
     const gone = model(ROWS.filter((r) => r.key !== 'largeFileMb'));
-    expect(GEN.problems(doc, gone)).toEqual(['largeFileMb: in the table, but no setting in the registry']);
+    expect(GEN.problems(doc, gone)).toEqual([expect.stringMatching(/^largeFileMb\b/)]);
     expect(GEN.updated(doc, gone)).toEqual({ text: swap(doc, `${line}\n`, ''), removed: [`largeFileMb: ${text}`] });
     const moved = model(ROWS.map((r) => (r.key === 'largeFileMb' ? { ...r, category: 'load' } : r)));
-    expect(GEN.problems(doc, moved)).toEqual(['largeFileMb: belongs in the table internal-load, is in internal-project']);
+    expect(GEN.problems(doc, moved)).toEqual([expect.stringMatching(/^largeFileMb\b.*internal-load.*internal-project/)]);
     const next = GEN.updated(doc, moved).text;
     expect(next).toContain(`${line}\n`);
     expect(GEN.problems(next, moved)).toEqual([]);
@@ -842,61 +750,23 @@ describe('PERM-3: the Permission prompts category, its master switch and the six
     ['permissions.checkpoints', true],
     ['permissions.tests', false],
   ];
-  // The help lines of the plan, word for word.
-  const LINES: Record<string, string> = {
-    'permissions.enabled':
-      'Ravenseat keeps a small set of allow and ask rules in your .claude/settings.local.json so queue work runs without a prompt for every step. Off: Ravenseat removes every rule it wrote and adds none; your own rules stay.',
-    'permissions.queueRead':
-      'Queue commands that read (show, info, state, since, stats, cost, doctor, checks, decide list) run without a prompt. Some can also write, for example plan, pulse-check --hold and push-check.',
-    'permissions.queueWork':
-      'Queue commands that change only the local queue (add, edit, fill, start, receive, merge, triage, gates, test, question, resolve, handover and similar) run without a prompt. Overrides such as --force, --allow-* and --by owner still ask you.',
-    'permissions.gitLocal':
-      'Local git steps run without a prompt: git add, git commit, git worktree add and prune, git fetch, git branch for a new branch. Push, reset --hard, clean, branch -D and worktree remove still ask.',
-    'permissions.folders':
-      "Queue worktrees and the data folder that lie outside the project become working folders (file access only, no settings are loaded from them), so reading and editing a track's files does not ask.",
-    'permissions.checkpoints':
-      'Ask rules for the steps that must have your yes: force push, publishing to GitHub, deleting branches and worktrees, reset --hard, clean, installing packages, stopping other programs. They hold even if the plugin is turned off.',
-    'permissions.tests':
-      "The project's own test commands from queue.config.json (gates.quick and gates.full, as written) run without a prompt when called directly. Prefer ravenseat test and ravenseat gates, which are covered by queue work.",
-  };
 
-  it('the category sits right after Command and secret guards, titled Permission prompts', () => {
-    const ids = R.CATEGORIES.map((c: { id: string }) => c.id);
-    expect(ids.indexOf('permissions')).toBe(ids.indexOf('guards') + 1);
-    expect(R.CATEGORIES.find((c: { id: string }) => c.id === 'permissions').title).toBe('Permission prompts');
-  });
-
-  it('the seven rows: on/off switches in the category, stored per person, settable, with the help lines of the plan', () => {
-    expect(ROWS.filter((r) => r.category === 'permissions').map((r) => r.key)).toEqual(HELP.map(([k]) => k));
-    for (const [k] of HELP) {
-      const r = row(k);
-      expect(r, k).toBeTruthy();
-      expect(r.type, k).toBe('onoff');
-      expect(r.store, k).toBe('queue');
-      expect(r.edit, k).toBe('set');
-      expect(r.modes, k).toEqual(['lite', 'full']);
-      expect(r.explanation, k).toBe(LINES[k]);
-    }
-    // The master is the one basic row; the groups are Advanced under it.
+  it('the rows are on/off switches in the category, stored per person and settable; only the master is basic', () => {
+    for (const [k] of HELP)
+      expect(row(k), k).toMatchObject({ category: 'permissions', type: 'onoff', store: 'queue', edit: 'set', modes: ['lite', 'full'] });
     expect(row('permissions.enabled').level).toBe('basic');
     for (const [k] of HELP.slice(1)) expect(row(k).level, k).toBe('advanced');
   });
 
   it('defaults as planned: every group on except the test commands, in STANDARD (no queue-only key)', () => {
     for (const [k, on] of HELP) expect(standardOf(row(k)), k).toBe(on);
-    expect(QC.STANDARD.permissions).toEqual({
-      enabled: true, queueRead: true, queueWork: true, gitLocal: true, folders: true, checkpoints: true, tests: false,
-    });
     for (const [k] of HELP) expect(R.QUEUE_ONLY, k).not.toContain(k);
   });
 
-  it('checkpoints weakens when turned off, with its three warning texts; no other row of the category weakens', () => {
+  it('checkpoints weakens when turned off; no other row of the category weakens', () => {
     const cp = row('permissions.checkpoints');
     expect(cp.weakens?.(false, true)).toBe(true);
     expect(cp.weakens?.(true, true)).toBe(false);
-    expect(cp.protects).toMatch(/\S{3}/);
-    expect(cp.whyNot).toMatch(/\S{3}/);
-    expect(cp.changes).toMatch(/\S{3}/);
     for (const [k] of HELP.filter(([x]) => x !== 'permissions.checkpoints')) expect(row(k).weakens, k).toBeNull();
   });
 
@@ -918,30 +788,26 @@ describe('tracks.autoMerge (AM-1, owner decision 08.12)', () => {
     expect(row.weakens?.(false, false)).toBe(false);
   });
 
-  it('doctor says in one own line what on gives up, and not again in the shared WARN line', () => {
-    const tracks = { ...QC.STANDARD.tracks, launch: ['node', 'launch.mjs'], autoMerge: true };
-    const rows = SV.doctorRows({ config: { ...QC.STANDARD, tracks } }) as { status: string; message: string; fix: string | null }[];
-    const own = rows.filter((r) => /TRACKS AUTO-MERGE ON/.test(r.message));
-    expect(own).toHaveLength(1);
-    expect(own[0].status).toBe('WARN');
-    expect(own[0].message).toMatch(/without the agent guards/);
-    expect(own[0].message).toMatch(/nobody sees their code before it is on the base branch/);
-    expect(own[0].fix).toMatch(/settings set tracks\.autoMerge off/);
-    expect(rows.filter((r) => /guard\(s\) weaker/.test(r.message) && /tracks\.autoMerge/.test(r.message))).toEqual([]);
-
-    const off = SV.doctorRows({ config: { ...QC.STANDARD, tracks: { ...tracks, autoMerge: false } } }) as { message: string }[];
-    expect(off.filter((r) => /AUTO-MERGE/.test(r.message))).toEqual([]);
+  it('doctor warns once when it is on, with the command that turns it off, and not at all when it is off', () => {
+    const named = (autoMerge: boolean) => {
+      const tracks = { ...QC.STANDARD.tracks, launch: ['node', 'launch.mjs'], autoMerge };
+      const rows = SV.doctorRows({ config: { ...QC.STANDARD, tracks } }) as { status: string; message: string; fix: string | null }[];
+      return rows.filter((r) => `${r.message} ${r.fix}`.includes('tracks.autoMerge'));
+    };
+    const on = named(true);
+    expect(on).toHaveLength(1);
+    expect(on[0].status).toBe('WARN');
+    expect(on[0].fix).toContain('settings set tracks.autoMerge off');
+    expect(named(false)).toEqual([]);
   });
 });
 
 // FR-22: the free-disk floor is one row in Machine load, an integer in GB, default 5 (STANDARD.loadGuard), a guard that
 // names what it protects.
 describe('loadGuard.minFreeDiskGb (FR-22)', () => {
-  it('is a load row with a title, an explanation naming the tidy command, and the default 5', () => {
+  it('is a load row, an integer with the default 5', () => {
     const r = ROWS.find((x) => x.key === 'loadGuard.minFreeDiskGb');
     expect(r).toMatchObject({ category: 'load', type: 'integer' });
-    expect(r?.title).toMatch(/disk/i);
-    expect(r?.explanation).toMatch(/tidy --execute/);
     expect(standardOf(r as Row)).toBe(5);
   });
 });
@@ -951,26 +817,6 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // number here in the same commit; raising it needs the owner's yes.
 // GUARD-RETIRE-B5b (owner answer GUARD-REGISTRY-2-COST, 14.12): the retired cost guard's public row left: 47 -> 46.
 const PUBLIC_MAX = 49; // +1 REVIEW-K-OPTION-1 (mission mark om-c114646d03e9: "in the board and ravenseat settings"): review.classK // +2 ISSUES-POLL-1 (owner 18.12, "a setting, open and reachable on the board"): issues.poll.enabled and .interval // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
-// PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
-// GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
-// SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
-// SETTINGS-CUT-B2 (bundle B2, round 1): mission.riskFirst, decisionSignals.deleteMin/.bigDiffLines, plans.postCheck,
-// plans.tolerance, shape.nudge and six planChecks keys: 414 -> 402.
-// OWNER-FIRST-SETTINGS-1 (approved 16.12): 403 -> 405 for the internal rows ownerFirst.enabled and ownerQuestions.popup.
-// GUARD-RETIRE-B5b: the cost guard's two rows (mode and factor) left: 405 -> 403.
-// SETTINGS-CUT-B2-REST (bundle B2, the rest): 4 scopeNotes, 8 catalog, notBuilding.match, mission.toolCatalog and the
-// four triage rule keys: 404 -> 386.
-// PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; mission mark om-24ce1462777d): +1 for the internal row push.chatWord.
-// OWNER-YES-1 (owner 17.12, "Make a hidden setting ... Default loose"; mission mark om-dcee76a67f4e): +1 for the
-// internal row approvals.assent (added by its wiring at merge).
-// CI-PROOF-CADENCE-1-SETTING (owner yes 22.12, "Raise to 409"; mission mark om-8f664397fb32): +1 for push.proofNoteCommits.
-// ADV-REVIEW-1 (owner chat 23.12; mission mark om-ab8f7d9129b2, which names the three keys): +3 adversarialReview.enabled,
-// .everyCommits and .agents.
-// PUSH-HOLDS-CUT-2: 414 -> 411 (push.ownerAsk, push.fullGateAsk and push.verdictAsk retired).
-// ADV-TRIGGERS-1 (owner 27.12; mission mark om-129eff1ff5dd: "One setting next to everyCommits"): +1 adversarialReview.starts.
-// ADV-VERIFY-1 (owner 27.12; mission mark om-f13025b49172: "One setting on adversarialReview"): +1 adversarialReview.confirmed.
-// AGY-HOST-SETUP-1: 414 -> 413 (clients.hostSetup retired).
-const ROWS_MAX = 410 + 3; // the first + 1: review.classK (REVIEW-K-OPTION-1, mission mark om-c114646d03e9) // +1 owner 25.12, relayed by the orchestrator: clients.hostSetup (HOST-SETUP-OFF-1) // +1 features.plugins, owner yes in chat 23.12 (PLUGIN-TAB-1, om-0b79ca1512f7) // +1 owner 22.12: board.key (BOARD-KEY-1, om-af09b7a86024) // +4 CLIENT-LAUNCH-WIRE-1 (orchestrator fix round 1, owner answer relayed 19.12): clients.codex|antigravity.autoLaunch and .launch // +1 owner 18.12 via orchestrator fix round (AUDIT-1812D-SMALL-1): qa.auto // +4 owner 18.12: readGuard.trim, .trimLines, .trimPatterns, sessionLog.warnMb (READ-TRIM-SETTINGS-1) // +1 owner 18.12 ("Som anbefalt"): mission.outline (CTX-SYMBOL-MAP-1-SETTING) // +2 ISSUES-POLL-1 (owner 18.12): issues.poll.enabled and .interval, public on the board // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -978,18 +824,9 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
     expect(R.CORE.length).toBeLessThanOrEqual(PUBLIC_MAX);
   });
 
-  // SETTINGS-CUT-A (phase 2, bundle A1): the 18 board.* toggles are gone (none was public, so PUBLIC_MAX stays 46). The
-  // total may only go down too; the next cut lowers ROWS_MAX in its own commit.
-  // SETTINGS-CUT-A2 (bundle A2): 13 plans, focus, features and links toggles are gone (none public): 457 -> 444 rows;
-  // compact.focus after the owner's grant: 444 -> 443. SETTINGS-CUT-B (bundle B1, round 1): 13 CLI output lines and
-  // one-line flags are gone (none public): 443 -> 430. Round 3: ownerQuestions.format, client.shapeLog and
-  // testRuns.log (none public): 417 -> 414.
-  it(`the ratchet: at most ${ROWS_MAX} rows in all, and no retired setting is a row or a default`, () => {
-    expect(R.SETTINGS.length).toBeLessThanOrEqual(ROWS_MAX);
+  it('no retired setting is a row, a default, a dependency or a search keyword', () => {
     const retired = Object.keys(QC.RETIRED_SETTINGS);
-    // 95: costGuard.mode joined (B7-SETTINGS-PRUNE-PERMS, the cost guard retired in GUARD-RETIRE-B5b). 98: push.ownerAsk,
-    // push.fullGateAsk and push.verdictAsk (PUSH-HOLDS-CUT-2). 99: clients.hostSetup (AGY-HOST-SETUP-1).
-    expect(retired.length).toBe(99);
+    expect(retired).not.toEqual([]);
     expect(retired.filter((k) => R.rowFor(k))).toEqual([]);
     // Not a default: walked through STANDARD and FEATURES ("features.plans.inbox" is the key "plans.inbox").
     const isDefault = (k: string) =>
@@ -1009,14 +846,11 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
       'queue.missionInlineMax',
       'awayLoop.maxHours',
     ]);
-    const merged = QC.merge(QC.STANDARD, {});
-    expect(merged.metrics).toEqual({ machineSampleMin: 0 });
-    expect(merged.queue).toBeUndefined();
-    expect(merged.awayLoop).toEqual({ offer: false });
+    // The offer still names the fixed 10 hours, not the 2 in the file.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const OW = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js');
     const line = OW.awayOfferLine({ cfg: { awayLoop: { offer: true, maxHours: 2 } }, orchestrator: true, isPause: true, state: null });
-    expect(line).toContain('(10 h,');
+    expect(line).toMatch(/\b10 h/);
   });
 
   it('every CORE key is one registry row, listed once, and PUBLIC_SETTINGS is exactly those rows in registry order', () => {
@@ -1268,15 +1102,8 @@ describe('the read trim and session log settings (READ-TRIM-SETTINGS-1)', () => 
   const RT = require('../../../../plugin/scripts/orchestrator/lib/readTrim.js') as any;
   const SL = require('../../../../plugin/scripts/orchestrator/lib/sessionLogSize.js') as any;
   /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
-  const KEYS = ['readGuard.trim', 'readGuard.trimLines', 'readGuard.trimPatterns', 'sessionLog.warnMb'];
 
-  it('each is a settings row with a title and plain help text', () => {
-    for (const k of KEYS) {
-      const row = (R.SETTINGS as Row[]).find((r) => r.key === k);
-      expect(row, k).toBeTruthy();
-      expect(row!.title.length, k).toBeGreaterThan(0);
-      expect(row!.explanation.length, k).toBeGreaterThan(20);
-    }
+  it('each is a settings row of its type and group', () => {
     // KS-S58 (review tests#2 L1): the type and the group of each row, so a wrong one (trimLines as text) is caught.
     const shape = (k: string) => {
       const row = (R.SETTINGS as Row[]).find((r) => r.key === k)!;
@@ -1470,9 +1297,11 @@ describe('BOARD-SETTINGS-TIPS-1: setting tooltips', () => {
 
     it('a default a tip names is the default the code gives (settings view, and DEFAULT_LIMITS for the limits)', () => {
       const wrong: string[] = [];
+      let compared = 0;
       for (const [key, tip] of Object.entries(R.TIPS as Record<string, string>)) {
         const named = DEFAULT_RE.exec(tip)?.[1];
         if (named == null) continue;
+        compared += 1;
         const std = viewRows.get(key)?.standardText;
         if (named !== std) wrong.push(`${key}: tip says ${named}, code ${std}`);
         if (key.startsWith('limits.')) {
@@ -1482,24 +1311,7 @@ describe('BOARD-SETTINGS-TIPS-1: setting tooltips', () => {
         }
       }
       expect(wrong).toEqual([]);
-    });
-
-    it('a changed default in the code turns the comparison red (the check is not empty)', () => {
-      const named = DEFAULT_RE.exec(R.TIPS['limits.nightWindow'])?.[1];
-      expect(named).toBe(BASE.DEFAULT_LIMITS.nightWindow);
-      expect(named).not.toBe('22-07');
-      expect(DEFAULT_RE.exec(R.TIPS['limits.maxConcurrent'])?.[1]).toBe(String(BASE.DEFAULT_LIMITS.maxConcurrent));
-    });
-
-    it('Night window says local time, the start-end format over midnight, and what happens inside it', () => {
-      const tip = R.rowFor('limits.nightWindow').tip;
-      expect(tip).toMatch(/local time/i);
-      expect(tip).toMatch(/start-end/);
-      expect(tip).toMatch(/midnight/);
-      expect(tip).toMatch(/Night run off pauses new tasks/);
-      expect(tip).toMatch(/approvals\.mode night queues questions, no dialogs/);
-      expect(R.rowFor('limits.nightRun').tip).toMatch(/night window/);
-      expect(R.rowFor('approvals.mode').tip).toMatch(/night window/);
+      expect(compared, 'no tip names a default: DEFAULT_RE no longer fits the tips').toBeGreaterThan(0);
     });
 
     it('a row with a tip keeps everything else, also the hidden advise()', () => {

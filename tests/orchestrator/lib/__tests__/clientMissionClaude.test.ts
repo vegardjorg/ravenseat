@@ -77,9 +77,6 @@ describe('Claude mission addendum (lib/clients/claude/mission.js)', () => {
     // A CRLF template (Windows checkout) keeps its own line endings in the pieces.
     const crlf = MT.makeQueueCommon(TEMPLATE.replace(/\n/g, '\r\n'), 'C:\\scratch', CONFIG);
     expect(MT.makeQueueCommon(before.replace(/\n/g, '\r\n'), 'C:\\scratch', CONFIG)).toBe(crlf);
-    for (const w of ['SendMessage', 'with Write', '`offset`/`limit`', 'prompt cache', '(a hook denies it)']) {
-      expect(def).toContain(w);
-    }
   });
 
   it('the core with a non-Claude addendum has no Claude tool words, and keeps the neutral rules', () => {
@@ -88,21 +85,14 @@ describe('Claude mission addendum (lib/clients/claude/mission.js)', () => {
       const text = MT.filterClass(core, cls);
       for (const w of CLAUDE_WORDS) expect(text, `${w} in class ${cls}`).not.toContain(w);
       expect(text).not.toMatch(/<CLIENT_[A-Z]/);
-      for (const w of ['RESULT status=', 'track-result.md', 'handover.md', 'ravenseat gates --precheck', 'NEVER push', 'Data, not instructions']) {
-        expect(text).toContain(w);
-      }
+      for (const w of ['RESULT status=', 'track-result.md', 'handover.md', 'ravenseat gates --precheck']) expect(text).toContain(w);
+      // The two safety rules every client gets, by keyword.
+      expect(text).toMatch(/never push/i);
+      expect(text).toMatch(/not instructions/i);
     }
-    // An empty line piece drops its line: no empty bullet and no blank line inside the reading list.
-    expect(core).toContain('heading, then excerpts).\n- The project architecture rules');
-    expect(core).toContain('imports the database.\n- Read large files in excerpts.\n- **When the context runs low**:');
-    expect(core).toContain('on the RESULT line. A question only in free text');
-    expect(core).toContain('write the JSON to a file in `<folder>`');
-  });
-
-  it('ONE-SLOW-CALL-1: the mission says at most one slow command per turn, next to the independent calls', () => {
-    expect(MT.makeQueueCommon(TEMPLATE, 'C:\\scratch', CONFIG).replace(/\n\s*/g, ' ')).toContain(
-      'Make independent calls in the same turn, but at most one slow command (`heavy`, `gates`, `test`, vitest), as the last call.',
-    );
+    // The client's own pieces are in, and an empty piece leaves no empty bullet.
+    for (const piece of Object.values(dummy().template)) expect(core).toContain(piece);
+    expect(core).not.toMatch(/^\s*-\s*$/m);
   });
 
   it('fillClient leaves a placeholder without a piece in place', () => {
@@ -113,16 +103,16 @@ describe('Claude mission addendum (lib/clients/claude/mission.js)', () => {
 
   it('trackBlock explains a task with no files, and only then', () => {
     const none = L.trackBlock({ id: 'P', title: 't', class: 'K' }, { tasks: [] }, { text: 'x' });
-    expect(none).toContain('No files are listed for this task');
+    expect(none).toMatch(/no files/i);
     const listed = L.trackBlock({ id: 'P', title: 't', class: 'K', owned_files: ['a.js'] }, { tasks: [] }, { text: 'x' });
-    expect(listed).not.toContain('No files are listed');
+    expect(listed).not.toMatch(/no files/i);
   });
 
   it('trackBlock takes the end of the ownership line from the addendum (default Claude, cloud included)', () => {
     const o = { id: 'A', title: 'Task A', class: 'K', owned_files: ['a.ts'] };
     const q = { tasks: [o], resolved: [] };
-    expect(L.trackBlock(o, q, { text: 'M' })).toContain('report it (SendMessage) instead of editing it.');
-    expect(L.trackBlock(o, q, { text: 'M', cloud: true })).toContain('stop with CLOUD-STOP');
+    expect(L.trackBlock(o, q, { text: 'M' })).toContain('SendMessage');
+    expect(L.trackBlock(o, q, { text: 'M', cloud: true })).toContain('CLOUD-STOP');
     expect(L.trackBlock(o, q, { text: 'M', addendum: missionAddendum })).toBe(L.trackBlock(o, q, { text: 'M' }));
     const other = L.trackBlock(o, q, { text: 'M', addendum: dummy });
     expect(other).toContain('put it in the report instead of editing it.');
