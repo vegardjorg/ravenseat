@@ -394,6 +394,15 @@ describe('queue.mjs cancel and edit --answer-json', () => {
     expect(find('W-3').remarks ?? null).toBeNull();
   }, 30_000);
 
+  it('cancel with two ids cancels none and says so, wherever the second one stands', async () => {
+    for (const args of [['W-3', 'E-3'], ['W-3', '--remark', 'not needed', '--keep', 'E-3']]) {
+      const r = await ravenseat('cancel', ...args);
+      expect(r.status, r.stdout).not.toBe(0);
+      expect(r.stderr).toContain('Nothing was cancelled: cancel takes one task a call, and this names W-3, E-3.');
+    }
+    expect([find('W-3').status, find('E-3').status]).toEqual(['waiting', 'waiting']);
+  }, 30_000);
+
   it('cancel of a host unfolds its folded parts back to waiting, as set cancelled does (AUD-B4-2)', async () => {
     const r = await ravenseat('cancel', 'FH-1', '--json');
     expect(r.status, r.stderr).toBe(0);

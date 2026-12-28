@@ -124,7 +124,9 @@ function heavyMatch(command) {
  */
 function answer({ command, match, mode, cli = 'ravenseat' }) {
   if (!match || mode === 'off') return null;
-  const wrapped = `${cli} heavy -- ${String(command).trim()}`;
+  // NAME=value words go before ravenseat: after `--` cmd.exe would read them as the program (the run inherits them).
+  const [, env, run] = /^((?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'`$;|&<>()\\])*\s+)*)([\s\S]*)$/.exec(String(command).trim());
+  const wrapped = `${env}${cli} heavy -- ${run}`;
   const why =
     `${match.label} is a heavy test run. Run it through the machine queue so parallel tracks take turns instead of ` +
     `slowing each other into timeouts: \`${wrapped}\` (it waits for a free slot, runs the command and gives its exit ` +
