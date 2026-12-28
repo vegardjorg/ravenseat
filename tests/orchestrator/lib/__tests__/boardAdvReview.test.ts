@@ -288,8 +288,11 @@ describe('the server: the actions', () => {
   it.each(['codex', 'antigravity'])('with %s leading, claude can be chosen when its program is on the PATH, and is not installed when it is not', async (host) => {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-claude-'));
     made.push(bin);
-    const env = { RAVENSEAT_HOST: process.env.RAVENSEAT_HOST, PATH: process.env.PATH };
+    // A test worker's env tells Path from PATH, also on Windows: the machine's own goes away under every spelling.
+    const paths = Object.keys(process.env).filter((k) => k.toUpperCase() === 'PATH');
+    const env = Object.fromEntries(['RAVENSEAT_HOST', 'PATH', ...paths].map((k) => [k, process.env[k]]));
     try {
+      for (const k of paths) delete process.env[k];
       Object.assign(process.env, { RAVENSEAT_HOST: host, PATH: bin });
       const choose = () => post({ type: 'adv-review-agents', agents: ['claude'] });
       expect(await choose()).toMatchObject({ status: 400, message: 'claude cannot be chosen: it is not installed.', ran: [] });

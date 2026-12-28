@@ -432,9 +432,10 @@ describe('antigravity as a builder and a helper (SELF-AGY-1)', () => {
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(path.join(bin, 'agy.exe'), '');
     const at = (env: object, platform = 'win32') => AG.programPath({ env, platform, savedPath: () => null });
-    expect(at({ PATH: bin, PATHEXT: '.EXE' })).toBe('agy');
-    expect(at({ PATH: '', PATHEXT: '.EXE', LOCALAPPDATA: dir })).toBe(path.join(bin, 'agy.exe'));
-    expect(at({ PATH: '', PATHEXT: '.EXE', LOCALAPPDATA: path.join(dir, 'none') })).toBe('agy');
+    // .exe as the file is written: Linux, where this runs too, tells .EXE from .exe.
+    expect(at({ PATH: bin, PATHEXT: '.exe', LOCALAPPDATA: dir })).toBe('agy');
+    expect(at({ PATH: '', PATHEXT: '.exe', LOCALAPPDATA: dir })).toBe(path.join(bin, 'agy.exe'));
+    expect(at({ PATH: '', PATHEXT: '.exe', LOCALAPPDATA: path.join(dir, 'none') })).toBe('agy');
     for (const x of [AG.builder, AG.helper]) expect(x.program).toMatch(/agy(?:\.exe)?$/);
   });
 });

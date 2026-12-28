@@ -40,7 +40,7 @@ function codex(first: object) {
     probes += 1;
     return sandbox;
   };
-  const env = { PATH: bin, PATHEXT: '.EXE' } as unknown as NodeJS.ProcessEnv;
+  const env = { PATH: bin, PATHEXT: '.exe' } as unknown as NodeJS.ProcessEnv;
   const probe = { run, file: path.join(bin, 'sandbox.json'), platform: 'win32' };
   return {
     say: (next: object) => void (sandbox = next),
@@ -48,8 +48,9 @@ function codex(first: object) {
     choose: (next: string) => void (backend = next),
     keep: (answer: string) => fs.writeFileSync(probe.file, JSON.stringify({ answers: { [`codex-cli 0.179.0 @ ${path.join(bin, 'codex.exe')}`]: answer } })),
     probes: () => probes,
-    row: () => CP.doctorRow('codex', { env, probe }) as { status: string; message: string },
-    rows: (host?: string) => CP.doctorRows([], {}, { env, probe, ...(host ? { host } : {}) }) as { status: string; message: string }[],
+    // Windows here too, so Linux finds codex.exe as well (.exe above, as the file is written), which the kept answers name.
+    row: () => CP.doctorRow('codex', { env, platform: 'win32', probe }) as { status: string; message: string },
+    rows: (host?: string) => CP.doctorRows([], {}, { env, platform: 'win32', probe,...(host ? { host } : {}) }) as { status: string; message: string }[],
     /** What a reviewer's start gets for the same program: {} is the sandbox. */
     reviewer: () => CX.helper.accessFor({ command: path.join(bin, 'codex.exe'), pre: [] }, { env, ...probe }) as object,
     kept: () => JSON.parse(fs.readFileSync(probe.file, 'utf8')).answers as Record<string, string>,

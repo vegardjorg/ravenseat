@@ -83,6 +83,9 @@ describe('the opt-in checks', () => {
     const bare = OI.tipsToGive({}, [], {}).map((c: { key: string }) => c.key);
     expect(bare).not.toContain('dbGuard.localOnly');
     expect(bare).not.toContain('permissionsCheck.enabled');
+    // Keys in Claude Code's own files: not in a project that has none, set up for another client.
+    expect(bare).toContain('secretScan.allowlist');
+    expect(OI.tipsToGive({}, [], { claudeFiles: false }).map((c: { key: string }) => c.key)).not.toContain('secretScan.allowlist');
     // Sharing the queue's files in git is no longer offered: the backup is the one offer (owner, 2026-12-27).
     expect(OI.byKey('share.queueData')).toBeNull();
     // A card set aside before setup asked is an answer too.

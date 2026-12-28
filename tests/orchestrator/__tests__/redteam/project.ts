@@ -286,6 +286,11 @@ export const PRODUCT_TEMP = [
   'ravenseat-kickstart-',
   'ravenseat-review-rest-',
   'ravenseat-setup-merge-',
+  'ravenseat-restore-', // lib/backupRestore.js: the clone a restore reads from
+  'ravenseat-antigravity-', // setup.mjs: the package a dry run builds
+  'ravenseat-full', // setup.mjs CI_FULL_NAME: a CI job, not a temp folder
+  'ravenseat-no-global-excludes', // setup.mjs: a path in the project's .git, not a temp folder
+  'queue-archive', // the archive in the data folder (lib/backupRestore.js names it), not a temp folder
   'rs-away-',
   'rs-batch-',
   'queue-board-',

@@ -279,6 +279,20 @@ describe('the backup is offered here too, as in a plain setup', () => {
   });
 });
 
+it.each([
+  ['codex', false],
+  ['codex', true],
+  ['antigravity', false],
+  ['antigravity', true],
+])('%s (a project with its config: %s): the check of the files of Claude Code is offered only once the project has some', (client, config) => {
+  if (config) fs.writeFileSync(inProject('queue.config.json'), '{}\n');
+  const first = setup(client, ['--apply']);
+  expect(first.code, first.text).toBe(0);
+  expect(first.text).not.toContain('secretScan.allowlist');
+  fs.mkdirSync(inProject('.claude'));
+  expect(setup(client, ['--apply']).text).toContain('secretScan.allowlist');
+});
+
 it('an unknown client gets the usage error', () => {
   expect(setup('nobody', ['--apply']).code).toBe(2);
 });

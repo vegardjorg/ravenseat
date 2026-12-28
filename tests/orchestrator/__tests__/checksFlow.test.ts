@@ -54,6 +54,7 @@ function project({ queue = true, config: own0 = {} as object, files = {} as Reco
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode: 'lite', ...own0 }));
   const env = {
     ...process.env,
+    CI: '', // the user's own terminal: show offers nothing in CI (lib/queueUpdate.js quietReason)
     GIT_CONFIG_GLOBAL: globalConfig,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CEILING_DIRECTORIES: folder,
