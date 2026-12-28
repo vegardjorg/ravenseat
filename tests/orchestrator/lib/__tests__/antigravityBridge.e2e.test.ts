@@ -369,6 +369,17 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
       expect(r.code, r.out).toBe(0);
       return { answer: JSON.parse(r.stdout) as { decision?: string; reason?: string }, stderr: r.stderr };
     };
+    // AGY-PUSH-BUDGET-1: at 7 s, on a clock that stands still there, so a busy PC changes nothing: the new hook lets an
+    // approved push through, a hook installed before the flag does not.
+    const still = path.join(tmp, 'still.cjs');
+    fs.writeFileSync(still, `const at = Date.now();
+Date.now = () => at;
+performance.now = () => 7000;
+Object.defineProperty(performance, 'timeOrigin', { value: at - 7000 });\n`);
+    const at7 = { NODE_OPTIONS: `--require "${still.replace(/\\/g, '/')}"`, QUEUE_SECRET_SCANNER: 'builtin' };
+    expect(send([AG.says('push')], [], { env: at7 })).toEqual({ answer: {}, stderr: '' });
+    expect(send([AG.says('push')], [], { timeout: null, env: at7 }).answer).toMatchObject({ decision: 'deny', reason: expect.stringContaining('setup --client antigravity') });
+
     const without = send([AG.asks('The build is green.')]);
     expect(without.answer.decision).toBe('deny');
     expect(without.answer.reason).toContain('own "push" in this chat');
@@ -394,15 +405,6 @@ Object.defineProperty(performance, 'timeOrigin', { value: start - ${ms} });\n`);
     const old = send([AG.says('push')], [], { timeout: null, env: used(6000) }).answer;
     expect(old.decision).toBe('deny');
     expect(old.reason).toContain('ravenseat setup --client antigravity --apply');
-    // Both at 7 s, on a clock that stands still there, so a busy PC changes nothing: the new hook lets the push through, the old one does not.
-    const still = path.join(tmp, 'still.cjs');
-    fs.writeFileSync(still, `const at = Date.now();
-Date.now = () => at;
-performance.now = () => 7000;
-Object.defineProperty(performance, 'timeOrigin', { value: at - 7000 });\n`);
-    const at7 = { NODE_OPTIONS: `--require "${still.replace(/\\/g, '/')}"`, QUEUE_SECRET_SCANNER: 'builtin' };
-    expect(send([AG.says('push')], [], { env: at7 })).toEqual({ answer: {}, stderr: '' });
-    expect(send([AG.says('push')], [], { timeout: null, env: at7 }).answer).toMatchObject({ decision: 'deny', reason: expect.stringContaining('setup --client antigravity') });
     const unreadable = send([AG.says('push')], [], { timeout: 'x' });
     expect(unreadable.answer.decision).toBe('deny');
     expect(unreadable.stderr).toMatch(/^Usage/);
