@@ -862,17 +862,18 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
   });
 
   // GRANT-ASK-LESS-1 (owner 26.12): the guard code, data files and check configs the owner always said yes to.
-  describe.each([
+  it.each([
     `${O}/lib/pushGuard.js`, `${O}/lib/pushGuardFallback.js`, `${O}/hook-push-guard.mjs`, `${O}/lib/approval/ownerLine.js`, `${O}/lib/approval/spend.js`, `${O}/lib/approvalAsk.js`,
     `${O}/lib/grantDecision.js`, `${O}/lib/autoAgreed.js`, `${O}/lib/ownedFilesAdd.js`, `${O}/lib/settings/keywords.json`,
     `${O}/review-packs/packs.json`, `${O}/failure-rules.json`,
     'vitest.config.mjs', 'vitest.workspace.json', 'jest.config.js', 'playwright.config.ts', 'cypress.config.ts', 'karma.conf.js', '.mocharc.yml', 'eslint.config.mjs', '.eslintrc.json',
     'biome.json', 'tsconfig.json', 'apps/web/tsconfig.build.json', 'pytest.ini', 'mypy.ini', 'conftest.py', '.coveragerc', '.flake8', '.golangci.yml', 'phpunit.xml', '.rspec',
-  ])('GRANT-ASK-LESS-1: %s', (p) => {
-    it('is a review-grant for agreed work, with no owner question', () => {
-      expect(GD.grantDecision(A(), p, ctx)).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringMatching(/^review-grant: /) });
-    });
+  ])('GRANT-ASK-LESS-1: %s is a review-grant for agreed work, with no owner question', (p) => {
+    expect(GD.grantDecision(A(), p, ctx)).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringMatching(/^review-grant: /) });
+  });
 
+  // One path of each kind (guard code, a data file, a check config): the asks do not depend on the name within a kind.
+  describe.each([`${O}/lib/pushGuard.js`, `${O}/review-packs/packs.json`, 'vitest.config.mjs'])('GRANT-ASK-LESS-1: %s', (p) => {
     it.each([
       ['a proposal', { status: 'proposed' }, {}],
       ['a mission that forbids the file', { mission: `Fix the board. Do not touch ${p}.` }, {}],

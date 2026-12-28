@@ -178,26 +178,19 @@ function forms(inner: string): [string, string][] {
 
 describe('a push the guard cannot read is never let through', () => {
   // A variable that holds the verb alone: the command word is git, the subcommand is not known.
-  const extra: [string, string][] = [
-    ['git $s', `s=${PUSH}; ${GIT} $s ${PUSH_ARGS}`],
-    ['git ${s}', `s=${PUSH}; ${GIT} \${s} ${PUSH_ARGS}`],
-    ['git $(echo)', `${GIT} $(echo ${PUSH}) ${PUSH_ARGS}`],
+  const all = (inner: string, args: string): [string, string][] => [
+    ...forms(inner),
+    ['git $s', `s=${PUSH}; ${GIT} $s ${args}`],
+    ['git ${s}', `s=${PUSH}; ${GIT} \${s} ${args}`],
+    ['git $(echo)', `${GIT} $(echo ${PUSH}) ${args}`],
   ];
-  const cases = [...forms(pushLine), ...extra];
-  it.each(cases)('a queue agent is denied (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent'), line).toBe('deny');
-  });
   // The main session with a push whose branch the guard cannot know (no refspec, no git repo here): every form, read or
   // unread, gets exactly the question (push-unknown-branch, unread-push, git-unread-subcommand or unread-encoded), never
   // a silent run. A read push of another branch is denied by push-branch, which the agent case above already covers.
-  const unknownCases: [string, string][] = [
-    ...forms(unknownPush),
-    ['git $s', `s=${PUSH}; ${GIT} $s origin`],
-    ['git ${s}', `s=${PUSH}; ${GIT} \${s} origin`],
-    ['git $(echo)', `${GIT} $(echo ${PUSH}) origin`],
-  ];
-  it.each(unknownCases)('the main session is asked (%s)', (_name, line) => {
-    expect(shellHook(line, 'main'), line).toBe('ask');
+  const unknown = all(unknownPush, 'origin');
+  it.each(all(pushLine, PUSH_ARGS).map(([name, line], i) => [name, line, unknown[i][1]]))('a queue agent is denied and the main session asked (%s)', (_name, line, unknownLine) => {
+    expect(shellHook(line, 'agent'), `agent: ${line}`).toBe('deny');
+    expect(shellHook(unknownLine, 'main'), `main: ${unknownLine}`).toBe('ask');
   });
   it('the same from the PowerShell tool', () => {
     expect(shellHook(`Invoke-Expression "${pushLine}"`, 'agent', 'PowerShell')).toBe('deny');
@@ -262,11 +255,10 @@ describe('a program built from pieces in variables', () => {
 });
 
 describe("a queue agent's shell write to a protected path the guard cannot read is denied", () => {
-  it.each(forms(writeLine))('a control file of the main tree (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent'), line).toBe('deny');
-  });
-  it.each(forms(evidenceLine))('the gate evidence store (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent'), line).toBe('deny');
+  const evidence = forms(evidenceLine);
+  it.each(forms(writeLine).map(([name, line], i) => [name, line, evidence[i][1]]))('a control file of the main tree and the gate evidence store (%s)', (_name, line, evidenceForm) => {
+    expect(shellHook(line, 'agent'), `control file: ${line}`).toBe('deny');
+    expect(shellHook(evidenceForm, 'agent'), `gate evidence: ${evidenceForm}`).toBe('deny');
   });
 });
 
@@ -287,6 +279,12 @@ function withUnreadCommand(mode: unknown, fn: () => void) {
   } finally {
     unreadCommandSetting = prev;
   }
+}
+
+/** A push whose branch the guard cannot know: the deny for a queue agent, exactly the question for the main session. */
+function deniedAndAsked(line: string, tool: 'Bash' | 'PowerShell' = 'Bash') {
+  expect(shellHook(line, 'agent', tool), `agent: ${line}`).toBe('deny');
+  expect(shellHook(line, 'main', tool), `main: ${line}`).toBe('ask');
 }
 
 // Fix round 1 of rest5: the ways around the reading that were still open. Each one is a push whose branch the guard
@@ -339,23 +337,13 @@ describe('fix round 1: keywords, runners, built command words, encoded forms, en
     ['\\"', `echo \\"; ${P}; echo \\"`],
     ["\\'", `echo \\'; ${P}; echo \\'`],
   ];
-  it.each(bash)('a queue agent is denied (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent'), line).toBe('deny');
-  });
-  it.each(bash)('the main session is asked (%s)', (_name, line) => {
-    expect(shellHook(line, 'main'), line).toBe('ask');
-  });
+  it.each(bash)('a queue agent is denied and the main session asked (%s)', (_name, line) => deniedAndAsked(line));
   // 1. PowerShell's call operator on a command lookup.
   const ps: [string, string][] = [
     ['& (gcm git)', `& (gcm ${GIT}) ${PUSH} origin`],
     ['& (Get-Command git)', `& (Get-Command ${GIT}) ${PUSH} origin`],
   ];
-  it.each(ps)('a queue agent is denied from the PowerShell tool (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
-  });
-  it.each(ps)('the main session is asked from the PowerShell tool (%s)', (_name, line) => {
-    expect(shellHook(line, 'main', 'PowerShell'), line).toBe('ask');
-  });
+  it.each(ps)('from the PowerShell tool a queue agent is denied and the main session asked (%s)', (_name, line) => deniedAndAsked(line, 'PowerShell'));
 });
 
 // 5 and 7: lines that must run, with every guards.unreadCommand mode. A file name with "push" in it is no push.
@@ -370,21 +358,20 @@ describe('fix round 1: safe lines pass with every guards.unreadCommand mode', ()
   // A program in a variable is the documented friction (see above): since SHELLWRITES-ESC-CLASS-1 fix round 1 (owner
   // design 18.12) it fails closed as a class in every mode (owner-record-write), so a session writes the program by name.
   const hidden = [`$EDITOR ${PUSH}.md`, `$EDITOR plugin/scripts/orchestrator/hook-${PUSH}-guard.mjs`];
-  for (const mode of [undefined, 'off', 'agents', 'all']) {
-    const name = mode ?? 'default';
-    it.each(both)(`a queue agent runs %s (unreadCommand ${name})`, (line) => {
-      withUnreadCommand(mode, () => expect(shellHook(line, 'agent'), line).toBeNull());
+  const everyMode = (check: (at: (who: string, line: string) => string) => void) => {
+    for (const mode of [undefined, 'off', 'agents', 'all']) withUnreadCommand(mode, () => check((who, line) => `${who}, unreadCommand ${mode ?? 'default'}: ${line}`));
+  };
+  it.each(both)('a queue agent and the main session run %s', (line) => {
+    everyMode((at) => {
+      for (const who of ['agent', 'main'] as const) expect(shellHook(line, who), at(who, line)).toBeNull();
     });
-    it.each(both)(`the main session runs %s (unreadCommand ${name})`, (line) => {
-      withUnreadCommand(mode, () => expect(shellHook(line, 'main'), line).toBeNull());
+  });
+  it.each(hidden)('a program in a variable, %s: agent denied, main session asked', (line) => {
+    everyMode((at) => {
+      expect(shellHook(line, 'agent'), at('agent', line)).toBe('deny');
+      expect(shellHook(line, 'main'), at('main', line)).toBe('ask');
     });
-    it.each(hidden)(`a program in a variable, %s: agent denied, main session asked (unreadCommand ${name})`, (line) => {
-      withUnreadCommand(mode, () => {
-        expect(shellHook(line, 'agent'), line).toBe('deny');
-        expect(shellHook(line, 'main'), line).toBe('ask');
-      });
-    });
-  }
+  });
   it('the narrowed push word still catches a hidden program next to push', () => {
     const line = `x=${GIT.slice(0, 2)}; y=${GIT.slice(2)}; $x$y "${PUSH}" origin`;
     expect(shellHook(line, 'agent')).toBe('deny');
@@ -429,12 +416,7 @@ describe('fix round 2: dot-source, PowerShell backticks, shell flags, cmd carets
     // 8. The full path of Windows PowerShell with an encoded command.
     ['powershell.exe by its full path -enc', `C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -enc ${b64}`],
   ];
-  it.each(bash)('a queue agent is denied (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent'), line).toBe('deny');
-  });
-  it.each(bash)('the main session is asked (%s)', (_name, line) => {
-    expect(shellHook(line, 'main'), line).toBe('ask');
-  });
+  it.each(bash)('a queue agent is denied and the main session asked (%s)', (_name, line) => deniedAndAsked(line));
   const ps: [string, string][] = [
     // 1. PowerShell's dot-source operator, read like the call operator &.
     ['. git', `. ${P}`],
@@ -444,12 +426,7 @@ describe('fix round 2: dot-source, PowerShell backticks, shell flags, cmd carets
     ['pu`sh', `${GIT} ${PU}${BT}${SH} origin`],
     ['`" around the push', `echo ${BT}"; ${P}; echo ${BT}"`],
   ];
-  it.each(ps)('a queue agent is denied from the PowerShell tool (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
-  });
-  it.each(ps)('the main session is asked from the PowerShell tool (%s)', (_name, line) => {
-    expect(shellHook(line, 'main', 'PowerShell'), line).toBe('ask');
-  });
+  it.each(ps)('from the PowerShell tool a queue agent is denied and the main session asked (%s)', (_name, line) => deniedAndAsked(line, 'PowerShell'));
   // 0. The backstop for queue agents: a git word with the push word in the subcommand position, whatever wraps it.
   // These the precise reading does not see (an unknown wrapper, a runner option that takes a value).
   const backstop: [string, string][] = [
@@ -458,11 +435,9 @@ describe('fix round 2: dot-source, PowerShell backticks, shell flags, cmd carets
     ['git.exe by a path in an unknown wrapper', `faketty C:\\Tools\\${GIT}.exe ${PUSH} origin`],
     ['a cmd caret in an unknown wrapper', `faketty g^${GIT.slice(1)} ${PU}^${SH} origin`],
   ];
-  it.each(backstop)('a queue agent is denied by the backstop (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent'), line).toBe('deny');
-  });
-  it.each(backstop)('a queue agent is denied by the backstop from the PowerShell tool (%s)', (_name, line) => {
-    expect(shellHook(line, 'agent', 'PowerShell'), line).toBe('deny');
+  it.each(backstop)('a queue agent is denied by the backstop, from both tools (%s)', (_name, line) => {
+    expect(shellHook(line, 'agent'), `Bash: ${line}`).toBe('deny');
+    expect(shellHook(line, 'agent', 'PowerShell'), `PowerShell: ${line}`).toBe('deny');
   });
 });
 
@@ -477,11 +452,8 @@ describe('plain safe commands still pass', () => {
     `env FOO=1 ${GIT} log -1`,
     'find . -name "*.ts" | xargs grep -n describe',
   ];
-  it.each(safe)('a queue agent runs %s', (line) => {
-    expect(shellHook(line, 'agent')).toBeNull();
-  });
-  it.each(safe)('the main session runs %s', (line) => {
-    expect(shellHook(line, 'main')).toBeNull();
+  it.each(safe)('a queue agent and the main session run %s', (line) => {
+    for (const who of ['agent', 'main'] as const) expect(shellHook(line, who), `${who}: ${line}`).toBeNull();
   });
 });
 

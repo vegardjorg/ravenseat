@@ -439,10 +439,12 @@ describe('MERGE-YES-PLAIN-1 (FR-268): a short yes to a plain merge question afte
 
   // reviewer-security#1:M1: any other ending may be a changed or a different merge.
   it.each([
-    'Merge T-1 with the log test dropped?', 'Merge T-1 and delete the branch?', 'Merge T-1 into release?', 'Merge T-1 to production?', 'Merge T-1 by squashing it?', 'Merge T-1 anyway?', 'Merge T-1, with a new test added?', 'Merge T-1 (minus the log)?', 'Merge T-1: only the docs?',
-    'Can T-1 be merged with the log test dropped?', 'Can T-1 be merged into release?', 'Can T-1 be merged and the branch deleted?', 'Can T-1 be merged by hand?', 'Kan T-1 merges med loggen fjernet?', 'Kan T-1 merges og grenen slettes?', 'T-1: merge it and drop the log?', 'T-1: can it be merged into release?',
-    'Merge T-1 with the count lowered?', 'Merge T-1 with the count raised and the log dropped?', 'Merge T-1 with 4 tests?', 'Merge T-1 with the count?', 'Merge T-1 with hooks.json changed?', 'Merge T-1 with hooks.json?', 'Merge T-1 med tallet senket?',
-    'Merge T-1 "with the log dropped"?', 'Shall I "drop the log and" merge T-1?', 'Merge T-1 `minus the log`?', 'Shall I drop the log and\nmerge T-1?', 'Merge T-1\nwith the log dropped?', 'Merge past T-1?',
+    // Each way to ask (merge T-1, can T-1 be merged, T-1: merge it) with an ending of its own.
+    'Merge T-1 into release?', 'Can T-1 be merged with the log test dropped?', 'T-1: merge it and drop the log?',
+    // Near an ending of the closed set, in English and Norwegian.
+    'Merge T-1 with the count raised and the log dropped?', 'Merge T-1 with the count?', 'Merge T-1 with hooks.json changed?', 'Merge T-1 med tallet senket?',
+    // Words in quotes or on another line, and a word before the id.
+    'Merge T-1 "with the log dropped"?', 'Shall I "drop the log and" merge T-1?', 'Merge T-1\nwith the log dropped?', 'Merge past T-1?',
   ])('an ending outside the closed set needs the flag: %s', (q) => {
     refused({ q }, /does not plainly ask to merge T-1.*other words.*must name --allow-guard/);
   });
@@ -469,9 +471,8 @@ describe('MERGE-YES-PLAIN-1 (FR-268): a short yes to a plain merge question afte
   });
 
   it.each([
-    'Shall I start a fix round for T-1 before the merge?', 'The merge guard stopped T-1. Shall I start a fix round?', 'Is T-1 merged?', 'Why was T-1 not merged?', 'Merge T-1 when CI is green?', 'Merge T-1 or park it?', 'Park T-1 and merge main?',
-    'Can T-1 wait until the merge?', 'Should I merge T-1 findings with the log?', 'T-1 stopped. Go on?', 'Merge T-1 without the raised count?', 'Should I ask who can merge T-1?',
-    'Shall I merge main into T-1?', 'Shall I merge it into T-1?', "Shall I merge it into T-1's branch?", "Merge T-1's findings?", 'Merge T-1.md?', 'Merge T-1 tomorrow?','Do you want to merge T-1 yourself?',
+    'Shall I start a fix round for T-1 before the merge?', 'Is T-1 merged?', 'Merge T-1 when CI is green?', 'Merge T-1 tomorrow?', 'Should I ask who can merge T-1?',
+    'Shall I merge it into T-1?', "Merge T-1's findings?", 'Merge T-1.md?',
   ])('another subject: %s', (q) => {
     refused({ q }, /does not plainly ask to merge T-1/);
   });

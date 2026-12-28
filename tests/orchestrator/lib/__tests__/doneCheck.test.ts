@@ -1220,47 +1220,17 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         });
 
         it.each([
-          // A refusal, in any language and anywhere in the answer.
-          'No, stop', 'no', 'STOP here', 'take it over', 'Take it over, I do it', 'I will take over', 'cancel this', '  CANCEL.',
-          'Nei, stopp', 'Avbryt', 'Please stop', 'Not now', 'Jeg tar den over', 'Nein, danke', '不要', '👎', 'Fixcap0: nei',
-          // A word that says no beside a yes asks too: the safe side.
-          'Keep it, no change', `${KEEP} (note: wait with it)`,
-          // For this one time.
-          `${KEEP} (note: only this once)`, `${KEEP} (note: this once)`, 'Yes, just this time', 'Yes, for this round', 'One last round',
-          'Yes, one more round', 'OK, no more rounds', 'Yes, for now', 'Ja, bare denne gangen', 'Ja, denne gangen', 'Ja, denne runden',
-          'Ja, én gang', 'En siste runde', 'Ja, en runde til', 'Ja, siste gang', 'Ja, foreløpig', 'Ja, ikke flere runder',
-          // Nothing the check can read.
-          '...', '3', 'x'.repeat(60),
-        ])('the answer "%s" is not carried over and asks again (reviewer-security#2:M1, reviewer#2:L1)', (text) => {
-          const q = answer(none(), [design()], text, 0);
-          expect(cap(o([design()], 0), q)).toMatchObject({ allowed: text !== 'Take it over', questionId: 'A.fixcap0' });
-          expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
-        });
-
-        it.each([
-          // A number and a round, time or repeat word.
-          'Yes, 1 more round', 'Yes, 1 time', 'Ja, 1 runde til', 'Ja, 1 gang', 'Yes, 2 more rounds', 'Yes, 1round', 'Ja, 1. gang', 'Yes, 1 more',
-          'Ja, 1 til', 'Ja, en til', 'Yes, one more', 'Yes, 1x', 'Yes, x1', 'Yes, 1 fix-round',
-          // The words alone, without a number.
-          'Yes, a round', 'Yes, next round', 'Yes, the next one', 'Yes, try it', 'Yes, try again', 'One more try', 'Yes, one attempt', 'Yes, two attempts',
-          'Yes, again', 'Yes, until Friday', 'Yes, till the release', 'Yes, temporarily', 'A temporary yes', 'Yes, for now', 'Yes, a one-time yes', 'Yes, once', 'Yes, twice',
-          'Yes, retry', 'Yes, repeat it', 'Yes, for today', 'Yes, this week', 'Yes, for 2 days', 'Yes, for a while', 'Yes, for the moment', 'Yes, one last go', 'Yes, one more pass',
-          'Ja, en gang til', 'Ja, noen ganger', 'Ja, neste runde', 'Ja, neste', 'Ja, et forsøk', 'Ja, forsøket er greit', 'Ja, prøv igjen', 'Ja, igjen', 'Ja, på nytt',
-          'Ja, midlertidig', 'En midlertidig løsning er greit', 'Ja, enn så lenge', 'Ja, så lenge', 'Ja, inntil fredag', 'Ja, til jul','Ja, denne uken', 'Ja, i 2 dager', 'Ja, i første omgang', 'Ja, som en engangsløsning',
+          // TEST-CUT-1: answerLasts lets only a choice or PLAIN_YES last, so one row per way around that. The words that end
+          // an older answer (REFUSES, LIMITS) have their own cases below.
+          // A refusal, one beside a yes, a choice in the wrong case, one time only, and nothing the check can read.
+          'no', 'take it over', 'Keep it, no change', `${KEEP} (note: only this once)`, '...',
+          // A round, a time or a repeat behind a yes.
+          'Yes, 1 more round', 'Ja, en gang til',
           // A ready-made label with own words around it is not the exact label.
-          'Another fix round, please', `${KEEP} for 1 round`, `${KEEP} (note: 1 round)`, `${KEEP} (note: til neste runde)`, 'Another fix round (note: 1 more time)', 'another fix round',
-        ])('the answer "%s" names a round, a time or a repeat and asks again (reviewer-security#3:M1, reviewer#3:M1)', (text) => {
+          `${KEEP} for 1 round`, `${KEEP} (note: til neste runde)`, 'another fix round',
+        ])('the answer "%s" counts for its own round, is not carried over and asks again (reviewer-security#2:M1, #3:M1, reviewer#2:L1, #3:M1)', (text) => {
           const q = answer(none(), [design()], text, 0);
           expect(cap(o([design()], 0), q)).toMatchObject({ allowed: true, questionId: 'A.fixcap0' });
-          expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
-        });
-
-        it.each([
-          'Split it', 'Please split this up', 'Cancelled', 'Canceled', 'Rejected', 'Declined', 'Abort', 'Aborted', 'Halt', 'I disagree', 'Negative', 'Stopped',
-          'I will do it myself', "I'll do it myself", "I'll do it", 'I am taking over', 'Leave it to me',
-          'Jeg overtar', 'Jeg tar over', 'Jeg gjør det selv', 'Jeg fikser det', 'Avbryter', 'Avbrutt', 'La være', 'La det være', 'Uenig', 'Avviser', 'Stopper her', 'Del den opp', 'Kanseller',
-        ])('the refusal "%s" asks again (reviewer-security#3:L1, reviewer#3:L1, reviewer-gap#3:L1)', (text) => {
-          const q = answer(none(), [design()], text, 0);
           expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
         });
 
@@ -1275,16 +1245,12 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         });
 
         it.each([
-          // A time or a limit, in any language and in numbers.
-          'yes, but only tonight', 'ja, i morgen', 'yes this year', 'Ja, 1 dag', 'Ja, i kveld', 'Yes, tomorrow', 'Yes, for 24h', 'Yes, for 10 min', 'Oui, demain', 'ja 24.12', '24.12 ja', 'Yes, 1', 'ja 2-3', 'ja 18:00', 'yes 2026',
-          // A refusal no word list had.
-          'Forkast', 'Uaktuelt', 'Discard', 'Scrap it', 'Abandon', 'Forbid',
-          // A question, or undecided.
-          'Yes?', 'Ja?', 'Why?', 'Hva mener du?', 'Maybe', 'Kanskje',
-          // An unknown word, another language, a symbol, also beside a yes.
-          'yes blorp', 'Yes, keep it', 'Ja, det er greit', 'OK', 'Oui', 'はい', '👍', 'ja 👎', 'yes, no', 'ja nei', '1 og 3 som anbefalt', 'B: yes', 'A.fixcap1: yes', 'Yes, TONIGHT: yes', '',
-          // A choice that starts no round, one that does not exist, and a note that says more or picks another choice.
-          '4', '9', '0', 'A.fixcap0:', `${KEEP} (note: i morgen)`, `${KEEP} (note: 2)`, `${KEEP} (note: )`, 'yes (note: tonight)',
+          // A refusal, a number behind the yes and before it, a question, a word that is no plain yes, a yes and a no.
+          'Split it', 'ja 24.12', '24.12 ja', 'Yes?', 'OK', 'ja nei',
+          // Numbers with a word between, another task's id, and nothing.
+          '1 og 3 som anbefalt', 'B: yes', '',
+          // A choice that starts no round, one that does not exist, and a note that picks another choice or is empty.
+          '4', '9', `${KEEP} (note: 2)`, `${KEEP} (note: )`,
         ])('any other answer, "%s", asks again', (text) => {
           expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
         });
