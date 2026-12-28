@@ -248,6 +248,9 @@ async function presenceStates({ env = process.env, platform = process.platform, 
   );
 }
 
+/** Does presenceStates look for this client's program? */
+const looksFor = (client) => Object.hasOwn(PROGRAMS, client);
+
 /**
  * What a client can do now, in words, from its adapter alone. `status` is the line that must stay in sight: null once
  * the adapter is not read-only and every `...Verified` flag in its readiness is true (no such flag: not tested).
@@ -368,4 +371,4 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, signInRows, clientsInUse, presenceStates, factsOf, hooksSetUp, setupNext, initNext, clientRows };
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, signInRows, clientsInUse, presenceStates, looksFor, factsOf, hooksSetUp, setupNext, initNext, clientRows };

@@ -36,14 +36,18 @@ const SV = require('../../lib/settingsView.js');
 const PROGRAM_WHY = { missing: 'it is not installed', restart: 'Claude Code, its terminal and this board must be restarted first' };
 
 /**
- * Whether each of these agents is installed; nothing known when the look failed, so no agent is added on a guess. presenceStates
- * knows only the other clients, so Claude's program is looked for on the PATH, as the start of a review does.
+ * Whether each of these agents is installed; nothing known when the look failed, so no agent is added on a guess. One that
+ * presenceStates does not look for (Claude) is looked for on the PATH, as the start of a review does.
  */
 async function programStates(ctx, names) {
+  const onPath = (name) => {
+    const { program, script } = require('../../lib/clients/index.js').clientFor(name).helper;
+    return require('../../lib/advReview.js').findProgram(program, { script }) ? 'installed' : 'missing';
+  };
   try {
-    const { program, script } = require('../../lib/clients/index.js').clientFor('claude').helper;
-    const claude = names.includes('claude') ? { claude: { state: require('../../lib/advReview.js').findProgram(program, { script }) ? 'installed' : 'missing' } } : {};
-    return names.some((n) => n !== 'claude') ? { ...(await (ctx.clientStates ?? CP.presenceStates)()), ...claude } : claude;
+    const others = names.filter((n) => !CP.looksFor(n));
+    const states = others.length < names.length ? await (ctx.clientStates ?? CP.presenceStates)() : {};
+    return { ...states, ...Object.fromEntries(others.map((n) => [n, { state: onPath(n) }])) };
   } catch {
     return {}; // error-ignored: the refusal says that the board could not see it
   }
