@@ -12,10 +12,10 @@ node scripts/orchestrator/queue.mjs pulse-check [--session "<name>"] [--scratchp
       items on a merged task), REVIEW HELD (a reviewer report held for the rest of its round has waited 15 min), REVIEW
       IN (every report of a round is in and nobody has acted for 5 min), and what only orchestrator pulse acts on: CLOUD (a cloud track finished, stopped or
       with a tip not read yet), CONFLICTS (a predicted conflict not reported yet), AUTO-ACCEPT (proposals the
-      owner's rules would take), INSPECTION (a proposal the hourly scan would add). --include-owner adds FOR THE
-      OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. CONFLICTS, INSPECTION and STUCK
-      lines are shown in full once and on change; unchanged ones give one line "Unchanged: N conflicts, M
-      inspections" (TOKEN-5, <dataFolder>/pulse-check-shown.json; again in full after 60 min or in a new session).
+      owner's rules would take). --include-owner adds FOR THE
+      OWNER: open questions and finished cloud tracks waiting on a yes, never ACTION. CONFLICTS and STUCK
+      lines are shown in full once and on change; unchanged ones give one line "Unchanged: N conflicts"
+      (TOKEN-5, <dataFolder>/pulse-check-shown.json; again in full after 60 min or in a new session).
       An OWNER CALL, WIRING or JAMMED line whose owner question is registered and open is said once and again only on
       change or in a new session; the Unchanged line counts it and names the task and question ids. With no question
       registered yet it is said on every pulse.

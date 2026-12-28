@@ -1,3 +1,2 @@
-node scripts/orchestrator/queue.mjs inspection [--json]         (the inspection queue: failures that repeat in the gates or CI become
-                                                               one proposal to build a guard; cli/inspection.mjs, lib/inspection.js)
-node scripts/orchestrator/queue.mjs inspection snooze <id> [--days 14]   (holds an entry until a date and cancels its proposal)
+node scripts/orchestrator/queue.mjs inspection [--json]         (failures that repeat in the gates or CI are counted
+                                                               and listed, no task is added; cli/inspection.mjs, lib/inspection.js)

@@ -3,7 +3,7 @@
 //
 // Locks: (1) a second pulse with the same conflicts leaves the CONFLICTS line out and gives one Unchanged line;
 // (2) a changed conflict set (one more, one fewer) prints in full; a pair named the other way round is no change;
-// (3) INSPECTION is keyed on its ids, STUCK on its state, task and level, so a raised severity prints in full while new
+// (3) STUCK is keyed on its state, task and level, so a raised severity prints in full while new
 // wording or a new time does not; (4) shown is not handled: the line comes back after remindMin, in a new session and
 // with full; (5) other lines (RECEIVE, HUNG ...) are never hidden; (6) apply writes the memory only when it changed and
 // never on skip; forget drops it; (7) two pulses through pulse-check's own steps (items and sweep lines filtered by
@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-type Counts = { conflicts: number; inspections: number; stuck: number };
+type Counts = { conflicts: number; stuck: number };
 type Memory = { epoch?: string; shown?: Record<string, { sig: string; at: string }> };
 type Filtered = { hidden: Set<string>; counts: Counts; memory: Memory };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -76,8 +76,8 @@ describe('pulseSaid: conflicts said once, then on change', () => {
     expect(first.hidden.size).toBe(0);
     const second = twice([line], [line]);
     expect([...second.hidden]).toEqual([line]);
-    expect(second.counts).toEqual({ conflicts: 2, inspections: 0, stuck: 0, held: 0, reentry: 0 });
-    expect(PS.unchangedLine(second.counts)).toMatch(/^Unchanged: 2 conflicts, 0 inspections \(shown in full before, still open; /);
+    expect(second.counts).toEqual({ conflicts: 2, stuck: 0, held: 0, reentry: 0 });
+    expect(PS.unchangedLine(second.counts)).toMatch(/^Unchanged: 2 conflicts \(shown in full before, still open; /);
   });
 
   it('a changed conflict set prints in full: one more, one fewer; a pair the other way round is the same', () => {
@@ -94,13 +94,7 @@ describe('pulseSaid: conflicts said once, then on change', () => {
   });
 });
 
-describe('pulseSaid: inspection and stuck signatures', () => {
-  const ins = (n: number, ids: string) => `INSPECTION ${n} recurring failure(s) due for a proposal (${ids}). Next: ravenseat orchestrator pulse`;
-  it('INSPECTION is keyed on its ids', () => {
-    expect(twice([ins(2, 'F-1, F-2')], [ins(2, 'F-1, F-2')]).counts.inspections).toBe(2);
-    expect(twice([ins(2, 'F-1, F-2')], [ins(3, 'F-1, F-2, F-3')]).hidden.size).toBe(0);
-  });
-
+describe('pulseSaid: stuck signatures', () => {
   it('STUCK keeps state, task and level: new wording is no change, a raised severity is', () => {
     const quiet = (min: number) => `STUCK silent T-1: quiet for ${min} min. Next: ravenseat resume T-1`;
     const again = 'STUCK silent T-1: quiet for 40 min. The sweep acted once already (2026-12-14T09:00Z); now it is yours. Next: x';
@@ -163,7 +157,7 @@ describe('pulseSaid: the memory file', () => {
     expect(fs.existsSync(file(d))).toBe(true);
     const second = PS.apply(d, [line], { cursor, now: NOW + MIN });
     expect(second.hidden.has(line)).toBe(true);
-    expect(second.line).toMatch(/^Unchanged: 1 conflict, 0 inspections /);
+    expect(second.line).toMatch(/^Unchanged: 1 conflict /);
     expect(PS.forget(d)).toBe(true);
     expect(fs.existsSync(file(d))).toBe(false);
   });
@@ -201,7 +195,7 @@ describe('pulseSaid: the memory file', () => {
     expect(second).not.toContain(items[0]);
     expect(second).not.toContain(sweep[0]);
     expect(second.filter((l) => l.startsWith('Unchanged: '))).toHaveLength(1);
-    expect(second.find((l) => l.startsWith('Unchanged: '))).toMatch(/^Unchanged: 1 conflict, 0 inspections/);
+    expect(second.find((l) => l.startsWith('Unchanged: '))).toMatch(/^Unchanged: 1 conflict, 1 stuck /);
   });
 
   it('an anchor or a line that a guardAsk reason quotes asks about no other wiring item (cli/pulse/collect.mjs)', async () => {

@@ -332,9 +332,9 @@ It is counted, so you can see it. Every check that catches a failure (a red gate
 a secret hit at receive, a reviewer's finding and how it was closed) writes one row in the finding log,
 `findings.jsonl` in the data folder, with a class from a rule register such as contract drift or a weak test. A fix
 merged without a test that fails without it is marked as such and weighs more if the bug returns. When the same gate or
-CI failure goes red in two separate tasks or commits within 30 days, the pulse proposes one `INSP-<n>` task to build a
-guard for it, never built without your yes, and the Checks tab lists the guards built so far, with how often each gate
-has caught something ([repeated failures](orchestration.md#repeated-failures-and-the-guard-registry)). The log stays on
+CI failure goes red in two separate tasks or commits within 30 days, the Checks tab lists it, and the task that
+fixes a red CI names the earlier commits that failed the same way. The tab also lists the guards built so far, with how
+often each gate has caught something ([repeated failures](orchestration.md#repeated-failures-and-the-guard-registry)). The log stays on
 your machine and holds short masked excerpts, never a secret's value.
 
 **Verified by:** [`findingLog`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/findingLog.test.ts),

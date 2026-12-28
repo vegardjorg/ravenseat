@@ -1,0 +1,1 @@
+Changed: a failure that repeats in the gates or CI no longer becomes a task for you to approve; the Checks tab still counts it, and the task that fixes a red CI names the earlier commits that failed the same way. `ravenseat inspection snooze` is gone.

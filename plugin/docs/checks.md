@@ -325,13 +325,14 @@ What some of the facts mean:
 ## Three thresholds for repeats
 
 Three parts of Ravenseat count failures that come back. They count different things over different windows, because
-they do different jobs. Only the first one is part of the Checks cards; the other two make proposals.
+they do different jobs. Only the first one is part of the Checks cards; the second can make proposals, and the third is a
+list to read.
 
 | What | Counts | Threshold | Window | What it does | Settings |
 | --- | --- | --- | --- | --- | --- |
 | The cards' "3 in one area" | Incidents of one failure class (`duplication`, `scope-drift`) in one area, from the finding log | 3 | 30 days | Raises a low card to medium, without the red dot. It proposes nothing | None: fixed in the code (`lib/checksCatalog.js`, `lib/findingRepeats.js`) |
 | The finding log's repeats | Incidents of one failure class in one area, or across the project | 2 in one area, or 3 across the project | 90 days | Marks the class due. With `learning.proposals` on, it becomes one gate task proposed to you. A class back where a guard was gives "A guard did not hold" | `learning.repeats`, `learning.areaRepeats`, `learning.projectRepeats`, `learning.windowDays` |
-| The inspection queue | Incidents of the same failure signature: the same red command with the same first error line, or the same failed CI job and step | 2 | 30 days | One proposal `INSP-<n>` per signature: add a guard, or nothing | `inspection.minRepeats`, `inspection.windowDays`, `inspection.mode` |
+| The inspection queue | Incidents of the same failure signature: the same red command with the same first error line, or the same failed CI job and step | 2 | 30 days | Lists the failure on the tab. It adds no task | `inspection.minRepeats`, `inspection.windowDays`, `inspection.mode` |
 
 An incident is one task (or one finding without a task): a red-fix-red loop in one track is one incident, not three. The
 finding log counts only rows with `counts: true`, never `confidence: low` and never the class `other`.
@@ -342,7 +343,8 @@ the write warning) or to write the catalog. It only raises a card, so a short wi
 finding log is the long memory: the same kind of mistake twice in one area over three months is a pattern a single
 quick window would miss, and the answer is a new gate, which costs your time to approve, so it goes through you. In
 that count an untested fix weighs twice, but one untested fix alone is never a repeat. The inspection queue matches
-the exact same failure, so two separate incidents are already a clear signal.
+the exact same failure, so two separate incidents are enough to list it. It proposes nothing, since a local
+gate that went red has already stopped the failure.
 
 Two consequences:
 
@@ -363,24 +365,22 @@ open it for the rest.
 one row per guard, with its kind (gate, instruction, review point, or none), what it guards against, the command for a
 gate, the task that built it and the date. For a gate with a command the row says "Caught N times since built (M
 runs)" and the last red, counted from the gate rows in the time log when the tab is read. A guard that stayed green on
-sabotage comes first, a retired one last. With no entries the section says so; a built inspection proposal adds one.
+sabotage comes first, a retired one last. With no entries the section says so; a built guard task adds one.
 
 <p align="center"><img src="../../assets/screenshots/light-21-checks-guards.jpg" alt="The Checks tab, Guards and failures: no repeated failures, and three active guards with the first one open" width="800"></p>
 
-**Repeated failures** lists the entries of the inspection queue that are more than "watching": due, proposed, approved,
-built, rejected or snoozed, each with the error line, how many red runs and incidents, where (gates or CI) and when it
-was last seen. The ones without a built guard stand first and are never folded; the ones with a guard are folded under
-"Guard built". When a failure reaches the threshold, the inspection scan (`ravenseat inspection`, and the pulse at most
-once an hour) makes it one proposal `INSP-<n>`:
+**Repeated failures** lists the entries of the inspection queue that are more than "watching", each with the
+error line, how many red runs and incidents, where (gates or CI) and when it was last seen. The ones without a built
+guard stand first and are never folded; the ones with a guard are folded under "Guard built". The inspection scan
+(`ravenseat inspection`, and the pulse at most once an hour) counts them and adds no task. When CI goes red on a failure
+it has had before, the fix task names the earlier commits.
 
-- `ravenseat approve <id>`: an agent picks the cheapest guard that works: a gate (red first), an instruction line, a
-  review point, or nothing. It is never built without your yes, and never auto-accepted.
-- `ravenseat cancel <id>`: rejected, until its incidents in the window double.
-- `ravenseat inspection snooze <id> [--days 14]`: held until the date, then proposed again if it still repeats.
+Older versions made each one a proposal `INSP-<n>`. Those tasks stay: `ravenseat approve <id>` lets one be built and
+`ravenseat cancel <id>` declines it, and its row here shows which.
 
 A built proposal that has no registry entry yet is listed with the command that adds one
 (`ravenseat guards add --from-task <id> --kind ...`). At most three proposals wait for you at a time, shared between
-the inspection queue, the GATE lines from tracks and the finding log's proposals. With `inspection.mode off` the section
+the GATE lines from tracks and the finding log's proposals. With `inspection.mode off` the section
 says the queue is off.
 
 Three cards come from the same finding log:
@@ -676,8 +676,7 @@ The kinds for `missing`, `found`, `not-in-ci` and `none-in-ci`: `test` (tests), 
 | `ravenseat checks marker on\|off` | The red dot on the tab | Yes |
 | `ravenseat checks on\|off` | The tab, the overview and the setup suggestions | Yes |
 | `ravenseat kickstart gates --apply` | The "Use as gates" button: the checks found become gates | No |
-| `ravenseat inspection [--json]` | Scans for repeated failures, proposes a guard over the threshold, lists the entries | No (the proposals need one) |
-| `ravenseat inspection snooze <id> [--days 14]` | Holds an entry until a date and cancels its proposal | No |
+| `ravenseat inspection [--json]` | Counts repeated failures and lists them; adds no task for them | No |
 | `ravenseat guards [--json]` | The guard registry with its measures, and an INFO line for a gate guard with 0 runs after 7 days | No |
 | `ravenseat guards add ...` / `guards retire <id>` | Adds an entry to the registry, or marks one retired | No |
 | `ravenseat settings set <key> off` | Turns an opt-in check off again | No |

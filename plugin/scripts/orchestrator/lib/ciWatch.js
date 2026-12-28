@@ -271,12 +271,42 @@ function logTail(text, { bytes = LOG_BYTES, lines = LOG_LINES } = {}) {
 
 const runName = (r) => `${r?.workflowName ?? r?.name ?? 'workflow'} #${r?.databaseId ?? '?'}${Number(r?.attempt) > 1 ? ` (attempt ${r.attempt})` : ''}`;
 
+/** At most this many earlier commits are named in a fix task. */
+const EARLIER_SHOWN = 10;
+
+/**
+ * INSP-REMOVE-1: the earlier commits (newest first) whose CI failed on the same check in the same way: the same signature
+ * (lib/failureSignature.js) in the time log's ciWatch rows. A passing line, a failure that does not say which one it is and
+ * a rollup job (ci-ok) never count. Pure.
+ * @param {{ rows: object[], failures: { name: string, excerpt: string }[], sha: string }} x
+ * @returns {string[]} shas
+ */
+function earlierSame({ rows, failures, sha }) {
+  const FS = require('./failureSignature.js');
+  const { namesFailure } = require('./inspection.js');
+  const ids = (row) => FS.fromCiRow(row).filter((o) => namesFailure(o) && !FS.isRollup(o.name)).map((o) => o.id);
+  const now = new Set(ids({ event: 'ciWatch', sha, failures }));
+  const same = (rows ?? []).filter((r) => typeof r?.sha === 'string' && r.sha !== sha && ids(r).some((id) => now.has(id)));
+  return [...new Set(same.map((r) => r.sha).reverse())];
+}
+
+/** The fix task's line about earlier commits with the same failure, '' without any. */
+function earlierLine(shas) {
+  const n = shas?.length ?? 0;
+  if (!n) return '';
+  const named = shas.slice(0, EARLIER_SHOWN).map(short).join(', ') + (n > EARLIER_SHOWN ? ` and ${n - EARLIER_SHOWN} more` : '');
+  return (
+    `This check failed the same way in ${n} earlier commit${n === 1 ? '' : 's'} (${named}). Fix the cause, and add or move a ` +
+    'check so it is red locally before the push.\n\n'
+  );
+}
+
 /**
  * The fix task for a failed CI check (not yet validated or added): K, value 10 (as the base fix task: the queue waits on
  * it), `added_by` "ci watch" (so waiting, not proposed), a mission that names the commit, the red runs and the report
- * file, and never the log.
+ * file, and never the log. `earlier`: earlierSame's commits. `gatesGreen`: a green full run on this commit is recorded.
  */
-function fixTask({ sha, branch, runs, reportFile, project = null }) {
+function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], gatesGreen = false }) {
   const names = (runs ?? []).map(runName).join(', ') || 'the CI run';
   return {
     id: taskId(sha),
@@ -285,8 +315,9 @@ function fixTask({ sha, branch, runs, reportFile, project = null }) {
     class: 'K',
     ...(project ? { project } : {}),
     mission:
-      `CI is red on ${branch} at ${sha} after a batch push: ${names} failed on a check (not the infrastructure). ` +
-      `The local gates were green on that commit, so the difference is in what CI runs or where it runs.\n\n` +
+      `CI is red on ${branch} at ${sha} after a batch push: ${names} failed on a check (not the infrastructure).` +
+      (gatesGreen ? ' The local gates were green on that commit, so the difference is in what CI runs or where it runs.' : '') +
+      `\n\n${earlierLine(earlier)}` +
       `The tail of the failed jobs' log (redacted) is in ${reportFile} (read it first; the runs are linked there).\n\n` +
       `Make CI green on top of ${branch} as it is now with the smallest change. When the cause is the CI setup and not ` +
       'the code, say so in the report. ravenseat merge refuses every other track until this task is merged and the base is green.',
@@ -430,6 +461,7 @@ module.exports = {
   taskId,
   questionId,
   logTail,
+  earlierSame,
   fixTask,
   infraQuestion,
   report,

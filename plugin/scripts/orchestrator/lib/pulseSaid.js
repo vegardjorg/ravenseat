@@ -1,16 +1,14 @@
 // =============================================================
-// lib/pulseSaid.js: what `ravenseat pulse-check` has shown in full, so known CONFLICTS, INSPECTION and STUCK lines are
+// lib/pulseSaid.js: what `ravenseat pulse-check` has shown in full, so known CONFLICTS and STUCK lines are
 // said once and then only on change (TOKEN-5, the FR-57 principle of pulse-check-said.json extended to them).
 //
-// Why (token review 13.12): one INSPECTION line reached the model 93 times and CONFLICTS 106 times with 36 unique texts,
-// about 35 % of all ACTION text, because a loop that runs only pulse-check never runs `orchestrator pulse`, which is
+// Why (token review 13.12): CONFLICTS reached the model 106 times with 36 unique texts, because a loop that runs only pulse-check never runs `orchestrator pulse`, which is
 // what records them. Now each such line has a stable signature (not the raw text: times and wording change without a
 // new decision):
 //   CONFLICTS     the set of conflicts (each pair with its files, a pair's order ignored; each base conflict)
-//   INSPECTION    the set of entry ids due for a proposal
 //   STUCK <state> <id>   the state, the task and the level (line < off < again < failed), so a raised severity is new
 // A line whose signature is the one shown last, in the same session, less than remindMin ago, is left out; the pulse
-// says one line instead: `Unchanged: N conflicts, M inspections[, K stuck] ...`. Shown is not handled: the line comes
+// says one line instead: `Unchanged: N conflicts[, K stuck] ...`. Shown is not handled: the line comes
 // back in full on any change, after remindMin (a lost receipt or a compaction the pulse cannot see), in a new session
 // (the orchestrator marker's session name or bound session id), after forget() (a compaction hook may call it) and with
 // --full. A signature no longer present is forgotten, so a conflict that returns is new. Every other line (RECEIVE, a
@@ -52,8 +50,8 @@ function conflictSig(part) {
 }
 
 /**
- * What a pulse line is for this memory: { key, kind, sig, count } or null when it is not one of the three kinds.
- * `count` is how many conflicts, inspection entries or stuck states the line holds (for the Unchanged line).
+ * What a pulse line is for this memory: { key, kind, sig, count } or null when it is not one of these kinds.
+ * `count` is how many conflicts or stuck states the line holds (for the Unchanged line).
  */
 function describe(line) {
   const s = String(line ?? '');
@@ -61,12 +59,6 @@ function describe(line) {
     const body = s.slice('CONFLICTS: '.length).replace(/\. Next: .*$/s, '');
     const parts = body.split('; ').filter((p) => p.trim());
     return { key: 'conflicts', kind: 'conflicts', sig: hash(parts.map(conflictSig)), count: parts.length };
-  }
-  // The ids are the last (...) before ". Next:" ("recurring failure(s)" has a parenthesis of its own).
-  const ins = /^INSPECTION \d+ .*\(([^()]*)\)\.?\s*$/s.exec(s.split('. Next: ')[0]);
-  if (ins) {
-    const ids = ins[1].split(/,\s*/).filter(Boolean);
-    return { key: 'inspections', kind: 'inspections', sig: hash(ids), count: ids.length };
   }
   const st = /^STUCK ([^:]+): (.*)$/s.exec(s);
   if (st) {
@@ -90,7 +82,7 @@ function epochOf(cursor) {
 }
 
 /**
- * Pure: which lines to leave out. Returns { hidden: Set<string>, counts: { conflicts, inspections, stuck }, memory }.
+ * Pure: which lines to leave out. Returns { hidden: Set<string>, counts: { conflicts, stuck }, memory }.
  * `memory` is the next memory (the same object shape; compare with JSON to see whether it changed).
  * @param {string[]} lines the pulse's lines (items and display lines; others pass untouched)
  * WAKE-ONCE-1: `once` (line -> { key, sig, kind, label? }, label: what the Unchanged line names) says the same of a line
@@ -105,7 +97,7 @@ function filter(lines, { memory = {}, epoch = '', now = Date.now(), remindMin = 
   const before = sameEpoch && memory.shown && typeof memory.shown === 'object' ? memory.shown : {};
   const shown = {};
   const hidden = new Set();
-  const counts = { conflicts: 0, inspections: 0, stuck: 0, held: 0, reentry: 0 };
+  const counts = { conflicts: 0, stuck: 0, held: 0, reentry: 0 };
   const at = new Date(now).toISOString();
   for (const line of lines ?? []) {
     const given = once.get(line);
@@ -132,13 +124,13 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** The one line for what was left out, or null when nothing was. */
 function unchangedLine(counts, { cli = 'ravenseat' } = {}) {
   const c = counts ?? {};
-  if (!((c.conflicts ?? 0) + (c.inspections ?? 0) + (c.stuck ?? 0) + (c.held ?? 0) + (c.reentry ?? 0) + (c.owner ?? 0))) return null;
+  if (!((c.conflicts ?? 0) + (c.stuck ?? 0) + (c.held ?? 0) + (c.reentry ?? 0) + (c.owner ?? 0))) return null;
   const stuck = c.stuck ? `, ${c.stuck} stuck` : '';
   const held = c.held ? `, ${c.held} held blocking` : '';
   const reentry = c.reentry ? `, ${plural(c.reentry, 'reentry conflict')}` : '';
   const owner = c.owner ? `, ${c.owner} waiting on the owner${c.labels?.length ? ` (${c.labels.join(', ')})` : ''}` : '';
   return (
-    `Unchanged: ${plural(c.conflicts ?? 0, 'conflict')}, ${plural(c.inspections ?? 0, 'inspection')}${stuck}${held}${reentry}${owner} ` +
+    `Unchanged: ${plural(c.conflicts ?? 0, 'conflict')}${stuck}${held}${reentry}${owner} ` +
     `(shown in full before, still open; ${cli} pulse-check --full prints them, ${cli} orchestrator pulse records them)`
   );
 }

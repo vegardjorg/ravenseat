@@ -48,7 +48,7 @@ const CHECKS_LEVELS = ['high', 'medium', 'low'];
 /**
  * What needs the owner on Checks, for the count on the menu item (CHK-UI, top.js drawMenuMarkers): the Broken and
  * Needs you items of the status strip (catalog errors, gates that cannot run, a guard registry error, open high
- * suggestions, repeated failures due for a proposal). null before the first report; 0 when the owner turned the
+ * suggestions). null before the first report; 0 when the owner turned the
  * marker off (report.marker false, `ravenseat checks marker off`).
  */
 function checksAttention(r) {
@@ -57,8 +57,7 @@ function checksAttention(r) {
   const kinds = r.found?.kinds ?? [];
   const notRunnable = kinds.reduce((n, k) => n + (k.places ?? []).filter((p) => p.notRunnable).length, 0);
   const high = (r.suggestions ?? []).filter((s) => s.state === 'open' && s.applies !== false && s.priority === 'high').length;
-  const due = (r.inspection?.entries ?? []).filter((e) => e.status === 'due').length;
-  return (r.catalogErrors ?? []).length + notRunnable + (r.guards?.error ? 1 : 0) + high + due;
+  return (r.catalogErrors ?? []).length + notRunnable + (r.guards?.error ? 1 : 0) + high;
 }
 
 /**
@@ -646,7 +645,7 @@ function checksSkeleton() {
 const GUARD_KIND = { gate: 'Gate', instruction: 'Instruction', review: 'Review point', none: 'No guard' };
 const INSPECTION_STATUS = {
   watching: 'Watching',
-  due: 'Due for a proposal',
+  due: 'Repeats',
   proposed: 'Proposed',
   approved: 'Approved',
   built: 'Built',
@@ -766,7 +765,7 @@ function checksGuardsSection(guards) {
           search: 'Search the guards',
           text: (g) => [g.title, g.id, g.explain, g.against?.lesson, g.command, g.task].filter(Boolean).join(' '),
         })
-      : el('p', { class: 'checks-text', text: 'No guards in the registry yet. A built inspection proposal adds one.' }),
+      : el('p', { class: 'checks-text', text: 'No guards in the registry yet. A built guard task adds one.' }),
   ].filter(Boolean);
 }
 
@@ -857,9 +856,9 @@ function checksPrecisionSection(precision) {
 }
 
 /** UXD-5: a repeated failure's status as one of the five badges (CHECKS_BADGES); the exact status is plain text beside it. */
-const INSPECTION_BADGE = { due: 'needs', proposed: 'suggested', approved: 'active', built: 'active', watching: 'off', rejected: 'off', snoozed: 'off' };
+const INSPECTION_BADGE = { due: 'active', proposed: 'suggested', approved: 'active', built: 'active', watching: 'off', rejected: 'off', snoozed: 'off' };
 
-/** The order of the failures without a built guard: what waits for a step first, what the owner put aside last. */
+/** The order of the failures without a built guard: what still repeats first, what the owner put aside last. */
 const INSPECTION_ORDER = ['due', 'proposed', 'built', 'approved', 'snoozed', 'rejected'];
 /**
  * Why a finished proposal still leaves the failure without a guard, from its entries in the registry: 'no guard' (kind
@@ -913,7 +912,7 @@ function checksInspectionRow(e) {
 /** The Repeated failures section: the inspection queue's entries from the last scan (ravenseat inspection, the pulse). */
 function checksInspectionSection(insp, guards = []) {
   if (!insp) return [];
-  const help = `A failure that goes red the same way ${insp.minRepeats} or more times (separate tasks or commits) within ${insp.windowDays} days becomes one proposal: add a guard, or nothing. You decide.`;
+  const help = `A failure that goes red the same way ${insp.minRepeats} or more times (separate tasks or commits) within ${insp.windowDays} days is listed here. It is only counted: no task is added.`;
   const title = checksSectionTitle('Repeated failures', insp.mode === 'off' ? null : help, 'checks-help-failures');
   // UXD-5: inspection.mode is not in Settings (an internal key), so the line names the command, not a dead place.
   if (insp.mode === 'off')
@@ -1138,13 +1137,12 @@ function checksStripRows(r) {
     age: checksAge(r.scannedAt),
     next: broken.length ? { copy: 'ravenseat doctor' } : waiting ? { text: 'Open Decisions', go: () => openDecisions() } : null,
   });
-  // Guards and failures: a registry error is Broken, a blind guard or repeated failure due needs you, a proposed one
+  // Guards and failures: a registry error is Broken, a blind guard needs you, a proposed task
   // waits for your yes in Decisions. Count reflects active guards and active failures (not retired/rejected/snoozed).
   const g = r.guards;
   const insp = r.inspection;
   const entries = (insp?.entries ?? []).filter((e) => e.status !== 'watching');
   const activeEntries = entries.filter((e) => e.status !== 'rejected' && e.status !== 'snoozed');
-  const due = activeEntries.filter((e) => e.status === 'due');
   const proposed = activeEntries.filter((e) => e.status === 'proposed');
   const guardList = g?.guards ?? [];
   const activeGuards = guardList.filter((x) => x.status !== 'retired');
@@ -1154,20 +1152,18 @@ function checksStripRows(r) {
   rows.push({
     key: 'guards',
     count: activeGuards.length + activeEntries.length,
-    status: g?.error ? 'broken' : due.length || blindGuards.length ? 'needs' : proposed.length ? 'due' : off ? 'off' : 'ok',
+    status: g?.error ? 'broken' : blindGuards.length ? 'needs' : proposed.length ? 'due' : off ? 'off' : 'ok',
     state: g?.error
       ? 'The guard registry has a mistake.'
       : blindGuards.length
         ? `${checksPlural(blindGuards.length, 'guard')} stayed green on sabotage: ${blindGuards[0].id}.`
-        : due.length
-          ? `${checksPlural(due.length, 'repeated failure')} due for a proposal: ${due[0].name}.`
-          : proposed.length
-            ? `${proposed.length} proposed, waiting for your yes.`
-            : off
-              ? 'The inspection queue is off.'
-              : `${checksPlural(activeGuards.length, 'active guard')}, ${checksPlural(activeEntries.length, 'active failure')}.`,
+        : proposed.length
+          ? `${proposed.length} proposed, waiting for your yes.`
+          : off
+            ? 'The inspection queue is off.'
+            : `${checksPlural(activeGuards.length, 'active guard')}, ${checksPlural(activeEntries.length, 'active failure')}.`,
     age: seen ? checksAge(seen) : '-',
-    next: proposed.length && !g?.error && !due.length && !blindGuards.length ? { text: 'Open Decisions', go: () => openDecisions() } : null,
+    next: proposed.length && !g?.error && !blindGuards.length ? { text: 'Open Decisions', go: () => openDecisions() } : null,
   });
   // Secret reads: only when the setting is on (the report has them); any read in the window is a warning.
   const s = r.secretReads;

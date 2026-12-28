@@ -2,12 +2,8 @@
 // cli/inspection.mjs: the inspection queue and the guard registry.
 //
 //   ravenseat inspection [--json]                 scans the time log for failures that repeat (lib/failureSignature.js,
-//                                                 lib/inspection.js), proposes a guard for each one over the threshold
-//                                                 (a `proposed` task INSP-<n>; the owner approves, cancels or snoozes it)
-//                                                 and lists the entries. The state is <dataFolder>/inspection.json.
-//   ravenseat inspection snooze <id> [--days 14]  holds an entry (by its proposal task or its signature) until a date,
-//                                                 and cancels its proposal; what the owner granted it (its extra
-//                                                 files, its -FILES question) is kept and owned by the next one (FR-85)
+//                                                 lib/inspection.js), saves the counts and lists the entries. It adds no
+//                                                 task for them (INSP-REMOVE-1). The state is <dataFolder>/inspection.json.
 //   ravenseat guards [--json]                     the guard registry (lib/guardRegistry.js) with the measures from the
 //                                                 gate rows
 //                                                 and an INFO line for a gate guard with 0 runs after
@@ -17,7 +13,7 @@
 //        [--class <failure class> [--area <path|*>]]
 //                                                 adds an entry to the registry file in THIS tree (a track's worktree:
 //                                                 the entry is merged with the change). --from-task fills the task, the
-//                                                 title and what it guards against from an inspection proposal, or the
+//                                                 title and what it guards against from an old INSP task, or the
 //                                                 class and area from a gate task proposed from the finding log.
 //                                                 --class is checked against this tree's failure classes (the core ones
 //                                                 and docs/queue/failure-classes.json); pass --area '*' for the whole
@@ -28,20 +24,18 @@
 //                                                 that it exists (learning.fixtureCheck); nothing runs it. Also
 //                                                 --fixture <path> on guards add.
 //
-// The pulse (cli/orchestrator.mjs) runs the same scan at most once an hour (inspectionPulseLines). Nothing here builds,
-// approves or runs anything: a proposal waits for the owner like any other. Tested in __tests__/inspectionFlow.test.ts.
+// The pulse (cli/orchestrator.mjs) runs the same scan at most once an hour (inspectionPulseLines). With
+// learning.proposals on, the finding log's gate proposals ride on it (ledgerPropose); they wait for the owner like any
+// other. Tested in lib/__tests__/queueArchive.test.ts.
 // =============================================================
 
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, CLI, CONFIG, die, FILE, FOLDER, HERE, LM, MAIN_TREE, read, require, ROOT, TIME_LOG, val } from './context.mjs';
+import { a, CLI, CONFIG, die, FILE, FOLDER, LM, MAIN_TREE, read, require, ROOT, TIME_LOG, val } from './context.mjs';
 import { addTask, ensureProject } from './kickstart.mjs';
 
 const I = () => require('./lib/inspection.js');
-/** The cap of the queue.mjs cancel child (LH-T6). */
-const CHILD_TIMEOUT_MS = 120_000;
 const GR = () => require('./lib/guardRegistry.js');
 const FS = () => require('./lib/failureSignature.js');
 const QA = () => require('./lib/queueArchive.js');
@@ -50,7 +44,6 @@ const KBG = () => require('./lib/knownBugGate.js');
 const QG = () => require('./lib/quickGate.js');
 
 const STATE_FILE = path.join(FOLDER, 'inspection.json');
-const QUEUE_PATH = path.join(HERE, 'queue.mjs');
 const DAY_MS = 86_400_000;
 /** The pulse scans at most this often. */
 const PULSE_EVERY_MS = 60 * 60_000;
@@ -118,51 +111,22 @@ function timeRows(fromMs) {
   }
 }
 
-/** The tasks in the queue and in the archive. given: the caller's already-read queue (no second read of queue.json). */
-function allTasks(given = null) {
-  const queue = given ?? (fs.existsSync(FILE) ? read() : { tasks: [] });
+/** The tasks in the queue and in the archive. */
+function allTasks() {
+  const queue = fs.existsSync(FILE) ? read() : { tasks: [] };
   const archived = {};
   for (const o of QA().load(FOLDER).tasks) archived[o.id] = o;
   return { tasks: queue.tasks ?? [], archived };
 }
 
-/**
- * One scan: the entries from the time log, and a proposal for each due one. Returns the new state and the proposals
- * added ({ id, entry }), plus the add errors.
- */
-function scanAndPropose({ now = Date.now() } = {}) {
+/** One scan: the counts from the time log, saved, and the finding log's own proposals (ledgerPropose, its own opt-in). */
+function scanAndSave({ now = Date.now() } = {}) {
   const s = setup();
   const { tasks, archived } = allTasks();
   const occurrences = FS().occurrences(timeRows(now - s.windowDays * DAY_MS));
-  const { state, due } = I().scan(readState(), { occurrences, tasks, archived, now, setup: s });
-  const added = [];
-  const errors = [];
-  if (due.length && fs.existsSync(FILE)) {
-    const lite = LM.isLite(CONFIG);
-    if (!lite) ensureProject();
-    const known = [...tasks, ...Object.values(archived)];
-    // FR-85: a snoozed entry's held grant: the answers (also archived ones) decide which held files the new task owns.
-    const resolutions = due.some((e) => e.held) ? (QA().withArchive(read(), FOLDER).resolutions ?? {}) : {};
-    const stacks = detectedStacks();
-    const guardDir = guardDirOf();
-    for (const entry of due) {
-      const id = I().nextId(known);
-      const granted = entry.held ? I().grantedFiles(entry, resolutions) : null;
-      const task = { ...I().proposalTask({ id, entry, cli: CLI, lite, registryFile: registryRel(), granted, stacks, guardDir }), ...(lite ? {} : { project: 'cicd' }) };
-      const r = addTask(task);
-      if (!r.ok) {
-        errors.push(`${entry.id}: ${r.output}`);
-        continue;
-      }
-      known.push({ id });
-      I().recordProposal(state, entry.id, id, new Date(now).toISOString());
-      added.push({ id, entry });
-    }
-  }
+  const { state } = I().scan(readState(), { occurrences, tasks, archived, now, setup: s });
   saveState(state);
-  // The finding log's proposals after the inspection's own, so both see the same cap: INSP first, as before.
-  const ledger = ledgerPropose({ now });
-  return { state, added, errors: [...errors, ...ledger.errors], ledger: ledger.added };
+  return { state, ...ledgerPropose({ now }) };
 }
 
 /** How far back the finding log is read: the window, but at least half a year, so an older guard or fix is seen. */
@@ -258,41 +222,16 @@ const ledgerLine = ({ id, entry }) =>
   `${entry.scope === 'project' ? 'across the project' : `in ${entry.area}`} (finding log). ` +
   `${CLI} approve ${id} lets it be built, ${CLI} cancel ${id} declines it for that class and place.`;
 
-const proposedLine = ({ id, entry }) =>
-  `INSPECTION: proposed ${id}: ${entry.name} went red the same way in ${entry.incidents} separate tasks or commits. ` +
-  `${CLI} approve ${id} lets it be built, ${CLI} cancel ${id} rejects it, ${CLI} inspection snooze ${id} holds it.`;
-
-/** The pulse's part: a scan at most once an hour, and a line per new proposal. Never stops the pulse. */
+/** The pulse's part: a scan at most once an hour, and a line per new proposal from the finding log. Never stops the pulse. */
 export function inspectionPulseLines() {
   try {
     if (!setup().enabled) return [];
     const last = Date.parse(readState()?.scannedAt ?? '');
     if (Number.isFinite(last) && Date.now() - last < PULSE_EVERY_MS) return [];
-    const r = scanAndPropose();
-    return [...r.added.map(proposedLine), ...r.ledger.map(ledgerLine), ...r.errors.map((e) => `INSPECTION: a proposal could not be added (${e}).`)];
+    const r = scanAndSave();
+    return [...r.added.map(ledgerLine), ...r.errors.map((e) => `INSPECTION: a proposal could not be added (${e}).`)];
   } catch (e) {
     return [`(The inspection scan failed: ${e?.message ?? e}. Run ${CLI} inspection.)`];
-  }
-}
-
-/**
- * For pulse-check (cli/pulseCheck.mjs): the entries the pulse's next scan would propose, read-only (the pure scan, no
- * state saved, no task added), and only when the pulse's hourly gate has passed, so the two never disagree.
- * queue: the pulse's already-read queue (BM-AUDIT-2: one read of queue.json per pulse); without it, one read().
- */
-export function inspectionDue({ queue = null } = {}) {
-  try {
-    const s = setup();
-    if (!s.enabled || !fs.existsSync(FILE)) return [];
-    const state = readState();
-    const last = Date.parse(state?.scannedAt ?? '');
-    const now = Date.now();
-    if (Number.isFinite(last) && now - last < PULSE_EVERY_MS) return [];
-    const { tasks, archived } = allTasks(queue);
-    const occurrences = FS().occurrences(timeRows(now - s.windowDays * DAY_MS));
-    return I().scan(state, { occurrences, tasks, archived, now, setup: s }).due;
-  } catch {
-    return [];
   }
 }
 
@@ -350,43 +289,8 @@ export function idleGuardLines({ tree = ROOT, rows = null, now = Date.now() } = 
   return QG().idleLines(list, { cli: CLI, quick: CONFIG.gates?.quick ?? [] });
 }
 
-function cmdSnooze() {
-  const ref = a[2];
-  if (!ref || ref.startsWith('--')) die(`inspection snooze <id> [--days ${I().SNOOZE_DAYS}]   (the proposal task or the signature id)`);
-  const state = readState() ?? { version: 1, entries: {} };
-  // FR-85: what the owner granted the proposal (files it owns, its -FILES question) is kept on the entry before the task
-  // is cancelled, so a yes (given or still to come) reaches the next proposal instead of a cancelled task.
-  const entries = Object.values(state.entries ?? {});
-  const proposalId = (entries.find((x) => x.id === ref) ?? entries.find((x) => x.proposal === ref))?.proposal ?? null;
-  const queue = proposalId && fs.existsSync(FILE) ? QA().withArchive(read(), FOLDER) : null;
-  const proposal = queue ? (queue.tasks ?? []).find((o) => o.id === proposalId) : null;
-  const held = proposal ? I().heldFrom(proposal, queue, { stacks: detectedStacks(), guardDir: guardDirOf() }) : null;
-  const r = I().snooze(state, ref, { days: val('--days') ?? I().SNOOZE_DAYS, held });
-  if (r.error) die(r.error);
-  saveState(state);
-  if (r.proposal && fs.existsSync(FILE)) {
-    const task = (read().tasks ?? []).find((o) => o.id === r.proposal);
-    if (task && ['proposed', 'waiting'].includes(task.status)) {
-      const c = spawnSync(process.execPath, [QUEUE_PATH, 'cancel', r.proposal, '--remark', `snoozed by the inspection queue until ${r.until.slice(0, 10)}`], {
-        encoding: 'utf8',
-        timeout: CHILD_TIMEOUT_MS,
-        killSignal: 'SIGKILL',
-      });
-      if (c.error?.code === 'ETIMEDOUT') die(`Snoozed, but cancelling ${r.proposal} was stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap). Run: ${CLI} cancel ${r.proposal}`);
-      if (c.status !== 0) die(`Snoozed, but ${r.proposal} could not be cancelled: ${`${c.stdout ?? ''}${c.stderr ?? ''}`.trim()}`);
-    }
-  }
-  console.log(`${r.id}: snoozed until ${r.until.slice(0, 10)}${r.proposal ? ` (${r.proposal} cancelled)` : ''}. It is proposed again after that if it still repeats.`);
-  if (held)
-    console.log(
-      `  Kept for the next proposal: ${[...held.files, ...held.questions.map((q) => `the answer to ${q.id}`)].join(', ')} ` +
-        '(the owner\'s grant to the cancelled task is not lost).',
-    );
-}
-
 export function cmdInspection() {
-  if (a[1] === 'snooze') return cmdSnooze();
-  if (a[1] && !a[1].startsWith('--')) die('inspection [--json] | inspection snooze <id> [--days n]');
+  if (a[1] && !a[1].startsWith('--')) die('inspection [--json]');
   const s = setup();
   const json = a.includes('--json');
   if (!s.enabled) {
@@ -394,14 +298,13 @@ export function cmdInspection() {
     else for (const l of I().lines(null, { setup: s, cli: CLI })) console.log(l);
     return;
   }
-  const r = scanAndPropose();
+  const r = scanAndSave();
   const registry = readRegistry(MAIN_TREE).registry;
   if (json) {
-    console.log(JSON.stringify({ setup: s, proposed: [...r.added, ...r.ledger].map((x) => x.id), errors: r.errors, ...I().boardData(r.state, { registry }) }, null, 2));
+    console.log(JSON.stringify({ setup: s, proposed: r.added.map((x) => x.id), errors: r.errors, ...I().boardData(r.state, { registry }) }, null, 2));
     return;
   }
-  for (const x of r.added) console.log(proposedLine(x));
-  for (const x of r.ledger) console.log(ledgerLine(x));
+  for (const x of r.added) console.log(ledgerLine(x));
   for (const e of r.errors) console.log(`A proposal could not be added: ${e}`);
   for (const l of I().lines(r.state, { setup: s, registry, cli: CLI })) console.log(l);
 }

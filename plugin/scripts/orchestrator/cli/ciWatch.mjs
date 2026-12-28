@@ -76,6 +76,23 @@ const readCi = () => BH.readState(CI_HEALTH_FILE);
 const writeCi = (entry) => BH.writeState(CI_HEALTH_FILE, BH.record(readCi(), entry));
 
 /**
+ * What the fix task says of the failure's history (INSP-REMOVE-1): the earlier commits in the time log, within
+ * inspection.windowDays, whose CI failed the same way, and whether a green full run on this commit is recorded. A log that
+ * cannot be read gives no line, never a stop. Read before this watch writes its own row.
+ */
+function failureHistory(sha, failures) {
+  let earlier = [];
+  try {
+    const from = new Date(Date.now() - require('./lib/inspection.js').setupOf(CONFIG).windowDays * 86_400_000).toISOString();
+    const rows = require('./lib/failureSignature.js').rowsFromText(require('./lib/timeLogArchive.js').readText(TIME_LOG, { from }));
+    earlier = CW.earlierSame({ rows: rows.filter((r) => String(r.time ?? '') >= from), failures, sha });
+  } catch (e) {
+    if (e?.code !== 'ENOENT') console.log(`NOTE: the time log could not be read (${e?.code ?? 'error'}); the fix task does not say whether this failed before.`);
+  }
+  return { earlier, gatesGreen: require('./lib/gateEvidence.js').fullGateVerdict({ folder: FOLDER, sha, cfg: CONFIG }) === 'green' };
+}
+
+/**
  * The waiting CI task after CI is green again: cancelled when no agent has started on it (as recordVerdict settles a
  * base fix task), else left open with a line saying so.
  */
@@ -324,6 +341,7 @@ async function watch() {
   // A failed check: one fix task, and the CI red at that commit (the push stops); the base red only with
   // push.ciRedBlocksMerge.
   const checks = items.filter((x) => x.kind === 'check').map((x) => x.run);
+  const history = failureHistory(sha, items.flatMap((x) => x.failures ?? []));
   const added = edit((queue) => {
     const tasks = queue.tasks ?? (queue.tasks = []);
     const id = CW.taskId(sha);
@@ -333,7 +351,7 @@ async function watch() {
       return { id, existed: true };
     }
     const projects = Object.keys(queue.projects ?? {});
-    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null });
+    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null, ...history });
     const errors = L.validate(task, tasks);
     if (errors.length) return { id, error: errors };
     task.status = L.statusAtAdd(task, tasks);

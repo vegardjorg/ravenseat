@@ -117,6 +117,13 @@ function jobBase(name) {
   return String(name ?? '').replace(/\s*\([^()]*\)\s*$/, '').trim() || String(name ?? '');
 }
 
+/** Whether a failure named by ciFailures ("ci: <workflow> / <job> / <step>") is a rollup job's: it says no cause. */
+function isRollup(name) {
+  const parts = String(name ?? '').replace(/^ci: /, '').split(' / ').slice(1);
+  const jobs = parts.length > 1 ? parts.slice(0, -1) : parts;
+  return jobs.some((j) => ROLLUP.test(j.trim()));
+}
+
 /**
  * The failures of one red CI run that failed on a check: one per failed job, named "ci: <workflow> / <job> / <step>"
  * (the first failed step), with the excerpt of that job's lines in the failed log. Without the jobs, one for the run. A
@@ -207,6 +214,7 @@ module.exports = {
   gateExcerpt,
   ciExcerpt,
   ciFailures,
+  isRollup,
   fromGateRow,
   fromCiRow,
   occurrences,
