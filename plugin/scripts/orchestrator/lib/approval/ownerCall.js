@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, unnamedFileIds, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, unnamedFileIds, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD, hasQuestionMark } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -95,6 +95,7 @@ function ownerLineFrom(ownerLine, memo) {
       if (loose) {
         memo.value.loose = {
           asked: typeof loose.asked === 'string' && loose.asked ? loose.asked : null,
+          ...(typeof loose.list === 'string' && loose.list ? { list: loose.list } : {}), // YES-LIST-1: yesCoversList
           ...(Number.isFinite(loose.askedAt) ? { askedAt: loose.askedAt } : {}), // MERGE-YES-PLAIN-1: when it was asked
           earlier: Array.isArray(loose.earlier) ? loose.earlier.filter((e) => e && typeof e.text === 'string' && typeof e.key === 'string' && e.key) : [],
         };
@@ -202,6 +203,66 @@ const NO_WORDS = new Set(
 const NO_PARTS = /[不否没沒別别勿]|いいえ|いや|ない|ません|だめ|ダメ|やめ|待|아니|않|말고|ไม่/u;
 /** True when the plain words of a line hold a word that says no, wait or except. */
 const saysNo = (words) => NO_PARTS.test(words) || words.split(' ').some((w) => NO_WORDS.has(w));
+
+/** A numbered list item, an id in it (as assent.js idsIn, with a dotted part), a run of ids it starts with, and its advice. */
+const LIST_ITEM = /^[ \t]*(?:[-*#]+[ \t]+)?(\d{1,2})[.):][ \t]+(.*)$/;
+const LIST_ID = String.raw`(?<![\w/.-])[A-Za-z]\w*(?:-\w+)+(?:\.\w+)*(?![\w/-])`;
+const LIST_LEAD = new RegExp(String.raw`^\W*${LIST_ID}(?:\s*(?:,|&|\bog\b|\band\b)\s*${LIST_ID})*`);
+const LIST_ADVICE = /\b(?:recommend\w*|rec|anbefal\w*)\b/i;
+/** The ids an item is about: those it starts with, else the only one it names. */
+function itemIds(text) {
+  const ids = (t) => [...new Set((t.match(new RegExp(LIST_ID, 'g')) ?? []).filter((w) => /\d/.test(w) || w === w.toUpperCase()))];
+  const lead = ids(LIST_LEAD.exec(text)?.[0] ?? '');
+  const all = ids(text);
+  return lead.length ? lead : all.length === 1 ? all : [];
+}
+
+/**
+ * YES-LIST-1 (FR-273): the numbered list of proposals a text of the session shows last: [{ n, ids }], one per item with an id
+ * and a recommendation ("1. **T-1:** fix the link. Rec: yes."), or null. In the session's own words (ownWords: a list shown
+ * as a quote or code is none). null too when the text asks something outside the list: a yes may then answer that. A
+ * question on a line of its own, not indented, right under the last item is outside it. A list with no recommendations (a
+ * status list) is no proposal.
+ */
+function proposalList(text) {
+  let items = [];
+  const rest = [];
+  let cur = null;
+  const own = ownWords(String(text ?? '').replace(/\*\*/g, '')).replace(/\b(?:reply|svar)\s*:.*$/gim, '');
+  for (const line of own.split(/\r?\n/)) {
+    const m = LIST_ITEM.exec(line);
+    if (m) {
+      if (Number(m[1]) === 1) {
+        rest.push(...items.map((x) => x.text));
+        items = [];
+      }
+      items.push((cur = { n: Number(m[1]), text: m[2] }));
+    } else if (cur && line.trim()) {
+      cur.text += ` ${line.trim()}`;
+      if (/^\S/.test(line)) cur.under = `${cur.under ?? ''}\n${line}`;
+    } else {
+      cur = null;
+      rest.push(line);
+    }
+  }
+  rest.push(items.at(-1)?.under ?? '');
+  if (hasQuestionMark(rest.join('\n')) || new Set(items.map((x) => x.n)).size !== items.length) return null;
+  const list = items.filter((x) => LIST_ADVICE.test(x.text)).map((x) => ({ n: x.n, ids: itemIds(x.text) })).filter((x) => x.ids.length);
+  return list.length ? list : null;
+}
+
+/**
+ * YES-LIST-1: true when the owner's message is only a yes ("som anbefalt", "ja", "1-3 ja") to the newest numbered list of
+ * proposals (line.loose.list, transcript.js) and every id this resolve or decide answers is one the list named, in an item
+ * the yes is for. Each item is read as the question assent.js yesCovers knows, so what counts as a yes has one rule.
+ */
+function yesCoversList(line, call, ids) {
+  if (!['resolve', 'decide'].includes(String(call?.name ?? '')) || !ids?.length) return false;
+  const list = proposalList(line?.loose?.list);
+  if (!list) return false;
+  const asked = list.map((x) => `${x.n}. ${x.ids.join(', ')}?`).join('\n');
+  return require('./assent.js').yesCovers({ text: line.text, loose: { asked } }, call, { ids });
+}
 
 /**
  * The only words a line that picks numbers may have beside them for a ready yes: yes, as recommended, thanks, and small
@@ -980,6 +1041,8 @@ module.exports = {
   spendOnce,
   recordedOwnerAnswer,
   sameOwnerLine,
+  proposalList,
+  yesCoversList,
   quotesPart,
   quoteFolded,
   readyReading,

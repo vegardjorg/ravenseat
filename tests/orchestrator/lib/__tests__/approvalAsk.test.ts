@@ -2203,10 +2203,14 @@ describe('OWNER-LINE-3 (LOCK-GUARD-1): a stale or spent owner line gives a note,
     });
   });
 
-  it('a missing owner line (a newer owner message still waits in the input queue) asks once, never a deny (LOCK-GUARD-1)', () => {
+  it('YES-LIST-1: a newer owner message that still waits in the input queue holds the call and asks the owner nothing', () => {
     withDir((dir) => {
       transcript(dir, [owner('ja', 'u-1'), row({ type: 'queue-operation', operation: 'enqueue', content: 'nei, stopp' })]);
-      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja"`, wired(dir))?.decision).toBe('ask');
+      const call = `${R} resolve Q-1 --answer yes --by owner --owner-said "ja"`;
+      const held = AA.overrideFinding(call, wired(dir));
+      expect(held?.decision).toBe('deny');
+      expect(held?.reason).toContain('a newer message from the owner is not read yet');
+      expect(AA.overrideFinding(call, wired(dir, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
     });
   });
 
@@ -2930,11 +2934,11 @@ describe('OWNER-LINE-LLM-1: plain-language owner lines pass with the orchestrato
     });
   });
 
-  it('criterion 3 (LOCK-GUARD-1): a missing newest line asks once; an older line of the window passes with its reading', () => {
+  it('criterion 3 (LOCK-GUARD-1): an unread newest line holds; an older line of the window passes with its reading', () => {
     withDir((dir) => {
       const r = `--reading "Q-1: yes because 'ja'"`;
       transcript(dir, [owner('ja', 'u-1'), row({ type: 'queue-operation', operation: 'enqueue', content: 'nei, stopp' })]);
-      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja" ${r}`, wired(dir))?.decision).toBe('ask');
+      expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja" ${r}`, wired(dir))?.decision).toBe('deny'); // YES-LIST-1
       transcript(dir, [owner('ja', 'u-1'), owner('vent', 'u-2')]);
       expect(AA.overrideFinding(`${R} resolve Q-1 --answer yes --by owner --owner-said "ja" ${r}`, wired(dir))).toBeNull();
       // A reading known only at run time keeps the dialog.

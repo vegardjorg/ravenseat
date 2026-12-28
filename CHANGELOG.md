@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - `ravenseat explain`, `start` and `fill --ids` name the shared file and the task that holds it when that puts a waiting task behind the others; `cancel` with two ids says that it takes one; and the hint to use `ravenseat heavy` puts `NAME=value` where it works on Windows too.
+- A plain yes such as "as recommended" to a numbered list of proposals now covers every item in it with one `decide` call, which ends with one line per recorded answer; a held call prints the whole command to run, and a newer unread message from you is named as the cause instead of you being asked again.
 
 ## 0.36.0 (2026-12-28)
 

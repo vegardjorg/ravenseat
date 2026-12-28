@@ -326,7 +326,21 @@ function ownerAnswerOf(jsonlText, o = {}) {
   return readAnswer(jsonlText, o).answer;
 }
 
-/** ownerAnswerOf as { answer, final }. `final`: no answer, and no older row can give one (the newest line is BLIND, or older than `maxAgeMs`). */
+/** YES-LIST-1: the newest of the session's texts that is a numbered list of proposals (ownerCall.js proposalList), or null when a newer one asks something. */
+function listEntry(list) {
+  const { proposalList } = require('./ownerCall.js');
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (proposalList(list[i].text)) return list[i].text;
+    if (asksQuestion(list[i].text) || quotesQuestion(list[i].text)) return null;
+  }
+  return null;
+}
+
+/**
+ * ownerAnswerOf as { answer, final, waits }. `final`: no answer, and no older row can give one (the newest line is BLIND, or
+ * older than `maxAgeMs`). YES-LIST-1 (FR-273): `waits`: there is no answer because a newer owner message is not read yet; the
+ * line before it ({ text }, null when it is not known), for the hold's text only: it never passes a call.
+ */
 function readAnswer(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] } = {}) {
   const { QUEUED_MAX_MS, takeQueued } = require('../clients/claude/ownerPending.js');
   let last = null;
@@ -353,7 +367,7 @@ function readAnswer(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] 
     const at = Date.parse(atText ?? '');
     const seen = texts.filter((t) => !Number.isFinite(at) || !Number.isFinite(t.at) || t.at <= at);
     const q = askedEntry(seen);
-    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: q?.text ?? null, askedAt: q?.at, at });
+    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: q?.text ?? null, askedAt: q?.at, list: listEntry(seen), at });
     texts.length = 0;
     if (lines.length > 20) lines.shift();
   };
@@ -452,7 +466,8 @@ function readAnswer(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] 
   }
   // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
   const waiting = queued.some((q) => !q.system && (!Number.isFinite(q.at) || !Number.isFinite(now) || now - q.at <= QUEUED_MAX_MS));
-  if (waiting || last == null || last === BLIND) return { answer: null, final: last === BLIND };
+  if (waiting || last == null || last === BLIND)
+    return { answer: null, final: last === BLIND, waits: waiting ? { text: typeof last === 'string' ? last : null } : null };
   if (maxAgeMs != null && !(Math.abs(now - lastAt) <= maxAgeMs)) return { answer: null, final: true }; // too old, or no time (NaN)
   const out = asked ? { text: last, key, asked } : { text: last, key };
   // LOCK-GUARD-1 (owner 17.12 freshness rule): the newest line's time, so an owner call on a line over 30 min old is
@@ -471,7 +486,10 @@ function readAnswer(jsonlText, { now = Date.now(), maxAgeMs = null, before = [] 
   }
   const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
   // MERGE-YES-PLAIN-1: the question's time, so a yes to one asked before a merge guard stop never covers that stop.
-  if (looseAsked || earlier.length) out.loose = { asked: looseAsked, ...(looseAsked && Number.isFinite(newest.askedAt) ? { askedAt: newest.askedAt } : {}), earlier };
+  // YES-LIST-1: `list`, the numbered list of proposals a plain yes covers (ownerCall.js yesCoversList).
+  const list = looseAsked ? newest.list : null;
+  if (looseAsked || earlier.length)
+    out.loose = { asked: looseAsked, ...(looseAsked && Number.isFinite(newest.askedAt) ? { askedAt: newest.askedAt } : {}), ...(list ? { list } : {}), earlier };
   return { answer: out, final: false };
 }
 
@@ -556,12 +574,12 @@ function answerInTail(reader, fs, file, bytes, o = {}) {
   const tail = reader?.readTail(file, bytes) ?? null;
   if (!tail) return { answer: null, whole: true };
   let read = readAnswer(tail.text, o);
-  if (tail.fromStart || (!read.answer && !HUMAN_MARK.test(tail.text))) return { answer: read.answer, whole: tail.fromStart };
+  if (tail.fromStart || (!read.answer && !HUMAN_MARK.test(tail.text))) return { answer: read.answer, whole: tail.fromStart, waits: read.waits };
   if (o.maxAgeMs != null && read.final) return { answer: null, whole: true };
   // The far tail's part first, so the read for the near one goes on from there and the far one reads nothing again.
   const before = scheduledBefore(fs, file, tail.size - bytes, tail.size - OWNER_LINE_FAR);
   if (before.size) read = readAnswer(tail.text, { ...o, before });
-  return { answer: read.answer, whole: read.final };
+  return { answer: read.answer, whole: read.final, waits: read.waits };
 }
 
 /**
@@ -573,21 +591,27 @@ function ownerLineOfTranscript(file, { host } = {}) {
 }
 
 /** r2: ownerLineOfTranscript with the message's key (ownerAnswerOf), or null. Never throws. */
-function ownerAnswerOfTranscript(file, { host, fsImpl = require('node:fs') } = {}) {
-  if (typeof file !== 'string' || !file) return null;
+function ownerAnswerOfTranscript(file, o = {}) {
+  return ownerReadOfTranscript(file, o).answer;
+}
+
+/** YES-LIST-1: ownerAnswerOfTranscript as { answer, waits } (readAnswer), one read for both. Never throws. */
+function ownerReadOfTranscript(file, { host, fsImpl = require('node:fs') } = {}) {
+  if (typeof file !== 'string' || !file) return { answer: null, waits: null };
   try {
     // The owner's session is the host's (lib/hostSession.js, HN-3b); a host without transcripts knows no owner line.
     // SELF-ACCESS-1: a Codex session file is known by its first row, an Antigravity transcript by its folder (AGY-OWNER-APP-1),
     // and their readers give the same kind of rows.
     const own = [require('../clients/antigravity/session.js'), require('../clients/codex/session.js')].find((r) => r.isSession(file));
     const reader = own ?? require('../hostSession.js').hostPart('transcripts', host);
-    const { answer, whole } = answerInTail(reader, fsImpl, file, OWNER_LINE_TAIL);
-    if (answer || whole) return answer;
+    const near = answerInTail(reader, fsImpl, file, OWNER_LINE_TAIL);
+    if (near.answer || near.whole) return { answer: near.answer, waits: near.waits ?? null };
     // OWNER-LINE-MIDTURN-1: no line in the tail: look further back, for a line of the last 30 minutes only. The longer
     // text ends with the same rows, so a waiting message or a BLIND newest row there still gives no line.
-    return answerInTail(reader, fsImpl, file, OWNER_LINE_FAR, { maxAgeMs: ASSENT_KEEP_MS }).answer;
+    const far = answerInTail(reader, fsImpl, file, OWNER_LINE_FAR, { maxAgeMs: ASSENT_KEEP_MS });
+    return { answer: far.answer, waits: far.waits ?? null };
   } catch {
-    return null; // error-ignored: no owner line known; the question stays (fail closed)
+    return { answer: null, waits: null }; // error-ignored: no owner line known; the question stays (fail closed)
   }
 }
 
@@ -600,4 +624,5 @@ module.exports = {
   ownerAnswerOf,
   ownerLineOfTranscript,
   ownerAnswerOfTranscript,
+  ownerReadOfTranscript,
 };

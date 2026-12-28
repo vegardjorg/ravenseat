@@ -11,7 +11,7 @@ const { TAIL, OWNER_WORDS, callAt } = require('./calls.js');
 const { hashOf, OWNER_SAID_ENV, ownerLineKey, ownerSaidText, ownerSaidSplit } = require('./ownerSaid.js');
 const { callIds } = require('./ownerLine.js');
 const { callKey, decideListAt } = require('./ownerCall.js');
-const { ownerAnswerOfTranscript } = require('./transcript.js');
+const { ownerAnswerOfTranscript, ownerReadOfTranscript } = require('./transcript.js');
 const { ownerLineNote, callShown, lineExcerpt } = require('./lineNotes.js');
 
 /**
@@ -762,8 +762,15 @@ function ownerAnswerOptions(transcript, folderOf) {
     }
     return true;
   };
+  let waits = null;
   return {
-    ownerLine: () => ownerAnswerOfTranscript(transcript),
+    ownerLine: () => {
+      const read = ownerReadOfTranscript(transcript);
+      waits = read.waits;
+      return read.answer;
+    },
+    // YES-LIST-1: why that read gave no line: a newer owner message is not read yet ({ text }, the line before it), or null.
+    ownerWaits: () => waits,
     ownerSpend,
     // LOCK-GUARD-1 (item 3): the owner line the guard took for a call with no --owner-said, kept in the data folder.
     // A call another check refused never ran, so it writes no record.
