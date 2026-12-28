@@ -612,6 +612,55 @@ describe('check', () => {
     expect(await m.ask('check')).toMatchObject([{ ok: true, node: process.versions.node, signs: { ssh_keys: 'no', github_login: 'no' } }]);
     const c = m.call('nothing');
     await c.ended;
-    expect(m.answers(c.text())).toMatchObject([{ ok: false, code: 'input' }]);
+    // panel.mjs knows a worker from before `stats` by these words.
+    expect(m.answers(c.text())).toMatchObject([{ ok: false, code: 'input', why: expect.stringMatching(/^unknown verb/) }]);
+  }, TEST_MS);
+});
+
+describe('stats', () => {
+  it('gives load, cores, memory, disk and each run, and writes nothing: no end for a run that is gone, and a broken one hides no other', async () => {
+    const m = machine();
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('commit', 'say=made', 'wait=go', 'exit=0'));
+    m.procs('T-1-a1');
+    await until(() => m.events('T-1-a1').includes('made'), 'the commit');
+    const gone = JSON.stringify({ v: 1, run: 'T-2-a1', status: 'running', started_at: '2026-12-28T10:00:00.000Z' });
+    for (const [run, text] of [['T-2-a1', gone], ['T-3-a1', '{"status":']]) {
+      fs.mkdirSync(m.dir(run));
+      fs.writeFileSync(path.join(m.dir(run), 'state.json'), text);
+    }
+    const a = await m.one('stats');
+    expect(a).toMatchObject({ ok: true, platform: process.platform, load: expect.any(Number), cores: os.cpus().length, memory: { free: expect.any(Number), total: os.totalmem() }, disk: { free: expect.any(Number), total: expect.any(Number) } });
+    expect(a.runs).toEqual([
+      { run: 'T-1-a1', status: 'running', started_at: expect.any(String), commits: 1 },
+      { run: 'T-2-a1', status: 'gone', started_at: '2026-12-28T10:00:00.000Z' },
+      { run: 'T-3-a1', status: 'unreadable' },
+    ]);
+    expect(fs.readFileSync(path.join(m.dir('T-2-a1'), 'state.json'), 'utf8')).toBe(gone);
+    expect(fs.readdirSync(m.dir('T-2-a1'))).toEqual(['state.json']);
+    m.release('T-1-a1');
+    await m.ended('T-1-a1');
+  }, TEST_MS);
+
+  it('panel.mjs, which shows it on the board, prints one answer from its real entry and ends', () => {
+    const home = machine().home;
+    const cli = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+    const env = cleanEnvNoGit({ HOME: home, USERPROFILE: home, RAVENSEAT_CLI: cli });
+    for (const name of ['machines', 'going-on']) {
+      const out = execFileSync(process.execPath, [path.join(path.dirname(SOURCE), 'panel.mjs'), name], { encoding: 'utf8', env, windowsHide: true });
+      expect(JSON.parse(out)).toEqual({ kind: 'list', items: ['No machine is added. Add one: ravenseat machines add <name> <user@host>'] });
+    }
+  }, TEST_MS);
+
+  it('no run yet, and git that fails: an empty list, and commits that are not known', async () => {
+    const m = machine();
+    expect(VERBS.stats(m.context())).toMatchObject({ runs: [] });
+    await m.ready();
+    await m.one('start', 'T-1-a1', m.input('wait=go', 'exit=0'));
+    m.procs('T-1-a1');
+    const git = () => ({ status: 1, out: '', err: 'broken' });
+    expect(VERBS.stats(m.context({ git })).runs).toMatchObject([{ run: 'T-1-a1', status: 'running', commits: null }]);
+    m.release('T-1-a1');
+    await m.ended('T-1-a1');
   }, TEST_MS);
 });

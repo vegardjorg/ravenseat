@@ -23,7 +23,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Prints a line. `o.print` and `o.printError`: where it goes instead, for the tests. */
 const printer = ({ print = console.log }) => (text) => print(plain(text));
 
-function ago(text) {
+/** How long ago a time was, in words, or null when it is no time. */
+export function ago(text) {
   const at = Date.parse(text ?? '');
   if (!Number.isFinite(at)) return null;
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -39,18 +40,23 @@ const real = (dir) => {
   }
 };
 
-/** The runs that are on a machine: { machine, dir, on, ours, p, files }. p and files are null without a start file. */
-function allRuns({ home = os.homedir(), root = core('projectRoot.js').roots().main } = {}) {
-  const base = path.join(home, '.ravenseat', 'machines');
+const baseOf = (home) => path.join(home, '.ravenseat', 'machines');
+
+/** The run that is on one machine: { machine, dir, on, ours, p, files }, or null. p and files are null without a start file. */
+export function runAt(machine, { home = os.homedir(), root = core('projectRoot.js').roots().main } = {}) {
+  const dir = path.join(baseOf(home), machine);
+  const on = runOn(dir);
+  if (!on) return null;
   const here = real(root);
+  const p = readObject(on.start);
+  return { machine, dir, on, ours: here !== null && real(on.root) === here, p, files: filesOf(p) };
+}
+
+/** The runs that are on a machine, each as runAt gives it. */
+function allRuns({ home = os.homedir(), root = core('projectRoot.js').roots().main } = {}) {
+  const base = baseOf(home);
   const names = fs.existsSync(base) ? fs.readdirSync(base).sort() : [];
-  return names.flatMap((machine) => {
-    const dir = path.join(base, machine);
-    const on = runOn(dir);
-    if (!on) return [];
-    const p = readObject(on.start);
-    return [{ machine, dir, on, ours: here !== null && real(on.root) === here, p, files: filesOf(p) }];
-  });
+  return names.map((machine) => runAt(machine, { home, root })).filter(Boolean);
 }
 
 /** This project's runs, or those of one task. */
