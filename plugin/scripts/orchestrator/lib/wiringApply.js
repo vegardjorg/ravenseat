@@ -94,6 +94,16 @@ function codeSpans(text) {
   return spans;
 }
 
+/** Whether the backtick at `index` can open a code span and whether it can close one, by the characters around it. */
+function sidesOf(text, index) {
+  const prev = text[index - 1] ?? '';
+  const next = text[index + 1] ?? '';
+  return {
+    opens: /\S/.test(next) && (!prev || /[\s([{<>"'*_~=:,;|/+!-]/.test(prev)),
+    closes: /\S/.test(prev) && (!next || /[\s.,;:!?)\]}<>"'*_~|/-]/.test(next)),
+  };
+}
+
 /**
  * WIRE-CUT-1: do the backticks inside a new text stand in pairs around code, so none of them can be where the text ends?
  * Each first one must look like an opening only (`(`x`), each second one like a closing.
@@ -101,14 +111,25 @@ function codeSpans(text) {
 function innerPairs(text) {
   let inside = false;
   for (const { index } of text.matchAll(/`/g)) {
-    const prev = text[index - 1] ?? '';
-    const next = text[index + 1] ?? '';
-    const opens = /\S/.test(next) && (!prev || /[\s([{<>"'*_~=:,;|/+!-]/.test(prev));
-    const closes = /\S/.test(prev) && (!next || /[\s.,;:!?)\]}<>"'*_~|/-]/.test(next));
+    const { opens, closes } = sidesOf(text, index);
     if (inside ? !closes : !opens || closes) return false;
     inside = !inside;
   }
   return !inside;
+}
+
+/**
+ * AGY-FIX-GUARDS-1: can the keyword before the span `anchor` stand inside the new text of an earlier span? So it is when the
+ * place is told in prose (add `x = `say after` + `y`;`): the earlier span then ends at a backtick that only opens another.
+ * Weaker signs count two together: that backtick does not look like a closing, the keyword touches the anchor's backtick,
+ * and the anchor starts with a space. One alone is also seen in a clear line (the `x`s loop, after `  y`: `z`).
+ */
+function insideNewText(d, earlier, anchor) {
+  const ends = earlier.filter((s) => d[s.start + 1] !== '`').map((s) => sidesOf(d, s.end - 1));
+  if (!ends.length) return false;
+  if (ends.some((x) => x.opens && !x.closes)) return true;
+  const signs = [ends.some((x) => !x.closes), /\S/.test(d[anchor.start - 1]), /\s/.test(d[anchor.start + 1])];
+  return signs.filter(Boolean).length > 1;
 }
 
 /**
@@ -142,13 +163,14 @@ function parseEdit(description) {
     const between = d.slice(spans[k].end, spans[k + 1].start);
     const e = { kind: kw, anchor: spans[k].text, line: between.includes('`') ? null : newTextOf(d, spans[k + 1]) };
     // Every reading counts: a new text with backticks inside can hold a second one (`x after` + `y`), and which is meant is not known.
-    if (kw !== 'replace' || /^\s*with\s*$/i.test(between)) found.push(e);
+    if (kw !== 'replace' || /^\s*with\s*$/i.test(between)) found.push({ ...e, inside: insideNewText(d, spans.slice(0, k), spans[k]) });
   }
   if (!found.length) return { error: `not an exact-text WIRE line (the forms: ${FORMS})` };
   if (found.length > 1) return { error: `more than one edit in one WIRE line (one of: ${FORMS})` };
-  const e = found[0];
-  if (e.line === null)
-    return { error: 'the new text can be read in more than one way, so put it between double backticks, with nothing in backticks after it', kind: e.kind, anchor: e.anchor };
+  const { inside, ...e } = found[0];
+  const unclear = 'the new text can be read in more than one way, so put it between double backticks, with nothing in backticks after it';
+  if (inside) return { error: unclear }; // no kind or anchor: the place may be a false one
+  if (e.line === null) return { error: unclear, kind: e.kind, anchor: e.anchor };
   if (!e.anchor.trim()) return { error: 'the anchor is empty' };
   if (e.kind !== 'replace' && !e.line.trim()) return { error: 'the line to add is empty' };
   return e;
