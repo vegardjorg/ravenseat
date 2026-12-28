@@ -150,7 +150,7 @@ describe('setupPlan.js (bridge registration as data)', () => {
 
   it('win32 cmd: the command does not start with a quote, so cmd /c strips none; UNC and a trailing backslash are refused', () => {
     const cmd = command(buildHookPlan(win));
-    expect(cmd).toBe('call "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policyHost.cjs"');
+    expect(cmd).toBe('call "C:\\Program Files\\nodejs\\node.exe" "C:\\rs\\bridge.cjs" --policy "C:\\rs\\policyHost.cjs" --timeout 20');
     expect(cmd.startsWith('"')).toBe(false);
     expect(command(buildHookPlan({ ...win, shell: 'powershell' }))).toMatch(/^& "C:\\Program Files/);
     expect(() => buildHookPlan({ ...win, policy: '\\\\evil\\share\\policyHost.cjs' })).toThrow(/network/);
