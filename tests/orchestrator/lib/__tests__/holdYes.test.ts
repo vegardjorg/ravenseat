@@ -108,7 +108,7 @@ describe('HOLD-YES-1: a write to the saved answers is still held (criterion 3)',
   });
 
   // Fix round 1 (M1): bash fills in $1 before PowerShell sees the script, so the script is not the text on the line.
-  it.each(['1', '0', '@', '*', '#', '?', '!', '-', '$'])('a PowerShell script with $%s in double quotes is not read as known text', (p) => {
+  it.each(['1', '0', '@', '*', '#', '?', '!', '-', '$'])('a PowerShell script with a dollar and %s in double quotes is not read as known text', (p) => {
     for (const c of [`powershell -c "$${p}"`, `pwsh -NoProfile -c "$${p}"`, `powershell -c "\\"$${p}\\""`, `powershell -c "\\"a $${p}\\"; Get-Date"`]) expect(finding(c), c).toMatchObject(HELD);
   });
 
