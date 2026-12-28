@@ -23,6 +23,7 @@
 // =============================================================
 const fs = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 
 const WORKTREE_PART = `${path.sep}.claude${path.sep}worktrees${path.sep}`;
 
@@ -47,6 +48,17 @@ function samePath(a, b, platform = process.platform, o = {}) {
   const x = realOrSelf(a, realpath);
   const y = realOrSelf(b, realpath);
   return platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+/**
+ * The start guard of a script that is also imported: was the module at `url` (its import.meta.url) started as the
+ * process's own script? Node gives import.meta.url in its real form and argv[1] as it was typed, so a script started
+ * through a folder link (macOS /var is /private/var) once exited 0 and did nothing; samePath compares the real paths.
+ * @param {string} url
+ * @param {string} [script]
+ */
+function startedAs(url, script = process.argv[1]) {
+  return Boolean(script) && samePath(script, fileURLToPath(url));
 }
 
 /**
@@ -117,7 +129,9 @@ function resolveRoots(o = {}) {
   const scriptDir = path.resolve(o.scriptDir ?? path.join(__dirname, '..'));
   const here = gitTree(cwd, { fs: f });
   // tree = the work tree of cwd when it belongs to the same repo as main, otherwise main itself.
-  const treeFor = (main) => (here && samePath(here.main, main, platform) ? here.top : main);
+  // In the main checkout tree is main's own text: callers ask "a linked worktree?" with tree !== main, and QUEUE_ROOT can
+  // name the same folder through a link (macOS /var is /private/var).
+  const treeFor = (main) => (here && here.top !== here.main && samePath(here.main, main, platform) ? here.top : main);
 
   if (env.QUEUE_ROOT) {
     const main = path.resolve(env.QUEUE_ROOT);
@@ -320,6 +334,7 @@ module.exports = {
   PLUGIN_NAME,
   gitTree,
   samePath,
+  startedAs,
   PROJECT_DIR_VARS,
   projectDirs,
 };

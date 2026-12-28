@@ -74,7 +74,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1724,10 +1724,7 @@ export function ownerTarget(args) {
 }
 
 // ---- command line (not when imported by install.mjs) ----
-const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
-const isMain =
-  process.platform === 'win32' ? started.toLowerCase() === import.meta.url.toLowerCase() : started === import.meta.url;
-if (isMain) {
+if (require('./lib/projectRoot.js').startedAs(import.meta.url)) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   // HOST-OWNER-1: an owner confirm, or a change of a session's own setup, from under Codex or Antigravity is refused, as in

@@ -51,11 +51,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 // Run as a script (fill and resume start it as a child), or imported by a unit test for the pure helpers below.
-const IS_MAIN = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const IS_MAIN = require('./lib/projectRoot.js').startedAs(import.meta.url);
 const O = require('./missionText.js');
 const PP = require('./lib/privatePaths.js');
 const { config } = require('./lib/queueConfig.js');

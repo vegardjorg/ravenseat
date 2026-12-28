@@ -64,7 +64,8 @@ export function makeGateLogs({ runT0, cwd, runCwd }) {
       const dir = path.join(require('../../lib/queueConfig.js').dataFolder(), 'gate-logs');
       const inside = (tree) => {
         const rel = path.relative(tree, dir);
-        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+        // Or by the real paths, when one of the two is named through a link (macOS /var is /private/var).
+        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)) || require('../../lib/pathKey.js').inside(dir, tree);
       };
       for (const tree of new Set([cwd(), runCwd()])) {
         if (!inside(tree)) continue;
