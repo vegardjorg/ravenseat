@@ -448,7 +448,7 @@
     return [
       h.el('p', {
         class: 'plans-page-summary none',
-        text: 'No summary yet. Claude writes one when the plan is shaped.',
+        text: 'No summary yet. Your agent writes one when the plan is shaped.',
       }),
     ];
   }

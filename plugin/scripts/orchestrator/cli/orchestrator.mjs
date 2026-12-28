@@ -29,6 +29,7 @@ import { inspectionPulseLines } from './inspection.mjs';
 import { logLoad, roundHintLines } from './events.mjs';
 import { pulseUpdateLines } from './update.mjs';
 import { pulseSweep } from './pulse/act.mjs';
+import { approvalWaits } from './pulse/collect.mjs';
 import { issuesPulseLines } from './issues.mjs';
 
 const UL = require('./lib/usageLimit.js');
@@ -244,11 +245,18 @@ export function programsOutput(list, o) {
  * The pulse's SILENT and SPINNING lines. SILENT: tracks with an agent worktree but no sign of life for limits.silentMin
  * minutes, less those the sweep has a line for (`drop`: resumed, or waiting in the gate queue). SPINNING: busy without
  * real work (lib/trackSpin.js), shown and never stopped; every silent track is left out of it, the dropped ones too.
+ * CLIENT-RESTS-1: a silent track that waits for the owner's approval (approvalWaits) has a line of its own, as in pulse-check,
+ * without the resume advice.
  */
-export function silentAndSpinLines(queue, drop, { silent = findSilent, spinning = findSpinning } = {}) {
+export function silentAndSpinLines(queue, drop, { silent = findSilent, spinning = findSpinning, approvals = approvalWaits } = {}) {
   const all = silent(queue);
+  const quiet = all.filter((x) => !drop.has(x.id));
+  const waits = approvals(queue, quiet.map((x) => x.id));
   return [
-    ...L.silentLines(all.filter((x) => !drop.has(x.id))),
+    ...L.silentLines(quiet.filter((x) => !waits.has(x.id))),
+    ...quiet
+      .filter((x) => waits.has(x.id))
+      .map((x) => `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)}${require('./lib/pulseWake.js').approvalText(waits.get(x.id))}${x.snapshot ? `. Evidence: ${x.snapshot}` : ''}`),
     ...require('./lib/trackSpin.js').spinLines(spinning(queue, { silent: all }), { cli: CLI }),
   ];
 }

@@ -1,0 +1,1 @@
+Fixed: with Codex or Antigravity, hints name the `ravenseat` command first and a cost is never shown as $0 when the client reports none; a track that waits for your approval gets no advice to restart it.

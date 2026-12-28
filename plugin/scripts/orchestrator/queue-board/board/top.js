@@ -411,7 +411,7 @@ function onboardingCard() {
       ),
     ),
     t.data?.checks?.next
-      ? el('p', null, 'When you are ready: ', code('/ravenseat:kickstart'), ' adds automatic checks one step at a time. It is optional.')
+      ? el('p', null, 'When you are ready: ', code('ravenseat kickstart'), ' adds automatic checks one step at a time (in Claude Code: ', code('/ravenseat:kickstart'), '). It is optional.')
       : null,
     el('button', {
       type: 'button',

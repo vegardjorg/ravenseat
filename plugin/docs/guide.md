@@ -134,7 +134,7 @@ project- or local-scope one are both on here, with the line that removes or turn
 
 Installed the old `cq` plugin? Swap it in a terminal (add `--scope project` to the first and last if you installed it for one
 project; your queue data stays). Then open Claude Code in the project, ask it to run `ravenseat setup --overwrite --settings`
-(the command is only on the PATH inside Claude Code), and commit:
+(with the plugin alone, the command is only on the PATH inside Claude Code), and commit:
 
 ```
 claude plugin uninstall cq@ravenseat

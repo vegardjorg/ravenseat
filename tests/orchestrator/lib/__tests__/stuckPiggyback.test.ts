@@ -346,6 +346,26 @@ describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () =>
     expect(lines.slice(1)).toEqual([expect.stringContaining('queue/REPORT')]);
     expect(given).toEqual(['OK', 'REPORT']);
   });
+
+  it('a silent track that waits for an approval gets its own line without resume advice (CLIENT-RESTS-1)', async () => {
+    const { silentAndSpinLines } = (await import('../../../../plugin/scripts/orchestrator/cli/orchestrator.mjs')) as Any;
+    let asked: string[] = [];
+    const lines = (ids: string[]) =>
+      silentAndSpinLines(queue, new Set(['GATE']), {
+        silent: () => ids.map((id) => ({ id, branch: `queue/${id}`, silent_ms: HOUR })),
+        spinning: () => [],
+        approvals: (_q: Any, list: string[]) => ((asked = list), new Map([['OK', { id: 'OK', tool: 'Write', since: new Date().toISOString() }]])),
+      });
+    const alone = lines(['OK', 'GATE']);
+    expect(asked).toEqual(['OK']);
+    expect(alone).toEqual([expect.stringMatching(/^SILENT OK: no sign of life for .*it waits for the owner to approve a Write call/)]);
+    expect(alone[0]).not.toMatch(/resume|set OK waiting/);
+    const both = lines(['OK', 'REPORT']);
+    expect(both[0]).toMatch(/^SILENT \(1\).*resume/);
+    expect(both[1]).toContain('queue/REPORT');
+    expect(both[2]).toMatch(/^SILENT OK: /);
+    expect(both).toHaveLength(3);
+  });
 });
 
 // JAM-9d: read-only commands never act; work already on main is never received; a busy lock skips the run.

@@ -377,6 +377,16 @@ describe('Without project is a quick filter beside the others', () => {
   });
 });
 
+describe('CLIENT-RESTS-1: the hint on the empty queue card', () => {
+  it('names the ravenseat command before the slash command of Claude Code', () => {
+    const code = [fn('board/core.js', 'el'), fn('board/top.js', 'onboardingCard'), 'return onboardingCard();'].join('\n');
+    const given = { t: { data: { checks: { next: {} } } }, document: page, LEARN_LINK: 'Learn', openHelp: () => undefined, window: {} };
+    // eslint-disable-next-line no-new-func
+    const card = new Function(...Object.keys(given), code)(...Object.values(given)) as El;
+    expect(card.textContent).toContain('When you are ready: ravenseat kickstart adds automatic checks one step at a time (in Claude Code: /ravenseat:kickstart). It is optional.');
+  });
+});
+
 describe('the controls in the top', () => {
   it('every control that was in the top is still there', () => {
     const top = html.slice(html.indexOf('<header class="top">'), html.indexOf('</header>'));

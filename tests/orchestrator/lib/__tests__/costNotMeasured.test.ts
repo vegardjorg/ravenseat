@@ -39,6 +39,17 @@ describe('usageNotMeasured: asked of the adapter capabilities, never the client 
     expect(C.usageNotMeasured(null)).toBeNull();
   });
 
+  it('the attempt says who built it, also when the task names another client since (CLIENT-RESTS-1)', () => {
+    const built = (client: string, own: object = {}) => task({ id: 'D', attempts: [{ id: 'a1', client }], cost: { usd: 0, agents: [] }, ...own });
+    expect(C.usageNotMeasured(built('codex'))).toBe('codex');
+    expect(C.usageNotMeasured(built('codex', { client: 'claude' }))).toBe('codex');
+    expect(C.usageNotMeasured(built('claude', { client: 'codex' }))).toBeNull();
+    // Not started again, or picked by a person: what the task names.
+    expect(C.usageNotMeasured(built('codex', { client: 'claude', status: 'waiting', started: null, done: null }))).toBeNull();
+    expect(C.usageNotMeasured(built('codex', { client: 'claude', picked_by: 'me' }))).toBeNull();
+    expect(L.infoField(built('codex', { client: 'claude' }), 'cost.usd')).toBe('not measured');
+  });
+
   it('the text says not measured and names the client', () => {
     expect(C.notMeasuredText('codex')).toBe('not measured (client codex reports no token use)');
     expect(C.notMeasuredText('codex')).not.toContain('$');

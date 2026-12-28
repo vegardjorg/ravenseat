@@ -47,7 +47,8 @@ which also goes to your event command if you have set one. Read the answer like 
 
 Exit 18 means that an orchestrator session was active in the last 30 minutes. The round then did nothing: try again later.
 
-`ravenseat` is on PATH only inside Claude Code. The `terminal` row of `ravenseat doctor` shows the full line for your own terminal and
+With the Claude Code plugin alone, `ravenseat` is on PATH only inside Claude Code. After `node scripts/install.mjs --user` it is on your
+own PATH too, so a new terminal finds it. The `terminal` row of `ravenseat doctor` shows the full line for your own terminal and
 for a scheduler.
 
 ## Who does what

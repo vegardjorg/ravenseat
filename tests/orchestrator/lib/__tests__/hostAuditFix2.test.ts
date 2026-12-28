@@ -128,6 +128,22 @@ describe('the board reads a transcript with its row\'s client', () => {
     expect(b.approvalNow({ tasks: [task()] })).toEqual([]);
   });
 
+  it('the wait of an agent that a later one replaced is not counted (CLIENT-RESTS-1); a reviewer replaces nobody', () => {
+    setClient('claude');
+    const first = { time: iso(48), event: 'start', agent_id: 'un1', agent_type: 'track', track: 'T-1', client: 'claude' };
+    const later = (agent_type: string, track = 'T-1') => ({ ...first, time: iso(5), agent_id: 'un2', agent_type, track });
+    const waiting = (...rows: object[]) => {
+      writeLog(rows);
+      return board().approvalNow({ tasks: [task()] }).map((x: { id: string }) => x.id);
+    };
+    expect(waiting(first)).toEqual(['T-1']);
+    expect(waiting(first, later('ravenseat:reviewer-security'))).toEqual(['T-1']);
+    expect(waiting(first, later('track'))).toEqual([]);
+    // Its start row lacks the task: the mission at the start of the transcript names it.
+    transcript('un2', [user('prompt-T-1.md')], 4);
+    expect(waiting(first, later('track', 'un2'))).toEqual([]);
+  });
+
   it('a Codex agent under the Claude host is not tied to a task by a Claude file', () => {
     setEnv('RAVENSEAT_HOST', 'claude');
     setClient('codex');
