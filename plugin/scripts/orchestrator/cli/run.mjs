@@ -1304,10 +1304,10 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
   const machineOf = (v) => (v.new && taskOf(v).machine) || null; // MACH-START-1: only this start, never a later round
   const groups = new Map();
   selected.forEach((v, i) => {
-    if (machineOf(v)) return;
+    const out = scratchpadFor(taskOf(v).scratchpad);
+    if (machineOf(v)) return void fs.mkdirSync(out, { recursive: true });
     const client = TF.clientOf(taskOf(v));
     const own = CL.commonArgs(client);
-    const out = scratchpadFor(taskOf(v).scratchpad);
     const key = path.join(out, own.length ? CL.commonFileName(client) : 'queue-common.md');
     if (!groups.has(key)) {
       const trackName = own.length ? `queue-track-fill-${own[own.length - 1]}.md` : 'queue-track-fill.md';
