@@ -1,0 +1,1 @@
+Fixed: `ravenseat machines stop <run> --machine <name>` stops only that run, a loose file among the runs on the other machine no longer disturbs a run's cleanup, and damaged machine settings give one line instead of a stack trace.

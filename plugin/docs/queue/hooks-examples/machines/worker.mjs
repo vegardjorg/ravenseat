@@ -204,9 +204,12 @@ export function familyOf(roots, all) {
 export async function endRun(client, graceMs, { also = [], before = () => {}, list = processes, signal = signalGroup } = {}) {
   const known = new Map([...also, client].map(({ pid, born }) => [pid, { pid, born }]));
   let unseen = null;
+  let reused = false; // the client has ended, and its pid is another process now
   const look = () => {
     try {
-      const family = familyOf([...known.values()], list());
+      const all = list();
+      reused = all.some((p) => p.pid === client.pid && p.born !== client.born);
+      const family = familyOf([...known.values()], all);
       for (const { pid, born } of family) known.set(pid, { pid, born });
       return family.map((p) => p.pgid).filter((g) => g > 1);
     } catch (e) {
@@ -214,7 +217,9 @@ export async function endRun(client, graceMs, { also = [], before = () => {}, li
       return [];
     }
   };
-  const left = new Set([client.pid, ...look()]);
+  const first = look();
+  // Not in the list: its group is asked all the same, since what it started can still live.
+  const left = new Set(reused ? first : [client.pid, ...first]);
   before({ started: [...known.values()], unseen });
   for (const g of left) if (!signal(g, 'SIGTERM')) left.delete(g);
   for (const until = Date.now() + graceMs; left.size && Date.now() < until; ) {
@@ -222,7 +227,9 @@ export async function endRun(client, graceMs, { also = [], before = () => {}, li
     for (const g of left) if (!signal(g, 0)) left.delete(g);
   }
   // Also what one that did not end has started in the meantime.
-  for (const g of new Set([...left, ...look()])) signal(g, 'SIGKILL');
+  const last = look();
+  if (reused) left.delete(client.pid);
+  for (const g of new Set([...left, ...last])) signal(g, 'SIGKILL');
   return unseen;
 }
 
@@ -306,9 +313,9 @@ const refsOf = (ctx, cwd, author) => mustGit(ctx, cwd, ['for-each-ref', '--forma
  */
 function strayWork(ctx, dir, tree, { branch, refs = [], author }) {
   const others = fs
-    .readdirSync(path.dirname(dir))
-    .filter((run) => run !== path.basename(dir))
-    .map((run) => `refs/heads/${readJson(path.join(dir, '..', run, 'start.json'))?.branch}`);
+    .readdirSync(path.dirname(dir), { withFileTypes: true })
+    .filter((e) => e.isDirectory() && NAME.test(e.name) && e.name !== path.basename(dir)) // a loose file is no run
+    .map(({ name: run }) =>`refs/heads/${readJson(path.join(dir, '..', run, 'start.json'))?.branch}`);
   const places = refsOf(ctx, tree, author)
     .filter((line) => !refs.includes(line))
     .map((line) => line.split(' '))

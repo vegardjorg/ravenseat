@@ -270,7 +270,7 @@ async function throughCut(link, runId, d) {
 const SIGN_IN_ERROR = /not (?:logged|signed) in|run \/login|\b401\b|unauthori[sz]ed|authentication (?:required|failed|error)|authentication_error|invalid api key|sign in again|token has expired/i;
 
 /** Sends, starts, drops, connects again and brings home. Null when it came home, else the line that helps. */
-async function trial(link, id, { platform, account }, d) {
+async function trial(link, id, { platform }, d) {
   const { label, program, args } = CLIENTS[id];
   const runId = `setup-${id}`;
   const branch = `setup-${randomBytes(6).toString('hex')}`; // a new one each time: nothing of an earlier try is in the way
@@ -306,7 +306,7 @@ async function trial(link, id, { platform, account }, d) {
       return (
         `${label} ended when the connection dropped, so a task would too. ` +
         (platform === 'linux'
-          ? `On that machine, run: sudo loginctl enable-linger ${account}. If it still ends, set KillUserProcesses=no in /etc/systemd/logind.conf there and restart it. Then run add again.`
+          ? `On that machine, run: sudo loginctl enable-linger ${link.user}. If it still ends, set KillUserProcesses=no in /etc/systemd/logind.conf there and restart it. Then run add again.`
           : 'Something there ends what a session started: look for it in the settings of that machine, then run add again.')
       );
     const said = `Its last words: ${oneLine(r.words) || 'none'}`;

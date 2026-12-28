@@ -708,6 +708,52 @@ describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
     expect(w.printed.at(-1)).toContain('There is no run T-9-a1 on box1');
   });
 
+  it('stop with a run name never stops another run of the same task; with the task id it stops them all', async () => {
+    const box = temp('mrun-');
+    const runs = [['box1', 'a1'], ['box2', 'a2'], ['box3', 'a3']].map(([machine, attempt]) => {
+      const p = { remote: { run: `T-1-${attempt}` }, report_file: path.join(box, 'track-result.md'), attempt_id: attempt };
+      const files = L.filesOf(p) as { start: string; stop: string; finish: string; remote: string };
+      fs.writeFileSync(files.start, JSON.stringify(p));
+      const dir = path.join(box, '.ravenseat', 'machines', machine);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ run: `T-1-${attempt}`, task: 'T-1', start: files.start, root: box, at: new Date().toISOString() }));
+      return files;
+    });
+    const asked = () => runs.map((f) => fs.existsSync(f.stop));
+    const printed: string[] = [];
+    // A follower that ends the run at once.
+    const startFollower = (start: string) => {
+      const files = runs.find((f) => f.start === start)!;
+      fs.writeFileSync(files.finish, JSON.stringify({ outcome: 'stopped', commits: 0 }));
+      fs.writeFileSync(files.remote, JSON.stringify({ home: 'home' }));
+      return { pid: 1, exitCode: 0, signalCode: null, unref: () => {} };
+    };
+    const linkOf = (name: string) => ({ name, link: { main: 'main1' }, run: async () => ({ ok: false, code: 'no-run', why: 'there is no such run here' }) });
+    const stop = async (...args: string[]) => [await C.stop(args, { home: box, root: box, linkOf, startFollower, print: (t: string) => printed.push(t) }), printed.splice(0)];
+
+    expect(await stop('T-1-a9', '--machine', 'box1')).toEqual([0, ['There is no run T-1-a9 on box1. Next: ravenseat machines remove box1']]);
+    expect(asked()).toEqual([false, false, false]);
+    expect(await stop('T-1-a1', '--machine', 'box1')).toEqual([0, ['T-1 on box1: ended (stopped), 0 commit(s) came home.']]);
+    expect(asked()).toEqual([true, false, false]);
+    expect((await stop('T-1'))[0]).toBe(0);
+    expect(asked()).toEqual([true, true, true]);
+  });
+
+  it('a damaged machine.json gives one line from stop and from sync --discard, not a stack trace', async () => {
+    const w = world(['success']);
+    fs.writeFileSync(path.join(w.machineDir, 'machine.json'), '{');
+    const env = cleanEnvNoGit({ RAVENSEAT_CLI: CLI, QUEUE_FOLDER: w.at('data'), HOME: w.box, USERPROFILE: w.box });
+    for (const args of [['stop', 'T-1-a1', '--machine', 'box1'], ['sync', 'T-1', '--discard']]) {
+      const child = spawn(process.execPath, [path.join(MACHINES, 'index.mjs'), ...args], { cwd: w.root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      w.mine.push(child);
+      let said = '';
+      for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (said += d));
+      const code = await new Promise((r) => child.once('close', r));
+      expect(said, args.join(' ')).toMatch(/^machines: The settings of box1 are damaged \(.*machine\.json\)\. Add the machine again\.\n$/);
+      expect(code).toBe(1);
+    }
+  });
+
   it('files that were not committed stay on the worker when the attempt was closed here', async () => {
     const w = world(['write left.txt', 'wait go', 'success'], { look: REAL_LOOK });
     await w.launch();

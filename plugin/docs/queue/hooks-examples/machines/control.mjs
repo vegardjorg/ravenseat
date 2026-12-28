@@ -3,7 +3,7 @@
 //
 //   status(args)            what runs where, who follows it, and when the machine last answered
 //   stop([<task id>])       ends the client over there; work it had committed comes home
-//   stop([<run id>, '--machine', <name>])   ends a run this computer has no run.json of any more, which `remove` names; its work stays there
+//   stop([<run id>, '--machine', <name>])   ends that run only. One with no run.json here any more, which `remove` names, leaves its work there
 //   sync([<task id>], o)    follows again each run that nobody follows. Safe at any time: the plugin's timer calls it too
 //   sync([<task id>, '--discard'])   removes one run that ended and was left over there, and says first what is thrown away
 //
@@ -140,6 +140,7 @@ export async function stop(args = [], o = {}) {
   const times = { ...TIMES, ...o.times };
   const say = printer(o);
   let [id] = args;
+  let runs;
   if (args.length > 1) {
     const [run, flag, machine] = args.flatMap((a) => (a.startsWith('--machine=') ? ['--machine', a.slice(10)] : [a]));
     if (flag !== '--machine' || !machine || run.startsWith('-')) {
@@ -153,8 +154,9 @@ export async function stop(args = [], o = {}) {
       return 1;
     }
     id = held.on.task; // it is known here, so its work can come home
+    runs = [held]; // never another run of the task
   }
-  const runs = id ? ourRuns(id, o) : [];
+  runs ??= id ? ourRuns(id, o) : [];
   if (!runs.length) {
     say(id ? `${id} does not run on another machine. See: ravenseat machines status` : 'Usage: ravenseat machines stop <task id>');
     return 1;

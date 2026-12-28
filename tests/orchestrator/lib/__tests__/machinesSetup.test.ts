@@ -203,8 +203,12 @@ describe('acceptance 2: each error gives one line that says what to do', () => {
     ['another system', (w) => (w.there.check.platform = 'win32'), /works with macOS and Linux only/],
     ['a start file that breaks the call', (w) => (w.there.check = { code: 2, err: 'bashrc: line 3: oops' }), /oops\. Sign in there with SSH and look for an error in that user's shell start files/],
     ['a full disk', (w) => (w.there.prepare = bad('failed', 'ENOSPC: no space left')), /^ENOSPC: no space left\. Fix that on that machine, then run add again/],
-    ['the client ends with the connection', (w) => (w.there.state = { ok: true, state: { status: 'ended', reason: 'crashed', tip: BASE } }), /ended when the connection dropped.*sudo loginctl enable-linger agent/],
-    ['the client was killed with the connection', (w) => endedRun(w, '', { reason: 'failed', signal: 'SIGHUP', tip: BASE }),/sudo loginctl enable-linger agent/],
+    ['the client ends with the connection', (w) => (w.there.state = { ok: true, state: { status: 'ended', reason: 'crashed', tip: BASE } }), /ended when the connection dropped.*sudo loginctl enable-linger ola\./],
+    ['the same, and the machine says a name that is a command', (w) => {
+      w.there.check.account = 'agent; echo hello';
+      w.there.state = { ok: true, state: { status: 'ended', reason: 'crashed', tip: BASE } };
+    }, /sudo loginctl enable-linger ola\. If it still ends/],
+    ['the client was killed with the connection', (w) => endedRun(w, '', { reason: 'failed', signal: 'SIGHUP', tip: BASE }),/sudo loginctl enable-linger ola\./],
     ['a sign-in error in the test task', (w) => endedRun(w, 'Not logged in · Please run /login', { reason: 'failed', exit_code: 1, tip: BASE }),/^Claude Code is not signed in over SSH\. .*claude auth login/],
     ['another error in the test task', (w) => endedRun(w, 'model is overloaded', { reason: 'failed', exit_code: 1, tip: BASE }),/did not finish \(failed, exit code 1\)\. Its last words: model is overloaded\. Try it by hand/],
     ['the task was not done', (w) => endedRun(w, 'I will not', { tip: BASE }),/did not do the test task\. Its last words: I will not/],
