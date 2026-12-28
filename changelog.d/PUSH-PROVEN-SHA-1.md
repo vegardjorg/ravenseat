@@ -1,1 +1,0 @@
-Changed: a commit with a green CI proof can be pushed to the base branch by its full sha also when a later merge has moved the base on, so a merge during a CI run costs no second run; your push word and the secret scan apply as before.

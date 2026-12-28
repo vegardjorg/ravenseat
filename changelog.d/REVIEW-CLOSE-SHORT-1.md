@@ -1,1 +1,0 @@
-Changed: a finding closes when a commit of the fix round changes its file and names it by its short code (`L1: ...`), if only one finding of the task has that code; `review-item --round` also looks at the earlier commits of the round.
