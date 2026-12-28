@@ -1547,8 +1547,9 @@ describe('overrideFinding behind a package runner', () => {
 // queue call (or a commit message) is data, so a flag word in it never asks. Every real flag still asks, and a line
 // the reading cannot follow still asks as before (fail closed).
 describe('GUARD-ARGV: only a real argument of a queue call counts, never text in a heredoc note', () => {
-  const find = (c: string) => AA.overrideFinding(c, { boardPort: 2000, tipOf: () => 'abc1234def' });
-  const note = (text: string) => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;
+  // A fixed platform: on darwin an apostrophe in a note asks on purpose (bash 3.2; its own tests are at the end).
+  const find = (c: string) => AA.overrideFinding(c, { boardPort: 2000, tipOf: () => 'abc1234def', platform: 'linux' });
+  const note =(text: string) => `"$(cat <<'EOF'\n${text}\nEOF\n)"`;
   // Held: an ask, or a deny of the unread form (either way never a silent pass; override-unread asks since PERM-12D fix
   // round 2, as an override is critical).
   const held = (f: { decision?: string; rule?: string } | null) =>

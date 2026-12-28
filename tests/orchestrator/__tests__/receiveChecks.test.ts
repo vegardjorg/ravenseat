@@ -580,8 +580,14 @@ describe('ravenseat run stop <run-id> (RUN-STOP-1)', () => {
     expect(W.runState(folder, run.id).running).toBe(true);
     expect(PI.pidAlive(grand)).toBe(true);
 
-    const r = runNode(STOP, ['stop', run.id, '--reason', 'botched run'], { env, cwd: data });
-    expect(r.code, r.out).toBe(0);
+    // Not runNode: this process is the runner's parent, and while spawnSync blocks it, it cannot collect the ended runner,
+    // which on macOS still answers as alive to the stop that waits for it.
+    const stop = spawn(process.execPath, [STOP, 'stop', run.id, '--reason', 'botched run'], { env, cwd: data, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 45_000, killSignal: 'SIGKILL' });
+    const r = { code: null as number | null, stdout: '', stderr: '' };
+    stop.stdout.setEncoding('utf8').on('data', (d: string) => (r.stdout += d));
+    stop.stderr.setEncoding('utf8').on('data', (d: string) => (r.stderr += d));
+    r.code = await new Promise<number | null>((resolve, reject) => stop.once('error', reject).once('close', resolve));
+    expect(r.code, r.stdout + r.stderr).toBe(0);
     const said = (ext: string) => (fs.existsSync(path.join(folder, `${run.id}.${ext}`)) ? fs.readFileSync(path.join(folder, `${run.id}.${ext}`), 'utf8') : '');
     expect(r.stdout, `${said('err')}${said('out')}`).toMatch(new RegExp(`^STOPPED run ${run.id} \\(ravenseat gates --stop-test\\): its process tree \\(runner pid ${runner}\\) was ended`));
     await until('the tree to be gone', () => !PI.pidAlive(runner) && !PI.pidAlive(grand), 15_000);

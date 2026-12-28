@@ -279,7 +279,8 @@ describe('MACH-START-1: start --machine', () => {
   });
 
   it('works while the load guard stops a local start, and a blocker and the free-disk floor still stop it', () => {
-    const p = setUp([task('A'), task('B', { depends_on: ['A'] })]);
+    // The guard is off by default on macOS, so the test sets it.
+    const p = setUp([task('A'), task('B', { depends_on: ['A'] })], { config: { loadGuard: { minFreeMemoryPct: 10 } } });
     const full = { QUEUE_LOAD: 'free=1,disk=100' };
     expect(p.withEnv(full, ['start', 'A']).code).toBe(7);
     expect(p.withEnv(full, ['start', 'B', '--machine', 'mac-mini']).error).toContain('B cannot be started');

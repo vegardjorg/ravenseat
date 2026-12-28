@@ -22,7 +22,8 @@ afterAll(() => {
   for (const m of temporary) fs.rmSync(m, { recursive: true, force: true });
 });
 const tmp = (prefix: string) => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  // The real path, as git gives the worktree (macOS: /private/var, not the link /var).
+  const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   temporary.push(d);
   return d;
 };

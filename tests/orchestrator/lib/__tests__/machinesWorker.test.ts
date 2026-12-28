@@ -229,7 +229,8 @@ describe('start', () => {
     const m = machine();
     await m.ready();
     fs.mkdirSync(m.dir('T-1-a1'), { recursive: true });
-    fs.writeFileSync(path.join(m.dir('T-1-a1'), 'start.json'), JSON.stringify({ project: 'demo', branch: 'queue/T-1', base: m.base, before: m.base, starter: { pid: 999_999_999, born: 'x' } }));
+    // A pid macOS can have (ps there refuses one over 99999); no process was born at 'x', so it is never the starter.
+    fs.writeFileSync(path.join(m.dir('T-1-a1'), 'start.json'), JSON.stringify({ project: 'demo', branch: 'queue/T-1', base: m.base, before: m.base, starter: { pid: 99_998, born: 'x' } }));
     const missing = await m.one('start', 'T-1-a1', { ...m.input(), program: 'no-such-client-here' });
     expect(missing).toMatchObject({ ok: false, code: 'failed', why: expect.stringContaining('ENOENT') });
     expect(fs.existsSync(m.dir('T-1-a1'))).toBe(false);
@@ -546,10 +547,13 @@ describe.skipIf(WINDOWS)('stop (skipped on Windows: it has no POSIX process grou
     const m = machine();
     await m.ready();
     await m.one('start', 'T-1-a1', m.input('wait=never'));
+    const started = Date.now();
     const real = m.procs('T-1-a1');
     end(real.supervisor.pid);
     end(real.client.pid);
     await until(() => !alive(real.supervisor.pid) && !alive(real.client.pid), 'the end of both');
+    // ps on macOS gives a birth in whole seconds: the next process must be born in a later one than the client.
+    await until(() => Date.now() > started + 1000, 'the next second');
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
     other.on('error', () => {});
     pids.add(other.pid as number);
