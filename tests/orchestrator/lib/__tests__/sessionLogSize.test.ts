@@ -89,13 +89,19 @@ describe('warnOnce', () => {
     expect(fs.stats).toEqual([FILE]);
   });
 
-  it('the line says what the size costs and what a new session clears, never that the file fills the context', () => {
+  it('the line says that what a compaction carries over costs tokens on every turn, never that a large log costs none (LOG-SIZE-TEXT-1)', () => {
     const line = S.warningLine(230 * MB);
     expect(line).toBe(
-      'The session log is 230 MB. That costs disk space and reading time, not tokens: only the last summary, what was kept with it and what came after is in the context. ' +
-        'A new session (/clear when no task runs) clears those and the loaded skills; a restart with continue keeps them.',
+      'The session log is 230 MB, which costs disk space and reading time. What a compaction carries over costs tokens on every turn. ' +
+        'A new session (/clear when no task runs) drops the summary, the kept messages and the loaded skills; a restart with continue keeps them.',
     );
-    expect(line).not.toMatch(/compactions cheap|restart Claude Code/);
+    expect(line).not.toMatch(/not tokens|compactions cheap|restart Claude Code/);
+  });
+
+  it('with a known start the line names it, without one it gives no token number (LOG-SIZE-TEXT-1)', () => {
+    expect(S.warningLine(230 * MB, 91_400)).toContain('costs tokens on every turn: the context started at about 91k tokens after the newest one. A new session');
+    for (const none of [undefined, null, 0, NaN]) expect(S.warningLine(230 * MB, none)).toBe(S.warningLine(230 * MB));
+    expect(S.warningLine(230 * MB)).not.toMatch(/\dk/);
   });
 
   it('under, at, missing and off: no line and no record', () => {
@@ -229,6 +235,18 @@ describe('startLine: the context right after a compaction (BASE-CONTEXT-1)', () 
   });
 });
 
+describe('startTokens: the measured start for the log line (LOG-SIZE-TEXT-1)', () => {
+  it('the first real call after the newest compaction, also under the limit of the start line', () => {
+    expect(S.startTokens(HIGH)).toBe(136_400);
+    expect(S.startTokens(HIGH + jsonl(boundary(), summary(10), call(85_000), call(200_000)))).toBe(85_000);
+  });
+
+  it('no compaction, no call after it yet, or a cut row: null', () => {
+    for (const text of ['', jsonl(call(200_000)), HIGH + jsonl(boundary(), summary(10)), HIGH.slice(HIGH.indexOf('"compact_boundary"'))])
+      expect(S.startTokens(text)).toBeNull();
+  });
+});
+
 describe('the start line and the log line share one line a day (BASE-CONTEXT-1)', () => {
   const REC = path.join(FOLDER, S.STATE_FILE);
   const once = (fs: object, now: number, more: object = {}) =>
@@ -238,7 +256,7 @@ describe('the start line and the log line share one line a day (BASE-CONTEXT-1)'
     const fs = fakeFs({ [FILE]: 300 * MB });
     expect(once(fs, DAY1)).toBe(LINE);
     expect(once(fs, DAY1_LATER)).toBeNull();
-    expect(once(fs, DAY2)).toBe(S.warningLine(300 * MB));
+    expect(once(fs, DAY2)).toBe(S.warningLine(300 * MB, 136_400));
     expect(once(fs, DAY2 + 24 * 3_600_000)).toBe(LINE.replace('at 08:05', 'on 2026-12-18 at 08:05'));
   });
 
@@ -262,6 +280,24 @@ describe('the start line and the log line share one line a day (BASE-CONTEXT-1)'
     expect(once(fs, DAY1, { tail })).toBe(S.warningLine(300 * MB));
     expect(asked).toBe(1);
     expect(JSON.parse(fs.files[REC])).toMatchObject({ day: '2026-12-18', kind: 'log', waiting: false });
+  });
+
+  it('the log line of the pulse names a start under the limit, and the owner gets the same line (LOG-SIZE-TEXT-1)', () => {
+    const fs = fakeFs({ [FILE]: 300 * MB });
+    const tail = () => jsonl(boundary(), summary(10), call(91_000));
+    const line = once(fs, DAY1, { tail, session: SESSION, owner: false });
+    expect(line).toBe(S.warningLine(300 * MB, 91_000));
+    expect(once(fs, DAY1_LATER, { tail })).toBeNull();
+    expect(S.ownerLine({ file: FILE, config: {}, folder: FOLDER, session: SESSION, now: DAY1, fs, tail })).toBe(line);
+  });
+
+  it('the brief only does a stat: the tail is never read and the line has no number (LOG-SIZE-TEXT-1)', () => {
+    const fs = fakeFs({ [FILE]: 300 * MB });
+    const tail = () => { throw new Error('the brief must not read the transcript'); };
+    let asked = 0;
+    expect(once(fs, DAY1, { start: false, tail: () => { asked++; return tail(); } })).toBe(S.warningLine(300 * MB));
+    expect(asked).toBe(0);
+    expect(fs.stats).toEqual([FILE]);
   });
 
   it('start: false (the brief): never the start line, and the day stays free for the pulse', () => {

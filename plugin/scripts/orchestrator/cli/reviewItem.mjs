@@ -30,7 +30,9 @@
 // exist before merge and can be closed or deferred there.
 //
 // FIXCAP-EARLY-1: when every chosen reviewer has reported and the next fix round needs the owner, the call ends with that
-// question in full (askCapEarly; `resume` would ask the same one). A close that leaves it nothing to ask about takes it away.
+// question in full (askCapEarly; `resume` would ask the same one). A close that leaves it nothing to ask about takes it
+// away, or closes it without an answer when the owner has seen it (settleRoundQuestions, FIXCAP-MOOT-1); a MEDIUM or HIGH
+// closed any other way than fixed keeps a seen one open.
 //
 // Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers),
 // cli/merge/receive.mjs (registerBeforeReceive, noteGivenReview), hook-time.mjs (askCapEarly, after a reviewer stops).
@@ -536,6 +538,8 @@ export function registerReviewItems(id, reports, { last = false } = {}) {
     // item. reviewItems.deltaClose false leaves them open, as before.
     // FR-157: then the open items a green delta review names as fixed: any reviewer's from a transcript, its own from a file.
     if (RI.deltaCloseOn(CONFIG)) ({ closed: deltaClosed, left: notNamed } = closeByDelta(o, withReport, named, now, commits));
+    // FIXCAP-MOOT-1: a finding found again opens the question that closed with it, before anyone asks a second one.
+    DC.reopenRoundQuestions(queue, o);
     task = { ...o };
     return m.added;
   });
@@ -684,16 +688,33 @@ export function askCapEarly(id, { registered = false } = {}) {
   }
 }
 
-/** Takes away the question whose findings are closed (doneCheck.js capNotNeeded: one the owner saw only when they are fixed): its open blocker would hold the merge. Never stops the caller. */
+/**
+ * The task's round questions after its findings changed. One nobody has seen, or whose findings are all fixed, is taken
+ * away (doneCheck.js capNotNeeded). FIXCAP-MOOT-1: any other one is closed by the system when every finding it names is
+ * closed as fixed or is a closed LOW (closeMootRounds), and opened again when one of them is open again. A MEDIUM or HIGH
+ * closed any other way keeps it, and its hold, until the owner answers. Mutates `queue`.
+ * @returns {{ withdrawn: string[], closed: string[], opened: string[] }} the ids
+ */
+export function settleRoundQuestions(queue, id) {
+  const o = queue.tasks.find((x) => x.id === id);
+  const none = { withdrawn: [], closed: [], opened: [] };
+  if (!o) return none;
+  if (DC.capNotNeeded(queue, o)) return { ...none, withdrawn: DC.withdrawRoundQuestions(queue, o) };
+  return { ...none, opened: DC.reopenRoundQuestions(queue, o), closed: DC.closeMootRounds(queue, o) };
+}
+
+/** Settles the round questions (settleRoundQuestions) in the queue: an open blocker for one that asks nothing would hold the merge. Never stops the caller. */
 function dropCapQuestion(id) {
   try {
-    const ofTask = (q) => q.tasks.find((x) => x.id === id);
-    const queue = read();
-    if (!DC.capNotNeeded(queue, ofTask(queue))) return;
-    const gone = edit((q) => (DC.capNotNeeded(q, ofTask(q)) ? DC.withdrawRoundQuestions(q, ofTask(q)) : []));
-    if (gone.length) console.error(`${id}: withdrew ${gone.join(', ')} (the findings it asked about are closed, no answer needed).`);
+    const settle = (q) => settleRoundQuestions(q, id);
+    // The first is on a copy: the queue is written only when there is something to write.
+    if (!Object.values(settle(read())).some((ids) => ids.length)) return;
+    const { withdrawn, closed, opened } = edit(settle);
+    if (withdrawn.length) console.error(`${id}: withdrew ${withdrawn.join(', ')} (the findings it asked about are closed, no answer needed).`);
+    if (closed.length) console.error(`${id}: closed ${closed.join(', ')} (system: the findings it asked about are closed, no answer needed).`);
+    if (opened.length) console.error(`${id}: opened ${opened.join(', ')} again (a finding it asks about is open again).`);
   } catch (e) {
-    console.error(`WARNING: the fix round question of ${id} could not be withdrawn (${e?.message ?? e}).`);
+    console.error(`WARNING: the fix round question of ${id} could not be closed or withdrawn (${e?.message ?? e}).`);
   }
 }
 

@@ -577,7 +577,7 @@ function capQuestionId(id, used, part = 1) {
  * for good: the next question has another text, and an owner line that names the old id must never answer it.
  */
 function capQuestionAt(o, used, n = 1) {
-  const gone = new Set(Array.isArray(o?.withdrawn_questions) ? o.withdrawn_questions : []);
+  const gone = new Set(takenAway(o));
   let left = n;
   for (let part = 1; ; part += 1) {
     const id = capQuestionId(o?.id, used, part);
@@ -1226,15 +1226,60 @@ function closeRoundQuestions(queue, o, { now = new Date().toISOString() } = {}) 
   return ids;
 }
 
-/** The round questions the system closed with a task that is at work again (set back, or its cancel undone). Pure. */
-function systemClosedRounds(queue, o) {
-  if (!o || ['done', 'cancelled'].includes(o.status)) return [];
-  return roundQuestionIds(queue, o.id).filter((id) => queue.resolutions?.[id]?.by === SYSTEM_BY);
+/** The ids of the task's questions the queue took away or closed without an answer (withdrawRoundQuestions, closeMootRounds). */
+const takenAway = (o) => (Array.isArray(o?.withdrawn_questions) ? o.withdrawn_questions : []);
+
+/**
+ * The findings question `q` names, when none of them needs the owner any more; else null (also when it names none, or one
+ * the task does not have). Each is closed: a LOW in any way, any other one only as fixed. A MEDIUM or HIGH the
+ * orchestrator rejected or placed (--reject, --task, --batch) still waits for the owner (FR-213), and so does one whose
+ * severity cannot be read (`invalid`: errorRoute.js lowFinding).
+ */
+function mootFindings(o, q) {
+  const names = askedAbout(q);
+  const items = Array.isArray(o?.review_items) ? o.review_items : [];
+  const low = (x) => x.severity === 'L' && !x.invalid;
+  const moot = (n) => {
+    const own = items.filter((x) => findingName(x) === n);
+    return own.length > 0 && own.every((x) => x.status === 'closed' && (low(x) || x.disposition?.kind === 'fixed'));
+  };
+  return names.length && names.every(moot) ? names : null;
 }
 
 /**
- * The task is set back to work: a round question the system closed with it is open again, so the owner can still be
- * asked about that round. An answer someone gave is kept.
+ * FIXCAP-MOOT-1 (FR-267): every finding an open round question names is a closed LOW or closed as fixed (mootFindings), so
+ * it asks for nothing any more. The system resolves it, as closeRoundQuestions does, with the findings as the note; nobody
+ * answered. Its id is spent (withdrawn_questions), so it never counts as a yes or a no and the next question gets another
+ * id. One that names no finding (the round limit, a plateau) and an answered one stay. Mutates `queue` and `o`, its task.
+ * @returns {string[]} the ids closed
+ */
+function closeMootRounds(queue, o, { now = new Date().toISOString() } = {}) {
+  const ids = roundQuestionIds(queue, o?.id).filter((id) => !(queue.resolved ?? []).includes(id) && mootFindings(o, queue.question[id]));
+  if (!ids.length) return ids;
+  queue.resolved = [...(queue.resolved ?? []), ...ids];
+  queue.resolutions = { ...(queue.resolutions ?? {}) };
+  for (const id of ids)
+    queue.resolutions[id] = { time: now, answer: `no answer needed: ${mootFindings(o, queue.question[id]).join(', ')} closed`, by: SYSTEM_BY, logged: true };
+  waitNoMore(queue, o, ids, now);
+  return ids;
+}
+
+/**
+ * The round questions the system closed that ask for something again: closed with a task that is at work again (set back,
+ * or its cancel undone), or closed with their findings (closeMootRounds) and one of those is open again in the same round.
+ * In a later round that round's own question asks about it. Pure.
+ */
+function systemClosedRounds(queue, o) {
+  if (!o || ['done', 'cancelled'].includes(o.status)) return [];
+  const thisRound = (id) => Number(/\.fixcap(\d+)(?:\.\d+)?$/.exec(id)?.[1]) === fixRoundsUsed(o);
+  return roundQuestionIds(queue, o.id).filter(
+    (id) => queue.resolutions?.[id]?.by === SYSTEM_BY && (!takenAway(o).includes(id) || (thisRound(id) && !mootFindings(o,queue.question[id]))),
+  );
+}
+
+/**
+ * A round question the system closed asks for something again (systemClosedRounds): it is open again, so the owner can
+ * still be asked about that round. An answer someone gave is kept. One closed with its findings goes back on the task too.
  * @returns {string[]} the ids opened again
  */
 function reopenRoundQuestions(queue, o) {
@@ -1242,6 +1287,16 @@ function reopenRoundQuestions(queue, o) {
   if (!ids.length) return ids;
   queue.resolved = (queue.resolved ?? []).filter((id) => !ids.includes(id));
   queue.resolutions = Object.fromEntries(Object.entries(queue.resolutions).filter(([id]) => !ids.includes(id)));
+  const back = ids.filter((id) => takenAway(o).includes(id));
+  if (!back.length) return ids;
+  o.withdrawn_questions = takenAway(o).filter((id) => !back.includes(id));
+  o.waiting_on = [...new Set([...(o.waiting_on ?? []), ...back])];
+  const M = require('./logic/monitor.js');
+  const open = M.openBlockOf(o);
+  // As askCapQuestion: a blocker of another kind and a hold put on by hand are left as they are.
+  if (o.status !== 'review' || (open && (open.code !== 'owner-question' || open.by_hand || !open.registered?.length))) return ids;
+  const { block } = M.openBlock(o, 'owner-question', { note: open?.note ? null : `fix-round cap (${back.join(', ')})` });
+  block.registered = [...new Set([...(block.registered ?? []), ...back])];
   return ids;
 }
 
@@ -1258,9 +1313,15 @@ const ROUND_NOTE = /^fix-round (?:cap|plateau) /;
 function withdrawRoundQuestions(queue, o, { now = new Date().toISOString() } = {}) {
   const ids = roundQuestionIds(queue, o?.id).filter((id) => !(queue.resolved ?? []).includes(id));
   if (!ids.length) return ids;
-  const rest = (list) => list.filter((id) => !ids.includes(id));
   for (const id of ids) delete queue.question[id];
-  o.withdrawn_questions = [...new Set([...(Array.isArray(o.withdrawn_questions) ? o.withdrawn_questions : []), ...ids])];
+  waitNoMore(queue, o, ids, now);
+  return ids;
+}
+
+/** The task waits no more for round questions `ids`, taken away or closed without an answer: the ids are spent, and the open block that waited for them alone is closed. */
+function waitNoMore(queue, o, ids, now) {
+  const rest = (list) => list.filter((id) => !ids.includes(id));
+  o.withdrawn_questions = [...new Set([...takenAway(o), ...ids])];
   for (const field of ['waiting_on', 'merge_waiting_on']) if (Array.isArray(o[field])) o[field] = rest(o[field]);
   for (const b of o.blocks ?? []) {
     if (!b || b.to || b.by_hand || !b.registered?.some((id) => ids.includes(id))) continue;
@@ -1270,7 +1331,6 @@ function withdrawRoundQuestions(queue, o, { now = new Date().toISOString() } = {
     const over = b.registered.length ? b.registered.every((id) => (queue.resolved ?? []).includes(id)) : !b.note || ROUND_NOTE.test(b.note);
     if (over) b.to = now;
   }
-  return ids;
 }
 
 /** The line set and cancel print for the round questions they closed, or null. */
@@ -1373,7 +1433,8 @@ function askCapQuestion(queue, o, cap, { lastFailure = null, early = false } = {
 /**
  * Somebody has read the review with the early question open: its blocker is then an ordinary one. `shown`: the id of a
  * question that was printed for the owner. One about findings is then the owner's to end (capNotNeeded), as after resume:
- * the orchestrator's own --reject or --task never takes it away. Mutates `queue` and `o`, its task.
+ * it ends without an answer only when every finding it names is closed as fixed or is a closed LOW (closeMootRounds). The
+ * orchestrator's own --reject, --task or --batch of a MEDIUM or HIGH never ends it. Mutates `queue` and `o`, its task.
  * @returns {boolean} changed
  */
 function capQuestionSeen(queue, o, shown = null) {
@@ -1422,8 +1483,9 @@ function roundHasFinding(o, reports) {
  * closed or no longer the owner's, or one that names none (the hard limit) is left without any cause. FR-213: one resume
  * asked, or one about findings that was printed (capQuestionSeen) or registered while the track's own question was open
  * (askCapQuestion), goes away only when every finding it names is closed as fixed (a commit, --done, a green delta
- * review): the orchestrator's own --reject or --task never answers for the owner. A plateau question and an answered one
- * stay. Pure.
+ * review): the orchestrator's own --reject or --task of a MEDIUM or HIGH never answers for the owner. One with only fixed
+ * findings and closed LOWs is closed by the system instead and keeps its text (closeMootRounds). A plateau question and an
+ * answered one stay. Pure.
  */
 function capNotNeeded(queue, o) {
   const ER = require('./errorRoute.js');
@@ -1705,6 +1767,7 @@ module.exports = {
   answerAllowsRound,
   SYSTEM_BY,
   closeRoundQuestions,
+  closeMootRounds,
   systemClosedRounds,
   reopenRoundQuestions,
   withdrawRoundQuestions,
