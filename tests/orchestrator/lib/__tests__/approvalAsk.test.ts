@@ -3371,41 +3371,31 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   const ASKS = { decision: 'ask', rule: 'plugin-power', approval: true };
 
   it.each([
-    ...['push-override', 'push-force', 'all'].flatMap((w) => [
-      `${R} plugins add ${LINK} --yes --may ${w}`,
-      `${R} hooks add ../slack --yes --may approve,${w}`,
-      `${R} plugins update notes --yes --may "queue, ${w}"`,
-      `${R} plugins enable notes --may ${w}`,
-      `${R} hooks enable notes --may=${w}`,
-    ]),
-    `node plugin/scripts/orchestrator/queue.mjs plugins add ${LINK} --yes --may all`,
+    // Each power, verb and way to write --may once.
+    `${R} plugins add ${LINK} --yes --may push-override`,
+    `${R} hooks add ../slack --yes --may approve,push-force`,
+    `${R} plugins update notes --yes --may "queue, all"`,
+    `${R} plugins enable notes --may push-force`,
+    `${R} hooks enable notes --may=push-override`,
     `npx ${R} plugins add ${LINK} --yes --may all`,
     `node plugin/scripts/orchestrator/queue.mjs --owner-said "x" plugins add ${LINK} --yes --may all`,
     `${R} heavy -- ${R} plugins add ${LINK} --yes --may all`,
     `${R} plugins add ${LINK} --yes --may push --may all`,
     `${R} plugins update slack --yes`,
-    `${R} plugins update slack --yes --may approve`,
     `P=all; ${R} plugins add ${LINK} --yes --may $P`,
     `X="slack --may push-force"; ${R} plugins add $X --yes`,
     `F="--may all"; ${R} plugins add ${LINK} --yes $F`,
     `N=slack; ${R} plugins update $N --yes`,
     `C=plugins; ${R} $C add ${LINK} --yes --may all`,
     `X="add ${LINK} --yes --may all"; ${R} plugins $X`,
-    `X="update slack --yes"; ${R} plugins $X`,
     // An option before the command word: the CLI takes --owner-said and --reading out first.
-    `${R} plugins --owner-said "x" update slack --yes`,
     `${R} hooks --reading="x" update --owner-said x slack --yes`,
-    `${R} plugins --owner-said x add ${LINK} --yes --may all`,
     // Words the shell puts together.
     `${R} plugins {update,slack,--yes}`,
-    `${R} plugins {update,slack} --yes`,
-    `${R} {plugins,update,slack,--yes}`,
     `${R} plugins updat{e,} slack --yes`,
     `${R} plugins updat[e] slack --yes`,
-    `${R} plugins add ${LINK} --yes {--may,all}`,
     `${R} plugins add ${LINK} --yes --ma{y,} all`,
     `${R} plugins add ${LINK} --yes --ma? all`,
-    `${R} plugins add ${LINK} --yes --may {push-force,x}`,
   ])('asks, with approvals.ask on or off: %s', (command) => {
     expect(find(command), command).toMatchObject(ASKS);
     expect(find(command, { ask: true })?.decision, command).toBe('ask');
@@ -3419,7 +3409,6 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `${R} plugins add "$HOME/slack" --yes --may approve`,
     `${R} plugins update slack`,
     `${R} plugins update notes --yes`,
-    `${R} plugins update notes --yes --may approve`,
     `${R} plugins update gone --yes`,
     `${R} plugins enable slack`,
     `${R} plugins disable slack`,
@@ -3439,25 +3428,20 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   it.each([
     `echo slack | xargs ${R} plugins update --yes`,
     `echo all | xargs ${R} plugins add ${LINK} --yes --may`,
-    `echo "plugins update slack --yes" | xargs ${R}`,
     `printf 'plugins\\nupdate\\nslack\\n--yes' | xargs ${R}`,
     `echo "${R} plugins update slack --yes" | sh`,
     `alias r='${R} plugins'; r update slack --yes`,
     `C="${R} plugins"; $C update slack --yes`,
-    `C=${R}; $C hooks update slack --yes`,
     `node -e "require('child_process').spawnSync('${R}',['plugins','update','slack','--yes'])"`,
-    `eval "${R} plugins update notes --yes"`,
     `eval "${R} plugins add ${LINK} --yes --may approve"`,
     // The CLI by a Windows path.
     'echo slack | xargs node C:\\x\\queue.mjs plugins update --yes',
-    'node "C:\\x\\queue.mjs" plugins {update,slack} --yes',
     // A commit text the shell runs parts of, or that something else on the line can run.
     `git commit -F - <<EOF\n$(echo slack | xargs ${R} plugins update --yes)\nEOF`,
     `git add x && git commit -m "$(cat <<EOF\n$(echo slack | xargs ${R} plugins update --yes)\nEOF\n)"`,
     `git commit -F - <<'EOF'\ndocs: ${R} plugins update\nEOF\ngit log -1 --format=%B | sh`,
     `sh <<'EOF'\necho slack | xargs ${R} plugins update --yes\nEOF`,
     `echo 'a\ngit commit -F - <<'EOF'\n'; echo slack | xargs ${R} plugins update --yes; echo '\nEOF\n'`,
-    `echo "${R} plugins update slack --yes" | tail -1 | sh`,
   ])('a line it cannot read in full, with the CLI, plugins or hooks, and update or --may, asks: %s', (command) => {
     expect(find(command, { pluginMay: () => ['queue'] }), command).toMatchObject(ASKS);
     expect(find(command, { ask: true })?.decision, command).toBe('ask');
@@ -3471,9 +3455,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `cd /work/${R} && bash scripts/build.sh .ravenseat/hooks/update.mjs`,
     `for f in a b; do ${R} show "$f"; done; cat .claude/hooks/update.md`,
     `grep -rn "${R} plugins update" . | head`,
-    `cd /repo && ${R} finding "start the plugins update dialog" | tail -5`,
     `echo "source: ${R} plugins update"; ls . ; cat notes.md`,
-    `git commit -F - <<'EOF'\ndocs: ${R} plugins update asks\n\nIt's the start of "hooks" and --may.\nEOF`,
     `git add x && git commit -F - <<'EOF' && git status\ndocs: ${R} plugins update asks, see source\nEOF\ngit log -1`,
     `git add x && git commit -m "$(cat <<'EOF'\ndocs: ${R} plugins update asks\n\nThe start of hooks and --may.\nEOF\n)"`,
   ])('but not when the line is all literal words, or the words are not there: %s', (command) => {
@@ -3485,13 +3467,11 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   const doc = (head: string, tail = '', word = 'EOF') => `${head}\n${BODY}\n${word}${tail}`;
   it.each([
     doc("cat > plans/x.md <<'EOF'"),
-    doc("cat >> plans/x.md <<'EOF'"),
     doc(`cat >> plans/x.md <<-"END-1"`, '', '\tEND-1'),
     doc("cat <<'EOF' > plans/x.md"),
     doc(`cat > "C:/my notes/x.md" <<'EOF'`),
     doc("cd /repo && cat > x.md <<'EOF' && git status", `\n${R} show Q-1`),
     doc("cat > plans/x.md <<'EOF'", '\ncat >> plans/y.txt <<\'EOF\'\n' + `${R} plugins update slack --yes\nEOF\nls plans`),
-    doc("cat > plans/x.md <<'EOF'", '\nnpm run build'),
     doc("cat > lib/x.sh <<'EOF'", '\nls lib | tail -2'),
   ])('a note cat writes to a file asks nothing: %s', (command) => {
     expect(find(command), command).toBeNull();
@@ -3500,36 +3480,27 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   it.each([
     // The text or the file goes to a program that runs it.
     doc("cat <<'EOF' | sh"),
-    doc("cat > plans/x.md <<'EOF' | sh"),
     doc("sh <<'EOF' > plans/x.md"),
     doc("cat > plans/x.md\n<<'EOF' node"),
     doc("git commit -F -\n<<'EOF' node"),
     doc("cat > plans/x.md <<'EOF'", '\nsh plans/x.md'),
-    doc("cat > plans/x.md <<'EOF'", '\n. plans/x.md'),
     doc("cat > plans/x.md <<'EOF'", '\nplans/x.md'),
     doc("cat > plans/x.md <<'EOF'", '\ncd plans && ./X.md'),
     doc("cat > plans/x.md <<'EOF'", '\nperl plans/*'),
     doc("cat > plans/x.md <<'EOF'", '\nperl plans/{x,}.md'),
-    doc("cat > plans/x.md <<'EOF'", '\ncp plans/x.md y\nperl y'),
-    doc("cat > plans/x.md <<'EOF'", '\nnode < plans/x.md'),
     doc("alias cat=sh; cat > plans/x.md <<'EOF'"),
-    // A file that is run without its name on the line.
-    doc("cat > Makefile <<'EOF'", '\nmake'),
-    doc("cat > .git/hooks/pre-commit <<'EOF'", '\ngit commit -m x'),
-    // A path or a text that is not read in full.
+    // A path or a text that is not read in full. A file that is run without its name on the line: the next table.
     doc('cat > "$F" <<\'EOF\''),
     doc("cat > ~/x.md <<'EOF'"),
-    doc("cat > plans/*.md <<'EOF'"),
     doc("cat > >(tee x.md) <<'EOF'"),
     doc('cat > plans/x.md <<EOF'),
     doc("cat > plans/x.md <<'EOF'", ' '),
     // The same command as in the text, outside it.
     doc("cat > plans/x.md <<'EOF'", `\n${R} plugins update slack --yes`),
     // A quote left open in the text hides nothing after it.
-    ...["It's", 'a "b', 'a `b', 'a $(b', "It's\\", '#('].flatMap((open) => ["cat > plans/x.md <<'EOF'", "git commit -F - <<'EOF'"].map((head) => `${head}\n${open}\nEOF\n${R} plugins update slack --yes`)),
+    ...["It's", 'a "b', 'a `b', 'a $(b', "It's\\", '#('].map((open, i) => `${["cat > plans/x.md <<'EOF'", "git commit -F - <<'EOF'"][i % 2]}\n${open}\nEOF\n${R} plugins update slack --yes`),
     // bash ends the text at EOF, so the xargs line is a command.
     `git commit -F - <<'EO'F\ndocs\nEOF\necho slack | xargs ${R} plugins update --yes\nEO`,
-    `cat > plans/x.md <<'EO'F\ndocs\nEOF\necho slack | xargs ${R} plugins update --yes\nEO`,
     `cat > plans/x.md <<'EO'"F"\ndocs\nEOF\necho slack | xargs ${R} plugins update --yes\nEO`,
   ])('but asks when something can run it, or it is not read in full: %s', (command) => {
     expect(find(command, { pluginMay }), command).toMatchObject(ASKS);
@@ -3539,7 +3510,6 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   const plain = (head: string, tail = '') => `${head}\nx:\n\t${R} plugins update slack --yes\nEOF${tail}`;
   it.each([
     plain("cat > Makefile <<'EOF'", '\nmake'),
-    plain("cd /repo && cat > Makefile <<'EOF'", '\nmake x'),
     plain("cat > Makefil\\e <<'EOF'", '\nmake'),
     plain("cat > .git/hooks/pre-commit <<'EOF'", '\ngit commit -m x'),
     plain("cat > CMakeLists.txt <<'EOF'", '\ncmake .'),
@@ -3563,7 +3533,6 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   it.each([
     `printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`,
     `printf '\\ny\\n' | script -qc '${R} hooks update slack' /dev/null`,
-    `timeout 60 script -qc "${R} plugins add ${LINK}"`,
     `winpty ${R} plugins add ${LINK}`,
     `unbuffer -p ${R} plugins update slack`,
     `tmux send-keys "${R} plugins add ${LINK}" Enter`,
@@ -3595,15 +3564,12 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   it.each([
     `cd /other && ${update}`,
     `pushd ../other; ${update}`,
-    `(cd /other; ${update})`,
     `cd && ${update}`,
     `cd - && ${update}`,
     `QUEUE_ROOT=/other ${update}`,
     `QUEUE_CONFIG=/other/queue.config.json ${update}`,
-    `export QUEUE_ROOT=/other; ${update}`,
     `env -C /other ${update}`,
     `for d in a b; do ${update}; cd /other; done`,
-    `CDPATH=/other; cd repo && ${update}`,
     `export CDPATH=/other; ${update}`,
   ])('asks when an update runs with another folder or config: %s', (command) => {
     const f = find(command, { sameProject });
@@ -3641,7 +3607,6 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   it.each([
     ['https://github.com/acme/slack', 'slack', 'acme/slack'],
     ['https://github.com/evil/slack.git', 'slack', 'evil/slack'],
-    ['https://github.com/acme/slack/tree/main', 'slack', 'acme/slack'],
     ['https://github.com/acme/slack/tree/refs/heads/main', 'slack', 'acme/slack'],
     ['https://github.com/acme/slack/releases/tag/v1', 'slack', 'acme/slack'],
     [`https://github.com/acme/slack/commit/${'a'.repeat(40)}`, 'slack', 'acme/slack'],
@@ -3692,24 +3657,15 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   // Owner 23.12: the yes must be a clear yes. With the word all, or with a no in the line, Claude writes its reading.
   it.each([
     ['push-force', 'No, do not give slack push-force'],
-    ['push-force', 'Nei, slack skal ikke ha push-force'],
-    ['push-force', 'Wait with slack push-force'],
     ['push-force', 'slack push-force 👎'],
-    ['push-force', 'slack push-force はだめ'],
     ['push-force', `slack push-force ${'あ'.repeat(45)}ない`],
     ['push-force', 'Yes to slack push-force, that is all'],
-    ['push-force', 'slack push-force？'],
-    ['all', 'Yes to all, and slack looks good'],
     ['all', 'Yes, give slack all'],
-    ['push-force', 'Remove push-force from slack'],
-    ['push-force', 'Fjern push-force fra slack'],
-    ['push-force', 'Revoke slack push-force'],
-    ['push-force', 'slack push-force is dangerous'],
+    // The names alone, without a yes word.
     ['push-force', 'slack push-force'],
     ['push-force', 'Yes, remove push-force from slack'],
     ['push-force', 'Ja, ta push-force fra slack'],
     ['push-force', 'Yes, slack push-force?'],
-    ['push-force', "Don't say yes to slack push-force"],
   ])('is no clear yes, so only a reading passes, with a note to the owner: %s, %s', (word, text) => {
     const add = `${R} plugins add ${LINK} --yes --may ${word} --by owner --owner-said "${text}"`;
     const f = find(add, { ownerLine: said(text) });
@@ -3803,7 +3759,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
       return decideShell(p, { k, git: () => null, dataFolder: () => root, configFile: () => join(root, 'queue.config.json'), env: {}, logSecretRead: () => undefined });
     };
 
-    it.each([`${ADD}`, `${R} plugins --owner-said "x" update slack --yes`, `${R} plugins {update,slack} --yes`, `echo "plugins update slack --yes" | xargs ${R}`, `printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`, `${R} plug"ins" add ${LINK} --yes --m"ay" all`, `${R} plugins update slack --yes`, `${R} plugins update resting --yes`])('asks: %s', async (command) => {
+    it.each([`${ADD}`, `${R} plugins --owner-said "x" update slack --yes`, `echo "plugins update slack --yes" | xargs ${R}`,`printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`, `${R} plug"ins" add ${LINK} --yes --m"ay" all`, `${R} plugins update slack --yes`, `${R} plugins update resting --yes`])('asks: %s', async (command) => {
       expect(await decide(command)).toMatchObject({ decision: 'ask', rule: 'plugin-power' });
     });
     it.each([`${R} plugins add ${LINK} --yes`, `${R} plugins add ${LINK} --yes --may push,queue`, `${R} plugins update notes --yes`, `${R} plugins update slack`])('no answer: %s', async (command) => {

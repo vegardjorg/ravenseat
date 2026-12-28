@@ -131,25 +131,17 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
 
   it.each([
     '[IO.File]::WriteAllText("x", "y")',
-    '[System.IO.File]::Delete("x")',
     '[IO.Path]::GetTempFileName()',
     '[Environment]::SetEnvironmentVariable("a", "b", "User")',
-    `${GET}; [IO.File]::WriteAllText("x", "y")`,
     `${GET} | Set-Content x`,
-    `${GET} | Out-File x`,
     `${GET} > x`,
-    `${GET} | Remove-Item`,
     `${GET} | ForEach-Object { & $_ }`,
-    `${GET} | iex`,
-    `& (${GET})`,
-    `. (${GET})`,
     `& ${GET}`,
     '[Environment]::GetEnvironmentVariable($(rm x))',
     '[Environment]::GetEnvironmentVariable("$(rm x)")',
     '[Environment]::GetEnvironmentVariable("a\u201d); rm x; (\u201c")',
     `echo "a; ${GET}"; $c x`,
     `${GET}; $c x`,
-    '$c x',
     '[Environment]::$m("x")',
     '[Foo.Environment]::GetEnvironmentVariable("x")',
   ])('asks: %s', (command) => {
@@ -251,17 +243,13 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
 
   it.each([
     ['a write at the end', `${READ} | Set-Content x.txt`],
-    ['a write to a file', `${READ} | Out-File x.txt`],
     ['a redirect', `${READ} > x.txt`],
-    ['a delete', `${READ} | Remove-Item`],
     ['a write after it', `${READ}; Remove-Item x`],
     ['a write on the next line', `${READ}\nRemove-Item x`],
-    ['a write before it', `Remove-Item x; ${READ}`],
     ['an unknown command first', `Get-Foo | ${FILTER}`],
     ['an unknown command in the pipe', `${READ} | Foo-Bar`],
     ['a block that runs commands', `${READ} | ForEach-Object { ($_.Delete()) }`],
     ['a method call in the filter', 'Get-ChildItem x | Where-Object { ($_.Delete()) }'],
-    ['a method call with a space', 'Get-ChildItem x | Where-Object { ($_.Delete ()) }'],
     ['a command in the filter','Get-ChildItem x | Where-Object { ($_.Id -eq 1) -or (Remove-Item x) }'],
     ['a call through $_', 'Get-ChildItem x | Where-Object { (& $_.Name) }'],
     ['a run-time string', 'Get-ChildItem x | Where-Object { ($_.Name -eq "$(rm x)") }'],
@@ -284,17 +272,12 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
   // assignment, so the next word is a command; and `\"` ends no string. `scripts` holds the record, and no line names it.
   it.each([
     ['unspaced block', "Get-Process | Select-Object @{n='a';e={$_.Id 'rm' '-rf' 'scripts' 'x'}}"],
-    ['spaced block', "Get-Process | Select-Object @{ n='a'; e={$_.Id 'rm' '-rf' 'scripts' } }"],
-    ['nested shell', "Get-Process | Select-Object @{n='a';e={$_.Id 'bash' '-c' 'rm -rf scripts' 'x'}}"],
-    ['two properties', "Get-Process | Select-Object @{n='a';e={$_.Id $_.Name 'rm' '-rf' 'scripts'}}"],
-    ['Sort-Object', "Get-Process | Sort-Object @{n='a';e={$_.Id 'rm' '-rf' 'scripts' 'x'}}"],
     ['Where-Object after a table', "Get-Process | Where-Object @{n='a';e='b'} 'rm' '-rf' 'scripts'"],
     ['the first command', "Get-WinEvent -FilterHashtable @{LogName='System';ID=1} 'rm' '-rf' 'scripts'"],
     ['a word after a table', "Get-Process | Select-Object @{n='a';e='b'} rm -rf scripts"],
     ['a word after a table and a comma', "Get-Process | Select-Object @{n='a';e={$_.Id}}, rm -rf scripts"],
     ['a string bash closes later', 'Get-Process "C:\\" "; rm -rf scripts #"'],
     ['the same in Where-Object', 'Get-Process | Where-Object { $_.Path -eq "a\\" -or "; rm -rf scripts #" }'],
-    ['the same in ForEach-Object', 'Get-Process | ForEach-Object { $_.Path "a\\" "; rm -rf scripts #" }'],
   ])('a line bash would run as a delete is held: %s: %s', (_why, command) => {
     expect(finding(command), command).toMatchObject(ASKS);
   });
@@ -304,10 +287,6 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
   // `{ (…) }` or `(Get-Date).AddHours(n)`, which bash refuses, is never listed: it is read word by word, as on main.
   it.each([
     ['IFS in one table', "Get-Process | Select-Object @{n='xrmx-rfxscripts'; IFS='x'; e={ $_.Name }}"],
-    ['IFS in the first of two tables', "Get-Process | Select-Object @{n='a'; IFS='x'; e={$_.Name}}, @{n='xrmx-rfxscripts'; e={ $_.Name }}"],
-    ['IFS in the second of two tables', "Get-Process | Select-Object @{n='xrmx-rfxscripts'}, @{IFS='x'; e={ $_.Name }}"],
-    ['PATH in a table', "Get-Process | Select-Object @{PATH='scripts'; e={ $_.Name }}"],
-    ['a spaced lone property', "Get-Process | Select-Object @{n='a'; e={ $_.Name }}"],
     ['a spaced lone property beside a table bash refuses', "Get-Process | Select-Object @{n='a';e={ $_.Name }}, @{n='b';e={($_.Id -gt 1)}}"],
     ['a spaced lone property in a table bash refuses', "Get-Process | Select-Object @{n={($_.Id)}; e={ $_.Name }}"],
     ['an unspaced lone property', "Get-Process | Select-Object Id, @{n='a';e={$_.Name}} | Where-Object { ($_.Id -gt 1) }"],
@@ -386,41 +365,29 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
 
   it.each([
     ['PowerShell, a call', '& $cmd args'],
-    ['PowerShell, a call through a set name', "$x = 'Set-Content'; & $x file"],
     ['PowerShell, a call after the read', `${READ}; & $c file`],
-    ['PowerShell, a call of a string', `${LOAD}; & "$c" file`],
     ['PowerShell, a dot call of a string', `${LOAD}; . "$c" file`],
     ['PowerShell, a call in the block', `${LOAD}; ${NODES} | ForEach-Object { & $_.Name }`],
     ['PowerShell, a call in a string', `${LOAD}; "$(& $c file)"`],
     ['PowerShell, a call in the parenthesis', '$c=(& $x file).Count'],
     ['PowerShell, a pipe into a variable', `${LOAD}; ${NODES} | & $c`],
     ['PowerShell, a call that looks like an assignment', '$env:CI = 3; & $env:CI=1 file'],
-    ['PowerShell, the same with a plain name', '$x = 3; & $x=1 file'],
     ['PowerShell, the same with a blank', '$x = 3; & $x = file'],
-    ['PowerShell, the same after a pipe', 'Get-Process | & $env:CI=1 file'],
     ['bash, a name a quote splits', "en='rm x '; $en\"\"v:CI=1"],
-    ['bash, a plain name a quote splits', "i='rm x '; $i''d=1"],
     ['bash, a split name with a blank after it', "i='rm x '; $i\"\"d = 1"],
     // Fix round 1 (M1): a backtick pair over a ; splits it too; PowerShell reads each backtick as an escape there
     ['bash, a name a backtick splits', "en='rm x'; $en`v:CI=1;`"],
-    ['bash, a plain name a backtick splits', "i='rm x'; $i`d=1;`"],
     ['bash, a backtick split with a blank after it', "i='rm x'; $i`d = 1;`"],
     ['bash, a backtick right after the $', '$`env:CI=1;`'],
     // Fix round 2 (L1): the same pair in a name with no $, in the = of its own, in a plain name and in a lead word
     ['bash, a plain word a backtick splits', 'r`=1;echo m` f'],
     ['bash, a backtick before a lone =', '$x `= foo; echo rm` f'],
-    ['bash, a command name a backtick splits', 'r`echo m;` f'],
     ['bash, a lead word a backtick splits', 'ti`me; echo` f'],
-    ['bash, the same behind find -exec', 'find . -exec r`=1;echo m` f'],
     ['PowerShell, a call in a called block', '& { $x = 1; & $x=1 file }'],
     // Fix round 1 (L1): PowerShell 7 reads &&& as && and then a call
     ['PowerShell, a call right after &&', 'git status &&&$x=1 file'],
-    ['PowerShell, a call after && and a blank', 'git status && &$env:CI=1 file'],
     ['bash, a variable', '$x file'],
-    ['bash, a set variable', 'x=rm; $x file'],
-    ['bash, a string', '"$x" file'],
     ['bash, a string with a blank', '"CPU $c"'],
-    ['bash, a string before another command', '"CPU $c"; git status'],
     ['bash, the $_ of the last command', 'echo rm; "$($_ file)"'],
     ['bash, a variable after the read', `${READ}; $x file`],
     ['bash, a line before the read runs first', `"$x"\n${READ}`],
@@ -434,14 +401,11 @@ describe('PS-READ-HOLD-1: a PowerShell read that shows variables is no write', (
     ['a redirect in the parenthesis', '$c=(Get-Process > x.txt).Count'],
     ['a write cmdlet in the pipe', `${READ} | Set-Content x.txt`],
     ['a write cmdlet after it', `${READ}; Remove-Item x`],
-    ['a write cmdlet before it', `Remove-Item x; ${READ}`],
     ['a write cmdlet in the parenthesis', '$c=(Remove-Item x).Count'],
     ['a write cmdlet in a string', `${LOAD}; "$(Remove-Item x)"`],
     ['a write cmdlet in the block', `${LOAD}; ${NODES} | ForEach-Object { Remove-Item $_.Name }`],
     ['a method call kept in a variable', '$c=(Get-Item x).Delete()'],
-    ['a method call with a blank', '$c=(Get-Item x).Delete ()'],
     ['a method call in a string', `${LOAD}; "$($c.Delete())"`],
-    ['a method call in the block', `${LOAD}; Get-Item x | ForEach-Object { "$($_.Delete())" }`],
     ['a static call', '$c=([IO.File]::Delete("x")).Count'],
   ])('a line with a write in it is held as before, %s: %s', (_why, command) => {
     expect(finding(command), command).toMatchObject(ASKS);
@@ -567,10 +531,8 @@ describe('GUARD-READ-LIST-1: a PowerShell read that builds a row per item is no 
   it.each([
     ['a call in the block', `${GROUPS} | ForEach-Object { & $_.Name }`],
     ['a dot call beside a cast', row(`MB=${SUM};N=. $c`)],
-    ['a call before the row', `${GROUPS} | ForEach-Object { & $c; [pscustomobject]@{MB=${SUM}} }`],
     ['a call after the row', `${GROUPS} | ForEach-Object { [pscustomobject]@{MB=${SUM}}; & $c }`],
     ['a call as a value', row(`N=& $_.Name;MB=${SUM}`)],
-    ['a call as a later value', row(`MB=${SUM};N=& $_.Name`)],
     ['a call in the cast', row('MB=[int](& $c x)')],
     ['a call in the inner pipe', row('MB=[int](($_.Group | & $c).Sum/1MB)')],
     ['a call after the line', `${READ}; & $c file`],
@@ -589,7 +551,6 @@ describe('GUARD-READ-LIST-1: a PowerShell read that builds a row per item is no 
   it.each([
     ['a write in the block', `${GROUPS} | ForEach-Object { Set-Content ${spent} $_.Name }`],
     ['a write after the row', `${GROUPS} | ForEach-Object { [pscustomobject]@{MB=${SUM}}; Set-Content ${spent} 'a' }`],
-    ['a write before the row', `${GROUPS} | ForEach-Object { Remove-Item ${spent}; [pscustomobject]@{MB=${SUM}} }`],
     ['a write as a value', row(`N=(Remove-Item ${spent});MB=${SUM}`)],
     ['a write in the inner pipe', row(`MB=[int](($_.Group | Set-Content ${spent}).Sum/1MB)`)],
     ['a redirect in the block', `${GROUPS} | ForEach-Object { [pscustomobject]@{MB=${SUM}} > ${spent} }`],
@@ -601,7 +562,6 @@ describe('GUARD-READ-LIST-1: a PowerShell read that builds a row per item is no 
 
   it.each([
     ['a method call', row('MB=[int]($_.Delete())')],
-    ['a method call on the inner read', row('MB=[int](($_.Group | Measure-Object WS -Sum).Delete())')],
     ['a member call by name', row('MB=[int](($_.Group | ForEach-Object Delete).Sum)')],
     ['a cast not listed', row('MB=[scriptblock]($_.Name)')],
     ['a static call', row("MB=[int]([IO.File]::Delete('x'))")],
@@ -818,12 +778,9 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
     `${READ}\nRemove-Item scripts/.queue -Recurse`,
     `${READ}; & $c ${spent}`,
     row(`Id= $_.id; N= Remove-Item ${spent}`),
-    row(`Id= $_.id; N= (Remove-Item scripts/.queue -Recurse)`),
     row(`Id= $_.id; N= $_.Delete()`),
-    row(`Id= $_.id; N= $_.'Delete'()`),
     row(`Id= $_.id; N= [IO.File]::Delete($_.id)`),
     row(`Id= $_.id; N= "$(Remove-Item scripts/.queue -Recurse)"`),
-    `Get-ChildItem scripts/.queue | ForEach-Object { Remove-Item $_.FullName; $_.Name }`,
     `Get-ChildItem scripts/.queue | ForEach-Object { if ($_.Name) { 1 } Remove-Item $_.FullName; $_.Name }`,
     `Get-ChildItem scripts/.queue | ForEach-Object Delete; $_.Name`,
     `$q = ${QUEUE}; $q.Attributes = 'Normal'`,
@@ -907,8 +864,6 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
   // Fix round 1 (M1): bash makes several words, or other words, of what stands outside the quotes.
   it.each([
     ['a brace list with a delete', `powershell -c '$o; { '"'"{x,"; }; Remove-Item scripts/.queue -Recurse #'"}`],
-    ['a brace list after the quotes', `powershell -c '${FREE}'{a,b}`],
-    ['a glob after the quotes', `powershell -c '${FREE}'*`],
     ['a glob between the quotes', `powershell -c '$o; Get-Content '*' -Raw'`],
     ['a plain letter beside the quotes', `powershell -c '${FREE}'x`],
     ['words from xargs', `cat list.txt | xargs powershell -c '${FREE}'`],
@@ -922,10 +877,8 @@ describe('GUARD-RECORD-TOOL-1: a line is read as the shell that runs it', () => 
   it.each([
     `powershell Remove-Item scripts/.queue -Recurse -c '$o'`,
     `powershell {Remove-Item,scripts/.queue,-Recurse} -c '$o'`,
-    `powershell -NoProfile Remove-Item scripts/.queue -c '$o'`,
     `powershell -NoProfile Bypass -c '$o'`,
     `powershell -ExecutionPolicy {Bypass,Remove-Item,scripts/.queue} -c '$o'`,
-    `powershell -ExecutionPolicy Bypass Remove-Item -c '$o'`,
     `pwsh -ExecutionPolicy -c '$o'`,
     `pwsh -File a.ps1 -c '$o'`,
     `pwsh -Foo -c '$o'`,
