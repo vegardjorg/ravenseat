@@ -93,21 +93,24 @@ function write(folder, r, o = {}) {
  *   - 'after-proof': the tip has no full or CI proof yet (missing or red). That proof is the one next step, and it
  *     covers the pre-push run once it is there, so the pre-push run never blocks beside it.
  *   Without `proof` (an older caller) the record alone decides, as before.
+ * PUSH-DOCS-1 (owner 28.12): in push mode owner the owner's word decides, so 'missing' and 'stale' are said and hold
+ * nothing. A red run still holds, also while the tip has no full or CI proof. Not for an agent's push (`agent`).
  * @param {{ cfg: object, evidence: object|null, sha: string, proof?: { verdict?: string, proof?: string|null } | null }} o
  */
-function verdict({ cfg, evidence, sha, proof = null }) {
+function verdict({ cfg, evidence, sha, proof = null, agent = false }) {
   if (cfg?.push?.ciProof !== true) return { state: 'off', blocked: false, text: null };
   const command = commandOf(cfg);
   if (!command) return { state: 'not-set-up', blocked: false, text: 'pre-push: not set up (push.prepush in queue.config.json names the short local run CI proof does not replace)' };
   const tip = String(sha ?? '').slice(0, 8);
+  const ownerDecides = !agent && require('./pushBatch.js').ownerAskOn(cfg);
   if (proof && typeof proof === 'object') {
     if (proof.verdict === 'green' && (proof.proof === 'full' || proof.proof === 'ci' || proof.proof === 'delta')) {
       const what = proof.proof === 'ci' ? 'CI run' : proof.proof === 'delta' ? 'delta proof' : 'full run';
-      return { state: 'covered', blocked: false, text: `pre-push: covered by the green ${what} on ${tip}` };
+      return { state: 'covered', blocked: false, text: `pre-push: covered by the green ${what} on ${proof.docsOnly ? `${String(proof.base).slice(0, 8)}, only docs since` : tip}` };
     }
     // Only while the proof itself stops the push (lib/pushBatch.js batchVerdict): red always, missing while a pre-push
     // run is required.
-    if (proof.verdict === 'red' || (proof.verdict === 'missing' && cfg?.push?.prepushRequired !== false))
+    if (proof.verdict === 'red' || (proof.verdict === 'missing' && cfg?.push?.prepushRequired !== false && !ownerDecides))
       return { state: 'after-proof', blocked: false, text: `pre-push: not asked; the full or CI proof of ${tip} is the next step and covers it` };
   }
   // push.prepushRequired false (owner 15.12, the on/off switch): the last result is shown, nothing blocks on it.
@@ -116,14 +119,14 @@ function verdict({ cfg, evidence, sha, proof = null }) {
     return { state: 'not-required', blocked: false, text: `pre-push: not required (push.prepushRequired off); ${last}` };
   }
   const fix = `run ${RUN} on the tip (it runs ${command})`;
-  if (!evidence) return { state: 'missing', blocked: true, text: `pre-push: no run recorded for ${tip}; ${fix}` };
-  if (!sha || evidence.sha !== sha) return { state: 'stale', blocked: true, text: `pre-push: the last run was on ${String(evidence.sha).slice(0, 8)}, not on the tip ${tip}; ${fix}` };
+  if (!evidence) return { state: 'missing', blocked: !ownerDecides, text: `pre-push: no run recorded for ${tip}; ${fix}` };
+  if (!sha || evidence.sha !== sha) return { state: 'stale', blocked: !ownerDecides, text: `pre-push: the last run was on ${String(evidence.sha).slice(0, 8)}, not on the tip ${tip}; ${fix}` };
   // AUD-B2-1 (audit claim 7a): a run of another push.prepush command proves nothing about this one (the record keeps the
   // command it ran, write(); prepush.mjs always passes it). A record without one cannot show it ran this command: stale too.
   const ran = typeof evidence.command === 'string' ? evidence.command.trim() : '';
   if (ran !== command) {
     const what = ran ? `ran \`${ran}\`` : 'names no command';
-    return { state: 'stale', blocked: true, text: `pre-push: the last run on ${tip} ${what}, not the configured push.prepush; ${fix}` };
+    return { state: 'stale', blocked: !ownerDecides, text: `pre-push: the last run on ${tip} ${what}, not the configured push.prepush; ${fix}` };
   }
   if (!evidence.ok) {
     const why = evidence.timedOut ? 'timed out' : `red (exit ${evidence.exit ?? '?'})`;
@@ -133,8 +136,8 @@ function verdict({ cfg, evidence, sha, proof = null }) {
 }
 
 /** verdict() on the record in the data folder. Reads the file only. */
-function check({ cfg, folder, sha, proof = null }, o = {}) {
-  return verdict({ cfg, evidence: read(folder, o), sha, proof });
+function check({ cfg, folder, sha, proof = null, agent = false }, o = {}) {
+  return verdict({ cfg, evidence: read(folder, o), sha, proof, agent });
 }
 
 /** The BLOCKED texts of a tip (push guard and push-check add them to PB.blockedTexts): [] unless check() blocks. */

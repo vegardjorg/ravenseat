@@ -306,14 +306,23 @@ const isOn = (cwd, sha, ref, readGit = git) => readGit(cwd, ['merge-base', '--is
  * and so can the guard. Only 40 lower-case hex: git push resolves any other name its own way, and it sends a ref named like
  * the sha before the commit, so such a ref gives null too. That is read before the line runs, so nothing else may run in
  * it (fix round 1: `git tag <sha> <other> && git push …` made the ref after the read). `sent`: lib/pushGuard.js assess.
+ * PUSH-DOCS-1: in push mode owner the commit that was named is judged, not the local base: it may also be one on top of
+ * the remote base branch, and be named by a short sha, HEAD or a local branch, when nothing else has that name.
  */
 function baseCommit(cwd, k, sent, readGit = git) {
   const src = sent?.otherSource;
-  if (typeof src !== 'string' || !/^[0-9a-f]{40}$/.test(src)) return null;
+  if (typeof src !== 'string' || !/^\w[\w./-]*$/.test(src)) return null;
   if (sent.alone?.src !== src || sent.alone.remote !== (k.remote || 'origin')) return null;
-  if (readGit(cwd, ['for-each-ref', '--format=%(refname)', ...['', 'heads/', 'tags/', 'remotes/'].map((x) => `refs/${x}${src}`)]) !== '') return null;
-  if (readGit(cwd, ['rev-parse', '-q', '--verify', `${src}^{commit}`]) !== src) return null;
-  return isOn(cwd, src, `refs/heads/${k.baseBranch}`, readGit) ? src : null;
+  const owner = require('./lib/pushBatch.js').ownerAskOn(k);
+  const bySha = /^[0-9a-f]{40}$/.test(src) || (owner && (src === 'HEAD' || /^[0-9a-f]{7,39}$/.test(src)));
+  if (!bySha && !owner) return null;
+  const refs = readGit(cwd, ['for-each-ref', '--format=%(refname)', ...['', 'heads/', 'tags/', 'remotes/'].map((x) => `refs/${x}${src}`), ...(src.startsWith('refs/') ? [src] : [])]);
+  const branch = `refs/heads/${src.replace(/^refs\/heads\//, '')}`;
+  if (bySha ? refs !== '' : refs !== branch) return null;
+  const sha = readGit(cwd, ['rev-parse', '-q', '--verify', `${bySha ? src : branch}^{commit}`]);
+  if (!/^[0-9a-f]{40}$/.test(sha ?? '') || (bySha && src !== 'HEAD' && !sha.startsWith(src))) return null;
+  if (isOn(cwd, sha, `refs/heads/${k.baseBranch}`, readGit)) return sha;
+  return owner && isOn(cwd, `refs/remotes/${k.remote || 'origin'}/${k.baseBranch}`, sha, readGit) ? sha : null;
 }
 
 const tipMemo = new Map();
@@ -327,8 +336,8 @@ const tipMemo = new Map();
  * { first: true } when the remote branch does not exist (a first push: push-check has nothing to compare with either);
  * { error } when the guard could not read it. The last argument is the tests' seam: gh, the data folder and the memo.
  */
-function tipState(cwd, k, sha = null, { gh = ciGh, folder = dataFolder, memo = tipMemo } = {}) {
-  const key = sha ?? '';
+function tipState(cwd, k, sha = null, { gh = ciGh, folder = dataFolder, memo = tipMemo, agent = false } = {}) {
+  const key = `${sha ?? ''}${agent ? ' agent' : ''}`;
   if (memo.has(key)) return memo.get(key);
   const state = (() => {
     try {
@@ -366,10 +375,10 @@ function tipState(cwd, k, sha = null, { gh = ciGh, folder = dataFolder, memo = t
         if (setup.mode === 'per-merge') ({ held: external, why: externalWhy } = require('./lib/autoPush.js').heldExternal(commits, checks, k));
         else external = commits.filter((c) => c.source === 'external').length;
       }
-      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: sha ? sha.slice(0, 7) : k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: folder(), sha: batch.tip, proof }), ...PB.pushHolds({ cfg: k, folder: folder(), tip: batch.tip, proof })];
+      const blocked = [...PB.blockedTexts({ external, externalWhy, behind, from: `${k.remote}/${k.baseBranch}`, to: sha ? sha.slice(0, 7) : k.baseBranch, mode: setup.mode }), ...require('./lib/prepushEvidence.js').blockedTexts({ cfg: k, folder: folder(), sha: batch.tip, proof, agent }), ...PB.pushHolds({ cfg: k, folder: folder(), tip: batch.tip, proof })];
       // rf1: a red full run's failing test files, as push-check names them.
-      const verdict = PB.batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k) });
-      return { batch, setup, proof, verdict };
+      const verdict = PB.batchVerdict({ batch, setup, health, fullGate: proof.verdict, blocked, deltaBase: proof.deltaBase ?? null, failing: proof.failing ?? null, ciProof: PB.ciProofOn(k), docsBase: proof.docsOnly ? proof.base : null, agent });
+      return { batch, setup, proof, verdict, behind };
     } catch (e) {
       return { error: `the check failed: ${e?.message ?? e}` };
     }
@@ -389,24 +398,32 @@ function tipState(cwd, k, sha = null, { gh = ciGh, folder = dataFolder, memo = t
  * PUSH-PROVEN-SHA-1: in the main session a commit on the local base named by its full sha (baseCommit) gets the verdict
  * for that commit. It must have a green proof of its own (a missing one passes for the base's tip, never here) and
  * something the remote lacks; anything else gives no verdict, as before. `seams`: tipState's, for the tests.
+ * PUSH-DOCS-1, push mode owner in the main session: a missing proof holds nothing, also for a named commit; `info.tell`
+ * gets the one line that says so. A red check, with the remote not ahead, goes to `info.red` ({ tip, reason }), which says
+ * whether the owner has said yes to it.
  */
 export function pushVerdict(cwd, k, info = {}, main = true, seams = {}) {
   const PG = require('./lib/pushGuard.js');
   const base = k.baseBranch;
   const cli = require('./lib/projectRoot.js').cliCommand();
   const sha = main ? baseCommit(cwd, k, info) : null;
+  const owner = main && require('./lib/pushBatch.js').ownerAskOn(k);
   const none = (why) => PG.pushVerdictReason({ verdict: null, tip: sha, base, cli, why, to: sha });
   if (info.movesRef)
     return none(`\`${info.movesRef}\` earlier in the same line moves a ref, so the tip read now is not the one that goes out; run it on its own first`);
   if (info.runsFirst)
     return none(`\`${info.runsFirst}\` runs earlier in the same line, and an agent pushes ${base} only alone or after read-only commands`);
   if (info.otherSource && !sha)
-    return none(`the push sends ${info.otherSource}, not ${base} itself; ${main ? `a commit on the local ${base} goes by its full 40-character sha, in a push alone on its line, when it has a green proof` : `an agent pushes ${base} by name only`}`);
-  const s = tipState(cwd, k, sha, seams);
+    return none(`the push sends ${info.otherSource}, not ${base} itself; ${owner ? `a commit on the local ${base} or on top of ${k.remote}/${base} goes by its sha or its branch, in a push alone on its line` : main ? `a commit on the local ${base} goes by its full 40-character sha, in a push alone on its line, when it has a green proof` : `an agent pushes ${base} by name only`}`);
+  const s = tipState(cwd, k, sha, { ...seams, agent: !main });
   if (s.first && sha) return none(`there is no ${k.remote}/${base} tracking ref to compare with`);
   if (s.first) return main ? null : none(`there is no ${k.remote}/${base} tracking ref to compare with, and an agent never makes a first push`);
   if (sha && s.verdict?.verdict === 'NOTHING') return none(`it has nothing that ${k.remote}/${base} does not have`);
-  if (sha && !s.error && s.verdict?.verdict !== 'BLOCKED' && s.proof?.verdict !== 'green')
+  if (owner && !s.error) {
+    const tip = s.batch.tip;
+    if (s.verdict.verdict === 'BLOCKED' && s.behind === 0 && info.red?.({ tip, reason: s.verdict.reason }) === true) return null;
+    if (s.verdict.verdict !== 'BLOCKED' && s.proof?.verdict === 'missing') info.tell?.(`No green full gate or CI run is recorded for ${tip.slice(0, 7)}.`);
+  } else if (sha && !s.error && s.verdict?.verdict !== 'BLOCKED' && s.proof?.verdict !== 'green')
     return none(`a commit pushed by its sha needs a green proof of its own, and it has no green proof${s.proof?.ciWhy ? `: ${s.proof.ciWhy}` : ''}`);
   return PG.pushVerdictReason({
     verdict: s.error ? null : s.verdict,
@@ -1102,7 +1119,24 @@ export function decideShell(p, ctx = {}) {
   // word ({ reading, waiting }, null: not held) and the secret checks; and what passed: the owner lines named, and the
   // printed lines for the secret checks the owner answered.
   const read = mainSession && command.includes('reading:') ? require('./lib/pushBatch.js').pushReadingOf(command) : null;
-  const reading = read?.reading ?? null;
+  let reading = read?.reading ?? null;
+  // PUSH-DOCS-1: a red check in push mode owner: the way on while it holds, or the line when the owner's yes let it through;
+  // and what else the push says when it goes on (no proof recorded, no gates).
+  let redHeld = null;
+  const facts = new Set();
+  const redAnswered = ({ tip, reason }) => {
+    const PB = require('./lib/pushBatch.js');
+    const code = PB.redCode(tip, reason);
+    const yes = PB.redYesCheck({ cfg: k, transcript: p.transcript ?? null, code });
+    if (!yes.ok) {
+      redHeld = PB.redWay({ code, base: k.baseBranch, tip });
+      return false;
+    }
+    // The yes is the newest owner line, so it answers for the lines before it too, as a reading that names them.
+    reading = [reading, yes.named].filter(Boolean).join(' / ');
+    facts.add(`push-check says BLOCKED for ${tip.slice(0, 7)} (${reason}); it goes out on the owner's answer "${yes.said}".`);
+    return true;
+  };
   let wordHeld = null;
   const named = [];
   const secretsHeld = [];
@@ -1131,6 +1165,7 @@ export function decideShell(p, ctx = {}) {
   // (TAG-GUARD-EASE-1; lib/pushBatch.js pushYesCheck); its line and its use go the way of the chat word's below.
   // tagAskable: a yes can let this tag push through (the held line says how).
   let tagAskable = false;
+  let branchAskable = false;
   const chatYes = (kind, name, tip, question = null) => {
     const yes = require('./lib/pushBatch.js').pushYesCheck({ cfg: k, transcript: p.transcript ?? null, folderOf: () => c.dataFolder(), command: pushLine, powershell: tool === 'PowerShell', kind, name, tip, git: (args) => c.git(cwd, args) });
     if (yes.ok) [chatLine, chatCommit, chatQuestion] = [yes.line, yes.commit, question];
@@ -1219,7 +1254,28 @@ export function decideShell(p, ctx = {}) {
     // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
     batchQuestion: (sent) => Q.batchQuestion(cwd, k, sent),
-    pushVerdict: (info) => Q.pushVerdict(cwd, k, info, mainSession),
+    pushVerdict: (info) => Q.pushVerdict(cwd, k, mainSession ? { ...info, red: redAnswered, tell: (line) => facts.add(line) } : info, mainSession),
+    // PUSH-DOCS-1: in push mode owner the owner's "push" that names this branch, or their yes to the question that names it, is
+    // the answer to the question about a branch that is not the base. On the configured remote, named on the line.
+    branchWord: mainSession && require('./lib/pushBatch.js').ownerAskOn(k)
+      ? ({ name, src, remote }) => {
+          if (remote !== (k.remote || 'origin')) return false;
+          const PB = require('./lib/pushBatch.js');
+          const tip = c.git(cwd, ['rev-parse', '-q', '--verify', `${src === name ? `refs/heads/${name}` : src}^{commit}`]);
+          if (!tip) return false;
+          const timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
+          const w = PB.chatWordCheck({ cfg: k, transcript: p.transcript ?? null, folder: c.dataFolder(), tip, timeLog, cli: require('./lib/projectRoot.js').cliCommand(), reading });
+          const asked = `a push of ${name} needs your word, and the use of your answer could not be recorded`;
+          if (w.skip && PB.lineNames(w.said, name)) {
+            if (w.read) named.push(w.read);
+            [chatLine, chatCommit, chatQuestion] = [w.line, w.commit, asked];
+            return true;
+          }
+          const yes = chatYes('branch', name, tip, asked);
+          branchAskable = yes.ask === true;
+          return yes.ok;
+        }
+      : undefined,
     // FR-19 (push.tagAsk, on by default since Q-U2, off when exactly false): a tag whose commit the remote base already
     // has, and a plain `git push --tags`, ask instead of the deny.
     tagOnBase: mainSession ? (name) => Q.tagOnBase(cwd, k, name) : undefined,
@@ -1231,12 +1287,15 @@ export function decideShell(p, ctx = {}) {
     otherBranches: k.push?.otherBranches === 'deny' ? 'deny' : 'ask',
     secretQuestion: (src, remote) => Q.secretQuestion(cwd, k, k.baseBranch, src, secretChat(remote === (k.remote || 'origin'))),
     // PUSH-WORD-NO-GATES-1: a host where no person can answer a question here (ctx.noGates: policyAntigravity.js ownerPush, for
-    // Codex too) says it as a line when the owner's word covers this push. Claude Code never passes noGates: it asks.
+    // Codex too) says it as a line when the owner's word covers this push. Claude Code never passes noGates: it asks, but in
+    // push mode owner a word that counts is enough there too (PUSH-DOCS-1).
     controlsQuestion: (sent) => {
       const asked = Q.controlsQuestion(cwd, k, sent);
-      if (!asked || typeof c.noGates !== 'function') return asked;
+      const host = typeof c.noGates === 'function';
+      if (!asked || !(host || wordCounted)) return asked;
       const held = unlessWord(asked, sent);
-      if (!held) c.noGates();
+      if (!held && host) c.noGates();
+      else if (!held) facts.add('No gates are set up, so nothing automatic checked this push.');
       return held;
     },
     trackingDeny: (name, src, remote) => Q.trackingDeny(cwd, k, name, src, remote),
@@ -1304,7 +1363,7 @@ export function decideShell(p, ctx = {}) {
       chatLine = null; // the word did not count after all, so the held line does not say it did
     }
   }
-  if (secretsPassed.size && !refused && (!answer || answer.decision === 'allow')) note = [note, ...secretsPassed].filter(Boolean).join(' ');
+  if (!refused && (!answer || answer.decision === 'allow')) note = [note, ...facts, ...secretsPassed].filter(Boolean).join(' ') || note;
   if (answerKept) note = [note, answerKept].filter(Boolean).join(' '); // also when something else holds the push: the answer is kept either way
   if (!answer) return quiet();
   // PUSH-WORD-HOLD-1: what the held line says instead of "wait for the word" (lib/noDialog.js held). An owner message
@@ -1315,11 +1374,14 @@ export function decideShell(p, ctx = {}) {
   const push = {
     accepted: chatLine != null,
     // TAG-YES-1: only when the missing word is all that holds it (`git push --tags` on main misses more).
-    ask: (answer.rule === 'push-tag' && tagAskable) || (answer.rule === 'push-questions' && wordHeld?.ask === true),
+    ask: (answer.rule === 'push-tag' && tagAskable) || (answer.rule === 'push-branch' && branchAskable) || (answer.rule === 'push-questions' && wordHeld?.ask === true),
     release: answer.rule === 'gh-write' && releaseAskable,
     waitsForWord: wordHeld !== null && !wordHeld.reading,
     way: held ? require('./lib/pushBatch.js').pushReadingWay({ word: wordHeld?.reading ?? null, named: named.filter(Boolean).join(' / '), said: reading, waiting, secrets: secretsHeld }) : null,
   };
+  // PUSH-DOCS-1: the red check's own way on, before the reading (which is copied from the end of the line). Not while the
+  // owner's word is missing or a message of theirs waits: that comes first.
+  if (redHeld && !push.waitsForWord && !waiting) push.way = [redHeld, push.way].filter(Boolean).join(' ');
   if (waiting && answer.decision === 'ask') return { ...out('deny', `push-guard: ${push.way}`, 'push-questions', 'push'), push };
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
   // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the

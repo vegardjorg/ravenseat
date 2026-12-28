@@ -122,8 +122,8 @@ function fake(n: number, { extra = 0, oldestAt = '2026-09-01T10:00:00.000Z' } = 
 describe('nextStep (#68)', () => {
   const tip = 'c'.repeat(40);
   const batch = { taskCount: 1, firstParent: 1, tip } as never;
-  // A pre-push run is required here, so a missing full gate blocks (PUSH-HOLDS-CUT-2).
-  const SETUP = PB.pushSetup({ push: { prepush: 'npm run prepush' } });
+  // A pre-push run is required here, so a missing full gate blocks (PUSH-HOLDS-CUT-2); not in mode owner (PUSH-DOCS-1).
+  const SETUP = PB.pushSetup({ push: { mode: 'threshold', prepush: 'npm run prepush' } });
   const v = (x: object) => PB.batchVerdict({ batch, setup: SETUP, ...x });
   it('PUSH-HOLDS-CUT-2: a missing full gate that blocks nothing gives no gate step and no proof push, only the real blocks', () => {
     for (const mode of ['owner', 'threshold', 'per-merge']) {
@@ -181,10 +181,11 @@ describe('nextStep (#68)', () => {
   });
   it('NOT YET: the owner word overrides the batch size, in both modes (printed only after the word, PUSH-WORD-ONLY-1)', async () => {
     expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBeNull();
-    expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP, pushWord: true })).toBe(
-      'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 10): push now; the full gate proof above still applies.',
+    const own = { ...SETUP, mode: 'owner' };
+    expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: own }), batch, setup: own, pushWord: true })).toBe(
+      'Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (1 of 10): push now.',
     );
-    const th = { ...SETUP, mode: 'threshold' };
+    const th = SETUP;
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toBe(
       'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.',
     );
@@ -328,7 +329,9 @@ describe('the verdict', () => {
   });
   it('BLOCKED on a red full gate; a missing one blocks only when a pre-push run is required (PUSH-HOLDS-CUT-2)', async () => {
     expect(PB.batchVerdict({ batch: fake(12), setup: SETUP, fullGate: 'missing', now }).verdict).toBe('READY');
-    expect(PB.batchVerdict({ batch: fake(12), setup: PB.pushSetup({ push: { prepush: 'npm t' } }), fullGate: 'missing', now })).toMatchObject({
+    // PUSH-DOCS-1: in mode owner the owner's word decides, so it blocks nothing there.
+    expect(PB.batchVerdict({ batch: fake(12), setup: PB.pushSetup({ push: { prepush: 'npm t' } }), fullGate: 'missing', now }).verdict).toBe('READY');
+    expect(PB.batchVerdict({ batch: fake(12), setup: PB.pushSetup({ push: { mode: 'threshold', prepush: 'npm t' } }), fullGate: 'missing', now })).toMatchObject({
       verdict: 'BLOCKED',
       reason: 'no green full gate recorded on m0 (run ravenseat gates --full in the main checkout, on the tip, with no uncommitted changes)',
     });
@@ -346,11 +349,11 @@ describe('the verdict', () => {
     expect(PB.setupProblems({ mode: 'per-merge' })).toEqual([]);
     expect(PB.setupProblems({ mode: 'auto' })).toEqual(['push.mode is "auto", expected owner, threshold or per-merge']);
     expect(PB.pushSetup({}).mode).toBe('owner');
-    // PUSH-HOLDS-CUT-2: the same rule in every mode: a missing full gate blocks only with a required pre-push run.
+    // PUSH-HOLDS-CUT-2: a missing full gate blocks only with a required pre-push run, and never in mode owner (PUSH-DOCS-1).
     for (const mode of ['owner', 'threshold', 'per-merge']) {
       const s = PB.pushSetup({ push: { mode, prepush: 'npm t' } });
       expect(s, mode).toEqual({ mode, minTasks: 10, warnTasks: 50, localGate: true });
-      expect(PB.batchVerdict({ batch: fake(12), setup: s, fullGate: 'missing', now }).verdict, mode).toBe('BLOCKED');
+      expect(PB.batchVerdict({ batch: fake(12), setup: s, fullGate: 'missing', now }).verdict, mode).toBe(mode === 'owner' ? 'READY' : 'BLOCKED');
       expect(PB.batchVerdict({ batch: fake(12), setup: PB.pushSetup({ push: { mode, prepush: 'npm t', prepushRequired: false } }), fullGate: 'missing', now }).verdict, mode).toBe('READY');
     }
     // owner and threshold: the batch size still shows as NOT YET.
@@ -421,7 +424,7 @@ describe('the guard question', () => {
     expect(PB.guardQuestion({ batch: fake(12), setup: THRESHOLD, proofText, now })).toBeNull();
   });
   it('dp1 r1 #9: when only the delta run is missing, BLOCKED says gates --delta, not gates --full', async () => {
-    const setup = PB.pushSetup({ push: { prepush: 'npm t' } });
+    const setup = PB.pushSetup({ push: { mode: 'threshold', prepush: 'npm t' } });
     const deltaBase = 'a'.repeat(40);
     const b = PB.batchVerdict({ batch: fake(12), setup, fullGate: 'missing', deltaBase, now });
     expect(b.verdict).toBe('BLOCKED');
@@ -430,6 +433,14 @@ describe('the guard question', () => {
     expect(PB.boardBatch({ batch: fake(12), setup, fullGate: 'missing', deltaBase, now })?.text).toMatch(/gates --delta/);
     // Without a delta base: the full run, as before.
     expect(PB.batchVerdict({ batch: fake(12), setup, fullGate: 'missing', now }).reason).toMatch(/gates --full/);
+  });
+  it('PUSH-DOCS-1: only docs since a commit CI proved is READY in mode owner, and hides no red check and no big batch', () => {
+    const docsBase = 'a'.repeat(40);
+    const verdict = (mode: string, x: object = {}) => PB.batchVerdict({ batch: fake(1), setup: PB.pushSetup({ push: { mode } }), fullGate: 'green', docsBase, now, ...x });
+    expect(verdict('owner')).toEqual({ verdict: 'READY', reason: 'only docs changed since aaaaaaa, which CI proved' });
+    expect(verdict('threshold').verdict).toBe('NOT_YET');
+    expect(verdict('owner', { health: 'red' }).verdict).toBe('BLOCKED');
+    expect(verdict('owner', { batch: fake(60) }).verdict).toBe('LARGE');
   });
   it('a red base and a red full gate are BLOCKED in every mode, also with a retired switch off in the config', () => {
     for (const mode of ['owner', 'threshold', 'per-merge']) {

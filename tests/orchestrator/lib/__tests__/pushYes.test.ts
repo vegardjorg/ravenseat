@@ -359,13 +359,14 @@ describe('acceptance 4: a yes that answers no push question is still held', () =
   });
   it('the held line says how to ask only where a yes can count', async () => {
     const asks = 'ask one short question that names what goes out';
-    for (const command of [TAG, MAIN, BATCH]) {
-      expect((await chat(owner('hello')).push(command)).reason, command).toContain(asks);
+    // PUSH-DOCS-1: a branch pushed as itself is one of them in push mode owner.
+    for (const command of [TAG, MAIN, BATCH, 'git push origin feat']) {
+      expect((await chat(owner('hello')).push(command, command.endsWith('feat') ? { onBase: false } : {})).reason, command).toContain(asks);
       const off = await chat(owner('hello')).push(command, { push: { chatWord: false } });
       expect(off.decision, command).toBe('deny');
       expect(off.reason, command).not.toContain(asks);
     }
-    for (const [command, o] of [['git push --tags', {}], ['git push origin feat', { onBase: false }], [BATCH, { push: { ciProof: false } }], ['git push other v0.35.0', {}]] as [string, Opts][]) {
+    for (const [command, o] of [['git push --tags', {}], ['git push other feat', { onBase: false }], ['git push origin feat', { onBase: false, push: { mode: 'threshold' } }], [BATCH, { push: { ciProof: false, mode: 'threshold' } }], ['git push other v0.35.0', {}]] as [string, Opts][]) {
       const r = await chat(owner('hello')).push(command, o);
       expect(r.decision, command).toBe('deny');
       expect(r.reason, command).not.toContain(asks);

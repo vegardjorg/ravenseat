@@ -245,7 +245,7 @@ const health = BH.verdict(BH.readState(path.join(dataFolder(), 'base-health.json
 const PROOF = GE.pushProof({ folder: dataFolder(), sha: toSha, cfg: K, git, gh: await ciGh() });
 const fullGate = PROOF.verdict;
 // GATE-COUNT-2 (W1): count a push-check verdict that leaned on CI proof as a gateLayer row (layer ciProof).
-if (PROOF.proof === 'ci') require('./lib/timeLogRows.js').logLayer(require('./lib/queueConfig.js').timeLog(), { layer: 'ciProof', source: 'push-check', sha: toSha, reason: String(PROOF.text ?? '') });
+if (PROOF.proof === 'ci') require('./lib/timeLogRows.js').logLayer(require('./lib/queueConfig.js').timeLog(), { layer: 'ciProof', source: 'push-check', sha: PROOF.docsOnly ? PROOF.base : toSha, reason: String(PROOF.text ?? '') });
 let mergeHolds = [];
 let queueRead = null;
 try {
@@ -289,7 +289,7 @@ const blocked = [
 // dp1 r1 #9: when only the delta run is missing, BLOCKED names `gates --delta` (PROOF.deltaBase).
 // rf1: a red full run's failing test files go into the hint, with the narrow next step.
 const CI_PROOF = PB.ciProofOn(K);
-const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null, ciProof: CI_PROOF });
+const verdict = PB.batchVerdict({ batch, setup: SETUP, health, fullGate, blocked, deltaBase: PROOF.deltaBase ?? null, failing: PROOF.failing ?? null, ciProof: CI_PROOF, docsBase: PROOF.docsOnly ? PROOF.base : null });
 // FEEDBACK #68: the one next step (always on since SETTINGS-CUT-B): the gate command when only it is missing, or that the
 // owner's word overrides the batch size. It never runs a gate and never pushes.
 // PUSH-PROOF-CMD-1: when the next step is the CI proof push, the next free batch/<day>-<n> on the remote (one read-only
@@ -415,7 +415,7 @@ if (AS_JSON) {
           // RP-1: the repair proof (a red full run fixed by a tests/docs-only change), done or only its delta run missing.
           ...(PROOF.repaired ? { repaired: { base: PROOF.repaired.base, files: PROOF.repaired.files } } : {}),
           ...(PROOF.repairable ? { repairable: PROOF.repairable } : {}),
-          ...(PROOF.proof === 'ci' ? { proof_text: PROOF.text, ci_runs: PROOF.checks } : {}),
+          ...(PROOF.proof === 'ci' ? { proof_text: PROOF.text, ci_runs: PROOF.checks, ...(PROOF.docsOnly ? { docs_since: PROOF.base } : {}) } : {}),
           ...(PROOF.ciWhy ? { ci_not_proven: PROOF.ciWhy } : {}),
           ...(ciBlock ? { ci_red: { sha: ciBlock.sha, fix_task: ciBlock.fixTask, text: ciBlock.text } } : {}),
           verdict: verdict.verdict,
@@ -584,7 +584,10 @@ function batchLines() {
     ...(PROOF.why && !/^no (delta run|quick gates)/.test(PROOF.why) ? [`Delta proof: not counted (${PROOF.why}).`] : []),
     // DP-5: the CI proof reads runs that already finished and never waits, so it fits a commit CI already ran on a
     // pushed branch (a PR branch); on a fresh local commit it says so here.
-    ...(PROOF.proof === 'ci'
+    // PUSH-DOCS-1: only docs since a commit CI proved is in the batch line, with that commit.
+    ...(PROOF.docsOnly
+      ? []
+      : PROOF.proof === 'ci'
       ? [`CI proof: CI already finished green on ${summary(toSha)} (push.ciProof); push-check never waits for CI.`]
       : PROOF.ciWhy
         ? [`CI proof: not counted (${PROOF.ciWhy}). It only counts runs that already finished on exactly ${summary(toSha)}, such as on a pushed PR branch; push-check never waits for CI.`]

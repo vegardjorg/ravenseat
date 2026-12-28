@@ -464,8 +464,9 @@ function releaseCreateOf(command, { powershell = false } = {}) {
  * The gh-write finding for the main session's reading, or null. releaseYes (RELEASE-YES-1): context.releaseYes, asked only
  * about a line that is one plain release of one tag (releaseCreateOf) and that the reading sees as one gh command too.
  * mainCd (context.mainCd): the reading of a cd into the main folder in front of it, as a tag push may have one.
+ * mainOnly (PUSH-DOCS-1, owner 28.12): the main session itself may stop a CI run, `gh run cancel <number>` and no more.
  */
-function ghWriteFinding(command, read, { releaseYes = null, mainCd = null, powershell = false } = {}) {
+function ghWriteFinding(command, read, { mainOnly = false, releaseYes = null, mainCd = null, powershell = false } = {}) {
   const cd = releaseYes && mainCd && /&&[ \t]*gh[ \t]+release[ \t]+create[ \t]/.test(command) ? mainCd(command) : null;
   const release = releaseYes ? releaseCreateOf(cd?.rest ?? command, { powershell }) : null;
   const seenAs = read.commands.map((c) => c.word).join(' ');
@@ -476,6 +477,8 @@ function ghWriteFinding(command, read, { releaseYes = null, mainCd = null, power
     if (c.word !== 'gh') continue;
     const args = c.t.slice(c.i0 + 1).map(String);
     if (ghMainRead(args)) continue;
+    // Another repo (GH_REPO, --repo) or any option keeps the question.
+    if (mainOnly && c.i0 === 0 && !/GH_/.test(command) && /^run cancel \d+$/.test(args.join(' '))) continue;
     const sub = args.findIndex((x, k) => k > 0 && !x.startsWith('-') && !/^(-R|--repo)$/.test(args[k - 1]));
     const shown = ['gh', ...(args[0] === 'api' ? args.slice(0, 2) : args.slice(0, Math.min(sub >= 0 ? sub + 1 : 2, 5)))].join(' ');
     return {
@@ -2021,7 +2024,9 @@ function assess(command, context = {}) {
           // template keeps as a possible tag is a ref all the same).
           allowedPushes.push(...others);
           allowedSpecs.push(...specsOf(others));
-          findings.push({
+          // PUSH-DOCS-1: one named branch the owner asked for in the chat (context.branchWord, push mode owner) is answered.
+          const spec = others.length === 1 && template.length === 1 ? specsOf(others)[0] : null;
+          if (!(spec && typeof context.branchWord === 'function' && context.branchWord(spec) === true)) findings.push({
             decision: 'ask', rule: 'push-branch', approval: true,
             reason:
               `Push of ${others.join(', ')}: not the base branch (${baseBranch}), so the queue's batch and CI checks do not cover it.` +
@@ -2310,7 +2315,7 @@ function assess(command, context = {}) {
   // approvals.ask says; dontAsk and bypassPermissions still turn the ask into a deny (approvalAsk.forMode).
   // V1 (P0-3): an unguarded subagent's too.
   if (!guarded) {
-    const ghWrite = ghWriteFinding(command, read, { releaseYes: mainOnly && typeof context.releaseYes === 'function' ? context.releaseYes : null, mainCd: context.mainCd, powershell: readOpts.powershell });
+    const ghWrite = ghWriteFinding(command, read, { mainOnly, releaseYes: mainOnly && typeof context.releaseYes === 'function' ? context.releaseYes : null, mainCd: context.mainCd, powershell: readOpts.powershell });
     if (ghWrite) findings.push(ghWrite);
   }
   // The later steps run while nothing is denied; an ask before them shares their dialog.
@@ -2356,7 +2361,7 @@ function assess(command, context = {}) {
       runsFirst: main ? null : firstBeforeBasePush(read, branch, baseBranch, (c) => (prePushRead(c) ? null : callWords(c))),
     });
     if (why && main)
-      findings.push({ decision: 'ask', rule: 'push-verdict', approval: true, reason: `${why} Say yes only if you mean to push past it.` });
+      findings.push({ decision: 'ask', rule: 'push-verdict', approval: true, reason: `${why} Say yes only if you mean to push past it (push.mode).` });
     else if (why)
       findings.push({ decision: 'deny', rule: 'push-verdict', reason: `${why} An agent never pushes past push-check; leave the push to the main session.` });
   }

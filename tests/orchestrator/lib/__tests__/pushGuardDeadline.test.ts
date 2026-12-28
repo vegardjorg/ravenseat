@@ -272,7 +272,7 @@ describe('E2E-DEFERRED-1: the push guard reads the pre-push record into push-che
     expect(main.decision, main.reason).toBe('ask');
     expect(main.reason).toContain(`push-check says BLOCKED for main at ${p.tip.slice(0, 7)}`);
     expect(main.reason).toContain(`pre-push: no run recorded for ${tip8}; run ravenseat prepush on the tip (it runs npm run prepush)`);
-    expect(main.reason).toContain('Say yes only if you mean to push past it.');
+    expect(main.reason).toContain('Say yes only if you mean to push past it (push.mode).');
 
     const sub = p.hook('git push origin main', agent);
     expect(sub.decision, sub.reason).toBe('deny');
