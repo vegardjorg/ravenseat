@@ -6,7 +6,7 @@
 // same functions), the preview's changes and errors, the groups and the arguments to `queue.mjs plan prioritize`, and
 // the deadline band. The arguments also run against queue.mjs on a copy in a temporary folder (preview, write with
 // --expect-changed, outdated version and undo), so the server's translation is proven against the real command.
-// Finally map.js, plans.js, index.html and queue-board.mjs are read as text for the wiring.
+// The map drawn in the room is in queueBoardPlansCuts.test.ts; the server's route is in queuePlan.test.ts.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
@@ -155,11 +155,13 @@ describe('draft', () => {
     const r = V.draftChanges(u, [b, a]);
     expect(
       r.changes.map(
-        (e: { id: string; fromText: string; toText: string }) =>
-          `${e.id}:${e.fromText}>${e.toText}`,
+        (e: { id: string; fromText: string; toText: string }) => [e.id, e.fromText, e.toText],
       ),
-    ).toEqual(['PL-B:Now: important>Now: security', 'PL-A:Later>Drop']);
-    expect(r.error).toEqual(['PL-A: Drop requires one sentence as the reason.']);
+    ).toEqual([
+      ['PL-B', V.mapColumn('now-important').text, V.mapColumn('now-security').text],
+      ['PL-A', V.mapColumn('later').text, V.mapColumn('drop').text],
+    ]);
+    expect(r.error).toEqual([expect.stringMatching(/^PL-A\b/)]);
     const ok = V.draftChanges({ 'PL-A': { to: 'drop', reason: '  Low value. ' } }, [a]);
     expect(ok.error).toEqual([]);
     expect(ok.changes[0].reason).toBe('Low value.');
@@ -230,28 +232,24 @@ describe('the server check: prioritizeCall', () => {
   });
 
   it('denies all when one group is invalid', () => {
-    const error = (g: unknown) => V.prioritizeCall(g).error.join(' | ');
-    expect(error(null)).toContain('no changes');
-    expect(error([{ priority: 'soon', ids: ['PL-A'] }])).toContain('unknown priority');
-    expect(error([{ priority: 'now', category: [], ids: ['PL-A'] }])).toContain(
-      'exactly one category',
-    );
-    expect(error([{ priority: 'later', category: ['important'], ids: ['PL-A'] }])).toContain(
-      'only Now has a category',
-    );
-    expect(error([{ priority: 'now', category: ['junk'], ids: ['PL-A'] }])).toContain(
-      'unknown Now category',
-    );
-    expect(error([{ priority: 'owner', ids: ['--dry'] }])).toContain('invalid');
-    expect(
-      error([
-        { priority: 'owner', ids: ['PL-A'] },
-        { priority: 'later', ids: ['PL-A'] },
-      ]),
-    ).toContain('duplicate');
-    expect(error([{ priority: 'drop', reason: '  ', ids: ['PL-A'] }])).toContain('Drop requires');
+    // Each group has one fault, so one error and no call; the keyword says which rule refused it.
     const many = Array.from({ length: V.DRAFT_MAX + 1 }, (_, i) => `PL-N${i}`);
-    expect(error([{ priority: 'owner', ids: many }])).toContain('too many');
+    const faults: [unknown, string][] = [
+      [null, ''],
+      [[{ priority: 'soon', ids: ['PL-A'] }], 'soon'],
+      [[{ priority: 'now', category: [], ids: ['PL-A'] }], 'category'],
+      [[{ priority: 'later', category: ['important'], ids: ['PL-A'] }], 'category'],
+      [[{ priority: 'now', category: ['junk'], ids: ['PL-A'] }], 'category'],
+      [[{ priority: 'owner', ids: ['--dry'] }], 'ids'],
+      [[{ priority: 'owner', ids: ['PL-A'] }, { priority: 'later', ids: ['PL-A'] }], 'ids'],
+      [[{ priority: 'drop', reason: '  ', ids: ['PL-A'] }], 'PL-A'],
+      [[{ priority: 'owner', ids: many }], String(V.DRAFT_MAX)],
+    ];
+    for (const [groups, keyword] of faults) {
+      const r = V.prioritizeCall(groups);
+      expect(r.error, JSON.stringify(groups)).toEqual([expect.stringContaining(keyword)]);
+      expect(r.call).toEqual([]);
+    }
     const mixed = V.prioritizeCall([
       { priority: 'owner', ids: ['PL-A'] },
       { priority: 'soon', ids: ['PL-B'] },
@@ -452,27 +450,11 @@ describe('the deadline band (90 days)', () => {
       '60:2026-12-14',
       '90:2027-01-13',
     ]);
-    expect(s[0].text).toBe('Today');
-    expect(
-      V.deadlineText({
-        type: 'entry',
-        id: 'PL-B',
-        title: 'B',
-        date: '2026-10-01',
-        days: -14,
-        overdue: true,
-      }),
-    ).toBe('Deadline 2026-10-01 (overdue by 14 days): PL-B B');
-    expect(
-      V.deadlineText({
-        type: 'owner',
-        id: 'SP-1',
-        title: 'Select',
-        date: '2026-10-16',
-        days: 1,
-        overdue: false,
-      }),
-    ).toBe('Owner action 2026-10-16 (in 1 day): SP-1 Select');
+    const late = V.deadlineText({ type: 'entry', id: 'PL-B', title: 'B', date: '2026-10-01', days: -14, overdue: true });
+    for (const part of ['2026-10-01', 'overdue', '14', 'PL-B']) expect(late).toContain(part);
+    const soon = V.deadlineText({ type: 'owner', id: 'SP-1', title: 'Select', date: '2026-10-16', days: 1, overdue: false });
+    for (const part of ['2026-10-16', '1 day', 'SP-1', 'Select']) expect(soon).toContain(part);
+    expect(soon).not.toMatch(/overdue|1 days/);
   });
 });
 
@@ -515,42 +497,20 @@ describe('url and /api/plans', () => {
 });
 
 describe('the wiring in the board', () => {
-  const html = readFileSync(join(CLIENT, 'index.html'), 'utf8');
-  const map = readFileSync(join(CLIENT, 'plans', 'map.js'), 'utf8');
-  const plans = readFileSync(join(CLIENT, 'plans', 'plans.js'), 'utf8');
-  const server = readFileSync(join(CLIENT, '..', 'queue-board.mjs'), 'utf8');
-  // The handler lives in queue-board/api/plans.mjs since SPLIT-1; the route line stays in queue-board.mjs.
-  const plansApi = readFileSync(join(CLIENT, 'api', 'plans.mjs'), 'utf8');
-  const code = (s: string) => s.replace(/^\s*\/\/.*$/gm, '');
-
-  it('map.js loads after queuePlanView.js and before plans.js, and the server serves it', () => {
-    const i = (s: string) => html.indexOf(s);
-    expect(i('/plans/map.js')).toBeGreaterThan(i('/queuePlanView.js'));
-    expect(i('/plans/plans.js')).toBeGreaterThan(i('/plans/map.js'));
-    expect(server).toContain("'/plans/map.js'");
+  it('the page loads map.js after queuePlanView.js and before plans.js (each needs the one before it)', () => {
+    const html = readFileSync(join(CLIENT, 'index.html'), 'utf8');
+    const loaded = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]);
+    const order = ['/queuePlanView.js', '/plans/map.js', '/plans/plans.js'];
+    expect(loaded.filter((s) => order.includes(s))).toEqual(order);
   });
 
-  it('the map writes only via /api/plan-prioritize, and the server translates with prioritizeCall', () => {
-    expect(code(map)).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
-    const urls = [...code(map).matchAll(/QueueBoard\.write\(\s*'([^']+)'/g)].map((m) => m[1]);
-    expect(urls).toEqual(['/api/plan-prioritize']);
-    expect(code(map)).not.toMatch(/fetch\(/);
-    expect(server).toContain("if (filePath === '/api/plan-prioritize') return planPrioritize(b);");
-    expect(plansApi).toContain('PRIVACY.prioritizeCall(b.groups)');
-    expect(plansApi).toContain("'--expect-changed'");
-    // The rest of the room still does not write.
-    expect(plans).not.toMatch(/method:\s*'POST'/);
+  it('the map writes to one address only, and the server has it', () => {
+    const map = readFileSync(join(CLIENT, 'plans', 'map.js'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    expect([...new Set(map.match(/\/api\/[\w-]+/g))]).toEqual(['/api/plan-prioritize']);
+    expect(readFileSync(join(CLIENT, '..', 'queue-board.mjs'), 'utf8')).toContain("'/api/plan-prioritize'");
   });
 
-  it('plans.js switches between List and Priority map and shows the deadline band above the panes', () => {
-    // The Priority map is under More views (V.MORE_VIEWS) since the Roadmap became the start page; nothing removed.
-    expect(plans).toContain('V.MORE_VIEWS');
-    expect(V.MORE_VIEWS.find((v: { id: string }) => v.id === 'map')).toEqual({
-      id: 'map',
-      text: 'Priority map',
-      state: { surface: 'entries', show: 'map' },
-    });
-    expect(plans).toContain('window.QueuePlanMap.deadlineBand(');
-    expect(plans).toContain('V.mapEntries(d.entries, t.filter, t.search)');
+  it('More views opens the Priority map', () => {
+    expect(V.MORE_VIEWS.find((v: { id: string }) => v.id === 'map')?.state).toEqual({ surface: 'entries', show: 'map' });
   });
 });

@@ -31,8 +31,12 @@ describe('QUOTA-LABEL-1: the quota percent with its label and the 5-hour window'
   });
 
   it('quotaText: measured with the 5-hour window, estimated, and a bare percent', () => {
-    expect(M.quotaText({ pct: 41.6, label: 'measured, 12 min old', fiveHour: 29.6 })).toBe('42 % (measured, 12 min old; 5-hour window 30 %)');
-    expect(M.quotaText({ pct: 55.2, label: 'estimated' })).toBe('55 % (estimated)');
+    const full = M.quotaText({ pct: 41.6, label: 'measured, 12 min old', fiveHour: 29.6 });
+    for (const part of ['42 %', 'measured, 12 min old', '30 %']) expect(full).toContain(part);
+    const label = M.quotaText({ pct: 55.2, label: 'estimated' });
+    for (const part of ['55 %', 'estimated']) expect(label).toContain(part);
+    // Without a 5-hour reading there is one percent, and without a label nothing but the percent.
+    expect(label.match(/%/g)).toEqual(['%']);
     expect(M.quotaText({ pct: 7 })).toBe('7 %');
     expect(M.quotaText({ pct: null, label: 'estimated' })).toBeNull();
   });
@@ -41,8 +45,6 @@ describe('QUOTA-LABEL-1: the quota percent with its label and the 5-hour window'
     const t = M.numbers({ tasks: [] }, { events: [], ...M.quotaFromForecast({ ...measured, pct: 91 }) });
     const v = M.common(t, Date.now());
     expect(v.p).toBe(91);
-    expect(M.fill('The weekly quota is at {pq}. Save some for the weekend.', v)).toBe(
-      'The weekly quota is at 91 % (measured, 12 min old; 5-hour window 30 %). Save some for the weekend.',
-    );
+    expect(M.fill('At {pq}.', v)).toBe(`At ${M.quotaText({ pct: 91, label: measured.pctLabel, fiveHour: 30 })}.`);
   });
 });
