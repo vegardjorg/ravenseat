@@ -1412,7 +1412,7 @@ function writeMissionFiles(queue, selected, { scratch, head }) {
 const hiddenWarnings = (out) =>
   String(out ?? '')
     .split(/\r?\n/)
-    .filter((l) => /^WARNING: \S+: the prompt has invisible or control characters/.test(l));
+    .filter((l) => /^WARNING: \S+: the (?:prompt has invisible or control characters|orchestrator must run the queue round)/.test(l));
 
 /** `ravenseat pickable` (the usage is at the top of queue.mjs). */
 export function cmdPickable() {
