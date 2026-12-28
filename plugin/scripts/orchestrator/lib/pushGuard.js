@@ -976,7 +976,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   block: true,
   deliver: true,
   // PC-1b: `plan cleanup [--json]` only reads (cli/plans.mjs planCleanup: git log on the base branch and the plan check).
-  plan: ['show', 'get', 'cleanup'],
+  plan: ['show', 'get', 'cleanup', 'inbox'],
   // The project catalog (lib/catalog.js): read it and search it (find, lib/catalogIndex.js) before writing a helper or
   // picking a library; init, accept and index are the owner's.
   catalog: ['show', 'check', 'find'],
@@ -994,7 +994,26 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
       words: (w) => w.length === 0 || (w.length === 1 && !/^(set|reset|unset)$/i.test(w[0])),
     }),
   stats: (args) =>
-    readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,4}$/, '--transcript': PLAIN_PATH }, words: (w) => w.length <= 1 && w.every((x) => x === 'comms' || x === 'prompts') }),
+    readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,4}$/, '--transcript': PLAIN_PATH }, words: (w) => w.length <= 1 && w.every((x) => ['comms', 'prompts', 'rounds'].includes(x)) }),
+  // FRICTION-CUT-1: the views that write nothing (read in cli/, 2026-12-28). Left out because they save something: decide
+  // and since (the list ids an answer refers to), inspection (adds proposals), review-item, cost measure, helpers (turns a
+  // changed helper off), and capacity, guards and wiring with a writing word or flag.
+  status: (args) => readOnlyArgs(args, { flags: ['--json', '--runs', '--gates', '--agents', '--all', '--bar'] }),
+  state: (args) => readOnlyArgs(args, { flags: ['--json'], words: () => true }),
+  explain: (args) => readOnlyArgs(args, { flags: ['--json'], words: (w) => w.length <= 1 }),
+  resolutions: (args) => readOnlyArgs(args, { flags: ['--json', '--unlogged', '--all'], words: () => true }),
+  forecast: (args) => readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,3}$/, '--project': PLAIN } }),
+  calibrate: (args) => readOnlyArgs(args, { flags: ['--json'], valued: { '--days': /^\d{1,3}$/, '--min': /^\d{1,4}$/ } }),
+  schedule: (args) => readOnlyArgs(args, { flags: ['--json'], valued: { '--next': /^\d{1,3}$/ } }),
+  capacity: (args) => readOnlyArgs(args, { flags: ['--json'] }),
+  cost: (args) =>
+    readOnlyArgs(args, {
+      flags: ['--json', '--context', '--polls', '--reads', '--by-model'],
+      valued: { '--since': PLAIN_PATH, '--max': /^\d{1,4}$/, '--limit': /^\d{1,4}$/, '--split': PLAIN, '--session': PLAIN },
+    }),
+  guards: (args) => readOnlyArgs(args, { flags: ['--json'] }),
+  wiring: (args) => readOnlyArgs(args, { flags: ['--json'], words: (w) => w.length <= 1 }),
+  'context-measure': (args) => readOnlyArgs(args, { flags: ['--json'], valued: { '--from': PLAIN_PATH, '--to': PLAIN_PATH, '--days': /^\d{1,3}$/ } }),
   doctor: (args) => readOnlyArgs(args, { flags: ['--json', '--all'] }),
   // AUD-B3-6 (log review 17.12, point 6: 3 refusals): `projects` only prints the project overview (cli/projects.mjs
   // cmdProjects reads queue.json and takes no argument).
@@ -1013,7 +1032,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, <queue command> --help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry [--client antigravity|codex], heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, <command> --help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup|inbox, catalog show|check|find, settings [--json] (no set), stats, status, state, explain, resolutions, forecast, calibrate, schedule, capacity, cost, guards, wiring <id> and context-measure (as views only), doctor (no --fix), projects, follow [show <id>], setup --dry [--client antigravity|codex], heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the
@@ -1312,13 +1331,19 @@ function viaCli(t, i0, cwd) {
 }
 
 /**
- * FRICTION-READS-1: does the call only print a usage text? ravenseat.mjs turns `<queue command> --help` into `help
- * <command>` before the command runs, and the board has its own --help. Only --help alone: the other scripts (setup,
- * merge-track …) get it as an argument and would run, and queue.mjs run by hand does not know it.
+ * FRICTION-READS-1, FRICTION-CUT-1: does the call only print a usage text? The rule of ravenseat.mjs asksHelp, which turns
+ * the call into `help <command>` before anything runs: --help first or last for a queue command (not heavy or relay, which
+ * pass their words on), anywhere for a script. The board has its own --help, alone. queue.mjs run by hand does not know it.
+ * Every word must be plain and none may be `--`: a word the shell fills in could be the `--` that ends the rule.
  */
-const onlyHelp = (call, where) =>
-  where.viaCli === true && call.args.length === 1 &&
-  ((/^(?:--help|-h)$/.test(call.args[0]) && require('./cliHelp.js').QUEUE_COMMANDS.includes(call.name)) || (call.name === 'queue-board' && call.args[0] === '--help'));
+function onlyHelp(call, where) {
+  const { name, args } = call;
+  if (where.viaCli !== true || !args.every((x) => /^[\w./:=-]+$/.test(x) && x !== '--')) return false;
+  if (name === 'queue-board') return args.length === 1 && args[0] === '--help';
+  const isHelp = (x) => x === '--help' || x === '-h';
+  if (require('./cliHelp.js').QUEUE_COMMANDS.includes(name)) return isHelp(args[0]) || (!['heavy', 'relay'].includes(name) && isHelp(args.at(-1)));
+  return name !== 'queue' && SC.orchestratorScripts().has(name) && args.some(isHelp);
+}
 
 /** The deny reason for a queue agent's call of the queue CLI, or null (allowed). */
 function agentQueueReason(call, where = {}) {
@@ -1843,7 +1868,10 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  * Returns null (no decision) or { decision: 'ask'|'deny', reason, rule }; rule is a short word the guard log records
  * With several matches the strictest wins (deny over ask).
  */
-function assess(command, context = {}) {
+function assess(line, context = {}) {
+  // FRICTION-CUT-1: in the Bash tool a search pattern and a stored queue text are words bash only hands over, so no rule
+  // reads a command in them. The override check below (the owner's answers) reads the texts as written.
+  const command = bashTool(context) ? SC.withoutInertText(String(line ?? ''), { bonus: true }) : line;
   const { baseBranch, migrations, deployCommands } = values(context);
   const guarded = isGuardedAgent(context.agentType, context.guardedTypes, context.agentGuard);
   // push.irreversible (owner request 02.12, off switches): the main session's forced push, --all/--mirror, --tags and
@@ -2308,7 +2336,7 @@ function assess(command, context = {}) {
   // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. A queue agent is
   // denied all of them above; V1 (P0-3): an unguarded subagent gets the main session's dialog.
   if (!guarded && context.approvals) {
-    const override = require('./approvalAsk.js').overrideFinding(command, { ...context.approvals, tool: context.tool });
+    const override = require('./approvalAsk.js').overrideFinding(bashTool(context) ? SC.withoutSearchText(String(line ?? '')) : line, { ...context.approvals, tool: context.tool });
     if (override) findings.push(override);
   }
   // gh1 item 3: the main session's own GitHub writes (ghWriteFinding). Round 5 (owner decision): they ask whatever

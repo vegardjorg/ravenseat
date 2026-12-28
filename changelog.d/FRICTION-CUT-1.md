@@ -1,0 +1,1 @@
+Fixed: plain searches, PowerShell that only reads and long quoted queue texts no longer stop on a command word in the text, and queue agents may run the views that write nothing and `--help` of any command.

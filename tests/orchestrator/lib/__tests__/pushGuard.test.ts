@@ -1110,7 +1110,8 @@ describe('pg2: main session false asks narrowed, attacks and agents unchanged', 
     for (const c of R2) expect(answer(c, { ...TRACK, tool: 'PowerShell' }), c).toBe('deny unread-push');
     expect(answer(R3[0], TRACK)).toBe('deny queue-command');
     expect(answer(R3[1], TRACK)).toBe('deny unread-queue');
-    expect(answer(R3[2], TRACK)).toBe('deny queue-command');
+    // FRICTION-CUT-1: `status` alone is a free view now, so the line is denied for its unread loop instead.
+    expect(answer(R3[2], TRACK)).toBe('deny unread-queue');
     expect(answer(R3[3], TRACK)).toBe('deny unread-queue');
     expect(answer(R4, TRACK)).toBe('deny queue-command');
   });
@@ -1836,29 +1837,52 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     ])
       for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();
   });
-  it('--help beside anything else, or on a script that would run, opens no command that changes the queue', () => {
+  // FRICTION-CUT-1: ravenseat.mjs prints the usage for each of these and runs nothing (asksHelp there).
+  it('--help first or last on a queue command, and anywhere on a script, is free', () => {
     for (const c of [
       `${R} merge T-1 --help`,
       `${R} merge --help T-1`,
       `${R} status T-1 done --help`,
       `${R} undo --help --help`,
-      `${R} stats prompts --fix`,
-      `${R} stats prompts comms`,
-      `${R} settings set guards.unreadCommand off --help`,
       `${R} doctor --fix --help`,
-      `${R} merge --help; ${R} merge T-1`,
-      // queue.mjs itself knows no --help, and these scripts run with it as an argument.
-      `node /c/r/plugin/scripts/orchestrator/queue.mjs undo --help`,
       `${R} merge-track --help`,
       `${R} setup --help`,
+      `${R} setup --update --help local`,
       `${R} takeover --help`,
+    ])
+      expect(answer(c), c).toBeNull();
+  });
+  it('--help where the CLI would still run the command opens nothing', () => {
+    for (const c of [
+      `${R} stats prompts --fix`,
+      `${R} stats prompts comms`,
+      `${R} merge --help; ${R} merge T-1`,
+      `${R} merge T-1 --help T-2`,
+      `${R} merge T-1 -- --help`,
+      `${R} merge-track T-1 -- --help`,
+      `${R} merge T-1 "$X" --help`,
+      `${R} setup $X --help`,
+      `${R} board --port 1 --help`,
+      // queue.mjs itself knows no --help.
+      `node /c/r/plugin/scripts/orchestrator/queue.mjs undo --help`,
     ])
       expect(answer(c), c).toBe('deny queue-command');
     expect(answer(`${R} merge --he${String.fromCharCode(92)}lp`)).toMatch(/^deny /);
-    // The refusal of a script's --help names the form that only prints.
-    expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain(`Next: \`${R} help merge-track\``);
-    // And its allowed list promises --help only where it passes (review r1, L1).
-    expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain('<queue command> --help');
+    expect(assess(`node /c/r/plugin/scripts/orchestrator/queue.mjs undo --help`, { ...STD, ...TRACK })?.reason).toContain(`Next: \`${R} help undo\``);
+  });
+  it('FRICTION-CUT-1: the views that write nothing are free, their writing forms are not', () => {
+    for (const c of [
+      'status', 'status --json --runs --all', 'state', 'state T-1 --json', 'explain T-1', 'resolutions T-1 T-2', 'forecast --days 14',
+      'calibrate --json', 'schedule --next 3', 'capacity --json', 'cost', 'cost --by-model --since 2026-12-20', 'guards', 'wiring T-1',
+      'context-measure --days 7', 'stats rounds', 'plan inbox',
+    ])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }]) expect(answer(`${R} ${c}`, ctx), c).toBeNull();
+    for (const c of [
+      'status T-1 done', 'resolutions --mark-logged', 'cost measure T-1', 'cost --json measure T-1', 'capacity --mode x', 'capacity --set 5',
+      'guards add x', 'guards retire x', 'wiring T-1 --apply', 'wiring T-1 W1 --done', 'limit maxConcurrent 9', 'decide', 'since', 'inspection',
+      'review-item T-1', 'helpers', 'cost "$X"', 'plan capture x',
+    ])
+      expect(answer(`${R} ${c}`), c).toBe('deny queue-command');
   });
   it('PC-1b: the read-only plan cleanup is free; the writing plan sub-words stay denied', () => {
     for (const c of [`${R} plan cleanup`, `${R} plan cleanup --json`, `${R} plan show`, `${R} plan get P-1`])
