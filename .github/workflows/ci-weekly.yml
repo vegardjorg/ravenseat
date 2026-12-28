@@ -1,4 +1,4 @@
-# Weekly CI for Ravenseat: the full suite on Windows with node 20, the slowest job (about 30 min), off the push path.
+# Weekly CI for Ravenseat: the full suite on Windows with node 20, the slowest job (over 45 min), off the push path.
 # `engines` still says node >=20, so it keeps running; once a week and on demand (Actions tab, Run workflow) is enough
 # for an end-of-life node that the push jobs already cover on Ubuntu. The suite job is unsharded: nobody waits for it, and
 # a single run needs no check that the shards together ran every file. A second job runs the suite on macOS (node 22), and
@@ -23,7 +23,7 @@ jobs:
   test:
     name: test (windows-latest, node 20)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
