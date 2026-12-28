@@ -43,6 +43,10 @@
 //                              (its SPENT_DIR, ownerRecordWriteFinding); the test calls that guard for every name, so a
 //                              module that only mentions the file does not count
 //              Tree families (root 'tree') leave it out: the merge guard's protectedPaths cover them.
+//   offsite    true: `ravenseat backup` copies the family to the owner's private backup repo, with keys masked
+//              (lib/backup.js). Off by default, so a new family stays on this machine until someone marks it. Not `backup`,
+//              which is the copy kept next to the file. A family marked share "never" may carry it: share is the project's
+//              own repo, which others read
 //
 // ADDING A STATE FILE: add a family here with its trust mark (and use lib/store/index.js to read and write it). Doctor
 // names any data folder entry this register does not know as an INFO row, so a forgotten family shows up the first time
@@ -74,6 +78,7 @@ const BASE = Object.freeze({
   backup: 'none',
   onCorrupt: 'empty',
   share: 'optIn',
+  offsite: false,
   backend: 'auto',
   idScheme: null,
   match: [],
@@ -93,27 +98,27 @@ const LOCK_ORDER = Object.freeze(['queue', 'store']);
 const LIST = [
   { name: 'diagnostics', trust: 'public', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'cli/doctorBundle.mjs', match: [/^diagnostics-\d{4}-\d{2}-\d{2}\.json$/], note: 'doctor --bundle: one redacted diagnostics file the owner attaches to a GitHub issue (cli/doctorBundle.mjs, DX-2)' },
   // ---- The queue and what is written with it ----------------------------------------------------------------------
-  { name: 'queue', trust: 'track-denied', file: 'queue.json', writers: ['main', 'track', 'board'], backup: 'tiers', onCorrupt: 'fail', lock: 'queue', note: 'the queue (cli/context.mjs read/write, lib/stateFile.js)' },
+  { name: 'queue', trust: 'track-denied', offsite: true, file: 'queue.json', writers: ['main', 'track', 'board'], backup: 'tiers', onCorrupt: 'fail', lock: 'queue', note: 'the queue (cli/context.mjs read/write, lib/stateFile.js)' },
   { name: 'queue-snapshots', trust: 'public', dir: 'snapshots', kind: 'collection', note: 'rolling copies of queue.json (lib/stateSnapshots.js)' },
   // ARCHIVE-SHARDS-1: the commit goes by name within commitFirst, so the month files and the kept old archive land before
   // the marker that says the tasks are in them: a commit that stops part way never hides a task.
-  { name: 'archive-months', trust: 'public', dir: 'queue-archive', kind: 'collection', writers: ['main'], backup: 'prev', onCorrupt: 'broken', owner: 'lib/queueArchive.js', lock: 'queue', commitFirst: true, note: 'done tasks moved out of the queue, one file per month of archived_at, <YYYY-MM>.json or undated.json (lib/queueArchive.js)' },
+  { name: 'archive-months', trust: 'public', offsite: true, dir: 'queue-archive', kind: 'collection', writers: ['main'], backup: 'prev', onCorrupt: 'broken', owner: 'lib/queueArchive.js', lock: 'queue', commitFirst: true, note: 'done tasks moved out of the queue, one file per month of archived_at, <YYYY-MM>.json or undated.json (lib/queueArchive.js)' },
   { name: 'archive-old', trust: 'public', file: 'queue-archive-before-months.json', writers: ['main'], backup: 'prev', onCorrupt: 'broken', owner: 'lib/queueArchive.js', lock: 'queue', commitFirst: true, note: 'the archive as it was in one file, kept when it was split into months; nothing reads it (lib/queueArchive.js)' },
-  { name: 'queue-archive', trust: 'public', file: 'queue-archive.json', writers: ['main'], onCorrupt: 'broken', lock: 'queue', commitFirst: true, note: 'the format marker of the archive (version 2: the tasks are in queue-archive/), or the whole archive before the split (lib/queueArchive.js)' },
-  { name: 'plans', trust: 'public', file: 'plans.json', writers: ['main', 'track', 'board'], backup: 'prev', onCorrupt: 'fail', empty: null, lock: 'queue', note: 'the plan register (cli/context.mjs readPlans/writePlans)' },
-  { name: 'follow', trust: 'public', file: 'follow.json', writers: ['main'], onCorrupt: 'fail', lock: 'queue', note: 'follow up entries (lib/queueFollow.js)' },
-  { name: 'follow-reports', trust: 'public', dir: 'follow', kind: 'blob', backend: 'file-only', note: 'follow up reports' },
-  { name: 'missions', trust: 'public', dir: 'mission', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'long missions, <id>.md (agents read them by path)' },
+  { name: 'queue-archive', trust: 'public', offsite: true, file: 'queue-archive.json', writers: ['main'], onCorrupt: 'broken', lock: 'queue', commitFirst: true, note: 'the format marker of the archive (version 2: the tasks are in queue-archive/), or the whole archive before the split (lib/queueArchive.js)' },
+  { name: 'plans', trust: 'public', offsite: true, file: 'plans.json', writers: ['main', 'track', 'board'], backup: 'prev', onCorrupt: 'fail', empty: null, lock: 'queue', note: 'the plan register (cli/context.mjs readPlans/writePlans)' },
+  { name: 'follow', trust: 'public', offsite: true, file: 'follow.json', writers: ['main'], onCorrupt: 'fail', lock: 'queue', note: 'follow up entries (lib/queueFollow.js)' },
+  { name: 'follow-reports', trust: 'public', offsite: true, dir: 'follow', kind: 'blob', backend: 'file-only', note: 'follow up reports' },
+  { name: 'missions', trust: 'public', offsite: true, dir: 'mission', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'long missions, <id>.md (agents read them by path)' },
   { name: 'missions-legacy', trust: 'public', dir: 'missions', kind: 'blob', backend: 'file-only', share: 'never', note: 'the older folder name of mission/ (naming drift, plan part 2 point 11)' },
-  { name: 'owner-log', trust: 'track-denied', file: 'owner-log.json', writers: ['main'], onCorrupt: 'broken', share: 'never', owner: 'lib/ownerLog.js', lock: 'queue', commitFirst: true, note: 'owner rows the queue recorded (lib/ownerLog.js)' },
+  { name: 'owner-log', trust: 'track-denied', offsite: true, file: 'owner-log.json', writers: ['main'], onCorrupt: 'broken', share: 'never', owner: 'lib/ownerLog.js', lock: 'queue', commitFirst: true, note: 'owner rows the queue recorded (lib/ownerLog.js)' },
   { name: 'owner-mark-key', trust: 'track-denied', file: 'owner-mark.key', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'lib/ownerMark.js', note: 'the key of the owner mark (lib/ownerMark.js)' },
   // BOARD-KEY-1: the board's access key with board.key persistent (the default), kept so open tabs survive a restart.
   { name: 'board-key', trust: 'track-denied', file: 'board.key', kind: 'cache', onCorrupt: 'skip', writers: ['board'], share: 'never', owner: 'lib/boardKey.js', note: "the board's access key with board.key persistent (lib/boardKey.js); a written key would give its writer the owner's actions on the board" },
   // ---- Catalog, ids and guards ---------------------------------------------------------------------------------------
-  { name: 'ledger', trust: 'track-denied', file: 'catalog-accepted.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, decisions: {} }, commitFirst: true, note: "the owner's record of accepted design choices (cli/catalog.mjs)" },
+  { name: 'ledger', trust: 'track-denied', offsite: true, file: 'catalog-accepted.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, decisions: {} }, commitFirst: true, note: "the owner's record of accepted design choices (cli/catalog.mjs)" },
   { name: 'catalog-index', trust: 'track-denied', file: 'catalog-index.json', kind: 'cache', writers: ['main', 'track'], note: 'the code index (lib/catalogIndex.js)' },
   { name: 'claim-cache', trust: 'track-denied', file: 'claim-cache.json', kind: 'cache', writers: ['main', 'track', 'hook'], share: 'never', owner: 'lib/logic/conflicts.js', note: "the claim readers' disk cache of git answers (lib/logic/conflicts.js, CLAIM-SSOT-1)" },
-  { name: 'id-reservations', trust: 'public', file: 'id-reservations.json', writers: ['main', 'track'], backup: 'prev', onCorrupt: 'restorePrev', empty: { version: 1, ids: {} }, note: 'the highest id each scheme handed out (store.nextId), so a deleted record never frees its id' },
+  { name: 'id-reservations', trust: 'public', offsite: true, file: 'id-reservations.json', writers: ['main', 'track'], backup: 'prev', onCorrupt: 'restorePrev', empty: { version: 1, ids: {} }, note: 'the highest id each scheme handed out (store.nextId), so a deleted record never frees its id' },
   { name: 'decisions', root: 'tree', dir: 'docs/queue/catalog/decisions', kind: 'collection', backend: 'file-only', idScheme: 'D', onCorrupt: 'skip', note: 'design choices D-NNNN-<slug>.md, git-tracked' },
   // The default place; inspection.registryFile moves it (treeFileOf). lib/guardRegistry.js and lib/queueConfig.js read it.
   { name: 'guards', root: 'tree', file: '.ravenseat/guards.json', writers: ['main', 'track'], backend: 'file-only', idScheme: 'G', onCorrupt: 'fail', owner: 'lib/guardRegistry.js', pathSetting: 'inspection.registryFile', note: 'the guard registry, git-tracked (lib/guardRegistry.js)' },
@@ -154,7 +159,7 @@ const LIST = [
   { name: 'autonomy-log', trust: 'public', file: 'auto-transitions.log.jsonl', kind: 'log', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/autonomyLog.js', note: 'one row per automatic step (lib/autonomyLog.js LOG_FILE)' },
   // ---- Logs -------------------------------------------------------------------------------------------------------
   { name: 'time-log', trust: 'public', file: 'times.jsonl', kind: 'log', writers: ['main', 'track', 'hook'], onCorrupt: 'skip', share: 'never', match: [MONTH_ARCHIVE('times')], note: 'the time log and its monthly archives (lib/timeLogArchive.js)' },
-  { name: 'findings', trust: 'public', file: 'findings.jsonl', kind: 'log', writers: ['main', 'track'], onCorrupt: 'skip', match: [MONTH_ARCHIVE('findings')], note: 'the finding log and its monthly archives (lib/findingLog.js)' },
+  { name: 'findings', trust: 'public', offsite: true, file: 'findings.jsonl', kind: 'log', writers: ['main', 'track'], onCorrupt: 'skip', match: [MONTH_ARCHIVE('findings')], note: 'the finding log and its monthly archives (lib/findingLog.js)' },
   { name: 'log-index', trust: 'public', kind: 'cache', writers: ['main', 'track', 'hook'], onCorrupt: 'skip', share: 'never', match: [/\.jsonl\.[a-z]+\.idx$/], note: 'sidecar indexes of the logs (lib/store/logBackend.js): rebuilt from the log when missing or stale' },
   { name: 'changelog-archive', trust: 'public', file: 'changelog-archive.jsonl', kind: 'log', writers: ['main'], onCorrupt: 'skip', share: 'never', match: [MONTH_ARCHIVE('changelog-archive')], owner: 'lib/changelogArchive.js', note: 'queue changelog entries past the last 20 (lib/logic/edit.js), array fields as { added, removed, changed: [{ after, was, new }] }, and its monthly archives; never deleted (lib/changelogArchive.js)' },
   { name: 'test-runs', trust: 'public', file: 'test-runs.jsonl', kind: 'log', writers: ['main', 'track'], onCorrupt: 'skip', note: 'test run rows (cut at 512 KB)' },
@@ -177,9 +182,9 @@ const LIST = [
   { name: 'silent-snapshots', trust: 'public', dir: 'silent-snapshots', kind: 'collection', share: 'never', note: 'silent track snapshots (keep 20)' },
   { name: 'wait-runs', trust: 'public', dir: 'runs', kind: 'collection', share: 'never', note: 'wait mode runs: output, done files, key pointers and their locks (lib/waitMode.js)' },
   // ---- Handover, release notes, ask ---------------------------------------------------------------------------------
-  { name: 'handover', trust: 'public', file: 'handover-ongoing.md', kind: 'blob', backend: 'file-only', onCorrupt: 'skip', share: 'never', match: ['handover.md'], note: 'the ongoing handover note (lib/queueHandover.js)' },
-  { name: 'handover-archive', trust: 'public', dir: 'handover-archive', kind: 'blob', backend: 'file-only', share: 'never', commitFirst: true, note: 'monthly handover archives' },
-  { name: 'handover-json', trust: 'public', file: 'handover.json', writers: ['main'], onCorrupt: 'skip', lock: 'queue', share: 'never', note: 'the lean handover: owner rules and notes (lib/queueHandover.js, HANDOVER-PRUNE-1)' },
+  { name: 'handover', trust: 'public', offsite: true, file: 'handover-ongoing.md', kind: 'blob', backend: 'file-only', onCorrupt: 'skip', share: 'never', match: ['handover.md'], note: 'the ongoing handover note (lib/queueHandover.js)' },
+  { name: 'handover-archive', trust: 'public', offsite: true, dir: 'handover-archive', kind: 'blob', backend: 'file-only', share: 'never', commitFirst: true, note: 'monthly handover archives' },
+  { name: 'handover-json', trust: 'public', offsite: true, file: 'handover.json', writers: ['main'], onCorrupt: 'skip', lock: 'queue', share: 'never', note: 'the lean handover: owner rules and notes (lib/queueHandover.js, HANDOVER-PRUNE-1)' },
   { name: 'compact-snapshot', trust: 'public', file: 'compact-snapshot.json', kind: 'cache', writers: ['hook'], share: 'never', owner: 'lib/compactRestore.js', note: 'per session: branch, git status, active runs and last commits written at PreCompact and read back after the compaction (hook-after-compact.mjs, U5); newest 10 sessions' },
   { name: 'wave-active', trust: 'public', file: 'wave-active', kind: 'cache', onCorrupt: 'skip', share: 'never', note: 'the wave id the orchestrator set at wave start, one line of text (hook-time.mjs, hook-track-context.mjs)' },
   { name: 'changelog-frag-migrated', trust: 'public', file: 'changelog-frag-migrated', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'cli/tasks.mjs', note: 'the one-time marker that the CHANGELOG-FRAG-1 migration of the queued tasks ran (cli/tasks.mjs add); one line of text, only its presence counts' },
@@ -193,7 +198,7 @@ const LIST = [
   // a fixed table, the link is built from the repo and the number). track-denied (ISSUES-POLL-GUARD-1): lib/writeGuard.js
   // PROTECTED denies the issues folder directly under the data folder (storeRegister.test.ts keeps the two lists equal).
   { name: 'issues', trust: 'track-denied', dir: 'issues', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'issue bodies (issues import --with-body) and the timer poll file poll.json (cli/issues.mjs)' },
-  { name: 'suggestions', trust: 'public', dir: 'suggestions', kind: 'collection', note: 'suggestions' },
+  { name: 'suggestions', trust: 'public', offsite: true, dir: 'suggestions', kind: 'collection', note: 'suggestions' },
   { name: 'setup-base', trust: 'public', dir: 'setup-base', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'the plugin text setup last wrote per copy, the base of the three-way merge of setup --update (lib/setupMerge.js)' },
   { name: 'setup-merge', trust: 'public', dir: 'setup-merge', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'merges with conflict markers saved for the owner by setup --update (lib/setupMerge.js)' },
   { name: 'audit', trust: 'public', dir: 'audit', kind: 'collection', share: 'never', note: 'audit runs, one folder each: run.json, units.json, findings.json, log.jsonl, report.md (cli/audit.mjs auditDir); any session may write them, so the board shows what they say and nothing trusts them' },
@@ -265,6 +270,10 @@ const LIST = [
   { name: 'plugin-inbox', trust: 'track-denied', file: 'plugin-inbox.json', writers: ['main', 'board'], onCorrupt: 'broken', share: 'never', owner: 'lib/pluginInbox.js', note: "per plugin that takes messages from a chat: the paired user's id, a hash of the pair code, the codes of open questions, the used message ids. A paired user counts as the owner, so tracks may not write it; unreadable: no message is accepted until the next plugins pair" },
   // ---- PLAN-COPY-1 ----------------------------------------------------------------------------------------------------
   { name: 'plans-copied', trust: 'track-denied', dir: 'plans-copied', kind: 'collection', writers: ['main'], share: 'never', owner: 'lib/planCopy.js', note: "one file per class U task, <id>.json: the plan files receive copied to the main tree's plans/ and the hash of each text; a corrected plan replaces only a copy named here, unchanged. Missing or unreadable: no copy is replaced (lib/planCopy.js copiesOf)" },
+  // ---- QUEUE-BACKUP-1 -------------------------------------------------------------------------------------------------
+  { name: 'backup-choice', trust: 'track-denied', file: 'backup.json', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/backup.js', note: "the owner's backup choice: on, the repo, how often, the folder names there; unreadable: no backup runs and status says so (lib/backup.js)" },
+  { name: 'backup-state', trust: 'track-denied', file: 'backup-state.json', kind: 'cache', writers: ['main'], share: 'never', owner: 'lib/backup.js', note: 'the last backup: when, how it went, the size, what was masked or left out, and what has been said; unreadable: one is due (lib/backup.js)' },
+  { name: 'backup-repo', trust: 'track-denied', dir: 'backup-repo', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/backup.js', note: 'the clone of the backup repo; made again from the repo when it is damaged. The backup runs under backup.lock (family locks) (lib/backup.js)' },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));

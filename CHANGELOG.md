@@ -127,6 +127,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Codex session that leads the queue is told to run `ravenseat takeover` after a compaction, the Codex setup asks you to approve three hooks instead of nine (run it again with `--apply` to drop the other six), and the board's quota tile shows the quota of Codex or Antigravity when that client leads.
 - When Antigravity leads, the findings of an adversarial review are checked too: the pulse prints the command that checks them, and confirmed ones become proposed tasks.
 - With your yes in the chat, a session led by Codex or Antigravity posts an issue report, draft pull request or draft release to GitHub itself, one post per yes. This needs a session whose programs Ravenseat can see; a sandbox can hide them, and you then post from your own terminal.
+- `ravenseat backup on <repo>` copies the queue, plans and missions to a private git repo of your own, by itself and whichever client leads; keys it knows are masked in the copy, and a public repo gets nothing. Off by default.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

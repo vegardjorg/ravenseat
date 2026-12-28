@@ -104,6 +104,18 @@ startPluginReader(CONFIG);
 // A plugin that this command turns on: started when the command has written the config.
 if (['hooks', 'plugins'].includes(command) && a[1] === 'enable') process.on('exit', () => startPluginReader(KK.config({ fresh: true })));
 
+// QUEUE-BACKUP-1 (lib/backup.js): the commands only the leading session runs start a due backup, a hidden process nobody
+// waits for. No backup.json: one look at the disk. `wait` starts its own on its beat (cli/wait.mjs).
+const backupOn = () => fs.existsSync(`${FOLDER}/${require('./lib/store/families.js').family('backup-choice').file}`);
+const startBackup = (o = {}) => {
+  try {
+    return backupOn() ? require('./lib/backup.js').startDue({ root: CONFIG.root, folder: FOLDER, configFile: KK.configFile(), ...o }) : null;
+  } catch {
+    return null; // error-ignored: the backup never stops the command; it stays due, and backup status shows the last one
+  }
+};
+const backupStart = ['pulse-check', 'fill', 'receive', 'merge'].includes(command) ? startBackup() : null;
+
 // ---- Commands ----------------------------------------------------------------------------------------------
 if (command === 'init') {
   (await import('./cli/tasks.mjs')).cmdInit();
@@ -240,6 +252,8 @@ if (command === 'init') {
   await (await import('./cli/share.mjs')).cmdShare();
 } else if (command === 'private') {
   (await import('./cli/private.mjs')).cmdPrivate();
+} else if (command === 'backup') {
+  await (await import('./cli/backup.mjs')).cmdBackup();
 } else if (command === 'secrets') {
   await (await import('./cli/secrets.mjs')).cmdSecrets();
 } else if (command === 'unblock') {
@@ -411,4 +425,18 @@ if (command === 'init') {
 } else {
   // No command: every command word with a usage file (usage/index.js), and where the full text is.
   die(require('./usage/index.js').useText(CLI), command ? 1 : 0);
+}
+
+// QUEUE-BACKUP-1, after the command's own output. On a host that ends all a command started, pulse-check runs a backup that
+// missed two intervals itself (at most 60 s). Then show and pulse-check say what is new about the backup, once. Not in
+// --json, not where a pulse's one line is its answer (--until, --hold), and not in a tick nobody reads.
+if (command === 'pulse-check' && backupStart?.reason === 'host') startBackup({ inline: true });
+if (
+  ['show', 'pulse-check'].includes(command) &&
+  !['--json', '--stale', '--until', '--hold', '--unhold'].some((f) => a.includes(f)) &&
+  process.env.QUEUE_TICK !== 'run-once' &&
+  backupOn()
+) {
+  const B = require('./lib/backup.js');
+  if (!B.blockedHere()) for (const line of B.notice({ folder: FOLDER, cli: CLI })) console.log(line);
 }

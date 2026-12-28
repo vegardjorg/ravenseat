@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 366,
+  "max": 367,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
@@ -69,6 +69,10 @@
     {
       "file": "tests/orchestrator/lib/__tests__/machinesRun.test.ts",
       "reason": "MACH-RUN-1 (365 to 366; the mission names this file): a follower that is killed, three that start at once, a client that lives on over there and commits that go out and come home are what is tested, with real processes and real git; no file there covers the follower"
+    },
+    {
+      "file": "tests/orchestrator/__tests__/backupFlow.test.ts",
+      "reason": "QUEUE-BACKUP-1 (366 to 367; the mission names this file): that a due backup starts from pulse-check and from wait, reaches a bare repo as one commit, survives a process that ended half way and a damaged clone, and is never forced, shows only with the real queue.mjs and real git; what goes in, the masking and when it is due are unit tested in lib/__tests__/backup.test.ts"
     }
   ]
 }

@@ -41,6 +41,9 @@ const RUN = FOUR.map((args) => (args[0] === 'settings' ? [...args, '--by', 'hook
 
 /** The places that write the owner whoever runs the command: [file, the text on the line, the commands that reach it]. */
 const REFUSED: [string, string, string[]][] = [
+  ['cli/backup.mjs', "logBackup('backup-on', { every, by: 'owner' })", ['backup on']],
+  ['cli/backup.mjs', "logBackup('backup-on', { every: n, by: 'owner' })", ['backup on']],
+  ['cli/backup.mjs', "logBackup('backup-off', { by: 'owner' })", ['backup off']],
   ['cli/checks.mjs', "by: 'owner (checks)'", ['checks turn-on']],
   ['cli/private.mjs', "...row, by: 'owner' })", ['private add', 'private remove']],
   ['cli/run.mjs', "L.addToBonus(x, `The owner's answer: ", ['resume --answer']],
@@ -219,7 +222,7 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     const p = project(['all']);
     for (const args of [...new Set(REFUSED.flatMap(([, , commands]) => commands))].map((c) => c.split(' ')))
       for (const list of [args, ['queue', ...args, 'x']]) expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/always recorded as you/);
-    for (const args of [['share', 'status'], ['private', 'list'], ['qa'], ['checks', 'show'], ['plan', 'show'], ['issues', 'list'], ['resume', 'A-1', '--reason', 'fix']]) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
+    for (const args of [['share', 'status'], ['backup', 'status'], ['private', 'list'], ['qa'], ['checks', 'show'], ['plan', 'show'], ['issues', 'list'], ['resume', 'A-1', '--reason', 'fix']]) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
   });
 
   it('a bare -- hides nothing: only heavy takes one, and its own words before it are the plugin\'s too', () => {

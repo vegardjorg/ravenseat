@@ -104,6 +104,48 @@ describe('detect (injected callers only)', () => {
   });
 });
 
+describe('forBackup: may the queue\'s backup go there (QUEUE-BACKUP-1)', () => {
+  const [GH, GL] = ['git@github.com:acme/b.git', 'https://gitlab.com/acme/b.git'];
+  const noGh = () => {
+    throw new Error('gh not found');
+  };
+  const ask = (remoteUrl: string, answer: object | null, reached = true, gh: () => object | null = noGh) =>
+    RV.forBackup({
+      remoteUrl, gh, lsRemote: async () => reached,
+      fetchJson: async () => {
+        if (!answer) throw new Error('timeout');
+        return answer;
+      },
+    });
+
+  it('GitHub: gh first, else the API; a clear answer is the verdict', async () => {
+    const says = (visibility: string) => () => ({ status: 0, stdout: JSON.stringify({ visibility }) });
+    expect(await ask(GH, null, true, says('PRIVATE'))).toEqual({ verdict: 'private' });
+    expect(await ask(GH, null, true, says('PUBLIC'))).toEqual({ verdict: 'public' });
+    expect(await ask(GH, { status: 200, body: { private: false } })).toEqual({ verdict: 'public' });
+    expect(await ask(GH, { status: 200, body: { private: true } })).toEqual({ verdict: 'private' });
+  });
+
+  it('a 404 to a stranger is private only when git reaches the repo; share and the push guard still read it as unknown', async () => {
+    for (const url of [GH, GL]) {
+      expect(await ask(url, { status: 404, body: {} }), url).toEqual({ verdict: 'private' });
+      expect(await ask(url, { status: 404, body: {} }, false), url).toMatchObject({ verdict: 'failed' });
+      expect((await RV.detect({ remoteUrl: url, gh: noGh, fetchJson: async () => ({ status: 404, body: {} }) })).visibility, url).toBe('unknown');
+    }
+  });
+
+  it('GitLab says it itself; no answer, a rate limit and an answer nobody can read are a failed try, never a yes', async () => {
+    expect(await ask(GL, { status: 200, body: { visibility: 'public' } })).toEqual({ verdict: 'public' });
+    expect(await ask(GL, { status: 200, body: { visibility: 'private' } })).toEqual({ verdict: 'private' });
+    for (const url of [GH, GL])
+      for (const answer of [null, { status: 403, body: {} }, { status: 429, body: {} }, { status: 200, body: {} }]) expect(await ask(url, answer), JSON.stringify(answer)).toMatchObject({ verdict: 'failed' });
+  });
+
+  it('another host cannot be asked', async () => {
+    expect(await ask('https://git.example.org/a/b.git', null)).toEqual({ verdict: 'other' });
+  });
+});
+
 describe('the cache in the data folder (24 h)', () => {
   const now = Date.parse('2026-11-15T12:00:00Z');
 
