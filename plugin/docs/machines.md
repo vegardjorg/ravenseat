@@ -22,9 +22,9 @@ keeps your own files apart, and does not limit the network or the rest of the ma
 
 You need:
 
-- this computer: `ssh`, `ssh-keygen` and `git`
+- this computer: `ssh`, `ssh-keygen` and `git`, with your name and email set in git (`user.name` and `user.email`)
 - the other machine: macOS or Linux with an SSH server, `git`, `node` 20 or newer, and at least one of Claude Code, Codex and
-  Antigravity, signed in as that user
+  Antigravity, signed in as that user. SSH must answer on port 22: `add` takes no other port
 
 ## Set up
 
