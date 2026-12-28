@@ -105,6 +105,9 @@ describe('the archive of done tasks through the CLI', () => {
     expect(info.out).toMatch(/^ARCHIVED \(read-only\): OLD is done/);
     expect(info.out).toContain('Task OLD');
     expect((await ravenseat(['info', 'OLD', '--field', 'status'])).out.trim()).toBe('done');
+    const unknown = await ravenseat(['info', 'OLD', '--field', 'questions']);
+    expect(unknown.code).toBe(1);
+    expect(unknown.err).toMatch(/OLD does not have the field questions\. It has: .*\bstatus, .*\btitle\b/);
     const explain = await ravenseat(['explain', 'GONE']);
     expect(explain.code, explain.err).toBe(0);
     expect(explain.out).toContain('GONE (cancelled): archived (read-only)');

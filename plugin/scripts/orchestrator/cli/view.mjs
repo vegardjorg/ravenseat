@@ -461,6 +461,9 @@ export function infoJson(o, { cli = CLI } = {}) {
   return Object.keys(left).length ? { ...out, left_out: { ...left, all: `${cli} info ${o.id} --json --full` } } : o;
 }
 
+/** The error for a field the task does not have, with the fields it has (names only), so the next call is right. */
+export const unknownFieldText = (o, field) => `${o.id} does not have the field ${field}. It has: ${Object.keys(o).sort().join(', ')}`;
+
 /** `ravenseat info` (the usage is at the top of queue.mjs). */
 export function cmdInfo() {
   // ---- Fixed lookups instead of `node -e` against queue.json ----
@@ -492,7 +495,7 @@ export function cmdInfo() {
   const field = val('--field');
   if (field) {
     const v = L.infoField(o, field);
-    if (v === undefined) die(`${id} does not have the field ${field}`);
+    if (v === undefined) die(unknownFieldText(o, field));
     console.log(L.infoValueText(v));
   } else if (a.includes('--json')) console.log(JSON.stringify(a.includes('--full') ? o : infoJson(o), null, 2));
   else

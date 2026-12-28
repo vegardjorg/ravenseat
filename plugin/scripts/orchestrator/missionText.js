@@ -1168,6 +1168,39 @@ function inHeavySlot(command, cli) {
   return `${cli} heavy -- ${/[&|;<>]/.test(command) ? q + command + q : command}`;
 }
 
+/** At most this many held files by name in the mission; the rest is a count. */
+const HELD_MAX = 10;
+/** Folders every task has files in: being in the same one says nothing about the same area. */
+const SHARED_FOLDER = /(?:^|\/)(?:__tests__|tests?|changelog\.d)\//i;
+
+/**
+ * FRICTION-CUT-2: the files other active tasks hold in this task's area, so the track writes a WIRE line at once instead
+ * of asking for the file first. The area is the files the mission names (first in the list), then the folders of the
+ * task's owned files, shared patch and reads. Its own files are never in it. Who holds what is conflicts.js effectiveClaims.
+ * @param {object|null} task  @param {object[]|null|undefined} tasks queue.json tasks
+ * @returns {string[]}
+ */
+function heldFiles(task, tasks) {
+  if (!task || !Array.isArray(tasks)) return [];
+  const C = require('./lib/logic/conflicts.js');
+  const paths = (x) => (Array.isArray(x) ? x.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().replace(/\\/g, '/').replace(/^\.\//, '')) : []);
+  const folder = (p) => p.slice(0, p.lastIndexOf('/') + 1).toLowerCase();
+  const mine = [...paths(task.owned_files), ...paths(task.shared_patch)];
+  const area = new Set([...mine, ...paths(task.reads)].filter((p) => !SHARED_FOLDER.test(p)).map(folder));
+  const text = String(task.mission ?? '').replace(/\\/g, '/').toLowerCase();
+  const named = new Set();
+  const near = new Set();
+  for (const other of tasks) {
+    if (!other || other.id === task.id) continue;
+    for (const f of paths(C.effectiveClaims(other))) {
+      if (mine.some((m) => C.fileOverlap(m, f))) continue;
+      if (text.includes(f.toLowerCase())) named.add(f);
+      else if (area.has(folder(f)) && !SHARED_FOLDER.test(f)) near.add(f);
+    }
+  }
+  return [...named, ...near];
+}
+
 /**
  * The closing checklist: owned files, the do-not list, the acceptance criteria and the verify command. 8 to 10 lines.
  * Pure. `task` may be null (a wave mission without a queue task): the lines then point to the mission.
@@ -1177,9 +1210,10 @@ function inHeavySlot(command, cli) {
  *   Node has no vitest). `cls` = the track's class; U (investigation, no production code) gets no test clause (V3, P1-11).
  *   `lines` = the client's own lines (owned, verify, commit, result; null drops the line), by default the `checklist` of
  *   the task's client addendum (CX-SEC-1: a read-only Codex track is not told to commit or run the gates).
+ *   `held` = heldFiles' result: one more line with at most HELD_MAX names; none when it is empty.
  * @returns {string}
  */
-function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task), testLevel = 'default' } = {}) {
+function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task), testLevel = 'default', held = [] } = {}) {
   const list = (x, n) => {
     const l = Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : [];
     if (!l.length) return null;
@@ -1208,6 +1242,7 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
     CHECKLIST_HEADING,
     own('owned', `- [ ] Changed only your owned files: ${owned ?? 'what the mission names (list them in the report)'}.`),
     `- [ ] Do not change${reads ? ` the reads (${reads}),` : ''} files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.`,
+    held.length ? `- [ ] Other tasks hold these now, so go straight to a WIRE line: ${list(held, HELD_MAX)}.` : null,
     '- [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.',
     acceptLine,
     testLevel === 'lint'
@@ -1268,6 +1303,7 @@ module.exports = {
   CLASSES,
   CHECKLIST_HEADING,
   missionChecklist,
+  heldFiles,
   checklistTask,
   toolCatalog,
   READ_FIRST_MAX,
