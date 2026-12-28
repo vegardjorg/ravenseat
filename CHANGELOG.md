@@ -132,6 +132,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat backup on <repo>` copies the queue, plans and missions to a private git repo of your own, by itself and whichever client leads; keys it knows are masked in the copy, and a public repo gets nothing. Off by default.
 - `ravenseat doctor` says if each client you use is signed in, with the command that signs it in; Routing and `machines` now check Antigravity too, and the pulse says when a quiet track only waits for you to approve a call.
 - The board shows your other machines: which are online, what each works on and its last step, and how loaded it is (two panels of the plugin `machines`)
+- A Backup section on the board, first under Settings > Git & Push: turn the backup on or off, see where it goes, how often and how the last one went, back up now, and copy the command that restores it on a new computer. An open board also starts a backup that is due.
 
 ### Hardened
 - The push guard also reads the command text given to `ravenseat bisect --cmd`, so a forced push in it is stopped.

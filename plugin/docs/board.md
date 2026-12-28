@@ -586,11 +586,16 @@ top, seen from every tab; under them the settings are in four tabs named after w
 |---|---|
 | **Run & Cost** | **Models**, Limits and cost (concurrent tracks, daily quota, night run, the agents' context), Machine load, **Other clients**, **Auto-accept proposals**, **Helper agents**, **External review**, Review and agents, Scope and catalog |
 | **Quality & Safety** | Gates (the gate time limits among them), Tests and evidence, the **Show the Checks tab** switch, Checks tab and learning, File and read guards, Command and secret guards, Permission prompts |
-| **Git & Push** | Project and git, Merge and push (who pushes, pull requests, migrations), **Tidy**, Private and sharing, History and storage, **Undo last** |
+| **Git & Push** | **Backup** (on or off, where to, how often, how the last one went, **Back up now** and the restore command), Project and git, Merge and push (who pushes, pull requests, migrations), **Tidy**, Private and sharing, History and storage, **Undo last** |
 | **Board & Interface** | **Guidance**, Board and advice (owner questions, writing style), Theme, Plans and focus, **Keyboard shortcuts**, **Cloud**, and **Logo and mascot** last |
 
 Under the tabs, one closed fold, **Diagnostics & config file**, holds **Add a custom helper**, the helper runs,
 **Modules**, **Setup**, **Rules from the skill** and the rows that are read only or changed in the file.
+
+**Backup** runs the same `ravenseat backup` commands as the terminal, with the same refusals, and shows an error at the
+button you pressed. **Turn on** first shows what is copied, where to and who can read it; nothing is sent before you say yes there.
+**Turn off** leaves the files already in the backup where they are. An open board also starts a backup that is due: it looks
+when it starts and then once a minute, whichever client leads the queue. Demo mode starts none.
 
 **Find a setting** searches every tab at once: the title, the key, the group, the explanation and the plain words a
 new user types for each row (`lib/settings/keywords.json`: "money" finds the daily quota, "timeout" the gate time
@@ -598,7 +603,7 @@ limits, "database" the migration rows, "pull request" the draft PR row). A synon
 use ("too many agents" also searches concurrent and slots). Words match whole or from their start, so "pr" never finds
 "process". While the box has words, the hits show in place of the tabs, best first, each with its tab and group; the
 count is read out by a screen reader, `Esc` empties the box and the tabs come back. A link to a row that is not a hit
-empties the search and opens the row in its tab. The board's own sections are found too (**Theme** for "dark mode",
+empties the search and opens the row in its tab. The board's own sections are found too (**Theme** for "dark mode", **Backup** for "lost computer",
 **Undo last** for "undo", **Tidy**, **Modules**, **Add a custom helper**, **Setup**, **Rules**), each only while the
 section is drawn (Modules only while a module has no switch of its own): the hit names its tab and the section and is
 a link that opens the section in its tab. With **Show only what I changed** on, the search looks only at the changed rows; a
@@ -1103,12 +1108,12 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
 - `board/longlist.js` and `board/longlist.css`: the one long list (`longList`: groups, 10 rows first, **Show all**), long
   text (`longText`), fold (`longFold`) and queue reason in plain words (`reasonInWords`). Use them on every page with
   many rows or a long text, never a "show more" of the page's own.
-- `board/`: the board itself, 42 classic scripts that `index.html` loads in this order with `defer`:
+- `board/`: the board itself, 43 classic scripts that `index.html` loads in this order with `defer`:
   `core.js` (constants, the state, helpers, toasts), `helptexts.js` (the `HELP_TEXTS` registry), `tips.js` (tips and
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the external review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and its count), `checks.js` (the Checks tab), `routing.js` (the Routing tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the external review: its section in Settings, the counter at the top and the last results under Checks), `backup.js` (the section Backup in Settings), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and its count), `checks.js` (the Checks tab), `routing.js` (the Routing tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint), `learn.js` (the Learn coach) and `start.js` (update banner, logo and
@@ -1135,5 +1140,5 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   files run only on the server and are never served (`STATIC` is an allow list).
 - `data/`: what those routes send, built on the server, one module per group: `tracks.mjs` (git, base health, push
   batch and the agent badges), `state.mjs` (the board's state), `statistics.mjs` (the time log, Statistics, History,
-  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the external review), `securityAudit.mjs` (the last security audit) and `setup.mjs` (the update
+  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the external review), `backup.mjs` (the backup, and the start of one that is due), `securityAudit.mjs` (the last security audit) and `setup.mjs` (the update
   banner and the setup panel). Each keeps its own caches; like `api/`, never served.

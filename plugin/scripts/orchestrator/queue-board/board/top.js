@@ -462,6 +462,7 @@ function drawMenuMarker(tab, name, n, words) {
  */
 function drawMenuMarkers() {
   if (typeof drawAdvReview === 'function') drawAdvReview(); // the review counter (board/advReview.js) follows every state too
+  if (typeof drawBackup === 'function') drawBackup(); // and so does Backup in an open Settings (board/backup.js)
   const decisions = typeof DV === 'function' && DV() && typeof decisionItems === 'function' ? decisionItems().length : (t.data?.inbox?.count ?? 0);
   drawMenuMarker($('show-decisions'), 'Decisions', decisions, ['waiting', 'waiting', 'something waiting']);
   const checks = $('show-checks');

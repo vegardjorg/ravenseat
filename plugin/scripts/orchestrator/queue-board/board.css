@@ -5278,6 +5278,43 @@ body.with-option-line .board {
   margin-top: var(--distance-md);
 }
 
+/* Settings > Backup (board/backup.js): an address is long, so its field takes the line and the button wraps under it. */
+.backup-where {
+  flex-wrap: wrap;
+}
+
+.backup-where input {
+  flex: 1 1 220px;
+  width: auto;
+  min-width: 0;
+}
+
+/* The label wraps beside its box, not under it. */
+.backup-create {
+  flex-wrap: nowrap;
+  margin-top: var(--distance-sm);
+}
+
+/* What a yes would do, with the yes in it. */
+.backup-explain {
+  margin-top: var(--distance-md);
+  padding: var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+}
+
+.backup-explain:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+
+.backup-explain p {
+  margin: 0 0 var(--distance-sm);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 /* Warning: all text in the line in on-error-container, so the contrast holds. */
 .focusLine.notice .stripe-name,
 .focusLine.notice .focus-tall,
