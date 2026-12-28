@@ -67,6 +67,25 @@ describe('redYesCheck: the yes past a red check', () => {
   });
 });
 
+// PUSH-DOCS-1: what the owner's "push" line lets out to the base (null), or why not. Git is passed in.
+describe('baseWordWhy: a word for the base', () => {
+  const TIP = 'abc1234'.padEnd(40, '0');
+  const git = (o: { heads?: string | null; at?: string | null; onBase?: boolean } = {}) => (args: string[]) =>
+    args[0] === 'merge-base' ? (o.onBase === false ? null : '') : args.includes('--points-at') ? (o.at === undefined ? 'docs-fix' : o.at) : o.heads === undefined ? 'main\ndocs-fix' : o.heads;
+  const why = (said: string, o: object = {}, src: string | null = null) => PB.baseWordWhy({ said, base: 'main', remote: 'origin', src, tip: TIP, git: git(o) });
+
+  it('a bare word, a word that names the base, and one with other words count; one that names only another branch does not', () => {
+    for (const said of ['push', 'ok, push it now', 'push main', 'push main and docs-fix', 'looks fine, push', 'push batch/ first']) expect(why(said), said).toBeNull();
+    expect(why('push docs-fix')).toBe('that line names docs-fix, not main');
+  });
+  it('git that gives no answer holds: no list of branches, or no word that the commit is on the local base', () => {
+    expect(why('push docs-fix', { heads: null })).toBe('git could not list the branches, and that line may name one');
+    expect(why('push', { heads: null })).toBeNull(); // it names nothing
+    expect(why('push', { onBase: false, at: null }, 'docs-fix')).toContain('abc1234 is not on the local main');
+    for (const said of ['push docs-fix to main', 'push abc1234 to main']) expect(why(said, { onBase: false }, TIP), said).toBeNull();
+  });
+});
+
 // rf1: a red full run with known failing files names them and the narrow next step, never a bare "run gates --full".
 describe('fullGateText with failing test files (rf1)', () => {
   it('names every file up to ten and the narrow next step; without files the old hint', async () => {

@@ -403,7 +403,8 @@ describe('AGY-PUSH-CHAT-1: an ordinary push from the Antigravity chat', () => {
   /** The answer to one call: the checks of what is sent find nothing (they have their own tests), the question about the owner's word is the real one. */
   const send = async (command: string, transcriptPath: string | null, { ids = { conversationId: AG.CONV }, more = {}, env = {}, made, raw, elapsed = () => 0 }: Ask = {}) => {
     const { ownerPushQuestion } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
-    const git = (_cwd: string, args: string[]) => (made ? made(args) : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? TIP : null);
+    // The local branches (PUSH-DOCS-1): the guard asks for them when the owner's word may name one.
+    const git = (_cwd: string, args: string[]) => (made ? made(args) : args[0] === 'for-each-ref' && args.includes('refs/heads/') ? 'main' : args[0] === 'rev-parse' && !args.at(-1)?.startsWith('refs/tags/') ? TIP : null);
     const none = () => null;
     const questions = { pushVerdict: none, secretQuestion: none, controlsQuestion: none, trackingDeny: none, batchQuestion: none, tagOnBase: none, ownerPushQuestion: (cwd: string, k: object, x: object) => ownerPushQuestion(cwd, k, x, git), ...more };
     const shellContext = { get k() { return config(); }, git, questions, readEnvironment: none, dataFolder: () => data, configFile: () => path.join(root, 'queue.config.json') };

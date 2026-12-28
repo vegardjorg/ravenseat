@@ -78,6 +78,7 @@ function chat(...rows: object[]) {
       if (args.includes('--abbrev-ref')) return 'main';
       if (args.includes('--git-common-dir')) return gitDir;
       if (args[0] === 'for-each-ref' && args.includes('refs/tags/')) return o.tags === undefined ? 'refs/tags/nightly\nrefs/tags/release/34\nrefs/tags/v0.34.0\nrefs/tags/v0.35.0' : o.tags;
+      if (args[0] === 'for-each-ref' && args.includes('refs/heads/')) return 'main\nfeat'; // PUSH-DOCS-1: a word may name a branch
       if (args[0] === 'remote') return o.remotes === undefined ? remoteRows('origin', 'https://github.com/o/r.git') : o.remotes;
       if (args[0] === 'config') return o.remoteConfig === undefined ? 'remote.origin.url https://github.com/o/r.git' : o.remoteConfig;
       if (args[0] === 'rev-parse') return tip;

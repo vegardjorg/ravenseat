@@ -1609,7 +1609,7 @@ const redWay = ({ code, base, tip }, wordToo = false) =>
  * PUSH-DOCS-1: why the owner's "push" line (`said`) lets no push of the base through, or null when it does. A line that names
  * another branch and not the base is about that branch (batch/ sends the base's own commit, so it stays). A commit that is
  * not on the local base (`src`: the source the push names) goes only when the line names it: by that source, by its sha,
- * or by a branch that stands on it. A bare "push" means the local base. Git that cannot say it is there: not there.
+ * or by a branch that stands on it. A bare "push" means the local base. Git that gives no answer: a reason (fail closed).
  */
 function baseWordWhy({ said, base, remote, src = null, tip, git }) {
   const words = askWords(said);
@@ -1620,7 +1620,8 @@ function baseWordWhy({ said, base, remote, src = null, tip, git }) {
   const known = [PUSH_FILLER, TAG_WORDS, SEND_VERBS, REMOTE_WORDS];
   const other = words.filter((w) => !w.startsWith('batch/') && !known.some((set) => set.has(w.toLowerCase())));
   if (other.length && !words.some((w) => w === base || w === `${remote}/${base}`)) {
-    const all = heads([]) ?? []; // no list: the word is about the base, as it was before branches were read here
+    const all = heads([]);
+    if (!all) return 'git could not list the branches, and that line may name one';
     const named = other.find((w) => all.includes(w));
     if (named) return `that line names ${named}, not ${base}`;
   }
