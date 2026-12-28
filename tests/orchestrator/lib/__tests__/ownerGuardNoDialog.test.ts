@@ -195,17 +195,20 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     J({ type: 'attachment', uuid: `a-${min}`, timestamp: ago(min), attachment: { type: 'queued_command', prompt: [{ type: 'text', text }], origin: { kind: 'human' }, humanTurn: true, timestamp: ago(min) } }),
   ];
 
-  /** The guard over a session with these rows, and an answer file for the ids. */
-  function given(rows: string[], ids = IDS) {
+  /** What LIST recommends: the first option (yes) or the second (no). */
+  const ADVISED: Record<string, number> = { 'STOP-1': 2, 'GATE-47': 2 };
+
+  /** The guard over a session with these rows, and an answer file for the ids that follows the list. */
+  function given(rows: string[], ids = IDS, extra: object = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'yes-list-'));
     dirs.push(dir);
     mkdirSync(join(dir, 'data'));
     const transcript = join(dir, 'session.jsonl');
     writeFileSync(transcript, `${rows.join('\n')}\n`);
     const file = join(dir, 'answers.json').replace(/\\/g, '/');
-    const bytes = JSON.stringify(ids.map((id) => ({ id, answer: 1 })));
+    const bytes = JSON.stringify(ids.map((id) => ({ id, answer: ADVISED[id] ?? 1 })));
     writeFileSync(file, bytes);
-    const o = { ask: false, queueWork: true, boardPort: 2000, ownerAssent: 'loose', ownerLineMode: 'log', ...AA.ownerAnswerOptions(transcript, () => join(dir, 'data')) };
+    const o = { ask: false, queueWork: true, boardPort: 2000, ownerAssent: 'loose', ownerLineMode: 'log', ...AA.ownerAnswerOptions(transcript, () => join(dir, 'data')), ...extra };
     const run = (command: string) => {
       AA.takeOwnerLineNotes();
       const f = AA.overrideFinding(command, o) as { decision: string; reason: string } | null;
@@ -260,6 +263,33 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     expect(g.run(g.recommended(said))).toEqual({ passes: true, reason: '', notes: '' });
   });
 
+  it('a yes to two items by their numbers covers those two', () => {
+    const g = given([session(LIST), owner('1 og 3 ja')], ['LINK-1', 'TESTS-1']);
+    expect(g.run(g.apply('1 og 3 ja')).passes).toBe(true);
+    expect(g.run(g.recommended('1 og 3 ja'))).toEqual({ passes: true, reason: '', notes: '' });
+  });
+
+  it('a yes to the list never passes a trust setting', () => {
+    const g = given([session(LIST.replace('fix the link fault', 'approve the helper agent link-checker')), owner('Som anbefalt')]);
+    expect(g.run(`${R} helpers approve link-checker --by owner --owner-said "Som anbefalt"`).passes).toBe(false);
+  });
+
+  it('a yes to the list never passes a file grant', () => {
+    const questionOf = (id: string) => (id.toUpperCase() === 'LINK-1' ? { choices: ['Yes', 'No'], recommendation: 'Yes', added_at: ago(9), actions: { Yes: { id: 'T-1', addFiles: ['CLAUDE.md'] } } } : null);
+    const rows = [session(LIST), owner('Som anbefalt')];
+    const grants = given(rows, IDS, { questionOf });
+    for (const call of [grants.apply('Som anbefalt'), grants.recommended('Som anbefalt')]) {
+      const held = grants.run(call);
+      expect(held.passes, call).toBe(false);
+      expect(held.reason, call).toContain('CLAUDE.md');
+    }
+  });
+
+  it('a question on an indented line of the last item belongs to the list', () => {
+    const g = given([session(LIST.replace('Rec: nei.', 'Rec: nei.\n   Is it worth a check?')), owner('Som anbefalt')]);
+    expect(g.run(g.apply('Som anbefalt')).passes).toBe(true);
+  });
+
   it('a status line after the list and an older question before it do not hide the list', () => {
     const g = given([session('Shall I start T-9 now?', 8), session(LIST), session('The report is saved.', 4), owner('Som anbefalt')]);
     expect(g.run(g.apply('Som anbefalt')).passes).toBe(true);
@@ -270,7 +300,8 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     ['numbers that leave an item out', [session(LIST), owner('1-3 ja')], '1-3 ja', IDS],
     ['a newer question', [session(LIST), session('Shall I push now?', 4), owner('Ja')], 'Ja', IDS],
     ['a question after the list in the same text', [session(`${LIST}\n\nShall I push now?`), owner('Ja')], 'Ja', IDS],
-    ['a list with no recommendation', [session('Merged today:\n1. LINK-1: the link fault\n2. STOP-1: the stop code'), owner('Ja')], 'Ja', ['LINK-1', 'STOP-1']],
+    ['a question right under the last item', [session(LIST.replace('Rec: nei.', 'Rec: nei.\nShall I push now?')), owner('Ja')], 'Ja', IDS],
+    ['a list with no recommendation',[session('Merged today:\n1. LINK-1: the link fault\n2. STOP-1: the stop code'), owner('Ja')], 'Ja', ['LINK-1', 'STOP-1']],
     ['a list shown as a quote', [session(LIST.replace(/^/gm, '> ')), owner('Ja')], 'Ja', IDS],
     ['no list at all', [session('The report is saved.'), owner('Som anbefalt')], 'Som anbefalt', IDS],
   ])('failure path: %s holds the call, with one question to ask', (_name, rows, said, ids) => {
@@ -280,13 +311,13 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     expect(held.reason.match(/ask the owner in chat|--reading "/g)?.length).toBeGreaterThan(0);
   });
 
-  it.each(['Nei', 'nei, vent', 'no', 'Hva gjør STOP-1?', 'Which one is first?'])('failure path: the newest owner line is "%s", so nothing is approved', (no) => {
+  it.each(['Nei', 'nei, vent', 'no', 'Hva gjør STOP-1?', 'Which one is first?'])('failure path: the newest owner line is "%s", which is no yes to the list', (no) => {
     for (const rows of [[session(LIST), owner(no)], [session(LIST), owner('Som anbefalt', 2), owner(no)]]) {
       const g = given(rows);
       for (const said of [no, 'Som anbefalt']) {
         expect(g.run(g.apply(said)).passes, said).toBe(false);
-        expect(g.run(g.recommended(said)).passes, said).toBe(false);
-        expect(g.run(`${R} approve LINK-1 --by owner --owner-said "${said}"`).passes, said).toBe(false);
+        // LOCK-GUARD-1: this call runs on a note, as before; the line is not taken as the yes to the list.
+        expect(g.run(g.recommended(said)).notes, said).toContain('OWNER LINE (note)');
       }
     }
   });

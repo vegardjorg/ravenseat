@@ -204,26 +204,6 @@ const NO_PARTS = /[不否没沒別别勿]|いいえ|いや|ない|ません|だ�
 /** True when the plain words of a line hold a word that says no, wait or except. */
 const saysNo = (words) => NO_PARTS.test(words) || words.split(' ').some((w) => NO_WORDS.has(w));
 
-/** YES-LIST-1: the words that make a line with a no or a question in it more than that ("ja, men vent med T-2", "kun T-1"). */
-const YES_BESIDE_NO = new Set(
-  'yes yep yeah ok okay sure agreed approve approved recommended go merge start continue resolve all only except ja jo jepp japp jada greit godkjent godkjenn anbefalt kjør alle kun bare unntatt 👍 ✅'.split(' '),
-);
-/**
- * YES-LIST-1: is the owner's line a no or a question and no yes ("nei", "nei, vent", "What does T-1 do?")? Then it approves
- * nothing, whatever ids it names (findings.js). A no first is a no ("not okay"). An id is no word of it (the "T" of T-1).
- */
-function noOrQuestion(text) {
-  const own = String(text ?? '');
-  const words = plainWords(own.replace(/[A-Za-z]\w*(?:-\w+)+/g, ' '));
-  const list = words.split(' ');
-  if (YES_BESIDE_NO.has(list[0])) return false;
-  return saysNo(list[0]) || (!list.some((w) => YES_BESIDE_NO.has(w)) && (saysNo(words) || hasQuestionMark(own)));
-}
-
-/** YES-LIST-1: does the call approve what it names: `approve`, or decide's recommended answers? An answer file can hold a no. */
-const approves = (call) =>
-  String(call?.name ?? '') === 'approve' || (String(call?.name ?? '') === 'decide' && (call.args ?? []).some((x) => flagName(String(x)) === '--apply-recommended'));
-
 /** A numbered list item, an id in it (as assent.js idsIn, with a dotted part), a run of ids it starts with, and its advice. */
 const LIST_ITEM = /^[ \t]*(?:[-*#]+[ \t]+)?(\d{1,2})[.):][ \t]+(.*)$/;
 const LIST_ID = String.raw`(?<![\w/.-])[A-Za-z]\w*(?:-\w+)+(?:\.\w+)*(?![\w/-])`;
@@ -240,8 +220,9 @@ function itemIds(text) {
 /**
  * YES-LIST-1 (FR-273): the numbered list of proposals a text of the session shows last: [{ n, ids }], one per item with an id
  * and a recommendation ("1. **T-1:** fix the link. Rec: yes."), or null. In the session's own words (ownWords: a list shown
- * as a quote or code is none). null too when the text asks something outside the list: a yes may then answer that. A list
- * with no recommendations (a status list) is no proposal.
+ * as a quote or code is none). null too when the text asks something outside the list: a yes may then answer that. A
+ * question on a line of its own, not indented, right under the last item is outside it. A list with no recommendations (a
+ * status list) is no proposal.
  */
 function proposalList(text) {
   let items = [];
@@ -256,12 +237,15 @@ function proposalList(text) {
         items = [];
       }
       items.push((cur = { n: Number(m[1]), text: m[2] }));
-    } else if (cur && line.trim()) cur.text += ` ${line.trim()}`;
-    else {
+    } else if (cur && line.trim()) {
+      cur.text += ` ${line.trim()}`;
+      if (/^\S/.test(line)) cur.under = `${cur.under ?? ''}\n${line}`;
+    } else {
       cur = null;
       rest.push(line);
     }
   }
+  rest.push(items.at(-1)?.under ?? '');
   if (hasQuestionMark(rest.join('\n')) || new Set(items.map((x) => x.n)).size !== items.length) return null;
   const list = items.filter((x) => LIST_ADVICE.test(x.text)).map((x) => ({ n: x.n, ids: itemIds(x.text) })).filter((x) => x.ids.length);
   return list.length ? list : null;
@@ -1057,8 +1041,6 @@ module.exports = {
   spendOnce,
   recordedOwnerAnswer,
   sameOwnerLine,
-  noOrQuestion,
-  approves,
   proposalList,
   yesCoversList,
   quotesPart,

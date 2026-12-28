@@ -376,10 +376,7 @@ describe('PERM-12D: one owner chat line is enough for a routine round, critical 
   it('a newer owner message does not end a fresh line that names the call', () => {
     const { run, transcript } = fresh();
     expect(run(`ravenseat approve Q-1 --by owner ${said}`).decision).toBeNull();
-    // Both rows have a time, as in a real session: only a line with a time is kept as an older line of the 30 minutes.
-    const row = (uuid: string, content: string, min: number) =>
-      `${JSON.stringify({ type: 'user', uuid, timestamp: new Date(Date.now() - min * 60_000).toISOString(), origin: { kind: 'human' }, message: { role: 'user', content } })}\n`;
-    fs.writeFileSync(transcript, row('u-12d', line, 2) + row('u-12d-2', 'vent', 1));
+    fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: 'u-12d-2', origin: { kind: 'human' }, message: { role: 'user', content: 'vent' } })}\n`);
     expect(run(`ravenseat approve Q-2 --by owner ${said}`).decision).toBeNull();
   });
 });

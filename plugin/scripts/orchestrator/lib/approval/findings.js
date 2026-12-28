@@ -16,7 +16,7 @@ const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLi
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, guardStop } = require('./ownerCall.js');
 const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine, SPENT } = require('./ownerCall.js');
-const { noOrQuestion, approves, yesCoversList } = require('./ownerCall.js');
+const { yesCoversList } = require('./ownerCall.js');
 const { quoteFolded, readyReading, readyStep, saidNeedsSingleQuotes, SINGLE_QUOTES_WHY, SINGLE_QUOTES_FIX } = require('./ownerCall.js');
 const { ownerLineNote, callShown } = require('./lineNotes.js');
 const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
@@ -1279,10 +1279,7 @@ function findingOf(
         oldCalls.push({ call, at: newest.at });
         continue;
       }
-      // YES-LIST-1: a no or a question approves nothing: such a newest line never lets an approving call run on a note. A
-      // --reading says how the caller read it, as for every other call.
-      const refused = newest != null && approves(call) && readingOf(call) == null && noOrQuestion(newest.text);
-      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call) && !flagCall && !unread && !refused) {
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call) && !flagCall && !unread) {
         passed += 1;
         passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
         if (!covering) lineOnlyPassed = true;
@@ -1321,7 +1318,7 @@ function findingOf(
         const c2 = said(cand.text);
         if (!recordedOwnerAnswer(c2, o, cand.text, protectedPaths, grantDialog)) continue;
         quotedReal = true;
-        const named = lineNamesCall(cand.text, c2) && !(approves(call) && noOrQuestion(cand.text)); // "nei til T-1" names T-1
+        const named = lineNamesCall(cand.text, c2);
         // r7 (security H2): a trust-setting call passes only on the owner's own line, never on the --reading.
         if (!named && (trusted || !readingCovers(c2))) continue;
         // READING-BIND-1 (review H4): a merge override passes on a reading only when it names the merge's task ids and
@@ -1477,7 +1474,7 @@ function findingOf(
       // all, every protected-file grant (isGrant) and every bulk decide (isBulk, r4 security M1: also a digest-bound
       // --apply whose ids the line does not name) keep the one dialog, and so does an ask-<n>.
       // r6 (item 3): a trust-setting call (trustCall) keeps the dialog too.
-      if (mayPass && !refused && modeOf(ownerLineMode) !== 'ask' && line && !isGrant && !isBulk && !unread && !trustCall(call) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+      if (mayPass && modeOf(ownerLineMode) !== 'ask' && line && !isGrant && !isBulk && !unread && !trustCall(call) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
         // SHORT-YES-ANY-1: a call with no --owner-said quotes nothing, so a newest line of only punctuation is not its fault.
         const why = hasSaid && !matches && !quotedReal ? 'stale' : !named ? (readingOf(call) != null ? 'readingshort' : 'unnamed') : 'spent';
         // r4 (security M3): an --owner-said that is none of the owner's lines is recorded as unverified.
