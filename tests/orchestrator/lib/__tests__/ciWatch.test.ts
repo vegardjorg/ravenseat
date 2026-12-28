@@ -20,6 +20,7 @@ const CW = require('../../../../plugin/scripts/orchestrator/lib/ciWatch.js') as 
   taskId: (sha: string) => string;
   questionId: (sha: string) => string;
   fixTask: (x: object) => Record<string, unknown>;
+  earlierSame: (x: { rows: object[]; failures: object[]; sha: string }) => string[];
   infraQuestion: (x: object) => { id: string; question: Record<string, unknown> };
   logTail: (text: string, o?: { bytes?: number; lines?: number }) => string[];
   RED_FILE_ERRORS: number;
@@ -88,6 +89,23 @@ describe('ciWatch (pure)', () => {
     expect(String(t.mission)).toContain(SHA);
     expect(String(t.mission)).not.toContain('expected 1');
     expect(L.validate(t, [])).toEqual([]);
+  });
+
+  it('the fix task names the earlier commits with the same failure, and the green gates only when recorded (INSP-REMOVE-1)', () => {
+    const f = (name: string, excerpt = '') => ({ name, excerpt });
+    const row = (sha: string, ...failures: object[]) => ({ event: 'ciWatch', time: '2026-12-01T10:00:00Z', sha, verdict: 'check', failures });
+    const step = f('ci: CI / test / Run tests', 'FAIL src/a.test.ts');
+    const pass = f('ci: CI / test / Run tests', '✓ a passing test');
+    const rollup = f('ci: CI / ci-ok / Check', 'a job failed');
+    const rows = [row('1111111aaaa', step), row('2222222bbbb', step, pass), row('2222222bbbb', step), row('3333333cccc', pass, rollup), row(SHA, step)];
+    const earlier = (failures: object[]) => CW.earlierSame({ rows, failures, sha: SHA });
+    expect(earlier([step])).toEqual(['2222222bbbb', '1111111aaaa']);
+    for (const none of [[pass], [rollup], [f('ci: CI')], [f('ci: CI / test / Run tests', 'FAIL src/b.test.ts')], []]) expect(earlier(none)).toEqual([]);
+    const mission = (o: object) => String(CW.fixTask({ sha: SHA, branch: 'develop', runs: [run()], reportFile: '/q/r.md', ...o }).mission);
+    expect(mission({ earlier: earlier([step]) })).toContain('failed the same way in 2 earlier commits (2222222, 1111111). Fix the cause, and add or move a check so it is red locally before the push.');
+    expect(mission({ earlier: ['1111111aaaa'] })).toContain('in 1 earlier commit (1111111)');
+    expect(mission({})).not.toMatch(/failed the same way|local gates were green/);
+    expect(mission({ gatesGreen: true })).toContain('The local gates were green on that commit');
   });
 
   it('the infra question: a strict id, a recommendation and choices', () => {

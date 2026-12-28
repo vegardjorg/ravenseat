@@ -77,7 +77,6 @@
 //                  (cloudParts.mjs cloudPulseItems: one ls-remote, no fetch, no cloud-check.json)
 //   CONFLICTS      a predicted conflict the pulse has not reported (conflicts.mjs; the cache is left to the pulse)
 //   AUTO-ACCEPT    proposals the owner's auto-accept rules would take (tried on a copy of the queue)
-//   INSPECTION     recurring failures the pulse's hourly scan would propose (the pure scan, nothing saved)
 // Those name `orchestrator pulse` (or the cloud command) as Next, which does the step and records it, so the next tick
 // is silent. report_seen needs no item: RECEIVE lists every delivery not received, seen or not.
 // What waits on the owner is never ACTION (at night nobody answers): with --include-owner a last line
@@ -165,9 +164,9 @@
 // offset sidecar <time log>.pulse.idx when an active task made the pulse read the log (PULSE-PARSE, pulseLog). Outside the sweep, the auto batch and
 // auto-receive (its auto-transitions.json) it never starts, receives, merges, accepts, collects, deletes or marks anything (the cleanup sweep's removals aside), and writes no cache the pulse keeps.
 // Runs in-process through ravenseat.mjs like every queue command.
-// Said once (TOKEN-5, lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line is shown in full the first time and on
-// change (a stable signature per conflict set, inspection set and stuck state with its level, not the raw text); after
-// that it is left out and one display line `Unchanged: N conflicts, M inspections[, K stuck] ...` says it is still open
+// Said once (TOKEN-5, lib/pulseSaid.js): a CONFLICTS or STUCK line is shown in full the first time and on
+// change (a stable signature per conflict set and stuck state with its level, not the raw text); after
+// that it is left out and one display line `Unchanged: N conflicts[, K stuck] ...` says it is still open
 // (never an item: a pulse with only unchanged lines is SILENT plus that line). Shown is not handled: it comes back in full
 // on any change, after 60 min, in a new session and with --full; RECEIVE, blocks, RUN and every other line are never
 // filtered. Memory: <dataFolder>/pulse-check-shown.json (written only when it changed; never on a run --once tick).
@@ -204,7 +203,7 @@ import { findDeliveries, findGone, findSilent, readTimeLog, reviewReportsFor } f
 import { noteEnded } from './wait.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
-  grantStartItems, hungItems, inspectionItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
+  grantStartItems, hungItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
   stagedFiles, startItems, taskTip, wiringItems,
 } from './pulse/collect.mjs';
 import {
@@ -665,7 +664,6 @@ function pulseRound(args, ciRecheckLine) {
     ...(auto.active ? [] : batchItems(live, { entries })),
     ...conflictPulseItems({ queue }),
     ...autoAcceptItems(queue),
-    ...inspectionItems(queue),
     ...require('./lib/quarantine.js').pulseItems({ config: CONFIG, folder: FOLDER }),
     ...starts,
     ...grantStartItems(live, scratch),
@@ -676,14 +674,14 @@ function pulseRound(args, ciRecheckLine) {
   // Any other item that names a held task (a conflict, a wiring item ...) is left out too.
   const { items: keptItems } = withoutHeld(rawItems, heldIds);
   // PARK-MERGE-1B: an ACTION LATE START item is shown once (the reclaim mark keeps the next pulse from asking again), so
-  // it is never left out for a held task and pulseSaid never hides it (no CONFLICTS, INSPECTION or STUCK head).
+  // it is never left out for a held task and pulseSaid never hides it (no CONFLICTS or STUCK head).
   // PPM-2: push mode per-merge: a failed background push is retried once its backoff is due (a pending tip is taken
   // along); one display line only on a failure or a pause, never the exit code. AGY-WAIT-REST-1: on a host where the pulse
   // may start nothing, a push that is due is an item with its command.
   const push = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
   const limit = usageLimitSaid(live, { skip: process.env.QUEUE_TICK === 'run-once' });
   const allItems = [...limit.look, ...keptItems, ...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
-  // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
+  // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
   const said = PS.apply(FOLDER, [...allItems, ...sweep.lines, ...heldBlocks], {

@@ -117,8 +117,7 @@ ravenseat checks recipe <id> show|damp|auto  # your choice for one recipe: offer
 ravenseat checks marker on|off      # the red dot on the Checks tab while an important suggestion is open
 ravenseat checks off                # no Checks tab, overview or setup suggestions (on turns them back); guards are not touched
 ravenseat checks restore <key>      # brings a card that was set aside back
-ravenseat inspection                # failures that repeat in the gates or CI; one proposal each to build a guard
-ravenseat inspection snooze <ID>    # holds an inspection entry (default 14 days) and cancels its proposal
+ravenseat inspection                # failures that repeat in the gates or CI, counted (no task is added)
 ravenseat guards                    # the guard registry (a tracked file) with "caught N times since built"
 ravenseat guards add --from-task <ID> --kind gate --explain "..."   # records a guard (kinds: gate, instruction, review, none)
 ravenseat guards add --kind gate --title "..." --explain "..." --class <failure class> --area <path>   # a guard against a failure class in one area (--area '*': the whole project)

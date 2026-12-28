@@ -173,7 +173,6 @@ describe('the queue-owned fields (lib/taskFields.js QUEUE_OWNED)', () => {
       files: ['src/api/save.ts'], line: 4, firstSeen: '2026-10-01T10:00:00.000Z', lastSeen: '2026-11-15T10:00:00.000Z',
     };
     const recipe = { id: 'unchecked-error-ts', title: 'A lint rule', text: 'Turn it on.' };
-    const signature = { id: 'x', name: 'n', excerpt: 'e', count: 2, incidents: 2, sources: ['ci'], tasks: [] };
     const card = { key: 'tests-in-ci', title: 'T', why: 'w', investigate: 'i', plan: 'p', priority: 'high', contentMin: 20 };
     const rule = { id: 'DC-1', file: 'a.md', title: 'T', hits: [{ file: 'a.ts', line: 1 }] };
     const built: Record<string, Record<string, unknown>> = {
@@ -182,7 +181,6 @@ describe('the queue-owned fields (lib/taskFields.js QUEUE_OWNED)', () => {
       'findingRepeats.instructionTask': FR.instructionTask(due, { id: 'GATE-1' }),
       'knownBugGate.gateTask': lib('knownBugGate').gateTask({ id: 'GATE-1', title: 'T' }),
       'catalogChecks.proposalTask': lib('catalogChecks').proposalTask({ rule, tasks: ['A', 'B'] }, { id: 'GATE-1' }),
-      'inspection.proposalTask': lib('inspection').proposalTask({ id: 'INSP-1', entry: signature, cli: 'ravenseat', lite: false, registryFile: 'g.json' }),
       'checksCatalog.planTask': lib('checksCatalog').planTask(card, { kinds: [] }, []),
       'osv.fixTask': lib('osv').fixTask({ all: [], ageDays: 1, highProd: 0 }, { id: 'KS-1' }),
       'kickstart.taskFor': lib('kickstart').taskFor('secrets', {}),

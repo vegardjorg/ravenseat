@@ -17,6 +17,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 type Task = Record<string, unknown> & { id: string; status: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
+const GE = require('../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as any;
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const PUSH_CHECK = path.join(ROOT, 'scripts', 'orchestrator', 'push-check.mjs');
@@ -182,6 +184,28 @@ describe('push-check --watch-ci', () => {
     const rows = findings.split('\n').filter(Boolean).map((l) => JSON.parse(l));
     expect(rows).toMatchObject([{ caught_by: 'ci', severity: 'M', task: id, excerpt: 'ci: CI / test / Run tests: FAIL src/a.test.ts' }]);
     expect(rows[0].signature).toMatch(/^[0-9a-f]{12}$/);
+  });
+
+  it('the fix task names an earlier commit with the same failure; none the first time or with an unreadable time log', () => {
+    const gates = { quick: ['npm run q'], full: ['npm run all'] };
+    const p = project({ push: { ciWatch: 'github' }, gates });
+    p.setGh({ lists: [[run()]], log: 'test\tRun tests\tFAIL src/a.test.ts', jobs: [{ name: 'test', conclusion: 'failure', steps: [{ name: 'Run tests', conclusion: 'failure' }] }] });
+    const missionAt = (sha: string) => {
+      expect(p.watch(sha).code).toBe(9);
+      return String(p.queue().tasks.find((t) => t.id === `CI-${sha.slice(0, 7)}`)?.mission);
+    };
+    const first = p.tip();
+    const mission = missionAt(first);
+    expect(mission).not.toMatch(/failed the same way|local gates were green/);
+    const second = p.commit('b.txt');
+    GE.append(GE.storeFile(p.folder), GE.entry({ time: new Date().toISOString(), by: 'main', sha: second, kind: 'full', clean: true, gates: gates.full, exit: 0, setupHash: GE.setupHash(gates) }));
+    const again = missionAt(second);
+    expect(again).toContain(`failed the same way in 1 earlier commit (${first.slice(0, 7)})`);
+    expect(again).toContain('The local gates were green on that commit');
+    // The time log cannot be read (a folder in its place): the task is made without the line.
+    fs.rmSync(path.join(p.folder, 'times.jsonl'));
+    fs.mkdirSync(path.join(p.folder, 'times.jsonl'));
+    expect(missionAt(p.commit('c.txt'))).not.toContain('failed the same way');
   });
 
   it('an infrastructure failure asks the owner once and freezes nothing', () => {

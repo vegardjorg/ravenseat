@@ -12,7 +12,7 @@ Part of the `parallel-wave` skill. The core states each step in one or two lines
      `ravenseat pulse-check --agent --session "<session>" --scratchpad <scratch>` (`--agent`: ACTION exits 0, so the
      call is no failed call; the status is the first line): on `SILENT` stop, no status text, and never show that word
      to the owner; on
-     `ACTION: <n>` do the listed items, each with the command on its line. An `Unchanged: N conflicts, M inspections`
+     `ACTION: <n>` do the listed items, each with the command on its line. An `Unchanged: N conflicts`
      line means lines shown in full before are still open (not handled); `--full` shows them again.
    - **The owner first:** a message from the owner is answered before the next queue step, and a queue the owner
      stopped stays stopped. Otherwise little status text: one plain line after each merge or fix, nothing after a

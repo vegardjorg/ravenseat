@@ -29,6 +29,7 @@ const CAT = require('../../../../plugin/scripts/orchestrator/lib/catalog.js') as
 const RPR = require('../../../../plugin/scripts/orchestrator/lib/recipePrecision.js') as any;
 const ST = require('../../../../plugin/scripts/orchestrator/lib/store/index.js') as any;
 const INSP = require('../../../../plugin/scripts/orchestrator/lib/inspection.js') as any;
+const FSIG = require('../../../../plugin/scripts/orchestrator/lib/failureSignature.js') as any;
 const KBG = require('../../../../plugin/scripts/orchestrator/lib/knownBugGate.js') as any;
 const KS = require('../../../../plugin/scripts/orchestrator/lib/kickstart.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -1252,6 +1253,32 @@ describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', ()
       p.write(moveToArchive(live, ['EX-1']));
       expect(pick(await p.run(['since', '--json', '--window', '7d']))).toEqual(before);
     }, 60_000);
+
+    it('inspection: a repeat adds no task and no pulse line; old INSP tasks are shown, approved and cancelled (cli/inspection.mjs)', async () => {
+      const insp = (id: string, status = 'proposed') => cliTask(id, { status, started: undefined, done: undefined, added_by: 'inspection agent', labels: ['guard', 'inspection'] });
+      const p = project({ created: hoursAgo(72), limits: {}, resolved: [], tasks: [insp('INSP-1'), insp('INSP-2'), insp('INSP-3', 'cancelled')] });
+      const red = (track: string, cmd: string) => JSON.stringify({ time: hoursAgo(3), event: 'gate', track, branch: `queue/${track}`, failed: [cmd], errors: { [cmd]: 'Error: boom' } });
+      fs.writeFileSync(path.join(folder, 'times.jsonl'), `${['A-1', 'B-2'].flatMap((t) => [red(t, 'npm run scan'), red(t, 'npm run late')]).join('\n')}\n`);
+      const late = FSIG.signatureId('npm run late', 'Error: boom');
+      const entry = (id: string, n: number, o: object) => ({ [id]: { id, name: id, count: 2, incidents: 2, proposal: `INSP-${n}`, ...o } });
+      const state = { version: 1, entries: { ...entry('sig-1', 1, { status: 'proposed', taskStatus: 'proposed' }), ...entry(late, 3, { status: 'snoozed', taskStatus: 'cancelled', snoozedUntil: hoursAgo(1), held: { from: 'INSP-3', files: ['a.js'], questions: [] } }) } };
+      fs.writeFileSync(path.join(folder, 'inspection.json'), JSON.stringify(state));
+      const ok = async (...args: string[]) => {
+        const r = await p.run(args);
+        expect(r.code, `${args.join(' ')}: ${r.out}${r.err}`).toBe(0);
+        return r.out;
+      };
+      expect(await ok('pulse-check', '--agent')).not.toContain('INSPECTION');
+      expect(await ok('orchestrator', 'pulse')).not.toContain('INSPECTION');
+      const shown = JSON.parse(await ok('inspection', '--json'));
+      expect(shown.proposed).toEqual([]);
+      expect(Object.fromEntries(shown.entries.map((e: any) => [e.name, e.status]))).toEqual({ 'npm run scan': 'due', 'npm run late': 'snoozed', 'sig-1': 'proposed' });
+      expect(await ok('info', 'INSP-1')).toContain('INSP-1');
+      await ok('approve', 'INSP-1');
+      await ok('cancel', 'INSP-2');
+      const { tasks } = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
+      expect(tasks.map((t: any) => [t.id, t.status])).toEqual([['INSP-1', 'waiting'], ['INSP-2', 'cancelled'], ['INSP-3', 'cancelled']]);
+    }, 120_000);
 
     it('resolutions: an answered question about a task survives the pass that archives the task', async () => {
       const live: any = queueOf([cliTask('EX-1', { added_at: ago(60), started: ago(59), done: ago(58) }), cliTask('EX-2', { status: 'waiting', done: undefined })], {

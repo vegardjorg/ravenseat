@@ -108,17 +108,17 @@ the status is always the first line. A script leaves `--agent` out and keeps exi
   reports come together"). Do the items as a normal round.
 - What only `orchestrator pulse` acts on is an item too, so a loop that runs only `pulse-check` loses nothing:
   `CLOUD <id>` (a cloud track finished with `cloud.collect` auto or off, stopped, or with a new tip not read yet; one
-  `ls-remote`, no fetch), `CONFLICTS` (a predicted conflict the pulse has not reported yet), `AUTO-ACCEPT` (proposals
-  the owner's rules would take, tried on a copy) and `INSPECTION` (a proposal the hourly scan would add). Their Next is
+  `ls-remote`, no fetch), `CONFLICTS` (a predicted conflict the pulse has not reported yet), and `AUTO-ACCEPT`
+  (proposals the owner's rules would take, tried on a copy). Their Next is
   `ravenseat orchestrator pulse` or the cloud command; that does the step once and records it, so the next tick is
   `SILENT` again. A delivery needs no extra item for `report_seen`: `RECEIVE` lists it until it is received.
 - What waits on the owner is never ACTION, since nobody answers at night. `--include-owner` adds one last line,
   `FOR THE OWNER: <n> open question(s), <m> finished cloud track(s) to collect on your yes (...)`, for the morning; it
   does not change the exit code. With a slot of the machine's gate queue held, a `GATE QUEUE:` line before it says who
   holds it and who waits (also after ACTION items); a plain `SILENT` stays one line.
-- Known lines are said once: a `CONFLICTS`, `INSPECTION` or `STUCK` line is shown in full the first time and when it
-  changes (a stable signature per conflict set, inspection set and stuck state with its severity, not the raw text, so
-  a new time or wording is no change). After that one display line, `Unchanged: N conflicts, M inspections` (and
+- Known lines are said once: a `CONFLICTS` or `STUCK` line is shown in full the first time and when it
+  changes (a stable signature per conflict set and stuck state with its severity, not the raw text, so
+  a new time or wording is no change). After that one display line, `Unchanged: N conflicts` (and
   `K stuck`), says they are still open; it is never an item, so a tick with only unchanged lines is `SILENT` plus that
   line. Shown is not handled: the lines come back in full on any change, after 60 minutes, in a new session and with
   `--full`. Deliveries, blocks, runs and every other line are never held back. The memory is
@@ -1250,21 +1250,21 @@ is one signature.
 
 `ravenseat inspection` (and the pulse, at most once an hour) groups the signatures from the last
 `inspection.windowDays` days (30). It counts incidents, not runs: a task, a branch on a day without a task, or a pushed
-commit. One track's red-fix-red loop is one incident. At `inspection.minRepeats` incidents (2) the entry becomes ONE
-proposal, `INSP-<n>`, through the normal proposal flow:
-
-- `ravenseat approve <id>`: it goes to the batch queue (full mode) and an agent picks the cheapest guard that works: a
-  gate (red first), an instruction line, a review point, or nothing. Never built without your yes, and never
-  auto-accepted, whatever the auto-accept rules say.
-- `ravenseat cancel <id>`: rejected. It stays rejected until its incidents in the window double.
-- `ravenseat inspection snooze <id> [--days 14]`: held until the date, then proposed again if it still repeats.
-
-At most three proposals wait at a time. The state is `<dataFolder>/inspection.json`, rebuilt from the time log on every
+commit. One track's red-fix-red loop is one incident. At `inspection.minRepeats` incidents (2) the Checks tab
+and `ravenseat inspection` list it. It is only counted: no task and no pulse line is added, because a gate that went red
+here has already stopped the failure. The state is `<dataFolder>/inspection.json`, rebuilt from the time log on every
 scan; queue.json is not touched. `inspection.mode off` turns it off.
+
+A failure CI catches again is named where it is fixed: the CI fix task lists the earlier commits, within
+`inspection.windowDays`, where the same check failed the same way, and asks for a check that is red locally before the
+push. Passing lines and summary jobs such as `ci-ok` do not count.
+
+Older versions made each repeat a proposal, `INSP-<n>`. Those tasks keep their status: `ravenseat approve <id>` and
+`ravenseat cancel <id>` work as for any proposal, and a cancelled or snoozed one is not proposed again.
 
 The guard registry (`inspection.registryFile`, default `.ravenseat/guards.json`) is a tracked file: one entry per guard
 with its title, a one-sentence explanation, the kind (gate, instruction, review or none), what it guards against (a
-signature, a lesson, or a failure class with the area it covers), the task that built it, the date and the status (active or retired). The inspection task (and every gate task) ends
+signature, a lesson, or a failure class with the area it covers), the task that built it, the date and the status (active or retired). Every gate task (and an old inspection task) ends
 with one line in its report, `WIRE <registry file> | ravenseat guards add --from-task <id> --kind ... --explain "..."`, and the orchestrator runs it after the
 merge: the task owns its test path (`tests/guards/` unless the proposal names one), never the registry, so gate tasks run in parallel. A gate task from the finding log (or a GATE line with a class) records its guard with
 `--class <failure class> --area <path>` instead of naming the class as text, so the repeat count sees when the guard
@@ -1312,7 +1312,7 @@ Checks tab is read (no tokens, no output of its own; `learning.repeats`, on):
   `inspection.mode on` (the default).
 
 **One cap for all proposals** (0i, owner decision 3): at most three proposals wait for the owner at a time, from the
-inspection queue, the GATE lines and the finding log together (`lib/knownBugGate.js sharedProposals`). A full cap
+GATE lines, the finding log and old inspection tasks together (`lib/knownBugGate.js sharedProposals`). A full cap
 leaves a due entry waiting for the next scan; nothing is dropped. The same class and area again extends the open
 task, a done one counts as a guard, and a cancelled one is never proposed again for that class and area.
 
@@ -1390,7 +1390,8 @@ every `push.ciWatchIntervalSec` (60) and exits when the runs are done, like `rav
 
 Only the failed jobs' log is fetched (`gh run view --log-failed`), and only its tail is kept (about 8 KB, 60 lines),
 redacted with the secret patterns of `lib/secretScan.js`, in `<dataFolder>/ci-<sha7>.md`. The task and the question
-name that file and never hold the log. A second watch of the same sha (a rerun) finds the task or the question and
+name that file and never hold the log. The task also names the earlier commits where the same check failed the same way,
+and says the local gates were green only when a green full run on that commit is recorded. A second watch of the same sha (a rerun) finds the task or the question and
 adds nothing. `ravenseat doctor` checks the keys.
 
 **Recommendation.** New users: keep `"owner"`. Projects with expensive CI: `"threshold"` with `minTasks` 10, then tune;

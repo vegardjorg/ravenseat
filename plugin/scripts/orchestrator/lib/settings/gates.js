@@ -355,19 +355,19 @@ const ROWS = Object.freeze([
       whyNot: 'Auto approves every proposed gate task at once; each one runs an agent and uses tokens without asking.',
       changes: 'Gate tasks from known bugs are approved by the queue itself. Doctor will report it.',
     }),
-  row('inspection.mode', 'learning', 'choice', 'Propose a guard for a failure that repeats',
-    'When the same failure shows up in the gates or CI again and again, Ravenseat proposes one task to build a guard ' +
-    'for it; you approve or decline. On by default, since a proposal only waits for your answer. Off: no such ' +
-    'proposals, and the Checks card with recipes for failures that keep coming back (and its Build as gate button) is ' +
-    'hidden too. Nothing is stopped either way.', {
+  row('inspection.mode', 'learning', 'choice', 'Count failures that repeat',
+    'When the same failure shows up in the gates or CI again and again, the Checks tab lists it with how often and ' +
+    'where. It is only counted: no task is added. Off: no list, no gate proposals from the finding log, and the Checks ' +
+    'card with recipes for failures that keep coming back (and its Build as gate button) is hidden too. Nothing is ' +
+    'stopped either way.', {
       ...BASIC,
       choices: ['on', 'off'],
     }),
-  row('inspection.minRepeats', 'learning', 'integer', 'Repeats before a proposal',
-    'How many separate tasks, branch days or CI commits must fail the same way before it is proposed.'),
+  row('inspection.minRepeats', 'learning', 'integer', 'Repeats before it is listed',
+    'How many separate tasks, branch days or CI commits must fail the same way before the Checks tab lists it.'),
   row('inspection.windowDays', 'learning', 'integer', 'Inspection window (days)',
-    'Only failures from this many recent days count toward a proposal (30 by default), so a failure fixed for good ' +
-    'long ago is not proposed again.'),
+    'Only failures from this many recent days are counted (30 by default). The task that fixes a red CI also names the ' +
+    'earlier commits from these days where the same check failed the same way.'),
   row('inspection.registryFile', 'learning', 'text', 'Guard registry file',
     'The tracked list of guards and what each one guards against, relative to the project root.', { edit: 'file' }),
   // The repeat count on class and area (lib/findingRepeats.js). The count and the guard failed marker are on: they cost
@@ -399,7 +399,7 @@ const ROWS = Object.freeze([
     }),
   row('learning.proposals', 'learning', 'onoff', 'Propose guards from the finding log',
     'A class that keeps coming back in one area becomes one proposed gate task (you approve it). It shares one cap ' +
-    'of three open proposals with the inspection queue and the gate lines. Off by default, like every opt-in check, ' +
+    'of three open proposals with the gate lines. Off by default, like every opt-in check, ' +
     'since each proposal asks for your time.'),
   // GF-3 (in this group, beside the proposals it feeds, XR-3). Friction: one more line in every reviewer prompt and a few
   // tokens per H/M finding in each answer; a missing field is one warning line at merge, never a stop. Off by default

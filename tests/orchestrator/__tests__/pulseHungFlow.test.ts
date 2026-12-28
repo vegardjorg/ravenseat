@@ -225,7 +225,7 @@ describe('E2E-DEFERRED-1: pulse-check says an unchanged CONFLICTS line once (PS.
     const second = p.run('pulse-check').out;
     expect(conflicts(second), second).toEqual([]);
     expect(unchanged(second), second).toHaveLength(1);
-    expect(unchanged(second)[0]).toMatch(/^Unchanged: 1 conflict, 0 inspections /);
+    expect(unchanged(second)[0]).toMatch(/^Unchanged: 1 conflict /);
 
     const full = p.run('pulse-check', '--full').out;
     expect(conflicts(full), full).toHaveLength(1);
