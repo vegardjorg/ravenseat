@@ -119,12 +119,13 @@ describe('MACH-START-1: start --machine', () => {
         `fs.copyFileSync(${JSON.stringify(p.file)}, ${JSON.stringify(during)});`,
         `const how = fs.existsSync(${JSON.stringify(how)}) ? fs.readFileSync(${JSON.stringify(how)}, 'utf8') : 'ok';`,
         "if (how === 'fail') process.exit(4);",
+        "if (how === 'off ' + f.machine) { console.error(f.machine + ' takes no task now: ' + f.machine + ' does not answer'); process.exit(1); }",
         "if (how === 'slow') setTimeout(() => {}, 60000);",
         'else {',
         '  const beat = path.join(path.dirname(f.report_file), `run-beat-${f.attempt_id}.json`);',
         '  fs.mkdirSync(path.dirname(beat), { recursive: true });',
         '  fs.writeFileSync(beat, JSON.stringify({ beatAt: new Date().toISOString() }));',
-        '  console.log(JSON.stringify({ heartbeat_file: beat }));',
+        "  console.log(JSON.stringify({ heartbeat_file: beat, note: 'on ' + f.machine + ', waits for its turn there' }));",
         '}',
         '',
       ].join('\n'),
@@ -203,9 +204,9 @@ describe('MACH-START-1: start --machine', () => {
     expect(mission).not.toMatch(/\bravenseat [a-z]|prepare-track/);
     expect(mission).not.toContain(p.repo);
 
-    // The machine has a task already, and the run there may still go on.
+    // The run there may still go on.
     refusedInOneProcess(p, [
-      { args: ['start', 'B', '--machine', 'mac-mini'], says: 'mac-mini already has A' },
+      { args: ['start', 'A', '--machine', 'mac-mini'], says: 'machines sync A' },
       { args: ['fill', '--ids', 'A'], says: 'machines sync A' },
       { args: ['resume', 'A', '--reason', 'context'], says: 'machines sync A' },
     ]);
@@ -220,6 +221,26 @@ describe('MACH-START-1: start --machine', () => {
     expect(p.run(['resume', 'A', '--reason', 'context']).error).toContain('machines sync A');
     expect(p.sent()).toHaveLength(1);
   });
+
+  it('one command shares tasks out over three machines, past one that is off and a task that is blocked, and again sends nothing twice', () => {
+    const p = setUp([task('A'), task('B'), task('C'), task('D', { depends_on: ['X'] }), task('X')]);
+    p.ends('off box2');
+    const send = ['start', 'A', 'B', 'C', 'D', '--machine', 'box1,box2,box3'];
+    const r = p.run(send);
+    expect(r.out.trim().split('\n'), r.error).toEqual([
+      'A: sent to box1, waits for its turn there.',
+      'box2 takes no task now: box2 does not answer',
+      'B: sent to box3, waits for its turn there.',
+      'C: sent to box1, waits for its turn there.',
+      expect.stringMatching(/^D: NOT sent: D cannot be started: .*X/),
+      'Sent 3: box1 2, box2 0, box3 1. What runs and what waits there: ravenseat machines status',
+    ]);
+    expect(r.code).toBe(1);
+    expect(['A', 'B', 'C', 'D'].map((id) => [p.find(id).status, p.find(id).machine])).toEqual([['running', 'box1'], ['running', 'box3'], ['running', 'box1'], ['waiting', undefined]]);
+    const before = p.sent().length;
+    expect(p.run(send).out).toContain('A: is on box1 already, so it was not sent again.');
+    expect(p.sent()).toHaveLength(before);
+  }, 120_000);
 
   it('a run whose work is not home starts nothing here; once it has ended, resume starts the fix round here and leaves machine off the task', () => {
     const p = setUp();

@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ago, runAt } from './control.mjs';
+import { ago, runsAt } from './control.mjs';
 import { core, isOver, plain, readObject, readQueue } from './launch.mjs';
 import { checkedOf, readyOf } from './setup.mjs';
 import { readLink, run } from './ssh.mjs';
@@ -44,6 +44,11 @@ const cell = (text) => {
 const table = (columns, rows, notes) => {
   const note = cell(notes.filter(Boolean).join(' '));
   return { kind: 'table', columns, rows: rows.map((r) => r.map(cell)), ...(note && { note }) };
+};
+/** The run to show for a machine: one of ours that has begun, then any that has, then one that waits. */
+const runAt = (name, o) => {
+  const all = runsAt(name, o);
+  return all.find((r) => r.ours && !r.waits) ?? all.find((r) => !r.waits) ?? all[0] ?? null;
 };
 const isTime = (text) => Number.isFinite(Date.parse(text ?? ''));
 
@@ -115,12 +120,22 @@ function contactOf({ name, dir, link }, r, o) {
   }
 }
 
-/** [what it works on, for how long]. */
-function workOf({ name, dir, link }, r, o) {
+/** [what it works on, for how long], with how many more run and how many wait there. */
+function workOf(m, r, o) {
+  const [text, time] = firstOf(m, r, o);
+  const all = runsAt(m.name, o).filter((x) => x.ours);
+  const others = all.filter((x) => !x.waits && x.on.run !== runAt(m.name, o)?.on.run).map((x) => plain(x.on.task));
+  const waiting = all.filter((x) => x.waits).length;
+  const more = [others.length > 0 && `also ${others.join(', ')}`, waiting > 0 && `${waiting} wait${waiting === 1 ? 's' : ''}`].filter(Boolean);
+  return [[text, ...more].filter(Boolean).join('; '), time];
+}
+
+function firstOf({ name, dir, link }, r, o) {
   const theirs = runsOf(r);
   const busy = theirs.find((x) => x.status === 'running');
   const since = (text) => ago(text) ?? 'not known';
   const mine = runAt(name, o);
+  if (mine?.waits) return [r.ok || isOld(r) ? 'nothing yet' : 'not known', ''];
   if (mine && !mine.ours) return ['busy with another project', since(mine.on.at)];
   if (mine) {
     const task = plain(mine.on.task);
@@ -259,12 +274,16 @@ function goingOn(o) {
   if (!all.length) return NONE;
   let others = 0;
   const unread = [];
+  const waiting = [];
   const rows = all.flatMap(({ name, dir }) => {
     try {
-      const r = runAt(name, o);
-      if (!r && fs.existsSync(path.join(dir, 'run.json'))) unread.push(name);
-      if (r && !r.ours) others += 1;
-      return r?.ours ? [taskRow(r)] : [];
+      const all = runsAt(name, o);
+      if (!all.length && fs.existsSync(path.join(dir, 'run.json'))) unread.push(name);
+      if (all.some((r) => !r.ours)) others += 1;
+      const ours = all.filter((r) => r.ours);
+      const count = ours.filter((r) => r.waits).length;
+      if (count) waiting.push(`${count} on ${name}`);
+      return ours.filter((r) => !r.waits).map(taskRow);
     } catch {
       unread.push(name); // error-ignored: said in the note, and the others are still shown
       return [];
@@ -273,6 +292,7 @@ function goingOn(o) {
   const notes = [
     rows.length > ROWS_MAX && `${rows.length - ROWS_MAX} more tasks are not shown.`,
     unread.length > 0 && `Its files here cannot be read: ${unread.join(', ')}. See the panel Machines.`,
+    waiting.length > 0 && `Waiting for their turn: ${waiting.join(', ')}.`,
     others > 0 && `${others} busy with another project.`,
   ];
   if (!rows.length) return { kind: 'list', items: ['No task of this project runs on another machine.', ...notes.filter(Boolean).map(cell)] };

@@ -2,7 +2,12 @@
 // launch.mjs: sends one task to another machine and follows it there (plugin `machines`, MACH-RUN-1).
 //
 //   launch()            the launcher (`ravenseat start <id> --machine <name>`): checks, starts the follower, prints one JSON line
-//   follow(startFile)   the follower: `node launch.mjs --follow <start file>`, one process for one run, detached
+//   follow(startFile)   follows one run to its end
+//   followAll(startFile)  the follower: `node launch.mjs --follow <start file>`, detached. One process for all runs of this project on
+//                       that machine: it takes up each run that is sent while it lives, so fifty tasks are not fifty processes
+//
+// A machine has a list of its own (worker.mjs): a run that finds no place there waits, and starts there by itself. Here it has
+// `waits` in run-remote until the machine says that it has begun. All that wait are asked about with one call.
 //
 // THE FOLLOWER stands in for the agent. It writes the same run files as Ravenseat's own runner (lib/clientRunner.js runBuilder
 // does it, with a transport that talks to worker.mjs), so the queue needs no rule of its own for alive, stop and done. The pid in
@@ -14,7 +19,8 @@
 //   run-output-<attempt>.jsonl     the client's raw events, when the launch file names no output_file. Its size is the position,
 //                                  so a new follower reads this file first and then goes on over there: nothing lost or repeated
 //   run-follow-<attempt>-<n>.json  who follows. A new follower makes the next number, and only one can make it
-// and run.json in the machine's folder, from the launch until the run is off the machine: one run at a time.
+// and in the machine's folder, from the launch until the run is off the machine, run.json, or run-2.json and up when there are more.
+// Touching that file asks the follower that lives (follower-<project>.json) to take the run up again.
 //
 // `home` in run-remote: null (not ended), not-home (try again), home, refused, closed (the attempt was closed here, so nothing is
 // brought into its branch) and none (it never started, or is gone over there).
@@ -45,7 +51,10 @@ const LATE_MS = 4.5 * 60 * MINUTE;
 const NEVER_MS = 2 ** 31 - 1;
 /** After this a follower that seems to live must show a new beat: the computer has slept, or the pid is another program's. */
 const BEAT_OLD_MS = 10 * MINUTE;
-const TIMES = Object.freeze({ poll: 1000, pause: 1000, pauseMax: MINUTE, stopTry: MINUTE, sendTry: 5 * MINUTE, look: 30_000, beatWait: 35_000 });
+const TIMES = Object.freeze({ poll: 1000, pause: 1000, pauseMax: MINUTE, stopTry: MINUTE, sendTry: 5 * MINUTE, look: 30_000, beatWait: 35_000, wait: 20_000, pick: 500 });
+/** How many runs that ended while they waited here are brought home at the same time. */
+const HOME_AT_ONCE = 4;
+const HOST_OLD_MS = MINUTE;
 
 /** Codes that come from the connection and not from worker.mjs. */
 const LINK_CODES = new Set(['no-link', 'no-program', 'identity-changed', 'sign-in', 'unreachable', 'no-node', 'no-worker', 'no-answer', 'bad-answer', 'stopped']);
@@ -88,12 +97,44 @@ export function filesOf(p) {
   return { ...files, remote: at(`run-remote-${p.attempt_id}.json`), raw: p.output_file ?? at(`run-output-${p.attempt_id}.jsonl`), follow: (n) => at(`run-follow-${p.attempt_id}-${n}.json`) };
 }
 
-const runFile = (dir) => path.join(dir, 'run.json');
-/** The run that is on a machine, { run, task, start, root, at }, or null. */
-export const runOn = (dir) => readObject(runFile(dir));
+const runFile = (dir, n = 1) => path.join(dir, n === 1 ? 'run.json' : `run-${n}.json`);
+/** The runs that are on a machine, each { file, run, task, start, root, at }. A file that cannot be read is left out. */
+export function runsOn(dir) {
+  const names = fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(dir).filter((f) => /^run(-\d+)?\.json$/.test(f)) : [];
+  const place = (f) => Number(/\d+/.exec(f)?.[0] ?? 1);
+  return names.sort((a, b) => place(a) - place(b)).flatMap((f) => {
+    const on = readObject(path.join(dir, f));
+    return on ? [{ ...on, file: path.join(dir, f) }] : [];
+  });
+}
 
 export function release(dir, run) {
-  if (runOn(dir)?.run === run) fs.rmSync(runFile(dir), { force: true });
+  for (const on of runsOn(dir)) if (on.run === run) fs.rmSync(on.file, { force: true });
+}
+
+/** The process that follows the runs of a project on a machine: { pid }, or null when none lives. */
+const hostFile = (dir, project) => path.join(dir, `follower-${project}.json`);
+function hostOf(dir, project) {
+  const host = readObject(hostFile(dir, project));
+  const at = Date.parse(host?.at ?? '');
+  return Number.isFinite(at) && Date.now() - at < HOST_OLD_MS && core('pidIdentity.js').holderAlive(host) ? host : null;
+}
+
+/** Asks the follower that lives to take up a run, and waits until it has. False when there is none, or it did not. */
+export async function handOver(dir, run, files, limitMs) {
+  const project = readObject(files.start)?.remote?.project;
+  const on = runsOn(dir).find((x) => x.run === run);
+  if (!on || !project || !hostOf(dir, project)) return false;
+  const now = new Date();
+  fs.utimesSync(on.file, now, now);
+  for (const until = Date.now() + limitMs; Date.now() < until; await sleep(100)) {
+    const { holder } = newest(files);
+    const host = hostOf(dir, project);
+    if (!host) return false;
+    if (holder?.pid === host.pid && !holder.over && readObject(files.beat)?.pid === host.pid) return true;
+    if (!runsOn(dir).some((x) => x.run === run)) return true; // taken up, and over already
+  }
+  return false;
 }
 
 /** The newest follower of a run: { n, holder }. n is 0 when there was none; holder is null when its file cannot be read. */
@@ -108,6 +149,7 @@ export async function followerOf(files, { beatWait = TIMES.beatWait } = {}) {
   const { n, holder } = newest(files);
   if (!n) return null;
   if (!holder) return Date.now() - (fs.statSync(files.follow(n), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 10_000 ? -1 : null;
+  if (holder.over) return null; // its process can go on with other runs
   const alive = () => core('pidIdentity.js').holderAlive(holder);
   if (!alive()) return null;
   const beat = () => readObject(files.beat)?.beatAt ?? holder.started;
@@ -116,6 +158,14 @@ export async function followerOf(files, { beatWait = TIMES.beatWait } = {}) {
   if (Number.isFinite(at) && Date.now() - at < BEAT_OLD_MS) return holder.pid;
   await sleep(beatWait); // a follower beats every 30 s
   return beat() !== seen && alive() ? holder.pid : null;
+}
+
+/** This process has done all it can for the run, also when it goes on with others: an old beat, so that the end counts at once. */
+function leaveFollow(files) {
+  const { n, holder } = newest(files);
+  if (holder?.pid !== process.pid) return;
+  writeObject(files.beat, { pid: process.pid, beatAt: new Date(0).toISOString() });
+  writeObject(files.follow(n), { ...holder, over: true });
 }
 
 /** Makes this process the follower. False when there is one. */
@@ -259,10 +309,26 @@ function lineReader(onEvent) {
 
 // ---- The follower ---------------------------------------------------------------------------------------------------------------
 
+/** The list of a machine, asked once for all runs that wait on it. */
+const lists = new Map();
+function listOf(link, maxAgeMs) {
+  const old = lists.get(link.dir);
+  if (old && Date.now() - old.at < maxAgeMs) return old.answer;
+  const answer = link.run('list', undefined, {}, { limitMs: 2 * MINUTE });
+  lists.set(link.dir, { at: Date.now(), answer });
+  return answer;
+}
+
+/** A few places for many: take() resolves when there is one, and give() frees it. */
+let homeFree = HOME_AT_ONCE;
+const homeQueue = [];
+const take = () => (homeFree > 0 ? void homeFree-- : new Promise((resolve) => homeQueue.push(resolve)));
+const give = () => (homeQueue.length ? homeQueue.shift()() : void homeFree++);
+
 /** One run from here: its state, and the transport runBuilder uses. */
 function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   const { run, sent, project, author } = p.remote;
-  const state = { v: 1, run, machine: p.machine, position: 0, contact_at: null, started_at: null, asked: false, repo: null, stop: null, home: null, outcome: null, why: null, tip: null, left: false, full: null, ...readObject(files.remote) };
+  const state = { v: 1, run, machine: p.machine, position: 0, contact_at: null, started_at: null, asked: false, waits: false, repo: null, stop: null, home: null, outcome: null, why: null, tip: null, left: false, full: null, ...readObject(files.remote) };
   const note = (text) => core('clientRunner.js').appendEvent(files.events, 'note', { text });
   let savedAt = 0;
   const save = (more = {}) => {
@@ -316,7 +382,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
 
   // -- The stream
   /** One answer of `read`: only what goes on from our position is taken. */
-  const take = (a, feed) => {
+  const keep = (a, feed) => {
     if (typeof a.data !== 'string' || a.at !== position || over || lost) return;
     const bytes = Buffer.from(a.data, 'base64');
     if (position + bytes.length > eventsMax) {
@@ -335,8 +401,35 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     state.position = position;
     feed(bytes);
   };
+  let hasPlace = false;
+  /** Waits until the machine has begun with the run. Gives null then, and else how it ended without that. */
+  const turn = async () => {
+    for (; state.waits && !lost; await nap(times.wait)) {
+      if (confirmed && (confirmed.gone || confirmed.not_started)) return { ...confirmed, waited: true };
+      const r = await listOf(link, times.wait * 0.8);
+      if (STUCK.has(r.code)) lose(r.why);
+      if (!r.ok) continue;
+      contact();
+      const there = r.runs.find((x) => x.run === run);
+      if (there?.status === 'waiting') continue;
+      if (!there) {
+        // The answer can be from before a stop, or before the run was sent: asked for this run alone.
+        const now = await call('state');
+        if (now.code === 'no-run') return { ...confirmed, gone: true, waited: true };
+        continue;
+      }
+      if (there.status === 'ended') {
+        await take(); // many can have ended while this computer was off
+        hasPlace = true;
+      }
+      save({ waits: false, started_at: new Date().toISOString() });
+    }
+    return null;
+  };
   /** Reads until the worker says that the run has ended, over as many connections as it takes. */
   const stream = async (feed) => {
+    const never = await turn();
+    if (never) return never;
     for (let pause = times.pause; !lost; ) {
       if (over) {
         if (confirmed) return confirmed;
@@ -348,7 +441,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
       const onAnswer = (a) => {
         heard = true;
         contact();
-        take(a, feed);
+        keep(a, feed);
       };
       const r = await call('read', { from: position }, { signal: reading.signal, onAnswer });
       if (lost || over) continue;
@@ -374,9 +467,10 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   async function askStop() {
     save({ stop: 'asked' });
     for (const since = Date.now(); !lost; await sleep(Math.min(times.pause * 2, 5000))) {
-      const ran = Boolean(state.started_at);
+      const there = () => Boolean(state.started_at) || state.waits;
+      const ran = there();
       const r = await call('stop', {}, { limitMs: 2 * MINUTE });
-      if (r.code === 'no-run' && !ran && state.started_at) continue; // the client started while this was asked
+      if (r.code === 'no-run' && !ran && there()) continue; // the client started while this was asked
       if (r.ok || r.code === 'no-run') {
         confirmed = r.ok ? r.state : { gone: true };
         save({ stop: 'confirmed' });
@@ -408,7 +502,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
 
   // -- The start
   const push = async (repo) => {
-    const r = await git(p.worktree, ['push', '--quiet', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', link.remote(repo), `${sent}:refs/heads/${p.branch}`], link.gitEnv);
+    const r = await git(p.worktree, ['push', '--quiet', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', '--', link.remote(repo), `+${sent}:refs/ravenseat/sent/${run}`], link.gitEnv);
     return r.code === 0 ? null : `the commits could not be sent to ${p.machine}: ${r.err || 'git gave no reason'}`;
   };
   const notWanted = () => {
@@ -429,16 +523,20 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     notWanted();
     const dir = `${ready.runs}/${run}`;
     save({ repo: ready.repo, asked: true });
-    const r = await call('start', { project, branch: p.branch, base: sent, mission, author, program: 'env', args: [`RVS_REPORT_FILE=${dir}/report.md`, ...args.map((a) => a.replaceAll(RUN_DIR, dir))] });
-    if (r.ok || LINK_CODES.has(r.code) || r.code === 'exists' || r.code === 'disk-full') return r; // disk-full: it ran, and has ended already
+    const r = await call('start', { project, branch: p.branch, base: sent, mission, author, list: true, program: 'env', args: [`RVS_REPORT_FILE=${dir}/report.md`, ...args.map((a) => a.replaceAll(RUN_DIR, dir))] });
+    const why = r.ok ? r.state?.not_started : r.why;
+    if (!why || LINK_CODES.has(r.code) || r.code === 'exists' || r.code === 'disk-full') return r; // disk-full: it ran, and has ended already
+    if (r.ok) await call('clean'); // it was tried there, and nothing began
     save({ asked: false });
-    throw new Error(`${p.machine} did not start it: ${r.why}`);
+    throw new Error(`${p.machine} did not start it: ${why}`);
   };
   /** Starts the client over there once. Resolves when it runs, or when nobody can say (`lost`); throws when it certainly does not. */
   const send = async (args, mission) => {
     const since = Date.now();
-    const started = () => {
-      save({ asked: true, started_at: state.started_at ?? new Date().toISOString() });
+    if (state.waits) return undefined; // it is on the list there, and `stream` asks for all that wait at once
+    const started = ({ state: there }) => {
+      const waits = there?.status === 'waiting';
+      save({ asked: true, waits, started_at: waits ? null : (state.started_at ?? new Date().toISOString()) });
       if (!confirmed?.gone) return;
       // A stop got there before the start and found no run. The next look asks again.
       confirmed = null;
@@ -448,12 +546,12 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
     for (let pause = times.pause; !lost; pause = Math.min(pause * 2, times.pauseMax)) {
       // Asked first each time: an answer to `start` that was lost, or a follower that was killed, may have left it running.
       let r = await call('state');
-      if (r.ok) return started();
+      if (r.ok) return started(r);
       if (r.code === 'no-run') {
         if (state.started_at) return undefined; // it ran there and is gone: never started again, and `read` says so
         notWanted();
         r = await begin(args, mission);
-        if (r.ok) return started();
+        if (r.ok) return started(r);
       }
       const stuck = STUCK.has(r.code);
       if (!state.asked && (stuck || !LINK_CODES.has(r.code) || Date.now() - since > times.sendTry)) throw new Error(r.why);
@@ -516,10 +614,17 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
       ended = await stream(feed);
       feed(null, true);
       if (lost) how = notHome(lost);
-      else if (ended.gone) how = { home: 'none', outcome: 'crashed', why: `the run is not on ${p.machine} any more` };
+      else if (ended.not_started || (ended.waited && wanted)) {
+        if (ended.not_started) await call('clean'); // there is none when a stop took it off the list
+        const off = Boolean(wanted) || ended.reason === 'stopped';
+        how = { home: 'none', outcome: off ? 'stopped' : 'failed-start', why: off ? `it was taken off the list on ${p.machine} before it began` : `${p.machine} did not start it: ${plain(ended.not_started)}` };
+      } else if (ended.gone) how = { home: 'none', outcome: 'crashed', why: `the run is not on ${p.machine} any more` };
       else how = leave(await comeHome());
     } catch (e) {
       how = notHome(e.message);
+    } finally {
+      if (hasPlace) give();
+      hasPlace = false;
     }
     save({ ...how, tip: ended?.tip ?? null });
     const home = how.home === 'home';
@@ -584,7 +689,6 @@ export const isOver = (state, finish) => Boolean(finish) && ['home', 'refused', 
  * @returns {Promise<{ followed: true } | { record: object }>} followed: another process does it
  */
 export async function follow(startFile, o = {}) {
-  const CR = core('clientRunner.js');
   const times = { ...TIMES, ...o.times };
   const p = readObject(startFile);
   const files = filesOf(p);
@@ -592,7 +696,15 @@ export async function follow(startFile, o = {}) {
   const link = (o.linkOf ?? linkOf)(p.machine);
   if (!link) throw new Error(`there is no machine ${p.machine} on this computer`);
   if (!(await takeFollow(files, times))) return { followed: true };
+  try {
+    return await followRun(p, files, link, times, o);
+  } finally {
+    leaveFollow(files);
+  }
+}
 
+async function followRun(p, files, link, times, o) {
+  const CR = core('clientRunner.js');
   const r = remoteRun(p, files, link, { times, isOpen: o.isOpen ?? attemptOpen, eventsMax: o.eventsMax ?? EVENTS_MAX });
   const { state } = r;
   /** runBuilder does not know the ends of a run on another machine, so its record gets the right one here. */
@@ -646,6 +758,65 @@ export async function follow(startFile, o = {}) {
   return { record };
 }
 
+/**
+ * Follows a run, and each other run of the same project on the same machine that nobody follows. A run this process has followed
+ * to an end is taken up again only when somebody asks (handOver). Ends when nothing is left to follow.
+ * @returns {Promise<void>} throws what the first run threw
+ */
+export async function followAll(startFile, o = {}) {
+  const times = { ...TIMES, ...o.times };
+  const first = readObject(startFile);
+  const link = filesOf(first) && (o.linkOf ?? linkOf)(first.machine);
+  if (!link) return void (await follow(startFile, o)); // says why not
+  const mine = hostFile(link.dir, first.remote.project);
+  const active = new Set();
+  const seen = new Map(); // run -> when its file was last touched, as we took it up
+  let failed = null;
+  const go = (run, start) => {
+    active.add(run);
+    follow(start, o)
+      .catch((e) => {
+        if (start === startFile) failed = e;
+      })
+      .finally(() => active.delete(run));
+  };
+  const stamp = (on) => fs.statSync(on.file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  /** One more run that nobody has taken up, one at a time: many connections at once would be refused over there. */
+  const pick = () => {
+    for (const on of runsOn(link.dir)) {
+      if (active.has(on.run) || on.root !== first.root || seen.get(on.run) >= stamp(on)) continue;
+      const p = readObject(on.start);
+      if (!p) continue; // the launcher writes it right after the file we saw
+      seen.set(on.run, stamp(on));
+      if (p.remote?.project !== first.remote.project) continue;
+      go(on.run, on.start);
+      return true;
+    }
+    return false;
+  };
+  const own = runsOn(link.dir).find((x) => x.run === first.remote.run);
+  if (own) seen.set(own.run, stamp(own));
+  go(first.remote.run, startFile);
+  try {
+    for (let saidAt = 0; ; await sleep(times.pick)) {
+      const other = hostOf(link.dir, first.remote.project);
+      if (!other || other.pid === process.pid) {
+        if (Date.now() - saidAt > HOST_OLD_MS / 4) {
+          writeObject(mine, { pid: process.pid, started: new Date(Date.now() - process.uptime() * 1000).toISOString(), at: new Date().toISOString() });
+          saidAt = Date.now();
+        }
+        if (pick() || active.size) continue;
+        fs.rmSync(mine, { force: true });
+        if (!pick()) break; // one that was sent just before the file went
+        saidAt = 0;
+      } else if (!active.size) break; // another process does this
+    }
+  } finally {
+    if (readObject(mine)?.pid === process.pid) fs.rmSync(mine, { force: true });
+  }
+  if (failed) throw failed;
+}
+
 /** The follower's variables: without those that would make its commands count as the plugin's. */
 export const followerEnv = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.toUpperCase().startsWith('RAVENSEAT_PLUGIN')));
 
@@ -663,6 +834,9 @@ export async function hasBeat(child, files, limitMs) {
     if (child.exitCode !== null || child.signalCode !== null || !child.pid || Date.now() > until) return false;
   }
 }
+
+/** How long the launcher waits for the machine to have the task, so that "sent" is true when it says so. */
+const SENT_MS = 30_000;
 
 // ---- The launcher ----------------------------------------------------------------------------------------------------------------
 
@@ -706,31 +880,67 @@ async function checkHere(p) {
   return { run, sent, project, author };
 }
 
-/** Does the machine answer, and has it what the task needs? Throws why not. */
+/** The start of a message that says that nothing was sent and why this machine is no use now. lib/machineShare.js reads it. */
+const noTask = (machine) => `${machine} takes no task now: `;
+const noClient = (machine, client) => `${machine} takes no ${client} task now: `;
+const CHECK_KEPT_MS = 5 * MINUTE;
+
+/**
+ * Does the machine answer, and has it what the task needs? Throws why not. Resolves to: has its script a list? The clients there are
+ * asked at most once in five minutes, since that takes seconds and many tasks can be sent after each other.
+ */
 async function checkThere(p, link, ready, limitMs) {
   const add = `Next: ravenseat machines add ${p.machine} <user@host>`;
-  if (!ready) throw new Error(`${p.machine} is not ready: no test task has come home from it. ${add}`);
-  if (!ready.clients?.includes(p.client)) throw new Error(`${p.client} is not tested on ${p.machine}: sign in there, then add the machine again. ${add}`);
+  const kept = path.join(link.dir, 'checked-clients.json');
+  if (!ready) throw new Error(`${noTask(p.machine)}${p.machine} is not ready: no test task has come home from it. ${add}`);
+  if (!ready.clients?.includes(p.client)) throw new Error(`${noClient(p.machine, p.client)}${p.client} is not tested on ${p.machine}: sign in there, then add the machine again. ${add}`);
+  const last = readObject(kept);
+  const age = Date.now() - Date.parse(last?.at ?? '');
+  if (age >= 0 && age < CHECK_KEPT_MS && last.clients?.includes(p.client)) {
+    const there = await link.run('list', undefined, {}, { limitMs });
+    if (!there.ok) throw new Error(noTask(p.machine) + there.why);
+    return true;
+  }
   const r = await link.run('check', undefined, {}, { limitMs });
-  if (!r.ok) throw new Error(r.why);
-  if (!r.git) throw new Error(`git was not found on ${p.machine}`);
+  if (!r.ok) throw new Error(noTask(p.machine) + r.why);
+  if (!r.git) throw new Error(`${noTask(p.machine)}git was not found on ${p.machine}`);
   const client = r.clients?.[p.client];
-  if (client?.found !== 'yes') throw new Error(`${p.client} was not found on ${p.machine}`);
-  if (client.signed_in === 'no') throw new Error(`${p.client} is not signed in on ${p.machine}. Sign in there, as the same user, and start the task again.`);
+  if (client?.found !== 'yes') throw new Error(`${noClient(p.machine, p.client)}${p.client} was not found on ${p.machine}`);
+  if (client.signed_in === 'no') throw new Error(`${noClient(p.machine, p.client)}${p.client} is not signed in on ${p.machine}. Sign in there, as the same user, and start the task again.`);
+  if (!r.list) return false;
+  const usable = Object.keys(r.clients).filter((id) => r.clients[id]?.found === 'yes' && r.clients[id].signed_in !== 'no');
+  writeObject(kept, { at: new Date().toISOString(), clients: usable });
+  return true;
 }
 
-/** Takes the machine for this run. Throws when another run has it. */
-async function claim(p, link, run, startFile, o) {
-  const other = runOn(link.dir);
-  const files = other && filesOf(readObject(other.start));
-  // Over, but not cleaned: that is tried again now.
-  if (files && isOver(readObject(files.remote), readObject(files.finish))) await follow(other.start, o);
-  try {
-    fs.writeFileSync(runFile(link.dir), `${JSON.stringify({ v: 1, run, task: p.task_id, start: startFile, root: p.root, at: new Date().toISOString() })}\n`, { flag: 'wx' });
-  } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    throw new Error(`${p.machine} still has ${plain(runOn(link.dir)?.run ?? 'another run')}. Next: ravenseat machines sync`);
+/** Notes the run on the machine. Throws when another run has it and the script there has no list to put this one on. */
+async function claim(p, link, run, startFile, hasList, o) {
+  for (const other of runsOn(link.dir)) {
+    const files = filesOf(readObject(other.start));
+    // Over, but not cleaned: that is tried again now.
+    if (files && isOver(readObject(files.remote), readObject(files.finish))) await follow(other.start, o);
   }
+  const [busy] = runsOn(link.dir);
+  if (busy && !hasList) throw new Error(`${noTask(p.machine)}${p.machine} still has ${plain(busy.run)}, and the script there is too old for more than one task. Next: ravenseat machines add ${p.machine} <user@host>`);
+  for (let n = 1; ; n++) {
+    try {
+      fs.writeFileSync(runFile(link.dir, n), `${JSON.stringify({ v: 1, run, task: p.task_id, start: startFile, root: p.root, at: new Date().toISOString() })}\n`, { flag: 'wx' });
+      return;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+  }
+}
+
+/** Waits until the machine has the run. Gives what to add to the note; throws when it certainly does not go there. */
+async function isSent(files, limitMs) {
+  for (const until = Date.now() + limitMs; Date.now() < until; await sleep(100)) {
+    const state = readObject(files.remote);
+    if (state?.waits) return ', waits for its turn there';
+    if (state?.started_at) return '';
+    if (state?.home === 'none') throw new Error(state.why ?? 'it was not started there');
+  }
+  return ', NOT SENT YET: this computer goes on trying, so leave it on';
 }
 
 /**
@@ -748,8 +958,8 @@ export async function launchFile(file, o = {}) {
   if (fs.existsSync(files.start)) throw new Error(again);
   const link = (o.linkOf ?? linkOf)(p.machine);
   if (!link) throw new Error(`there is no machine named ${p.machine}. Next: ravenseat machines add ${p.machine} <user@host>`);
-  await checkThere(p, link, await (o.readyOf ?? readyOf)(link), Math.max(1000, (until - Date.now()) * 0.8));
-  await claim(p, link, remote.run, files.start, o);
+  const hasList = await checkThere(p, link, await (o.readyOf ?? readyOf)(link), Math.max(1000, (until - Date.now()) * 0.8));
+  await claim(p, link, remote.run, files.start, hasList, o);
   try {
     fs.mkdirSync(path.dirname(files.start), { recursive: true });
     fs.writeFileSync(files.start, `${JSON.stringify(start, null, 2)}\n`, { flag: 'wx' });
@@ -757,10 +967,12 @@ export async function launchFile(file, o = {}) {
     release(link.dir, remote.run);
     throw new Error(e.code === 'EEXIST' ? again : `the start file could not be written (${e.code})`);
   }
+  const answer = async (pid) => ({ pid, heartbeat_file: files.beat, note: `on ${p.machine}${await isSent(files, Math.min(o.sentMs ?? SENT_MS, Math.max(0, until - Date.now())))}` });
+  if (await handOver(link.dir, remote.run, files, limitMs / 6)) return answer(readObject(files.beat)?.pid ?? process.pid);
   const child = (o.startFollower ?? startFollower)(files.start, p.root);
   if (await hasBeat(child, files, Math.max(limitMs / 12, until - Date.now()))) {
     child.unref();
-    return { pid: child.pid, heartbeat_file: files.beat, note: `on ${p.machine}` };
+    return answer(child.pid);
   }
   if (child.pid) core('treeRun.js').killTree(child.pid);
   // run.json stays: the next sync sees that the attempt is closed, and makes sure that nothing runs there.
@@ -784,7 +996,7 @@ export async function launch() {
 }
 
 if (process.argv[2] === '--follow' && process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF))
-  follow(process.argv[3]).then(
+  followAll(process.argv[3]).then(
     () => process.exit(0),
     () => process.exit(1), // error-ignored: nobody reads its output; without a finish file the queue says that it is gone
   );

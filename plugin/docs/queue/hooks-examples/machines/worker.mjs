@@ -10,11 +10,15 @@
 //                     normal account
 //   stats             how loaded it is, and its runs. It writes nothing
 //   prepare           { project }: makes the bare repo main pushes to. Gives the full paths `repo` and `runs`
-//   start <run>       { project, branch, base, mission, program, args, author: { name, email } }: worktree and client
+//   start <run>       { project, branch, base, mission, program, args, author: { name, email }, list }: worktree and client. With
+//                     list: true the run goes on the list here, and starts when there is a place for it
+//   list              { at_once, runs }: how many may run at once, and each run's status. It starts the next one when there is a place
+//   limit             { at_once }: sets how many of the list run at once
 //   read <run>        { from }: events.jsonl from that byte until the run ends: { at, next, data (base64) }, a line
 //                     { next, alive: true } when nothing came for a while, and last { end: true, next, state }
 //   state <run>       state.json, after a look at whether the run is still there
-//   stop <run>        ends the client and what it started, also in a session of its own, softly and after 10 s hard
+//   stop <run>        ends the client and what it started, also in a session of its own, softly and after 10 s hard. One that
+//                     waits is taken off the list
 //   report <run>      report.md, at most 1 MB
 //   clean <run>       removes a run that has ended, with its worktree and its branch
 //   uninstall         { known }: removes our folder for this main; refused while a run is going, and (code left, with `runs`)
@@ -25,6 +29,11 @@
 //
 // The folder: repos/<project>.git and runs/<run>/ with tree/, mission.md, report.md, events.jsonl, stderr.log,
 // state.json, stop (a stop was asked for, and which processes it ends), and for this file only start.json (what to undo, the author, the branches before it) and procs.json (which processes are ours).
+// A run that waits has `order.json` too: what to start. limit.json beside runs/ is how many may run at once.
+//
+// THE LIST: a run that waits is a folder with status `waiting`. The supervisor of a run that has ended starts the next one, so
+// the list goes on with nobody connected. Only one process looks at the list at a time (withLock). When the machine restarts, or
+// a supervisor is killed, the next call from main starts the list again.
 //
 // Who lives how long: `start` starts a supervisor in its own session, and the supervisor starts the client in another. So
 // neither ends with the SSH connection, and the client's group can be ended without ending the supervisor.
@@ -44,6 +53,7 @@ const REPORT_BYTES = 1024 * 1024;
 const LOOK_MS = 5000;
 const ALIVE_MS = 15_000;
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$/;
+const AT_ONCE_MAX = 20;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -413,13 +423,13 @@ async function withLock(dir, work) {
 /** lookAt, and a run whose supervisor and client are both gone without an end gets one: the machine restarted, it was killed, or the disk was full. */
 async function settle(ctx, dir) {
   const seen = lookAt(dir);
-  if (seen.kind !== 'run' || seen.state.status === 'ended') return seen;
+  if (seen.kind !== 'run' || seen.state.status !== 'running') return seen; // one that waits has no process, and has not ended
   const procs = readJson(path.join(dir, 'procs.json'));
   if (isThere(procs?.supervisor) || isThere(procs?.client)) return seen;
   try {
     return await withLock(dir, () => {
       const now = lookAt(dir);
-      if (now.kind !== 'run' || now.state.status === 'ended') return now;
+      if (now.kind !== 'run' || now.state.status !== 'running') return now;
       return { kind: 'run', state: finish(ctx, dir, { reason: stopNote(dir) ? 'stopped' : 'crashed' }) };
     });
   } catch (e) {
@@ -454,6 +464,116 @@ function dropRun(ctx, dir, { branchAt, branchTo = null } = {}) {
 function undoStart(ctx, dir) {
   const info = readJson(path.join(dir, 'start.json'));
   dropRun(ctx, dir, { branchAt: info?.base, branchTo: info?.before ?? null });
+}
+
+// ---- The list ---------------------------------------------------------------------------------------------------------------
+
+const runsRoot = (ctx) => path.join(ctx.root, 'runs');
+const runNames = (ctx) => (fs.existsSync(runsRoot(ctx)) ? fs.readdirSync(runsRoot(ctx)).filter((n) => NAME.test(n)) : []);
+/** Where main puts the start commit: no branch, so the end of another run does not take it for work of its own. */
+const sentRef = (run) => `refs/ravenseat/sent/${run}`;
+
+/** How many runs of the list may go at once. */
+function atOnce(ctx) {
+  const n = readJson(path.join(ctx.root, 'limit.json'))?.at_once;
+  return Number.isInteger(n) && n >= 1 && n <= AT_ONCE_MAX ? n : 1;
+}
+
+/** Has a process taken this run already? Also one that waits by its state: whoever started its supervisor can have been killed. */
+const isTaken = (dir) => {
+  const procs = readJson(path.join(dir, 'procs.json'));
+  return isThere(procs?.supervisor) || isThere(procs?.client);
+};
+
+/** The runs that go now, and those that wait, the first first. A folder that cannot be read counts as one that goes. */
+function places(ctx) {
+  const going = [];
+  const waiting = [];
+  for (const run of runNames(ctx)) {
+    const dir = runDir(ctx, run);
+    try {
+      const seen = lookAt(dir);
+      if (seen.kind === 'starting') going.push(run);
+      if (seen.kind !== 'run' || seen.state.status === 'ended') continue;
+      if (isTaken(dir)) going.push(run);
+      else if (seen.state.status === 'waiting') waiting.push({ run, dir, state: seen.state });
+    } catch {
+      going.push(run); // error-ignored: rather one place too few than one client too many
+    }
+  }
+  return { going, waiting: waiting.sort((a, b) => a.state.place - b.state.place) };
+}
+
+/** Refuses a branch that has commits here which are not home. */
+function checkBranch(ctx, repo, branch, base) {
+  const before = tipOf(ctx, repo, branch);
+  if (before && ctx.git(repo, ['merge-base', '--is-ancestor', before, base]).status !== 0) {
+    throw new Refused('branch', 'the branch here has commits that the start commit does not have: bring them home first');
+  }
+  return before;
+}
+
+/** The worktree and the client of a run whose folder is there. */
+async function begin(ctx, run, dir, { branch, base, repo }, order) {
+  remove(path.join(dir, 'tree')); // of a start that was cut off
+  mustGit(ctx, repo, ['worktree', 'prune']);
+  mustGit(ctx, repo, ['worktree', 'add', '-q', '-B', branch, path.join(dir, 'tree'), base]);
+  ctx.git(repo, ['update-ref', '-d', sentRef(run)]);
+  await startSupervisor(ctx, run, dir, order);
+}
+
+/** Starts what waits, for as long as there is a place. One that cannot start gets an end that says why, and the next one is tried. */
+async function startNext(ctx) {
+  if (!runNames(ctx).length) return;
+  await withLock(ctx.root, async () => {
+    for (;;) {
+      const { going, waiting } = places(ctx);
+      if (!waiting.length || going.length >= atOnce(ctx)) return;
+      const [{ run, dir, state }] = waiting;
+      try {
+        const info = readJson(path.join(dir, 'start.json'));
+        const repo = repoOf(ctx, info.project);
+        const before = checkBranch(ctx, repo, info.branch, info.base);
+        // What is in the repo now, not when it was sent: other runs have ended since.
+        ctx.write(path.join(dir, 'start.json'), JSON.stringify({ ...info, before, refs: refsOf(ctx, repo, info.author) }));
+        await begin(ctx, run, dir, { ...info, repo }, { ...readJson(path.join(dir, 'order.json')), limitMs: ctx.limitMs, graceMs: ctx.graceMs });
+      } catch (e) {
+        if (isFull(e)) return; // it waits until there is space, and the next look tries again
+        ctx.write(path.join(dir, 'state.json'), JSON.stringify({ ...state, status: 'ended', reason: 'failed', tip: state.base, uncommitted: false, not_started: e.message, ended_at: new Date().toISOString() }));
+      }
+    }
+  });
+}
+
+/** Each run with its status. A place that is free is filled first. */
+async function list(ctx) {
+  await startNext(ctx);
+  const runs = runNames(ctx).map((run) => {
+    try {
+      const seen = lookAt(runDir(ctx, run));
+      return { run, status: seen.kind === 'run' ? seen.state.status : seen.kind };
+    } catch {
+      return { run, status: 'unreadable' }; // error-ignored: said as the status
+    }
+  });
+  return { at_once: atOnce(ctx), runs };
+}
+
+async function limit(ctx, _run, { at_once }) {
+  if (!Number.isInteger(at_once) || at_once < 1 || at_once > AT_ONCE_MAX) throw new Refused('input', `at_once must be a number from 1 to ${AT_ONCE_MAX}`);
+  ctx.write(path.join(ctx.root, 'limit.json'), JSON.stringify({ at_once }));
+  return list(ctx);
+}
+
+/** Takes a run that waits off the list. Null when it does not wait any more. */
+function takeOff(ctx, run, dir) {
+  return withLock(ctx.root, () => {
+    const { state } = lookAt(dir);
+    if (state?.status !== 'waiting' || isTaken(dir)) return null;
+    ctx.git(repoOf(ctx, readJson(path.join(dir, 'start.json')).project), ['update-ref', '-d', sentRef(run)]);
+    remove(dir);
+    return { ...state, status: 'ended', reason: 'stopped', tip: state.base, uncommitted: false, not_started: 'it was taken off the list before it began' };
+  });
 }
 
 // ---- The verbs --------------------------------------------------------------------------------------------------------------
@@ -495,6 +615,7 @@ function check(ctx) {
   };
   const gh = ctx.env.GH_CONFIG_DIR || path.join(ctx.env.XDG_CONFIG_HOME || path.join(ctx.home, '.config'), 'gh');
   return {
+    list: true, // this file has a list; one from before says nothing
     git: versionOf(ask('git', ['--version'])),
     node: process.versions.node,
     clients,
@@ -588,10 +709,8 @@ export async function start(ctx, run, input) {
   if (!fs.existsSync(repo)) throw new Refused('not-prepared', 'the repo of this project is not here: run prepare first');
   mustGit(ctx, repo, ['check-ref-format', '--branch', branch]);
   if (ctx.git(repo, ['cat-file', '-e', `${base}^{commit}`]).status !== 0) throw new Refused('no-commit', 'the start commit is not here: push it first');
-  const before = tipOf(ctx, repo, branch);
-  if (before && ctx.git(repo, ['merge-base', '--is-ancestor', before, base]).status !== 0) {
-    throw new Refused('branch', 'the branch here has commits that the start commit does not have: bring them home first');
-  }
+  const before = checkBranch(ctx, repo, branch, base);
+  const order = { program, args };
 
   // The folder appears under its real name with start.json in it, so two starts at once cannot both have it, and one that
   // is cut off can be told from one that is going.
@@ -599,16 +718,27 @@ export async function start(ctx, run, input) {
   try {
     fs.mkdirSync(fresh, { recursive: true });
     ctx.write(path.join(fresh, 'start.json'), JSON.stringify({ project, branch, base, before, refs: refsOf(ctx, repo, author), author, starter: who(process.pid) }));
+    if (input.list) {
+      ctx.write(path.join(fresh, 'mission.md'), mission);
+      ctx.write(path.join(fresh, 'order.json'), JSON.stringify(order));
+      const place = Math.max(0, ...places(ctx).waiting.map((x) => x.state.place)) + 1;
+      ctx.write(
+        path.join(fresh, 'state.json'),
+        JSON.stringify({ v: 1, run, status: 'waiting', place, exit_code: null, signal: null, reason: null, tip: null, base, uncommitted: null, started_at: null, ended_at: null }),
+      );
+    }
     fs.renameSync(fresh, dir);
   } catch (e) {
     remove(fresh);
     throw fs.existsSync(dir) ? exists() : e;
   }
+  if (input.list) {
+    await startNext(ctx);
+    return { state: await stateOf(ctx, dir) };
+  }
   try {
     ctx.write(path.join(dir, 'mission.md'), mission);
-    mustGit(ctx, repo, ['worktree', 'prune']);
-    mustGit(ctx, repo, ['worktree', 'add', '-q', '-B', branch, path.join(dir, 'tree'), base]);
-    await startSupervisor(ctx, run, dir, { program, args, limitMs: ctx.limitMs, graceMs: ctx.graceMs });
+    await begin(ctx, run, dir, { branch, base, repo }, { ...order, limitMs: ctx.limitMs, graceMs: ctx.graceMs });
   } catch (e) {
     try {
       undoStart(ctx, dir);
@@ -706,12 +836,15 @@ async function supervise(ctx, run) {
   // What the client left running could still write in the worktree: its own group, and what the stop is ending right now.
   if (process.platform !== 'win32') await endRun(known, order.graceMs, { also: stop?.started });
   finish(ctx, dir, { ...end, reason: late ? 'timeout' : stop ? 'stopped' : end.exit_code === 0 ? 'done' : 'failed', unseen: unseen ?? stop?.unseen });
+  await startNext(ctx);
 }
 
 async function read(ctx, run, { from = 0 }) {
   const dir = runDir(ctx, run);
   if (!Number.isSafeInteger(from) || from < 0) throw new Refused('input', 'from must be a position in bytes');
   let state = await stateOf(ctx, dir);
+  if (state.status === 'waiting') throw new Refused('waiting', 'this run waits for its turn');
+  if (state.not_started) return { end: true, next: from, state };
   const fd = fs.openSync(path.join(dir, 'events.jsonl'), 'r');
   try {
     if (from > fs.fstatSync(fd).size) throw new Refused('position', 'the stream is shorter than that position');
@@ -743,9 +876,14 @@ async function read(ctx, run, { from = 0 }) {
 }
 
 export async function stop(ctx, run) {
-  if (process.platform === 'win32') throw new Refused('platform', 'stop needs a process group, which Windows does not have');
   const dir = runDir(ctx, run);
   let state = await stateOf(ctx, dir);
+  if (state.status === 'waiting') {
+    const off = await takeOff(ctx, run, dir);
+    if (off) return { stopped: true, state: off };
+    state = await stateOf(ctx, dir);
+  }
+  if (process.platform === 'win32') throw new Refused('platform', 'stop needs a process group, which Windows does not have');
   if (state.status === 'ended') return { stopped: false, state };
   // The supervisor reads it when the client has ended, and waits for the same processes.
   const note = (seen) => {
@@ -803,7 +941,7 @@ async function uninstall(ctx, _run, { known = [] } = {}) {
   const left = [];
   for (const run of fs.existsSync(runs) ? fs.readdirSync(runs).filter((n) => NAME.test(n)) : []) {
     const seen = await settle(ctx, path.join(runs, run));
-    if (seen.kind === 'starting' || seen.state?.status === 'running') throw new Refused('running', `${run} is still going: stop it first`);
+    if (seen.kind === 'starting' || ['running', 'waiting'].includes(seen.state?.status)) throw new Refused('running', `${run} is still going: stop it first`);
     const { state } = seen;
     if (state && (state.tip !== state.base || state.uncommitted !== false || state.problem)) left.push({ run, state });
   }
@@ -817,7 +955,7 @@ async function uninstall(ctx, _run, { known = [] } = {}) {
   return { removed: true };
 }
 
-export const VERBS = { check, stats, prepare, start, read, state: async (ctx, run) => ({ state: await stateOf(ctx, runDir(ctx, run)) }), stop, report, clean, uninstall };
+export const VERBS = { check, stats, prepare, start, list, limit, read, state: async (ctx, run) => ({ state: await stateOf(ctx, runDir(ctx, run)) }), stop, report, clean, uninstall };
 
 // ---- The entry ---------------------------------------------------------------------------------------------------------------
 

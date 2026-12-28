@@ -1,15 +1,15 @@
-// machines 1.1.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). Tasks on another machine of yours, over SSH.
+// machines 1.3.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). Tasks on another machine of yours, over SSH.
 //
 // The one entry, but for the panels on the board (panel.mjs, run by the board itself). It only picks the file that does the work, and loads no other:
 //   add, list, remove        setup.mjs
-//   status, stop, sync       control.mjs
+//   status, stop, sync, limit  control.mjs
 //   a launch                 launch.mjs (RAVENSEAT_HOOK_EVENT=launch, for `ravenseat start <id> --machine <name>`)
 //   the timer, machine.slept control.mjs sync, quiet: follows again what lost its follower. The cursor is printed here
 // Each answers with an exit code and prints its own lines. The user's page: plugin/docs/machines.md.
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const COMMANDS = { add: 'setup.mjs', list: 'setup.mjs', remove: 'setup.mjs', status: 'control.mjs', stop: 'control.mjs', sync: 'control.mjs' };
+const COMMANDS = { add: 'setup.mjs', list: 'setup.mjs', remove: 'setup.mjs', status: 'control.mjs', stop: 'control.mjs', sync: 'control.mjs', limit: 'control.mjs' };
 
 /** A file of this plugin, or null when this version does not have it. */
 async function loadFile(name) {
