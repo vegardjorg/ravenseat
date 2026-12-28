@@ -282,7 +282,7 @@ Antigravity named as the leader read a two-commit project with planted bugs: it 
 them, and changed no file in the project. A second round that day, without Ravenseat's hooks, ran four builders at the same time, went on in a new session after a forced stop with two builders at work, went on after a compaction (started with /compact), and ran one xreview from inside the session. A third round, on the hooks that the setup command installs, ran two builders to merge: the rule file was loaded by itself, a push, a write to queue.json and a read of a private file were refused in the session and in a builder, and the reminder came after /compact.
 
 **What was not tried:** the Antigravity window or desktop app as the orchestrator (the round used `agy -p`), your own "push"
-that opens a push, and a compaction that Antigravity starts by itself.
+that opens a push, and a compaction that a long session reaches by its own size (one at a low limit [was tried](#when-codex-and-antigravity-compact)).
 
 - `pick` prints (and `resume` for a fix round) one command to run in the task's worktree, in bash or PowerShell, not cmd:
   it is `agy --dangerously-skip-permissions --add-dir <scratch> --output-format stream-json -p '<prompt>'`. The prompt names the
