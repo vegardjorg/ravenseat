@@ -492,6 +492,9 @@ export function cmdCancel() {
 
 /** EDIT-FILE-1: what `edit <id> --file <json>` holds, read as add and edit-many read theirs. Refused in one line. */
 function fieldsFromFile(id) {
+  // The guard does not read the file, so an owner answer never comes from one. ownerFlagOf is the guard's own reading of --by.
+  if (require('./lib/approval/calls.js').ownerFlagOf(a))
+    die(`Nothing changed: edit ${id} --file does not go together with --by owner. Use --json for an owner answer.`);
   if (a.includes('--json')) die(`Nothing changed: edit ${id} takes --file or --json, not both.`);
   const file = val('--file');
   if (!file || file.startsWith('--')) die(`Nothing changed: edit ${id} --file needs the path of a JSON file.`);

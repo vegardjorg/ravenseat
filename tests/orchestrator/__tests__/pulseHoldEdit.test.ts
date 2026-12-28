@@ -12,6 +12,8 @@ import path from 'node:path';
 import { cleanEnv, cleanEnvNoGit, runNode } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const AA = require('../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
 const OLD_ISO = new Date(Date.now() - 3 * 3600_000).toISOString();
 
@@ -169,8 +171,8 @@ describe('ravenseat edit and an auto park', () => {
   });
 });
 
-// EDIT-FILE-1: `edit <id> --file <json>` reads the same object as --json, with the same checks (cli/taskEdit.mjs). The owner
-// dialog for --file: lib/__tests__/taskEditFile.test.ts.
+// EDIT-FILE-1: `edit <id> --file <json>` reads the same object as --json, with the same checks (cli/taskEdit.mjs). It never
+// goes together with --by owner: the guard does not read the file.
 describe('ravenseat edit <id> --file', () => {
   function fileProject() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-file-'));
@@ -238,6 +240,29 @@ describe('ravenseat edit <id> --file', () => {
     expect(fromFile.code).toBe(1);
     expect(fromFile.out).toBe(inline.out);
     expect(p.raw()).toBe(before);
+  });
+
+  it('--file with --by owner is refused in one line that names --json, before the file is read, and changes nothing', () => {
+    const p = fileProject();
+    p.write('locked.json', JSON.stringify({ done_when: 'true', owned_files: ['queue.config.json'] }));
+    const before = p.raw();
+    // The guard lets this call run on an owner line over 30 minutes old (approvals.ownerLine log), so the command refuses it.
+    const now = Date.now();
+    const old = { text: 'edit T-2', key: 'uuid:u-1', at: now - 31 * 60_000 };
+    const guard = { ask: false, queueWork: true, boardPort: 2000, ownerSpend: () => true, now, ownerLine: old, ownerLineMode: 'log' };
+    expect(AA.overrideFinding('ravenseat edit T-2 --file locked.json --by owner --owner-said "edit T-2"', guard)).toBeNull();
+    const calls = [
+      ['--file', 'locked.json', '--by', 'owner', '--owner-said', 'edit T-2'],
+      ['--by', 'theBoard', '--file', 'locked.json'],
+      ['--file', 'locked.json', '--by=Owner'],
+      ['--file', 'none.json', '--by', 'owner'],
+    ];
+    for (const args of calls) {
+      const r = p.run('edit', 'T-2', ...args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out.trim(), args.join(' ')).toBe('Nothing changed: edit T-2 --file does not go together with --by owner. Use --json for an owner answer.');
+      expect(p.raw()).toBe(before);
+    }
   });
 });
 
