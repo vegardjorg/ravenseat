@@ -105,7 +105,9 @@ const SIGN_IN = {
   antigravity: { args: ['login', '--status'], keys: ['GEMINI_API_KEY', 'AGY_ADC_AUTH'], exit: true, timeout: 15_000 },
 };
 const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
-const ABSENT = { missing: 'it is not installed', restart: 'it is installed, but Claude Code, its terminal and the board must be restarted first' };
+/** ROUTE-RESTART-1: said of a client that is installed, but not as a program this process can start. It can be chosen. */
+const RESTART = 'it can start only after Claude Code, its terminal and the board are restarted';
+const restartLine = (id) => `${nameOf(id)} is saved, but ${RESTART}.`;
 
 /**
  * true, false, or null when it cannot be told: a sign-in is only called missing when the client says so itself. Nothing else of
@@ -125,7 +127,8 @@ function askSignedIn(client, program, { env = process.env, runFile = require('no
 }
 
 /**
- * Per client: { name, company, why, out, found, models }. `why`: the reason it cannot be used now, or null. `out`: it is sure not to run
+ * Per client: { name, company, why, out, found, restart, models }. `why`: the reason it cannot be chosen now, or null. `restart`: it can
+ * be chosen, but not started before a restart (RESTART). `out`: it is sure not to run
  * (not installed, not signed in), so a helper that is set to it falls back (lib/reviewerStart.js). Every other reason only
  * keeps it from being chosen: set in the file, it may still start and get the code. `found`: this process finds its program. The
  * client that leads is running, so it is not asked. `ids`: only these clients. The other `deps` are for tests.
@@ -145,16 +148,18 @@ async function clientLooks({
     seen = null; // error-ignored: the reason below says that it could not be seen
   }
   const lookAt = async (id) => {
-    if (id === host) return { why: null, out: false, found: true };
+    if (id === host) return { why: null, out: false, found: true, restart: false };
     const h = clients.clientFor(id).helper;
-    const program = h ? find(h.program, { script: h.script }) : null;
+    // The look above has read the saved PATH without blocking, so its folder is given here and not read again.
+    const program = h ? find(h.program, { script: h.script, ...(seen?.[id] ? { savedPath: () => seen[id].dir ?? null } : {}) }) : null;
     // A client without a row of its own (Claude, under another leader) is looked for on PATH.
     const state = seen === null ? 'unknown' : (seen[id]?.state ?? (program ? 'installed' : 'missing'));
     // The runner starts what `find` finds, so a program that is found is not out, whatever the look above said.
     const found = Boolean(program);
-    if (state !== 'installed') return { why: ABSENT[state] ?? 'Ravenseat could not see if it is installed', out: state === 'missing' && !program, found };
+    const restart = state === 'restart' && !found;
+    if (!['installed', 'restart'].includes(state)) return { why: state === 'missing' ? 'it is not installed' : 'Ravenseat could not see if it is installed', out: state === 'missing' && !program, found, restart };
     const signedOut = (await signedIn(id, program)) === false;
-    return { why: signedOut ? 'it is not signed in' : null, out: signedOut, found };
+    return { why: signedOut ? 'it is not signed in' : null, out: signedOut, found, restart };
   };
   const rows = await Promise.all(ids.map(async (id) => [id, { name: nameOf(id), company: companyOf(id), ...(await lookAt(id)), models: modelsOf(id) }]));
   return Object.fromEntries(rows);
@@ -183,7 +188,7 @@ function chosenFor(tasks, { cfg, clients = registry(), host = clients.currentHos
 async function awayNow(ids, deps = {}) {
   if (!ids.length) return {};
   const looks = await clientLooks({ ...deps, ids });
-  return Object.fromEntries(ids.filter((id) => looks[id].out || !looks[id].found).map((id) => [id, looks[id].why ?? 'its program was not found']));
+  return Object.fromEntries(ids.filter((id) => looks[id].out || !looks[id].found).map((id) => [id, looks[id].why ?? (looks[id].restart ? RESTART : 'its program was not found')]));
 }
 
 /** The spare client the owner named (clientRoutes.spare) as { client, model, problem }, or null: none, which is the default. */
@@ -531,8 +536,9 @@ function resetText(text) {
 /**
  * One row in words, for the terminal and the answer after a change: the row, then what is wrong with it on a line of its own. The
  * code goes to the client that is set, and to another one only when that one is `out` (the tab: routingNowOf in board/routing.js).
+ * `looks`: what clientLooks said, for a line about a client that waits for a restart.
  */
-function rowLines(row, refusals, host, out = []) {
+function rowLines(row, refusals, host, out = [], looks = {}) {
   if (!row.clients.length && row.kind === 'adversarial') return [`${row.title} (${row.kind}): ${row.who} [standard]. Code goes to: ${row.goesTo}.`];
   if (!row.clients.length) return [`${row.title} (${row.kind}): none [standard]. New tasks stay where they are when a client is almost out of quota.`];
   const model = row.mixed ? ` (${row.mixed})` : row.model ? `, model ${row.model}` : row.takesModel ? ', its usual model' : '';
@@ -541,10 +547,10 @@ function rowLines(row, refusals, host, out = []) {
   const moved = able.length < row.clients.length;
   const goesTo = !moved ? row.goesTo : now.length ? `${both([...new Set(now.map(companyOf))])}: ${both(now.map(nameOf))} does it now` : 'no company: nobody does it now';
   const wrong = row.problem ? `The setting is wrong, so ${nameOf(host)} does it: ${row.problem}.` : waitingWhy(row, refusals, host, out);
-  return [`${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${goesTo}.`, ...(wrong ? [`  ${wrong}`] : [])];
+  return [`${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${goesTo}.`, ...(wrong ? [`  ${wrong}`] : []), ...row.clients.filter((c) => looks[c]?.restart).map((c) => `  ${restartLine(c)}`)];
 }
 
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, OTHER_PROVIDER, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, nameOf, companyOf };
+module.exports = { KINDS, STANDARD, OTHER_PROVIDER, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf };

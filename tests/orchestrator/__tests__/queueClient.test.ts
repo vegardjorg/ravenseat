@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
+import { noSavedPath } from './helpers/noSavedPath';
 import { cleanEnvNoGit } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
@@ -702,8 +703,8 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     const configure = (more: Record<string, unknown>) => fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', ...config, ...more }));
     configure({});
     const scratch = path.join(folder, 'scratch');
-    // Without any codex of this machine: its folders leave PATH, and its keys and home are not passed on.
-    const env = cleanGitEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'), CODEX_HOME: path.join(folder, 'codex-home'), OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined });
+    // Without any codex of this machine: its folders leave PATH, it is not found outside it, and its keys and home are not passed on.
+    const env = cleanGitEnv({ ...noSavedPath(folder),QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'), CODEX_HOME: path.join(folder, 'codex-home'), OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined });
     const pathName = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
     const has = (dir: string) => ['codex', 'codex.exe', 'codex.cmd'].some((f) => fs.existsSync(path.join(dir, f)));
     env[pathName] = (env[pathName] ?? '').split(path.delimiter).filter((d) => d && !has(d)).join(path.delimiter);

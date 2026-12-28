@@ -22,10 +22,12 @@ const ADV_ORDER = Object.keys(ADV_AGENTS);
 const ADV_NOT_KNOWN = '- means not known: these findings are not in the finding log.';
 /** How many files left out are named. */
 const ADV_LEFT_MAX = 5;
-/** Why a client that is not ready cannot be chosen, by the state board/clients.js gives it. */
+/**
+ * Why a client that is not ready cannot be chosen, by the state board/clients.js gives it. One outside the PATH of this board
+ * (`restart`) can be: its program is started from where it was found, and the answer to the save says when that cannot be done.
+ */
 const ADV_CLIENT_WHY = {
   missing: 'it is not installed',
-  restart: 'Claude Code, its terminal and this board must be restarted first',
   checking: 'checking if it is installed',
   unknown: 'the board could not see if it is installed',
 };
@@ -103,7 +105,7 @@ function advAgentWhy(id, v, clients) {
   if (ADV_AGENTS[id].builtIn) return null;
   const row = clients?.list?.find((r) => r.id === id);
   const state = row ? clientState(row, clients) : 'unknown';
-  return state === 'installed' ? null : ADV_CLIENT_WHY[state];
+  return ['installed', 'restart'].includes(state) ? null : ADV_CLIENT_WHY[state];
 }
 
 // ---- Settings ----

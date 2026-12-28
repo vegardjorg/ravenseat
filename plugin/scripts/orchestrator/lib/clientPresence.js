@@ -119,6 +119,23 @@ function readSavedPath(env = process.env, platform = process.platform, runFile =
   });
 }
 
+/** The folder a client's installer puts its program in (Windows), or null. */
+function knownFolder({ folder }, env, platform) {
+  const root = platform === 'win32' ? envOf(env, folder[0]) : null;
+  return root ? path.join(root, ...folder.slice(1)) : null;
+}
+const foldersOf = (saved) => String(saved ?? '').split(path.delimiter).filter(Boolean);
+
+/**
+ * ROUTE-RESTART-1: the folders outside this process's PATH where a client's program can be, in the order of presence: those of
+ * the saved user PATH, then its installer's. [] for a program that is no client's here.
+ * @param {string} bin the program's name @param {Parameters<typeof presence>[1]} [o]
+ */
+function foldersOutsidePath(bin, { env = process.env, platform = process.platform, savedPath = () => savedUserPath(env, platform) } = {}) {
+  const program = Object.values(PROGRAMS).find((p) => p.bin === bin);
+  return program ? [...foldersOf(savedPath()), knownFolder(program, env, platform)].filter(Boolean) : [];
+}
+
 /**
  * Where a client's program is: `path` (this session's PATH), `saved` (only the saved user PATH), `folder` (only the known
  * install folder) or `missing`.
@@ -127,13 +144,12 @@ function readSavedPath(env = process.env, platform = process.platform, runFile =
  * @returns {{ bin: string, where: 'path'|'saved'|'folder'|'missing', dir: string | null }}
  */
 function presence(client, { env = process.env, platform = process.platform, savedPath = () => savedUserPath(env, platform) } = {}) {
-  const { bin, folder } = PROGRAMS[client];
+  const { bin } = PROGRAMS[client];
   if (onPath(bin, env, platform)) return { bin, where: 'path', dir: null };
   const inDir = (dir) => onPath(bin, { ...env, PATH: dir }, platform);
-  const saved = String(savedPath() ?? '').split(path.delimiter).filter(Boolean).find(inDir);
+  const saved = foldersOf(savedPath()).find(inDir);
   if (saved) return { bin, where: 'saved', dir: saved };
-  const root = platform === 'win32' ? envOf(env, folder[0]) : null;
-  const known = root ? path.join(root, ...folder.slice(1)) : null;
+  const known = knownFolder(PROGRAMS[client], env, platform);
   if (known && inDir(known)) return { bin, where: 'folder', dir: known };
   return { bin, where: 'missing', dir: null };
 }
@@ -226,7 +242,7 @@ function doctorRows(tasks, config, { host = require('./clients/index.js').curren
 }
 
 /**
- * Per client: `installed`, `restart` (installed, but not on this process's PATH), `missing`, or `unknown` when it was not
+ * Per client: `installed`, `restart` (installed, but not on this process's PATH: lib/advReview.js findProgram looks in `dir` too), `missing`, or `unknown` when it was not
  * found and the saved PATH could not be read.
  * @param {{ env?: NodeJS.ProcessEnv, platform?: string, readSaved?: () => Promise<string|null> }} [o]
  * @returns {Promise<Record<string, { state: string, dir: string|null }>>}
@@ -371,4 +387,4 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
   });
 }
 
-module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, signInRows, clientsInUse, presenceStates, looksFor, factsOf, hooksSetUp, setupNext, initNext, clientRows };
+module.exports = { presence, foldersOutsidePath, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, signInRows, clientsInUse, presenceStates, looksFor, factsOf, hooksSetUp, setupNext, initNext, clientRows };

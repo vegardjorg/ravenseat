@@ -1499,22 +1499,30 @@ function noAnswer(name, r, { failure = null, error = null } = {}, signIn) {
  * Windows: `<bin>.exe`, else the script an npm install put beside `<bin>.cmd` (`script`), run with node: a .cmd file needs
  * a shell. Only absolute folders of PATH are looked in, so nothing in the working folder can take the name. A full path is an
  * adapter's own find outside PATH (clients/antigravity/index.js programPath) and is taken as it is.
+ *
+ * ROUTE-RESTART-1: a client installed after this process started is not on its PATH, so it is then looked for in the folders of
+ * lib/clientPresence.js foldersOutsidePath. `savedPath`: reads the saved user PATH; without it only this process's own
+ * environment is looked past, since a caller that gives another one says itself where to look.
  */
-function findProgram(bin, { script = null, env = process.env, platform = process.platform } = {}) {
+function findProgram(bin, { script = null, env = process.env, platform = process.platform, savedPath } = {}) {
   const isFile = (f) => fs.statSync(f, { throwIfNoEntry: false })?.isFile() === true;
   if (path.isAbsolute(bin)) return isFile(bin) ? { command: bin, pre: [] } : null;
-  const folders = String(env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH')] ?? '').split(path.delimiter).filter((x) => path.isAbsolute(x));
-  for (const folder of folders) {
-    const at = (name) => path.join(folder, name);
-    if (platform !== 'win32') {
-      if (isFile(at(bin))) return { command: at(bin), pre: [] };
-      continue;
+  const lookIn = (folders) => {
+    for (const folder of folders.filter((x) => path.isAbsolute(x))) {
+      const at = (name) => path.join(folder, name);
+      if (platform !== 'win32') {
+        if (isFile(at(bin))) return { command: at(bin), pre: [] };
+        continue;
+      }
+      if (isFile(at(`${bin}.exe`))) return { command: at(`${bin}.exe`), pre: [] };
+      const js = script ? path.join(folder, 'node_modules', ...script.split('/')) : null;
+      if (js && isFile(at(`${bin}.cmd`)) && isFile(js)) return { command: process.execPath, pre: [js] };
     }
-    if (isFile(at(`${bin}.exe`))) return { command: at(`${bin}.exe`), pre: [] };
-    const js = script ? path.join(folder, 'node_modules', ...script.split('/')) : null;
-    if (js && isFile(at(`${bin}.cmd`)) && isFile(js)) return { command: process.execPath, pre: [js] };
-  }
-  return null;
+    return null;
+  };
+  const onPath = lookIn(String(env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH')] ?? '').split(path.delimiter));
+  if (onPath || !(savedPath || env === process.env)) return onPath;
+  return lookIn(require('./clientPresence.js').foldersOutsidePath(bin, { env, platform, savedPath }));
 }
 
 /**

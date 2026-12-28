@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A plain yes such as "as recommended" to a numbered list of proposals now covers every item in it with one `decide` call, which ends with one line per recorded answer; a held call prints the whole command to run, and a newer unread message from you is named as the cause instead of you being asked again.
 - The hover help your editor shows for the inspection settings in queue.config.json matches what they do now.
 - The status line, setup and the gates also work when a folder is reached through a link, as macOS temp folders are.
+- Codex and Antigravity can be chosen in Routing and for the external review right after they are installed, and Ravenseat starts them from where they were found, without a restart first.
 
 ## 0.36.0 (2026-12-28)
 

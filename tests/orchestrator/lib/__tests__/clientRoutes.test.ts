@@ -221,6 +221,87 @@ describe('CLIENT-SIGNIN-1: is Antigravity signed in (lib/routeTable.js askSigned
   });
 });
 
+describe('ROUTE-RESTART-1: a client that was installed after this session started', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const [RT, AR, CP] = ['routeTable.js', 'advReview.js', 'clientPresence.js'].map((f) => require(`${LIB}/${f}`)) as any[];
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const host = 'claude';
+  const cfg = { adversarialReview: { agents: [] }, clientRoutes: {}, models: {} };
+
+  /** The look on Windows with these files in the saved PATH's folder, and agy in its own folder when `agy`. None is on this PATH. */
+  async function look(files: string[], { agy = false } = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'route-found-'));
+    try {
+      const put = (...p: string[]) => {
+        fs.mkdirSync(path.dirname(path.join(root, ...p)), { recursive: true });
+        fs.writeFileSync(path.join(root, ...p), '');
+      };
+      for (const f of files) put('saved', f);
+      if (agy) put('local', 'agy', 'bin', 'agy.exe');
+      const env = { PATH: path.join(root, 'empty'), APPDATA: path.join(root, 'none'), LOCALAPPDATA: path.join(root, 'local') };
+      const saved = path.join(root, 'saved');
+      const programs: Record<string, string> = {};
+      const looks = await RT.clientLooks({
+        host,
+        ids: ['codex', 'antigravity'],
+        states: () => CP.presenceStates({ env, platform: 'win32', readSaved: async () => saved }),
+        // The adapter of agy looks on the real machine for its own path, so only the name is used here.
+        find: (bin: string, o: object) => AR.findProgram(/agy/.test(bin) ? 'agy' : bin, { savedPath: () => null, ...o, env, platform: 'win32' }),
+        signedIn: async (id: string, p: { command: string; pre: string[] } | null) => {
+          if (p) programs[id] = path.relative(root, p.pre[0] ?? p.command).replace(/\\/g, '/');
+          return true;
+        },
+      });
+      const refusals = RT.refusalsOf(looks, { host });
+      const choose = (kind: string, client: string) => {
+        const r = RT.changeText('{}', { kind, client }, { cfg, host, refusals });
+        return r.error ?? JSON.parse(r.text);
+      };
+      return { looks, refusals, choose, programs };
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const NPM = ['codex.cmd', 'node_modules/@openai/codex/bin/codex.js'];
+
+  it('acceptance 1: found on the saved PATH or in its own folder, it can be chosen for build and review, and the found program is asked', async () => {
+    const { looks, choose, programs } = await look(NPM, { agy: true });
+    for (const client of ['codex', 'antigravity']) {
+      expect(looks[client], client).toMatchObject({ why: null, out: false, found: true, restart: false });
+      expect(choose('build', client)).toEqual({ clientRoutes: { build: client } });
+      expect(choose('review', client)).toEqual({ clientRoutes: { review: client } });
+      expect(choose('adversarial', client)).toEqual({ adversarialReview: { agents: [client] } });
+    }
+    expect(programs).toEqual({ codex: `saved/${NPM[1]}`, antigravity: 'local/agy/bin/agy.exe' });
+  });
+
+  it('acceptance 3: not installed, it is refused with the same text as before', async () => {
+    const { looks, choose } = await look([]);
+    for (const [client, name] of [['codex', 'Codex'], ['antigravity', 'Antigravity']]) {
+      expect(looks[client]).toMatchObject({ why: 'it is not installed', out: true, found: false });
+      expect(choose('review', client)).toBe(`${name} cannot be chosen for Review: it is not installed`);
+    }
+  });
+
+  it('there, but not as a program that can be started from here: the choice is saved, and one line says that a restart is needed', async () => {
+    const { looks, refusals, choose } = await look(['codex.cmd']);
+    expect(choose('review', 'codex')).toEqual({ clientRoutes: { review: 'codex' } });
+    const row = (own: object) => RT.rowsOf({ cfg: { ...cfg, clientRoutes: own }, host }).find((r: { kind: string }) => r.kind === 'review');
+    const lines = (own: object) => RT.rowLines(row(own), refusals, host, RT.outOf(looks), looks);
+    expect(lines({ review: 'codex' })).toEqual([
+      'Review (review): Codex, its usual model. Code goes to OpenAI.',
+      '  Codex is saved, but it can start only after Claude Code, its terminal and the board are restarted.',
+    ]);
+    expect(lines({})).toHaveLength(1);
+    const deps = { host, find: () => null, states: async () => ({ codex: { state: 'restart', dir: 'x' } }) };
+    expect(await RT.awayNow(['codex'], deps)).toEqual({ codex: 'it can start only after Claude Code, its terminal and the board are restarted' });
+  });
+
+  it('a look in a given environment stays there: the saved PATH of this machine is read only for this process', () => {
+    expect(AR.findProgram('codex', { env: { PATH: '' }, platform: 'win32' })).toBeNull();
+  });
+});
+
 describe('what is refused when a route is written', () => {
   const BAD: [string, unknown, RegExp][] = [
     ['an unknown client', { reviewer: 'codexx' }, /unknown client "codexx" \(known: claude, codex/],

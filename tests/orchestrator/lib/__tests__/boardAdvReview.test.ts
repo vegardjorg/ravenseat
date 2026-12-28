@@ -268,13 +268,33 @@ describe('the server: the actions', () => {
 
   it.each([
     ['missing', async () => ({ codex: { state: 'missing' } }), 'it is not installed'],
-    ['restart', async () => ({ codex: { state: 'restart' } }), 'must be restarted first'],
     ['unknown', async () => ({}), 'could not see if it is installed'],
     ['a look that failed', async () => { throw new Error('reg'); }, 'could not see if it is installed'],
   ])('an agent whose program is %s cannot be added by a direct post', async (_what, clientStates, why) => {
     const r = await post({ type: 'adv-review-agents', agents: ['claude', 'codex'] }, { clientStates });
     expect(r).toMatchObject({ status: 400, ran: [] });
     expect(r.message).toContain(why);
+  });
+
+  it('ROUTE-RESTART-1: an agent found outside the PATH of the board is saved; only one that cannot be started from there gets a line about a restart', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'adv-found-'));
+    made.push(dir);
+    const ask = async (findProgram: () => object | null) => {
+      const { findProgram: real } = AR;
+      AR.findProgram = findProgram;
+      try {
+        return await post({ type: 'adv-review-agents', agents: ['claude', 'codex'] }, { clientStates: async () => ({ codex: { state: 'restart', dir } }) });
+      } finally {
+        AR.findProgram = real;
+      }
+    };
+    const ran = [['settings', 'set', 'adversarialReview.agents', 'claude,codex']];
+    const found = await ask(() => ({ command: 'codex', pre: [] }));
+    expect(found).toMatchObject({ status: 200, ran });
+    expect(found.answer.info).toEqual([]);
+    const not = await ask(() => null);
+    expect(not).toMatchObject({ status: 200, ran });
+    expect(not.answer.info).toEqual(['Codex is saved, but it can start only after Claude Code, its terminal and the board are restarted.']);
   });
 
   it('one or two agents can be set, Antigravity too; none, three, a repeat, an unknown one and one that is not installed are refused', async () => {
@@ -723,10 +743,12 @@ describe('Settings: External review', () => {
 
   it.each([
     ['missing', 'it is not installed'],
-    ['restart', 'must be restarted first'],
     ['unknown', 'could not see if it is installed'],
-  ])('an agent that is %s is shown with the reason and cannot be chosen', (state, why) => {
+  ])('an agent that is %s is shown with the reason and cannot be chosen; one found outside the PATH of the board can', (state, why) => {
     show({});
+    openSettings(settings({}, { list: [{ id: 'codex', state: 'restart' }] }));
+    expect(byId('adv-agent-codex').disabled).toBe(false);
+    expect(agent('codex').textContent).not.toMatch(/Cannot be chosen|Not ready/);
     openSettings(settings({}, { list: [{ id: 'codex', state }] }));
     expect(byId('adv-agent-codex').disabled).toBe(true);
     expect(agent('codex').textContent).toContain(why);

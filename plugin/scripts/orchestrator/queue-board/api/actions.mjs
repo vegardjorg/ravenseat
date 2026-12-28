@@ -32,8 +32,17 @@ const OFA = require('../../lib/ownedFilesAdd.js');
 const R = require('../../lib/settingsRegistry.js');
 const SV = require('../../lib/settingsView.js');
 
-/** Why an agent whose program is not `installed` (lib/clientPresence.js presenceStates) cannot be added. */
-const PROGRAM_WHY = { missing: 'it is not installed', restart: 'Claude Code, its terminal and this board must be restarted first' };
+/** The states (lib/clientPresence.js presenceStates) of an agent that can be added: `restart` is one outside the PATH of this board. */
+const HERE = ['installed', 'restart'];
+
+/** ROUTE-RESTART-1: a line for each of these agents that is installed, but not as a program that can be started from here. */
+function restartInfo(names, states) {
+  return names.filter((n) => states[n].state === 'restart').flatMap((n) => {
+    const { program, script } = require('../../lib/clients/index.js').clientFor(n).helper;
+    const found = require('../../lib/advReview.js').findProgram(program, { script, savedPath: () => states[n].dir ?? null });
+    return found ? [] : [require('../../lib/routeTable.js').restartLine(n)];
+  });
+}
 
 /**
  * Whether each of these agents is installed; nothing known when the look failed, so no agent is added on a guess. One that
@@ -83,9 +92,12 @@ async function advReviewAction(ctx, type, b, { no, run }) {
     // An agent this session starts itself has no program to look for.
     const added = pick.agents.filter((n) => !now.includes(n) && !pick.session.includes(n));
     const states = added.length ? await programStates(ctx, added) : {};
-    const absent = added.find((n) => states[n]?.state !== 'installed');
-    if (absent) return no(`${absent} cannot be chosen: ${PROGRAM_WHY[states[absent]?.state] ?? 'the board could not see if it is installed'}.`);
-    return run(['settings', 'set', 'adversarialReview.agents', names.join(',')], `settings set adversarialReview.agents ${names.join(',')}`);
+    const absent = added.find((n) => !HERE.includes(states[n]?.state));
+    if (absent) return no(`${absent} cannot be chosen: ${states[absent]?.state === 'missing' ? 'it is not installed' : 'the board could not see if it is installed'}.`);
+    const r = await run(['settings', 'set', 'adversarialReview.agents', names.join(',')], `settings set adversarialReview.agents ${names.join(',')}`);
+    const info = r.status === 200 ? restartInfo(added, states) : [];
+    if (info.length) r.answer.info = [...(r.answer.info ?? []), ...info];
+    return r;
   }
   try {
     AR.readState(ctx.FOLDER);
