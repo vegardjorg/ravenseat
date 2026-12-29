@@ -247,6 +247,16 @@ describe('the file is data', () => {
     expect(store.items['linear:ENG-3'].url).toBeNull();
   });
 
+  it('keeps the commit a check read the code at, through a fetch too, and drops one that is not a commit', () => {
+    const commitOf = (commit: unknown) => {
+      const store = fetchLi(ST.emptyStore(), [li('ENG-1')]);
+      store.items['linear:ENG-1'].check = { ...check('bug'), commit };
+      return fetchLi(ST.parseStore(JSON.stringify(store)), [li('ENG-1')], T2).items['linear:ENG-1'].check.commit;
+    };
+    for (const good of ['abc1234', 'a'.repeat(40)]) expect(commitOf(good)).toBe(good);
+    for (const bad of [undefined, null, 1234567, 'abc123', 'a'.repeat(41), 'main; rm -rf']) expect(commitOf(bad)).toBeNull();
+  });
+
   it('rebuilds a forged file: links from the repo, states and checks from their lists, failures from the table', () => {
     const store = ST.parseStore(
       JSON.stringify({

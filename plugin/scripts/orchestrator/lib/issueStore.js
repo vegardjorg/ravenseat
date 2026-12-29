@@ -37,6 +37,8 @@ const SOURCE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._#/-]{0,79}$/;
 /** A place in the code: a relative path and a line. */
 const PLACE = /^(?!\/)(?!.*\.\.)[A-Za-z0-9_.@()[\]/ -]{1,200}:\d{1,7}$/;
+/** The main commit a check read the code at. */
+const COMMIT = /^[0-9a-f]{7,40}$/i;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const oneOf = (v, list) => (list.includes(v) ? v : null);
@@ -65,7 +67,7 @@ function cleanCheck(v) {
   const status = oneOf(v.status, STATUSES);
   if (!at || !type || !status) return null;
   const places = (Array.isArray(v.places) ? v.places : []).filter((p) => typeof p === 'string' && PLACE.test(p)).slice(0, PLACES_MAX);
-  return { at, type, severity: oneOf(v.severity, SEVERITIES), status, places, summary: text(v.summary, 200), task: text(v.task, 600) };
+  return { at, type, severity: oneOf(v.severity, SEVERITIES), status, places, summary: text(v.summary, 200), task: text(v.task, 600), commit: typeof v.commit === 'string' && COMMIT.test(v.commit) ? v.commit : null };
 }
 
 /** What an assessment said, or null when its verdict is not one of its values. */
