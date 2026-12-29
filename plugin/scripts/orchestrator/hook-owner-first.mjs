@@ -15,9 +15,9 @@
 // ownerQuestions.ack strict (or true) in queue.config.json or RAVENSEAT_OWNER_ACK=strict|on; RAVENSEAT_OWNER_ACK=off
 // still turns it off. TOKEN-2: ack remind never denies here (the reminder comes at prompt submit, hook-context.mjs).
 // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the decision is ownerFirstDeny below, and hook-push-guard.mjs runs it for Bash,
-// PowerShell and Monitor in its own process. hooks.json starts this file for the only other tools it has an answer to:
-// AskUserQuestion (the popup deny) and Agent and Task (the note when a queue agent starts). A read or an edit starts no
-// process for it. A copied-in install (settings.queue.json) may still list every tool that is not a shell.
+// PowerShell and Monitor in its own process. hooks.json and settings.queue.json start this file for the only other tools
+// it has an answer to: AskUserQuestion (the popup deny) and Agent and Task (the note when a queue agent starts). A read
+// or an edit starts no process for it.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
