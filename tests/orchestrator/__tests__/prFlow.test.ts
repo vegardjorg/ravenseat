@@ -109,7 +109,7 @@ function team(config: Record<string, unknown> = {}, { deliver = 'pull-request' }
   const merge1 = (...more: string[]) => run('merge', 'A', '--without-fill', ...more);
   const configure = (c: Record<string, unknown>) =>
     fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, baseGate: { enabled: false }, ...full, ...c }));
-  return { ...p, bare, git, setGh, run, commit, receive, remote, ghCalls, creates, merge1, configure };
+  return { ...p, env, bare, git, setGh, run, commit, receive, remote, ghCalls, creates, merge1, configure };
 }
 
 /** Nothing left the machine: the bare repo holds the base as it was, and gh was never asked to open anything. */
@@ -193,6 +193,16 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     expect(() => t.git(['--git-dir', t.bare, 'cat-file', '-e', mine])).toThrow();
   });
 
+  it('starts a new track from the remote base, not from a local main that is ahead', () => {
+    const t = team();
+    t.commit('local-only.txt', 'not for the team\n', t.repo);
+    const wt = path.join(t.folder, 'wt-B');
+    t.g(['worktree', 'add', '-q', '--detach', wt, 'develop']);
+    const r = runNode(path.join(ORCH, 'prepare-track.mjs'), ['B', '--branch', 'queue/B', '--scratchpad', t.scratch], { env: t.env, cwd: wt });
+    expect(t.g(['rev-parse', 'queue/B']), `${r.stdout}${r.stderr}`).toBe(t.remote().develop);
+    expect(t.g(['rev-parse', '--abbrev-ref', 'HEAD'], wt)).toBe('queue/B');
+  });
+
   it('sends nothing when a guard, the secret scan or gh stops it, or the remote can not be reached', () => {
     const t = team();
     t.commitOk();
@@ -217,7 +227,7 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     // A scan that can not finish is no clean scan.
     t.g(['reset', '-q', '--hard', start], t.worktree);
     t.receive(2);
-    t.configure({ secretScan: { maxBytes: 1 } });
+    t.configure({ secretScan: { timeoutMs: 1 } });
     const cut = t.merge1();
     t.configure({});
     expect(cut.code).not.toBe(0);

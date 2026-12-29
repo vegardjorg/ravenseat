@@ -122,7 +122,7 @@ function ensureLaunchWorktree(d, worktreeMap = null, cfg = CONFIG) {
   if (fs.existsSync(wt)) return { worktree: wt, error: null };
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
-  const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, d.base_sha ?? TRACK_BASE];
+  const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '--no-track', '-b', branch, wt, d.base_sha ?? TRACK_BASE];
   const r = spawnSync('git', args, { cwd: GIT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL', windowsHide: true });
   if (r.status !== 0) return { worktree: wt, error: `git worktree add failed: ${String(r.stderr || r.stdout || r.error?.message || '').trim()}` };
   if (worktreeMap) worktreeMap.set(branch, wt);
