@@ -166,7 +166,7 @@ function focusNowButton(a) {
     'batch-pack': () => openBulk('batch-pack', a.ids ?? []),
     resolve: async () => {
       try {
-        const answer = await writeWithGuard('/api/action', { type: 'resolve', sp: a.sp, choice: a.choice });
+        const answer = await writeWithGuard('/api/action', { type: 'resolve', sp: a.sp, choice: a.choice, choiceText: a.label });
         if (answer) messageWithInfo(`${a.sp}: ${a.label}`, answer);
       } catch (e) {
         message(`${a.sp}: ${e.message}`, true);
