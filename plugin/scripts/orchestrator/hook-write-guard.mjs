@@ -231,7 +231,12 @@ async function main() {
   deciding = false;
   if (!r || r.answered) return;
   // NO-DIALOG-1 (lib/noDialog.js): approvals.dialog off (the default) turns the ask into a one-line deny.
-  if (r.decision === 'ask') Object.assign(r, require('./lib/noDialog.js').held(r.decision, r.reason, { cfg: () => require('./lib/queueConfig.js').config(), rule: r.rule }));
+  if (r.decision === 'ask') {
+    const cfg = () => require('./lib/queueConfig.js').config();
+    const word = overrideWord(HK, input, r.rule, cfg);
+    if (word === true) return;
+    Object.assign(r, require('./lib/noDialog.js').held(r.decision, r.reason, { cfg, rule: r.rule, word }));
+  }
   if (r.decision === 'ask') { reply(HK.ask('PreToolUse', r.reason)); logDecision(r.rule, 'ask', input); return; }
   if (r.decision === 'deny') {
     reply(HK.deny('PreToolUse', r.reason));
@@ -248,7 +253,25 @@ async function main() {
   reply(HK.context('PreToolUse', warnings.join('\n')));
 }
 
-/** The real context of decideWrite: the project's config, data folder and agent types, read when asked. */
+/**
+ * The owner's override word for a write that is about to be held (lib/ownerOverride.js): true when it opened this write,
+ * answered here with a line of context and no permission decision, so Claude Code's own rules still stand; else the word
+ * the held line names, or null. An error leaves the write held.
+ */
+function overrideWord(HK, input, rule, cfg) {
+  try {
+    const OO = require('./lib/ownerOverride.js');
+    const o = OO.judge(input, { cfg: cfg(), rule, folder: () => require('./lib/queueConfig.js').dataFolder() });
+    if (!o.opened) return o.word;
+    reply(HK.context('PreToolUse', OO.openedNote(rule, o.word)));
+    logDecision(OO.logRule(rule), 'log', input);
+    return true;
+  } catch {
+    return null; // error-ignored: the write stays held with the usual line
+  }
+}
+
+/** The real context of decideWrite:the project's config, data folder and agent types, read when asked. */
 function writeContext() {
   const KK = () => require('./lib/queueConfig.js');
   return {
@@ -403,7 +426,9 @@ function mainSessionAsk(HK, input) {
       if (hint) reason = `${reason}\n${hint}`;
     }
     // NO-DIALOG-1 (lib/noDialog.js): approvals.dialog off (the default) turns the ask into a one-line deny.
-    const held = require('./lib/noDialog.js').held(answer.decision, reason, { cfg: k, rule: answer.rule });
+    const word = answer.decision === 'ask' ? overrideWord(HK, input, answer.rule, () => k) : null;
+    if (word === true) return true;
+    const held = require('./lib/noDialog.js').held(answer.decision, reason, { cfg: k, rule: answer.rule, word });
     reply(held.decision === 'ask' ? HK.ask('PreToolUse', held.reason) : HK.deny('PreToolUse', held.reason));
     logDecision(answer.rule, held.decision, input);
     return true;

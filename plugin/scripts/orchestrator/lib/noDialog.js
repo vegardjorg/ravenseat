@@ -82,12 +82,16 @@ const PUSH_ACCEPTED =
 /** Push-check's verdict holds the push, and the owner's word does not open it (push.mode threshold and per-merge). */
 const PUSH_VERDICT = 'Fix what push-check names, or tell the owner in the chat what holds it.';
 
-/** The end of a held push line: the way on when there is one, else what holds it. `push`: see held. */
-function pushTail(push) {
+/** PUSH_ACCEPTED when the owner's override word can open the push. Only here: they have asked for this push already. */
+const pushOverride = (word) =>
+  `The owner's word "push" counts; the question above holds it. Fix it, or tell the owner: the answer "${word}" lets this call through once.`;
+
+/** The end of a held push line: the way on when there is one, else what holds it. `push` and `word`: see held. */
+function pushTail(push, word) {
   const way = typeof push?.way === 'string' && push.way ? push.way : null;
   if (push?.verdict) return way ? `${PUSH_VERDICT} ${way}` : PUSH_VERDICT;
   if (push?.waitsForWord) return way ? `${pushHeld(push)} ${way}` : pushHeld(push);
-  return way ?? (push?.accepted ? PUSH_ACCEPTED : pushHeld(push));
+  return way ?? (push?.accepted ? (word ? pushOverride(word) : PUSH_ACCEPTED) : pushHeld(push));
 }
 
 /**
@@ -119,26 +123,46 @@ function questionFor(rule) {
   return `may I run this held step?; ${OWNER_SAID}, or the owner runs it in their own terminal`;
 }
 
+/** questionFor when the owner's override word opens the step (lib/ownerOverride.js): the short question, and another way on. */
+function askWithWord(rule, word) {
+  const r = String(rule ?? '');
+  const plain = 'rewrite it in a plain form (one command per call)';
+  const [question, other] = /unread/.test(r)
+    ? ['may I run this line the guard cannot read', `Or ${plain}.`]
+    : r === 'deploy'
+      ? ['deploy this now', '']
+      : /^gh-|github/.test(r)
+        ? ['may I make this change on GitHub', '']
+        : /record-write/.test(r)
+          ? ['may I write this file', `A line not meant to write the owner records: ${plain}.`]
+          : /control-file/.test(r)
+            ? ['may I write this file', '']
+            : ['may I run this held step', 'A yes on the same call with --owner-said "<their line>" counts too.'];
+  return `Ask the owner in chat: ${question}? Show the exact step and wait. If they answer "${word}", run this same call again: it goes through once.${other ? ` ${other}` : ''}`;
+}
+
 /**
  * The decision a hook writes, and its reason: { decision, reason }. An "ask" with approvals.dialog off becomes a deny
  * with one line: what was held, the owner question for the chat, and how the answer is recorded. Everything else, and
  * an ask with approvals.dialog on, is returned unchanged.
  * @param {string|undefined} decision 'allow' | 'deny' | 'ask' | ...
  * @param {string|undefined} reason
- * @param {{ cfg?: object|(() => object), rule?: string, env?: object,
+ * @param {{ cfg?: object|(() => object), rule?: string, env?: object, word?: string|null,
  *   push?: { accepted?: boolean, verdict?: boolean, waitsForWord?: boolean, way?: string|null, ask?: boolean, release?: boolean } }} [o] env: process.env by
  *   default. push.ask (TAG-YES-1) = a yes to one question can let this push through; push.release (RELEASE-YES-1) = the
  *   same for this GitHub release. push
  *   (PUSH-WORD-HOLD-1, the push family only): accepted = the owner's push word counts; verdict = push-check holds it and no word opens it; waitsForWord = it does not and the
  *   model cannot settle that; way = the way on (lib/pushBatch.js pushReadingWay), kept whole after the cut reason.
+ *   word: the owner's override word when it can open this step (lib/ownerOverride.js judge); without it the line never names one.
  */
-function held(decision, reason, { cfg, rule, env = process.env, push = null } = {}) {
+function held(decision, reason, { cfg, rule, env = process.env, push = null, word = null } = {}) {
   if (decision !== 'ask' || dialogOn(cfg, env)) return { decision, reason };
   const label = rule ? `Held (${rule})` : 'Held';
   // The no-dialog deny (approvals.dialog off): it keeps a dialog away from the owner, never a new refusal of a step.
   const question = questionFor(rule);
-  if (question === null) return { decision: 'deny', reason: `${label}: ${heldStep(reason).replace(/\?/g, '.')} ${pushTail(push)}` };
+  if (question === null) return { decision: 'deny', reason: `${label}: ${heldStep(reason).replace(/\?/g, '.')} ${pushTail(push, word)}` };
   if (rule === 'gh-write' && push?.release === true) return { decision: 'deny', reason: `${label}: ${heldStep(reason)} ${RELEASE_ASK}` };
+  if (word && rule !== 'time-budget') return { decision: 'deny', reason: `${label}: ${heldStep(reason)} ${askWithWord(rule, word)}` };
   return {
     decision: 'deny',
     reason:

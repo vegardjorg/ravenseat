@@ -305,6 +305,8 @@ function setSetting() {
     die(`${CLI} settings set cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
   const row = R().rowFor(key);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
+  // The word that stands for the owner's yes: no flag lets a session pick it (queue-board/api/settings.mjs saves it).
+  if (row.key === require('./lib/ownerOverride.js').KEY) die(`${row.key} is changed on the board only (Settings). Nothing was changed.`);
   raw = SV().choiceAlias(row, raw);
   // SAFETY-ALWAYS-ON-1 (owner 14.12): six guards are always on in the code and their rows are read only, so any value
   // would be a dead switch. Refused before the parse and the weakening confirm (also with --i-understand --by owner),

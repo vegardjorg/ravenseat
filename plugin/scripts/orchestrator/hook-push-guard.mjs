@@ -971,7 +971,7 @@ export function decideShell(p, ctx = {}) {
   const ownerRecord = require('./lib/approvalAsk.js').ownerRecordShellFinding(command, { transcript: p.transcript, folderOf: () => c.dataFolder(), cwd, bash, tool: globalThis.RAVENSEAT_HOOK_LIBRARY === true ? null : tool });
   // CI-00fea25: a queue agent's line that writes a main tree control file keeps the control-file deny and reason, also
   // when the owner record check fires first (a ~N short name in the path, as the CI runner's temp folder has, reads as unreadable).
-  if (ownerRecord && guarded) {
+  if (ownerRecord && guarded && !ctx.pastOwnerRecord) {
     let control = null;
     try {
       control = require('./lib/controlFiles.js').controlShellReason(command, { cwd, mainTree: k.root, scriptsDir: c.scriptsDir, configFile: c.configFile(k.root), env: c.env });
@@ -980,7 +980,7 @@ export function decideShell(p, ctx = {}) {
     }
     if (control) return out('deny', control.reason, control.rule);
   }
-  if (ownerRecord) {
+  if (ownerRecord && !ctx.pastOwnerRecord) {
     const agent = guarded || agentGuard.subagent;
     // HF2-PUSH (HF2-OWNER find): the main session's owner-record ask goes through away mode like every other ask, so
     // no dialog waits while the owner is away (the line is queued and denied, as for config-error below).
@@ -1381,6 +1381,8 @@ export function decideShell(p, ctx = {}) {
   // word is not used for it.
   const refused = Array.isArray(ctx.denies) && ctx.denies.length > 0;
   // A dry run pushes nothing: the word lets it through but is not used, or a later "wait" would no longer hold the real push.
+  // useWord: for pushWordUsed below, when the owner's override opens this held push, which then uses up both words.
+  const useWord = chatLine && !dryPushLine(pushLine, tool === 'PowerShell') ? () => (typeof chatCommit === 'function' ? chatCommit() : false) : null;
   if (chatLine && !refused && (!answer || answer.decision === 'allow') && !dryPushLine(pushLine, tool === 'PowerShell')) {
     const used = typeof chatCommit === 'function' ? chatCommit() : undefined;
     if (used === true || used === require('./lib/pushBatch.js').CHAT_WORD_UNRECORDED) {
@@ -1393,7 +1395,7 @@ export function decideShell(p, ctx = {}) {
   }
   if (!refused && (!answer || answer.decision === 'allow')) note = [note, ...facts, ...secretsPassed].filter(Boolean).join(' ') || note;
   if (answerKept) note = [note, answerKept].filter(Boolean).join(' '); // also when something else holds the push: the answer is kept either way
-  if (!answer) return quiet();
+  if (!answer) return quiet({ useWord });
   // PUSH-WORD-HOLD-1: what the held line says instead of "wait for the word" (lib/noDialog.js held). An owner message
   // still in the input queue is for this session to read, never a question or a dialog for the owner, whatever
   // approvals.dialog says: one plain line, and the same push again. What else would ask comes up then.
@@ -1433,7 +1435,43 @@ export function decideShell(p, ctx = {}) {
   const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode, { away });
   // forMode already made it a deny (a mode with no dialog, or away): held() leaves a deny alone, so the way on goes here.
   const reason = push.way && answer.decision === 'ask' && final.decision === 'deny' ? `${final.reason} ${push.way}` : final.reason;
-  return { ...out(final.decision, `push-guard: ${reason}`, final.rule ?? 'other', 'push', final.package ?? null), push };
+  return { ...out(final.decision, `push-guard: ${reason}`, final.rule ?? 'other', 'push', final.package ?? null), push, useWord };
+}
+
+/**
+ * The main session's held write to the owner records, which decideShell answers before its other rules: what those rules
+ * say about the same line, so the owner's override never hides a hard denial or another question (lib/ownerOverride.js).
+ * Any other answer, or one the override cannot open, comes back unchanged. The rules run as for a refused call (`denies`),
+ * so the owner's push word is not used here.
+ */
+export function withRest(p, r, ctx, decide = decideShell) {
+  if (r.decision !== 'ask' || r.rule !== 'owner-record-write' || !require('./lib/ownerOverride.js').canUse(p, { cfg: ctx.k, rule: r.rule, env: ctx.env ?? process.env })) return r;
+  const rest = decide(p, { ...ctx, denies: [{ reason: r.reason }], pastOwnerRecord: true });
+  if (rest.decision === 'deny') return rest;
+  return { ...r, useWord: rest.useWord ?? null, note: rest.note ?? r.note, reason: rest.decision === 'ask' ? `${r.reason} Also: ${rest.reason}` : r.reason };
+}
+
+/** One `git push` of plain words and nothing else on the line, so it sends commits of the repo in the call's own folder. */
+const PLAIN_PUSH = /^[ \t]*git[ \t]+push(?:[ \t]+(?:-u|--set-upstream|--no-verify|-q|-v|[\w.][\w./:@~^+-]*))*[ \t]*(?:#[^\n]*)?$/;
+
+/**
+ * What an override for this line is bound to: '' when it pushes nothing, else the commit checked out and the tip of every
+ * branch and tag the line names. null when that cannot be told (another folder, more on the line, a git failure).
+ */
+function pushedNow(cwd, command, rule) {
+  if (!/push/.test(rule) && !/\bgit\b[\s\S]*\bpush\b|--push\b/i.test(command)) return '';
+  if (!PLAIN_PUSH.test(command)) return null;
+  const head = git(cwd, ['rev-parse', '-q', '--verify', 'HEAD']);
+  const refs = git(cwd, ['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads', 'refs/tags']);
+  if (!head || refs === null) return null;
+  return [head, ...refs.split('\n').filter((l) => command.includes(l.split(' ')[0]))].join(' ');
+}
+
+/** Is the owner's push word used up with a push the override opened? True also when the line used none. */
+function pushWordUsed(r) {
+  if (typeof r.useWord !== 'function') return true;
+  const used = r.useWord();
+  return used === true || used === require('./lib/pushBatch.js').CHAT_WORD_UNRECORDED;
 }
 
 /**
@@ -1492,7 +1530,7 @@ if (!AS_LIBRARY) {
       }
       k = config();
       // The decision (GT-M1: decideShell above, the same function the tests call); the answer and its row below.
-      const r = withFolded(decideShell(p, { k, denies }), denies);
+      const r = withRest(p, withFolded(decideShell(p, { k, denies }), denies), { k });
       // The heavy-run line of context (lib/heavyCommand.js), sent with whatever is answered.
       const heavyNote = [r.note, fold?.ownerFirstNote?.(p)].filter(Boolean).join('\n') || null;
       // HOLE-1: what the answer says when the time budget ran out (budgetOut): the checks after that step were cut off,
@@ -1506,6 +1544,22 @@ if (!AS_LIBRARY) {
       // command. The append is synchronous, so it is done before the exit.
       // pkg: the npm name of an npx-unknown decision (tc1 item 5), for the guard log row; never command text.
       const answerWith = (decision, reason, rule, guard = 'push', pkg = null) => {
+        // The owner's override word (lib/ownerOverride.js): an opened call gets no permission decision, only a line of
+        // context, so Claude Code's own permission rules still stand. Not when a check was cut off (budgetOut).
+        let word = null;
+        if (decision === 'ask' && !budgetOut && !r.guarded) {
+          const OO = require('./lib/ownerOverride.js');
+          // A push is held for the commits it names now; git() sets budgetOut when it is cut off, so that is looked at again.
+          const o = OO.judge(p, { cfg: k, rule, folder: dataFolder, state: () => pushedNow(p.cwd, command, rule) });
+          if (o.opened && !budgetOut && pushWordUsed(r)) {
+            require('./lib/approvalAsk.js').settleOwnerSpends('allow');
+            logged = true;
+            const GL = require('./lib/guardLog.js');
+            GL.recordHook({ guard, rule: OO.logRule(rule), decision: 'log', input: p, pkg, ms: GL.elapsedMs() }, { cfg: k });
+            return void writeThenExit(JSON.stringify(HK.context('PreToolUse', [OO.openedNote(rule, o.word), heavyNote].filter(Boolean).join('\n'))));
+          }
+          word = o.opened ? null : o.word;
+        }
         // FL-9 (lib/guardLog.js askHint, guards.askRepeatHint): the Nth ask of the same pattern in this session gets one
         // more line with the smallest fix. It only adds text; the answer stays an ask.
         if (decision === 'ask') {
@@ -1523,7 +1577,7 @@ if (!AS_LIBRARY) {
         if (budgetOut && rule !== 'time-budget') reason = `${reason}\n${budgetText()}`;
         // NO-DIALOG-1 (lib/noDialog.js): with approvals.dialog off (the default) an ask becomes a one-line deny that
         // names the owner question for the chat; on keeps Claude Code's dialog.
-        ({ decision, reason } = require('./lib/noDialog.js').held(decision, reason, { cfg: k, rule, push: r.push }));
+        ({ decision, reason } = require('./lib/noDialog.js').held(decision, reason, { cfg: k, rule, push: r.push, word }));
         require('./lib/approvalAsk.js').settleOwnerSpends(decision); // OWNER-LINE-LLM-1 r3 (P0-5): a refused call gives back the owner line it spent
         const out = HK.decision('PreToolUse', decision, reason);
         if (heavyNote) out.hookSpecificOutput.additionalContext = heavyNote;

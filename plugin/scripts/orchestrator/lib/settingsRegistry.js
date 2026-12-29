@@ -263,6 +263,7 @@ const TIPS = Object.freeze({
   'secretScan.enabled': 'On: the added lines of a push are scanned for secrets, and a hit asks first, naming the file and line. Off: no scan. Default: on.',
   'secretScan.atReceive': "On: receive scans a track's own commits for secrets, and a hit blocks the merge until a clean receive. Off: receive does not scan. Default: off.",
   deployCommands: 'The push guard asks before any command that starts with one of these, such as a deploy script. Empty: no deploy check. Default: none.',
+  'approvals.overrideWord': 'Answer with this word and the newest held step goes through, once. One word of 3 to 30 letters or digits; none turns it off. Default: override.',
   'approvals.ask': 'On: Claude Code asks you before the main session overrides a guard (--allow-*, --force*, --by owner and the like). Off: your yes in the chat counts. Default: off.',
   'push.mode': 'Who pushes the base branch: owner (only when you say push), threshold (when a batch is ready) or per-merge (after each merge). Default: owner.',
   'push.pr': 'draft: push-check points to ravenseat pr, one draft pull request per batch after a preview and your yes. off: it does not, but the command works when you ask. Default: off.',
@@ -400,7 +401,7 @@ const CORE = Object.freeze([
   'gates.timeoutSec', 'tests.runFiles', 'gateQueue.slots', 'baseGate.enabled', 'gates.redOnBaseStrict',
   'testWeakening.enabled',
   // Guards: secrets out, deploys, dialogs, protected paths.
-  'secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'protectedPaths',
+  'secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'approvals.overrideWord', 'protectedPaths',
   // Push: what is checked before data leaves the machine, and the database.
   'push.mode', 'push.pr', 'push.ciWatch', 'push.ciProof', 'push.ciProofWorkflows', 'push.prepushRequired', 'migrations.folder',
   // Review: who reviews, and which classes get the plan review.

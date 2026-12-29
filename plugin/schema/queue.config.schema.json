@@ -100,7 +100,7 @@
           ]
         },
         "dialog": {
-          "description": "Guard questions as dialogs. off (default, owner 17.12): no guard opens Claude Code's permission dialog; a step that would ask is refused with one line naming the owner question to put in the chat, and the orchestrator asks there and waits. on: those steps open the dialog as before. Hard denials stay denials either way.",
+          "description": "Guard questions as dialogs. off (default, owner 17.12): no guard opens Claude Code's permission dialog; a step that would ask is refused with one line naming the owner question to put in the chat, and the orchestrator asks there and waits (your approvals.overrideWord as the answer lets that step through once). on: those steps open the dialog as before. Hard denials stay denials either way.",
           "default": "off",
           "enum": [
             "off",
@@ -115,6 +115,11 @@
             "night",
             "queue"
           ]
+        },
+        "overrideWord": {
+          "description": "Override word. Answer with this word and the newest held step goes through, once, within 30 minutes. It is no secret: it stops mistakes and text from elsewhere, and only your own message counts. One word of 3 to 30 letters or digits, not an everyday answer such as yes or push. none turns it off. Default: override.",
+          "default": "override",
+          "type": "string"
         },
         "ownerLine": {
           "description": "Owner calls with a stale owner line. log: a --by owner call whose --owner-said is not your newest chat line, does not name the ids it acts on, or quotes a line over 30 minutes old runs, and one note line records it. strict: the same, except that a line over 30 minutes old is refused with text. ask: such a call opens Claude Code's dialog as before.",

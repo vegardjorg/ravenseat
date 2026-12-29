@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 370,
+  "max": 371,
   "reasons": [
     {
       "file": "tests/orchestrator/__tests__/linkedStart.test.ts",
@@ -85,6 +85,10 @@
     {
       "file": "tests/orchestrator/lib/__tests__/machineFresh.test.ts",
       "reason": "MACH-FRESH-1 (368 to 369; the mission names this file): that a waiting task starts by itself from the newest main that has arrived, with nobody connected, and that receive finds a text conflict before review, shows only with the real worker, the real queue.mjs and real git"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/ownerOverride.test.ts",
+      "reason": "OVERRIDE-1 (370 to 371; the mission names this file and asks for its spawn cases): that a held call passes once on the owner's word, that two hooks at once give one pass, and that a hard denial stays one, shows only in the real push and write guard processes; the word, the record and the held line are tested in process in the same file"
     }
   ]
 }

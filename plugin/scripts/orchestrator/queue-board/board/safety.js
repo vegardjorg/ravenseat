@@ -54,6 +54,7 @@ function isSafetyRow(r) {
  * a list or an object, and null for a read-only row (an always-on guard).
  */
 function safetyCommand(r) {
+  if (r.key === 'approvals.overrideWord') return 'Change it in Settings on this board'; // no command changes it
   if (r.edit === 'set') {
     const values = Array.isArray(r.options) && r.options.length ? `<${r.options.join('|')}>` : '<value>';
     return `ravenseat settings set ${r.key} ${values}`;

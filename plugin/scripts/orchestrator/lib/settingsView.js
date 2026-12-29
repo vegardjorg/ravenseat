@@ -190,7 +190,7 @@ function valueText(row, v) {
   if (route?.field === 'byClass' && v != null) return `${v}${classModelWarning(route.cls, v)}`;
   if (v === true) return 'on';
   if (v === false) return 'off';
-  if (v == null) return 'none';
+  if (v == null || (v === '' && row.key === 'approvals.overrideWord')) return 'none';
   if (Array.isArray(v)) {
     if (!v.length) return 'none';
     const joined = v.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ');
@@ -334,6 +334,12 @@ function parseValue(row, raw, { limits, now } = {}) {
     const v = Number(s.replace(',', '.'));
     if (!s || !Number.isFinite(v)) return { error: `${row.key} must be a number${nullable ? ' (or none)' : ''}.` };
     return { value: v };
+  }
+  const OO = require('./ownerOverride.js');
+  if (row.key === OO.KEY) {
+    if (none || s.toLowerCase() === 'off') return { value: '' };
+    const error = OO.wordError(s);
+    return error ? { error } : { value: s };
   }
   if (!s || /[\u0000-\u001f\u007f]/.test(s)) return { error: `${row.key}: write a value.` };
   return { value: s };
@@ -768,7 +774,8 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
       `  Internal: not listed by ${cli} settings, the board or settings advise; a value in queue.config.json still applies ` +
         `(${cli} settings prune ${neverPrune(row) ? 'keeps' : 'removes'} it).`,
     );
-  if ((row.edit === 'set' && row.key !== 'helpers') || SETTABLE_LISTS.includes(row.key)) {
+  if (row.key === require('./ownerOverride.js').KEY) out.push('  Change it: on the board only (Settings).');
+  else if ((row.edit === 'set' && row.key !== 'helpers') || SETTABLE_LISTS.includes(row.key)) {
     const options = optionsOf(row);
     out.push(`  Change it: ${cli} settings set ${row.key} ${options ? `<${options.join('|')}>` : '<value>'}`);
   } else if (row.edit === 'read') out.push(`  Change it: read only here (it is set where the project is set up).`);
