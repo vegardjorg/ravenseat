@@ -529,9 +529,11 @@ describe('wait --pulse: the event pulse', () => {
 
   it('WAKE-ONCE-1: the waiter dies while a receive runs: the next pulse-check gives its result, and nothing once it was read', async () => {
     const { p, begin, end } = receiving();
+    let killed = false; // once, as it says its pid: output that comes later can be from after its end
     const dead = await startWait(p.env, p.repo, ['--pulse', '--timeout', '0.02'], (all) => {
       const pid = /Waiting for the owner \(pid (\d+)/.exec(all)?.[1];
-      if (pid) process.kill(Number(pid), 'SIGKILL');
+      if (pid && !killed) process.kill(Number(pid), 'SIGKILL');
+      killed ||= !!pid;
     });
     expect(dead.out).not.toMatch(/PULSE ACTION|TIMEOUT/);
     end(['Start these in the SAME turn:', '  subagent_type=reviewer · message: the content of review-A.md', 'Merge (after an approved review, from Bash): ravenseat merge A', ''].join('\n'));

@@ -18,11 +18,11 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { type Kept, alive, end, endKept, keep } from '../../__tests__/helpers/endKept';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { bringHome } from '../../../../plugin/docs/queue/hooks-examples/machines/home.mjs';
 import { ALIAS, gitEnv, run as callThere, writeLink } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
 import { BASE_REF, VERBS,bornOf, endRun, familyOf, makeContext, programFor, psProcesses, start, windowsProcesses } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
-import { osStartMs, pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
 
 const SOURCE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines', 'worker.mjs');
 const WINDOWS = process.platform === 'win32';
@@ -36,36 +36,10 @@ type Procs = { supervisor: { pid: number }; client: { pid: number; born: string 
 const temps: string[] = [];
 /** The processes this file started itself: ended through the child, which never reaches another program. */
 const children: ChildProcess[] = [];
-/** The other processes of the tests, each with a time at which it was known to live (keep). */
-const pids = new Map<number, number>();
-const keep = (...ours: number[]) => {
-  for (const pid of ours) pids.set(pid, Date.now());
-};
-const alive = (pid: number) => {
-  if (!pidAlive(pid)) return false;
-  if (process.platform !== 'linux') return true;
-  try {
-    return !/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); // one that has ended but is not collected yet still answers
-  } catch {
-    return false; // it ended just now
-  }
-};
+/** The other processes of the tests. */
+const pids: Kept = new Map();
 /** Windows says that a process has ended a moment before the pipe it held is gone. */
 const gone = (p: { pid: number; born: string }) => !alive(p.pid) && (!WINDOWS || !fs.readdirSync('\\\\.\\pipe\\').includes(p.born));
-const end = (pid: number) => {
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    // it has ended
-  }
-};
-/**
- * Ends the kept processes that still live. Windows gives the number of one that ended to a new process, at times within seconds, and
- * the end of this file then ended a command of another test file (CI 3d2e304be): one born after ours was seen, or at an unknown time, is left alone.
- */
-const endKept = (kept: Map<number, number>) => {
-  for (const [pid, seen] of kept) if (alive(pid) && osStartMs(pid) <= seen + 2000) end(pid); // 2 s: the start time is in whole seconds on some systems
-};
 afterAll(() => {
   for (const child of children) child.kill('SIGKILL');
   endKept(pids);
@@ -158,8 +132,9 @@ function machine() {
   });
   const dir = (run: string) => path.join(root, 'runs', run);
   const procs = (run: string) => {
-    const p = JSON.parse(fs.readFileSync(path.join(dir(run), 'procs.json'), 'utf8')) as Procs;
-    keep(p.supervisor.pid, p.client.pid);
+    const file = path.join(dir(run), 'procs.json');
+    const p = JSON.parse(fs.readFileSync(file, 'utf8')) as Procs;
+    keep(pids, file, p.supervisor.pid, p.client.pid);
     return p;
   };
   const release = (run: string, name = 'go') => fs.writeFileSync(path.join(dir(run), name), '');
@@ -177,19 +152,34 @@ function machine() {
   return { home, root, src, repo, base, env, git, call, answers, ask, one, input, dir, procs, release, events, ended, ready, context };
 }
 
-describe('the cleanup of this file', () => {
-  it('ends a process that was kept, and not another program that has the number of one that ended', async () => {
-    const [ours, other] = [1, 2].map(() => {
+describe('the cleanup of this file (helpers/endKept.ts)', () => {
+  it('ends a process that was kept, and not another program that has the number of one that ended, nor one whose start time cannot be read', async () => {
+    const [ours, other, unknown] = [1, 2, 3].map(() => {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanEnvNoGit() });
       child.on('error', () => {});
       children.push(child);
       return child;
     });
+    endKept(new Map([[unknown.pid as number, Date.now()]]), { startOf: () => NaN });
     // As when Windows gave the number away: the process that was kept lived half a minute before this one was born.
-    endKept(new Map([[ours.pid as number, Date.now()], [other.pid as number, Date.now() - 30_000]]));
+    const kept: Kept = new Map([[ours.pid as number, Date.now()], [other.pid as number, Date.now() - 30_000]]);
+    endKept(kept);
+    expect(kept.size).toBe(0);
     await until(() => !alive(ours.pid as number), 'the end of the one that was kept');
-    expect(alive(other.pid as number)).toBe(true);
+    expect([other, unknown].map((c) => alive(c.pid as number))).toEqual([true, true]);
   }, TEST_MS);
+
+  it('a number from a file counts as alive when the file was written, not when it was read', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-'));
+    temps.push(dir);
+    const file = path.join(dir, 'pid');
+    fs.writeFileSync(file, '');
+    fs.utimesSync(file, 1000, 1000);
+    const kept: Kept = new Map();
+    keep(kept, file, 11, 12);
+    keep(kept, 5, 13);
+    expect([...kept]).toEqual([[11, 1_000_000], [12, 1_000_000], [13, 5]]);
+  });
 });
 
 describe('start', () => {
@@ -662,7 +652,7 @@ describe('stop', () => {
     const { client } = m.procs('T-1-a1');
     const second = m.procs('T-2-a1');
     const child = Number(await until(() => fs.existsSync(path.join(m.dir('T-1-a1'), 'child.pid')) && fs.readFileSync(path.join(m.dir('T-1-a1'), 'child.pid'), 'utf8'), 'the child'));
-    keep(child);
+    keep(pids, path.join(m.dir('T-1-a1'), 'child.pid'), child);
 
     expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true, state: { status: 'ended', reason: 'stopped', ...(WINDOWS ? { exit_code: 1 } : { signal: 'SIGTERM' }), uncommitted: false } });
     await until(() => !alive(client.pid) && !alive(child), 'the end of the group');
@@ -688,7 +678,7 @@ describe('stop', () => {
     m.procs('T-1-a1');
     const file = path.join(m.dir('T-1-a1'), 'daemon.pid');
     const daemon = Number(await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8'), 'the process in its own session'));
-    keep(daemon);
+    keep(pids, file, daemon);
     expect(alive(daemon)).toBe(true);
     if (how === 'stop') expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true });
     const state = await m.ended('T-1-a1');
@@ -862,7 +852,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     await new Promise((resolve) => plain.once('exit', resolve));
     await s.ended();
     const control = Number(fs.readFileSync(left, 'utf8'));
-    keep(control);
+    keep(pids, left, control);
     await until(() => !alive(control), 'the end of what a session left');
 
     const ready = await ask('prepare', undefined, { project: 'demo' });
@@ -890,7 +880,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     const procs = (run: string) => (JSON.parse(fs.readFileSync(path.join(dir(run), 'procs.json'), 'utf8')) as Procs);
     for (const run of ['T-1-a1', 'T-2-a1']) {
       const p = procs(run);
-      keep(p.supervisor.pid, p.client.pid);
+      keep(pids, path.join(dir(run), 'procs.json'), p.supervisor.pid, p.client.pid);
       expect([p.supervisor.pid, p.client.pid].map(alive), run).toEqual([true, true]);
     }
 
@@ -901,7 +891,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     expect(fs.readFileSync(path.join(dir('T-1-a1'), 'events.jsonl'), 'utf8')).toContain('do it: æøå');
 
     const daemon = Number(await until(() => fs.existsSync(path.join(dir('T-2-a1'), 'daemon.pid')) && fs.readFileSync(path.join(dir('T-2-a1'), 'daemon.pid'), 'utf8'), 'the process the client started'));
-    keep(daemon);
+    keep(pids, path.join(dir('T-2-a1'), 'daemon.pid'), daemon);
     const { client } = procs('T-2-a1');
     expect(await ask('stop', 'T-2-a1')).toMatchObject({ ok: true, stopped: true, state: { reason: 'stopped', uncommitted: false } });
     expect([client.pid, daemon].map(alive)).toEqual([false, false]);

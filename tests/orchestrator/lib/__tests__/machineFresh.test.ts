@@ -14,6 +14,7 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { type Kept, endKept, keep } from '../../__tests__/helpers/endKept';
 import { RESULT, project, registerTempCleanup, task } from '../../__tests__/helpers/queueAttemptProject';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { followAll, launchFile } from '../../../../plugin/docs/queue/hooks-examples/machines/launch.mjs';
@@ -58,17 +59,15 @@ beforeAll(() => {
 afterAll(() => {
   if (cliBefore === undefined) delete process.env.RAVENSEAT_CLI;
   else process.env.RAVENSEAT_CLI = cliBefore;
+  const kept: Kept = new Map();
   for (const runs of boxes)
     for (const run of fs.existsSync(runs) ? fs.readdirSync(runs) : []) {
-      const procs = readJson(path.join(runs, run, 'procs.json'));
+      const file = path.join(runs, run, 'procs.json');
+      const procs = readJson(file);
       const ended = readJson(path.join(runs, run, 'state.json'))?.status === 'ended';
-      for (const pid of ended ? [] : [procs?.client?.pid, procs?.supervisor?.pid])
-        try {
-          if (pid) process.kill(pid, 'SIGKILL');
-        } catch {
-          // it has ended
-        }
+      for (const pid of ended ? [] : [procs?.client?.pid, procs?.supervisor?.pid]) if (pid) keep(kept, file, pid);
     }
+  endKept(kept);
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 registerTempCleanup();

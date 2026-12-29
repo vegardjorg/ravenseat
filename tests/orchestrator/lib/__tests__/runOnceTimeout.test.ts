@@ -8,10 +8,11 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
-const { pidAlive: alive } = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { pidAlive: (pid: number) => boolean };
+const { pidAlive: alive, osStartMs } = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { pidAlive: (pid: number) => boolean; osStartMs: (pid: number) => number };
 
 const temps: string[] = [];
-const strays: number[] = [];
+/** Each with the time its pid was written: it lived then. */
+const strays: { pid: number; lived: number }[] = [];
 
 function tempDir(prefix: string): string {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -32,9 +33,11 @@ function goneWithin(pid: number, ms: number): boolean {
 }
 
 afterEach(() => {
-  for (const pid of strays.splice(0)) {
+  // The rule of helpers/endKept.ts (importing that moves this file to the E2E pool): Windows gives the pid of a process that
+  // ended to a new one, so it is ended only when its start time says that it is still the stray (never on NaN, not readable).
+  for (const { pid, lived } of strays.splice(0)) {
     try {
-      process.kill(pid, 'SIGKILL');
+      if (alive(pid) && osStartMs(pid) <= lived + 2000) process.kill(pid, 'SIGKILL');
     } catch {
       /* gone */
     }
@@ -80,7 +83,7 @@ describe('run --once steps (RACE-2)', () => {
     expect(r.code).toBe(124);
     const pid = Number(fs.readFileSync(pidFile, 'utf8'));
     expect(pid).toBeGreaterThan(0);
-    strays.push(pid);
+    strays.push({ pid, lived: fs.statSync(pidFile).mtimeMs });
     expect(goneWithin(pid, 5000)).toBe(true);
   }, 60_000);
 

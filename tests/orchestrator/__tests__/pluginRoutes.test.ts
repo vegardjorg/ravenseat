@@ -16,6 +16,7 @@ import http from 'node:http';
 import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { type Kept, endKept, keep } from './helpers/endKept';
 import { startBoard } from '../lib/__tests__/helpers/startBoard';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -354,16 +355,17 @@ describe('the plugin routes on a running board', () => {
     const PUMP = path.join(SCRIPTS, 'lib', 'pluginPump.js');
     const run = (argv: string[]) => `require(${JSON.stringify(PUMP)}).runProgram({ ...require(${JSON.stringify(PANELS)}).watched(${JSON.stringify(argv)}), input: '', cwd: ${JSON.stringify(dir)}, env: process.env, timeoutMs: 60000, keepOut: 100 }).then((r) => console.log(JSON.stringify(r)))`;
     const board = spawn(process.execPath, ['-e', run([process.execPath, '-e', hung])], { env: cleanEnv(), stdio: 'ignore', windowsHide: true });
-    let pids: number[] = [];
+    const kept: Kept = new Map();
     try {
       await vi.waitFor(() => expect(fs.readFileSync(file, 'utf8')).toMatch(/^\d+ \d+$/), { timeout: 15_000, interval: 50 });
-      pids = fs.readFileSync(file, 'utf8').split(' ').map(Number);
+      const pids = fs.readFileSync(file, 'utf8').split(' ').map(Number);
+      keep(kept, file, ...pids);
       expect(pids.map((p) => pidAlive(p))).toEqual([true, true]);
       board.kill('SIGKILL');
       await vi.waitFor(() => expect(pids.map((p) => pidAlive(p))).toEqual([false, false]), { timeout: 15_000, interval: 50 });
     } finally {
       board.kill('SIGKILL');
-      for (const p of pids) if (pidAlive(p)) process.kill(p, 'SIGKILL');
+      endKept(kept);
     }
     const gone = spawnSync(process.execPath, ['-e', run(['no-such-program-here'])], { env: cleanEnv(), encoding: 'utf8', windowsHide: true });
     expect(JSON.parse(gone.stdout)).toMatchObject({ exit: 127, stderr: expect.stringMatching(/^could not run: .*ENOENT/) });

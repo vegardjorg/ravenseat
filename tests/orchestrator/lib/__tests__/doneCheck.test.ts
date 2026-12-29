@@ -19,7 +19,18 @@ type Task = Record<string, unknown> & { id: string };
 type Run = { ok: boolean; exit: number | null; timedOut: boolean; durationSec: number; tail: string[] };
 type Cap = { used: number; max: number; reached: boolean; questionId: string; allowed: boolean; byOwner: boolean };
 /* eslint-disable @typescript-eslint/no-require-imports */
-const PI = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { holderAlive: (h: { pid: number; started: number }) => boolean };
+const PI = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { holderAlive: (h: { pid: number; started: number }) => boolean; osStartMs: (pid: number) => number };
+/**
+ * Cleans up after a red run. The rule of helpers/endKept.ts (importing that moves this file to the E2E pool): Windows can have
+ * given the pid to another program by now, so it is ended only when its own start time says that it is still the holder.
+ */
+const endHolder = ({ pid, started }: { pid: number; started: number }) => {
+  try {
+    if (PI.osStartMs(pid) <= started + 2000) process.kill(pid, 'SIGKILL'); // never on NaN: a start time that cannot be read
+  } catch {
+    // error-ignored: it ended between the check and the kill
+  }
+};
 const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') as {
   DONE_WHEN_MAX: number;
   doneWhenErrors: (o: object) => string[];
@@ -135,13 +146,7 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     const until = Date.now() + 5000;
     while (alive() && Date.now() < until) await new Promise((res) => setTimeout(res, 100));
     const leaked = alive();
-    if (leaked) {
-      try {
-        process.kill(holder.pid, 'SIGKILL'); // clean up after a red run
-      } catch {
-        // error-ignored: it ended between the check and the kill
-      }
-    }
+    if (leaked) endHolder(holder);
     expect(leaked, 'the node the command started outlived the time budget').toBe(false);
   }, 30_000);
 
@@ -162,13 +167,7 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     const until = Date.now() + 5000;
     while (holders.some((h) => PI.holderAlive(h)) && Date.now() < until) await new Promise((res) => setTimeout(res, 100));
     const leaked = holders.filter((h) => PI.holderAlive(h));
-    for (const h of leaked) {
-      try {
-        process.kill(h.pid, 'SIGKILL'); // clean up after a red run
-      } catch {
-        // error-ignored: it ended between the check and the kill
-      }
-    }
+    leaked.forEach(endHolder);
     expect(holders, 'the hook and its child had started').toHaveLength(2);
     expect(leaked, 'a process of the hook outlived its time limit').toEqual([]);
     expect(r).toMatchObject({ ok: false, exit: null, timedOut: true });

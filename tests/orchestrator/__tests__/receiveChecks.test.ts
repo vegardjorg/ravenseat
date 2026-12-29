@@ -13,6 +13,7 @@
 // =============================================================
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { copyRepo } from './fixtures/gitTemplate';
+import { type Kept, endKept, keep } from './helpers/endKept';
 import { cleanEnv, runNode } from './helpers/runNode';
 import { OK_GATE, project as surfaceProject, registerTempCleanup } from './helpers/gitSurfaceProject';
 import { reviewersReported } from './helpers/reviewerReport';
@@ -446,19 +447,10 @@ describe('receive: a red from load, not code, on the same tip (FR-112)', () => {
 // with ALREADY RECEIVING and stops nothing. The old receive is a planted run whose runner is a sleeping process this
 // test started (killed by its pid only).
 describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
-  // The holder this test started is ended at the end of its own test, and only while it still lives: a pid ended
-  // earlier may already belong to another process (Windows hands pids out again quickly).
-  const started: number[] = [];
-  afterEach(() => {
-    for (const pid of started.splice(0)) {
-      if (!alive(pid)) continue;
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        /* gone */
-      }
-    }
-  });
+  // The holder this test started is ended at the end of its own test, and only while it still is that process: a pid
+  // ended earlier may already belong to another one (Windows hands pids out again quickly).
+  const started: Kept = new Map();
+  afterEach(() => endKept(started));
   const { pidAlive: alive } = require(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'pidIdentity.js')) as { pidAlive: (pid: number) => boolean };
   /** The old receive: a live run (runs/receive-old1.*) and its claim on `claimTip`, held by a sleeping process. */
   const plantOldReceive = (p: ReturnType<typeof project>, claimTip: string, runTips: string[] = [claimTip]) => {
@@ -473,7 +465,7 @@ describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
     );
     const pid = Number(launcher.stdout);
     expect(pid, launcher.stderr).toBeGreaterThan(0);
-    started.push(pid);
+    keep(started, Date.now(), pid);
     const now = new Date().toISOString();
     const runs = path.join(p.folder, 'runs');
     fs.mkdirSync(runs, { recursive: true });
