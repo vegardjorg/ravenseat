@@ -1,0 +1,1 @@
+Fixed: the board's edit form keeps values changed elsewhere, an undone automatic project stays undone, limits save without building the statistics, long missions are accepted, an answer given between two waiters wakes the next one at once, and explain names a hold or another client as the reason.

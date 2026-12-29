@@ -513,7 +513,7 @@ describe('BOARD-DECIDE-TIDY-1 Earlier decisions and the auto-accept', () => {
     );
     await flush();
     const bulk = posts.filter((p) => p.path === '/api/bulk');
-    expect(bulk).toEqual([{ path: '/api/bulk', body: { action: 'accept-suggestion', ids: ['EX-1'], val: {}, dry: false, confirm: true } }]);
+    expect(bulk).toEqual([{ path: '/api/bulk', body: { action: 'accept-suggestion', ids: ['EX-1'], val: { auto: true }, dry: false, confirm: true } }]);
     // Once per page: the next poll with the same row does not write again.
     await poll('t4', room({}, [{ id: 'EX-1', title: 'Strong', type: 'move', now: 'without-project', proposed: 'ex' }]));
     await flush();
@@ -544,6 +544,7 @@ describe('BOARD-DECIDE-TIDY-1 the auto-accept guards and the Without project lin
 
   beforeAll(async () => {
     resetBoardWindow();
+    localStorage.clear(); // the suite above accepted EX-1, and the browser remembers it
     local.data = dataOf(queueWith(ids.map((id) => task(id))));
     const w = window as any;
     mountBoard({
@@ -612,6 +613,45 @@ describe('BOARD-DECIDE-TIDY-1 the auto-accept guards and the Without project lin
     await S.autoAcceptSort();
     await flush();
     expect(bulk().map((p) => p.body.ids)).toEqual([['EX-2']]);
+  });
+
+  it('an undone project is not set again after a reload; a broken or blocked browser store changes nothing on this page', async () => {
+    const reload = () => S.tried().clear(); // a new page starts with what the browser stored, and nothing else
+    own.length = 0;
+    reload();
+    rows([move('EX-2')]); // undone after the test above: without a project again
+    await S.autoAcceptSort();
+    expect(bulk()).toHaveLength(0);
+    // A refused write is not remembered: the next page tries it once more.
+    rows([move('EX-1')]);
+    await S.autoAcceptSort();
+    expect(bulk().map((p) => p.body.ids)).toEqual([['EX-1']]);
+    // A store value that is no list, or no store at all: one write on this page, then no more.
+    const real = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
+    for (const [id, broken] of [['EX-5', '{"a":1}'], ['EX-6', 'not json'], ['EX-7', null]] as const) {
+      own.length = 0;
+      if (broken != null) localStorage.setItem('queue-board-sort-tried', broken);
+      else Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new Error('blocked'); } });
+      try {
+        rows([move(id)]);
+        await S.autoAcceptSort();
+        rows([move(id)]);
+        await S.autoAcceptSort();
+      } finally {
+        Object.defineProperty(globalThis, 'localStorage', real);
+      }
+      expect(bulk().map((p) => p.body.ids), id).toEqual([[id]]);
+    }
+  });
+
+  it('the server takes only a task that still has no project from the automatic call; the button takes a conflict too', () => {
+    const q: any = queueWith([task('A-1', { status: 'waiting', owned_files: ['billing/a.ts'] }), task('A-2', { status: 'waiting', owned_files: ['billing/b.ts'] })]);
+    q.projects = { billing: { title: 'Billing', prefixes: [], fileRoot: ['billing/'] }, shop: { title: 'Shop', prefixes: [] } };
+    q.tasks[1].project = 'shop'; // chosen since the board's last poll
+    const plan = (list: string[], val: object) => (T as any).bulkPlan(q, 'accept-suggestion', list, val);
+    expect(plan(['A-1', 'A-2'], { auto: true }).content).toEqual({ tasks: [{ id: 'A-1', project: 'billing' }] });
+    expect(plan(['A-2'], { auto: true }).error).toEqual(['none of the marked ones has a proposed project']);
+    expect(plan(['A-2'], {}).content).toEqual({ tasks: [{ id: 'A-2', project: 'billing' }] });
   });
 
   it('at most 50 ids a write; the rest go in the next one', async () => {

@@ -54,6 +54,7 @@ const W = require('../../../../plugin/scripts/orchestrator/lib/ownerWait.js') as
   LISTENING_MAX_AGE_MS: number;
   lastLogNr: (q: Queue) => number;
   snapshot: (q: Queue, o?: { since?: number | null }) => unknown;
+  startBase: (q: Queue, saved: unknown, o?: { since?: number | null }) => unknown;
   ownerActions: (q: Queue, base: unknown) => Act[];
   actedLine: (acts: Act[]) => string;
   trackKeys: (noAgent: unknown[], silent: unknown[]) => string[];
@@ -219,6 +220,26 @@ describe('ownerWait.js: what counts as an owner action', () => {
     }
   });
 
+  it('startBase: what the owner did after the last waiter ended counts; the session\'s own chat answers and what was said do not', () => {
+    const q = baseQueue();
+    q.changelog = [entry(1, 'theBoard')];
+    q.resolutions = { Q1: { time: T0, answer: 'said', by: 'owner' } };
+    // As the file holds it: written without the empty fields.
+    const saved = JSON.parse(JSON.stringify(W.snapshot(q), (_k, v) => (v === null ? undefined : v)));
+    const since = (o?: { since?: number }) => W.ownerActions(q, W.startBase(q, saved, o));
+    expect(since()).toEqual([]);
+    q.resolutions.Q2 = { time: T1, answer: SECRET, by: 'owner', owner_said: 'yes' } as never;
+    expect(since(), 'recorded by the session from the chat').toEqual([]);
+    q.resolutions.Q2 = { time: T1, answer: SECRET, by: 'owner' };
+    q.tasks[2].approved = T1;
+    q.changelog.push(entry(2, 'theBoard', 'T-2', 'cancel'));
+    expect(since()).toEqual([{ action: 'cancel', id: 'T-2' }, { action: 'resolve', id: 'Q2' }, { action: 'approve', id: 'T-3' }]);
+    expect(since({ since: 2 }), '--since moves the changelog start point only').toEqual([{ action: 'resolve', id: 'Q2' }, { action: 'approve', id: 'T-3' }]);
+    // Nothing saved, a broken value, or one from a longer changelog (another queue): it starts from now.
+    for (const bad of [null, undefined, 'text', [], {}, { ...saved, nr: 'x' }, { ...saved, resolutions: [] }, { ...saved, ids: 'T-1' }, { ...saved, nr: 9 }])
+      expect(W.startBase(q, bad), JSON.stringify(bad)).toEqual(W.snapshot(q));
+  });
+
   it('trackKeys and tracksLine: a new round is a new key, and only ids are printed', () => {
     const keys = W.trackKeys(
       [{ id: 'G1' }, { id: 'G7', prepared: true, round: 2 }],
@@ -347,6 +368,32 @@ describe('queue.mjs wait', () => {
     expect(fs.existsSync(lockFile())).toBe(false);
     expect(fs.existsSync(beatFile())).toBe(false);
   });
+
+  it('an answer given between two waiters wakes the second one at once, and never a third; a broken saved state starts from now', async () => {
+    writeQueue(baseQueue());
+    const first = start('wait', '--debounce', '0', '--timeout', '0.05');
+    await started(first);
+    await ravenseat('resolve', 'Q1', '--answer', SECRET, '--by', 'owner');
+    expect((await first.done).out).toContain('OWNER ACTED: resolve Q1\n');
+    // The session works; the owner answers the next question on the board.
+    await ravenseat('resolve', 'Q2', '--answer', SECRET, '--by', 'owner');
+    // The debounce is longer than the timeout: only a wake at once gives the line.
+    const second = await start('wait', '--debounce', '60', '--timeout', String(20 / 3600)).done;
+    expect(second.code, second.out).toBe(0);
+    expect(second.out).toContain('OWNER ACTED: resolve Q2\n');
+    const short = ['wait', '--debounce', '0', '--timeout', String(1 / 3600)];
+    const third = await start(...short).done;
+    expect(third.out).toContain('TIMEOUT, nothing changed');
+    expect(third.out).not.toContain('OWNER ACTED');
+    // A waiter that ended on a timeout has a start point too: what comes after it wakes the next.
+    await ravenseat('approve', 'T-3');
+    expect((await start('wait', '--debounce', '60', '--timeout', String(20 / 3600)).done).out).toContain('OWNER ACTED: approve T-3\n');
+    const saved = path.join(folder, 'wait-handover.json');
+    expect(fs.existsSync(saved)).toBe(true);
+    await ravenseat('qa', 'ok', 'T-4');
+    fs.writeFileSync(saved, '{ not json');
+    expect((await start(...short).done).out).toContain('TIMEOUT, nothing changed');
+  }, 120_000);
 
   it('ignores agent and orchestrator writes and what was there before it started; TIMEOUT exits 0, nothing changed', async () => {
     const q = baseQueue();
@@ -494,6 +541,10 @@ describe('queue.mjs wait', () => {
     expect(first.out).toMatch(/^HANDED OVER: ravenseat wait --pulse \(pid \d+\) waits now/m);
     // Its own beat says pulse, so it holds the review answer the plain waiter let through.
     await started(p);
+    // The plain waiter left its start point in the file the request came in, and the request itself is gone.
+    const left = JSON.parse(fs.readFileSync(path.join(folder, 'wait-handover.json'), 'utf8'));
+    expect(left).toMatchObject({ base: { nr: 0, ids: ['T-1', 'T-2', 'T-3', 'T-4'] } });
+    expect(left.pid).toBeUndefined();
     expect(JSON.parse(fs.readFileSync(beatFile(), 'utf8'))).toMatchObject({ pid: p.p.pid, mode: 'pulse' });
     expect(holdHandBack()).toMatch(/AR-1/);
     // Read while it still waits (afterEach stops it): waiting to its own 20 s timeout proved nothing more.

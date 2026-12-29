@@ -8,7 +8,8 @@
 // Where an owner action is recorded. Only some writes go through the changelog (queue.changelog, lib/logic/edit.js:
 // edit, edit-many, cancel, rank, park, continue, project, classify, focus clean, with `by` from --by and `undone.by`
 // on an undo). resolve, approve, qa ok, qa deviation and add do not log there; they leave fields instead. So an owner
-// action is any of these, compared with a snapshot taken when the waiter starts (never a clock comparison):
+// action is any of these, compared with the snapshot the last waiter ended with, or one taken when the waiter starts when
+// there is none (startBase; never a clock comparison):
 //   - a changelog entry with nr above the start point and `by` owner or theBoard (the action is the entry's action),
 //   - a changelog entry undone by owner or theBoard since the start (undo),
 //   - a resolution (`resolutions.<q>`) with a new time and `by` owner or theBoard (resolve; the board passes --by owner),
@@ -77,6 +78,25 @@ function snapshot(queue, { since = null } = {}) {
     answers: Object.fromEntries(tasks(queue).map((o) => [o.id, ownerAnswerAt(o)])),
     ids: tasks(queue).map((o) => o.id),
   };
+}
+
+/** The members of a snapshot that map an id to a value. */
+const BASE_MAPS = ['undone', 'resolutions', 'approved', 'qaOk', 'qaNote', 'answers'];
+const isMap = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+
+/**
+ * The snapshot a waiter starts from: the one the last waiter ended with (`saved`), so an owner action given while the
+ * session worked between the two counts, and one that waiter said never does. An answer the session recorded from the
+ * chat (`owner_said` without `via`: a board answer has none) is known to it and does not count. A missing or broken
+ * `saved`, or one whose changelog is longer than the queue's, gives the queue as it is now. `since`: as in snapshot.
+ */
+function startBase(queue, saved, { since = null } = {}) {
+  const now = snapshot(queue, { since });
+  const whole = isMap(saved) && Number.isFinite(saved.nr) && Array.isArray(saved.ids) && BASE_MAPS.every((k) => isMap(saved[k]));
+  if (!whole || saved.nr > lastLogNr(queue)) return now;
+  const resolutions = { ...saved.resolutions };
+  for (const [q, r] of Object.entries(queue?.resolutions ?? {})) if (r?.owner_said && !r.via) resolutions[q] = r.time ?? null;
+  return { ...saved, nr: since == null ? saved.nr : now.nr, resolutions };
 }
 
 /** The ids a changelog entry touched: task ids, "project <pid>", or "focus". */
@@ -783,6 +803,7 @@ module.exports = {
   LISTENING_MAX_AGE_MS,
   lastLogNr,
   snapshot,
+  startBase,
   ownerActions,
   trackKeys,
   tracksLine,

@@ -290,6 +290,28 @@ describe('the board server: moving a card is an owner edit', () => {
   }, 60_000);
 });
 
+describe('the board server: Add task takes the mission length it promises', () => {
+  it('20,000 characters are accepted, one more is refused in words, and a text over the body cap gets an answer too', async () => {
+    const add = async (mission: string) => {
+      const r = await fetch(`${base}/api/plan-to-task`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: base, 'x-queue-key': key },
+        body: JSON.stringify({ plan: null, dry: true, form: { id: 'LONG-1', title: 'Long', class: 'K', domain: 'general', mission, files: 'src/long.ts' } }),
+      });
+      return { status: r.status, body: (await r.json()) as { can?: boolean; message?: string; error?: string[] } };
+    };
+    for (const letter of ['a', '\u00e5', '\u6f22']) {
+      const ok = await add(letter.repeat(20_000));
+      expect(ok.status, ok.body.message).toBe(200);
+      expect(ok.body, letter).toMatchObject({ can: true, error: [] });
+    }
+    const over = await add('a'.repeat(20_001));
+    expect(over).toMatchObject({ status: 400, body: { message: 'Mission is over 20000 characters' } });
+    const huge = await add('a'.repeat(300_000));
+    expect(huge).toMatchObject({ status: 413, body: { message: 'The text is too long to send from the board. Make it shorter and try again.' } });
+  }, 60_000);
+});
+
 describe('the board server: no board switches (SETTINGS-CUT-A)', () => {
   const post = async (body: object) => {
     const r = await fetch(`${base}/api/action`, {

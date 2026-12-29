@@ -942,8 +942,22 @@ function strongSortIds(rows, can = () => true) {
   return (Array.isArray(rows) ? rows : []).filter((r) => r && r.type === 'move' && r.proposed && can(r.id)).map((r) => r.id);
 }
 
-/** The ids the auto-accept has tried on this page (each once, so a refused write never loops), and a write on its way. */
+/**
+ * The ids whose project the auto-accept has set, kept in the browser (the newest 1000): an owner who undid one is not
+ * overruled by the next page load or by another tab. [] when nothing can be read.
+ */
+const SORT_TRIED_STORAGE = 'queue-board-sort-tried';
+function savedSortTried() {
+  try {
+    const x = JSON.parse(store.getItem(SORT_TRIED_STORAGE) ?? '[]');
+    return Array.isArray(x) ? x.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+/** The ids the auto-accept leaves alone: the stored ones, and those tried on this page (a refused write never loops). */
 const sortAutoTried = new Set();
+/** A write on its way. */
 let sortAutoBusy = false;
 
 /**
@@ -954,12 +968,15 @@ let sortAutoBusy = false;
 async function autoAcceptSort() {
   const rows = t.data?.inbox?.sort;
   if (sortAutoBusy || t.stale || !rows?.length) return;
+  for (const id of savedSortTried()) sortAutoTried.add(id);
   const ids = strongSortIds(rows, (id) => markable(id) && !sortAutoTried.has(id)).slice(0, 50);
   if (!ids.length) return;
   for (const id of ids) sortAutoTried.add(id);
   sortAutoBusy = true;
   try {
-    const answer = await api('/api/bulk', { action: 'accept-suggestion', ids, val: {}, dry: false, confirm: true });
+    // auto: the server then takes only tasks that still have no project (lib/queueBoard.js bulkPlan).
+    const answer = await api('/api/bulk', { action: 'accept-suggestion', ids, val: { auto: true }, dry: false, confirm: true });
+    store.setItem(SORT_TRIED_STORAGE, JSON.stringify([...new Set([...savedSortTried(), ...ids])].slice(-1000)));
     const text = `Project set by its confident proposal: ${countText(ids.length)} (${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ' …' : ''}).`;
     if (answer?.log && typeof undoToast === 'function') undoToast(answer.log, text, answer.info);
     await update(true);

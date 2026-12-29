@@ -60,7 +60,7 @@ function openCard(t: any, config: object = {}): { run: any } {
 class Node {
   kids: (Node | string)[] = [];
   attrs = new Map<string, string>();
-  on = new Map<string, (e: object) => void>();
+  on = new Map<string, ((e: object) => void)[]>();
   className = '';
   #value: string | null = null;
   constructor(public tag: string) {}
@@ -88,10 +88,10 @@ class Node {
     this.kids.push(x);
   }
   addEventListener(type: string, fn: (e: object) => void) {
-    this.on.set(type, fn);
+    this.on.set(type, [...(this.on.get(type) ?? []), fn]);
   }
   fire(type: string) {
-    this.on.get(type)?.({ target: this, preventDefault() {} });
+    for (const fn of this.on.get(type) ?? []) fn({ target: this, preventDefault() {} });
   }
   find(hit: (n: Node) => boolean): Node | null {
     if (hit(this)) return this;
@@ -240,7 +240,32 @@ describe('the Edit form on the board (board/edit.js)', () => {
     b.draw(); // a redraw (polling) keeps the choice
     expect(b.select('edit-effort').value).toBe('');
     b.save();
-    expect(b.sent[0].form).toEqual({ value: '5', content_min: '90', class: 'K', effort: '' });
+    expect(b.sent[0].form).toEqual({ effort: '' });
+  });
+
+  it('a value, size or class the CLI set while the form was open is not put back; only what the owner changed is sent', () => {
+    const k = card();
+    const b = board(k, details({}));
+    const type = (id: string, value: string) => {
+      b.select(id).value = value;
+      b.select(id).fire('input');
+    };
+    type('edit-description', 'Mine');
+    Object.assign(k, { value: 9, content_min: 30, class: 'U' }); // a poll, while the form keeps what it was drawn with
+    b.save();
+    expect(b.sent[0].form).toEqual({ description: 'Mine' });
+    // A changed field is sent; one put back to what it was is not, and then the form has nothing unsaved.
+    type('edit-value', '7');
+    type('edit-content', '40');
+    b.pick('edit-class', 'D');
+    b.save();
+    expect(b.sent[1].form).toEqual({ value: '7', content_min: '40', class: 'D', description: 'Mine' });
+    type('edit-value', '5');
+    type('edit-content', '90');
+    b.pick('edit-class', 'K');
+    type('edit-description', '');
+    b.save();
+    expect(b.sent[2].form).toEqual({});
   });
 
   it("another client's model name is shown as chosen and is kept when the form is saved without touching it", () => {
@@ -248,7 +273,7 @@ describe('the Edit form on the board (board/edit.js)', () => {
     expect(b.names('edit-model')).toEqual(['Default', 'opus', 'sonnet', 'gpt-5']);
     expect(b.select('edit-model').value).toBe('gpt-5');
     b.save();
-    expect(b.sent[0].form).toEqual({ value: '5', content_min: '90', class: 'K' });
+    expect(b.sent[0].form).toEqual({});
     const queue = { tasks: [task('A', { model: 'gpt-5' })], projects: {} };
     expect(TE.editPlan(queue, 'A', { ...b.sent[0].form, value: '7' })).toEqual({ error: [], field: { value: 7 } });
   });
@@ -257,7 +282,7 @@ describe('the Edit form on the board (board/edit.js)', () => {
     const b = board(card(), null);
     expect([b.select('edit-model').disabled, b.select('edit-effort').disabled]).toEqual([true, true]);
     b.save();
-    expect(b.sent[0].form).toEqual({ value: '5', content_min: '90', class: 'K' });
+    expect(b.sent[0].form).toEqual({});
   });
 
   it('a started task gets the CLI line and no form, as before', () => {
@@ -401,7 +426,7 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     p.pressEdit();
     p.set('edit-model', 'opus');
     await p.save();
-    expect(p.sent).toEqual([{ value: '5', content_min: '90', class: 'K', model: 'opus' }]);
+    expect(p.sent).toEqual([{ model: 'opus' }]);
     expect(p.runsWith()).toBe('Model opus, effort null');
     p.pressEdit();
     expect([p.byId('edit-model').value, p.byId('edit-model').disabled]).toEqual(['opus', false]);
@@ -447,7 +472,7 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     await p.update();
     expect(p.byId('edit-description')).toBe(field);
     await p.save();
-    expect(p.sent).toEqual([{ value: '5', content_min: '90', class: 'K', description: 'Mine', effort: 'high' }]);
+    expect(p.sent).toEqual([{ description: 'Mine', effort: 'high' }]);
     expect(p.server.run).toEqual({ model: 'opus', effort: 'high' });
   });
 

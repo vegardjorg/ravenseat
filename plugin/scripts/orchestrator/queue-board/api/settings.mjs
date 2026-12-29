@@ -68,10 +68,19 @@ function setupRecord(ctx) {
   return { status: 200, answer: { ok: true, message: `Setup recorded (${note.replace(/^setup record: /, '')}).` } };
 }
 
+/**
+ * Whether statistics figures were built today, or null when they do not say. Their last day is the day they were built
+ * (lib/queueStatistics.js costPerDay).
+ */
+function builtToday(data) {
+  const day = data?.costPerDay?.at(-1)?.day ?? null;
+  return day ? day === TK.dayFor(new Date().toISOString()) : null;
+}
+
 /** POST /api/limit. */
 async function limit(ctx, b, c) {
   const { no, queueNow, run } = c;
-  const { guard, statistics } = ctx;
+  const { guard } = ctx;
   const name = String(b.name ?? '');
   // AUD-B4-4: the extra limits (LIMIT_EXTRA, e.g. maxReview, reviewTakesSlot) are settable rows in the gear and the CLI
   // accepts them; queueBoard.assess (parseLimit) knows them too.
@@ -81,12 +90,14 @@ async function limit(ctx, b, c) {
   const val = String(b.val ?? '').trim();
   if (!val || val.length > 20 || /[\u0000-\u001f\u007f]/.test(val))
     return no('write a value');
-  const v = guard(
-    queueNow(),
-    { type: 'limit', name, val },
-    { usageToday: statistics().data.keyFigures.usageToday },
-    b,
-  );
+  // Only the daily budget is held against today's usage (lib/queueBoard.js assess), and it takes the last answer built, as
+  // the state does (data/state.mjs budgetStatistics): a whole build here stopped every request for seconds.
+  let usageToday;
+  if (name === 'dailyBudget') {
+    const data = (typeof ctx.statisticsLast === 'function' ? ctx.statisticsLast() : ctx.statistics())?.data;
+    if (builtToday(data) ?? true) usageToday = data?.keyFigures?.usageToday;
+  }
+  const v = guard(queueNow(), { type: 'limit', name, val }, { usageToday }, b);
   if (v.stop) return v.stop;
   c.info = v.info;
   // LIM-BELOW (PL-FINDING-19): a slot limit below what is in use now is refused by the CLI (LIM-1, cli/cost.mjs) unless
@@ -270,9 +281,7 @@ async function settingsStats(ctx) {
   const built = part?.data ?? null;
   // A current part without the figures, or no background build at all (a test's context): the whole model, from its cache.
   const data = old || (built && Object.hasOwn(built, 'keyFigures') && Object.hasOwn(built, 'models')) ? built : ctx.statistics().data;
-  // The last day of the figures is the day they were built (lib/queueStatistics.js costPerDay).
-  const day = data?.costPerDay?.at(-1)?.day ?? null;
-  const today = day ? day === TK.dayFor(new Date().toISOString()) : !old;
+  const today = builtToday(data) ?? !old;
   return {
     usageToday: today ? (data?.keyFigures?.usageToday ?? null) : null,
     models: data?.models ?? null,
