@@ -5,9 +5,6 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
-### Fixed
-- A task on another machine comes home at the next try also when the program that followed it here was ended and Windows gave its process number to another program. Before, nothing followed it for up to ten minutes.
-
 ## 0.37.0 (2026-12-29)
 
 ### Added
@@ -28,6 +25,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A track's mission names the files other running tasks hold in the same area, and `ravenseat info <id> --field` with an unknown field lists the fields the task has.
 
 ### Fixed
+- A task on another machine comes home at the next try also when the program that followed it here was ended and Windows gave its process number to another program. Before, nothing followed it for up to ten minutes.
 - Plain searches, PowerShell that only reads, long quoted queue texts and `npx --prefix <folder>` in the same repository no longer stop in the guard, queue agents may run the views that write nothing and `--help` of any command, and `heavy --now` takes `node --test <file>`, `--silent`, `--disable-console-intercept` and `--testTimeout=<n>` and names the word that stopped it.
 - A plain yes such as "as recommended" to a numbered list of proposals now covers every item in it with one `decide` call, which ends with one line per recorded answer; a held call prints the whole command to run, and a newer unread message from you is named as the cause instead of you being asked again.
 - Codex and Antigravity can be chosen in Routing and for the external review right after they are installed, and Ravenseat starts them from where they were found, without a restart first.
