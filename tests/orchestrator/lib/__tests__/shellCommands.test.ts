@@ -518,6 +518,22 @@ describe('GUARD-CMD-TEXT-1: commandList lists the text a queue call runs beside 
   });
 });
 
+describe('EXT-GUARDS-1: a backslash and a line break inside double quotes', () => {
+  const JOIN = '\\\n';
+  const words = (c: string) => SC.commandList(c).commands.map((x: { t: string[] }) => x.t.join(' '));
+  it('a search or a stored text with one is not taken out of the line; without one it is, as before', () => {
+    expect(SC.withoutSearchText('grep "one\ntwo" a.txt')).not.toContain('two');
+    expect(SC.withoutEditText('ravenseat finding "one\ntwo"')).not.toContain('two');
+    const [search, stored] = [`grep "one${JOIN}two" a.txt`, `ravenseat finding "one${JOIN}two"`];
+    expect(SC.withoutSearchText(search)).toBe(search);
+    expect(SC.withoutEditText(stored)).toBe(stored);
+  });
+  it('the command it hides is listed; in single quotes or before a CR it stays text, as in bash', () => {
+    for (const v of [`"$${JOIN}(ls -a)"`, `"$(l${JOIN}s -a)"`, `"it's $${JOIN}(ls -a)"`]) expect(words(`echo ${v}`), v).toContain('ls -a');
+    for (const v of [`'$${JOIN}(ls -a)'`, '"$\\\r\n(ls -a)"']) expect(words(`echo ${v}`), v).not.toContain('ls -a');
+  });
+});
+
 // H6 (review 17.12 21:38, B8-5): node options whose value is a separate word, and a -c that is such a value, must not
 // hide a queue call: node runs the script after them.
 describe('H6: queueCall reads node value options as node does', () => {
