@@ -1198,6 +1198,44 @@ describe('PUSH-HOLD-FLOW-1: one owner "push" is enough when the secret check hol
     return { add, push, held, transcript, dir };
   }
 
+  describe('a dry run does not use the word', () => {
+    const NONE = { hits: [], scanner: 'built-in' };
+    const marks = (c: ReturnType<typeof session>) => {
+      const dir = path.join(c.dir, PB.CHAT_WORD_MARK_DIR);
+      return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.startsWith('push-chat-')) : [];
+    };
+    it.each(['git push --dry-run origin main', 'git push -n origin main', 'git push --dry-run origin main 2>&1 | tail -5'])(
+      '%s goes on, says no push was made, and a later "Wait" holds the real push',
+      async (dry) => {
+        const c = session(said('push', 5));
+        const r = await c.push(dry, NONE);
+        expect(r.decision, r.reason).toBeUndefined();
+        expect(r.note).not.toContain('I pushed');
+        expect(marks(c)).toEqual([]);
+        c.add(said('Wait, hold it. I want to look first.', 1));
+        const real = await c.push(MAIN, NONE);
+        expect(real.decision).toBe('deny');
+        expect(real.reason).toContain('newer message');
+      },
+    );
+    it('a dry run without a word is held as before', async () => {
+      expect((await session(said('hello', 5)).push('git push --dry-run origin main', NONE)).decision).toBe('deny');
+    });
+    // A real push on the line, a flag that takes the dry run back, or one whose value is the next word.
+    it.each([MAIN, `git push --dry-run origin main && ${MAIN}`, 'git push --dry-run --no-dry-run origin main', 'git push -o --dry-run origin main'])(
+      '%s uses the word, and the re-push cover holds after a later line',
+      async (command) => {
+        const c = session(said('push', 5));
+        const r = await c.push(command, NONE);
+        expect(r.decision, r.reason).toBeUndefined();
+        expect(r.note).toContain('I pushed on your chat word');
+        expect(marks(c)).toHaveLength(1);
+        c.add(said('thanks', 1));
+        expect((await c.push(MAIN, NONE)).decision).toBeUndefined();
+      },
+    );
+  });
+
   describe('acceptance 1 (FR-198): push-check names what the scan found, before the push', () => {
     it('every finding by file, line, rule and commit, with the code the guard will hold the push on', () => {
       const r = PB.secretScanReport(FAKES, TIP1);

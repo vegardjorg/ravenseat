@@ -81,6 +81,30 @@ describe('ciWatch (pure)', () => {
     expect(CW.verdictOf([{ kind: 'infra' }])).toBe('infra');
   });
 
+  it.each([
+    ['a vitest file under src/billing', 'test\tRun tests\t2026-12-15T10:00:00.1234567Z  FAIL  src/billing/total.test.ts > adds'],
+    ['a coloured FAIL line, and a passing test with the word cancelled', 'test\tRun tests\t^[[41m FAIL ^[[49m src/a.test.ts > adds\ntest\tRun tests\t ✓ an order that was cancelled'],
+    ['an app message about a time-out', 'test\tRun tests\t FAIL  src/a.test.ts\ntest\tRun tests\tSession has timed out'],
+    ['pytest', 'test\tRun tests\tFAILED tests/test_billing.py::test_total - assert 1 == 2'],
+    ['go test', 'test\tRun tests\t--- FAIL: TestBilling (0.00s)'],
+    ['node --test', 'test\tRun tests\t✖ the account is locked after three tries (1.2ms)'],
+    ['tap', 'test\tRun tests\tnot ok 3 - the billing total'],
+  ])('a failed test is a check, whatever words the log holds: %s', (_, log) => {
+    expect(CW.classify({ run: run(), log })).toMatchObject({ kind: 'check' });
+    // A conclusion that is infrastructure by itself still decides.
+    expect(CW.classify({ run: run({ conclusion: 'cancelled' }), log })).toMatchObject({ kind: 'infra', reason: 'cancelled' });
+  });
+
+  it('the same words with no failed test are still infrastructure', () => {
+    for (const [log, reason] of [
+      ['The job was not started because your account is locked due to a billing issue.', 'billing'],
+      ['test\tRun tests\t ✓ src/a.test.ts (3 tests)\ntest\tRun tests\tThe operation was canceled.', 'cancelled'],
+      ['test\tRun tests\tThe job has exceeded the maximum execution time of 6h0m0s', 'timeout'],
+      ['test\tRun tests\tnot ok 3 - later # TODO\ntest\tRun tests\tThe runner has received a shutdown signal.', 'runner'],
+    ])
+      expect(CW.classify({ run: run(), log }), log).toMatchObject({ kind: 'infra', reason });
+  });
+
   it('the fix task: CI-<sha7>, value 10, by ci watch, the report file named and no log text', () => {
     expect(CW.taskId(SHA)).toBe('CI-abcdef1');
     const t = CW.fixTask({ sha: SHA, branch: 'develop', runs: [run()], reportFile: '/q/ci-abcdef1.md', project: 'app' });
