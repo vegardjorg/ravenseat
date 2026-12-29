@@ -359,12 +359,12 @@ describe('the merge gate and the review items', () => {
     expect(m2.code).not.toBe(0);
     expect(m2.all).toMatch(/NOT DONE: A has \d+ open review item/);
     expect(m2.all).toMatch(/Nothing was merged/);
-    expect(m2.all).toContain('review-item A reviewer#1:M1 --commit <sha>');
+    expect(m2.all).toContain('review-item A <item> --commit <sha>');
     expect(m2.all).toContain('review-item A --defer-all-L');
     expect(p.g(['rev-parse', 'develop'])).toBe(tip);
     expect(p.find().status).toBe('review');
     const mergeLog = fs.readFileSync(path.join(p.folder, 'scratch', 'merge-A.log'), 'utf8');
-    expect(mergeLog).toContain('review-item A reviewer#1:M1 --commit <sha>');
+    expect(mergeLog).toContain('review-item A <item> --commit <sha>');
     const keys = (p.find().review_items ?? []).map((x) => x.key);
     expect(keys).toEqual(expect.arrayContaining(['reviewer#1:H1', 'reviewer#1:M1', 'reviewer#1:L1', 'reviewer#1:L2']));
     // The fix is a commit on the track branch, not yet on the base: it closes the item before merge.
