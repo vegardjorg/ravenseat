@@ -394,6 +394,13 @@ describe('a test commented out in a file that keeps others', () => {
     expect(commented(patch(file, [...off, ...table], adds))).toEqual([]);
   });
 
+  it('reads a long string full of escapes in no time (a receive hung on one)', () => {
+    const long = `    expect(text).toBe('${'line\\r\\n'.repeat(40)}');`;
+    const from = Date.now();
+    expect(commented(patch(file, [...off, long], adds))).toEqual(hit);
+    expect(Date.now() - from).toBeLessThan(5000);
+  });
+
   it('no warning for a comment about a test, one already commented out, a deleted test or a file outside tests', () => {
     expect(commented(patch(file, ["// it('adds') is covered in b.test.ts"], adds))).toEqual([]);
     expect(commented(patch(file, off))).toEqual([]);

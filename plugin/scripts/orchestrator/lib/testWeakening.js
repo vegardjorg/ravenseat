@@ -210,7 +210,7 @@ function assertionLines(text) {
 /** JS/TS files, where the it/test scan applies. */
 const JS_FILE = /\.(?:m?[jt]sx?|c[jt]s)$/i;
 /** The first line of a test case: it( or test( (with .each(...), .concurrent and the like) and a name string. */
-const TEST_HEAD = /^\s*(?:it|test)(?:\.(?:each|concurrent|sequential|fails))*(?:\s*\([^()]*\))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/;
+const TEST_HEAD = /^\s*(?:it|test)(?:\.(?:each|concurrent|sequential|fails))*(?:\s*\([^()]*\))?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/;
 /** A statement that only logs. */
 const LOGGING = /^console\.\w+\s*\(/;
 /** The text before a `{` that makes it a block of the same function (if, else, try, catch, finally), not a new one. */
@@ -219,7 +219,7 @@ const BLOCK_START = /(?:^|[;{}])\s*(?:if\s*\(.*\)|else(?:\s+if\s*\(.*\))?|try|fi
 /** One line with strings and comments taken out, so a brace or a word in them is not read as code. */
 const strip = (l) =>
   String(l)
-    .replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""')
+    .replace(/(['"`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""')
     .replace(/\/\*.*?\*\//g, '')
     .replace(/\/\/.*$/, '');
 
@@ -300,7 +300,7 @@ function silentTests(f, moved) {
 // diff touches a comment that can hide a test. One more part of the same WARN line, never a stop, no setting.
 
 /** A name string as a first argument, also when `it(` or a table stands on an earlier line: the name is still in use. */
-const NAME_ARG = /(?:^|\()\s*(['"`])((?:\\.|(?!\1).)*)\1\s*,/g;
+const NAME_ARG = /(?:^|\()\s*(['"`])((?:\\.|(?!\1)[^\\\n])*)\1\s*,/g;
 /** A changed line that can put a test in a comment: a block comment sign, or it/test after a line comment sign. */
 const COMMENT_EDIT = /\/\*|\*\/|\/\/.*\b(?:it|test)\b/;
 /** A regular expression literal, and the text before a slash that makes it one (not a division). */

@@ -336,7 +336,7 @@ const KEEP_WORDS = new Set(
 
 /** A line without its strings and its trailing comment. */
 function code(text) {
-  return String(text).replace(/(['"`])(?:\\.|(?!\1).)*\1/g, 's').replace(/\s\/\/.*$|\s#.*$/, '');
+  return String(text).replace(/(['"`])(?:\\.|(?!\1)[^\\\n])*\1/g, 's').replace(/\s\/\/.*$|\s#.*$/, '');
 }
 
 /** The shape of a line: names, strings and numbers blanked, spaces gone (a rename keeps the shape). */
@@ -389,7 +389,7 @@ function looseningIn(f, extraWords) {
     for (let n = 0; n < f.rows.length; n++) {
       const r = f.rows[n];
       if (r.kind !== kind || isCommentLine(r.text)) continue;
-      const strings = (r.text.match(/(['"`])(?:\\.|(?!\1).)*\1/g) ?? []).length;
+      const strings = (r.text.match(/(['"`])(?:\\.|(?!\1)[^\\\n])*\1/g) ?? []).length;
       if (!strings) continue;
       if (ALLOW_WORD.test(code(r.text))) hits.push({ r, strings });
       else if (BARE_ENTRY.test(r.text)) {
