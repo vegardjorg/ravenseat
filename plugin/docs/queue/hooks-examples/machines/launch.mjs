@@ -118,6 +118,24 @@ export function release(dir, run) {
   for (const on of runsOn(dir)) if (on.run === run) fs.rmSync(on.file, { force: true });
 }
 
+/** The start time of each process that turned out to have the pid of a follower that has ended. */
+const bornLater = new Map();
+/**
+ * Has another program the pid of a follower that has ended? Windows gives a pid away again within seconds, and holderAlive cannot see
+ * that there. To ask takes about a second on Windows, so only before a follower is trusted, and never in a loop. Not known: false.
+ */
+function pidReused({ pid, started }) {
+  if (pid === process.pid) return false;
+  const from = Date.parse(started ?? '');
+  if (!Number.isFinite(from)) return false;
+  const later = () => bornLater.get(pid) > from + 2000; // a follower notes its start after it was born; the rest is for the clocks
+  if (later()) return true;
+  bornLater.set(pid, core('pidIdentity.js').osStartMs(pid));
+  if (later()) return true;
+  bornLater.delete(pid);
+  return false;
+}
+
 /** The process that follows the runs of a project on a machine: { pid }, or null when none lives. */
 const hostFile = (dir, project) => path.join(dir, `follower-${project}.json`);
 function hostOf(dir, project) {
@@ -126,11 +144,19 @@ function hostOf(dir, project) {
   return Number.isFinite(at) && Date.now() - at < HOST_OLD_MS && core('pidIdentity.js').holderAlive(host) ? host : null;
 }
 
+/** hostOf for one who trusts the answer: the file of a process that has ended goes, also when another program has its pid now. */
+function sureHostOf(dir, project) {
+  const host = hostOf(dir, project);
+  if (!host || !pidReused(host)) return host;
+  if (readObject(hostFile(dir, project))?.pid === host.pid) fs.rmSync(hostFile(dir, project), { force: true });
+  return null;
+}
+
 /** Asks the follower that lives to take up a run, and waits until it has. False when there is none, or it did not. */
 export async function handOver(dir, run, files, limitMs) {
   const project = readObject(files.start)?.remote?.project;
   const on = runsOn(dir).find((x) => x.run === run);
-  if (!on || !project || !hostOf(dir, project)) return false;
+  if (!on || !project || !sureHostOf(dir, project)) return false;
   const now = new Date();
   fs.utimesSync(on.file, now, now);
   for (const until = Date.now() + limitMs; Date.now() < until; await sleep(100)) {
@@ -150,14 +176,14 @@ function newest(files) {
   return { n, holder: n ? readObject(files.follow(n)) : null };
 }
 
-/** The pid of the follower that lives (-1: it has not said its pid yet), or null. */
-export async function followerOf(files, { beatWait = TIMES.beatWait } = {}) {
+/** The pid of the follower that lives (-1: it has not said its pid yet), or null. `sure`: also asks whether another program has its pid (pidReused). */
+export async function followerOf(files, { beatWait = TIMES.beatWait, sure = false } = {}) {
   const { n, holder } = newest(files);
   if (!n) return null;
   if (!holder) return Date.now() - (fs.statSync(files.follow(n), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 10_000 ? -1 : null;
   if (holder.over) return null; // its process can go on with other runs
   const alive = () => core('pidIdentity.js').holderAlive(holder);
-  if (!alive()) return null;
+  if (!alive() || (sure && pidReused(holder))) return null;
   const beat = () => readObject(files.beat)?.beatAt ?? holder.started;
   const seen = beat();
   const at = Date.parse(seen);
@@ -177,7 +203,7 @@ function leaveFollow(files) {
 /** Makes this process the follower. False when there is one. */
 async function takeFollow(files, times) {
   const { n } = newest(files);
-  if ((await followerOf(files, times)) !== null) return false;
+  if ((await followerOf(files, { ...times, sure: true })) !== null) return false;
   try {
     fs.writeFileSync(files.follow(n + 1), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }), { flag: 'wx' });
     return true;
@@ -985,6 +1011,7 @@ export async function followAll(startFile, o = {}) {
   const sendBase = baseSender(link, times, (run) => active.has(run));
   const own = runsOn(link.dir).find((x) => x.run === first.remote.run);
   if (own) seen.set(own.run, stamp(own));
+  sureHostOf(link.dir, first.remote.project); // once: a dead one with a pid in use would keep the other runs from us
   go(first.remote.run, startFile);
   try {
     for (let saidAt = 0; ; await sleep(times.pick)) {
@@ -1264,7 +1291,7 @@ export async function launchList(list, o = {}) {
   }
   const [first] = open();
   if (!first) return answers;
-  let pid = hostOf(link.dir, first.start.remote.project)?.pid;
+  let pid = sureHostOf(link.dir, first.start.remote.project)?.pid;
   if (!pid) {
     const child = (o.startFollower ?? startFollower)(first.files.start, first.p.root);
     if (await hasBeat(child, first.files, Math.max(5000, (until - Date.now()) / 2))) child.unref();

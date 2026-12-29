@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- A task on another machine comes home at the next try also when the program that followed it here was ended and Windows gave its process number to another program. Before, nothing followed it for up to ten minutes.
+
 ## 0.37.0 (2026-12-29)
 
 ### Added
