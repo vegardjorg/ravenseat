@@ -69,26 +69,27 @@ export function killTree(pid: number) {
   }
 }
 
-const owned: number[] = [];
+type Started = { pid?: number; exitCode: number | null; signalCode: NodeJS.Signals | null };
+const owned: Started[] = [];
 /**
- * A process a scenario started: ended with its tree after the file, also when the scenario failed before its own kill.
- * Pass the child itself: on Windows its pid leaves the list when it exits. A pid kept after its process ended is free
- * for Windows to give to another process, and the afterAll taskkill /T /F then ended a process of another test file
- * running in parallel (CI 0c5e4bdd: fixPlateau-cli's receive died right after its GATES line when rt24-cold-restart's
- * file ended). taskkill /T of a pid that is gone ends nothing, so the list loses no cleanup there. On POSIX the pid is
- * kept: kill(-pid) still reaches a group whose leader exited, which is that cleanup.
+ * A process a scenario started: ended with its tree after the file, also when the scenario failed before its own kill
+ * (mayEnd). Pass the child itself, never its pid alone: only the child knows that it has ended.
  */
-export function ownTree(proc: number | { pid?: number; once(event: 'exit', fn: () => void): unknown } | undefined) {
-  const pid = typeof proc === 'number' ? proc : proc?.pid;
-  if (pid) {
-    owned.push(pid);
-    if (typeof proc === 'object' && process.platform === 'win32')
-      proc.once('exit', () => {
-        const at = owned.indexOf(pid);
-        if (at >= 0) owned.splice(at, 1);
-      });
-  }
+export function ownTree(proc: Started | undefined) {
+  if (proc?.pid) owned.push(proc);
   noteInLedger();
+}
+
+/**
+ * May the tree of this child be ended by its pid? While it has not exited, the pid is its own. After that the pid is free
+ * for another process, and an afterAll taskkill /T /F ended one of another test file running in parallel (CI 0c5e4bdd:
+ * fixPlateau-cli's receive died right after its GATES line when rt24-cold-restart's file ended). So on Windows: no more
+ * (taskkill /T of a pid that is gone ends nothing, so no cleanup is lost). On POSIX kill(-pid) still reaches a group whose
+ * leader exited, and the system gives its number to no new process while one is in it: a pid that lives again is another's.
+ */
+export function mayEnd({ pid, exitCode, signalCode }: Started): boolean {
+  if (!pid) return false;
+  return (exitCode === null && signalCode === null) || (process.platform !== 'win32' && !pidAlive(pid));
 }
 
 let noted = false;
@@ -235,7 +236,7 @@ if (vt)
   vt.afterAll(async () => {
     // A file that never made a temporary folder or started a process has nothing to check (and skips the listing's cost).
     if (!owned.length && !fs.existsSync(RUN_ROOT)) return;
-    for (const pid of owned) killTree(pid);
+    for (const child of owned) if (mayEnd(child)) killTree(child.pid!);
     await loopTurn();
     let left: ReturnType<typeof leftovers> = [];
     if (!RUN_ID) {

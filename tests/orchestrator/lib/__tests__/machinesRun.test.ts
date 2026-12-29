@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cleanGitEnv, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
+import { type Kept, endKept, keep } from '../../__tests__/helpers/endKept';
 import { RESULT, project, registerTempCleanup, task } from '../../__tests__/helpers/queueAttemptProject';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -63,10 +64,13 @@ fs.openSync = (file, ...a) => {
  * Everything that is sent is a line in calls.jsonl.
  */
 const LINK = `
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 const WORKER = ['.ravenseat-worker', 'main1', 'worker.mjs'];
+/** When a process started (epoch ms), NaN when that is not known. In a process of its own: the tests run side by side, and the look takes a second. */
+const START = ${JSON.stringify(`console.log(require(${JSON.stringify(path.join(ORCH, 'lib', 'pidIdentity.js'))}).osStartMs(Number(process.argv[1])))`)};
+const startOf = (pid) => new Promise((resolve) => execFile(process.execPath, ['-e', START, String(pid)], { windowsHide: true }, (e, out) => resolve(e ? NaN : Number(out))));
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 export const linkOf = (box) => (name) => {
   if (name !== 'box1') return null;
@@ -109,8 +113,13 @@ export const linkOf = (box) => (name) => {
     if (!s.ok || s.state.status === 'ended') return s;
     if (s.state.status === 'waiting') return verb1('stop', run, {});
     fs.writeFileSync(path.join(dir, 'stop'), '');
-    try { process.kill(readJson(path.join(dir, 'procs.json')).client.pid, 'SIGKILL'); } catch {}
-    for (;;) {
+    const client = readJson(path.join(dir, 'procs.json'))?.client;
+    for (let start = NaN; ; ) {
+      // The client can have ended while its work is committed, and its number can be another program's then. born: "from-to", the moments around its start.
+      if (client && Number.isNaN(start)) {
+        start = await startOf(client.pid);
+        if (start <= Number(client.born.split('-')[1]) + 2000) try { process.kill(client.pid, 'SIGKILL'); } catch {}
+      }
       const now = await verb1('state', run, {});
       if (!now.ok || now.state.status === 'ended') return now;
       await new Promise((r) => setTimeout(r, 50));
@@ -320,17 +329,14 @@ function world(steps: string[], { files = {}, follow = {}, look = 100 }: { files
   const endAll = () => {
     for (const c of mine) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL');
     const runs = path.join(workerRoot, 'runs');
+    const kept: Kept = new Map();
     for (const r of fs.existsSync(runs) ? fs.readdirSync(runs) : []) {
-      const p = readJson(path.join(runs, r, 'procs.json'));
+      const file = path.join(runs, r, 'procs.json');
+      const p = readJson(file);
       const ended = readJson(path.join(runs, r, 'state.json'))?.status === 'ended';
-      for (const pid of ended ? [] : [p?.client?.pid, p?.supervisor?.pid])
-        if (pid)
-          try {
-            process.kill(pid, 'SIGKILL');
-          } catch {
-            // it has ended
-          }
+      for (const pid of ended ? [] : [p?.client?.pid, p?.supervisor?.pid]) if (pid) keep(kept, file, pid);
     }
+    endKept(kept);
   };
   const w = { box, at, root, worktree, git, sent, report, f, remote, machineDir, workerRoot, payload, queue, setQueue, mine, startFollower, launch, printed, errors, control, put, drop, calls, starts, finished, free, gone, endAll };
   worlds.push(w);

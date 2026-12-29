@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+import { type Kept, endKept, keep } from '../../__tests__/helpers/endKept';
 import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 type Entry = Record<string, unknown> & { pid: number; file?: string };
@@ -479,7 +480,7 @@ describe('a real guard run', () => {
       c.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
       const ceiling = setTimeout(() => {
         hung = true;
-        TR.killTree(c.pid as number);
+        if (c.exitCode === null && c.signalCode === null) TR.killTree(c.pid as number); // after its end the number can be another's
       }, CEILING_MS);
       c.on('error', (e) => {
         clearTimeout(ceiling);
@@ -567,7 +568,7 @@ describe('a real guard run', () => {
       const row = JSON.parse(fs.readFileSync(file, 'utf8'));
       expect(row).toMatchObject({ pid, parentPid: process.pid, track: 'T-LOW', kind: 'gate' });
     } finally {
-      TR.killTree(g.pid as number);
+      if (!exited) TR.killTree(g.pid as number); // after its end the number can be another's
     }
     if (!exited) {
       await new Promise<void>((resolve) => {
@@ -595,7 +596,7 @@ describe('a real guard run', () => {
       const patient = ((cmd: string, args: string[], opts: object) => spawnSync(cmd, args, { ...opts, timeout: CEILING_MS, env: cleanEnv() })) as unknown as typeof spawnSync;
       expect(I.identify(g.pid as number, { spawnSync: patient })).toBe(true);
     } finally {
-      TR.killTree(g.pid as number);
+      if (g.exitCode === null && g.signalCode === null) TR.killTree(g.pid as number); // after its end the number can be another's
     }
     // Wait on the exit event (killTree is synchronous, so it may have fired already), with the ceiling.
     if (g.exitCode === null && g.signalCode === null) {
@@ -695,9 +696,12 @@ const t = setInterval(() => {
     );
     /** True when the leftover lives; it is then ended, so the test leaves nothing behind. */
     const livedOn = () => {
-      const pid = Number(fs.readFileSync(path.join(dir, 'holder.pid'), 'utf8'));
+      const file = path.join(dir, 'holder.pid');
+      const pid = Number(fs.readFileSync(file, 'utf8'));
       const lives = TR.alive(pid);
-      if (lives) process.kill(pid, 'SIGKILL');
+      const kept: Kept = new Map();
+      keep(kept, file, pid);
+      endKept(kept);
       return lives;
     };
     return { dir, leave, livedOn };

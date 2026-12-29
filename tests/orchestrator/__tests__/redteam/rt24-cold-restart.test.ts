@@ -24,11 +24,11 @@
 // on from each other in order, so run that block whole; its last case is red when a scenario did not run to its end.
 // =============================================================
 import { beforeAll, describe, it, expect } from 'vitest';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expectUserThingsIntact, snapshot, userMess } from './lab';
-import { FIXTURE_CAP_MS, ownTree, pidsStillAlive, project, RUN_MARK, SCRIPTS, task, tmp } from './project';
+import { FIXTURE_CAP_MS, mayEnd, ownTree, pidsStillAlive, project, RUN_MARK, SCRIPTS, task, tmp } from './project';
 import { cleanEnvNoGit } from '../helpers/runNode';
 
 type P = ReturnType<typeof project>;
@@ -39,13 +39,13 @@ type Attempt = { id: string; state: string; outcome?: string; round: number; ses
 
 /**
  * Kills a process of background() and everything it started, without warning: no signal handler and no exit handler
- * runs. On Windows only while that child has not exited: its pid is the identity only until then (a pid that ended is
- * given to the next process, and a taskkill /T /F on it ended another file's process: 9a32e7d7).
+ * runs. Only while its pid is its own (mayEnd: a pid that ended is given to the next process, and a taskkill /T /F on it
+ * ended another file's process: 9a32e7d7).
  */
-function killTree(bg: { pid: number; running: () => boolean }) {
-  if (process.platform === 'win32') {
-    if (bg.running()) spawnSync('taskkill', ['/pid', String(bg.pid), '/T', '/F'], { stdio: 'ignore' });
-  } else process.kill(-bg.pid, 'SIGKILL'); // the group: still reaches what it started after the leader exited
+function killTree({ child, pid }: { child: ChildProcess; pid: number }) {
+  if (!mayEnd(child)) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+  else process.kill(-pid, 'SIGKILL'); // the group: still reaches what it started after the leader exited
 }
 
 /**
@@ -75,7 +75,7 @@ function background(p: P, args: string[], cwd = p.repo, env = p.env) {
   const child = spawn(process.execPath, args, { cwd, env, detached: process.platform !== 'win32', stdio: 'ignore' });
   ownTree(child);
   const exited = new Promise((r) => child.on('exit', r));
-  return { pid: child.pid!, exited, running: () => child.exitCode === null && child.signalCode === null };
+  return { child, pid: child.pid!, exited, running: () => child.exitCode === null && child.signalCode === null };
 }
 
 /**

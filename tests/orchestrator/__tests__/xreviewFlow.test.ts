@@ -104,7 +104,7 @@ function setup() {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', entry), ...args], { encoding: 'utf8', env: own, cwd });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', why: whyEnded(folder, r) };
   };
-  const runIn= (cwd: string, ...args: string[]) => start(cwd, {}, args);
+  const runIn = (cwd: string, ...args: string[]) => start(cwd, {}, args);
   const run = (...args: string[]) => runIn(folder, ...args);
   const runWith = (more: Record<string, string>, ...args: string[]) => start(folder, more, args);
   const pushCheck = (more: Record<string, string> = {}, ...args: string[]) => start(folder, more, args, 'push-check.mjs');
@@ -586,7 +586,7 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], 'VE
     withStarts(p, ['push'], ['codex']);
     const push = p.pushCheck({ PATH });
     expect(push.code, push.why).toBe(0);
-    expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\..*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. One more helper checks .*\n$/m);
+    expect(push.out).toMatch(/^XREVIEW commits to push: AR-2 started with codex\. .*at most 30 minutes\.\nXREVIEW commits to push: AR-2 is in, 1 finding\(s\).*AR-2-list\.md\. One more helper checks .*\n$/m);
     expect(p.run('pulse-check').out).toMatch(/^XREVIEW CHECK AR-2: /m);
   }, 90_000);
 

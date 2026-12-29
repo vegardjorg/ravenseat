@@ -13,6 +13,7 @@ import path from 'node:path';
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
+import { type Kept, endKept, keep } from './helpers/endKept';
 import { GATE, RES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
@@ -93,7 +94,7 @@ describe('ravenseat status (queue.mjs against a temp project)', () => {
 // ---- PLUGIN-EVENTS-1: the plugin event reader next to real queue commands ---------------------------------------------
 describe('the plugin event reader (lib/pluginPump.js) and queue commands', () => {
   let home = '';
-  const started: number[] = [];
+  const kept: Kept = new Map();
   const childEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => {
     const e: NodeJS.ProcessEnv = { ...process.env };
     for (const k of Object.keys(e)) if (/^(GIT_|RAVENSEAT_|QUEUE_)/i.test(k) || k.toUpperCase() === 'HOME') delete e[k];
@@ -122,8 +123,8 @@ describe('the plugin event reader (lib/pluginPump.js) and queue commands', () =>
     spawnSync(process.execPath, [QUEUE, ...args], { cwd: home, encoding: 'utf8', timeout: 60_000, windowsHide: true, env: childEnv({ QUEUE_ROOT: home, QUEUE_GIT: home }) });
 
   afterEach(async () => {
-    // Only the processes this test started, by the pid each one wrote.
-    for (const pid of started.splice(0)) killTree(pid);
+    // Only the processes this test started, by the pid each one wrote: the end of the reader can take the plugin along.
+    endKept(kept, { how: killTree });
     await until(() => !PP.readerRuns(path.join(home, 'q')), 5_000);
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
@@ -136,12 +137,12 @@ describe('the plugin event reader (lib/pluginPump.js) and queue commands', () =>
     expect(on.status).toBe(0);
     expect(await until(() => PP.readerRuns(folder))).toBe(true);
     const reader = holder();
-    started.push(reader);
+    keep(kept, Date.now(), reader);
     fs.appendFileSync(path.join(folder, 'times.jsonl'), `${JSON.stringify({ time: new Date().toISOString(), event: 'gate' })}\n`);
     const pidFile = path.join(folder, 'pid');
     expect(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8') !== '')).toBe(true);
     const plugin = Number(fs.readFileSync(pidFile, 'utf8'));
-    started.push(plugin);
+    keep(kept, pidFile, plugin);
 
     const r = queue('status');
     expect(r.status, r.stderr).toBe(0);

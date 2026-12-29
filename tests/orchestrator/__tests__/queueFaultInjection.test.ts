@@ -21,6 +21,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { type Kept, endKept, keep } from './helpers/endKept';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Run = { code: number | null; out: string; error: string };
@@ -346,8 +347,10 @@ describe('ravenseat receive killed in the middle of its checks', () => {
     await waitFor(marker);
     first.child.kill('SIGKILL');
     await first.done;
-    // The check itself is left running by the kill; it is ended here so nothing stays behind the test.
-    try { process.kill(Number(fs.readFileSync(pidFile, 'utf8'))); } catch { /* already gone */ }
+    // The check itself can be left running by the kill; it is ended here so nothing stays behind the test.
+    const kept: Kept = new Map();
+    keep(kept, pidFile, Number(fs.readFileSync(pidFile, 'utf8')));
+    endKept(kept);
     expect(p.find('A')).toMatchObject({ status: 'running' });
     expect(p.find('A')?.done_check).toBeUndefined();
     expect(JSON.parse(fs.readFileSync(p.queueFile, 'utf8')).tasks).toEqual(JSON.parse(before).tasks);
