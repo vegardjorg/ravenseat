@@ -6,7 +6,7 @@
 // Usage (local .claude/settings.json, Stop hooks): node scripts/hook-friction-reply.mjs [--root <repo>]
 //
 // Reads the Stop hook JSON on stdin, takes the last assistant message from the transcript and looks for FR-n ids and
-// "known problem / bug / false alarm / issue / flake" wording. Each named FR row must have the status `fixed <sha>` or
+// "known problem / bug / false alarm / issue / flake" wording. Each named FR row must have the status `fixed <sha>`, `seen once` or
 // `task <id>` in plans/friction-log.md, or a queue task (scripts/.queue/queue.json or its archive, title or mission)
 // must name it. Otherwise the stop is blocked once with
 //   {"decision":"block","reason":"FR-n has no task or fix: add a queue task or fix it, then answer"}.
@@ -73,13 +73,13 @@ export function callsKnown(text) {
 }
 
 /**
- * True when the status is `fixed <sha>` or `task <id>` (bold marks around it allowed). `known limit` does not count:
- * the mission asks for a task or a fix.
+ * True when the status is `fixed <sha>`, `task <id>` or `seen once` (bold marks around it allowed): a finding becomes a
+ * task the second time, or at once when it stops work. `known limit` does not count.
  * @param {string} status
  */
 export function hasTaskOrFix(status) {
   const s = String(status ?? '').trim().replace(/^\*+|\*+$/g, '');
-  return /^fixed\b.*?\b[0-9a-f]{7,40}\b/i.test(s) || /^task\s+[A-Za-z][\w.-]*/i.test(s);
+  return /^fixed\b.*?\b[0-9a-f]{7,40}\b/i.test(s) || /^task\s+[A-Za-z][\w.-]*/i.test(s) || /^seen once\b/i.test(s);
 }
 
 /**

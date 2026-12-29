@@ -95,7 +95,7 @@ export function rowTime(cell, now) {
  */
 export function isClosedStatus(status) {
   const s = String(status ?? '').trim().replace(/^\*+|\*+$/g, '');
-  return /^fixed\b.*?\b[0-9a-f]{7,40}\b/i.test(s) || /^(?:known limit|closed)\b/i.test(s) || /^tasks?\s+[A-Za-z][\w.-]*/i.test(s);
+  return /^fixed\b.*?\b[0-9a-f]{7,40}\b/i.test(s) || /^(?:known limit|closed|seen once)\b/i.test(s) || /^tasks?\s+[A-Za-z][\w.-]*/i.test(s);
 }
 
 /**
