@@ -590,8 +590,8 @@ started them. A new session adopts them without that notification:
   reviewers run, their effort, the DB objects, the test-weakening check and the ownership notes still use the whole
   diff. It falls back to the whole package when there was no earlier review, a reviewer runs now that did not get the
   earlier package (receive stores `review_reviewers`, and a round with no reviewer stores nothing), the base was merged
-  into the branch since and git cannot take the merge apart, the old tip is no longer an ancestor, or the delivery is
-  PARTIAL. When a fix round started before every reviewer had reported on the last package, the delta starts at the
+  into the branch since and git cannot take the merge apart, or the old tip is no longer an ancestor.
+  A PARTIAL delivery follows the same rules. When a fix round started before every reviewer had reported on the last package, the delta starts at the
   newest earlier commit they all reported on; without one, or with reports that cannot be read, it is the whole package.
   `ravenseat receive <ID> --full-review` forces the whole package.
 
