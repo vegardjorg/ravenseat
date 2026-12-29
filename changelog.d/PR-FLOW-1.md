@@ -1,0 +1,1 @@
+Added: teams with a protected main can have each finished task delivered as its own pull request: set `merge.deliver` to `pull-request`, and `ravenseat merge <id>` runs the checks, sends only that task's branch and opens one ready pull request. Off by default.

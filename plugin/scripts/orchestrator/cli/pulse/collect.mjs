@@ -34,6 +34,7 @@ const BM = require('./lib/batchMerge.js');
 const MLK = require('./lib/mergeLock.js');
 const AU = require('./lib/autonomy.js');
 const { deliveryOf } = require('./lib/taskFields.js');
+const { isSent } = require('./lib/pullRequest.js');
 
 // ---- WINHIDE-2: one git read of the branch heads per pulse round -------------------------------------------------
 // The pulse read each task's tip (rev-parse) and commits ahead (rev-list --count) with one git spawn per task and site,
@@ -908,6 +909,7 @@ export function autoReadyFacts(queue, found, { entries = evidenceReader(), recei
     .sort((x, y) => String(x.delivered ?? '').localeCompare(String(y.delivered ?? '')));
   for (const o of review) {
     const tip = taskTip(o); // WINHIDE-2: the round's one for-each-ref
+    if (isSent(o, tip)) continue; // this very commit waits in its pull request, for the team
     const f = { tip, unreceived: pending.get(o.id) ?? null, blockCode: L.openBlockOf(o)?.code ?? null };
     if (!BM.mergeReady(o, f).ok) continue;
     const gate = evidenceGate(o, tip, entries);

@@ -1788,6 +1788,14 @@
           "default": 0,
           "type": "integer"
         },
+        "deliver": {
+          "description": "How a finished task is delivered. local (default): ravenseat merge merges it into the local base branch. pull-request: ravenseat merge runs the same checks, sends only that task's queue branch and opens one ready pull request on GitHub (or updates the open one); it never merges the pull request, never sends the base branch and never forces. New tracks then start from the remote base branch. Turning it on is the standing yes to send queue branches and open these pull requests. Needs gh, a GitHub remote and push.mode owner.",
+          "default": "local",
+          "enum": [
+            "local",
+            "pull-request"
+          ]
+        },
         "hooks": {
           "description": "Commands at named merge steps. Optional argv-only commands (string[]) run before the merge commit on the track tip (preGate: a hold or fail leaves the base untouched), after gates and before done on the merge commit (postGate: a hold blocks push-check until answered), and asynchronously after a detected push (postPush), with a per-hook timeoutSec (1 to 300, default 60). Receives allowlisted RAVENSEAT_* env vars and JSON on stdin; exit 0 passes, 2 holds with an owner question (answered once, the step passes on the next run), any other code fails.",
           "default": {

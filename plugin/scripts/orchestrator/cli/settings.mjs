@@ -346,6 +346,12 @@ function setSetting() {
   // What the change does, with the refusal and again with the write (also when the base is the production branch).
   const pushChanges = row.key === 'push.mode' && require('./lib/setupPresets.js').pushModeNeedsLine(now, p.value) ? require('./lib/settings/push.js').pushModeChanges(CONFIG) : null;
   if (refusal) die(`${refusal}\n${pushChanges}`);
+  // PR-FLOW-1: a base pushed by itself and a pull request per task do not go together, and the second needs GitHub.
+  if (row.key === 'merge.deliver' || row.key === 'push.mode') {
+    const repo = require('./lib/issueLink.js').originRepo(require('./lib/repoVisibility.js').remoteUrlOf(GIT_ROOT, CONFIG.remote || 'origin'));
+    const no = require('./lib/pullRequest.js').settingRefusal({ key: row.key, value: p.value, cfg: CONFIG, repo, cli: CLI });
+    if (no) die(no);
+  }
   const weakened = guardWeakening(row.key, p.value, { now, raw, oneLine: true, confirmed: by === 'owner' && !!said }).weak;
   // A change that needed the owner's line is always logged with it, also from an unknown mode in the file (no rank to weaken).
   const weak = weakened || pushChanges !== null;
@@ -390,6 +396,7 @@ function setSetting() {
   console.log(`${key} = ${SV().valueText(row, p.value)} (${configSavedLine(file)}).`);
   if (routeGone) console.log(`clientRoutes.adversarial was taken out of the file: it said ${JSON.stringify(CONFIG.clientRoutes?.adversarial ?? null)}, and it came before this list.`);
   if (pushChanges) console.log(pushChanges);
+  if (key === 'merge.deliver' && p.value === 'pull-request') console.log(require('./lib/pullRequest.js').ON_LINE);
   if (key === 'communication.mode') styleLines(p.value);
   reviewLines(key, p.value);
 }

@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, pulseCursor, read, require, ROOT, val } from '../context.mjs';
+import { a, BASE, branchFor, CLI, commitCount, CONFIG, die, edit, editLogged, FOLDER, git, GIT_ROOT, HELP, L, MAIN_TREE, MIGR, positional, pulseCursor, read, require, ROOT, TRACK_BASE, val } from '../context.mjs';
 import { attemptRows, gitLarge, gitShowAt, keepResult, lastTrackReply, logTime, missionMark, readTimeLog, reviewReportsFor, scratchpadFor, syncAttempts, taskAgents, trackReport, withWorkRoot } from '../tracks.mjs';
 import { printFreeSlotsLast } from '../freeSlots.mjs';
 import { notBuildingLines } from '../notBuilding.mjs';
@@ -319,7 +319,11 @@ export function receiveIntake() {
   // The full ref, never the bare name: git resolves refs/tags/<name> before refs/heads/<name>, so a tag named like the
   // base (refs are shared across worktrees) would pin the track's own tip and empty the diff and the secret scan. No
   // local base branch is a stop, never a fall back to the bare name (KS-S26, review security#3 L1).
-  const pinBase = git(['rev-parse', '--verify', `refs/heads/${BASE}^{commit}`]);
+  // PR-FLOW-1: with merge.deliver pull-request the pull request's base is the remote's, so the diff is read against that.
+  const remoteBase = require('./lib/pullRequest.js').isOn(CONFIG);
+  const pinBase = git(['rev-parse', '--verify', `${remoteBase ? TRACK_BASE : `refs/heads/${BASE}`}^{commit}`]);
+  if (!pinBase && remoteBase)
+    die(`${id}: ${TRACK_BASE} is not here, so receive cannot pin the base of its pull request. Nothing changed; run git fetch ${CONFIG.remote || 'origin'}, then ${CLI} receive ${id} again.`);
   if (!pinBase)
     die(`${id}: the base branch ${BASE} has no local branch (refs/heads/${BASE}), so receive cannot pin it. Nothing changed; create or fetch it, then run ${CLI} receive ${id} again.`);
   const gi = { exists: true, commits: commitCount(git(['rev-list', '--count', `${pinBase}..${pinTip}`])) };
@@ -1425,7 +1429,7 @@ export function receivePackage({
     const growth = spawnSync(process.execPath, [growthRun.script, '--base', scope.split('...')[0], '--head', tipRev], { cwd: growthRun.cwd, encoding: 'utf8', windowsHide: true, timeout: 60000 });
     if (growth.status === 0) for (const l of String(growth.stdout ?? '').split(/\r?\n/).filter((x) => x.startsWith('E2E-GROWTH: '))) console.log(l);
   }
-  const raised = baselineRaiseLine(id, { tip: tipRev, base: `refs/heads/${BASE}`, changedNames });
+  const raised = baselineRaiseLine(id, { tip: tipRev, base: require('./lib/pullRequest.js').isOn(CONFIG) ? TRACK_BASE : `refs/heads/${BASE}`, changedNames });
   if (raised) console.log(raised);
   if (hotChanged.length)
     console.log(

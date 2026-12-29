@@ -108,7 +108,7 @@ export function cleanError(text) {
 }
 
 /** git in `root`, with a cap; { ok, status, out, err, timedOut }. */
-function gitIn(root, args, timeout = LOCAL_TIMEOUT_MS) {
+export function gitIn(root, args, timeout = LOCAL_TIMEOUT_MS) {
   const r = spawnSync('git', ['-C', root, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -330,6 +330,19 @@ export function surfaceStop({ folder, root, check = surfaceDetail }) {
   if (!detail) return null;
   const why = typeof detail.reason === 'string' && detail.reason ? `: ${detail.reason}` : '';
   return { push: false, reason: 'git-surface', text: `${AP.TEXTS['git-surface']}${why}` };
+}
+
+/**
+ * Brings the remote's base here for merge.deliver pull-request (lib/pullRequest.js): null when it is up to date, else why
+ * not, in one line. As sync fetches: the git surface is checked first, and rewritten history is never followed.
+ */
+export function fetchBase({ root, folder, cfg, git = gitIn, surface = surfaceStop }) {
+  const planted = surface({ folder, root });
+  if (planted) return planted.text;
+  const remote = cfg.remote || 'origin';
+  const r = git(root, ['fetch', '--no-tags', remote, `refs/heads/${cfg.baseBranch}:refs/remotes/${remote}/${cfg.baseBranch}`], PUSH_TIMEOUT_MS);
+  if (r.ok) return null;
+  return r.timedOut ? `${remote} did not answer in ${PUSH_TIMEOUT_MS / 1000} seconds` : cleanError(r.err) || 'git fetch failed';
 }
 
 /**

@@ -78,13 +78,13 @@ const norm = (p) => {
 };
 
 /** Stops outside the main session: a queue branch, or a linked worktree. */
-function refuseOutside(label) {
+export function refuseOutside(label) {
   const why = GO.mainSessionRefusal({ queueBranch: queueBranchId(), inWorktree: norm(ROOT) !== norm(MAIN_TREE) });
   if (why) die(`${label}: ${why}`);
 }
 
 /** owner/name of the origin remote, or a stop. */
-function repoOrStop(label) {
+export function repoOrStop(label) {
   const repo = IL.originRepo(RV.remoteUrlOf(GIT_ROOT, REMOTE ?? 'origin'));
   if (!repo) die(`${label}: the ${REMOTE ?? 'origin'} remote is not a GitHub repo, so there is nothing to post to. Nothing posted.`);
   return repo;
@@ -92,8 +92,25 @@ function repoOrStop(label) {
 
 const sha = (ref) => String(gitRead(['rev-parse', '-q', '--verify', `${ref}^{commit}`]) ?? '').trim() || null;
 
+/**
+ * The open pull requests of `branch` in this repo. ok false: gh gave no answer, which is never "none open". One from a
+ * fork is left out: anyone can open one there under the same branch name.
+ * @returns {{ ok: boolean, open: { number: number, url: string }[], r: object }}
+ */
+export function openPrs(run, repo, branch) {
+  const r = run(['pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'number,url,isCrossRepository']);
+  let list = null;
+  try {
+    list = r.code === 0 ? JSON.parse(r.out) : null;
+  } catch {
+    list = null; // error-ignored: an answer that does not parse is no answer (ok false below)
+  }
+  if (!Array.isArray(list)) return { ok: false, open: [], r };
+  return { ok: true, open: list.filter((x) => x && x.isCrossRepository !== true), r };
+}
+
 /** The repo's visibility: the cache of any age, else one gh read (then cached), else unknown. Never the plain network. */
-function visibilityOf(run) {
+export function visibilityOf(run) {
   const remoteUrl = RV.remoteUrlOf(GIT_ROOT, REMOTE ?? 'origin');
   const c = RV.readCache(FOLDER, { any: true, remote: remoteUrl });
   if (c) return c.visibility;
@@ -476,14 +493,8 @@ export async function cmdPr() {
   const pushed = remoteBranch === tip;
   const run = await ghRunner();
   if (remoteBranch) {
-    const r = run(['pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'number,url']);
-    let open = [];
-    try {
-      open = r.code === 0 ? JSON.parse(r.out) : [];
-    } catch {
-      open = [];
-    }
-    if (Array.isArray(open) && open.length) {
+    const { open } = openPrs(run, repo, branch);
+    if (open.length) {
       const url = typeof open[0]?.url === 'string' && open[0].url.startsWith('https://github.com/') ? open[0].url : `#${Number(open[0]?.number) || '?'}`;
       const caveats = name ? sharedCaveats({ run, repo, branch, tip, remoteBase }) : [];
       const lines = GO.openPrLines({ label, branch, url, pushed, remote: REMOTE, caveats });

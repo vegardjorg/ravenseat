@@ -750,7 +750,8 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
         const reason = o.status === 'review' ? taskMergeHold(queue, o) : null;
         if (reason) note('merge', { task: o.id, head: null, kind: 'skip', reason });
       }
-    const threshold = autoThreshold();
+    // merge.deliver pull-request: nothing goes to GitHub from the pulse; ravenseat merge <id> delivers each task.
+    const threshold = require('./lib/pullRequest.js').isOn(CONFIG) ? 0 : autoThreshold();
     const memory = BM.readAutoMemory(FOLDER);
     const batch = BM.readAutoLock(FOLDER, { now, name: BM.BATCH_RUN_LOCK });
     const progress = BM.batchProgress({ lock: batch, memory, now, cli: CLI });

@@ -194,6 +194,7 @@
   "merge.partialStop": ["half done","incomplete","unfinished work","partial result"],
   "merge.autoAgreed": ["auto merge","without asking","owner yes","partial merge","grant files"],
   "merge.partialSplit": ["partial merge","split task","rest task","unfinished work","blocked dependents"],
+  "merge.deliver": ["pull request","branch protection","protected main","team","github"],
   "push.ciWatch": ["github actions","failed build","red ci","gh run"],
   "push.ciWatchIntervalSec": ["github actions","polling","how often","api calls"],
   "push.ciWatchTimeoutMin": ["github actions","too slow","waiting forever"],

@@ -191,6 +191,54 @@ function prBody({ tasks, tip, base, fullGate, health, caveats = [], proofText = 
   return lines.join('\n');
 }
 
+/** A drive path outside the home folder: also local, so it is left out of a pull request's text. */
+const DRIVE_PATH = /(?:^|[^A-Za-z])[A-Za-z]:[\\/]/;
+/** How many commit subjects a task's pull request lists. */
+const COMMITS_SHOWN = 20;
+
+/**
+ * The title and body of one task's pull request (merge.deliver pull-request; cli/merge/pullRequest.mjs). Nobody previews
+ * it, so a line the outbound check would block, or one with a local path, is left out instead of stopping the delivery.
+ * @param {{ id: string, title: string, subjects: string[], fileCount: number|null, tip: string, base: string,
+ *   gate: 'green'|'unfinished'|'red'|'off', doneRan?: boolean, acceptance?: string[], issue?: number|null, cfg?: object,
+ *   scan?: (text: string) => string[] }} o
+ * @returns {{ title: string, body: string }}
+ */
+function taskPr({ id, title, subjects = [], fileCount = null, tip, base, gate, doneRan = false, acceptance = [], issue = null, cfg = {}, scan = defaultScan }) {
+  const fit = (text) => !DRIVE_PATH.test(String(text)) && check({ body: String(text), cfg, scan }).ok;
+  const line = (text) => (fit(text) ? safeTitle(text) : null);
+  const list = (texts) => {
+    const shown = texts.map(line).filter(Boolean);
+    const out = texts.length - shown.length;
+    return [...shown.map((t) => `- ${t}`), ...(out ? [`- ${out} line(s) left out: they name something private`] : [])];
+  };
+  const name = line(title);
+  const plainId = safeId(id).slice(1, -1);
+  const checks = {
+    green: `- Ravenseat's quick gates: green on ${short(tip)}`,
+    unfinished: `- Ravenseat's quick gates on ${short(tip)}: stopped at the time limit, no failed test`,
+    red: `- Ravenseat's quick gates on ${short(tip)}: RED, sent on the owner's word`,
+    off: '- No quick gates are set up in this project',
+  };
+  const more = subjects.length - COMMITS_SHOWN;
+  const body = [
+    `Task ${safeId(id)}${name ? `: ${name}` : ''}, for \`${String(base).replace(/`/g, '')}\`.`,
+    '',
+    `What changed${Number.isInteger(fileCount) ? ` (${fileCount} file(s))` : ''}:`,
+    ...list(subjects.slice(0, COMMITS_SHOWN)),
+    ...(more > 0 ? [`- and ${more} more commit(s)`] : []),
+    '',
+    'How it was tested:',
+    checks[gate] ?? '- Not known',
+    ...(doneRan ? ["- The task's own acceptance command: green"] : []),
+    ...(acceptance.length ? ['', 'Acceptance:', ...list(acceptance)] : []),
+    ...(Number.isInteger(issue) && issue > 0 ? ['', `Issue: #${issue}`] : []),
+    '',
+    SIGNATURE,
+  ].join('\n');
+  return { title: name ? `${name.slice(1, -1)} (${plainId})` : `Task ${plainId}`, body };
+}
+
 // ---- the guard -------------------------------------------------------------------------------------------------------
 
 /** Home folders: a local path in a post says who and where. */
@@ -348,6 +396,7 @@ module.exports = {
   gateWords,
   commentBody,
   prBody,
+  taskPr,
   check,
   // Also the scan of an issue body before `issues import --with-body` stores it (lib/githubIssues.js bodyReference).
   defaultScan,
