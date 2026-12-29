@@ -175,12 +175,11 @@ function judge(p, { cfg, rule, folder, state = () => '', env = process.env, now 
     const seen = canUse(p, { cfg, rule, env }) ? callOf(p) : null;
     const dir = seen && folder();
     if (!isText(dir)) return none;
-    const bound = state();
-    if (typeof bound !== 'string') return none;
-    const call = { ...seen, state: bound };
+    const call = { ...seen, state: state() };
+    const known = typeof call.state === 'string'; // when not, it is still noted as the newest, so the word opens no older step
     const word = wordOf(cfg);
-    if (open(dir, call, { rule, word, transcript: p.transcript, now, spend })) return { opened: true, word };
-    return remember(dir, call, { rule, now }) ? { opened: false, word } : none;
+    if (known && open(dir, call, { rule, word, transcript: p.transcript, now, spend })) return { opened: true, word };
+    return remember(dir, call, { rule, now }) && known ? { opened: false, word } : none;
   } catch {
     return none; // error-ignored: the step stays held with the usual line
   }

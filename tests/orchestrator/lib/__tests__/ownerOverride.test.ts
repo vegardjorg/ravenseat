@@ -112,6 +112,18 @@ describe('the held step', () => {
     expect(s.call({ command: 'gh repo delete team-test', at: 5 }).opened).toBe(false);
   });
 
+  it('a step whose commit is not known never opens, and the word meant for it opens no older step', () => {
+    const s = session();
+    const push = { command: 'git -C ../other push', rule: 'push-owner', o: { state: () => null } };
+    s.call();
+    expect(s.call({ ...push, at: 0.5 })).toEqual({ opened: false, word: null });
+    s.says('override');
+    expect(s.call({ at: 2 }).opened).toBe(false);
+    s.call({ ...push, at: 3 });
+    s.says('override', 4);
+    expect(s.call({ ...push, at: 5 })).toEqual({ opened: false, word: null });
+  });
+
   it('a changed command, folder, tool, rule or commit, and a hold or word over 30 minutes old, stay held', () => {
     const changes = [
       { command: 'gh repo create team-test --public' }, { p: { cwd: os.tmpdir() } }, { p: { session: 's-2' } }, { p: { tool: { name: 'PowerShell', input: { command: 'gh repo create team-test --private' } } } },
