@@ -29,7 +29,7 @@ type Any = any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const CLIENT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board');
-const SCRIPTS = ['documents', 'map', 'structure', 'read', 'legal', 'overview', 'work', 'roadmap', 'filter', 'capture', 'triage', 'cleanup', 'plans'].map(
+const SCRIPTS = ['documents', 'map', 'structure', 'read', 'legal', 'overview', 'work', 'roadmap', 'filter', 'capture', 'triage', 'cleanup', 'issues', 'plans'].map(
   (n) => [n, fs.readFileSync(path.join(CLIENT, 'plans', `${n}.js`), 'utf8')] as const,
 );
 
@@ -422,6 +422,32 @@ describe('clutter and plain words', () => {
     expect(buttons(tools)).toEqual(
       expect.arrayContaining(['Clean up plans', 'Unregistered docs', 'Priority map', 'Tree map', 'Dependencies']),
     );
+  });
+
+  it('Issues is under Tools while no source is on, and a tab with the new count while one is; Decisions can open it', async () => {
+    const r = await room('?room=plans&surface=entries', OFF);
+    const tabs = () => [...r.querySelectorAll('.plans-surfaces [role="tab"]')].map((b) => b.textContent);
+    expect(tabs()).not.toContain('Issues');
+    const item = { id: 'github:1', source: 'github', key: '1', title: '<b>Crash</b>', url: 'https://github.com/a/b/issues/1', state: 'new', check: null, assess: null };
+    const source = { id: 'github', title: 'GitHub', every: '24h', from: 'default', choices: ['1h', '24h'], fetchedAt: null, fault: null };
+    const page = { on: true, count: 1, waiting: 1, sources: [source], groups: [{ id: 'unchecked', title: 'Not checked yet', items: [item] }], hidden: [] };
+    (globalThis as Any).fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, page }) }));
+    const real = Date.now;
+    Date.now = () => real() + 60_000; // the first read is older than the page accepts
+    try {
+      [...r.querySelectorAll('.plans-more-views button')].find((b) => b.textContent === 'Issues')!.dispatchEvent(new Event('click'));
+      for (let i = 0; i < 4; i++) await new Promise((ok) => setTimeout(ok, 0));
+    } finally {
+      Date.now = real;
+    }
+    expect(location.search).toBe('?room=plans&surface=issues');
+    expect(r.querySelector('[data-issue="github:1"] strong')?.textContent).toBe('<b>Crash</b>');
+    expect((r.querySelector('.plans-issues-source select') as HTMLSelectElement).value).toBe('24h');
+    expect(tabs()).toContain('Issues1');
+    expect(buttons(r.querySelector('.plans-more-views') as HTMLElement)).not.toContain('Issues');
+    (window as Any).QueuePlans.showQueue();
+    (window as Any).QueuePlans.openIssues();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('issues-heading');
   });
 
   it('Clean up plans: Select all and Unselect group keep the focus on their own button (WEEKEND-REVIEW-1)', async () => {

@@ -945,7 +945,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
     files,
     leftOut,
     record,
-    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...[...l.plugin.commands, ...l.plugin.panels].map((c) => c.script), ...l.plugin.pages.map((x) => x.file)]),
+    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...[...l.plugin.commands, ...l.plugin.panels, ...(l.plugin.issues ? [l.plugin.issues] : [])].map((c) => c.script),...l.plugin.pages.map((x) => x.file)]),
     given,
     fresh,
     later: open.filter((p) => !fresh.includes(p)).map((p) => ({ ...p, known: false })),
@@ -1177,7 +1177,10 @@ function dialogLines(l, { env = process.env } = {}) {
   lines.push(`  Author: ${p.author || 'not named'}`, `  Source: ${shown(l.source)}`, `  Commit: ${l.commit ?? 'none (a folder on this machine)'}`, ...forkLines(l), `  Runs: ${p.run.join(' ')}`);
   for (const x of p.panels) lines.push(`  Panel: ${x.title}: ${x.run.join(' ')}`);
   for (const x of p.pages) lines.push(`  Page: ${x.title}: ${x.file}`);
-  lines.push(`  Events: ${eventText(p.events, p.laterEvents) || 'none'}`, ...timeLogLines(p.events));
+  const events = eventText(p.events, p.laterEvents);
+  // An issue source runs by itself, so "Events: none" alone would say that it never does.
+  if (events || !p.issues) lines.push(`  Events: ${events || 'none'}`, ...timeLogLines(p.events));
+  if (p.issues) lines.push(`  Fetches issues: ${p.issues.run.join(' ')}, by itself every ${require('./issueSources.js').intervalOf({ plugin: p.issues.every }).every} while it is on`);
   if (p.poll) lines.push(`  On a timer: every ${p.poll} seconds while it is on`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));

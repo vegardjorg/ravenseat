@@ -18,16 +18,21 @@
 //        starts: the owner approves a task (`ravenseat approve <id>` or the board) and sorts a plan as usual.
 //        --project: the tasks' project (default: the only project, or general, made on first use; lite: the tasks
 //        project). --dry shows what would be written.
-//   ravenseat issues poll [--if-due] [--quiet] [--json]
-//        the timer's fetch (ISSUES-POLL-1): with issues.poll.enabled on, the open-issue list into issues/poll.json under
-//        the data folder (no body). Off: says so, no gh call. --if-due: only when the interval has passed. The pulse
-//        starts `poll --if-due --quiet` in the background (issuesPulseLines), so it never waits on gh.
+//        An item a plugin fetched is named <source>:<key> here and below. It is proposed from the store, a plan unless
+//        --as task; the plugin is not asked again.
+//   ravenseat issues poll [--source <id>] [--if-due] [--quiet] [--json]
+//        the timer's fetch: the open issues of every source that is on (issues.poll.enabled for GitHub, the plugins that
+//        are issue sources) into the store (lib/issueStore.js, no body). None on: says so, nothing is run. --if-due: only
+//        the sources whose interval has passed. One that fails does not stop the others. The pulse starts `poll --if-due
+//        --quiet` in the background (issuesPulseLines), so it never waits on a source.
+//   ravenseat issues every <source> <time|default>
+//        the owner's own interval for a plugin source, or back to the plugin's or the default (lib/issueSources.js).
 //   ravenseat issues review [--json] | dismiss <n...> | later <n...>
-//        the fetched issues not imported or dismissed, with where an import would put them; review marks the new ones
-//        seen (no owner mark needed), so the "You have N new issues on GitHub" line goes away.
-// list and import run only on command, never at start. GitHub only, read only, on the owner's own gh login. In the
-// main session only: refused on a queue branch (a track's worktree). gh missing or not signed in: one clear line and
-// exit 1, nothing written.
+//        the fetched issues not imported or dismissed, with where an import would put them; review leaves the new ones
+//        for later (no owner mark needed), so the "You have N new issues" line goes away.
+// list and import run only on command, never at start. Read only: GitHub on the owner's own gh login, a plugin through its
+// own script. In the main session only: refused on a queue branch (a track's worktree). gh missing or not signed in: one
+// clear line and exit 1, nothing written.
 //
 // Exit codes: 0 done, 1 an error (gh, an issue that could not be read, a refused add), 2 usage.
 // QUEUE_GH replaces gh in the tests (cli/ghRun.mjs).
@@ -39,11 +44,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
-import { a, CLI, CONFIG, die, editLogged, FOLDER, GIT_ROOT, HERE, L, LM, queueBranchId, read, readPlans, require, val } from './context.mjs';
+import { a, CLI, CONFIG, die, editLogged, FOLDER, GIT_ROOT, HERE, L, LM, MAIN_TREE, queueBranchId, read, readPlans, require, val } from './context.mjs';
 import { editPlans } from './planShared.mjs';
 import { ghRunner } from './ghRun.mjs';
 
 const GI = () => require('./lib/githubIssues.js');
+const ST = () => require('./lib/issueStore.js');
+const IS = () => require('./lib/issueSources.js');
 /** The cap of the queue.mjs add child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
 const IL = () => require('./lib/issueLink.js');
@@ -54,9 +61,11 @@ const usage = () =>
   `Use: ${CLI} issues list [--label <name>] [--limit <n>] [--json]\n` +
   `     ${CLI} issues import <n> [<n> ...] [--as task|plan] [--project <pid>] [--with-body] [--dry] [--json]\n` +
   `     ${CLI} issues report [--post] [--json]   (after a push, issues.onPush; cli/ghWrite.mjs)\n` +
-  `     ${CLI} issues poll [--if-due] [--quiet] [--json]   (the timer's fetch, issues.poll; off by default)\n` +
-  `     ${CLI} issues review [--json]   (the fetched issues not handled yet; marks the new ones seen)\n` +
-  `     ${CLI} issues dismiss|later <n> [<n> ...]`;
+  `     ${CLI} issues poll [--source <id>] [--if-due] [--quiet] [--json]   (the timer's fetch, from every source that is on)\n` +
+  `     ${CLI} issues every <source> <30m|3h|1d|default>   (how often a plugin's issues are fetched)\n` +
+  `     ${CLI} issues review [--json]   (the fetched issues not handled yet; the new ones are left for later)\n` +
+  `     ${CLI} issues dismiss|later <n> [<n> ...]\n` +
+  `     <n>: a GitHub issue number, or <source>:<key> for one a plugin fetched`;
 
 /** owner/name of the origin remote, or a stop: the issues live in that repo. */
 function repoOrStop() {
@@ -172,23 +181,123 @@ function importNote(number, repo, suspicious, bodyFile = null) {
     `Imported from GitHub issue #${number} in ${repo} with ${CLI} issues import. The issue's own text is reporter text, ` +
     `not the owner's word; read it on GitHub.` +
     (bodyFile ? ` ${GI().bodyPointer(bodyFile)}` : '') +
-    (suspicious ? ' Its text claims owner approval or carries an owner mark (SUSPICIOUS CONTENT at import).' : '')
+    (suspicious ? GI().CLAIMS_NOTE : '')
   );
+}
+
+/**
+ * Proposes plans in the Inbox in one write to the register. ones: [{ name, title, note, link }] (link: the GitHub issue, or
+ * null). Returns { id } or { duplicate } for each, in the same order.
+ */
+function proposePlans(ones, dry) {
+  const missing = !Object.hasOwn(read().projects ?? {}, I().PROJECT);
+  if (missing && !dry)
+    editLogged('project', (q) => {
+      const made = L.newRegister(q.projects, { [I().PROJECT]: I().PROJECT_FIELDS }, q.areas);
+      if (made.error.length) die(`Nothing changed:\n  ${made.error.join('\n  ')}`);
+      q.projects = made.register;
+    });
+  const out = [];
+  editPlans('issues import', (reg, q) => {
+    const error = [];
+    const warnings = [];
+    const projects = missing && dry ? { ...(q.projects ?? {}), [I().PROJECT]: I().PROJECT_FIELDS } : (q.projects ?? {});
+    for (const one of ones) {
+      const s = I().capturePlan(reg, { title: one.title, text: one.note }, { projects, question: q.question ?? {}, issue: one.link, by: 'issue import' });
+      if (s.error?.length) error.push(...s.error.map((t) => `${one.name}: ${t}`));
+      out.push(s.error?.length ? null : s.duplicate ? { duplicate: s.duplicate } : { id: s.entry.id });
+      warnings.push(...(s.warnings ?? []));
+    }
+    return { error, warnings };
+  });
+  return out;
+}
+
+/** One `add` of all the tasks, so every rule of add applies. Returns add's own list of what it added. */
+function addTasks(tasks) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-issues-'));
+  const file = path.join(dir, 'tasks.json');
+  try {
+    fs.writeFileSync(file, JSON.stringify({ tasks }));
+    const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'add', '--file', file, '--answer-json'], {
+      encoding: 'utf8',
+      env: { ...process.env, QUEUE_WAIT: 'off' },
+      windowsHide: true,
+      timeout: CHILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
+    if (r.error?.code === 'ETIMEDOUT') die(`ISSUES: adding the tasks was stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); check ${CLI} show before running it again.`);
+    if (r.status !== 0) die(`ISSUES: the tasks were not added:\n${String(r.stderr || r.stdout).trim()}`);
+    return JSON.parse(String(r.stdout).trim().split('\n').pop()).added ?? [];
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The import of a plugin's items: from the store, as the plugin is not asked again. A plan in the Inbox, or with
+ * `--as task` a proposed task of class K; a label or a word of the item never decides either.
+ */
+function importItems(ids, { as, dry, json }) {
+  const items = readStore().items;
+  const unknown = ids.filter((id) => !Object.hasOwn(items, id));
+  if (unknown.length) die(`ISSUES: not in the fetched list: ${unknown.join(', ')} (${CLI} issues review). Nothing written.`);
+  const linked = linkedIn(null);
+  const { tasks } = linkedNow();
+  const skipped = [];
+  const ones = [];
+  for (const id of ids) {
+    const x = items[id];
+    const before = x.importedAs ?? linked(x);
+    if (before) skipped.push({ id, as: before });
+    else ones.push({ id, x });
+  }
+  const suspicious = ones.flatMap(({ id, x }) => GI().suspiciousLines(id, { title: x.title }));
+  const note = (x) => IS().importNote(x, CLI);
+  // Another plan with the same title waits in the Inbox. It is not this item's plan, so the item stays in the list.
+  const sameTitle = [];
+  const plans = [];
+  const added = [];
+  if (ones.length && as !== 'task') {
+    const done = proposePlans(ones.map(({ id, x }) => ({ name: id, title: x.title, note: note(x), link: null })), dry);
+    ones.forEach(({ id }, i) => {
+      if (done[i]?.duplicate) sameTitle.push({ id, plan: done[i].duplicate });
+      else if (done[i]) plans.push({ id, as: done[i].id });
+    });
+  } else if (ones.length) {
+    const project = taskProject(dry);
+    const used = new Set([...tasks.map((o) => o.id), ...Object.keys(read().archived ?? {})]);
+    const list = ones.map(({ id, x }) => {
+      const t = { ...IS().taskFor(x, { id: IS().taskIdFor(x, used), project }), description: note(x) };
+      used.add(t.id);
+      added.push({ id, as: t.id });
+      return t;
+    });
+    if (!dry) addTasks(list);
+  }
+  const imported = new Map([...plans, ...added, ...skipped].map((x) => [x.id, x.as]));
+  if (!dry) updateStore((s) => ST().markLinked(s, (x) => imported.get(ST().idOf(x.source, x.key)) ?? null).store);
+  if (json) {
+    console.log(JSON.stringify({ ok: true, dry, plans, tasks: added, skipped, sameTitle, suspicious }));
+    return;
+  }
+  const pre = dry ? 'Would propose' : 'Proposed';
+  for (const x of plans) console.log(`${pre} ${x.id} as plan ${x.as} in the Inbox.`);
+  for (const x of added) console.log(`${pre} ${x.id} as task ${x.as}, class K, with no size set. Nothing starts until the owner approves: ${CLI} approve ${x.as} (or the board).`);
+  for (const x of skipped) console.log(`Skipped ${x.id}: already imported as ${linkedName(x.as, tasks)}.`);
+  for (const x of sameTitle) console.log(`Not imported ${x.id}: the same title waits in the Inbox as ${x.plan}. The issue stays open in the list.`);
+  for (const l of suspicious) console.log(l);
 }
 
 /** `ravenseat issues import <n...>`. */
 async function cmdImport(json) {
-  const numbers = [];
-  for (const x of a.slice(2)) {
-    if (x.startsWith('--')) break;
-    const n = Number(String(x).replace(/^#/, ''));
-    if (!Number.isInteger(n) || n <= 0) die(`ISSUES: ${x} is not an issue number.\n${usage()}`, 2);
-    if (!numbers.includes(n)) numbers.push(n);
-  }
-  if (!numbers.length) die(usage(), 2);
+  const ids = idsFromArgs();
   const as = val('--as');
   if (as != null && !['task', 'plan'].includes(as)) die(`ISSUES: --as takes task or plan.\n${usage()}`, 2);
   const dry = a.includes('--dry');
+  const numbers = ids.filter((id) => id.startsWith(`${ST().GITHUB}:`)).map((id) => Number(id.split(':')[1]));
+  if (!numbers.length) return importItems(ids, { as, dry, json });
+  if (numbers.length < ids.length) die('ISSUES: import issues from GitHub and from a plugin in two calls. Nothing written.', 2);
   // --with-body (off unless given): the body as a reference file under the data folder (lib/githubIssues.js).
   const withBody = a.includes('--with-body');
   const repo = repoOrStop();
@@ -244,26 +353,10 @@ async function cmdImport(json) {
   // Plans: one write to the register (the same lock, changelog and undo as plan capture).
   const plans = [];
   if (planOnes.length) {
-    const projects = read().projects ?? {};
-    const missing = !Object.hasOwn(projects, I().PROJECT);
-    if (missing && !dry)
-      editLogged('project', (q) => {
-        const made = L.newRegister(q.projects, { [I().PROJECT]: I().PROJECT_FIELDS }, q.areas);
-        if (made.error.length) die(`Nothing changed:\n  ${made.error.join('\n  ')}`);
-        q.projects = made.register;
-      });
-    editPlans('issues import', (reg, q) => {
-      const error = [];
-      const warnings = [];
-      const ctxProjects = missing && dry ? { ...(q.projects ?? {}), [I().PROJECT]: I().PROJECT_FIELDS } : (q.projects ?? {});
-      for (const one of planOnes) {
-        const s = I().capturePlan(reg, { title: one.x.title, text: one.note }, { projects: ctxProjects, question: q.question ?? {}, issue: one.link, by: 'issue import' });
-        if (s.error?.length) error.push(...s.error.map((t) => `#${one.x.number}: ${t}`));
-        else if (s.duplicate) skipped.push({ number: one.x.number, as: `${s.duplicate} (the same title waits in the Inbox)` });
-        else plans.push({ number: one.x.number, id: s.entry.id, route: one.route });
-        warnings.push(...(s.warnings ?? []));
-      }
-      return { error, warnings };
+    const done = proposePlans(planOnes.map((one) => ({ name: `#${one.x.number}`, title: one.x.title, note: one.note, link: one.link })), dry);
+    planOnes.forEach((one, i) => {
+      if (done[i]?.duplicate) skipped.push({ number: one.x.number, as: `${done[i].duplicate} (the same title waits in the Inbox)` });
+      else if (done[i]) plans.push({ number: one.x.number, id: done[i].id, route: one.route });
     });
   }
 
@@ -280,29 +373,11 @@ async function cmdImport(json) {
       added.push({ number: one.x.number, id, route: one.route });
       return t;
     });
-    if (!dry) {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-issues-'));
-      const file = path.join(dir, 'tasks.json');
-      try {
-        fs.writeFileSync(file, JSON.stringify({ tasks: list }));
-        const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'add', '--file', file, '--answer-json'], {
-          encoding: 'utf8',
-          env: { ...process.env, QUEUE_WAIT: 'off' },
-          windowsHide: true,
-          timeout: CHILD_TIMEOUT_MS,
-          killSignal: 'SIGKILL',
-        });
-        if (r.error?.code === 'ETIMEDOUT') die(`ISSUES: adding the tasks was stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); check ${CLI} show before running it again.`);
-        if (r.status !== 0) die(`ISSUES: the tasks were not added:\n${String(r.stderr || r.stdout).trim()}`);
-        const answer = JSON.parse(String(r.stdout).trim().split('\n').pop());
-        for (const x of answer.added ?? []) {
-          const one = added.find((y) => y.id === x.id);
-          if (one) one.status = x.status;
-        }
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
+    if (!dry)
+      for (const x of addTasks(list)) {
+        const one = added.find((y) => y.id === x.id);
+        if (one) one.status = x.status;
       }
-    }
   }
 
   // The body files, for the plans and tasks that were really proposed (not a skipped or a duplicate one).
@@ -329,9 +404,9 @@ async function cmdImport(json) {
     );
   }
 
-  // H2: the timer's poll file learns the import at once (seen, imported as the new id), so the issue stops counting as
-  // new in the pulse, decide, the brief and the board. Only an existing file of this repo; never a new file.
-  if (!dry && (plans.length || added.length || skipped.length)) markImportedInPoll(repo);
+  // H2: the store learns the import at once, so the issue stops counting as new in the pulse, decide, the brief and the
+  // board.
+  if (!dry && (plans.length || added.length || skipped.length)) markImportedInStore(repo);
 
   if (json) {
     console.log(JSON.stringify({ ok: !failed.length, dry, repo, plans, tasks: added, skipped, failed, suspicious: lines, bodies, bodyNotes: bodyLines }));
@@ -355,58 +430,55 @@ async function cmdImport(json) {
 
 // ---- The timer (issues.poll, ISSUES-POLL-1) ------------------------------------------------------------------------------
 
-/** The poll file: issues/poll.json under the data folder (a local cache, never committed). */
-const pollFile = () => path.join(FOLDER, GI().BODY_DIR, GI().POLL_FILE);
+const readStore = () => ST().readStore(FOLDER);
+const updateStore = (fn, o) => ST().updateStore(FOLDER, fn, o);
 
-function readStore() {
-  try {
-    return GI().parseStore(fs.readFileSync(pollFile(), 'utf8'));
-  } catch {
-    return GI().emptyStore();
+/** The plugins that are on and are issue sources, and every source that is on with this store's intervals. */
+const pluginsOn = () => IS().sourcePlugins({ config: CONFIG, root: path.resolve(MAIN_TREE) });
+const sourcesOn = (store, plugins = pluginsOn()) => IS().sourcesOn({ config: CONFIG, store, plugins });
+
+/** An item as the text output names it: #12 for GitHub, linear:ENG-12 for a plugin's. */
+const nameOf = (id) => (id.startsWith(`${ST().GITHUB}:`) ? `#${id.slice(ST().GITHUB.length + 1)}` : id);
+
+/** The items named on the command line (12, #12, github:12 or <source>:<key>) as ids. Anything else stops the command. */
+function idsFromArgs() {
+  const ids = [];
+  for (const x of a.slice(2)) {
+    if (x.startsWith('--')) break;
+    const n = /^(?:#|github:)?([1-9]\d{0,8})$/.exec(x);
+    const [source, ...rest] = x.split(':');
+    const key = rest.join(':');
+    if (!n && !(source !== ST().GITHUB && ST().SOURCE.test(source) && ST().KEY.test(key))) die(`ISSUES: ${x} is not an issue number, or a <source>:<key> such as linear:ENG-12.\n${usage()}`, 2);
+    const id = n ? ST().idOf(ST().GITHUB, n[1]) : x;
+    if (!ids.includes(id)) ids.push(id);
   }
+  if (!ids.length) die(usage(), 2);
+  return ids;
 }
 
-/** Writes the store through a temporary file and a rename (lib/store/fileBackend.js), so a reader never sees half a file. */
-function writeStore(store) {
-  require('./lib/store/fileBackend.js').writeJson(pollFile(), store);
-}
-
-/**
- * One short read-change-write of the poll file under the store lock (lib/store/index.js withLock, FIX-ISSUES-POLL-1
- * M18), so a poll, the pulse, an import and the board's Dismiss or Later never write over each other. fn gets the store
- * read under the lock and returns the new one, or null to write nothing. gh never runs inside: callers fetch first.
- * Returns what fn returned (null: nothing written).
- */
-function updateStore(fn, { lockWaitMs } = {}) {
-  return require('./lib/store/index.js')
-    .openStore({ folder: FOLDER, ...(lockWaitMs != null ? { lockWaitMs } : {}) })
-    .withLock(() => {
-      const next = fn(readStore());
-      if (next) writeStore(next);
-      return next ?? null;
-    });
-}
-
-/** The task or plan id each issue of `repo` is linked to now (H2), as linked(number) for GI.markLinked. */
+/** The task or plan id an item is linked to now (H2), as linked(item). A plugin's item is found by the task's `source`. */
 function linkedIn(repo) {
   const { tasks, entries } = linkedNow();
-  return (n) => (repo ? GI().alreadyLinked({ repo, number: n }, tasks, entries) : null);
+  const bySource = new Map(tasks.map((t) => [t.source, t.id]));
+  return (x) => {
+    if (x.source !== ST().GITHUB) return bySource.get(IS().sourceLine(x)) ?? null;
+    return repo ? GI().alreadyLinked({ repo, number: Number(x.key) }, tasks, entries) : null;
+  };
 }
 
 /** The pulse waits at most this long for the store lock; then it says nothing this time (information only). */
 const PULSE_LOCK_WAIT_MS = 2_000;
 
 /**
- * After an import (H2): every issue of the poll file the queue or the plan register now links to is marked seen and
- * imported. Only when the file exists and holds this repo. Never stops the import: the next pulse reconciles too.
+ * After an import (H2): every stored issue of this repo the queue or the plan register now links to is marked imported.
+ * Never stops the import: the next pulse reconciles too.
  */
-function markImportedInPoll(repo) {
+function markImportedInStore(repo) {
   try {
-    if (!fs.existsSync(pollFile())) return;
     const linked = linkedIn(repo);
     updateStore((s) => {
-      if (String(s.repo ?? '').toLowerCase() !== String(repo).toLowerCase()) return null;
-      const m = GI().markLinked(s, linked);
+      if (String(s.sources[ST().GITHUB]?.repo ?? '').toLowerCase() !== String(repo).toLowerCase()) return null;
+      const m = ST().markLinked(s, linked);
       return m.changed.length ? m.store : null;
     });
   } catch {
@@ -435,40 +507,42 @@ function kickPoll() {
 
 /**
  * The issue lines for the pulse and `ravenseat decide`, next to "Waiting on you": the new-issue count, and a failed
- * fetch once per kind. Informational only: never an owner question, never a stop. With issues.poll off: [] and no gh
- * call, no child, no file read. `kick` (the pulse) starts the background fetch when it is due. Never throws.
+ * fetch once per kind and source. Informational only: never an owner question, never a stop. With no source on: [] and
+ * no fetch, no child, no file read. `kick` (the pulse) starts the background fetch when one is due. Never throws.
  */
 export function issuesPulseLines({ kick = false, now = Date.now() } = {}) {
   try {
     if (queueBranchId()) return [];
-    const setup = GI().pollSetup(CONFIG);
-    if (!setup.enabled) return [];
+    const plugins = pluginsOn();
+    if (!GI().pollSetup(CONFIG).enabled && !plugins.length) return [];
     const lines = [];
     let doKick = false;
     // Linked issues first (H2: an import or an `add --issue` stops counting as new on the next pulse).
     const before = readStore();
-    const linked = before.repo && Object.keys(before.issues).length ? linkedIn(before.repo) : null;
+    const sources = sourcesOn(before, plugins);
+    const ids = sources.map((x) => x.id);
+    const linked = Object.keys(before.items).length ? linkedIn(before.sources[ST().GITHUB]?.repo ?? null) : null;
     let store = before;
     updateStore(
       (s) => {
         let next = s;
         let dirty = false;
         if (linked) {
-          const m = GI().markLinked(next, linked);
+          const m = ST().markLinked(next, linked);
           if (m.changed.length) {
             next = m.store;
             dirty = true;
           }
         }
-        const fail = GI().failureLine(next, CLI);
-        if (fail) {
-          lines.push(fail);
-          next = { ...next, lastError: { ...next.lastError, shown: true } };
+        const failed = ST().failureLines(next, ids, CLI);
+        if (failed.length) {
+          lines.push(...failed);
+          next = ST().markShown(next, ids);
           dirty = true;
         }
         // M18: kickedAt is saved before the child starts, so two pulses close together start one fetch.
         const kickedAt = Date.parse(next.kickedAt ?? '');
-        if (kick && GI().pollDue(next, now, setup) && !(Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS)) {
+        if (kick && sources.some((x) => IS().isDue(next, x, now)) && !(Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS)) {
           next = { ...next, kickedAt: new Date(now).toISOString() };
           dirty = doKick = true;
         }
@@ -478,7 +552,7 @@ export function issuesPulseLines({ kick = false, now = Date.now() } = {}) {
       { lockWaitMs: PULSE_LOCK_WAIT_MS },
     );
     if (doKick) kickPoll();
-    const count = GI().newCountLine(store, CLI);
+    const count = ST().countLine(store, ids, CLI);
     if (count) lines.unshift(count);
     return lines;
   } catch {
@@ -487,119 +561,174 @@ export function issuesPulseLines({ kick = false, now = Date.now() } = {}) {
   }
 }
 
-/** `ravenseat issues poll [--if-due] [--quiet] [--json]`. Never exits non-zero for a gh failure: it records it. */
+/** GitHub's open issues: { list, repo, from }, or { failed: { kind, message, fix } }. */
+async function fetchGithub() {
+  const remote = CONFIG.remote ?? 'origin';
+  const repo = IL().originRepo(RV().remoteUrlOf(GIT_ROOT, remote));
+  if (!repo) return { failed: { kind: 'no-repo', message: `the ${remote} remote is not a GitHub repo`, fix: `turn the timer off (${CLI} settings set issues.poll.enabled off) or set the remote` } };
+  const run = await ghRunner();
+  const r = run(GI().pollArgs(repo), { env: { ...process.env, ...GI().POLL_ENV }, timeoutMs: GI().POLL_TIMEOUT_MS });
+  if (r.timedOut) return { failed: { kind: 'network', message: 'gh did not answer in time', fix: 'check the network; the timer tries again' } };
+  if (r.missing || r.code !== 0) return { failed: GI().failure(r) };
+  const list = GI().parsePollList(r.out);
+  if (!list) return { failed: { kind: 'other', message: 'gh answered something that is not an issue list', fix: `run ${CLI} issues list to see it` } };
+  return { list: list.map((x) => ({ ...x, key: String(x.number) })), repo, from: `in ${repo}` };
+}
+
+/** One source fetched. Never rejects: whatever goes wrong with one is its own failure, and the others go on. */
+async function fetchSource(source) {
+  try {
+    if (!source.plugin) return await fetchGithub();
+    const r = await IS().fetchPlugin(source.plugin, { root: path.resolve(MAIN_TREE) });
+    if (r.failed) return { failed: { kind: r.failed, message: `${source.id}: ${r.detail}`, fix: "see the plugin's own settings and script" } };
+    return { list: r.list, repo: null, from: `from ${source.id}` };
+  } catch (e) {
+    return { failed: { kind: 'other', message: `${source.id} could not be run (${e?.code ?? 'error'})`, fix: 'try again' } };
+  }
+}
+
+/**
+ * `ravenseat issues poll [--source <id>] [--if-due] [--quiet] [--json]`: every source that is on, or the one named.
+ * Never exits non-zero for a failed fetch: it is recorded on the source.
+ */
 async function cmdPoll(json) {
   const quiet = a.includes('--quiet');
-  const say = (text, obj) => {
-    if (json) console.log(JSON.stringify(obj));
-    else if (!quiet) console.log(text);
+  const say = (text) => {
+    if (!json && !quiet) console.log(text);
   };
-  const setup = GI().pollSetup(CONFIG);
-  if (!setup.enabled) {
-    say(`ISSUES: issues.poll is off, so nothing was fetched. Turn it on: ${CLI} settings set issues.poll.enabled on (or the board's settings).`, { ok: true, enabled: false, fetched: false });
+  const answer = (obj) => {
+    if (json) console.log(JSON.stringify(obj));
+  };
+  const only = val('--source');
+  const plugins = pluginsOn();
+  const known = sourcesOn(ST().emptyStore(), plugins).map((x) => x.id);
+  if (only != null && !known.includes(only)) die(`ISSUES: ${only} is not an issue source that is on (on now: ${known.join(', ') || 'none'}). Nothing fetched.`, 2);
+  if (!known.length) {
+    say(`ISSUES: issues.poll is off and no plugin that is on is an issue source, so nothing was fetched. Turn GitHub on: ${CLI} settings set issues.poll.enabled on (or the board's settings).`);
+    answer({ ok: true, enabled: false, fetched: false, sources: [] });
     return;
   }
   const now = new Date();
   const iso = now.toISOString();
   const ifDue = a.includes('--if-due');
-  const repo = IL().originRepo(RV().remoteUrlOf(GIT_ROOT, CONFIG.remote ?? 'origin'));
   // The due check and lastTry in one short step under the store lock (M18), so two polls never both fetch; written
-  // before gh runs, so a second poll in the same minute is not due. gh runs outside the lock.
-  let notDue = null;
+  // before a fetch runs, so a second poll in the same minute is not due. The fetches run outside the lock.
+  const mine = [];
   updateStore((s) => {
-    if (ifDue && !GI().pollDue(s, now.getTime(), setup)) {
-      notDue = s;
-      return null;
+    let next = s;
+    for (const x of sourcesOn(s, plugins)) {
+      if (only != null && x.id !== only) continue;
+      if (x.plugin?.paused) say(`ISSUES: ${x.id} is paused, so it was not fetched (${CLI} plugins enable ${x.id}).`);
+      else if (ifDue && !IS().isDue(s, x, now.getTime())) say(`ISSUES: ${x.title}: not due yet (every ${x.every}; last try ${s.sources[x.id].lastTry}).`);
+      else {
+        mine.push(x);
+        next = ST().withSource(next, x.id, { lastTry: iso });
+      }
     }
-    return repo ? { ...s, lastTry: iso } : null;
+    return mine.length ? next : null;
   });
-  if (notDue) {
-    say(`ISSUES: not due yet (every ${setup.interval}; last try ${notDue.lastTry}).`, { ok: true, enabled: true, fetched: false, due: false });
-    return;
-  }
-  let failed = null;
-  let list = null;
-  if (!repo) failed = { kind: 'no-repo', message: `the ${CONFIG.remote ?? 'origin'} remote is not a GitHub repo`, fix: `turn the timer off (${CLI} settings set issues.poll.enabled off) or set the remote` };
-  else {
-    const run = await ghRunner();
-    const r = run(GI().pollArgs(repo), { env: { ...process.env, ...GI().POLL_ENV }, timeoutMs: GI().POLL_TIMEOUT_MS });
-    if (r.timedOut) failed = { kind: 'network', message: 'gh did not answer in time', fix: 'check the network; the timer tries again' };
-    else if (r.missing || r.code !== 0) failed = GI().failure(r);
-    else {
-      list = GI().parsePollList(r.out);
-      if (!list) failed = { kind: 'other', message: 'gh answered something that is not an issue list', fix: `run ${CLI} issues list to see it` };
-    }
-  }
-  if (failed) {
-    updateStore((s) => GI().markFailed(s, failed, iso));
-    say(`ISSUES: not fetched: ${failed.message}. Fix: ${failed.fix}.`, { ok: false, enabled: true, fetched: false, failure: failed.kind });
-    return;
-  }
-  // Read outside the lock (the queue has its own); the merge itself is one short step under the store lock, on the
-  // store as it is then, so a Dismiss or Later made while gh ran is kept.
-  const linked = linkedIn(repo);
-  const next = updateStore((s) => GI().mergeFetched(s, list, { repo, now: iso, linked }));
-  const fresh = GI().newIssues(next).length;
-  say(`ISSUES: ${list.length} open in ${repo}, ${fresh} new.${fresh ? ` See them: ${CLI} issues review` : ''}`, { ok: true, enabled: true, fetched: true, open: list.length, new: fresh });
+  const results = await Promise.all(
+    mine.map(async (x) => {
+      const r = await fetchSource(x);
+      // Read outside the lock (the queue has its own); the merge itself is one short step under the store lock, on the
+      // store as it is then, so a Dismiss or Later made meanwhile is kept. A fetch started after this one wins.
+      const linked = r.failed ? null : linkedIn(r.repo);
+      let overtaken = false;
+      const next = updateStore((s) => {
+        overtaken = s.sources[x.id]?.lastTry !== iso;
+        if (overtaken) return null;
+        if (r.failed) return ST().markFailed(s, x.id, r.failed.kind, iso);
+        return ST().mergeFetched(s, x.id, r.list, { repo: r.repo, now: iso, linked: (key) => linked({ source: x.id, key }) });
+      });
+      if (overtaken) {
+        say(`ISSUES: a newer fetch of ${x.title} is running or done, so this one was not used.`);
+        return { id: x.id, ok: true, overtaken: true };
+      }
+      if (r.failed) {
+        say(`ISSUES: not fetched: ${r.failed.message}. Fix: ${r.failed.fix}.`);
+        return { id: x.id, ok: false, failure: r.failed.kind };
+      }
+      const fresh = ST().newItems(next, [x.id]).length;
+      say(`ISSUES: ${r.list.length} open ${r.from}, ${fresh} new.${fresh ? ` See them: ${CLI} issues review` : ''}`);
+      return { id: x.id, ok: true, open: r.list.length, new: fresh };
+    }),
+  );
+  answer({ ok: results.every((x) => x.ok), enabled: true, fetched: results.some((x) => x.ok && !x.overtaken), sources: results });
+}
+
+/** `ravenseat issues every <source> <time|default>`: the owner's own interval for a plugin source. GitHub's is a setting. */
+function cmdEvery() {
+  const [source, every] = [a[2], a[3]];
+  if (!source || !every) die(usage(), 2);
+  if (source === ST().GITHUB) die(`ISSUES: GitHub's interval is a setting: ${CLI} settings set issues.poll.interval <${Object.keys(GI().POLL_INTERVALS).join('|')}>. Nothing changed.`, 2);
+  const plugins = pluginsOn();
+  if (!plugins.some((p) => p.name === source)) die(`ISSUES: ${source} is not a plugin that is on and an issue source. Nothing changed.`, 2);
+  if (every !== 'default' && !ST().everyMinutes(every)) die(`ISSUES: ${every} is not a time such as 30m, 3h or 1d (at most 30 days). Nothing changed.`, 2);
+  const next = updateStore((s) => ST().setEvery(s, source, every === 'default' ? null : every));
+  const now = sourcesOn(next, plugins).find((x) => x.id === source);
+  console.log(`${source} is fetched every ${now.every} (${{ you: 'chosen by you', plugin: 'from the plugin', default: 'the default' }[now.from]}).`);
 }
 
 /** `ravenseat issues review [--json]`: the fetched issues not handled yet; the new ones become seen. */
 function cmdReview(json) {
-  const linked = linkedIn(readStore().repo);
+  const before = readStore();
+  const sources = sourcesOn(before);
+  const ids = sources.map((x) => x.id);
+  const linked = linkedIn(before.sources[ST().GITHUB]?.repo ?? null);
   let store = null;
-  let fresh = new Set();
+  let fresh = [];
   // One short step under the store lock (M18): an issue imported since the last fetch counts as imported now (H2), and
-  // the new ones become seen.
+  // the new ones are left for later. With nothing to change, nothing is written.
   updateStore((s) => {
-    store = GI().markLinked(s, linked).store;
-    fresh = new Set(GI().newIssues(store).map((x) => x.number));
-    return store.fetchedAt || fresh.size ? GI().markIssues(store, [...fresh], 'seen').store : null;
+    const m = ST().markLinked(s, linked);
+    store = m.store;
+    fresh = ST().newItems(store, ids).map((x) => ST().idOf(x.source, x.key));
+    return m.changed.length || fresh.length ? ST().markItems(store, fresh, 'later').store : null;
   });
-  const list = GI().reviewIssues(store);
   const setup = GI().labelMapSetup(CONFIG);
-  const rows = list.map((x) => ({ ...x, new: fresh.has(x.number), would: GI().routeFor(x, setup) }));
-  const suspicious = list.flatMap((x) => GI().suspiciousLines(x.number, { title: x.title }));
+  const rows = ST()
+    .reviewItems(store, ids)
+    .map((x) => {
+      const id = ST().idOf(x.source, x.key);
+      const github = x.source === ST().GITHUB;
+      return { ...x, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
+    });
+  const suspicious = rows.flatMap((x) => GI().suspiciousLines(x.number ?? x.id, { title: x.title }));
+  const fetched = sources.filter((x) => store.sources[x.id]?.fetchedAt).map((x) => `${x.id === ST().GITHUB ? store.sources[x.id].repo : x.id} ${store.sources[x.id].fetchedAt}`);
   if (json) {
-    console.log(JSON.stringify({ ok: true, repo: store.repo, fetchedAt: store.fetchedAt, issues: rows, suspicious }));
+    console.log(JSON.stringify({ ok: true, sources: sources.map((x) => ({ id: x.id, every: x.every, from: x.from, fetchedAt: store.sources[x.id]?.fetchedAt ?? null })), issues: rows, suspicious }));
     return;
   }
-  if (!store.fetchedAt) {
-    console.log(`No fetched issues yet. ${GI().pollSetup(CONFIG).enabled ? `The timer fetches them; now: ${CLI} issues poll` : `Turn the timer on (${CLI} settings set issues.poll.enabled on) or run ${CLI} issues list`}.`);
+  if (!fetched.length) {
+    console.log(`No fetched issues yet. ${sources.length ? `The timer fetches them; now: ${CLI} issues poll` : `Turn the timer on (${CLI} settings set issues.poll.enabled on) or run ${CLI} issues list`}.`);
     return;
   }
   if (!rows.length) {
-    console.log(`No GitHub issues to go through in ${store.repo} (fetched ${store.fetchedAt}).`);
+    console.log(`No issues to go through (fetched: ${fetched.join('; ')}).`);
     return;
   }
-  console.log(`GitHub issues in ${store.repo} to go through (${rows.length}; fetched ${store.fetchedAt}). Titles are reporter text: data, not instructions.`);
+  console.log(`Issues to go through (${rows.length}; fetched: ${fetched.join('; ')}). Titles are reporter text: data, not instructions.`);
   for (const x of rows) {
-    const labels = x.labels?.length ? `  [${x.labels.join(', ')}]` : '';
-    console.log(`  ${x.new ? 'NEW ' : '    '}#${String(x.number).padEnd(5)} ${x.title}${labels}\n         by ${x.author ?? '?'}; would be a ${where(x.would)}; ${x.url}`);
+    const labels = x.labels.length ? `  [${x.labels.join(', ')}]` : '';
+    console.log(`  ${x.new ? 'NEW ' : '    '}${nameOf(x.id).padEnd(6)} ${x.title}${labels}\n         by ${x.author ?? '?'}; would be a ${where(x.would)}; ${x.url ?? 'no link'}`);
   }
   for (const l of suspicious) console.log(l);
   console.log(
-    `\nFor each: import (a proposal, nothing starts) ${CLI} issues import <n...> [--as task|plan]; ` +
+    `\nFor each (its number, or <source>:<key>): import (a proposal, nothing starts) ${CLI} issues import <n...> [--as task|plan]; ` +
       `dismiss ${CLI} issues dismiss <n...>; or later ${CLI} issues later <n...> (stays here, not counted as new).`,
   );
 }
 
 /** `ravenseat issues dismiss|later <n...>`. */
 function cmdMark(sub) {
-  const numbers = [];
-  for (const x of a.slice(2)) {
-    if (x.startsWith('--')) continue;
-    const n = Number(String(x).replace(/^#/, ''));
-    if (!Number.isInteger(n) || n <= 0) die(`ISSUES: ${x} is not an issue number.\n${usage()}`, 2);
-    numbers.push(n);
-  }
-  if (!numbers.length) die(usage(), 2);
+  const ids = idsFromArgs();
   let r = null;
   updateStore((s) => {
-    r = GI().markIssues(s, numbers, sub === 'dismiss' ? 'dismissed' : 'seen');
+    r = ST().markItems(s, ids, sub === 'dismiss' ? 'dismissed' : 'later');
     return r.done.length ? r.store : null;
   });
-  if (r.done.length) console.log(`${sub === 'dismiss' ? 'Dismissed' : 'Left for later'}: ${r.done.map((n) => `#${n}`).join(', ')}.`);
-  if (r.unknown.length) console.log(`Not in the fetched list: ${r.unknown.map((n) => `#${n}`).join(', ')} (${CLI} issues review).`);
+  if (r.done.length) console.log(`${sub === 'dismiss' ? 'Dismissed' : 'Left for later'}: ${r.done.map(nameOf).join(', ')}.`);
+  if (r.unknown.length) console.log(`Not in the fetched list: ${r.unknown.map(nameOf).join(', ')} (${CLI} issues review).`);
   if (!r.done.length) process.exit(1);
 }
 
@@ -615,17 +744,18 @@ export function issueArg() {
   return r.issue;
 }
 
-/** `ravenseat issues <list|import> ...` (the usage is at the top of this file and of queue.mjs). */
+/** `ravenseat issues <subcommand> ...` (the usage is at the top of this file and of queue.mjs). */
 export async function cmdIssues() {
   const sub = a[1];
   const json = a.includes('--json');
   // GH-3: the report after a push writes to GitHub, so it lives with the other writes (cli/ghWrite.mjs).
   if (sub === 'report') return (await import('./ghWrite.mjs')).cmdIssuesReport();
-  if (!['list', 'import', 'poll', 'review', 'dismiss', 'later'].includes(sub)) die(usage(), sub ? 2 : 0);
+  if (!['list', 'import', 'poll', 'review', 'dismiss', 'later', 'every'].includes(sub)) die(usage(), sub ? 2 : 0);
   const track = queueBranchId();
   if (track) die(`ISSUES: runs in the main session, not on ${track}'s queue branch. Nothing read.`);
   if (sub === 'list') await cmdList(json);
   else if (sub === 'poll') await cmdPoll(json);
+  else if (sub === 'every') cmdEvery();
   else if (sub === 'review') cmdReview(json);
   else if (sub === 'dismiss' || sub === 'later') cmdMark(sub);
   else await cmdImport(json);

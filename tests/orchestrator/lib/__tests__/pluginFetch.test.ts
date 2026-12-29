@@ -282,6 +282,13 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     expect((await cli(project(), ['add', LINK], oneCommit())).text).not.toContain('Panel:');
   });
 
+  it('the dialog names the script that fetches issues and how often, and never says that such a plugin has no events', async () => {
+    const m = { ...base, events: undefined, needs: ['issues'], issues: { run: ['node', 'issues.mjs'], every: '3h' } };
+    const r = await cli(project(), ['add', LINK], oneCommit(m));
+    expect(r.lines).toContain('  Fetches issues: node issues.mjs, by itself every 3h while it is on');
+    expect(r.text).not.toContain('Events:');
+  });
+
   it('Add only leaves it off with no power, and a later enable gives none', async () => {
     const p = project();
     const r = await cli(p, ['add', LINK], oneCommit({ ...base, wants }), ['', 'o']);
@@ -660,12 +667,13 @@ describe('update (acceptance 4)', () => {
     expect((await cli(other, ['add', LINK, '--yes'], oneCommit({ ...base, events: ['after.merge', 'task.*'] }))).text).toMatch(ROWS);
   });
 
-  it('shows the diff of a panel script, also when it looks like a picture', async () => {
+  it('shows the diff of a panel script and of an issues script, also when it looks like a picture', async () => {
     const p = project();
-    const m = { ...base, needs: ['panels'], board: { panels: [{ name: 'cost', title: 'Cost', run: ['node', 'cost.png'] }] } };
-    await cli(p, ['add', LINK, '--yes'], oneCommit(m, { 'cost.png': '// one\u0000\n', 'other.png': 'a\u0000\n' }));
-    const r = await cli(p, ['update', NAME], next({ ...m, version: '2.0.0' }, { 'cost.png': '// two\u0000\ndraw();\n', 'other.png': 'b\u0000\n' }));
+    const m = { ...base, needs: ['panels', 'issues'], board: { panels: [{ name: 'cost', title: 'Cost', run: ['node', 'cost.png'] }] }, issues: { run: ['node', 'x.node'] } };
+    await cli(p, ['add', LINK, '--yes'], oneCommit(m, { 'cost.png': '// one\u0000\n', 'x.node': '// one\u0000\n', 'other.png': 'a\u0000\n' }));
+    const r = await cli(p, ['update', NAME], next({ ...m, version: '2.0.0' }, { 'cost.png': '// two\u0000\ndraw();\n', 'x.node': '// two\u0000\nfetchIssues();\n', 'other.png': 'b\u0000\n' }));
     expect(r.text).toContain('+ draw();');
+    expect(r.text).toContain('+ fetchIssues();');
     expect(r.text).toMatch(/--- other\.png \(changed\)\n\(not a text file/);
   });
 

@@ -197,7 +197,7 @@ const LIST = [
   // The poll file is read as data (lib/githubIssues.js parseStore rebuilds every field, failureLine words a failure from
   // a fixed table, the link is built from the repo and the number). track-denied (ISSUES-POLL-GUARD-1): lib/writeGuard.js
   // PROTECTED denies the issues folder directly under the data folder (storeRegister.test.ts keeps the two lists equal).
-  { name: 'issues', trust: 'track-denied', dir: 'issues', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'issue bodies (issues import --with-body) and the timer poll file poll.json (cli/issues.mjs)' },
+  { name: 'issues', trust: 'track-denied', dir: 'issues', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'issue bodies (issues import --with-body) the issue store issue-store.json and the old timer file poll.json (cli/issues.mjs)' },
   { name: 'suggestions', trust: 'public', offsite: true, dir: 'suggestions', kind: 'collection', note: 'suggestions' },
   { name: 'setup-base', trust: 'public', dir: 'setup-base', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'the plugin text setup last wrote per copy, the base of the three-way merge of setup --update (lib/setupMerge.js)' },
   { name: 'setup-merge', trust: 'public', dir: 'setup-merge', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'merges with conflict markers saved for the owner by setup --update (lib/setupMerge.js)' },

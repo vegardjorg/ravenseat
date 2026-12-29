@@ -708,14 +708,15 @@ An example of the format. `slack-merged`, like `my-stats` and the other `my-` na
 | `version` | yes | A short text such as `1.0.0`. |
 | `title` | yes | One line for the list. |
 | `run` | yes | The program, the script, then any arguments. The script is a relative path with `/`, read from the plugin's own folder. The arguments are passed as they are. The working folder is the project root (the new worktree for `worktree.created`). |
-| `events` | see text | Event names, groups or `"*"`: see [Events](#events). It can be empty or left out when the plugin has at least one command, panel or page. |
+| `events` | see text | Event names, groups or `"*"`: see [Events](#events). It can be empty or left out when the plugin has at least one command, panel or page, or is a source of issues. |
 | `timeoutSec` | no | Stop the script after this many seconds: 30 by default, 600 at most. |
 | `description`, `author`, `homepage` | no | Text. `homepage` starts with `https://` or `http://`. |
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages", "poll"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), [a timer](#on-a-timer), and panels and pages on the board (`board`). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages", "poll", "issues"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), [a timer](#on-a-timer), [a source of issues](#a-source-of-issues), and panels and pages on the board (`board`). |
 | `poll` | no | Run the script on a timer too, this many seconds apart, 5 or more. It needs a watched event in `events`, and `"poll"` in `needs`. See [On a timer](#on-a-timer). |
+| `issues` | no | It is a source of issues: `{ "run", "every" }`, with `"issues"` in `needs`. See [A source of issues](#a-source-of-issues). |
 | `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
@@ -844,6 +845,33 @@ A plugin with `poll` is also run when nothing happens, so it can ask a service f
 - The background process looks every 2 seconds, so 5 seconds can be 6. After a restart of the computer, the next queue command or
   board look starts it again.
 - Each look starts your script once. Choose the longest wait you can live with.
+
+### A source of issues
+
+A plugin can give the board's [Issues page](tasks.md#issues-once-a-day) the open issues of another service:
+
+```json
+"needs": ["issues"], "issues": { "run": ["node", "issues.mjs"], "every": "3h" }
+```
+
+Ravenseat runs the script when a fetch is due. It gets one JSON line on stdin (`{ "v": 1, "issues": true, "projectRoot": "<path>" }`)
+and prints one JSON object with all the open issues, each time:
+
+```json
+{ "issues": [{ "key": "ENG-12", "title": "Export is empty", "url": "https://linear.example/ENG-12", "author": "Ada",
+  "createdAt": "2026-12-28T09:00:00Z", "updatedAt": "2026-12-29T08:00:00Z", "text": "..." }] }
+```
+
+- `key` and `title` are needed, the rest is not. A key is at most 80 letters, digits and `. _ # / -`, and starts with a letter or digit. An
+  item without a good key or title is left out.
+- An issue that is no longer printed counts as closed. With none open, print `{ "issues": [] }`.
+- At most 200 issues, 2 MB and 30 seconds. Exit with another code than 0 when the service does not answer: the issues from the last
+  fetch stay, and the fault shows on the source's line. An answer with items where none is good is a fault too.
+- Everything printed is data. Ravenseat cleans it and never stores `text`. The plugin gets no way to write the list or
+  to add a task this way: an issue becomes a proposal only when the user picks it.
+- `every` is how often it wants to be fetched: `"30m"`, `"3h"` or `"1d"`, at most 30 days. Less than 5 minutes counts as 5. Without
+  it, once a day. The user's own choice goes first, also after an update of the plugin.
+- A plugin named `github` cannot be a source: that is the built-in one.
 
 ### Changes in the queue
 

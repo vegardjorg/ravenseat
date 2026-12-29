@@ -691,6 +691,7 @@ const STATIC = {
   // P7: Accept, Edit, Decline and Merge on an Inbox row.
   '/plans/triage.js': [path.join('plans', 'triage.js'), 'text/javascript; charset=utf-8'],
   '/plans/cleanup.js': [path.join('plans', 'cleanup.js'), 'text/javascript; charset=utf-8'],
+  '/plans/issues.js': [path.join('plans', 'issues.js'), 'text/javascript; charset=utf-8'],
   '/queuePlanView.js': [path.join('..', 'lib', 'queuePlanView.js'), 'text/javascript; charset=utf-8'],
 };
 
@@ -1122,8 +1123,8 @@ const server = http.createServer(async (req, res) => {
       return json(res, 400, { ok: false, message: 'invalid body' });
     // A fetch or a test of a plugin can take minutes, so /api/plugin takes the write chain itself, only for its quick parts.
     // So can a backup: it starts in the chain, where demo mode is never half on, and is waited for outside it (it writes
-    // no queue file and has its own lock).
-    const long = filePath === '/api/action' && String(b.type).startsWith('backup-');
+    // no queue file and has its own lock). The same for "Fetch now" on the Issues page, which waits for the source.
+    const long = filePath === '/api/action' && (String(b.type).startsWith('backup-') || b.type === 'issues-fetch');
     const r = await (filePath === '/api/plugin' ? plugin(b, oneAtATime) : long ? (await oneAtATime(async () => ({ done: writeOrDemo(filePath, b) }))).done : oneAtATime(() => writeOrDemo(filePath, b)));
     return json(res, r.status, r.answer);
   } catch (e) {

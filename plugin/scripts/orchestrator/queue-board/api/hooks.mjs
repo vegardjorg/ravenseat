@@ -298,8 +298,11 @@ const configOf = (configFile) => {
   return isObject(cfg) ? cfg : {};
 };
 
-/** What the page may show of a plugin: the manifest's facts, each env name as set or not, never a value. */
-function pluginFacts(p, env) {
+/**
+ * What the page may show of a plugin: the manifest's facts, each env name as set or not, never a value. every: the time
+ * between two fetches of issues that the user chose, or null.
+ */
+function pluginFacts(p, env, every = null) {
   const { name, version, title, description, author, homepage, category, events, laterEvents, canBlock, timeoutSec, poll, wants, commands, panels, pages } = p;
   return {
     name, version, title, description, author, homepage, category, events, laterEvents, canBlock, poll, wants,
@@ -310,6 +313,7 @@ function pluginFacts(p, env) {
     panelsRun: PP.mayRun(p),
     pages: pages.map((x) => ({ name: x.name, title: x.title })),
     pagesProblem: pagesProblem(p),
+    issues: p.issues ? { run: p.issues.run.join(' '), every: require('../../lib/issueSources.js').intervalOf({ chosen: every, plugin: p.issues.every }).every } : null,
     env: p.env.map((e) => ({ ...e, set: typeof env[e.name] === 'string' && env[e.name] !== '' })),
   };
 }
@@ -330,7 +334,7 @@ export function pluginsList({ root, configFile, folder, env = process.env, sampl
     // Before noticeLines puts it inside a sentence. Its time says if the manifest is newer, as for a row of the log.
     const paused = p.paused === null ? null : mask(p.paused, hook, require('../../lib/pluginPump.js').pausedBy(folder, p.name)?.at);
     return {
-      ...pluginFacts(p, env),
+      ...pluginFacts(p, env, p.issues ? (require('../../lib/issueStore.js').readStore(folder).sources[p.name]?.every ?? null) : null),
       source: p.source,
       on: p.on,
       blocking: p.on.some((ev) => cfg.hooks[ev].some((e) => (p.source === 'sample' ? HC.runsSample : HC.runsPlugin)(root, p.name)(e) && e.cmd.includes('--block'))),

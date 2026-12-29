@@ -1,11 +1,9 @@
 // =============================================================
 // issuesBriefBoard.test.ts: the new GitHub issues line in the morning brief (lib/morningBrief.js issuesLine and
-// briefLines) and the board's issues row (queue-board/api/actions.mjs issuesPanel, issueNumbers and the issues
-// actions), ISSUES-POLL-2.
+// briefLines) and the board's issues (queue-board/api/issues.mjs).
 //
-// Locks: issues.poll off = no line and no file read; on with a fetched poll file = the line in the brief, after
-// Waiting on you and never counted in it; the panel lists the issues to go through, marks the new ones and keeps a
-// non-GitHub url out; the board actions run exactly the terminal's `issues import|dismiss|later` and refuse bad input.
+// Locks: issues.poll off = no line and no file read; on with a fetched store = the line in the brief, after Waiting on you
+// and never counted in it; the demo shows no issues; the board actions run exactly the terminal's `issues import|dismiss|later|poll|every` and refuse bad input.
 // Unit level: no server, no child process.
 // =============================================================
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,22 +11,24 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { actionRoutes, issueNumbers, issuesPanel } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
+import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
+import { getIssues, issueNumbers } from '../../../../plugin/scripts/orchestrator/queue-board/api/issues.mjs';
 
 const require = createRequire(import.meta.url);
 const MB = require('../../../../plugin/scripts/orchestrator/lib/morningBrief.js');
 const GI = require('../../../../plugin/scripts/orchestrator/lib/githubIssues.js');
+const ST = require('../../../../plugin/scripts/orchestrator/lib/issueStore.js');
 
 const NOW_ISO = '2026-12-18T07:00:00.000Z';
 const ON = { issues: { poll: { enabled: true, interval: '1h' } } };
 const OFF = { issues: { poll: { enabled: false } } };
 
-/** A store with #3 (new), #5 (seen, left for later) and #7 (dismissed), as the timer writes it. */
+/** A store with #3 (new), #5 (left for later) and #7 (dismissed), as the timer writes it. */
 function fetchedStore() {
-  const list = [3, 5, 7].map((n) => ({ number: n, title: `Issue ${n}`, labels: [], author: 'someone', createdAt: NOW_ISO, updatedAt: NOW_ISO }));
-  let store = GI.mergeFetched(GI.emptyStore(), list, { repo: 'owner/name', now: NOW_ISO });
-  store = GI.markIssues(store, [5], 'seen').store;
-  return GI.markIssues(store, [7], 'dismissed').store;
+  const list = [3, 5, 7].map((n) => ({ key: String(n), title: `Issue ${n}`, labels: [], author: 'someone', createdAt: NOW_ISO, updatedAt: NOW_ISO }));
+  let store = ST.mergeFetched(ST.emptyStore(), 'github', list, { repo: 'owner/name', now: NOW_ISO });
+  store = ST.markItems(store, ['github:5'], 'later').store;
+  return ST.markItems(store, ['github:7'], 'dismissed').store;
 }
 
 let dir: string;
@@ -41,7 +41,7 @@ afterEach(() => {
 
 function writePoll(store: object) {
   fs.mkdirSync(path.join(dir, GI.BODY_DIR), { recursive: true });
-  fs.writeFileSync(path.join(dir, GI.BODY_DIR, GI.POLL_FILE), JSON.stringify(store));
+  fs.writeFileSync(path.join(dir, GI.BODY_DIR, ST.STORE_FILE), JSON.stringify(store));
 }
 
 const facts = (issues: string | null) =>
@@ -57,7 +57,7 @@ describe('the brief line (issuesLine, briefLines)', () => {
   it('is null when on but nothing was fetched yet, or the file is broken', () => {
     expect(MB.issuesLine({ config: ON, folder: dir })).toBeNull();
     fs.mkdirSync(path.join(dir, GI.BODY_DIR), { recursive: true });
-    fs.writeFileSync(path.join(dir, GI.BODY_DIR, GI.POLL_FILE), '{not json');
+    fs.writeFileSync(path.join(dir, GI.BODY_DIR, ST.STORE_FILE), '{not json');
     expect(MB.issuesLine({ config: ON, folder: dir })).toBeNull();
   });
 
@@ -79,32 +79,11 @@ describe('the brief line (issuesLine, briefLines)', () => {
   });
 });
 
-describe('the board panel (issuesPanel)', () => {
-  it('is empty and off with issues.poll off', () => {
-    expect(issuesPanel(fetchedStore(), GI.pollSetup(OFF))).toEqual({ enabled: false, count: 0, line: null, issues: [], more: 0 });
-  });
-
-  it('lists the issues to go through, marks the new ones, and counts only new', () => {
-    const p = issuesPanel(fetchedStore(), GI.pollSetup(ON));
-    expect(p.enabled).toBe(true);
-    expect(p.count).toBe(1);
-    expect(p.line).toBe('You have 1 new issue on GitHub: ravenseat issues review');
-    expect(p.issues.map((x: { number: number; new: boolean }) => [x.number, x.new])).toEqual([
-      [3, true],
-      [5, false],
-    ]);
-    expect(p.issues[0].url).toBe('https://github.com/owner/name/issues/3');
-  });
-
-  it('drops a url that is not a GitHub one', () => {
-    const store = fetchedStore();
-    store.issues['3'].url = 'javascript:alert(1)';
-    expect(issuesPanel(store, GI.pollSetup(ON)).issues[0].url).toBeNull();
-  });
-
-  it('is an empty list on a fresh store', () => {
-    const p = issuesPanel(GI.emptyStore(), GI.pollSetup(ON));
-    expect(p).toMatchObject({ enabled: true, count: 0, line: null, issues: [], more: 0 });
+describe('GET /api/issues', () => {
+  it('answers with an empty page in the demo, whatever is on', async () => {
+    const said: unknown[] = [];
+    await getIssues({ demoOn: true, json: (_res: unknown, status: number, body: object) => said.push(status, body) }, null, null);
+    expect(said).toEqual([200, expect.objectContaining({ ok: true, page: expect.objectContaining({ on: false, groups: [] }) })]);
   });
 });
 
@@ -135,6 +114,24 @@ describe('the board actions (issues-import, issues-dismiss, issues-later)', () =
     expect(call({ type: 'issues-later', numbers: [3, 5] }).calls[0]).toEqual([['issues', 'later', '3', '5'], 'issues later #3 #5']);
     expect(call({ type: 'issues-import', numbers: [3], as: 'task' }).calls[0]).toEqual([['issues', 'import', '3', '--as', 'task'], 'issues import #3 as task']);
     expect((call({ type: 'issues-import', numbers: [3] }).calls[0] as string[][])[0]).toEqual(['issues', 'import', '3', '--as', 'plan']);
+  });
+
+  it('takes items of any source, a fetch of one source and its interval', () => {
+    const args = (b: object) => (call(b).calls[0] as unknown[])?.[0];
+    expect(args({ type: 'issues-later', items: ['github:3', 'linear:ENG-1'] })).toEqual(['issues', 'later', '3', 'linear:ENG-1']);
+    expect(args({ type: 'issues-fetch', source: 'linear' })).toEqual(['issues', 'poll', '--source', 'linear']);
+    expect(args({ type: 'issues-every', source: 'linear', every: '1m' })).toEqual(['issues', 'every', 'linear', '1m']);
+    expect(args({ type: 'issues-every', source: 'linear', every: 'default' })).toEqual(['issues', 'every', 'linear', 'default']);
+    expect(args({ type: 'issues-every', source: 'github', every: 'default' })).toEqual(['settings', 'set', 'issues.poll.interval', '24h']);
+    for (const bad of [
+      { type: 'issues-later', items: ['--all'] },
+      { type: 'issues-later', items: ['github:x'] },
+      { type: 'issues-later', items: ['linear:-rf'] },
+      { type: 'issues-fetch', source: '--x' },
+      { type: 'issues-every', source: 'github', every: '1m' },
+      { type: 'issues-every', source: 'linear', every: '--by' },
+    ])
+      expect(call(bad), JSON.stringify(bad)).toMatchObject({ r: { status: 400 }, calls: [] });
   });
 
   it('refuses bad numbers and an unknown import target', () => {

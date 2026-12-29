@@ -382,6 +382,7 @@ describe('the url: the roadmap surface and the start view', () => {
     expect(V.SURFACES.filter((f: { more?: boolean }) => !f.more).map((f: { id: string }) => f.id)).toEqual([
       'roadmap',
       'inbox',
+      'issues',
       'entries',
       'doc',
       'jur',

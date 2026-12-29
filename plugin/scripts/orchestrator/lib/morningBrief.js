@@ -14,8 +14,8 @@
 //   Stops        each idle stretch over 30 min (queue-idle to the next queue-start, or a dialog wait in the main
 //                session) with its start and cause, or "none, ran X h Y min"
 //   Waiting      counts by kind -> `ravenseat decide` (never the list)
-//   Issues       "You have N new issues on GitHub: ravenseat issues review" while issues.poll is on and the poll file
-//                has new ones (issuesLine, ISSUES-POLL-2); information, never counted as waiting
+//   Issues       "You have N new issues on GitHub: ravenseat issues review" while a source is on and the store has new
+//                ones (issuesLine); information, never counted as waiting
 //   Unpushed     the count only. NEVER a push suggestion or question (owner rule: push only on the owner's own word).
 //   New version  "ravenseat X is out (you have Y)" while a newer one is known and not hidden (updateNews, UPDATE-TELL-1)
 //   Suggestions  at most 3, from fixed rules (suggestions), each with the exact command; left out when empty. Nothing
@@ -328,19 +328,21 @@ function waitingGroups(queue, now = Date.now()) {
 }
 
 /**
- * ISSUES-POLL-2: "You have N new issues on GitHub: <cli> issues review" from the poll file the timer wrote
- * (<folder>/issues/poll.json, lib/githubIssues.js), or null. issues.poll off: null without reading the file (no gh call
- * here ever; the timer fetches). Information only: never an owner question. Null on any error.
- * @param {{ config: object, folder: string, cli?: string }} o
+ * "You have N new issues ...: <cli> issues review" from the store the timer wrote (lib/issueStore.js), or null. No source
+ * on: null without reading a file. Nothing is fetched here. Information only: never an owner question. Null on any error.
+ * root: the project, where the plugins are; without it only GitHub counts.
+ * @param {{ config: object, folder: string, root?: string | null, cli?: string }} o
  */
-function issuesLine({ config, folder, cli = 'ravenseat' }) {
+function issuesLine({ config, folder, root = null, cli = 'ravenseat' }) {
   try {
-    const GI = require('./githubIssues.js');
-    if (!GI.pollSetup(config).enabled) return null;
-    const text = fs.readFileSync(path.join(folder, GI.BODY_DIR, GI.POLL_FILE), 'utf8');
-    return GI.newCountLine(GI.parseStore(text), cli);
+    const IS = require('./issueSources.js');
+    const ST = require('./issueStore.js');
+    const plugins = root ? IS.sourcePlugins({ config, root }) : [];
+    if (!plugins.length && !require('./githubIssues.js').pollSetup(config).enabled) return null;
+    const store = ST.readStore(folder);
+    return ST.countLine(store, IS.sourcesOn({ config, store, plugins }).map((s) => s.id), cli);
   } catch {
-    return null; // error-ignored: no poll file yet (or unreadable), so no line
+    return null; // error-ignored: a store that cannot be read gives no line
   }
 }
 
