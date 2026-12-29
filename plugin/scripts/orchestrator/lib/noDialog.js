@@ -79,9 +79,13 @@ const pushHeld = (push) => (push?.ask === true ? `${PUSH_WORD}. ${PUSH_ASK}` : `
 const PUSH_ACCEPTED =
   'The owner\'s word "push" counts; what holds this push is the question above, not the word. Fix it, or tell the owner in the chat what holds it.';
 
+/** Push-check's verdict holds the push, and the owner's word does not open it (push.mode threshold and per-merge). */
+const PUSH_VERDICT = 'Fix what push-check names, or tell the owner in the chat what holds it.';
+
 /** The end of a held push line: the way on when there is one, else what holds it. `push`: see held. */
 function pushTail(push) {
   const way = typeof push?.way === 'string' && push.way ? push.way : null;
+  if (push?.verdict) return way ? `${PUSH_VERDICT} ${way}` : PUSH_VERDICT;
   if (push?.waitsForWord) return way ? `${pushHeld(push)} ${way}` : pushHeld(push);
   return way ?? (push?.accepted ? PUSH_ACCEPTED : pushHeld(push));
 }
@@ -122,10 +126,10 @@ function questionFor(rule) {
  * @param {string|undefined} decision 'allow' | 'deny' | 'ask' | ...
  * @param {string|undefined} reason
  * @param {{ cfg?: object|(() => object), rule?: string, env?: object,
- *   push?: { accepted?: boolean, waitsForWord?: boolean, way?: string|null, ask?: boolean, release?: boolean } }} [o] env: process.env by
+ *   push?: { accepted?: boolean, verdict?: boolean, waitsForWord?: boolean, way?: string|null, ask?: boolean, release?: boolean } }} [o] env: process.env by
  *   default. push.ask (TAG-YES-1) = a yes to one question can let this push through; push.release (RELEASE-YES-1) = the
  *   same for this GitHub release. push
- *   (PUSH-WORD-HOLD-1, the push family only): accepted = the owner's push word counts; waitsForWord = it does not and the
+ *   (PUSH-WORD-HOLD-1, the push family only): accepted = the owner's push word counts; verdict = push-check holds it and no word opens it; waitsForWord = it does not and the
  *   model cannot settle that; way = the way on (lib/pushBatch.js pushReadingWay), kept whole after the cut reason.
  */
 function held(decision, reason, { cfg, rule, env = process.env, push = null } = {}) {

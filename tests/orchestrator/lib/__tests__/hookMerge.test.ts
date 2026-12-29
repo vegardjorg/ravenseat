@@ -16,6 +16,7 @@ const require = createRequire(import.meta.url);
 const { foldedDenies, withFolded } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
 const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
 const { ownerFirstDeny, ownerFirstNote } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+const { mergeSettings } = await import('../../../../plugin/scripts/orchestrator/setup.mjs');
 const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
 const { ruleWord } = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const OP = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
@@ -233,21 +234,24 @@ describe('HOOK-MERGE-1: one process per event where there were two', () => {
       for (const g of groups) for (const h of g.hooks) out.push({ event, matcher: g.matcher, script: path.basename(h.args?.[0] ?? '') });
     return out;
   };
-  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first on every tool but the shell ones', (file) => {
+  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first starts for the tools it answers, never for the shell ones', (file) => {
     const all = scripts(file);
     const names = all.map((x) => x.script);
     for (const gone of ['hook-prompt-shape.mjs', 'hook-effort.mjs', 'hook-approval-wait.mjs']) expect(names).not.toContain(gone);
     const of = all.filter((x) => x.script === 'hook-owner-first.mjs');
     expect(of).toHaveLength(1);
     expect(of[0].event).toBe('PreToolUse');
-    // Review M1: every tool that had owner-first on "*" still starts it, except the three the push guard covers (so a
-    // shell call starts one process for both). Read both ways a reader may take the regex: anchored and as a search.
+    // The three shell tools are the push guard's (a shell call starts one process for both). Read both ways a reader may
+    // take the regex: anchored and as a search.
     const anchored = new RegExp(`^(?:${of[0].matcher})$`);
     const search = new RegExp(String(of[0].matcher));
-    for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Agent', 'Task', 'NotebookEdit', 'WebFetch', 'mcp__x__y', 'BashOutput']) {
+    for (const tool of ['AskUserQuestion', 'Agent', 'Task']) {
       expect(anchored.test(tool), tool).toBe(true);
       expect(search.test(tool), tool).toBe(true);
     }
+    // No process starts for a tool the hook has no answer to.
+    expect(of[0].matcher).toBe('AskUserQuestion|Agent|Task');
+    for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'NotebookEdit', 'WebFetch', 'mcp__x__y', 'BashOutput']) expect(anchored.test(tool), tool).toBe(false);
     for (const tool of ['Bash', 'PowerShell', 'Monitor']) {
       expect(anchored.test(tool), tool).toBe(false);
       expect(search.test(tool), tool).toBe(false);
@@ -255,6 +259,27 @@ describe('HOOK-MERGE-1: one process per event where there were two', () => {
     expect(all.filter((x) => x.event === 'UserPromptSubmit').map((x) => x.script)).toEqual(['hook-context.mjs']);
     expect(all.filter((x) => x.event === 'Notification').map((x) => x.script)).toEqual(['hook-dialog-alert.mjs']);
     expect(all.find((x) => x.script === 'hook-push-guard.mjs')?.matcher).toBe('Bash|PowerShell|Monitor');
+  });
+  // SCAN-HOOK-1: an update of a copied-in install must not leave owner-first on the old, wide matcher.
+  it.each([
+    ['alone in its group', []],
+    ['in a group with a hook of the project', [{ type: 'command', command: 'node tools/mine.mjs' }]],
+  ])('an update moves owner-first off every non-shell tool: %s', (_name, mine) => {
+    const OLD = '^(?!(?:Bash|PowerShell|Monitor)$).*';
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-merge-update-'));
+    try {
+      const file = path.join(target, '.claude', 'settings.json');
+      fs.mkdirSync(path.dirname(file));
+      const hook = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-owner-first.mjs'], timeout: 10 };
+      fs.writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ matcher: OLD, hooks: [hook, ...mine] }] } }));
+      mergeSettings(target, { hooks: true });
+      const groups: { matcher: string; hooks: { args?: string[] }[] }[] = JSON.parse(fs.readFileSync(file, 'utf8')).hooks.PreToolUse;
+      const on = groups.filter((g) => g.hooks.some((h) => h.args?.[0]?.endsWith('/hook-owner-first.mjs')));
+      expect(on.map((g) => g.matcher)).toEqual(['AskUserQuestion|Agent|Task']);
+      expect(groups.find((g) => g.matcher === OLD)?.hooks ?? []).toEqual(mine);
+    } finally {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
   });
   it('the hosts call the folded work', () => {
     const src = (f: string) => fs.readFileSync(path.join(PLUGIN, 'scripts', 'orchestrator', f), 'utf8');

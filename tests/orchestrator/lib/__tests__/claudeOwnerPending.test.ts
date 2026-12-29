@@ -323,6 +323,44 @@ describe('hook-owner-first.mjs', () => {
     expect(run(push).stdout).toBe('');
   });
 
+  // hookInput.js read is called in process here; the tests above and below run the hook file itself.
+  const inProcess = async (command: string, tool_name = 'Bash') => {
+    const { ownerFirstDeny } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+    const H = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/hookInput.js');
+    return ownerFirstDeny(H.read({ cwd: dir, transcript_path: tr, tool_name, tool_input: { command } }));
+  };
+
+  it('a waiting message holds the command that pushes, not a line that only mentions one', async () => {
+    fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:20Z', 'How far is it?')].join('\n') + '\n');
+    for (const c of ['git commit -m "fix the git push guard" -- a.js', "git commit -m 'why git push waits' -- a.js", 'grep -n "git push" docs/a.md', 'rg "git push origin main" plugin', 'git grep -n "git push" -- a.md', "git log --grep 'git push'", 'git log --grep "git push" | head -5', 'ravenseat push-check'])
+      expect(await inProcess(c), c).toBeNull();
+    // Also behind another program, and in a text the reading cannot follow.
+    for (const c of ['winpty git push', 'git rebase -x "git push" main', 'git grep "git push"; git push', 'git push', 'git -C C:/repo push origin main', 'git -c user.name=x push', 'git status && git -C ../r push', 'bash -c "git push origin main"'])
+      expect((await inProcess(c))?.rule, c).toBe('push');
+    // A program that is no known text reader may run its quoted text, also beside a search.
+    for (const c of ['flock /tmp/l "git push"', 'ssh h "git push origin main"', 'su -c "git push"', 'git grep "git push"; ssh h "git push"', 'rg --pre "git push" x'])
+      expect((await inProcess(c))?.rule, c).toBe('push');
+    expect((await inProcess('git -C C:\\repo push origin main', 'PowerShell'))?.rule).toBe('push');
+    expect(await inProcess('Select-String "git push" a.md', 'PowerShell')).toBeNull();
+  });
+
+  it('a message that is itself the push order does not hold that push; a later "wait", a "not" or a question does', () => {
+    const push = { cwd: dir, transcript_path: tr, tool_name: 'Bash', tool_input: { command: 'git push origin main' } };
+    const after = (...rows: string[]) => {
+      fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), ...rows].join('\n') + '\n');
+      return run(push, { RAVENSEAT_OWNER_ACK: 'off' }).stdout;
+    };
+    for (const text of ['push', 'Ok, push it now.', 'push main']) expect(after(owner('2026-12-11T10:01:30Z', text)), text).toBe('');
+    const held = [
+      [owner('2026-12-11T10:01:31Z', 'push'), owner('2026-12-11T10:01:40Z', 'wait')],
+      [owner('2026-12-11T10:01:32Z', 'ikke push')],
+      [owner('2026-12-11T10:01:33Z', 'push?')],
+      [owner('2026-12-11T10:01:34Z', 'push when CI is green')],
+      [JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date().toISOString(), content: 'push' })],
+    ];
+    for (const rows of held) expect(JSON.parse(after(...rows)).hookSpecificOutput.permissionDecision, rows.join()).toBe('deny');
+  });
+
   it('OWNER-ACK: any tool gets one receipt note after an owner message, never a deny; a message still queued gives none', () => {
     fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:10Z', 'Ser du dette?')].join('\n') + '\n');
     const read = { cwd: dir, transcript_path: tr, tool_name: 'Read', tool_input: { file_path: 'x' } };

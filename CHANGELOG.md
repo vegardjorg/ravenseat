@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board's edit form keeps values changed elsewhere, an undone automatic project stays undone, limits save without building the statistics, long missions are accepted, an answer given between two waiters wakes the next one at once, and explain names a hold or another client as the reason.
 - A plain answer passes the first time: "yes to 2" is for question 2 only, "yes, merge it", "approved" and "ja gjør det" open the merge you were asked about, "as recommended" counts the advice above the one question, and a line with two commands in it is no longer said to name no task.
 - An update no longer brings back a setting you removed or a conflict you resolved, setup proposes the checks of projects in subfolders and leaves out scripts that change files or never end, and a new round of a task starts on a machine where the last one left files.
+- Your "push" now lets a push through in `push.mode` threshold below `push.minTasks`, a commit message or a search that only mentions `git push` no longer waits for your answer, `guards.promptShape` off now turns off every shell shape stop, and a read or an edit starts one hook process less.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.

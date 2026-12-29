@@ -540,7 +540,7 @@ function nextStep({ verdict, batch, setup, health = 'unknown', fullGate: gate = 
   const count = `${batch?.taskCount ?? 0} of ${setup.minTasks}`;
   const proof = setup.localGate ? '; the full gate proof above still applies' : '';
   return setup.mode === 'threshold'
-    ? `Next: the orchestrator does not push by itself below minTasks (${count}). When the owner has said "push", their word overrides it: push now (the push guard asks once)${proof}.`
+    ? `Next: the orchestrator does not push by itself below minTasks (${count}). When the owner has said "push", their word overrides it: push now (the push guard lets it through on that word)${proof}.`
     : `Next: the batch size is only information in push mode owner. When the owner has said "push", their word overrides minTasks (${count}): push now.`;
 }
 
@@ -2004,6 +2004,18 @@ function onlyVersionIn(texts, name) {
 const BARE_PUSH = /^(?:(?:yes|yep|ok|okay|sure|please|ja|jepp|greit|and|then|og|så|now|nå) )*push(?: (?:it|den|det|please|thanks|takk|now|nå|the tag|tag|taggen))*$/;
 
 /**
+ * Is this owner message a push order and nothing else ("push", "ok, push it now", "push main")? An allow-list: a question
+ * mark, a "wait", a "not" or a condition makes it none. For hook-owner-first.mjs: such a message is not waiting for an
+ * answer before the push. Whether the word counts for the push is still the push guard's to judge. Pure.
+ */
+function isPushOrder(text, cfg = {}) {
+  const line = String(text ?? '');
+  if (line.includes('?')) return false;
+  const base = cfg?.baseBranch || 'main';
+  return BARE_PUSH.test(askWords(line).join(' ').toLowerCase()) || ordersBase(line, '', { kind: 'base', name: base, base, remote: cfg?.remote || 'origin', tip: null });
+}
+
+/**
  * Is a bare "push" (`answer`) the answer to a question about something else than this tag? Only when the text it answers
  * asks something and not every question in it names this push and nothing else (pushQuestionOf). Then it is, when the text
  * names another of the repo's own tags anywhere, or when a question in it names another version or commit, or a push of the
@@ -2711,6 +2723,7 @@ module.exports = {
   proofWordDenyText,
   pushYesCheck,
   pushAlone,
+  isPushOrder,
   modeLetsPush,
   saidPush,
   chatLetsPush,

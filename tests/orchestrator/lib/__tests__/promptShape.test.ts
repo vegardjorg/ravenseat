@@ -375,6 +375,67 @@ describe('promptShape (DIALOG-1)', () => {
     });
   });
 
+  // One rule for the main session's shapes (this list, then lib/orchShellRule.js for what it adds), one text, one switch.
+  describe('one rule for each shell shape, in both shells', () => {
+    const PAD = 'C:/Users/u v/AppData/Local/Temp/claude/s/1/scratchpad';
+    const shells = ['bash', 'powershell'];
+    const hook = async (command: string, o: { tool?: string; agent?: string; on?: boolean; env?: object } = {}) => {
+      const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+      return promptShapeDeny(
+        { tool: { name: o.tool ?? 'Bash', input: { command } }, agent: { id: o.agent } },
+        { env: o.env ?? {}, hasQueue: () => true, shapeOn: () => o.on !== false, dataFolder: '/nowhere' },
+      );
+    };
+    const MAIN_ONLY: [string, string][] = [
+      ['T=x; git commit -m "a $T" -- a.js', 'Bash'],
+      ["Set-Content -Path notes.md -Value 'x'", 'PowerShell'],
+      ["node -e \"require('fs').writeFileSync('a','x')\"", 'PowerShell'],
+      ['git commit -m x -- $(git diff --name-only)', 'PowerShell'],
+    ];
+
+    it.each([`echo x > "${PAD}/a.txt"`, `echo x >> '${PAD}/a.txt'`, `npm test 2>&1 | tee "${PAD}/run.log"`, 'echo x > /tmp/claude/s/1/scratchpad/a.txt'])('a scratchpad target passes: %j', (command) => {
+      for (const shell of shells) for (const main of [true, false]) expect(shapeOf(command, { shell, main }), `${shell} ${main}`).toBeNull();
+    });
+    it('a write cmdlet passes for the scratchpad and is stopped for any other target', () => {
+      const ps = (command: string) => shapeOf(command, { shell: 'powershell', main: true })?.kind ?? null;
+      for (const c of [`Set-Content -Path "${PAD}/a.txt" -Value 'x'`, `Set-Content '${PAD}/a.txt' 'x, y'`, `'x' | Out-File -Append -FilePath:"${PAD}/a.txt" -Encoding utf8`]) expect(ps(c), c).toBeNull();
+      for (const c of [
+        'Set-Content a.txt x', `Set-Content "${PAD}/../../a.txt" x`, `Set-Content "${PAD}/a.txt","b.txt" x`, `Set-Content "${PAD}/a.txt" ,b.txt x`,
+        `Set-Content "${PAD}/$n" x`, 'Set-Content @args', `Set-Content -Value "${PAD}/a.txt" b.txt`, `Set-Content -Whatever "${PAD}/a.txt" b.txt`, "'x' | Out-File",
+      ]) expect(ps(c), c).toBe('file write by a cmdlet');
+    });
+    it('a quoted target outside the scratchpad, `>|` and `>& file` are file writes; a stream copy is none', () => {
+      for (const shell of shells) for (const c of ['echo x > "a b.txt"', `echo x > "${PAD}/../a.txt"`, 'echo x >| a.txt', 'echo x >& a.txt']) expect(shapeOf(c, { shell })?.kind, `${shell} ${c}`).toBe('file write by redirect');
+      for (const c of ['npm test >&2', 'npm test 2>&1', 'npm test 2>&-', 'npm test >& /dev/null', 'npm test 2>&1 | tail -5']) expect(shapeOf(c), c).toBeNull();
+    });
+    it('every shape gives the same text with the same switch, and the main session alone gets the added ones', async () => {
+      for (const [command, tool] of [...MAIN_ONLY, ['echo x > a.txt', 'Bash'], ['echo x > a.txt', 'PowerShell']] as [string, string][]) {
+        const r = await hook(command, { tool });
+        expect(r?.reason, command).toMatch(/^DIALOG GUARD: a .* Instead: .*\n.*settings set guards\.promptShape off\.$/s);
+        expect(r?.reason).not.toContain('Shell shape (');
+      }
+      for (const [command, tool] of MAIN_ONLY) expect(await hook(command, { tool, agent: 'a1' }), command).toBeNull();
+    });
+    it('guards.promptShape off turns every shape stop off: neither the shape check nor the push guard answers', async () => {
+      (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+      const guard = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-shape-'));
+      try {
+        for (const [command, name] of [...MAIN_ONLY, ['echo x >> a.txt', 'Bash'], ['npm test | tee a.txt', 'Bash'], ["cat > a.txt <<'EOF'\nx\nEOF", 'Bash']] as [string, string][]) {
+          expect(await hook(command, { tool: name, on: false }), command).toBeNull();
+          expect(await hook(command, { tool: name, env: { QUEUE_PROMPT_SHAPE: 'off' } }), command).toBeNull();
+          const r = guard.decideShell(
+            { tool: { name, input: { command } }, agent: {}, cwd: dir, transcript: null },
+            { k: { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, guards: { promptShape: false } }, guardedTypes: () => new Set(), git: () => null, dataFolder: () => dir, configFile: () => path.join(dir, 'queue.config.json'), env: {}, readEnvironment: () => null, logSecretRead: () => undefined },
+          );
+          expect(r.decision, command).toBeNull();
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('PowerShell reads only the shapes marked for it: a backtick or $( there is no dialog shape', () => {
     expect(shapeOf('echo "$(Get-Date)"', { shell: 'powershell' })).toBeNull();
     expect(shapeOf('Write-Output `n', { shell: 'powershell' })).toBeNull();

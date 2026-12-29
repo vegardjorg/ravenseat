@@ -58,7 +58,7 @@ function chat(...rows: object[]) {
   const transcript = path.join(dir, 'session.jsonl');
   const add = (...more: object[]) => fs.appendFileSync(transcript, more.map((r) => `${JSON.stringify(r)}\n`).join(''));
   add(...rows);
-  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null; dialog?: boolean; proof?: boolean; unread?: 'null' | 'throws'; realTracking?: boolean } = {}) => {
+  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null; verdict?: string; dialog?: boolean; proof?: boolean; unread?: 'null' | 'throws'; realTracking?: boolean } = {}) => {
     const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
@@ -84,7 +84,7 @@ function chat(...rows: object[]) {
         secretQuestion: (cwd: string, kk: object, branch: string, src: string | null, c: object) =>
           hook.secretQuestion(cwd, kk, branch, src, c, { readGit: git, scan: () => o.scan ?? CLEAN }),
         batchQuestion: () => o.batch ?? null,
-        pushVerdict: () => null,
+        pushVerdict: () => o.verdict ?? null,
         tagOnBase: () => null,
         controlsQuestion: () => null,
         ...(o.realTracking ? {} : { trackingDeny: () => null }), // the hook's own: the chat's folder is no git repo, so its git log fails
@@ -108,6 +108,35 @@ const readingIn = (reason: string) => /# reading: .*$/.exec(reason)?.[0] ?? 'non
 /** PUSH-HOLD-FLOW-1 r1: the model writes a held check's code in the reading's slot (only when the owner said false alarm). */
 const SLOT = PB.SECRET_SLOT;
 const slotted = (reading: string, code: string) => reading.replace(SLOT, code);
+
+describe('push.mode threshold: the owner word and a batch below minTasks', () => {
+  const batch = '3 of 5 merged tasks since the last push; push anyway?';
+  it('the word "push" lets it through and is recorded; without it, or with a later "wait", the push is held', async () => {
+    const c = chat(owner('push'));
+    const r = await c.push(PUSH, { mode: 'threshold', batch });
+    expect(r).toMatchObject({ decision: undefined, reason: '' });
+    expect(r.note).toContain('I pushed on your chat word "push"');
+    expect(c.marks()).toHaveLength(1);
+    const none = chat(owner('how is it going'));
+    expect(await none.push(PUSH, { mode: 'threshold', batch })).toMatchObject({ decision: 'deny', reason: expect.stringContaining('3 of 5 merged tasks') });
+    const later = chat(owner('push', 9), owner('wait', 2));
+    expect((await later.push(PUSH, { mode: 'threshold', batch })).decision).toBe('deny');
+    expect([...none.marks(), ...later.marks()]).toEqual([]);
+  });
+  it('a push-check that blocks stays held whatever the word says, and the line never says both to ask and not to ask', async () => {
+    for (const verdict of ['push-check says BLOCKED: 1 commit made outside the queue waits, ask the owner first', 'push-check could not be read']) {
+      for (const text of ['push', 'how is it going']) {
+        const c = chat(owner(text));
+        const r = await c.push(PUSH, { mode: 'threshold', batch, verdict });
+        expect(r.decision, text).toBe('deny');
+        expect(r.reason).toMatch(/^Held \(push-verdict\)/);
+        expect(r.reason).not.toMatch(/do not ask|waits for the owner's own word/);
+        expect(r.reason).toMatch(/Fix what push-check names, or tell the owner in the chat what holds it\.$/);
+        expect(c.marks()).toEqual([]);
+      }
+    }
+  });
+});
 
 describe('the owner push word after newer owner lines', () => {
   it('acceptance 1: a status question after the word: the held line gives the reading, and the same push with it goes on', async () => {

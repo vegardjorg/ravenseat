@@ -1143,7 +1143,8 @@ function mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes) {
  * mergeSettings only adds, so without this list a vendored install kept them: extra node starts, a shape deny shown
  * twice, a permission prompt counted twice. HOOK-MERGE-1 folded hook-prompt-shape.mjs into the push guard,
  * hook-effort.mjs into hook-context.mjs and hook-approval-wait.mjs into hook-dialog-alert.mjs (any event), and moved
- * hook-owner-first.mjs off its '*' group onto every non-shell tool. An entry is the queue's own by its script
+ * hook-owner-first.mjs off its '*' group onto every non-shell tool; SCAN-HOOK-1 moved it on to the three tools it
+ * answers. The line also moves it out of a group with the project's own hooks. An entry is the queue's own by its script
  * (scripts/orchestrator/hook-x.mjs), so the project's own hooks never match. Add a line when a later version retires
  * or re-matches a hook.
  * @type {readonly {script: string, event?: string, matcher?: string}[]}
@@ -1153,6 +1154,7 @@ export const RETIRED_HOOKS = Object.freeze([
   { script: 'hook-effort.mjs' },
   { script: 'hook-approval-wait.mjs' },
   { script: 'hook-owner-first.mjs', event: 'PreToolUse', matcher: '*' },
+  { script: 'hook-owner-first.mjs', event: 'PreToolUse', matcher: '^(?!(?:Bash|PowerShell|Monitor)$).*' },
 ]);
 
 /**

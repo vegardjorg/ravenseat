@@ -1859,6 +1859,24 @@ function isGitPush(g) {
   return false;
 }
 
+const PUSH_TEXT_READERS = new Set([...SEARCH_READERS, 'echo', 'printf', 'write-output', 'write-host', 'select-string', 'sls']);
+/** Git itself, or a program that only prints or searches its words (rg --pre runs one). */
+const onlyReadsText = (c) => c.word === 'git' || (PUSH_TEXT_READERS.has(c.word) && !c.t.some((x) => /^--pre(=|$)/.test(x)));
+
+/**
+ * Does the line run a git push in any form the guards know (a dry run, `-C <path>`, `-c alias.x=push`, inside a wrapper)? A
+ * message or a search that only mentions one is none. The one reading of the push guard and of owner-first. The text
+ * (looksLikePush) decides unless the line is fully read and every command is git or a known text reader: another program
+ * may run its quoted text (`ssh h "git push"`). Behind a program that is not git the push may stand at any word
+ * (`winpty git push`).
+ */
+function isPushLine(command, powershell = false) {
+  const read = commandList(command, 0, { powershell });
+  const pushAt = (c, i) => isGitPush(gitInvocation(c.t, i));
+  if (read.commands.some((c) => pushAt(c, c.i0) || (!gitInvocation(c.t, c.i0) && c.t.some((_, i) => i > c.i0 && pushAt(c, i))))) return true;
+  return !(fullyRead(command, read) && read.commands.every(onlyReadsText)) && looksLikePush(command);
+}
+
 // ---- the queue's own CLI ----------------------------------------------------------------------------------------------
 
 let scriptNames = null;
@@ -1985,6 +2003,7 @@ module.exports = {
   fullyRead,
   gitInvocation,
   isGitPush,
+  isPushLine,
   looksLikePush,
   GIT_SUBCOMMANDS,
   queueCall,
