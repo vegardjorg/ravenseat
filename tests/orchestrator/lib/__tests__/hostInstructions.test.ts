@@ -244,8 +244,14 @@ describe('approvals and the board (acceptance 4)', () => {
     expect(part).toContain('With `approvals.ask` on, no yes in this chat counts');
     expect(part).toContain('Never recommend a push. When the owner writes "push"');
     expect(part).toContain('never with `--no-verify`. Without their word a push is refused');
-    expect(part).toContain('Any other branch is refused with their word too');
     expect(ownerCalls(text).filter((l) => !/^- (?:The owner's own yes|Never)/.test(l))).toEqual([]);
+  });
+
+  it.each(['codex', 'antigravity'] as const)('%s: says how another branch is sent on the owner\'s word (PUSH-DOCS-2)', (client) => {
+    const part = flat(section(texts()[client], 'Approvals'));
+    expect(part).toContain('In `push.mode` `owner` (the default) their word that names another branch, or their yes to your question that names it, sends that branch once');
+    expect(part).toContain('A branch in `push.allowBranches` goes on any "push", also again after a CI fix');
+    expect(part).not.toContain('is refused with their word too');
   });
 });
 

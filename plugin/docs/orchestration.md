@@ -951,7 +951,8 @@ checkout or with ravenseat's own `--evidence` run:
   owner's word, logged as `gate-red-overridden`); commits after a red result need a new `ravenseat receive`.
 - The proof of a batch push is `ravenseat gates --full` run in the main checkout, on exactly the base tip, with no
   uncommitted tracked changes. While `gates.full` is set up, `ravenseat push-check` says `BLOCKED` when that entry is red,
-  and also when it is missing if a pre-push run is required (`push.prepush` set, `push.prepushRequired` on).
+  and, with `push.mode` `threshold` or `per-merge`, also when it is missing and a pre-push run is required (`push.prepush`
+  set, `push.prepushRequired` on). In mode `owner` your word decides: a missing run holds nothing, and the push says so in one line.
 - A red full run reruns only its failing test files (rf1, `gates.flakyRerunFiles`, on by default), once, on the same
   commit, in the same run: never the whole suite again for a few red tests. Green then is green with `flaky_files` = the
   files; push-check accepts it and prints a `FLAKY` line naming them, and the run files a finding per file. Red again
