@@ -17,8 +17,9 @@
 //     (REVIEW-SHA-1) no fix round, but commits after a review that is done (`reviewed`: every chosen reviewer reported
 //     for the reviewed commit and round, and every HIGH is closed as a review item): merge says "review stale" then, and
 //     the new commits are all that is left to review. The same after `resume --reason context` (an owner answer). The HIGHs
-//     closed as fixed are listed for the reviewer to verify, and the open findings are in previous-findings.md. An open
-//     HIGH gives the whole package, also one that is open only because the task is unfinished: nothing tells it apart;
+//     closed as fixed are listed for the reviewer to verify, and the open findings are in previous-findings.md. Without a
+//     fix round, an open HIGH on the task gives the whole package, whoever reported it and on whichever commit, also one
+//     that is open only because the task is unfinished: nothing tells it apart;
 //   - every reviewer that runs now got the earlier package (`review_reviewers`): a new one sees the whole track;
 //   - every reviewer of that package reported on it (DELTA-UNSEEN-1): receive saves review_sha when it MAKES the package, so
 //     a fix round may start before anyone read it. Then the delta starts at the newest earlier review (`review_rounds`)
@@ -187,9 +188,11 @@ function deltaScope({ o: task, tip, mergeBase, isAncestor, reviewers, full = fal
   // REVIEW-SHA-1: commits after the review with no fix round (merge stopped on "review stale"). Only a done review of
   // review_sha leaves just the new commits to review; an unfinished one would leave the commits before it unreviewed.
   if (!fixes.length && (typeof reviewed === 'function' ? reviewed(o) === true : reviewed === true)) {
+    // `reviewed` judges only the reports on review_sha from its reviewers; an open HIGH of another commit or reviewer counts too.
+    const items = require('./reviewItems.js').openItems(o);
+    if (items.some((x) => x.severity === 'H')) return whole('no fix round since the last review, and a HIGH is open on the task');
     const fixed = fixedHighs(o);
-    const open = require('./reviewItems.js').openItems(o).length;
-    return { delta: { ...sinceLast, round: null, findings: null, stale: true, ...(fixed.length ? { fixed } : {}), ...(open ? { open } : {}) }, why: null };
+    return { delta: { ...sinceLast, round: null, findings: null, stale: true, ...(fixed.length ? { fixed } : {}), ...(items.length ? { open: items.length } : {}) }, why: null };
   }
   // DELTA-UNSEEN-1: a fix round leaves only its own commits to review when every reviewer reported on the last package.
   const { answered, unread, earlier } = require('./reviewItems.js').lastAnswered(o, reports, [...before, ...reviewers]);
@@ -371,7 +374,7 @@ function openFindingsText(items) {
 
 /** The same for the package section and the reviewer prompt: the count and what to do, never the findings' text. */
 const openAsk = (delta) =>
-  `previous-findings.md lists ${delta.open} open finding${delta.open === 1 ? '' : 's'} of the earlier reviews. They stay open on the task: check those the new commits touch. ${FIXED_LINE_ASK}`;
+  `previous-findings.md lists ${delta.open} open finding${delta.open === 1 ? '' : 's'} of the earlier reviews. They stay open on the task: check those the new commits touch. ${FIXED_LINE_ASK} A FIXED line closes only a finding of an earlier review round; one of this round is closed by hand.`;
 
 /**
  * The fix rounds (`resumed` reason fix) started at or after `time`; every one when `time` is missing or unreadable.

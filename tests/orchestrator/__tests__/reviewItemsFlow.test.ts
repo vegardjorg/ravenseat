@@ -523,6 +523,7 @@ describe('the merge gate and the review items', () => {
   }, 180_000);
 
   // REVIEW-DELTA-1: the reviewers read the whole track again at every PARTIAL delivery.
+  // e2e-ok: only the real receive reads the reports from a noted round alone and writes previous-findings.md
   it('a second PARTIAL delivery after a done review holds only the new commit, with the open finding', () => {
     const p = project();
     p.report(`${RES.replace('status=DONE', 'status=PARTIAL')}\n\n# Report A\n`);

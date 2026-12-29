@@ -481,6 +481,26 @@ describe('deltaScope after a stale review', () => {
     expect(scope(R.map((type) => said(type, '999000', 1)), { o: done }).delta).toMatchObject({ from: '999000', round: 1 });
   });
 
+  // `reviewed` judges only the reports on the picked commit, from the reviewers that run now: the task's items know the rest.
+  it('an open HIGH item gives the whole package without a fix round, whoever reported it and on whichever commit; a fix round keeps its delta', () => {
+    const high = (key: string, over: object = {}) => ({ key, severity: 'H', file: 'src/a.ts', line: 3, text: 't', reviewer: key.split('#')[0], round: 1, sha: 'aaa111', status: 'open', ...over });
+    const on = (sha: string) => R.map((type) => said(type, sha, 1));
+    const twice = { id: 'A', class: 'D', resumed: [], review_rounds: [{ sha: 'aaa111', round: 1 }, { sha: 'bbb111', round: 1 }] };
+    const scope = (task: object, reports: unknown) =>
+      scopeOf({ ...base, o: task as typeof o, forkOf: () => 'bbb222', reports, reviewed: (x: object) => RI.reviewComplete(x, reports) }).delta;
+    const rows: [string, object, unknown, object | null][] = [
+      ['on an earlier commit than the last answered one', { ...twice, review_items: [high('reviewer#1:H1')] }, on('bbb111'), null],
+      ['from a reviewer that does not run now', { ...noFix, review_items: [high('reviewer-security#1:H1')] }, on('aaa111'), null],
+      ['the same HIGH closed', { ...twice, review_items: [high('reviewer#1:H1', { status: 'closed', disposition: { kind: 'rejected', ref: 'x' } })] }, on('bbb111'), { from: 'bbb111', stale: true }],
+      ['open, after a fix round', { ...o, review_items: [high('reviewer#1:H1')] }, on('aaa111'), { from: 'aaa111', round: 1 }],
+    ];
+    for (const [name, task, reports, delta] of rows) {
+      const got = scope(task, reports);
+      if (delta) expect(got, name).toMatchObject(delta);
+      else expect(got, name).toBeNull();
+    }
+  });
+
   it('open findings are listed for a delta without a fix round: the file, the package section and the reviewer line', () => {
     const item = (key: string, over: object = {}) => ({ key, severity: 'M', file: 'src/a.ts', line: 3, text: `text of ${key}`, status: 'open', ...over });
     const review_items = [item('reviewer#1:M1'), item('reviewer#1:L1', { severity: 'L' }), item('reviewer#1:M2', { status: 'closed', disposition: { kind: 'rejected', ref: 'x' } })];
@@ -491,7 +511,7 @@ describe('deltaScope after a stale review', () => {
     expect(file).toContain('reviewer#1:L1 L src/a.ts:3');
     expect(file).not.toContain('reviewer#1:M2');
     for (const text of [DR.packageSection(d).join('\n'), DR.reviewerLine(d)]) {
-      expect(text).toMatch(/previous-findings\.md.*2 open finding/);
+      expect(text).toMatch(/previous-findings\.md.*2 open finding.*FIXED line closes only a finding of an earlier review round/);
       expect(text).not.toContain('text of');
     }
     expect(DR.openFindingsText([])).toBeNull();
