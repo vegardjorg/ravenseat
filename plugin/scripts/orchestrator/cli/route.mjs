@@ -30,7 +30,7 @@ function show(host, refusals, out, looks) {
   for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${RT.nameOf(host)} (the setting is wrong)`}${o.model ? `, model ${o.model}` : ''}.`);
   const no = Object.entries(refusals.review).map(([id, why]) => `${RT.nameOf(id)} (${why})`);
   if (no.length) console.log(`Cannot be chosen for a review now: ${no.join('; ')}.`);
-  for (const note of RT.notesOf()) console.log(note);
+  for (const note of [RT.ONE_CLIENT, ...RT.notesOf()]) console.log(note);
   console.log(`Change one: ${CLI} route <kind> <client> [model]. Set all back: ${CLI} route reset.`);
 }
 

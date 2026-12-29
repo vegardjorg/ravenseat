@@ -123,7 +123,7 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 | Leads the queue | Reviews and triage can go to ([how to choose](queue/configuration.md#reviews-and-triage-on-another-client)) | Tasks and investigations can go to |
 | --- | --- | --- |
 | Claude Code | Claude Code; Codex or Antigravity when `clientRoutes` names it | Claude Code; Codex when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.codex.autoLaunch`; Antigravity the same way, by hand, or by itself with `clients.antigravity.autoLaunch`. Tried on 28 December 2026 with `clientRoutes`, in a small project on Windows: Codex built and Antigravity reviewed, then the other way round, each with a fix round and a merge |
-| Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.antigravity.autoLaunch` (not tried in a real queue run yet) |
+| Codex | Codex; Claude Code when `clientRoutes` or the task names it | Codex and Claude Code, both started by themselves; Antigravity when clientRoutes.build or .investigate names it, by hand, or by itself with `clients.antigravity.autoLaunch` |
 | Antigravity | Antigravity (tried); another client only when `clientRoutes` or the task names it (not tried) | Antigravity, as commands the session runs in the background (tried); another client when a task names it (not tried) |
 
 ## On the board
@@ -229,9 +229,10 @@ option later in the line. Setup registers three hook events (PreToolUse, Permiss
 "Unnamed hook" (Codex has no field for a name), so look for `bridge.cjs` in the command. Codex saves one approval per event. The command rules were not part of a live round.
 
 **A push from Codex:** your "push" in the chat, or your yes to a question that names the push, lets one plain
-`git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. Any other
-branch is refused with your word too: push it from your own terminal, or name it in `push.allowBranches`, and then your "push" lets it
-through. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word in a chat that
+`git push <remote> <name>` through for the base branch, a tag whose commit is on it, or a `batch/` branch of the CI proof. In
+`push.mode` `owner` (the default) a "push" that names another branch (`push docs-fix`), or your yes to a question that names it, sends
+that branch once. A branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed, also when
+that line names or was used for another branch. Any other branch is refused: push it from your own terminal. Codex's hook checks the push, and so does git's own `pre-push`, which reads the same chat. Without your word in a chat that
 can be read, the push is refused with the reason, and you push from your own terminal. When the hook or the `pre-push` cannot read the chat and
 `push.mode` is `owner`, it lets an ordinary push to the configured `remote` (`origin` by default) through with one line that says so, but
 not while the base or its recorded `ravenseat prepush` run is red; a missing run, or a missing full gate that `push-check` asks for, is

@@ -157,6 +157,18 @@ function tab(own: object, { demo = false } = {}) {
 }
 const KEY = 'adversarialReview.starts';
 
+describe('ROUTE-NOTE-1: the first note on the Routing tab', () => {
+  it('says that one client is enough, in the words of `ravenseat route`, also when only the client that leads is installed', () => {
+    const { ONE_CLIENT } = require(`${LIB}/routeTable.js`) as any;
+    // The tab gets no answer about any other client here (api gives {}), as on a machine with the leading client alone.
+    for (const own of [{}, { clientRoutes: { build: 'antigravity' } }]) {
+      const notes = tab(own).main.all().filter((n: El) => [n.class, n.className].includes('routing-note')).map((n: El) => n.textContent);
+      expect(notes[0]).toContain(ONE_CLIENT);
+      expect(notes.filter((n: string) => n.includes('One client is enough'))).toHaveLength(1);
+    }
+  });
+});
+
 describe('the other starts of the adversarial review on the Routing tab', () => {
   it('acceptance 2: each start is a check box that is saved, and Settings shows the same value', async () => {
     const p = tab({ adversarialReview: { starts: ['plan'] } });

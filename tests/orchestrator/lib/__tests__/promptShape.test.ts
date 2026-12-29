@@ -54,6 +54,14 @@ describe('promptShape (DIALOG-1)', () => {
       for (const ok of ["git commit -m 'kill 42' -- a.js", 'grep -n "taskkill" a.js', 'git log --grep=Stop-Process', 'echo skill 4'])
         expect(shapeOf(ok, main), ok).toBeNull();
     });
+    it('FR-286: a search for the words is no kill, also with a choice in double quotes; a kill beside the search still is', () => {
+      const words = '"taskkill|Stop-Process"';
+      for (const ok of [`grep -rnE ${words} tests/`, `grep -rnE "(taskkill|kill -9)" tests/ | head -5`, `rg ${words} tests`, `git grep -nE ${words} -- tests`])
+        expect(shapeOf(ok, main), ok).toBeNull();
+      for (const no of [`grep -rnE ${words} tests/; taskkill /PID 5`, `grep -rnE ${words} tests/ | bash`, `bash -lc ${words}`, 'grep x a.js && kill 42'])
+        expect(shapeOf(no, main)?.kind, no).toBe('process kill by hand');
+      expect(shapeOf(`grep ${words} a.js`, { ...main, shell: 'powershell' })?.kind).toBe('process kill by hand');
+    });
     it('the wider rule for a track is not read in the main session', () => {
       for (const c of ['echo 4242 | xargs taskkill /PID', 'cmd //c "taskkill /PID 4242"']) {
         expect(shapeOf(c, main), c).toBeNull();
