@@ -105,9 +105,15 @@ const recordDir = (folder) => path.join(folder, require('./approval/spend.js').S
 const recordFile = (folder, session) => path.join(recordDir(folder), `held-${hash(session)}.json`);
 const holdKey = (rec) => `held-step\0${rec.id}`;
 const PUSH_RULE = /push/;
-/** The rule may change between two push holds (the word "push" no longer the newest line); any other new reason is a new hold. */
-const sameRule = (a, b) => a === b || (PUSH_RULE.test(a) && PUSH_RULE.test(b));
-const sameCall = (rec, call, rule) => ['session', 'tool', 'hash', 'cwd', 'state'].every((k) => rec[k] === call[k]) && sameRule(rec.rule, rule);
+/**
+ * The rule may change between two push holds (the word "push" no longer the newest line), but never to push-verdict: the
+ * owner has not seen that push-check blocks the push. Any other new reason is a new hold.
+ */
+const sameRule = (held, now) => held === now || (now !== 'push-verdict' && PUSH_RULE.test(held) && PUSH_RULE.test(now));
+const sameInput = (rec, call) => ['session', 'tool', 'hash', 'cwd'].every((k) => rec[k] === call[k]);
+const sameCall = (rec, call, rule) => sameInput(rec, call) && rec.state === call.state && sameRule(rec.rule, rule);
+/** Has no word opened this hold yet? */
+const isUnused = (folder, rec) => require('./approval/spend.js').ownerLineUnspent(folder, holdKey(rec), { atOf: () => rec.at });
 
 /** The session's held step, or null when there is none, it is broken, or its time is over or not known. */
 function readRecord(folder, session, now) {
@@ -126,9 +132,8 @@ function readRecord(folder, session, now) {
  * record until it is used, so a retry before the owner's word has arrived does not make that word too old.
  */
 function remember(folder, call, { rule, now }) {
-  const S = require('./approval/spend.js');
   const old = readRecord(folder, call.session, now);
-  if (old && sameCall(old, call, rule) && S.ownerLineUnspent(folder, holdKey(old), { atOf: () => old.at })) return true;
+  if (old && sameCall(old, call, rule) && isUnused(folder, old)) return true;
   const { shown, ...rest } = call;
   const text = require('./askBundle.js').redact(shown).text.replace(/\s+/g, ' ').slice(0, SHOWN_MAX);
   require('./store/fileBackend.js').writeText(recordFile(folder, call.session), JSON.stringify({ id: require('node:crypto').randomUUID(), ...rest, rule, at: now, shown: text }));
@@ -148,17 +153,36 @@ function sweep(folder, now) {
   }
 }
 
+/** The owner's newest message when it is the word, said after this hold and in time; else null. */
+function wordAfter(rec, { word, transcript, now }) {
+  const line = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
+  if (!line || !isText(line.key) || !Number.isFinite(line.at)) return null;
+  return line.at > rec.at && line.at <= now && now - line.at <= WINDOW_MS && saysWord(line.text, word) ? line : null;
+}
+
 /**
  * Does the owner's newest message open exactly this call? True uses up the message and the hold in one step, all or
  * none, so one word opens one call and of two hooks at once only one gets true.
  */
 function open(folder, call, { rule, word, transcript, now, spend }) {
   const rec = readRecord(folder, call.session, now);
-  if (!rec || !sameCall(rec, call, rule)) return false;
-  const line = require('./approval/transcript.js').ownerAnswerOfTranscript(transcript);
-  if (!line || !isText(line.key) || !Number.isFinite(line.at)) return false;
-  if (!(line.at > rec.at && line.at <= now && now - line.at <= WINDOW_MS) || !saysWord(line.text, word)) return false;
-  return spend(folder, [`${line.key}\0override`, holdKey(rec)], { atOf: () => line.at, now }) === true;
+  const line = rec && sameCall(rec, call, rule) ? wordAfter(rec, { word, transcript, now }) : null;
+  return line !== null && spend(folder, [`${line.key}\0override`, holdKey(rec)], { atOf: () => line.at, now }) === true;
+}
+
+/**
+ * Is the owner's newest message the word for an unused hold of this push? For hook-owner-first.mjs, which then does not wait
+ * for a reply. Nothing is used up or opened: the push guard's judge() still decides, with the rule and the commits, which
+ * are not known here. Never throws.
+ */
+function answersHold(p, { cfg, folder, env = process.env, now = Date.now() }) {
+  try {
+    const call = canUse(p, { cfg, rule: 'push', env }) ? callOf(p) : null;
+    const rec = call && readRecord(folder, call.session, now);
+    return !!rec && sameInput(rec, call) && wordAfter(rec, { word: wordOf(cfg), transcript: p.transcript, now }) !== null && isUnused(folder, rec);
+  } catch {
+    return false; // error-ignored: the push waits for the reply, as for any message
+  }
 }
 
 /**
@@ -190,4 +214,4 @@ const openedNote = (rule, word) => `The owner answered "${word}", so this one he
 /** The rule name of the guard log row for an opened call (lib/guardLog.js keeps 40 characters). */
 const logRule = (rule) => `override-${rule}`.slice(0, 40);
 
-module.exports = { KEY, DEFAULT_WORD, WINDOW_MS, wordError, wordOf, saysWord, callOf, canUse, recordFile, judge, openedNote, logRule };
+module.exports = { KEY, DEFAULT_WORD, WINDOW_MS, wordError, wordOf, saysWord, callOf, canUse, recordFile, judge, answersHold, openedNote, logRule };

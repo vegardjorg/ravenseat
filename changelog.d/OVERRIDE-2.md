@@ -1,0 +1,1 @@
+Fixed: after a held push, your override word lets the same push through on the first retry. It opens a push that push-check blocks only when that was the reason you answered, and it uses up the "push" you wrote before it.

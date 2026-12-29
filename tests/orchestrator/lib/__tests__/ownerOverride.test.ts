@@ -137,6 +137,15 @@ describe('the held step', () => {
     }
   });
 
+  it('a hold for another push rule never opens a push that push-check blocks; a hold for that one does', () => {
+    for (const [held, now, opened] of [['push-questions', 'push-verdict', false], ['push-verdict', 'push-verdict', true], ['push-verdict', 'push-questions', true]] as const) {
+      const s = session();
+      s.call({ rule: held });
+      s.says('override');
+      expect(s.call({ rule: now, at: 2 }).opened, `${held}, then ${now}`).toBe(opened);
+    }
+  });
+
   it('a record that is missing, broken or from another session, and a transcript that cannot be read, stay held', () => {
     const broken: ((s: ReturnType<typeof session>) => void)[] = [
       (s) => fs.rmSync(s.record),
@@ -241,13 +250,23 @@ describe('the board', () => {
 
 // ---- The real hooks -------------------------------------------------------------------------------------------------
 
-/** A project with a chat, and its guards run as Claude Code runs them, with dialogs off (the default). */
-function live(config: Record<string, unknown> = {}) {
+/**
+ * A project with a chat, and its guards run as Claude Code runs them, with dialogs off (the default). inside: the config and
+ * the queue lie in the project, as for a user; without it the owner-first check finds no project and says nothing.
+ */
+function live(config: Record<string, unknown> = {}, { inside = false } = {}) {
   const p = project({ config });
   const transcript = path.join(folder(), 'session.jsonl');
   fs.writeFileSync(transcript, '');
   const env: NodeJS.ProcessEnv = { ...p.env };
   delete env.CQ_TEST_DIALOG;
+  const ownConfig = path.join(p.repo, 'queue.config.json');
+  if (inside) {
+    for (const k of Object.keys(env)) if (/^QUEUE_|^RAVENSEAT_OWNER/.test(k)) delete env[k];
+    fs.mkdirSync(path.join(p.repo, 'scripts', '.queue'), { recursive: true });
+    fs.copyFileSync(p.configFile, ownConfig);
+    fs.copyFileSync(path.join(p.folder, 'queue.json'), path.join(p.repo, 'scripts', '.queue', 'queue.json'));
+  }
   const hook = (script: string, tool_name: string, tool_input: object, extra: object) =>
     new Promise<{ decision?: string; reason: string; context: string }>((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(SCRIPTS, script)], { env, cwd: p.repo, windowsHide: true });
@@ -265,11 +284,64 @@ function live(config: Record<string, unknown> = {}) {
   const file = (tool_input: object, extra: object = {}) => hook('hook-write-guard.mjs', 'Write', tool_input, extra);
   /** The owner writes, and the session answers in text first, as the owner-first check asks. */
   const says = (text: string) => write(transcript, human(text, Date.now()), reply(Date.now()));
+  /** The owner writes, and the session has not answered in text: the row order at the first retry. */
+  const types = (text: string) => write(transcript, human(text, Date.now()));
   const log = () => fs.readFileSync(p.env.QUEUE_TIME_LOG, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  return { p, transcript, bash, file, says, log };
+  const commit = (name: string, text = 'x\n') => {
+    fs.writeFileSync(path.join(p.repo, name), text);
+    p.g(['add', '--', name]);
+    p.g(['commit', '-q', '-m', name, '--', name]);
+  };
+  /** Someone else pushes to the remote, so push-check blocks the next push of main; HEAD here stays the same. */
+  const remoteMoves = () => {
+    const tip = p.g(['commit-tree', '-p', 'origin/main', '-m', 'from someone else', 'origin/main^{tree}']);
+    p.g(['push', '-q', 'origin', `${tip}:refs/heads/main`]);
+    p.g(['fetch', '-q', 'origin']);
+  };
+  return { p, transcript, bash, file, says, types, log, commit, remoteMoves, ownConfig };
 }
 const OPENED = { decision: undefined, context: expect.stringContaining('goes through, once') };
 const CREATE = 'gh repo create team-test --private';
+const PUSH = 'git push origin main';
+
+describe('the word as the newest row, with no reply after it', () => {
+  it('opens the held push on the first retry, once; without a hold for this call, or with a stop word, it opens nothing', async () => {
+    const s = live({}, { inside: true });
+    s.commit('one.txt');
+    s.types('override');
+    expect((await s.bash(PUSH)).reason).toMatch(/OWNER FIRST/); // no hold yet
+    write(s.transcript, reply(Date.now()));
+    expect((await s.bash(PUSH)).reason).toMatch(/^Held \(push-questions\)/);
+    s.types('override, but wait for CI');
+    expect((await s.bash(PUSH)).reason).toMatch(/OWNER FIRST \(stop word "wait"\)/);
+    s.types('override');
+    expect((await s.bash('git push origin HEAD:main')).reason).toMatch(/OWNER FIRST/); // the hold is for another call
+    const config = fs.readFileSync(s.ownConfig, 'utf8');
+    fs.writeFileSync(s.ownConfig, '{ broken');
+    expect((await s.bash(PUSH)).reason).toMatch(/OWNER FIRST/);
+    fs.writeFileSync(s.ownConfig, config);
+    expect(await s.bash(PUSH)).toMatchObject(OPENED);
+    expect((await s.bash(PUSH)).reason).toMatch(/OWNER FIRST/); // the hold is used up
+  }, 120_000);
+
+  it('a hold from before push-check blocked the push does not open it; the next one does, and uses up the older "push"', async () => {
+    const s = live({}, { inside: true });
+    s.commit('one.txt');
+    s.p.g(['tag', 'v1.0.0', 'origin/main']);
+    const TAG_TOO = `${PUSH} v1.0.0`;
+    for (const push of [PUSH, TAG_TOO]) expect((await s.bash(push)).reason, push).toMatch(/^Held \(push-/);
+    s.remoteMoves();
+    s.types('override');
+    expect((await s.bash(TAG_TOO)).reason).toMatch(/^Held \(push-.*BLOCKED/s);
+    s.says('push');
+    expect((await s.bash(PUSH)).reason).toMatch(/^Held \(push-verdict\).*BLOCKED/s);
+    s.types('override');
+    expect(await s.bash(PUSH)).toMatchObject(OPENED);
+    write(s.transcript, reply(Date.now()));
+    s.p.g(['rebase', '-q', 'origin/main']);
+    expect((await s.bash(`${PUSH} # reading: override`)).reason).toMatch(/^Held \(push-questions\)/);
+  }, 120_000);
+});
 
 describe('the push guard', () => {
   it('opens the held call once, held again after, and writes one log row', async () => {
@@ -321,13 +393,8 @@ describe('the push guard', () => {
 
   it('a push opens for the commit it was held at only', async () => {
     const s = live();
-    const commit = (name: string, text = 'x\n') => {
-      fs.writeFileSync(path.join(s.p.repo, name), text);
-      s.p.g(['add', '--', name]);
-      s.p.g(['commit', '-q', '-m', name, '--', name]);
-    };
+    const { commit } = s;
     commit('one.txt');
-    const PUSH = 'git push origin main';
     expect((await s.bash(PUSH)).reason).not.toContain('"override"');
     commit('two.txt');
     s.says('override');

@@ -70,13 +70,16 @@ function ownerAckStrict(cfg, ackMode) {
   return ackMode(cfg?.ownerQuestions?.ack ?? false, process.env.RAVENSEAT_OWNER_ACK) === 'strict';
 }
 
-/** The project's queue.config.json as parsed JSON, read once per call; an unreadable file is {} (every default). */
+/**
+ * The project's queue.config.json as parsed JSON, read once per call. An unreadable file has every default, and
+ * configError, as lib/queueConfig.js config() marks it: the owner's override word is not known then.
+ */
 function readConfig(project) {
   try {
     const file = require('./lib/projectRoot.js').configHome(project).configFile;
-    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) || {};
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) || { configError: true };
   } catch {
-    return {}; // error-ignored: an unreadable config keeps the defaults
+    return { configError: true }; // error-ignored: an unreadable config keeps the defaults
   }
 }
 
@@ -202,6 +205,18 @@ function runsPush(line, powershell) {
 function isOrder(text, cfg) {
   try {
     return require('./lib/pushBatch.js').isPushOrder(text, cfg);
+  } catch {
+    return false; // error-ignored: the push waits for the answer, as for any message
+  }
+}
+
+/**
+ * Is the owner's message the override word for this held push, with no stop word in it (lib/ownerOverride.js answersHold)?
+ * The held line says to run the same call again after it. A reading that fails is no: the push waits.
+ */
+function isOverride(p, text, project, cfg) {
+  try {
+    return stopWordIn(text) === null && require('./lib/ownerOverride.js').answersHold(p, { cfg, folder: dataFolderOf(project, cfg) });
   } catch {
     return false; // error-ignored: the push waits for the answer, as for any message
   }
@@ -340,8 +355,9 @@ function ownerFirstDecision(p) {
   if (!step && !ack) return null;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return null;
-  // The message that has come in is the push order itself: the push is the answer to it. The push guard still judges the word.
-  if (step?.hard && !state.waiting && isOrder(state.text, cfg)) step = null;
+  // The message that has come in is the push order itself, or the override word for this held push: the push is the answer to
+  // it. The push guard still judges the word.
+  if (step?.hard && !state.waiting && (isOrder(state.text, cfg) || isOverride(p, state.text, project, cfg))) step = null;
   // OWNER-FIRST-SOFT-1 (owner 17.12, design B), LOCK-GUARD-1: a push waits for the answer; every other step runs with a
   // note to answer the owner first in this message. Any other tool call waits only for a receipt (OWNER-ACK), and only for a message that has come in: one
   // still waiting in the input queue arrives after this tool call.
