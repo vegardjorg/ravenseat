@@ -260,6 +260,33 @@ describe('start', () => {
     expect(m.git(m.repo, 'rev-parse', 'queue/T-1')).toBe(m.base);
   }, TEST_MS);
 
+  // SCAN-SETUP-1 (K3): git lets one worktree have a branch, so the round after one that left a loose file could not start.
+  it('the next round of a task starts beside one that left a file here, which stays; one that still runs keeps its branch', async () => {
+    const m = machine();
+    await m.ready();
+    const tree = (run: string) => path.join(m.dir(run), 'tree');
+    await m.one('start', 'T-1-a1', m.input('commit', 'write=notes.log', 'exit=0'));
+    const first = await m.ended('T-1-a1');
+    expect(first).toMatchObject({ reason: 'done', uncommitted: true });
+    const next = (...steps: string[]) => ({ ...m.input(...steps), base: first.tip }); // its commit came home
+
+    expect(await m.one('start', 'T-1-a2', next('wait=go', 'commit', 'exit=0'))).toMatchObject({ ok: true, state: { status: 'running' } });
+    m.procs('T-1-a2');
+    expect(fs.readFileSync(path.join(tree('T-1-a1'), 'notes.log'), 'utf8')).toBe('half done');
+    expect(m.git(tree('T-1-a1'), 'rev-parse', 'HEAD')).toBe(first.tip);
+
+    const third = await m.one('start', 'T-1-a3', next('exit=0'));
+    expect(third).toMatchObject({ ok: false, why: expect.stringContaining('ravenseat machines sync <task id> --discard') });
+    expect(m.git(tree('T-1-a2'), 'symbolic-ref', 'HEAD')).toBe('refs/heads/queue/T-1');
+
+    // The old run is thrown away while the new one works at the same commit: the branch is the new one's now.
+    expect(await m.one('clean', 'T-1-a1')).toEqual({ ok: true, removed: true });
+    expect(m.git(m.repo, 'rev-parse', 'queue/T-1')).toBe(first.tip);
+    m.release('T-1-a2');
+    expect(await m.ended('T-1-a2')).toMatchObject({ reason: 'done', uncommitted: false });
+    expect(m.git(m.repo, 'rev-parse', 'queue/T-1~1')).toBe(first.tip);
+  }, TEST_MS);
+
   it('refuses names, commits and branches that are not right, before anything is made', async () => {
     const m = machine();
     await m.ready();

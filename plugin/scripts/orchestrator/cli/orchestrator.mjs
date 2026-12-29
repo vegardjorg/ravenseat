@@ -120,10 +120,13 @@ export function countLines(kind = 'counts') {
 function followReportPath(id) {
   return missionRef(path.join(FOLLOW_REPORTS, `${id}-report.md`));
 }
+/** Writes the report; one that is there already keeps what was written in it (F.mergedReport). An unreadable one throws. */
 function writeFollowReport(p) {
   fs.mkdirSync(FOLLOW_REPORTS, { recursive: true });
   const file = path.join(FOLLOW_REPORTS, `${p.id}-report.md`);
-  require('./lib/store/fileBackend.js').writeText(file, F.reportText(p, { now: new Date().toISOString() }), { mkdir: false });
+  const now = new Date().toISOString();
+  const report = fs.existsSync(file) ? F.mergedReport(fs.readFileSync(file, 'utf8'), p, { now }) : F.reportText(p, { now });
+  require('./lib/store/fileBackend.js').writeText(file, report, { mkdir: false });
   return file;
 }
 /** `follow [add|log|show|report|close|extend]`; the rules live in lib/queueFollow.js. */

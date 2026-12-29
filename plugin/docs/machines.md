@@ -135,6 +135,9 @@ each time main has changed, and the next task there starts from that one.
 - **A task that cannot be sent is named, and the others go.** Examples: it depends on one that is not merged, or its mission file is gone.
 - **They take no room here.** Tasks on another machine do not count in `maxPerDomain` or in the number of tracks, so local tasks start as before. They count
   in `maxReview` when they come home, as all work that waits for review.
+- **A run that left files there does not stop the next round.** Work that came home while a loose file was left keeps its folder on that machine. The next round
+  of the task there gets a folder of its own, and the old files stay until you throw them away. The message that says files are
+  left there names the command for that, and the command says first what goes. A machine you added before this came needs `ravenseat machines add <name> <user@host>` once.
 - **The worktree of a task is made here when its work comes home.** Until then it has only its branch.
 - **A machine that is off gets nothing, and the others get its tasks.** When none is left, the tasks stay in your queue and are named on one line.
 - **The same command again is safe**, also when it was cut off in the middle. It asks the machine what it has, sends only what is left, and no task runs twice.
@@ -202,6 +205,7 @@ the script there. When the identity of a machine has changed, its row says so an
 | ended when the connection dropped | Linux: `sudo loginctl enable-linger <user>`. If that is not enough: `KillUserProcesses=no` in `/etc/systemd/logind.conf`. Windows: the next row |
 | could not be started outside the SSH session | Windows, in PowerShell as administrator: `Set-Service winmgmt -StartupType Automatic; Start-Service winmgmt`. If it runs already, a security program can be what stops it: allow `node.exe` there |
 | The identity has changed | A new system on it, or another machine. If you know why: `remove`, then `add` |
+| the branch here has commits that the start commit does not have, or: already used by worktree | An earlier run of the task is left there. `ravenseat machines sync` brings its work home. If that cannot be done, for a run that was refused or whose attempt was closed: the same message names the command that throws it away |
 | the disk there is full | The client has ended, but how it ended cannot be written. Make space there yourself: we delete nothing. Then `ravenseat machines sync`, or wait for the timer. A task that was done is then shown as crashed, since how it ended is lost |
 
 ## What is protected, and what is not

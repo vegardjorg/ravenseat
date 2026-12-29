@@ -9,7 +9,9 @@
 //        "TIMEOUT, nothing changed", exit 0 (FB-1 #69: it was exit 10, and Claude Code woke the session as if the command
 //        had failed; a timeout is a normal end, so it is now exit 0 like ALREADY WAITING, and no setting is needed).
 //        A chat answer in the session does not wake it: only a logged owner action in the queue does.
-//        The start point is the end of the changelog when it starts, so old actions never fire; --since <log-nr> sets it.
+//        The start point is where the last waiter ended (wait-handover.json), so an answer given while the session worked
+//        wakes this one at once, and never twice; with none saved, the queue as it is when it starts. --since <log-nr> sets
+//        the changelog number. An answer the session recorded with --owner-said is known to it and wakes nobody.
 //        Every --check-min minutes (default 5, 0 = off) it also runs the checks `ravenseat show` runs: a track no agent took, or
 //        a silent one, gives "TRACKS NEED A LOOK: ..." and exit 0. Each finding wakes it once (<dataFolder>/wait-tracks-seen.json),
 //        so starting it again does not loop on a track the owner has chosen to leave. An owner answer through ravenseat resume
@@ -183,9 +185,28 @@ function takeLock(startedAt, mode = 'plain') {
 // waiter (its lock token says mode 'plain') writes <dataFolder>/wait-handover.json { pid, at }; the plain waiter sees it
 // on its next 2 s poll, says one HANDED OVER line and exits 0 (its exit handler gives the lock back), and the pulse
 // waiter takes the lock within HANDOVER_MS. A holder from an older version (no mode) or another pulse waiter is left.
+// The file also holds `base`, what the last waiter knew when it ended (lib/ownerWait.js startBase): the next one starts there.
 
 const HANDOVER = path.join(FOLDER, 'wait-handover.json');
 const HANDOVER_MS = 15_000;
+
+/** What the last waiter knew when it ended, or null when nothing readable is saved. */
+function readBase() {
+  try {
+    return require('./lib/stateFile.js').parseJson(fs.readFileSync(HANDOVER, 'utf8'))?.base ?? null;
+  } catch {
+    return null; // error-ignored: the waiter then starts from the queue as it is now
+  }
+}
+
+/** Saves it for the next waiter, without the empty fields. A write that fails: the next one may say an action once more. */
+function saveBase(base) {
+  try {
+    require('./lib/store/fileBackend.js').writeText(HANDOVER, `${JSON.stringify({ base }, (_key, v) => (v === null ? undefined : v))}\n`, { mkdir: false });
+  } catch {
+    /* error-ignored: see above */
+  }
+}
 
 /** Blocks this thread for `ms` (the start is synchronous; no event loop runs yet). */
 function sleepSync(ms) {
@@ -272,8 +293,9 @@ export function pauseEnd(stopNow) {
 function takeLockOrHandover(startedAt, pulse) {
   const first = takeLock(startedAt, pulse ? 'pulse' : 'plain');
   if (!first.held || !pulse || first.held.mode !== 'plain') return first;
+  const base = readBase();
   try {
-    require('./lib/store/fileBackend.js').writeText(HANDOVER, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`, { mkdir: false });
+    require('./lib/store/fileBackend.js').writeText(HANDOVER, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString(), base })}\n`, { mkdir: false });
   } catch {
     return first; // error-ignored: no request written, so the plain waiter stays (the ALREADY WAITING line says what to do)
   }
@@ -284,7 +306,11 @@ function takeLockOrHandover(startedAt, pulse) {
     r = takeLock(startedAt, 'pulse');
   }
   try {
-    if (JSON.parse(fs.readFileSync(HANDOVER, 'utf8'))?.pid === process.pid) fs.rmSync(HANDOVER, { force: true });
+    // Still our request: the plain waiter left no base of its own (it did not answer, or was killed).
+    if (require('./lib/stateFile.js').parseJson(fs.readFileSync(HANDOVER, 'utf8'))?.pid === process.pid) {
+      if (base) saveBase(base);
+      else fs.rmSync(HANDOVER, { force: true });
+    }
   } catch {
     /* already gone */
   }
@@ -517,7 +543,11 @@ export async function cmdWait() {
   }
   let beats = null;
   const free = () => giveBack({ me, beats });
-  process.on('exit', free);
+  let known = null; // what this waiter has compared with and said, for the next one
+  process.on('exit', () => {
+    if (known && QL.isHeld(LOCK_DIR, me)) saveBase(known); // while the lock is ours: never over a newer waiter's
+    free();
+  });
   // process.exit runs the exit handler above; 128 + the signal number, as a shell reports it.
   process.on('SIGINT', () => process.exit(130));
   process.on('SIGTERM', () => process.exit(143));
@@ -525,7 +555,8 @@ export async function cmdWait() {
 
   const queue = readQueue();
   if (!queue) die(`Could not read ${FILE}.`);
-  const base = W.snapshot(queue, { since });
+  const base = W.startBase(queue, readBase(), { since });
+  known = base;
   // AUD-B2-2 (9b): a waiter back from a sleep past BEAT_STALE_MS may find its lock taken over by a newer `wait`: it then
   // stops (one line), never overwrites the new waiter's heartbeat, and never wakes the session a second time.
   // SLEEP-GAP-1: after a late beat the machine may have slept. Judged before the beat is written and before any track is
@@ -600,9 +631,11 @@ export async function cmdWait() {
     console.log(`run: ${CLI} resolutions --unlogged${answeredIds(all)}`);
     for (const x of all.filter((y) => y.action === 'answer'))
       console.log(`${x.id}: the owner answered and the round is ready, but no agent runs. Run ${CLI} resume ${x.id} --reason context and start the agent line it prints.`);
+    known = W.snapshot(now);
+    if (QL.isHeld(LOCK_DIR, me)) saveBase(known); // now, too: a waiter that is killed while it leaves has said these
     leave(0);
   };
-  const check = () => {
+  const check = (waitMs = debounceMs) => {
     if (acting) return;
     const now = readQueue();
     if (!now) return;
@@ -611,14 +644,14 @@ export async function cmdWait() {
     // The first owner action: collect more for the debounce window, then print them all in one line.
     acting = true;
     first = acts;
-    setTimeout(finish, debounceMs);
+    setTimeout(finish, waitMs);
   };
 
   // fs.watch can fire several times per write; one check per burst is enough.
   let soon = null;
   const checkSoon = () => {
     clearTimeout(soon);
-    soon = setTimeout(check, 100);
+    soon = setTimeout(() => check(), 100);
   };
   try {
     const watcher = fs.watch(FOLDER, (_event, name) => {
@@ -855,7 +888,7 @@ export async function cmdWait() {
     console.log('TIMEOUT, nothing changed');
     leave(EXIT_TIMEOUT);
   }, timeoutMs);
-  // With --since, entries already in the changelog may count: check once now.
-  check();
+  // What the owner did since the last waiter (or after --since) is there already: said now, with no debounce.
+  check(0);
   pollEnded(); // a run that ended while no waiter ran
 }

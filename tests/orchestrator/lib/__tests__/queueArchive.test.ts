@@ -292,6 +292,31 @@ describe('archiveDone', () => {
   });
 });
 
+describe('SCAN-HIST-1: an ordinary write archives in groups', () => {
+  const HOUR_DAYS = 1 / 24;
+  const due = (n: number) => Array.from({ length: n }, (_, i) => task(`T${i}`, { done: ago(1 + HOUR_DAYS) }));
+  const write = (q: any, o: object = {}) => QA.archiveDone(q, { folder, days: 1, now: NOW, grouped: true, ...o });
+
+  it('24 just due wait and no file is written; the 25th moves them all, and so does one that has been due for a day', () => {
+    const q = queueOf(due(24));
+    expect(write(q)).toEqual({ moved: [], questions: [] });
+    expect(ids(q)).toHaveLength(24);
+    expect(fs.readdirSync(folder)).toEqual([]);
+    expect(write(queueOf(due(25))).moved).toHaveLength(25);
+    expect(write(queueOf([...due(2), task('LATE', { done: ago(2 + HOUR_DAYS) })])).moved).toEqual(['T0', 'T1', 'LATE']);
+    // `ravenseat archive` (not grouped) takes the 24 at once.
+    expect(write(q, { grouped: false }).moved).toHaveLength(24);
+  });
+
+  it('a due question waits with the tasks, and counts in the group', () => {
+    const withQuestion = (n: number, answered: number) =>
+      queueOf(due(n), { resolved: ['Q'], question: { Q: { text: 'x', added_at: ago(9) } }, resolutions: { Q: { time: ago(answered), answer: 'y', logged: true } } });
+    expect(write(withQuestion(3, 1 + HOUR_DAYS)).questions).toEqual([]);
+    expect(write(withQuestion(24, 1 + HOUR_DAYS))).toMatchObject({ questions: ['Q'], moved: { length: 24 } });
+    expect(write(withQuestion(0, 2 + HOUR_DAYS)).questions).toEqual(['Q']);
+  });
+});
+
 describe('ARCHIVE-RUN-1: with archiveDoneAfterDays 1, old finished work leaves queue.json', () => {
   it('a task done more than a day ago leaves; one an active task depends on, fixes or names as QA original stays', () => {
     const q = queueOf([
@@ -1279,6 +1304,22 @@ describe('every reader family still sees an archived task (QUEUE-ARCHIVE-3)', ()
       const { tasks } = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
       expect(tasks.map((t: any) => [t.id, t.status])).toEqual([['INSP-1', 'waiting'], ['INSP-2', 'cancelled'], ['INSP-3', 'cancelled']]);
     }, 120_000);
+
+    it('SCAN-HIST-1: a write leaves one just due task in queue.json, and ravenseat archive moves it', async () => {
+      const at = hoursAgo(30 * 24 + 1);
+      const p = project({
+        created: hoursAgo(72), limits: {}, resolved: [], terminal_since: { 'EX-1': at },
+        tasks: [cliTask('EX-1', { added_at: at, started: at, done: at }), cliTask('EX-2', { status: 'waiting', started: undefined, done: undefined })],
+      });
+      const left = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks.map((t: any) => t.id);
+      const edit = await p.run(['cancel', 'EX-2']);
+      expect(edit.code, edit.err).toBe(0);
+      expect(left()).toEqual(['EX-1', 'EX-2']);
+      expect(fs.existsSync(path.join(folder, 'queue-archive'))).toBe(false);
+      const pass = await p.run(['archive']);
+      expect(pass.out, pass.err).toContain('Archive moved 1 task(s) to the archive (queue-archive/): EX-1');
+      expect(left()).toEqual(['EX-2']);
+    }, 60_000);
 
     it('resolutions: an answered question about a task survives the pass that archives the task', async () => {
       const live: any = queueOf([cliTask('EX-1', { added_at: ago(60), started: ago(59), done: ago(58) }), cliTask('EX-2', { status: 'waiting', done: undefined })], {

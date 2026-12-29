@@ -161,8 +161,11 @@ export function afterMerge({
   for (const l of res.lines) console.log(l);
   // The flow is over: a late signal (Ctrl-C that the child survived) no longer rewrites the state.
   lockCtl.onSignal = null;
+  // fill is the last step and nothing of the merge waits on it, so a failed one never skips the record, the rest task or
+  // the cleanup below: it is said at the end, with exit 1. A crash on the way leaves the state on disk, for --resume.
+  const fillFailed = !res.ok && res.stop.step === 'fill' && !notAsChecked;
   // The merge state after the flow: removed when everything ran, kept with the stop otherwise (for --resume).
-  if (res.ok) {
+  if (res.ok || fillFailed) {
     mstate.steps_done = ML.markBefore(plan.step, mstate.steps_done, null);
     mstate.current = null;
   } else {
@@ -171,9 +174,6 @@ export function afterMerge({
     mstate.stopped = { step: res.stop.step, message: res.stop.message, at: new Date().toISOString() };
     if (res.stop.step === 'merge' && mergeCode !== 0 && !containsCommit(trackTip, `refs/heads/${BASE}`) && !ML.gitInProgress(gitPathOf).length)
       ML.clearState(FOLDER, id); // nothing was merged and nothing is in progress: nothing to resume
-    // HF2-GATE (B2c): fill is the last step and nothing of the merge waits on it (a drained queue exits 15 there): no
-    // state is left behind for it, the orchestrator's own fill starts what is due (15 of 21 stale states came from this).
-    else if (res.stop.step === 'fill') ML.clearState(FOLDER, id);
     else saveState();
   }
   // A flow that stopped after the merge but before any verdict (the migration push): the tip is unknown, so the next
@@ -260,7 +260,7 @@ export function afterMerge({
     printBase();
     process.exit(2);
   }
-  if (!res.ok) {
+  if (!res.ok && !fillFailed) {
     // A stop in the merge or the gates step opens a blocker reason (ravenseat blockers); the next successful merge closes it.
     // Only a real conflict counts as one (files named by git, or a merge left in progress): an identity guard or a
     // validation stop is merge-stopped, so the statistics do not call it a conflict.
@@ -282,9 +282,6 @@ export function afterMerge({
     if (notAsChecked) {
       // Never resume on top of commits nobody checked: the merge is undone first, and receive runs again.
       ML.clearState(FOLDER, id);
-    } else if (res.stop.step === 'fill') {
-      { const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT }); if (push.line) console.log(push.line); }
-      console.log(`${id} is merged${keepReview ? ' and stays in review' : ' and done'}; only fill did not start new tracks. Nothing of the merge is left to resume: run ${CLI} fill when the queue may start tracks again.`);
     } else if (containsCommit(trackTip, `refs/heads/${BASE}`)) {
       const left = ML.remainingSteps(plan.step, mstate.steps_done);
       if (left.length)
@@ -411,11 +408,18 @@ export function afterMerge({
   // When fill started tracks, the very last line says so (a background merge read with tail still shows it).
   const reminder = L.startReminderLine(res.filled);
   if (reminder) console.log(reminder);
+  if (fillFailed) {
+    // The message's second sentence says where the task was before the split above, so only the first one is used.
+    console.log(`STOP in the step fill: ${res.stop.message.split('. ')[0]}.`);
+    if (res.stop.excerpt.length) console.log(res.stop.excerpt.map((l) => `  | ${l}`).join('\n'));
+    console.log(`${id} is merged and recorded; only fill did not start new tracks. Next: ${CLI} fill, when its cause is fixed.`);
+  }
   // The merge went through, but the base gate made the base red: exit 9 (as a refused merge), so a script that chains
   // merges stops here instead of reading a 0.
   if (baseSettled && BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) === 'red') process.exit(BH.EXIT_RED_BASE);
   // HF2-GATE (B1e): merged with the done step left, as any merge whose done step is refused (WAIT-EXIT-1): exit 19.
   if (splitStuck) process.exit(require('./lib/mergedExit.js').MERGED_ACTION_EXIT);
+  if (fillFailed) process.exit(1);
 }
 
 /**

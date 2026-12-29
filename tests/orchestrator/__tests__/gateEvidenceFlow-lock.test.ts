@@ -52,9 +52,9 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
     const sha = g(['rev-parse', 'HEAD']);
     const setRuns = (runs: unknown[]) => fs.writeFileSync(state, JSON.stringify({ runs }));
     setRuns([]);
-    const full = () => {
+    const full = (...more: string[]) => {
       fs.rmSync(path.join(repo, 'ran-full.txt'), { force: true });
-      const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full'], { env, cwd: repo });
+      const r = runNode(path.join(ORCH, 'gates.mjs'), ['--full', ...more], { env, cwd: repo });
       return { code: r.code, out: r.out, ranHere: fs.existsSync(path.join(repo, 'ran-full.txt')) };
     };
     const evidence = () => {
@@ -65,9 +65,9 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
       }
     };
     const ghCalls = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) : []);
-    return { folder, sha, setRuns, full, evidence, ghCalls };
+    return { folder, repo, sha, setRuns, full, evidence, ghCalls };
   }
-  const green = (sha: string, name = 'ci') => ({ databaseId: 7, workflowName: name, name, status: 'completed', conclusion: 'success', headSha: sha });
+  const green = (sha: string, name = 'ci') => ({ databaseId: 7, workflowName: name, name, status: 'completed', conclusion: 'success', headSha: sha, event: 'push', workflowDatabaseId: 11 });
 
   it('a green listed check on exactly this commit is the full gate: nothing runs here', () => {
     const p = main({ gateEvidence: { mode: 'external', external: ['ci'] } });
@@ -108,6 +108,46 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
     expect(own.full().ranHere).toBe(true);
     expect(own.ghCalls()).toEqual([]);
   });
+
+  // SCAN-RUN-1: the cleanliness was read only before the commands, so a fixer's run was proof of a commit it did not test.
+  it.each([['in place', []], ['in a clean copy', ['--clean']]])('%s: a gate command that changes a tracked file is recorded as not clean, with the file named; untracked output stays clean', (_where, more) => {
+    const fixer = `node -e "require('fs').writeFileSync('README.md','fixed')"`;
+    const p = main({ gates: { quick: [], full: [fixer] } });
+    const r = p.full(...more);
+    expect(r.out).toMatch(/^NOT CLEAN: tracked files changed while the gates ran: README\.md\./m);
+    expect(p.evidence().at(-1)).toMatchObject({ sha: p.sha, kind: 'full', clean: false });
+    const own = main({});
+    const o = own.full(...more);
+    expect(o.ranHere).toBe(!more.length); // the marker of a clean copy goes with the copy
+    expect(o.out).not.toContain('NOT CLEAN');
+    expect(own.evidence().at(-1)).toMatchObject({ sha: own.sha, kind: 'full', ok: true, clean: true });
+  }, 120_000);
+
+  // Fix round 1: stored as not clean, such a run was skipped by every verdict, and the older green counted again.
+  it.each([
+    ['red', 'process.exit(1);', {}],
+    ['tampered', "fs.writeFileSync(process.argv[2] + '/gate-evidence.json', '{}');", { tampered: true }],
+  ])('a %s run that also changed a tracked file still speaks for the commit, over an older green one', (_name, then, more) => {
+    const p = main({});
+    const script = path.join(p.folder, 'gate.cjs');
+    fs.writeFileSync(script, `const fs = require('fs');\nif (fs.existsSync(process.argv[2] + '/later')) {\n  fs.writeFileSync('README.md', 'fixed');\n  ${then}\n}\n`);
+    const cfg = { baseBranch: 'main', gates: { quick: [], full: [`node "${script}" "${p.folder}"`], flakyRerun: false } };
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify(cfg));
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const GE = require('../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
+    const verdicts = () => [
+      GE.fullGateVerdict({ folder: p.folder, sha: p.sha, cfg }),
+      GE.newestFullBase(GE.readStore(GE.storeFile(p.folder)).entries, { ancestors: [p.sha], cfg })?.verdict,
+    ];
+    p.full();
+    expect(verdicts()).toEqual(['green', 'green']);
+    fs.writeFileSync(path.join(p.folder, 'later'), '');
+    const r = p.full();
+    expect(r.out).toMatch(/^NOT CLEAN: .*README\.md\./m);
+    expect(r.code, r.out).toBe(1);
+    expect(verdicts(), r.out).toEqual(['red', 'red']);
+    expect(GE.readStore(GE.storeFile(p.folder)).entries.at(-1)).toMatchObject({ sha: p.sha, ok: false, clean: true, ...more });
+  }, 120_000);
 });
 
 // GN-1 fix round (L1): a gate command that runs gates.mjs again on the SAME store must not wait for the evidence lock its

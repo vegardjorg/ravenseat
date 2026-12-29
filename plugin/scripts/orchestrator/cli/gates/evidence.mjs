@@ -49,7 +49,7 @@ export function coverageNow(want, { git, K }) {
 /**
  * Records this run as trusted gate evidence (lib/gateEvidence.js), in this process after every gate command has exited,
  * when the orchestrator's side ran it (evidenceWanted). The entry needs the sha (HEAD did not move during the run) and
- * the cleanliness at the start; it carries the setup hash of the configured gates and `writer: "orchestrator"`.
+ * the cleanliness, at the start and (a green run) after the commands (`changedByRun`); it carries the setup hash of the configured gates and `writer: "orchestrator"`.
  * `before` is the store's text from before the run; a change during the run makes the entry red (tampered), and so does
  * `tamperReason` (git hooks or config changed). `coverage` is what the run could see beyond the commit.
  * `run`: the run's state ({ K, start, head, track, cleanRun, timedOutGates, stalledGates, notStarted }).
@@ -59,7 +59,7 @@ export function coverageNow(want, { git, K }) {
  */
 export function recordEvidence(
   { kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], quarantined = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null, pathSkipped = [] },
-  { K, start, headNow, trackOption, cleanRun, timedOutGates, stalledGates, notStarted },
+  { K, start, headNow, trackOption, cleanRun, changedByRun = false, timedOutGates, stalledGates, notStarted },
 ) {
   try {
     if (!want?.wanted) return { recorded: false, tampered: false };
@@ -75,7 +75,8 @@ export function recordEvidence(
       kind,
       sha,
       setupHash: GE.setupHash(K.gates),
-      // A clean copy holds exactly the commit, whatever the worktree had uncommitted (lib/gateClean.js).
+      // A clean copy holds exactly the commit, whatever the worktree had uncommitted (lib/gateClean.js). As at the start:
+      // tracked files that changed while the commands ran (changedByRun) are for recordRun below.
       clean: cleanRun ? true : start.clean,
       ...(cleanRun ? { runner: 'clean', cleanCopy: cleanRun } : {}),
       exit,
@@ -106,7 +107,7 @@ export function recordEvidence(
       ...(deltaFields ?? {}),
     });
     // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
-    const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
+    const result = GE.recordRun({ file, before, entry, tamperReason, changedByRun, waitMs: GE.lockWaitMs(K) });
     // KS-S48 (SPLIT-GATES-1 security L1): recordRun has closed the window, so windowClosed is true from here on even
     // when the coverage line throws (the caller must forget the window either way).
     let covered = '';
@@ -124,7 +125,8 @@ export function recordEvidence(
 
 /** gh run list for a sha: { runs } or { error }. The real gh, or the QUEUE_CI_GH test module. Never throws. */
 export async function ghRunList(sha, { cwd }) {
-  const args = ['run', 'list', '--commit', sha, '--json', 'databaseId,name,workflowName,status,conclusion,headSha', '--limit', '100'];
+  const CW = require('../../lib/ciWatch.js');
+  const args = CW.runListArgs(sha); // the same question as the CI proof's, with the event and the workflow id
   try {
     let r;
     if (process.env.QUEUE_CI_GH) {
@@ -141,7 +143,10 @@ export async function ghRunList(sha, { cwd }) {
     }
     if (r?.code !== 0) return { error: `gh run list failed (exit ${r?.code ?? '?'})` };
     const runs = JSON.parse(String(r.out ?? ''));
-    return Array.isArray(runs) ? { runs } : { error: 'gh run list gave no list' };
+    if (!Array.isArray(runs)) return { error: 'gh run list gave no list' };
+    // As in the CI proof: a full page may have cut off an older red run.
+    if (runs.length >= CW.RUN_LIMIT) return { error: `gh returned ${runs.length} runs, its limit, so an older red run may be missing` };
+    return { runs };
   } catch (e) {
     return { error: `gh run list could not be read (${e?.message ?? e})` };
   }
@@ -151,8 +156,8 @@ export async function ghRunList(sha, { cwd }) {
  * gateEvidence.mode external (owner decision B2): a green CI run on exactly this commit as the full gate. Only for --full,
  * only when this run records evidence (the orchestrator's side: --evidence or the main checkout, never a track's own
  * run), only on a clean tree (the caller checks the mode). gh lists the runs for HEAD's sha; every name in
- * gateEvidence.external must have its newest run completed green on exactly that sha (lib/gateEvidence.js
- * externalCheck). Then an external-ci entry is recorded and nothing runs here. Otherwise the reason is given and the full
+ * gateEvidence.external must have a green push run on exactly that sha, by the CI proof's rule (lib/gateEvidence.js
+ * externalCheck, ciCheck). Then an external-ci entry is recorded and nothing runs here. Otherwise the reason is given and the full
  * gate runs here as in own. An empty list counts nothing, and says so. QUEUE_CI_GH: a module whose default export
  * (args) => { code, out } replaces gh (the tests, as for ravenseat push-check --watch-ci; never set it otherwise).
  * Returns { recorded, line }: recorded true means the run ends green with `line`; else `line` names the reason.

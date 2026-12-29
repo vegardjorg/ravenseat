@@ -66,6 +66,59 @@ function plant(host: string | null, command = 'gates', pid = process.pid) {
   return { data, id, signals, call, end };
 }
 
+describe('SCAN-RUN-1: the time the machine is proven to have slept does not count against a run', () => {
+  const HOUR = 3_600_000;
+  const now = Date.now();
+  /** A run started 3 h ago with a cap of 1 h, held by this process, and 2.5 h of proven sleep in stuck-sweep.json. */
+  function longRun(sleptHours: number) {
+    const p = plant(null);
+    const folder = W.runsFolder(p.data) as string;
+    const startedAt = new Date(now - 3 * HOUR).toISOString();
+    fs.writeFileSync(path.join(folder, `${p.id}.json`), JSON.stringify({ id: p.id, command: 'gates', startedAt, hardSec: 3600 }));
+    const start = now - 2.75 * HOUR;
+    if (sleptHours) fs.writeFileSync(path.join(p.data, 'stuck-sweep.json'), JSON.stringify({ sleep_gaps: [{ start, end: start + sleptHours * HOUR }], sleep_seen_at: new Date(now).toISOString() }));
+    return { ...p, folder };
+  }
+  const state = (p: { folder: string; id: string }, more = {}) => W.runState(p.folder, p.id, { now, alive: () => true, ...more });
+
+  it('a live run past its cap by the wall clock is running, and its cap moves for the other readers too', () => {
+    const s = state(longRun(2.5));
+    expect(s).toMatchObject({ running: true });
+    expect(s.meta.hardSec).toBeCloseTo(3.5 * 3600, 0);
+  });
+
+  it('without proven sleep, with too little of it, or with an unreadable record it is lost as before', () => {
+    expect(state(longRun(0))).toMatchObject({ lost: true });
+    expect(state(longRun(1))).toMatchObject({ lost: true });
+    const p = longRun(2.5);
+    fs.writeFileSync(path.join(p.data, 'stuck-sweep.json'), '{ half');
+    expect(state(p)).toMatchObject({ lost: true });
+  });
+
+  it('a sleep nobody has noted yet is looked up before a live run is called lost, never for a dead one', () => {
+    const slept = (_f: string, _from: number, _to: number, { look = true } = {}) => (look ? 2.5 * HOUR : 0);
+    expect(state(longRun(0), { slept })).toMatchObject({ running: true });
+    expect(state(longRun(0), { slept, alive: () => false })).toMatchObject({ lost: true });
+  });
+
+  it('the cap itself moves by the slept time', () => {
+    const o = { startMs: 0, hardSec: 3600, creditSec: 0, now: 3 * HOUR };
+    expect(W.capLeftMs(o)).toBe(-2 * HOUR);
+    expect(W.capLeftMs({ ...o, sleptMs: 2.5 * HOUR })).toBe(HOUR / 2);
+  });
+
+  it('a wait does not call the run silent for time it slept', async () => {
+    const wait = async (sleptMs: number) => {
+      const p = plant(null);
+      const quiet = { write: (_s: string | Buffer, cb?: () => void) => (cb?.(), true) };
+      setTimeout(() => p.end(0), 2500);
+      return W.waitFor({ folder: W.runsFolder(p.data), id: p.id, blockSec: 1, untilDone: true, stallSec: 1, stdout: quiet, stderr: quiet, slept: () => sleptMs });
+    };
+    expect(await wait(HOUR)).toMatchObject({ done: true, exit: 0 });
+    expect(await wait(0)).toMatchObject({ done: false, stalled: true });
+  }, 20_000);
+});
+
 describe('AGY-WAIT-FOREGROUND-1: a host that ends a run with its command', () => {
   it('acceptance 1: receive, merge and gates return when the run is over, with its exit code and no RUNNING or STALLED line', async () => {
     const all = await Promise.all(

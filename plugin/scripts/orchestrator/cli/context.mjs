@@ -621,7 +621,7 @@ export function write(queue) {
   // PERF (11.12): compact JSON; the indentation was about 1.2 MB of a 5 MB queue.json that every command parses.
   const text = JSON.stringify(queue) + '\n';
   // The changelog entries that fell out of the last CHANGELOG_MAX (lib/logic/edit.js) go to an append-only file, array
-  // fields as { added, removed } and split by month (lib/changelogArchive.js; nothing is ever deleted).
+  // fields as { added, removed } and split by month (lib/changelogArchive.js; its PRUNING says which old months go).
   if (Array.isArray(queue.__changelogDropped) && queue.__changelogDropped.length) {
     try {
       require('./lib/changelogArchive.js').appendDropped(FOLDER, queue.__changelogDropped);
@@ -675,8 +675,8 @@ const OL = lazy(() => require('./lib/ownerLog.js'));
 //   2. a task in queue.tasks whose id is also in queue.archived (a hand edit put it back) is the queue's again: the id
 //      leaves queue.archived, and the archive keeps its copy (as after step 1 and restoreArchived), so a queue.json from
 //      before the restore still finds the task in the archive; archived again, its newest row counts;
-//   3. the done and cancelled tasks older than N days move to the archive (the archive is written first). Not from a
-//      track's worktree.
+//   3. the done and cancelled tasks older than N days move to the archive (the archive is written first), in groups, or
+//      all that are due with `ravenseat archive` (IN GROUPS in lib/queueArchive.js). Not from a track's worktree.
 // A failure never stops the write: the tasks stay in queue.json and the warning says why.
 const QA = require('./lib/queueArchive.js');
 export const ARCHIVE_DAYS = QA.daysOf(CONFIG);
@@ -711,7 +711,7 @@ function keepArchiveConsistent(queue, save) {
     for (const id of inQueue) if (queue.archived?.[id] !== undefined) delete queue.archived[id];
   }
   if (ARCHIVE_DAYS == null || queueBranchId() !== null) return;
-  const r = QA.archiveDone(queue, { folder: FOLDER, days: ARCHIVE_DAYS, save });
+  const r = QA.archiveDone(queue, { folder: FOLDER, days: ARCHIVE_DAYS, grouped: a[0] !== 'archive', save });
   if (r.error) console.error(`WARNING: done tasks were not archived: ${r.error}`);
 }
 // The owner row keys of queue.json as read() parsed it under the queue lock (load review 10.12, 6.3): write() takes them

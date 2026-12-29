@@ -76,7 +76,7 @@
 //   while others stayed red (failing_files); a delta proof on that base names them.
 //   failing_files (dp1 r1 #8, a red full entry only): the test files its vitest output named as failing, when that output
 //   accounted for every failure (lib/deltaClass.js failingTestFiles); deltaPlan accepts such a red base for a delta run
-//   whose change includes every one of them.
+//   whose change includes every one of them. A run that changed tracked files or was tampered with has neither (asStored).
 //   via = "sealed" on an entry that came through a sealed run file (sealedEntries); a solo merge never reuses its green.
 //   legacy entry = the same without id, writer, setup_hash and runner.
 //   done entry (kind "done", doneEntry below): the done command's own evidence; the gate readers never count it.
@@ -908,8 +908,21 @@ function windowTamper(file, win) {
   return reasons.join('; ');
 }
 
+/**
+ * The entry as recordRun stores it. Tampered with (`reason`): red. Its commands changed tracked files (`changedByRun`): a
+ * green one is stored as not clean, so it proves nothing. A red one, tampered or not, keeps its `clean`: latest() skips an
+ * entry that is not clean, and an older green run on the same commit would count again. It loses its failing and flaky
+ * files, so it is no repair base (deltaPlan): what passed in it may have passed only on the changed files. Pure.
+ */
+function asStored(e, { reason, changedByRun }) {
+  if (!reason && !changedByRun) return e;
+  if (!reason && e.ok === true) return { ...e, clean: false };
+  const { failing_files: _failing, flaky_files: _flaky, ...red } = e;
+  return reason ? { ...red, ok: false, tampered: true, tamper_reason: reason } : red;
+}
+
 /** recordRun with a window (EVIDENCE-LOCK-1): the lock only for the compare and the write, then the window closes. */
-function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait, writeTries = WRITE_TRIES }) {
+function recordWindow({ file, win, entry: e, tamperReason, changedByRun, waitMs, pollMs, env, onWait, writeTries = WRITE_TRIES }) {
   let r;
   try {
     // FLAKE-FR-1 (FR-111/FR-113): a write whose wait for the lock ended does not drop the run at once: the window stays
@@ -917,7 +930,7 @@ function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, 
     const write = () => {
       const found = windowTamper(file, win);
       const reason = [found, tamperReason].filter(Boolean).join('; ');
-      writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : e, { except: win.id });
+      writeLocked(file, asStored(e, { reason, changedByRun }), { except: win.id });
       closeWindow(win);
       if (!reason) return { recorded: true, tampered: false };
       return { recorded: true, tampered: true, ...(reason === STORE_CHANGED ? {} : { reason }) };
@@ -941,20 +954,21 @@ function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, 
  * `tamperReason` from the caller also makes the entry red and tampered (the store stays as it is unless it changed too);
  * `tamper_reason` then names both, and so does `reason` in the result. Never throws.
  * @param {{ file: string, before: string|null|object, entry: object|null, tamperReason?: string|null, waitMs?: number,
- *   pollMs?: number, env?: object, onWait?: Function, writeTries?: number }} r
+ *   changedByRun?: boolean, pollMs?: number, env?: object, onWait?: Function, writeTries?: number }} r
+ * `changedByRun`: the commands changed tracked files (asStored).
  * `writeTries` (FLAKE-FR-1, a window only): how often the write waits for the lock before the run records nothing.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, gaveUp?: boolean }}
  */
-function recordRun({ file, before, entry: e, tamperReason = null, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, writeTries = WRITE_TRIES }) {
+function recordRun({ file, before, entry: e, tamperReason = null, changedByRun = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, writeTries = WRITE_TRIES }) {
   try {
     if (before?.kind === 'window' && !e) closeWindow(before);
     if (!file || !e) return { recorded: false, tampered: false };
-    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, waitMs, pollMs, env, onWait, writeTries });
+    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, changedByRun, waitMs, pollMs, env, onWait, writeTries });
     const storeChanged = readStoreText(file) !== before;
     // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
-    if (!storeChanged && !tamperReason) return { recorded: append(file, e, { lockHeld: true }), tampered: false };
+    if (!storeChanged && !tamperReason) return { recorded: append(file, asStored(e, { changedByRun }), { lockHeld: true }), tampered: false };
     const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
-    const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
+    const red = asStored(e, { reason, changedByRun });
     if (storeChanged) {
       // `before` holds every entry a reader saw then (readStoreText), so the run folder goes with the rest of the change.
       writeStore(file, add(parseStore(before), red));
@@ -984,32 +998,15 @@ function externalNames(cfg) {
 }
 
 /**
- * Does the GitHub runs list (`gh run list --commit <sha> --json databaseId,name,workflowName,status,conclusion,headSha`)
- * show every listed check green on exactly `sha`? A run counts for a name when its workflowName or name equals it and
- * its headSha equals the full sha. The newest run of a name (the highest databaseId) decides, and it must be completed
- * with conclusion success (skipped and neutral are not a test run). An empty list counts nothing. Pure.
+ * Does the GitHub runs list (`gh run list --json`, lib/ciWatch.js runListArgs) show every listed workflow green on exactly
+ * `sha`? Which run counts is the CI proof's own rule (ciCheck), so the two can never disagree. An empty list counts
+ * nothing. Pure.
  * @returns {{ ok: boolean, reason: string, checks: { name: string, id: number }[] }}
  */
 function externalCheck(runs, { sha, names }) {
-  const want = commandList(names);
-  if (!want.length)
+  if (!commandList(names).length)
     return { ok: false, reason: 'gateEvidence.external is empty, so no external check counts; the full gate runs here', checks: [] };
-  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: 'no full commit sha to ask about', checks: [] };
-  const list = (Array.isArray(runs) ? runs : []).filter(
-    (r) => isObject(r) && String(r.headSha ?? '').toLowerCase() === sha.toLowerCase(),
-  );
-  const checks = [];
-  for (const name of want) {
-    const mine = list.filter((r) => r.workflowName === name || r.name === name);
-    if (!mine.length) return { ok: false, reason: `no run of ${name} on ${sha.slice(0, 12)}`, checks: [] };
-    const newest = mine.reduce((a, b) => (Number(b.databaseId) > Number(a.databaseId) ? b : a));
-    if (newest.status !== 'completed')
-      return { ok: false, reason: `${name} on ${sha.slice(0, 12)} is not done (${newest.status})`, checks: [] };
-    if (newest.conclusion !== 'success')
-      return { ok: false, reason: `${name} on ${sha.slice(0, 12)} is ${newest.conclusion || 'without a result'}`, checks: [] };
-    checks.push({ name, id: Number(newest.databaseId) || 0 });
-  }
-  return { ok: true, reason: `${want.join(', ')} green on ${sha.slice(0, 12)}`, checks };
+  return ciCheck(runs, { sha, names });
 }
 
 /**

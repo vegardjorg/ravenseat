@@ -1005,8 +1005,9 @@ for (const file of conflicts) {
 
 // ---- 3) Validation ---------------------------------------------------------------------
 const error = [];
-const changed = git('diff', '--name-only', 'HEAD').split('\n').filter(Boolean);
-const checked = [...new Set([...resolved, ...changed])].filter((f) => fs.existsSync(f));
+// Only the files resolved here: git merged the others itself, and after a clean merge a diff against HEAD shows only the
+// user's own uncommitted work.
+const checked = resolved.filter((f) => fs.existsSync(f));
 // Two identifier-like list values in a row without a comma: SQL joins them into one string, and
 // both disappear from the list. Messages split over several lines have whitespace inside the string and are
 // deliberate concatenations; they are not flagged.
@@ -1027,7 +1028,7 @@ for (const f of checked) {
     const r = spawnSync('node', ['--check', f], { encoding: 'utf8' });
     if (r.status !== 0) error.push(`${f}: node --check failed`);
   }
-  if (resolved.includes(f) && f.endsWith('.sql')) {
+  if (f.endsWith('.sql')) {
     const L = t.split('\n');
     for (let i = 0; i < L.length; i++) {
       if (!identLine.test(L[i])) continue;

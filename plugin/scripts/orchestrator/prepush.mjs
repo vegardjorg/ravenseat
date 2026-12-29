@@ -5,7 +5,7 @@
 //   ravenseat prepush        run push.prepush in the main tree, at most push.prepushTimeoutSec (default 600 s)
 //
 // Exit: the command's exit code (0 green); 2 when push.prepush is not set, the tree is dirty, or HEAD moved during the
-// run (nothing is recorded then). A time-out is recorded red. push-check stays read-only: it only reads the record.
+// run (nothing is recorded then). A time-out ends the command's whole process tree and is recorded red. push-check stays read-only: it only reads the record.
 // =============================================================
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -47,10 +47,13 @@ function main() {
   const startedAt = new Date().toISOString();
   console.log(`pre-push: ${command} on ${sha.slice(0, 8)} (time limit ${limit} s)`);
   const t0 = Date.now();
-  const r = spawnSync(command, { cwd: root, shell: true, stdio: 'inherit', timeout: limit * 1000, killSignal: 'SIGTERM' });
+  // At the limit the whole process tree ends (lib/treeRun.js): spawnSync's own time-out ends only the shell, and the tests
+  // under it ran on beside the next try. The output still goes straight to the terminal.
+  const live = (file, args, o) => spawnSync(file, args, { ...o, stdio: ['ignore', 'inherit', 'inherit', 'pipe'] });
+  const r = require('./lib/treeRun.js').runBounded(command, { cwd: root, timeoutMs: limit * 1000, spawn: live });
   const sec = Math.round((Date.now() - t0) / 100) / 10;
-  const timedOut = r.error?.code === 'ETIMEDOUT';
-  const exit = timedOut ? null : r.status ?? 1;
+  const timedOut = r.timedOut;
+  const exit = timedOut ? null : r.error ? r.status || 1 : r.status ?? 1;
   // The run must have tested exactly this tip: a commit or a file change during it makes the record worthless.
   const after = dirty();
   if (head() !== sha || after === null || after.length) {

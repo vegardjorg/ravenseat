@@ -112,6 +112,12 @@ function escapeCloses(form, text) {
 function editForm(k, f) {
   const v = f.values;
   const keep = (name) => (e) => (v[name] = e.target.value);
+  // Value, size and class: `v` holds one only while it differs from what the form was drawn with, so Save never puts
+  // back an older value over one the CLI set while the form was open.
+  const keepChanged = (name, shown) => (e) => {
+    if (e.target.value === shown) delete v[name];
+    else v[name] = e.target.value;
+  };
   const value = el('input', {
     id: 'edit-value',
     type: 'number',
@@ -120,7 +126,7 @@ function editForm(k, f) {
     step: '1',
     value: v.value ?? String(k.value ?? ''),
   });
-  value.addEventListener('input', keep('value'));
+  value.addEventListener('input', keepChanged('value', String(k.value ?? '')));
   const content = el('input', {
     id: 'edit-content',
     type: 'number',
@@ -129,14 +135,14 @@ function editForm(k, f) {
     step: '1',
     value: v.content_min ?? String(k.content_min ?? ''),
   });
-  content.addEventListener('input', keep('content_min'));
+  content.addEventListener('input', keepChanged('content_min', String(k.content_min ?? '')));
   const klass = el(
     'select',
     { id: 'edit-class' },
     TASK_CLASSES.map((c) => el('option', { value: c, text: `${c} ${TASK_CLASS_NAMES[c]}` })),
   );
   klass.value = v.class ?? k.class ?? 'K';
-  klass.addEventListener('change', keep('class'));
+  klass.addEventListener('change', keepChanged('class', k.class ?? 'K'));
   // The description (2c4, lib/taskDescription.js): the short human summary at the top of the panel. It starts from
   // the task's description as /api/task gave it (the card data does not carry it), so the field waits, disabled,
   // until the details are fetched: saving an empty field before then would remove a description the owner never saw.
@@ -243,7 +249,8 @@ function editForm(k, f) {
   );
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const fields = { value: value.value, content_min: content.value, class: klass.value };
+    const fields = {};
+    for (const name of ['value', 'content_min', 'class']) if (v[name] != null) fields[name] = v[name];
     // Only a description the owner changed is sent, so an unchanged one is never rewritten.
     if (loaded && description.value !== startDescription) fields.description = description.value;
     if (run && model.value !== (run.model ?? '')) fields.model = model.value;

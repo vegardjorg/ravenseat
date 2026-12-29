@@ -465,9 +465,9 @@ function runLeftoverRule(ctx, { execute, now }) {
 /** LOG-PRUNE-1: changelog-archive month files by age and size (lib/changelogArchive.js pruneVerdicts). */
 function changelogArchiveRule(ctx, { execute, now }) {
   const out = emptyResult();
-  const { months, currentSize } = CA.archiveMonths(ctx.folder);
+  const { months } = CA.archiveMonths(ctx.folder);
   out.found = months.length;
-  for (const v of CA.pruneVerdicts(months, { now, currentSize })) {
+  for (const v of CA.pruneVerdicts(months, { now })) {
     if (v.keep) {
       keep(out, v.reason);
       continue;

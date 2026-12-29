@@ -472,7 +472,7 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // A commit made during the run means the run checked neither commit exactly: no sha then.
     const sha = START.sha && head.sha === START.sha ? START.sha : null;
     const evidence = evidenceWanted().wanted;
-    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, lockWaitSec, layers: [...LAYERS], minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, rerunDurations, errors, evidence });
+    const row = TL.gateRow({ track, branch, kind, gates: ran, notRun, failed, durationSec, exit, timedOut, attempt, sha, clean: changedByRun ? false : START.clean, tree: sha ? START.tree : null, ...reuseKeys(), waitSec, lockWaitSec, layers: [...LAYERS], minFreeMemoryPct, startFreeMemoryPct, flaky, flakyFiles, durations, rerunDurations, errors, evidence });
     // DEVTEST-LOG-1: the gate log files of the commands still red (their full output), so a red row with a short or
     // empty error excerpt still says where the output is. Only on a row that is not green.
     const logs = exit !== 0 ? (logFiles ?? gateLogsOf(row.failed ?? failed ?? [])) : [];
@@ -514,20 +514,29 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
  */
 function startState(at = cwd) {
   const inPlace = at === cwd;
-  const run =
-    inPlace
-      ? git
-      : (...a) => {
-          // fu1 review L1: read the copy, not a tree the parent's GIT_* variables name (that would fail open).
-          const env = { ...process.env };
-          for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[k];
-          const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env, windowsHide: true });
-          return r.status === 0 ? r.stdout : null;
-        };
+  const run = gitAt(at);
   // The tree id comes in the same call (GF-6 measurement, lib/gateReuse.js): no extra process start.
   const [sha, tree, branch] = (inPlace ? startFacts() : null) ?? (run('rev-parse', 'HEAD', 'HEAD^{tree}') || '').split(/\r?\n/).map((l) => l.trim());
   const status = run('status', '--porcelain', '--untracked-files=no');
   return { sha: sha || null, tree: tree || null, branch: branch || null, clean: status == null ? undefined : status.trim() === '' };
+}
+
+/** git in `at`: the gate folder, or the clean copy. Gives the output, null when git fails. */
+function gitAt(at) {
+  if (at === cwd) return git;
+  return (...a) => {
+    // fu1 review L1: read the copy, not a tree the parent's GIT_* variables name (that would fail open).
+    const env = { ...process.env };
+    for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[k];
+    const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env, windowsHide: true });
+    return r.status === 0 ? r.stdout : null;
+  };
+}
+
+/** The changed tracked files where the commands run, one status line each; null when git cannot tell. */
+function trackedChanges() {
+  const out = gitAt(runCwd)('-c', 'core.quotepath=off', 'status', '--porcelain', '--untracked-files=no');
+  return out == null ? null : out.split(/\r?\n/).filter(Boolean);
 }
 
 /**
@@ -580,6 +589,8 @@ function reuseKeys() {
 }
 // Read again after a wait in the gate queue: the run checks the commit that is there when its commands start.
 let START = startState();
+/** Did tracked files change while the commands ran (set after them)? Then a green run is recorded as not clean. */
+let changedByRun = false;
 // The gate command running now, for the signal handlers. Up here because --precheck runs before the code further down.
 let runningChild = null;
 
@@ -721,6 +732,7 @@ function recordEvidence(fields) {
     headNow: () => HEAD_END,
     trackOption: option('--track'),
     cleanRun,
+    changedByRun,
     timedOutGates,
     stalledGates,
     notStarted: [...skippedAfterStall, ...skippedAfterRed],
@@ -740,7 +752,7 @@ function closeOverloaded() {
     mode,
     sha: START.sha,
     tree: START.tree,
-    clean: cleanRun ? true : START.clean,
+    clean: cleanRun ? true : START.clean, // read only for a tampered run, which is red: it must count
     overloaded: [...overloadedGates.keys()],
     gates,
     failed: failedGates,
@@ -1099,7 +1111,7 @@ if (mode === 'delta' && !evidenceWanted().wanted) {
 // ---- gateEvidence.mode external (owner decision B2): a green CI run on exactly this commit as the full gate ----
 // Only for --full, only when this run records evidence (the orchestrator's side: --evidence or the main checkout, never
 // a track's own run), only on a clean tree. gh lists the runs for HEAD's sha; every name in gateEvidence.external must
-// have its newest run completed green on exactly that sha (lib/gateEvidence.js externalCheck). Then an external-ci entry
+// have a green push run on exactly that sha, by the CI proof's rule (lib/gateEvidence.js externalCheck). Then an external-ci entry
 // is recorded and nothing runs here. Otherwise the reason is printed and the full gate runs here as in own. An empty list
 // counts nothing, and says so. QUEUE_CI_GH: a module whose default export (args) => { code, out } replaces gh (the
 // tests, as for ravenseat push-check --watch-ci; never set it otherwise).
@@ -1622,6 +1634,9 @@ if (mode === 'delta') {
 /** The tree as git status shows it (untracked included), for --delta's clean-tree check after the run. */
 const treeStatus = () => git('status', '--porcelain', '--untracked-files=normal');
 const STATUS_BEFORE = mode === 'delta' ? treeStatus() : null;
+// The tracked changes before the commands, for the check after them: none in a clean gate folder, read in a clean copy. An
+// archive copy has no git, and a folder that was not clean is recorded as that already: null, no check.
+const CHANGED_BEFORE = cleanRun ? (cleanRun.copy === 'worktree' ? (trackedChanges() ?? []) : null) : START.clean === true ? [] : null;
 
 // Before the first gate command: does this run record evidence, and the store's text for the tamper check.
 const WANT = evidenceWanted();
@@ -2290,6 +2305,19 @@ const surfaceChange = SURFACE.finish({ drift: WANT.wanted });
 // commit or a switch made during the run is seen here (START is from before the commands and never stands in for it).
 // For --delta after its tree status, so a commit made between the two is still seen.
 const TREE_AFTER = mode === 'delta' ? treeStatus() : null;
+// A command that rewrites tracked files (a fixer, code generation) or an edit during the run: the commands after it tested
+// other files than the commit's. Untracked output does not count. A status git cannot read counts as changed.
+if (CHANGED_BEFORE) {
+  const after = trackedChanges();
+  const names = after?.filter((l) => !CHANGED_BEFORE.includes(l)).map((l) => l.slice(3)) ?? null;
+  if (!names || names.length) {
+    changedByRun = true;
+    const what = names ? `tracked files changed while the gates ran: ${names.slice(0, 10).join(', ')}${names.length > 10 ? ` +${names.length - 10} more` : ''}` : 'git status could not be read after the gates';
+    const text = `NOT CLEAN: ${what}. The run is no green proof for ${String(START.sha).slice(0, 12)}. Commit the changes (or let the gate only check), then run it again.`;
+    console.log(text);
+    if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+  }
+}
 const HEAD_END = headNow();
 const TESTS_SEEN = testsSeenOfRun();
 // --delta (DP-1): green only with more than 0 tests and the tree (untracked included) and HEAD as before the run, and

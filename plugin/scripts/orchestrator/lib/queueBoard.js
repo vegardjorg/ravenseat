@@ -1118,12 +1118,13 @@ const SORT_STATUSES = new Set(['waiting', 'proposed']);
 
 /**
  * The suggestions "Accept proposed" uses: id → project (queueLogic.classifyQueue: move, sort with proposed, and disagree with
- * counterProposal), only for tasks that are waiting or proposed.
+ * counterProposal), only for tasks that are waiting or proposed. `auto`: the board's automatic call, which gets only
+ * "move" (no project today, a safe proposal): a project somebody chose is never replaced without the owner's click.
  * @returns {Map<string, string>}
  */
-function sortSuggestion(queue) {
+function sortSuggestion(queue, { auto = false } = {}) {
   const out = new Map();
-  for (const r of sortList(queue)) if (r.proposed) out.set(r.id, r.proposed);
+  for (const r of sortList(queue)) if (r.proposed && (!auto || r.type === 'move')) out.set(r.id, r.proposed);
   return out;
 }
 
@@ -2131,6 +2132,7 @@ const bulkText = (x, max) =>
  *   continue                                      → edit-many [{ id, parked: null }] (only those that are parked)
  *   batch-in / batch-out                          → edit-many [{ id, batched: true | false }]
  *   label-add / label-remove val { label } → edit-many [{ id, labels }] (only those that actually change)
+ *   accept-suggestion val { auto? }             → edit-many [{ id, project }] (sortSuggestion)
  *   rank       val { space: top|bottom|over|under, ref? } → queue.mjs rank
  *   batch-pack   val { new_id?, title? }        → queue.mjs batch pack (a new id is proposed when it is missing)
  * @returns {{ error: string[] } | { error: [], command: 'edit-many', content: object }
@@ -2150,7 +2152,7 @@ function bulkPlan(queue, action, ids, val = {}) {
   const tasks = (field) => ({ tasks: list.map((id) => ({ id, ...field(perId.get(id)) })) });
 
   if (action === 'accept-suggestion') {
-    const proposed = sortSuggestion(queue);
+    const proposed = sortSuggestion(queue, { auto: v.auto === true });
     const rows = list
       .filter((id) => proposed.has(id))
       .map((id) => ({ id, project: proposed.get(id) }));

@@ -63,6 +63,7 @@ const F = require('../../../../plugin/scripts/orchestrator/lib/queueFollow.js') 
   ) => Answer;
   markReported: (r: Register, id: string, path: string, o: { now: string }) => Answer;
   reportText: (p: Entry, o: { now: string }) => string;
+  mergedReport: (old: string, p: Entry, o: { now: string }) => string;
   followCounts: (r: Register, today: string) => { active: number; due: number; first: string | null; decision: number };
   countLine: (x: { follow: object; findings: { new: number } | null; inbox: { new: number; proposals?: number; triage?: string } | null }) => {
     line: string | null;
@@ -337,6 +338,29 @@ describe('queueFollow: the report', () => {
 });
 
 // ---- queue.mjs follow against a temporary data folder -------------------------------------------------------------
+describe('mergedReport (SCAN-HIST-1): a report that is there already', () => {
+  const p = { ...baseEntry(), status: 'reported', log: [{ at: NOW, source: 'agent', text: 'one' }], report_template: [] } as Entry;
+  const later = { ...p, log: [...p.log, { at: NOW, source: 'agent', text: 'two' }] };
+  const closed = { ...p, decision: 'Stop.' };
+  const old = F.reportText(p, { now: NOW });
+
+  it('open: a filled Findings section stays, an empty one takes the new log text', () => {
+    expect(F.mergedReport(old, later, { now: NOW })).toBe(F.reportText(later, { now: NOW }));
+    const filled = old.replace(': one\n', ': one\n\nIt held.\n');
+    expect(F.mergedReport(filled, later, { now: NOW })).toContain(': one\n\nIt held.\n');
+  });
+
+  it('without a heading of the template it is kept as it is, and close adds the decision at the end', () => {
+    const own = '# My report\n\nIt held.\n';
+    expect(F.mergedReport(own, later, { now: NOW })).toBe(own);
+    expect(F.mergedReport(own, closed, { now: NOW })).toBe(`${own}\n## Owner decision\n\nStop.\n`);
+  });
+
+  it('close leaves what follows the decision', () => {
+    expect(F.mergedReport(`${old}\n## Appendix\n\nRaw.\n`, closed, { now: NOW })).toMatch(/## Owner decision\n\nStop\.\n\n## Appendix\n\nRaw\.\n$/);
+  });
+});
+
 describe('queue.mjs follow', () => {
   const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
   let folder = '';
@@ -406,10 +430,20 @@ describe('queue.mjs follow', () => {
     expect(readReg().entries[0].status).toBe('reported');
     expect(run(['show']).out).not.toMatch(/TO REPORT/);
 
+    // SCAN-HIST-1: what is written in the report stays, through a second report and the close.
+    const edited = readFileSync(repFile, 'utf8').replace(/(## Recommendation\n\n)[^\n]+/, '$1Go back.\n\n## Appendix\n\nRaw numbers.');
+    writeFileSync(repFile, edited);
+    expect(run(['follow', 'log', 'F-TEST', '--text', 'again', '--value', 'count=5']).code).toBe(0);
+    expect(run(['follow', 'report', 'F-TEST']).code).toBe(0);
+    const second = readFileSync(repFile, 'utf8');
+    expect(second).toContain('last: 5');
+    expect(second).toContain(': again');
+    expect(second).toContain('## Recommendation\n\nGo back.\n\n## Appendix\n\nRaw numbers.\n\n## Owner decision');
+
     const c = run(['follow', 'close', 'F-TEST', '--decision', 'Back to manual.']);
     expect(c.code).toBe(0);
     expect(c.out).toMatch(/Close action.*\n {2}ravenseat compact manual/);
-    expect(readFileSync(repFile, 'utf8')).toContain('Back to manual.');
+    expect(readFileSync(repFile, 'utf8')).toBe(second.replace(/\(not decided;[^\n]*/, 'Back to manual.'));
     expect(readReg().entries[0].decision).toBe('Back to manual.');
   });
 

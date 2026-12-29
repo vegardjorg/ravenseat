@@ -140,27 +140,38 @@ describe('changelog-archive month files (90 days, size cap, never the newest)', 
     expect(CA.ARCHIVE_KEEP_DAYS).toBe(90);
     expect(CA.ARCHIVE_CAP_BYTES).toBe(20 * 1024 * 1024);
     const list = [month('2026-06', NOW - 170 * DAY, 10), month('2026-10', NOW - 50 * DAY, 60), month('2026-11', NOW - 20 * DAY, 30), month('2026-12', NOW - DAY, 50)];
-    const v = CA.pruneVerdicts(list, { now: NOW, currentSize: 10, capBytes: 100 });
+    const v = CA.pruneVerdicts(list, { now: NOW, capBytes: 80 });
     expect(v.map((x: { keep: boolean }) => x.keep)).toEqual([false, false, true, true]);
     expect(v[0].reason).toBe('older than 90 days');
     expect(v[1].reason).toBe('over the size cap (oldest first)');
   });
 
+  it('SCAN-HIST-1: a current file and a newest month over the cap alone take no older month with them', () => {
+    const folder = dataFolder();
+    const MB = 1024 * 1024;
+    const older = put(folder, 'changelog-archive-2026-10.jsonl', 50 * DAY, 'x');
+    const newest = put(folder, 'changelog-archive-2026-11.jsonl', 20 * DAY, 'x');
+    const current = put(folder, CA.FILE, HOUR, 'x');
+    for (const f of [newest, current]) fs.truncateSync(f, 21 * MB);
+    const k = kind(sweep({ folder, now: NOW }, { execute: true, force: true, now: NOW, rules: only('changelog-archive') }), 'changelog-archive');
+    expect(k.error).toBeNull();
+    for (const f of [older, newest, current]) expect(fs.existsSync(f), f).toBe(true);
+  });
+
   it('a month that ended exactly 90 days ago stays; one a millisecond older goes', () => {
     const list = [month('2026-08', NOW - 90 * DAY - 1, 1), month('2026-09', NOW - 90 * DAY, 1), month('2026-12', NOW, 1)];
-    const v = CA.pruneVerdicts(list, { now: NOW, currentSize: 0, capBytes: 1000 });
+    const v = CA.pruneVerdicts(list, { now: NOW, capBytes: 1000 });
     expect(v.map((x: { keep: boolean }) => x.keep)).toEqual([false, true, true]);
   });
 
-  it('archiveMonths lists the month files oldest first with their sizes, and the current file size (0 when missing)', () => {
+  it('archiveMonths lists the month files oldest first with their sizes, without the current file', () => {
     const folder = dataFolder();
-    expect(CA.archiveMonths(folder)).toEqual({ months: [], currentSize: 0 });
+    expect(CA.archiveMonths(folder)).toEqual({ months: [] });
     put(folder, 'changelog-archive-2026-11.jsonl', 20 * DAY, '{"nr":2}\n');
     put(folder, 'changelog-archive-2026-10.jsonl', 50 * DAY, '{"nr":1}\n');
     put(folder, 'notes.jsonl', DAY, 'x');
     put(folder, CA.FILE, HOUR, '12345');
     const r = CA.archiveMonths(folder);
-    expect(r.currentSize).toBe(5);
     expect(r.months.map((m: { month: string; size: number }) => [m.month, m.size])).toEqual([
       ['2026-10', 9],
       ['2026-11', 9],
@@ -168,7 +179,7 @@ describe('changelog-archive month files (90 days, size cap, never the newest)', 
   });
 
   it('the newest month stays even when it is old and alone over the cap', () => {
-    const v = CA.pruneVerdicts([month('2026-01', NOW - 300 * DAY, 500)], { now: NOW, currentSize: 0, capBytes: 100 });
+    const v = CA.pruneVerdicts([month('2026-01', NOW - 300 * DAY, 500)], { now: NOW, capBytes: 100 });
     expect(v.map((x: { keep: boolean }) => x.keep)).toEqual([true]);
   });
 

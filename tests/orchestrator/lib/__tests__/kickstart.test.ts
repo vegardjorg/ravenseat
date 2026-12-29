@@ -58,6 +58,41 @@ describe('detectChecks', () => {
     // Without a folder listing there is no .NET marker to find: nothing, not a guess.
     expect(K.detectChecks(repo({ 'App.csproj': '' })).checks).toEqual([]);
   });
+
+  // SCAN-SETUP-1 (H5): the name of a script says nothing about what it does.
+  it('a script that changes files or never ends is left out and named; the next name of that kind is taken', () => {
+    const found = (scripts: object) => K.detectChecks(repo({ 'package.json': pkg(scripts) }));
+    for (const text of ['eslint . --fix', 'prettier --write .', 'jest --watch', 'jest --watchAll', 'tsc -w', 'concurrently "tsc -w" "x"']) {
+      expect(found({ lint: text }), text).toMatchObject({ checks: [], leftOut: [{ script: 'lint', text, source: 'package.json' }] });
+    }
+    for (const text of ['eslint . --fix-dry-run', 'ng test --watch=false', 'react-scripts test --watchAll=false', 'tsc -b tsconfig-w']) {
+      expect(found({ lint: text }), text).toMatchObject({ checks: [{ command: 'npm run lint' }] });
+      expect(found({ lint: text }).leftOut, text).toBeUndefined();
+    }
+    expect(found({ typecheck: 'tsc -w', tsc: 'tsc --noEmit' }).checks).toMatchObject([{ command: 'npm run tsc' }]);
+  });
+
+  // SCAN-SETUP-1 (H4): frontend/ and backend/ with nothing at the root gave empty gates.
+  describe('one level down', () => {
+    const tree = (files: Record<string, string>) => ({
+      exists: (f: string) => f in files || Object.keys(files).some((k) => k.startsWith(`${f}/`)),
+      read: (f: string) => files[f] ?? null,
+      list: (d: string) => [...new Set(Object.keys(files).filter((f) => !d || f.startsWith(`${d}/`)).map((f) => (d ? f.slice(d.length + 1) : f).split('/')[0]))],
+    });
+    const parts = { 'frontend/package.json': pkg({ test: 'vitest run', build: 'vite build', lint: 'eslint . --fix' }), 'backend/pyproject.toml': '[tool.ruff]\n[tool.pytest]\n' };
+    it('every folder with checks is proposed with cd, and the script left out is named with its folder', () => {
+      const found = K.detectChecks(tree({ ...parts, 'my api/go.mod': '' }));
+      expect(found.stacks).toEqual(['Python', 'Node', 'Go']);
+      expect(K.gateLists(found.checks).quick).toEqual(['cd backend && ruff check --no-fix .', 'cd backend && pytest', 'cd frontend && npm test', 'cd "my api" && go vet ./...', 'cd "my api" && go test ./...']);
+      expect(found.checks.at(2)).toMatchObject({ source: 'frontend/package.json' });
+      expect(found.leftOut).toEqual([{ script: 'lint', text: 'eslint . --fix', source: 'frontend/package.json' }]);
+    });
+    it('not when the root has a check, not in installed code, and never a name the shell would run', () => {
+      expect(K.detectChecks(tree({ ...parts, 'go.mod': '' })).stacks).toEqual(['Go']);
+      const name = ['a$', '(b)'].join('');
+      expect(K.detectChecks(tree({ 'node_modules/package.json': pkg({ test: 'x' }), [`${name}/go.mod`]: '', 'x&y/go.mod': '', '.x/go.mod': '', 'docs/a.md': '' }))).toEqual({ stacks: [], checks: [] });
+    });
+  });
 });
 
 describe('gateLists', () => {
@@ -288,6 +323,16 @@ describe('gatePrograms and programFound (doctor: a gate whose program is not ins
   it('marks a word with a slash as a path, resolved from the repo root', () => {
     const [p] = K.gatePrograms(['./scripts/check.sh --fast']);
     expect(p).toEqual({ program: './scripts/check.sh', command: './scripts/check.sh --fast', path: true });
+  });
+
+  it('SCAN-SETUP-1 (H7): a relative path after a first cd is read from that folder, and after any other cd it is not judged', () => {
+    const at = (c: string) => K.gatePrograms([c]).map((p: { program: string; dir?: string }) => [p.program, p.dir]);
+    expect(at('cd backend && ./gradlew test')).toEqual([['./gradlew', 'backend']]);
+    expect(at('cd "my api" && pytest && /opt/x')).toEqual([['pytest', undefined], ['/opt/x', undefined]]);
+    for (const c of ['cd a && cd b && ./x', './y && cd a && ./x', '(cd a && ./x)', 'cd $DIR && ./x', 'cd - && ./x']) expect(at(c).map(([p]: string[]) => p), c).not.toContain('./x');
+    const o = { platform: 'linux', root: '/repo', isFile: (f: string) => f === '/repo/backend/./gradlew', join: (...a: string[]) => a.join('/'), resolve: (r: string, f: string) => `${r}/${f}`, delimiter: ':' };
+    expect(K.unrunnableGates(['cd backend && ./gradlew test'], null, o)).toEqual([]);
+    expect(K.unrunnableGates(['cd backend && ./gone', './gradlew test'], null, o)).toHaveLength(2);
   });
 
   it('finds a program in a PATH folder (with PATHEXT on Windows) or a path in the repo, never runs it', () => {

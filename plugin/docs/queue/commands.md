@@ -322,6 +322,7 @@ While off, every `follow` command answers "Follow is off (features.follow in que
 - From the end date (the machine's local calendar day) the entry is `to-report`: `show` and `orchestrator pulse`
   count it as TO REPORT (printed when a count changes; show --full: every time) until `follow report <id>` writes `<dataFolder>/follow/<id>-report.md` from the fixed template
   (Question, Setup, Measurements, Findings, Deviations and losses, Recommendation, Owner decision).
-- `follow close <id> --decision "…"` (or `--cancelled`) records the owner decision, writes the report again with it
-  and prints the close action. The command never runs the close action itself.
+- `follow close <id> --decision "…"` (or `--cancelled`) records the owner decision, puts it under `## Owner decision`
+  in the report (the rest of the file stays as it is) and prints the close action. The command never runs the close
+  action itself. A second `follow report` updates the measurements and keeps the sections that are filled in.
 - The board shows the entries read only at `/follow`.

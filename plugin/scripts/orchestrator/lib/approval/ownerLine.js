@@ -302,6 +302,52 @@ function commandWordsBeforeIds(text, call, ids) {
   return out;
 }
 
+/**
+ * True when the call's own command word stands right before each of its ids, everywhere the line names them, with no other
+ * command word since the id before ("Merge T-1, start T-2"; not "Park T-1, merge T-2" or "cancel merge T-1").
+ */
+function commandLeadsIds(text, call) {
+  const c = callIds(call);
+  if (c.unreadable || !c.ids.length) return false;
+  const whole = wholeIds(call, c.ids);
+  const led = new Set();
+  let since = []; // the words since the id before
+  for (const word of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap((w) => idWords(w, whole))) {
+    const w = word.toLowerCase();
+    if (!ID_TOKEN.test(word) && !word.includes('.')) {
+      since.push(w);
+      continue;
+    }
+    const own = c.ids.filter((id) => namesId(new Set([w]), id));
+    if (own.length && (since.at(-1) !== c.name || since.filter((x) => LINE_VERBS.has(x)).length > 1)) return false;
+    own.forEach((id) => led.add(id));
+    since = [];
+  }
+  return c.ids.every((id) => led.has(id));
+}
+
+/** The command words that decide which call a line covers. c: callIds of the call; tokens: the line's. */
+function lineVerbs(text, call, c, tokens) {
+  // r2 (S2-L1): a line that names command words covers only those commands ("approve T-1" never passes park T-1).
+  // HF2-OWNER (B3b): for resolve with ids (it only records the owner's answer to the questions the line names) a word
+  // counts as a command only right before an id ("approve T-1" still never passes resolve T-1); elsewhere it is the
+  // answer's own everyday word ("Yes, add it to the plan for Q-12" answers Q-12, it is no add or plan).
+  const answers = c.name === 'resolve' && c.ids.length > 0;
+  return answers ? commandWordsBeforeIds(text, call, c.ids) : [...tokens].filter((t) => LINE_VERBS.has(t));
+}
+
+/**
+ * The other command words of a line that names every id of the call: they, and no missing name, are why the line passes
+ * nothing by itself (lineNamesCall). [] when an id is missing or cannot be read, or the line has no other command word.
+ */
+function otherCommands(text, call) {
+  const c = callIds(call);
+  if (c.unreadable || !c.ids.length) return [];
+  const tokens = lineTokens(text, call, c.ids);
+  if (!c.ids.every((id) => namesId(tokens, id))) return [];
+  return [...new Set(lineVerbs(text, call, c, tokens))].filter((w) => w !== c.name);
+}
+
 /** The --allow-* flags of a call, lower case, without a value. */
 const allowFlags = (call) =>
   [...new Set(splitSaid((call?.args ?? []).map(String)).args.map((x) => String(x).toLowerCase().split('=')[0]).filter((x) => x.startsWith('--allow-')))];
@@ -317,12 +363,8 @@ function lineNamesCall(text, call, { question = false } = {}) {
   // PREPUSH-CLEAN-1 (2): a digest-bound decide --apply file is named when the line names every id the file answers.
   const fileIds = c.name === 'decide' ? applyFileIds(call) : null;
   const tokens = lineTokens(text, call, fileIds ?? c.ids);
-  // r2 (S2-L1): a line that names command words covers only those commands ("approve T-1" never passes park T-1).
-  // HF2-OWNER (B3b): for resolve with ids (it only records the owner's answer to the questions the line names) a word
-  // counts as a command only right before an id ("approve T-1" still never passes resolve T-1); elsewhere it is the
-  // answer's own everyday word ("Yes, add it to the plan for Q-12" answers Q-12, it is no add or plan).
   const answers = c.name === 'resolve' && c.ids.length > 0;
-  const verbs = answers ? commandWordsBeforeIds(text, call, c.ids) : [...tokens].filter((t) => LINE_VERBS.has(t));
+  const verbs = lineVerbs(text, call, c, tokens);
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (fileIds) return fileIds.every((id) => namesId(tokens, id));
   if (c.ids.length) {
@@ -443,6 +485,9 @@ module.exports = {
   lineNamesCall,
   allowFlags,
   commandWordsBeforeIds,
+  otherCommands,
+  commandLeadsIds,
+  LINE_VERBS,
   BARE_ASSENTS,
   askedIds,
   ownWords,

@@ -126,6 +126,52 @@ describe('setup --update in a project', () => {
     expect(fs.readFileSync(base(), 'utf8')).toContain('BASE TITLE');
   });
 
+  // SCAN-SETUP-1 (H2): the base stayed where it was after the owner had resolved a conflict, so it came back at every update.
+  describe('a resolved conflict', () => {
+    const lines = () => plugin().split('\n');
+    const saved = () => path.join(target, 'scripts', '.queue', 'setup-merge', 'CLAUDE.queue.md');
+    const mine = () => ['MY TITLE', ...lines().slice(1)].join('\n');
+    const update = (o = {}) => setupProject({ target, update: true, ...o });
+    beforeEach(() => {
+      setupProject({ target });
+      fs.writeFileSync(base(), ['BASE TITLE', ...lines().slice(1)].join('\n'));
+      fs.writeFileSync(copy(), mine());
+      expect(update().conflicts).toEqual(['CLAUDE.queue.md']);
+    });
+
+    it.each([
+      ['both lines kept', () => `MY TITLE\n${plugin()}`],
+      ['the own line kept, so the copy is as it was', () => mine()],
+    ])('%s: it does not come back, and the text stays', (_name, resolve) => {
+      const text = resolve();
+      fs.writeFileSync(saved(), text);
+      fs.copyFileSync(saved(), copy());
+      expect(update({ dry: true }).conflicts).toEqual([]);
+      expect(fs.readFileSync(base(), 'utf8')).toContain('BASE TITLE');
+      for (let run = 0; run < 2; run++) expect(update()).toMatchObject({ conflicts: [], ownEdits: ['CLAUDE.queue.md'] });
+      expect(fs.readFileSync(copy(), 'utf8')).toBe(text);
+      expect(fs.readFileSync(base(), 'utf8')).toBe(plugin());
+    });
+
+    it('not resolved, or markers left in the copy: the base does not move, and the conflict is said again', () => {
+      expect(update().conflicts).toEqual(['CLAUDE.queue.md']);
+      fs.copyFileSync(saved(), copy());
+      expect(update().conflicts).toEqual(['CLAUDE.queue.md']);
+      expect(fs.readFileSync(base(), 'utf8')).toContain('BASE TITLE');
+    });
+
+    it('resolved, and the plugin has changed again since: that change is still merged in', () => {
+      const now = plugin().replace(/\r\n/g, '\n'); // a merge is written with LF
+      const older = now.replace(/\n[^\n]*\n$/, '\nan older last line\n');
+      expect(older).not.toBe(now);
+      SM.writeConflict(path.join(target, 'scripts', '.queue'),'CLAUDE.queue.md', { merge: 'x', local: mine(), upstream: older });
+      const resolved = `MY TITLE\n${older}`;
+      fs.writeFileSync(copy(), resolved);
+      expect(update()).toMatchObject({ conflicts: [], merged: ['CLAUDE.queue.md'] });
+      expect(fs.readFileSync(copy(), 'utf8')).toBe(`MY TITLE\n${now}`);
+    });
+  });
+
   it('queue.config.json is never merged and gets no base', () => {
     setupProject({ target });
     const cfg = path.join(target, 'queue.config.json');

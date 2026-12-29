@@ -15,6 +15,10 @@
 // cli/catalog.mjs, cli/checks.mjs, cli/inspection.mjs) read the queue with its archive, so a declined one stays declined.
 // A task without any readable time is never a candidate.
 //
+// IN GROUPS (SCAN-HIST-1): a step rewrites the whole month file under the queue lock, so an ordinary queue write moves the
+// due tasks and questions only when GROUP_SIZE of them are due or the oldest has been due for a day; then all of them
+// move. `ravenseat archive` moves what is due at once.
+//
 // SEEN SINCE: not every status change leaves a time on the task (a cancel does not), so the pass keeps
 // queue.terminal_since = { <id>: <time it first saw the task done or cancelled> } and a task moves only N days after
 // that. A task that is open again loses its entry. So nothing moves in the first N days after the setting is turned on
@@ -99,6 +103,8 @@ const MONTHS_VERSION = 2;
 const UNDATED = 'undated';
 const MONTH_FILE = /^(?:\d{4}-(?:0[1-9]|1[0-2])|undated)\.json$/;
 const DAY_MS = 86_400_000;
+/** This many due tasks and questions make an ordinary write archive them at once (IN GROUPS in the header). */
+const GROUP_SIZE = 25;
 const TERMINAL = new Set(['done', 'cancelled']);
 const TIME_FIELDS = ['done', 'delivered', 'started', 'picked_at', 'added_at', 't_merge'];
 
@@ -215,7 +221,12 @@ function archivedQuestionIds(queue) {
  * @param {{ tasks?: object[], question?: object, resolutions?: object, resolved?: string[] }} queue
  * @param {{ days: number|null, now?: number }} o
  */
-function questionCandidates(queue, { days, now = Date.now() }) {
+function questionCandidates(queue, o) {
+  return dueQuestions(queue, o).map((d) => d.id);
+}
+
+/** questionCandidates with the time each became due, in ms: { id, due }[]. Pure. */
+function dueQuestions(queue, { days, now = Date.now() }) {
   if (!Number.isInteger(days) || days < 0) return [];
   const q = isObject(queue?.question) ? queue.question : {};
   const res = isObject(queue?.resolutions) ? queue.resolutions : {};
@@ -229,7 +240,8 @@ function questionCandidates(queue, { days, now = Date.now() }) {
     if (!(id in q) && !resolutionMoves(r)) continue;
     const known = [Date.parse(isObject(r) ? (r.time ?? '') : ''), Date.parse(isObject(q[id]) ? (q[id].added_at ?? '') : '')].filter(Number.isFinite);
     if (!known.length) continue;
-    if (Math.max(...known) + days * DAY_MS < now) out.push(id);
+    const due = Math.max(...known) + days * DAY_MS;
+    if (due < now) out.push({ id, due });
   }
   return out;
 }
@@ -237,7 +249,7 @@ function questionCandidates(queue, { days, now = Date.now() }) {
 /**
  * When the next archive pass moves something, for doctor and `ravenseat archive` (QUEUE-ARCHIVE-2). Pure.
  *   { off: true }                    the setting is null (or invalid): nothing is ever archived
- *   { now: n, ids }                  n tasks are due already: the next queue write (or `ravenseat archive`) moves them
+ *   { now: n, ids }                  n tasks are due already: `ravenseat archive` moves them, or a write (IN GROUPS)
  *   { at: <ISO>, count: n, ids }     nothing is due yet; on that UTC day the first n tasks become due
  *   { count: 0 }                     no finished task can move (none, or all held)
  */
@@ -256,7 +268,7 @@ function nextPass(queue, { days, now = Date.now() }) {
 /** One line for nextPass (doctor's history row and `ravenseat archive`). */
 function nextPassText(np, cli = 'ravenseat') {
   if (np.off) return 'archiving is off (history.archiveDoneAfterDays: none)';
-  if (np.now) return `${np.now} finished task(s) are due now: the next queue write or \`${cli} archive\` moves them`;
+  if (np.now) return `${np.now} finished task(s) are due now: \`${cli} archive\` moves them, and so does a queue write once ${GROUP_SIZE} are due or the oldest has been due for a day`;
   if (!np.count) return 'no finished task can be archived yet (none, or each is still named by an open task, in QA, or a gate)';
   return `next archive pass moves ${np.count} task(s) on ${np.at.slice(0, 10)}`;
 }
@@ -603,22 +615,27 @@ function restoreQuestions(queue, archived, ids) {
 /**
  * Moves the candidates from `queue` (changed in place) to the archive (see THE ORDER in the header). Never throws.
  * @param {object} queue
- * @param {{ folder: string, days: number|null, now?: number, save?: (files: object[]) => void, fsImpl?: object }} o
+ * @param {{ folder: string, days: number|null, now?: number, grouped?: boolean, save?: (files: object[]) => void, fsImpl?: object }} o
+ *   grouped: an ordinary queue write (IN GROUPS in the header); false moves everything that is due
  *   save: where the files of the step go instead of the disk (cli/context.mjs write stages them in the same store
  *   transaction as queue.json, step 7: the files then change together or not at all)
  *   save receives [{ family, id?, text }] (stepFiles); the store writes them by family and path, not in this order
  * @returns {{ moved: string[], questions: string[], restoredQuestions?: string[], error?: string }}
  *   questions: the resolved questions moved (see RESOLVED QUESTIONS in the header)
  */
-function archiveDone(queue, { folder, days, now = Date.now(), save: saveTo = null, fsImpl = fs }) {
+function archiveDone(queue, { folder, days, now = Date.now(), grouped = false, save: saveTo = null, fsImpl = fs }) {
   try {
     if (!Number.isInteger(days) || days < 0) return { moved: [], questions: [] };
     stamp(queue, now);
     dropViewCopies(queue);
-    const list = candidates(queue, { days, now });
+    const dueTasks = dueTimes(queue, { days, now }).filter((d) => d.due < now);
+    const dueQs = dueQuestions(queue, { days, now });
+    const due = [...dueTasks, ...dueQs].map((d) => d.due);
+    const wait = grouped && due.length < GROUP_SIZE && !due.some((t) => t < now - DAY_MS);
+    const list = wait ? [] : dueTasks.map((d) => d.task);
+    const qids = wait ? [] : dueQs.map((d) => d.id);
     const named = namedQuestions(queue);
     const back = archivedQuestionIds(queue).filter((id) => named.has(id));
-    const qids = questionCandidates(queue, { days, now });
     if ((!list.length && !qids.length && !back.length) || !folder) return { moved: [], questions: [] };
     // An archived question an open task names again comes back first (the archive keeps its copy).
     let restoredQuestions = [];

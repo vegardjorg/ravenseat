@@ -54,6 +54,18 @@ function heldText(id, hold) {
 }
 
 /**
+ * What keeps a waiting task out of every round whatever the limits say: the owner's hold, else the wait for another
+ * client. The two checks selectNext makes, in the words `state` uses. null when neither does.
+ */
+function neverStarts(o) {
+  const hold = holdOf(o);
+  if (hold) return heldText(o.id, hold);
+  const host = CL.currentHost();
+  const config = cfg();
+  return require('../clientLaunch.js').fillWait(o, config, (x) => clientWait(x, host, config), { hostId: host });
+}
+
+/**
  * Selects tasks that can be started now, in ranked order, within the limits.
  * The candidates are also checked against each other: two chosen tasks cannot own the same thing.
  * Projects with `pause` are skipped, and the project's `priority_bonus` is added to the task's priority.
@@ -499,5 +511,6 @@ module.exports = {
   moveBlockInText,
   state,
   clientWait,
+  neverStarts,
   baseFixPass,
 };

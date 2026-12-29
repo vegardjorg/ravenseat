@@ -56,12 +56,13 @@ function owner(p: ReturnType<typeof project>) {
 describe('the git calls of one run', () => {
   const quick = ['--quick', '--evidence', '--track', 'A'];
 
-  it('gates.mjs asks each fixed fact once: at most 10 git calls (14 before), HEAD before and after the commands', () => {
+  it('gates.mjs asks each fixed fact once: at most 11 git calls (14 before), HEAD and the tracked changes before and after the commands', () => {
     const p = project({ gates: { quick: [GATE] } });
     p.commitOk();
     const r = traced(p, 'gates.mjs', [...quick, '--cwd', p.worktree]);
     expect(r.code, r.out).toBe(0);
-    expect(r.calls.length, r.calls.join('\n')).toBeLessThanOrEqual(10);
+    expect(r.calls.length, r.calls.join('\n')).toBeLessThanOrEqual(11);
+    expect(r.calls.filter((c) => c.includes('status --porcelain --untracked-files=no')), 'the tree is checked before and after').toHaveLength(2);
     expect(r.calls.filter((c) => /rev-parse .*\bHEAD\b/.test(c)), r.calls.join('\n')).toHaveLength(2);
     expect(r.calls.filter((c) => c.includes('--git-path hooks')), 'the hooks path is checked before and after').toHaveLength(2);
     expect(lastGateRow(p)).toMatchObject({ sha: p.tip(), branch: 'queue/A', clean: true });
