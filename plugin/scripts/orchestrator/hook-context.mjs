@@ -416,7 +416,7 @@ function morningBriefAdvice(input, queueJson) {
       const summary = AWAY.awaySummary({ queue, rows, from: w.from, to: w.to, waiting: null, max: 0 });
       const cli = require('./lib/projectRoot.js').cliCommand();
       // ISSUES-POLL-2: the new GitHub issues line from the timer's poll file (issues.poll off: no read, no line; no gh).
-      const issues = MB.issuesLine({ config: config(), folder: QUEUE_FOLDER, cli });
+      const issues = MB.issuesLine({ config: config(), folder: QUEUE_FOLDER, root: MAIN_TREE, cli });
       news = MB.updateNews({ config: config(), folder: QUEUE_FOLDER, mainTree: MAIN_TREE, cli });
       return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups, issues, update: news.line }, { cli });
     };
