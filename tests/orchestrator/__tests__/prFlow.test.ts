@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cleanEnv, runNode } from './helpers/runNode';
+import { cleanEnv, cleanEnvNoGit, runNode } from './helpers/runNode';
 import { GATE, ORCH, project, registerTempCleanup, RES } from './helpers/gateEvidenceFlowProject';
 
 const require = createRequire(import.meta.url);
@@ -28,7 +28,7 @@ function team(config: Record<string, unknown> = {}, { deliver = 'pull-request' }
   const full = { gates: { quick: [GATE] }, merge, ...config };
   const p = project(full);
   const bare = path.join(p.folder, 'bare.git');
-  const git = (args: string[]) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const git = (args: string[]) => execFileSync('git', args, { encoding: 'utf8', env: cleanEnvNoGit(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git(['clone', '-q', '--bare', '--single-branch', '--branch', 'develop', p.repo, bare]);
   p.g(['remote', 'add', 'origin', 'git@github.com:acme/tool.git']);
   p.g(['update-ref', 'refs/remotes/origin/develop', 'develop']);
@@ -38,7 +38,7 @@ function team(config: Record<string, unknown> = {}, { deliver = 'pull-request' }
     [
       "import { spawnSync } from 'node:child_process';",
       "const service = /git-?\\s?(upload-pack|receive-pack)/.exec(process.argv.at(-1))[1];",
-      `const r = spawnSync('git', [service, ${JSON.stringify(bare)}], { stdio: 'inherit', windowsHide: true });`,
+      `const r = spawnSync('git', ['-C', ${JSON.stringify(bare)}, service, '.'], { stdio: 'inherit', windowsHide: true });`,
       'process.exit(r.status ?? 1);',
       '',
     ].join('\n'),
