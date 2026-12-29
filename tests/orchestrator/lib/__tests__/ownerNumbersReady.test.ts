@@ -166,6 +166,43 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
     expect(f!.reason).not.toContain('--reading');
   });
 
+  it.each([
+    ['Merge T-1 and then start T-2', 'start'],
+    ['Merge T-1, add a changelog line', 'add'],
+    ['ok merge T-1 now, set T-2 on hold', 'set, hold'],
+    ["Merge T-1, don't start T-2", 'start'],
+  ])('SCAN-YES-1: "%s" names T-1 beside another command word: the refusal says so, and its --reading works as printed', (line, words) => {
+    const f = merge(line);
+    expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(f!.reason).toContain(`the owner's line that names T-1 also holds another command word (${words})`);
+    expect(f!.reason).not.toContain('no owner line');
+    expect(f!.reason).toContain(NO_WARNING);
+    const flag = /--reading "[^"]*"/.exec(f!.reason)![0];
+    expect(flag).toBe(`--reading "T-1: merge because '${line}'"`);
+    expect(merge(line, ` ${flag}`)?.decision ?? 'allow').toBe('allow'); // null: the guard has nothing against it
+  });
+
+  it('SCAN-YES-1: a line with a question mark gets the form to fill in, and one without the id keeps "no owner line"', () => {
+    expect(merge('Merge T-1 and start T-2?')!.reason).toContain(`--reading "T-1: merge because '<the owner's words>'"`);
+    expect(merge('Merge T-2 and then start T-3')!.reason).toContain('no owner line of the last 30 minutes names T-1');
+  });
+
+  it('SCAN-YES-1: the note on a call that ran, and the hold of a file grant, name the other command word too', () => {
+    const line = 'Approve T-1 and park T-2';
+    AA.takeOwnerLineNotes();
+    AA.overrideFinding(`${R} approve T-1 --by owner --owner-said "${line}"`, opts(line));
+    const note = AA.takeOwnerLineNotes().join('\n');
+    expect(note).toContain('also holds another command word (park)');
+    expect(note).toContain('--reading');
+    expect(note).not.toContain('no owner line');
+    const both = 'Edit T-1 and park T-2';
+    const held = AA.overrideFinding(`${R} edit T-1 --add-files plugin/hooks/hooks.json --by owner --owner-said "${both}"`, opts(both)) as F;
+    expect(held?.decision).toBe('ask');
+    expect(held!.reason).toContain('also holds another command word (park)');
+    expect(held!.reason).toContain('--reading "T-1: yes, files plugin/hooks/hooks.json"');
+    expect(held!.reason).not.toContain('no owner line');
+  });
+
   it('a queue agent is refused as an agent, with no ready step, also with the ready --reading on its call', () => {
     // Two of the queue's own types (a user's own subagent is not guarded by default, queueAgentGuard.test.ts).
     for (const agentType of ['track', 'reviewer-security']) {

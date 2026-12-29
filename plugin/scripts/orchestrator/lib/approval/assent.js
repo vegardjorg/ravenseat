@@ -7,7 +7,7 @@
 
 const { ownerLineKey, plainWords, splitSaid } = require('./ownerSaid.js');
 const { valuesOf } = require('./calls.js');
-const { idWords, callIds, lineTokens, lineNamesCall, allowFlags, commandWordsBeforeIds, namesId, BARE_ASSENTS, askedIds, ownWords, hasQuestionMark } = require('./ownerLine.js');
+const { idWords, callIds, lineTokens, lineNamesCall, allowFlags, commandWordsBeforeIds, namesId, BARE_ASSENTS, LINE_VERBS, askedIds, ownWords, hasQuestionMark, quotesQuestion } = require('./ownerLine.js');
 
 // ---- OWNER-YES-1 (owner 17.12): the hidden row approvals.assent, loose (the setting's default) or rigid ----------------
 
@@ -61,7 +61,8 @@ const ASSENT_WORDS = Object.freeze({
 /**
  * OWNER-YES-1: a loose assent line: a known head plus only filler, head words and counts. Gives { count, verb } (count
  * null when the line gives none, verb the head's command word or null), or null for any other content word (fail
- * closed) or two different counts.
+ * closed) or two different counts. A digit is a count before "questions" or after "all" or "the"; any other ("yes to 2")
+ * gives picks: true, since beside several questions it is the number of one (yesLine reads it).
  */
 function looseAssentOf(text) {
   const words = wordsOf(ownerLineKey(text));
@@ -69,7 +70,10 @@ function looseAssentOf(text) {
   if (!head) return null;
   let count = null;
   let verb = HEAD_VERBS[head.join(' ')] ?? null;
-  for (const w of words.slice(head.length)) {
+  let picks = false;
+  for (let i = head.length; i < words.length; i += 1) {
+    const w = words[i];
+    picks ||= /^\d{1,2}$/.test(w) && !/^(?:question|point|item)s?$/.test(words[i + 1] ?? '') && !/^(?:all|the)$/.test(words[i - 1]);
     const n = /^\d{1,2}$/.test(w) ? Number(w) : ASSENT_COUNTS[w];
     if (n != null) {
       if (count != null && count !== n) return null;
@@ -79,7 +83,7 @@ function looseAssentOf(text) {
       verb = HEAD_VERBS[w];
     } else if (!ASSENT_FILLER.has(w) && !ASSENT_HEADS.some((h) => h.length === 1 && h[0] === w)) return null;
   }
-  return { count, verb };
+  return { count, verb, ...(picks ? { picks } : {}) };
 }
 
 /**
@@ -113,7 +117,7 @@ function looseAssentNamesCall(line, call) {
   const asked = line && line.loose && typeof line.loose.asked === 'string' ? line.loose.asked : null;
   if (!asked) return false;
   const said = looseAssentOf(line.text);
-  if (!said) return false;
+  if (!said || (said.picks && !oneQuestion(asked))) return false;
   const part = questionPart(asked);
   if (!part) return false;
   const c = callIds(call);
@@ -132,8 +136,10 @@ function looseAssentNamesCall(line, call) {
 const YES_WORDS = new Set('yes yep yeah ok okay sure agreed recommended ja jo jepp japp jada greit godkjent godkjenn anbefalt 👍 ✅'.split(' '));
 /** Two words that say yes together. */
 const YES_PAIRS = new Set(['as recommend', 'as recommended', 'som anbefalt', 'go ahead', 'do it']);
+/** Words that say yes only when the whole line is a yes ("go", "approved", "ja gjør det"): elsewhere they start an order. */
+const YES_ORDERS = new Set('approve approved go do gjør kjør'.split(' '));
 /** Words that may stand beside a yes and change nothing in it. */
-const YES_BESIDE = new Set('please thanks thank you takk tusen to on for of the them og and all alle alt both begge til på det question questions spørsmål point points punkt 🏻 🏼 🏽 🏾 🏿'.split(' '));
+const YES_BESIDE = new Set('please thanks thank you takk tusen to on for of the it den them og and all alle alt both begge til på det question questions spørsmål point points punkt 🏻 🏼 🏽 🏾 🏿'.split(' '));
 /** Words in a longer line that say no, wait or a condition: then no single line of the message is quoted alone. */
 const HOLD_WORDS = new Set(
   (
@@ -142,19 +148,26 @@ const HOLD_WORDS = new Set(
   ).split(' '),
 );
 /** The numbers or ids an answer line starts with ("1:", "2)", "1-3,5", "T-1 og T-2:") and the rest of the line. */
-const NUMBERS_FIRST = /^\(?(\d{1,2}(?:\s*[-–]\s*\d{1,2})?(?:\s*(?:,|&|og|and)\s*\d{1,2}(?:\s*[-–]\s*\d{1,2})?)*)[.):]?\s*[-–:,]?\s*(?=\D)(.+)$/i;
+const NUMBERS = String.raw`\d{1,2}(?:\s*[-–]\s*\d{1,2})?(?:\s*(?:,|&|og|and)\s*\d{1,2}(?:\s*[-–]\s*\d{1,2})?)*`;
+const NUMBERS_FIRST = new RegExp(String.raw`^\(?(${NUMBERS})[.):]?\s*[-–:,]?\s*(?=\D)(.+)$`, 'i');
+/** The numbers it ends with ("yes to 2"). After a dash they may be taken away, and after "all" or "the" they are a count. */
+const NUMBERS_LAST = new RegExp(String.raw`^(?!.*\b(?:all|both|the|alle|alt|begge|de)\b)(\D*\p{L}[:,]?)\s+(${NUMBERS})[.!)]*$`, 'iu');
 const IDS_FIRST = /^([a-z]\w*(?:-\w+)+(?:\.\w+)*(?:(?:\s*[,&]\s*|\s+(?:og|and)\s+)[a-z]\w*(?:-\w+)+(?:\.\w+)*)*)\s*[-–:,]?\s+(.+)$/i;
 
 /** The non-empty lines of an owner message, trimmed. */
 const messageLines = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
-/** One answer line that says only yes: { nums, ids, both, advised } (advised: "as recommended"), or null for any other word. */
+/**
+ * One answer line that says only yes: { nums, ids, both, advised, approves, verbs }, or null for any other word. advised: "as
+ * recommended"; approves: it says approve; verbs: the command words beside the yes ("yes, merge it"), for yesTo to check.
+ */
 function yesLine(line) {
   if (/["“”«»`<>]/.test(line)) return null; // quoted text is not the owner's own yes
   let nums = null;
   let ids = null;
   let rest = line;
-  const n = NUMBERS_FIRST.exec(line);
+  const last = NUMBERS_LAST.exec(line);
+  const n = last ? [line, last[2], last[1]] : NUMBERS_FIRST.exec(line);
   const i = n ? null : IDS_FIRST.exec(line);
   if (n) {
     nums = new Set();
@@ -169,16 +182,18 @@ function yesLine(line) {
     rest = i[2];
   }
   const words = plainWords(rest).split(' ').filter(Boolean);
+  const verbs = [];
   let yes = false;
   for (let k = 0; k < words.length; k += 1) {
     if (YES_PAIRS.has(`${words[k]} ${words[k + 1]}`)) k += 1;
-    else if (!YES_WORDS.has(words[k])) {
-      if (!YES_BESIDE.has(words[k])) return null;
+    else if (!YES_WORDS.has(words[k]) && !YES_ORDERS.has(words[k])) {
+      if (LINE_VERBS.has(words[k])) verbs.push(words[k]);
+      else if (!YES_BESIDE.has(words[k])) return null;
       continue;
     }
     yes = true;
   }
-  return yes ? { nums, ids, both: words.includes('both') || words.includes('begge'), advised: words.some((w) => /^(?:recommend|anbefalt)/.test(w)) } : null;
+  return yes ? { nums, ids, both: words.includes('both') || words.includes('begge'), advised: words.some((w) => /^(?:recommend|anbefalt)/.test(w)), approves: words.some((w) => HEAD_VERBS[w]), verbs } : null;
 }
 
 /**
@@ -267,14 +282,15 @@ const PLAIN_YES = /^(?:yes|ja)( (?:to|for|til) (?:all|both|alle|begge))?(?:,? (?
 const advicesIn = (t) => [...noPaths(t).replace(/\*/g, '').replace(/\b(?:reply|svar)\s*:.*$/gim, '').matchAll(ADVICE)].map((m) => m[1]);
 /**
  * Does the advice stop this yes? "As recommended" needs the question's own advice to be a plain yes, or, when it has none,
- * the shared one to be a plain yes to all or both: any other advice does not say what the owner agreed to. A plain yes
- * answers the question itself, unless the advice starts with a no.
+ * the shared one to be a plain yes to all or both: any other advice does not say what the owner agreed to. In a text with
+ * one question every advice is that question's own, also one above it. A plain yes answers the question itself, unless the
+ * advice starts with a no.
  */
 function adviceStops(item, asked, advised) {
   const own = advicesIn(item.upToNext);
   const advice = own.length ? own : advicesIn(ownWords(asked));
   if (!advised) return advice.some((t) => /^(?:no|not|nei|ikke|wait|vent)\b/i.test(t));
-  return !advice.length || !advice.map((t) => PLAIN_YES.exec(t)).every((m) => m && (own.length || m[1]));
+  return !advice.length || !advice.map((t) => PLAIN_YES.exec(t)).every((m) => m && (own.length || m[1] || (oneQuestion(asked) && !quotesQuestion(asked))));
 }
 
 /** Words of a choice as findings.js answerShown prints them, lower case. */
@@ -307,6 +323,8 @@ function choiceAsked(line, call, question) {
   const after = (text, re) => [...text.matchAll(re)].map((m) => chosen(text.slice(m.index + m[0].length)));
   const items = askedItems(line?.loose?.asked ?? line?.asked).filter((x) => ids.some((id) => namesId(lineTokens(noPaths(x.text), call, ids), id)));
   const asked = items.flatMap((x) => [...after(choiceWords(x.upToNext), CHOICE_ADVISED), ...after(choiceWords(askedQuestions(noPaths(x.text))), CHOICE_ASKED)]);
+  // A label with a path, an end mark or a quote mark in it is not read whole above, but the call's own is known as printed.
+  if (items.some((x) => withoutChoice(x, call).text !== x.text)) asked.push(picked);
   const one = new Set(asked.filter((c) => c != null));
   if (one.size === 1) return one.has(picked);
   if ((question.choices ?? []).some((c) => isRecommendedChoice(question, c))) return isRecommendedChoice(question, picked);
@@ -342,20 +360,38 @@ function filesNamed(item, ids) {
   return onlyIds(item.text, ids) ? read(item.text) : { text: '', files: [] };
 }
 
+/**
+ * The item without the choice the question ends with, when it is the one the call runs ("... with choice Approve?", findings.js
+ * shortAsk): choiceAsked checks the choice, and a "not" or a command word in its label is no word of the question.
+ */
+function withoutChoice(item, call) {
+  const given = valuesOf(splitSaid((call?.args ?? []).map(String)).args.map(String), '--choice');
+  if (given.length !== 1 || !choiceWords(given[0])) return item;
+  const tail = new RegExp(` with choice ${choiceWords(given[0]).replace(/[.*+?^$()[\]{}|\\]/g, '\\$&')}\\?`, 'iu');
+  return { ...item, text: item.text.replace(tail, '?'), upToNext: item.upToNext.replace(tail, '?') };
+}
+
 /** What a trust-setting call does, in words: its command and every argument but --by. */
 function trustWords(call) {
   const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
   return [String(call?.name ?? ''), ...args.filter((x, i) => !/^--by(?:=|$)/.test(x) && args[i - 1] !== '--by')].join(' ');
 }
 
-/** The questions of `items` an owner message says yes to, each { item, only, advised, picked } (only: the ids its line gave; picked: by its number), or []. */
-function yesTo(text, items) {
+/**
+ * The questions of `items` an owner message says yes to, each { item, only, advised, picked } (only: the ids its line gave;
+ * picked: by its number), or []. name: the call's command, the only command word that may stand beside a yes. "Approve"
+ * beside a question that asks to approve is for that one alone.
+ */
+function yesTo(text, items, name) {
   const raw = String(text ?? '');
   const lines = messageLines(raw).map(yesLine);
   if (!lines.length || hasQuestionMark(raw) || lines.includes(null)) return [];
   const numbered = items.filter((x) => x.n != null);
   const count = numbered.length || items.length;
   const plain = lines.every((l) => !l.nums && !l.ids);
+  if (lines.some((l) => l.verbs.some((w) => w !== name))) return [];
+  const asksApprove = (x) => lineTokens(x.text).has('approve');
+  const forLine = (l, x) => !l.approves || asksApprove(x) || !items.some(asksApprove);
   const out = [];
   for (const l of lines) {
     if (l.both && count !== 2) return [];
@@ -363,9 +399,9 @@ function yesTo(text, items) {
       for (const n of l.nums) {
         const hit = numbered.filter((x) => x.n === n);
         if (hit.length !== 1) return [];
-        out.push({ item: hit[0], only: null, advised: l.advised, picked: true });
+        if (forLine(l, hit[0])) out.push({ item: hit[0], only: null, advised: l.advised, picked: true });
       }
-    } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.map((item) => ({ item, only: l.ids, advised: l.advised })));
+    } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.filter((x) => forLine(l, x)).map((item) => ({ item, only: l.ids, advised: l.advised })));
     else return []; // two bare yes lines to three questions: which one has no answer is not known
   }
   return out;
@@ -384,23 +420,23 @@ function yesCovers(line, call, { ids = [], files = [], trusted = false, stopped 
   try {
     const asked = line?.loose?.asked ?? line?.asked;
     if (typeof asked !== 'string') return false;
+    const name = String(call?.name ?? '').toLowerCase();
     if (trusted) {
       const { askedQuestions } = require('./ownerCall.js');
       const words = [...lineTokens(trustWords(call))];
-      return yesTo(line.text, askedItems(asked)).some(({ item, only, advised }) => {
+      return yesTo(line.text, askedItems(asked), name).some(({ item, only, advised }) => {
         const text = askedQuestions(noPaths(item.text));
         const tokens = lineTokens(text);
         return !only && !UNCLEAR.test(text) && !adviceStops(item, asked, advised) && words.every((w) => tokens.has(w));
       });
     }
     if (!ids.length) return false;
-    const name = String(call?.name ?? '').toLowerCase();
     const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
     const answers = name === 'resolve' || name === 'decide';
     // An edit that does more than give files (a new mission, a class) is named by its command word, as any other step.
     const grantOnly = files.length > 0 && (answers || (name === 'edit' && args.every((x) => !x.startsWith('-') || /^--(?:add-files|files|by)(?:=|$)/.test(x))));
     const hits = [];
-    const yes = yesTo(line.text, askedItems(asked));
+    const yes = yesTo(line.text, askedItems(asked).map((x) => withoutChoice(x, call)), name);
     for (const { item, only, advised } of yes) {
       const scope = scopeOf(item, ids, call);
       const named = scope.ids.filter((id) => !only || namesId(only, id));
@@ -482,6 +518,12 @@ function askedNames(items, call, ids) {
 function sentencesOf(item) {
   const { askedQuestions } = require('./ownerCall.js');
   return askedQuestions(noPaths(item.text, '¤').replace(/(?<![.!?\s])[ \t]*\n\s*/g, ' ')).split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
+/** Does the whole text ask one question and no more? */
+function oneQuestion(asked) {
+  const items = askedItems(asked, true);
+  return items.length === 1 && sentencesOf(items[0]).length <= 1;
 }
 
 /** Does the yes answer more than one question? With no number or id in it, it answers every question of the text. */
@@ -574,7 +616,7 @@ function mergeYesLack(line, call, { stopWhy = null, short = false } = {}) {
   try {
     const asked = line?.loose?.asked ?? line?.asked;
     if (typeof asked !== 'string' || (short && !BARE_ASSENTS.has(plainWords(line.text)))) return null;
-    const yes = yesTo(line.text, askedItems(asked));
+    const yes = yesTo(line.text, askedItems(asked), String(call?.name ?? '').toLowerCase());
     const ids = callIds(call).ids;
     if (!yes.length || ids.length !== 1) return null;
     const lack = plainLack(yes, asked, call, ids);

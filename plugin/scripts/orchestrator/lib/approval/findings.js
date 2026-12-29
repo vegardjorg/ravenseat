@@ -11,7 +11,7 @@ const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSW
 const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
-const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags } = require('./ownerLine.js');
+const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags, otherCommands } = require('./ownerLine.js');
 const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, mergeYesLack, choiceAsked, trustWords, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, guardStop } = require('./ownerCall.js');
@@ -991,6 +991,8 @@ function ownerMissingText(call, why, names = [], line = null, files = []) {
   const what = ids.length ? ids.join(', ') : 'what it acts on';
   const ready = readyStep(call, line);
   const ask = shortAsk(call, ids, files);
+  const other = otherCommands(line?.text, call);
+  const beside = other.length ? `the owner's line that names ${what} also holds another command word (${other.join(', ')})` : null;
   // PL-FINDING-346: a held grant prints the whole call with a --reading that names its ids and its files, so it passes as
   // printed. A long line or word a shell may change is left for the caller to quote.
   let grantReady = '';
@@ -1016,8 +1018,8 @@ function ownerMissingText(call, why, names = [], line = null, files = []) {
     verb: `the owner's line has another command word beside the ids: add --reading "${ids.map((id) => `${id}: <choice>`).join(', ')}"`,
     spent: `the owner's line already gave its one pass: ${ask}`,
     byhand: 'it is no call an owner line can pass: the owner runs it in their own terminal',
-    grant: `it grants a protected file, and no owner line of the last 30 minutes names ${what} and every file it grants: ${grantReady}${ask}`,
-    unconfirmed: `no owner line of the last 30 minutes names ${what}, and its --reading does not cover it: ${ready ? `${ready}. Else` : `add --reading "<ID>: <choice> because '<the owner's words>'" or`} ${ask}`,
+    grant: `it grants a protected file, and ${beside ?? `no owner line of the last 30 minutes names ${what} and every file it grants`}: ${grantReady}${ask}`,
+    unconfirmed: `${beside ?? `no owner line of the last 30 minutes names ${what}`}, and its --reading does not cover it: ${ready ? `${ready}. Else` : `add --reading "<ID>: <choice> because '<the owner's words>'" or`} ${ask}`,
   }[why];
   return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
 }
@@ -1480,13 +1482,15 @@ function findingOf(
         // r4 (security M3): an --owner-said that is none of the owner's lines is recorded as unverified.
         if (why === 'stale') unverifiedSaidRecord(ownerRecord, call);
         const ready = why === 'unnamed' ? readyReading(call, quotedLine ?? newest) : null;
+        const other = otherCommands((quotedLine ?? newest)?.text, call);
+        const cause = other.length ? `the owner's line that names what it acts on also holds another command word (${other.join(', ')})` : 'no owner line of the last 30 minutes names what it acts on';
         {
           pass(
             why === 'stale' && partLine
               ? `OWNER LINE (note): the --owner-said of ${callShown(call)} is not one of the owner's chat lines: it is ${PART_WHY}, so it is recorded as unverified, and the call ran. ${wholeMessageText(partLine)}. Read the whole message now: if it is a no, a question or about something else, this call should not have run, so undo it and tell the owner. If it says yes, follow any condition in it, quote all of it next time, and tell the owner what ran.`
               : why === 'stale' || why === 'spent'
                 ? `OWNER LINE (note): the --owner-said of ${callShown(call)} is not one of the owner's chat lines of the last 30 minutes; it ran on your word: tell the owner what ran.`
-                : `OWNER LINE (note): ${callShown(call)} ran, but no owner line of the last 30 minutes names what it acts on${why === 'readingshort' ? ' and its --reading does not say how it reads them' : ''}; next time add ${ready ? `${ready.flag} if that line says yes to this call (if it is a no, undo this call)` : `--reading "<ID>: <choice> because '<the owner's words>'"`}, and tell the owner what ran.`,
+                : `OWNER LINE (note): ${callShown(call)} ran, but ${cause}${why === 'readingshort' ? ' and its --reading does not say how it reads them' : ''}; next time add ${ready ? `${ready.flag} if that line says yes to this call (if it is a no, undo this call)` : `--reading "<ID>: <choice> because '<the owner's words>'"`}, and tell the owner what ran.`,
           );
           continue;
         }

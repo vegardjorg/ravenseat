@@ -1,0 +1,1 @@
+Fixed: A plain answer passes the first time: "yes to 2" is for question 2 only, "yes, merge it", "approved" and "ja gjør det" open the merge you were asked about, "as recommended" counts the advice above the one question, and a line with two commands in it is no longer said to name no task.

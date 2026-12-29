@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, unnamedFileIds, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD, hasQuestionMark } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, unnamedFileIds, otherCommands, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD, hasQuestionMark } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -348,6 +348,9 @@ function shortAnswer(said) {
   return words >= 1 && words <= SHORT_WORDS;
 }
 
+/** A question mark, or a character that does not stand as typed inside a printed "...": such a line is not printed to copy. */
+const NOT_TO_COPY = /[?？؟\u{37e}"“”„`$\\%@]/u;
+
 /**
  * What the ready texts read from a short owner line: { said, reading, picks }. reading: the flag to copy, or null when
  * the line has a known no (saysNo) or, beside picked numbers, an unknown word (hasUnknown) or a mark before a number
@@ -359,7 +362,7 @@ function readyOf(call, line) {
     const said = ownerLineKey(line?.text);
     const words = plainWords(said);
     if (splitSaid((call.args ?? []).map(String)).reading != null || !words || BARE_ASSENTS.has(words)) return null;
-    if (!shortAnswer(said) || /[?？؟\u{37e}"“”„`$\\%@]/u.test(said)) return null;
+    if (!shortAnswer(said) || NOT_TO_COPY.test(said)) return null;
     if (require('../askBundle.js').redact(said).text !== said) return null;
     const c = callIds(call);
     const ids = applyFileIds(call) ?? (c.unreadable ? [] : c.ids);
@@ -398,6 +401,19 @@ function readyFlagStep(call, line, withSaid = false) {
   const flags = `${withSaid ? `${OWNER_SAID_FLAG} "${r.said}" ` : ''}${r.reading}`;
   const which = r.picks ? ', which must be one of the items its numbers pick' : '';
   return `if the owner's line "${r.said}" says yes to this call${which} (${ON_A_NO}), run it again with ${flags}`;
+}
+
+/**
+ * The same step for a line that names the call's ids beside another command word ("Merge T-1 and then start T-2"), or null.
+ * Two command words pass nothing by themselves (ownerLine.js lineNamesCall), so the session states its reading.
+ */
+function besideStep(call, line, withSaid = false) {
+  if (!otherCommands(line?.text, call).length) return null;
+  const said = ownerLineKey(line.text);
+  const copy = said.length <= 200 && !NOT_TO_COPY.test(said) && require('../askBundle.js').redact(said).text === said;
+  const quote = copy ? said : "<the owner's words>";
+  const reading = `--reading "${callIds(call).ids.map((id) => `${id.toUpperCase()}: ${call.name}`).join(', ')} because '${quote}'"`;
+  return `if the owner's line says yes to this call (${ON_A_NO}), run it again with ${withSaid ? `${OWNER_SAID_FLAG} "${quote}" ` : ''}${reading}`;
 }
 
 /**
@@ -1016,14 +1032,15 @@ function ownerFlagLineDeny(call, why, line = null, lack = null) {
   const shown = ids.length ? ids.join(', ') : 'the task';
   const flags = (call?.args ?? []).map(String).filter((x) => /^--allow-/.test(x)).map((x) => x.split('=')[0]);
   const flag = [...new Set(flags)].join(' ') || 'the override flag';
+  const other = otherCommands(line?.text, call);
   const what = lack ? `their short yes does not cover it: the question it answers ${lack}` : {
     missing: 'it has no --owner-said',
     noline: 'no owner chat line is known',
     stale: "its --owner-said is not one of the owner's chat lines of the last 30 minutes",
-    unnamed: `no owner line of the last 30 minutes names ${shown}`,
+    unnamed: other.length ? `the owner's line that names ${shown} also holds another command word (${other.join(', ')})` : `no owner line of the last 30 minutes names ${shown}`,
     quotes: SINGLE_QUOTES_WHY,
   }[why] ?? 'no owner line passes it';
-  const ready = lack || why === 'quotes' ? null : readyFlagStep(call, line, why !== 'unnamed');
+  const ready = lack || why === 'quotes' ? null : (readyFlagStep(call, line, why !== 'unnamed') ?? besideStep(call, line, why !== 'unnamed'));
   const next =
     why === 'quotes'
       ? `I${SINGLE_QUOTES_FIX.slice(1)}.`
