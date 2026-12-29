@@ -827,6 +827,21 @@ describe('PERM-12B r1: the owner line is checked word for word against the owner
       noted(() => AA.overrideFinding(command, opts(() => 'nei', groups)));
     }
   });
+  it.each([
+    `${R} direction approve --by owner`,
+    `${R} direction save --file d.json --approve --by owner`,
+  ])('approving the project direction is checked against the owner line: %s', (command) => {
+    const line = 'yes, approve the direction';
+    const quoted = `${command} --owner-said "${line}"`;
+    AA.takeOwnerLineNotes();
+    // No allow rule covers it (catalog has one), so the line that names it is the guard's explicit allow.
+    expect(AA.overrideFinding(quoted, opts(() => line))).toMatchObject({ decision: 'allow', rule: 'owner-line' });
+    expect(AA.takeOwnerLineNotes()).toEqual([]);
+    noted(() => AA.overrideFinding(quoted, opts(() => 'nei')));
+    // With no owner line, or in the board's name, the guard allows nothing: Claude Code's own prompt is left to ask.
+    expect(AA.overrideFinding(command, opts(() => null))).toBeNull();
+    expect(AA.overrideFinding(quoted.replace('--by owner', '--by theBoard'), opts(() => line))).toBeNull();
+  });
   it('theBoard on either flag never passes', () => {
     for (const command of [
       `${R} plan accept PL-3 --set-by theBoard --owner-said "${LINE}"`,
