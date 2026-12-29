@@ -879,25 +879,26 @@ export function commitsSince(reviewed, tip, { run = git } = {}) {
 
 /**
  * REVIEW-CLOSE-FORM-1: the keys of the open items that the task's branch has commits after their review for, none of which
- * names them, so a plain --commit is refused and the printed command needs --fixed-elsewhere (RI.refusalLines). A short
- * code counts only when it closes the item (`check`: checkCommit). No answer from git, or no reviewed commit, gives no key.
+ * a plain `--commit <sha>` accepts for them, so the printed command needs --fixed-elsewhere (RI.refusalLines). checkCommit
+ * itself decides, as for one item named with its commit, so a test or docs change that closes a finding without its name
+ * counts too. No list of commits from git, or no reviewed commit, gives no key.
  * @param {object|null|undefined} o the task
- * @param {{ run?: (args: string[]) => string|null, check?: (x: object, sha: string) => { error?: string } }} [io]
+ * @param {{ run?: (args: string[]) => string|null, facts?: (o: object, sha: string) => object, filesAt?: (sha: string) => string[]|null }} [io] git's answers, given by the unit tests
  * @returns {Set<string>}
  */
-export function unnamedFixes(o, { run = git, check = (x, sha) => checkCommit(o, x, sha) } = {}) {
+export function unnamedFixes(o, { run = git, facts = factsOf, filesAt = repoFiles } = {}) {
+  const closes = (x, sha) => !checkCommit(o, x, sha, null, { alone: true, facts: facts(o, sha), run, filesAt }).error;
   const open = o ? RI.openItems(o) : [];
   if (!open.length) return new Set();
   const tip = String(run(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? branchFor(o.id)}^{commit}`]) ?? '').trim();
   if (!tip) return new Set();
   const lists = new Map();
   const since = (from) => (lists.has(from) ? lists : lists.set(from, commitsSince(from, tip, { run }))).get(from);
-  const names = (x, c) =>
-    [x.key, ...(x.also ?? [])].some((k) => keyNamed(c.message, k)) ||
-    (RI.shortCodeFor(o, x, c.message)?.count === 1 && !check(x, c.sha).error);
+  // The key in the message always closes, so it is looked for first: checkCommit asks git several times per commit.
+  const named = (x, c) => [x.key, ...(x.also ?? [])].some((k) => keyNamed(c.message, k));
   const unnamed = open.filter((x) => {
     const list = since(x.sha ?? o.review_sha ?? null);
-    return list?.length && !list.some((c) => names(x, c));
+    return list?.length && !list.some((c) => named(x, c)) && !list.some((c) => closes(x, c.sha));
   });
   return new Set(unnamed.map((x) => x.key));
 }

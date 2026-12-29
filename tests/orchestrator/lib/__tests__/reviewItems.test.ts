@@ -4,6 +4,9 @@
 // which), the done refusal, the merge gate (FINDINGS from every chosen reviewer, H>0 stops) and the finding log row.
 // The real commands are in __tests__/reviewItemsFlow.test.ts.
 // =============================================================
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -1764,13 +1767,36 @@ describe('a commit that names a finding by its short code (REVIEW-CLOSE-SHORT-1)
 
   describe('the closing form of a finding no later commit names (REVIEW-CLOSE-FORM-1)', () => {
     const unnamed = async (items: object[], messages: Record<string, string>, { tip = LAST as string | null, without = '', files = {} }: { tip?: string | null; without?: string; files?: Record<string, string[]> } = {}) => {
-      const { checkCommit, unnamedFixes } = await cli();
+      const { unnamedFixes } = await cli();
       const h = history(messages, files);
       const o = { id: 'A', branch: 'queue/A', review_items: items };
-      const run = (args: string[]) => (args[0] === without ? null : args[0] === 'rev-parse' ? tip : h.run(args));
-      const keys: Set<string> = unnamedFixes(o, { run, check: (x: object, sha: string) => checkCommit(o, x, sha, null, { facts: h.facts(sha), run: h.run, filesAt: () => [] }) });
+      const run = (args: string[]) =>
+        args[0] === without ? null : args[0] === 'rev-parse' ? tip : args[0] === 'diff-tree' ? (files[args.at(-1) as string] ?? []).join('\0') : h.run(args);
+      const keys: Set<string> = unnamedFixes(o, { run, facts: (_o: object, sha: string) => h.facts(sha), filesAt: () => [] });
       return { o, keys: [...keys] };
     };
+
+    it('a tests, test-weakening or docs finding that an unnamed commit closes by its test or docs change keeps the plain form', async () => {
+      const T1 = 'reviewer-tests#1:L1';
+      const byTest = { [FIX]: ['tests/other.test.ts'] };
+      expect((await unnamed([item(T1)], {}, { files: byTest })).keys, 'tests').toEqual([]);
+      expect((await unnamed([item(L1, { class: 'test-weakening' })], {}, { files: byTest })).keys, 'test-weakening').toEqual([]);
+      expect((await unnamed([item(L1, { text: 'the flag is undocumented' })], {}, { files: { [FIX]: ['README.md'] } })).keys, 'docs').toEqual([]);
+      // The same commits close no other finding, so that one still needs --fixed-elsewhere.
+      expect((await unnamed([item(L1)], {}, { files: byTest })).keys).toEqual([L1]);
+      expect((await unnamed([item(T1)], {}, { files: { [FIX]: ['lib/b.ts'] } })).keys).toEqual([T1]);
+    });
+
+    // The callers run in a whole merge or set done (reviewItemsFlow.test.ts), so this reads their source instead.
+    it('every step that prints the open findings passes the keys no later commit names', () => {
+      const source = (file: string) => readFileSync(join(__dirname, '../../../../plugin/scripts/orchestrator/cli', file), 'utf8');
+      const printed = (file: string) => [...source(file).matchAll(/\bRI\.refusalLines\((\w+), \{([^}]*)\}\)(?! \? 'open review items')/g)].map((m) => m[2].trim());
+      expect(printed('merge/mergeChecks.mjs')).toEqual(['cli: CLI, elsewhere: unnamedFixes(cur)']);
+      expect(printed('merge/mergeSteps.mjs')).toEqual(['cli: CLI, elsewhere: unnamedFixes(now)']);
+      expect(printed('taskEdit.mjs')).toEqual(['cli: CLI, elsewhere: review?.unnamed']);
+      expect(source('taskEdit.mjs')).toMatch(/return \{ reports, overridden, unnamed: unnamedFixes\(/);
+      expect(source('reviewItem.mjs')).toMatch(/^function list\(id\) \{[\s\S]*?unnamedFixes\(o\)[\s\S]*?^\}/m);
+    });
 
     it('a finding fixed in a later commit that does not name it is listed with --fixed-elsewhere, a named one is not', async () => {
       const items = [item(L1), item('reviewer#1:M1'), item('reviewer#1:L2'), item('reviewer#1:L3', { status: 'closed' })];
