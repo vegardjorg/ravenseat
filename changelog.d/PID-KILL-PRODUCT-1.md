@@ -1,0 +1,1 @@
+Fixed: Stopping a run, or a step that hits its time limit, never ends another program that got the process number of one that had ended; when `ravenseat run stop` cannot tell whose the number is, it ends nothing and says so.

@@ -190,6 +190,15 @@ describe('run stop on a run that is not live (KS-S26, review gap#2 L2): the real
     expect(fs.existsSync(path.join(folder, 'receive-new1.done.json'))).toBe(false);
   });
 
+  it('a run whose pid cannot be identified: exit 1, nothing ended, and no advice to end that pid by hand', () => {
+    const folder = folderWith({ 'receive-who1': { command: 'receive', args: ['TRACK-A'], what: 'ravenseat receive TRACK-A' } });
+    const err: string[] = [];
+    const stop = () => ({ survived: true, unsure: true, pid: 4242, meta: {} });
+    expect(cmdRunStop(['stop', 'receive-who1'], { folder, track: null, stop, err: (l: string) => err.push(l) })).toBe(1);
+    expect(err.join('\n')).toMatch(/^NOT STOPPED: .*start time of pid 4242 could not be read.*Nothing was ended/);
+    expect(err.join('\n')).not.toMatch(/by hand|yourself/);
+  });
+
   it('a lost run (no pid long after its start): exit 0, already gone, nothing killed', () => {
     const folder = folderWith({ 'receive-lost1': { command: 'receive', args: ['TRACK-A'], what: 'w', startedAt: new Date(Date.now() - 3_600_000).toISOString() } });
     const r = real(['stop', 'receive-lost1'], folder);

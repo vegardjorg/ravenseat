@@ -988,6 +988,7 @@ function batchGateTee() {
     process.exitCode = code;
   };
   let cut = false;
+  let exited = false; // at the bound: the gate itself was gone already
   let timer = null;
   const child = spawn(program, TR.guardExecArgs(gateArgs), {
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -1000,13 +1001,18 @@ function batchGateTee() {
   });
   child.on('close', (code) => {
     clearTimeout(timer);
-    if (cut) end(`BATCH GATE CUT OFF: the gate ran past its bound of ${Math.round(Number(maxMs) / 1000)} s; its tree was ended (no verdict)\n`, 3);
+    const how = exited ? 'it had exited, but something it started held its output; nothing was ended' : 'its tree was ended';
+    if (cut) end(`BATCH GATE CUT OFF: the gate ran past its bound of ${Math.round(Number(maxMs) / 1000)} s; ${how} (no verdict)\n`, 3);
     else end(null, Number.isInteger(code) && code >= 0 ? code : 3);
   });
   if (child.stdout) child.stdout.on('data', both);
   timer = setTimeout(() => {
     cut = true;
-    if (child.pid) TR.killTree(child.pid);
+    // Only while it runs: once it has exited its number can be another program's. What it started then still holds the
+    // output, so the pipe is closed here ('close' comes) and the tee does not wait for it.
+    exited = child.exitCode != null || child.signalCode != null;
+    if (exited) child.stdout.destroy();
+    else if (child.pid) TR.killTree(child.pid);
   }, Number(maxMs));
 }
 

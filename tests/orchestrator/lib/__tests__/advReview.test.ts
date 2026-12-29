@@ -9,9 +9,11 @@
 // Git, the secret scan, the starts and the clock are passed in; only the state files are real (a temporary folder).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -907,6 +909,22 @@ describe("the answer of this session's own agent, from the time log and its tran
   it('a transcript that cannot be read is no answer, never an error', () => {
     const rows = [log('done')];
     expect(AR.sessionAnswer({ id: 'AR-1', from: new Date(at).toISOString(), late: true }, { rows, agentOf: () => { throw new Error('cut'); } })).toBeNull();
+  });
+});
+
+describe('the time limit of an agent outside the session (cli/advReview.mjs exec)', () => {
+  it.each([
+    ['still runs: it is ended', { exitCode: null, signalCode: null }, [4242]],
+    ['has exited while something holds its output: nothing is ended, its number can be another program\'s', { exitCode: 0, signalCode: null }, []],
+    ['was ended by a signal: nothing is ended', { exitCode: null, signalCode: 'SIGTERM' }, []],
+  ])('a program that %s', async (_what, state, ended) => {
+    const { exec } = (await import('../../../../plugin/scripts/orchestrator/cli/advReview.mjs')) as any;
+    const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), stderr: new PassThrough(), ...state });
+    const killed: number[] = [];
+    const r = await exec('fake', [], { cwd: '.', timeoutMs: 5, envPass: [], start: () => child, kill: (pid: number) => killed.push(pid) });
+    expect(killed).toEqual(ended);
+    expect(r).toMatchObject({ code: null, timedOut: true });
+    expect(child.stdout.destroyed).toBe(true);
   });
 });
 

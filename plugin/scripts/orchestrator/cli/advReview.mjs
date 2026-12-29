@@ -101,9 +101,9 @@ export function gitText(args, { timeoutMs } = {}) {
 
 /**
  * Runs a program to its end or the time limit: { code, tail, timedOut }. `outFile`: a file that gets all of its stdout, which is then
- * not in the tail. Throws only when that file cannot be opened.
+ * not in the tail. Throws only when that file cannot be opened. `start` and `kill`: the tests' own.
  */
-export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null }) {
+export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null, start = spawn, kill = require('./lib/treeRun.js').killTree }) {
   return new Promise((resolve) => {
     const out = outFile ? fs.openSync(outFile, 'w') : null;
     // The mark tells the hooks in that program that its prompt is not the owner's (lib/ownerWait.js isHelperRun).
@@ -119,7 +119,7 @@ export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null })
     // POSIX: its own process group, so killTree ends what it started too.
     let child;
     try {
-      child = spawn(command, args, { cwd, env, stdio: ['ignore', out ?? 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      child = start(command, args, { cwd, env, stdio: ['ignore', out ?? 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     } finally {
       if (out !== null) fs.closeSync(out); // the program has its own handle
     }
@@ -131,7 +131,8 @@ export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null })
     child.on('close', end);
     timer = setTimeout(() => {
       timedOut = true;
-      require('./lib/treeRun.js').killTree(child.pid);
+      // Only while it runs: 'close' can come long after its exit, and by then its number can be another program's.
+      if (child.exitCode == null && child.signalCode == null) kill(child.pid);
       // Something it started may still hold the output: this process does not wait for it.
       for (const s of [child.stdout, child.stderr]) s?.destroy();
       end(null);

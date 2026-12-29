@@ -6,9 +6,11 @@
 // queue starts it. No test here runs git, asks a host or starts a process: git, the host answers and spawn are injected.
 // The whole way to a real repo is in __tests__/backupFlow.test.ts.
 // =============================================================
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 import { afterAll, describe, expect, it } from 'vitest';
@@ -523,6 +525,21 @@ describe('failure path: the private paths are not known', () => {
       expect(r.failure.text).not.toContain('s3cret');
       expect(calls).toEqual([]);
     }
+  });
+});
+
+describe('the time limit of a git call', () => {
+  it.each([
+    ['still runs: it is ended', { exitCode: null, signalCode: null }, [4242]],
+    ['has exited while something holds its output: nothing is ended, its number can be another program\'s', { exitCode: 0, signalCode: null }, []],
+    ['was ended by a signal: nothing is ended', { exitCode: null, signalCode: 'SIGTERM' }, []],
+  ])('a git that %s', async (_what, state, ended) => {
+    const child = Object.assign(new EventEmitter(), { pid: 4242, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), ...state });
+    const killed: number[] = [];
+    const r = await B.runGit(['status'], { timeoutMs: 5, spawn: () => child, kill: (pid: number) => killed.push(pid) });
+    expect(killed).toEqual(ended);
+    expect(r).toMatchObject({ code: 128, timedOut: true });
+    expect(child.stdout.destroyed).toBe(true); // what holds the output does not keep the backup waiting
   });
 });
 

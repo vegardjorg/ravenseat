@@ -1052,6 +1052,11 @@ export async function hasBeat(child, files, limitMs) {
   }
 }
 
+/** Ends a follower that did not come up, and all it started. One that has exited is left alone: its number can be another program's. */
+function endFollower(child, kill = core('treeRun.js').killTree) {
+  if (child.pid && child.exitCode === null && child.signalCode === null) kill(child.pid);
+}
+
 /** How long the launcher waits for the machine to have the task, so that "sent" is true when it says so. */
 const SENT_MS = 30_000;
 
@@ -1215,7 +1220,7 @@ export async function launchFile(file, o = {}) {
     child.unref();
     return answer(child.pid);
   }
-  if (child.pid) core('treeRun.js').killTree(child.pid);
+  endFollower(child, o.kill);
   // run.json stays: the next sync sees that the attempt is closed, and makes sure that nothing runs there.
   const r = await link.run('stop', remote.run, {}, { limitMs: Math.max(1000, limitMs * 0.15) });
   throw new Error(
@@ -1295,7 +1300,7 @@ export async function launchList(list, o = {}) {
   if (!pid) {
     const child = (o.startFollower ?? startFollower)(first.files.start, first.p.root);
     if (await hasBeat(child, first.files, Math.max(5000, (until - Date.now()) / 2))) child.unref();
-    else if (child.pid) core('treeRun.js').killTree(child.pid);
+    else endFollower(child, o.kill);
     pid = child.pid;
   }
   await Promise.all(open().map(async (t) => {
