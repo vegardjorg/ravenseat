@@ -90,8 +90,8 @@ CLI line at the end of this file in its place. Do what the output says: most ans
   `git push <remote> <branch>` alone on its line, never with `--no-verify`. Without their word a push is refused.
   Their word opens a push of the base branch, a tag on it or the `batch/` branch push-check prints. In `push.mode` `owner`
   (the default) their word that names another branch, or their yes to your question that names it, sends that branch once.
-  A branch in `push.allowBranches` goes on any "push", also again after a CI fix. Any other branch they push from their own
-  terminal.
+  A branch in `push.allowBranches` goes on any "push", also again after a CI fix, and also when that word names
+  another branch. Any other branch they push from their own terminal.
   With `push.mode` `threshold` the mode is their word for the base branch: push it when `ravenseat push-check` says READY or
   LARGE. With `per-merge` the queue pushes after each merge, and you never push, ask or wait.
 

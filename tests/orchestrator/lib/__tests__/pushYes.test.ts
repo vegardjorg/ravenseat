@@ -805,8 +805,13 @@ describe('PUSH-DOCS-2: Codex and Antigravity, where the approval event and git\'
     if (args[0] === 'for-each-ref') return args.includes('refs/heads/') ? 'main\ntopic\nfeat' : '';
     return args.at(-1)?.endsWith('^{commit}') ? tip : null;
   };
-  const prePush = (o: { transcript: string; folder: string; cfg?: object; tip?: string }, branch: string) =>
+  type Host = { transcript: string; folder: string; cfg?: { push?: object }; tip?: string; now?: number };
+  const prePush = (o: Host, branch: string) =>
     PB.chatLetsPush({ cfg: {}, ...o, git: gitAt(o.tip ?? TIP), refs: [{ sha: o.tip ?? TIP, ref: `refs/heads/${branch}` }], to: 'origin' }).ok;
+  const eventOf = (o: Host) => (branch: string) => PB.saidPush({ cfg: {}, ...o, command: `git push origin ${branch}`, git: gitAt(TIP), layer: 'approval' });
+  /** The push guard on this chat, as both clients run it: does it let the push go? */
+  const guardLets = async (o: Host, branch: string) =>
+    (await chat().push(`git push origin ${branch}`, { agent: { transcript_path: o.transcript }, dataFolder: () => o.folder, onBase: false, push: o.cfg?.push })).decision === undefined;
 
   it.each(chats)('%s: a word that names an allowed branch also covers the push after a CI fix, and never opens the base or another branch', (_, make) => {
     const o = { transcript: make('It is ready.', 'push topic'), folder: dataFolder(), cfg: { push: { allowBranches: ['top*'] } } };
@@ -817,7 +822,11 @@ describe('PUSH-DOCS-2: Codex and Antigravity, where the approval event and git\'
       expect(prePush({ ...o, tip }, 'topic'), tip).toBe(true);
     }
     expect(said('main', TIP2)).toMatchObject({ ok: false, why: expect.stringContaining('names topic, not main') });
-    expect(['main', 'feat'].map((b) => prePush(o, b))).toEqual([false, false]);
+    // The guard's use of the word for batch/ opens none of them either: the line is about topic alone.
+    for (const used of [false, true]) {
+      if (used) expect(PB.proofWordCheck({ ...o }).commit()).toBe(true);
+      expect(['main', 'feat', 'batch/1', 'topic'].map((b) => prePush(o, b)), `used for batch/: ${used}`).toEqual([false, false, false, true]);
+    }
     // Not allowed: the word that names it still sends it once.
     const once = { ...o, folder: dataFolder(), cfg: {} };
     const send = () => PB.saidPush({ ...once, command: 'git push origin topic', git: gitAt(TIP), layer: 'approval' });
@@ -826,21 +835,65 @@ describe('PUSH-DOCS-2: Codex and Antigravity, where the approval event and git\'
   });
 
   it.each(chats.flatMap(([client, make]) => [['feat', 'topic'], ['topic', 'feat']].map((order) => [client, order.join(' then '), order, make] as const)))(
-    '%s: a line that names an allowed branch and another one lets both go, %s, and nothing else', (_, _order, order, make) => {
-      const o = { transcript: make('Both are ready.', 'push feat and topic'), folder: dataFolder(), cfg: { push: { allowBranches: ['topic'] } } };
-      const event = (branch: string) => PB.saidPush({ ...o, command: `git push origin ${branch}`, git: gitAt(TIP), layer: 'approval' });
-      for (const branch of order) {
-        // The push guard comes first, and asks for a word only when the branch is not allowed.
-        if (branch === 'feat') expect(PB.branchWordCheck({ ...o, name: branch, src: branch, tip: TIP, git: gitAt(TIP) }).commit(), branch).toBe(true);
-        const r = event(branch);
-        expect([r.why, r.ok && r.commit()], branch).toEqual([undefined, true]);
-        expect(prePush(o, branch), branch).toBe(true);
+    '%s: a line that names an allowed branch and another one lets both go, %s, the allowed one as often as needed, and nothing else', async (_, _order, order, make) => {
+      // Antigravity has no approval event, so there the guard and the pre-push alone read the word.
+      for (const withEvent of [false, true]) {
+        const o = { transcript: make('Both are ready.', 'push feat and topic'), folder: dataFolder(), cfg: { push: { allowBranches: ['topic'] } } };
+        const event = eventOf(o);
+        const sent = async (branch: string) => {
+          if (!(await guardLets(o, branch))) return 'held by the guard';
+          const r = withEvent ? event(branch) : null;
+          if (r && (!r.ok || r.commit() !== true)) return `held by the event: ${r.why}`;
+          return prePush(o, branch) ? 'sent' : 'held by the pre-push';
+        };
+        const out: string[] = [];
+        for (const branch of [...order, 'topic', 'topic', 'feat', 'main']) out.push(await sent(branch));
+        expect(out, `approval event: ${withEvent}`).toEqual(['sent', 'sent', 'sent', 'sent', 'held by the guard', 'held by the guard']);
+        expect(event('main').ok).toBe(false);
+        expect(['main', 'batch/1'].map((b) => prePush(o, b))).toEqual([false, false]);
       }
-      expect(event('feat').ok).toBe(false);
-      expect(event('main').ok).toBe(false);
-      expect(prePush(o, 'main')).toBe(false);
     },
   );
+
+  it.each(chats)('%s: an allowed branch goes on a word that a tag has used, and the base does not', async (_, make) => {
+    const o = { transcript: make('It is ready.', 'push'), folder: dataFolder(), cfg: { push: { allowBranches: ['topic'] } } };
+    expect(await chat().push(TAG, { agent: { transcript_path: o.transcript }, dataFolder: () => o.folder })).toMatchObject(goesOn);
+    for (let i = 0; i < 2; i += 1) {
+      expect(eventOf(o)('topic').commit?.()).toBe(true);
+      expect(prePush(o, 'topic')).toBe(true);
+    }
+    expect(eventOf(o)('main').ok).toBe(false);
+  });
+
+  it.each([
+    ['Codex', (rows: CX.Row[]) => CX.writeSession(home, rows), CX.asks('Both are ready.'), (text: string, at: number) => CX.says(text, { at })],
+    ['Antigravity', (rows: AG.Row[]) => AG.writeTranscript(home, rows), AG.asks('Both are ready.'), (text: string, at: number) => [AG.says(text, { at })]],
+  ] as const)('%s: the push of an allowed branch is no use of the word for the base: a newer line still holds main, not the branch', (_, write, asked, line) => {
+    const rows = [asked, ...line('push main and topic', Date.now() - 6000)];
+    const newer = line('how is it going', Date.now() - 3000);
+    // First sent through the approval event, or with the pre-push alone (Antigravity), or not at all: then the newer line holds it too.
+    for (const first of ['event', 'pre-push', 'none']) {
+      const o = { transcript: write(rows), folder: dataFolder(), cfg: { push: { allowBranches: ['*'] } } };
+      if (first === 'event') expect(eventOf(o)('topic').commit?.()).toBe(true);
+      if (first === 'pre-push') expect(prePush(o, 'topic')).toBe(true);
+      write([...rows, ...newer]);
+      expect([eventOf(o)('topic').ok, prePush(o, 'topic')], first).toEqual(first === 'none' ? [false, false] : [true, true]);
+      expect(eventOf(o)('main'), first).toMatchObject({ ok: false, why: expect.stringContaining('a newer message of yours came after it') });
+      expect(prePush(o, 'main'), first).toBe(false);
+    }
+  });
+
+  it.each(chats)('%s: an allowed branch still needs a word: none, an old one, and approvals.ask hold it', (_, make) => {
+    const goes = (transcript: string, more: object = {}, now = Date.now()) => {
+      const o = { transcript, folder: dataFolder(), cfg: { push: { allowBranches: ['topic'] }, ...more }, now };
+      return [eventOf(o)('topic').ok, prePush(o, 'topic')];
+    };
+    expect(goes(make('It is ready.', 'how is it going'))).toEqual([false, false]);
+    const word = make('It is ready.', 'push');
+    expect(goes(word)).toEqual([true, true]);
+    expect(goes(word, {}, Date.now() + 25 * 3_600_000)).toEqual([false, false]);
+    expect(goes(word, { approvals: { ask: true } })).toEqual([false, false]);
+  });
 
   it('"push the new release" sends the base, and a branch called release once too', async () => {
     expect(await chat(owner('push the new release')).push(MAIN)).toMatchObject(goesOn);
@@ -853,6 +906,15 @@ describe('PUSH-DOCS-2: Codex and Antigravity, where the approval event and git\'
 
   it('a branch that is neither allowed nor named is still refused by the push guard', async () => {
     for (const word of ['push', 'push topic']) expect(await chat(owner(word)).push('git push origin feat', { onBase: false, push: { allowBranches: ['topic'] } }), word).toMatchObject({ decision: 'deny', rule: 'push-branch' });
+  });
+
+  it.each(chats)('%s: PL-FINDING-573: with the CI proof off, a word that names a batch/ branch sends it once, and no other', async (_, make) => {
+    const o = { transcript: make('feat is merged, should I push?', 'push batch/1'), folder: dataFolder(), cfg: { push: { ciProof: false } } };
+    expect(await guardLets(o, 'batch/1')).toBe(true);
+    const r = eventOf(o)('batch/1');
+    expect([r.why, r.ok && r.commit()]).toEqual([undefined, true]);
+    expect(['batch/1', 'batch/2', 'main', 'feat'].map((b) => prePush(o, b))).toEqual([true, false, false, false]);
+    expect([await guardLets(o, 'batch/1'), eventOf(o)('batch/1').ok, eventOf(o)('batch/2').ok]).toEqual([false, false, false]);
   });
 
   it.each(chats)('%s: PL-FINDING-573: a "push" the guard used for batch/ sends it, also when the question names a merged branch', (_, make) => {
