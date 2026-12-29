@@ -576,6 +576,19 @@ function killRunTree(pid, { platform = process.platform, killTree = require('./t
   return true;
 }
 
+/**
+ * Whose is a run's pid now? 'gone', 'reused' (it started later than the run), 'unsure' (a start time cannot be read) or
+ * 'ours'.
+ */
+function whoHas(holder, { alive, startTimeOf }) {
+  if (!alive(holder)) return 'gone';
+  const began = Date.parse(holder.started);
+  const own = startTimeOf(holder.pid);
+  // It can have ended while its start time was read.
+  if (!Number.isFinite(began) || !Number.isFinite(own)) return alive(holder) ? 'unsure' : 'gone';
+  return own > began + PI.BOOT_SLACK_MS ? 'reused' : 'ours';
+}
+
 const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
 
 /**
@@ -584,10 +597,12 @@ const pauseSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * starts at once) and lets every `--wait` on it return with the STOPPED line. The gate slot and the evidence lock the
  * run's processes held are freed by their own pid rule (lib/gateQueue.js staleReason: "the process is gone") once the
  * tree is gone. A reused pid is never killed: the run is lost, and only its done file is written.
+ * `alive` reads a start time on Linux only, so right before the kill the pid's own start time is asked too (`startTimeOf`,
+ * a spawned call on Windows and macOS, as merge --batch-stop does). One that cannot be read stops nothing: `unsure`.
  * @returns {{ unknown: true } | { already: 'finished'|'stopped'|'lost', exit?: unknown } | { starting: true }
- *   | { stopped: true, pid: number, meta: object } | { survived: true, pid: number, meta: object }}
+ *   | { stopped: true, pid: number, meta: object } | { survived: true, unsure?: true, pid: number, meta: object }}
  */
-function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holderAlive, kill = killRunTree, goneMs = STOP_GONE_MS, uid = typeof process.getuid === 'function' ? process.getuid() : null }) {
+function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holderAlive, startTimeOf = PI.osStartMs, kill = killRunTree, goneMs = STOP_GONE_MS, uid = typeof process.getuid === 'function' ? process.getuid() : null }) {
   if (!/^[a-z]+-[a-z0-9]+$/.test(String(id ?? ''))) return { unknown: true };
   const s = runState(folder, id, { now, alive });
   if (s.missing) return { unknown: true };
@@ -602,7 +617,16 @@ function stopRun({ folder, id, reason = null, now = Date.now(), alive = PI.holde
   // Asked once more right before the kill: a pid handed to another process is never killed.
   if (!alive(holder)) return { already: 'lost', meta: s.meta };
   // And once more inside the kill, after its process list read and before the first signal (security#2 L2).
-  if (kill(pid, { stillOurs: () => alive(holder) }) === false) return { already: 'lost', meta: s.meta };
+  let who = null; // the last answer: 'ours', 'gone', 'reused' or 'unsure'
+  const stillOurs = () => (who = whoHas(holder, { alive, startTimeOf })) === 'ours';
+  if (kill(pid, { stillOurs }) === false) {
+    if (who === 'unsure') return { survived: true, unsure: true, pid, meta: s.meta };
+    if (who !== 'reused') return { already: 'lost', meta: s.meta };
+    if (readJson(f.done)) return { already: 'finished', exit: runState(folder, id, { now, alive }).exit, meta: s.meta };
+    // runState reads a living pid as the runner where it knows no start time, so the done file says that the run is over.
+    writeJson(f.done, { exit: STOPPED, reason: 'its process was gone; its pid belongs to another program', endedAt: new Date().toISOString() });
+    return { already: 'lost', meta: s.meta };
+  }
   const until = Date.now() + Math.max(0, goneMs);
   while (alive(holder) && Date.now() < until) pauseSync(50);
   // The runner wrote its own result just before the kill: that result stays.
@@ -654,9 +678,11 @@ function staleLine(x) {
 /**
  * general-RV2 (review AUD-B2-2 security#1 L1): the line a stopRun result `{ survived }` gets (the runner outlived the
  * kill: no done file, its key stays held), or null for every other result. The callers print it, so a survivor is said.
+ * `unsure`: nothing was sent to that pid, and the line never asks anyone to end it, since it can be another program's.
  */
 function survivedLine(r, id) {
   if (!r?.survived) return null;
+  if (r.unsure) return `NOT STOPPED: run ${id}: the start time of pid ${r.pid} could not be read, so it is not sure that it still is the run. Nothing was ended; its key stays held. Run the stop again.`;
   return `NOT STOPPED: run ${id} (pid ${r.pid}) outlived the stop; its key stays held until it ends. Stop pid ${r.pid} yourself if it hangs.`;
 }
 

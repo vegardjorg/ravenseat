@@ -17,7 +17,7 @@
 //   leaves the pid as the only test (the old rule, the safe side: not taken over).
 //
 //   osStartMs(pid)   the start time on every platform, with that spawned call on Windows: only for merge --batch-stop
-//     (cli/merge.mjs), which must know a process before it stops it.
+//     (cli/merge.mjs) and a stopped run (lib/waitMode.js stopRun), which must know a process before they stop it.
 //
 //   heartbeatStale({ pid, started, beat, now, maxAgeMs })   for holders that write a heartbeat ({ pid, beatAt }):
 //     true when the holder's own beat is older than maxAgeMs, or, when there is no beat from this holder, the holder
@@ -115,7 +115,7 @@ function etimeMs(text) {
 
 /**
  * A process's start time from the OS on every platform (epoch ms), NaN when it cannot be read. On Windows and macOS this
- * starts a process (1-3 s on Windows): only for a rare, deliberate step (merge --batch-stop), never for a lock check.
+ * starts a process (1-3 s on Windows): only for a rare, deliberate step (merge --batch-stop, run stop), never for a lock check.
  */
 function osStartMs(pid, { platform = process.platform } = {}) {
   if (platform === 'linux') return processStartMs(pid);

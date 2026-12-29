@@ -7,6 +7,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Fixed
 - A yes to a numbered list of proposals no longer counts for the list when a question follows it as a block quote or starts with inline code.
+- Stopping a run, or a step that hits its time limit, never ends another program that got the process number of one that had ended; when `ravenseat run stop` cannot tell whose the number is, it ends nothing and says so.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.

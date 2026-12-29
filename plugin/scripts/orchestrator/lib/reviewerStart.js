@@ -154,6 +154,11 @@ function spawnRunner(runFile, { root, env, commandPid = null, spawn = require('n
   return child;
 }
 
+/** Ends a runner that did not come up, and all it started. One that has exited is left alone: its number can be another program's. */
+function endRunner(child, kill = require('./treeRun.js').killTree) {
+  if (child?.pid > 0 && child.exitCode == null && child.signalCode == null) kill(child.pid);
+}
+
 /** The report file of a reviewer, by the name reviewReportsFor reads. Throws for a type such a name cannot hold. */
 function reviewFile(prompt, role, client) {
   const name = `review-${role}-${client}.md`;
@@ -253,7 +258,7 @@ function startAll(list, { root, cfg, review, clients, inCommand }, d) {
   for (const until = Date.now() + d.readyMs; waits().length && Date.now() < until; ) require('./stateFile.js').sleepMs(50);
   for (const r of waits()) {
     fs.rmSync(r.s.files.run, { force: true }); // a runner that comes late finds nothing to run
-    if (r.s.child?.pid > 0) require('./treeRun.js').killTree(r.s.child.pid);
+    endRunner(r.s.child, d.kill);
     r.why = 'its process did not start';
   }
   return runs.map(({ s: _s, ...r }) => r);
@@ -265,7 +270,7 @@ function startAll(list, { root, cfg, review, clients, inCommand }, d) {
  *   the neutral descriptors concurrentBlock takes; routes: the task's client_routes
  * @param {{ root: string, cfg?: object, review?: boolean, kind?: string }} ctx root: the main checkout; kind: whose route in
  *   lib/clientRoutes.js counts (left out: review or triage)
- * @param {{ clients?: object, hostId?: string, spawnRunner?: Function, findProgram?: Function, readyMs?: number }} [deps] tests
+ * @param {{ clients?: object, hostId?: string, spawnRunner?: Function, findProgram?: Function, readyMs?: number, kill?: Function }} [deps] tests
  * @returns {{ host: object, runs: object[], own: object[], notes: string[] }|null} null: the host starts them all, as it
  *   always did. runs: startAll's; own: the helpers the host starts as its agents; notes: one line for each that could not
  *   run where it was sent
@@ -532,7 +537,7 @@ const reviewStarted = (task) => reviewRuns(task).some((r) => r.state !== 'prepar
  * @param {{ id: string, kind: 'review'|'triage', cfg?: object }} o
  * @returns {Promise<{ ok: boolean, line: string }>} ok: the run is done, or was started before. Throws when none is prepared.
  */
-async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(), spawnRunner: spawnIt = spawnRunner, spawn, readyMs = READY_MS, isAlive = require('./pidIdentity.js').holderAlive, ...follow } = {}) {
+async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(), spawnRunner: spawnIt = spawnRunner, spawn, kill, readyMs = READY_MS, isAlive = require('./pidIdentity.js').holderAlive, ...follow } = {}) {
   const files = { run: besides(prompt, 'run.json'), state: besides(prompt, 'state.json'), stop: besides(prompt, 'stop.json') };
   const p = readObject(files.run);
   if (p?.schema !== SCHEMA || !p.run) throw new Error(`no reviewer or triage helper is prepared for this (no ${files.run})`);
@@ -552,7 +557,7 @@ async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(
   const up = () => child.pid > 0 && readObject(files.state)?.pid === child.pid;
   for (const until = Date.now() + readyMs; !up() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
   if (!up()) {
-    if (child.pid > 0) require('./treeRun.js').killTree(child.pid);
+    endRunner(child, kill);
     writeObject(files.state, { ...claim, outcome: 'runner-error' });
     return { ok: false, line: `${what} NOT DONE ${name}: its process did not start.` };
   }

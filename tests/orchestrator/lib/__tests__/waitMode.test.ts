@@ -593,6 +593,47 @@ describe('RUN-STOP-1: stop a run by its id', () => {
     }
   });
 
+  // Windows and macOS: holderAlive cannot see a start time there, so any living process with the number passes it.
+  it.each([
+    ['started later: another program has the number, so the run is lost and its key is free', () => Date.now() + 3_600_000, { already: 'lost' }, true],
+    ['has a start time that cannot be read: it is not stopped, and that is said', () => NaN, { survived: true, unsure: true, pid: 424242 }, false],
+  ])('a living holder that %s; nothing is ended', (_what, startTimeOf, answer, done) => {
+    try {
+      const folder = plant('receive-gggg');
+      const killed: number[] = [];
+      const kill = (pid: number, o: object) => W.killRunTree(pid, { ...o, platform: 'win32', killTree: (p: number) => killed.push(p) });
+      const r = W.stopRun({ folder, id: 'receive-gggg', alive: () => true, startTimeOf, kill, goneMs: 0 });
+      expect(killed).toEqual([]);
+      expect(r).toMatchObject(answer);
+      expect(r.stopped).toBeUndefined();
+      expect(fs.existsSync(path.join(folder, 'receive-gggg.done.json'))).toBe(done);
+      expect(W.liveRuns(folder, { alive: () => true })).toHaveLength(done ? 0 : 1);
+      if (r.unsure) expect(W.survivedLine(r, 'receive-gggg')).toMatch(/^NOT STOPPED: .*start time of pid 424242 could not be read.*Nothing was ended/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('a holder with the start time of the run is ended; a result it wrote meanwhile stays when the number is another\'s', () => {
+    try {
+      const folder = plant('receive-hhhh');
+      let live = true;
+      const killed: number[] = [];
+      const kill = (pid: number, o: object) => W.killRunTree(pid, { ...o, platform: 'win32', killTree: (p: number) => (killed.push(p), (live = false)) });
+      expect(W.stopRun({ folder, id: 'receive-hhhh', alive: () => live, startTimeOf: () => Date.now(), kill })).toMatchObject({ stopped: true });
+      expect(killed).toEqual([424242]);
+
+      const other = plant('receive-iiii');
+      const file = path.join(other, 'receive-iiii.done.json');
+      const startTimeOf = () => (fs.writeFileSync(file, JSON.stringify({ exit: 0 })), Date.now() + 3_600_000);
+      expect(W.stopRun({ folder: other, id: 'receive-iiii', alive: () => true, startTimeOf, kill })).toMatchObject({ already: 'finished', exit: 0 });
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ exit: 0 });
+      expect(killed).toHaveLength(1);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('a finished run and an unknown id kill nothing', () => {
     try {
       const folder = plant('receive-cccc');

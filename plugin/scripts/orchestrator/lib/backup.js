@@ -463,12 +463,15 @@ function gitEnv(env = process.env) {
   };
 }
 
-/** One git call: { code, stdout, stderr, bytes (stdout as it came), timedOut }. Never throws; past its time the call and all it started is ended. */
-function runGit(args, { env = process.env, input = null, timeoutMs = LOCAL_MS, cwd } = {}) {
+/**
+ * One git call: { code, stdout, stderr, bytes (stdout as it came), timedOut }. Never throws; past its time the call and all it started is
+ * ended. `spawn` and `kill`: the tests' own.
+ */
+function runGit(args, { env = process.env, input = null, timeoutMs = LOCAL_MS, cwd, spawn = require('node:child_process').spawn, kill = require('./treeRun.js').killTree } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = require('node:child_process').spawn('git', args, { cwd, env: gitEnv(env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+      child = spawn('git', args, { cwd, env: gitEnv(env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     } catch (e) {
       resolve({ code: 128, stdout: '', stderr: e.message });
       return;
@@ -476,7 +479,10 @@ function runGit(args, { env = process.env, input = null, timeoutMs = LOCAL_MS, c
     const out = [];
     const err = [];
     const timer = setTimeout(() => {
-      require('./treeRun.js').killTree(child.pid);
+      // Only while it runs: 'close' can come long after its exit, and by then its number can be another program's.
+      if (child.exitCode == null && child.signalCode == null) kill(child.pid);
+      // Something it started may still hold the output: this process does not wait for it.
+      for (const s of [child.stdout, child.stderr]) s.destroy();
       done(128, true);
     }, timeoutMs);
     const done = (code, timedOut = false) => {

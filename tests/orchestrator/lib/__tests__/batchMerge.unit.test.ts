@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { closingText } from '../../../../plugin/scripts/orchestrator/cli/gates/output.mjs';
 
@@ -740,6 +741,51 @@ describe('H3: merge and batch merge reuse green path-skipped evidence as receive
     expect(BM.receiveWaived(task, tip, [deferral], { commands: rows, changed: ['README.md'], setupHash })).toBe('deferred');
     expect(BM.standingDeferral(task, tip, [deferral, green], { commands: rows, changed: ['README.md'], setupHash })).toBeNull();
     expect(BM.receiveWaived(task, tip, [deferral, green], { commands: rows, changed: ['README.md'], setupHash })).toBeNull();
+  });
+});
+
+describe('the bound of the batch gate (the tee, run here with a fake gate)', () => {
+  /** Runs the tee's own code, as `node -e` does, with a gate that is in `state` when the bound is reached. */
+  async function atBound(state: object) {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-tee-'));
+    const { EventEmitter } = require('node:events');
+    const { PassThrough } = require('node:stream');
+    const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), ...state });
+    child.stdout.on('close', () => child.emit('close', child.exitCode));
+    const killed: number[] = [];
+    const TR = {
+      guardExecArgs: (a: string[]) => a,
+      killTree: (pid: number) => {
+        killed.push(pid);
+        child.stdout.destroy(); // the end of its tree closes its output
+      },
+    };
+    const [, code, , ...argv] = BM.teeArgs({ outFile: path.join(folder, 'out.log'), maxMs: 5, gateArgs: ['gate.js'] });
+    let out = '';
+    const proc = { argv: ['node', ...argv], platform: process.platform, exitCode: undefined as number | undefined, stdout: { write: (t: string) => (out += t) } };
+    // The tee loads three modules: fs, treeRun.js and the one it starts the gate with. No process starts here.
+    const load = (name: string) => (name === 'node:fs' ? fs : name.endsWith('treeRun.js') ? TR : { spawn: () => child });
+    try {
+      const closed = new Promise((resolve) => child.on('close', resolve));
+      vm.runInNewContext(code, { require: load, process: proc, setTimeout, clearTimeout });
+      await closed;
+      return { killed, out, code: proc.exitCode };
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  }
+
+  it('a gate that still runs is ended', async () => {
+    const r = await atBound({ exitCode: null, signalCode: null });
+    expect(r.killed).toEqual([4242]);
+    expect(r).toMatchObject({ code: 3, out: expect.stringMatching(/^BATCH GATE CUT OFF: .*its tree was ended \(no verdict\)\n$/) });
+  });
+
+  it.each([[{ exitCode: 0, signalCode: null }], [{ exitCode: null, signalCode: 'SIGTERM' }]])('a gate that has exited (%j) while something holds its output: nothing is ended, and the tee ends with no verdict', async (state) => {
+    const r = await atBound(state);
+    expect(r.killed).toEqual([]);
+    expect(r).toMatchObject({ code: 3, out: expect.stringMatching(/^BATCH GATE CUT OFF: .*nothing was ended \(no verdict\)\n$/) });
+    expect(BM.gateVerdict({ code: r.code, out: r.out })).toMatchObject({ ok: false, timeout: true });
   });
 });
 

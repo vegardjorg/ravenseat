@@ -833,6 +833,26 @@ describe('AGY-FOREGROUND-1: a host that ends all a command started when the comm
     expect(RS.reviewRuns(task)).toMatchObject([{ state: 'ended', outcome: 'runner-error' }]);
   });
 
+  it('one that does not come up is ended while it runs; one that has exited is not, its number can be another program\'s', async () => {
+    for (const [state, ended] of [
+      [{ exitCode: null, signalCode: null }, [4242]],
+      [{ exitCode: 1, signalCode: null }, []],
+      [{ exitCode: null, signalCode: 'SIGTERM' }, []],
+    ]) {
+      const killed: number[] = [];
+      const deps = { spawnRunner: () => ({ pid: 4242, ...(state as object) }), kill: (pid: number) => killed.push(pid) };
+      const { prompts } = await prepared(['reviewer']);
+      expect((await run(prompts[0].file, { ...deps, isAlive: () => true })).line).toContain('its process did not start');
+      expect(killed, `the command, ${JSON.stringify(state)}`).toEqual(ended);
+
+      killed.length = 0;
+      const r = review(['reviewer']);
+      const lines = (await record()).reviewerBlock('T1', r.prompts, new Set(), { ...starter().deps, ...deps }) as string[];
+      expect(lines[1]).toBe('  reviewer: NOT STARTED: its process did not start');
+      expect(killed, `receive, ${JSON.stringify(state)}`).toEqual(ended);
+    }
+  });
+
   it('nothing prepared: it says so', async () => {
     const { prompts } = review(['reviewer']);
     await expect(run(prompts[0].file, {})).rejects.toThrow('no reviewer or triage helper is prepared');

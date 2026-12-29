@@ -1453,6 +1453,26 @@ describe.concurrent('the launcher', { timeout: TEST_MS }, () => {
   });
 
   it.each([
+    ['still runs is ended', { exitCode: null, signalCode: null }, [4242]],
+    ['has exited is left alone, since its number can be another program\'s', { exitCode: 1, signalCode: null }, []],
+    ['was ended by a signal is left alone', { exitCode: null, signalCode: 'SIGTERM' }, []],
+  ])('a follower that gave no beat and %s, for one task and for a list', async (_what, state, ended) => {
+    const killed: number[] = [];
+    const o = { startFollower: () => ({ pid: 4242, unref() {}, ...state }), kill: (pid: number) => killed.push(pid), limitMs: 3000 };
+    const one = world(['success']);
+    await expect(one.launch({}, o)).rejects.toThrow('the follower did not start');
+    expect(killed).toEqual(ended);
+
+    killed.length = 0;
+    const w = world(['success']);
+    const file = w.at('launch-list.json');
+    fs.writeFileSync(file, JSON.stringify(w.payload));
+    const answers = await L.launchList({ machine: 'box1', list: [file] }, { ...o, linkOf: makeLink(w.box), readyOf: () => ({ clients: ['claude'] }), sentMs: 100 });
+    expect(answers['T-1'].note).toContain('NOT SENT YET');
+    expect(killed).toEqual(ended);
+  });
+
+  it.each([
     ['is closed', (w: ReturnType<typeof world>) => w.setQueue('ended'), { outcome: 'stopped', error_tail: expect.stringContaining('closed here before it was started') }],
     ['cannot be looked up', (w: ReturnType<typeof world>) => fs.writeFileSync(w.at('data', 'queue.json'), '{'), { outcome: 'failed-start', error_tail: expect.stringContaining('the queue could not be read') }],
   ])('a sync after a failed launch starts nothing for an attempt that %s, with the real time between two looks at the queue', async (_what, change, end) => {
