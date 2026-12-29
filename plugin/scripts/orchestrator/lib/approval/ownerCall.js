@@ -211,6 +211,11 @@ const RAW_POINT = /^[ \t>`~"“*_#+-]*\d{1,2}[*_`]*[.):](?=[\s*_`"”]|$)/gm;
 const LIST_ID = String.raw`(?<![\w/.-])[A-Za-z]\w*(?:-\w+)+(?:\.\w+)*(?![\w/-])`;
 const LIST_LEAD = new RegExp(String.raw`^\W*${LIST_ID}(?:\s*(?:,|&|\bog\b|\band\b)\s*${LIST_ID})*`);
 const LIST_ADVICE = /\b(?:recommend\w*|rec|anbefal\w*)\b/i;
+/** LIST-END-1: private use characters proposalList marks a line with: at the end of an indented one, in place of a quoted question. */
+const INDENTED = '\uE000';
+const QUOTED_ASK = '\uE001';
+/** The reply hint at the end of a line ("Reply: ..."); the mark of an indented line stays. */
+const REPLY_HINT = /\b(?:reply|svar)\s*:[^\r\n\uE000]*/gi;
 /** The ids an item is about: those it starts with, else the only one it names. */
 function itemIds(text) {
   const ids = (t) => [...new Set((t.match(new RegExp(LIST_ID, 'g')) ?? []).filter((w) => /\d/.test(w) || w === w.toUpperCase()))];
@@ -223,15 +228,23 @@ function itemIds(text) {
  * YES-LIST-1 (FR-273): the numbered list of proposals a text of the session shows last: [{ n, ids }], one per item with an id
  * and a recommendation ("1. **T-1:** fix the link. Rec: yes."), or null. In the session's own words (ownWords: a list shown
  * as a quote or code is none). null too when the text asks something outside the list: a yes may then answer that. A
- * question on a line of its own, not indented, right under the last item is outside it. A list with no recommendations (a
- * status list) is no proposal. null as well when an item that is no proposal asks something (EXT-GUARDS-1).
+ * question on a line of its own, not indented, right under the last item is outside it, and so is one set as a block quote
+ * after the last item (LIST-END-1). A list with no recommendations (a status list) is no proposal. null as well when an
+ * item that is no proposal asks something (EXT-GUARDS-1).
  */
 function proposalList(text) {
   let items = [];
   const rest = [];
   let cur = null;
-  const own = ownWords(String(text ?? '').replace(/\*\*/g, '')).replace(/\b(?:reply|svar)\s*:.*$/gim, '');
-  for (const line of own.split(/\r?\n/)) {
+  let quoted = ''; // '?' when a block quote after the newest item asks something
+  // LIST-END-1: ownWords blanks out code and quotes, so what the line was is marked on it first: its indent, a quoted question.
+  const marked = String(text ?? '')
+    .replace(/\*\*/g, '')
+    .replace(/^>.*$/gm, (line) => (hasQuestionMark(line.replace(REPLY_HINT, '')) ? QUOTED_ASK : line))
+    .replace(/^[ \t]+\S.*$/gm, `$&${INDENTED}`);
+  const own = ownWords(marked).replace(REPLY_HINT, '');
+  for (const raw of own.split(/\r?\n/)) {
+    const line = raw.replaceAll(INDENTED, '');
     const m = LIST_ITEM.exec(line);
     if (m) {
       if (Number(m[1]) === 1) {
@@ -239,15 +252,19 @@ function proposalList(text) {
         items = [];
       }
       items.push((cur = { n: Number(m[1]), text: m[2] }));
+      quoted = '';
+    } else if (line === QUOTED_ASK) {
+      cur = null;
+      quoted = '?';
     } else if (cur && line.trim()) {
       cur.text += ` ${line.trim()}`;
-      if (/^\S/.test(line)) cur.under = `${cur.under ?? ''}\n${line}`;
+      if (!raw.includes(INDENTED)) cur.under = `${cur.under ?? ''}\n${line}`;
     } else {
       cur = null;
       rest.push(line);
     }
   }
-  rest.push(items.at(-1)?.under ?? '');
+  rest.push(items.at(-1)?.under ?? '', quoted);
   if (hasQuestionMark(rest.join('\n')) || new Set(items.map((x) => x.n)).size !== items.length) return null;
   const list = items.filter((x) => LIST_ADVICE.test(x.text)).map((x) => ({ n: x.n, ids: itemIds(x.text) })).filter((x) => x.ids.length);
   // EXT-GUARDS-1: a yes may answer a point left out here when it asks something. A point can stand in a quote or code, which

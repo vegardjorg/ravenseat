@@ -290,6 +290,42 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     expect(g.run(g.apply('Som anbefalt')).passes).toBe(true);
   });
 
+  it.each([
+    ['an indented question that starts with inline code', LIST.replace('Rec: nei.', 'Rec: nei.\n   `npm test` is slow, is it worth a check?')],
+    ['an indented question before a reply hint', LIST.replace('Rec: nei.', 'Rec: nei.\n   Is it worth a check? Reply: ja')],
+    ['an indented quoted question', LIST.replace('Rec: nei.', 'Rec: nei.\n   > Is it worth a check?')],
+    ['a quoted question before the list', `> Which ones do we take?\n\n${LIST}`],
+    ['a quoted line that asks nothing after the list', `${LIST}\n\n> The report is saved.`],
+  ])('LIST-END-1: %s leaves the list as it is', (_name, text) => {
+    const g = given([session(text), owner('Som anbefalt')]);
+    expect(g.run(g.apply('Som anbefalt')).passes).toBe(true);
+  });
+
+  const resolve = (id: string, said: string) => `${R} resolve ${id} --answer "as recommended" --by owner --owner-said "${said}"`;
+
+  it('LIST-END-1: a yes to the list passes a resolve of an item it names, and no other id', () => {
+    const rows = [session(LIST), owner('Som anbefalt')];
+    expect(given(rows).run(resolve('LINK-1', 'Som anbefalt'))).toEqual({ passes: true, reason: '', notes: '' });
+    expect(given(rows).run(resolve('T-9', 'Som anbefalt')).notes).toContain('OWNER LINE (note)');
+    const asked = [session(`${LIST}\n\n> Shall I push now?`), owner('Som anbefalt')];
+    expect(given(asked).run(resolve('LINK-1', 'Som anbefalt')).notes).toContain('OWNER LINE (note)');
+  });
+
+  it('LIST-END-1: a yes to the list over 30 minutes old holds the decide --apply', () => {
+    const g = given([session(LIST, 45), owner('Som anbefalt', 40)]);
+    const held = g.run(g.apply('Som anbefalt'));
+    expect(held.passes).toBe(false);
+    expect(held.reason).toContain("the owner's newest chat line is over 30 minutes old: ask the owner in chat");
+  });
+
+  it('LIST-END-1: the same decide --apply twice on one yes to the list runs again (LOCK-GUARD-1), and each run shows the answers', () => {
+    const g = given([session(LIST), owner('Som anbefalt')]);
+    const first = g.run(g.apply('Som anbefalt'));
+    expect(first.passes).toBe(true);
+    expect(first.notes).toContain('a yes to your numbered list');
+    expect(g.run(g.apply('Som anbefalt'))).toEqual(first);
+  });
+
   it('a status line after the list and an older question before it do not hide the list', () => {
     const g = given([session('Shall I start T-9 now?', 8), session(LIST), session('The report is saved.', 4), owner('Som anbefalt')]);
     expect(g.run(g.apply('Som anbefalt')).passes).toBe(true);
@@ -301,6 +337,11 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     ['a newer question', [session(LIST), session('Shall I push now?', 4), owner('Ja')], 'Ja', IDS],
     ['a question after the list in the same text', [session(`${LIST}\n\nShall I push now?`), owner('Ja')], 'Ja', IDS],
     ['a question right under the last item', [session(LIST.replace('Rec: nei.', 'Rec: nei.\nShall I push now?')), owner('Ja')], 'Ja', IDS],
+    // LIST-END-1: the same question as a block quote, or with a start that ownWords blanks out.
+    ['a quoted question right under the last item', [session(LIST.replace('Rec: nei.', 'Rec: nei.\n> Shall I push now?')), owner('Ja')], 'Ja', IDS],
+    ['a quoted question after a blank line', [session(`${LIST}\n\n> Shall I push now?`), owner('Ja')], 'Ja', IDS],
+    ['a question under the last item that starts with inline code', [session(LIST.replace('Rec: nei.', 'Rec: nei.\n`main` is green, shall I push now?')), owner('Ja')], 'Ja', IDS],
+    ['a question under the last item that starts with quoted words', [session(LIST.replace('Rec: nei.', 'Rec: nei.\n"main" is green, shall I push now?')), owner('Ja')], 'Ja', IDS],
     ['a list with no recommendation',[session('Merged today:\n1. LINK-1: the link fault\n2. STOP-1: the stop code'), owner('Ja')], 'Ja', ['LINK-1', 'STOP-1']],
     ['a list shown as a quote', [session(LIST.replace(/^/gm, '> ')), owner('Ja')], 'Ja', IDS],
     ['no list at all', [session('The report is saved.'), owner('Som anbefalt')], 'Som anbefalt', IDS],

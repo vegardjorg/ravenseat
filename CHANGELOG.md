@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- A yes to a numbered list of proposals no longer counts for the list when a question follows it as a block quote or starts with inline code.
+
 ## 0.37.0 (2026-12-29)
 
 ### Added
