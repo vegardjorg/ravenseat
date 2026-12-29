@@ -1,47 +1,34 @@
 // =============================================================
-// orchShellRule.js: the main session's shell shapes that raise a permission dialog, answered with an instant deny
-// and a pointer instead (ORCH-SHELL-1, FR-85, FR-84, FR-70, FR-56, FR-32).
+// orchShellRule.js: the main session's shell shapes that raise a permission dialog and that need the words of the line
+// read (ORCH-SHELL-1, FR-85, FR-84, FR-70, FR-56, FR-32). Part of the shape check, never a check of its own:
+// lib/promptShape.js shapeOf asks it last, so its answer has the same text (hook-prompt-shape.mjs) and the same switch
+// (guards.promptShape, QUEUE_PROMPT_SHAPE=off). A redirect, tee, a heredoc and Bash's `$( )` are promptShape.js's own.
 //
-// Why: CLAUDE.queue.md (Shell shape) already says "Write or Edit for files, never heredoc, cat >, >>, tee", one command
-// per call and no cd, but nothing enforced it. Such a line matches no allow rule, so Claude Code shows a dialog, and a
-// dialog on an empty chair froze the queue for hours (11.12: 4 h and 1 h 20 min). A deny is answered at once and says
-// what to do instead.
+// Why: CLAUDE.queue.md (Shell shape) says "Write or Edit for files" and one command per call, but nothing enforced it.
+// Such a line matches no allow rule, so Claude Code shows a dialog, and a dialog on an empty chair froze the queue for
+// hours (11.12: 4 h and 1 h 20 min). A deny is answered at once and says what to do instead.
 //
-// finding(command, { powershell }) returns null or { rule, reason } for one of these shapes:
-//   file-write      a file written from the shell: any `>>` to a file, `cat`/`printf`/`echo` `>` file, a heredoc
-//                   into a file, `tee file`, Set-Content / Add-Content / Out-File (rule "heredoc-file" when a heredoc)
-//   node-e-write    inline `node -e|-p|--eval` code that writes a file (fs.writeFileSync, appendFileSync …)
-//   pathspec-subst  `git commit` / `git add` with a pathspec from `$( )`, a backtick, or a variable the same line set
-//                   from one (`files=$(git diff …); git commit -- $files`)
-//   message-var     `git commit -m` whose message uses a variable the same line set (`T=…; git commit -m "…$T"`)
-//   files-subst     `ravenseat edit --files|--add-files` with a list from `$( )` or a variable set from one
-//   cd-chain        only with { cdChain: true }: `cd <dir>` followed by more commands on the line. Off by default:
-//                   measured 11.12, 319 such main-session lines in 3 days and 1 ask, so a deny would cost far more
-//                   retries than the dialogs it saves.
-// A settings or limit change or an owner override (`--by owner`, `--allow-guard`) on a line with a finding gets "split"
-// in the reason: that call still asks on its own (the owner's word), the file goes through Write.
-// Kept on purpose: reads, pipes into grep/head/tail, `2>/dev/null`, `>&2`, `2>&1`, `> /dev/null`, `cmd > file` for any
-// other command, a heredoc into `git commit -F -` or `$(cat <<'EOF' …)` as a commit message, `node -p` that reads.
+// finding(command, { powershell }) returns null or { kind, fix } for one of these shapes:
+//   - Set-Content, Add-Content or Out-File (PowerShell) to anything but a scratchpad path written out;
+//   - inline `node -e|-p|--eval` code that writes a file (fs.writeFileSync, appendFileSync …);
+//   - `git commit` / `git add` with a pathspec, or `ravenseat edit --files|--add-files` with a list, from `$( )` or a
+//     variable the same line set from one;
+//   - `git commit -m` whose message uses a variable the same line set (`T=…; git commit -m "…$T"`).
 // A line the scanner cannot read (an unclosed quote or substitution) gets null: the other guards decide, as before.
 // Pure: no file, git or config access. Tested in lib/__tests__/orchShellRule.test.ts.
 // =============================================================
 'use strict';
 
 const { withoutHeredocBodies } = require('./shellCommands.js');
+const { noDialogTarget, SHAPES } = require('./promptShape.js');
 
-const POINTER =
-  'Write the file with the Write tool (full path), then run one plain command; build no pathspec with $(...). ' +
-  'See CLAUDE.queue.md: Write or Edit for files.';
-
-const NULL_TARGETS = new Set(['/dev/null', 'nul', '$null', '/dev/stderr', '/dev/stdout', '/dev/tty']);
-const REDIRECT_WRITERS = new Set(['cat', 'printf', 'echo', 'write-output', 'write-host']);
-const PS_WRITERS = new Set(['set-content', 'add-content', 'out-file']);
-// U3 (audit 12.12 P0-2.3): `sc` and `ac` are Set-Content / Add-Content aliases in PowerShell only. In Bash `sc` is the
-// Windows service tool (`sc query`), never a file write.
-const PS_ALIASES = new Set(['sc', 'ac']);
-// U3: a redirect into the session scratchpad (<temp>/claude/…/scratchpad/, as Claude Code names it) writes no project
-// file and raises no dialog there, so `cmd >> <scratchpad>/run.log` passes. Redirects into project files stay denied.
-const SCRATCHPAD = /[\\/]claude[\\/](?:[^\\/]+[\\/])*scratchpad[\\/]/i;
+// U3 (audit 12.12 P0-2.3): `sc` and `ac` are Set-Content / Add-Content aliases in PowerShell. In Bash `sc` is the Windows
+// service tool (`sc query`), never a file write, so these are read in PowerShell only.
+const PS_WRITERS = new Set(['set-content', 'add-content', 'out-file', 'sc', 'ac']);
+// The options of those cmdlets: the ones that name the file, the ones with another value, and the switches.
+const PS_PATH = new Set(['path', 'filepath', 'literalpath']);
+const PS_VALUE = new Set(['value', 'encoding', 'width', 'inputobject']);
+const PS_SWITCH = new Set(['force', 'append', 'nonewline', 'noclobber', 'passthru']);
 const NODE_WRITE = /\b(?:writeFileSync|appendFileSync|writeFile|appendFile|createWriteStream|writeSync|copyFileSync|renameSync|rmSync|unlinkSync)\b/;
 // git commit options that take the next word as their value (never a pathspec).
 const COMMIT_VALUE_LONG = new Set([
@@ -193,18 +180,14 @@ function plain(raw) {
   return String(raw).replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => a ?? b ?? '');
 }
 
-/** One command's parts: assignments before the command word, the command word, its arguments and its redirects. */
+/** One command's parts: assignments before the command word, the command word and its arguments (redirects left out). */
 function shape(words) {
   const assigns = [];
   const args = [];
-  const redirects = [];
-  let heredoc = false;
   for (let i = 0; i < words.length; i++) {
     const x = words[i];
     if (x.op) {
-      const target = words[i + 1] && !words[i + 1].op ? words[++i] : null;
-      if (x.op === '<<') heredoc = true;
-      else redirects.push({ op: x.op, fd: x.fd, target: target ? plain(target.raw) : '' });
+      if (words[i + 1] && !words[i + 1].op) i++;
       continue;
     }
     if (!args.length && /^[A-Za-z_]\w*=/.test(x.raw)) {
@@ -216,7 +199,7 @@ function shape(words) {
   // Skip a wrapper word (env, command, time) to the real command.
   while (args.length > 1 && ['env', 'command', 'time', 'nohup'].includes(plain(args[0].raw))) args.shift();
   const name = args.length ? path0(plain(args[0].raw)) : '';
-  return { assigns, name, args: args.slice(1), redirects, heredoc };
+  return { assigns, name, args: args.slice(1) };
 }
 
 /** The command word's base name, lower case, without .exe / .cmd. */
@@ -224,27 +207,32 @@ function path0(word) {
   return word.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
 }
 
-/** A redirect that writes a file: not an fd copy, not to a null device, not an input. */
-function writesFile(r) {
-  if (!r.op.includes('>')) return false;
-  if (r.op === '>&' && /^\d*-?$/.test(r.target)) return false;
-  if (/^&\d*-?$/.test(r.target) || r.target === '') return false;
-  if (SCRATCHPAD.test(r.target) && !r.target.includes('..')) return false;
-  return !NULL_TARGETS.has(r.target.toLowerCase());
-}
-
-/** The file write this command makes, as a rule name, or null. */
-function fileWrite(c, powershell = false) {
-  const writes = c.redirects.filter(writesFile);
-  if (writes.some((r) => r.op.includes('>>'))) return c.heredoc ? 'heredoc-file' : 'file-write';
-  const stdout = writes.some((r) => r.fd === '' || r.fd === '1' || r.fd === '&');
-  if (stdout && (c.heredoc || REDIRECT_WRITERS.has(c.name))) return c.heredoc ? 'heredoc-file' : 'file-write';
-  if (c.name === 'tee') {
-    const files = c.args.map((a) => plain(a.raw)).filter((a) => !a.startsWith('-') && !NULL_TARGETS.has(a.toLowerCase()));
-    if (files.length) return c.heredoc ? 'heredoc-file' : 'file-write';
+/**
+ * A PowerShell write cmdlet whose file is not one scratchpad path written out (lib/promptShape.js noDialogTarget, as for a
+ * redirect): the -Path, -FilePath or -LiteralPath value, else the first plain word. An option this does not know, a splat, a
+ * list of files, a variable or no file at all is not read, so the write is stopped as before.
+ */
+function cmdletWrite(c) {
+  if (!PS_WRITERS.has(c.name)) return false;
+  let target = null;
+  let first = null;
+  for (let i = 0; i < c.args.length; i++) {
+    const raw = c.args[i].raw;
+    if (/^[,@]/.test(raw)) return true;
+    const option = /^-([a-z]+)(?::(.+)?)?$/i.exec(raw);
+    if (!option) {
+      if (raw.startsWith('-')) return true;
+      first ??= raw;
+      continue;
+    }
+    const name = option[1].toLowerCase();
+    if (PS_SWITCH.has(name) && !raw.includes(':')) continue;
+    if (!PS_PATH.has(name) && !PS_VALUE.has(name)) return true;
+    const value = option[2] ?? c.args[++i]?.raw ?? '';
+    if (PS_PATH.has(name)) target = value;
   }
-  if (PS_WRITERS.has(c.name) || (powershell && PS_ALIASES.has(c.name))) return 'file-write';
-  return null;
+  const file = target ?? first;
+  return !file || /[$`,@(){}*?[\]]/.test(file) || !noDialogTarget(plain(file));
 }
 
 /** Inline node code that writes a file. */
@@ -311,11 +299,24 @@ function gitParts(sub, rest) {
   return { pathspec, messages };
 }
 
+const FILE_LIST = {
+  kind: 'file list from a substitution',
+  fix: 'run the inner command on its own first, then write the paths out in one plain command',
+};
+const MESSAGE_VAR = {
+  kind: 'commit message from a variable set on the same line',
+  fix: 'write the message to a file with the Write tool, then `git commit -F <file> -- <paths>`',
+};
+const CMDLET_WRITE = {
+  kind: 'file write by a cmdlet',
+  fix: 'write or append the file with the Write or Edit tool; a file in the scratchpad may be written with its full path in the command',
+};
+
 /**
  * The finding for one main-session shell line, or null.
  * @param {string} command the Bash or PowerShell command line
  * @param {{ powershell?: boolean }} [o]
- * @returns {{ rule: string, reason: string } | null}
+ * @returns {{ kind: string, fix: string } | null}
  */
 function finding(command, o = {}) {
   if (typeof command !== 'string' || !command.trim()) return null;
@@ -336,61 +337,20 @@ function finding(command, o = {}) {
       if (a.subst) substAssigned.add(a.name);
     }
   }
-  // A settings or limit change, or an owner override, on the line: the deny says to split it off (it still asks alone).
-  const settings = parts.some(
-    (c) =>
-      isQueueCli(c) &&
-      ((c.args[0] && ['settings', 'limit', 'limits'].includes(plain(c.args[0].raw))) ||
-        c.args.some((x, i) => (plain(x.raw) === '--by' && c.args[i + 1] && plain(c.args[i + 1].raw) === 'owner') || plain(x.raw) === '--allow-guard')),
-  );
-  let found = null;
   for (const c of parts) {
-    const write = fileWrite(c, Boolean(o.powershell));
-    if (write) {
-      found = {
-        rule: write,
-        what: write === 'heredoc-file' ? 'a heredoc written to a file' : 'a file written from the shell (a redirect, tee or a write cmdlet)',
-      };
-      break;
-    }
+    if (o.powershell && cmdletWrite(c)) return CMDLET_WRITE;
     if (nodeWrite(c)) {
-      found = { rule: 'node-e-write', what: 'inline node code that writes a file; never node -e for a file, use Edit or Write' };
-      break;
+      const { kind, fix } = SHAPES.find((s) => s.kind === 'inline script that writes files');
+      return { kind, fix };
     }
     const g = gitSub(c);
     if (g && (g.sub === 'commit' || g.sub === 'add')) {
       const { pathspec, messages } = gitParts(g.sub, g.rest);
-      if (pathspec.some((x) => x.subst || x.vars.some((v) => substAssigned.has(v)))) {
-        found = { rule: 'pathspec-subst', what: `a git ${g.sub} pathspec built with $(...) or a backtick` };
-        break;
-      }
-      if (messages.some((x) => x.vars.some((v) => assigned.has(v)))) {
-        found = {
-          rule: 'message-var',
-          what: 'a commit message built from a shell variable set on the same line; write the message to a file and use git commit -F <file> -- <paths>',
-        };
-        break;
-      }
+      if (pathspec.some((x) => x.subst || x.vars.some((v) => substAssigned.has(v)))) return FILE_LIST;
+      if (messages.some((x) => x.vars.some((v) => assigned.has(v)))) return MESSAGE_VAR;
     }
   }
-  if (!found) {
-    const list = parts.find((c) => isQueueCli(c) && listFromSubst(c, substAssigned));
-    if (list) {
-      found = {
-        rule: 'files-subst',
-        what: 'a queue file list built with $(...) or a variable set from one; write the list out in one plain command',
-      };
-    }
-  }
-  if (!found && o.cdChain === true && parts.length > 1 && ['cd', 'pushd', 'set-location'].includes(parts[0].name)) {
-    found = { rule: 'cd-chain', what: 'cd followed by more commands; use absolute paths and run each command alone' };
-  }
-  if (!found) return null;
-  let reason = `Shell shape (${found.what}). ${POINTER}`;
-  if (settings && found.rule !== 'cd-chain') {
-    reason += ' Split: the settings change alone (it, or an owner override, still asks for the owner), the file via Write.';
-  }
-  return { rule: found.rule, reason };
+  return parts.some((c) => isQueueCli(c) && listFromSubst(c, substAssigned)) ? FILE_LIST : null;
 }
 
 /** A call of the queue CLI (ravenseat, queue). */
@@ -410,4 +370,4 @@ function listFromSubst(c, substAssigned) {
   return false;
 }
 
-module.exports = { finding, scan, POINTER };
+module.exports = { finding, scan };

@@ -1859,6 +1859,14 @@ function isGitPush(g) {
   return false;
 }
 
+/**
+ * Does the line run a git push in any form the guards know (a dry run, `-C <path>`, `-c alias.x=push`, inside a wrapper)? A
+ * message or a search that only mentions one is none. The one reading of the push guard and of owner-first.
+ */
+function isPushLine(command, powershell = false) {
+  return looksLikePush(command) || commandList(command, 0, { powershell }).commands.some((c) => isGitPush(gitInvocation(c.t, c.i0)));
+}
+
 // ---- the queue's own CLI ----------------------------------------------------------------------------------------------
 
 let scriptNames = null;
@@ -1985,6 +1993,7 @@ module.exports = {
   fullyRead,
   gitInvocation,
   isGitPush,
+  isPushLine,
   looksLikePush,
   GIT_SUBCOMMANDS,
   queueCall,

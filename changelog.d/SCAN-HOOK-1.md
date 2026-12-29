@@ -1,0 +1,1 @@
+Fixed: your "push" now lets a push through in `push.mode` threshold below `push.minTasks`, a commit message or a search that only mentions `git push` no longer waits for your answer, and `guards.promptShape` off now turns off every shell shape stop.

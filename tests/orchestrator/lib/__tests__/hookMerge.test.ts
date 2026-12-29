@@ -233,20 +233,26 @@ describe('HOOK-MERGE-1: one process per event where there were two', () => {
       for (const g of groups) for (const h of g.hooks) out.push({ event, matcher: g.matcher, script: path.basename(h.args?.[0] ?? '') });
     return out;
   };
-  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first on every tool but the shell ones', (file) => {
+  it.each(['hooks/hooks.json', 'settings.queue.json'])('%s: the folded hooks are not listed, owner-first starts for the tools it answers, never for the shell ones', (file) => {
     const all = scripts(file);
     const names = all.map((x) => x.script);
     for (const gone of ['hook-prompt-shape.mjs', 'hook-effort.mjs', 'hook-approval-wait.mjs']) expect(names).not.toContain(gone);
     const of = all.filter((x) => x.script === 'hook-owner-first.mjs');
     expect(of).toHaveLength(1);
     expect(of[0].event).toBe('PreToolUse');
-    // Review M1: every tool that had owner-first on "*" still starts it, except the three the push guard covers (so a
-    // shell call starts one process for both). Read both ways a reader may take the regex: anchored and as a search.
+    // The three shell tools are the push guard's (a shell call starts one process for both). Read both ways a reader may
+    // take the regex: anchored and as a search.
     const anchored = new RegExp(`^(?:${of[0].matcher})$`);
     const search = new RegExp(String(of[0].matcher));
-    for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Agent', 'Task', 'NotebookEdit', 'WebFetch', 'mcp__x__y', 'BashOutput']) {
+    for (const tool of ['AskUserQuestion', 'Agent', 'Task']) {
       expect(anchored.test(tool), tool).toBe(true);
       expect(search.test(tool), tool).toBe(true);
+    }
+    // The plugin's list starts no process for a tool the hook has no answer to. settings.queue.json (a copied-in install)
+    // may still name every tool that is not a shell.
+    if (file === 'hooks/hooks.json') {
+      expect(of[0].matcher).toBe('AskUserQuestion|Agent|Task');
+      for (const tool of ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'NotebookEdit', 'WebFetch', 'mcp__x__y', 'BashOutput']) expect(anchored.test(tool), tool).toBe(false);
     }
     for (const tool of ['Bash', 'PowerShell', 'Monitor']) {
       expect(anchored.test(tool), tool).toBe(false);

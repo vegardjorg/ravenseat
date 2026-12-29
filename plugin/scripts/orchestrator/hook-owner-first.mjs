@@ -10,15 +10,14 @@
 // Only the main session (no agent_id in the payload) and only in a project with queue.config.json. Fails OPEN: a
 // missing or unreadable transcript, a bad payload or any error gives no decision. Off with
 // RAVENSEAT_OWNER_FIRST=off. Reads at most the last 256 KB of the transcript.
-// OWNER-ACK (owner 11.12): every tool call (matcher "*") is denied while an owner message that has come in has had no
-// line of text since, so the owner always gets a receipt first. Off by default since U3 (owner 12.12, Q-U1): on with
+// OWNER-ACK (owner 11.12): a tool call this file or the push guard sees gets a note, once per owner message, while a
+// message that has come in has had no line of text since, so the owner gets a receipt first. Off by default since U3 (owner 12.12, Q-U1): on with
 // ownerQuestions.ack strict (or true) in queue.config.json or RAVENSEAT_OWNER_ACK=strict|on; RAVENSEAT_OWNER_ACK=off
 // still turns it off. TOKEN-2: ack remind never denies here (the reminder comes at prompt submit, hook-context.mjs).
 // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the decision is ownerFirstDeny below, and hook-push-guard.mjs runs it for Bash,
-// PowerShell and Monitor in its own process. hooks.json starts this file for every OTHER tool (matcher
-// `^(?!(?:Bash|PowerShell|Monitor)$).*`, a regex over the tool name), so a shell call starts no process for it while
-// every tool that had OWNER-ACK still gets it (Read, Edit, Write, Agent ...). The leading ^ keeps the exclusion right
-// whether or not the matcher is anchored by the reader.
+// PowerShell and Monitor in its own process. hooks.json starts this file for the only other tools it has an answer to:
+// AskUserQuestion (the popup deny) and Agent and Task (the note when a queue agent starts). A read or an edit starts no
+// process for it. A copied-in install (settings.queue.json) may still list every tool that is not a shell.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
@@ -177,23 +176,48 @@ function readTail(file) {
 // routine steps; the model reads the message and judges. They stay named here so the note can say which kind ran.
 const QUEUE_CMD = String.raw`\b(?:ravenseat(?:\.mjs)?|queue\.mjs)["']?\s+`;
 // PUSH-FRICTION-1 (P0-3): the word ends at no hyphen either, so `ravenseat push-check` (a read) is no step; there is no
-// `ravenseat push` command, so the one hard step is GIT_PUSH below.
+// `ravenseat push` command, so the one hard step is a git push (runsPush below).
 const OWNER_STEP = new RegExp(`${QUEUE_CMD}(resolve|approve|decide|add|cancel|park|set|settings\\s+(?:set|unset|reset))(?![-\\w])`);
-const GIT_PUSH = /\bgit\s+push\b/;
+/** The text of a git push, read only when the line itself cannot be (runsPush). */
+const GIT_PUSH = /\bgit\b.*\bpush\b/s;
 // The flags `orchestrator` can have before its subcommand (cli/orchestrator.mjs cmdOrchestrator: three take a value).
 const ORCH_FLAGS = String.raw`(?:\s+--(?:session|event|host)(?:\s+|=)(?:"[^"]*"|'[^']*'|[^\s"']+)|\s+--(?!(?:session|event|host)\b)[-\w]+)*`;
 const ROUTINE_EXTRA = new RegExp(`${QUEUE_CMD}(wiring|review-item|pulse-check|orchestrator${ORCH_FLAGS}\\s+pulse)\\b`);
+
+/**
+ * Does the line run a git push? The push guard's own reading of the commands (lib/shellCommands.js isPushLine), so a commit
+ * message or a search that mentions one is no push and `git -C <path> push` is. A line without the letters of the word
+ * (quotes and escapes taken off) loads nothing. A reading that fails falls back to the text, which holds more, not less.
+ */
+function runsPush(line, powershell) {
+  if (!/push|send-pack/i.test(line.replace(/["'`^\\\s]/g, ''))) return false;
+  try {
+    return require('./lib/shellCommands.js').isPushLine(line, powershell);
+  } catch {
+    return GIT_PUSH.test(line); // error-ignored: the text alone decides
+  }
+}
+
+/** Is the owner's message the push order itself (lib/pushBatch.js isPushOrder)? A reading that fails is no: the push waits. */
+function isOrder(text, cfg) {
+  try {
+    return require('./lib/pushBatch.js').isPushOrder(text, cfg);
+  } catch {
+    return false; // error-ignored: the push waits for the answer, as for any message
+  }
+}
 
 /**
  * The queue step of a shell line: { name, hard } or null. hard: it waits for the owner's answer; otherwise it is
  * routine and runs with a note. `isQueueStep`: ownerPending.js's reader of the routine steps (approve in it is hard).
  * @param {unknown} command
  * @param {(c: string) => string | null} isQueueStep
+ * @param {boolean} [powershell] the line is the PowerShell tool's
  * @returns {{ name: string, hard: boolean } | null}
  */
-export function stepOf(command, isQueueStep) {
+export function stepOf(command, isQueueStep, powershell = false) {
   const line = String(command || '');
-  if (GIT_PUSH.test(line)) return { name: 'push', hard: true };
+  if (runsPush(line, powershell)) return { name: 'push', hard: true };
   const owner = OWNER_STEP.exec(line);
   if (owner) return { name: owner[1].replace(/\s+/g, ' '), hard: false };
   const routine = isQueueStep(line);
@@ -311,11 +335,13 @@ function ownerFirstDecision(p) {
   // ownerFirst.enabled off: no queue step is held (OWNER-ACK keeps its own setting).
   if (!onOff(cfg?.ownerFirst?.enabled, true)) step = null;
   else if (p.tool.name === 'Agent' || p.tool.name === 'Task') step = isQueueAgent(input.subagent_type) ? { name: `Starting ${input.subagent_type}`, hard: false } : null;
-  else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = stepOf(input.command, isQueueStep);
+  else if (p.tool.name === 'Bash' || p.tool.name === 'PowerShell') step = stepOf(input.command, isQueueStep, p.tool.name === 'PowerShell');
   const ack = ownerAckStrict(cfg, ackMode);
   if (!step && !ack) return null;
   const state = ownerPending(readTail(p.transcript));
   if (!state.pending) return null;
+  // The message that has come in is the push order itself: the push is the answer to it. The push guard still judges the word.
+  if (step?.hard && !state.waiting && isOrder(state.text, cfg)) step = null;
   // OWNER-FIRST-SOFT-1 (owner 17.12, design B), LOCK-GUARD-1: a push waits for the answer; every other step runs with a
   // note to answer the owner first in this message. Any other tool call waits only for a receipt (OWNER-ACK), and only for a message that has come in: one
   // still waiting in the input queue arrives after this tool call.
@@ -331,7 +357,7 @@ function ownerFirstDecision(p) {
     NOTES.set(p, softNote(state, step.name, stop));
     if (!ack) return null;
   }
-  if (state.waiting) return null;
+  if (!ack || state.waiting) return null;
   // The receipt is written in the same assistant message as this tool call, and Claude Code flushes that text line to
   // the transcript only after PreToolUse (11.12: a 600 ms wait and a 2 s poll both still denied, FR-86). So the
   // transcript cannot show the receipt yet, and waiting cannot fix it: OWNER-ACK denies once per owner message (the
