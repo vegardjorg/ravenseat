@@ -127,7 +127,7 @@ const ROWS = Object.freeze([
   // at most 3 s) and costs zero tokens; agents, CI, hooks and --json never see the line. So on by default. The same in
   // lite and full (both modes, no defaultByMode): a new user is the one who most needs to hear about a fix (roadmap 0u3).
   row('updates.check', 'board', 'onoff', 'Update check',
-    'Ravenseat looks for a newer version on GitHub at most once a day (a plain GET that sends nothing about you): the ' +
+    'Ravenseat looks for a newer version on GitHub at most every 12 hours (a plain GET that sends nothing about you): the ' +
     'board shows a banner, and ravenseat show and doctor one line. It never stops any work. The old name ' +
     'board.updateCheck still works; DISABLE_UPDATES and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC also turn it off.'),
   // ISSUES-POLL-1 (owner 18.12). Friction: none while off (the default: no gh call at all). On: a background, read-only

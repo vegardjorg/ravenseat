@@ -3386,7 +3386,7 @@
       "type": "object",
       "properties": {
         "check": {
-          "description": "Update check. Ravenseat looks for a newer version on GitHub at most once a day (a plain GET that sends nothing about you): the board shows a banner, and ravenseat show and doctor one line. It never stops any work. The old name board.updateCheck still works; DISABLE_UPDATES and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC also turn it off.",
+          "description": "Update check. Ravenseat looks for a newer version on GitHub at most every 12 hours (a plain GET that sends nothing about you): the board shows a banner, and ravenseat show and doctor one line. It never stops any work. The old name board.updateCheck still works; DISABLE_UPDATES and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC also turn it off.",
           "default": true,
           "type": "boolean"
         }
