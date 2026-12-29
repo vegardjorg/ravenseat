@@ -562,6 +562,36 @@ describe('YES-READING-1 (FR-288): a plain yes to a question that names the task 
     expect(f!.reason).not.toContain('--reading');
   });
 
+  it.each([
+    ['a condition', 'Can T-1 be merged with --allow-guard when CI is green?'],
+    ['a condition after the reason', 'May T-1 merge with --allow-guard, raising the limit, once CI is green?'],
+    ['a condition in the advice', `${EN.replace('Rec: yes.', 'Rec: yes, if CI is green.')}`],
+    ['a condition in Norwegian', 'Kan T-1 merges med --allow-guard hvis CI er grønn?'],
+    ['a later time', 'Can T-1 be merged with --allow-guard tomorrow?'],
+    ["an n't", "Can T-1 be merged with --allow-guard, since the limit isn't raised?"],
+    ['another step for the task in a second sentence', `${EN} Shall I drop T-1?`],
+    ['another step for the task before it', `Shall I park T-1? ${EN}`],
+    ['another step for the task in a numbered list', `1. ${EN}\n2. Shall I cancel T-1?`],
+  ])('%s: the rule of main holds it: %s', (_, q) => {
+    expect(ask(q, 'Ja')).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+  });
+
+  it.each([
+    ['a condition main lets through', 'Merge T-1 with --allow-guard when CI is green?', 'Ja'],
+    ['the merge picked by its number', `1. ${EN}\n2. Shall I cancel T-1?`, '1 ja'],
+    ['a hyphenated word with a digit', 'Merge T-1 with --allow-guard, raising the e2e-file count?', 'Ja'],
+    ['a lower case word that ends in a number', `${EN} The log is utf-8.`, 'Ja'],
+    ['a friction id', `${EN} It closes FR-288.`, 'Ja'],
+    ['the first question of FR-288 with an advice', `${NO} Rec: ja.`, 'Ja'],
+    ['what happens on a no', `${EN} If no, it waits. Reply: yes / no`, 'Ja'],
+  ])('%s passes: %s', (_, q, said) => {
+    expect(ask(q, said)?.decision).toBe('allow');
+  });
+
+  it.each(['May T-1 and t-2 merge with --allow-guard?', `${EN} cicd-RV135 waits.`, `${EN} TOKEN-POLL-HINT waits.`])('a word that reads as a task id is a second task: %s', (q) => {
+    expect(ask(q, 'Ja')?.decision).toBe('deny');
+  });
+
   it('no question before the yes: held with a question that names the id, and the --reading it prints passes word for word', () => {
     const o = chat(assistant('T-1 is in review.'), owner('Ja'));
     const f = o.run(mergeSaid('T-1', 'Ja'));
