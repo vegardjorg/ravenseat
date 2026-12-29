@@ -1861,10 +1861,15 @@ function isGitPush(g) {
 
 /**
  * Does the line run a git push in any form the guards know (a dry run, `-C <path>`, `-c alias.x=push`, inside a wrapper)? A
- * message or a search that only mentions one is none. The one reading of the push guard and of owner-first.
+ * message or a search that only mentions one is none. The one reading of the push guard and of owner-first. The text
+ * (looksLikePush) decides only on a line that is not fully read. Behind a program that is not git the push may stand at any
+ * word (`winpty git push`); a quoted text is one word, so it is none.
  */
 function isPushLine(command, powershell = false) {
-  return looksLikePush(command) || commandList(command, 0, { powershell }).commands.some((c) => isGitPush(gitInvocation(c.t, c.i0)));
+  const read = commandList(command, 0, { powershell });
+  const pushAt = (c, i) => isGitPush(gitInvocation(c.t, i));
+  if (read.commands.some((c) => pushAt(c, c.i0) || (!gitInvocation(c.t, c.i0) && c.t.some((_, i) => i > c.i0 && pushAt(c, i))))) return true;
+  return !fullyRead(command, read) && looksLikePush(command);
 }
 
 // ---- the queue's own CLI ----------------------------------------------------------------------------------------------

@@ -1354,7 +1354,7 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   needs no new run. A red or unread check asks once, and after a plain yes the same command goes through. A bare "push"
   sends the local base; another branch, or a commit that is not on the local base, goes when the owner names it. A possible
   secret, a forced or deleting push, a remote that is ahead, and a "wait" from the owner still hold it. In mode `threshold` a push below `push.minTasks` asks first: `4 of 10 merged tasks
-  since the last push ...; push anyway?`; `minTasks: 0` turns that question off. The other modes never ask about the
+  since the last push ...; push anyway?`, and the owner's "push" in the chat lets it through; `minTasks: 0` turns that question off. The other modes never ask about the
   count. Tracks never push, and nothing changes for them.
 - **One feature.** `ravenseat push-check --feature <name>` first says if that feature is done, its open tasks and what else
   goes along. It never changes the verdict or the exit code, and an unknown name stops with the names that exist.
