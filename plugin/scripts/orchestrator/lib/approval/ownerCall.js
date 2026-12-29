@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, unnamedFileIds, otherCommands, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD, hasQuestionMark } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, unnamedFileIds, otherCommands, commandLeadsIds, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD, hasQuestionMark } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -353,7 +353,7 @@ const NOT_TO_COPY = /[?？؟\u{37e}"“”„`$\\%@]/u;
 
 /**
  * What the ready texts read from a short owner line: { said, reading, picks }. reading: the flag to copy, or null when
- * the line has a known no (saysNo) or, beside picked numbers, an unknown word (hasUnknown) or a mark before a number
+ * the line gives the call's ids another command (commandLeadsIds), has a known no (saysNo) or, beside picked numbers, an unknown word (hasUnknown) or a mark before a number
  * (markBeforeNumber); picks: the line has numbers. null when the line is long, an English assent, a question, only numbers ("1 og 4"), has another number, a character a shell may change or a secret-looking value, or
  * when the call has a --reading or its ids cannot be read. Never throws.
  */
@@ -368,7 +368,8 @@ function readyOf(call, line) {
     const ids = applyFileIds(call) ?? (c.unreadable ? [] : c.ids);
     if (!ids.length) return null;
     const picks = /\p{N}/u.test(said);
-    const reading = saysNo(words) || (picks && (hasUnknown(words) || markBeforeNumber(said))) ? null : `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"`;
+    const otherOrder = otherCommands(line.text, call).length > 0 && !commandLeadsIds(line.text, call); // as besideStep
+    const reading = otherOrder || saysNo(words) || (picks && (hasUnknown(words) || markBeforeNumber(said))) ? null : `--reading "${ids.map((id) => String(id).toUpperCase()).join(', ')}: yes to this call because '${said}'"`;
     return { said, reading, picks };
   } catch {
     return null; // error-ignored: the text keeps its general --reading form
@@ -405,14 +406,15 @@ function readyFlagStep(call, line, withSaid = false) {
 
 /**
  * The same step for a line that names the call's ids beside another command word ("Merge T-1 and then start T-2"), or null.
- * Two command words pass nothing by themselves (ownerLine.js lineNamesCall), so the session states its reading. A line with
- * a known no (saysNo) gets the form to fill in, never its own words ready to copy.
+ * Two command words pass nothing by themselves (ownerLine.js lineNamesCall), so the session states its reading. Its own
+ * words are ready to copy only when the call's command word leads each of its ids (commandLeadsIds) and the line has no
+ * known no (saysNo); any other line gets the form to fill in.
  */
 function besideStep(call, line, withSaid = false) {
   if (!otherCommands(line?.text, call).length) return null;
   const said = ownerLineKey(line.text);
   const words = plainWords(said.replace(/(?<![\w'’])t(?=-\d)/gi, ' ')); // the t of T-1 is not the t of "don't"
-  const copy = said.length <= 200 && !saysNo(words) && !NOT_TO_COPY.test(said) && require('../askBundle.js').redact(said).text === said;
+  const copy = said.length <= 200 && commandLeadsIds(line.text, call) && !saysNo(words) && !NOT_TO_COPY.test(said) && require('../askBundle.js').redact(said).text === said;
   const quote = copy ? said : "<the owner's words>";
   const reading = `--reading "${callIds(call).ids.map((id) => `${id.toUpperCase()}: ${call.name}`).join(', ')} because '${quote}'"`;
   return `if the owner's line says yes to this call (${ON_A_NO}), run it again with ${withSaid ? `${OWNER_SAID_FLAG} "${quote}" ` : ''}${reading}`;

@@ -696,10 +696,15 @@ describe('SCAN-YES-1: a plain answer passes the first time', () => {
     expect(run(stop)).toBe('deny');
   });
 
-  it.each(['go to question 2', 'Go to 2', 'ok, go on to question 2'])('%j moves on to question 2 and is no yes to it', (said) => {
+  it.each(['go to question 2', 'Go to 2', 'ok, go on to question 2', 'ok, on to question 2', 'Ok, on to 2', 'go ahead to question 2', 'yes, go ahead to 2'])('%j moves on to question 2 and is no yes to it', (said) => {
     const o = chat(assistant('1. Merge T-1 with --allow-guard?\n2. Merge T-2 with --allow-guard?'), owner(said));
     expect(['T-1', 'T-2'].map((id) => o.run(mergeSaid(id, said))?.decision)).toEqual(['deny', 'deny']);
     expect(opens(ONE, 'go to the question')).toBe(false);
+  });
+
+  it.each(['go ahead', 'go ahead to both', 'go ahead on both'])('%j is still a yes to both questions', (said) => {
+    const o = chat(assistant('1. Merge T-1 with --allow-guard?\n2. Merge T-2 with --allow-guard?'), owner(said));
+    expect(['T-1', 'T-2'].map((id) => o.run(mergeSaid(id, said))?.decision)).toEqual(['allow', 'allow']);
   });
 
   it('"approved" in an agent or hook text is no owner line', () => {

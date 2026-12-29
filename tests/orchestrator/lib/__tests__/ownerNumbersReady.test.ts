@@ -189,6 +189,18 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
     expect(reason).not.toContain(`because '${line}'`);
   });
 
+  it.each(['Park T-1, merge T-2', 'Merge T-2, block T-1', 'Cancel merge T-1', 'Merge T-1 and later on park T-1', 'Merge T-2 and T-1, then start T-3'])('SCAN-YES-1: "%s" does not order just the merge of T-1: the form to fill in only', (line) => {
+    const { reason } = merge(line)!;
+    expect(reason).toContain(`--reading "T-1: merge because '<the owner's words>'"`);
+    expect(reason).not.toContain(`because '${line}'`);
+  });
+
+  it('SCAN-YES-1: the same for ids without a number, which a short line may name', () => {
+    const run = (line: string) => AA.overrideFinding(`${MERGE.replace('T-1', 'KEEP-IT')} --owner-said "${line}"`, opts(line)) as F;
+    expect(run('Park KEEP-IT')!.reason).toContain(`--reading "KEEP-IT: merge because '<the owner's words>'"`);
+    expect(run('Park KEEP-IT')!.reason).not.toContain(READY_YES);
+  });
+
   it('SCAN-YES-1: a line with a question mark gets the form to fill in, and one without the id keeps "no owner line"', () => {
     expect(merge('Merge T-1 and start T-2?')!.reason).toContain(`--reading "T-1: merge because '<the owner's words>'"`);
     expect(merge('Merge T-2 and then start T-3')!.reason).toContain('no owner line of the last 30 minutes names T-1');

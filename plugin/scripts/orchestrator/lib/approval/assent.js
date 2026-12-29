@@ -149,8 +149,8 @@ const HOLD_WORDS = new Set(
 );
 /** Command words that stop or put aside work ("ok, cancel it"): beside a yes they hold the message as HOLD_WORDS do. */
 const STOP_VERBS = new Set(['hold', 'pause', 'cancel', 'park', 'drop']);
-/** "go to question 2" and "go on to 2" move on to it: that go is no yes. */
-const GO_TO = /\bgo\s+(?:on\s+)?to\b/i;
+/** "go to question 2", "ok, on to 2" and "go ahead to question 2" move on to it: no yes. "go ahead to both" is one. */
+const GO_TO = /\bgo\s+(?:on\s+)?to\b|\b(?:on|go\s+ahead)\s+to\s+(?:the\s+)?(?:question|point|item|spørsmål|punkt|\d)/i;
 /** The numbers or ids an answer line starts with ("1:", "2)", "1-3,5", "T-1 og T-2:") and the rest of the line. */
 const NUMBERS = String.raw`\d{1,2}(?:\s*[-–]\s*\d{1,2})?(?:\s*(?:,|&|og|and)\s*\d{1,2}(?:\s*[-–]\s*\d{1,2})?)*`;
 const NUMBERS_FIRST = new RegExp(String.raw`^\(?(${NUMBERS})[.):]?\s*[-–:,]?\s*(?=\D)(.+)$`, 'i');

@@ -302,6 +302,30 @@ function commandWordsBeforeIds(text, call, ids) {
   return out;
 }
 
+/**
+ * True when the call's own command word stands right before each of its ids, everywhere the line names them, with no other
+ * command word since the id before ("Merge T-1, start T-2"; not "Park T-1, merge T-2" or "cancel merge T-1").
+ */
+function commandLeadsIds(text, call) {
+  const c = callIds(call);
+  if (c.unreadable || !c.ids.length) return false;
+  const whole = wholeIds(call, c.ids);
+  const led = new Set();
+  let since = []; // the words since the id before
+  for (const word of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap((w) => idWords(w, whole))) {
+    const w = word.toLowerCase();
+    if (!ID_TOKEN.test(word) && !word.includes('.')) {
+      since.push(w);
+      continue;
+    }
+    const own = c.ids.filter((id) => namesId(new Set([w]), id));
+    if (own.length && (since.at(-1) !== c.name || since.filter((x) => LINE_VERBS.has(x)).length > 1)) return false;
+    own.forEach((id) => led.add(id));
+    since = [];
+  }
+  return c.ids.every((id) => led.has(id));
+}
+
 /** The command words that decide which call a line covers. c: callIds of the call; tokens: the line's. */
 function lineVerbs(text, call, c, tokens) {
   // r2 (S2-L1): a line that names command words covers only those commands ("approve T-1" never passes park T-1).
@@ -462,6 +486,7 @@ module.exports = {
   allowFlags,
   commandWordsBeforeIds,
   otherCommands,
+  commandLeadsIds,
   LINE_VERBS,
   BARE_ASSENTS,
   askedIds,
