@@ -1,0 +1,1 @@
+Fixed: When you ask for a copy of a file, such as a video to your desktop, your main session can now make it with one plain `cp -n` to a place outside the project instead of being told to use Read and Write.

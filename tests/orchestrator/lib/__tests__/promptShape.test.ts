@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -66,6 +67,70 @@ describe('promptShape (DIALOG-1)', () => {
       for (const c of ['echo 4242 | xargs taskkill /PID', 'cmd //c "taskkill /PID 4242"']) {
         expect(shapeOf(c, main), c).toBeNull();
         expect(shapeOf(c)?.fix, c).toContain('its own stop command');
+      }
+    });
+  });
+
+  // OWNER-COPY-1 (FR-289): the owner asked for a video on the desktop, and the plain copy was refused.
+  describe('OWNER-COPY-1: one cp -n with fixed paths in the main session', () => {
+    const base = path.join(os.tmpdir(), 'owner-copy').split(path.sep).join('/');
+    const where = { main: true, root: `${base}/proj`, dataFolder: `${base}/data` };
+    const from = `${base}/proj/out/latest video.mp4`;
+    const kind = (command: string, o: object = where) => shapeOf(command, o)?.kind ?? null;
+    const HELD = 'file copy or move';
+
+    it('the FR-289 copy passes, in quotes and to a folder; an agent is held, and the refusal names the form', () => {
+      for (const ok of [`cp -n '${from}' '${base}/Desktop/latest video.mp4'`, `cp -n "${from}" "${base}/Desktop"`]) {
+        expect(kind(ok), ok).toBeNull();
+        expect(kind(ok, { ...where, main: false }), ok).toBe(HELD);
+      }
+      const plain = `cp '${from}' '${base}/Desktop/latest video.mp4'`;
+      expect(shapeOf(plain, where)?.fix).toContain("cp -n '<file>' '<folder>/<file>'");
+      expect(shapeOf(plain)?.fix).not.toContain('cp -n');
+    });
+
+    it.each([
+      ['the data folder', `cp -n '${from}' '${base}/data/queue.json'`],
+      ['the project', `cp -n '${from}' '${base}/proj/queue.config.json'`],
+      ['.git', `cp -n '${from}' '${base}/other/.git/config'`],
+      ['a hooks folder', `cp -n '${from}' '${base}/other/hooks/pre-push'`],
+      ['.claude', `cp -n '${from}' '${base}/other/.claude/x.md'`],
+      ['a settings file', `cp -n '${from}' '${base}/other/managed-settings.json'`],
+      ['a folder that gets a dot file', `cp -n '${base}/x/.gitconfig' '${base}/other'`],
+      ['a way up', `cp -n '${from}' '${base}/Desktop/../data/x'`],
+      ['a relative path', "cp -n 'a.mp4' 'b.mp4'"],
+      ['a variable', `cp -n '${from}' "$HOME/Desktop"`],
+      ['a substitution', `cp -n '${from}' "$(pwd)"`],
+      ['a second command', `cp -n '${from}' '${base}/Desktop/a.mp4'; ls`],
+      ['a second line', `cp -n '${from}' '${base}/Desktop/a.mp4'\nls`],
+      ['a folder copy', `cp -n -r '${base}/x' '${base}/Desktop'`],
+      ['a move', `mv -n '${from}' '${base}/Desktop/a.mp4'`],
+    ])('%s is held as before', (_n, command) => {
+      expect(kind(command), command).not.toBeNull();
+    });
+
+    it('through the push guard: the copy gets no answer, one into this project is denied', async () => {
+      const g = globalThis as Record<string, unknown>;
+      const before = g.RAVENSEAT_HOOK_LIBRARY;
+      g.RAVENSEAT_HOOK_LIBRARY = true;
+      try {
+        const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+        const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+        const { config } = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+        const run = (command: string) => {
+          const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: where.root });
+          const r = hook.decideShell(p, {
+            k: { baseBranch: 'main', branchPrefix: 'queue/', root: where.root, guards: {} },
+            guardedTypes: () => new Set(), dataFolder: () => where.dataFolder, configFile: () => `${base}/none.json`, env: {}, readEnvironment: () => null, git: () => null,
+          });
+          return hook.withFolded(r, hook.foldedDenies(p, { shape: { env: {}, hasQueue: () => true, shapeOn: () => true, dataFolder: where.dataFolder } }));
+        };
+        expect(run(`cp -n '${from}' '${base}/Desktop/latest video.mp4'`).decision).toBeNull();
+        const root = String(config().root).split(path.sep).join('/');
+        expect(run(`cp -n '${from}' '${root}/new.mp4'`)).toMatchObject({ decision: 'deny', rule: 'file-copy-or-move' });
+      } finally {
+        if (before === undefined) delete g.RAVENSEAT_HOOK_LIBRARY;
+        else g.RAVENSEAT_HOOK_LIBRARY = before;
       }
     });
   });
