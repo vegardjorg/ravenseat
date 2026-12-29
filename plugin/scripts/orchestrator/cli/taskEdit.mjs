@@ -22,7 +22,7 @@ import {
   restoreArchived, PLUGIN_BY, SF, ROOT, MAIN_TREE,
 } from './context.mjs';
 import { attemptRows, findGone, logTime, measurementLine, measureTask, minutes, readTimeLog, reviewReportsFor, saveMeasurement, turnWarningLines } from './tracks.mjs';
-import { registerReviewItems, registerRunning } from './reviewItem.mjs';
+import { registerReviewItems, registerRunning, unnamedFixes } from './reviewItem.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { keepAsNotBuilding, keepRefused, remarkReason } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
@@ -196,7 +196,8 @@ function goneOf(id) {
  * (as merge does) and runs the merge's review gate (RI.doneGate, inside the lock). null when there is no review to check:
  * no task, already done, an outside row, or no review recorded by receive. `overridden`: merge passed this review with
  * the owner's --allow-unreviewed (an unreviewed-overridden row since the review), so merge's own done step goes through.
- * @returns {null | { reports: object[], overridden: boolean }}
+ * `unnamed`: the open items no later commit names (unnamedFixes), for the refusal text.
+ * @returns {null | { reports: object[], overridden: boolean, unnamed: Set<string> }}
  */
 function reviewForDone(id) {
   const o = read().tasks.find((x) => x.id === id);
@@ -224,7 +225,7 @@ function reviewForDone(id) {
   // REVIEW-COUNT-1: no step after done reads a first answer whose second run still goes, so when the gate below lets it through.
   const gate = RI.doneGate(o, { reports });
   if (overridden || require('./lib/mergeGuard.js').reviewGateSoft(gate, CONFIG) || !RI.gateLines(id, gate, { step: 'done' })) registerRunning(id, reports);
-  return { reports, overridden };
+  return { reports, overridden, unnamed: unnamedFixes(read().tasks.find((x) => x.id === id)) }; // git, so before the lock
 }
 
 /** The note when --by owner was not needed (PERM-APPLY-1): the change needs no owner, so the owner dialog was spare. */
@@ -311,7 +312,7 @@ export function cmdSet() {
         if (lines) die(lines.join('\n'));
       }
       if (RI.stopOn(CONFIG) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, CONFIG)) {
-        const refusal = RI.refusalLines(o, { cli: CLI });
+        const refusal = RI.refusalLines(o, { cli: CLI, elsewhere: review?.unnamed });
         if (refusal) die(refusal.join('\n'));
       } else reviewOff = RI.offLine(o, CLI);
     }

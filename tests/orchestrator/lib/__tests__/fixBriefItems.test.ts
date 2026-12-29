@@ -38,6 +38,7 @@ describe('openFixItems and fixItemLines (FR-144)', () => {
     const R = await load();
     const lines = R.fixItemLines(R.openFixItems({ review_items: [item('t#1:M2', 'M'), item('t#1:L1', 'L', 'open', { mark: 'fix-round' })] }));
     expect(lines[0]).toMatch(/^Open review items on the task \(2, HIGH first, LOW last\)/);
+    expect(lines[0]).toContain('in the message of the commit that fixes it'); // REVIEW-CLOSE-FORM-1: then review-item --commit closes it
     expect(lines.slice(1)).toEqual(['- t#1:M2 M mechanical lib/A.ts:1: text of t#1:M2', '- t#1:L1 L fix-round lib/A.ts:1: text of t#1:L1']);
     expect(R.fixItemLines([])).toEqual([]);
   });
