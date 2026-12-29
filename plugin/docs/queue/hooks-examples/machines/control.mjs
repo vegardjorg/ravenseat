@@ -128,7 +128,7 @@ export async function status(_args = [], o = {}) {
  * Starts a follower when nobody follows the run. Gives followed (one was there), started, ended (it is done already) or failed.
  */
 async function ensureFollower(r, o, times) {
-  if ((await followerOf(r.files, times)) !== null) return 'followed';
+  if ((await followerOf(r.files, { ...times, sure: true })) !== null) return 'followed';
   if (await handOver(r.dir, r.on.run, r.files, times.start)) return 'started';
   const child = (o.startFollower ?? startFollower)(r.on.start, r.on.root);
   const beats = await hasBeat(child, r.files, times.start);

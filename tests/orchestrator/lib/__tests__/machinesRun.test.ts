@@ -214,12 +214,12 @@ afterAll(() => {
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-async function until<T>(look: () => T, what: string): Promise<NonNullable<T>> {
+async function until<T>(look: () => T, what: string | (() => string)): Promise<NonNullable<T>> {
   for (const stop = Date.now() + CEILING_MS; Date.now() < stop; await new Promise((r) => setTimeout(r, 25))) {
     const v = look();
     if (v) return v;
   }
-  throw new Error(`waited too long for: ${what}`);
+  throw new Error(`waited too long for: ${typeof what === 'string' ? what : what()}`);
 }
 const readJson = (file: string): Obj | null => {
   try {
@@ -1091,7 +1091,9 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     until(() => {
       const record = readJson(m.tasks[n - 1].files.finish);
       return record?.outcome === outcome && record;
-    }, `T-${n} to be ${outcome}`);
+    }, () => `T-${n} to be ${outcome}. Followers: ${m.w.mine.map((c) => `${c.pid} ${c.exitCode ?? c.signalCode ?? 'lives'}`).join(', ')}; ${JSON.stringify(readdirAll(m.w.machineDir))}; T-${n}: ${JSON.stringify(readdirAll(path.dirname(m.tasks[n - 1].files.start)))}`);
+  /** The JSON files of a folder with what is in them: said when a wait was too long. */
+  const readdirAll = (dir: string) => Object.fromEntries(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => [f, readJson(path.join(dir, f))]));
 
   it('a leftover folder that is no worktree is never reset: the main checkout keeps its uncommitted work, and the task is not home', async () => {
     const m = manyAtOnce(2);
@@ -1115,6 +1117,25 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     await m.send();
     await ends(m, 2, 'done');
     expect(fs.existsSync(path.join(folder, 'made2.txt'))).toBe(true);
+    expect(m.began().sort()).toEqual(['T-1', 'T-2']);
+  });
+
+  it('a follower that was killed, and whose pid another program has now, is not taken for one that lives: the same command starts a new one', async () => {
+    const m = manyAtOnce(2);
+    const { w } = m;
+    await cutWhileMaking(m, []);
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: cleanEnvNoGit(), windowsHide: true, stdio: 'ignore' });
+    w.mine.push(other);
+    // Windows gives the number of a process that has ended to a new one, at times within a second.
+    const started = new Date(Date.now() - 30_000).toISOString();
+    const host = fs.readdirSync(w.machineDir).filter((f) => f.startsWith('follower-'));
+    expect(host).toHaveLength(1);
+    const followed = m.tasks.flatMap((t) => ['run-follow-a1-1.json', 'run-beat-a1.json'].map((f) => path.join(path.dirname(t.files.start), f)));
+    for (const file of [path.join(w.machineDir, host[0]), ...followed]) fs.writeFileSync(file, JSON.stringify({ ...readJson(file), pid: other.pid, ...(file.includes('beat') ? {} : { started }) }));
+    for (const n of [1, 2]) w.put(`g${n}`);
+    await m.send();
+    for (const n of [1, 2]) await ends(m, n, 'done');
+    expect(other.exitCode).toBe(null);
     expect(m.began().sort()).toEqual(['T-1', 'T-2']);
   });
 

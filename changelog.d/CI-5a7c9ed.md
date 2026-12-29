@@ -1,0 +1,1 @@
+Fixed: a task on another machine comes home at the next try also when the program that followed it here was ended and Windows gave its process number to another program. Before, nothing followed it for up to ten minutes.
