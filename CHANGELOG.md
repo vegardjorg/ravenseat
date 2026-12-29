@@ -27,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When a guard holds a step, answer `override` in the chat and that one step goes through, once; pick your own word on the board (`approvals.overrideWord`).
 - A short project direction in `docs/queue/direction.md`, drafted by an agent or written by hand on the Issues page; only the text you approve is used when wishes are assessed (`ravenseat direction`).
 - The plugin `team`, one shared list of tasks for a small team, with who is responsible for each, kept in a private git repo you share. It is off until you turn it on, and it is new and tried by few.
+- The page Team on the board, for the new plugin `team`: who waits for you, overlaps, and the shared tasks by responsible person. The guide for two people is in `plugin/docs/team.md`.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
