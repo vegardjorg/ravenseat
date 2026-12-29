@@ -20,6 +20,7 @@ import path from 'node:path';
 
 import { seedQueue } from './helpers/seedQueue';
 import * as GI from '../../../plugin/scripts/orchestrator/lib/githubIssues.js';
+import * as ST from '../../../plugin/scripts/orchestrator/lib/issueStore.js';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -151,7 +152,7 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
 // ISSUES-POLL-1: the timer's command and its line next to Waiting on you (smoke tests; the pure parts are in
 // lib/__tests__/githubIssues.test.ts).
 describe('ravenseat issues poll / review (issues.poll)', () => {
-  const pollFile = (folder: string) => path.join(folder, 'issues', 'poll.json');
+  const pollFile = (folder: string) => path.join(folder, 'issues', 'issue-store.json');
 
   it('with issues.poll off: no gh call from poll, decide or the pulse, and no file', () => {
     const p = project();
@@ -174,7 +175,7 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     const text = fs.readFileSync(pollFile(p.folder), 'utf8');
     expect(text).not.toContain('MUST-NOT-BE-STORED');
     expect(text).not.toContain('evil.example');
-    expect(JSON.parse(text).issues['12']).toMatchObject({ number: 12, author: 'someone', url: 'https://github.com/acme/tool/issues/12', seen: false });
+    expect(JSON.parse(text).items['github:12']).toMatchObject({ key: '12', author: 'someone', url: 'https://github.com/acme/tool/issues/12', state: 'new' });
     // Not due again inside the interval: no second gh call.
     expect(p.rs(['issues', 'poll', '--if-due']).out).toMatch(/not due yet/);
     expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
@@ -216,7 +217,7 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     p.setGh({ issues: [issue(12)] });
     const kickedAt = new Date(Date.now() - 10_000).toISOString();
     fs.mkdirSync(path.dirname(pollFile(p.folder)), { recursive: true });
-    fs.writeFileSync(pollFile(p.folder), JSON.stringify({ ...GI.emptyStore(), kickedAt }));
+    fs.writeFileSync(pollFile(p.folder), JSON.stringify({ ...ST.emptyStore(), kickedAt }));
     p.rs(['orchestrator', 'pulse']);
     expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).kickedAt).toBe(kickedAt);
     expect(p.ghCalls()).toEqual([]);
@@ -248,10 +249,64 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(line);
     const store = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
-    expect(store.lastError.kind).toBe(kind === 'no-repo' ? 'no-repo' : kind === 'timeout' ? 'network' : 'other');
-    expect(Object.keys(store.issues ?? {})).toEqual([]);
+    expect(store.sources.github.lastError.kind).toBe(kind === 'no-repo' ? 'no-repo' : kind === 'timeout' ? 'network' : 'other');
+    expect(store.items).toEqual({});
     expect(p.rs(['issues', 'poll', '--if-due']).out).toMatch(/not due yet/);
     expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(listCalls);
+  });
+
+  // e2e-ok: two fetches at once, and what an import leaves in the store, the queue and the Inbox, show only in the real commands
+  it('a plugin source beside GitHub: GitHub fails, its items arrive; an old mark is kept; an import only proposes', () => {
+    const p = project({
+      issues: { poll: { enabled: true } },
+      hooks: { 'no-event': [{ plugin: 'linear', cmd: ['node', '.ravenseat/hooks/linear/index.mjs'], required: false }] },
+    });
+    p.setGh({ mode: 'auth' });
+    const dir = path.join(p.repo, '.ravenseat', 'hooks', 'linear');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'ravenseat-plugin.json'),
+      JSON.stringify({ format: 1, name: 'linear', version: '1.0.0', title: 'Linear', run: ['node', 'index.mjs'], needs: ['issues'], issues: { run: ['node', 'issues.mjs'], every: '3h' } }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '');
+    fs.writeFileSync(path.join(dir, 'issues.mjs'), "console.log(JSON.stringify({ issues: [{ key: 'ENG-1', title: 'Export is empty', url: 'https://linear.example/ENG-1', text: 'BODY-MUST-NOT-BE-STORED' }] }));\n");
+    // The timer's file from before this store: #7 was dismissed.
+    fs.mkdirSync(path.join(p.folder, 'issues'), { recursive: true });
+    fs.writeFileSync(path.join(p.folder, 'issues', 'poll.json'), JSON.stringify({ version: 1, repo: 'acme/tool', issues: { '7': { number: 7, title: 'Old', open: true, seen: true, dismissed: true } } }));
+
+    const r = p.rs(['issues', 'poll', '--if-due']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/not fetched: gh is not signed in/);
+    expect(r.out).toMatch(/1 open from linear, 1 new/);
+    const text = fs.readFileSync(pollFile(p.folder), 'utf8');
+    expect(text).not.toContain('MUST-NOT-BE-STORED');
+    expect(JSON.parse(text).items).toMatchObject({ 'github:7': { state: 'dismissed' }, 'linear:ENG-1': { state: 'new', url: 'https://linear.example/ENG-1' } });
+
+    expect(p.rs(['issues', 'every', 'linear', '30m']).out).toMatch(/linear is fetched every 30m \(chosen by you\)/);
+    // An own idea with the same title is not the issue's plan: the issue stays open, and can still be made a task.
+    expect(p.rs(['plan', 'capture', 'Export is empty']).code).toBe(0);
+    expect(p.rs(['issues', 'import', 'linear:ENG-1']).out).toMatch(/Not imported linear:ENG-1: the same title waits in the Inbox as \S+\. The issue stays open/);
+    expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).items['linear:ENG-1']).toMatchObject({ state: 'new', importedAs: null });
+    const made = p.rs(['issues', 'import', 'linear:ENG-1', '--as', 'task']);
+    expect(made.out).toMatch(/Proposed linear:ENG-1 as task LINEAR-ENG-1, class K/);
+    expect(p.queue().tasks).toEqual([expect.objectContaining({ id: 'LINEAR-ENG-1', status: 'proposed', class: 'K' })]);
+    expect(p.rs(['issues', 'import', 'linear:ENG-1']).out).toMatch(/Skipped linear:ENG-1: already imported as LINEAR-ENG-1/);
+    expect(p.rs(['issues', 'review']).out).toMatch(/No issues to go through/);
+
+    // Two fetches at once: while this one waits for its script, a newer one starts and the owner takes #7 back.
+    fs.writeFileSync(
+      path.join(dir, 'issues.mjs'),
+      `import fs from 'node:fs';
+const file = ${JSON.stringify(pollFile(p.folder))};
+const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+s.sources.linear.lastTry = '2099-01-01T00:00:00.000Z';
+s.items['github:7'].state = 'later';
+fs.writeFileSync(file, JSON.stringify(s));
+console.log(JSON.stringify({ issues: [{ key: 'ENG-1', title: 'Stale' }] }));
+`,
+    );
+    expect(p.rs(['issues', 'poll', '--source', 'linear']).out).toMatch(/a newer fetch of Linear is running or done/);
+    expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).items).toMatchObject({ 'github:7': { state: 'later' }, 'linear:ENG-1': { title: 'Export is empty', state: 'imported' } });
   });
 
   // Review M1: the pulse itself (cli/orchestrator.mjs) starts the background fetch once, with gh prompts off.
@@ -265,7 +320,7 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     // The kicked child runs detached; wait (bounded) for its fetch to land in the file.
     const fetched = () => {
       try {
-        return Boolean(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).fetchedAt);
+        return Boolean(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).sources.github.fetchedAt);
       } catch {
         return false;
       }
@@ -273,7 +328,7 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     for (let i = 0; i < 150 && !fetched(); i++) await new Promise((res) => setTimeout(res, 200));
     expect(fetched()).toBe(true);
     const store = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
-    expect(Object.keys(store.issues).sort()).toEqual(['12', '13']);
+    expect(Object.keys(store.items).sort()).toEqual(['github:12', 'github:13']);
     expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
     expect(p.ghEnv().filter((c) => c.args[0] === 'issue')).toEqual([expect.objectContaining({ prompt: '1' })]);
     // The next pulse shows the count next to Waiting on you and starts no second fetch.

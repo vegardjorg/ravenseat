@@ -88,6 +88,9 @@
     // PC-2: the "Clean up plans" panel (plans/cleanup.js): open, the verdicts, reading, the selected rows, the dry preview
     // waiting for Confirm, a write on its way, the last error and whether the "no action" rows show.
     cleanup: { open: false, data: null, loading: false, selected: new Set(), preview: null, busy: false, error: null, showAll: false },
+    // The Issues page (plans/issues.js): the last answer and when it was asked for, the read on its way, the write that
+    // runs, the filters and how many rows show.
+    issues: { data: null, error: null, at: 0, loading: null, busy: null, type: 'all', source: 'all', state: 'open', limit: window.QueuePlanIssues?.ROWS ?? 0 },
     closed: new Set(readList(CLOSED_STORAGE)), // closed document groups (open by default)
     roadmap: readObject(ROADMAP_STORAGE), // the viewer's Roadmap choices
     roadmapOpen: new Set(), // the Roadmap sections opened past the fold (this visit only)
@@ -512,6 +515,16 @@
       afterDrawing(focusKey, cursor, scrolling, false);
       return;
     }
+    if (t.surface === 'issues' && window.QueuePlanIssues) {
+      room.classList.remove('has-selected', 'drawer-open');
+      fillRoom(
+        pathEl(d, { drawer: false }),
+        surfaceOptionEl(d),
+        el('div', { class: 'plans-roadmap-scroll', 'data-scroll': 'issues' }, window.QueuePlanIssues.page(issuesHelp)),
+      );
+      afterDrawing(focusKey, cursor, scrolling, false);
+      return;
+    }
     // The Roadmap and the plan page are drawn by roadmap.js (P1 and P2 of the Plans rework). No filter pane and no
     // detail panel: the page is one column that scrolls, and the plan page takes the whole width.
     if (t.surface === 'roadmap' && window.QueuePlanRoadmap) {
@@ -644,11 +657,13 @@
   function surfaceOptionEl(d) {
     const now = V.SURFACES.some((f) => f.id === s.state.surface) ? s.state.surface : 'entries';
     // Legal and Decisions show the open ones, Launch what remains.
-    const count = V.surfaceCount(d);
+    window.QueuePlanIssues?.ensure(issuesHelp);
+    const count = { ...V.surfaceCount(d), issues: s.issues.data?.count };
     // The overview is not a tab any more (it is under More views, with the maps); without roadmap.js loaded it stays.
     const shown = V.SURFACES.filter(
       (f) =>
         surfaceOn(f.id) &&
+        (f.id !== 'issues' || issuesTab()) &&
         (window.QueuePlanRoadmap ? !f.more : f.id !== 'roadmap'),
     );
     // On a More views page no tab is selected; the first tab then takes the Tab key, so the list stays reachable.
@@ -782,6 +797,7 @@
         useState({ ...s.state, surface: 'entries', show: 'list', entry: null });
     };
     const out = [];
+    if (window.QueuePlanIssues && !issuesTab()) out.push({ id: 'issues', text: 'Issues', go: openIssues });
     if (window.QueuePlanCleanup?.toggle && featureOn('plans'))
       out.push({
         id: 'cleanup',
@@ -1104,6 +1120,21 @@
       return typeof window.QueuePlanToTask?.open === 'function' ? (id) => window.QueuePlanToTask.open(id) : null;
     },
   };
+
+  /** The helpers plans/issues.js gets; its state lives in `s.issues`, so a live redraw keeps the data and the filters. */
+  const issuesHelp = {
+    el,
+    cliChip,
+    message,
+    issues: () => s.issues,
+    setIssues: (change, { redraw = true, focus = null } = {}) => {
+      Object.assign(s.issues, change);
+      if (redraw && isPlans() && s.data) draw({ focus: s.state.surface === 'issues' ? focus : null });
+    },
+  };
+  /** Issues is a tab while a source is on, and while the page itself is open. */
+  const issuesTab = () => Boolean(window.QueuePlanIssues) && (s.issues.data?.on === true || s.state.surface === 'issues');
+  const openIssues = () => useState({ ...s.state, room: 'plans', surface: 'issues', entry: null }, { focus: 'issues-heading' });
 
   // The Roadmap's layout follows the width (columns from 1200 px, always a list below 700 px): redraw when the window
   // crosses one of those widths, not on every pixel.
@@ -2161,6 +2192,10 @@
       useState({ ...V.readUrl('?room=plans'), entry: id, tab: 'summary' }, { scroll: true });
       room.querySelector('.plans-entry.selected .plans-entry-button')?.focus();
     },
+    /** Opens the Issues page (the issues line in Decisions, board/decide.js). */
+    openIssues() {
+      if (featureOn('plans')) openIssues();
+    },
     /** The plan entries in register order (the board's "Next step" bar, GitHub #3), or null before the first fetch. */
     entries: () => s.data?.entries ?? null,
     /** The title of a plan entry (for the marker on the queue card), or null before the register is fetched. */
@@ -2192,10 +2227,16 @@
     setTimeout(listen, 1_000);
   }
   listen();
+  // The issues are not in the register, so the live update above does not see them: they are read here, and only while
+  // the page is open or the tab gets focus.
   setInterval(() => {
-    if (!document.hidden && isPlans()) get();
+    if (document.hidden || !isPlans()) return;
+    get();
+    if (s.state.surface === 'issues') window.QueuePlanIssues?.ensure(issuesHelp, 10_000);
   }, 15_000);
   window.addEventListener('focus', () => {
-    if (isPlans()) get();
+    if (!isPlans()) return;
+    get();
+    window.QueuePlanIssues?.ensure(issuesHelp, 10_000);
   });
 })();

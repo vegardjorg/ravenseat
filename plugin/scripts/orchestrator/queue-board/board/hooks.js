@@ -376,40 +376,52 @@ const eventList = (events, later = []) => [
   events.map((e, i) => [i ? ', ' : null, eventWords(e), ' ', el('code', { text: e })]),
   later.map((e, i) => [i || events.length ? ', ' : null, el('code', { text: e }), ' (needs a newer Ravenseat)']),
 ];
-/** When a plugin runs, as one line of its row. Without events it has only commands, panels or pages. */
-const runsWhen = (events, later = []) =>
-  el('p', { class: 'plugin-meta' }, events.length + later.length ? ['Runs when: ', eventList(events, later)] : 'Nothing in the queue starts it: its commands, panels and pages run when they are used.');
+/** The script that fetches issues and how often, for a plugin that is an issue source (issues: { run, every }). */
+const issuesRun = (issues) => [el('code', { text: issues.run }), ` by itself every ${issues.every} while it is on`];
+/** When a plugin runs, as one line of its row. Without events it has only commands, panels, pages or issues to fetch. */
+const runsWhen = (events, later = [], issues = null) => {
+  const some = events.length + later.length > 0;
+  const none = `${issues ? 'Nothing else' : 'Nothing'} in the queue starts it: its commands, panels and pages run when they are used.`;
+  return el('p', { class: 'plugin-meta' }, issues ? ['Fetches issues: ', issuesRun(issues), '. '] : null, some ? ['Runs when: ', eventList(events, later)] : none);
+};
 const timeLogWarning = (events) =>
   events.some(isWatched) ? el('p', { class: 'plugin-warning', text: 'It gets whole rows of the time log, which can hold your decisions and answers, setting values and reasons.' }) : null;
 const forkWarning = (l) =>
   l.mayBeFork ? el('p', { class: 'plugin-warning', text: 'This commit may come from a fork of that repository: GitHub shows the commits of forks at the same address, and this one was not found on its main branch.' }) : null;
 
+/** What the plugin is, runs, reads and when, as the dialog of an add shows it. */
+function trustFacts(l) {
+  const later = l.laterEvents ?? [];
+  const events = l.events.length + later.length > 0;
+  return el(
+    'dl',
+    { class: 'plugin-facts' },
+    // The title is the plugin's own choice; the name is its folder and what the commands use.
+    pluginFact('Name', el('code', { text: l.name })),
+    pluginFact('Author', l.author || 'not named'),
+    pluginFact('Source', el('code', { text: l.source })),
+    pluginFact('Commit', l.commit ? el('code', { text: l.commit }) : 'None: a folder on this machine, copied as it is now'),
+    pluginFact('Version', l.version),
+    pluginFact('Files', Number.isInteger(l.fileCount) ? String(l.fileCount) : 'unknown'),
+    pluginFact('Runs', el('code', { text: l.run })),
+    l.panels?.length ? pluginFact('Panels on the board', l.panels.map((x, i) => [i ? ', ' : null, x.title, ' ', el('code', { text: x.run })])) : null,
+    l.pages?.length ? pluginFact('Pages on the board', l.pages.map((x) => x.title).join(', ')) : null,
+    events || !l.issues ? pluginFact('When', events ? eventList(l.events, later) : 'Never') : null,
+    l.poll ? pluginFact('On a timer', `Every ${l.poll} seconds while it is on`) : null,
+    l.issues ? pluginFact('Fetches issues', issuesRun(l.issues)) : null,
+    pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
+  );
+}
+
 /** The one dialog of an add. Resolves { on, may } or null. */
 function trustDialog(l) {
   const powers = powerChoices(l.cannotTurnOn ? [] : l.powers);
-  const later = l.laterEvents ?? [];
   return pluginDialog({
     title: `Do you trust the source of ${l.title}?`,
     body: [
       el('p', { text: 'A plugin is code that runs on your machine with your rights. Nothing of its code is fetched until you say yes.' }),
       l.description ? el('p', { text: l.description }) : null,
-      el(
-        'dl',
-        { class: 'plugin-facts' },
-        // The title is the plugin's own choice; the name is its folder and what the commands use.
-        pluginFact('Name', el('code', { text: l.name })),
-        pluginFact('Author', l.author || 'not named'),
-        pluginFact('Source', el('code', { text: l.source })),
-        pluginFact('Commit', l.commit ? el('code', { text: l.commit }) : 'None: a folder on this machine, copied as it is now'),
-        pluginFact('Version', l.version),
-        pluginFact('Files', Number.isInteger(l.fileCount) ? String(l.fileCount) : 'unknown'),
-        pluginFact('Runs', el('code', { text: l.run })),
-        l.panels?.length ? pluginFact('Panels on the board', l.panels.map((x, i) => [i ? ', ' : null, x.title, ' ', el('code', { text: x.run })])) : null,
-        l.pages?.length ? pluginFact('Pages on the board', l.pages.map((x) => x.title).join(', ')) : null,
-        pluginFact('When', l.events.length + later.length ? eventList(l.events, later) : 'Never'),
-        l.poll ? pluginFact('On a timer', `Every ${l.poll} seconds while it is on`) : null,
-        pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
-      ),
+      trustFacts(l),
       timeLogWarning(l.events),
       forkWarning(l),
       l.cannotTurnOn ? el('p', { class: 'plugin-warning', text: `It cannot be turned on: ${l.cannotTurnOn}. You can add it and leave it off.` }) : null,
@@ -654,7 +666,7 @@ function installedRow(p) {
         on ? 'On' : 'Off'),
     ),
     p.description ? el('p', { text: p.description }) : null,
-    runsWhen(p.events, p.laterEvents),
+    runsWhen(p.events, p.laterEvents, p.issues),
     missing.length
       ? el('p', { class: 'plugin-warning', text: `Missing: ${missing.map((e) => `${e.name}${e.help ? ` (${e.help})` : ''}`).join(', ')}. Set ${missing.length > 1 ? 'them' : 'it'} as an environment variable where you start the board, then start the board again.` })
       : null,

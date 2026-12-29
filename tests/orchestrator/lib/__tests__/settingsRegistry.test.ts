@@ -881,14 +881,14 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
 describe('issues.poll on the board (ISSUES-POLL-1)', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
-  it('the board lists an on/off toggle (off) and an interval select (1h), both public Board and advice rows', () => {
+  it('the board lists an on/off toggle (off) and an interval select (24h), both public Board and advice rows', () => {
     const on = ROWS.find((x) => x.key === 'issues.poll.enabled') as Row;
     const every = ROWS.find((x) => x.key === 'issues.poll.interval') as Row;
     expect(on).toMatchObject({ category: 'board', type: 'onoff', store: 'config' });
     expect(every).toMatchObject({ category: 'board', type: 'choice', store: 'config' });
     expect(every.choices).toEqual(['15m', '30m', '1h', '3h', '6h', '12h', '24h']);
     expect(standardOf(on)).toBe(false);
-    expect(standardOf(every)).toBe('1h');
+    expect(standardOf(every)).toBe('24h');
     expect(R.isPublic('issues.poll.enabled') && R.isPublic('issues.poll.interval')).toBe(true);
     expect(SV.optionsOf(on)).toEqual(['on', 'off']);
   });

@@ -81,22 +81,25 @@ export function gateLanesKey(gl) {
 }
 
 /**
- * FIX-ISSUES-POLL-1 M17: the part of the GitHub issues timer the board cache keys on: issues.poll.enabled and the poll
- * file's stamp (issues/poll.json under the data folder; time and size). Off or demo mode: '' (no file is read).
+ * What the board cache keys on for the fetched issues: GitHub's timer, the hooks that are on (a plugin can be a source),
+ * and the stamps (time and size) of the store and of GitHub's old file. No timer and no hook, or demo mode: '' (no file
+ * is looked at).
  * @param {{ FOLDER: string, demoOn?: boolean }} ctx
  * @param {object} cfg the config read fresh
  */
 export function issuesKeyOf(ctx, cfg) {
   if (ctx?.demoOn) return '';
   const GI = require('../../lib/githubIssues.js');
+  const hooks = require('../../lib/issueSources.js').anyHooks(cfg) ? cfg.hooks : null;
   let on = false;
   try {
     on = GI.pollSetup(cfg).enabled;
   } catch {
     on = false; // error-ignored: a broken setting reads as off, as the panel does
   }
-  if (!on) return '';
-  return JSON.stringify([true, stampOf(path.join(ctx.FOLDER, GI.BODY_DIR, GI.POLL_FILE))]);
+  if (!on && !hooks) return '';
+  const stamp = (name) => stampOf(path.join(ctx.FOLDER, GI.BODY_DIR, name));
+  return JSON.stringify([on, cfg.issues?.poll?.interval ?? null, hooks, stamp(require('../../lib/issueStore.js').STORE_FILE), stamp(GI.POLL_FILE)]);
 }
 
 /** How far back the auto-merges and auto-defers go to the board (the board shows today's, or the band's window). */
@@ -637,9 +640,9 @@ export function stateData(ctx) {
     const awayNow = ctx.demoOn ? { on: false, why: null } : AW.awayFor(fresh, ctx.FOLDER);
     const awayKey = JSON.stringify([awayNow.on, awayNow.why, ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, AW.ASKS_FILE))]);
     const autoStamp = ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, ALOG.LOG_FILE));
-    // FIX-ISSUES-POLL-1 M17: issues.poll.enabled and the poll file's time (issues/poll.json) are in the key and in the
-    // data, so a finished background fetch, an import, a Dismiss or a Later gives a new state version and the board's
-    // GitHub issues row fetches /api/issues again on the next poll (board/decide.js getIssuesPanel, once per version).
+    // What issuesKeyOf looks at is in the key and in the data, so a finished background fetch, an import, a Dismiss or a
+    // Later gives a new state version and the board's issues line fetches /api/issues again on the next poll
+    // (board/decide.js getIssuesPanel, once per version).
     const issuesKey = issuesKeyOf(ctx, fresh);
     // ADV-REVIEW-2: the adversarial review (data/advReview.mjs, cached there): all of it is in the key and in the data,
     // so the counter follows the commits and a running review on the next poll.
@@ -850,7 +853,7 @@ export function stateData(ctx) {
           return { ...t, ...extra, title: `${t.title} (done)`, label: `${t.label ?? t.title} (done)` };
         return { ...t, ...extra };
       });
-    // M17: in the data before the version is taken, so the version moves with the poll file.
+    // In the data before the version is taken, so the version moves with the issue store.
     data.issuesKey = issuesKey;
     data.advReview = advReview;
     data.routing = routing;

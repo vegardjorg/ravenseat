@@ -492,8 +492,17 @@ describe('a plugin with no events', () => {
     for (const events of NONE) expect(check({ ...part, events })).toMatchObject({ error: null, plugin: { events: [], laterEvents: [] } });
   });
 
-  it('with no command, panel or page is refused with one sentence', () => {
-    const error = 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel or page';
+  it('with only an issue source is accepted, when needs names it', () => {
+    const issues = { run: ['node', 'issues.mjs'], every: '1h' };
+    for (const events of NONE) expect(check({ events, needs: ['issues'], issues })).toMatchObject({ error: null, plugin: { issues: { ...issues, script: 'issues.mjs' } } });
+    expect(check({ events: [], issues }).error).toBe('issues needs the word "issues" in needs: add "needs": ["issues"]');
+    expect(check({ needs: ['issues'], issues: { ...issues, every: '5s' } }).error).toMatch(/^issues: every must be a time/);
+    expect(check({ needs: ['issues'], issues: { run: ['node', '../x.mjs'] } }).error).toMatch(/^issues: the script in run must be a file in the plugin's own folder/);
+    expect(check({ name: 'github', needs: ['issues'], issues }).error).toMatch(/that is the built-in one/);
+  });
+
+  it('with no command, panel, page or issue source is refused with one sentence', () => {
+    const error = 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel, page or issue source';
     for (const events of NONE)
       for (const part of [{}, { commands: [] }, { board: {} }, { board: { panels: [], pages: [] } }]) expect(check({ ...part, events }).error).toBe(error);
   });
@@ -533,7 +542,7 @@ describe('a plugin with no events', () => {
 
     const on = cli(p, ['enable', 'slack-merged']);
     expect(on.code, on.text).toBe(0);
-    expect(on.lines[0]).toBe('slack-merged is on. It runs on no event: only its commands, panels and pages are used (hooks.no-event in queue.config.json updated).');
+    expect(on.lines[0]).toBe('slack-merged is on. It runs on no event: only its commands, panels, pages and issues are used (hooks.no-event in queue.config.json updated).');
     expect(on.lines).toContain('Nothing ran. Try it with: ravenseat slack-merged report');
     expect(readConfig(p.configFile).hooks).toEqual({ 'no-event': [{ plugin: 'slack-merged', cmd, required: false }] });
     expect(runReport(p)).toEqual({ code: 0, started: [[path.join(dir, 'report.mjs'), '--since', '7d']], said: '' });

@@ -193,7 +193,7 @@ function hooksPage() {
   const flat = (x: any): string => (x == null || x === false ? '' : Array.isArray(x) ? x.map(flat).join('') : typeof x === 'object' ? x.text : String(x));
   const el = (tag: string, attrs: any, ...children: any[]): Node => ({ tag, text: (attrs?.text ?? '') + flat(children) });
   const longList = (o: any): Node => ({ tag: 'div', text: o.rows.map((r: any) => o.row(r).text).join('\n') });
-  return new Function('document', 'el', 'longList', 'module', `${source('hooks.js')}\n;return { pluginsPage, pluginInstalledPart, catalogRow, hooksView };`)({ getElementById: () => null }, el, longList, undefined);
+  return new Function('document', 'el', 'longList', 'module', `${source('hooks.js')}\n;return { pluginsPage, pluginInstalledPart, catalogRow, hooksView, trustFacts };`)({ getElementById: () => null }, el, longList, undefined);
 }
 const plugin = (over: object = {}) => ({
   name: 'my-stats', version: '1.0.0', title: 'My numbers', description: '', events: [], laterEvents: [], canBlock: false, env: [], source: 'folder',
@@ -214,6 +214,17 @@ describe('a plugin with only commands, panels or pages', () => {
     const text = installed([plugin()], []);
     expect(text).toContain(USED);
     expect(text).not.toContain('Runs when:');
+  });
+
+  it('one that fetches issues shows its script and how often, in its row and in the dialog that asks for trust, never "Never"', () => {
+    const p = plugin({ issues: { run: 'node issues.mjs', every: '3h' } });
+    const row = installed([p], []);
+    expect(row).toContain('Fetches issues: node issues.mjs by itself every 3h while it is on');
+    expect(row).not.toContain(USED);
+    const facts = hooksPage().trustFacts(p).text as string;
+    expect(facts).toContain('Fetches issuesnode issues.mjs by itself every 3h while it is on');
+    expect(facts).not.toContain('Never');
+    expect(hooksPage().trustFacts(plugin()).text).toContain('WhenNever');
   });
 
   it('its no-event entry is not listed under Your own hooks', () => {

@@ -126,6 +126,8 @@
     // maps. A web address without surface is still Plan entries, so old links and saved views work as before.
     { id: 'roadmap', text: 'Roadmap' },
     { id: 'inbox', text: 'Inbox' },
+    // A tab only while an issue source is on; otherwise the page is under Tools (plans.js).
+    { id: 'issues', text: 'Issues' },
     { id: 'overview', text: 'Overview', more: true },
     { id: 'entries', text: 'Plan entries' },
     { id: 'doc', text: 'Documents and agreements' },
@@ -654,11 +656,11 @@
   function breadcrumbs(state, data) {
     if (state.surface === 'doc') return docBreadcrumbs(state, data);
     if (JB_SURFACES.includes(state.surface)) return jbBreadcrumbs(state, data);
-    // the Roadmap / Inbox: Plans › Roadmap|Inbox, and on the plan page › the plan's title.
-    if (state.surface === 'roadmap' || state.surface === 'inbox') {
+    // the Roadmap, Inbox and Issues: Plans › Roadmap|Inbox|Issues, and on the plan page › the plan's title.
+    if (['roadmap', 'inbox', 'issues'].includes(state.surface)) {
       const entry = state.entry ? (data.entries ?? []).find((p) => p.id === state.entry) : null;
       const base = { sortKey: null, copy: null, filter: null, entry: null };
-      const label = state.surface === 'inbox' ? 'Inbox' : 'Roadmap';
+      const label = SURFACES.find((x) => x.id === state.surface).text;
       return [
         { ...base, level: 'room', text: 'Plans', state: { surface: 'roadmap', entry: null } },
         { ...base, level: 'surface', sortKey: state.surface, text: label, state: { entry: null } },

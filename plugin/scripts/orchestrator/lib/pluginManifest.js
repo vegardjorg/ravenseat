@@ -38,10 +38,12 @@ const MANIFEST_FILE = 'ravenseat-plugin.json';
 /** The plugin folder in the project root (forward slashes on every OS). */
 const PLUGIN_DIR = '.ravenseat/hooks';
 const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
-/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). pages: its own pages on the board (queue-board/api/pluginPages.mjs). poll: it is run on a timer too (lib/pluginPump.js). */
-const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels', 'pages', 'poll']);
+/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). pages: its own pages on the board (queue-board/api/pluginPages.mjs). poll: it is run on a timer too (lib/pluginPump.js). issues: it is a source of issues (lib/issueSources.js). */
+const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels', 'pages', 'poll', 'issues']);
 /** The shortest wait between two looks of a plugin with `poll`. */
 const POLL_MIN_SEC = 5;
+/** The name of the built-in issue source, so no plugin with that name can be one. */
+const BUILT_IN_SOURCE = 'github';
 const MAX_BYTES = 64 * 1024;
 const TEXT_MAX = 500;
 /** The most panels, and the most pages, one plugin can have. */
@@ -151,12 +153,23 @@ function checkBoard(board) {
   return { panels: a.rows.map((p) => ({ ...p, run: [...p.run] })), pages: b.rows, later: a.rows.length < panels.length || b.rows.length < pages.length };
 }
 
+/** issues checked: { issues: { run, script, every } | null } or { error }. every: how often it asks to be fetched, or null. */
+function checkIssues(issues, name) {
+  if (issues === undefined) return { issues: null };
+  if (!isObject(issues)) return { error: 'issues must be { "run": ["node", "issues.mjs"], "every": "1h" }' };
+  if (name === BUILT_IN_SOURCE) return { error: `a plugin named ${BUILT_IN_SOURCE} cannot be an issue source: that is the built-in one` };
+  const run = checkRun(issues.run);
+  if (run.error) return { error: `issues: ${run.error}` };
+  if (issues.every !== undefined && !require('./issueStore.js').everyMinutes(issues.every)) return { error: 'issues: every must be a time such as "30m", "3h" or "1d" (at most 30 days)' };
+  return { issues: { run: [...issues.run], script: run.script, every: issues.every ?? null } };
+}
+
 /**
  * One manifest object checked.
  * @param {unknown} m the parsed file
  * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
- *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, poll, env, canBlock, wants, panels, pages, boardParts, commands }.
- *   poll: the seconds between two looks for answers, or null; events: the ones this version delivers, direct and watched (empty for a plugin with only commands, panels or pages); laterEvents: the rest; panels: [{ name, title, run, script }],
+ *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, poll, env, canBlock, wants, panels, pages, boardParts, commands, issues }.
+ *   issues: { run, script, every } of an issue source, or null; poll: the seconds between two looks for answers, or null; events: the ones this version delivers, direct and watched (empty for a plugin with only commands, panels or pages); laterEvents: the rest; panels: [{ name, title, run, script }],
  *   run by lib/pluginPanels.js; pages: [{ name, title, file }]; boardParts: it has board parts this version does not know (never run); commands: [{ name, run, script, help }], run by cli/pluginCommand.mjs
  */
 function checkManifest(m) {
@@ -190,10 +203,13 @@ function checkManifest(m) {
   const wants = checkWants(m.wants);
   const board = checkBoard(m.board);
   const commands = checkCommands(m.commands);
-  for (const part of [run, env, wants, board, commands]) if (part.error) errors.push(part.error);
-  // Without an event it still has something to do when it has a command, panel or page. A part with an error has its own line.
-  if (Array.isArray(events) && !events.length && !board.error && !commands.error)
-    say(commands.commands.length + board.panels.length + board.pages.length > 0, 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel or page');
+  const issues = checkIssues(m.issues, m.name);
+  // Without the word an older Ravenseat turns the plugin on without its source and says nothing.
+  if (issues.issues && (m.needs === undefined || words(m.needs, WORD))) say(Boolean(m.needs?.includes('issues')), 'issues needs the word "issues" in needs: add "needs": ["issues"]');
+  for (const part of [run, env, wants, board, commands, issues]) if (part.error) errors.push(part.error);
+  // Without an event it still has something to do when it has one of the other parts. A part with an error has its own line.
+  if (Array.isArray(events) && !events.length && !board.error && !commands.error && !issues.error)
+    say(commands.commands.length + board.panels.length + board.pages.length > 0 || issues.issues !== null, 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel, page or issue source');
   if (errors.length) return no(errors.join('; '));
   return {
     error: null,
@@ -220,6 +236,7 @@ function checkManifest(m) {
       pages: board.pages,
       boardParts: board.later,
       commands: commands.commands,
+      issues: issues.issues,
     },
   };
 }

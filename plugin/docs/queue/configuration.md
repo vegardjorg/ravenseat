@@ -320,8 +320,8 @@ leads the queue:
 |---|---|---|---|
 | `guidance` | `guided` | `guided`: advice about CI, gates and checks; `quiet`: no advice, guards and facts stay (`ravenseat guidance quiet\|guided`) | queue.json |
 | `ownerQuestions.mode` | `remind` | How the orchestrator asks owner questions (CLAUDE.queue.md, "Orchestrator rules"; the text after compaction names the mode): `remind` lists each in the chat and ends each round with `N waiting on you: <ids>`, never a blocking dialog while anything can run; `dialog` asks with a dialog (`/ravenseat:decide`) as soon as a question appears. `remind` stops nothing, so it is the default | Basic |
-| `issues.poll.enabled` | `false` | `true`: the orchestrator pulse fetches the repo's open GitHub issues in the background once per `issues.poll.interval` (read only, your own `gh` login, prompts off, a short time limit) into `issues/poll.json` under the data folder (number, title, labels, author, dates, link and your seen/dismissed state; no body), and prints `You have N new issues on GitHub: ravenseat issues review` next to Waiting on you. A failed fetch is one quiet line, once per kind of failure, never a stop. `false`: no `gh` call at all | Advanced |
-| `issues.poll.interval` | `1h` | Time between two fetches: `15m`, `30m`, `1h`, `3h`, `6h`, `12h` or `24h` | Advanced |
+| `issues.poll.enabled` | `false` | `true`: the orchestrator pulse fetches the repo's open GitHub issues in the background once per `issues.poll.interval` (read only, your own `gh` login, prompts off, a short time limit) into `issues/issue-store.json` under the data folder (number, title, labels, author, dates, link and your later/dismissed state; no body), and prints `You have N new issues on GitHub: ravenseat issues review` next to Waiting on you. A failed fetch is one quiet line, once per kind of failure, never a stop. `false`: no `gh` call at all | Advanced |
+| `issues.poll.interval` | `24h` | Time between two fetches: `15m`, `30m`, `1h`, `3h`, `6h`, `12h` or `24h` | Advanced |
 
 <!-- settings-table:public-board:end -->
 

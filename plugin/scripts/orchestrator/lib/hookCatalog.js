@@ -637,6 +637,7 @@ function noticeLines(p) {
   const watches = p.on?.some(isWatch) ?? true;
   if (p.paused) lines.push(`Paused, ${watches ? 'gets no events' : 'its commands are refused'}: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
   if (p.poll) lines.push(`On a timer: it is run every ${p.poll} seconds while it is on, also when the queue is quiet, so the background reader stays running.`);
+  if (p.issues) lines.push(`An issue source: while it is on, ${p.issues.run.join(' ')} is run to fetch issues for the board's Issues page (ravenseat issues every ${p.name} <time> sets how often).`);
   if (p.older) lines.push(p.older);
   lines.push(...clashLines(p.name, p.clash), ...unsetLines(p.missingEnv));
   if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
@@ -725,7 +726,7 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
   for (const ev of changed)
     lines.push(
       ev === NO_EVENT
-        ? `${id.plugin} is on. It runs on no event: only its commands, panels and pages are used (hooks.${NO_EVENT} in queue.config.json updated).`
+        ? `${id.plugin} is on. It runs on no event: only its commands, panels, pages and issues are used (hooks.${NO_EVENT} in queue.config.json updated).`
         : `hooks.${ev} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`,
     );
   for (const ev of dropped)

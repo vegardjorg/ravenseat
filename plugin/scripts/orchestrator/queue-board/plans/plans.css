@@ -4931,3 +4931,172 @@ textarea.plans-triage-input {
 }
 
 /* ---- end of PC-2 ---- */
+
+/* ---- The Issues page (plans/issues.js) ---- */
+.plans-issues {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-md);
+}
+
+.plans-issues-heading {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.plans-issues-group {
+  margin: 0 0 var(--distance-xs);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.plans-issues-hint,
+.plans-issues-off,
+.plans-issues-fault {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-sm);
+}
+
+.plans-issues-fault {
+  color: var(--color-error);
+}
+
+.plans-issues-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm) var(--distance-md);
+}
+
+.plans-issues-pick {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs) var(--distance-sm);
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-sm);
+}
+
+.plans-issues-pick select {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 0 var(--distance-sm);
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  font: inherit;
+}
+
+.plans-issues-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  list-style: none;
+}
+
+.plans-issues-list > li + li {
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.plans-issues-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--distance-sm) var(--distance-md);
+  padding: var(--distance-sm) var(--distance-md);
+}
+
+.plans-issues-main {
+  display: grid;
+  gap: var(--distance-xs);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plans-issues-title,
+.plans-issues-meta,
+.plans-issues-places,
+.plans-issues-actions,
+.plans-issues-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs) var(--distance-sm);
+}
+
+.plans-issues-title {
+  font-size: var(--text-sm);
+}
+
+.plans-issues-meta,
+.plans-issues-found p {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+  font-size: var(--text-xs);
+}
+
+.plans-issues-meta a {
+  color: var(--color-primary);
+}
+
+.plans-issues-source {
+  gap: var(--distance-sm) var(--distance-md);
+  padding: var(--distance-sm) var(--distance-md);
+  font-size: var(--text-sm);
+}
+
+.plans-issues-source .plans-issues-fault {
+  flex-basis: 100%;
+}
+
+/* The word is always there; the tone only helps the eye. */
+.plans-issues-chip {
+  padding: 0 var(--distance-sm);
+  border-radius: var(--radius);
+  background: var(--color-tone-neutral);
+  color: var(--color-on-tone-neutral);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.plans-issues-chip.type-security,
+.plans-issues-chip.severity-high {
+  background: var(--color-tone-danger);
+  color: var(--color-on-tone-danger);
+}
+
+.plans-issues-chip.type-bug,
+.plans-issues-chip.severity-medium {
+  background: var(--color-tone-warn);
+  color: var(--color-on-tone-warn);
+}
+
+.plans-issues-chip.type-wish {
+  background: var(--color-tone-info);
+  color: var(--color-on-tone-info);
+}
+
+@media (max-width: 900px) {
+  .plans-issues-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .plans-issues-pick select,
+  .plans-issues .button-small {
+    min-height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  .plans-issues-chip {
+    border: 1px solid CanvasText;
+  }
+}
