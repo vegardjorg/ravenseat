@@ -611,6 +611,108 @@ describe('YES-READING-1 (FR-288): a plain yes to a question that names the task 
   });
 });
 
+describe('SCAN-YES-1: a plain answer passes the first time', () => {
+  /** What the owner's line covers: an approve or park it does not cover runs with a note that says so. */
+  const covers = (asked: string, said: string, ...calls: string[]) =>
+    calls.map((c) => {
+      AA.takeOwnerLineNotes();
+      const f = chat(assistant(asked), owner(said)).run(`${R} ${c} --by owner --owner-said "${said}"`);
+      return passes(f) && AA.takeOwnerLineNotes().length === 0;
+    });
+  const TWO = '1. Approve T-1?\n2. Approve T-2?';
+
+  it.each([
+    ['yes to 2', false, true], ['Approve 2', false, true], ['ok 2', false, true], ['yes to question 2.', false, true], ['Ja: 2', false, true], ['som anbefalt på 2', false, false],
+    ['yes to 1', true, false], ['yes to 1 and 2', true, true], ['yes to 1-2', true, true],
+    ['yes on 2 questions', true, true], ['yes to all 2', true, true], ['approve both', true, true],
+    ['yes to 3', false, false], ['yes to all - 2', false, false],['yes to all but 2', false, false], ['no to 2', false, false],
+  ])('%j to two numbered questions covers T-1: %s, T-2: %s', (said, one, two) => {
+    expect(covers(TWO, said, 'approve T-1', 'approve T-2')).toEqual([one, two]);
+  });
+
+  it('a number to one question is read as before, and to two questions with no numbers it names neither', () => {
+    expect(covers('Approve T-1 and T-2?', 'yes to 2', 'approve T-1 T-2')).toEqual([true]);
+    expect(covers('Approve T-1?', 'yes to 2', 'approve T-1')).toEqual([false]);
+    expect(covers('Approve T-1?', 'yes to 1', 'approve T-1')).toEqual([true]);
+    expect(covers('Approve T-1?\n\nApprove T-2?', 'yes to 2', 'approve T-1', 'approve T-2')).toEqual([false, false]);
+  });
+
+  it('"yes to 2" opens the merge of question 2 only', () => {
+    const o = chat(assistant('1. Merge T-1 with --allow-guard?\n2. Merge T-2 with --allow-guard?'), owner('yes to 2'));
+    expect(['T-1', 'T-2'].map((id) => o.run(mergeSaid(id, 'yes to 2'))?.decision)).toEqual(['deny', 'allow']);
+  });
+
+  it('"approve both" is for the questions that ask to approve', () => {
+    expect(covers('1. Approve T-1?\n2. Park T-2?', 'approve both', 'approve T-1', 'park T-2')).toEqual([true, false]);
+  });
+
+  const answer = (label: string) => `${R} resolve Q-5 --choice "${label}" --by owner`;
+  const record = (label: string, recommendation: string) => ({ questionOf: () => ({ choices: [label, 'No'], recommendation, actions: { [label]: { task: 'T-1', addFiles: [HOOKS] } } }) });
+  it.each(['Add it', 'Approve', 'Yes, add it before the merge', 'Add the file, not the folder', 'Yes. Merge or park later', "Don't merge it yet", `Add ${HOOKS}, never the rest`])('a yes to the question the guard dictates passes with the choice %j', (label) => {
+    for (const recommendation of [label, 'No']) {
+      const held = chat(assistant('Done.'), owner('carry on')).run(answer(label), record(label, recommendation));
+      const q = /in chat: "([^"]+)"/.exec(held!.reason)?.[1] ?? '';
+      expect(q).toContain(`with choice ${label}?`);
+      for (const said of ['yes', 'ja']) expect(passes(chat(assistant(q), owner(said)).run(answer(label), record(label, recommendation))), `${said}, advised ${recommendation}`).toBe(true);
+      expect(passes(chat(assistant(q), owner('no')).run(answer(label), record(label, recommendation)))).toBe(false);
+    }
+  });
+
+  it('only the choice the call runs is left out of the question: another step or a "not" beside it still holds', () => {
+    for (const q of [`May Q-5 not change ${HOOKS} with choice Approve?`, `Merge Q-5, which has ${HOOKS}, with choice Approve?`, `May Q-5 change ${HOOKS} with choice Park?`])
+      expect(passes(chat(assistant(q), owner('yes')).run(answer('Approve'), record('Approve', 'Approve'))), q).toBe(false);
+  });
+
+  it.each(['as recommended', 'som anbefalt'])('%j takes the advice in a paragraph above the one question', (said) => {
+    const run = (text: string) => passes(chat(assistant(text), owner(said)).run(grant('T-1')));
+    const q = `May T-1 change ${HOOKS}?`;
+    expect(run(`Recommend: yes, because the fix is there.\n\n${q}`)).toBe(true);
+    expect(run(`Recommend: yes, because the fix is there.\n\nIt is one line.\n\n${q}`)).toBe(true);
+    for (const held of [
+      `Recommend: no, because it is a guard.\n\n${q}`,
+      `Recommend: yes, but wait for CI.\n\n${q}`,
+      `Recommend: yes.\n\n1. ${q}\n2. May T-2 change ${GUARDS}?`,
+      `Shall I start T-9?\n\nRecommend: yes.\n\nT-9 is small.\n\n${q}`,
+      `> Shall I start T-9?\n\nRecommend: yes.\n\n${q}`,
+    ])
+      expect(run(held), held).toBe(false);
+  });
+
+  const ONE = 'Merge T-1 with --allow-guard?';
+  const opens = (asked: string, said: string) => chat(assistant(asked), owner(said)).run(mergeSaid('T-1', said))?.decision === 'allow';
+  it.each(['Yes, merge it', 'Yep, merge', 'Ja, merge den', 'approved', 'Approved!', 'go', 'ok go', 'yes go', 'Yes please do', 'ja gjør det', 'Ja, kjør på'])('%j opens the merge the question names', (said) => {
+    expect(opens(ONE, said)).toBe(true);
+    expect(opens('Can T-1 be merged with --allow-guard?', said)).toBe(true);
+    expect(opens(ONE.replace('T-1', 'T-2'), said)).toBe(false);
+  });
+
+  it.each(['Yes, but wait with the merge', 'Yes, park it', 'Yes, merge it and park it', 'merge?', 'Yes, merge it?', 'do not', 'ja, ikke gjør det', 'no go', 'go if CI is green', 'Yes, merge T-2', 'yes to 2', 'hold', 'yes, hold'])('%j opens none', (said) => {
+    expect(opens(ONE, said)).toBe(false);
+  });
+
+  it.each(['Ok, hold', 'Yes, pause', 'Cancel it, ok', 'Ok, cancel it', 'Ok, park it', 'Yes, drop it'])('"Yes, merge T-1" with %j on the next line opens none', (stop) => {
+    const run = (next: string) => chat(assistant('Status.'), owner(`Yes, merge T-1\n${next}`)).run(mergeSaid('T-1', 'Yes, merge T-1'))?.decision;
+    expect(run('Ok, thanks')).toBe('allow');
+    expect(run(stop)).toBe('deny');
+  });
+
+  it.each(['go to question 2', 'Go to 2', 'ok, go on to question 2', 'ok, on to question 2', 'Ok, on to 2', 'go ahead to question 2', 'yes, go ahead to 2'])('%j moves on to question 2 and is no yes to it', (said) => {
+    const o = chat(assistant('1. Merge T-1 with --allow-guard?\n2. Merge T-2 with --allow-guard?'), owner(said));
+    expect(['T-1', 'T-2'].map((id) => o.run(mergeSaid(id, said))?.decision)).toEqual(['deny', 'deny']);
+    expect(opens(ONE, 'go to the question')).toBe(false);
+  });
+
+  it.each(['go ahead', 'go ahead to both', 'go ahead on both'])('%j is still a yes to both questions', (said) => {
+    const o = chat(assistant('1. Merge T-1 with --allow-guard?\n2. Merge T-2 with --allow-guard?'), owner(said));
+    expect(['T-1', 'T-2'].map((id) => o.run(mergeSaid(id, said))?.decision)).toEqual(['allow', 'allow']);
+  });
+
+  it('"approved" in an agent or hook text is no owner line', () => {
+    for (const extra of [{ origin: { kind: 'peer' } }, { origin: { kind: 'task-notification' } }, { isSidechain: true }])
+      expect(chat(assistant(ONE), owner('approved', extra)).run(mergeSaid('T-1', 'approved'))?.decision).toBe('deny');
+  });
+});
+
 describe('FR-217: a grant that added nothing gives the yes back', () => {
   it('the receipt of the grant returns its one pass, once', () => {
     const o = chat(assistant(`May T-1 change ${HOOKS}?`), owner('ja'));
