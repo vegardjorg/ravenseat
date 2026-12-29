@@ -505,7 +505,7 @@ ${unshared ? `register(${JSON.stringify(pathToFileURL(hooks).href)});` : ''}
     return pathToFileURL(file).href;
   }
 
-  async function runTraced(q: ReturnType<typeof makeQueue>, command: string, preload: string) {
+  async function runTraced(q: ReturnType<typeof makeQueue>, command: string, preload: string, sweep = 'off') {
     const trace = path.join(q.folder, `trace-${fs.readdirSync(q.folder).length}.jsonl`);
     const env = cleanEnvNoGit({
       QUEUE_FOLDER: q.data,
@@ -514,7 +514,7 @@ ${unshared ? `register(${JSON.stringify(pathToFileURL(hooks).href)});` : ''}
       QUEUE_GIT: q.repo,
       QUEUE_TIME_LOG: path.join(q.data, 'times.jsonl'),
       QUEUE_TRANSCRIPTS: path.join(q.data, 'transcripts'),
-      QUEUE_STUCK_PIGGYBACK: 'off',
+      QUEUE_STUCK_PIGGYBACK: sweep,
       QUEUE_LOAD: 'free=80,cpu=5',
       GIT_TRACE2_EVENT: trace,
       NODE_OPTIONS: `--import=${preload}`,
@@ -608,6 +608,8 @@ const { openSync, readFileSync, appendFileSync } = fs;
 let inside = false;
 const see = (f) => {
   if (inside || !/times[^\\\\/]*\\.jsonl$/.test(String(f))) return;
+  // The sweep's sleep check looks at the last bytes for times only (lib/sleepGap.js tail): no read of the rows.
+  if (/sleepGap\\.js/.test(String(new Error().stack))) return;
   appendFileSync(${JSON.stringify(reads)}, 'read\\n');
   if (${refuse}) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
 };
@@ -643,6 +645,19 @@ syncBuiltinESMExports();
     // All three tracks are still found: B has no agent, A and C are rounds no agent took (that needs the older start row).
     if (command === 'state') expect((JSON.parse(r.out) as { withoutAgent: Hit[] }).withoutAgent.map((x) => x.id).sort()).toEqual(['A', 'B', 'C']);
     else for (const id of ['A', 'B', 'C']) expect(r.out).toMatch(new RegExp(`^\\s+${id}\\s+queue/${id}\\s`, 'm'));
+    expect(log.count()).toBe(1);
+  });
+
+  // general-RV72. e2e-ok: only the real command runs the stuck sweep before the view
+  it.each(['show', 'show --full'])('%s reads the time log once with the stuck sweep on too', async (command) => {
+    const q = makeQueue();
+    withBudget(q);
+    const log = countLogReads(q);
+    const r = await runTraced(q, command, log.preload, '');
+    expect(r.code, r.error).toBe(0);
+    // The sweep ran (its throttle mark) and the view still finds all three tracks.
+    expect(JSON.parse(fs.readFileSync(path.join(q.data, 'stuck-sweep.json'), 'utf8'))).toHaveProperty('report_at');
+    for (const id of ['A', 'B', 'C']) expect(r.out).toMatch(new RegExp(`^\\s+${id}\\s+queue/${id}\\s`, 'm'));
     expect(log.count()).toBe(1);
   });
 

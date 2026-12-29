@@ -1,0 +1,1 @@
+Fixed: The list from an external review says "in two reviews" when both found the same place, and names a second place first when there is one; `show` reads the time log once also when it looks for stuck tasks.

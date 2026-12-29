@@ -24,7 +24,7 @@ import { readStallState, writeStallState } from '../idleOk.mjs';
 import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
 import { taskMergeHold } from '../projects.mjs';
-import { findDeliveries, findGone, findSilent, findWithoutAgent, logTime, reviewReportsFor } from '../tracks.mjs';
+import { findDeliveries, findGone, findSilent, findWithoutAgent, logTime, reviewReportsFor, timeLogOnce } from '../tracks.mjs';
 import {
   autoReady, autoReadyFacts, baseFact, baseHead, beginPulseRound, branchTip, busyIds, endPulseRound, taskTip, fromTrackWorktree, gateSnapshot, gateWaiting, mergeLockWait, mergingIds,
   notDeliveredReports, pulseLog, redOutput, resumableGone, runFacts, runTips, scratchText, slotsNow, stuckFacts, unmergedFiles,
@@ -384,12 +384,16 @@ function sweepUnderLock(readFacts, { beat, deps = null, now = Date.now() }) {
  * stuck.everyMin, for the commands that touch the queue and the main-session hooks. Prints its lines on stderr,
  * so no command's own output (or --json) changes. Never throws, never sets the exit code.
  */
-/** JAM-9d: the piggyback for show and merge --plan: report only, never a receive or a queue edit. */
+/**
+ * JAM-9d: the piggyback for show and merge --plan: report only, never a receive or a queue edit. It writes nothing to the
+ * time log, so show goes on with its `log` (timeLogOnce, for the whole queue); null when no sweep ran.
+ */
 export function stuckPiggybackReport() {
   return stuckPiggyback({ readOnly: true });
 }
 
-export function stuckPiggyback({ readOnly = false, readQueue = read, facts = stuckFacts, run = require('./lib/stuckPiggyback.js').run } = {}) {
+export function stuckPiggyback({ readOnly = false, readQueue = read, facts = stuckFacts, run = require('./lib/stuckPiggyback.js').run, logOf = timeLogOnce } = {}) {
+  let log = null;
   try {
     const scratch = scratchText(null);
     const r = run({
@@ -397,13 +401,17 @@ export function stuckPiggyback({ readOnly = false, readQueue = read, facts = stu
       folder: FOLDER,
       cfg: CONFIG,
       cli: CLI,
-      gather: () => facts(unheld(readQueue()).queue, { scratch: scratch === '<scratchpad>' ? null : scratch }),
+      gather: () => {
+        const all = readQueue();
+        log = logOf(all); // with the held tasks, which the sweep leaves out and show does not
+        return facts(unheld(all).queue, { scratch: scratch === '<scratchpad>' ? null : scratch, rows: log.rows });
+      },
       deps: sweepDeps(),
     });
     for (const l of r.lines) console.error(l);
-    return r;
+    return { ...r, log };
   } catch {
-    return { lines: [], ran: false }; // error-ignored: the command it rides on goes on
+    return { lines: [], ran: false, log }; // error-ignored: the command it rides on goes on
   }
 }
 

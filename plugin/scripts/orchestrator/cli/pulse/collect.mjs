@@ -23,7 +23,7 @@ import { taskMergeHold } from '../projects.mjs';
 import { receiveRunningStop } from '../merge/mergeChecks.mjs';
 import { roundQuestions } from '../merge/receive.mjs';
 import { trackBranchHere } from '../taskEdit.mjs';
-import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport, trackRoots } from '../tracks.mjs';
+import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, timeLogOnce, trackReport, trackRoots } from '../tracks.mjs';
 import { triageState } from '../triage.mjs';
 import { goneLines, notDeliveryNext, notDeliveryText } from './format.mjs';
 
@@ -802,8 +802,9 @@ export function baseFact() {
  * What the sweep looks at (lib/stuckSweep.js detect). `silent` and `gone` only from the full pulse (it reads git).
  * SWEEP-APPROVAL-1: a silent track that waits for the owner's approval is left out, so it is not resumed (a second agent
  * beside the waiting one) and keeps its SILENT line.
+ * `rows`: the caller's time log rows (cli/tracks.mjs timeLogOnce), else one read here for all of the NO AGENT check.
  */
-export function stuckFacts(queue, { scratch = null, found = null, silent = [], gone = [], gate = {}, now = Date.now() } = {}) {
+export function stuckFacts(queue, { scratch = null, found = null, silent = [], gone = [], gate = {}, now = Date.now(), rows = timeLogOnce(queue).rows } = {}) {
   const approvals = approvalWaits(queue, silent.map((x) => x.id));
   const deliveries = [];
   const reports = {};
@@ -845,7 +846,7 @@ export function stuckFacts(queue, { scratch = null, found = null, silent = [], g
     // HF-FLOW-B: the noAgent row's facts (commits ahead, the holding worktree and its dirt) for the NO AGENT list.
     noAgent: (() => {
       try {
-        return SW.noAgentFacts(findWithoutAgent(queue), { base: BASE, git: round?.git ?? gitRead, ahead: roundAhead });
+        return SW.noAgentFacts(findWithoutAgent(queue, { rows }), { base: BASE, git: round?.git ?? gitRead, ahead: roundAhead });
       } catch {
         return []; // error-ignored: the rest of the sweep
       }
