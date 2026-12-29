@@ -15,12 +15,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** team.html reads the cells by their place. */
-export const COLUMNS = ['Row', 'Title', 'Who', 'State', 'About', 'Link and files'];
+export const COLUMNS = ['Row and link', 'Title', 'Who', 'State', 'About', 'Files'];
 export const ROWS_MAX = 20;
 /** The most characters in a cell. */
 const TEXT_MAX = 200;
-/** The most bytes in each cell, as JSON. 20 full rows stay under the 16 KB of one answer, also in a script with 3 bytes a letter. */
-const BYTES = [40, 140, 50, 190, 180, 160];
+/** The most bytes the board takes in one answer. */
+const ANSWER_BYTES = 16 * 1024;
+/** The most bytes in each cell, as JSON. WIDE is used when the panel's rows fit in one answer with it. 20 full rows of TIGHT always do. */
+const WIDE = [200, 140, 50, 190, 180, 200];
+const TIGHT = [130, 120, 50, 190, 140, 150];
+const KIND_BYTES = 40;
 const NAME_BYTES = 40;
 /** Under the board's own limit of 20 s, so that the fault says what was slow. */
 const WAIT_MS = 15_000;
@@ -36,9 +40,14 @@ const fits = (text, max) => text.length <= TEXT_MAX && bytes(text) <= max;
 function cut(value, max) {
   const line = (typeof value === 'string' ? value : '').slice(0, 4 * TEXT_MAX).replace(UNSHOWN, ' ').replaceAll('|', '/').trim();
   if (fits(line, max)) return line;
-  const letters = [...line.slice(0, TEXT_MAX)];
-  while (letters.length && !fits(`${letters.join('')}…`, max)) letters.pop();
-  return `${letters.join('')}…`;
+  let text = '';
+  let left = max - bytes('…');
+  for (const letter of line) {
+    left -= bytes(letter);
+    if (left < 0 || text.length + letter.length >= TEXT_MAX) break;
+    text += letter;
+  }
+  return `${text}…`;
 }
 
 /** Facts as "key: value | key: value". Whole ones only: a cut one could read as something else. */
@@ -58,17 +67,21 @@ const name = (v) => cut(v, NAME_BYTES);
 const yes = (v) => (v === true ? 'yes' : '');
 const time = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? `${new Date(v).toISOString().slice(0, 16)}Z` : '');
 /** A row of cells. State and touches come from facts, which has made them fit. */
-const row = (kind, title, who, state, about = '', touches = '') => [cut(kind, BYTES[0]), cut(title, BYTES[1]), cut(who, BYTES[2]), state, cut(about, BYTES[4]), touches];
+const row = (max, kind, title, who, state, about = '', touches = '') => [cut(kind, KIND_BYTES), cut(title, max[1]), cut(who, max[2]), state, cut(about, max[4]), touches];
 
-/** The files, database objects and shared files, with how many did not fit. link comes first. */
-function touches({ link, files, db, shared }) {
-  const max = BYTES[5];
-  // A link that is cut leads somewhere else, so one that does not fit is left out.
-  const start = typeof link === 'string' && /^https?:\/\/[^\s|]+$/.test(link) && bytes(link) <= 110 ? [['link', link]] : [];
+/** The first cell of a task with its link as the last word. A cut link leads somewhere else, so for one that does not fit it is "long". */
+function withLink(start, link, max) {
+  if (typeof link !== 'string' || !/^https?:\/\/\S/i.test(link)) return start;
+  const whole = `${start} ${link}`;
+  return fits(whole, max) && link.search(UNSHOWN) < 0 ? whole : `${start} long`;
+}
+
+/** The files, database objects and shared files, with how many did not fit. */
+function touches({ files, db, shared }, max) {
   const all = [...texts(db).map((x) => ['db', x]), ...texts(shared).map((x) => ['shared', x]), ...texts(files).map((x) => ['file', x])];
   const some = all.slice(0, 20).map(([k, v]) => [k, cut(v, 100)]); // no more than 20 fit anyway
   for (;;) {
-    const list = [...start, ...some, ['more', some.length < all.length ? String(all.length - some.length) : '']].filter(([, v]) => v);
+    const list = [...some, ['more', some.length < all.length ? String(all.length - some.length) : '']].filter(([, v]) => v);
     const text = facts(list, max);
     if (!some.length || text.split(' | ').length === list.length) return text;
     some.pop();
@@ -78,7 +91,7 @@ function touches({ link, files, db, shared }) {
 const ORDER = ['working', 'review', 'pr', 'open', 'delivered'];
 const rank = (t) => (t.mine === true ? 0 : 10) + (t.status === 'delivered' ? 20 : 0) + (ORDER.includes(t.status) ? ORDER.indexOf(t.status) : ORDER.length);
 
-function taskRow(t) {
+function taskRow(t, max) {
   const state = [
     ['status', cut(t.status, 20)],
     ['record', t.state === 'ok' ? '' : cut(t.state, 20)],
@@ -89,7 +102,8 @@ function taskRow(t) {
     ['waits', name(t.waitsFor?.name)],
     ['here', t.mine === true ? cut(t.localId, 30) : ''],
   ];
-  return row(`task ${t.id ?? ''}`, t.title, t.responsible, facts(state, BYTES[3]), t.description, touches(t));
+  const [start, ...rest] = row(max, `task ${t.id ?? ''}`, t.title, t.responsible, facts(state, max[3]), t.description, touches(t, max[5]));
+  return [withLink(start, t.link, max[0]), ...rest];
 }
 
 /** Is it delivered so long ago that it leaves the page? Not when the time is missing. */
@@ -98,8 +112,8 @@ function isPast(t, now) {
   return t.status === 'delivered' && Number.isFinite(at) && now - at > DELIVERED_MS;
 }
 
-/** All rows, the most important first: what does not fit falls off the end. */
-function rowsOf(s, now) {
+/** All rows, the most important first: what does not fit falls off the end. max: WIDE or TIGHT, which give the same rows. */
+function rowsOf(s, now, max) {
   const people = listOf(s.people).filter((p) => p && typeof p === 'object');
   const tasks = listOf(s.tasks)
     .filter((t) => t && typeof t === 'object' && t.status !== 'dropped' && !isPast(t, now))
@@ -109,23 +123,24 @@ function rowsOf(s, now) {
       // Status names their task, the one that waits. Which task of mine it waits for is in that task's own record.
       const theirs = listOf(s.tasks).find((t) => t?.id === w?.id && t.mine !== true);
       const mine = theirs?.waitsFor?.id && listOf(s.tasks).find((t) => t?.id === theirs.waitsFor.id);
-      return row(`waits ${w?.id ?? ''}`, mine?.title, w?.name, facts([['since', time(w?.since)]], BYTES[3]), w?.title);
+      return row(max, `waits ${w?.id ?? ''}`, mine?.title, w?.name, facts([['since', time(w?.since)]], max[3]), w?.title);
     }),
     ...listOf(s.overlaps).map((o) =>
       row(
+        max,
         `overlap ${o?.with?.id ?? ''} ${o?.localId ?? o?.id ?? ''}`,
         o?.with?.title,
         o?.with?.name,
-        facts([['here', cut(o?.localId ?? o?.id, 40)], ['free', yes(o?.freeAgain)], ['status', cut(o?.with?.status, 20)], ['since', time(o?.with?.since)]], BYTES[3]),
+        facts([['here', cut(o?.localId ?? o?.id, 40)], ['free', yes(o?.freeAgain)], ['status', cut(o?.with?.status, 20)], ['since', time(o?.with?.since)]], max[3]),
         '',
-        touches({ files: o?.files, db: o?.db }),
+        touches({ files: o?.files, db: o?.db }, max[5]),
       ),
     ),
-    ...people.map((p) => row('person', '', p.name, facts([['me', p.name === s.me ? 'yes' : ''], ['record', p.state === 'ok' ? '' : cut(p.state, 20)], ['old', yes(p.old)], ['updated', time(p.updatedAt)]], BYTES[3]))),
-    ...tasks.map(taskRow),
+    ...people.map((p) => row(max, 'person', '', p.name, facts([['me', p.name === s.me ? 'yes' : ''], ['record', p.state === 'ok' ? '' : cut(p.state, 20)], ['old', yes(p.old)], ['updated', time(p.updatedAt)]], max[3]))),
+    ...tasks.map((t) => taskRow(t, max)),
   ];
-  const team = facts([['joined', s.joined === true ? 'yes' : 'no'], ['rows', String(rows.length + 1)], ['exchange', time(s.lastExchange)]], BYTES[3]);
-  return [row('team', '', s.me, team, s.lastFault), ...rows];
+  const team = facts([['joined', s.joined === true ? 'yes' : 'no'], ['rows', String(rows.length + 1)], ['exchange', time(s.lastExchange)]], max[3]);
+  return [row(max, 'team', '', s.me, team, s.lastFault), ...rows];
 }
 
 /** Runs `team status --json` in the project: { code, out, err, late }. */
@@ -160,8 +175,10 @@ function readStatus({ code, out, err, late }) {
  */
 export async function page(panel, { ask = askStatus, now = Date.now() } = {}) {
   const part = Number(/-(\d{1,2})$/.exec(panel)?.[1] ?? 1);
-  const rows = rowsOf(readStatus(await ask()), now);
-  return { kind: 'table', columns: COLUMNS, rows: rows.slice((part - 1) * ROWS_MAX, part * ROWS_MAX) };
+  const status = readStatus(await ask());
+  const table = (max) => ({ kind: 'table', columns: COLUMNS, rows: rowsOf(status, now, max).slice((part - 1) * ROWS_MAX, part * ROWS_MAX) });
+  const wide = table(WIDE);
+  return Buffer.byteLength(JSON.stringify(wide)) <= ANSWER_BYTES ? wide : table(TIGHT);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

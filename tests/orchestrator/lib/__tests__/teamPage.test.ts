@@ -254,6 +254,39 @@ describe('a long list', () => {
     expect(rows[0].data!.columns).toEqual(COLUMNS);
     expect(ROWS_MAX).toBe(20);
     expect(JSON.stringify(rows)).not.toContain('example.com'); // a cut link leads somewhere else
+    const p = open();
+    p.give(rows);
+    expect(p.shown()).toContain('The link is too long to show here.');
+  });
+
+  it('a link takes no room from the files, and one that does not fit is said on the card, never cut', async () => {
+    const link = 'https://github.com/example/app/issues/7';
+    const files = ['a', 'b', 'c'].map((x) => `src/${x.repeat(46)}`);
+    const long = (n: number) => `https://linear.app/x/issue/ENG-1/${'s'.repeat(n - 33)}`;
+    const p = await shownFor(status({ tasks: [task('t-dddddddd', { link, files }), task('t-eeeeeeee', { link: long(180) }), task('t-ffffffff', { link: long(300) }), task('t-gggggggg', { link: long(300), status: 'delivered' })] }));
+    expect(p.shown()).toContain(files.join(', '));
+    expect(p.find('t-dddddddd-link-text')!.value).toBe(link);
+    expect(p.find('t-eeeeeeee-link-text')!.value).toBe(long(180));
+    for (const id of ['t-ffffffff', 't-gggggggg']) expect(p.find(`${id}-link-text`), id).toBeNull();
+    expect(p.shown()).toMatch(/The link is too long to show here\. Get it with: ravenseat team status Set who/);
+    expect(p.shown()).toMatch(/The link is too long to show here\. Get it with: ravenseat team status --json ola \(you\)/); // the text has no delivered tasks
+  });
+
+  it('20 tasks with long links and texts still fit, each link whole or said to be too long', async () => {
+    const link = `https://github.com/example/app/issues/${'7'.repeat(140)}`;
+    const p = await shownFor(status({ tasks: Array.from({ length: 50 }, (_, i) => task(`t-${String(i).padStart(8, '0')}`, { link, title: 'x'.repeat(200), description: 'y'.repeat(300), files: Array(9).fill('src/some/file.ts') })) }));
+    expect(p.state()).not.toContain('Could not be updated');
+    const cards = p.find('view')!.all().filter((e) => e.tag === 'li' && e.textContent.includes('Set who is responsible'));
+    expect(cards).toHaveLength(50);
+    for (const c of cards) expect(c.all().some((e) => e.value === link) || c.textContent.includes('The link is too long to show here.')).toBe(true);
+  });
+
+  it('a task whose link changed between two panels is shown once', async () => {
+    const one = status({ tasks: [task('t-dddddddd', { link: 'https://example.com/1' })] });
+    const two = status({ tasks: [task('t-dddddddd', { link: 'https://example.com/2' })] });
+    const p = open();
+    p.give([...(await panels(one, ['team'])), ...(await panels(two, ['team']))]);
+    expect(p.titles()[0]).toBe('Nobody yet, 1 task');
   });
 });
 
@@ -321,6 +354,24 @@ describe('the commands to copy', () => {
     p.set('link', 'https://linear.app/x/issue/ENG-1');
     p.click('add-it-copy');
     expect(p.doc.copied).toEqual([`ravenseat team add 'Donʼt ”break” $(it) \`now\`' --description 'Line one line ʼtwo' --responsible kari --link 'https://linear.app/x/issue/ENG-1'`]);
+  });
+
+  it('a text that is too long gives no command and says so: the browser cuts nothing', async () => {
+    expect(HTML).not.toContain('maxlength');
+    const p = await shownFor(FULL());
+    const link = `https://linear.app/x/issue/ENG-1/${'s'.repeat(467)}`;
+    p.set('title', 'Login');
+    p.set('link', link);
+    expect(p.find('add-it-text')!.value).toBe(`ravenseat team add 'Login' --link '${link}'`);
+    for (const [id, value, words] of [['link', `${link}s`, 'The link has 501 characters, and there is room for 500.'], ['title', 'x'.repeat(201), 'The title has 201 characters, and there is room for 200.'], ['description', 'x'.repeat(2001), 'The description has 2001 characters, and there is room for 2000.']]) {
+      const was = p.find(id)!.value;
+      p.set(id, value);
+      expect(p.find('add-it-text'), id).toBeNull();
+      expect(p.find('add-command')!.textContent, id).toContain(words);
+      p.set(id, was);
+    }
+    p.set('link', "https://example.com/it's"); // the quotes of the command would change it
+    expect(p.find('add-command')!.textContent).toContain('has no spaces, quotes');
   });
 
   it('a new picture keeps the focus, the open folds, the pick and what is typed; the winner of two picks is just shown', async () => {

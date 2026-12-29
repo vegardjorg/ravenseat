@@ -122,10 +122,10 @@
 <details id="adding" hidden>
   <summary>Add a task to the team's list</summary>
   <form id="form">
-    <label>Title <input id="title" maxlength="120" autocomplete="off"></label>
-    <label>Description, for all to read <textarea id="description" maxlength="500" rows="3"></textarea></label>
+    <label>Title <input id="title" autocomplete="off"></label>
+    <label>Description, for all to read <textarea id="description" rows="3"></textarea></label>
     <label>Responsible <select id="responsible"></select></label>
-    <label>Link to an issue <input id="link" type="url" maxlength="110" placeholder="https://" autocomplete="off"></label>
+    <label>Link to an issue <input id="link" type="url" placeholder="https://" autocomplete="off"></label>
     <div id="add-command"></div>
   </form>
 </details>
@@ -179,11 +179,11 @@ function picture() {
   const lists = { waits: all.waits, overlap: all.overlaps, person: all.people, task: all.tasks };
   for (const { data } of panels ?? []) {
     for (const [row, title, who, state, about, touches] of data?.kind === 'table' ? data.rows : []) {
-      const key = JSON.stringify([row, who]);
+      const [kind, id = '', link = ''] = row.split(' '); // the third word is a link only for a task
+      const key = JSON.stringify([kind === 'task' ? `task ${id}` : row, who]);
       if (seen.has(key)) continue; // two panels asked at different times can both have it
       seen.add(key);
-      const [kind, id = ''] = row.split(' ');
-      const x = { id, title: title || (kind === 'waits' ? 'you' : 'A task without a title'), who, about, touches: pairs(touches), ...Object.fromEntries(pairs(state)) };
+      const x = { id, link, title: title || (kind === 'waits' ? 'you' : 'A task without a title'), who, about, touches: pairs(touches), ...Object.fromEntries(pairs(state)) };
       if (kind === 'team') all.team = { ...x, fault: about };
       else lists[kind]?.push(x);
       all.count += 1;
@@ -226,7 +226,7 @@ function copyBox(id, text, what) {
   };
   return el('div', { class: 'copy' }, field, el('button', { type: 'button', id: `${id}-copy`, 'aria-label': `Copy: ${what}`, text: 'Copy', onclick: press }));
 }
-const PASTE = 'Paste it into a terminal in your project, or into the chat with your assistant.';
+const PASTE = 'Paste it into the chat with your assistant, or into a terminal where ravenseat works.';
 
 /**
  * One argument in single quotes, for bash, zsh and PowerShell alike. Each has its own way to write a quote inside, and PowerShell counts the
@@ -263,6 +263,12 @@ function responsible(t, p) {
   return fold(`${t.id}-set`, 'Set who is responsible', el('label', null, 'Responsible', select), command);
 }
 
+/** The link of a task to copy, or that it is too long for a cell (withLink in page.mjs). The text of status has no delivered tasks. */
+function linkOf(t) {
+  if (t.link === 'long') return quiet(`The link is too long to show here. Get it with: ravenseat team status${t.status === 'delivered' ? ' --json' : ''}`);
+  return /^https?:/i.test(t.link) ? copyBox(`${t.id}-link`, t.link, `the link of ${t.title}`) : null;
+}
+
 const NAMES = { db: 'database: ', shared: 'shared: ', file: '' };
 /** What a task or an overlap touches, in words, the ones that did not fit as a number. */
 function touched(x) {
@@ -278,7 +284,6 @@ function taskCard(t, p) {
     return el('li', { class: 'card' }, el('h3', { text: t.id || 'A task' }), quiet(why));
   }
   const files = touched(t);
-  const link = t.touches.find(([k]) => k === 'link')?.[1];
   const by = t.started && t.started !== t.who ? `, started by ${t.started}` : '';
   return el('li', { class: 'card' },
     el('h3', { text: t.title }),
@@ -287,7 +292,7 @@ function taskCard(t, p) {
     t.waits ? el('p', { text: `Waits for ${t.waits}.` }) : null,
     t.about ? fold(`${t.id}-about`, 'Description', el('p', { text: t.about })) : null,
     !files.count ? null : files.count <= FILES_SHOWN ? quiet(inWords(files)) : fold(`${t.id}-files`, `${files.count} files and other parts`, el('ul', null, files.all.map((x) => el('li', { text: x })), files.more ? el('li', { text: `${files.more} more` }) : null)),
-    link ? copyBox(`${t.id}-link`, link, `the link of ${t.title}`) : null,
+    linkOf(t),
     responsible(t, p));
 }
 
@@ -378,10 +383,17 @@ function draw() {
 
 // ---- Adding a task ----
 
+/** The most characters the list takes (recordOf and linkOr in share.mjs). The fields have no limit of their own: a browser cuts without a word. */
+const MOST = { title: 200, description: 2000, link: 500 };
+/** A link the list takes, and that quote leaves as it is. */
+const LINK = /^https?:\/\/[^\s"'<>‘’‚‛]+$/i;
 let addCommand = null;
 function drawAdd() {
   const [title, description, who, link] = ['title', 'description', 'responsible', 'link'].map((id) => $(id).value.trim());
-  const wrong = !title ? 'Write a title to get the command.' : link && !/^https?:\/\/\S+$/.test(link) ? 'A link starts with https:// and has no spaces.' : null;
+  const long = Object.keys(MOST).find((id) => $(id).value.trim().length > MOST[id]);
+  const wrong = !title ? 'Write a title to get the command.'
+    : long ? `The ${long} has ${$(long).value.trim().length} characters, and there is room for ${MOST[long]}. Make it shorter to get the command.`
+    : link && !LINK.test(link) ? 'A link starts with https:// and has no spaces, quotes or < and >.' : null;
   const command = wrong ?? `ravenseat team add ${quote(title)}${description && ` --description ${quote(description)}`}${who && ` --responsible ${word(who)}`}${link && ` --link ${quote(link)}`}`;
   if (command === addCommand) return;
   addCommand = command;

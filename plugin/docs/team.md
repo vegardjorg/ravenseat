@@ -25,6 +25,9 @@ issue in the Ravenseat repo.
 You both have the project cloned, with Ravenseat set up in it. You also need one **empty, private** git repo that you can both push to. Make it
 at your Git host and give the other person access. It is not the project's own repo.
 
+**You cannot be both people from one user account.** A second copy of the project on the same account is still you, and `join` with another
+name stops with "you are ola in ... already". Alone, you can join and use the list by yourself. The rest takes two accounts or two PCs.
+
 1. **Both: turn the plugin on.**
 
    ```bash
@@ -72,7 +75,8 @@ at your Git host and give the other person access. It is not the project's own r
 | take a task off the list | `ravenseat team drop t-1a2b3c4d`: one that nobody has started, or your own |
 
 You can also ask your assistant to do it. The page cannot run commands, so it makes the command for you with a **Copy** button. A link is
-copied too, since a page in this frame cannot open one.
+copied too, since a page in this frame cannot open one. A link that is too long for the page is never cut: the task says so, and
+`ravenseat team status` has the whole link. The list takes links of up to 500 characters.
 
 - **An issue in GitHub or Linear** goes in as the `--link`. The list is then what you two do now, and the issue keeps the discussion.
 - **A started task keeps its responsible person.** The page says who has it. Talk to them.
@@ -119,19 +123,6 @@ Never sent: code, missions, questions and answers, costs and reports.
 
 Text from a colleague is shown as plain text, and a task from the list comes into your queue only as a proposal. Read it before you approve it, as you would
 any text from someone else: your agent will act on it.
-
-## Try it alone first
-
-You can be both people on one PC, with a shared repo that is only a folder. Nothing leaves the machine.
-
-```bash
-git init --bare ../our-team.git
-git clone <your project> ../as-ola
-git clone <your project> ../as-kari
-```
-
-Set Ravenseat up in both clones, and follow the steps above with the full path of `our-team.git` as the address: `ola` in the one, `kari` in
-the other. Then start a task that changes the same file in both, and see the second one stop.
 
 ## Leave
 
