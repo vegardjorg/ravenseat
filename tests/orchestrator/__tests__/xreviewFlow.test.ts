@@ -591,13 +591,15 @@ require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], 'VE
   }, 90_000);
 
   // Only on Windows does `now` start the program itself (the sandbox question), after its first line: there the file breaks each time.
-  it.runIf(process.platform === 'win32')('a state file that breaks while now still prints: it stops, and says which file and why', () => {
+  it.runIf(process.platform === 'win32')('a state file that breaks while now still prints: it stops, and says which file and why', async () => {
     const p = withCommits();
     const PATH = putCodex(p.folder, `if (process.argv[2] === 'doctor') require('fs').writeFileSync(${JSON.stringify(path.join(p.folder, 'adv-review.json'))}, '{ half');`);
     const r = p.runWith({ PATH }, 'xreview', 'now', '--agents', 'codex');
     expect(r.code).toBe(1);
     expect(r.error).toMatch(/adv-review\.json does not parse/);
-  });
+    // The helper it started works in this folder until it ends, a moment later.
+    await vi.waitFor(() => fs.rmSync(p.folder, { recursive: true, force: true }), { timeout: 40_000, interval: 250 });
+  }, 90_000);
 
   it('CDX-XREVIEW-SANDBOX-1: with only Codex on the machine, and its sandbox down, Codex reads the package with full access and the texts say it', async () => {
     const p = withCommits();
