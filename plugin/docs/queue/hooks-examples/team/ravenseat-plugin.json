@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "name": "team",
+  "version": "1.0.0",
+  "title": "A shared task list for a small team",
+  "description": "one list of tasks for the team, with who is responsible, kept in a small private git repo; each person keeps their own queue; start with ravenseat team join; new, and tried by few",
+  "category": "other",
+  "run": ["node", "index.mjs"],
+  "events": ["task.status-changed"],
+  "needs": ["events.all", "commands", "panels", "pages", "poll"],
+  "wants": [{ "power": "queue", "why": "to add the tasks you are responsible for as proposals, and to take away its own block when a colleague's task is done" }],
+  "board": {
+    "panels": [
+      { "name": "team", "title": "Team", "run": ["node", "page.mjs"] },
+      { "name": "team-2", "title": "Team, part 2", "run": ["node", "page.mjs"] },
+      { "name": "team-3", "title": "Team, part 3", "run": ["node", "page.mjs"] }
+    ],
+    "pages": [{ "name": "team", "title": "Team", "file": "team.html" }]
+  },
+  "poll": 300,
+  "timeoutSec": 120,
+  "commands": [
+    { "name": "join", "run": ["node", "index.mjs", "join"], "help": "<repo url> --name <your name>: joins the team's list in a private git repo, or makes it in an empty one" },
+    { "name": "status", "run": ["node", "index.mjs", "status"], "help": "[--json]: the shared tasks, who is responsible, and the last exchange" },
+    { "name": "add", "run": ["node", "index.mjs", "add"], "help": "\"<title>\" [--description \"...\"] [--responsible <name>] [--link <url>]: adds a shared task" },
+    { "name": "assign", "run": ["node", "index.mjs", "assign"], "help": "<id> <name|none>: sets who is responsible, until someone has started it" },
+    { "name": "drop", "run": ["node", "index.mjs", "drop"], "help": "<id>: takes away a shared task nobody has started, or your own" },
+    { "name": "leave", "run": ["node", "index.mjs", "leave"], "help": "Hands back your open tasks and removes the list from this computer" }
+  ]
+}

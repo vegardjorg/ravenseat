@@ -1,0 +1,1 @@
+Added: the plugin `team`, one shared list of tasks for a small team, with who is responsible for each, kept in a private git repo you share. It is off until you turn it on, and it is new and tried by few.

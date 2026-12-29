@@ -12,9 +12,11 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanGitEnv, copyRepo, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
+import { cleanGitEnv, copyRepo, copyRepoWithOrigin, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 const { bringHome, saveReport } = await import('../../../../plugin/docs/queue/hooks-examples/machines/home.mjs');
 
@@ -387,4 +389,59 @@ describe('saveReport', () => {
     }
     expect(fs.readdirSync(dir)).toEqual(['taken']);
   });
+});
+
+// The team's shared list (TEAM-1, hooks-examples/team/) lies here since it is the same kind of proof: what real git takes and
+// refuses between repositories. Its rules are unit tested in teamPlugin.test.ts.
+describe('two people and one list in a bare repo', () => {
+  const CLI = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  const TEAM = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'team', 'index.mjs');
+  const cliBefore = process.env.RAVENSEAT_CLI;
+  afterAll(() => {
+    if (cliBefore === undefined) delete process.env.RAVENSEAT_CLI;
+    else process.env.RAVENSEAT_CLI = cliBefore;
+  });
+
+  it('two take the same task at the same time and one wins, and a send that is cut off counts once', async () => {
+    process.env.RAVENSEAT_CLI = CLI;
+    const S = await import('../../../../plugin/docs/queue/hooks-examples/team/share.mjs');
+    const B = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/backup.js');
+    const dir = tempDir();
+    const url = path.join(dir, 'list.git');
+    copyRepoWithOrigin(path.join(dir, 'unused'), url, SPEC); // a bare repo that has a first commit, as when a host makes one with a README
+    copyRepo(path.join(dir, 'kari'), SPEC);
+    copyRepo(path.join(dir, 'ola'), SPEC);
+    const start = (name: string, words: string[]) => {
+      const home = path.join(dir, `home-${name}`);
+      fs.mkdirSync(home, { recursive: true });
+      const env = cleanEnvNoGit({ HOME: home, USERPROFILE: home, RAVENSEAT_CLI: CLI, QUEUE_ROOT: path.join(dir, name) });
+      return spawnSync(process.execPath, [TEAM, ...words], { cwd: path.join(dir, name), env, encoding: 'utf8', windowsHide: true });
+    };
+    for (const name of ['kari', 'ola']) expect(start(name, ['join', url, '--name', name])).toMatchObject({ status: 0, stderr: '' });
+
+    let cut = false;
+    const git = async (args: string[], o: object) => {
+      const r = await B.runGit(args, o);
+      if (!cut || !args.includes('push')) return r;
+      cut = false;
+      return { ...r, code: 128, stderr: '', timedOut: true };
+    };
+    const [kari, ola] = await Promise.all(['kari', 'ola'].map((n) => S.openShare({ root: path.join(dir, n), home: path.join(dir, `home-${n}`), git })));
+    const facts = { localId: 'A-1', branch: 'queue/A-1', files: ['src/a.ts'], db: [], shared: [] };
+    const now = new Date().toISOString();
+    for (let round = 0; round < 3; round++) {
+      const { record } = await kari.add({ title: `Task ${round}` });
+      const got = await Promise.all([kari.change(record!.id, S.take('kari', facts, now)), ola.change(record!.id, S.take('ola', facts, now))]);
+      expect(got.map((r) => r.ok).sort()).toEqual([false, true]);
+      const winner = got[0].ok ? 'kari' : 'ola';
+      for (const share of [kari, ola]) expect((await share.list()).tasks.find((t: { id: string }) => t.id === record!.id)).toMatchObject({ startedBy: winner, responsible: winner });
+    }
+    cut = true;
+    expect(await ola.add({ title: 'Once' })).toMatchObject({ ok: true });
+    expect(cut).toBe(false);
+    await kari.list();
+    const tasks = JSON.parse(start('kari', ['status', '--json']).stdout).tasks as { title: string }[];
+    expect(tasks.map((t) => t.title).sort()).toEqual(['Once', 'Task 0', 'Task 1', 'Task 2']);
+    expect(spawnSync('git', ['--git-dir', url, 'fsck', '--strict', '--no-dangling', '--no-progress'], { encoding: 'utf8', env: ENV, windowsHide: true })).toMatchObject({ status: 0, stderr: '' });
+  }, LONG);
 });
