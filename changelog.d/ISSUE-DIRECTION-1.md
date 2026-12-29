@@ -1,0 +1,1 @@
+Added: a short project direction in `docs/queue/direction.md`, drafted by an agent or written by hand on the Issues page; only the text you approve is used when wishes are assessed (`ravenseat direction`).
