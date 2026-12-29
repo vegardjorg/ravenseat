@@ -618,7 +618,17 @@ describe('REVIEW-TO-CHECK-1: a fault that external review finds twice can become
     expect(w.since).toEqual([w.clock - 90 * 24 * 60 * MIN]);
     const same = logged({ claude: [finding()] }, [before({ file: 'src/a.ts', line: 2 })]);
     same.checked(withCheck(1));
-    expect(same.list()).toMatch(/src\/a\.ts:2 \(F-1\) and src\/a\.ts:2 \(F-90\)\./);
+    expect(same.list()).toMatch(/confirmed the class unchecked-error in two reviews: src\/a\.ts:2 \(F-1 and F-90\)\. Nothing is made/);
+    expect(same.list()).not.toMatch(/in two places/);
+  });
+
+  it('general-RV71: another place is named before the same place in an earlier review, also when it is older or in another area', () => {
+    const again = before({ id: 'F-80', file: 'src/a.ts', line: 2, time: '2026-12-01T10:00:00Z' });
+    for (const file of ['src/z.ts', 'lib/old.ts']) {
+      const w = logged({ claude: [finding()] }, [again, before({ file, line: 7, time: '2026-11-01T10:00:00Z' })]);
+      w.checked(withCheck(1));
+      expect(w.list()).toContain(`in two places: src/a.ts:2 (F-1) and ${file}:7 (F-90).`);
+    }
   });
 
   it('acceptance 1: through the real finding log, also when the first one is in last month\'s archive', () => {
