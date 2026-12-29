@@ -77,3 +77,30 @@ describe('LINK-GUARDS-2: a script started through a folder link', () => {
     expect(startedAs(pathToFileURL(gone).href, '')).toBe(false);
   });
 });
+
+describe('PROJ-DIR-1: the note through the real entry', () => {
+  it('--json: one note on stderr that names both folders, and stdout is JSON; none without the variable', () => {
+    const used = path.join(base, 'used');
+    const other = path.join(base, 'other');
+    copyRepo(used);
+    copyRepo(other);
+    const data = path.join(used, 'data');
+    fs.mkdirSync(data, { recursive: true });
+    seedQueue(data);
+    const archive = (set: Record<string, string>) =>
+      runNode(path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs'), ['archive', '--dry-run', '--json'], {
+        cwd: used,
+        env: cleanEnvNoGit({ QUEUE_FOLDER: data, ...set }),
+      });
+    const plain = archive({});
+    expect(plain.stderr).toBe('');
+    const r = archive({ RAVENSEAT_PROJECT_DIR: other });
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true });
+    expect(r.stdout).toBe(plain.stdout);
+    const lines = r.stderr.trim().split(/\r?\n/);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^NOTE: /);
+    expect(lines[0]).toContain(used);
+    expect(lines[0]).toContain(other);
+  }, 100_000);
+});

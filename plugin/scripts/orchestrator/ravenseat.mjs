@@ -124,6 +124,14 @@ const name = scriptOf(first);
 const file = path.join(HERE, `${name ?? 'queue'}.mjs`);
 const args = name ? rest : [first, ...rest];
 
+// PROJ-DIR-1: RAVENSEAT_PROJECT_DIR names another project than the one in use: one line on stderr, so --json stays JSON.
+// A ravenseat command inside another one (the wait mode starts this file again) says nothing: the outer one did.
+{
+  const require = createRequire(import.meta.url);
+  const note = process.env.RAVENSEAT_PROJECT_DIR && !require('./lib/waitMode.js').insideRun(process.env) ? require('./lib/projectRoot.js').projectDirNote() : null;
+  if (note) console.error(note);
+}
+
 // queue.config.json exists but does not parse: a script stops here instead of running on the defaults (H3). A queue
 // command is checked by queue.mjs itself (where `doctor` is exempt), also when it is named (`ravenseat queue doctor`,
 // B8-4); `setup` is exempt (it never replaces the file).

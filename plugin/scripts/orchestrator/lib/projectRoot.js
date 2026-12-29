@@ -116,6 +116,24 @@ function projectDirs(env = process.env) {
 }
 
 /**
+ * PROJ-DIR-1: the one line for a RAVENSEAT_PROJECT_DIR that names another git repo than the project in use (the folder you
+ * stand in wins over the variable, so the queue of the wrong project can be the one that changes). null: nothing to say,
+ * which is also the answer for a blank value, a folder that does not exist and a folder outside git. CLAUDE_PROJECT_DIR is
+ * set by the app and never gives a line.
+ * @param {{ env?: Record<string, string | undefined>, used?: string, fs?: typeof fs }} [o] used = the main tree in use
+ * @returns {string | null}
+ */
+function projectDirNote(o = {}) {
+  const f = o.fs ?? fs;
+  const dir = (o.env ?? process.env).RAVENSEAT_PROJECT_DIR;
+  if (typeof dir !== 'string' || !dir.trim() || !f.existsSync(dir)) return null;
+  const named = gitTree(dir, { fs: f })?.main;
+  const used = o.used ?? roots().main;
+  if (!named || samePath(named, gitTree(used, { fs: f })?.main ?? used)) return null;
+  return `NOTE: ravenseat works on ${used}, not on ${named}, which RAVENSEAT_PROJECT_DIR names. For that project, run the command in its folder.`;
+}
+
+/**
  * Finds main and tree (see the top of the file).
  * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, scriptDir?: string, fs?: typeof fs, platform?: string }} [o]
  *   scriptDir = the folder of the orchestrator scripts (default: the folder above lib/). Everything can be replaced in tests.
@@ -320,6 +338,7 @@ function agentRef(name, o = {}) {
 }
 
 module.exports = {
+  projectDirNote,
   resolveRoots,
   roots,
   noProjectFolder,
