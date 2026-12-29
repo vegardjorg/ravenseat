@@ -300,12 +300,14 @@ const KEYS_SRC = `${ORCH_DIR}/lib/queueConfig.js`;
 const USAGE_DIR = `${ORCH_DIR}/usage`;
 /** The modules that take their own flags off any call: --until-done, and --owner-said with --reading. */
 const ANY_CALL_FLAGS = [`${ORCH_DIR}/lib/waitMode.js`, `${ORCH_DIR}/lib/approval/ownerSaid.js`];
+/** The plugins that ship with ours, one folder each (`ravenseat machines ...`); a file right in it is an example hook, with no command. */
+const PLUGINS_DIR = 'plugin/docs/queue/hooks-examples';
 
 /**
  * DOC-KEY-DRIFT-1: a doc or skill that names a setting key the registry no longer has, or a `ravenseat` flag no usage text
  * has. It reads the whole of DRIFT_DIRS and DRIFT_FILES, not the changed files: removing a setting or flag makes an
  * untouched doc wrong. The usage texts are the .txt files under usage/; many live flags (all of setup and gates,
- * --owner-said) are in none of them, so a flag in the code of the commands or ANY_CALL_FLAGS counts too. Anything it cannot read, or a folder with nothing in it, is a problem line (fail closed).
+ * --owner-said) are in none of them, so a flag in the code of the commands, the bundled plugins or ANY_CALL_FLAGS counts too. Anything it cannot read, or a folder with nothing in it, is a problem line (fail closed).
  * @param {string} [repo]
  * @param {Map<string, [number, string]>} [excused] KNOWN_DOC_DRIFT, swappable for a test
  * @returns {string[]}
@@ -350,7 +352,8 @@ export function checkDocDrift(repo = REPO, excused = KNOWN_DOC_DRIFT) {
   // The code only for the flags no usage file has, and only until each is found.
   const open = new Set(docs.flatMap((d) => staleDocFlags(d.text, flags).map((h) => h.flag)));
   if (open.size) {
-    for (const rel of [...ANY_CALL_FLAGS, ...list(ORCH_DIR, /\.mjs$/, false), ...list(`${ORCH_DIR}/cli`, /\.mjs$/)]) {
+    const bundled = list(PLUGINS_DIR, /\.mjs$/).filter((rel) => rel.slice(PLUGINS_DIR.length + 1).includes('/'));
+    for (const rel of [...ANY_CALL_FLAGS, ...list(ORCH_DIR, /\.mjs$/, false), ...list(`${ORCH_DIR}/cli`, /\.mjs$/), ...bundled]) {
       if (!open.size) break;
       for (const f of usageFlags(read(rel))) if (open.delete(f)) flags.add(f);
     }
