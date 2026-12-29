@@ -588,14 +588,18 @@ function checkLines(d, items) {
     const FR = require('./findingRepeats.js');
     const rows = (d.earlier ?? earlierRows)(d.now() - FR.setupOf(d.config).windowDays * 86_400_000);
     const here = new Map(confirmed.flatMap((x) => x.ids.map((id) => [id, placeOf(x.said)])));
+    const thereOf = (r) => here.get(r.id) ?? placeOf({ file: r.where?.files?.[0], line: r.where?.line });
     const lines = new Map();
     for (const x of asked) {
       const at = placeOf(x.said);
       for (const row of rows.filter((r) => x.ids.includes(r.id) && !lines.has(r.class))) {
-        const other = FR.sameKind(rows, row, (r) => !x.ids.includes(r.id) && here.get(r.id) !== at);
+        const mayBe = (r) => !x.ids.includes(r.id) && here.get(r.id) !== at;
+        // Another place says more than the same one found again (a later review of a fault that is not fixed yet).
+        const other = FR.sameKind(rows, row, (r) => mayBe(r) && thereOf(r) !== at) ?? FR.sameKind(rows, row, mayBe);
         if (!other) continue;
-        const there = here.get(other.id) ?? placeOf({ file: other.where.files[0], line: other.where.line });
-        lines.set(row.class, `A check could be worth it: one that looks for ${x.said.check}. External review confirmed the class ${row.class} in two places: ${at} (${row.id}) and ${there} (${other.id}). Nothing is made of it unless you ask.`);
+        const there = thereOf(other);
+        const both = there === at ? `two reviews: ${at} (${row.id} and ${other.id})` : `two places: ${at} (${row.id}) and ${there} (${other.id})`;
+        lines.set(row.class, `A check could be worth it: one that looks for ${x.said.check}. External review confirmed the class ${row.class} in ${both}. Nothing is made of it unless you ask.`);
         break;
       }
     }

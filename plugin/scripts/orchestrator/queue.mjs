@@ -75,8 +75,9 @@ if (command === 'show') {
 
 // The stuck sweep's throttled run (JAM-9, lib/stuckPiggyback.js) rides on the commands that touch the queue.
 // JAM-9d: show and a merge plan only report; they never start a receive or edit the queue.
+let swept = null; // with the time log the sweep read, so show does not read it again
 if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'))) {
-  (await import('./cli/pulseCheck.mjs')).stuckPiggybackReport();
+  swept = (await import('./cli/pulseCheck.mjs')).stuckPiggybackReport();
 } else if (['fill', 'receive', 'merge', 'add', 'edit', 'wait'].includes(command)) {
   (await import('./cli/pulseCheck.mjs')).stuckPiggyback();
 }
@@ -130,9 +131,9 @@ if (command === 'init') {
   command === 'show' &&
   !['--full', '--all', '--grouped', '--project', '--filter', '--ids'].some((f) => a.includes(f))
 ) {
-  (await import('./cli/view.mjs')).cmdShowSummary();
+  (await import('./cli/view.mjs')).cmdShowSummary({ log: swept.log });
 } else if (command === 'show') {
-  (await import('./cli/view.mjs')).cmdShow();
+  (await import('./cli/view.mjs')).cmdShow({ log: swept.log });
 } else if (command === 'next') {
   (await import('./cli/run.mjs')).cmdNext();
 } else if (command === 'start') {

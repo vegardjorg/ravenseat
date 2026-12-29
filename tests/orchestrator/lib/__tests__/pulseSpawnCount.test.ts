@@ -206,7 +206,7 @@ describe('WINHIDE-2: the real pulse path in a round reads git a fixed number of 
     expect(reads('cli/pulseCheck.mjs')).toBe(0);
     // stuckSweep.js: noAgentFacts' fallback without a round (rev-list, and missingBranch's rev-parse).
     expect(reads('lib/stuckSweep.js')).toBe(2);
-    expect(src('cli/pulse/collect.mjs')).toMatch(/noAgentFacts\(findWithoutAgent\(queue\), \{[^}]*ahead: roundAhead \}\)/);
+    expect(src('cli/pulse/collect.mjs')).toMatch(/noAgentFacts\(findWithoutAgent\(queue, \{ rows \}\), \{[^}]*ahead: roundAhead \}\)/);
   });
 });
 

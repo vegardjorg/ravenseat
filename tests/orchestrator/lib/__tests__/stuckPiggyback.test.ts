@@ -313,6 +313,22 @@ describe('the sweep of orchestrator pulse (cli/pulse/act.mjs pulseSweep)', () =>
     expect(ids).toEqual(['OK', 'REPORT', 'GATE']);
   });
 
+  it('general-RV72: it hands on the time log it read, made for the whole queue with the held tasks; a throttled run hands on none', async () => {
+    const { stuckPiggyback } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as Any;
+    const log = { rows: () => [] };
+    const seen: Any = {};
+    const o = {
+      readOnly: true,
+      readQueue: () => queue,
+      logOf: (q: Any) => ((seen.queue = q), log),
+      facts: (_q: Any, x: Any) => ((seen.rows = x.rows), {}),
+    };
+    expect(stuckPiggyback({ ...o, run: (x: Any) => (x.gather(), { lines: [], ran: true }) }).log).toBe(log);
+    expect(seen.queue).toBe(queue);
+    expect(seen.rows).toBe(log.rows);
+    expect(stuckPiggyback({ ...o, run: () => ({ lines: [], ran: false }) }).log).toBeNull();
+  });
+
   it('the sleep line comes first, then the sweep, then a WAITING line for a track in the gate queue', async () => {
     const { r } = await sweep();
     expect(r.lines).toEqual(['SLEEP: the machine slept', 'FIXED silent OK: x', 'WAITING GATE: waiting for a gate slot (place 2); not silent']);

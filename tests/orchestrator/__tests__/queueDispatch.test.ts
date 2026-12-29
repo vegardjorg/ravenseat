@@ -39,7 +39,7 @@ const CALL = /(await )?\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\(\);/
 /** Each dispatch branch: the command word(s) in its test, the module it loads and the function it calls. */
 const BRANCHES = [
   ...COMMANDS.matchAll(
-    /(?:^if|^\} else if) \(([\s\S]*?)\) \{[ \t]*\n?(?:\s*\/\/[^\n]*\n)*\s*(await )?\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\(\);\n/gm,
+    /(?:^if|^\} else if) \(([\s\S]*?)\) \{[ \t]*\n?(?:\s*\/\/[^\n]*\n)*\s*(await )?\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\((?:\{[^{}\n]*\})?\);\n/gm,
   ),
 ].map((m) => ({
   words: [...m[1].matchAll(/command === '([A-Za-z-]+)'/g)].map((w) => w[1]),

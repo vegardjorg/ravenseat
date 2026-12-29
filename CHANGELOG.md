@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- The list from an external review says "in two reviews" when both found the same place, and names a second place first when there is one; `show` reads the time log once also when it looks for stuck tasks.
+
 ## 0.37.0 (2026-12-29)
 
 ### Added

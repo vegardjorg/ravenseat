@@ -102,8 +102,11 @@ function refuseJson() {
   if (a.includes('--json')) die('show has no --json. Use ravenseat state for JSON, or ravenseat info <id> --json for one task.');
 }
 
-/** `ravenseat show` without --full/--all/--grouped/--project: the short view (the usage is at the top of queue.mjs). */
-export function cmdShowSummary() {
+/**
+ * `ravenseat show` without --full/--all/--grouped/--project: the short view (the usage is at the top of queue.mjs).
+ * `log`: the time log the stuck sweep of this show read (cli/pulse/act.mjs stuckPiggybackReport), or null.
+ */
+export function cmdShowSummary({ log: swept = null } = {}) {
   // The short view by default (active ones, startable and counts, under about 3,000 chars); the full table was
   // about 66,000 chars (about 20,000 tokens per call). `--summary` is also accepted. The full one: `show --full`.
   refuseJson();
@@ -112,7 +115,7 @@ export function cmdShowSummary() {
   const drain = L.drainLine(queue, CLI);
   if (drain) console.log(drain);
   // The checks below and the budget share one read of the time log.
-  const log = timeLogOnce(queue);
+  const log = swept ?? timeLogOnce(queue);
   // First, so it survives when the after-compact hook trims the show output.
   const noAgentList = findWithoutAgent(queue, { rows: log.rows });
   const withoutAgent = L.withoutAgentLines(noAgentList);
@@ -165,8 +168,8 @@ export function cmdShowSummary() {
   if (backup) console.log(backup);
 }
 
-/** `ravenseat show` (the usage is at the top of queue.mjs). */
-export function cmdShow() {
+/** `ravenseat show` (the usage is at the top of queue.mjs). `log` as in cmdShowSummary. */
+export function cmdShow({ log: swept = null } = {}) {
   refuseJson();
   const queue = read();
   const drain = L.drainLine(queue, CLI); // IN-18: the owner's drain, one line first (as in the short view)
@@ -207,7 +210,7 @@ export function cmdShow() {
   // A pending task without other blockers that owns an uncommitted file is skipped by `next`; say why.
   // A ready task that does not start now gets the reason state() gives it: the load guard ("ready, waiting on the
   // load guard (...)", finding #40) or another start guard. Without this the row had no reason at all.
-  const log = timeLogOnce(queue); // one read of the time log for the budget and the track checks below
+  const log = swept ?? timeLogOnce(queue); // one read of the time log for the budget and the track checks below
   const held = new Map(
     L.state(queue, dailyUsageFor(queue, { log }), { uncommitted, load: measureLoad(), cursor: readCursor() }).blocked.map((b) => [b.id, b.blockers]),
   );
