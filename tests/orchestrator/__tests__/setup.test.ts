@@ -10,7 +10,7 @@ import { chmodSync, mkdtempSync, renameSync, rmSync, writeFileSync, readFileSync
 import { tmpdir } from 'os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { basename, dirname, join } from 'path';
+import { basename, delimiter, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
 import { clientSetup, copyPairs, denyRecordFile, fillConfigFromProject, fillExampleFields, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
 import { cleanGitEnv, copyRepo } from './fixtures/gitTemplate';
@@ -1495,6 +1495,30 @@ describe('the private files are ignored on every way in', () => {
     expect(linesTwice()).toEqual([]);
   });
 
+  // SCAN-SETUP-1 (H4, H5): no manifest at the root gave empty gates, and a script was proposed by its name alone.
+  it('the parts in subfolders: setup proposes their checks, names the script it left out, and the real doctor accepts the gates', () => {
+    put(target, {
+      'frontend/package.json': JSON.stringify({ scripts: { test: 'vitest run', lint: 'eslint . --fix' } }),
+      'backend/pyproject.toml': '[tool.pytest.ini_options]\n',
+      'backend/gradlew': '',
+      'bin/pytest': '',
+      'bin/pytest.exe': '',
+    });
+    const notes = setupProject({ target, home: join(tmp, 'home'), env: {} }).notes.join(' | ');
+    const file = join(target, 'queue.config.json');
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    expect(config.gates).toMatchObject({ quick: ['cd backend && pytest', 'cd frontend && npm test'], full: ['cd backend && pytest', 'cd frontend && npm test'] });
+    expect(config.sharedLinks).toEqual(['frontend/node_modules']);
+    expect(notes).toContain('lint in frontend/package.json (eslint . --fix)');
+    // H7: a relative program after a cd is looked for in that folder.
+    writeFileSync(file, JSON.stringify({ ...config, gates: { ...config.gates, quick: [...config.gates.quick, 'cd backend && ./gradlew test'] } }));
+    const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    env = { ...env, QUEUE_DOCTOR_CHECKS: 'gates', [pathKey]: `${join(target, 'bin')}${delimiter}${env[pathKey]}` };
+    const r = ravenseat('doctor');
+    expect(r.text).toMatch(/gates/);
+    expect(r.text).not.toMatch(/not found|not in package\.json|gates are empty/);
+  });
+
   it('setup twice, and init after it, give no line twice', () => {
     setupProject({ target, claudeMd: 'local' });
     const first = ignoreText();
@@ -1847,6 +1871,36 @@ describe('real paths: $schema, a second upgrade, and copied files with real git'
     expect(second.changed).toEqual([]);
     expect(second.lines.join('\n')).toContain('Nothing to change');
     expect(second.lines.some((l: string) => l.trim().startsWith('commit:'))).toBe(false);
+  });
+
+  // SCAN-SETUP-1 (H3): the upgrade runs by itself, and put back every setting the user had taken out.
+  it('setup --upgrade leaves out a plain setting the user removed, also a second time; the deny rules and a deleted file come back', () => {
+    const UF = req('../../../plugin/scripts/orchestrator/lib/upgradeFlow.js');
+    const steps = { setupProject, mergeSettings, removeLocalHookDuplicates, syncPermissions, settingsChoice, recordSetupVersion, setupRecordFile, copyPairs };
+    const upgrade = () => UF.runUpgrade({ target, pluginRoot: PLUGIN_ROOT, steps, facts: null, home, env: { CLAUDE_CONFIG_DIR: join(home, '.claude') } });
+    const file = join(target, '.claude', 'settings.json');
+    const read = () => JSON.parse(readFileSync(file, 'utf8'));
+    const { _comment, ...shipped } = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'settings.queue.json'), 'utf8'));
+    expect(_comment).toBeTruthy();
+    setupProject({ target, settings: true, home, env: {} });
+    writeFileSync(file, JSON.stringify({ ...read(), autoCompactWindow: undefined, env: {}, permissions: { deny: [] } }));
+    for (let round = 0; round < 2; round++) {
+      const lines = upgrade().lines.join('\n');
+      expect(read().autoCompactWindow, `round ${round}`).toBeUndefined();
+      expect(read().env).toEqual({});
+      expect(read().worktree).toEqual(shipped.worktree);
+      expect(read().permissions.deny).toEqual(shipped.permissions.deny);
+      expect(lines).toContain('left out, since you removed it: autoCompactWindow, env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH');
+    }
+    // A record from before this list, as in an install of today: the setting is added as before.
+    const { written, ...old } = JSON.parse(readFileSync(setupRecordFile(target), 'utf8'));
+    expect(written.shared).toContain('autoCompactWindow');
+    writeFileSync(setupRecordFile(target), JSON.stringify(old));
+    upgrade();
+    expect(read().autoCompactWindow).toBe(shipped.autoCompactWindow);
+    rmSync(file);
+    upgrade();
+    expect(read().autoCompactWindow).toBe(shipped.autoCompactWindow);
   });
 
   it('a copied file never reaches a commit, and a force-added one never reaches the review package', () => {

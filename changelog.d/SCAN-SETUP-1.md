@@ -1,0 +1,1 @@
+Fixed: an update no longer brings back a setting you removed or a conflict you resolved, setup proposes the checks of projects in subfolders and leaves out scripts that change files or never end, and a new round of a task starts on a machine where the last one left files.

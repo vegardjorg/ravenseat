@@ -564,7 +564,9 @@ function dropRun(ctx, dir, { branchAt, branchTo = null } = {}) {
   if (info) {
     const repo = repoOf(ctx, info.project);
     mustGit(ctx, repo, ['worktree', 'prune']);
-    if (branchAt && branchAt !== branchTo && tipOf(ctx, repo, info.branch) === branchAt) {
+    // The next round of the task can work on this branch by now (freeBranch): then it is not ours to move.
+    const inUse = () => mustGit(ctx, repo, ['worktree', 'list', '--porcelain']).split(/\r?\n/).includes(`branch refs/heads/${info.branch}`);
+    if (branchAt && branchAt !== branchTo && tipOf(ctx, repo, info.branch) === branchAt && !inUse()) {
       mustGit(ctx, repo, branchTo ? ['update-ref', `refs/heads/${info.branch}`, branchTo, branchAt] : ['update-ref', '-d', `refs/heads/${info.branch}`, branchAt]);
     }
   }
@@ -627,20 +629,50 @@ function places(ctx) {
   return { going, waiting: waiting.sort((a, b) => a.state.place - b.state.place) };
 }
 
+/** The way out when the run that is left here cannot come home. The owner runs it on their own computer. */
+const THROW_AWAY = 'To throw away what an earlier run left here: ravenseat machines sync <task id> --discard';
+
 /** Refuses a branch that has commits here which are not home. */
 function checkBranch(ctx, repo, branch, base) {
   const before = tipOf(ctx, repo, branch);
   if (before && ctx.git(repo, ['merge-base', '--is-ancestor', before, base]).status !== 0) {
-    throw new Refused('branch', 'the branch here has commits that the start commit does not have: bring them home first');
+    throw new Refused('branch', `the branch here has commits that the start commit does not have: bring them home first. ${THROW_AWAY}`);
   }
   return before;
 }
 
+/**
+ * Takes the branch out of the worktree of an earlier run of the task that has ended and was left here, since git lets only one
+ * worktree have it. Its HEAD stays at the same commit without a branch, and its files are not touched. A run that has not ended keeps it.
+ */
+function freeBranch(ctx, run, { project, branch }) {
+  for (const other of runNames(ctx)) {
+    if (other === run) continue;
+    const dir = runDir(ctx, other);
+    const tree = path.join(dir, 'tree');
+    try {
+      const info = readJson(path.join(dir, 'start.json'));
+      if (info?.project !== project || info.branch !== branch || lookAt(dir).state?.status !== 'ended' || !fs.existsSync(tree)) continue;
+      if (ctx.git(tree, ['symbolic-ref', '--quiet', 'HEAD']).out !== `refs/heads/${branch}`) continue;
+      mustGit(ctx, tree, ['update-ref', '--no-deref', 'HEAD', mustGit(ctx, tree, ['rev-parse', 'HEAD'])]);
+    } catch (e) {
+      if (isFull(e)) throw e;
+      // error-ignored: git then refuses the new worktree, and `begin` says what to do
+    }
+  }
+}
+
 /** The worktree and the client of a run whose folder is there. */
-async function begin(ctx, run, dir, { branch, base, repo }, order) {
+async function begin(ctx, run, dir, { project, branch, base, repo }, order) {
   remove(path.join(dir, 'tree')); // of a start that was cut off
   mustGit(ctx, repo, ['worktree', 'prune']);
-  mustGit(ctx, repo, ['worktree', 'add', '-q', '-B', branch, path.join(dir, 'tree'), base]);
+  freeBranch(ctx, run, { project, branch });
+  try {
+    mustGit(ctx, repo, ['worktree', 'add', '-q', '-B', branch, path.join(dir, 'tree'), base]);
+  } catch (e) {
+    if (/already (?:used by worktree|checked out)/.test(e.message)) e.message += `. An earlier run of this task has the branch here. ${THROW_AWAY}`;
+    throw e;
+  }
   ctx.git(repo, ['update-ref', '-d', sentRef(run)]);
   await startSupervisor(ctx, run, dir, order);
 }
@@ -889,14 +921,14 @@ function enter(ctx, run, input) {
 
 export async function start(ctx, run, input) {
   const { dir, repo, order } = enter(ctx, run, input);
-  const { branch, base, mission } = input;
+  const { project, branch, base, mission } = input;
   if (input.list) {
     await startNext(ctx);
     return { state: await stateOf(ctx, dir) };
   }
   try {
     ctx.write(path.join(dir, 'mission.md'), mission);
-    await begin(ctx, run, dir, { branch, base, repo }, { ...order, limitMs: ctx.limitMs, graceMs: ctx.graceMs });
+    await begin(ctx, run, dir, { project, branch, base, repo }, { ...order, limitMs: ctx.limitMs, graceMs: ctx.graceMs });
   } catch (e) {
     try {
       undoStart(ctx, dir);
