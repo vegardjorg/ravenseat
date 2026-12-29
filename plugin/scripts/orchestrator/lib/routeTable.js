@@ -150,7 +150,7 @@ async function clientLooks({
   const lookAt = async (id) => {
     if (id === host) return { why: null, out: false, found: true, restart: false };
     const h = clients.clientFor(id).helper;
-    // The look above has read the saved PATH without blocking, so its folder is given here and not read again.
+    // The look above has read the saved PATH without blocking, so its folder is given here. Antigravity's h.program can still read it: at most once in 30 seconds.
     const program = h ? find(h.program, { script: h.script, ...(seen?.[id] ? { savedPath: () => seen[id].dir ?? null } : {}) }) : null;
     // A client without a row of its own (Claude, under another leader) is looked for on PATH.
     const state = seen === null ? 'unknown' : (seen[id]?.state ?? (program ? 'installed' : 'missing'));
