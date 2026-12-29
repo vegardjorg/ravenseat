@@ -190,7 +190,7 @@ function valueText(row, v) {
   if (route?.field === 'byClass' && v != null) return `${v}${classModelWarning(route.cls, v)}`;
   if (v === true) return 'on';
   if (v === false) return 'off';
-  if (v == null) return 'none';
+  if (v == null || (v === '' && row.key === 'approvals.overrideWord')) return 'none';
   if (Array.isArray(v)) {
     if (!v.length) return 'none';
     const joined = v.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ');
@@ -334,6 +334,12 @@ function parseValue(row, raw, { limits, now } = {}) {
     const v = Number(s.replace(',', '.'));
     if (!s || !Number.isFinite(v)) return { error: `${row.key} must be a number${nullable ? ' (or none)' : ''}.` };
     return { value: v };
+  }
+  const OO = require('./ownerOverride.js');
+  if (row.key === OO.KEY) {
+    if (none || s.toLowerCase() === 'off') return { value: '' };
+    const error = OO.wordError(s);
+    return error ? { error } : { value: s };
   }
   if (!s || /[\u0000-\u001f\u007f]/.test(s)) return { error: `${row.key}: write a value.` };
   return { value: s };

@@ -140,7 +140,8 @@ function setting(ctx, b, c) {
   if (row.edit !== 'set') return no(`${key} is not set from the board (${row.edit === 'file' ? 'edit the file' : 'read only'})`);
   const raw = String(b.value ?? '').trim();
   // A task class's model takes another client's full name, up to 120 characters (lib/modelRouting.js MODEL_PATTERN).
-  if (!raw || raw.length > (MR.classRoute(key) ? 120 : 40) || /[\u0000-\u001f\u007f]/.test(raw)) return no('write a value');
+  const word = key === 'approvals.overrideWord'; // empty turns it off
+  if ((!raw && !word) || raw.length > (MR.classRoute(key) ? 120 : 40) || /[\u0000-\u001f\u007f]/.test(raw)) return no('write a value');
   if (key.startsWith('limits.')) return ctx.write('/api/limit', { ...b, name: key.slice('limits.'.length), val: raw });
   const queue = queueNow();
   const p = SV.parseValue(row, raw, { limits: queue.limits });
@@ -148,10 +149,11 @@ function setting(ctx, b, c) {
   const w = weakenCheck(row, p.value, queue, b);
   if (w) return w;
   const weak = b.confirm === 'weaken' && needsWeakenConfirm(row, p.value, queue);
-  // push.mode needs the owner's word on record (cli/settings.mjs); on the board that is the completed warning slide.
-  const said = key === 'push.mode' ? ['--owner-said', `chose ${raw} in the board's Settings`] : [];
+  // push.mode and the override word need the owner's word on record (cli/settings.mjs); on the board that is the completed
+  // warning slide for the mode, and the change itself for the word.
+  const said = key === 'push.mode' || word ? ['--owner-said', `chose ${raw || 'none'} in the board's Settings`] : [];
   const done = run(
-    ['settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner', ...said] : [])],
+    ['settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner', ...said] : word ? ['--by', 'owner', ...said] : [])],
     `setting ${key} ${raw}${weak ? ' (weakened, confirmed)' : ''}`,
   );
   // Turning the adversarial review on names who reads the code and which company gets it; the board must show that.
