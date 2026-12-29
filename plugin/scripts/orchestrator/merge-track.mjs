@@ -19,7 +19,7 @@
 //     In SQL and JS/TS a missing comma is inserted where HEAD's block ends with list values and the branch's block
 //     starts with a new one.
 //   * translation files (JSON under a locales/ folder): the HEAD text, plus top-level keys the branch has added, inserted
-//     verbatim. Checked three-way against base.
+//     verbatim. Checked three-way against base; a text the branch changed that HEAD's side would replace is a real conflict.
 //
 // AFTERWARDS the affected files are validated: no conflict markers, JSON parses, `node --check` on JS, and in SQL files that
 // were merged automatically: list values or tuples without a comma before a new one. If everything is green, the merge is
@@ -796,6 +796,19 @@ function mergeIn18n(base, ours, theirs, current) {
   checkO(res, O, T, B, '');
   if (missing.length)
     return { ok: false, reason: `keys missing after merge: ${missing.slice(0, 5).join(', ')}` };
+  // The values too: a text the branch changed must be in the result, else HEAD's side of the conflict replaced it.
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const lost = [];
+  const checkTexts = (a, t, b, filePath) => {
+    for (const k of Object.keys(t)) {
+      const [av, bv] = [a, b].map((x) => (isObj(x) && Object.hasOwn(x, k) ? x[k] : undefined));
+      if (isObj(t[k])) checkTexts(av, t[k], bv, `${filePath + k}.`);
+      else if (![av, bv].some((v) => JSON.stringify(v) === JSON.stringify(t[k]))) lost.push(filePath + k);
+    }
+  };
+  checkTexts(res, T, B, '');
+  if (lost.length)
+    return { ok: false, reason: `the branch's changed text would be lost: ${lost.slice(0, 5).join(', ')}` };
   return { ok: true, text: s };
 }
 

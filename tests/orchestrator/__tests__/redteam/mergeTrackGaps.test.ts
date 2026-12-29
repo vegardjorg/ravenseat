@@ -144,6 +144,33 @@ describe('the text merge keeps lines that look like diff headers when both sides
   });
 });
 
+describe('a translation file with a conflict never loses a text the track changed', () => {
+  const json = (o: object) => `${JSON.stringify(o, null, 2)}\n`;
+  const base = { title: 'Old title', save: 'Old save', menu: { open: 'Open' } };
+  it.each([
+    ['the line beside the one main changed', { ...base, title: 'New title' }, { ...base, save: 'Track save' }, 'save'],
+    ['the same text changed differently', { ...base, save: 'Main save' }, { ...base, save: 'Track save' }, 'save'],
+    ['a text main removed', { title: 'Old title', menu: base.menu }, { ...base, save: 'Track save' }, 'save'],
+    ['a nested text', { ...base, menu: { open: 'Main open' } }, { ...base, menu: { open: 'Track open' } }, 'menu.open'],
+    ['the same new key with two texts', { ...base, x: 'Main x' }, { ...base, x: 'Track x' }, 'x'],
+  ])('%s: the merge stops and names the key', (_, ours, theirs, key) => {
+    const { repo, g, run } = conflict('locales/en.json', json(base), json(ours), json(theirs));
+    const head = g('rev-parse', 'HEAD');
+    const r = run();
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(1);
+    expect(r.stdout).toContain(`locales/en.json: the branch's changed text would be lost: ${key}\n`);
+    expect(g('rev-parse', 'HEAD')).toBe(head);
+    expect(fs.readFileSync(path.join(repo, 'locales', 'en.json'), 'utf8')).toBe(json(ours));
+  });
+
+  it('new keys from both sides are still merged by themselves', () => {
+    const { repo, run } = conflict('locales/en.json', json(base), json({ ...base, a: 'Main a' }), json({ ...base, b: 'Track b' }));
+    const r = run();
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(repo, 'locales', 'en.json'), 'utf8'))).toEqual({ ...base, a: 'Main a', b: 'Track b' });
+  });
+});
+
 describe('G1: a conflict in a binary or non-UTF-8 file is resolved by hand, never by the text merge', () => {
   it('a binary file with both sides changed: the merge is left for the owner, and nothing is committed', () => {
     const bytes = (...b: number[]) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00, 0xff, 0xfe, ...b, 0x0a, 0x00, 0xc3]);

@@ -284,15 +284,24 @@ export function taskAgents(o, to = new Date().toISOString()) {
   // Killed agents first (start row, no done row): their done row makes them part of the task like any other agent.
   recordKilledAgents(o, to);
   const { secure, uncertainOnes } = L.agentsForTask(readTimeLog({ from }), o.id, { from, to });
+  // A launched Codex or Antigravity run has no usage in its rows, so agentsForTask leaves it out. When the task's newest
+  // attempt is in such a client, an agent from before it is marked superseded: its answer is an older round's. A killed
+  // agent's row carries the time it was found, not when it stopped, and is never that attempt's.
+  const newest = at().current(o);
+  const since = newest && !cl().transcriptsOf(newest) ? Date.parse(newest.reserved) : NaN;
+  const isOld = (row) => {
+    const at = Date.parse(row.time);
+    return Number.isFinite(since) && (row.killed === true || !Number.isFinite(at) || at < since);
+  };
   const out = [];
-  for (const a of [...secure, ...uncertainOnes.map((x) => ({ ...x, uncertain: true }))]) {
+  for (const a of [...secure,...uncertainOnes.map((x) => ({ ...x, uncertain: true }))]) {
     const filePath = findTranscript(a.agent, a.row);
     const d = readTranscript(filePath, a.row);
     const text = d?.text ?? null;
     // The mission names the task as a word or in the reviewer's path (logic/results.js missionNamesTask).
     if (a.uncertain && !L.missionNamesTask(text, o.id)) continue;
     // text: the mission and last answer rows only (readTranscript); stat: the analysis of the whole transcript.
-    out.push({ ...a, path: filePath, text, stat: d?.stat ?? null });
+    out.push({ ...a, path: filePath, text, stat: d?.stat ?? null, ...(isOld(a.row) ? { superseded: true } : {}) });
   }
   return out;
 }
@@ -378,16 +387,15 @@ function measureCost(agents) {
     }),
   );
 }
-/** The last answer from the last track agent (track or track-d), or null. */
+/**
+ * The last answer from the newest track agent (track or track-d). Null when that one has no readable answer: its report
+ * file then decides, never an older round's answer.
+ */
 export function lastTrackReply(agents) {
-  const track = agents
+  const [newest] = agents
     .filter((a) => TK.isBuildAgent(a.type))
     .sort((x, y) => Date.parse(y.row.time) - Date.parse(x.row.time));
-  for (const a of track) {
-    const s = a.text ? answerOf(a) : null;
-    if (s) return s;
-  }
-  return null;
+  return newest?.text && !newest.superseded ? answerOf(newest) || null : null;
 }
 /** Git with a large buffer (the diffs in the review package); null on error. `buffer: true` gives the bytes (git show of a file). */
 // core.quotepath=off: the path lists (name-status, numstat) give non-ASCII paths as they are (review 2026-11-11, S1).
