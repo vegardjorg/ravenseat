@@ -517,7 +517,7 @@ describe('the Claude mission lists the queue commands the push guard allows', ()
     const guards: string = missionAddendum().template.GUARDS.replace(/\n {2}/g, ' ');
     const list = /every queue command except `([^`]*)`/.exec(guards)![1].split(', ');
     expect(list).toContain('draft-result');
-    expect(list).toContain('plan show|get|cleanup');
+    expect(list).toContain('plan show|get|cleanup|inbox'); // inbox: FRICTION-CUT-1, point 7
     expect(list).toEqual(allowedQueueCommands());
     const named = list.flatMap((x) => x.replace(/^read-only /, '').split('/')).map((x) => x.split(' ')[0]);
     for (const name of Object.keys(AGENT_QUEUE_COMMANDS).filter(Boolean)) expect(named).toContain(name);

@@ -1440,7 +1440,7 @@ function agentQueueReason(call, where = {}) {
   if (typeof rule === 'function') {
     if (rule(call.args)) return null;
     return withNext(
-      `\`${shown} ${call.args.join(' ')}\` writes; a queue agent only runs its read-only form (${AGENT_QUEUE_LIST}). Put what should change in your report: the owner decides.`,
+      `\`${shown} ${call.args.join(' ')}\` writes; a queue agent only runs its read-only form. Allowed: ${AGENT_QUEUE_LIST}. Put what should change in your report: the owner decides.`,
       `put the change in track-result.md; to read, \`${shown}${name === 'setup' ? ' --dry' : ''}\` on its own line.`,
     );
   }

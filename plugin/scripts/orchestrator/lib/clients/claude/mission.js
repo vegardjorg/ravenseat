@@ -26,7 +26,7 @@ const { AGENT_QUEUE_COMMANDS } = require('../../pushGuard.js');
 
 /**
  * The queue commands a queue agent may run, as mission text, built from pushGuard.js AGENT_QUEUE_COMMANDS: a command
- * with sub-words lists them (`plan show|get|cleanup`), the ones with an argument rule are grouped as `read-only a/b`.
+ * with sub-words lists them (`plan show|get|cleanup|inbox`), the ones with an argument rule are grouped as `read-only a/b`.
  * `add` and `edit --add-files` have their own rules in the guard (agentAddReason, the --add-files check).
  * @param {Record<string, unknown>} [commands] the allow-list (default the push guard's)
  * @returns {string[]}
@@ -41,7 +41,14 @@ function allowedQueueCommands(commands = AGENT_QUEUE_COMMANDS) {
     else out.push(name);
   }
   // Short: the list is in every track's prompt (lib/__tests__/ownInstructionBudget.test.ts).
-  if (readOnly.length) out.push(`read-only ${readOnly.join('/')}`);
+  // The names have no space to wrap at, so a long list becomes more than one group. The words "read-only" stand once: a
+  // builder's text must not read as if its own work were read-only (clientCodex.test.ts).
+  const groups = [];
+  for (const name of readOnly) {
+    if (groups.length && groups.at(-1).length + 1 + name.length <= 90) groups.push(`${groups.pop()}/${name}`);
+    else groups.push(name);
+  }
+  out.push(...groups.map((g, i) => (i ? `${g} (views only)` : `read-only ${g}`)));
   out.push('add', 'edit --add-files');
   return out;
 }
