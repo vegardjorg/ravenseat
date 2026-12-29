@@ -113,6 +113,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
+| `team` | `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [A list for the team](#a-list-for-the-team) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
@@ -475,7 +476,7 @@ how well it is tried, and how to check it. In the commands, write the plugin's n
 
 **Turn any of them off** with `ravenseat plugins disable <name>`. It stops from then on and its files stay. What it has already sent,
 moved or approved is not taken back. For one that uses a token, also revoke the token at the service when you no longer need it.
-`ravenseat plugins remove <name>` also deletes the folder of `discord`, `jira`, `linear`, `machines`, `ntfy`, `slack` and `telegram`. The others are one file in
+`ravenseat plugins remove <name>` also deletes the folder of `discord`, `jira`, `linear`, `machines`, `ntfy`, `slack`, `team` and `telegram`. The others are one file in
 `.ravenseat/hooks/`: delete it yourself.
 
 ### Checks before a merge
@@ -532,6 +533,21 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
 | `machines` | SSH to a Mac, Linux or Windows machine of yours, with git, node and a signed-in client | **copies your code and its history there**, and runs an agent with full access to what its account can reach | stand-in | `ravenseat machines add <name> <user@host>`: it stores and sends nothing before you approve the fingerprint. `test` contacts only machines that have a task |
+
+### A list for the team
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `team` | a small private git repo that all of you can push to, used for nothing else | **sends the shared tasks' titles, descriptions, links, status, and file, database and branch names** to that repo, with who is responsible and when. They stay in its history | local, with a git repo on the same computer | `ravenseat team join <repo url> --name <your name>` says what the others will see before it sends anything. Then `ravenseat team status` |
+
+- Anyone in the team can add a task (`ravenseat team add "<title>"`) and set who is responsible (`ravenseat team assign <id> <name>`), until
+  someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own.
+- It uses your own git login and stores no key. It refuses a repo that GitHub or GitLab says is public, and the project's own remotes.
+- Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` shows that copy, with the time.
+- Secrets with a known form are masked in the title and description of a task you add, and a link with a login or such a secret is refused.
+  File paths outside the project are left out.
+- With no contact your own work goes on, and `team status` says what is wrong. A `team` command that did not get through says so: run it again.
+- Run `ravenseat team leave` before you turn the plugin off for good: it hands back your open tasks and removes the copy.
 
 ## The folder
 
