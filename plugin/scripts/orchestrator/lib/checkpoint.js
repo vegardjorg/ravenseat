@@ -148,7 +148,7 @@ const TOL_PREFIX = 'TOL-';
 /**
  * The plan tolerance question (TOL-1): the same shape as the checkpoint, with the full owner card, since it is a choice.
  * @param {{ id: string, plan: string, used: number, tracks: number, why: string, raise: string, recommend: 'continue'|'cut',
- *   held?: string[], open?: number }} o used: tasks plus fix rounds; tracks: the size in tracks it is measured against;
+ *   open?: number }} o used: tasks plus fix rounds; tracks: the size in tracks it is measured against;
  *   why: what passed the tolerance, one line; raise: the label of the size Continue raises to ("L", "30 tracks");
  *   recommend: the recommended choice; open: the plan's open tasks
  * @returns {{ id: string, question: object }}

@@ -178,7 +178,7 @@
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then). --agent (TOKEN-5, for a model's pulse
 // prompt): ACTION exits 0 too, the status is the first line; 2 stays the usage error. Scripts keep 13.
 //
-// Used by: queue.mjs (dispatch). Tested in: __tests__/pulseCheckFlow.test.ts.
+// Used by: queue.mjs (dispatch).
 // =============================================================
 
 // SPLIT-PULSE-1: this file is the command and its wiring. What the pulse reads is in cli/pulse/collect.mjs (read only),

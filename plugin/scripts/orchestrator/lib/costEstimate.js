@@ -3,7 +3,7 @@
 // change. See docs/queue.md ("Cost estimates and calibration").
 //
 // Pure functions without I/O. The data is what the queue already has:
-//   - the measured cost of done tasks (cost.usd, saved at `set <id> done` and `cost measure`, queue.mjs measureTask),
+//   - the measured cost of done tasks (cost.usd, saved at `set <id> done` and `cost measure`, cli/tracks.mjs measureTask),
 //   - the static model queueLogic.estimateCost (fixed + content_min x factor per class, CALIBRATED),
 //   - the usage events from the time log (timeCost.usageEvents, the same numbers as the budget guard).
 //
