@@ -30,10 +30,8 @@ const COMMON = new Set(
     'nej tack inte ikkje nein bitte danke weiter nicht oui non merci gracias vale true false null undefined'
   ).split(' '),
 );
-/** Right after the word these make it a no, a wait or a remark about the word, not a go. */
-const NOT_A_GO = new Set(
-  'no not dont never nope wait stop hold cancel later is was does did means mean should would could can will word nei ikke ikkje aldri vent stopp avbryt senere er var betyr skal bør kan vil ordet hva what why how when hvorfor hvordan når'.split(' '),
-);
+/** What an IDE puts before the owner's text (the open file, the selection), up to the last close tag, so no text inside it counts. */
+const IDE_BLOCKS = /^\s*<(?:ide_opened_file|ide_selection)>[\s\S]*<\/(?:ide_opened_file|ide_selection)>/;
 
 /** One spelling for a comparison: any case, any language. */
 const fold = (s) => String(s).normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');
@@ -61,18 +59,12 @@ function wordOf(cfg) {
   return typeof v === 'string' && wordError(v) === null ? v.normalize('NFC') : null;
 }
 
-/** Is `text` the word alone, or the word first with more after it? A question or a remark about the word is not. */
+/** Is `text` the word alone, or the word, then a comma, colon, period or exclamation mark, then more? A text with a question mark never is. */
 function saysWord(text, word) {
   if (!isText(text) || !isText(word)) return false;
-  const s = text.normalize('NFC').trim();
-  const first = /^[\p{L}\p{N}\p{M}]+/u.exec(s)?.[0];
-  if (!first || fold(first) !== fold(word)) return false;
-  const rest = s.slice(first.length);
-  if (/^[-_/\\=@'’"”`]/.test(rest)) return false; // part of a longer name, or a quote
-  const sentence = /^[^.!\n]*/.exec(rest)[0];
-  if (/[?？؟]/.test(sentence)) return false;
-  const next = /[\p{L}\p{N}\p{M}'’]+/u.exec(sentence)?.[0];
-  return !next || !NOT_A_GO.has(fold(next).replace(/['’]/g, ''));
+  const s = text.replace(IDE_BLOCKS, '').normalize('NFKC').trim();
+  const [, first] = /^([\p{L}\p{N}\p{M}]+)(?:\s*[,:.!]+(?:\s|$)|$)/u.exec(s) ?? [];
+  return !!first && fold(first) === fold(word) && !/[?؟]/.test(s);
 }
 
 /** JSON with sorted keys, so the same input always gives the same text. */
@@ -174,15 +166,18 @@ function open(folder, call, { rule, word, transcript, now, spend }) {
  * call go on. word: the word to name in the held line, null when it could not open this step. Never throws.
  * @param {object} p the hook's payload in the core's names
  * @param {{ cfg: object, rule: string, folder: () => string, state?: () => string|null, env?: object, now?: number, spend?: Function }} o
- *   folder: the data folder; state: what the call acts on beside its text (the commit a push sends), so a hold is for that only
+ *   folder: the data folder; state: what the call acts on beside its text (the commits a push sends), so a hold is for that
+ *   only; null when that cannot be told, and then the word does not open the call
  */
-function judge(p, { cfg, rule, folder, state = () => null, env = process.env, now = Date.now(), spend = require('./approval/spend.js').spendOwnerLinesWhy }) {
+function judge(p, { cfg, rule, folder, state = () => '', env = process.env, now = Date.now(), spend = require('./approval/spend.js').spendOwnerLinesWhy }) {
   const none = { opened: false, word: null };
   try {
     const seen = canUse(p, { cfg, rule, env }) ? callOf(p) : null;
     const dir = seen && folder();
     if (!isText(dir)) return none;
-    const call = { ...seen, state: state() ?? '' };
+    const bound = state();
+    if (typeof bound !== 'string') return none;
+    const call = { ...seen, state: bound };
     const word = wordOf(cfg);
     if (open(dir, call, { rule, word, transcript: p.transcript, now, spend })) return { opened: true, word };
     return remember(dir, call, { rule, now }) ? { opened: false, word } : none;
@@ -191,32 +186,9 @@ function judge(p, { cfg, rule, folder, state = () => null, env = process.env, no
   }
 }
 
-/**
- * Why a shell line that sets approvals.overrideWord is refused, or null when it may run or sets nothing. The CLI takes
- * any --owner-said text, and whoever picks the word picks what opens a step, so here the text must be the owner's newest
- * message, whole, and name the new word. Read as plain text: a line that hides the key in a variable is not seen.
- */
-function settingDeny(p) {
-  const flat = (s) => String(s ?? '').replace(/["'`\\]/g, '').replace(/\s+/g, ' ').trim();
-  const line = flat(p?.tool?.input?.command);
-  if (!/\bsettings set (?:.* )?approvals\.overrideWord\b/i.test(line)) return null;
-  let newest = null;
-  try {
-    newest = isText(p.agent?.id) ? null : require('./approval/transcript.js').ownerAnswerOfTranscript(p.transcript);
-  } catch {
-    // error-ignored: the owner's line cannot be read, so the change is refused below
-  }
-  const text = flat(newest?.text);
-  const said = flat(/--owner-said[= ](.*)$/.exec(line)?.[1]);
-  const value = /approvals\.overrideWord (\S+)/i.exec(line)?.[1] ?? '';
-  const named = /^(?:none|off)$/i.test(value) || (value !== '' && fold(text).includes(fold(value)));
-  if (text && named && Date.now() - newest.at <= WINDOW_MS && (said === text || said.startsWith(`${text} --`))) return null;
-  return `push-guard: ${KEY} is the owner's own word, so only their newest chat message can change it, and it must name the new word: put that whole message in --owner-said, or they change it on the board. Nothing has run.`;
-}
-
 /** The line of context the session gets with an opened call. */
 const openedNote = (rule, word) => `The owner answered "${word}", so this one held step (${rule}) goes through, once. The next held step needs a new answer.`;
 /** The rule name of the guard log row for an opened call (lib/guardLog.js keeps 40 characters). */
 const logRule = (rule) => `override-${rule}`.slice(0, 40);
 
-module.exports = { KEY, DEFAULT_WORD, WINDOW_MS, wordError, wordOf, saysWord, callOf, canUse, recordFile, judge, settingDeny, openedNote, logRule };
+module.exports = { KEY, DEFAULT_WORD, WINDOW_MS, wordError, wordOf, saysWord, callOf, canUse, recordFile, judge, openedNote, logRule };

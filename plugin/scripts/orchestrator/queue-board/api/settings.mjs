@@ -140,24 +140,37 @@ function setting(ctx, b, c) {
   if (row.edit !== 'set') return no(`${key} is not set from the board (${row.edit === 'file' ? 'edit the file' : 'read only'})`);
   const raw = String(b.value ?? '').trim();
   // A task class's model takes another client's full name, up to 120 characters (lib/modelRouting.js MODEL_PATTERN).
-  const word = key === 'approvals.overrideWord'; // empty turns it off
+  const word = key === require('../../lib/ownerOverride.js').KEY; // empty turns it off
   if ((!raw && !word) || raw.length > (MR.classRoute(key) ? 120 : 40) || /[\u0000-\u001f\u007f]/.test(raw)) return no('write a value');
   if (key.startsWith('limits.')) return ctx.write('/api/limit', { ...b, name: key.slice('limits.'.length), val: raw });
   const queue = queueNow();
   const p = SV.parseValue(row, raw, { limits: queue.limits });
   if ('error' in p) return no(p.error);
+  if (word) return saveWord(ctx, row, p.value);
   const w = weakenCheck(row, p.value, queue, b);
   if (w) return w;
   const weak = b.confirm === 'weaken' && needsWeakenConfirm(row, p.value, queue);
-  // push.mode and the override word need the owner's word on record (cli/settings.mjs); on the board that is the completed
-  // warning slide for the mode, and the change itself for the word.
-  const said = key === 'push.mode' || word ? ['--owner-said', `chose ${raw || 'none'} in the board's Settings`] : [];
+  // push.mode needs the owner's word on record (cli/settings.mjs); on the board that is the completed warning slide.
+  const said = key === 'push.mode' ? ['--owner-said', `chose ${raw} in the board's Settings`] : [];
   const done = run(
-    ['settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner', ...said] : word ? ['--by', 'owner', ...said] : [])],
+    ['settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner', ...said] : [])],
     `setting ${key} ${raw}${weak ? ' (weakened, confirmed)' : ''}`,
   );
   // Turning the adversarial review on names who reads the code and which company gets it; the board must show that.
   return key.startsWith('adversarialReview.') ? done.then(linesAsInfo) : done;
+}
+
+/** Saves the owner's override word here: `ravenseat settings set` refuses it, so only the board (behind its key) changes it. */
+function saveWord(ctx, row, value) {
+  const file = KK.configFile();
+  try {
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    require('../../lib/store/fileBackend.js').writeText(file, SV.setJsonText(text, SV.pathOf(row.key), value), { mkdir: false });
+  } catch (e) {
+    return { status: 409, answer: { ok: false, message: `${row.key} was not saved: queue.config.json could not be read or written (${e.message}).` } };
+  }
+  ctx.clearQuick();
+  return { status: 200, answer: { ok: true, message: `${row.key} = ${SV.valueText(row, value)} (${SV.STORE_TEXT.config}).` } };
 }
 
 // The guidance switch in General: goes through `ravenseat guidance` (queue.json, under the lock).

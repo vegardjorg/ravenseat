@@ -1451,10 +1451,20 @@ export function withRest(p, r, ctx, decide = decideShell) {
   return { ...r, useWord: rest.useWord ?? null, note: rest.note ?? r.note, reason: rest.decision === 'ask' ? `${r.reason} Also: ${rest.reason}` : r.reason };
 }
 
-/** The commit checked out and the tip of every branch and tag the line names, so an override for a push is for those commits only. */
-function pushedNow(cwd, command) {
-  const refs = git(cwd, ['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads', 'refs/tags']) ?? '';
-  return [git(cwd, ['rev-parse', '-q', '--verify', 'HEAD']), ...refs.split('\n').filter((l) => command.includes(l.split(' ')[0]))].join(' ').trim();
+/** One `git push` of plain words and nothing else on the line, so it sends commits of the repo in the call's own folder. */
+const PLAIN_PUSH = /^[ \t]*git[ \t]+push(?:[ \t]+(?:-u|--set-upstream|--no-verify|-q|-v|[\w.][\w./:@~^+-]*))*[ \t]*(?:#[^\n]*)?$/;
+
+/**
+ * What an override for this line is bound to: '' when it pushes nothing, else the commit checked out and the tip of every
+ * branch and tag the line names. null when that cannot be told (another folder, more on the line, a git failure).
+ */
+function pushedNow(cwd, command, rule) {
+  if (!/push/.test(rule) && !/\bgit\b[\s\S]*\bpush\b|--push\b/i.test(command)) return '';
+  if (!PLAIN_PUSH.test(command)) return null;
+  const head = git(cwd, ['rev-parse', '-q', '--verify', 'HEAD']);
+  const refs = git(cwd, ['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads', 'refs/tags']);
+  if (!head || refs === null) return null;
+  return [head, ...refs.split('\n').filter((l) => command.includes(l.split(' ')[0]))].join(' ');
 }
 
 /** Is the owner's push word used up with a push the override opened? True also when the line used none. */
@@ -1514,8 +1524,6 @@ if (!AS_LIBRARY) {
       // HOOK-MERGE-1: the folded checks first (they read no git and no config), so a call without a command (Monitor)
       // still gets OWNER-ACK, as the old hook on matcher "*" gave it.
       const denies = foldedDenies(p);
-      const wordSet = typeof command === 'string' && /overrideWord/i.test(command) ? require('./lib/ownerOverride.js').settingDeny(p) : null;
-      if (wordSet) denies.push({ decision: 'deny', reason: wordSet, rule: 'override-word-set', guard: 'push' });
       if (!p || typeof command !== 'string') {
         if (!denies.length) process.exit(0);
         return void writeThenExit(JSON.stringify(HK.deny('PreToolUse', denies.map((d) => d.reason).join('\n'))));
@@ -1542,8 +1550,7 @@ if (!AS_LIBRARY) {
         if (decision === 'ask' && !budgetOut && !r.guarded) {
           const OO = require('./lib/ownerOverride.js');
           // A push is held for the commits it names now; git() sets budgetOut when it is cut off, so that is looked at again.
-          const state = () => (/\bpush\b/i.test(command) ? pushedNow(p.cwd, command) : null);
-          const o = OO.judge(p, { cfg: k, rule, folder: dataFolder, state });
+          const o = OO.judge(p, { cfg: k, rule, folder: dataFolder, state: () => pushedNow(p.cwd, command, rule) });
           if (o.opened && !budgetOut && pushWordUsed(r)) {
             require('./lib/approvalAsk.js').settleOwnerSpends('allow');
             logged = true;

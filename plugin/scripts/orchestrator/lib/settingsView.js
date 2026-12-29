@@ -774,7 +774,8 @@ function detailLines(key, { config, queue = {}, own = {}, cli = 'ravenseat' } = 
       `  Internal: not listed by ${cli} settings, the board or settings advise; a value in queue.config.json still applies ` +
         `(${cli} settings prune ${neverPrune(row) ? 'keeps' : 'removes'} it).`,
     );
-  if ((row.edit === 'set' && row.key !== 'helpers') || SETTABLE_LISTS.includes(row.key)) {
+  if (row.key === require('./ownerOverride.js').KEY) out.push('  Change it: on the board only (Settings).');
+  else if ((row.edit === 'set' && row.key !== 'helpers') || SETTABLE_LISTS.includes(row.key)) {
     const options = optionsOf(row);
     out.push(`  Change it: ${cli} settings set ${row.key} ${options ? `<${options.join('|')}>` : '<value>'}`);
   } else if (row.edit === 'read') out.push(`  Change it: read only here (it is set where the project is set up).`);

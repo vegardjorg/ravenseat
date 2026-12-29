@@ -305,6 +305,8 @@ function setSetting() {
     die(`${CLI} settings set cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
   const row = R().rowFor(key);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
+  // The word that stands for the owner's yes: no flag lets a session pick it (queue-board/api/settings.mjs saves it).
+  if (row.key === require('./lib/ownerOverride.js').KEY) die(`${row.key} is changed on the board only (Settings). Nothing was changed.`);
   raw = SV().choiceAlias(row, raw);
   // SAFETY-ALWAYS-ON-1 (owner 14.12): six guards are always on in the code and their rows are read only, so any value
   // would be a dead switch. Refused before the parse and the weakening confirm (also with --i-understand --by owner),
@@ -339,14 +341,7 @@ function setSetting() {
   if ('error' in p) die(p.error);
   // PUSH-AUTO-SETUP-1: push.mode towards automatic needs the owner's line on this very call (never one a parent call left
   // in the environment). It confirms the weakening too, so the owner is asked once.
-  const wordRow = row.key === require('./lib/ownerOverride.js').KEY;
-  const said = row.key === 'push.mode' || wordRow ? require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said : null;
-  // The override word stands for the owner's yes, so only the owner changes it: with their line, or on the board.
-  if (wordRow && p.value !== now && !(by === 'owner' && said))
-    die(
-      `${row.key} is the owner's own word, so the change needs one chat line where they ask for it. Nothing was changed. ` +
-        `With their line: ${CLI} settings set ${row.key} ${p.value || 'none'} --by owner --owner-said "<their line, word for word>". They can also change it on the board.`,
-    );
+  const said = row.key === 'push.mode' ? require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said : null;
   const refusal = row.key === 'push.mode' ? require('./lib/setupPresets.js').pushModeRefusal({ from: now, to: p.value, by, said, cli: CLI }) : null;
   // What the change does, with the refusal and again with the write (also when the base is the production branch).
   const pushChanges = row.key === 'push.mode' && require('./lib/setupPresets.js').pushModeNeedsLine(now, p.value) ? require('./lib/settings/push.js').pushModeChanges(CONFIG) : null;
@@ -391,7 +386,7 @@ function setSetting() {
   } catch (e) {
     die(`settings set: could not write ${file} (${e.message}).`);
   }
-  if (via || wordRow) logChanged(row, now, p.value, by, via, said);
+  if (via) logChanged(row, now, p.value, by, via);
   console.log(`${key} = ${SV().valueText(row, p.value)} (${configSavedLine(file)}).`);
   if (routeGone) console.log(`clientRoutes.adversarial was taken out of the file: it said ${JSON.stringify(CONFIG.clientRoutes?.adversarial ?? null)}, and it came before this list.`);
   if (pushChanges) console.log(pushChanges);
@@ -479,12 +474,12 @@ function viaOf() {
   return via;
 }
 
-/** ST-1: a change made through a named path (`--via advise`), or of the override word (`said`: the owner's line), gets a setting-changed row in the time log. */
-function logChanged(row, from, to, by, via, said = null) {
+/** ST-1: a change made through a named path (`--via advise`) gets a setting-changed row in the time log. */
+function logChanged(row, from, to, by, via) {
   try {
     require('./lib/timeLogArchive.js').appendText(
       TIME_LOG,
-      `${JSON.stringify({ time: new Date().toISOString(), event: 'setting-changed', key: row.key, from, to, by, ...(via ? { via } : {}), store: row.store, ...(said ? { said } : {}) })}\n`,
+      `${JSON.stringify({ time: new Date().toISOString(), event: 'setting-changed', key: row.key, from, to, by, via, store: row.store })}\n`,
     );
   } catch (e) {
     console.log(`(could not write the setting-changed row to ${TIME_LOG}: ${e.message}; the setting itself was written.)`);

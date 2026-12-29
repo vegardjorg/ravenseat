@@ -54,15 +54,23 @@ function session() {
 }
 
 describe('the word', () => {
-  it.each(['override', 'Override', 'OVERRIDE!', ' override. ', 'override, go ahead', 'override\nand then fix the test?', 'override do it'])('%j opens', (text) => {
+  it.each(['override', 'Override', 'OVERRIDE!', ' override. ', 'override, go ahead', 'override: kjør', 'override !'])('%j opens', (text) => {
     expect(OO.saysWord(text, 'override')).toBe(true);
   });
 
   it.each([
-    'what does override do?', 'override?', 'override, what does it do?', 'override is a strange word', 'override not', 'override: nei, vent', 'I said override',
-    '"override"', '> override', '`override`', 'override-word', 'overrides', 'Here is the log:\noverride', '', null,
+    'what does override do?', 'override?', 'override, what does it do?', 'override. Did it work?', 'override is a strange word', 'override not', 'I said override', 'override do it',
+    "override didn't work", "override doesn't help", 'override virker ikke', '"override"', '> override', '`override`', 'override-word', 'override.js is red', 'overrides', 'Here is the log:\noverride', '', null,
   ])('%j opens nothing', (text) => {
     expect(OO.saysWord(text, 'override')).toBe(false);
+  });
+
+  it("an IDE's blocks before the text are left out, and a word inside one opens nothing", () => {
+    const ide = '<ide_opened_file>The user opened a.ts</ide_opened_file> <ide_selection>line 3</ide_selection>';
+    expect(OO.saysWord(`${ide} override`, 'override')).toBe(true);
+    expect(OO.saysWord(`${ide} fix this file`, 'override')).toBe(false);
+    expect(OO.saysWord('<ide_selection></ide_selection> override, x </ide_selection> fix this file', 'override')).toBe(false);
+    expect(OO.saysWord('<ide_selection>override', 'override')).toBe(false);
   });
 
   it('other languages are compared in any case', () => {
@@ -189,18 +197,33 @@ describe('the held line', () => {
   });
 });
 
+/** Saves a value through the board's own route, into the queue.config.json `file`. */
+async function boardSave(file: string, value: string) {
+  const c = { no: (message: string) => ({ status: 400, answer: { ok: false, message } }), queueNow: () => ({ tasks: [], limits: {} }), run: () => { throw new Error('the board saves the word itself'); } };
+  const before = process.env.QUEUE_CONFIG;
+  process.env.QUEUE_CONFIG = file;
+  try {
+    return await settingRoutes({ weakenCheck: () => null, needsWeakenConfirm: () => false, clearQuick: () => {} }).setting({ key: OO.KEY, value }, c);
+  } finally {
+    if (before === undefined) delete process.env.QUEUE_CONFIG;
+    else process.env.QUEUE_CONFIG = before;
+  }
+}
+
 describe('the board', () => {
-  it('saves the word as the owner, and empty as off', async () => {
-    const calls: string[][] = [];
-    const c = { no: (message: string) => ({ status: 400, answer: { ok: false, message } }), queueNow: () => ({ tasks: [], limits: {} }), run: async (args: string[]) => (calls.push(args), { status: 200, answer: { ok: true } }) };
-    const route = settingRoutes({ weakenCheck: () => null, needsWeakenConfirm: () => false }).setting;
-    await route({ key: OO.KEY, value: 'sesame' }, c);
-    await route({ key: OO.KEY, value: '' }, c);
-    expect(calls).toEqual([
-      ['settings', 'set', OO.KEY, 'sesame', '--by', 'owner', '--owner-said', "chose sesame in the board's Settings"],
-      ['settings', 'set', OO.KEY, '', '--by', 'owner', '--owner-said', "chose none in the board's Settings"],
-    ]);
-    expect((await route({ key: OO.KEY, value: 'yes' }, c)).status).toBe(400);
+  it('saves the word and keeps the rest of the file; empty is off; a file it cannot read is left as it is', async () => {
+    const file = path.join(folder(), 'queue.config.json');
+    const now = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, '{ "remote": "origin" }\n');
+    expect((await boardSave(file, 'sesame')).status).toBe(200);
+    expect(now()).toEqual({ remote: 'origin', approvals: { overrideWord: 'sesame' } });
+    expect((await boardSave(file, 'yes')).status).toBe(400);
+    expect(now().approvals.overrideWord).toBe('sesame');
+    expect((await boardSave(file, '')).status).toBe(200);
+    expect(OO.wordOf(now())).toBeNull();
+    fs.writeFileSync(file, '{ broken');
+    expect((await boardSave(file, 'sesame')).status).toBe(409);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
   });
 });
 
@@ -306,7 +329,24 @@ describe('the push guard', () => {
     expect((await s.bash(PUSH)).reason).toMatch(/config\.ts:1/);
     s.says('override');
     expect(await s.bash(PUSH)).toMatchObject(OPENED);
-    expect((await s.bash(`${PUSH} # reading: override`)).decision).toBe('deny');  }, 120_000);
+    expect((await s.bash(`${PUSH} # reading: override`)).decision).toBe('deny');
+  }, 120_000);
+
+  it.each([
+    ['-C', (repo: string) => `git -C "${repo}" push origin main`, false],
+    ['a cd in front', (repo: string) => `cd "${repo}" && git push origin main`, false],
+    ['git cannot read HEAD', () => 'git push origin main', true],
+  ])('a push the guard cannot place stays held: %s', async (_name, line, noHead) => {
+    const s = live();
+    fs.writeFileSync(path.join(s.p.repo, 'one.txt'), 'x\n');
+    s.p.g(['add', '--', 'one.txt']);
+    s.p.g(['commit', '-q', '-m', 'one', '--', 'one.txt']);
+    if (noHead) s.p.g(['symbolic-ref', 'HEAD', 'refs/heads/no-commit-yet']);
+    const command = line(s.p.repo.replace(/\\/g, '/'));
+    expect((await s.bash(command)).reason).toMatch(/^Held \(/);
+    s.says('override');
+    expect((await s.bash(command)).decision).toBe('deny');
+  }, 60_000);
 });
 
 describe('the write guard', () => {
@@ -324,36 +364,16 @@ describe('the write guard', () => {
 });
 
 describe('settings set approvals.overrideWord', () => {
-  it('the push guard takes only the owner\'s newest message as their line, and never an agent\'s call', async () => {
+  it('is refused with any flags; changed on the board, the new word counts and the old one does not', async () => {
     const s = live();
-    const set = `ravenseat settings set ${OO.KEY} sesame --by owner --owner-said "use sesame"`;
-    expect((await s.bash(set)).decision).toBe('deny');
-    s.says('use sesame');
-    expect((await s.bash(set)).decision).toBeUndefined();
-    expect((await s.bash(set, { agent_id: 'a1', agent_type: 'general-purpose' })).decision).toBe('deny');
-    s.says('ok, thanks');
-    const flagsFirst = `ravenseat settings set --by owner ${OO.KEY} sesame --owner-said "use sesame"`;
-    const unnamed = `ravenseat settings set ${OO.KEY} sesame --by owner --owner-said "ok, thanks"`;
-    for (const line of [set, flagsFirst, unnamed]) {
-      const made = await s.bash(line);
-      expect(made.decision, line).toBe('deny');
-      expect(made.reason, line).toContain('only their newest chat message can change it');
-    }
-    expect((await s.bash(`ravenseat settings ${OO.KEY}`)).decision).toBeUndefined();
-  }, 60_000);
-
-  it('is refused without the owner and their line; with them the new word counts and the old one does not', async () => {
-    const s = live();
-    const config = () => JSON.parse(fs.readFileSync(s.p.env.QUEUE_CONFIG, 'utf8')).approvals?.overrideWord;
-    for (const flags of [[], ['--by', 'owner'], ['--owner-said', 'use sesame']]) {
+    const before = fs.readFileSync(s.p.env.QUEUE_CONFIG, 'utf8');
+    for (const flags of [[], ['--by', 'owner', '--owner-said', 'use sesame', '--i-understand']]) {
       const r = s.p.run('settings', 'set', OO.KEY, 'sesame', ...flags);
       expect(r.code, r.out).toBe(1);
-      expect(r.out).toContain("is the owner's own word");
-      expect(config()).toBeUndefined();
+      expect(r.out).toContain('is changed on the board only');
     }
-    expect(s.p.run('settings', 'set', OO.KEY, 'sesame', '--by', 'owner', '--owner-said', 'use sesame').code).toBe(0);
-    expect(config()).toBe('sesame');
-    expect(s.log().find((r) => r.event === 'setting-changed')).toMatchObject({ key: OO.KEY, from: 'override', to: 'sesame', by: 'owner', said: 'use sesame' });
+    expect(fs.readFileSync(s.p.env.QUEUE_CONFIG, 'utf8')).toBe(before);
+    expect((await boardSave(s.p.env.QUEUE_CONFIG, 'sesame')).status).toBe(200);
     expect((await s.bash(CREATE)).reason).toContain('If they answer "sesame"');
     s.says('override');
     expect((await s.bash(CREATE)).decision).toBe('deny');
