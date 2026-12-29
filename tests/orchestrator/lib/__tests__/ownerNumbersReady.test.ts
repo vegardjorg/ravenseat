@@ -169,8 +169,7 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
   it.each([
     ['Merge T-1 and then start T-2', 'start'],
     ['Merge T-1, add a changelog line', 'add'],
-    ['ok merge T-1 now, set T-2 on hold', 'set, hold'],
-    ["Merge T-1, don't start T-2", 'start'],
+    ['ok merge T-1 now, set T-2 as next', 'set'],
   ])('SCAN-YES-1: "%s" names T-1 beside another command word: the refusal says so, and its --reading works as printed', (line, words) => {
     const f = merge(line);
     expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
@@ -181,6 +180,13 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
     expect(flag).toBe(`--reading "T-1: merge because '${line}'"`);
     // No finding for a line with "start" (a word that can run text): no hold, but the permission rules decide, not this guard.
     expect(merge(line, ` ${flag}`)?.decision).toBe(words === 'start' ? undefined : 'allow');
+  });
+
+  it.each(["Don't merge T-1, park it", "Merge T-1, don't start T-2", 'ok merge T-1 now, set T-2 on hold'])('SCAN-YES-1: "%s" has a no in it: the refusal names the cause, with the form to fill in only', (line) => {
+    const { reason } = merge(line)!;
+    expect(reason).toContain("the owner's line that names T-1 also holds another command word");
+    expect(reason).toContain(`--reading "T-1: merge because '<the owner's words>'"`);
+    expect(reason).not.toContain(`because '${line}'`);
   });
 
   it('SCAN-YES-1: a line with a question mark gets the form to fill in, and one without the id keeps "no owner line"', () => {

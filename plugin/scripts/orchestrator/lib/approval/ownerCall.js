@@ -405,12 +405,14 @@ function readyFlagStep(call, line, withSaid = false) {
 
 /**
  * The same step for a line that names the call's ids beside another command word ("Merge T-1 and then start T-2"), or null.
- * Two command words pass nothing by themselves (ownerLine.js lineNamesCall), so the session states its reading.
+ * Two command words pass nothing by themselves (ownerLine.js lineNamesCall), so the session states its reading. A line with
+ * a known no (saysNo) gets the form to fill in, never its own words ready to copy.
  */
 function besideStep(call, line, withSaid = false) {
   if (!otherCommands(line?.text, call).length) return null;
   const said = ownerLineKey(line.text);
-  const copy = said.length <= 200 && !NOT_TO_COPY.test(said) && require('../askBundle.js').redact(said).text === said;
+  const words = plainWords(said.replace(/(?<![\w'’])t(?=-\d)/gi, ' ')); // the t of T-1 is not the t of "don't"
+  const copy = said.length <= 200 && !saysNo(words) && !NOT_TO_COPY.test(said) && require('../askBundle.js').redact(said).text === said;
   const quote = copy ? said : "<the owner's words>";
   const reading = `--reading "${callIds(call).ids.map((id) => `${id.toUpperCase()}: ${call.name}`).join(', ')} because '${quote}'"`;
   return `if the owner's line says yes to this call (${ON_A_NO}), run it again with ${withSaid ? `${OWNER_SAID_FLAG} "${quote}" ` : ''}${reading}`;

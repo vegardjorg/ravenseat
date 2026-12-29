@@ -690,6 +690,18 @@ describe('SCAN-YES-1: a plain answer passes the first time', () => {
     expect(opens(ONE, said)).toBe(false);
   });
 
+  it.each(['Ok, hold', 'Yes, pause', 'Cancel it, ok', 'Ok, cancel it', 'Ok, park it', 'Yes, drop it'])('"Yes, merge T-1" with %j on the next line opens none', (stop) => {
+    const run = (next: string) => chat(assistant('Status.'), owner(`Yes, merge T-1\n${next}`)).run(mergeSaid('T-1', 'Yes, merge T-1'))?.decision;
+    expect(run('Ok, thanks')).toBe('allow');
+    expect(run(stop)).toBe('deny');
+  });
+
+  it.each(['go to question 2', 'Go to 2', 'ok, go on to question 2'])('%j moves on to question 2 and is no yes to it', (said) => {
+    const o = chat(assistant('1. Merge T-1 with --allow-guard?\n2. Merge T-2 with --allow-guard?'), owner(said));
+    expect(['T-1', 'T-2'].map((id) => o.run(mergeSaid(id, said))?.decision)).toEqual(['deny', 'deny']);
+    expect(opens(ONE, 'go to the question')).toBe(false);
+  });
+
   it('"approved" in an agent or hook text is no owner line', () => {
     for (const extra of [{ origin: { kind: 'peer' } }, { origin: { kind: 'task-notification' } }, { isSidechain: true }])
       expect(chat(assistant(ONE), owner('approved', extra)).run(mergeSaid('T-1', 'approved'))?.decision).toBe('deny');

@@ -67,7 +67,7 @@ const ASSENT_WORDS = Object.freeze({
 function looseAssentOf(text) {
   const words = wordsOf(ownerLineKey(text));
   const head = ASSENT_HEADS.find((h) => h.every((w, i) => words[i] === w));
-  if (!head) return null;
+  if (!head || GO_TO.test(text)) return null;
   let count = null;
   let verb = HEAD_VERBS[head.join(' ')] ?? null;
   let picks = /\b(?:all|the)\s*[-–−/]\s*\d/i.test(text); // "yes to all - 2" may take 2 away
@@ -147,6 +147,10 @@ const HOLD_WORDS = new Set(
     'nei ikke ikkje inte aldri ingen ingenting uten unntatt unntak bortsett men vent vente stopp senere seinere etterpå bare kun hvis dersom om når etter før først inntil forutsatt såfremt istedenfor heller'
   ).split(' '),
 );
+/** Command words that stop or put aside work ("ok, cancel it"): beside a yes they hold the message as HOLD_WORDS do. */
+const STOP_VERBS = new Set(['hold', 'pause', 'cancel', 'park', 'drop']);
+/** "go to question 2" and "go on to 2" move on to it: that go is no yes. */
+const GO_TO = /\bgo\s+(?:on\s+)?to\b/i;
 /** The numbers or ids an answer line starts with ("1:", "2)", "1-3,5", "T-1 og T-2:") and the rest of the line. */
 const NUMBERS = String.raw`\d{1,2}(?:\s*[-–]\s*\d{1,2})?(?:\s*(?:,|&|og|and)\s*\d{1,2}(?:\s*[-–]\s*\d{1,2})?)*`;
 const NUMBERS_FIRST = new RegExp(String.raw`^\(?(${NUMBERS})[.):]?\s*[-–:,]?\s*(?=\D)(.+)$`, 'i');
@@ -162,7 +166,7 @@ const messageLines = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.tr
  * recommended"; approves: it says approve; verbs: the command words beside the yes ("yes, merge it"), for yesTo to check.
  */
 function yesLine(line) {
-  if (/["“”«»`<>]/.test(line)) return null; // quoted text is not the owner's own yes
+  if (/["“”«»`<>]/.test(line) || GO_TO.test(line)) return null; // quoted text is not the owner's own yes
   let nums = null;
   let ids = null;
   let rest = line;
@@ -205,11 +209,11 @@ function answerLines(text) {
   const lines = messageLines(text);
   if (lines.length < 2 || hasQuestionMark(String(text))) return [];
   const answers = lines.every((l) => {
-    if (yesLine(l)) return true;
+    if (yesLine(l)?.verbs.length === 0) return true;
     // A quoted line is not the owner's own, and a word in another script may be a no this list does not know.
     if (/^[>"“«`]/.test(l) || /[^\p{Script=Latin}\p{N}\p{P}\p{Z}\s$+=👍✅]/u.test(l)) return false;
     const words = plainWords((NUMBERS_FIRST.exec(l) ?? [])[2] ?? l).split(' ').filter(Boolean);
-    return (YES_WORDS.has(words[0]) || YES_PAIRS.has(words.slice(0, 2).join(' '))) && !words.some((w) => HOLD_WORDS.has(w));
+    return (YES_WORDS.has(words[0]) || YES_PAIRS.has(words.slice(0, 2).join(' '))) && !words.some((w) => HOLD_WORDS.has(w) || STOP_VERBS.has(w));
   });
   return answers ? lines : [];
 }
