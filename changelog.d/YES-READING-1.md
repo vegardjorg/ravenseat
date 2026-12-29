@@ -1,0 +1,1 @@
+Fixed: A plain yes now opens a merge when the question names the task and `--allow-guard` and gives a reason after it, as in "May X merge with --allow-guard, raising the limit?"; a question that names two tasks holds.
