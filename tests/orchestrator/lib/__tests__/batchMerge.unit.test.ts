@@ -763,7 +763,7 @@ describe('the bound of the batch gate (the tee, run here with a fake gate)', () 
     const [, code, , ...argv] = BM.teeArgs({ outFile: path.join(folder, 'out.log'), maxMs: 5, gateArgs: ['gate.js'] });
     let out = '';
     const proc = { argv: ['node', ...argv], platform: process.platform, exitCode: undefined as number | undefined, stdout: { write: (t: string) => (out += t) } };
-    const load = (name: string) => (name === 'node:child_process' ? { spawn: () => child } : name.endsWith('treeRun.js') ? TR : require(name));
+    const load = (name: string) => (name.endsWith('child_process') ? { spawn: () => child } : name.endsWith('treeRun.js') ? TR : require(name));
     try {
       const closed = new Promise((resolve) => child.on('close', resolve));
       vm.runInNewContext(code, { require: load, process: proc, setTimeout, clearTimeout });

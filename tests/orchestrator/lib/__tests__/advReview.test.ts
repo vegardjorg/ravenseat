@@ -918,10 +918,10 @@ describe('the time limit of an agent outside the session (cli/advReview.mjs exec
     ['has exited while something holds its output: nothing is ended, its number can be another program\'s', { exitCode: 0, signalCode: null }, []],
     ['was ended by a signal: nothing is ended', { exitCode: null, signalCode: 'SIGTERM' }, []],
   ])('a program that %s', async (_what, state, ended) => {
-    const { exec } = (await import('../../../../plugin/scripts/orchestrator/cli/advReview.mjs')) as any;
+    const { exec: runProgram } = (await import('../../../../plugin/scripts/orchestrator/cli/advReview.mjs')) as any;
     const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new PassThrough(), stderr: new PassThrough(), ...state });
     const killed: number[] = [];
-    const r = await exec('fake', [], { cwd: '.', timeoutMs: 5, envPass: [], start: () => child, kill: (pid: number) => killed.push(pid) });
+    const r = await runProgram('fake', [], { cwd: '.', timeoutMs: 5, envPass: [], start: () => child, kill: (pid: number) => killed.push(pid) });
     expect(killed).toEqual(ended);
     expect(r).toMatchObject({ code: null, timedOut: true });
     expect(child.stdout.destroyed).toBe(true);
