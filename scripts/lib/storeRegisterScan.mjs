@@ -132,6 +132,7 @@ export const ELSEWHERE = {
   'queue.config.json': 'the project config in the tree', 'failure-classes.json': 'docs/queue in the tree', 'failure-rules.json': 'docs/queue in the tree',
   'plugin.json': 'the plugin', 'marketplace.json': 'the plugin', 'hooks.json': 'the plugin', 'packs.json': ['the plugin (review-packs)', ['lib/reviewPacks.js']], 'pebble.json': ['the plugin (demo-data)', ['lib/demoMode.js']],
   'settings.queue.json': 'the plugin', 'queue.config.example.json': 'the plugin', 'pin-local.json': ['the plugin install folder', ['cli/pinLocal.mjs', 'lib/pluginInstall.js']],
+  'install.json': ['~/.ravenseat, the record of install.mjs --user (scripts/userInstall.mjs)', ['lib/pluginInstall.js']],
   'installed_plugins.json': 'the Claude Code user folder', 'known_marketplaces.json': 'the Claude Code user folder', 'keybindings.json': 'the Claude Code user folder',
   'settings.json': 'Claude Code settings', 'settings.local.json': 'Claude Code settings', 'managed-settings.json': 'Claude Code managed settings', 'mcp_config.json': ['a client config (antigravity)', ['lib/clients/antigravity/facts.js']],
   'run.json': ['inside an audit run folder (family audit), or <prompt>.run.json in a review package folder (lib/reviewerStart.js)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs', 'lib/reviewerStart.js']], 'units.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']],
