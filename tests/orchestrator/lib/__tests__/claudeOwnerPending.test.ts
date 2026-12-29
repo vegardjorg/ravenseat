@@ -332,10 +332,13 @@ describe('hook-owner-first.mjs', () => {
 
   it('a waiting message holds the command that pushes, not a line that only mentions one', async () => {
     fs.writeFileSync(tr, [said('2026-12-11T10:00:00Z', 'ok'), owner('2026-12-11T10:01:20Z', 'How far is it?')].join('\n') + '\n');
-    for (const c of ['git commit -m "fix the git push guard" -- a.js', "git commit -m 'why git push waits' -- a.js", 'grep -n "git push" docs/a.md', 'rg "git push origin main" plugin', 'git grep -n "git push" -- a.md', "git log --grep 'git push'", 'ravenseat push-check'])
+    for (const c of ['git commit -m "fix the git push guard" -- a.js', "git commit -m 'why git push waits' -- a.js", 'grep -n "git push" docs/a.md', 'rg "git push origin main" plugin', 'git grep -n "git push" -- a.md', "git log --grep 'git push'", 'git log --grep "git push" | head -5', 'ravenseat push-check'])
       expect(await inProcess(c), c).toBeNull();
     // Also behind another program, and in a text the reading cannot follow.
     for (const c of ['winpty git push', 'git rebase -x "git push" main', 'git grep "git push"; git push', 'git push', 'git -C C:/repo push origin main', 'git -c user.name=x push', 'git status && git -C ../r push', 'bash -c "git push origin main"'])
+      expect((await inProcess(c))?.rule, c).toBe('push');
+    // A program that is no known text reader may run its quoted text, also beside a search.
+    for (const c of ['flock /tmp/l "git push"', 'ssh h "git push origin main"', 'su -c "git push"', 'git grep "git push"; ssh h "git push"', 'rg --pre "git push" x'])
       expect((await inProcess(c))?.rule, c).toBe('push');
     expect((await inProcess('git -C C:\\repo push origin main', 'PowerShell'))?.rule).toBe('push');
     expect(await inProcess('Select-String "git push" a.md', 'PowerShell')).toBeNull();
