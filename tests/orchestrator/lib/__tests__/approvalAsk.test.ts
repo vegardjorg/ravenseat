@@ -2848,6 +2848,11 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
       ['on an indented line of its own', '2. The old folder is still there.\n   Should I delete it?'],
       ['in quotes', '2. The open one: "Should I delete the old folder?"'],
       ['in code marks', '2. `Should I delete the old folder?`'],
+      ['as a point in a fenced block', '```\n2. Should I delete the old folder?\n```'],
+      ['as a point in a block quote', '> 2. Should I delete the old folder?'],
+      ['as a point in bold in a block quote', '> **2.** Should I delete the old folder?'],
+      ['as a whole point in code marks', '`2. Should I delete the old folder?`'],
+      ['in a fenced block under its point', '2. The open one:\n```\nShould I delete the old folder?\n```'],
     ])('the question %s: the yes does not open the proposal beside it', (_, point) => {
       for (const list of [`${LINK}\n${point}`, `${point.replace('2.', '1.')}\n${LINK.replace('1.', '2.')}`])
         for (const said of ['Ja', 'yes', 'Som anbefalt']) expect(given(list, said).decision, `${said}: ${list}`).not.toBe('allow');
@@ -2867,7 +2872,7 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     });
 
     it('a list with only proposals passes as before, also with a point that only tells something or a proposal put as a question', () => {
-      for (const point of ['2. **T-2:** fix the text. Rec: nei.', '2. The report is saved.', '2. **T-2:** delete the old folder? Rec: nei.', '2. See https://example.com/a?b=1 for the log.'])
+      for (const point of ['2. **T-2:** fix the text. Rec: nei.', '2. The report is saved.', '2. **T-2:** delete the old folder? Rec: nei.', '2. See https://example.com/a?b=1 for the log.', '2. **T-2:** the text "Sure?" goes. Rec: nei.', '```\n2. npm test\n```'])
         for (const said of ['Ja', 'yes', 'Som anbefalt']) {
           const got = given(`${LINK}\n${point}`, said);
           expect(got.decision, `${said}: ${point}`).toBe('allow');
