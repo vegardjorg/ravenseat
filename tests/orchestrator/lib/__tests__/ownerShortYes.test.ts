@@ -45,7 +45,7 @@ function chat(...rows: string[]) {
     ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => data),
     questionOf: (id: string) => QUESTIONS[id.toUpperCase()] ?? null,
   };
-  return { data, run: (command: string) => AA.overrideFinding(command, o) as { decision: string; rule: string; reason: string } | null };
+  return { data, run: (command: string, more: object = {}) => AA.overrideFinding(command, { ...o, ...more }) as { decision: string; rule: string; reason: string } | null };
 }
 const QUESTIONS: Record<string, unknown> = {
   'Q-7': { choices: ['Keep', 'Change'], recommendation: 'Keep' },
@@ -524,6 +524,90 @@ describe('MERGE-YES-PLAIN-1 (FR-268): a short yes to a plain merge question afte
       expect(reading).toBeTruthy();
       expect(run(`${mergeSaid('T-1', said)} --reading "${reading}"`)?.decision).toBe('allow');
     }
+  });
+});
+
+describe('YES-READING-1 (FR-288): a plain yes to a question that names the task and --allow-guard opens that merge', () => {
+  const NO = 'Kan T-1 merges med `--allow-guard`, så tallet på tillatte ende-til-ende-testfiler øker fra 369 til 370?';
+  const EN = 'May T-1 merge with `--allow-guard`, raising the limit from 369 to 370? Rec: yes.';
+  const ask = (q: string, said: string) => chat(assistant(q), owner(said)).run(mergeSaid('T-1', said));
+
+  it.each([
+    [NO, 'Ja'],
+    [`T-2 is parked and T-3 is in review.\n\n${NO}`, 'Ja'],
+    [EN, 'As recommend'],
+    ['Can T-1 be merged with --allow-guard, which raises the limit?', 'yes'],
+    ['T-1: merge it with --allow-guard, to raise the limit?', 'ok'],
+  ])('passes once: %s', (q, said) => {
+    const o = chat(assistant(q), owner(said));
+    expect(o.run(mergeSaid('T-1', said))?.decision).toBe('allow');
+    expect(o.run(mergeSaid('T-1', said))).toMatchObject({ decision: 'deny', rule: 'owner-line-one-pass' });
+  });
+
+  it.each(['Nei', 'Ja?', 'Hvorfor øker tallet?', 'ja, men vent', 'Start neste oppgave'])('a no, a question back or another subject holds: %j', (said) => {
+    for (const q of [NO, EN]) expect(ask(q, said)?.decision, q).toBe('deny');
+  });
+
+  it.each([
+    ['another task', NO.replace('T-1', 'T-2'), /names T-2, not T-1 alone/],
+    ['two tasks in the question', 'May T-1 and T-2 merge with --allow-guard?', /names T-1 and T-2, not T-1 alone/],
+    ['two tasks, merge first', 'Merge T-1 and T-2 with --allow-guard?', /names T-1 and T-2, not T-1 alone/],
+    ['a second task beside the question', `T-2 waits for this. ${EN}`, /names T-1 and T-2, not T-1 alone/],
+    ['a question about a merge that ran', 'Was T-1 merged with --allow-guard, raising the limit?', /does not plainly ask to merge T-1/],
+    ['another step', 'Shall I park T-1, merged with --allow-guard?', /does not plainly ask to merge T-1/],
+  ])('%s holds, with no --reading to copy', (_, q, lacked) => {
+    const f = ask(q, 'Ja');
+    expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(f!.reason).toMatch(lacked);
+    expect(f!.reason).not.toContain('--reading');
+  });
+
+  it.each([
+    ['a condition', 'Can T-1 be merged with --allow-guard when CI is green?'],
+    ['a condition after the reason', 'May T-1 merge with --allow-guard, raising the limit, once CI is green?'],
+    ['a condition in the advice', `${EN.replace('Rec: yes.', 'Rec: yes, if CI is green.')}`],
+    ['a condition in Norwegian', 'Kan T-1 merges med --allow-guard hvis CI er grønn?'],
+    ['a later time', 'Can T-1 be merged with --allow-guard tomorrow?'],
+    ["an n't", "Can T-1 be merged with --allow-guard, since the limit isn't raised?"],
+    ['another step for the task in a second sentence', `${EN} Shall I drop T-1?`],
+    ['another step for the task before it', `Shall I park T-1? ${EN}`],
+    ['another step for the task in a numbered list', `1. ${EN}\n2. Shall I cancel T-1?`],
+  ])('%s: the rule of main holds it: %s', (_, q) => {
+    expect(ask(q, 'Ja')).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+  });
+
+  it.each([
+    ['a condition main lets through', 'Merge T-1 with --allow-guard when CI is green?', 'Ja'],
+    ['the merge picked by its number', `1. ${EN}\n2. Shall I cancel T-1?`, '1 ja'],
+    ['a hyphenated word with a digit', 'Merge T-1 with --allow-guard, raising the e2e-file count?', 'Ja'],
+    ['a lower case word that ends in a number', `${EN} The log is utf-8.`, 'Ja'],
+    ['a friction id', `${EN} It closes FR-288.`, 'Ja'],
+    ['the first question of FR-288 with an advice', `${NO} Rec: ja.`, 'Ja'],
+    ['what happens on a no', `${EN} If no, it waits. Reply: yes / no`, 'Ja'],
+  ])('%s passes: %s', (_, q, said) => {
+    expect(ask(q, said)?.decision).toBe('allow');
+  });
+
+  it.each(['May T-1 and t-2 merge with --allow-guard?', `${EN} cicd-RV135 waits.`, `${EN} TOKEN-POLL-HINT waits.`])('a word that reads as a task id is a second task: %s', (q) => {
+    expect(ask(q, 'Ja')?.decision).toBe('deny');
+  });
+
+  it('no question before the yes: held with a question that names the id, and the --reading it prints passes word for word', () => {
+    const o = chat(assistant('T-1 is in review.'), owner('Ja'));
+    const f = o.run(mergeSaid('T-1', 'Ja'));
+    expect(f?.decision).toBe('deny');
+    expect(f!.reason).toContain('"Merge T-1 with --allow-guard?"');
+    const flag = /--reading "[^"]+"/.exec(f!.reason)?.[0];
+    expect(flag).toBe(`--reading "T-1: yes to this call because 'Ja'"`);
+    expect(o.run(`${mergeSaid('T-1', 'Ja')} ${flag}`)?.decision).toBe('allow');
+    // The second call of FR-288 as it was typed in Bash: the same text in single quotes, its own quote marks escaped.
+    const typed = `${merge('T-1')} --owner-said 'Ja' --reading 'T-1: yes to this call because '\\''Ja'\\'''`;
+    expect(passes(chat(assistant('T-1 is in review.'), owner('Ja')).run(typed, { tool: 'Bash' }))).toBe(true);
+  });
+
+  it('a yes from an agent or a hook is no owner line', () => {
+    for (const extra of [{ origin: { kind: 'peer' } }, { origin: { kind: 'task-notification' } }, { isSidechain: true }])
+      expect(chat(assistant(NO), owner('Ja', extra)).run(mergeSaid('T-1', 'Ja'))?.decision, JSON.stringify(extra)).toBe('deny');
   });
 });
 

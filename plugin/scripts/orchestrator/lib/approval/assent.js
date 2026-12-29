@@ -410,11 +410,14 @@ function yesCovers(line, call, { ids = [], files = [], trusted = false, stopped 
       const read = `${scope.text}\n${from.text}`;
       if ((files.length || !answers) && (UNCLEAR.test(read) || adviceStops(item, asked, advised))) continue;
       if (files.length && OTHER_STEP.test(read)) continue;
-      hits.push({ named, text: scope.text, files: from.files });
+      if (name === 'merge' && besideFlag(item, call, ids).length) continue;
+      hits.push({ named, text: scope.text, files: from.files, item });
     }
     if (!ids.every((id) => hits.some((h) => h.named.includes(id)))) return false;
     if (!files.map(foldPath).every((f) => hits.some((h) => h.files.includes(f) || h.files.includes(f.split('/').pop())))) return false;
     if (grantOnly) return true;
+    // Any doubt (a condition, a second question) leaves it to the rules below.
+    if (name === 'merge' && ids.length === 1 && hits.some((h) => asksFlagMerge(h.item, call, ids[0])) && !answersSeveral(answeredBy(yes, call, ids), asked)) return true;
     const text = hits.map((h) => h.text).join('\n');
     if (answers) return commandWordsBeforeIds(text, call, ids).every((w) => w === name);
     const tokens = lineTokens(text); // it drops the dashes before a flag
@@ -447,14 +450,14 @@ const MERGE_END = [
   String.raw`)(?: (?:from|fra) \d+)?(?: (?:to|til|by|med) \d+)?)?\?$`,
 ].join('');
 /** "§" stands for the task's id; "it" is the task only when its sentence has no id ("merge it into T-1" is another subject). */
-const ASKS_MERGE = new RegExp(
-  `^(?:${[
-    `${MERGE_LEAD}merge (?:(?:task|oppgave) )?(?:§|it|den|det)`,
-    `${MERGE_LEAD}${MERGE_MAY} (?:(?:task|oppgave) )?§ (?:(?:now|still|also|nå|også|likevel|be|bli) )*${MERGE_FORM}`,
-    `§ ?[:,–—-] ${MERGE_LEAD}(?:merge(?: (?:it|den|det))?|${MERGE_MAY} (?:it|den|det) (?:(?:now|still|nå|likevel|be|bli) )*${MERGE_FORM})`,
-  ].join('|')})${MERGE_END}`,
-  'iu',
-);
+const MERGE_ASK = `^(?:${[
+  `${MERGE_LEAD}merge (?:(?:task|oppgave) )?(?:§|it|den|det)`,
+  `${MERGE_LEAD}${MERGE_MAY} (?:(?:task|oppgave) )?§ (?:(?:now|still|also|nå|også|likevel|be|bli) )*${MERGE_FORM}`,
+  `§ ?[:,–—-] ${MERGE_LEAD}(?:merge(?: (?:it|den|det))?|${MERGE_MAY} (?:it|den|det) (?:(?:now|still|nå|likevel|be|bli) )*${MERGE_FORM})`,
+].join('|')})`;
+const ASKS_MERGE = new RegExp(`${MERGE_ASK}${MERGE_END}`, 'iu');
+/** YES-READING-1: the same ways to ask, with an override flag right after them. What follows is the reason, in any words. */
+const ASKS_FLAG_MERGE = new RegExp(`${MERGE_ASK}(?: (?:now|nå))? (?:with|med) --allow-`, 'iu');
 /** A merge at another time or on a condition, beside HOLD_WORDS: a yes to it is no yes to this merge. */
 const MERGE_LATER = new Set('tomorrow tonight next assuming provided whenever morgen kveld neste'.split(' '));
 /** Parts of the house format that hold a "no" but set no condition on a yes: the reply hint, and what happens on a no. */
@@ -487,14 +490,49 @@ function answersSeveral(answered, asked) {
   return [...items].flatMap(sentencesOf).length > 1 || [...items].length > 1;
 }
 
+/** The task's own id as a whole word, for "§". */
+const ownId = (id) => new RegExp(String.raw`(?<![\p{L}\p{N}_-])${id.replace(/[.*+?^$()[\]{}|\\]/g, '\\$&')}(?![\p{L}\p{N}_-])`, 'giu');
+
+/**
+ * YES-READING-1 (FR-288): does a sentence of this item ask to merge the task `id` with every --allow-* flag of the call? The
+ * flag names the override, so the reason after it may hold any word ("raising the limit"), also one that is a command
+ * word elsewhere, and "merged" and "merges" count as "merge" does. A word for a condition, a later time or a no: false.
+ */
+function asksFlagMerge(item, call, id) {
+  const flags = allowFlags(call).map((f) => f.slice(2));
+  return flags.length > 0 && !holdsBack(item) &&sentencesOf(item).some((s) => ASKS_FLAG_MERGE.test(s.replace(ownId(id), '§')) && flags.every((f) => lineTokens(s).has(f)));
+}
+
+/**
+ * Does a word of idsIn read as a task id: its last part has a digit or no lower case letter, and it has an upper case letter
+ * or starts as the call's own id does (t-2 beside T-1)? "e2e-file" and "utf-8" do not, nor does a friction id (FR-288).
+ */
+const readsAsTask = (w, ids) =>
+  !/^FR-\d+$/i.test(w) &&
+  /-(?:\w*\d\w*|[A-Z_]+)$/.test(w) &&
+  (/[A-Z]/.test(w) || ids.some((id) => w.startsWith(id.slice(0, id.indexOf('-') + 1) || '-')));
+
+/** YES-READING-1: the other task ids in an item that names an override flag of the call: a yes to it is for no one task. */
+function besideFlag(item, call, ids) {
+  const tokens = lineTokens(item.text);
+  return allowFlags(call).some((f) => tokens.has(f.slice(2))) ? idsIn(item.text).filter((w) => !onlyIds(w, ids) && readsAsTask(w, ids)) : [];
+}
+
+/** Does this item hold a word for a condition, a later time or a no, the house format's own (NO_BRANCH) aside? */
+function holdsBack(item) {
+  const whole = noPaths(item.upToNext.replace(NO_BRANCH, ' '));
+  return /n['’]t\b/i.test(whole) || plainWords(whole).split(' ').some((w) => HOLD_WORDS.has(w) || MERGE_LATER.has(w));
+}
+
 /** Does this item ask, in plain words and on no condition, to merge the task `id`, and nothing else? */
 function asksToMerge(item, id) {
-  const own = new RegExp(String.raw`(?<![\p{L}\p{N}_-])${id.replace(/[.*+?^$()[\]{}|\\]/g, '\\$&')}(?![\p{L}\p{N}_-])`, 'giu');
-  const whole = noPaths(item.upToNext.replace(NO_BRANCH, ' '));
-  if (/n['’]t\b/i.test(whole) || plainWords(whole).split(' ').some((w) => HOLD_WORDS.has(w) || MERGE_LATER.has(w))) return false;
+  if (holdsBack(item)) return false;
   const [text = '', ...more] = sentencesOf(item);
-  return !more.length && !UNCLEAR.test(text) && ASKS_MERGE.test(text.replace(own, '§'));
+  return !more.length && !UNCLEAR.test(text) && ASKS_MERGE.test(text.replace(ownId(id), '§'));
 }
+
+/** The entries of yesTo's list that answer for the call's task: all, but those an id in the owner's line leaves out. */
+const answeredBy = (yes, call, ids) => yes.filter(({ item, only }) => !only || [...askedNames([item], call, ids).keys()].some((id) => only.has(id)));
 
 /**
  * What the questions the owner's yes answers (yes: yesTo's list) lack to be a plain question about merging the call's one
@@ -503,9 +541,10 @@ function asksToMerge(item, id) {
  */
 function plainLack(yes, asked, call, ids) {
   const shown = ids[0].toUpperCase();
-  const answered = yes.filter(({ item, only }) => !only || [...askedNames([item], call, ids).keys()].some((id) => only.has(id)));
+  const answered = answeredBy(yes, call, ids);
   const names = askedNames(answered.map((x) => x.item), call, ids);
   if (!names.size) return `does not name ${shown}`;
+  for (const w of answered.flatMap(({ item }) => besideFlag(item, call, ids))) if (!names.has(w.toLowerCase())) names.set(w.toLowerCase(), w);
   if (names.size > 1 || !names.has(ids[0])) return `names ${[...names.values()].slice(0, 5).join(' and ')}, not ${shown} alone`;
   const tokens = lineTokens(answered.map((x) => x.item.text).join('\n'));
   const flags = allowFlags(call).filter((f) => !tokens.has(f.slice(2)));
