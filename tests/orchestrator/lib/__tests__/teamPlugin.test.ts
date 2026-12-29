@@ -295,6 +295,52 @@ describe('what is shared', () => {
     expect(JSON.stringify(w.files())).not.toMatch(/ghp_|q7q7/);
   });
 
+  it('only a new task is masked: no command or timer run of mine rewrites the text of a colleague', async () => {
+    const w = await team();
+    await w.kari.run(['add', 'Upgrade postgres', '--description', 'postgres 17']);
+    const id = w.tasks().find((t) => t.title === 'Upgrade postgres')!.id;
+    const now = () => w.tasks().find((t) => t.id === id)!;
+    const text = { title: 'Upgrade postgres', description: 'postgres 17' };
+    fs.writeFileSync(path.join(w.root, '.env'), 'DB_USER=postgres\n');
+    S.core('secretLiterals.js').reset({ mainTree: w.root });
+    try {
+      expect((await w.ola.run(['assign', id, 'ola'])).code).toBe(0);
+      expect(now()).toMatchObject({ ...text, responsible: 'ola' });
+      expect((await w.ola.run(['leave'])).code).toBe(0);
+      expect(now()).toMatchObject({ ...text, responsible: null });
+      await taking(w.kari, 'kari', id);
+      await (await w.kari.open()).tick(async () => ({ status: 'review' }));
+      expect(now()).toMatchObject({ ...text, status: 'review' });
+      expect((await w.kari.run(['drop', id])).code).toBe(0);
+      expect(now()).toMatchObject({ ...text, status: 'dropped' });
+      expect((await w.kari.run(['add', 'Move postgres'])).out).toContain('"Move [REDACTED:env-value]"');
+    } finally {
+      S.core('secretLiterals.js').reset();
+    }
+  });
+
+  it('a link with a login or a known secret is refused, and a plain one is sent', async () => {
+    const w = await team();
+    const before = w.files();
+    for (const link of ['https://kari:fake-pass@git.example/x', 'https://fake-login@git.example/x', `https://git.example/x?t=ghp_${'a1B2'.repeat(9)}`]) {
+      const r = await w.kari.run(['add', 'X', '--link', link]);
+      expect(r).toMatchObject({ code: 1, out: '', err: expect.stringContaining('the link holds a login') });
+      expect(r.err).not.toMatch(/fake-|ghp_/);
+    }
+    expect(w.files()).toEqual(before);
+    await w.kari.run(['add', 'X', '--link', 'https://git.example/x/@kari?to=a@b']);
+    expect(w.tasks().find((t) => t.title === 'X')!.link).toBe('https://git.example/x/@kari?to=a@b');
+  });
+
+  it('a text that is cut at a space is known again after a send that was cut off', async () => {
+    const w = await team();
+    const words = ['add', `${'x'.repeat(199)} y`, '--description', `first\n${'x'.repeat(1993)} y`];
+    w.kari.next = 'dies';
+    expect((await w.kari.run(words)).code).toBe(1);
+    expect((await w.kari.run(words)).code).toBe(0);
+    expect(w.tasks().filter((t) => t.title.startsWith('xx'))).toHaveLength(1);
+  });
+
   it('what comes in is cleaned and cut', async () => {
     const w = await team();
     const evil = `${String.fromCharCode(27)}[2JTitle${String.fromCharCode(0x202e)}\nx`;

@@ -83,11 +83,12 @@ export const recordOf = (o) => ({
   mark: line(o.mark, 40) || null,
 });
 
-/** A title and a description as they are sent: secrets masked as in the backup, before the cut, which could split one. */
-function masked({ title, description }) {
-  const mask = (text) => core('backup.js').maskFile('text', text).text;
-  return { title: line(mask(line(title, Infinity)), 200), description: lines(mask(lines(description, Infinity)), 2000) };
-}
+const mask = (text) => core('backup.js').maskFile('text', text).text;
+/**
+ * The title and description of a new task: secrets masked as in the backup, before the cut, which could split one.
+ * Only for a new task: the values of this computer's .env must not rewrite what a colleague wrote.
+ */
+const masked = ({ title, description }) => ({ title: line(mask(line(title, Infinity)), 200).trim(), description: lines(mask(lines(description, Infinity)), 2000).trim() });
 
 /** The object in a file of the repo and its state: 'ok', 'newer' (a later format) or 'unreadable'. text null: too large, or no plain file. */
 function parsed(text) {
@@ -341,7 +342,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
 
   const newId = () => `t-${Array.from(randomBytes(8), (b) => 'abcdefghijklmnopqrstuvwxyz234567'[b % 32]).join('')}`;
   const person = (name) => ({ format: FORMAT, name, updatedAt: stamp() });
-  const sealed = (r) => recordOf({ ...r, ...masked(r), updatedAt: stamp(), mark: randomBytes(5).toString('hex') });
+  const sealed = (r) => recordOf({ ...r, updatedAt: stamp(), mark: randomBytes(5).toString('hex') });
   /** The tasks started on this computer, { shared id: local id }: the same name can be used on two of them. */
   const here = () => readJson('here.json') ?? {};
 
@@ -370,6 +371,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
 
   /** A new task. The same one again after a send that was cut off, but did arrive, is not added twice. */
   async function add({ title, description = '', responsible = null, link = null }) {
+    if (link !== null && (/^https?:\/\/[^/?#]*@/i.test(link) || mask(link) !== link)) throw new Fault('the link holds a login, a known secret or a value from this project\'s .env, so the task was not added. Give a link without it');
     let twin = null;
     const same = masked({ title, description });
     const r = await change(null, (_, view, earlier) => {
@@ -378,7 +380,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
       twin = was && !ended && was.title === same.title && was.description === same.description ? was : null;
       if (twin) return null;
       if (responsible !== null && !view.people.some((p) => p.name === responsible)) return `there is no ${responsible} in the team. The team: ${view.people.map((p) => p.name).join(', ')}`;
-      return { title, description, responsible, link, status: 'open', addedBy: joined.name, since: stamp() };
+      return { ...same, responsible, link, status: 'open', addedBy: joined.name, since: stamp() };
     });
     return twin ? { ...r, record: twin } : r;
   }
