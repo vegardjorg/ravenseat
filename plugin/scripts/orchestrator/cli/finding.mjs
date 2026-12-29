@@ -8,7 +8,7 @@
 //        (a fresh project; an agent may not run ravenseat project) it creates one called general. --cause names the
 //        merged task(s) the finding is a defect of (a post-merge defect in the right-first-time figure).
 //   ravenseat finding list [--all] [--json]
-//        the findings nobody has triaged yet (--all: every finding)
+//        the findings nobody has triaged yet (--all: every finding), and which of the new ones a finished task names
 //   ravenseat finding show|get <id> [--json]
 //        one entry, as `ravenseat plan get <id>` prints it (cli/plans.mjs); writes nothing
 //   ravenseat finding stages [--apply] [--json]
@@ -93,8 +93,15 @@ function findingList() {
     console.log(cut(`${r.new ? 'NEW ' : '    '}${r.id.padEnd(16)} ${r.priority.padEnd(6)} ${r.title}${from}${times}`, WIDTH));
     if (r.files.length) console.log(cut(`${' '.repeat(21)}files: ${r.files.join(', ')}`, WIDTH));
   }
+  const named = rows.filter((r) => r.named_by.length);
+  if (named.length)
+    console.log(
+      `Named by a finished task, so maybe fixed (${named.length}; look, then close): ` +
+        `${named.map((r) => `${r.id} (${r.named_by.join(', ')})`).join('; ')}`,
+    );
   console.log(
-    `Triage: ${CLI} plan prioritize <id> now|owner|drop --reason "...", ${CLI} plan edit <id> --field maturity=investigated, ` +
+    `Triage: ${CLI} plan prioritize <id> now|owner|later|drop --reason "..." (later keeps it for later), ` +
+      `${CLI} plan verify <id> --findings "COVERED: ..." when it is fixed, ${CLI} plan edit <id> --field maturity=investigated, ` +
       `or tasks with ${CLI} add --file <f> --plan <id>.`,
   );
 }

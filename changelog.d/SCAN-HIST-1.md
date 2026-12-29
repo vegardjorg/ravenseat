@@ -1,0 +1,1 @@
+Fixed: a finding kept for later or marked COVERED leaves the not triaged list, combining two findings keeps the data of both, `follow close` keeps the assessment written in the report, finished tasks are archived in groups, and older changelog months are no longer removed early because the newest ones are large

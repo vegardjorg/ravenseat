@@ -6,7 +6,7 @@
 // or in the handover note. The entries live in <dataFolder>/follow.json (gitignored, next to queue.json) and are written
 // by `queue.mjs follow` under the same lock as the queue. Only the pure rules live here (no file, no clock):
 //   - the data model and the validation (add), the due date (effectiveStatus), log, extend, close and markReported;
-//   - the report from the template (reportText), and the lines for queue.mjs show, orchestrator pulse and follow
+//   - the report from the template (reportText) or into the file already there (mergedReport), and the lines for queue.mjs show, orchestrator pulse and follow
 //     (shortLines and friends).
 //
 // The statuses: active -> to-report (the end date is reached; computed, and stored at the next write) -> reported
@@ -227,6 +227,8 @@ function close(reg, id, input, { now }) {
 
 // ---- The report --------------------------------------------------------------------------------------------------
 const PLACEHOLDER = '(assessed by the orchestrator)';
+/** The sections people write in; the ones before them come from the entry alone. */
+const WRITTEN = ['Findings', 'Deviations and losses', 'Recommendation', 'Owner decision'];
 
 /** The report as markdown, with the fixed headings of the template; setup, measurements and log are filled in. */
 function reportText(p, { now }) {
@@ -272,6 +274,51 @@ function reportText(p, { now }) {
   section('Recommendation', [PLACEHOLDER]);
   section('Owner decision', [p.decision ?? `(not decided; ravenseat follow close ${p.id} --decision "...")`]);
   return `${out.join('\n')}\n`;
+}
+
+/** A report file in parts: { name, body } per `## ` heading (what comes before the first one is left out). */
+function reportParts(report) {
+  const out = [];
+  for (const line of report.split(/\r?\n/)) {
+    const h = /^## (.*)$/.exec(line);
+    if (h) out.push({ name: h[1].trim(), body: [] });
+    else out.at(-1)?.body.push(line);
+  }
+  return out;
+}
+
+/**
+ * The report text when the file is there already (`old`), so what the orchestrator wrote in it stays (SCAN-HIST-1).
+ * A closed entry: only the text under Owner decision is replaced; without that heading the decision is added at the end.
+ * An open one (a second follow report): the template again, but a section from Findings on that holds more than the
+ * template's lines is kept as it is, and so are headings of its own. A file that lacks a heading of the template is
+ * kept whole.
+ */
+function mergedReport(old, p, { now }) {
+  if (p.decision != null) {
+    const lines = old.split(/\r?\n/);
+    const at = lines.findLastIndex((l) => /^## Owner decision\s*$/.test(l));
+    if (at < 0) return `${old.trimEnd()}\n\n## Owner decision\n\n${p.decision}\n`;
+    const next = lines.findIndex((l, i) => i > at && /^## /.test(l));
+    return `${[...lines.slice(0, at + 1), '', p.decision, '', ...(next < 0 ? [] : lines.slice(next))].join('\n').trimEnd()}\n`;
+  }
+  const fresh = reportText(p, { now });
+  if (!old.trim()) return fresh;
+  const had = reportParts(old);
+  if (REPORT_TEMPLATE.some((name) => !had.some((x) => x.name === name))) return old;
+  const template = reportParts(fresh);
+  const intro = old.slice(0, old.search(/^## /m)).split(/\r?\n/).filter((l) => l.trim() && !/^(# |Generated )/.test(l));
+  const out = [fresh.slice(0, fresh.indexOf('\n## ')).trimEnd(), ...(intro.length ? [intro.join('\n')] : [])];
+  const seen = new Set();
+  for (const part of had) {
+    const own = template.find((x) => x.name === part.name);
+    const known = new Set([...(own?.body ?? []).map((l) => l.trimEnd()), '- (no text in the log)', PLACEHOLDER, '']);
+    const first = own && !seen.has(part.name);
+    seen.add(part.name);
+    const filled = !first || (WRITTEN.includes(part.name) && part.body.some((l) => !known.has(l.trimEnd())));
+    out.push(`## ${part.name}\n${(filled ? part : own).body.join('\n').trimEnd()}`);
+  }
+  return `${out.join('\n\n')}\n`;
 }
 
 // ---- Views -------------------------------------------------------------------------------------------------------
@@ -418,6 +465,7 @@ module.exports = {
   markReported,
   close,
   reportText,
+  mergedReport,
   followCounts,
   countLine,
   shortLines,
