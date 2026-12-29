@@ -59,7 +59,9 @@ describe('items from the inbox', () => {
     const q = byKey['decide:Q-1'];
     expect(q.options.map((o: any) => o.label)).toEqual(['Vendor A', 'Vendor B']);
     expect(q.options.map((o: any) => o.recommended)).toEqual([false, true]);
-    expect(q.options[1].action).toEqual({ type: 'resolve', sp: 'Q-1', choice: 2 });
+    // The text goes with the number, so the server can refuse a click on a card whose choices have changed since.
+    expect(q.options[1].action).toEqual({ type: 'resolve', sp: 'Q-1', choice: 2, choiceText: 'Vendor B' });
+    expect(D.boardCall(q.options[1].action).body).toEqual({ type: 'resolve', sp: 'Q-1', choice: 2, choiceText: 'Vendor B' });
     expect(q.free.action).toEqual({ type: 'resolve', sp: 'Q-1', answer: null });
   });
 

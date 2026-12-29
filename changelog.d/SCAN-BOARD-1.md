@@ -1,0 +1,1 @@
+Fixed: On the board, an auto-accept cap that is not a number ("60 min") gives an error and no longer removes the cap, and an answer to a question whose choices changed after the card was drawn is not saved: the card asks you to look again.

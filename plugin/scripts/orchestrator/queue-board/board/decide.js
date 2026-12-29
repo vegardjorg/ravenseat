@@ -46,6 +46,7 @@ t.decide = {
   listScroll: 0, // where the list was, for Back to the list
   notice: null, // { id, draft }: the open question was answered elsewhere
   keep: new Set(), // keys with "Keep as design choice" pressed (catalog.captureAnswers, roadmap 0z Z-A)
+  changed: new Set(), // keys whose answer was refused because the choices had changed: the card says so (questionChanged)
   doneOpen: false, // "Decided today" is open
   forYouOpen: false, // "Decided for you" is open
   nbOpen: false, // "Not building" is open (roadmap 0f)
@@ -205,6 +206,7 @@ function scheduleDecision(item, option, text) {
   t.decide.openKey = order[i + 1] ?? null;
   t.decide.listShown = false;
   t.decide.hidden.add(item.key);
+  t.decide.changed.delete(item.key);
   t.decide.form = null;
   t.decide.draft.delete(item.key);
   t.decide.formOf.delete(item.key);
@@ -257,6 +259,16 @@ async function saveSeen(item, label) {
   if (t.view === 'decisions') drawDecisions(false);
 }
 
+/**
+ * The server refused the answer because the question's choices changed after the card was drawn (api/actions.mjs): marks
+ * the card and gives the line to show. Null for any other error.
+ */
+function questionChanged(key, id, e) {
+  if (e?.answer?.questionChanged !== true) return null;
+  t.decide.changed.add(key);
+  return `${id}: the question has changed, so your answer was not saved. Look at the card again.`;
+}
+
 /** Writes the waiting answer now (the timer, a new answer, or leaving the page). */
 async function commitDecision() {
   const p = t.decide.pending;
@@ -271,9 +283,9 @@ async function commitDecision() {
       messageWithInfo(p.label, answer);
       t.decide.keep.delete(p.item.key);
     } else t.decide.hidden.delete(p.item.key); // the owner cancelled at the guard: the card comes back
-  } catch {
+  } catch (e) {
     // L5: a plain sentence, never the raw error text; the card comes back so the owner can answer again.
-    message(`${p.item.id}: the answer could not be saved. The card is back, so you can try again.`, true);
+    message(questionChanged(p.item.key, p.item.id, e) ?? `${p.item.id}: the answer could not be saved. The card is back, so you can try again.`, true);
     t.decide.hidden.delete(p.item.key);
     t.decide.focusKey = p.item.key;
   }
@@ -403,8 +415,8 @@ async function retryLeftDecision() {
     const answer = await writeWithGuard(call.path, call.body);
     if (answer) messageWithInfo(x.label, answer);
     else message(`${x.id}: the answer from your last visit was not saved. The card is there, so you can answer again.`, true);
-  } catch {
-    message(`${x.id}: the answer from your last visit could not be saved. The card is there, so you can answer again.`, true);
+  } catch (e) {
+    message(questionChanged(x.key, x.id, e) ?? `${x.id}: the answer from your last visit could not be saved. The card is there, so you can answer again.`, true);
   }
   await update(true);
   drawDecisionsTab();
@@ -813,6 +825,9 @@ function decisionCard(item, focusKey, { check = false } = {}) {
           // closed "Details" fold, so the card reads as its title and its buttons.
           detailsFold(item),
         ]),
+    t.decide.changed.has(item.key)
+      ? el('p', { class: 'setting-error', text: 'The question changed after you answered, so nothing was saved. Look again and choose.' })
+      : null,
     open ? decisionForm(item) : decisionButtons(item),
     // UXD-3: the "Keep as ..." checkbox is quiet and comes after the answers (tick it, then answer).
     keepRow(item),
@@ -1927,7 +1942,7 @@ function cardSignature(item, check) {
   if (t.decide.form?.key === item.key) return null;
   const picked = (item.verb === 'check' ? t.selectedQa : item.verb === 'approve' ? t.selectedSuggestion : null)?.has(item.id) ?? false;
   try {
-    return JSON.stringify([item, check, picked, t.decide.keep.has(item.key), t.data?.captureAnswers ?? null, t.data?.questionLines?.[item.id] ?? null]);
+    return JSON.stringify([item, check, picked, t.decide.keep.has(item.key), t.decide.changed.has(item.key),t.data?.captureAnswers ?? null, t.data?.questionLines?.[item.id] ?? null]);
   } catch {
     return null;
   }
