@@ -1963,30 +1963,6 @@ function pushQuestionOf(text, target) {
   return named.ok && words.some((w) => PUSH_ORDER.has(w.toLowerCase())) ? { text: q.text, shas: named.shas } : null;
 }
 
-/** A stop, a choice or a wait anywhere in a plan question: no yes to it is read (proofPlanOf). */
-const PLAN_STOP =
-  /(?<!\p{L})(?:not|no|never|\p{L}+n['’]t|dont|skip|without|instead|rather|or|unless|except|hold|stop|cancel|avoid|drop|leave|postpone|delay|wait|ikke|ingen|aldri|nei|hopp|uten|isteden|istedenfor|heller|eller|unntatt|avbryt|stopp|dropp|utsett|vent)(?!\p{L})/iu;
-const PLAN_WHEN = /(?<!\p{L})(?:when|once|after|until|before|if|når|etter|før|hvis|dersom|om|innen)(?!\p{L})/iu;
-
-/**
- * FR-285: does an assistant text ask one question that names other steps first (fixes) and then, as a step of its own, the CI
- * proof push of the base to batch/ ("Shall I fix these, push main to batch/ for a full CI, then push main when green")? The
- * tip is meant to move before that push, so a yes to it lasts (pushYesCheck). The batch/ step holds known words only
- * (namesPush); a condition may stand only after it, in a step that names a push or the base. Pure.
- */
-function proofPlanOf(text, target) {
-  const q = onePushQuestion(text);
-  if (!q || PLAN_STOP.test(q.text) || !(ASK_OPENING.test(q.words.join(' ').toLowerCase()) || /^(?:fix|fiks|rett)$/i.test(q.words[0]))) return false;
-  const steps = q.text.split(/[,;]|(?<!\p{L})(?:and|then|og|så|deretter)(?!\p{L})/iu).filter((s) => askWords(s).length);
-  const isProof = (step) => {
-    const words = askWords(step.replace(/(?<!\p{L})(?:(?:new|full|ny|hel) )+(?=ci(?!\p{L}))/giu, ''));
-    return words.some((w) => PUSH_ORDER.has(w.toLowerCase()) || w.toLowerCase() === 'ci') && namesPush(words, target).ok;
-  };
-  const at = steps.findIndex(isProof);
-  const pushes = (step) => askWords(step).some((w) => w === target.base || PUSH_ORDER.has(w.toLowerCase()));
-  return at > 0 && steps.every((s, i) => !PLAN_WHEN.test(s) || (i > at && pushes(s)));
-}
-
 /**
  * Is this owner line a clear order to send the tag out ("push tag v0.35.0", "Oppdater tag på github")? It opens with the
  * verb, says push, or says tag and names the remote with no word of a release (updating the GitHub release pushes no
@@ -2192,8 +2168,6 @@ const onChatLine = (text, question) =>
  * TAG-GUARD-EASE-1: for a tag (the hook asks only about one whose commit is on the remote base) the bare word "push" counts
  * with no question before it (BARE_PUSH), for as long as the word does for the base and for the tag as it is now, since it
  * names neither tag nor commit; and a cd into the main folder may stand in front of the push (afterMainCd).
- * FR-285: a yes to fixes first and then the CI proof on batch/ (proofPlanOf) is not used up: it covers each push of the base's
- * newest commit to batch/, and nothing else (`batchOnly`), while it is the owner's newest line and under 24 hours old.
  * `ask`: a yes to a question can let this push through, so the held line may say how to ask (lib/noDialog.js).
  * @param {{ cfg?: object, transcript?: string|null, folderOf?: () => string|null, command?: string, powershell?: boolean,
  *   kind: 'tag'|'batch'|'base'|'branch', name: string, tip?: string|null, git?: (args: string[]) => string|null, now?: number }} x
@@ -2221,13 +2195,6 @@ function pushYesCheck({ cfg = {}, transcript = null, folderOf = null, command = 
     const saysYes = YES_LINE.test(askWords(answer.text).filter((w) => kind !== 'tag' || w !== name).join(' ').toLowerCase());
     // PUSH-DOCS-1: the question of a red hold (redWay) names the push too, so one yes answers both.
     const question = saysYes ? pushQuestionOf(kind === 'base' ? pastCheckOff(asked) : asked, target) : null;
-    if (saysYes && !question && kind === 'batch' && proofPlanOf(asked, target)) {
-      if (!fits) return no('a yes counts only for a plain push of that one target, alone on its line');
-      if (!(Math.abs(now - answer.at) <= CHAT_WORD_MAX_MS)) return no('that line is over 24 hours old');
-      if (!tip || String(git(['rev-parse', '-q', '--verify', `refs/heads/${base}^{commit}`]) ?? '').trim() !== tip) return no(`it counts only for the newest commit of ${base}`);
-      const line = `I pushed ${name} (${tip.slice(0, 7)}) ${onChatLine(answer.text, onePushQuestion(asked)?.text)}. It covers the CI proof on batch/ until you write something else, at most 24 hours.`;
-      return { ok: true, batchOnly: true, line, at: answer.at, commit: () => true };
-    }
     const bare = kind === 'tag' && BARE_PUSH.test(askWords(answer.text).join(' ').toLowerCase());
     if (bare && asksOther(asked, answer.text, target, git)) return no(`the question your "push" answers is about another tag or commit, or about a push of ${base}`);
     const named = question ?? (bare ? { shas: false } : kind === 'tag' ? ordersTag(answer.text, target, lately) : null);
@@ -2366,14 +2333,12 @@ function chatSaysPush({ cfg, transcript, folder, command, git, layer, timeLog = 
   // A tag goes on its own reading of the line, as in the push guard, so one "push" never sends a tag and the base.
   // PUSH-DOCS-1: another branch goes on the word that names it, once here too. PUSH-DOCS-2: one in push.allowBranches goes on any
   // "push", also when the word names it, so the push after a CI fix needs no new word (Claude Code asks none for it at all).
+  // Once another branch has used the word ("push docs-fix and topic"), an allowed one goes once more, when the word names it.
   const allowed = kind === 'branch' && require('./pushGuard.js').allowedBranch(to, cfg.push?.allowBranches);
-  const branch = kind === 'branch' && !allowed && tip ? branchWordCheck({ cfg, transcript, folder, name: to, src: alone.src, tip, git, reading: read?.reading ?? null, layer, now }) : null;
-  const word =
-    kind === 'tag'
-      ? { skip: false, why: 'no line of yours lets this tag through' }
-      : branch?.names
-        ? branch
-        : chatWordCheck({ cfg, transcript, folder, tip, timeLog, now, reading: read?.reading ?? null });
+  const anyWord = () => chatWordCheck({ cfg, transcript, folder, tip, timeLog, now, reading: read?.reading ?? null });
+  const any = allowed ? anyWord() : null;
+  const branch = kind === 'branch' && tip && (!any || any.why === BRANCH_TOOK_WORD) ? branchWordCheck({ cfg, transcript, folder, name: to, src: alone.src, tip, git, reading: read?.reading ?? null, layer, now }) : null;
+  const word = kind === 'tag' ? { skip: false, why: 'no line of yours lets this tag through' } : branch?.names ? branch : (any ?? anyWord());
   // The pre-push does not see what is pushed (chatLetsPush), so what the line names is judged in the approval event alone.
   const other = word.skip && kind === 'base' && layer !== 'pre-push' ? baseWordWhy({ said: word.said, base, remote: alone.remote, src: alone.src === base ? null : alone.src, tip, git }) : null;
   if (word.skip && !other) {
@@ -2381,7 +2346,7 @@ function chatSaysPush({ cfg, transcript, folder, command, git, layer, timeLog = 
     return Number.isFinite(at) ? { ok: true, at, commit: word.commit } : no('your "push" has no readable time');
   }
   const yes = pushYesCheck({ cfg, transcript, folderOf: () => folder, command: line, kind, name: to, tip, git, now, layer });
-  return yes.ok ? { ok: true, at: yes.at, commit: yes.commit, ...(yes.batchOnly ? { batchOnly: true } : {}) } : no(yes.why ?? other ?? word.why);
+  return yes.ok ? { ok: true, at: yes.at, commit: yes.commit } : no(yes.why ?? other ?? word.why);
 }
 
 /**
@@ -2447,9 +2412,7 @@ function chatLetsPush({ cfg, transcript, folder, git, refs: sent = null, to = nu
   }
   // A question may say only "batch/": the branch gets its name at the push.
   const refs = [...named].flatMap((w) => (w.startsWith('batch/') ? [`${base}:${w === 'batch/' ? 'batch/proof' : w}`] : tags.has(w) ? [w] : []));
-  // FR-285: a yes that lasts (proofPlanOf) opens batch/ branches alone.
-  const opens = (r) => r.ok && (!r.batchOnly || heads?.every((h) => h?.startsWith('batch/')) === true);
-  return refs.some((r) => opens(reads(r))) ? { ok: true } : first;
+  return refs.some((r) => reads(r).ok) ? { ok: true } : first;
 }
 
 // ---- RELEASE-YES-1 (owner 26.12): a yes to a question that names the GitHub release of a tag that is out -----------------

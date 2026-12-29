@@ -825,6 +825,32 @@ describe('PUSH-DOCS-2: Codex and Antigravity, where the approval event and git\'
     expect(send()).toMatchObject({ ok: false, why: expect.stringContaining('already sent this branch') });
   });
 
+  it.each(chats.flatMap(([client, make]) => [['feat', 'topic'], ['topic', 'feat']].map((order) => [client, order.join(' then '), order, make] as const)))(
+    '%s: a line that names an allowed branch and another one lets both go, %s, and nothing else', (_, _order, order, make) => {
+      const o = { transcript: make('Both are ready.', 'push feat and topic'), folder: dataFolder(), cfg: { push: { allowBranches: ['topic'] } } };
+      const event = (branch: string) => PB.saidPush({ ...o, command: `git push origin ${branch}`, git: gitAt(TIP), layer: 'approval' });
+      for (const branch of order) {
+        // The push guard comes first, and asks for a word only when the branch is not allowed.
+        if (branch === 'feat') expect(PB.branchWordCheck({ ...o, name: branch, src: branch, tip: TIP, git: gitAt(TIP) }).commit(), branch).toBe(true);
+        const r = event(branch);
+        expect([r.why, r.ok && r.commit()], branch).toEqual([undefined, true]);
+        expect(prePush(o, branch), branch).toBe(true);
+      }
+      expect(event('feat').ok).toBe(false);
+      expect(event('main').ok).toBe(false);
+      expect(prePush(o, 'main')).toBe(false);
+    },
+  );
+
+  it('"push the new release" sends the base, and a branch called release once too', async () => {
+    expect(await chat(owner('push the new release')).push(MAIN)).toMatchObject(goesOn);
+    const c = chat(owner('push the new release'));
+    const release = () => c.push('git push origin release', { onBase: false });
+    expect(await release()).toMatchObject(goesOn);
+    expect((await release()).decision).toBe('deny');
+    expect((await c.push(MAIN)).decision).toBe('deny');
+  });
+
   it('a branch that is neither allowed nor named is still refused by the push guard', async () => {
     for (const word of ['push', 'push topic']) expect(await chat(owner(word)).push('git push origin feat', { onBase: false, push: { allowBranches: ['topic'] } }), word).toMatchObject({ decision: 'deny', rule: 'push-branch' });
   });
@@ -834,47 +860,6 @@ describe('PUSH-DOCS-2: Codex and Antigravity, where the approval event and git\'
     expect(prePush(o, 'batch/1'), 'not used yet').toBe(false);
     expect(PB.proofWordCheck({ cfg: {}, ...o }).commit()).toBe(true);
     expect(['batch/1', 'main', 'topic'].map((b) => prePush(o, b))).toEqual([true, true, false]);
-  });
-
-  it.each(chats)('%s: FR-285: a yes to fixes and then batch/ opens batch/ alone in git\'s own check', (_, make) => {
-    const o = { transcript: make('Shall I fix these, push main to batch/ for a full CI, then push main when green?', 'yes'), folder: dataFolder() };
-    expect(['batch/1', 'main', 'feat'].map((b) => prePush(o, b))).toEqual([true, false, false]);
-  });
-});
-
-describe('FR-285: a yes to one question that names fixes first, then the CI proof on batch/, then main', () => {
-  const PLAN = 'Two findings are left.\nShall I fix these, push main to batch/ for a new full CI, then push main when green?';
-  it('covers the batch/ push hours and fix rounds later, and again after the next fix, until the owner says something else', async () => {
-    const c = chat(says(PLAN, 300), owner('yes', 290), says('Fix round 1 is done.', 200), says('Fix round 2 is done.', 20));
-    for (const tip of [TIP, TIP2]) {
-      const r = await c.push(BATCH, { tip, movedMinutesAgo: 1 });
-      expect(r, tip).toMatchObject(goesOn);
-      expect(r.note).toContain('until you write something else');
-    }
-    // Main keeps its own question: the yes named it only for when CI is green.
-    expect((await c.push(MAIN)).decision).toBe('deny');
-    c.add(owner('how is it going', 1));
-    expect((await c.push(BATCH)).decision).toBe('deny');
-  });
-  it('counts in the plain forms, English and Norwegian', async () => {
-    for (const q of ['Should I fix these and run the CI proof on batch/?', 'Fix these, then a full CI on batch/ and a push of main when green?', 'Skal jeg rette disse, så pushe main til batch/?'])
-      expect(await chat(says(q, 100), owner('ja', 90)).push(BATCH), q).toMatchObject(goesOn);
-  });
-  it('holds on a stop, a choice, a condition, another source or branch, a no, and after 24 hours', async () => {
-    for (const q of [
-      'Shall I fix these and skip the CI, push main to batch/?', 'Shall I fix these, or push main to batch/?', "Shall I fix these, don't wait, push main to batch/?", 'Shall I fix these when you are back, then push main to batch/?',
-      'Shall I fix these, then push main to batch/, if you agree?', 'Shall I fix these, then push feat to batch/?', 'Shall I fix these, then push main to batch/other?', 'Is it wrong to fix these, then push main to batch/?', 'Shall I fix these, then push main when green?',
-    ])
-      expect((await chat(says(q, 100), owner('yes', 90)).push(BATCH)).decision, q).toBe('deny');
-    expect((await chat(says(PLAN, 100), owner('no', 90)).push(BATCH)).decision).toBe('deny');
-    expect((await chat(says(PLAN, 1500), owner('yes', 1450)).push(BATCH)).decision).toBe('deny');
-  });
-  it('sends only the newest commit of the base', () => {
-    const c = chat(says(PLAN, 100), owner('yes', 90));
-    const at = (base: string) =>
-      PB.pushYesCheck({ transcript: path.join(c.dir, 'session.jsonl'), folderOf: () => c.dir, command: 'git push origin feat:batch/1', kind: 'batch', name: 'batch/1', tip: TIP, git: (args: string[]) => (args.includes('refs/heads/main^{commit}') ? base : null) });
-    expect(at(TIP)).toMatchObject({ ok: true });
-    expect(at(TIP2)).toMatchObject({ ok: false, why: expect.stringContaining('newest commit of main') });
   });
 });
 
