@@ -1,0 +1,416 @@
+<!doctype html>
+<!--
+  team.html: the page Team on the board (plugin `team`). Who waits for you, overlaps, and the shared tasks by responsible person.
+
+  All it knows is what page.mjs answered: it asks the board for "panels" and joins the rows of this plugin's panels. The cells are read by
+  their place (COLUMNS in page.mjs), and a cell of facts is "key: value | key: value".
+
+  EVERY TEXT GOES IN AS TEXT (textContent, in el below), never as HTML: titles, names and faults can come from a colleague.
+  A COMMAND TO COPY holds text from a colleague only when it is a plain id or name (ID, NAME): it is pasted into a terminal.
+
+  It runs in a sandboxed frame (queue-board/board/pluginPages.js). So it can run no command and open no link: both are copied instead, and only
+  with execCommand, since the frame has no right to the clipboard. The colours are a copy of the board's own (PALETTE in lib/queueBoard.js),
+  and the sizes of those in board.css.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --color-surface-container-low: #f3f4f6;
+    --color-surface-container-lowest: #ffffff;
+    --color-surface-container-high: #e9ebef;
+    --color-on-surface: #1b1d21;
+    --color-on-surface-variant: #5b616b;
+    --color-outline: #808792;
+    --color-outline-variant: #e1e4e8;
+    --color-primary: #2f5d8a;
+    --color-tone-neutral: #eceef1;
+    --color-on-tone-neutral: #3d434c;
+    --color-tone-info: #e3edf7;
+    --color-on-tone-info: #1f4a73;
+    --color-tone-ok: #e2f1e4;
+    --color-on-tone-ok: #1e5a2b;
+    --color-tone-warn: #fbefd2;
+    --color-on-tone-warn: #6b4a00;
+    --text-xs: 12px;
+    --text-sm: 14px;
+    --text-md: 16px;
+    --text-lg: 20px;
+    --distance-xs: 4px;
+    --distance-sm: 8px;
+    --distance-md: 16px;
+    --distance-lg: 24px;
+    --radius: 4px;
+    --radius-lg: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-surface-container-low: #141619;
+      --color-surface-container-lowest: #1c1f24;
+      --color-surface-container-high: #262a30;
+      --color-on-surface: #e3e5e9;
+      --color-on-surface-variant: #a3a9b3;
+      --color-outline: #6e7580;
+      --color-outline-variant: #2e333a;
+      --color-primary: #8fb8e6;
+      --color-tone-neutral: #2a2e35;
+      --color-on-tone-neutral: #d0d4da;
+      --color-tone-info: #1e3550;
+      --color-on-tone-info: #c4dcf5;
+      --color-tone-ok: #1d3a22;
+      --color-on-tone-ok: #bfe3c3;
+      --color-tone-warn: #3d3014;
+      --color-on-tone-warn: #f3d9a0;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: var(--distance-md);
+    background: var(--color-surface-container-low);
+    color: var(--color-on-surface);
+    font: var(--text-sm) / 1.5 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+  }
+  h2, h3, p, ul { margin: 0; }
+  h2 { font-size: var(--text-md); font-weight: 600; }
+  h3 { font-size: var(--text-sm); font-weight: 600; }
+  main, section, form, #state { display: grid; gap: var(--distance-sm); }
+  main { gap: var(--distance-lg); }
+  #state, #adding { margin-top: var(--distance-lg); }
+  .cards { display: grid; gap: var(--distance-sm); grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); padding: 0; list-style: none; }
+  .card, #adding {
+    padding: var(--distance-md);
+    border: 1px solid var(--color-outline-variant);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface-container-lowest);
+  }
+  .card { display: flex; flex-direction: column; gap: var(--distance-xs); }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--distance-xs) var(--distance-sm); }
+  .copy { display: flex; flex-wrap: wrap; gap: var(--distance-sm); }
+  .copy input { flex: 1 1 200px; font-family: ui-monospace, monospace; }
+  label { display: grid; gap: var(--distance-xs); }
+  button, input, select, textarea {
+    min-width: 0;
+    min-height: 40px;
+    padding: var(--distance-xs) var(--distance-sm);
+    border: 1px solid var(--color-outline);
+    border-radius: var(--radius);
+    background: var(--color-surface-container-lowest);
+    color: inherit;
+    font: inherit;
+  }
+  button { cursor: pointer; }
+  button:hover { background: var(--color-surface-container-high); }
+  summary { padding: var(--distance-xs) 0; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+  .badge { align-self: flex-start; padding: 0 var(--distance-sm); border-radius: var(--radius); background: var(--color-tone-neutral); color: var(--color-on-tone-neutral); font-size: var(--text-xs); font-weight: 600; }
+  .badge.info { background: var(--color-tone-info); color: var(--color-on-tone-info); }
+  .badge.ok { background: var(--color-tone-ok); color: var(--color-on-tone-ok); }
+  .badge.warn, .warning { background: var(--color-tone-warn); color: var(--color-on-tone-warn); }
+  .warning { padding: var(--distance-sm); border-radius: var(--radius); }
+  .quiet { color: var(--color-on-surface-variant); }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main id="view"></main>
+<details id="adding" hidden>
+  <summary>Add a task to the team's list</summary>
+  <form id="form">
+    <label>Title <input id="title" maxlength="120" autocomplete="off"></label>
+    <label>Description, for all to read <textarea id="description" maxlength="500" rows="3"></textarea></label>
+    <label>Responsible <select id="responsible"></select></label>
+    <label>Link to an issue <input id="link" type="url" maxlength="110" placeholder="https://" autocomplete="off"></label>
+    <div id="add-command"></div>
+  </form>
+</details>
+<div id="state" role="status"></div>
+<div id="said" role="status" class="quiet"></div>
+<script>
+'use strict';
+const SOON_MS = 3000; // while there is no answer yet, or a panel is at work
+const AGAIN_MS = 30000;
+const FILES_SHOWN = 3;
+const ID = /^t-[a-z0-9]{8}$/i;
+const NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N}._ -]{0,38}[\p{L}\p{N}._-])?$/u;
+/** Each status as [tone, sign, words], so the colour is never alone. */
+const STATUS = {
+  open: ['', '○', 'Open'],
+  working: ['info', '●', 'Working'],
+  review: ['info', '◐', 'In review'],
+  pr: ['info', '◆', 'Pull request is open'],
+  delivered: ['ok', '✓', 'Delivered'],
+};
+
+const $ = (id) => document.getElementById(id);
+let panels = null; // the board's rows of this plugin's panels, each with landed; null before the first answer
+let silent = false; // the board had no answer the last time
+let look = '';
+let timer = 0;
+const opened = new Set(); // the folded parts that are open, by id
+const picked = new Map(); // task id -> the name picked in its list
+
+/** An element. Text is only ever set as text. */
+function el(tag, props, ...children) {
+  const e = document.createElement(tag);
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (key === 'text') e.textContent = value;
+    else if (key.startsWith('on')) e.addEventListener(key.slice(2), value);
+    else e.setAttribute(key, value);
+  }
+  e.append(...children.flat(Infinity).filter((x) => x !== null));
+  return e;
+}
+const quiet = (text) => el('p', { class: 'quiet', text });
+
+// ---- What the panels say ----
+
+const pairs = (cell) => (cell ? cell.split(' | ').map((x) => [x.slice(0, x.indexOf(': ')), x.slice(x.indexOf(': ') + 2)]) : []);
+
+/** The team as it was last told: { team, waits, overlaps, people, tasks }, or null before the first picture. */
+function picture() {
+  const seen = new Set();
+  const all = { team: null, waits: [], overlaps: [], people: [], tasks: [], count: 0 };
+  const lists = { waits: all.waits, overlap: all.overlaps, person: all.people, task: all.tasks };
+  for (const { data } of panels ?? []) {
+    for (const [row, title, who, state, about, touches] of data?.kind === 'table' ? data.rows : []) {
+      const key = JSON.stringify([row, who]);
+      if (seen.has(key)) continue; // two panels asked at different times can both have it
+      seen.add(key);
+      const [kind, id = ''] = row.split(' ');
+      const x = { id, title: title || (kind === 'waits' ? 'you' : 'A task without a title'), who, about, touches: pairs(touches), ...Object.fromEntries(pairs(state)) };
+      if (kind === 'team') all.team = { ...x, fault: about };
+      else lists[kind]?.push(x);
+      all.count += 1;
+    }
+  }
+  return all.team && all;
+}
+
+// ---- Drawing ----
+
+/** A time as people say it: 10:20 today, else with the date. */
+function clock(time) {
+  const d = new Date(time);
+  if (!Number.isFinite(d.getTime())) return '';
+  const at = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? at : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${at}`;
+}
+const since = (x) => (clock(x.since) ? ` since ${clock(x.since)}` : '');
+
+function badge(status) {
+  const [tone, sign, words] = Object.hasOwn(STATUS, status ?? '') ? STATUS[status] : ['', '?', status || 'Status not known'];
+  return el('span', { class: `badge ${tone}` }, el('span', { 'aria-hidden': 'true', text: `${sign} ` }), words);
+}
+
+/** A part that folds. It stays as it was when the page is drawn again. */
+function fold(id, title, ...children) {
+  const e = el('details', { id, ontoggle: () => void (e.open ? opened.add(id) : opened.delete(id)) }, el('summary', { id: `${id}-top`, text: title }), ...children);
+  e.open = opened.has(id);
+  return e;
+}
+
+/** A text with a copy button. The text stays selected, so it can also be copied by hand. */
+function copyBox(id, text, what) {
+  const field = el('input', { id: `${id}-text`, readonly: '', 'aria-label': what, value: text });
+  const press = () => {
+    field.focus();
+    field.select();
+    const ok = document.execCommand?.('copy');
+    $('said').textContent = ok ? `Copied: ${what}.` : 'Not copied. The text is selected: copy it with your keyboard.';
+  };
+  return el('div', { class: 'copy' }, field, el('button', { type: 'button', id: `${id}-copy`, 'aria-label': `Copy: ${what}`, text: 'Copy', onclick: press }));
+}
+const PASTE = 'Paste it into a terminal in your project, or into the chat with your assistant.';
+
+/**
+ * One argument in single quotes, for bash, zsh and PowerShell alike. Each has its own way to write a quote inside, and PowerShell counts the
+ * curly ones too, so an apostrophe becomes a letter that looks the same.
+ */
+const quote = (text) => `'${text.replace(/[\s\p{Cc}]+/gu, ' ').trim().replace(/['‘’‚‛]/g, 'ʼ').replaceAll('"', '”')}'`;
+const word = (name) => (/^[\w.-]+$/.test(name) ? name : quote(name));
+
+/** The people a task can be given to: the names that are safe in a command. */
+const names = (p) => p.people.filter((x) => !x.record && NAME.test(x.who)).map((x) => x.who);
+/** Fills a list of people, with nobody first. */
+function fillPeople(select, all, now) {
+  select.replaceChildren(...[['', 'Nobody yet'], ...all.map((x) => [x, x])].map(([value, text]) => el('option', { value, text })));
+  select.value = all.includes(now) ? now : '';
+}
+
+/** Who is responsible: a list and the command for the pick. On a started task only who has it. */
+function responsible(t, p) {
+  if (t.started || (t.status && t.status !== 'open')) return t.status === 'delivered' ? null : quiet(`${t.started || t.who || 'Someone'} has started this, so who is responsible cannot be changed.`);
+  if (!ID.test(t.id)) return null;
+  const all = names(p);
+  const select = el('select', { id: `${t.id}-who` });
+  fillPeople(select, all, picked.get(t.id) ?? t.who);
+  const command = el('div');
+  const show = () => {
+    if (select.value === (all.includes(t.who) ? t.who : '')) return command.replaceChildren(quiet('Pick someone else to get the command.'));
+    command.replaceChildren(copyBox(`${t.id}-assign`, `ravenseat team assign ${t.id} ${select.value ? word(select.value) : 'none'}`, 'the command that sets who is responsible'), quiet(PASTE));
+  };
+  select.addEventListener('change', () => {
+    picked.set(t.id, select.value);
+    show();
+  });
+  show();
+  return fold(`${t.id}-set`, 'Set who is responsible', el('label', null, 'Responsible', select), command);
+}
+
+const NAMES = { db: 'database: ', shared: 'shared: ', file: '' };
+/** What a task or an overlap touches, in words, the ones that did not fit as a number. */
+function touched(x) {
+  const all = x.touches.filter(([k]) => Object.hasOwn(NAMES, k)).map(([k, v]) => `${NAMES[k]}${v}`);
+  const more = Number(x.touches.find(([k]) => k === 'more')?.[1] ?? 0);
+  return { all, more, count: all.length + more };
+}
+const inWords = ({ all, more }) => [...all, ...(more ? [`${more} more`] : [])].join(', ');
+
+function taskCard(t, p) {
+  if (t.record) {
+    const why = t.record === 'newer' ? 'This task needs a newer Ravenseat. Update to see it.' : 'This task cannot be read. The others are not affected.';
+    return el('li', { class: 'card' }, el('h3', { text: t.id || 'A task' }), quiet(why));
+  }
+  const files = touched(t);
+  const link = t.touches.find(([k]) => k === 'link')?.[1];
+  const by = t.started && t.started !== t.who ? `, started by ${t.started}` : '';
+  return el('li', { class: 'card' },
+    el('h3', { text: t.title }),
+    el('div', { class: 'head' }, badge(t.status), el('span', { class: 'quiet', text: `${since(t).trim()}${by}${t.here ? `, your ${t.here}` : ''}`.replace(/^, /, '') })),
+    t.old && !t.mine ? el('p', { class: 'warning', text: 'No news for a day. Ask how it goes.' }) : null,
+    t.waits ? el('p', { text: `Waits for ${t.waits}.` }) : null,
+    t.about ? fold(`${t.id}-about`, 'Description', el('p', { text: t.about })) : null,
+    !files.count ? null : files.count <= FILES_SHOWN ? quiet(inWords(files)) : fold(`${t.id}-files`, `${files.count} files and other parts`, el('ul', null, files.all.map((x) => el('li', { text: x })), files.more ? el('li', { text: `${files.more} more` }) : null)),
+    link ? copyBox(`${t.id}-link`, link, `the link of ${t.title}`) : null,
+    responsible(t, p));
+}
+
+const section = (title, ...children) => el('section', null, el('h2', { text: title }), ...children);
+const cards = (list) => el('ul', { class: 'cards' }, list);
+
+/** What is said of a person beside the name, or ''. */
+function aboutPerson(x) {
+  if (x?.record === 'newer') return 'Uses a newer Ravenseat. Update to see more.';
+  if (x?.record) return 'What this person last sent cannot be read.';
+  return x?.old ? `Not heard from${clock(x.updated) ? ` since ${clock(x.updated)}` : ' for a day'}.` : '';
+}
+
+function drawTeam(p) {
+  const out = [];
+  if (p.waits.length) out.push(section('Waiting for you', cards(p.waits.map((w) => el('li', { class: 'card' }, el('p', { text: `${w.who || 'Someone'} waits for ${w.title}${since(w)}.` }), w.about ? quiet(`To go on with: ${w.about}`) : null)))));
+  if (p.overlaps.length)
+    out.push(section('Overlaps with your tasks', cards(p.overlaps.map((o) => {
+      const theirs = `${o.who || 'Someone'} has ${inWords(touched(o)) || 'the same parts'} in ${o.title}${since(o)}.`;
+      return el('li', { class: 'card' }, el('h3', { text: o.here || 'Your task' }), el('p', { text: o.free ? `Free again: ${o.title} is no longer in the way.` : theirs }), o.free ? null : badge(o.status));
+    }))));
+
+  const me = p.people.find((x) => x.me)?.who ?? p.team.who;
+  const byName = new Map([['', []], [me, []], ...p.people.map((x) => [x.who, []])]);
+  const broken = p.tasks.filter((t) => t.record);
+  for (const t of p.tasks) if (!t.record) byName.set(t.who, [...(byName.get(t.who) ?? []), t]);
+  if (!p.tasks.length) out.push(section('No tasks yet', quiet('The list is empty. Add the first task below. A task that someone starts in their own queue comes here too.')));
+  for (const [who, tasks] of byName) {
+    if (!who && !tasks.length) continue;
+    const said = aboutPerson(p.people.find((x) => x.who === who));
+    out.push(section(`${who === '' ? 'Nobody yet' : who === me ? `${who} (you)` : who}, ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`, said ? quiet(said) : null, tasks.length ? cards(tasks.map((t) => taskCard(t, p))) : null));
+  }
+  if (broken.length) out.push(section('Cannot be shown', cards(broken.map((t) => taskCard(t, p)))));
+  if (p.people.length < 2) out.push(section('You are alone so far', quiet('Give the others access to the shared repo. Each of them then joins with the same command as you, and a name of their own.')));
+  return out;
+}
+
+function drawJoin() {
+  return [
+    section('You have not joined a team here',
+      el('p', { text: 'You need one empty private git repo that the whole team can push to. Then each person runs this once, with the address of the repo and a name of their own:' }),
+      copyBox('join', 'ravenseat team join <repo address> --name <your name>', 'the command that joins a team'),
+      quiet('The others will then see your name, and of your tasks: titles, descriptions, status, links, and the names of branches, files and database objects. It stays in the history of that repo. Your questions, costs, reports and code are not sent.')),
+  ];
+}
+
+function drawAll(p) {
+  if (p) return p.team.joined === 'yes' ? drawTeam(p) : drawJoin();
+  if (panels && !panels.length) return [el('p', { text: 'There is nothing to show: the plugin is off, or its panels are not run. See the Plugins tab.' })];
+  if (panels?.some((r) => r.error)) return []; // the line below says it
+  return [quiet('Waiting for the first answer …')];
+}
+
+/** The lines below: the last exchange with its fault, what could not be updated, and what is not shown. */
+function lines(p) {
+  const out = silent ? [['warning', 'The board has no answer now. This page asks again by itself.']] : [];
+  const failed = (panels ?? []).find((r) => r.error);
+  const old = (panels ?? []).filter((r) => r.data && r.ageSec !== null).map((r) => r.landed - r.ageSec * 1000);
+  if (failed) out.push(['warning', `Could not be updated: ${failed.error}.${p && old.length ? ` This picture is from ${clock(Math.min(...old))}.` : ''}`]);
+  if (p?.team.joined === 'yes') {
+    const last = clock(p.team.exchange) ? `Last exchange with the team: ${clock(p.team.exchange)}.` : 'No exchange with the team yet.';
+    out.push(p.team.fault ? ['warning', `${last} Last fault: ${p.team.fault.replace(/\.$/, '')}. Your own work goes on.`] : ['quiet', last]);
+    const missing = Number(p.team.rows) - p.count;
+    if (missing > 0 && !failed && panels.every((r) => r.data)) out.push(['quiet', `${missing} more ${missing === 1 ? 'row is' : 'rows are'} not shown here. See all with: ravenseat team status`]);
+  }
+  return out;
+}
+
+/** Draws what changed. The focus, the folds and what is picked stay as they were. */
+function draw() {
+  const p = picture();
+  const now = JSON.stringify([p, silent && !panels, (panels ?? []).map((r) => !!r.error), panels?.length, new Date().toDateString()]);
+  if (now !== look) {
+    look = now;
+    const id = document.activeElement?.id;
+    $('view').replaceChildren(...drawAll(p));
+    if (id && document.activeElement?.id !== id) $(id)?.focus();
+    $('adding').hidden = p?.team.joined !== 'yes';
+    if (p) fillPeople($('responsible'), names(p), $('responsible').value);
+    drawAdd();
+  }
+  const said = lines(p);
+  const text = JSON.stringify(said);
+  if ($('state').dataset.said === text) return;
+  $('state').dataset.said = text;
+  $('state').replaceChildren(...said.map(([kind, words]) => el('p', { class: kind, text: words })));
+}
+
+// ---- Adding a task ----
+
+let addCommand = null;
+function drawAdd() {
+  const [title, description, who, link] = ['title', 'description', 'responsible', 'link'].map((id) => $(id).value.trim());
+  const wrong = !title ? 'Write a title to get the command.' : link && !/^https?:\/\/\S+$/.test(link) ? 'A link starts with https:// and has no spaces.' : null;
+  const command = wrong ?? `ravenseat team add ${quote(title)}${description && ` --description ${quote(description)}`}${who && ` --responsible ${word(who)}`}${link && ` --link ${quote(link)}`}`;
+  if (command === addCommand) return;
+  addCommand = command;
+  $('add-command').replaceChildren(...(wrong ? [quiet(wrong)] : [copyBox('add-it', command, 'the command that adds the task'), quiet(PASTE)]));
+}
+$('form').addEventListener('input', drawAdd);
+$('form').addEventListener('submit', (e) => e.preventDefault());
+
+// ---- The board ----
+
+function ask() {
+  clearTimeout(timer);
+  timer = setTimeout(ask, SOON_MS); // an answer sets its own time
+  if (!document.hidden) parent.postMessage({ get: 'panels' }, '*');
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) ask();
+});
+addEventListener('message', (e) => {
+  if (e.source !== parent || e.data?.ravenseat !== 1 || e.data.get !== 'panels') return;
+  const rows = e.data.data;
+  silent = !Array.isArray(rows);
+  if (!silent) panels = rows.map((r) => ({ ...r, landed: Date.now() }));
+  draw();
+  clearTimeout(timer);
+  timer = setTimeout(ask, silent || rows.some((r) => r.running) ? SOON_MS : AGAIN_MS);
+});
+draw();
+ask();
+</script>
+</body>
+</html>

@@ -1045,6 +1045,42 @@ describe('the page Machines of the plugin machines (MACH-BOARD-2)', () => {
   });
 });
 
+// The states and the commands of this page are in teamPage.test.ts, on a stand-in page. Here is what only a real one can show.
+describe('the page Team of the plugin team (TEAM-2)', () => {
+  it('markup from a colleague is text, a new picture keeps the focus, and a command that cannot be copied is selected', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/hooks-examples/team/team.html'), 'utf8');
+    const { window: win } = new JSDOM(html, { runScripts: 'dangerously', beforeParse: (x: any) => void Object.assign(x, { postMessage: () => {} }) }) as any;
+    try {
+      const doc = win.document as Document;
+      const tag = ['im', 'g'].join('');
+      const markup = `<${tag} src=x><b>bold</b>`;
+      const give = (title: string) => {
+        const rows = [['team', '', 'ola', 'joined: yes | rows: 5', markup, ''], ['waits t-aaaaaaaa', markup, markup, '', '', ''], ['person', '', 'ola', 'me: yes', '', ''], ['person', '', 'kari', '', '', ''], ['task t-aaaaaaaa', title, '', 'status: open', markup, `file: ${markup}`]];
+        const data = [{ name: 'team', title: 'Team', data: { kind: 'table', columns: ['', '', '', '', '', ''], rows }, ageSec: 0, error: null, running: false }];
+        win.dispatchEvent(new win.MessageEvent('message', { source: win, data: { ravenseat: 1, get: 'panels', id: null, data } }));
+      };
+      give(markup);
+      expect(text(doc.getElementById('view'))).toContain(`${markup} waits for ${markup}.`);
+      expect(text(doc.getElementById('state'))).toContain(markup);
+      expect(doc.body.querySelector(`${tag}, b`)).toBeNull();
+      const who = doc.getElementById('t-aaaaaaaa-who') as HTMLSelectElement;
+      who.value = 'kari';
+      who.dispatchEvent(new win.Event('change'));
+      who.focus();
+      give('Another title');
+      expect(text(doc.getElementById('view'))).toContain('Another title');
+      expect(doc.activeElement).not.toBe(who);
+      expect(doc.activeElement).toBe(doc.getElementById('t-aaaaaaaa-who'));
+      (doc.getElementById('t-aaaaaaaa-assign-copy') as HTMLElement).click(); // this page has no execCommand
+      const field = doc.activeElement as HTMLInputElement;
+      expect(field.value.slice(field.selectionStart!, field.selectionEnd!)).toBe('ravenseat team assign t-aaaaaaaa kari');
+      expect(text(doc.getElementById('said'))).toContain('Not copied');
+    } finally {
+      win.close();
+    }
+  });
+});
+
 describe('the tab in the main menu', () => {
   it('is there by default and opens the page, which says these are not Claude Code plugins', async () => {
     expect(QC.FEATURES.plugins).toBe(true);
