@@ -561,10 +561,11 @@ function autoPackPlan(queue, { now = Date.now(), taken, except = new Set(), left
  * something that itself waits on another part). The fields are combined: content_min sum, value and migr_tens max, depends_on
  * union minus the parts, owned_files/owner_db/shared_patch/requires/labels/waiting_on union, project/feature/domain common
  * or first, source "id: source | …", `merged_from`. The originals become `cancelled` with the remark "merged into
- * <newId>", and `depends_on` in all other open tasks is redirected to the new one. Status: waiting when all parts are waiting,
+ * <newId>", and `depends_on` in all other open tasks and the parts' focus steps are redirected to the new one. Status: waiting when all parts are waiting,
  * otherwise proposed. The caller writes the mission file (batchMissionText).
  * @param {{ newId: string, title?: string, mission: string, by?: string, now?: string }} option
- * @returns {{ error: string[] } | { error: [], new: object, cancelled: string[], redirected: string[] }}
+ * @returns {{ error: string[] } | { error: [], new: object, cancelled: string[], redirected: string[], focus: object[] }}
+ *   focus: the changes to the focus, for the caller's changelog entry
  */
 function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toISOString(), config = cfg() } = {}) {
   const tasks = queue.tasks ?? [];
@@ -761,7 +762,31 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     redirected.push(o.id);
   }
   queue.tasks.push(fresh);
-  return { error: [], new: fresh, cancelled: list, redirected, bonuses: bonus.findings };
+  const focus = packFocusSteps(queue, partIds, newId);
+  return { error: [], new: fresh, cancelled: list, redirected, bonuses: bonus.findings, focus };
+}
+
+/**
+ * The pack takes the place of its parts in the focus: the first `task:<part>` step becomes `task:<newId>` and the others
+ * go. Without it the focus names cancelled tasks only, counts as finished and pauses the queue. The focus is replaced,
+ * never changed in place: a trial pack (batchSuggestion) shares it with the real queue.
+ * @returns {object[]} the changes for the changelog entry, so undo restores the steps ([] when no part has a step)
+ */
+function packFocusSteps(queue, partIds, newId) {
+  const f = queue.focus;
+  if (!Array.isArray(f?.order)) return [];
+  const isPart = (step) => String(step).startsWith('task:') && partIds.has(String(step).slice('task:'.length));
+  const first = f.order.findIndex(isPart);
+  if (first < 0) return [];
+  const stays = (step, i) => i === first || !isPart(step);
+  const next = { order: f.order.filter(stays).map((step) => (isPart(step) ? `task:${newId}` : step)) };
+  // The plan view's "Now" limit counts steps, so it follows the ones taken out in front of it.
+  if (f.now_count != null) next.now_count = f.order.slice(0, f.now_count).filter(stays).length;
+  const changes = Object.keys(next)
+    .filter((field) => field === 'order' || next[field] !== f[field])
+    .map((field) => ({ focus: true, field, before: f[field], after: next[field] }));
+  queue.focus = { ...f, ...next };
+  return changes;
 }
 
 /** The archived tasks per task list, so ranking a list reads the archive at most once. */

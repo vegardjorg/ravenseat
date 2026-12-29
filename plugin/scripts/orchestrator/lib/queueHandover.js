@@ -648,25 +648,54 @@ const shortTitle = (t) => {
 const handoverFile = (folder) => require('node:path').join(folder, HANDOVER_JSON);
 
 /**
- * Reads handover.json: { data, updatedMs, pruned } or null when there is none. A file that does not parse reads as
- * empty (data with no items) so the after-compact text still says its age; never throws.
+ * Reads handover.json: { data, updatedMs, pruned } or null when there is none. A file that does not parse, or cannot be
+ * read, reads as empty (data with no items) so the after-compact text still says its age, with why in `broken`
+ * ({ parse, why }; parse false = the read failed): a writer keeps a copy first (keepBroken). Never throws.
  */
 function readHandover(folder, now = new Date(), fsx = require('node:fs')) {
   const file = handoverFile(folder);
-  let stat;
+  let updatedMs = now.getTime();
   try {
-    stat = fsx.statSync(file);
-  } catch {
-    return null;
+    updatedMs = fsx.statSync(file).mtimeMs;
+  } catch (e) {
+    if (e?.code === 'ENOENT') return null;
+    // error-ignored: the read below fails too and says why
   }
   let raw = null;
+  let broken = null;
+  let text = null;
   try {
-    raw = JSON.parse(fsx.readFileSync(file, 'utf8'));
-  } catch {
-    raw = null; // a broken file reads as empty; the next write replaces it
+    text = fsx.readFileSync(file, 'utf8');
+    raw = require('./stateFile.js').parseJson(text);
+  } catch (e) {
+    broken = { parse: text !== null, why: `${file} ${text !== null ? 'does not parse' : 'could not be read'} (${e?.message ?? e})` };
   }
   const { data, pruned } = normalizeHandover(raw, now);
-  return { data, updatedMs: stat.mtimeMs, pruned };
+  return { data, updatedMs, pruned, ...(broken ? { broken } : {}) };
+}
+
+/** The copies keepBroken made (handover.json.broken, .broken-2, ...), oldest first. */
+function brokenCopies(folder, fsx = require('node:fs')) {
+  const nr = (f) => Number(/-(\d+)$/.exec(f)?.[1] ?? 1);
+  try {
+    return fsx.readdirSync(folder).filter((f) => /^handover\.json\.broken(-\d+)?$/.test(f)).sort((x, y) => nr(x) - nr(y));
+  } catch {
+    return []; // error-ignored: only names copies for the owner; nothing is written from it
+  }
+}
+
+/** Copies a handover.json that does not parse to a free name, never over an earlier copy. Throws when it cannot. */
+function keepBroken(folder, fsx = require('node:fs')) {
+  const file = handoverFile(folder);
+  for (let n = 1; ; n++) {
+    const to = `${file}.broken${n > 1 ? `-${n}` : ''}`;
+    try {
+      fsx.copyFileSync(file, to, fsx.constants.COPYFILE_EXCL);
+      return to;
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e;
+    }
+  }
 }
 
 /** Writes handover.json atomically (a unique tmp file and a rename: store/fileBackend.js writeText). */
@@ -686,7 +715,7 @@ const RETIRED_SUBS = Object.freeze(['now', 'write', 'archive']);
  * `now|write|archive`, which log RETIRED_LINE and touch nothing. Writes go under `withLock` (the queue lock) with an
  * atomic write. Answer: true when it handled the sub-command, false otherwise (the caller prints the usage). Errors go
  * through `die`.
- * o: { folder, cli, withLock, die, config, now, log }
+ * o: { folder, cli, withLock, die, config, now, log, fsx }
  */
 function handoverJsonCommand(args, o) {
   const sub = args[0];
@@ -698,9 +727,30 @@ function handoverJsonCommand(args, o) {
     return true;
   }
   if (!JSON_SUBS.includes(sub)) return false;
-  const current = () => readHandover(o.folder, now)?.data ?? normalizeHandover(null, now).data;
+  const fsx = o.fsx ?? require('node:fs');
+  let broken = null;
+  const current = () => {
+    const r = readHandover(o.folder, now, fsx);
+    broken = r?.broken ?? null;
+    return r?.data ?? normalizeHandover(null, now).data;
+  };
+  // The write after current(): a file that does not parse is copied first, and one that cannot be read is never replaced.
+  const save = (data) => {
+    if (broken && !broken.parse) return o.die(`Nothing written: ${broken.why}. Try again.`);
+    let kept = null;
+    try {
+      if (broken) kept = keepBroken(o.folder, fsx);
+    } catch (e) {
+      return o.die(`Nothing written: ${broken.why}, and it could not be copied first (${e?.message ?? e}).`);
+    }
+    writeHandover(o.folder, data);
+    if (kept) log(`WARNING: handover.json did not parse, so its rules and notes are not in the new file. The old one is kept as ${kept}: add what still holds again.`);
+  };
   if (sub === 'show') {
-    const r = readHandover(o.folder, now);
+    const r = readHandover(o.folder, now, fsx);
+    if (r?.broken) log(`WARNING: handover.json ${r.broken.parse ? 'does not parse' : 'could not be read'}, so its rules and notes are not shown: ${r.broken.why}. Fix the file by hand; the next write keeps a copy of one that does not parse.`);
+    for (const f of brokenCopies(o.folder, fsx))
+      log(`NOTE: ${f} is a copy of a handover.json that did not parse. Add the rules that still hold again (${cli} handover rule "<text>"), then delete the copy.`);
     if (!r) log(`No handover.json yet (${cli} handover rule "<text>" makes it; ${cli} handover migrate moves the old note).`);
     else {
       log(`handover.json (updated ${ageWords(now.getTime() - r.updatedMs)}): ${r.data.rules.length} rules, ${r.data.notes.length} notes`);
@@ -725,7 +775,7 @@ function handoverJsonCommand(args, o) {
     o.withLock(() => {
       const r = addItem(current(), sub, words.join(' '), { until, now, cli });
       if (r.error) o.die(r.error);
-      writeHandover(o.folder, r.data);
+      save(r.data);
       log(`handover ${sub} added (${r.data.rules.length} rules, ${r.data.notes.length} notes).`);
     });
     return true;
@@ -734,7 +784,7 @@ function handoverJsonCommand(args, o) {
     o.withLock(() => {
       const r = dropItem(current(), args[1]);
       if (r.error) o.die(r.error);
-      writeHandover(o.folder, r.data);
+      save(r.data);
       log(`handover drop: removed "${r.dropped.text}".`);
     });
     return true;
@@ -761,7 +811,7 @@ function handoverJsonCommand(args, o) {
     }
     const m = migrateNote(text, now);
     const data = mergeItems(current(), m);
-    writeHandover(o.folder, data);
+    save(data);
     const over = [data.rules.length > RULES_CAP && `${data.rules.length} rules (soft cap ${RULES_CAP})`, data.notes.length > NOTES_CAP && `${data.notes.length} notes (soft cap ${NOTES_CAP})`].filter(Boolean);
     log(`handover migrate: ${m.rules.length} rules and ${m.notes.length} notes read; handover.json has ${data.rules.length} rules, ${data.notes.length} notes; the old note was left as it is.`);
     if (over.length) log(`Over the soft cap: ${over.join(', ')}. Drop the old ones (${cli} handover show, then drop <n>).`);

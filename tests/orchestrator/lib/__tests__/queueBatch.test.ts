@@ -961,8 +961,11 @@ describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs,
 
   it('a task whose mission cannot be read is named once and the others go on; undo takes a pack back for good', async () => {
     const missing = up('KU-1', { batched: true, mission: 'docs/gone.md' });
-    setup([missing, up('KU-2', { batched: true, added_at: recent() }), ...two()]);
+    const order = ['task:VA-1', 'task:VA-2'];
+    setup([missing, up('KU-2', { batched: true, added_at: recent() }), ...two()], { extra: { focus: { order, from: recent() } } });
+    const focusNow = () => (readQueue() as unknown as { focus: { order: string[] } }).focus.order;
     const p = await pulse();
+    expect(focusNow()).toEqual(['task:VA-S1']);
     expect(p.out).toMatch(/AUTO SKIP KU-1, KU-2 \(pack\): .*could not find the mission file/);
     expect(p.out).toContain('Packed VA-S1');
     expect(byId('KU-1')).toMatchObject({ status: 'waiting', batched: true });
@@ -970,6 +973,7 @@ describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs,
 
     const u = await run(['undo']);
     expect(u.code, u.out).toBe(0);
+    expect(focusNow()).toEqual(order);
     expect(byId('VA-1')).toMatchObject({ status: 'waiting', batched: true });
     expect(byId('VA-S1')?.status).toBe('cancelled');
     expect((await pulse()).out).not.toContain('AUTO PACK');

@@ -3,7 +3,7 @@
 //
 //   ravenseat finding "<title>" [--detail "..."] [--task <id>] [--cause <id>[,<id>]] [--files a,b] [--project <pid>] [--dry] [--json]
 //        an idea in the plan register (PL-FINDING-<n>, priority later), linked to the reporting task and deduplicated
-//        on the normalized title. --task defaults to the task whose queue branch the worktree is on. The project is
+//        on the normalized title (one that was dropped or fixed is new again). --task defaults to the task whose queue branch the worktree is on. The project is
 //        --project, otherwise the task's project, otherwise the only project in the register. With no project at all
 //        (a fresh project; an agent may not run ravenseat project) it creates one called general. --cause names the
 //        merged task(s) the finding is a defect of (a post-merge defect in the right-first-time figure).
@@ -532,7 +532,7 @@ export function cmdFinding() {
     FI.recordFinding(
       reg,
       { title, detail: val('--detail') ?? null, task, files: parsed.files, causes, project },
-      { projects: none ? { ...q.projects, [FIRST_PROJECT]: FIRST_PROJECT_FIELDS } : (q.projects ?? {}), question: q.question ?? {} },
+      { projects: none ? { ...q.projects, [FIRST_PROJECT]: FIRST_PROJECT_FIELDS } : (q.projects ?? {}), question: q.question ?? {}, tasks: q.tasks ?? [] },
     ),
   );
   // The finding log (lib/findingSources.js): every report that changed the register is a row (a repeat from another
@@ -546,9 +546,12 @@ export function cmdFinding() {
   }
   if (r.duplicate) {
     const fi = r.entry.finding;
+    const count = `now ${fi.count} report(s)${fi.tasks.length ? ` from ${fi.tasks.join(', ')}` : ''}.`;
     console.log(
-      `${r.dry ? 'Preview (nothing written): ' : ''}Already reported as ${r.duplicate}: now ${fi.count} report(s)` +
-        `${fi.tasks.length ? ` from ${fi.tasks.join(', ')}` : ''}. Nothing new created.`,
+      (r.dry ? 'Preview (nothing written): ' : '') +
+        (r.again
+          ? `FINDING ${r.duplicate} reported again after ${r.again}: new again, ${count} Do not fix it in this track; the orchestrator triages it.`
+          : `Already reported as ${r.duplicate}: ${count} Nothing new created.`),
     );
     return;
   }
