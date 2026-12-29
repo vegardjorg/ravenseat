@@ -1115,6 +1115,9 @@ function readLine(command, depth, opts) {
   };
   add(readCommands(s, depth, false, ps, rc), plainKind(s));
   if (/\\/.test(s)) add(readCommands(s, depth, true, ps, rc), 'posix');
+  // EXT-GUARDS-1: joinQuotedLines pairs the quotes in order, and an apostrophe in a nested command sets that off, so the line
+  // is also read with no backslash and line break left anywhere. One more reading only adds commands.
+  if (s.includes('\\\n')) add(readCommands(s.replace(/\\\n/g, ''), depth, true, ps, rc), 'posix');
   // rest5 fix round 2: a line with a backtick is also read as PowerShell does, where the backtick is the escape
   // character (see powershellEscapes), not a substitution.
   if (s.includes('`')) add(readCommands(powershellEscapes(s), depth, false, ps, rc), 'ps');
@@ -1132,6 +1135,12 @@ function readLine(command, depth, opts) {
   if (bodies !== s) {
     add(readCommands(bodies, depth, false, ps, rc), plainKind(bodies));
     if (/\\/.test(bodies)) add(readCommands(bodies, depth, true, ps, rc), 'posix');
+  }
+  // EXT-GUARDS-1: and with each command in a quote on its own (`"$(echo "x") $(l\<newline>s)"`), which the other readings cut
+  // at the nested quote. The bodies are out, since a quote in one is no quote to bash.
+  if (bodies.includes('\\\n')) {
+    const { text, inners } = liftNested(bodies);
+    add(readCommands(text, depth, true, ps, { ...rc, inners }), 'posix');
   }
   // gh1 (security review, HIGH): a line with `#` is also read without its comments, as bash reads them and as PowerShell
   // reads them (withoutComments), so an apostrophe in a comment cannot hide the next line; with the bodies out too.
@@ -1523,7 +1532,63 @@ function powershellEscapes(s) {
 const joinQuotedLines = (s) =>
   s.includes('\\\n') ? s.replace(/\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"?/g, (m) => (m[0] === '"' ? m.replace(/\\([\s\S])/g, (e, c) => (c === '\n' ? '' : e)) : m)) : s;
 
-/** One reading of commandList, with or without backslash escapes. */
+/**
+ * EXT-GUARDS-1: liftSubstitutions as bash nests: every `$( … )` and backtick text, also inside double quotes and inside another
+ * one, goes to inners, and SUBSTITUTION_WORD stands in its place. A quote inside `$( … )` is that command's own, so it never
+ * ends the quote around it. A backslash and a line break go, as in bash; comments go too. One left open counts to the end.
+ */
+function liftNested(s) {
+  const inners = [];
+  const open = [{ end: '', text: '' }]; // the parts the reading is in, the innermost last; runs: a command of its own
+  let last = '';
+  const put = (t) => {
+    open.findLast((x) => x.runs || !x.end).text += t;
+    last = t.at(-1);
+  };
+  const close = () => {
+    const part = open.pop();
+    if (!part.runs) return;
+    // `$(( … ))` is arithmetic, as in innerSubstitutions.
+    if (!(part.text.startsWith('(') && closingParen(part.text, 0) === part.text.length - 1)) inners.push(part.text);
+    put(SUBSTITUTION_WORD);
+  };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const top = open.at(-1);
+    if (c === '\\') {
+      i++;
+      if (s[i] !== '\n') put(c + (s[i] ?? ''));
+    } else if (c === top.end && !top.depth) {
+      if (!top.runs) put(c);
+      close();
+    } else if (c === '$' && s[i + 1] === '(') {
+      open.push({ end: ')', text: '', runs: true, depth: 0 });
+      last = s[++i];
+    } else if (c === '`') {
+      open.push({ end: '`', text: '', runs: true });
+      last = c;
+    } else if (c === '"' || (c === '$' && s[i + 1] === '{')) {
+      put(c === '"' ? c : c + s[++i]);
+      open.push({ end: c === '"' ? '"' : '}', plain: c === '"' || top.plain });
+    } else if (top.plain) put(c); // in double quotes the rest is text
+    else if (c === "'") {
+      const quoted = (last === '$' ? /'(?:[^'\\]|\\[\s\S])*'?/y : /'[^']*'?/y);
+      quoted.lastIndex = i;
+      const [text] = quoted.exec(s);
+      put(text);
+      i += text.length - 1;
+    } else if (c === '#' && (!last || /[\s;&|()<>`]/.test(last))) {
+      while (i + 1 < s.length && s[i + 1] !== '\n') i++;
+    } else {
+      if (top.end === ')') top.depth += c === '(' ? 1 : c === ')' ? -1 : 0;
+      put(c);
+    }
+  }
+  while (open.length > 1) close();
+  return { text: open[0].text, inners };
+}
+
+/** One reading of commandList, with or without backslash escapes. rc.inners: commands lifted out of the line before (liftNested). */
 function readCommands(line, depth, escapes, ps = false, rc = {}) {
   const command = escapes ? joinQuotedLines(line) : line;
   // commands: a nested text's commands once per place (commandList onePerPlace); all: one entry per reading.
@@ -1555,7 +1620,7 @@ function readCommands(line, depth, escapes, ps = false, rc = {}) {
     if (given) for (const text of new Set([given, given.replace(/['^]/g, '')])) nested(text, false, false, false, true);
   };
   const lifted = liftSubstitutions(withoutWrittenHeredocs(command), escapes);
-  for (const inner of lifted.inners) if (inner.trim()) nested(inner, true);
+  for (const inner of [...lifted.inners, ...(rc.inners ?? [])]) if (inner.trim()) nested(inner, true);
   for (const seg of segments(lifted.text, escapes)) {
     const t = stripRedirects(tokens(seg.text, escapes));
     // Before the command word is found: a segment that is only an assignment (`export GIT_EDITOR=…`) has none.

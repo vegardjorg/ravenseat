@@ -241,6 +241,32 @@ describe('the owner\'s word for a push in a Codex session (SELF-REST-1)', () => 
       expect(opens(`Should I push feat/x ${at}`, 'push', (args) => (args.includes('refs/heads/') ? null : git(args)))).toEqual([]);
     });
 
+    it.each(chats)('%s: a yes or a "push" the hook used for the base opens the base, also when the message names a merged branch', (_, chat) => {
+      const at = `at ${SHA.slice(0, 7)}?`;
+      const goes = (transcript: string, folder: string, b: string) => PB.chatLetsPush({ cfg: {}, transcript, folder, git, refs: [ref(b)], to: 'origin' }).ok;
+      const uses: [string, string, (transcript: string, folder: string) => { commit: () => unknown; why?: string }][] = [
+        ['feat/x is merged. Should I push?', 'push', (transcript, folder) => PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA })],
+        [`feat/x is merged.\n\nShould I push main ${at}`, 'push', (transcript, folder) => PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA })],
+        ...['yes', 'ja'].map((said): (typeof uses)[number] => [`feat/x is merged.\n\nShould I push main ${at}`, said, (transcript, folder) => PB.pushYesCheck({ transcript, folderOf: () => folder, command: 'git push origin main', kind: 'base', name: 'main', tip: SHA, git })]),
+        ['feat/x is merged, should I push?', 'push', (transcript, folder) => PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA })],
+      ];
+      for (const [question, said, use] of uses) {
+        const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+        fs.mkdirSync(folder, { recursive: true });
+        const transcript = chat(question, said);
+        const used = use(transcript, folder);
+        expect(used.commit?.(), `${question} ${said}: ${used.why}`).toBe(true);
+        expect(goes(transcript, folder, 'main'), `${question} ${said}`).toBe(true);
+      }
+      // Used for the base, the word opens no branch that it and its question do not name.
+      const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+      fs.mkdirSync(folder, { recursive: true });
+      const transcript = chat('feat/x is merged, should I push?', 'push');
+      expect(goes(transcript, folder, 'main'), 'not used yet').toBe(false);
+      PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA }).commit();
+      expect(['main', 'feat/y'].map((b) => goes(transcript, folder, b))).toEqual([true, false]);
+    });
+
     it('a "push" that names two branches opens each when the hook has let it go', () => {
       const transcript = writeSession(HOME, says('push feat/x and feat/y'));
       const folder = path.join(HOME, `data-branch-${(folders += 1)}`);

@@ -1383,10 +1383,10 @@ function wordRowAt(fs, file, offset, size, active) {
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
  *   now?: number, cli?: string, fsImpl?: object, reading?: string|null }} x  reading: pushReadingOf the push line
- * @returns {{ skip: true, line: string, at: string, said: string, commit: () => true|string|false, read?: string } |
+ * @returns {{ skip: true, repush: boolean, line: string, at: string, said: string, commit: () => true|string|false, read?: string } |
  *   { skip: false, why: string, reading?: string, waiting?: true }}
- *   `reading`: the text that would let the word count, when only that is missing (chatWordDecision). `read`: the owner
- *   lines after the word that the push named. `commit` records the use (call it only
+ *   `repush`: the word has let a push go before. `reading`: the text that would let the word count, when only that is
+ *   missing (chatWordDecision). `read`: the owner lines after the word that the push named. `commit` records the use (call it only
  *   when the push goes on): true when recorded; after a failed write and one retry, the line to print when the marker
  *   alone was written (the push goes on), or false when not even the marker was (ask).
  */
@@ -1495,7 +1495,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
         return false; // error-ignored: no marker, so the hook asks the owner question (fail closed)
       }
     };
-    return { skip: true, line: chatWordLine(decision.word, cli, decision.read), at: decision.word.at, commit, said: decision.word.full ?? decision.word.line, ...(decision.read ? { read: decision.read } : {}) };
+    return { skip: true, repush: decision.repush, line: chatWordLine(decision.word, cli, decision.read), at:decision.word.at, commit, said: decision.word.full ?? decision.word.line, ...(decision.read ? { read: decision.read } : {}) };
   } catch (e) {
     return { skip: false, why: `the chat word could not be checked (${e?.code ?? e?.message ?? 'error'})` };
   }
@@ -2389,10 +2389,12 @@ function chatLetsPush({ cfg, transcript, folder, git, refs: sent = null, to = nu
   if (!newest) return first.ok ? { ok: true } : first;
   // The guard let a tag or another branch go on this very line, and marked its "push" as used for the base.
   const pushWord = isPushWord(newest.answer.text);
-  const took = pushWord && !first.ok ? chatWordCheck({ cfg, transcript, folder, now }) : null;
+  const took = pushWord ? chatWordCheck({ cfg, transcript, folder, now }) : null;
   // EXT-GUARDS-1: a "push" for another branch opens what it was used for, or what it or its question names, and nothing else.
+  // One the guard has used for the base (repush) opens the base too: its question may only tell that a branch is merged.
   const heads = sent?.map((r) => /^refs\/heads\/(.+)$/.exec(r.ref)?.[1] ?? null);
   const only = took?.why === BRANCH_TOOK_WORD ? took.branches : pushWord && first.ok ? pushWordBranches(newest, { base, remote, git }) : null;
+  if (only && took.repush) only.push(base);
   if (only && heads) {
     if (heads.every((h) => h !== null && only.includes(h))) return { ok: true };
     return { ok: false, why: took?.why ?? (only.length ? `your "push" is about ${only.join(' and ')} alone` : 'git could not list the branches, and your "push" may be about one') };

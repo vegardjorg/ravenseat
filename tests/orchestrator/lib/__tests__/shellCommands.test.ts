@@ -530,7 +530,11 @@ describe('EXT-GUARDS-1: a backslash and a line break inside double quotes', () =
   });
   it('the command it hides is listed; in single quotes or before a CR it stays text, as in bash', () => {
     for (const v of [`"$${JOIN}(ls -a)"`, `"$(l${JOIN}s -a)"`, `"it's $${JOIN}(ls -a)"`]) expect(words(`echo ${v}`), v).toContain('ls -a');
-    for (const v of [`'$${JOIN}(ls -a)'`, '"$\\\r\n(ls -a)"']) expect(words(`echo ${v}`), v).not.toContain('ls -a');
+    // A nested quote is the nested command's own, also with an apostrophe in it and another one later in the line.
+    for (const v of [`$(echo "it's") $${JOIN}(ls -a)`, `$(echo "it's"; l${JOIN}s -a)`, `$(echo "$(echo "x") $(l${JOIN}s -a)")`, `$(echo "it's") \`l${JOIN}s -a\``, `\${x:-"it's"} $(l${JOIN}s -a)`])
+      for (const c of [`echo "${v}" 'b'`, `echo hi # it's\necho "${v}" 'b'`]) expect(words(c), c).toContain('ls -a');
+    expect(words(`echo "$((1${JOIN} + 2))"`).filter((w: string) => !w.startsWith('echo')), 'arithmetic runs nothing').toEqual([]);
+    for (const v of [`'$${JOIN}(ls -a)'`,'"$\\\r\n(ls -a)"']) expect(words(`echo ${v}`), v).not.toContain('ls -a');
   });
 });
 

@@ -2851,7 +2851,11 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
       ['as a point in a fenced block', '```\n2. Should I delete the old folder?\n```'],
       ['as a point in a block quote', '> 2. Should I delete the old folder?'],
       ['as a point in bold in a block quote', '> **2.** Should I delete the old folder?'],
-      ['as a whole point in code marks', '`2. Should I delete the old folder?`'],
+      ['as a point with a bold number and the dot outside', '**2**. Should I delete the old folder?'],
+      ['as such a point in a block quote', '> **2**. Should I delete the old folder?'],
+      ['as such a point in a fenced block', '```\n**2**. Should I delete the old folder?\n```'],
+      ['as a point with the other bold marks', '__2__. Should I delete the old folder?'],
+      ['as a whole point in code marks','`2. Should I delete the old folder?`'],
       ['in a fenced block under its point', '2. The open one:\n```\nShould I delete the old folder?\n```'],
     ])('the question %s: the yes does not open the proposal beside it', (_, point) => {
       for (const list of [`${LINK}\n${point}`, `${point.replace('2.', '1.')}\n${LINK.replace('1.', '2.')}`])

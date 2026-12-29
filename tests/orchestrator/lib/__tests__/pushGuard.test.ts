@@ -3367,8 +3367,20 @@ describe('EXT-GUARDS-1: a command behind a backslash and a line break inside dou
       for (const v of HIDDEN) expect(rule(place(v), MAIN), place(v)).toBe(plain);
     }
   });
+  it('is seen behind an apostrophe in a nested echo too, for an agent and in the main session', () => {
+    const split = PUSH.replace('push', `pu${JOIN}sh`);
+    for (const v of [`$(echo "it's") $${JOIN}(${PUSH})`, `$(echo "it's") $(${split})`, `$(echo "it's"; ${split})`, `$(echo "x") $(${split})`, `$(echo "$(echo "it's") $(${split})")`])
+      for (const c of [`grep "${v}" 'a.txt'`, `echo "${v}" b`, `git commit -m "${v}" -- 'a.txt'`, `ravenseat finding "${v}" --detail 'b'`, `echo hi # it's\necho "${v}" 'b'`]) {
+        expect(rule(c, TRACK), c).toMatch(/^deny /);
+        expect(rule(c, MAIN), c).toMatch(/^(ask|deny) /);
+      }
+  });
   it('text over several lines, in either kind of quotes, and a joined line outside quotes are judged as before', () => {
     for (const c of [
+      `git commit -m 'fix: it is "one" line${JOIN}and (another) one; git push comes later' -- a.txt`,
+      `git commit -m "fix: it's one line${JOIN}and (another) one" -- a.txt`,
+      `git commit -m 'fix: \`git push\` and $(${PUSH}) are named${JOIN}in "this" text' -- a.txt`,
+      `git commit -m "$(cat <<'EOF'\nfix: it's one line${JOIN}and "another" one\nEOF\n)" -- a.txt`,
       `grep "one\ntwo" a.txt`,
       `grep 'the word $${JOIN}(${PUSH})' a.txt`,
       `git grep -n "a${JOIN}b" -- src`,

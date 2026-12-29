@@ -206,8 +206,8 @@ const saysNo = (words) => NO_PARTS.test(words) || words.split(' ').some((w) => N
 
 /** A numbered list item, an id in it (as assent.js idsIn, with a dotted part), a run of ids it starts with, and its advice. */
 const LIST_ITEM = /^[ \t]*(?:[-*#]+[ \t]+)?(\d{1,2})[.):][ \t]+(.*)$/;
-/** EXT-GUARDS-1: LIST_ITEM as written, also in a block quote, code marks, quotes or bold. */
-const RAW_POINT = /^[ \t>`~"“*_#+-]*\d{1,2}[.):](?=[\s*_`"”]|$)/gm;
+/** EXT-GUARDS-1: LIST_ITEM as written, also in a block quote, code marks, quotes or bold (`**2.**` and `**2**.`). */
+const RAW_POINT = /^[ \t>`~"“*_#+-]*\d{1,2}[*_`]*[.):](?=[\s*_`"”]|$)/gm;
 const LIST_ID = String.raw`(?<![\w/.-])[A-Za-z]\w*(?:-\w+)+(?:\.\w+)*(?![\w/-])`;
 const LIST_LEAD = new RegExp(String.raw`^\W*${LIST_ID}(?:\s*(?:,|&|\bog\b|\band\b)\s*${LIST_ID})*`);
 const LIST_ADVICE = /\b(?:recommend\w*|rec|anbefal\w*)\b/i;
