@@ -29,8 +29,7 @@ function team(config: Record<string, unknown> = {}, { deliver = 'pull-request' }
   const p = project(full);
   const bare = path.join(p.folder, 'bare.git');
   const git = (args: string[]) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git(['init', '-q', '--bare', bare]);
-  p.g(['push', '-q', bare, 'develop']);
+  git(['clone', '-q', '--bare', '--single-branch', '--branch', 'develop', p.repo, bare]);
   p.g(['remote', 'add', 'origin', 'git@github.com:acme/tool.git']);
   p.g(['update-ref', 'refs/remotes/origin/develop', 'develop']);
   const ssh = path.join(p.folder, 'ssh.mjs');
