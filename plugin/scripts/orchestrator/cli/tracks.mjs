@@ -289,7 +289,10 @@ export function taskAgents(o, to = new Date().toISOString()) {
   // agent's row carries the time it was found, not when it stopped, and is never that attempt's.
   const newest = at().current(o);
   const since = newest && !cl().transcriptsOf(newest) ? Date.parse(newest.reserved) : NaN;
-  const isOld = (row) => Number.isFinite(since) && (row.killed === true || Date.parse(row.time) < since);
+  const isOld = (row) => {
+    const at = Date.parse(row.time);
+    return Number.isFinite(since) && (row.killed === true || !Number.isFinite(at) || at < since);
+  };
   const out = [];
   for (const a of [...secure,...uncertainOnes.map((x) => ({ ...x, uncertain: true }))]) {
     const filePath = findTranscript(a.agent, a.row);
