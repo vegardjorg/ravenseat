@@ -8,7 +8,9 @@
 //                                             installs, the same name at user and project or local scope (IN-4), files
 //                                             that could not be read
 //   updateCommand(facts)                      how to update the copy that actually runs here (fix texts follow it)
-//   updateHow(facts)                          the same as data for the board's update steps: pin-local, scope or null
+//   updateHow(facts)                          the same as data for the board's update steps: pin-local, user-folder, scope
+//                                             or null
+//   installedCopy(here, mainTree)             the running install: { mode, version, pluginRoot }
 //   scopeLines(facts)                         setup's PRECHECK line on the scope, and from user scope one INFO line
 //   setupOf(config)                           { on: true } (fixed since SETTINGS-CUT-B)
 //   versionDrift(facts)                       FX-3: the running copy older than the installed one (restart), or the
@@ -39,7 +41,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { claudeDir } = require('./claudeFingerprint.js');
-const { compare, MARKETPLACE, PLUGIN } = require('./queueUpdate.js');
+const { compare, MARKETPLACE, PLUGIN, USER_INSTALL } = require('./queueUpdate.js');
 
 /** The scopes from the most specific to the least: a more specific install of the same name is the one used. */
 const SCOPES = ['local', 'project', 'user'];
@@ -117,6 +119,20 @@ function cachedVersion(dir, marketplace) {
     if (!best || compare(n, best) === 1) best = n;
   }
   return best;
+}
+
+/**
+ * The running install: { mode: 'plugin'|'vendored', version, pluginRoot } (version null when it cannot be read).
+ * @param {string} here the scripts/orchestrator/ folder the caller runs from
+ */
+function installedCopy(here, mainTree) {
+  try {
+    const src = require('./setupSources.js').setupSources(here, mainTree, (f) => fs.existsSync(f));
+    const { value } = readJson(src.manifest ?? path.join(here, 'ravenseat-version.json'));
+    return { mode: src.mode, version: value?.version ?? null, pluginRoot: src.pluginRoot };
+  } catch {
+    return { mode: 'plugin', version: null }; // error-ignored: an unknown version is never compared
+  }
 }
 
 /**
@@ -267,6 +283,9 @@ function readFacts({ env = process.env, projectDir, codeRoot } = {}) {
     const named = readJson(path.join(pinDir, 'pin-local.json')).value?.marketplace;
     running.pinMarketplace = typeof named === 'string' && named ? named : marketplace && marketplace !== MARKETPLACE ? marketplace : null;
   }
+  // The copy `node scripts/install.mjs --user` made (Codex or Antigravity alone): its install.json lies beside the plugin
+  // folder. Claude Code knows nothing of it, so no claude command updates it.
+  running.userFolder = !!root && !marketplace && !pinDir && readJson(path.join(path.dirname(root), 'install.json')).value?.name === PLUGIN;
   // The plugin folder in the user's ravenseat marketplace clone: the newer copy a pinned one is refreshed from.
   const global = kr.value?.[MARKETPLACE];
   // SZ-5: only a folder that exists; a URL-added marketplace has none, and updateHow then names the placeholder.
@@ -370,6 +389,7 @@ function updateCommand(f) {
   if (how?.kind === 'pin-local')
     return `claude plugin marketplace update ${MARKETPLACE} (or git pull in your Ravenseat clone), then ${how.refresh}, then ${how.update}, then /reload-plugins ` +
       `(this folder runs the pinned copy in ${r.pinLocal}; claude plugin update ${PLUGIN}@${MARKETPLACE} updates the global install instead)`;
+  if (how?.kind === 'user-folder') return `git pull in your Ravenseat folder, then ${USER_INSTALL} there`;
   if (how?.kind === 'scope') return `claude plugin update ${how.key} --scope ${how.scope}, then /reload-plugins`;
   if (r?.marketplace && r.marketplace !== MARKETPLACE) {
     const dirNote = f.offered?.marketplace === r.marketplace && f.offered.directory ? `update the copy in ${f.offered.directory}, then ` : '';
@@ -396,6 +416,7 @@ function pinnedUpdate(f) {
  * and anything unknown (the steps keep today's text):
  *   { kind: 'pin-local', refresh, update }   a copy `ravenseat pin-local` made; refresh is the command run from the
  *                                    newer copy, update the `claude plugin update ... --scope local` that follows it
+ *   { kind: 'user-folder' }          the copy `node scripts/install.mjs --user` made, on a machine without the plugin
  *   { kind: 'scope', key, scope }    a project or local install of the ravenseat marketplace
  * Friction: none, text only. No setting: it follows the install, as the doctor rows do.
  */
@@ -414,6 +435,7 @@ function updateHow(f) {
       update: `claude plugin update ${PLUGIN}@${r.pinMarketplace ?? '<pinned marketplace>'} --scope local`,
     };
   }
+  if (r.userFolder) return { kind: 'user-folder' };
   // Only the ravenseat marketplace: a copy pinned under another name keeps updateCommand's own text (its folder first).
   if ((r.scope === 'project' || r.scope === 'local') && r.marketplace === MARKETPLACE) return { kind: 'scope', key: r.key, scope: r.scope };
   return null;
@@ -521,4 +543,4 @@ function doctorRows(f, { cli = 'ravenseat' } = {}) {
   return out;
 }
 
-module.exports = { SCOPES, setupOf, readFacts, updateCommand, pinnedUpdate, updateHow, scopeLines, doctorRows, versionDrift, pulseLines, pulseVersionLines };
+module.exports = { SCOPES, setupOf, installedCopy, readFacts, updateCommand, pinnedUpdate, updateHow, scopeLines, doctorRows, versionDrift, pulseLines, pulseVersionLines };

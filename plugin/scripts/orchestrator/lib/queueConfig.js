@@ -1058,7 +1058,7 @@ const STANDARD = Object.freeze({
   // SETTINGS-CUT-B1R (awayLoop.maxHours is a retired setting).
   awayLoop: { offer: false },
   rescue: { everyMin: 5, maxHours: 10 }, // RESCUE-1, lib/rescuePulse.js: the loop's minutes and hours (the stall offer is folded into the stuck sweep, GUARD-FOLD-B2)
-  // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 24 hours, sending
+  // The update check (lib/queueUpdate.js): a plain GET of the published plugin.json at most once per 12 hours, sending
   // nothing about you. The board shows a banner; `ravenseat show` and `ravenseat doctor` one line (cli/update.mjs; show
   // only reads the cache and refreshes it in the background). false turns it off, and so does the old name
   // board.updateCheck false, DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC. It never stops any work; the

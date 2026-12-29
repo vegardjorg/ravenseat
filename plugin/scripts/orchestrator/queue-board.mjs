@@ -88,7 +88,7 @@
 //   - FOLLOW UP: the read view /follow (its own page; the link is written in the terminal) with the follow-up entries from
 //     follow.json via GET /api/follow (behind the key). The rules (due date, statuses) are lib/queueFollow.js, the same
 //     as queue.mjs follow; the board never writes follow.json. Only with features.follow on (off by default).
-//   - UPDATE BANNER (lib/queueUpdate.js): at start, and at most once per 24 hours (cache <dataFolder>/update-check.json),
+//   - UPDATE BANNER (lib/queueUpdate.js): at start, and at most once per 12 hours (cache <dataFolder>/update-check.json),
 //     the server fetches the published plugin.json from GitHub with a plain GET (no headers of its own, nothing about
 //     the user or the project, 3 s timeout); any error is silent. Off with updates.check: false (or the old
 //     board.updateCheck: false), DISABLE_UPDATES or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC. The banner's X is
@@ -1208,7 +1208,7 @@ server.on('listening', () => {
         .catch(() => {});
   }
   console.log(`Queue: ${FILE}. Ctrl+C stops the board.`);
-  // The update check: once now and then once a day (the cache keeps it to one fetch per 24 hours, also across restarts).
+  // The update check: once now and then every 12 hours (the cache keeps it to one fetch per 12 hours, also across restarts).
   ctx.refreshLatest().catch(() => {});
   setInterval(() => ctx.refreshLatest().catch(() => {}), U.MAX_AGE_MS).unref();
   // S9: the periodic machine sample (metrics.machineSampleMin, 0 = off by default). The setting is read once a minute,

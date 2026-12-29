@@ -82,13 +82,13 @@ describe('latestVersion (fetch and cache)', () => {
     expect(JSON.parse(readFileSync(cacheFile, 'utf8'))).toEqual({ checkedAt: 1_000 * HOUR, latest: '0.4.0' });
   });
 
-  it('uses the cache within 24 hours and fetches again after', async () => {
-    writeFileSync(join(dir, 'c.json'), JSON.stringify({ checkedAt: 1_000 * HOUR - 23 * HOUR, latest: '0.5.0' }));
+  it('uses the cache within 12 hours and fetches again after', async () => {
+    writeFileSync(join(dir, 'c.json'), JSON.stringify({ checkedAt: 1_000 * HOUR - 11 * HOUR, latest: '0.5.0' }));
     cacheFile = join(dir, 'c.json');
     const fetch = answering(JSON.stringify({ version: '0.6.0' }));
     expect(await U.latestVersion({ ...base(), fetch })).toMatchObject({ latest: '0.5.0', cached: true });
     expect(fetch).not.toHaveBeenCalled();
-    // 25 hours later the cache is old: one new fetch, and the cache is refreshed.
+    // At 13 hours the cache is old: one new fetch, and the cache is refreshed.
     const later = await U.latestVersion({ ...base(), now: 1_000 * HOUR + 2 * HOUR, fetch });
     expect(later).toMatchObject({ latest: '0.6.0', cached: false });
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -234,8 +234,8 @@ describe('notice and visible', () => {
   });
 });
 
-// FX-7 (FEEDBACK #78): the orchestrator pulse names a new version once, with the update steps for the install's scope.
-describe('pulseNotice (the pulse line, once per version)', () => {
+// FX-7 (FEEDBACK #78): the pulse's steps follow the install's scope. How often it speaks: queueUpdateCli.test.ts.
+describe('pulseNotice (the steps and the quiet cases)', () => {
   let dir: string;
   let cacheFile: string;
   const NOW = 1_000 * HOUR;
@@ -247,20 +247,15 @@ describe('pulseNotice (the pulse line, once per version)', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('a newer version gives the line with the steps once; the next pulse is quiet; a newer one speaks again', () => {
+  it('a newer version gives the line with the steps', () => {
     cache({ latest: '0.4.0' });
     const first = U.pulseNotice(base());
     expect(first.version).toBe('0.4.0');
-    expect(first.lines[0]).toContain('ravenseat 0.4.0 is out (you have 0.3.0)');
+    expect(first.lines[0]).toContain('ravenseat 0.4.0 is out, they have 0.3.0');
     const text = first.lines.join('\n');
     expect(text).toContain('claude plugin update ravenseat@ravenseat');
     expect(text).toContain('/reload-plugins');
     expect(text).toContain('ravenseat setup --upgrade');
-    expect(U.markPulsed(fs, cacheFile, first.version)).toBe(true);
-    expect(U.pulseNotice(base()).lines).toEqual([]);
-    expect(U.pulseNotice(base()).lines).toEqual([]);
-    cache({ ...JSON.parse(readFileSync(cacheFile, 'utf8')), latest: '0.5.0' });
-    expect(U.pulseNotice(base()).lines[0]).toContain('ravenseat 0.5.0 is out');
   });
 
   it('the steps follow the install scope (project install, vendored)', () => {

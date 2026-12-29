@@ -5,7 +5,8 @@
 //
 // --brief (BRIEF-1): the short, phone-friendly morning brief instead (lib/morningBrief.js, at most 14 lines): work,
 // cost, machine, stops with their cause, what waits by kind, the unpushed count (never a push suggestion) and at most
-// three suggestions with their commands. With --json: { window, brief: [lines] }.
+// three suggestions with their commands. A newer Ravenseat gets one line, from the cache only (UPDATE-TELL-1); never with
+// --json, for an agent or in CI. With --json: { window, brief: [lines] }.
 //
 // Why: the morning question "what happened while I was away?" took several commands (cost, decide, the time log), and
 // Claude had to read each to answer it. This is one read: the window line, four parts of one line each (Done, Stuck,
@@ -25,7 +26,7 @@
 // Used by: queue.mjs (dispatch). Tested in: __tests__/sinceFlow.test.ts.
 // =============================================================
 
-import { a, CLI, FOLDER, read, require, TIME_LOG, TK } from './context.mjs';
+import { a, CLI, CONFIG, FOLDER, MAIN_TREE, read, require, ROOT, TIME_LOG, TK } from './context.mjs';
 import { baseRedLine, heldBatch } from './baseHealth.mjs';
 import { currentInbox, decisionJson, saveListIds } from './decide.mjs';
 
@@ -139,9 +140,12 @@ export function cmdSince() {
     } catch {
       unpushed = null; // no git or no remote: the line is left out
     }
-    const lines = BRIEF.morningBrief({ queue, rows, summary: s, from: w.from, to: w.to, groups, waiting, unpushed }, { cli: CLI });
+    const quiet = require('./lib/queueUpdate.js').quietReason({ argv: a, env: process.env, inWorktree: ROOT !== MAIN_TREE });
+    const news = quiet ? null : BRIEF.updateNews({ config: CONFIG, folder: FOLDER, mainTree: MAIN_TREE, cli: CLI });
+    const lines = BRIEF.morningBrief({ queue, rows, summary: s, from: w.from, to: w.to, groups, waiting, unpushed, update: news?.line }, { cli: CLI });
     if (o.json) console.log(JSON.stringify({ window: { ...w, text: AWAY.windowText(w) }, brief: lines }, null, 2));
     else for (const line of lines) console.log(line);
+    news?.told();
   } else if (o.json) console.log(JSON.stringify({ window: { ...w, text: AWAY.windowText(w) }, seen, ...s, ...(groups ? { groups } : {}) }, null, 2));
   else for (const line of AWAY.summaryLines(s, w, { ravenseat: CLI, groups })) console.log(line);
   if (o.mark) {

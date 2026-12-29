@@ -93,8 +93,10 @@ describe('cliNotice: the cache only, never the network', () => {
     writeFileSync(cacheFile, '{ broken');
     expect(notice()).toMatchObject({ line: null, refresh: true });
   });
-  it('a cache older than 24 h still gives the line and asks for a refresh', () => {
-    writeCache({ checkedAt: NOW - 25 * HOUR, latest: '0.4.0' });
+  it('a cache older than 12 h still gives the line and asks for a refresh', () => {
+    writeCache({ checkedAt: NOW - 11 * HOUR, latest: '0.4.0' });
+    expect(notice().refresh).toBe(false);
+    writeCache({ checkedAt: NOW - 13 * HOUR, latest: '0.4.0' });
     expect(notice()).toMatchObject({ version: '0.4.0', refresh: true });
     expect(notice().line).toContain('0.4.0 is out');
   });
@@ -131,6 +133,72 @@ describe('once per day per version in show, always in doctor', () => {
   it('doctor: shown every time', () => {
     writeCache({ checkedAt: NOW, latest: '0.4.0', shown: { version: '0.4.0', at: NOW } });
     expect(notice({ surface: 'doctor' }).line).toContain('0.4.0 is out');
+  });
+});
+
+// UPDATE-TELL-1: a user who only chats never sees the board or the terminal, so the pulse asks the agent to pass it on.
+describe('the pulse asks the agent to tell the user in the chat', () => {
+  const pulse = (now = NOW, o: object = {}) => {
+    const n = U.pulseNotice({ config: {}, env: {}, fs, cacheFile, installed: '0.3.0', mode: 'plugin', now, ...o });
+    if (n.lines.length) U.markPulsed(fs, cacheFile, n.version, now);
+    return n.lines as string[];
+  };
+
+  it('one chat line with both versions, at most once in 12 hours; the steps only the first time for a version', () => {
+    writeCache({ checkedAt: NOW, latest: '0.4.0' });
+    const first = pulse();
+    expect(first[0]).toMatch(/tell the user now, in one line in the chat: ravenseat 0\.4\.0 is out, they have 0\.3\.0, and you can say how to update/);
+    expect(first.join('\n')).toContain('claude plugin update ravenseat@ravenseat');
+    expect(pulse(NOW + 60_000)).toEqual([]);
+    expect(pulse(NOW + 11.9 * HOUR)).toEqual([]);
+    const second = pulse(NOW + 12 * HOUR);
+    expect(second).toHaveLength(1);
+    expect(second[0]).toContain('ravenseat 0.4.0 is out, they have 0.3.0');
+    expect(second[0]).toContain('ravenseat update check');
+    expect(second[0]).not.toContain('claude plugin');
+    expect(pulse(NOW + 13 * HOUR)).toEqual([]);
+  });
+  it('a second new version waits for the 12 hours too, and then comes with its steps', () => {
+    writeCache({ checkedAt: NOW, latest: '0.4.0' });
+    pulse();
+    writeCache({ ...readCacheRaw(), latest: '0.5.0' });
+    expect(pulse(NOW + 6 * HOUR)).toEqual([]);
+    const later = pulse(NOW + 12 * HOUR);
+    expect(later[0]).toContain('ravenseat 0.5.0 is out');
+    expect(later.length).toBeGreaterThan(1);
+  });
+  it('never for a version the user has hidden, nor after the update', () => {
+    writeCache({ checkedAt: NOW, latest: '0.4.0' });
+    expect(pulse(NOW, { installed: '0.4.0' })).toEqual([]);
+    U.dismiss(fs, cacheFile, '0.4.0');
+    expect(pulse()).toEqual([]);
+    expect(pulse(NOW + 24 * HOUR)).toEqual([]);
+  });
+  it('no cache (no network yet) or a broken one: no line and no error', () => {
+    expect(pulse()).toEqual([]);
+    writeFileSync(cacheFile, '{ broken');
+    expect(pulse()).toEqual([]);
+    writeCache({ checkedAt: NOW, latest: '0.4.0', told: 'broken' });
+    expect(pulse()).not.toEqual([]);
+  });
+  it('a brief with the line counts as one: the pulse waits 12 hours, then still gives the steps', () => {
+    writeCache({ checkedAt: NOW, latest: '0.4.0' });
+    U.markTold(fs, cacheFile, '0.4.0', NOW);
+    expect(pulse(NOW + 11 * HOUR)).toEqual([]);
+    expect(pulse(NOW + 12 * HOUR).length).toBeGreaterThan(1);
+  });
+  it('the line in show has no request to pass it on', () => {
+    writeCache({ checkedAt: NOW, latest: '0.4.0' });
+    expect(notice().line).not.toMatch(/tell the user/i);
+  });
+  it('an install without the Claude Code plugin gets steps with no claude plugin command', () => {
+    for (const o of [{ how: { kind: 'user-folder' } }, { mode: 'vendored', projectFolder: '/p/app' }]) {
+      writeCache({ checkedAt: NOW, latest: '0.4.0' });
+      const text = pulse(NOW, o).join('\n');
+      expect(text).toContain('git pull');
+      expect(text).toContain('node scripts/install.mjs');
+      expect(text).not.toMatch(/claude plugin|reload-plugins/);
+    }
   });
 });
 
