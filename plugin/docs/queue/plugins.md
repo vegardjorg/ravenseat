@@ -113,7 +113,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
-| `team` | `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [A list for the team](#a-list-for-the-team) | none | no |
+| `team` | `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
