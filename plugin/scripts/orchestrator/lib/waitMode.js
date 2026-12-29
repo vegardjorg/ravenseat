@@ -492,10 +492,11 @@ function runState(folder, id, { now = Date.now(), alive = PI.holderAlive, slept 
   let meta = hard > 0 && fs.existsSync(f.wait) ? { ...planted, hardSec: capSec(hard, require('./gateQueue.js').creditSec(f.wait)) } : planted;
   const done = readJson(f.done);
   const started = Date.parse(meta.startedAt);
+  const dated = Number.isFinite(started);
   const capped = meta;
   /** Past the cap by more than `margin` ms, with the proven sleep taken off. Read only past the cap: this runs at every poll. */
   const over = (margin, look) => {
-    const past = (m) => Number.isFinite(started) && Number(m.hardSec) > 0 && now - started > m.hardSec * 1000 + margin;
+    const past = (m) => dated && Number(m.hardSec) > 0 && now - started > m.hardSec * 1000 + margin;
     if (!past(meta)) return false;
     meta = { ...capped, hardSec: Number(capped.hardSec) + slept(folder, started, now, { look }) / 1000 };
     return past(meta);

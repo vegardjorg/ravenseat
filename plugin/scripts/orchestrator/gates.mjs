@@ -1111,7 +1111,7 @@ if (mode === 'delta' && !evidenceWanted().wanted) {
 // ---- gateEvidence.mode external (owner decision B2): a green CI run on exactly this commit as the full gate ----
 // Only for --full, only when this run records evidence (the orchestrator's side: --evidence or the main checkout, never
 // a track's own run), only on a clean tree. gh lists the runs for HEAD's sha; every name in gateEvidence.external must
-// have its newest run completed green on exactly that sha (lib/gateEvidence.js externalCheck). Then an external-ci entry
+// have a green push run on exactly that sha, by the CI proof's rule (lib/gateEvidence.js externalCheck). Then an external-ci entry
 // is recorded and nothing runs here. Otherwise the reason is printed and the full gate runs here as in own. An empty list
 // counts nothing, and says so. QUEUE_CI_GH: a module whose default export (args) => { code, out } replaces gh (the
 // tests, as for ravenseat push-check --watch-ci; never set it otherwise).
