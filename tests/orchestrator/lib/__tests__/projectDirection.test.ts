@@ -103,6 +103,12 @@ describe('mapping again never overwrites what the user wrote', () => {
   it('gives the task only the proposal file, and the button back when it is done or cancelled', () => {
     const task = D.mapTask({ ids: ['KS-DIRECTION-MAP-2', 'X-9'], target: 'docs/queue/direction-proposal.md' });
     expect([task.id, task.owned_files]).toEqual(['KS-DIRECTION-MAP-3', ['docs/queue/direction-proposal.md']]);
+    // A second mapping changes a file that is there, so it is no new file then.
+    expect(task.new_files).toEqual(task.owned_files);
+    expect(D.mapTask({ target: 'docs/queue/direction-proposal.md', exists: true })).not.toHaveProperty('new_files');
+    // The owner's text may be a draft nobody approved, so the agent is not told to read it.
+    expect(task.mission).toContain('Do not change direction.md');
+    expect(task.mission).not.toMatch(/read it and/);
     for (const status of ['done', 'cancelled']) expect(D.mappingTask([{ id: task.id, status }])).toBeNull();
     expect(D.mappingTask([{ id: task.id, status: 'running' }])).toEqual({ id: task.id, status: 'running' });
   });
@@ -182,8 +188,8 @@ interface El {
 }
 const all = (n: El | string): El[] => (typeof n === 'string' ? [] : [n, ...n.children.flatMap(all)]);
 
-it('the box keeps what is typed when the file changed on disk, and does not write over it', async () => {
-  const p = project({ own: OWN });
+/** The box of the page, drawn on a project. */
+async function openBox(p: ReturnType<typeof project>) {
   const sent: object[] = [];
   let root: El | null = null;
   const find = (is: (e: El) => boolean) => all(root!).find(is)!;
@@ -193,10 +199,10 @@ it('the box keeps what is typed when the file changed on disk, and does not writ
       return Object.assign(e, { replaceChildren: (...nodes: El[]) => void (e.children = nodes) });
     },
     message() {},
-    async call(_: string, body?: { expect: string; fields: object }) {
+    async call(_: string, body?: { expect: string; fields: object; settle: string[] }) {
       if (!body) return { ok: true, ...p.read(), headings: D.FIELDS, max: D.MAX_CHARS, canMap: true, mapping: null };
       sent.push(body);
-      return D.change(p.place, { fields: body.fields, expect: body.expect });
+      return D.change(p.place, { fields: body.fields, expect: body.expect, settle: body.settle });
     },
   };
   const settled = () => new Promise((r) => setTimeout(r, 0));
@@ -208,15 +214,37 @@ it('the box keeps what is typed when the file changed on disk, and does not writ
   new Function('window', 'document', fs.readFileSync(BOX, 'utf8'))(page, { activeElement: null, getElementById: (id: string) => find((e) => e.attr.id === id) });
   root = page.QueueProjectDirection.box(h);
   await settled();
-  await click('Edit');
   const area = () => find((e) => e.attr.id === 'direction-now');
-  area().attr.oninput!({ target: { ...area(), value: 'Typed' } });
+  const type = (value: string) => area().attr.oninput!({ target: { ...area(), value } });
+  return { sent, root, find, click, area, type, again: () => page.QueueProjectDirection.box(h) };
+}
+
+it('the box keeps what is typed when a new mapping lands while the draft is open, and the next save goes through', async () => {
+  const p = project({ proposed: MAPPED });
+  const { click, area, type } = await openBox(p);
+  await click('Edit');
+  type('Typed');
+  fs.writeFileSync(p.proposal, MAPPED.replace('Speed', 'Safety'));
+  await click('Save as draft');
+  expect(fs.existsSync(p.file)).toBe(false);
+  expect(area().value).toBe('Typed');
+  await click('Save as draft');
+  expect(p.read().file.fields).toMatchObject({ what: '- A queue', now: 'Typed' });
+  // The new point is not answered by it: it is shown beside the text.
+  expect(p.read().proposals.map((x: { text: string }) => x.text)).toEqual(['- Safety']);
+});
+
+it('the box keeps what is typed when the file changed on disk, and does not write over it', async () => {
+  const p = project({ own: OWN });
+  const { sent, root, find, click, area, type, again } = await openBox(p);
+  await click('Edit');
+  type('Typed');
   fs.writeFileSync(p.file, OWN.replace('Onboarding', 'On disk'));
   await click('Save as draft');
   expect(p.text()).toContain('On disk');
   expect(find((e) => e.attr.role === 'alert').attr.text).toContain('changed on disk');
   expect(area().value).toBe('Typed');
-  expect(page.QueueProjectDirection.box(h)).toBe(root);
+  expect(again()).toBe(root);
   await click('Keep my text');
   await click('Save as draft');
   expect(sent).toHaveLength(2);

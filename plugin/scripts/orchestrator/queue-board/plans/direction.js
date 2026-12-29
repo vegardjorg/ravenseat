@@ -49,7 +49,14 @@
     s.busy = false;
     if (ok) s.form = null;
     await load();
-    if (s.form && s.data && s.form.expect !== s.data.file.version) s.form.conflict = true;
+    if (s.form && s.data) {
+      const f = s.form;
+      if (f.expect !== s.data.file.version) f.conflict = true;
+      // A new mapping replaced the draft the form was opened on: the text stays, and its new points are shown after a save.
+      const still = f.settle.filter((id) => s.data.proposals.some((p) => p.id === id));
+      if (still.length < f.settle.length && !f.conflict) say('The mapping has a new draft, so nothing was saved. Your text is still here: save it again.', true);
+      f.settle = still;
+    }
     draw();
     return ok;
   }

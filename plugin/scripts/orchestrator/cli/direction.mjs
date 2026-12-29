@@ -29,7 +29,7 @@ function written(fn) {
   try {
     return fn();
   } catch (e) {
-    die(e.message);
+    die(e.code === 'EOWNER' ? `${e.message} From chat: --by owner with the owner's chat line in --owner-said passes it.` : e.message);
   }
 }
 
@@ -74,13 +74,14 @@ function map() {
   const queue = readQueueForPlan();
   const now = D.mappingTask(queue.tasks);
   if (now) return console.log(`Not added: ${now.id} is already there (${now.status}).`);
-  const target = path.relative(MAIN_TREE, D.filesIn(MAIN_TREE).proposal).split(path.sep).join('/');
+  const { proposal } = D.filesIn(MAIN_TREE);
+  const target = path.relative(MAIN_TREE, proposal).split(path.sep).join('/');
   if (!readable()) die(`There is nothing to map yet: no README, description, plan or decision. Write the direction in ${path.posix.dirname(target)}/${D.FILE}.`);
   // The agent delivers the draft in a commit, which an ignored folder never gets into.
   if (spawnSync('git', ['-C', MAIN_TREE, 'check-ignore', '-q', target], { windowsHide: true }).status === 0)
     die(`git ignores ${target}, so an agent cannot deliver a draft there. Write the direction in ${path.posix.dirname(target)}/${D.FILE} yourself.`);
   ensureProject();
-  const task = { ...D.mapTask({ ids: (queue.tasks ?? []).map((o) => String(o.id)), target }), ...(LM.isLite(CONFIG) ? {} : { project: 'cicd' }) };
+  const task = { ...D.mapTask({ ids: (queue.tasks ?? []).map((o) => String(o.id)), target, exists: fs.existsSync(proposal) }), ...(LM.isLite(CONFIG) ? {} : { project: 'cicd' }) };
   const approved = a.includes('--approved');
   const r = addTask(task, { approved });
   if (!r.ok) die(r.output);

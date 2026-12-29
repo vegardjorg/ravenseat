@@ -236,8 +236,11 @@ function mappingTask(tasks) {
 const canMap = ({ names = [], description = '', plans = 0, decisions = 0 }) =>
   names.some((n) => /^readme(\.|$)/i.test(n)) || !!String(description ?? '').trim() || plans > 0 || decisions > 0;
 
-/** The task that writes the draft. ids: every id taken, archived ones too. target: the proposal file, from the root. */
-function mapTask({ ids = [], target }) {
+/**
+ * The task that writes the draft. ids: every id taken, archived ones too. target: the proposal file, from the root;
+ * exists: it is there already, from an earlier mapping.
+ */
+function mapTask({ ids = [], target, exists = false }) {
   const top = Math.max(0, ...ids.map((id) => Number(TASK_ID.exec(id)?.[1] ?? 0)));
   return {
     id: `${TASK_PREFIX}-${top + 1}`,
@@ -249,11 +252,11 @@ function mapTask({ ids = [], target }) {
     content_min: 15,
     added_by: 'project direction',
     owned_files: [target],
-    new_files: [target],
+    ...(exists ? {} : { new_files: [target] }),
     own_track: 'the owner asked for it on the Issues page',
     mission: [
       `Write a draft of the project's direction in ${target}: at most one page, in plain words. The owner edits and approves it; wishes are then assessed against it.`,
-      `## Read\nThe README, the project's description where its package file has one, the plans (ravenseat plan show) and the accepted decisions (ravenseat catalog show). If ${FILE} is in the same folder, it is the owner's own text: read it and do not change it. Do not read issues.`,
+      `## Read\nThe README, the project's description where its package file has one, the plans (ravenseat plan show) and the accepted decisions (ravenseat catalog show). Do not read issues. Do not change ${FILE} in the same folder.`,
       `## Write\nReplace the whole of ${target} with exactly these headings:\n\n${TITLE}\n\n${FIELDS.map((f) => `## ${f.heading}`).join('\n\n')}\n\nUnder each, short points, one per line, each ending with where it comes from: "- The point (source: the README)". A field no source says anything about stays empty: never guess, and say in the report which are empty. ${MAX_CHARS} characters at most in all.`,
       '## Failure paths\n- A source is missing or cannot be read -> go on without it and name it in the report (test: manual)\n- No source says anything at all -> deliver the four headings empty (test: manual)',
       `## Deliver\nOnly ${target}, committed. No code, no test and no changelog line.`,

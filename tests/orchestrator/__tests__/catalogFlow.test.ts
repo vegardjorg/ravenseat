@@ -424,6 +424,41 @@ describe('a choice accepted by hand, doctor, and catalog propose', () => {
   });
 });
 
+// The project direction (cli/direction.mjs) has the same owner lock as `catalog accept`, so it is run here beside it.
+it('direction approve and save --approve need --by owner, are refused from a track worktree, and work in the main tree', () => {
+  const p = project();
+  const file = 'docs/queue/direction.md';
+  const text = '# Project direction\n\n## What matters most now\n\nOnboarding.\n';
+  p.write(file, text);
+  p.write(file, text, p.worktree);
+  const record = path.join(p.folder, 'direction-approved.json');
+  const shown = () => JSON.parse(p.run(['direction', 'show', '--json']).out);
+  const edit = path.join(p.folder, 'edit.json');
+  fs.writeFileSync(edit, JSON.stringify({ fields: { now: 'Speed.' }, expect: shown().file.version }));
+  const approve = ['direction', 'approve'];
+  const save = ['direction', 'save', '--file', edit, '--approve'];
+  for (const args of [approve, save]) {
+    for (const by of [[], ['--by', 'agent']]) {
+      const r = p.run([...args, ...by]);
+      expect(r.code, r.all).toBe(1);
+      expect(r.err).toMatch(/owner's decision \(--by owner\)/);
+    }
+    const inTrack = p.run([...args, '--by', 'owner'], p.worktree);
+    expect(inTrack.code, inTrack.all).toBe(1);
+    expect(inTrack.err).toMatch(/track worktree/);
+  }
+  expect(fs.existsSync(record)).toBe(false);
+  expect([p.read(file), fs.readFileSync(path.join(p.worktree, file), 'utf8')]).toEqual([text, text]);
+
+  const ok = p.run([...approve, '--by', 'owner']);
+  expect(ok.code, ok.all).toBe(0);
+  expect(JSON.parse(fs.readFileSync(record, 'utf8')).approved).toMatchObject({ by: 'owner', fields: { now: 'Onboarding.' } });
+  const saved = p.run([...save, '--by', 'owner']);
+  expect(saved.code, saved.all).toBe(0);
+  expect(p.read(file)).toContain('Speed.');
+  expect(shown()).toMatchObject({ state: 'approved', changed: [], fields: { now: 'Speed.' } });
+});
+
 describe('the owner lock on accepted: the guards', () => {
   it('the push guard lets a queue agent read the catalog, never accept; the write guard keeps it off the record', () => {
     /* eslint-disable @typescript-eslint/no-require-imports */
