@@ -136,6 +136,19 @@ describe('which tasks need a plan review (needsPlanReview)', () => {
       expect(need(granted(['.claude/settings.json'], { plan_review: { result: 'ok', at: ago(0.3), files: '.claude/settings.json' } }))).toBe(true);
     });
 
+    it('CI-RED-NAMES-1: a recorded review stays when a file from its FILES line is added, and never when the mission changed too', () => {
+      const g = granted([]);
+      delete g.o.plan_review;
+      g.q.changelog = [];
+      expect(PR.recordPlanReview(g.q, 'DB1', { result: 'notes', note: 'The hook file is missing (.claude/settings.json:12).', files: '.claude/settings.json:12', setup: planSetup(), now: ago(0.3) }).error).toBeNull();
+      const edit = (nr: number, change: Record<string, unknown>) => g.q.changelog.push({ nr, at: ago(0.1), by: 'x', action: 'edit', changes: [{ id: 'DB1', ...change }] } as any);
+      g.o.owned_files = [...OLD, '.claude/settings.json'];
+      edit(1, { field: 'owned_files', before: [...OLD], after: g.o.owned_files });
+      expect(need(g)).toBe(false);
+      edit(2, { field: 'mission' });
+      expect(need(g)).toBe(true);
+    });
+
     it('fail safe: a content edit, a database grant or a grant the changelog no longer holds asks again', () => {
       const content = granted(['src/y.ts']);
       content.q.changelog.push({ nr: 2, at: ago(0.05), by: 'x', action: 'edit', changes: [{ id: 'DB1', field: 'mission' }] } as any);
