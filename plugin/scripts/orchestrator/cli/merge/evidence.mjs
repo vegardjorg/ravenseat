@@ -778,6 +778,9 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
     );
     return { status: 'green', record };
   }
+  // A gate command that changed tracked files (gates.mjs): the run says which, so the owner hears the cause.
+  const notClean = r.status === 0 ? /^NOT CLEAN: .*$/m.exec(`${r.stdout ?? ''}`)?.[0] : null;
+  if (notClean) die(`${o.id}: ${notClean} Nothing changed in the queue.`);
   if (r.status === 0)
     die(
       `${o.id}: the quick gates exited green but left no evidence for ${String(tip).slice(0, 12)} (did the branch move ` +

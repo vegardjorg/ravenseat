@@ -144,6 +144,40 @@ describe('the text merge keeps lines that look like diff headers when both sides
   });
 });
 
+// SCAN-RUN-1: the check of the resolved files read every file the merge or the user had changed, so a file git had merged
+// itself stopped the merge.
+describe('only the files resolved by the text merge are checked', () => {
+  it('a commented JSON file and a line of ======= from the branch do not stop a merge with a resolved conflict', () => {
+    const { repo, g, run, write, queue } = conflict('notes/n.txt', 'one\n', 'one\nours\n', 'one\ntheirs\n');
+    queue(['a.txt', 'notes/n.txt', 'app/view.json', 'docs/title.txt']);
+    g('switch', '-q', 'queue/A');
+    write('app/view.json', '{\n  // a comment\n  "a": 1,\n}\n');
+    write('docs/title.txt', 'Title\n=======\ntext\n');
+    g('add', '-A');
+    g('commit', '-q', '-m', 'more');
+    g('switch', '-q', 'main');
+    const r = run();
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(r.stdout).toMatch(/Conflicts in 1 files/);
+    expect(fs.readFileSync(path.join(repo, 'notes', 'n.txt'), 'utf8')).toBe('one\nours\ntheirs\n');
+  });
+
+  it("a clean merge does not judge the user's own half-written file", () => {
+    const { repo, g, run, write } = setup();
+    write('mine.json', '{}\n');
+    g('add', 'mine.json');
+    g('commit', '-q', '-m', 'mine');
+    g('switch', '-q', '-c', 'queue/A');
+    write('a.txt', 'a\nb\n');
+    g('commit', '-q', '-am', 'track');
+    g('switch', '-q', 'main');
+    write('mine.json', '{ "half": \n');
+    const r = run();
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(fs.readFileSync(path.join(repo, 'mine.json'), 'utf8')).toBe('{ "half": \n');
+  });
+});
+
 describe('a translation file with a conflict never loses a text the track changed', () => {
   const json = (o: object) => `${JSON.stringify(o, null, 2)}\n`;
   const base = { title: 'Old title', save: 'Old save', menu: { open: 'Open' } };

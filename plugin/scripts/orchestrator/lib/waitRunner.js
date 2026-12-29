@@ -10,13 +10,14 @@
 // ends the command's whole process tree, prints a RED line as gates.mjs does for a gate over its budget, and writes
 // { exit: 1, timedOut: true }. MERGE-REUSE-1: the cap counts gate time, not time queued for the gate slot: at the cap the
 // runner reads the run's wait credit (lib/gateQueue.js creditWait, WAIT_CREDIT_ENV) and waits on while the cap with the
-// credit (lib/waitMode.js capSec, at most twice hardSec) is not reached.
+// credit (lib/waitMode.js capSec, at most twice hardSec) is not reached. Proven sleep (lib/sleepGap.js) does not count.
 // The environment is never written to a file: tokens stay in memory. The command runs under
 // a guard (lib/treeRun.js), so a runner killed without warning (no cap, no done file) takes the command's tree along.
 // =============================================================
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const argv = process.argv.slice(2);
@@ -118,12 +119,21 @@ const T0 = Date.now();
 const creditNow = () => require('./gateQueue.js').creditSec(process.env[require('./gateQueue.js').WAIT_CREDIT_ENV]);
 let creditAtEnd = 0;
 let cap = null;
+let wokeAt = 0;
 function armCap(ms) {
+  const due = Date.now() + ms;
   cap = setTimeout(() => {
-    // MERGE-REUSE-1: the time the run queued for the gate slot moves the cap on (lib/waitMode.js capSec, bounded).
+    const WM = require('./waitMode.js');
+    const now = Date.now();
+    if (now - due > WM.LATE_MS) wokeAt = now;
+    // MERGE-REUSE-1: the time the run queued for the gate slot moves the cap on (lib/waitMode.js capSec, bounded), and so
+    // does the time the machine is proven to have slept (not read before the cap without it is reached).
     const credit = creditNow();
-    const left = require('./waitMode.js').capLeftMs({ startMs: T0, hardSec, creditSec: credit, now: Date.now() });
+    const over = { startMs: T0, hardSec, creditSec: credit, now };
+    const left = WM.capLeftMs(over) > 0 ? WM.capLeftMs(over) : WM.capLeftMs({ ...over, sleptMs: WM.sleptMs(path.dirname(doneFile), T0, now) });
     if (left > 0) return armCap(left);
+    // This timer stood still: the system can log the wake a moment later, so look again before the run is ended.
+    if (now - wokeAt < WM.WAKE_GRACE_MS) return armCap(WM.WAKE_GRACE_MS / 3);
     creditAtEnd = credit;
     timedOut = true;
     endTree();

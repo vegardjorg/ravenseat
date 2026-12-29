@@ -20,7 +20,7 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
 import { cleanEnv } from './helpers/runNode';
 
 const HERE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -167,6 +167,9 @@ look();
     while (!/GATE QUEUE: waiting/.test(out) && Date.now() - t0 < 20_000) await new Promise((r) => setTimeout(r, 100));
     expect(out).toMatch(/GATE QUEUE: waiting/);
     expect(out).toMatch(/full gates of other/);
+    // SCAN-RUN-1: heavy gives its wait no deadline, so it does not name one.
+    expect(out).toContain('The wait has no time limit of its own');
+    expect(out).not.toContain('gateQueue.maxWaitMin');
     fs.rmSync(dir, { recursive: true, force: true });
     expect(await done).toBe(0);
   }, 60_000);
@@ -378,6 +381,69 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
     expect(r.err).toMatch(/ravenseat heavy --now: only a targeted vitest run .* nothing ran/);
     expect(fs.existsSync(marker)).toBe(false);
   });
+});
+
+// SCAN-RUN-1: the time-out ended only the shell, and the command under it ran on.
+// SCAN-RUN-1 fix round 1: the detached runner's own timer is what ends a run at its cap. The pure rules: lib/__tests__/waitRunner.test.ts.
+describe('the detached runner at its cap (lib/waitRunner.js)', () => {
+  const HOUR = 3_600_000;
+  /** The real runner with a cap of 1 s on a command that ends by itself after 4 s; gives its done file. */
+  async function run({ gap = false, woke = false }) {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'heavy-flow-runner-'));
+    temporary.push(data);
+    const folder = path.join(data, 'runs');
+    fs.mkdirSync(folder);
+    // Proven sleep that covers the whole run, so no time of it counts.
+    const start = Date.now() - HOUR;
+    if (gap) fs.writeFileSync(path.join(data, 'stuck-sweep.json'), JSON.stringify({ sleep_gaps: [{ start, end: start + 2 * HOUR }], sleep_seen_at: new Date().toISOString() }));
+    // The clock of a machine that slept an hour from 0.5 s into the run, with nothing in its log yet.
+    const clock = path.join(data, 'clock.cjs');
+    fs.writeFileSync(clock, `const now = Date.now, t0 = now(); Date.now = () => now() + (now() - t0 > 500 ? ${HOUR} : 0);\n`);
+    const job = path.join(data, 'job.cjs');
+    fs.writeFileSync(job, 'setTimeout(() => process.exit(0), 4000);\n');
+    const done = path.join(folder, 'r.done.json');
+    const args = [path.join(HERE, 'lib', 'waitRunner.js'), done, path.join(folder, 'r.pid'), '1', '-', 'r', '--', job];
+    const child = spawn(process.execPath, [...(woke ? ['-r', clock] : []), ...args], { cwd: data, env: cleanEnv({ QUEUE_FOLDER: data }), stdio: 'ignore', windowsHide: true });
+    await new Promise((resolve) => child.on('close', resolve));
+    return JSON.parse(fs.readFileSync(done, 'utf8'));
+  }
+
+  it('goes on past the cap for proven sleep, and right after a wake; without either it ends the run', async () => {
+    const [slept, woke, awake] = await Promise.all([run({ gap: true }), run({ woke: true }), run({})]);
+    expect(slept).toEqual({ exit: 0, endedAt: expect.any(String) });
+    expect(woke).toEqual({ exit: 0, endedAt: expect.any(String) });
+    expect(awake).toMatchObject({ exit: 1, timedOut: true });
+  }, 60_000);
+});
+
+describe('ravenseat prepush at its time limit', () => {
+  it('ends the whole process tree, and records the run red', async () => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prepush-tree-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    copyRepo(repo, { branch: 'main', files: { 'a.txt': 'a\n' }, message: 'start' });
+    const alive = path.join(folder, 'alive.txt');
+    const job = path.join(folder, 'job.cjs');
+    const ended = path.join(folder, 'ended.txt');
+    // Ends by itself after 20 s and says so: a job left running holds the output pipe, so the spawn below lasts that long.
+    fs.writeFileSync(
+      job,
+      `const fs = require('fs'); console.log('job-started'); setInterval(() => fs.appendFileSync(${JSON.stringify(alive)}, 'x'), 50);` +
+        ` setTimeout(() => { fs.writeFileSync(${JSON.stringify(ended)}, 'x'); process.exit(0); }, 20000);\n`,
+    );
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', push: { prepush: `node "${job}" && echo after`, prepushTimeoutSec: 4 } }));
+    const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo });
+    const r = spawnSync(process.execPath, [path.join(HERE, 'prepush.mjs')], { encoding: 'utf8', env, cwd: repo, timeout: 60_000, windowsHide: true });
+    const out = `${r.stdout}${r.stderr}`;
+    expect(out).toContain('job-started'); // still shown as it comes
+    expect(out).toContain('timed out after 4 s');
+    expect(r.status, out).toBe(1);
+    expect(fs.existsSync(ended), 'the command ran on to its own end').toBe(false);
+    const size = fs.statSync(alive).size;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(fs.statSync(alive).size, 'the command still runs').toBe(size);
+  }, 90_000);
 });
 
 // HEAVY-WAIT-SLICES-1 through the real entry, ravenseat.mjs: a project with a linked worktree, the slice cut to 1 or 2 s by

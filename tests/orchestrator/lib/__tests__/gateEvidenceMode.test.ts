@@ -8,9 +8,13 @@
 // check names it was recorded with, never for receive's quick gates and never in own or off; (4) the registry rows
 // (Gates, advanced, both modes) weaken for external and off, and the warning text says that a project
 // without gates saves no time with off; (5) doctor: INFO for external, WARN for off, an extra line when the list is
-// empty; (6) the push guard treats the owner log as it treats the evidence store.
+// empty; (6) the push guard treats the owner log as it treats the evidence store; (7) a red run that
+// changed tracked files or was tampered with is no repair base for a delta run (SCAN-RUN-1).
 // =============================================================
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
@@ -21,7 +25,7 @@ const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js'
 
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
-const run = (o: Record<string, unknown>) => ({ databaseId: 1, workflowName: 'ci', name: 'ci', status: 'completed', conclusion: 'success', headSha: SHA, ...o });
+const run = (o: Record<string, unknown>) => ({ databaseId: 1, workflowName: 'ci', name: 'ci', status: 'completed', conclusion: 'success', headSha: SHA, event: 'push', workflowDatabaseId: 11, ...o });
 
 describe('the mode', () => {
   it('own with no external checks by default; an unknown value reads as own', () => {
@@ -49,10 +53,27 @@ describe('an external CI result', () => {
     expect(GE.externalCheck([run({ conclusion: 'skipped' })], { sha: SHA, names: ['ci'] }).ok).toBe(false);
     // Every listed name must be there and green.
     expect(GE.externalCheck([run({})], { sha: SHA, names: ['ci', 'e2e'] })).toMatchObject({ ok: false });
-    expect(GE.externalCheck([run({}), run({ databaseId: 2, workflowName: 'e2e', name: 'e2e' })], { sha: SHA, names: ['ci', 'e2e'] }).ok).toBe(true);
+    expect(GE.externalCheck([run({}), run({ databaseId: 2, workflowName: 'e2e', name: 'e2e', workflowDatabaseId: 12 })], { sha: SHA, names: ['ci', 'e2e'] }).ok).toBe(true);
     // The newest run of a name decides: red after green is red.
     expect(GE.externalCheck([run({ databaseId: 1 }), run({ databaseId: 5, conclusion: 'failure' })], { sha: SHA, names: ['ci'] }).ok).toBe(false);
     expect(GE.externalCheck([run({ databaseId: 5 }), run({ databaseId: 1, conclusion: 'failure' })], { sha: SHA, names: ['ci'] }).ok).toBe(true);
+  });
+
+  // SCAN-RUN-1: the newest run of any event decided, so a green pull request run hid a failed push run of the same commit.
+  it('which run counts is the CI check\'s own rule: a pull request run never proves the push', () => {
+    const push = (o = {}) => run({ databaseId: 1, ...o });
+    const pr = (o = {}) => run({ databaseId: 9, event: 'pull_request', ...o });
+    const cases: [string, Record<string, unknown>[], boolean][] = [
+      ['a failed push run and a newer green pull request run', [push({ conclusion: 'failure' }), pr()], false],
+      ['a pull request run alone', [pr()], false],
+      ['a green push run and a red pull request run', [push(), pr({ conclusion: 'failure' })], false],
+      ['both green', [push(), pr()], true],
+      ['a run started by hand', [run({ event: 'workflow_dispatch' })], false],
+    ];
+    for (const [name, runs, ok] of cases) {
+      expect(GE.externalCheck(runs, { sha: SHA, names: ['ci'] }).ok, name).toBe(ok);
+      expect(GE.ciCheck(runs, { sha: SHA, names: ['ci'] }).ok, name).toBe(ok);
+    }
   });
 
   it('an empty list counts nothing and says so', () => {
@@ -91,6 +112,41 @@ describe('an external entry as evidence', () => {
     const e = entryFor(c);
     expect(GE.latest([e], { sha: SHA, kinds: ['quick', 'full'], commands: ['q'], setupHash: GE.setupHash(c.gates), legacy: false })).toBeNull();
     expect(GE.trusted(e)).toBe(false);
+  });
+});
+
+// SCAN-RUN-1 fix round 2: a red run on changed files kept its failing files, so a delta run on the next commit used the
+// rest of it as proof, tests that may have passed only on the changed files.
+describe('a red full run as a repair base', () => {
+  const T = 'x/__tests__/a.test.ts';
+  const cfg = { gates: { quick: ['q'], full: ['f'] } };
+  const git = (args: string[]) => {
+    if (args[0] === 'rev-list') return `${OTHER}\n${SHA}\n`;
+    if (args.includes('--raw')) return `:100644 100644 1111111 2222222 M\t${T}\n`;
+    if (args.includes('diff')) return `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n+ok();\n`;
+    return null;
+  };
+  it.each(['window', 'text'])('only when it changed no tracked file and was not tampered with; else a full run is asked for (%s)', (form) => {
+    const plan = (how: Record<string, unknown>) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-repair-base-'));
+      try {
+        const file = GE.storeFile(dir);
+        const before = form === 'window' ? GE.openWindow(file).window : GE.readStoreText(file);
+        const entry = GE.entry({ kind: 'full', sha: SHA, clean: true, exit: 1, gates: ['f'], failed: ['f'], failingFiles: [T], flakyFiles: ['x/b.test.ts'], setupHash: GE.setupHash(cfg.gates) });
+        expect(GE.recordRun({ file, before, entry, ...how }).recorded).toBe(true);
+        const { entries } = GE.readStore(file);
+        return { plan: GE.deltaPlan(entries, { sha: OTHER, cfg, git }), stored: entries.at(-1) };
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(plan({}).plan).toMatchObject({ ok: true, base: SHA, red: [T] });
+    for (const how of [{ changedByRun: true }, { tamperReason: 'git hooks changed' }]) {
+      const r = plan(how);
+      expect(r.plan, JSON.stringify(how)).toMatchObject({ ok: false, why: expect.stringMatching(/is red and recorded no failing test files; run ravenseat gates --full/) });
+      expect(r.stored).toMatchObject({ ok: false, clean: true, failed: ['f'] });
+      expect(r.stored).not.toHaveProperty('flaky_files');
+    }
   });
 });
 
