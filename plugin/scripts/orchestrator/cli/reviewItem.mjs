@@ -878,6 +878,32 @@ export function commitsSince(reviewed, tip, { run = git } = {}) {
 }
 
 /**
+ * REVIEW-CLOSE-FORM-1: the keys of the open items that the task's branch has commits after their review for, none of which
+ * a plain `--commit <sha>` accepts for them, so the printed command needs --fixed-elsewhere (RI.refusalLines). checkCommit
+ * itself decides, as for one item named with its commit, so a test or docs change that closes a finding without its name
+ * counts too. No list of commits from git, or no reviewed commit, gives no key.
+ * @param {object|null|undefined} o the task
+ * @param {{ run?: (args: string[]) => string|null, facts?: (o: object, sha: string) => object, filesAt?: (sha: string) => string[]|null }} [io] git's answers, given by the unit tests
+ * @returns {Set<string>}
+ */
+export function unnamedFixes(o, { run = git, facts = factsOf, filesAt = repoFiles } = {}) {
+  const closes = (x, sha) => !checkCommit(o, x, sha, null, { alone: true, facts: facts(o, sha), run, filesAt }).error;
+  const open = o ? RI.openItems(o) : [];
+  if (!open.length) return new Set();
+  const tip = String(run(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? branchFor(o.id)}^{commit}`]) ?? '').trim();
+  if (!tip) return new Set();
+  const lists = new Map();
+  const since = (from) => (lists.has(from) ? lists : lists.set(from, commitsSince(from, tip, { run }))).get(from);
+  // The key in the message always closes, so it is looked for first: checkCommit asks git several times per commit.
+  const named = (x, c) => [x.key, ...(x.also ?? [])].some((k) => keyNamed(c.message, k));
+  const unnamed = open.filter((x) => {
+    const list = since(x.sha ?? o.review_sha ?? null);
+    return list?.length && !list.some((c) => named(x, c)) && !list.some((c) => closes(x, c.sha));
+  });
+  return new Set(unnamed.map((x) => x.key));
+}
+
+/**
  * REVIEW-CLOSE-SHORT-1: --round's check of one item: the commit `tip` given, then the earlier commits of the fix round
  * (commitsSince the item's reviewed commit), until one closes it. Else the answer for `tip`. An earlier commit must name the
  * finding: a test or a docs change it made without naming one can be gone again at the tip.
@@ -1362,6 +1388,8 @@ function list(id) {
   const base = `${CLI} review-item ${id} <item>`;
   console.log('Close one item (use only a kind its row allows):');
   console.log(`  fixed: ${base} --commit <sha>  or  ${base} --done "<what>"`);
+  const unnamed = [...unnamedFixes(o)];
+  if (unnamed.length) console.log(`  fixed, but no commit after the review names it (${unnamed.join(', ')}): ${base} --commit <sha> --fixed-elsewhere "<why>"`);
   console.log(`  task: ${base} --task <id>  (one marked before-merge or mechanical needs --note "<why it can wait>")`);
   console.log(`  batch: ${base} --batch`);
   console.log(`  rejected: ${base} --reject <${RI.REJECT_REASONS.join('|')}> --note "<one sentence>"  (the note is required)`);

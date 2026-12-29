@@ -783,6 +783,29 @@ function readAlsoSection(text) {
 // mission text, so twelve owned files never push out the files the mission asks the track to read.
 const QUEUE_LINE = /^(?:## TRACK\b|\*\*(?:Ownership in the queue|Reads \(not owned\)|Done command \(binding\)):\*\*)/;
 
+// READ-FIRST-1: the two sections the queue puts in a track block from general text (logic/external.js trackBlock): the
+// catalog excerpt (lib/catalogExcerpt.js, one paragraph) and the briefs (lib/briefs.js, a heading and one paragraph per
+// brief). The files they name are examples and rules, not this task's work: they took the place of owned files.
+const CATALOG_START = /^\*\*From the project catalog\*\* \(/;
+const BRIEF_START = /^Brief [A-Z][A-Za-z0-9]{0,15}: .*\)$/;
+/** A brief line that tells the track to read what it names. */
+const BRIEF_READ = /(?<!\b(?:never|not)\s)\bread\b/i;
+
+/** The text without the catalog excerpt and the briefs; a brief line that says to read a file stays. */
+function withoutGeneralText(text) {
+  const briefs = `${require('./lib/briefs.js').HEADING} (`;
+  const lines = String(text).split(/\r?\n/);
+  const out = [];
+  let section = null;
+  lines.forEach((l, i) => {
+    if (section && !l.trim() && !(section === 'briefs' && BRIEF_START.test(lines[i + 1] ?? ''))) section = null;
+    else if (!section && CATALOG_START.test(l)) section = 'catalog';
+    else if (!section && l.startsWith(briefs)) section = 'briefs';
+    if (!section || (section === 'briefs' && !l.startsWith(briefs) && BRIEF_READ.test(l))) out.push(l);
+  });
+  return out.join('\n');
+}
+
 /** The text split into the mission's own lines and the queue's lines. */
 function splitQueueLines(text) {
   const own = [];
@@ -795,7 +818,7 @@ function splitQueueLines(text) {
  * The paths named in a mission, for the read-first list: a "Read also" section first, then the rest of the mission
  * text in order, then (only if there is room) the queue's own lines (ownership, reads, done command, heading).
  * Deduplicated on the whole entry (path and suffix), capped at max, and only paths for which exists(path) is
- * true. Never throws for odd input.
+ * true. The briefs and the catalog excerpt name no files to read (withoutGeneralText). Never throws for odd input.
  * @param {string} text the mission (the track block)
  * @param {(relPath: string) => boolean} exists is this repo-relative path an existing file in the repo
  * @param {number} [max]
@@ -872,7 +895,7 @@ function readFirstItems(text, exists, max = READ_FIRST_MAX) {
   const known = new Map();
   const out = [];
   // A fix round: the gate log tail and the gate commands name no files to read (acceptance 1).
-  const { own, queue } = splitQueueLines(withoutGateNoise(text));
+  const { own, queue } = splitQueueLines(withoutGeneralText(withoutGateNoise(text)));
   for (const { file, entry } of [...entriesIn(readAlsoSection(own)), ...entriesIn(own), ...entriesIn(queue)]) {
     if (out.length >= max) break;
     if (seen.has(entry)) continue;

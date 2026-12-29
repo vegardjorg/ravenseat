@@ -4,6 +4,9 @@
 // which), the done refusal, the merge gate (FINDINGS from every chosen reviewer, H>0 stops) and the finding log row.
 // The real commands are in __tests__/reviewItemsFlow.test.ts.
 // =============================================================
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -242,16 +245,22 @@ describe('closing an item', () => {
 });
 
 describe('the done refusal', () => {
-  it('names each open item with the commands that close it, and is null when all are closed', () => {
+  it('names each open item, prints each closing form once with the items it is for, and is null when all are closed', () => {
     const o = { id: 'A', review_items: R.mergeItems([], itemsOf(REPORT, 'reviewer', 1), { now: NOW }).items };
-    const lines = R.refusalLines(o, { cli: 'ravenseat' });
+    const lines: string[] = R.refusalLines(o, { cli: 'ravenseat' });
     expect(lines[0]).toMatch(/NOT DONE: A has 3 open review item/);
-    expect(lines.join('\n')).toContain('ravenseat review-item A reviewer#1:M1 --commit <sha>');
+    expect(lines.slice(1, 4)).toEqual(o.review_items.map((x: object) => `  ${R.itemLine(x)}`));
     // A finding fixed outside git (FB-1 #72) is closed as fixed too, so the hint names it wherever a commit closes one.
-    expect(lines.join('\n')).toContain('ravenseat review-item A reviewer#1:M1 --done "<what>"');
+    // A form that not every open item takes names the ones that do.
+    expect(lines.filter((l) => l.includes('review-item A <item> '))).toEqual([
+      '  ravenseat review-item A <item> --commit <sha>  or  ravenseat review-item A <item> --done "<what>"',
+      '  ravenseat review-item A <item> --task <id> --note "<why it can wait>"  (reviewer#1:M1, reviewer#1:L2)',
+      '  ravenseat review-item A <item> --task <id>  (reviewer#1:L1)',
+      '  ravenseat review-item A <item> --batch  (reviewer#1:L1)',
+      expect.stringContaining('ravenseat review-item A <item> --reject <'),
+    ]);
     expect(lines.join('\n')).toContain('ravenseat review-item A --defer-all-L');
-    expect(lines.join('\n')).toContain('reviewer#1:M1 --task <id> --note');
-    expect(lines.join('\n')).not.toContain('reviewer#1:M1 --batch');
+    expect(lines.join('\n')).not.toContain('--fixed-elsewhere');
     for (const x of o.review_items) x.status = 'closed';
     expect(R.refusalLines(o)).toBeNull();
   });
@@ -1753,6 +1762,64 @@ describe('a commit that names a finding by its short code (REVIEW-CLOSE-SHORT-1)
       expect(asked.filter((x) => x[0] !== 'merge-base').every((x) => x.includes('--first-parent') && x.includes('--no-merges') && x.includes(`${REVIEWED}..${LAST}`))).toBe(true);
       expect(commitsSince(LAST, LAST, { run: h.run })).toEqual([]);
       expect(commitsSince(null, LAST, { run: h.run })).toBeNull();
+    });
+  });
+
+  describe('the closing form of a finding no later commit names (REVIEW-CLOSE-FORM-1)', () => {
+    const unnamed = async (items: object[], messages: Record<string, string>, { tip = LAST as string | null, without = '', files = {} }: { tip?: string | null; without?: string; files?: Record<string, string[]> } = {}) => {
+      const { unnamedFixes } = await cli();
+      const h = history(messages, files);
+      const o = { id: 'A', branch: 'queue/A', review_items: items };
+      const run = (args: string[]) =>
+        args[0] === without ? null : args[0] === 'rev-parse' ? tip : args[0] === 'diff-tree' ? (files[args.at(-1) as string] ?? []).join('\0') : h.run(args);
+      const keys: Set<string> = unnamedFixes(o, { run, facts: (_o: object, sha: string) => h.facts(sha), filesAt: () => [] });
+      return { o, keys: [...keys] };
+    };
+
+    it('a tests, test-weakening or docs finding that an unnamed commit closes by its test or docs change keeps the plain form', async () => {
+      const T1 = 'reviewer-tests#1:L1';
+      const byTest = { [FIX]: ['tests/other.test.ts'] };
+      expect((await unnamed([item(T1)], {}, { files: byTest })).keys, 'tests').toEqual([]);
+      expect((await unnamed([item(L1, { class: 'test-weakening' })], {}, { files: byTest })).keys, 'test-weakening').toEqual([]);
+      expect((await unnamed([item(L1, { text: 'the flag is undocumented' })], {}, { files: { [FIX]: ['README.md'] } })).keys, 'docs').toEqual([]);
+      // The same commits close no other finding, so that one still needs --fixed-elsewhere.
+      expect((await unnamed([item(L1)], {}, { files: byTest })).keys).toEqual([L1]);
+      expect((await unnamed([item(T1)], {}, { files: { [FIX]: ['lib/b.ts'] } })).keys).toEqual([T1]);
+    });
+
+    // The callers run in a whole merge or set done (reviewItemsFlow.test.ts), so this reads their source instead.
+    it('every step that prints the open findings passes the keys no later commit names', () => {
+      const source = (file: string) => readFileSync(join(__dirname, '../../../../plugin/scripts/orchestrator/cli', file), 'utf8');
+      const printed = (file: string) => [...source(file).matchAll(/\bRI\.refusalLines\((\w+), \{([^}]*)\}\)(?! \? 'open review items')/g)].map((m) => m[2].trim());
+      expect(printed('merge/mergeChecks.mjs')).toEqual(['cli: CLI, elsewhere: unnamedFixes(cur)']);
+      expect(printed('merge/mergeSteps.mjs')).toEqual(['cli: CLI, elsewhere: unnamedFixes(now)']);
+      expect(printed('taskEdit.mjs')).toEqual(['cli: CLI, elsewhere: review?.unnamed']);
+      expect(source('taskEdit.mjs')).toMatch(/return \{ reports, overridden, unnamed: unnamedFixes\(/);
+      expect(source('reviewItem.mjs')).toMatch(/^function list\(id\) \{[\s\S]*?unnamedFixes\(o\)[\s\S]*?^\}/m);
+    });
+
+    it('a finding fixed in a later commit that does not name it is listed with --fixed-elsewhere, a named one is not', async () => {
+      const items = [item(L1), item('reviewer#1:M1'), item('reviewer#1:L2'), item('reviewer#1:L3', { status: 'closed' })];
+      const { o, keys } = await unnamed(items, { [FIX]: 'L1: the check', [LAST]: 'reviewer#1:M1: the rest' });
+      expect(keys).toEqual(['reviewer#1:L2']);
+      const lines: string[] = R.refusalLines(o, { cli: 'rs', elsewhere: new Set(keys) });
+      expect(lines.filter((l) => l.includes('--fixed-elsewhere'))).toEqual([
+        '  rs review-item A <item> --commit <sha> --fixed-elsewhere "<why>"  or  rs review-item A <item> --done "<what>"  (reviewer#1:L2)',
+      ]);
+      expect(lines).toContain('  rs review-item A <item> --commit <sha>  or  rs review-item A <item> --done "<what>"  (reviewer#1:L1, reviewer#1:M1)');
+      expect(lines.join('\n')).toMatch(/No commit after the review names reviewer#1:L2/);
+    });
+
+    it('a short code the plain form would refuse does not count as named', async () => {
+      const { keys } = await unnamed([item(L1)], { [FIX]: 'L1: the check' }, { files: { [FIX]: ['lib/b.ts'] } });
+      expect(keys).toEqual([L1]);
+    });
+
+    it('no commit after the review, no reviewed commit, or no answer from git: the text as before', async () => {
+      expect((await unnamed([item(L1)], {}, { tip: REVIEWED })).keys).toEqual([]);
+      expect((await unnamed([item(L1, { sha: null })], {})).keys).toEqual([]);
+      expect((await unnamed([item(L1)], {}, { tip: null })).keys).toEqual([]);
+      for (const without of ['merge-base', 'rev-list', 'log']) expect((await unnamed([item(L1)], {}, { without })).keys, without).toEqual([]);
     });
   });
 

@@ -22,6 +22,7 @@ import { pathToFileURL } from 'node:url';
 
 import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, MAIN_TREE, MIGR, read, require, TK, uncommittedPaths } from '../context.mjs';
 import { logTime, namedScratch, reviewerFindingsLines, scratchpadFor, trackReport } from '../tracks.mjs';
+import { unnamedFixes } from '../reviewItem.mjs';
 import { logEvent } from '../events.mjs';
 import { printFreeSlotsLast } from '../freeSlots.mjs';
 import {
@@ -966,7 +967,7 @@ export async function mergeSteps({
       if (!RI.stopOn(CONFIG) || require('./lib/mergeGuard.js').reviewItemsSoft(now, CONFIG)) {
         const off = RI.offLine(now, CLI);
         if (off) console.log(off);
-      } else refusals.push(...(RI.refusalLines(now, { cli: CLI }) ?? []));
+      } else refusals.push(...(RI.refusalLines(now, { cli: CLI, elsewhere: unnamedFixes(now) }) ?? []));
       // IN-10 #41: the open list goes into merge-<id>.log too, not only to the terminal.
       if (refusals.length) writeLog(`===== done: open items =====\n${refusals.join('\n')}`);
       return refusals.length

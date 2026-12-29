@@ -27,7 +27,7 @@ import path from 'node:path';
 import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, positional, read, require } from '../context.mjs';
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
 import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
-import { registerQuietly, registerReviewerDanger, registerReviewItems, registerRunning, reviewReports } from '../reviewItem.mjs';
+import { registerQuietly, registerReviewerDanger, registerReviewItems, registerRunning, reviewReports, unnamedFixes } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, UNREADABLE_STALE_MS, waitGaveUp } from './receiveChecks.mjs';
 import { reportDoneLine } from './receiveRecord.mjs';
@@ -1122,7 +1122,7 @@ export async function mergeChecks() {
     // the merge. Friction: this is the stop done always had (reviewItems.stop, off in lite), moved earlier so the order
     // is fix or place, then merge; no new stop and no new setting. The list also goes into merge-<id>.log.
     if (RI.stopOn(CONFIG)) {
-      const cur = read().tasks.find((x) => x.id === id) ?? o; const softItems = require('./lib/mergeGuard.js').reviewItemsSoft(cur, CONFIG); if (softItems) console.log(softItems); const lines = softItems ? null : RI.refusalLines(cur, { cli: CLI });
+      const cur = read().tasks.find((x) => x.id === id) ?? o; const softItems = require('./lib/mergeGuard.js').reviewItemsSoft(cur, CONFIG); if (softItems) console.log(softItems); const lines = softItems ? null : RI.refusalLines(cur, { cli: CLI, elsewhere: unnamedFixes(cur) });
       if (lines) {
         const text = [...lines.slice(0, -1), `Nothing was merged: close them first (a fix commit on ${branch} counts), then ${CLI} merge ${id} again. ${lines.at(-1).replace(/^Then run the step again\. /, '')}`].join('\n');
         try {
