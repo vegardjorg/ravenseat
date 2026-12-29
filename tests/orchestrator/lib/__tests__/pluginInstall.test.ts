@@ -95,6 +95,23 @@ describe('the plugin install section', () => {
     expect(rows.every((r: { name: string }) => r.name === 'plugin')).toBe(true);
   });
 
+  // UPDATE-TELL-1: the copy `node scripts/install.mjs --user` made (Codex or Antigravity alone) has install.json beside it.
+  it('the copy of install.mjs --user is never told to run a claude plugin command', () => {
+    const f = fixture();
+    const home = path.join(tempDir('pi-home-'), '.ravenseat');
+    const root = pluginAt(path.join(home, 'plugin'), '0.19.0');
+    const facts = () => PI.readFacts({ env: { RAVENSEAT_CLAUDE_DIR: f.dir }, projectDir: f.project, codeRoot: root });
+    expect(PI.updateHow(facts())).toBeNull();
+    writeJson(path.join(home, 'install.json'), { name: 'ravenseat', version: '0.19.0', profiles: [] });
+    expect(PI.updateHow(facts())).toEqual({ kind: 'user-folder' });
+    const UF = require('../../../../plugin/scripts/orchestrator/lib/upgradeFlow.js');
+    for (const text of [PI.pinnedUpdate(facts()), UF.upgradeSteps(facts()).join('\n')]) {
+      expect(text).toContain('git pull in your Ravenseat folder, then node scripts/install.mjs --user there');
+      expect(text).not.toMatch(/claude/i);
+    }
+    expect(UF.upgradeSteps(facts())[1]).toBe('2. run ravenseat setup --upgrade in this project');
+  });
+
   // KS-S42 (review B7-UPGRADE-HOOKS tests#1 L2): norm() takes the real path (audit 1.2: 8.3 short names and junctions
   // named one folder two ways). The running copy is named through a junction (a dir symlink elsewhere) to the cache
   // folder, and the project folder through another; without the realpath step neither would match its install.

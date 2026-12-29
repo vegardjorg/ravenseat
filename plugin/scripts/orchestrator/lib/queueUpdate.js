@@ -2,7 +2,7 @@
 // queueUpdate.js: the update banner on the board (see docs/board.md, "Update banner").
 //
 // Two independent notices, both computed on the server (queue-board.mjs) and drawn by board.js:
-//   - NEW VERSION: at start (and at most once per 24 hours, cached in <dataFolder>/update-check.json) the server fetches
+//   - NEW VERSION: at start (and at most once per 12 hours, cached in <dataFolder>/update-check.json) the server fetches
 //     the published plugin.json from GitHub with a plain GET (no headers of its own, nothing about the user or the
 //     project) and a short timeout. Any error (network, timeout, invalid JSON, no valid version) gives null and no
 //     message. Off with updates.check: false in queue.config.json (the old name board.updateCheck: false still works),
@@ -10,8 +10,10 @@
 //   - THE CLI LINE (cli/update.mjs, roadmap 0u3): `ravenseat show` and `ravenseat doctor` say the same in one line
 //     (cliNotice). show only reads the cache and starts a detached refresh when it is old (startRefresh); at most once a
 //     day per version (`shown`); quiet in --json, agents, CI and hooks (quietReason).
-//   - NOW AND ONCE (FX-7): `ravenseat update check` fetches past the cache (latestVersion force), and the orchestrator
-//     pulse names a new version once per version with the steps for the install's scope (pulseNotice, `pulsed`).
+//   - NOW (FX-7): `ravenseat update check` fetches past the cache (latestVersion force).
+//   - IN THE CHAT (UPDATE-TELL-1): the orchestrator pulse asks the agent to tell the user in one line, at most every 12
+//     hours (pulseNotice, `told`), with the full steps the first time for a version (`pulsed`). The morning brief has its
+//     own line (briefNotice), which counts as told too.
 //   - SETUP NOT RUN (local, no network, also with the check off): `ravenseat setup --settings` or `--record` records the plugin version it set
 //     up in <dataFolder>/setup.json. A plugin install whose version differs from that record (or has none) shows that
 //     setup must be run again (the status line holds the plugin's versioned path).
@@ -36,8 +38,14 @@
   /** The marketplace name in the repo's .claude-plugin/marketplace.json (a test checks they match). */
   const MARKETPLACE = 'ravenseat';
   const PLUGIN = 'ravenseat';
-  /** At most one check per day. */
-  const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  /** Installs, and updates, the copy in the home folder of a machine without the Claude Code plugin. */
+  const USER_INSTALL = 'node scripts/install.mjs --user';
+  /** At most one check per 12 hours. */
+  const MAX_AGE_MS = 12 * 60 * 60 * 1000;
+  /** `ravenseat show` prints its line at most once a day per version. */
+  const SHOW_EVERY_MS = 24 * 60 * 60 * 1000;
+  /** The pulse asks the agent to tell the user at most this often, across versions (owner 29.12: twice a day is fine). */
+  const TELL_EVERY_MS = 12 * 60 * 60 * 1000;
   const TIMEOUT_MS = 3000;
   /** Any of these set (not empty, "0" or "false") turns the network check off. */
   // Not DISABLE_AUTOUPDATER: the Claude desktop app sets it in every session (it updates Claude Code itself), so it
@@ -98,7 +106,9 @@
   /**
    * The whole state file as a plain object ({} when missing or broken). Besides the cache ({ checkedAt, latest }) it
    * holds `dismissed` (the version closed on the board or with `ravenseat update dismiss`), `shown` ({ version, at }:
-   * when `ravenseat show` last printed the line) and `refreshStartedAt` (the last background refresh the CLI started).
+   * when `ravenseat show` last printed the line), `told` ({ version, at }: when the pulse or the morning brief last had
+   * the news for the user), `pulsed` (the version whose steps the pulse has given) and `refreshStartedAt` (the last
+   * background refresh the CLI started).
    */
   function readState(fs, file) {
     try {
@@ -214,7 +224,7 @@
    * state file, never the network, and never throws.
    *   line     the text, or null (off, quiet, nothing newer, dismissed, or already shown today in show)
    *   version  the newer version the line is about (for markShown), or null
-   *   refresh  the cache is missing or older than 24 hours and no refresh was started within the hour: the caller may
+   *   refresh  the cache is missing or older than 12 hours and no refresh was started within the hour: the caller may
    *            start one in the background (startRefresh), so the answer is there next time
    * @returns {{ line: string|null, version: string|null, refresh: boolean }}
    */
@@ -236,7 +246,7 @@
       if (o.surface !== 'doctor') {
         const s = state.shown;
         const since = s && typeof s.at === 'number' ? now - s.at : -1;
-        if (s?.version === cache.latest && since >= 0 && since < MAX_AGE_MS) return { ...none, refresh };
+        if (s?.version === cache.latest && since >= 0 && since < SHOW_EVERY_MS) return { ...none, refresh };
       }
       return { line: cliLine({ mode: o.mode, installed, latest: cache.latest, update: o.how }), version: cache.latest, refresh };
     } catch {
@@ -245,15 +255,15 @@
   }
 
   /**
-   * FX-7 (FEEDBACK #78): what the orchestrator pulse says about a new version. Once per version (the `pulsed` field in
-   * the state file, written by markPulsed when the caller printed the lines), with the update steps for the install's
-   * scope (steps: plugin user, project or local scope, pin-local, vendored). Reads only the state file, never the
-   * network, never throws. The pulse runs every loop round, so a version is named once and not every round; a dismissed
-   * version (`ravenseat update dismiss`, the board's X) stays quiet.
-   *   lines    the text (header and one line per step), [] when there is nothing to say
+   * UPDATE-TELL-1: what the orchestrator pulse says about a new version: it asks the agent to tell the user in one chat
+   * line, since a user who only chats never sees the board or the terminal. At most every 12 hours (`told`, written by
+   * markPulsed and markTold), until the user has updated or hidden the version (`ravenseat update dismiss`, the board's
+   * X). The steps for the install (steps) come only the first time for a version (`pulsed`). Reads only the state file,
+   * never the network, never throws.
+   *   lines    the text (the request, and the first time one line per step), [] when there is nothing to say
    *   version  the version the lines are about (for markPulsed), or null
-   *   refresh  the cache is missing or older than 24 hours and no refresh was started within the hour (startRefresh)
-   * @param {{ config, env?, fs, cacheFile, installed, mode, how?, projectFolder?, edited?, now? }} o
+   *   refresh  the cache is missing or older than 12 hours and no refresh was started within the hour (startRefresh)
+   * @param {{ config, env?, fs, cacheFile, installed, mode, how?, projectFolder?, edited?, cli?, now? }} o
    * @returns {{ lines: string[], version: string|null, refresh: boolean }}
    */
   function pulseNotice(o) {
@@ -262,24 +272,47 @@
       // The same rules as `ravenseat doctor` (no "shown today" stamp): off, not newer, dismissed.
       const n = cliNotice({ ...o, surface: 'doctor', quiet: null });
       if (!n.version) return { ...none, refresh: n.refresh };
-      if (readState(o.fs, o.cacheFile).pulsed === n.version) return { ...none, refresh: n.refresh };
-      const installed = String(o.installed);
-      const list = steps(o.mode, o.projectFolder, o.how ?? null, o.edited ?? null);
-      const lines = [
-        `UPDATE: ravenseat ${n.version} is out (you have ${installed}). What changed: ${CHANGELOG_URL}. To update:`,
-        ...list.map((s, i) => `  ${i + 1}. ${s.text}${s.command ? ` ${s.command}` : ''}`),
-        `  (ravenseat update dismiss hides it; ravenseat update check asks again now)`,
-      ];
+      const state = readState(o.fs, o.cacheFile);
+      const since = typeof state.told?.at === 'number' ? (o.now ?? Date.now()) - state.told.at : -1;
+      if (since >= 0 && since < TELL_EVERY_MS) return { ...none, refresh: n.refresh };
+      const cli = o.cli ?? 'ravenseat';
+      const ask = `UPDATE: tell the user now, in one line in the chat: ravenseat ${n.version} is out, they have ${String(o.installed)}, and you can say how to update.`;
+      const lines =
+        state.pulsed === n.version
+          ? [`${ask} The steps, if they ask: ${cli} update check. ${cli} update dismiss hides it.`]
+          : [
+              `${ask} What changed: ${CHANGELOG_URL}. The steps, if they ask:`,
+              ...steps(o.mode, o.projectFolder, o.how ?? null, o.edited ?? null).map((s, i) => `  ${i + 1}. ${s.text}${s.command ? ` ${s.command}` : ''}`),
+              `  (${cli} update dismiss hides it; ${cli} update check asks again now)`,
+            ];
       return { lines, version: n.version, refresh: n.refresh };
     } catch {
       return none;
     }
   }
 
-  /** Records that the pulse named this version (pulseNotice stays quiet about it after). */
-  function markPulsed(fs, file, version) {
+  /** Records that the pulse asked for this version with its steps: quiet for 12 hours, and no steps the next time. */
+  function markPulsed(fs, file, version, now = Date.now()) {
     if (!parse(version)) return false;
-    return writeState(fs, file, { pulsed: String(version) });
+    return writeState(fs, file, { pulsed: String(version), told: { version: String(version), at: now } });
+  }
+
+  /**
+   * UPDATE-TELL-1: the morning brief's line about a new version, or null (off, nothing newer, hidden, no or a broken
+   * cache). Every brief has it, also right after the pulse. Reads only the state file, never the network, never throws.
+   * @param {{ config, env?, fs, cacheFile, installed, cli?, now? }} o
+   * @returns {{ line: string|null, version: string|null }}
+   */
+  function briefNotice(o) {
+    const n = cliNotice({ ...o, surface: 'doctor', quiet: null });
+    if (!n.version) return { line: null, version: null };
+    return { line: `New version: ravenseat ${n.version} is out (you have ${String(o.installed)}). How to update: ${o.cli ?? 'ravenseat'} update check`, version: n.version };
+  }
+
+  /** Records that a brief had the line: the pulse then waits its 12 hours. The steps are still new to the pulse. */
+  function markTold(fs, file, version, now = Date.now()) {
+    if (!parse(version)) return false;
+    return writeState(fs, file, { told: { version: String(version), at: now } });
   }
 
   /**
@@ -331,7 +364,7 @@
   }
 
   /**
-   * The latest published version, from the cache when it is younger than 24 hours, otherwise from the net (and then
+   * The latest published version, from the cache when it is younger than 12 hours, otherwise from the net (and then
    * written to the cache). null when the check is off, on any error, or when there is nothing to compare with.
    * Never throws.
    * @param {object} o
@@ -353,7 +386,7 @@
         return { ...cache, cached: true };
       const latest = await fetchLatest(o.fetch, o);
       if (!latest) return null;
-      // Merged into the file, so the dismissal and the "shown" stamp survive a refresh. A failed write is fine: the
+      // Merged into the file, so the dismissal and the stamps survive a refresh. A failed write is fine: the
       // cache is a convenience, and without it the board checks again at the next start.
       writeState(o.fs, o.cacheFile, { checkedAt: now, latest });
       return { latest, checkedAt: now, cached: false };
@@ -403,9 +436,16 @@
    * @param {'plugin'|'vendored'} mode
    * @param {string} [projectFolder] the project's main tree (for the vendored installer command)
    * @param {object|null} [how] where the plugin was read from (lib/pluginInstall.js updateHow, IN-4): a pin-local copy
-   *   gets the refresh from the newer copy, a project or local install its own scope; null (a user install) keeps the text
+   *   gets the refresh from the newer copy, a project or local install its own scope, the copy install.mjs --user made
+   *   (Codex or Antigravity alone) that installer and no claude command; null (a user install) keeps the text
    */
   function steps(mode, projectFolder, how = null, edited = null) {
+    if (mode === 'plugin' && how?.kind === 'user-folder')
+      return [
+        { text: 'In your own terminal, in your Ravenseat folder, get the new version:', command: 'git pull' },
+        { text: 'From that folder, replace the copy in your home folder:', command: USER_INSTALL },
+        { text: `In this project, update the project files you have not edited${editedTail(edited)}:`, command: 'ravenseat setup --upgrade' },
+      ];
     if (mode === 'plugin') {
       const reload = { text: 'Run /reload-plugins in Claude Code, or start a new session.', command: '/reload-plugins' };
       const setup = {
@@ -503,7 +543,9 @@
     CHANGELOG_URL,
     MARKETPLACE,
     PLUGIN,
+    USER_INSTALL,
     MAX_AGE_MS,
+    TELL_EVERY_MS,
     TIMEOUT_MS,
     ENV_OFF,
     DISMISS_KEY,
@@ -522,6 +564,8 @@
     cliNotice,
     pulseNotice,
     markPulsed,
+    briefNotice,
+    markTold,
     startRefresh,
     readCache,
     fetchLatest,

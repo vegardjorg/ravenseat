@@ -177,7 +177,7 @@ export const ELSEWHERE = {
   'queue.mjs': ['a plugin script the cloud setup runs (cli/cloud.mjs)', ['cli/cloud.mjs']], 'gates.mjs': ['the plugin gate script (lib/gateBudget.js OWN_SOURCE)', ['lib/gateBudget.js']],
   // AG-HOST-SETUP-1 r3: inside the antigravity/ folder (family antigravity-package, dir only, so a project install.json stays free).
   'PORT-NOTES.md': ['inside antigravity/build/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
-  'install.json': ['inside antigravity/backups/<id>/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
+  'install.json': ['inside antigravity/backups/<id>/ (family antigravity-package), or ~/.ravenseat, the record of install.mjs --user (scripts/userInstall.mjs)', ['lib/clients/antigravity/packageBuild.js', 'lib/pluginInstall.js']],
   // CODEX-HOST-SETUP-1 r1: inside the codex/ folder (family codex-setup, dir only, so a project apply.json stays free).
   'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
   'sandbox.json': ['inside codex/ (family codex-setup): does the Codex sandbox start here', ['lib/clients/codex/index.js']],

@@ -74,6 +74,7 @@
 // MORNING BRIEF (BRIEF-1): the first owner message in the main session after 4 hours without one gets the morning brief (lib/morningBrief.js, the `ravenseat since --brief` lines) as context, once, with
 // "show this brief to the owner as it is, first"; the seen mark moves to now. Never in a track. See morningBriefAdvice.
 // With issues.poll on, the brief carries the "You have N new issues on GitHub" line from the timer's poll file (ISSUES-POLL-2).
+// A newer Ravenseat gets one line from the update cache, never the network (UPDATE-TELL-1).
 //
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
 // =============================================================
@@ -391,6 +392,7 @@ function morningBriefAdvice(input, queueJson) {
       !require('./lib/clients/claude/entries.js').isLoopPrompt(prompt) &&
       !require('./lib/ownerWait.js').inTrackSession(input);
     const MB = require('./lib/morningBrief.js');
+    let news = null;
     const build = (from) => {
       const now = Date.now();
       const live = queueJson();
@@ -415,9 +417,11 @@ function morningBriefAdvice(input, queueJson) {
       const cli = require('./lib/projectRoot.js').cliCommand();
       // ISSUES-POLL-2: the new GitHub issues line from the timer's poll file (issues.poll off: no read, no line; no gh).
       const issues = MB.issuesLine({ config: config(), folder: QUEUE_FOLDER, cli });
-      return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups, issues }, { cli });
+      news = MB.updateNews({ config: config(), folder: QUEUE_FOLDER, mainTree: MAIN_TREE, cli });
+      return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups, issues, update: news.line }, { cli });
     };
     const text = MB.autoBriefStep({ folder: QUEUE_FOLDER, owner, build });
+    if (text) news?.told();
     return text ? { additionalContext: text } : null;
   } catch {
     return null; // error-ignored: advice only, the hook fails open

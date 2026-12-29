@@ -17,6 +17,7 @@
 //   Issues       "You have N new issues on GitHub: ravenseat issues review" while issues.poll is on and the poll file
 //                has new ones (issuesLine, ISSUES-POLL-2); information, never counted as waiting
 //   Unpushed     the count only. NEVER a push suggestion or question (owner rule: push only on the owner's own word).
+//   New version  "ravenseat X is out (you have Y)" while a newer one is known and not hidden (updateNews, UPDATE-TELL-1)
 //   Suggestions  at most 3, from fixed rules (suggestions), each with the exact command; left out when empty. Nothing
 //                runs without the owner's answer.
 //
@@ -175,9 +176,9 @@ function redGates(rows) {
  * The facts behind the brief, from the queue, the time log rows and awaySummary's result. Each part is null when its
  * data is not logged in the window.
  * @param {{ queue: object, rows: object[], summary: object, from: number, to: number, groups?: object[]|null,
- *   waiting?: number|null, unpushed?: number|null }} o
+ *   waiting?: number|null, unpushed?: number|null, issues?: string|null, update?: string|null }} o
  */
-function briefFacts({ queue, rows, summary, from, to, groups = null, waiting = null, unpushed = null, issues = null }) {
+function briefFacts({ queue, rows, summary, from, to, groups = null, waiting = null, unpushed = null, issues = null, update = null }) {
   const tasks = (Array.isArray(queue?.tasks) ? queue.tasks : []).filter((o) => o && typeof o === 'object' && o.external !== true);
   const all = (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r === 'object');
   const win = all.filter((r) => {
@@ -233,7 +234,7 @@ function briefFacts({ queue, rows, summary, from, to, groups = null, waiting = n
   const maxConcurrent = num(queue?.limits?.maxConcurrent) ?? num(L.DEFAULT_LIMITS?.maxConcurrent) ?? 5;
   const ready = tasks.filter((o) => o.status === 'waiting' && !L.openBlockOf(o)).length;
   const issuesText = typeof issues === 'string' && issues.trim() ? issues.trim() : null;
-  return { from, to, work, cost, machine, stops, waiting: waitingN, kinds, issues: issuesText, unpushed: num(unpushed), maxConcurrent, ready, red: redGates(win) };
+  return { from, to, work, cost, machine, stops, waiting: waitingN, kinds, issues: issuesText, update: update || null, unpushed: num(unpushed), maxConcurrent, ready, red: redGates(win) };
 }
 
 /** The kind labels for the waiting counts (awaySummary.DIGEST_GROUPS keys). */
@@ -293,6 +294,7 @@ function briefLines(f, { cli = 'ravenseat' } = {}) {
   // ISSUES-POLL-2: the new GitHub issues, information next to Waiting on you (never counted in it).
   if (f.issues) lines.push(f.issues);
   if (f.unpushed != null && f.unpushed > 0) lines.push(`Unpushed: ${f.unpushed} commit${f.unpushed === 1 ? '' : 's'}`);
+  if (f.update) lines.push(f.update);
   const sug = suggestions(f, { cli });
   if (sug.length) lines.push('Suggestions (nothing runs without your answer):', ...sug.map((x) => `  ${x}`));
   return lines.slice(0, MAX_LINES);
@@ -339,6 +341,25 @@ function issuesLine({ config, folder, cli = 'ravenseat' }) {
     return GI.newCountLine(GI.parseStore(text), cli);
   } catch {
     return null; // error-ignored: no poll file yet (or unreadable), so no line
+  }
+}
+
+/**
+ * UPDATE-TELL-1: the brief's line about a newer Ravenseat (lib/queueUpdate.js briefNotice), from the cache in `folder` and
+ * never the network: { line, told }. line is null when there is nothing to say or on any error. Call told() once the
+ * brief is shown: it counts as one of the pulse's two times a day.
+ * @param {{ config: object, folder: string, here?: string, mainTree: string, cli?: string, env?: object }} o
+ *   here: the scripts/orchestrator/ folder that runs (tests pass their own)
+ */
+function updateNews({ config, folder, here = path.resolve(__dirname, '..'), mainTree, cli = 'ravenseat', env = process.env }) {
+  try {
+    const U = require('./queueUpdate.js');
+    const cacheFile = path.join(folder, 'update-check.json');
+    const installed = require('./pluginInstall.js').installedCopy(here, mainTree).version;
+    const { line, version } = U.briefNotice({ config, env, fs, cacheFile, installed, cli });
+    return { line, told: () => (line ? U.markTold(fs, cacheFile, version) : false) };
+  } catch {
+    return { line: null, told: () => false }; // error-ignored: the brief goes on without the line
   }
 }
 
@@ -398,6 +419,7 @@ module.exports = {
   morningBrief,
   waitingGroups,
   issuesLine,
+  updateNews,
   AUTO_BRIEF_HOURS,
   autoBriefStep,
 };

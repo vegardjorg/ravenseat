@@ -549,6 +549,7 @@ function cli({ args, pluginRoot, steps, env = process.env, out = console.log, er
  *   1. the exact `claude plugin update <key> --scope <scope>` (a pin-local copy: the marketplace update, the refresh and
  *      its local update in one line; a copy read from inside the project: update that copy),
  *   2. restart Claude Code, then `ravenseat setup --upgrade`.
+ * The copy install.mjs --user made (no Claude Code plugin): its installer again, then the same setup command.
  * @returns {string[]}
  */
 function upgradeSteps(facts, { cli = 'ravenseat' } = {}) {
@@ -559,6 +560,7 @@ function upgradeSteps(facts, { cli = 'ravenseat' } = {}) {
   } catch {
     how = null; // error-ignored: the plain install's step
   }
+  if (how?.kind === 'user-folder') return [`1. git pull in your Ravenseat folder, then ${U.USER_INSTALL} there`, `2. run ${cli} setup --upgrade in this project`];
   let first;
   if (how?.kind === 'pin-local') first = `claude plugin marketplace update ${U.MARKETPLACE}, then ${how.refresh}, then ${how.update}`;
   else if (r.inProject && !r.marketplace && r.root) first = `update the copy in ${r.root} (it is read from inside the project)`;

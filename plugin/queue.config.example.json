@@ -163,7 +163,7 @@
   "capacity": { "resetDay": null, "resetClock": null, "timeZone": null, "planName": null },
   "_board": "port: the local port the board listens on. title: the board header and browser tab. updateCheck: the old name of updates.check, still read. The other board switches are gone (SETTINGS-CUT-A): the mascot, the Cloud tab (it comes with features.cloud), the side panel (float) and the display switches are fixed, and doctor names a key that is still set.",
   "board": { "port": 2000, "title": "Queue board" },
-  "_updates": "check: look for a newer ravenseat on GitHub at most once per 24 hours (a plain GET, nothing about you is sent). The board shows a banner, ravenseat show and doctor one line; show only reads the cache. false turns it off (so does the old name board.updateCheck false); it never stops any work.",
+  "_updates": "check: look for a newer ravenseat on GitHub at most once per 12 hours (a plain GET, nothing about you is sent). The board shows a banner, ravenseat show, doctor and the morning brief one line, and your agent tells you in the chat at most every 12 hours; show only reads the cache. false turns it off (so does the old name board.updateCheck false); it never stops any work.",
   "updates": { "check": true },
   "_features": "Modules that can be switched off or on. cloud and follow also answer \"off\" in the CLI; plans.* only hide parts of the board (the CLI plan register always works). Unknown keys are ignored.",
   "features": {

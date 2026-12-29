@@ -297,6 +297,24 @@ describe('ravenseat show', () => {
     expect(out).toContain(`ravenseat ${NEWER} is out (you have ${INSTALLED}): claude plugin update ravenseat@ravenseat --scope project, then /reload-plugins, then ravenseat setup --upgrade`);
   });
 
+  // UPDATE-TELL-1: through the real entries. The brief has the line (never with --json) and counts as told, so the pulse
+  // right after is quiet; 12 hours later the pulse asks once.
+  it('since --brief has one line, and orchestrator pulse asks the agent to tell the user at most every 12 hours', () => {
+    const p = project();
+    p.writeCache({ checkedAt: Date.now(), latest: NEWER });
+    const news = `New version: ravenseat ${NEWER} is out (you have ${INSTALLED}). How to update: ravenseat update check`;
+    expect(p.run(['since', '--brief', '--json']).out).not.toContain('is out (you have');
+    expect(p.readCache().told).toBeUndefined();
+    expect(p.run(['since', '--brief']).out.split(/\r?\n/).filter((l) => l === news)).toHaveLength(1);
+    const pulse = () => p.run(['orchestrator', 'pulse', '--session', 't']);
+    const quiet = pulse();
+    expect(quiet.code, quiet.error).toBe(0);
+    expect(quiet.out).not.toContain('UPDATE:');
+    p.writeCache({ ...p.readCache(), told: { version: NEWER, at: Date.now() - 12 * 3_600_000 } });
+    expect(pulse().out).toContain(`UPDATE: tell the user now, in one line in the chat: ravenseat ${NEWER} is out, they have ${INSTALLED}`);
+    expect(pulse().out).not.toContain('UPDATE:');
+  }, 60_000);
+
   // Lite mode (lib/settingsRegistry.js: modes both, no defaultByMode): the check is on in lite as in full. A new user is
   // the one who most needs to hear about a fix, and the line never stops any work.
   it('prints the line in lite mode as in full', () => {

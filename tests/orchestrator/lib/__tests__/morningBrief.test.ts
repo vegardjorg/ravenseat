@@ -195,10 +195,55 @@ describe('never a push suggestion, never over 14 lines', () => {
       items: [{ id: 'Q-1', verb: 'decide', title: 'x' }],
       extra: [{ group: 'release', id: 'push', text: '5 commits held, push when ready' }],
     });
-    const lines = brief(queue(Array.from({ length: 9 }, (_, i) => ({ id: `W-${i}`, status: 'waiting' }))), rows, { groups, unpushed: 12 });
+    const update = 'New version: ravenseat 0.4.0 is out (you have 0.3.0). How to update: ravenseat update check';
+    const issues = 'You have 2 new issues on GitHub: ravenseat issues review';
+    const lines = brief(queue(Array.from({ length: 9 }, (_, i) => ({ id: `W-${i}`, status: 'waiting' }))), rows, { groups, unpushed: 12, issues, update });
     expect(lines.length).toBeLessThanOrEqual(14);
+    expect(lines.filter((l: string) => l === update)).toHaveLength(1);
     for (const l of lines) expect(l).not.toMatch(/\bpush/i);
     expect(lines.join('\n')).toMatch(/Unpushed: 12 commits/);
+  });
+});
+
+// UPDATE-TELL-1: the brief's line about a newer Ravenseat, from the cache in the data folder only.
+describe('a newer version in the brief', () => {
+  let dir = '';
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-news-'));
+    fs.mkdirSync(path.join(dir, 'code'));
+    fs.writeFileSync(path.join(dir, 'code', 'ravenseat-version.json'), JSON.stringify({ version: '0.3.0' }));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const cache = (o: Row) => fs.writeFileSync(path.join(dir, 'update-check.json'), JSON.stringify({ checkedAt: Date.now(), ...o }));
+  const saved = () => JSON.parse(fs.readFileSync(path.join(dir, 'update-check.json'), 'utf8'));
+  const news = (config: Row = {}) => MB.updateNews({ config, env: {}, folder: dir, here: path.join(dir, 'code'), mainTree: dir });
+
+  it('one line with both versions; shown, it counts as told', () => {
+    cache({ latest: '0.4.0' });
+    const n = news();
+    expect(n.line).toBe('New version: ravenseat 0.4.0 is out (you have 0.3.0). How to update: ravenseat update check');
+    expect(brief(queue(), quietRows(), { update: n.line }).filter((l: string) => l === n.line)).toHaveLength(1);
+    expect(saved().told).toBeUndefined();
+    expect(n.told()).toBe(true);
+    expect(saved().told.version).toBe('0.4.0');
+    // The next brief has it again: only the pulse waits.
+    expect(news().line).toBe(n.line);
+  });
+  it('no line when hidden, not newer, turned off, or with no or a broken cache, and nothing is written', () => {
+    expect(news().line).toBeNull();
+    fs.writeFileSync(path.join(dir, 'update-check.json'), '{ broken');
+    expect(news().line).toBeNull();
+    cache({ latest: '0.3.0' });
+    expect(news().line).toBeNull();
+    cache({ latest: '0.4.0' });
+    expect(news({ updates: { check: false } }).line).toBeNull();
+    cache({ latest: '0.4.0', dismissed: '0.4.0' });
+    expect(news().line).toBeNull();
+    expect(news().told()).toBe(false);
+    expect(saved().told).toBeUndefined();
+    expect(brief(queue(), quietRows(), { update: null }).join('\n')).not.toContain('New version');
   });
 });
 

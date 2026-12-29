@@ -6,7 +6,7 @@
 //   ravenseat X is out (you have Y): claude plugin update ravenseat@ravenseat, then ravenseat setup --settings
 // The rules (all in lib/queueUpdate.js, cliNotice):
 //   - show only reads <dataFolder>/update-check.json, the board's cache. It never waits on the network: a cache older
-//     than 24 hours starts a detached `ravenseat update refresh` (the board's latestVersion, same 3 s timeout), so the
+//     than 12 hours starts a detached `ravenseat update refresh` (the board's latestVersion, same 3 s timeout), so the
 //     answer is there next time. At most once a day per version in show (the `shown` stamp in the same file).
 //   - doctor prints it as an INFO row every time, and when the cache is old it checks directly (3 s timeout): doctor
 //     already reads the machine and the setup, and is run on purpose.
@@ -17,15 +17,17 @@
 //
 // `ravenseat update`                  what is known: installed, the newest seen, when it was checked, what is dismissed;
 //                                     with a newer version known, the two update steps (upgradeStepLines)
-// `ravenseat update check`            FX-7: asks now (past the 24-hour cache) and prints the update steps for this install:
+// `ravenseat update check`            FX-7: asks now (past the 12-hour cache) and prints the update steps for this install:
 //                                     a plugin install gets exactly two (B7-UPGRADE-SIMPLIFY, lib/upgradeFlow.js
 //                                     upgradeSteps): `claude plugin update <key> --scope <scope>`, then restart Claude
-//                                     Code and run `ravenseat setup --upgrade`
+//                                     Code and run `ravenseat setup --upgrade`; a copy without the Claude Code plugin
+//                                     gets its own installer instead
 // `ravenseat update dismiss [<ver>]`  hides the notice for that version (default: the newest known) in show, doctor and on
 //                                     the board (the same `dismissed` field the board's X writes) until a newer one is out
 // `ravenseat update refresh`          internal: the background refresh show starts (silent, exit 0)
 //
-// The orchestrator pulse (pulseUpdateLines, FX-7) names a new version once per version, with the same steps.
+// The orchestrator pulse (pulseUpdateLines) asks the agent to tell the user in the chat, at most every 12 hours, with the
+// steps the first time for a version (UPDATE-TELL-1). The morning brief has its own line (lib/morningBrief.js updateNews).
 //
 // After an update the first queue command upgrades the project's setup itself (upgradeSetupAtExit, UPGRADE-AUTO-1).
 //
@@ -46,18 +48,13 @@ export const UPDATE_FILE = path.join(FOLDER, 'update-check.json');
 
 /** The running install: { mode: 'plugin'|'vendored', version } (version null when it cannot be read). */
 export function installInfo() {
-  try {
-    const src = require('./lib/setupSources.js').setupSources(HERE, MAIN_TREE, (f) => fs.existsSync(f));
-    const file = src.manifest ?? path.join(HERE, 'ravenseat-version.json');
-    return { mode: src.mode, version: JSON.parse(fs.readFileSync(file, 'utf8')).version ?? null, pluginRoot: src.pluginRoot };
-  } catch {
-    return { mode: 'plugin', version: null };
-  }
+  return require('./lib/pluginInstall.js').installedCopy(HERE, MAIN_TREE);
 }
 
 /**
  * The update command of the copy that runs here when it is not the plain one (IN-4 item 4, lib/pluginInstall.js
- * pinnedUpdate): a pin-local copy, a project or local install, or another pinned copy. undefined for a user install,
+ * pinnedUpdate): a pin-local copy, the copy of install.mjs --user, a project or local install, or another pinned copy.
+ * undefined for a user install of the plugin,
  * which keeps today's line. Reads local files only; never throws.
  */
 export function installHow() {
@@ -122,9 +119,10 @@ export async function doctorUpdateRows({ how } = {}) {
 }
 
 /**
- * FX-7 (FEEDBACK #78): the orchestrator pulse's lines about a new version: once per version, with the update steps for
- * this install's scope (lib/queueUpdate.js pulseNotice). Reads the cache only; an old cache starts the same detached
- * refresh as show, so the next pulse knows. Never throws, never waits. Wired from cli/orchestrator.mjs (pulse).
+ * UPDATE-TELL-1: the orchestrator pulse's request to tell the user about a new version, at most every 12 hours, with the
+ * update steps for this install the first time (lib/queueUpdate.js pulseNotice). Reads the cache only; an old cache
+ * starts the same detached refresh as show, so the next pulse knows. No line when the time cannot be written down: it
+ * would come every round. Never throws, never waits. Wired from cli/orchestrator.mjs (pulse).
  * @returns {string[]}
  */
 export function pulseUpdateLines() {
@@ -140,11 +138,11 @@ export function pulseUpdateLines() {
       mode: inst.mode,
       how,
       projectFolder: MAIN_TREE,
+      cli: CLI,
     });
     if (n.refresh && U.networkAllowed(process.env))
       U.startRefresh({ spawn, execPath: process.execPath, script: path.join(HERE, 'queue.mjs'), fs, cacheFile: UPDATE_FILE });
-    if (n.lines.length) U.markPulsed(fs, UPDATE_FILE, n.version);
-    return n.lines;
+    return n.lines.length && U.markPulsed(fs, UPDATE_FILE, n.version) ? n.lines : [];
   } catch {
     return [];
   }
@@ -161,7 +159,7 @@ function howObject(inst) {
 }
 
 /**
- * `ravenseat update check` (FX-7, FEEDBACK #79): asks GitHub now, past the 24-hour cache, and says what is out with the
+ * `ravenseat update check` (FX-7, FEEDBACK #79): asks GitHub now, past the 12-hour cache, and says what is out with the
  * steps for this install. Writes the cache, so show, doctor, the pulse and the board know too. Exit 1 when the check
  * could not run (off, offline, no answer), so a script can tell.
  */

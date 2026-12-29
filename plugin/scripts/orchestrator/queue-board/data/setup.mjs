@@ -159,7 +159,7 @@ export function setupData(ctx) {
       version = null;
     }
     // Where the plugin was read from (IN-4 item 4, lib/pluginInstall.js updateHow), so the banner's steps update that
-    // copy: a pin-local copy, a project or local install; null keeps the plain steps. Read once, like the version.
+    // copy: a pin-local copy, the copy of install.mjs --user, a project or local install; null keeps the plain steps. Read once, like the version.
     let how = null;
     try {
       const PI = require('../../lib/pluginInstall.js');
@@ -171,7 +171,7 @@ export function setupData(ctx) {
   })();
   const UPDATE_CACHE = path.join(REAL.FOLDER, 'update-check.json');
   const SETUP_RECORD = path.join(REAL.FOLDER, 'setup.json');
-  // The published version. Fetched at start and then at most once per 24 hours (the cache on disk); null when unknown,
+  // The published version. Fetched at start and then at most once per 12 hours (the cache on disk); null when unknown,
   // turned off or on any error (no message: the banner simply does not show).
   let latestPublished = null;
   async function refreshLatest() {
