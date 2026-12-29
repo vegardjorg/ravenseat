@@ -580,7 +580,8 @@ function undoStart(ctx, dir) {
 // ---- The list ---------------------------------------------------------------------------------------------------------------
 
 const runsRoot = (ctx) => path.join(ctx.root, 'runs');
-const runNames = (ctx) => (fs.existsSync(runsRoot(ctx)) ? fs.readdirSync(runsRoot(ctx)).filter((n) => NAME.test(n)) : []);
+/** The runs here. A loose file is none. */
+const runNames = (ctx) => (fs.existsSync(runsRoot(ctx)) ? fs.readdirSync(runsRoot(ctx), { withFileTypes: true }).filter((e) => e.isDirectory() && NAME.test(e.name)).map((e) => e.name) : []);
 /** Where main puts the start commit: no branch, so the end of another run does not take it for work of its own. */
 const sentRef = (run) => `refs/ravenseat/sent/${run}`;
 /** Where main puts its newest base branch, one for each project: a run that waits starts from it (startCommit). */
@@ -652,6 +653,7 @@ async function startNext(ctx) {
       const { going, waiting } = places(ctx);
       if (!waiting.length || going.length >= atOnce(ctx)) return;
       const [{ run, dir, state }] = waiting;
+      let from = state.base;
       try {
         const info = readJson(path.join(dir, 'start.json'));
         const repo = repoOf(ctx, info.project);
@@ -660,10 +662,11 @@ async function startNext(ctx) {
         const before = checkBranch(ctx, repo, info.branch, base);
         // What is in the repo now, not when it was sent: other runs have ended since. From here `base` is where it began.
         ctx.write(path.join(dir, 'start.json'), JSON.stringify({ ...info, sent: info.sent ?? info.base, base, before, refs: refsOf(ctx, repo, info.author) }));
-        await begin(ctx, run, dir, { ...info, base, repo },{ ...readJson(path.join(dir, 'order.json')), limitMs: ctx.limitMs, graceMs: ctx.graceMs });
+        from = base;
+        await begin(ctx, run, dir, { ...info, base, repo }, { ...readJson(path.join(dir, 'order.json')), limitMs: ctx.limitMs, graceMs: ctx.graceMs });
       } catch (e) {
         if (isFull(e)) return; // it waits until there is space, and the next look tries again
-        ctx.write(path.join(dir, 'state.json'), JSON.stringify({ ...state, status: 'ended', reason: 'failed', tip: state.base, uncommitted: false, not_started: e.message, ended_at: new Date().toISOString() }));
+        ctx.write(path.join(dir, 'state.json'), JSON.stringify({ ...state, status: 'ended', reason: 'failed', base: from, tip: from, uncommitted: false, not_started: e.message, ended_at: new Date().toISOString() }));
       }
     }
   });
@@ -804,7 +807,6 @@ function loadNow() {
 
 /** Load, cores, memory and disk in bytes, and the runs. Only numbers, names and times. */
 function stats(ctx) {
-  const runs = path.join(ctx.root, 'runs');
   let disk = null; // could not be told
   try {
     const d = fs.statfsSync(ctx.root);
@@ -818,7 +820,7 @@ function stats(ctx) {
     cores: os.cpus().length,
     memory: { free: os.freemem(), total: os.totalmem() },
     disk,
-    runs: (fs.existsSync(runs) ? fs.readdirSync(runs) : []).filter((n) => NAME.test(n)).map((run) => glance(ctx, run)),
+    runs: runNames(ctx).map((run) => glance(ctx, run)),
   };
 }
 
@@ -1098,10 +1100,9 @@ async function clean(ctx, run) {
 }
 
 async function uninstall(ctx, _run, { known = [] } = {}) {
-  const runs = path.join(ctx.root, 'runs');
   const left = [];
-  for (const run of fs.existsSync(runs) ? fs.readdirSync(runs).filter((n) => NAME.test(n)) : []) {
-    const seen = await settle(ctx, path.join(runs, run));
+  for (const run of runNames(ctx)) {
+    const seen = await settle(ctx, runDir(ctx, run));
     if (seen.kind === 'starting' || ['running', 'waiting'].includes(seen.state?.status)) throw new Refused('running', `${run} is still going: stop it first`);
     const { state } = seen;
     if (state && (state.tip !== state.base || state.uncommitted !== false || state.problem)) left.push({ run, state });

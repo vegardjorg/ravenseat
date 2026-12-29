@@ -253,8 +253,8 @@ function machineConflictStop({ id, o0, branch, gi, scratch, folder, trackFound, 
   const files = outcome.check.conflicts;
   const lines = [`The work from ${machine} conflicts with ${BASE} in ${files.length} file(s):`, ...files, `Merge ${BASE} into the branch, keep both intents in each file, and run the tests.`];
   const file = path.join(scratch, `conflict-${id}.md`);
+  freshPackage(); // first: it makes the folder
   fs.writeFileSync(file, `# Conflict with ${BASE} (${id})\n\n${lines[0]}\n\n${files.map((f) => `- ${f}`).join('\n')}\n\n${lines.at(-1)}\n`);
-  freshPackage();
   edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     stopOnMovedPin(id, pin, { task: o });

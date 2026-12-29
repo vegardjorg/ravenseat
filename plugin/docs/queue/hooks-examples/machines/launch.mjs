@@ -399,8 +399,8 @@ function sendTogether(link, item, wait) {
 
 /**
  * One push and one call for all the items, each { p, call, order, resolve, reject }. `order()` marks the run as asked for and gives what
- * the worker needs, or throws when it is not wanted any more. In a list only the newest base branch is pushed, and a branch of a
- * task only when it has commits of its own.
+ * the worker needs, or throws when it is not wanted any more. Only the newest base branch is pushed, and a branch of a task only
+ * when it has commits of its own.
  */
 async function sendAll(link, items) {
   const [{ p, call }] = items;
@@ -408,7 +408,7 @@ async function sendAll(link, items) {
   const there = await call('prepare', { project: p.remote.project });
   if (!there.ok) return all(there);
   if (![there.repo, there.runs].every((v) => typeof v === 'string' && v !== '' && !/^-|\p{Cc}/u.test(v))) throw new Error(`${p.machine} gave no usable folder`);
-  const base = p.many ? tipOf(gitDir(p), p.base_branch) : null;
+  const base = tipOf(gitDir(p), p.base_branch); // for one task too: the machine can have one from before main was taken back here
   const usable = base !== null && (await notSendable(gitDir(p), base)) === null;
   const inBase = new Map();
   const refs = [];

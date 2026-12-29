@@ -21,7 +21,7 @@ import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { bringHome } from '../../../../plugin/docs/queue/hooks-examples/machines/home.mjs';
 import { ALIAS, gitEnv, run as callThere, writeLink } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
-import { VERBS, bornOf, endRun, familyOf, makeContext, programFor, psProcesses, start, windowsProcesses } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
+import { BASE_REF, VERBS,bornOf, endRun, familyOf, makeContext, programFor, psProcesses, start, windowsProcesses } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
 import { pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
 
 const SOURCE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines', 'worker.mjs');
@@ -349,6 +349,19 @@ describe('the list (MACH-MANY-1)', () => {
     }
   }, TEST_MS);
 
+  it('a start that failed after the task got a newer main: clean takes its branch away, and the task can be started again', async () => {
+    const m = machine();
+    await m.ready();
+    const newer = m.git(m.src, '-c', 'user.name=x', '-c', 'user.email=x@example.invalid', 'commit-tree', `${m.base}^{tree}`, '-p', m.base, '-m', 'main moved');
+    m.git(m.src, 'push', '-q', m.repo, `${newer}:${BASE_REF}`);
+    const failed = await m.one('start', 'T-2-a1', { ...onList(m, 2), program: 'no-such-client-here' });
+    expect(failed).toMatchObject({ ok: true, state: { status: 'ended', not_started: expect.stringContaining('ENOENT') } });
+    expect(await m.one('clean', 'T-2-a1')).toEqual({ ok: true, removed: true });
+    expect(await m.one('start', 'T-2-a2', onList(m, 2, 'exit=0'))).toMatchObject({ ok: true });
+    expect(await m.ended('T-2-a2')).toMatchObject({ reason: 'done', base: newer });
+    expect(failed).toMatchObject({ state: { base: newer, tip: newer } });
+  }, TEST_MS);
+
   it('stop takes one that waits off the list, and clean does not', async () => {
     const m = machine();
     await m.ready();
@@ -448,7 +461,7 @@ describe('the end of a run', () => {
     expect(await m.ended('T-3-a1')).toMatchObject({ reason: 'done', problem: "commits that are not on the task's branch: side (2)" });
   }, TEST_MS);
 
-  it('a loose file in runs/ does not disturb the cleanup of a run', async () => {
+  it('a loose file in runs/ takes no place, and does not disturb the cleanup of a run, stats or uninstall', async () => {
     const m = machine();
     await m.ready();
     // Windows says ENOENT for a path below a file, where the systems a worker runs on say ENOTDIR.
@@ -465,10 +478,16 @@ fs.readFileSync = (f, ...a) => {
     );
     m.env.NODE_OPTIONS = `--require "${posix.replaceAll('\\', '/')}"`;
     for (const name of ['.DS_Store', 'notes.txt']) fs.writeFileSync(path.join(m.root, 'runs', name), 'x');
-    await m.one('start', 'T-1-a1', m.input('commit', 'exit=0'));
+    // One at a time: a file that counted as a run would leave this one waiting.
+    expect(await m.one('start', 'T-1-a1', { ...m.input('commit', 'wait=go', 'exit=0'), list: true })).toMatchObject({ ok: true, state: { status: 'running' } });
+    const { supervisor } = m.procs('T-1-a1');
+    m.release('T-1-a1');
     expect((await m.ended('T-1-a1')).problem).toBeUndefined();
+    await until(() => !alive(supervisor.pid), 'the end of the supervisor');
     expect(await m.one('clean', 'T-1-a1')).toEqual({ ok: true, removed: true });
     expect(fs.readdirSync(path.join(m.root, 'runs')).sort()).toEqual(['.DS_Store', 'notes.txt']);
+    expect(await m.one('stats')).toMatchObject({ ok: true, runs: [] });
+    expect(await m.one('uninstall')).toEqual({ ok: true, removed: true });
   }, TEST_MS);
 
   it('work left in git stash is named as a problem; a stash from before the start is not', async () => {

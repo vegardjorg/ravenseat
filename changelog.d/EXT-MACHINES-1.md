@@ -1,0 +1,1 @@
+Fixed: other machines: a task sent alone starts from main as it is now, one that failed to start can be started again, a loose file there takes no place, and `start --machine` takes task ids after its options and says so when there are none.

@@ -760,14 +760,13 @@ function startList(ids, machine, look) {
 
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
 export function cmdStart() {
-  const id = a[1];
-  if (!id) die('start <id>');
+  const ids = positional(1, ['--machine', '--scratchpad', '--agent', '--run', '--by']);
+  const [id] = ids;
+  if (!id) die('start <id>: no task id was given. Nothing was started.');
   if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));
   const machines = a.includes('--machine') ? require('./lib/machineShare.js').namesOf(val('--machine')) : [];
   if (!machines)
     die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
-  const end = a.findIndex((x) => x.startsWith('-'));
-  const ids = a.slice(1, end < 0 ? undefined : end);
   const oneList = machines.length === 1 && a.includes('--one-list');
   if (!oneList && (machines.length > 1 || (machines.length && ids.length > 1))) return void sendMany(ids, machines).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);
