@@ -301,7 +301,8 @@ const SHAPES = [
     shells: ['bash', 'powershell'],
     mainOnly: true,
     // Double-quoted text counts here (`bash -lc "sleep 1; taskkill /PID 5"`), so a commit message may be denied too.
-    test: (c, u) => KILL.test(u),
+    // FR-286: not the pattern of a search in Bash (`grep -E "taskkill|Stop-Process"`): it runs nothing.
+    test: (c, u, uq, shell) => KILL.test(u) && (shell !== 'bash' || KILL.test(withoutSingleQuoted(require('./shellCommands.js').withoutSearchText(c)))),
     fix: 'stop a run with `ravenseat run stop <run-id>` (`ravenseat status --runs` lists them); it ends only that run\'s own process tree',
   },
   {
