@@ -20,7 +20,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startedAs } from '../plugin/scripts/orchestrator/lib/projectRoot.js';
 
 /** Gate commands that run the test suite (their durations are the suite time). */
 export const SUITE_STEP = /test-phases|vitest|\bnpm (run )?test\b|test-changed/;
@@ -227,4 +227,4 @@ function main() {
   if (o.check && verdict?.over) process.exitCode = 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (startedAs(import.meta.url)) main();

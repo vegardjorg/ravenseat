@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { readDelta, summary } = require('../plugin/scripts/orchestrator/lib/deltaClass.js');
@@ -79,4 +79,4 @@ function main(argv) {
   console.log(`skip=${d.skip}\nbase=${d.base}`);
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) main(process.argv.slice(2));
+if (require('../plugin/scripts/orchestrator/lib/projectRoot.js').startedAs(import.meta.url)) main(process.argv.slice(2));

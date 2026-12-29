@@ -310,7 +310,7 @@ function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (require('../plugin/scripts/orchestrator/lib/projectRoot.js').startedAs(import.meta.url)) {
   try {
     main();
   } catch (e) {

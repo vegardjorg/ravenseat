@@ -18,8 +18,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { codeMask } from '../eslint-rules/no-spawn-in-unit-tests.mjs';
+import { startedAs } from '../plugin/scripts/orchestrator/lib/projectRoot.js';
 import { fileTimesPath, readRuns } from './test-runs.mjs';
 
 /** A test file measured over this many seconds is a slow E2E file. */
@@ -252,7 +252,7 @@ function realDeps() {
   };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+if (startedAs(import.meta.url)) {
   let r;
   try {
     r = run(process.argv.slice(2), realDeps());

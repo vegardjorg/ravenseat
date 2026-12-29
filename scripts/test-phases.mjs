@@ -858,8 +858,7 @@ const logRow = (row) => (process.env.CI ? false : appendRun(row, { root: ROOT })
 // main again in the same process: a nested startVitest, whose config load nested another. About 107 vitest workers and
 // 1 GB free on a run with a 2-fork limit (runs 11.12 22:07, 23:00 and 12.12 01:28); `npx vitest` alone stayed at 40.
 if (
-  process.argv[1] &&
-  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url &&
+  require('../plugin/scripts/orchestrator/lib/projectRoot.js').startedAs(import.meta.url) &&
   !globalThis.__ravenseatTestPhasesMain
 ) {
   globalThis.__ravenseatTestPhasesMain = true;

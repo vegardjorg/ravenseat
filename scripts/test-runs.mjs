@@ -32,7 +32,11 @@
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+// Required, not imported: vitest.config.mjs loads this file, and vite's bundle of the config cannot hold a CommonJS import.
+const require = createRequire(import.meta.url);
 
 export const MAX_BYTES = 512 * 1024;
 export const KEEP_LINES = 1000;
@@ -532,7 +536,7 @@ export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS,
 }
 
 // The command line (only when this file is run, never on import): --propose-slow.
-if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+if (require('../plugin/scripts/orchestrator/lib/projectRoot.js').startedAs(import.meta.url)) {
   const argv = process.argv.slice(2);
   const num = (name, d) => {
     const i = argv.indexOf(name);

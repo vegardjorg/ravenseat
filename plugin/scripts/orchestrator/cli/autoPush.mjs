@@ -45,7 +45,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const AP = require('../lib/autoPush.js');
@@ -850,4 +850,4 @@ async function main() {
   console.log(resultLines({ result, state: readStatus(folder), base: cfg.baseBranch, remote: cfg.remote || 'origin' }).join('\n'));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv.includes('--run')) main();
+if (require('../lib/projectRoot.js').startedAs(import.meta.url) && process.argv.includes('--run')) main();

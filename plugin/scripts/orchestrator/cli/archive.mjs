@@ -19,7 +19,6 @@
 // =============================================================
 
 import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { a, ARCHIVE_DAYS, CLI, FILE, FOLDER, die, edit, queueBranchId, read, require } from './context.mjs';
 
 const QA = require('./lib/queueArchive.js');
@@ -71,4 +70,4 @@ export function cmdArchive() {
 }
 
 // Run directly (`node cli/archive.mjs archive ...`, the same argv shape as queue.mjs): the test uses this.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) cmdArchive();
+if (require('./lib/projectRoot.js').startedAs(import.meta.url)) cmdArchive();
