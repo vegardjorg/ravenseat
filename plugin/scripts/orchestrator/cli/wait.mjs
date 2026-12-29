@@ -307,7 +307,7 @@ function takeLockOrHandover(startedAt, pulse) {
   }
   try {
     // Still our request: the plain waiter left no base of its own (it did not answer, or was killed).
-    if (JSON.parse(fs.readFileSync(HANDOVER, 'utf8'))?.pid === process.pid) {
+    if (require('./lib/stateFile.js').parseJson(fs.readFileSync(HANDOVER, 'utf8'))?.pid === process.pid) {
       if (base) saveBase(base);
       else fs.rmSync(HANDOVER, { force: true });
     }
