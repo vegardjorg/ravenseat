@@ -287,6 +287,21 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     expect(p.queue().tasks).toEqual([expect.objectContaining({ id: 'LINEAR-ENG-1', status: 'proposed', class: 'K' })]);
     expect(p.rs(['issues', 'import', 'linear:ENG-1']).out).toMatch(/Skipped linear:ENG-1: already imported as LINEAR-ENG-1/);
     expect(p.rs(['issues', 'review']).out).toMatch(/No issues to go through/);
+
+    // Two fetches at once: while this one waits for its script, a newer one starts and the owner takes #7 back.
+    fs.writeFileSync(
+      path.join(dir, 'issues.mjs'),
+      `import fs from 'node:fs';
+const file = ${JSON.stringify(pollFile(p.folder))};
+const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+s.sources.linear.lastTry = '2099-01-01T00:00:00.000Z';
+s.items['github:7'].state = 'later';
+fs.writeFileSync(file, JSON.stringify(s));
+console.log(JSON.stringify({ issues: [{ key: 'ENG-1', title: 'Stale' }] }));
+`,
+    );
+    expect(p.rs(['issues', 'poll', '--source', 'linear']).out).toMatch(/a newer fetch of Linear is running or done/);
+    expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).items).toMatchObject({ 'github:7': { state: 'later' }, 'linear:ENG-1': { title: 'Export is empty', state: 'imported' } });
   });
 
   // Review M1: the pulse itself (cli/orchestrator.mjs) starts the background fetch once, with gh prompts off.

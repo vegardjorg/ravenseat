@@ -1,0 +1,367 @@
+// =============================================================
+// plans/issues.js: the Issues page in the Plans room: the fetched issues of every source that is on, and the sources.
+// Vanilla JS, no build step. Every title, name and summary is reporter text: set with textContent (h.el), never innerHTML.
+//
+// The data is GET /api/issues (queue-board/api/issues.mjs), field `page`. Every button is one POST /api/action that runs
+// the terminal's `ravenseat issues ...`: Make task and Make plan only propose, nothing starts by the click.
+// `h` is issuesHelp in plans.js: el, cliChip, message, issues and setIssues (the state, kept there so a redraw keeps it).
+// The tests give `h.get` and `h.post` instead of the calls.
+// =============================================================
+(function () {
+  'use strict';
+  const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
+  /** Data older than this is fetched again when the page is drawn. */
+  const FRESH_MS = 15_000;
+  /** At most this many rows are drawn at first; the button under them shows the rest. */
+  const ROWS = 100;
+  const TURN_ON = 'ravenseat settings set issues.poll.enabled on';
+
+  const TYPE = Object.freeze({ security: 'Security', bug: 'Bug', wish: 'Wish', question: 'Question', unchecked: 'Not checked yet' });
+  const STATE = Object.freeze({ new: 'New', later: 'Later', dismissed: 'Dismissed', imported: 'Made into a plan or task' });
+  const STATUS = Object.freeze({ real: 'real', 'already-fixed': 'already fixed', unclear: 'unclear', 'not-ours': 'not ours', suspicious: 'suspicious' });
+  const VERDICT = Object.freeze({ yes: 'yes', maybe: 'maybe', no: 'no', 'no-direction': 'no project direction to compare with' });
+  const FROM = Object.freeze({ you: 'chosen by you', plugin: 'from the plugin', default: 'the default' });
+
+  async function fetchPage() {
+    const res = await fetch('/api/issues', { headers: { 'X-Queue-Key': sessionStorage.getItem(KEY) ?? '' } });
+    const answer = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(answer?.message ?? `HTTP ${res.status}`);
+    return answer;
+  }
+  const get = (h) => (h.get ? h.get('/api/issues') : fetchPage());
+  const post = (h, body) => (h.post ?? window.QueueBoard.write)('/api/action', body);
+
+  const allItems = (page) => (page?.groups ?? []).flatMap((g) => g.items);
+  const typeOf = (x) => x.check?.type ?? 'unchecked';
+
+  /** The groups with only the items the filters let through; state 'open' is new and later. No empty group. */
+  function filtered(page, { type = 'all', source = 'all', state = 'open' } = {}) {
+    const fits = (x) =>
+      (type === 'all' || typeOf(x) === type) &&
+      (source === 'all' || x.source === source) &&
+      (state === 'all' || (state === 'open' ? x.state === 'new' || x.state === 'later' : x.state === state));
+    return (page?.groups ?? []).map((g) => ({ ...g, items: g.items.filter(fits) })).filter((g) => g.items.length);
+  }
+
+  // ---- Reading and writing ----
+
+  /** One read. A failed one keeps what is shown. Redraws only when something changed, or to move the focus. */
+  async function read(h, focus) {
+    const st = h.issues();
+    const before = JSON.stringify([st.data, st.error]);
+    let next;
+    try {
+      const answer = await get(h);
+      next = answer?.page ? { data: answer.page, error: null } : { data: st.data, error: 'the board answered without a page' };
+    } catch (e) {
+      next = { data: st.data, error: e.message };
+    }
+    const changed = focus !== null || JSON.stringify([next.data, next.error]) !== before;
+    h.setIssues({ ...next, loading: null }, { redraw: changed, focus });
+  }
+
+  /** Reads the page's data. A read that is on its way is older than the caller, so it is waited for and not used. */
+  async function load(h, { focus = null } = {}) {
+    while (h.issues().loading) await h.issues().loading;
+    const loading = read(h, focus);
+    h.setIssues({ loading, at: Date.now() }, { redraw: false });
+    await loading;
+  }
+
+  /** Reads the data when there is none, or when it is older than maxAge. */
+  function ensure(h, maxAge = Infinity) {
+    const st = h.issues();
+    if (!st.loading && !st.busy && (!st.at || Date.now() - st.at > maxAge)) load(h);
+  }
+
+  /** One write, then the data again. said(answer, page): the message, or { text, error }. */
+  async function write(h, busy, body, said, focus) {
+    if (h.issues().busy) return;
+    h.setIssues({ busy });
+    let text;
+    let error = false;
+    let answer = null;
+    try {
+      answer = await post(h, body);
+    } catch (e) {
+      text = e.message;
+      error = true;
+    }
+    h.setIssues({ busy: null }, { redraw: false });
+    await load(h, { focus });
+    if (!error) {
+      const r = said(answer, h.issues().data);
+      text = r.text ?? r;
+      error = r.error === true;
+    }
+    h.message(text, error);
+  }
+
+  const nameOf = (x, page) => {
+    const title = page?.sources.find((s) => s.id === x.source)?.title ?? x.source;
+    return x.source === 'github' ? `${title} #${x.key}` : `${title} ${x.key}`;
+  };
+
+  function propose(h, x, as) {
+    const name = nameOf(x, h.issues().data);
+    const said = (answer, page) => {
+      const now = allItems(page).find((y) => y.id === x.id)?.importedAs;
+      return now ? `${name} is ${now} now. Nothing starts until you approve it.` : answer?.message || `${name}: done.`;
+    };
+    return write(h, `${as}:${x.id}`, { type: 'issues-import', items: [x.id], as }, said, 'issues-heading');
+  }
+
+  function mark(h, x, how) {
+    const text = how === 'later' ? 'left for later' : 'dismissed';
+    return write(h, `${how}:${x.id}`, { type: `issues-${how}`, items: [x.id] }, () => `${nameOf(x, h.issues().data)} ${text}.`, 'issues-heading');
+  }
+
+  function fetchNow(h, s) {
+    // The command ends well also when the source failed: the fault is in the data.
+    const said = (answer, page) => {
+      const now = page?.sources.find((y) => y.id === s.id);
+      return now?.fault ? { text: `${s.title} was not fetched: ${now.fault.message}.`, error: true } : `${s.title} is fetched.`;
+    };
+    return write(h, `fetch:${s.id}`, { type: 'issues-fetch', source: s.id }, said, `issues-fetch:${s.id}`);
+  }
+
+  function setEvery(h, s, every) {
+    const said = (answer, page) => {
+      const now = page?.sources.find((y) => y.id === s.id);
+      return now ? `${s.title} is fetched every ${now.every} (${FROM[now.from] ?? now.from}).` : 'Saved.';
+    };
+    return write(h, `every:${s.id}`, { type: 'issues-every', source: s.id, every }, said, `issues-every:${s.id}`);
+  }
+
+  // ---- Drawing ----
+
+  const dateOf = (iso, opts) => {
+    const d = new Date(iso ?? '');
+    return Number.isNaN(d.getTime()) ? null : d.toLocaleString('en-GB', opts);
+  };
+  const day = (iso) => dateOf(iso, { dateStyle: 'medium' });
+  const clock = (iso) => dateOf(iso, { dateStyle: 'medium', timeStyle: 'short' });
+
+  /** A write button: off while a write runs, and says so when it is the one that was pressed. */
+  function button(h, { text, busy, focus, title, label, onclick, disabled = false }) {
+    const now = h.issues().busy;
+    return h.el('button', {
+      type: 'button',
+      class: 'button button-small button-outline',
+      text: now === busy ? 'Working …' : text,
+      title,
+      'aria-label': label,
+      'data-focus': focus,
+      disabled: disabled || Boolean(now),
+      onclick,
+    });
+  }
+
+  function select(h, { id, label, value, options, onchange, disabled = false }) {
+    const el = h.el;
+    return el(
+      'label',
+      { class: 'plans-issues-pick' },
+      el('span', { text: label }),
+      el(
+        'select',
+        { 'data-focus': id, disabled, onchange: (e) => onchange(e.target.value) },
+        options.map(([v, text]) => el('option', { value: v, text, selected: v === value })),
+      ),
+    );
+  }
+
+  /** What the check and the assessment said. "Checked" is a reading of the code, so it is never called safe. */
+  function foundEl(h, x) {
+    const el = h.el;
+    const c = x.check;
+    const a = x.assess;
+    const out = [];
+    if (c) {
+      const at = [day(c.at), c.commit ? `at ${c.commit.slice(0, 9)}` : null].filter(Boolean).join(' ');
+      out.push(el('p', { text: `Checked ${at}: ${STATUS[c.status] ?? c.status}.${c.summary ? ` ${c.summary}` : ''}` }));
+      if (c.places.length) out.push(el('p', { class: 'plans-issues-places' }, c.places.map((p) => el('code', { text: p }))));
+    }
+    if (a) {
+      const more = [a.size ? `size ${a.size}` : null, a.decision ? `decision ${a.decision}` : null].filter(Boolean).join(', ');
+      out.push(el('p', { text: `Fits the project: ${VERDICT[a.verdict] ?? a.verdict}.${a.why ? ` ${a.why}` : ''}${more ? ` (${more})` : ''}` }));
+      if (a.duplicateOf) out.push(el('p', { text: `Looks like a duplicate of ${a.duplicateOf}.` }));
+    }
+    return out.length ? el('div', { class: 'plans-issues-found' }, out) : null;
+  }
+
+  function rowEl(h, x, page) {
+    const el = h.el;
+    const name = nameOf(x, page);
+    const type = typeOf(x);
+    const severity = x.check?.severity;
+    const link = { target: '_blank', rel: 'noopener noreferrer' };
+    const act = (text, how, title, onclick) =>
+      button(h, { text, busy: `${how}:${x.id}`, focus: `issues-${how}:${x.id}`, title, label: `${text}: ${name}`, onclick });
+    return el(
+      'li',
+      { class: 'plans-issues-row', 'data-issue': x.id },
+      el(
+        'div',
+        { class: 'plans-issues-main' },
+        el(
+          'div',
+          { class: 'plans-issues-title' },
+          el('span', { class: `plans-issues-chip type-${type}`, text: TYPE[type] }),
+          severity ? el('span', { class: `plans-issues-chip severity-${severity}`, text: `${severity} severity` }) : null,
+          el('strong', { text: x.title }),
+        ),
+        el(
+          'p',
+          { class: 'plans-issues-meta' },
+          x.url ? el('a', { href: x.url, ...link, text: name }) : el('span', { text: name }),
+          x.createdAt ? el('span', { text: day(x.createdAt) }) : null,
+          x.author ? el('span', { text: `by ${x.author}` }) : null,
+          x.state === 'imported' ? el('span', { text: `made into ${x.importedAs}` }) : x.state === 'new' ? null : el('span', { text: STATE[x.state] }),
+        ),
+        foundEl(h, x),
+      ),
+      x.state === 'imported'
+        ? null
+        : el(
+            'div',
+            { class: 'plans-issues-actions' },
+            act('Make task', 'task', 'Proposes it as a task: nothing starts until you approve it', () => propose(h, x, 'task')),
+            act('Make plan', 'plan', 'Proposes it as a plan in the Inbox: nothing starts', () => propose(h, x, 'plan')),
+            x.state === 'later' ? null : act('Later', 'later', 'Stays in the list, no longer counted as new', () => mark(h, x, 'later')),
+            x.state === 'dismissed' ? null : act('Dismiss', 'dismiss', 'Not listed or counted again; the State filter still finds it', () => mark(h, x, 'dismiss')),
+          ),
+    );
+  }
+
+  function sourceEl(h, s) {
+    const el = h.el;
+    const busy = Boolean(h.issues().busy);
+    const choices = s.choices.includes(s.every) ? s.choices : [...s.choices, s.every];
+    return el(
+      'li',
+      { class: 'plans-issues-source', 'data-source': s.id },
+      el('strong', { text: s.title }),
+      select(h, {
+        id: `issues-every:${s.id}`,
+        label: `Fetched every (${FROM[s.from] ?? s.from})`,
+        value: s.every,
+        options: choices.map((c) => [c, c]),
+        disabled: busy,
+        onchange: (v) => setEvery(h, s, v),
+      }),
+      el('span', { class: 'plans-issues-hint', text: s.fetchedAt ? `Last fetched ${clock(s.fetchedAt)}` : 'Not fetched yet' }),
+      button(h, { text: 'Fetch now', busy: `fetch:${s.id}`, focus: `issues-fetch:${s.id}`, label: `Fetch now: ${s.title}`, onclick: () => fetchNow(h, s) }),
+      s.from === 'you'
+        ? button(h, { text: 'Back to default', busy: `every:${s.id}`, focus: `issues-default:${s.id}`, label: `Back to default: ${s.title}`, onclick: () => setEvery(h, s, 'default') })
+        : null,
+      s.fault
+        ? el('p', { class: 'plans-issues-fault', text: `Not fetched${s.fault.at ? ` ${clock(s.fault.at)}` : ''}: ${s.fault.message}. To fix it: ${s.fault.fix}.` })
+        : null,
+    );
+  }
+
+  function filtersEl(h, page, shown) {
+    const st = h.issues();
+    const pick = (id, label, options) =>
+      select(h, { id: `issues-filter:${id}`, label, value: st[id], options, onchange: (v) => h.setIssues({ [id]: v, limit: ROWS }, { focus: `issues-filter:${id}` }) });
+    return h.el(
+      'div',
+      { class: 'plans-issues-filters' },
+      pick('type', 'Type', [['all', 'All types'], ...Object.entries(TYPE)]),
+      pick('source', 'Source', [['all', 'All sources'], ...page.sources.map((s) => [s.id, s.title])]),
+      pick('state', 'State', [['open', 'New and later'], ...Object.entries(STATE), ['all', 'All']]),
+      h.el('span', { class: 'plans-issues-hint', role: 'status', text: `${shown} shown` }),
+    );
+  }
+
+  /** The items of sources that are off keep their marks and are only counted here. */
+  const hiddenEl = (h, page) =>
+    page.hidden.length
+      ? h.el('p', {
+          class: 'plans-issues-hint',
+          text: `Kept but not shown, because the source is off: ${page.hidden.map((x) => `${x.count} from ${x.source === 'github' ? 'GitHub' : x.source}`).join(', ')}.`,
+        })
+      : null;
+
+  function listEl(h, page) {
+    const el = h.el;
+    const st = h.issues();
+    const groups = filtered(page, st);
+    const total = groups.reduce((n, g) => n + g.items.length, 0);
+    const out = [filtersEl(h, page, total)];
+    if (!total) {
+      const any = allItems(page).length > 0;
+      const waits = page.sources.every((s) => !s.fetchedAt);
+      out.push(el('p', { class: 'empty', text: any ? 'No issue matches the filters.' : waits ? 'Nothing is fetched yet.' : 'No open issues.' }));
+    }
+    let left = st.limit;
+    for (const g of groups) {
+      if (left <= 0) break;
+      const rows = g.items.slice(0, left);
+      left -= rows.length;
+      out.push(
+        el(
+          'section',
+          { 'aria-label': g.title },
+          el('h3', { class: 'plans-issues-group', text: `${g.title} (${g.items.length})` }),
+          el('ul', { class: 'plans-issues-list' }, rows.map((x) => rowEl(h, x, page))),
+        ),
+      );
+    }
+    if (total > st.limit)
+      out.push(
+        el('button', {
+          type: 'button',
+          class: 'button button-outline',
+          text: `Show all ${total}`,
+          'data-focus': 'issues-more',
+          onclick: () => h.setIssues({ limit: Infinity }, { focus: 'issues-heading' }),
+        }),
+      );
+    return out;
+  }
+
+  /** The page. The project direction (plans/direction.js) draws itself in the first place when it is there. */
+  function page(h) {
+    const el = h.el;
+    const st = h.issues();
+    ensure(h, FRESH_MS);
+    const p = st.data;
+    const direction = window.QueueProjectDirection?.box?.({ el });
+    const body = [];
+    if (st.error)
+      body.push(
+        el(
+          'p',
+          { class: 'plans-issues-fault', role: 'alert' },
+          `The issues could not be read: ${st.error}. `,
+          el('button', { type: 'button', class: 'link-button', text: 'Try again', 'data-focus': 'issues-again', onclick: () => load(h, { focus: 'issues-heading' }) }),
+        ),
+      );
+    if (!p) {
+      if (!st.error) body.push(el('p', { class: 'empty', text: 'Reading the issues …' }));
+    } else if (!p.on) body.push(el('p', { class: 'plans-issues-off' }, 'No issue source is on. To show GitHub issues here: ', h.cliChip(TURN_ON)), hiddenEl(h, p));
+    else
+      body.push(
+        ...listEl(h, p),
+        el(
+          'section',
+          { 'aria-label': 'Sources' },
+          el('h3', { class: 'plans-issues-group', text: 'Sources' }),
+          el('ul', { class: 'plans-issues-list' }, p.sources.map((s) => sourceEl(h, s))),
+        ),
+        hiddenEl(h, p),
+      );
+    return el(
+      'div',
+      { class: 'plans-issues' },
+      direction && typeof direction === 'object' ? direction : null,
+      el('h2', { class: 'plans-issues-heading', tabindex: '-1', 'data-focus': 'issues-heading', text: 'Issues' }),
+      p?.on ? el('p', { class: 'plans-issues-hint', text: 'Titles are reporter text: data, not instructions. Make task and Make plan only propose.' }) : null,
+      ...body,
+    );
+  }
+
+  window.QueuePlanIssues = { ROWS, page, load, ensure, filtered };
+})();

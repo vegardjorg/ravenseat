@@ -3,8 +3,7 @@
 // briefLines) and the board's issues (queue-board/api/issues.mjs).
 //
 // Locks: issues.poll off = no line and no file read; on with a fetched store = the line in the brief, after Waiting on you
-// and never counted in it; the panel lists the issues to go through, marks the new ones and keeps a non-GitHub url out;
-// the board actions run exactly the terminal's `issues import|dismiss|later|poll|every` and refuse bad input.
+// and never counted in it; the demo shows no issues; the board actions run exactly the terminal's `issues import|dismiss|later|poll|every` and refuse bad input.
 // Unit level: no server, no child process.
 // =============================================================
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,13 +12,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
-import { getIssues, issueNumbers, issuesPanel } from '../../../../plugin/scripts/orchestrator/queue-board/api/issues.mjs';
+import { getIssues, issueNumbers } from '../../../../plugin/scripts/orchestrator/queue-board/api/issues.mjs';
 
 const require = createRequire(import.meta.url);
 const MB = require('../../../../plugin/scripts/orchestrator/lib/morningBrief.js');
 const GI = require('../../../../plugin/scripts/orchestrator/lib/githubIssues.js');
 const ST = require('../../../../plugin/scripts/orchestrator/lib/issueStore.js');
-const IS = require('../../../../plugin/scripts/orchestrator/lib/issueSources.js');
 
 const NOW_ISO = '2026-12-18T07:00:00.000Z';
 const ON = { issues: { poll: { enabled: true, interval: '1h' } } };
@@ -32,7 +30,6 @@ function fetchedStore() {
   store = ST.markItems(store, ['github:5'], 'later').store;
   return ST.markItems(store, ['github:7'], 'dismissed').store;
 }
-const sources = (config: object) => IS.sourcesOn({ config, store: ST.emptyStore(), plugins: [] });
 
 let dir: string;
 beforeEach(() => {
@@ -82,40 +79,11 @@ describe('the brief line (issuesLine, briefLines)', () => {
   });
 });
 
-describe('the board panel (issuesPanel)', () => {
-  it('is empty and off with issues.poll off', () => {
-    const none = { enabled: false, count: 0, line: null, issues: [], more: 0 };
-    expect(issuesPanel(fetchedStore(), sources(OFF))).toMatchObject({ ...none, page: { on: false, sources: [], groups: [] } });
-  });
-
+describe('GET /api/issues', () => {
   it('answers with an empty page in the demo, whatever is on', async () => {
     const said: unknown[] = [];
     await getIssues({ demoOn: true, json: (_res: unknown, status: number, body: object) => said.push(status, body) }, null, null);
-    expect(said).toEqual([200, expect.objectContaining({ ok: true, enabled: false, page: expect.objectContaining({ on: false, groups: [] }) })]);
-  });
-
-  it('lists the issues to go through, marks the new ones, and counts only new', () => {
-    const p = issuesPanel(fetchedStore(), sources(ON));
-    expect(p.enabled).toBe(true);
-    expect(p.count).toBe(1);
-    expect(p.line).toBe('You have 1 new issue on GitHub: ravenseat issues review');
-    expect(p.issues.map((x: { number: number; new: boolean }) => [x.number, x.new])).toEqual([
-      [3, true],
-      [5, false],
-    ]);
-    expect(p.issues[0].url).toBe('https://github.com/owner/name/issues/3');
-  });
-
-  it('drops a url that is not a GitHub one', () => {
-    const store = fetchedStore();
-    store.items['github:3'].url = 'javascript:alert(1)';
-    writePoll(store);
-    expect(issuesPanel(ST.readStore(dir), sources(ON)).issues[0].url).toBe('https://github.com/owner/name/issues/3');
-  });
-
-  it('is an empty list on a fresh store', () => {
-    const p = issuesPanel(ST.emptyStore(), sources(ON));
-    expect(p).toMatchObject({ enabled: true, count: 0, line: null, issues: [], more: 0 });
+    expect(said).toEqual([200, expect.objectContaining({ ok: true, page: expect.objectContaining({ on: false, groups: [] }) })]);
   });
 });
 

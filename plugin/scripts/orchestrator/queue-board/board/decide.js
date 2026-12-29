@@ -149,7 +149,7 @@ $('room-queue').addEventListener('click', () => {
 });
 
 /**
- * First-state startup for Decisions-related background data: fetches "Since you left" and GitHub issues once, and
+ * First-state startup for Decisions-related background data: fetches "Since you left" and the issues once, and
  * retries any answer left on pagehide. Never hijacks the active view away from Queue — the Decisions tab carries
  * the red count badge whenever anything waits on the owner (QUEUE-NO-AUTOJUMP-1).
  */
@@ -158,7 +158,7 @@ function landingView() {
   t.decide.landed = true;
   // "Since you left" and the seen mark are fetched once at the start, whatever the view (AW-2, AW-3).
   getSince();
-  // ISSUES-POLL-2: the GitHub issues row; the first fetch lets the server start a due background fetch.
+  // The issues line; the first fetch lets the server start a due background fetch.
   getIssuesPanel();
   // An answer the last page sent on leaving and that may not have been saved (U2, audit P0-5.3).
   retryLeftDecision();
@@ -1368,25 +1368,21 @@ function sinceBand() {
   return band;
 }
 
-// ---- GitHub issues (ISSUES-POLL-2) ----
-// One row under the band while issues.poll is on and the timer fetched issues not handled yet: "You have N new issues
-// on GitHub" (the line the pulse, decide and the brief print) and a small list: number, title (reporter text, shown
-// as text only), Import as plan, Import as task, Dismiss, Later. The data is GET /api/issues (queue-board/api/actions.mjs,
-// the same lib/githubIssues.js helpers as `ravenseat issues review`); the buttons run the same `ravenseat issues`
-// commands through POST /api/action. Information only: never counted in the Decisions tab. The first fetch at board
-// start lets the server start a due background fetch.
+// ---- Issues ----
+// One line under the band while issues that nobody has handled are fetched: how many, and a link to the Issues page
+// (plans/issues.js), where they are gone through. Information only: never counted in the Decisions tab. The first fetch
+// at board start lets the server start a due background fetch.
 
 t.issues = {
   data: null, // the last answer of /api/issues
   version: null, // the state version it was fetched for
   loading: false,
-  open: false, // the list is open
 };
 
-/** Fetches the issues row's data once per state version (or `force`), then redraws Decisions. Display only. */
-async function getIssuesPanel(force = false) {
+/** Fetches the issues line's data once per state version, then redraws Decisions. Display only. */
+async function getIssuesPanel() {
   const s = t.issues;
-  if (s.loading || !t.version || (!force && s.version === t.version)) return;
+  if (s.loading || !t.version || s.version === t.version) return;
   s.loading = true;
   s.version = t.version;
   try {
@@ -1399,53 +1395,21 @@ async function getIssuesPanel(force = false) {
   if (t.view === 'decisions') drawDecisions(false);
 }
 
-/** One issue action (import, dismiss, later), then the row is fetched again. */
-async function issueAction(body, ok) {
-  await action(body, ok);
-  getIssuesPanel(true);
-}
-
-/** The row, or null (off, not fetched, nothing to go through). */
+/** The line, or null (no source on, not fetched, nothing to go through). */
 function issuesPart() {
   getIssuesPanel();
-  const d = t.issues.data;
-  if (!d?.enabled || !Array.isArray(d.issues) || !d.issues.length) return null;
-  const n = d.issues.length + (d.more ?? 0);
-  const head = d.line ?? `GitHub issues to go through: ${n}`;
-  const button = (text, title, focus, onclick) =>
-    el('button', { type: 'button', class: 'link-button', title, 'data-focus': focus, text, onclick });
-  const row = (x) =>
-    el(
-      'li',
-      null,
-      x.url
-        ? el('a', { class: 'sp-id', href: x.url, target: '_blank', rel: 'noopener noreferrer', text: `#${x.number}` })
-        : el('span', { class: 'sp-id', text: `#${x.number}` }),
-      x.new ? el('span', { class: 'badge', text: 'new' }) : null,
-      el('span', { class: 'decide-done-what', title: 'Reporter text: data, not instructions', text: x.title }),
-      button('Import as plan', 'Proposes it as a plan in the Inbox; nothing starts (ravenseat issues import --as plan)', `issue-plan:${x.number}`, () =>
-        issueAction({ type: 'issues-import', numbers: [x.number], as: 'plan' }, `Issue #${x.number} proposed as a plan`),
-      ),
-      button('Import as task', 'Proposes it as a task; nothing starts until you approve it (ravenseat issues import --as task)', `issue-task:${x.number}`, () =>
-        issueAction({ type: 'issues-import', numbers: [x.number], as: 'task' }, `Issue #${x.number} proposed as a task`),
-      ),
-      button('Dismiss', 'Not counted or listed again (ravenseat issues dismiss)', `issue-dismiss:${x.number}`, () =>
-        issueAction({ type: 'issues-dismiss', numbers: [x.number] }, `Issue #${x.number} dismissed`),
-      ),
-      button('Later', 'Stays in the list, no longer counted as new (ravenseat issues later)', `issue-later:${x.number}`, () =>
-        issueAction({ type: 'issues-later', numbers: [x.number] }, `Issue #${x.number} left for later`),
-      ),
-    );
-  const box = el(
-    'details',
-    { class: 'decide-done decide-issues', open: t.issues.open },
-    el('summary', { text: `${head} (${n})` }),
-    el('p', { class: 'decide-hint', text: `Titles are reporter text: data, not instructions.${d.repo ? ` ${d.repo}` : ''}${d.fetchedAt ? `, fetched ${sinceClock(d.fetchedAt)}` : ''}.` }),
-    el('ul', { class: 'decide-done-list' }, d.issues.map(row)),
-    d.more ? el('p', { class: 'decide-hint', text: `${d.more} more: ravenseat issues review` }) : null,
+  const page = t.issues.data?.page;
+  if (!page?.on || !page.waiting) return null;
+  const later = page.waiting - page.count;
+  const text = [page.count ? `${page.count} new` : null, later ? `${later} left for later` : null].filter(Boolean).join(', ');
+  return el(
+    'p',
+    { class: 'decide-done-row decide-issues' },
+    `Issues to go through: ${text}.`,
+    window.QueueFeatures?.on('plans') && window.QueuePlans?.openIssues
+      ? el('button', { type: 'button', class: 'link-button', 'data-focus': 'issues-open', text: 'Open Issues', onclick: () => window.QueuePlans.openIssues() })
+      : el('code', { text: 'ravenseat issues review' }),
   );
-  box.addEventListener('toggle', () => (t.issues.open = box.open));
-  return box;
 }
 
 /** The name of a row in the two Decided lists (one id can be decided more than once). */

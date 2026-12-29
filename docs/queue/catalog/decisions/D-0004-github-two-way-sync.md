@@ -9,7 +9,9 @@ source: plans/trailhead-gsd-skills-vurdering-2026-11-20.md
 supersedes: null
 plan: null
 ---
-The queue is the source of truth. GitHub issues come in on the owner's command (`issues import`) and go out only as
-the opt-in, previewed writes (`issues report`, `pr`, `release-notes --github`). Keeping a tracker in sync both ways,
-letting issue edits change tasks, listening to webhooks or adding other trackers would let anyone who can write an
-issue steer the queue, and would need a server and tokens the plugin does not keep. Not now.
+The queue is the source of truth. Reading one way is wanted: open issues come in from several sources (GitHub, and
+plugins that are on), by hand or on a timer that is off by default, and become a plan or a task only when the owner
+picks them and approves. They go out only as the opt-in, previewed writes (`issues report`, `pr`,
+`release-notes --github`) or through a tracker plugin the owner turned on. Still not built: keeping a tracker in sync
+both ways, issue edits that change tasks, and webhooks. They would let anyone who can write an issue steer the queue,
+and would need a server and tokens the plugin does not keep.

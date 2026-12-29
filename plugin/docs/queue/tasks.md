@@ -241,7 +241,8 @@ stored.
 
 ### GitHub issues
 
-Ravenseat can read a GitHub repo's open issues and propose them, on your command only. It uses your own `gh` login.
+Ravenseat can read a GitHub repo's open issues and propose the ones you choose. It uses your own `gh` login, and reads only on your
+command unless you turn on [the timer](#issues-once-a-day).
 Reading is all it does unless you turn on one of the writes below, and each write is a preview first and your yes.
 
 ```
@@ -278,6 +279,32 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
   links, `push.ciWatch: "github"`, external gate evidence, the branch-protection card), `ravenseat doctor` has a `gh`
   row that says which: gh missing, not signed in, or a `GH_TOKEN`/`GITHUB_TOKEN` that GitHub rejects while gh's own
   login works. Never a FAIL, never a token, and no network call when no gh feature is in use.
+
+#### Issues once a day
+
+Ravenseat can also fetch the open issues by itself and show them on one page. It is off until you turn a source on:
+
+- **GitHub:** `ravenseat settings set issues.poll.enabled on`. It reads with your own `gh` login and writes nothing there.
+- **A plugin** that is on and says that it is [a source of issues](plugins.md#a-source-of-issues).
+
+Then **Plans > Issues** on the board lists the issues of every source: security and bugs first, then wishes, questions, and those
+not checked yet. **Make task** and **Make plan** only propose, and nothing starts until you approve it. **Later** keeps an issue in
+the list without counting it as new, and **Dismiss** takes it out (the State filter still finds it). The commands do the same:
+
+```
+ravenseat issues poll [--source linear]      # fetch now
+ravenseat issues review                      # the issues to go through
+ravenseat issues later 12 linear:ENG-1       # or: dismiss, import
+ravenseat issues every linear 3h             # how often a plugin's source is fetched; "default" takes your choice back
+```
+
+- **How often:** your own choice, else what the plugin asks for (at least 5 minutes), else once a day. For GitHub it is the setting
+  `issues.poll.interval`. Each source on the page shows its interval, who chose it, the last fetch and the last fault. An update
+  of a plugin never changes your choice.
+- **A source that fails** keeps its issues, and the others go on. The issues of a source you turn off keep their marks: the page
+  only counts them until it is on again.
+- **What is kept:** titles, links, names, dates, labels and your marks, in `issues/issue-store.json` in the data folder. Never the text of an
+  issue. No model is started.
 
 #### When your list of work is on GitHub
 

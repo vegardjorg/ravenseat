@@ -17,8 +17,6 @@ const ST = require('../../lib/issueStore.js');
 
 /** At most this many issues in one action. */
 const ISSUES_MAX = 100;
-/** At most this many issues in the row's list (the rest is counted). */
-const PANEL_MAX = 50;
 /** A kicked fetch counts as running this long, so the board's polls start one fetch (as cli/issues.mjs KICK_HOLD_MS). */
 const KICK_HOLD_MS = 60_000;
 let lastKick = 0;
@@ -79,23 +77,6 @@ export function issueAction(type, b, c) {
   return run(['settings', 'set', 'issues.poll.interval', value], `settings set issues.poll.interval ${value}`);
 }
 
-/**
- * The answer for the board (pure). `page` is the Issues page (lib/issueSources.js pageData). The rest is the row in
- * Decisions: the new count, its line, and GitHub's issues to go through, each marked new or not.
- */
-export function issuesPanel(store, sources, cli = 'ravenseat') {
-  const ids = sources.map((s) => s.id);
-  const list = ST.reviewItems(store, ids).filter((x) => x.source === ST.GITHUB);
-  return {
-    enabled: sources.length > 0,
-    count: ST.newItems(store, ids).length,
-    line: ST.countLine(store, ids, cli),
-    issues: list.slice(0, PANEL_MAX).map((x) => ({ number: Number(x.key), title: x.title, labels: x.labels, author: x.author, url: x.url, new: x.state === 'new' })),
-    more: Math.max(0, list.length - PANEL_MAX),
-    page: IS.pageData(store, sources, cli),
-  };
-}
-
 /** Starts `queue.mjs issues poll --if-due --quiet` detached (argv, no shell, hidden window, gh prompts off). Never throws. */
 function kickPoll(ctx) {
   try {
@@ -113,10 +94,13 @@ function kickPoll(ctx) {
   }
 }
 
-/** GET /api/issues. The demo shows none. A store or a setting that cannot be read is an error in the answer, not a crash. */
+/**
+ * GET /api/issues: `page` is what the Issues page and the line in Decisions show (lib/issueSources.js pageData). The demo
+ * shows none. A store or a setting that cannot be read is an error in the answer, not a crash.
+ */
 export async function getIssues(ctx, req, res) {
   const { json } = ctx;
-  if (ctx.demoOn) return json(res, 200, { ok: true, ...issuesPanel(ST.emptyStore(), []) });
+  if (ctx.demoOn) return json(res, 200, { ok: true, page: IS.pageData(ST.emptyStore(), []) });
   let store;
   let sources;
   try {
@@ -132,5 +116,5 @@ export async function getIssues(ctx, req, res) {
   const kickedAt = Date.parse(store.kickedAt ?? '');
   const held = now - lastKick < KICK_HOLD_MS || (Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS);
   if (!held && sources.some((s) => IS.isDue(store, s, now)) && kickPoll(ctx)) lastKick = now;
-  return json(res, 200, { ok: true, ...issuesPanel(store, sources) });
+  return json(res, 200, { ok: true, page: IS.pageData(store, sources) });
 }

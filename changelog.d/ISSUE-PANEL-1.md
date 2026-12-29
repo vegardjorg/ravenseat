@@ -1,0 +1,1 @@
+Added: an Issues page under Plans on the board, off until you turn a source on: open issues from GitHub and from plugins in one list, where Make task and Make plan only propose, each source with its own fetch interval; the GitHub timer now fetches once a day by default instead of every hour, and plugins can be a source of issues.

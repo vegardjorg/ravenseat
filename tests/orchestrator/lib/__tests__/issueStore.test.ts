@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const ST = require('../../../../plugin/scripts/orchestrator/lib/issueStore.js');
@@ -93,6 +94,94 @@ describe('one page for every source (acceptance 1)', () => {
     const f = path.join(dir, '.ravenseat', 'hooks', 'linear', 'ravenseat-plugin.json');
     fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), needs: ['issues', 'later-feature'] }));
     expect(on(config)).toEqual([]);
+  });
+});
+
+describe('the page itself (queue-board/plans/issues.js)', () => {
+  const SCRIPT = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/plans/issues.js'), 'utf8');
+  const el = (tag: string, attrs: Any, ...kids: Any[]) => ({ tag, attrs: attrs ?? {}, kids: kids.flat(2).filter((x) => x != null && x !== false) });
+  const all = (n: Any, fits: (n: Any) => boolean): Any[] => (n.kids ? [...(fits(n) ? [n] : []), ...n.kids.flatMap((k: Any) => all(k, fits))] : []);
+  const words = (n: Any): string => (n.kids ? [n.attrs.text ?? '', ...n.kids.map(words)].join(' ') : String(n));
+
+  /** The page over a store that the test can change, with the writes it made and what it said. */
+  function open(config: Any, store: Any) {
+    const window: Any = {};
+    vm.runInNewContext(SCRIPT, { window, Date, sessionStorage: { getItem: () => '' } });
+    const board: Any = { store, down: null, posts: [], said: [], onPost: () => ({}) };
+    const state: Any = { data: null, error: null, at: 0, loading: null, busy: null, type: 'all', source: 'all', state: 'open', limit: window.QueuePlanIssues.ROWS };
+    const h: Any = {
+      el,
+      cliChip: (c: string) => el('code', { text: c }),
+      message: (text: string, error = false) => board.said.push([text, error]),
+      issues: () => state,
+      setIssues: (change: Any) => Object.assign(state, change),
+      get: async () => {
+        if (board.down) throw new Error(board.down);
+        return { ok: true, page: IS.pageData(board.store, on(config, board.store)) };
+      },
+      post: async (_path: string, body: Any) => {
+        board.posts.push(body);
+        return board.onPost(body);
+      },
+    };
+    const draw = () => window.QueuePlanIssues.page(h);
+    const press = async (label: string) => {
+      const b = all(draw(), (n) => n.tag === 'button' && n.attrs['aria-label'] === label)[0];
+      await b.attrs.onclick();
+    };
+    return { board, state, draw, press, window, load: () => window.QueuePlanIssues.load(h) };
+  }
+  const rows = (tree: Any) => all(tree, (n) => n.attrs['data-issue']).map((n) => n.attrs['data-issue']);
+
+  it('draws both sources in one list, leaves out what is dismissed until the filter asks, and puts the project direction first', async () => {
+    let store = fetchLi(fetchGh(ST.emptyStore(), [gh(1), gh(2)]), [li('ENG-1')]);
+    store.items['linear:ENG-1'].check = check('bug', 'high');
+    store = ST.markItems(store, ['github:2'], 'dismissed').store;
+    const p = open({ ...GITHUB_ON, ...plugin() }, store);
+    expect(words(p.draw())).toContain('Reading the issues');
+    await p.load();
+    p.window.QueueProjectDirection = { box: () => el('section', { id: 'direction' }) };
+    const tree = p.draw();
+    expect(tree.kids[0].attrs.id).toBe('direction');
+    expect(rows(tree)).toEqual(['linear:ENG-1', 'github:1']);
+    expect(all(tree, (n) => n.tag === 'a').map((n) => n.attrs.href)).toEqual(['https://linear.example/ENG-1', 'https://github.com/acme/tool/issues/1']);
+    expect(words(tree)).toMatch(/high severity.*Checked 29 Dec 2026: real\..*src\/a\.js:3/);
+    expect(words(tree)).not.toMatch(/\bsafe\b/i);
+    p.state.state = 'dismissed';
+    expect(rows(p.draw())).toEqual(['github:2']);
+  });
+
+  it('Make task sends the item and says what it became; a fetch that failed says why and the items stay', async () => {
+    const p = open(GITHUB_ON, fetchGh(ST.emptyStore(), [gh(1)]));
+    await p.load();
+    p.board.onPost = () => {
+      p.board.store = ST.markLinked(p.board.store, () => 'GH-1').store;
+      return { ok: true };
+    };
+    await p.press('Make task: GitHub #1');
+    expect(p.board.posts).toEqual([{ type: 'issues-import', items: ['github:1'], as: 'task' }]);
+    expect(p.board.said).toEqual([['GitHub #1 is GH-1 now. Nothing starts until you approve it.', false]]);
+
+    p.board.onPost = () => {
+      p.board.store = ST.markFailed(p.board.store, 'github', 'auth', T2);
+      return { ok: true };
+    };
+    await p.press('Fetch now: GitHub');
+    expect(p.board.said[1]).toEqual([expect.stringContaining('GitHub was not fetched: gh is not signed in'), true]);
+    p.state.state = 'all';
+    expect(rows(p.draw())).toEqual(['github:1']);
+  });
+
+  it('a read that fails keeps the list and offers Try again; with no source on it says how to turn GitHub on', async () => {
+    const p = open(GITHUB_ON, fetchGh(ST.emptyStore(), [gh(1)]));
+    await p.load();
+    p.board.down = 'the fetched issues could not be read';
+    await p.load();
+    expect(rows(p.draw())).toEqual(['github:1']);
+    expect(words(p.draw())).toMatch(/could not be read.*Try again/);
+    const off = open({}, ST.emptyStore());
+    await off.load();
+    expect(words(off.draw())).toMatch(/No issue source is on.*ravenseat settings set issues\.poll\.enabled on/);
   });
 });
 

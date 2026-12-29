@@ -640,9 +640,9 @@ export function stateData(ctx) {
     const awayNow = ctx.demoOn ? { on: false, why: null } : AW.awayFor(fresh, ctx.FOLDER);
     const awayKey = JSON.stringify([awayNow.on, awayNow.why, ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, AW.ASKS_FILE))]);
     const autoStamp = ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, ALOG.LOG_FILE));
-    // FIX-ISSUES-POLL-1 M17: issues.poll.enabled and the poll file's time (issues/poll.json) are in the key and in the
-    // data, so a finished background fetch, an import, a Dismiss or a Later gives a new state version and the board's
-    // GitHub issues row fetches /api/issues again on the next poll (board/decide.js getIssuesPanel, once per version).
+    // What issuesKeyOf looks at is in the key and in the data, so a finished background fetch, an import, a Dismiss or a
+    // Later gives a new state version and the board's issues line fetches /api/issues again on the next poll
+    // (board/decide.js getIssuesPanel, once per version).
     const issuesKey = issuesKeyOf(ctx, fresh);
     // ADV-REVIEW-2: the adversarial review (data/advReview.mjs, cached there): all of it is in the key and in the data,
     // so the counter follows the commits and a running review on the next poll.
@@ -853,7 +853,7 @@ export function stateData(ctx) {
           return { ...t, ...extra, title: `${t.title} (done)`, label: `${t.label ?? t.title} (done)` };
         return { ...t, ...extra };
       });
-    // M17: in the data before the version is taken, so the version moves with the poll file.
+    // In the data before the version is taken, so the version moves with the issue store.
     data.issuesKey = issuesKey;
     data.advReview = advReview;
     data.routing = routing;
