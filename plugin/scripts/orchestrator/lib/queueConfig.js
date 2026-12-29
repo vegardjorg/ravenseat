@@ -138,7 +138,7 @@ const STANDARD = Object.freeze({
   // reused, never run twice) and confirm the owner rows a task relies on (owner answers, edits, approvals) against the
   // owner log; "external" = as own, and a green run of the GitHub checks named in `external` on exactly the same commit
   // counts as the full gate (read with gh); "off" = receive and merge take the track's word (RESULT gates=OK) and owner
-  // rows are not checked. external: the check names (workflow or job names) that count; [] = none counts.
+  // rows are not checked. external: the workflow names whose green push run counts; [] = none counts.
   // A project with empty gates.quick and gates.full runs nothing under own anyway; off then only drops the owner row check.
   gateEvidence: { mode: 'own', external: [] },
   // The owner row check alone (lib/ownerLog.js, cli/merge/evidence.mjs): true = receive and merge stop on an owner row

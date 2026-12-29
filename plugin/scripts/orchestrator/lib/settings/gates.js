@@ -195,7 +195,7 @@ const ROWS = Object.freeze([
         'Doctor will report it.',
     }),
   row('gateEvidence.external', 'gates', 'list', 'External checks that count',
-    'The GitHub check names (workflow or job) whose green run on the same commit counts as the full gate in mode ' +
+    'The GitHub workflow names whose green push run on the same commit counts as the full gate in mode ' +
     'external. Empty = none counts, and the full gate runs here.'),
   // Friction: an owner row the owner log does not know stops receive and merge (cli/merge/evidence.mjs) until
   // `owner-log accept`. On by default (a track could write an owner answer it never got). Off skips only that check;
