@@ -255,6 +255,7 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(listCalls);
   });
 
+  // e2e-ok: two fetches at once, and what an import leaves in the store, the queue and the Inbox, show only in the real commands
   it('a plugin source beside GitHub: GitHub fails, its items arrive; an old mark is kept; an import only proposes', () => {
     const p = project({
       issues: { poll: { enabled: true } },
@@ -282,6 +283,10 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     expect(JSON.parse(text).items).toMatchObject({ 'github:7': { state: 'dismissed' }, 'linear:ENG-1': { state: 'new', url: 'https://linear.example/ENG-1' } });
 
     expect(p.rs(['issues', 'every', 'linear', '30m']).out).toMatch(/linear is fetched every 30m \(chosen by you\)/);
+    // An own idea with the same title is not the issue's plan: the issue stays open, and can still be made a task.
+    expect(p.rs(['plan', 'capture', 'Export is empty']).code).toBe(0);
+    expect(p.rs(['issues', 'import', 'linear:ENG-1']).out).toMatch(/Not imported linear:ENG-1: the same title waits in the Inbox as \S+\. The issue stays open/);
+    expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).items['linear:ENG-1']).toMatchObject({ state: 'new', importedAs: null });
     const made = p.rs(['issues', 'import', 'linear:ENG-1', '--as', 'task']);
     expect(made.out).toMatch(/Proposed linear:ENG-1 as task LINEAR-ENG-1, class K/);
     expect(p.queue().tasks).toEqual([expect.objectContaining({ id: 'LINEAR-ENG-1', status: 'proposed', class: 'K' })]);

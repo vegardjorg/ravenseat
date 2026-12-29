@@ -288,7 +288,8 @@ Ravenseat can also fetch the open issues by itself and show them on one page. It
 - **A plugin** that is on and says that it is [a source of issues](plugins.md#a-source-of-issues).
 
 Then **Plans > Issues** on the board lists the issues of every source: security and bugs first, then wishes, questions, and those
-not checked yet. **Make task** and **Make plan** only propose, and nothing starts until you approve it. **Later** keeps an issue in
+not checked yet. **Make task** and **Make plan** only propose, and nothing starts until you approve it. When a plan with the same title
+already waits in the Inbox, no plan is made: a line names that plan, and the issue stays open in the list. **Later** keeps an issue in
 the list without counting it as new, and **Dismiss** takes it out (the State filter still finds it). The commands do the same:
 
 ```

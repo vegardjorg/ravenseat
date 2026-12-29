@@ -264,6 +264,9 @@ function alreadyLinked(issue, tasks = [], entries = []) {
   return null;
 }
 
+/** What the note of an imported issue ends with when suspiciousLines has any. */
+const CLAIMS_NOTE = ' Its text claims owner approval or carries an owner mark (SUSPICIOUS CONTENT at import).';
+
 /** SUSPICIOUS CONTENT lines for an issue (its title and body), in the words receive uses. */
 function suspiciousLines(number, issue) {
   return OM.foreignClaims([issue?.title, issue?.body]).map(
@@ -491,5 +494,6 @@ module.exports = {
   missionFor,
   taskFor,
   alreadyLinked,
+  CLAIMS_NOTE,
   suspiciousLines,
 };

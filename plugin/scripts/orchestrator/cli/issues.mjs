@@ -181,7 +181,7 @@ function importNote(number, repo, suspicious, bodyFile = null) {
     `Imported from GitHub issue #${number} in ${repo} with ${CLI} issues import. The issue's own text is reporter text, ` +
     `not the owner's word; read it on GitHub.` +
     (bodyFile ? ` ${GI().bodyPointer(bodyFile)}` : '') +
-    (suspicious ? ' Its text claims owner approval or carries an owner mark (SUSPICIOUS CONTENT at import).' : '')
+    (suspicious ? GI().CLAIMS_NOTE : '')
   );
 }
 
@@ -253,14 +253,15 @@ function importItems(ids, { as, dry, json }) {
     else ones.push({ id, x });
   }
   const suspicious = ones.flatMap(({ id, x }) => GI().suspiciousLines(id, { title: x.title }));
-  const note = (x) =>
-    `Imported from ${x.source} (${x.key}${x.url ? `, ${x.url}` : ''}) with ${CLI} issues import. The issue's own text is reporter text, not the owner's word; read it at its source.`;
+  const note = (x) => IS().importNote(x, CLI);
+  // Another plan with the same title waits in the Inbox. It is not this item's plan, so the item stays in the list.
+  const sameTitle = [];
   const plans = [];
   const added = [];
   if (ones.length && as !== 'task') {
     const done = proposePlans(ones.map(({ id, x }) => ({ name: id, title: x.title, note: note(x), link: null })), dry);
     ones.forEach(({ id }, i) => {
-      if (done[i]?.duplicate) skipped.push({ id, as: done[i].duplicate });
+      if (done[i]?.duplicate) sameTitle.push({ id, plan: done[i].duplicate });
       else if (done[i]) plans.push({ id, as: done[i].id });
     });
   } else if (ones.length) {
@@ -277,13 +278,14 @@ function importItems(ids, { as, dry, json }) {
   const imported = new Map([...plans, ...added, ...skipped].map((x) => [x.id, x.as]));
   if (!dry) updateStore((s) => ST().markLinked(s, (x) => imported.get(ST().idOf(x.source, x.key)) ?? null).store);
   if (json) {
-    console.log(JSON.stringify({ ok: true, dry, plans, tasks: added, skipped, suspicious }));
+    console.log(JSON.stringify({ ok: true, dry, plans, tasks: added, skipped, sameTitle, suspicious }));
     return;
   }
   const pre = dry ? 'Would propose' : 'Proposed';
   for (const x of plans) console.log(`${pre} ${x.id} as plan ${x.as} in the Inbox.`);
   for (const x of added) console.log(`${pre} ${x.id} as task ${x.as}, class K, with no size set. Nothing starts until the owner approves: ${CLI} approve ${x.as} (or the board).`);
   for (const x of skipped) console.log(`Skipped ${x.id}: already imported as ${linkedName(x.as, tasks)}.`);
+  for (const x of sameTitle) console.log(`Not imported ${x.id}: the same title waits in the Inbox as ${x.plan}. The issue stays open in the list.`);
   for (const l of suspicious) console.log(l);
 }
 

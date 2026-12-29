@@ -158,6 +158,14 @@ function taskIdFor(item, used) {
 /** The task's `source`, which also finds an item that was imported before. */
 const sourceLine = (item) => `Issue ${ST.idOf(item.source, item.key)}`;
 
+/** The text of the plan or task an item becomes. Only the title can be looked at for claims: the store has no other text. */
+function importNote(item, cli = 'ravenseat') {
+  return (
+    `Imported from ${item.source} (${item.key}${item.url ? `, ${item.url}` : ''}) with ${cli} issues import. The issue's own text is reporter text, ` +
+    `not the owner's word; read it at its source.${GI.suspiciousLines(item.key, { title: item.title }).length ? GI.CLAIMS_NOTE : ''}`
+  );
+}
+
 /**
  * The task an import of a plugin's item proposes, framed as githubIssues.js frames GitHub's: the title is quoted as
  * reporter text, and the class is the owner's (the words of an item never set class, files, priority or a done command).
@@ -187,4 +195,4 @@ function taskFor(item, { id, project = null }) {
   };
 }
 
-module.exports = { FEATURE, DEFAULT_EVERY, intervalOf, isSource, anyHooks, sourcePlugins, sourcesOn, isDue, readAnswer, fetchPlugin, pageData, taskIdFor, sourceLine, taskFor };
+module.exports = { FEATURE, DEFAULT_EVERY, intervalOf, isSource, anyHooks, sourcePlugins, sourcesOn, isDue, readAnswer, fetchPlugin, pageData, taskIdFor, sourceLine, importNote, taskFor };

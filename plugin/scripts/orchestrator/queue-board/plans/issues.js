@@ -45,7 +45,7 @@
 
   // ---- Reading and writing ----
 
-  /** One read. A failed one keeps what is shown. Redraws only when something changed, or to move the focus. */
+  /** One read. A failed one keeps what is shown. Redraws only when something changed, or to move the focus. focus: a data-focus, or a function that gives one from the new data. */
   async function read(h, focus) {
     const st = h.issues();
     const before = JSON.stringify([st.data, st.error]);
@@ -57,7 +57,30 @@
       next = { data: st.data, error: e.message };
     }
     const changed = focus !== null || JSON.stringify([next.data, next.error]) !== before;
-    h.setIssues({ ...next, loading: null }, { redraw: changed, focus });
+    h.setIssues({ ...next, loading: null }, { redraw: changed, focus: typeof focus === 'function' ? focus(next.data) : focus });
+  }
+
+  /** The issues that have a row now, in the order of the page. */
+  const drawn = (page, st) => filtered(page, st).flatMap((g) => g.items).slice(0, st.limit);
+
+  /**
+   * Where the focus goes after a button of x was pressed, as a function of the new data: the next row (the one before when x
+   * was the last), so a long list does not jump to its top. A press that changed nothing keeps its own button.
+   */
+  function focusAfter(h, x, how) {
+    const before = drawn(h.issues().data, h.issues()).map((y) => y.id);
+    const at = before.indexOf(x.id);
+    return (page) => {
+      const now = drawn(page, h.issues());
+      const same = now.find((y) => y.id === x.id);
+      if (same && same.state === x.state) return `issues-${how}:${x.id}`;
+      const rows = new Map(now.filter((y) => y.state !== 'imported').map((y) => [y.id, y]));
+      const id = [...before.slice(at + 1), ...before.slice(0, at).reverse()].find((y) => rows.has(y));
+      if (!id) return 'issues-heading';
+      // The same button in that row, or its first one when it does not have it.
+      const gone = (how === 'later' && rows.get(id).state === 'later') || (how === 'dismiss' && rows.get(id).state === 'dismissed');
+      return `issues-${gone ? 'task' : how}:${id}`;
+    };
   }
 
   /** Reads the page's data. A read that is on its way is older than the caller, so it is waited for and not used. */
@@ -108,12 +131,12 @@
       const now = allItems(page).find((y) => y.id === x.id)?.importedAs;
       return now ? `${name} is ${now} now. Nothing starts until you approve it.` : answer?.message || `${name}: done.`;
     };
-    return write(h, `${as}:${x.id}`, { type: 'issues-import', items: [x.id], as }, said, 'issues-heading');
+    return write(h, `${as}:${x.id}`, { type: 'issues-import', items: [x.id], as }, said, focusAfter(h, x, as));
   }
 
   function mark(h, x, how) {
     const text = how === 'later' ? 'left for later' : 'dismissed';
-    return write(h, `${how}:${x.id}`, { type: `issues-${how}`, items: [x.id] }, () => `${nameOf(x, h.issues().data)} ${text}.`, 'issues-heading');
+    return write(h, `${how}:${x.id}`, { type: `issues-${how}`, items: [x.id] }, () => `${nameOf(x, h.issues().data)} ${text}.`, focusAfter(h, x, how));
   }
 
   function fetchNow(h, s) {
