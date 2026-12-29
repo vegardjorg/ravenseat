@@ -89,6 +89,7 @@ function statusLines(s, here, now) {
 const WHAT_IS_SEEN = [
   'Everyone who can read this repo will see, for each shared task: its title, description, link and status, its file, database and branch names, and who is responsible and since when.',
   'They also see your name in the team and when you were last seen. The repo keeps its history, also after you leave.',
+  'Secrets with a known form are masked in titles and descriptions. Others are not found, so do not write any there.',
 ];
 
 /** Each command: its options for parseArgs, how many words it takes, its usage, and what it does. It gives the exit code. */

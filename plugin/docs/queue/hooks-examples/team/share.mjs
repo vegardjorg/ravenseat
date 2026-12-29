@@ -50,8 +50,10 @@ const cut = (s, max) => [...s].slice(0, max).join('');
 const line = (v, max) => (typeof v === 'string' ? cut(v.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]+/gu, ' ').trim(), max) : '');
 const lines = (v, max) => (typeof v === 'string' ? cut(v.split(/\r?\n/).map((l) => line(l, max)).join('\n').trim(), max) : '');
 const words = (v) => (Array.isArray(v) ? v.map((x) => line(x, 300)).filter(Boolean).slice(0, LIST_MAX) : []);
+/** A full path, a drive, a file address, a parent step anywhere, or a home variable. */
+const OUTSIDE = /^[\\/~]|^[a-z]:|(?:^|[^a-z])[a-z]:[\\/]|\bfile:|(?:^|[\\/])\.\.(?:[\\/]|$)|\$(?:\{|env:|(?:HOME(?:PATH|DRIVE)?|USERPROFILE)(?:[\\/]|$))|%[^%\\/]+%/i;
 /** Paths in the project only: a full path would tell the others about this computer. */
-const paths = (v) => words(v).filter((p) => !/^(?:[\\/~]|[A-Za-z]:|\.\.(?:[\\/]|$))/.test(p));
+const paths = (v) => words(v).filter((p) => !OUTSIDE.test(p));
 const nameOr = (v) => (isName(v) ? v : null);
 function timeOr(v) {
   const at = typeof v === 'string' ? Date.parse(v) : NaN;
@@ -72,7 +74,7 @@ export const recordOf = (o) => ({
   branch: line(o.branch, 200) || null,
   files: paths(o.files),
   db: words(o.db),
-  shared: words(o.shared),
+  shared: paths(o.shared),
   link: linkOr(o.link),
   waitsFor: isMap(o.waitsFor) && ID.test(o.waitsFor.id) ? { id: o.waitsFor.id, name: nameOr(o.waitsFor.name), since: timeOr(o.waitsFor.since) } : null,
   addedBy: nameOr(o.addedBy),
@@ -80,6 +82,12 @@ export const recordOf = (o) => ({
   updatedAt: timeOr(o.updatedAt),
   mark: line(o.mark, 40) || null,
 });
+
+/** A title and a description as they are sent: secrets masked as in the backup, before the cut, which could split one. */
+function masked({ title, description }) {
+  const mask = (text) => core('backup.js').maskFile('text', text).text;
+  return { title: line(mask(line(title, Infinity)), 200), description: lines(mask(lines(description, Infinity)), 2000) };
+}
 
 /** The object in a file of the repo and its state: 'ok', 'newer' (a later format) or 'unreadable'. text null: too large, or no plain file. */
 function parsed(text) {
@@ -145,14 +153,14 @@ export const drop = (me) => (r) => {
 
 // ---- Git ----------------------------------------------------------------------------------------------------------------
 
-/** What went wrong with a call to the repo, in one line with the way on. */
-function faultOf(r, ms) {
-  if (r.timedOut) return new Fault(`no answer from the team's repo in ${Math.round(ms / 1000)} seconds. Your own work goes on; it is tried again by itself`);
+/** What went wrong with a call to the repo, in one line. next: what that means for the user's change. */
+function faultOf(r, ms, next) {
+  if (r.timedOut) return new Fault(`no answer from the team's repo in ${Math.round(ms / 1000)} seconds. ${next}`);
   const said = core('backup.js').said(r);
   if (/\b40[134]\b|not found|does not (?:exist|appear)|permission denied|access denied|authentication|could not read (?:username|password)|terminal prompts disabled/i.test(r.stderr))
-    return new Fault(`the team's repo is gone, or your git may not use it (${said}). Check it with: git ls-remote <the repo>`);
-  if (/could not resolve|unable to access|connection|network|unreachable|timed out/i.test(r.stderr)) return new Fault(`no contact with the team's repo (${said}). Your own work goes on; it is tried again by itself`);
-  return new Fault(`git could not exchange with the team's repo: ${said}`);
+    return new Fault(`the team's repo is gone, or your git may not use it (${said}). Check it with: git ls-remote <the repo>. ${next}`);
+  if (/could not resolve|unable to access|connection|network|unreachable|timed out/i.test(r.stderr)) return new Fault(`no contact with the team's repo (${said}). ${next}`);
+  return new Fault(`git could not exchange with the team's repo: ${said}. ${next}`);
 }
 
 /** One commit for git fast-import. files: { path: object to write, or null to remove }. */
@@ -248,11 +256,11 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   }
 
   /** Gets the newest list. The tip, or null when the repo has no list yet, which only a first join accepts. */
-  async function fetchTip({ url, first }) {
+  async function fetchTip({ url, first, next }) {
     const timeoutMs = first ? FIRST_MS : ANSWER_MS;
     const r = await inRepo(['fetch', '-q', '--no-tags', '--no-recurse-submodules', url, `+refs/heads/${BRANCH}:${THEIRS}`], { timeoutMs });
     if (r.code === 0) return (await must(['rev-parse', '--verify', THEIRS])).stdout.trim();
-    if (!/couldn't find remote ref/i.test(r.stderr)) throw faultOf(r, timeoutMs);
+    if (!/couldn't find remote ref/i.test(r.stderr)) throw faultOf(r, timeoutMs, next());
     if (first) return null;
     throw new Fault('the team\'s list is not in the repo any more. If it was removed on purpose: ravenseat team leave');
   }
@@ -260,8 +268,9 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   /**
    * What became of the last send, if this computer never heard: it is in the list when its commit is. The commit and not only
    * the task's mark, since a colleague may have changed the task after it arrived.
+   * A command of an earlier run is kept in earlier.json until a command has used it: the timer may well come first.
    */
-  async function settle(tip) {
+  async function settle(tip, run) {
     const sent = readJson('sending.json');
     if (!sent) return null;
     let arrived = tip === sent.commit;
@@ -270,6 +279,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
       if (r.code > 1) throw new Fault(`git merge-base failed in ${repo}: ${B.said(r)}`);
       arrived = r.code === 0;
     }
+    if (sent.run !== run && !sent.retried) writeJson('earlier.json', { ...sent, arrived });
     fs.rmSync(at('sending.json'), { force: true });
     return { ...sent, arrived };
   }
@@ -277,29 +287,34 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   /**
    * Fetch, ask, write, send, and again when someone else was first.
    * @param {(view: object, earlier: object|null) => { files?: object, value: unknown }} edit asked on each newest list. No files:
-   *   nothing is sent. earlier: a send of an earlier run that was cut off, with `arrived` and its value
-   * @param {{ after?: (value: unknown) => void }} [o] after: runs when it went well, while no other exchange can
+   *   nothing is sent. earlier: a command of an earlier run that was cut off, with `arrived` and its value
+   * @param {{ after?: (value: unknown) => void, retried?: boolean }} [o] after: runs when it went well, while no other exchange
+   *   can. retried: the next look does the same again by itself, so there is no change of the user's that can be lost
    */
-  async function exchange(edit, { url = joined?.url, me = joined?.name, first = false, after = () => {} } = {}) {
+  async function exchange(edit, { url = joined?.url, me = joined?.name, first = false, after = () => {}, retried = false } = {}) {
+    const run = randomBytes(6).toString('hex');
     const done = (result) => {
       after(result.value);
       writeJson('state.json', { lastExchange: stamp(), lastFault: null });
+      if (!retried) fs.rmSync(at('earlier.json'), { force: true });
       return result;
+    };
+    const next = () => {
+      if (retried) return 'Your own work goes on; it is tried again by itself';
+      return readJson('sending.json')?.run === run ? 'It is not known whether the change arrived, so run the command again: it is not made twice' : 'The change was not sent, so run the command again';
     };
     if (!url) throw new Fault('you have not joined a team in this project. Start with: ravenseat team join <repo url> --name <your name>');
     return locked(async () => {
       try {
-        const run = randomBytes(6).toString('hex');
         const end = now() + TRY_MS;
-        let earlier = null;
         let last = null;
         for (let n = 1; ; n++) {
-          const tip = await fetchTip({ url, first });
-          const sent = await settle(tip);
+          const tip = await fetchTip({ url, first, next });
+          const sent = await settle(tip, run);
+          const earlier = readJson('earlier.json');
           if (sent?.run === run && sent.arrived) return done({ value: sent.value, earlier });
-          if (sent && sent.run !== run) earlier = sent;
           // The same list and still refused: not a race but a rule at the host, such as a protected branch.
-          if (last && last.tip === tip && !last.answer.timedOut && ++last.same > 3) throw faultOf(last.answer, ANSWER_MS);
+          if (last && last.tip === tip && !last.answer.timedOut && ++last.same > 3) throw faultOf(last.answer, ANSWER_MS, next());
           if (n > 1 && now() >= end) throw new Fault('the others send so often that the change did not get through. Try again in a moment');
           const view = tip ? await read(tip) : { team: null, people: [], tasks: [] };
           if (tip || !first) checkTeam(view);
@@ -307,7 +322,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
           if (!files || !Object.keys(files).length) return done({ value, earlier });
           await must(['fast-import', '--quiet', '--force', '--done'], { input: commitStream({ tip, who: me, at: now(), about: Object.keys(files).join(' ').slice(0, 200), files }) });
           const commit = (await must(['rev-parse', '--verify', MINE])).stdout.trim();
-          writeJson('sending.json', { run, commit, url, value }); // before the send: a process that dies here is settled by the next one
+          writeJson('sending.json', { run, commit, url, value, retried }); // before the send: a process that dies here is settled by the next one
           const answer = await inRepo(['push', '-q', url, `${MINE}:refs/heads/${BRANCH}`], { timeoutMs: ANSWER_MS });
           if (answer.code === 0) {
             await must(['update-ref', THEIRS, commit]);
@@ -326,7 +341,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
 
   const newId = () => `t-${Array.from(randomBytes(8), (b) => 'abcdefghijklmnopqrstuvwxyz234567'[b % 32]).join('')}`;
   const person = (name) => ({ format: FORMAT, name, updatedAt: stamp() });
-  const sealed = (r) => recordOf({ ...r, updatedAt: stamp(), mark: randomBytes(5).toString('hex') });
+  const sealed = (r) => recordOf({ ...r, ...masked(r), updatedAt: stamp(), mark: randomBytes(5).toString('hex') });
   /** The tasks started on this computer, { shared id: local id }: the same name can be used on two of them. */
   const here = () => readJson('here.json') ?? {};
 
@@ -356,9 +371,11 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   /** A new task. The same one again after a send that was cut off, but did arrive, is not added twice. */
   async function add({ title, description = '', responsible = null, link = null }) {
     let twin = null;
+    const same = masked({ title, description });
     const r = await change(null, (_, view, earlier) => {
       const was = earlier?.arrived ? earlier.value?.record : null;
-      twin = was && was.title === line(title, 200) && was.description === lines(description, 2000) ? was : null;
+      const ended = view.tasks.some((t) => t.id === was?.id && isEnded(t));
+      twin = was && !ended && was.title === same.title && was.description === same.description ? was : null;
       if (twin) return null;
       if (responsible !== null && !view.people.some((p) => p.name === responsible)) return `there is no ${responsible} in the team. The team: ${view.people.map((p) => p.name).join(', ')}`;
       return { title, description, responsible, link, status: 'open', addedBy: joined.name, since: stamp() };
@@ -464,14 +481,14 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
       const seen = me?.updatedAt ? Date.parse(me.updatedAt) : NaN;
       if (me?.state !== 'newer' && !(Number.isFinite(seen) && now() - seen < SEEN_MS)) files[`people/${joined.name}.json`] = person(joined.name);
       return { files, value: keep };
-    }, { after: (keep) => writeJson('here.json', keep) });
+    }, { retried: true, after: (keep) => writeJson('here.json', keep) });
   }
 
   return {
     dir,
     me: () => joined?.name ?? null,
     /** The newest list: { people, tasks }. */
-    list: async () => (await exchange((view) => ({ value: { people: view.people, tasks: view.tasks } }))).value,
+    list: async () => (await exchange((view) => ({ value: { people: view.people, tasks: view.tasks } }), { retried: true })).value,
     change, add, picture, checkRepo, join, leave, tick,
   };
 }

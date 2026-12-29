@@ -277,6 +277,24 @@ describe('what is shared', () => {
     expect(JSON.stringify(w.files())).not.toMatch(/fake-|Users|home\/kari|owner/);
   });
 
+  it('a file or shared path that is not plainly inside the project is left out', () => {
+    const outside = ['C:\\Users\\kari\\a.sql', '/home/kari/a.sql', '~/a.sql', '../a.sql', 'src/../../kari/a.sql', 'src\\..\\a.sql', 'src/..', 'file:///home/kari/a.sql', 'at file:a.sql', '$HOME/a.sql', '${HOME}/a.sql', '$env:USERPROFILE\\a.sql', '%USERPROFILE%\\a.sql', 'see C:\\Users\\kari\\a.sql'];
+    const inside = ['src/a.ts', 'fn_a', 'src/[...all]/$home.tsx', 'docs/a..b.md', '.github/x.yml'];
+    const r = S.recordOf({ files: [...outside, ...inside], shared: [...outside, ...inside] } as never);
+    expect(r.files).toEqual(inside);
+    expect(r.shared).toEqual(inside);
+  });
+
+  it('a secret in a title or a description is masked before it is sent, also where the cut would have split it', async () => {
+    const w = await team();
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    const r = await w.kari.run(['add', `Use ${token}`, '--description', `first\npassword: ${'q7'.repeat(10)}\n${'x '.repeat(970)}${token}`]);
+    expect(r).toMatchObject({ code: 0, out: expect.stringContaining('"Use [REDACTED:github-token]"') });
+    const t = w.tasks().find((x) => x.title.startsWith('Use '))!;
+    expect(t.description).toMatch(/^first\npassword: \[REDACTED:generic-secret\]\nx /);
+    expect(JSON.stringify(w.files())).not.toMatch(/ghp_|q7q7/);
+  });
+
   it('what comes in is cleaned and cut', async () => {
     const w = await team();
     const evil = `${String.fromCharCode(27)}[2JTitle${String.fromCharCode(0x202e)}\nx`;
@@ -330,6 +348,52 @@ describe('a send that is cut off', () => {
     expect(w.tasks().filter((t) => t.title === 'Once')).toHaveLength(1);
   });
 
+  it.each(['Once', `Use ghp_${'a1B2'.repeat(9)}`])('the timer runs before I add %s again: it is still not added twice', async (title) => {
+    const w = await team();
+    w.ola.next = 'dies';
+    await w.ola.run(['add', title]);
+    const { id } = w.tasks().find((t) => t.addedBy === 'ola')!;
+    const timer = () => w.ola.run([], { env: { RAVENSEAT_HOOK_EVENT: 'events' }, input: () => '{}', ask: () => null });
+    for (let n = 0; n < 2; n++) expect(await timer()).toMatchObject({ code: 0 });
+    expect((await w.ola.run(['add', title])).out).toMatch(new RegExp(`^Added ${id} "`));
+    expect(w.tasks().filter((t) => t.addedBy === 'ola')).toHaveLength(1);
+    // Asked for once: the same title later is a new task.
+    expect((await w.ola.run(['add', title])).code).toBe(0);
+    expect(w.tasks().filter((t) => t.addedBy === 'ola')).toHaveLength(2);
+  });
+
+  it("the timer's own cut-off send is not told as a change of mine", async () => {
+    const w = await team();
+    await taking(w.ola, 'ola', w.id);
+    w.ola.next = 'dies';
+    await w.ola.run([], { env: { RAVENSEAT_HOOK_EVENT: 'events' }, input: () => '{}', ask: () => T.factsOf({ status: 'review' } as never) });
+    expect(w.tasks()[0].status).toBe('review');
+    expect((await w.ola.run(['add', 'Next'])).out).toMatch(/^Added [^\n]*$/);
+  });
+
+  it('no contact on a command: it says that the change was not sent and must be run again', async () => {
+    const w = await team();
+    w.kari.down = true;
+    const before = w.files();
+    for (const words of [['add', 'X'], ['assign', w.id, 'ola'], ['drop', w.id]]) {
+      const r = await w.kari.run(words);
+      expect(r).toMatchObject({ code: 1, out: '' });
+      expect(r.err).toBe("team: no answer from the team's repo in 10 seconds. The change was not sent, so run the command again");
+    }
+    expect(w.files()).toEqual(before);
+  });
+
+  it('contact is lost after the send: it says that this is not known, and the same command again adds nothing twice', async () => {
+    const w = await team();
+    w.kari.next = 'cut';
+    const open = () => w.kari.open({ wait: async () => void (w.kari.down = true) });
+    const r = await w.kari.run(['add', 'Once'], { open });
+    expect(r.err).toContain('It is not known whether the change arrived, so run the command again');
+    w.kari.down = false;
+    expect((await w.kari.run(['add', 'Once'])).code).toBe(0);
+    expect(w.tasks().filter((t) => t.title === 'Once')).toHaveLength(1);
+  });
+
   it('a start that was cut off is still mine', async () => {
     const w = await team();
     w.kari.next = 'dies';
@@ -378,7 +442,7 @@ describe('the timer', () => {
     w.kari.down = true;
     const r = await look(w.kari, null);
     expect(r).toMatchObject({ code: 1, out: '' });
-    expect(r.err).toMatch(/^team: no answer from the team's repo in 10 seconds\. [^\n]*$/);
+    expect(r.err).toBe("team: no answer from the team's repo in 10 seconds. Your own work goes on; it is tried again by itself");
     const s = JSON.parse((await w.kari.run(['status', '--json'])).out);
     expect(s).toMatchObject({ joined: true, lastFault: expect.stringContaining('no answer'), tasks: [{ title: 'Login form' }] });
     expect(await look(w.kari, null, [{ id: '1' }])).toMatchObject({ code: 0 }); // a batch of events must not pause the plugin
@@ -415,8 +479,9 @@ describe('join and leave', () => {
     await pc.run(['join', URL_, '--name', 'kari'], { out: (l: string) => (lines.push(l), sendsAt.push(w.remote.sends)) });
     expect(lines[0]).toMatch(/title, description, .*file, database and branch names/);
     expect(lines[1]).toContain('history');
-    expect(lines[2]).toContain('Could not check that the repo is private');
-    expect(sendsAt.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(lines[2]).toContain('Secrets with a known form are masked');
+    expect(lines[3]).toContain('Could not check that the repo is private');
+    expect(sendsAt.slice(0, 4)).toEqual([0, 0, 0, 0]);
     expect(w.remote.sends).toBe(1);
   });
 

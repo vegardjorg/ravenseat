@@ -544,7 +544,8 @@ What a message can and cannot do is the same for all three: [Answers from a chat
   someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own.
 - It uses your own git login and stores no key. It refuses a repo that GitHub or GitLab says is public, and the project's own remotes.
 - Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` shows that copy, with the time.
-- With no contact your own work goes on, and `team status` says what is wrong.
+- Secrets with a known form are masked in titles and descriptions before they are sent, and file paths outside the project are left out.
+- With no contact your own work goes on, and `team status` says what is wrong. A `team` command that did not get through says so: run it again.
 - Run `ravenseat team leave` before you turn the plugin off for good: it hands back your open tasks and removes the copy.
 
 ## The folder
