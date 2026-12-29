@@ -22,7 +22,7 @@ import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { bringHome } from '../../../../plugin/docs/queue/hooks-examples/machines/home.mjs';
 import { ALIAS, gitEnv, run as callThere, writeLink } from '../../../../plugin/docs/queue/hooks-examples/machines/ssh.mjs';
 import { BASE_REF, VERBS,bornOf, endRun, familyOf, makeContext, programFor, psProcesses, start, windowsProcesses } from '../../../../plugin/docs/queue/hooks-examples/machines/worker.mjs';
-import { pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
+import { osStartMs, pidAlive } from '../../../../plugin/scripts/orchestrator/lib/pidIdentity.js';
 
 const SOURCE = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'machines', 'worker.mjs');
 const WINDOWS = process.platform === 'win32';
@@ -34,7 +34,13 @@ type State = { status: string; reason: string | null; exit_code: number | null; 
 type Procs = { supervisor: { pid: number }; client: { pid: number; born: string } };
 
 const temps: string[] = [];
-const pids = new Set<number>();
+/** The processes this file started itself: ended through the child, which never reaches another program. */
+const children: ChildProcess[] = [];
+/** The other processes of the tests, each with a time at which it was known to live (keep). */
+const pids = new Map<number, number>();
+const keep = (...ours: number[]) => {
+  for (const pid of ours) pids.set(pid, Date.now());
+};
 const alive = (pid: number) => {
   if (!pidAlive(pid)) return false;
   if (process.platform !== 'linux') return true;
@@ -53,8 +59,16 @@ const end = (pid: number) => {
     // it has ended
   }
 };
+/**
+ * Ends the kept processes that still live. Windows gives the number of one that ended to a new process, at times within seconds, and
+ * the end of this file then ended a command of another test file (CI 3d2e304be): one born after ours was seen, or at an unknown time, is left alone.
+ */
+const endKept = (kept: Map<number, number>) => {
+  for (const [pid, seen] of kept) if (alive(pid) && osStartMs(pid) <= seen + 2000) end(pid); // 2 s: the start time is in whole seconds on some systems
+};
 afterAll(() => {
-  for (const pid of pids) end(pid);
+  for (const child of children) child.kill('SIGKILL');
+  endKept(pids);
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
@@ -145,7 +159,7 @@ function machine() {
   const dir = (run: string) => path.join(root, 'runs', run);
   const procs = (run: string) => {
     const p = JSON.parse(fs.readFileSync(path.join(dir(run), 'procs.json'), 'utf8')) as Procs;
-    pids.add(p.supervisor.pid).add(p.client.pid);
+    keep(p.supervisor.pid, p.client.pid);
     return p;
   };
   const release = (run: string, name = 'go') => fs.writeFileSync(path.join(dir(run), name), '');
@@ -163,6 +177,21 @@ function machine() {
   return { home, root, src, repo, base, env, git, call, answers, ask, one, input, dir, procs, release, events, ended, ready, context };
 }
 
+describe('the cleanup of this file', () => {
+  it('ends a process that was kept, and not another program that has the number of one that ended', async () => {
+    const [ours, other] = [1, 2].map(() => {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanEnvNoGit() });
+      child.on('error', () => {});
+      children.push(child);
+      return child;
+    });
+    // As when Windows gave the number away: the process that was kept lived half a minute before this one was born.
+    endKept(new Map([[ours.pid as number, Date.now()], [other.pid as number, Date.now() - 30_000]]));
+    await until(() => !alive(ours.pid as number), 'the end of the one that was kept');
+    expect(alive(other.pid as number)).toBe(true);
+  }, TEST_MS);
+});
+
 describe('start', () => {
   it('a client goes on to its end after the session that started it is killed', async () => {
     const m = machine();
@@ -174,7 +203,7 @@ describe('start', () => {
       { env: m.env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] },
     ) as ChildProcess;
     session.on('error', () => {});
-    pids.add(session.pid as number);
+    children.push(session);
     let text = '';
     session.stdout!.on('data', (d) => (text += d));
     session.stdin!.end(JSON.stringify(m.input('mission', 'wait=go', 'say=after', 'exit=0')));
@@ -627,13 +656,13 @@ describe('stop', () => {
     await m.ready();
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
     other.on('error', () => {});
-    pids.add(other.pid as number);
+    children.push(other);
     await m.one('start', 'T-1-a1', m.input('write=a.txt', 'write=b.txt', 'child', 'wait=never'));
     await m.one('start', 'T-2-a1', { ...m.input('wait=go', 'exit=0'), branch: 'queue/T-2' });
     const { client } = m.procs('T-1-a1');
     const second = m.procs('T-2-a1');
     const child = Number(await until(() => fs.existsSync(path.join(m.dir('T-1-a1'), 'child.pid')) && fs.readFileSync(path.join(m.dir('T-1-a1'), 'child.pid'), 'utf8'), 'the child'));
-    pids.add(child);
+    keep(child);
 
     expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true, state: { status: 'ended', reason: 'stopped', ...(WINDOWS ? { exit_code: 1 } : { signal: 'SIGTERM' }), uncommitted: false } });
     await until(() => !alive(client.pid) && !alive(child), 'the end of the group');
@@ -654,12 +683,12 @@ describe('stop', () => {
     await m.ready();
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
     other.on('error', () => {});
-    pids.add(other.pid as number);
+    children.push(other);
     await start(m.context(over), 'T-1-a1', m.input('daemon', 'wait=never'));
     m.procs('T-1-a1');
     const file = path.join(m.dir('T-1-a1'), 'daemon.pid');
     const daemon = Number(await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8'), 'the process in its own session'));
-    pids.add(daemon);
+    keep(daemon);
     expect(alive(daemon)).toBe(true);
     if (how === 'stop') expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: true });
     const state = await m.ended('T-1-a1');
@@ -672,7 +701,7 @@ describe('stop', () => {
   it('a process is known by its pid and its birth (/proc on Linux, ps on macOS, its process list on Windows), and one that has ended has none', async () => {
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanEnvNoGit() });
     const pid = other.pid as number;
-    pids.add(pid);
+    children.push(other);
     const born = bornOf(pid);
     expect(born).toMatch(/\d/);
     expect(bornOf(pid)).toBe(born);
@@ -695,7 +724,7 @@ describe('stop', () => {
     await until(() => Date.now() > started + 1000, 'the next second');
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true, env: m.env });
     other.on('error', () => {});
-    pids.add(other.pid as number);
+    children.push(other);
     // The same pid, but born at another time than the run's client.
     fs.writeFileSync(path.join(m.dir('T-1-a1'), 'procs.json'), JSON.stringify({ supervisor: real.supervisor, client: { ...real.client, pid: other.pid } }));
     expect(await m.one('stop', 'T-1-a1')).toMatchObject({ ok: true, stopped: false, state: { status: 'ended', reason: 'crashed' } });
@@ -790,7 +819,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
       ],
       { stdio: ['pipe', 'pipe', 'inherit'], env: cleanGitEnv(), windowsHide: true },
     );
-    pids.add(jobs.pid as number);
+    children.push(jobs);
     let said = '';
     jobs.stdout!.setEncoding('utf8').on('data', (d: string) => (said += d));
     await until(() => said.includes('up'), 'the holder of the jobs');
@@ -833,7 +862,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     await new Promise((resolve) => plain.once('exit', resolve));
     await s.ended();
     const control = Number(fs.readFileSync(left, 'utf8'));
-    pids.add(control);
+    keep(control);
     await until(() => !alive(control), 'the end of what a session left');
 
     const ready = await ask('prepare', undefined, { project: 'demo' });
@@ -861,7 +890,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     const procs = (run: string) => (JSON.parse(fs.readFileSync(path.join(dir(run), 'procs.json'), 'utf8')) as Procs);
     for (const run of ['T-1-a1', 'T-2-a1']) {
       const p = procs(run);
-      pids.add(p.supervisor.pid).add(p.client.pid);
+      keep(p.supervisor.pid, p.client.pid);
       expect([p.supervisor.pid, p.client.pid].map(alive), run).toEqual([true, true]);
     }
 
@@ -872,7 +901,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
     expect(fs.readFileSync(path.join(dir('T-1-a1'), 'events.jsonl'), 'utf8')).toContain('do it: æøå');
 
     const daemon = Number(await until(() => fs.existsSync(path.join(dir('T-2-a1'), 'daemon.pid')) && fs.readFileSync(path.join(dir('T-2-a1'), 'daemon.pid'), 'utf8'), 'the process the client started'));
-    pids.add(daemon);
+    keep(daemon);
     const { client } = procs('T-2-a1');
     expect(await ask('stop', 'T-2-a1')).toMatchObject({ ok: true, stopped: true, state: { reason: 'stopped', uncommitted: false } });
     expect([client.pid, daemon].map(alive)).toEqual([false, false]);
