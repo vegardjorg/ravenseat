@@ -6,17 +6,14 @@
 // and the stall limit; a call that is cut off says so and how to go on. The other hosts keep the RUNNING line, and so does
 // a builder of another client under that host.
 //
-// The run files are planted (this process is the live runner), so no process starts (but one test of the
-// runner's own cap, which starts the real one). The same rules with the real CLI, the
+// The run files are planted (this process is the live runner), so no process starts. The same rules with the real CLI, the
 // real runner and a call that is killed are in __tests__/waitModeFlow.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
-import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanEnv } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
@@ -109,33 +106,6 @@ describe('SCAN-RUN-1: the time the machine is proven to have slept does not coun
     expect(W.capLeftMs(o)).toBe(-2 * HOUR);
     expect(W.capLeftMs({ ...o, sleptMs: 2.5 * HOUR })).toBe(HOUR / 2);
   });
-
-  // Fix round 1: the real runner, since its own timer is what ends a run. The command ends by itself after 4 s.
-  it('the runner lets a run past its cap go on for proven sleep, and right after a wake; without either it ends it', async () => {
-    const run = async ({ gap = false, woke = false }) => {
-      const data = fs.mkdtempSync(path.join(os.tmpdir(), 'wait-runner-'));
-      temporary.push(data);
-      const folder = W.runsFolder(data) as string;
-      fs.mkdirSync(folder, { recursive: true });
-      // The gap covers the whole run, so no time of it counts.
-      const start = Date.now() - HOUR;
-      if (gap) fs.writeFileSync(path.join(data, 'stuck-sweep.json'), JSON.stringify({ sleep_gaps: [{ start, end: start + 2 * HOUR }], sleep_seen_at: new Date().toISOString() }));
-      // The clock of a machine that slept an hour from 0.5 s into the run, with nothing in its log yet.
-      const clock = path.join(data, 'clock.cjs');
-      fs.writeFileSync(clock, `const now = Date.now, t0 = now(); Date.now = () => now() + (now() - t0 > 500 ? ${HOUR} : 0);\n`);
-      const job = path.join(data, 'job.cjs');
-      fs.writeFileSync(job, 'setTimeout(() => process.exit(0), 4000);\n');
-      const done = path.join(folder, 'r.done.json');
-      const runner = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/lib/waitRunner.js');
-      const child = spawn(process.execPath, [...(woke ? ['-r', clock] : []), runner, done, path.join(folder, 'r.pid'), '1', '-', 'r', '--', job], { cwd: data, env: cleanEnv({ QUEUE_FOLDER: data }), stdio: 'ignore', windowsHide: true });
-      await new Promise((resolve) => child.on('close', resolve));
-      return JSON.parse(fs.readFileSync(done, 'utf8'));
-    };
-    const [slept, woke, awake] = await Promise.all([run({ gap: true }), run({ woke: true }), run({})]);
-    expect(slept).toEqual({ exit: 0, endedAt: expect.any(String) });
-    expect(woke).toEqual({ exit: 0, endedAt: expect.any(String) });
-    expect(awake).toMatchObject({ exit: 1, timedOut: true });
-  }, 60_000);
 
   it('a wait does not call the run silent for time it slept', async () => {
     const wait = async (sleptMs: number) => {

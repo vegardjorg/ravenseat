@@ -384,6 +384,38 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
 });
 
 // SCAN-RUN-1: the time-out ended only the shell, and the command under it ran on.
+// SCAN-RUN-1 fix round 1: the detached runner's own timer is what ends a run at its cap. The pure rules: lib/__tests__/waitRunner.test.ts.
+describe('the detached runner at its cap (lib/waitRunner.js)', () => {
+  const HOUR = 3_600_000;
+  /** The real runner with a cap of 1 s on a command that ends by itself after 4 s; gives its done file. */
+  async function run({ gap = false, woke = false }) {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'heavy-flow-runner-'));
+    temporary.push(data);
+    const folder = path.join(data, 'runs');
+    fs.mkdirSync(folder);
+    // Proven sleep that covers the whole run, so no time of it counts.
+    const start = Date.now() - HOUR;
+    if (gap) fs.writeFileSync(path.join(data, 'stuck-sweep.json'), JSON.stringify({ sleep_gaps: [{ start, end: start + 2 * HOUR }], sleep_seen_at: new Date().toISOString() }));
+    // The clock of a machine that slept an hour from 0.5 s into the run, with nothing in its log yet.
+    const clock = path.join(data, 'clock.cjs');
+    fs.writeFileSync(clock, `const now = Date.now, t0 = now(); Date.now = () => now() + (now() - t0 > 500 ? ${HOUR} : 0);\n`);
+    const job = path.join(data, 'job.cjs');
+    fs.writeFileSync(job, 'setTimeout(() => process.exit(0), 4000);\n');
+    const done = path.join(folder, 'r.done.json');
+    const args = [path.join(HERE, 'lib', 'waitRunner.js'), done, path.join(folder, 'r.pid'), '1', '-', 'r', '--', job];
+    const child = spawn(process.execPath, [...(woke ? ['-r', clock] : []), ...args], { cwd: data, env: cleanEnv({ QUEUE_FOLDER: data }), stdio: 'ignore', windowsHide: true });
+    await new Promise((resolve) => child.on('close', resolve));
+    return JSON.parse(fs.readFileSync(done, 'utf8'));
+  }
+
+  it('goes on past the cap for proven sleep, and right after a wake; without either it ends the run', async () => {
+    const [slept, woke, awake] = await Promise.all([run({ gap: true }), run({ woke: true }), run({})]);
+    expect(slept).toEqual({ exit: 0, endedAt: expect.any(String) });
+    expect(woke).toEqual({ exit: 0, endedAt: expect.any(String) });
+    expect(awake).toMatchObject({ exit: 1, timedOut: true });
+  }, 60_000);
+});
+
 describe('ravenseat prepush at its time limit', () => {
   it('ends the whole process tree, and records the run red', async () => {
     const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prepush-tree-')));
