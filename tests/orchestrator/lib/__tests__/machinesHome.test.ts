@@ -8,6 +8,7 @@
 // no filter of main's repo runs; (4) git itself refuses a bad object, the second time too, and one it cannot parse; (5) what changed on main in the
 // meantime is never overwritten; (6) a broken fetch is tried again with the same call; (7) saveReport writes the one path it
 // is given. Two real repositories and a file path as the remote: no SSH and no network.
+// Last: the team's shared list (hooks-examples/team/) between two people and one bare repo, the same kind of proof.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -443,5 +444,11 @@ describe('two people and one list in a bare repo', () => {
     const tasks = JSON.parse(start('kari', ['status', '--json']).stdout).tasks as { title: string }[];
     expect(tasks.map((t) => t.title).sort()).toEqual(['Once', 'Task 0', 'Task 1', 'Task 2']);
     expect(spawnSync('git', ['--git-dir', url, 'fsck', '--strict', '--no-dangling', '--no-progress'], { encoding: 'utf8', env: ENV, windowsHide: true })).toMatchObject({ status: 0, stderr: '' });
+
+    fs.rmSync(url, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    const gone = start('ola', ['add', 'No repo']);
+    expect(gone).toMatchObject({ status: 1, stdout: '' });
+    expect(gone.stderr).toMatch(/^team: the team's repo is gone, or your git may not use it [^\n]*\n$/);
+    expect(JSON.parse(start('ola', ['status', '--json']).stdout)).toMatchObject({ joined: true, lastFault: expect.stringContaining('is gone') });
   }, LONG);
 });
