@@ -95,6 +95,9 @@ const GIT_LOCAL_ASK = Object.freeze(['git fetch *--upl*', 'git fetch-pack*']);
 /**
  * The must-confirm steps of plan section 6 as ask rules (section 8). Plain `git push` is left to the push guard.
  * An ask rule that is a little broad costs one prompt, never a hole, so the force forms are matched generously.
+ * Known limit (TEAM-KIT-1): `git -C <dir> reset --hard`, clean and branch -D match none of these. A rule for them needs a
+ * `*` for the folder, and `*` matches any text, so `git -C * reset --hard*` would also ask for
+ * `git -C <dir> log --grep "reset --hard"`. (`git -C <dir> worktree remove` is denied by lib/promptShape.js.)
  */
 const CHECKPOINTS = Object.freeze([
   'git push --force*', 'git push -f*', 'git push * --force*', 'git push * -f*', 'git push * +*',
