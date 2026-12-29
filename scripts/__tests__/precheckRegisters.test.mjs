@@ -267,6 +267,7 @@ describe('sink register row (INSP-68)', () => {
 describe('docs that name a setting key or flag that is gone (DOC-KEY-DRIFT-1)', () => {
   const GUIDE = 'plugin/docs/guide.md';
   const SKILL = 'plugin/skills/queue/SKILL.md';
+  const BUNDLED = 'plugin/docs/queue/hooks-examples/machines';
   beforeEach(() => {
     const rows = [{ key: 'tracks.max' }, { key: 'gates.quick' }, { key: 'prices', type: 'object' }, { key: 'features.plans.legal' }];
     put(`${LIB}/settingsRegistry.js`, `module.exports = { SETTINGS: ${JSON.stringify(rows)}, INTERNAL: ['hooks'] };\n`);
@@ -275,6 +276,8 @@ describe('docs that name a setting key or flag that is gone (DOC-KEY-DRIFT-1)', 
     put(`${LIB}/approval/ownerSaid.js`, '\n');
     put('plugin/scripts/orchestrator/setup.mjs', "// --was-removed is gone\nconst up = argv.includes('--upgrade');\n");
     put('plugin/scripts/orchestrator/cli/show.mjs', '\n');
+    put(`${BUNDLED}/index.mjs`, "// --was-removed is gone\nif (args.includes('--throw-away')) drop();\n");
+    put('plugin/docs/queue/hooks-examples/one-file.mjs', "run('other-tool', ['--not-ours']);\n");
     put('plugin/scripts/orchestrator/usage/show.txt', 'node scripts/orchestrator/queue.mjs show [--full]\n');
     put(GUIDE, '# Guide\n');
     put(SKILL, '# Skill\n');
@@ -329,6 +332,18 @@ describe('docs that name a setting key or flag that is gone (DOC-KEY-DRIFT-1)', 
         '`ravenseat show --full`, `ravenseat setup --upgrade`, `ravenseat gates --until-done`.\n',
     );
     expect(checkDocDrift(repo)).toEqual([]);
+  });
+  it('a flag only a bundled plugin command has is known; one no code has, or only a one-file example, is not', () => {
+    put(GUIDE, '`ravenseat machines sync A --throw-away`\n');
+    expect(checkDocDrift(repo)).toEqual([]);
+    put(GUIDE, '`ravenseat machines sync A --throw-away --no-such`\n`ravenseat machines sync --not-ours`\n');
+    expect(checkDocDrift(repo).slice(0, 2)).toEqual([
+      `doc drift: ${GUIDE}:1 --no-such: no usage text has this flag`,
+      `doc drift: ${GUIDE}:2 --not-ours: no usage text has this flag`,
+    ]);
+    // Failure path: the folder of the bundled plugins cannot be read.
+    fs.rmSync(path.join(repo, 'plugin/docs/queue/hooks-examples'), { recursive: true, force: true });
+    expect(checkDocDrift(repo)[0]).toBe('doc drift: cannot read plugin/docs/queue/hooks-examples: ENOENT');
   });
   it('fails closed: a missing or empty docs folder, usage folder, file or registry is an error, never green', () => {
     const gone = (rel) => fs.rmSync(path.join(repo, rel), { recursive: true, force: true });

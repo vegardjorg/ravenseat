@@ -50,7 +50,6 @@ describe('deltaScope', () => {
   it('falls back to the whole package, with the reason', () => {
     const cases: [Record<string, unknown>, RegExp][] = [
       [{ full: true }, /--full-review/],
-      [{ partial: true }, /PARTIAL/],
       [{ o: { ...o, review_sha: undefined } }, /no earlier review/],
       [{ tip: 'aaa111' }, /no commits since the last review/],
       [{ mergeBase: 'other' }, /base was merged/],
@@ -444,6 +443,80 @@ describe('deltaScope after a stale review', () => {
     const d = scopeOf({ ...base, o: task, reviewed: true }).delta;
     expect((d.fixed ?? []).map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1', 'reviewer#1:H8']);
     expect(DR.reviewerLine(d)).toContain('reviewer#1:H1 (src/a.ts:1)');
+  });
+
+  // REVIEW-DELTA-1: a PARTIAL delivery, resumed with an owner answer (reason context), asked the way receive asks.
+  it('a second PARTIAL delivery gets a delta once every reviewer reported on the first; else the whole package', () => {
+    // As receive leaves it: a PARTIAL delivery has no review_sha, review_at or review_reviewers, only its noted commit and round.
+    const task = { id: 'A', class: 'D', resumed: [{ reason: 'context', time: '2026-11-13T11:00:00.000Z' }], review_rounds: [{ sha: 'aaa111', round: 1 }] };
+    const all = R.map((type) => said(type, 'aaa111', 1));
+    const scope = (reports: unknown, over: Record<string, unknown> = {}) =>
+      scopeOf({ ...base, o: task, forkOf: () => 'bbb222', reports, reviewed: (x: object) => RI.reviewComplete(x, reports), ...over });
+    expect(scope(all)).toEqual({ delta: { from: 'aaa111', to: 'ccc333', round: null, findings: null, stale: true }, why: null });
+    const high = said('reviewer', 'aaa111', 1, 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round other @ src/a.ts:3 | half is missing');
+    const whole: [string, unknown, Record<string, unknown>, RegExp][] = [
+      ['a first delivery', [], { o: { id: 'A' } }, /no earlier review/],
+      ['one did not report', [all[0]], {}, /no earlier review/],
+      ['nobody reported', [], {}, /no earlier review/],
+      ['a report on another commit', [all[0], said('reviewer-tests', '999000', 1)], {}, /no earlier review/],
+      ['reports that cannot be read', null, {}, /no earlier review/],
+      ['rewritten history', all, { isAncestor: () => false }, /not an ancestor of the tip/],
+      ['a reviewer that runs for the first time', all, { reviewers: [...R, 'reviewer-security'] }, /no earlier review/],
+      ['the light reviewer has not read it', all, { reviewers: [...R, 'reviewer-light'] }, /no earlier review/],
+      ['git gives no fork point', all, { forkOf: () => null }, /the base was merged into the branch/],
+      // Nothing on the task tells a HIGH about unfinished work from another HIGH.
+      ['an open HIGH', [high, all[1]], {}, /an open HIGH/],
+    ];
+    for (const [name, reports, over, why] of whole) expect(scope(reports, over), name).toMatchObject({ delta: null, why: expect.stringMatching(why) });
+    // After a fix round: the delta too, open findings or not.
+    expect(scope([high, all[1]], { o: { ...task, resumed: o.resumed } }).delta).toMatchObject({ from: 'aaa111', round: 1 });
+    // A third PARTIAL: from the second when they all read it, else from the first, with the second's commits in it.
+    const third = { o: { ...task, review_rounds: [...task.review_rounds, { sha: 'bbb111', round: 1 }] } };
+    const second = R.map((type) => said(type, 'bbb111', 1));
+    expect(scope([...all, ...second], third).delta).toMatchObject({ from: 'bbb111' });
+    expect(scope([...all, second[0]], third).delta).toMatchObject({ from: 'aaa111' });
+    // The same after a finished review of an older commit, and in the round after a fix.
+    const done = { ...task, ...noFix, review_sha: '999000', resumed: o.resumed, review_rounds: [{ sha: '999000', round: 1 }, { sha: 'aaa111', round: 2 }] };
+    expect(scope(R.map((type) => said(type, 'aaa111', 2)), { o: done }).delta).toMatchObject({ from: 'aaa111', stale: true });
+    expect(scope(R.map((type) => said(type, '999000', 1)), { o: done }).delta).toMatchObject({ from: '999000', round: 1 });
+  });
+
+  // `reviewed` judges only the reports on the picked commit, from the reviewers that run now: the task's items know the rest.
+  it('an open HIGH item gives the whole package without a fix round, whoever reported it and on whichever commit; a fix round keeps its delta', () => {
+    const high = (key: string, over: object = {}) => ({ key, severity: 'H', file: 'src/a.ts', line: 3, text: 't', reviewer: key.split('#')[0], round: 1, sha: 'aaa111', status: 'open', ...over });
+    const on = (sha: string) => R.map((type) => said(type, sha, 1));
+    const twice = { id: 'A', class: 'D', resumed: [], review_rounds: [{ sha: 'aaa111', round: 1 }, { sha: 'bbb111', round: 1 }] };
+    const scope = (task: object, reports: unknown) =>
+      scopeOf({ ...base, o: task as typeof o, forkOf: () => 'bbb222', reports, reviewed: (x: object) => RI.reviewComplete(x, reports) }).delta;
+    const rows: [string, object, unknown, object | null][] = [
+      ['on an earlier commit than the last answered one', { ...twice, review_items: [high('reviewer#1:H1')] }, on('bbb111'), null],
+      ['from a reviewer that does not run now', { ...noFix, review_items: [high('reviewer-security#1:H1')] }, on('aaa111'), null],
+      ['the same HIGH closed', { ...twice, review_items: [high('reviewer#1:H1', { status: 'closed', disposition: { kind: 'rejected', ref: 'x' } })] }, on('bbb111'), { from: 'bbb111', stale: true }],
+      ['open, after a fix round', { ...o, review_items: [high('reviewer#1:H1')] }, on('aaa111'), { from: 'aaa111', round: 1 }],
+    ];
+    for (const [name, task, reports, delta] of rows) {
+      const got = scope(task, reports);
+      if (delta) expect(got, name).toMatchObject(delta);
+      else expect(got, name).toBeNull();
+    }
+  });
+
+  it('open findings are listed for a delta without a fix round: the file, the package section and the reviewer line', () => {
+    const item = (key: string, over: object = {}) => ({ key, severity: 'M', file: 'src/a.ts', line: 3, text: `text of ${key}`, status: 'open', ...over });
+    const review_items = [item('reviewer#1:M1'), item('reviewer#1:L1', { severity: 'L' }), item('reviewer#1:M2', { status: 'closed', disposition: { kind: 'rejected', ref: 'x' } })];
+    const d = scopeOf({ ...base, o: { ...noFix, review_items }, reviewed: true }).delta;
+    expect(d.open).toBe(2);
+    const file = DR.openFindingsText(RI.openItems({ review_items }));
+    expect(file).toContain('reviewer#1:M1 M src/a.ts:3: text of reviewer#1:M1');
+    expect(file).toContain('reviewer#1:L1 L src/a.ts:3');
+    expect(file).not.toContain('reviewer#1:M2');
+    for (const text of [DR.packageSection(d).join('\n'), DR.reviewerLine(d)]) {
+      expect(text).toMatch(/previous-findings\.md.*2 open finding.*FIXED line closes only a finding of an earlier review round/);
+      expect(text).not.toContain('text of');
+    }
+    expect(DR.openFindingsText([])).toBeNull();
+    const none = scopeOf({ ...base, reviewed: true }).delta;
+    expect(DR.packageSection(none).join('\n') + DR.reviewerLine(none)).not.toContain('previous-findings.md');
   });
 
   it('the reports are read only when they decide: a fix round, a rewritten history or the same tip never ask', () => {
