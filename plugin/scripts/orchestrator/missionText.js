@@ -31,7 +31,7 @@
 //                                acceptance and the verify command; the task's client can replace lines (CX-SEC-1);
 //                                K, D and D+ also get the recurring failure-path checklist (TASKQ-MISSION-1)
 // No I/O here (the read and exists functions and the config are injected; repoFileExists and repoFileRoot make the
-// real ones); tests: __tests__/missionText.test.ts, __tests__/missionReadFirst.test.ts and
+// real ones); tests: __tests__/missionReadFirst.test.ts and
 // lib/__tests__/missionLinks.test.ts.
 // =============================================================
 
@@ -101,7 +101,7 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
   s = fillClient(s, addendum.template, '\n');
   // GITFLOW-2C: the commit-subject line only under git.commitStyle conventional (resolved here: a project setting).
   s = commitStyleSections(s, k?.git?.commitStyle === 'conventional');
-  // Saver mode: the track reads only its own part of the source, in excerpts.
+  // Always: the track reads only its own part of the source, in excerpts, to save tokens.
   s = swap(
     s,
     '<READ_ALSO>',

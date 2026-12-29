@@ -219,7 +219,7 @@ function strayLine(o, { cli = 'ravenseat' } = {}) {
 
 /**
  * IN-10 #45: did a later commit change the item's line? `diff` is `git diff -U0 <item.sha> <branch tip> -- <item.file>`.
- * A hunk whose old side covers the line, or an insertion right after it, counts; an item with a file but no line counts
+ * A hunk whose old side covers the line, or an insertion right before or after it, counts; an item with a file but no line counts
  * on any hunk. No diff text (nothing changed, or git could not tell) is false, so the item is deferred as before.
  */
 function lineChanged(x, diff) {

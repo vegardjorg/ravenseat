@@ -10,7 +10,7 @@
 
 // ---- Empty state ----
 // All empty lists say why they are empty and have one action that shows the cards: "Clear search", "Remove filter"
-// or "Show all" (selection). The rule is QueueA11y.emptyReason (a11y.js, tested in queueBoardA11y.test.ts).
+// or "Show all" (selection). The rule is QueueA11y.emptyReason (a11y.js).
 
 /** The text and the button for an empty list. `searchHides`: the list has cards, but the search hides all of them. */
 function emptyContent(text, searchHides) {
@@ -267,11 +267,6 @@ function laneDay(name, label, cards) {
   return el('div', null, holder, button);
 }
 
-/**
- * The batch queue grouped (project → class) with the sum of content minutes toward the class target, a bar with
- * the lower target marked, "Ready for packing" when a package can be made, and the cards in the group. The groups come from
- * the server (queueLogic.batchGroups); here only those with visible cards after search and filter are shown.
- */
 function batchContent(summary) {
   // The sums, the buttons and "hidden by the filter" follow the search, so the batch queue (which is small) is redrawn
   // in its own box when the search or the selection changes; the rest of the board stays.
@@ -280,6 +275,11 @@ function batchContent(summary) {
   return box;
 }
 
+/**
+ * The batch queue grouped (project → class) with the sum of content minutes toward the class target, a bar with
+ * the lower target marked, "Ready for packing" when a package can be made, and the cards in the group. The groups come from
+ * the server (queueLogic.batchGroups); here only those with visible cards after search and filter are shown.
+ */
 function batchGroups(summary) {
   const visibleOnes = new Map(summary.map((k) => [k.id, k]));
   const groups = (t.data.batchQueue ?? [])

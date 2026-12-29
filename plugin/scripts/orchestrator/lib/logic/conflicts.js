@@ -717,8 +717,10 @@ function liveAttempt(o, now = Date.now()) {
  * LOCK-SHRINK-1 (owner 14.12 and 15.12): the files an active task holds against other tasks. A task in review with no
  * live agent (its current attempt neither running nor a live reservation) holds only the files its branch changes vs
  * the base right now (`git diff --name-only <base>...<branch>`, the merge base, so after a partial merge with nothing
- * left unmerged it holds none). Every other active task, and a review task whose diff cannot be read (no branch, git
- * fails), holds its full owned_files (fail closed). owned_files itself never changes: it stays the record of what the
+ * left unmerged it holds none; nor when the branch is gone and its merge is in the base, reviewClaim). Every other active
+ * task, and a review task whose diff cannot be read, holds its full owned_files (fail closed), with two exceptions: an
+ * area past its end time holds none, and a review task with a kept gone mark (keptFiles) holds all but the files that
+ * mark names. owned_files itself never changes: it stays the record of what the
  * task may touch (merge guard, drift), and the candidate side of a claim check (start, fill, resume) keeps it.
  * WHY: owned_files is a guess made at the start, often wide (SETTINGS-CUT-B held 81 files); while the task waits in
  * review, fix rounds or merge, the wide guess blocked tasks on files it never touched, and only a person freed them.

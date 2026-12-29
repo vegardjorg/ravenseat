@@ -200,7 +200,6 @@ const commandWord = (t) =>
     .replace(/\.(exe|cmd|bat|ps1)$/i, '')
     .toLowerCase();
 
-/** Skip env prefixes (FOO=bar), "command", "exec", "env", "sudo" and PowerShell assignment ($x = …). */
 /** env's options that take a separate value (`env -u NAME`, `env -C DIR`). */
 const ENV_VALUE_OPTIONS = new Set(['-u', '--unset', '-C', '--chdir']);
 /** env's split-string option: the next word is a command line of its own (`env -S "git push …"`). */
@@ -286,6 +285,10 @@ function afterRunnerOptions(t, j, valueLetters) {
   return j;
 }
 
+/**
+ * The index of the command word: past env prefixes (FOO=bar), env and the runners (PREFIX_RUNNERS) with their options,
+ * shell keywords (PREFIX_KEYWORDS) and a PowerShell assignment ($x = …).
+ */
 function firstWordIndex(t) {
   let i = 0;
   for (;;) {

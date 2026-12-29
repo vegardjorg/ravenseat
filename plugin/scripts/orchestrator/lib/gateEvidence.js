@@ -1830,9 +1830,10 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
 }
 
 /**
- * The push guard's reason to deny a queue agent's shell command that could forge evidence, or null: it names the store
- * file, or it passes `--evidence` or `--cwd` to the gate runner (`ravenseat gates`, `gates.mjs`). A track runs its own gates
- * without either flag; only the orchestrator's side records evidence.
+ * The push guard's reason to deny a queue agent's shell command that could forge evidence or trusted state, or null. Denied:
+ * naming the gate evidence or one of the other record files checked below, even to read it; `--evidence`, `--cwd` or `--in`
+ * to the gate runner (`ravenseat gates`, `gates.mjs`), as only the orchestrator's side records evidence; and a shell write
+ * to the queue's state.
  * AUD-B3-6 (B17): the checks read the command without its text (withoutTextArgs): a search (`grep "gate-evidence"`) and
  * a message (`git commit -m "fix owner-log"`) name no file they write.
  * SHELL-DENY-FAMILIES-1: the state files and folders a shell write may not touch come from the register

@@ -186,17 +186,6 @@ function nightEnd(queue, t, tz) {
 
 const iso = (ms) => new Date(ms).toISOString();
 
-/**
- * Play the queue forward.
- * @param {object} queue the queue (queue.json); not changed
- * @param {{ now?: number, tz?: string, quotaSlots?: number|null, loadSlots?: number|null, model?: object }} [option]
- *   tz: the time zone of the night window (the machine's by default); quotaSlots: quotaSlotsFrom; loadSlots: the
- *   load-aware slot count (loadSlotsFor(...).slots when active); model: ratioModel (computed from the queue by default);
- *   minutesOf(o, d, elapsedMin): the whole length in minutes of one task (d = durationFor), for one run of the
- *   uncertainty band (lib/scheduleUncertainty.js draws it); d.minutes, the median, by default
- * @returns {object} see the test for the shape: now, rough, slots, answer, tasks, unscheduled, proposed, steps, end,
- *   night, precision
- */
 const HEAVY_TASK_KEYS = new Set(['mission', 'changelog', 'cost']);
 const TERMINAL_STATUS = new Set(['done', 'cancelled']);
 
@@ -239,6 +228,17 @@ function slimQueueForSchedule(queue) {
   };
 }
 
+/**
+ * Play the queue forward.
+ * @param {object} queue the queue (queue.json); not changed
+ * @param {{ now?: number, tz?: string, quotaSlots?: number|null, loadSlots?: number|null, model?: object }} [option]
+ *   tz: the time zone of the night window (the machine's by default); quotaSlots: quotaSlotsFrom; loadSlots: the
+ *   load-aware slot count (loadSlotsFor(...).slots when active); model: ratioModel (computed from the queue by default);
+ *   minutesOf(o, d, elapsedMin): the whole length in minutes of one task (d = durationFor), for one run of the
+ *   uncertainty band (lib/scheduleUncertainty.js draws it); d.minutes, the median, by default
+ * @returns {object} see the test for the shape: now, rough, slots, answer, tasks, unscheduled, proposed, steps, end,
+ *   night, precision
+ */
 function schedule(queue, option = {}) {
   const now = option.now ?? Date.now();
   const tz = option.tz ?? L.NIGHT_TZ;

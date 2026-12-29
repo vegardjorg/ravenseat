@@ -12,8 +12,6 @@
 //
 // Used by: queue-board.mjs (builds ctx), queue-board/data/state.mjs and statistics.mjs, and queue-board/api/ (branchFor,
 // branchInfo, uncommitted, BRANCH_PATTERN, BRANCH_PREFIX).
-// Tested in: lib/__tests__/queueBoardState.test.ts, queueBoardServe.test.ts, __tests__/approvalLive.test.ts and the other
-// tests that start the board server (__tests__/queueAttempt.test.ts).
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
