@@ -62,6 +62,9 @@ const INFRA_LOG = [
   { reason: 'cancelled', re: /the operation was canceled|the run was canceled|was cancelled/i },
 ];
 
+/** A line that names a failed test: vitest, jest and go (FAIL), pytest (FAILED file::test), go's own line, node --test (✖, or `not ok` that is no TODO or SKIP). */
+const FAILED_TEST = /^\s*(?:FAIL\s+\S|FAILED\s+\S+::|--- FAIL:|✖\s|not ok \d+(?!.*# (?:TODO|SKIP)))/;
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const short = (sha) => String(sha ?? '').slice(0, 7);
 const positive = (v, standard) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : standard);
@@ -233,7 +236,8 @@ function preferBatchGreen(newest, all) {
 
 /**
  * Why one red run is red: { kind: "check"|"infra", reason }. Infra: a conclusion that is infra by itself, a failed job
- * that never ran a step (no runner), log text that names the infrastructure, or no failed log at all. Otherwise a check.
+ * that never ran a step (no runner), log text that names the infrastructure while no line names a failed test, or no failed
+ * log at all. Otherwise a check.
  * @param {{ run: object, log?: string, jobs?: object[]|null }} x
  */
 function classify({ run, log = '', jobs = null }) {
@@ -241,6 +245,8 @@ function classify({ run, log = '', jobs = null }) {
   if (INFRA_CONCLUSION[c]) return { kind: 'infra', reason: INFRA_CONCLUSION[c] };
   if (c === 'action_required') return { kind: 'infra', reason: 'approval' };
   const text = String(log ?? '');
+  // Before the words below: a test's name, its file or the app's own output can hold any of them.
+  if (logLines(text).body.some((l) => FAILED_TEST.test(l))) return { kind: 'check', reason: 'a check failed' };
   for (const p of INFRA_LOG) if (p.re.test(text)) return { kind: 'infra', reason: p.reason };
   const failedJobs = (jobs ?? []).filter((j) => isObject(j) && j.conclusion && !GREEN.has(String(j.conclusion)));
   if (failedJobs.length && failedJobs.every((j) => !Array.isArray(j.steps) || j.steps.length === 0))
@@ -382,16 +388,11 @@ const redFileName = (sha) => `ci-red-${short(sha)}.md`;
 const GH_LOG_LINE = /^([^\t]*)\t[^\t]*\t(.*)$/;
 const GH_STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
 
-/**
- * The digest of one failed log: the failed job names (from the log prefix, else the failed jobs in `jobs`), the failed
- * test names and the unique error lines, both from lib/outputTrim.js trim (the same digest the heavy runner prints).
- * Not redacted here: redFile redacts the whole file. Pure.
- * @returns {{ jobs: string[], tests: string[], errors: { line: string, count: number }[] }}
- */
-function logDigest(log, jobs = null) {
+/** A failed log's job names and its lines, without gh's prefix, its time and the colour codes. */
+function logLines(log) {
   const names = [];
   const body = [];
-  // CI-RED-NAMES-1: gh writes a colour code as the two characters `^[`, which hid every FAIL line from trim below.
+  // CI-RED-NAMES-1: gh writes a colour code as the two characters `^[`, which hid every FAIL line from the readers.
   const { ANSI } = require('./failureSignature.js');
   for (const raw of String(log ?? '').replace(ANSI, '').split(/\r?\n/)) {
     const m = GH_LOG_LINE.exec(raw);
@@ -400,6 +401,17 @@ function logDigest(log, jobs = null) {
       body.push(m[2].replace(GH_STAMP, ''));
     } else body.push(raw);
   }
+  return { names, body };
+}
+
+/**
+ * The digest of one failed log: the failed job names (from the log prefix, else the failed jobs in `jobs`), the failed
+ * test names and the unique error lines, both from lib/outputTrim.js trim (the same digest the heavy runner prints).
+ * Not redacted here: redFile redacts the whole file. Pure.
+ * @returns {{ jobs: string[], tests: string[], errors: { line: string, count: number }[] }}
+ */
+function logDigest(log, jobs = null) {
+  const { names, body } = logLines(log);
   if (!names.length)
     for (const j of jobs ?? [])
       if (isObject(j) && j.conclusion && !GREEN.has(String(j.conclusion)) && j.name && !names.includes(String(j.name))) names.push(String(j.name));

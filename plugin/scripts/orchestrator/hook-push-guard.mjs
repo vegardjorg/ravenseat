@@ -596,7 +596,28 @@ function answeredSecret(cwd, k, question, result, source, chat, readGit) {
   }
 }
 
-/** Is the line a git push in any form the guard knows (a dry run, `-c alias.x=push`, inside a wrapper)? */
+/** The flags a push may have beside its dry run flag in dryPushLine: none takes a value or takes the dry run back. */
+const DRY_PUSH_FLAGS = new Set(['--dry-run', '-n', '-u', '--set-upstream', '-v', '--verbose', '-q', '--quiet', '--porcelain', '--progress', '--no-verify', '--tags', '--follow-tags', '2>&1']);
+
+/**
+ * Does the line push nothing: every command on it a `git push` with --dry-run or -n, or one that only shows its output (a
+ * `cd` too)? What this does not read plainly (another flag, a variable, another command) is no dry run, so its use of the
+ * owner's word is recorded.
+ */
+function dryPushLine(command, powershell) {
+  const SC = require('./lib/shellCommands.js');
+  let pushes = 0;
+  const reads = SC.commandList(command, 0, { powershell }).commands.every((c) => {
+    if (/^(?:cd|head|tail|grep|wc)$/.test(SC.commandWord(c.t[c.i0]))) return true;
+    const g = SC.gitInvocation(c.t, c.i0);
+    if (g?.sub !== 'push' || !g.args.some((a) => a === '--dry-run' || a === '-n')) return false;
+    pushes += 1;
+    return g.args.every((a) => DRY_PUSH_FLAGS.has(a) || /^[\w./:@~^][\w./:@~^-]*$/.test(a));
+  });
+  return reads && pushes > 0;
+}
+
+/** Is the line a git push in any form the guard knows (a dry run,`-c alias.x=push`, inside a wrapper)? */
 function isPushLine(command, powershell) {
   const SC = require('./lib/shellCommands.js');
   return SC.looksLikePush(command) || SC.commandList(command, 0, { powershell }).commands.some((c) => SC.isGitPush(SC.gitInvocation(c.t, c.i0)));
@@ -1362,7 +1383,8 @@ export function decideShell(p, ctx = {}) {
   // PUSH-FRICTION-1 (P0-2): a call a folded check refuses (owner-first, prompt shape; ctx.denies) never runs, so the
   // word is not used for it.
   const refused = Array.isArray(ctx.denies) && ctx.denies.length > 0;
-  if (chatLine && !refused && (!answer || answer.decision === 'allow')) {
+  // A dry run pushes nothing: the word lets it through but is not used, or a later "wait" would no longer hold the real push.
+  if (chatLine && !refused && (!answer || answer.decision === 'allow') && !dryPushLine(pushLine, tool === 'PowerShell')) {
     const used = typeof chatCommit === 'function' ? chatCommit() : undefined;
     if (used === true || used === require('./lib/pushBatch.js').CHAT_WORD_UNRECORDED) {
       const line = used === true ? chatLine : `${chatLine} ${used}`;

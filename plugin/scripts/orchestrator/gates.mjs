@@ -2337,7 +2337,8 @@ const recorded = overloadOnly() && !surfaceChange ? closeOverloaded() : recordEv
   zeroTests,
   testsSeen: TESTS_SEEN,
   // A --full entry only (QUICK-FAIL: a --quick file rerun's red files never reach the evidence).
-  failingFiles: mode === 'full' ? (fileRerunRed ?? failingFilesOfRun()) : null,
+  // None when fail-fast left a command unstarted: a --delta repairs the files named here, and that command never ran.
+  failingFiles: mode === 'full' && !skippedAfterRed.length ? (fileRerunRed ?? failingFilesOfRun()) : null,
   deltaFields: DELTA
     ? { base: DELTA.base, cleanAfter: cleanAfter === true, changed: [...DELTA.cls.tests, ...DELTA.cls.docs], ranFiles: ranFilesOfRun() }
     : mode === 'quick' && (narrowed || failedCount)

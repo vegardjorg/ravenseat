@@ -33,7 +33,7 @@ const FAKE_VITEST = [
   'const red = [];',
   'for (const f of files) {',
   "  const marker = path.join(process.env.MARK_DIR, f.replace(/[\\\\/]/g, '_'));",
-  "  let isRed = plan[f] === 'red';",
+  "  let isRed = plan[f] === 'red' || (plan[f] === 'by-content' && fs.readFileSync(f, 'utf8').includes('broken'));",
   "  if (plan[f] === 'flaky' && !fs.existsSync(marker)) { fs.writeFileSync(marker, '1'); isRed = true; }",
   '  if (isRed) red.push(f);',
   "  console.log(isRed ? ` ❯ ${f} (1 test | 1 failed) 3ms` : ` ✓ ${f} (1 test) 2ms`);",
@@ -82,6 +82,7 @@ function project(tests: Record<string, string>, full: string[], gates: Record<st
     files: {
       'README.md': 'start\n',
       'tests.json': JSON.stringify(tests),
+      [A]: '// broken\n',
       'redteam.js': step('redteam', 0),
       'redteam-red.js': step('redteam-red', 1),
       'last.js': step('last', 0),
@@ -110,8 +111,8 @@ function project(tests: Record<string, string>, full: string[], gates: Record<st
   delete env.QUEUE_GATE_FAIL_FAST;
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
   env[pathKey] = `${bin}${path.delimiter}${env[pathKey] ?? ''}`;
-  const gatesRun = () => {
-    const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), '--full'], { encoding: 'utf8', env, cwd: dir });
+  const gatesRun = (kind = '--full') => {
+    const r = spawnSync(process.execPath, [path.join(ORCH, 'gates.mjs'), kind],{ encoding: 'utf8', env, cwd: dir });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   /** The fake vitest's command lines and the steps' names, in the order they ran. */
@@ -131,7 +132,13 @@ function project(tests: Record<string, string>, full: string[], gates: Record<st
     const rows = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
     return rows.filter((r) => r.event === 'gate').at(-1) ?? {};
   };
-  return { data, gatesRun, calls, evidence, gateRow };
+  /** The red test file fixed in a commit of its own. */
+  const fixTest = () => {
+    fs.writeFileSync(path.join(dir, A), '// fixed\n');
+    const r = spawnSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'fix', '--', A], { encoding: 'utf8', env, windowsHide: true });
+    expect(r.status, r.stderr).toBe(0);
+  };
+  return { data, gatesRun, calls, evidence, gateRow, fixTest };
 }
 
 describe('a fail-fast red full run: file rerun, then the skipped commands (FAILFAST-RERUN-1)', () => {
@@ -174,6 +181,24 @@ describe('a fail-fast red full run: file rerun, then the skipped commands (FAILF
     const entry = p.evidence().at(-1);
     expect(entry).toMatchObject({ kind: 'full', ok: false, failed: ['vitest run'] });
     expect(p.gateRow()).toMatchObject({ exit: 1, not_run: ['node redteam.js'] });
+  }, 120_000);
+
+  it('a red run that left a command unstarted is not repaired by a delta run; one that ran them all is', () => {
+    const quick = { quick: ['vitest run'] };
+    const cut = project({ [A]: 'by-content', [B]: 'green' }, ['vitest run', 'node redteam.js'], quick);
+    expect(cut.gatesRun().code).toBe(1);
+    expect(cut.gateRow()).toMatchObject({ not_run: ['node redteam.js'] });
+    cut.fixTest();
+    const refused = cut.gatesRun('--delta');
+    expect(refused.out).toContain('is red and recorded no failing test files; run ravenseat gates --full');
+    expect(refused.code).not.toBe(0);
+    expect(cut.evidence().filter((e) => e.kind === 'delta' && e.ok)).toEqual([]);
+
+    const whole = project({ [A]: 'by-content', [B]: 'green' }, ['node redteam.js', 'vitest run'], quick);
+    expect(whole.gatesRun().code).toBe(1);
+    whole.fixTest();
+    const repaired = whole.gatesRun('--delta');
+    expect(repaired.code, repaired.out).toBe(0);
   }, 120_000);
 
   it('A3/A4: a skipped command red after a green file rerun makes the run red, names it, and the rest stay not started', () => {
