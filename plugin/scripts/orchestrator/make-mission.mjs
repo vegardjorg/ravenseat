@@ -27,7 +27,8 @@
 //     track block and the checklist.
 //   - The read-first list: "Read these in your first turn, all in the same turn:" and the existing repo paths the
 //     track content names (a "Read also" section first, at most 12; missionText.js readFirstPaths), in three tiers
-//     (must read, relevant range, other reference: missionText.js readFirstSizes). No paths, no block.
+//     (must read, relevant range, other reference: missionText.js readFirstSizes). No paths, no block. A file only the
+//     briefs or the catalog excerpt name is not in it (READ-FIRST-1).
 //   - The task's documents come first in that list (roadmap 0p2 B3): optional header lines before the "## " heading,
 //       READ: <entry>     a link to read ("docs/plan.md:6-7"), written by the queue from the plan entry and `sources`
 //       PRIVATE: <label>  a private document (privatePaths read: false): a line that says to ask for an excerpt

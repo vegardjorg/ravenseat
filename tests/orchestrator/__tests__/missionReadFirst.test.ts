@@ -16,6 +16,11 @@ import { cleanEnv } from './helpers/runNode';
 
 import { readFirstPaths, readFirstBlock, repoFileExists, READ_FIRST_MAX } from '../../../plugin/scripts/orchestrator/missionText';
 
+/* eslint-disable @typescript-eslint/no-require-imports */
+const EXT = require('../../../plugin/scripts/orchestrator/lib/logic/external.js');
+const BRIEFS = require('../../../plugin/scripts/orchestrator/lib/briefs.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
+
 /** An exists function over a fixed set of repo-relative files. */
 const only = (...files: string[]) => {
   const set = new Set(files);
@@ -99,6 +104,42 @@ describe('readFirstPaths', () => {
       'src/read.ts',
       'src/done.test.ts',
     ]);
+  });
+
+  describe('READ-FIRST-1: the briefs and the catalog text around the task name no files to read', () => {
+    const brief = (id: string, body: string[]) => ({ file: `${id}.md`, id, title: id, applies: null, paths: [], always: true, body, cutLines: 0 });
+    const TYPES = 'node_modules/vitest/dist/index.d.ts';
+    /** The real track block, with the real brief section and a catalog section in the form the queue writes it. */
+    const block = (task: object, text: string, briefs = [brief('P', ['- Plain words; never edit README.md.', '- See src/util.ts.'])]) => {
+      const t = { id: 'T1', title: 'one', class: 'K', owned_files: ['src/own.ts'], ...task };
+      const catalog = [
+        '**From the project catalog** (`docs/queue/catalog/`, chosen for this task\'s files; about 100 of at most 1500 tokens; nothing cut):',
+        '- **Dependencies these files import** (read the installed types or README, not your memory):',
+        `  - vitest 3.2.4 (locked; types in \`${TYPES}\`)`,
+      ];
+      return EXT.trackBlock(t, { tasks: [t] }, { text, catalog, briefs: BRIEFS.section(briefs, t).lines, riskFirst: { zones: [] } });
+    };
+    const exists = only('README.md', TYPES, 'src/own.ts', 'src/util.ts', 'src/read.ts', 'docs/rules.md', 'src/mission.ts');
+
+    it('a file named only there stays out, and the text after them still counts', () => {
+      const text = block({}, 'Change src/mission.ts.');
+      expect(text).toContain('README.md');
+      expect(text).toContain(TYPES);
+      expect(readFirstPaths(text, exists)).toEqual(['src/mission.ts', 'src/own.ts']);
+      const two = [brief('P', ['- Never edit README.md.']), brief('R', ['1. See src/util.ts.'])];
+      expect(readFirstPaths(block({}, 'Change src/mission.ts.', two), exists)).toEqual(['src/mission.ts', 'src/own.ts']);
+    });
+
+    it('a file the task owns, reads or names in its own text is listed, README.md too', () => {
+      expect(readFirstPaths(block({ owned_files: ['README.md'] }, 'Do it.'), exists)).toEqual(['README.md']);
+      expect(readFirstPaths(block({ reads: ['README.md'] }, 'Do it.'), exists)).toEqual(['src/own.ts', 'README.md']);
+      expect(readFirstPaths(block({}, `Fix README.md and the types in ${TYPES}.`), exists)).toEqual(['README.md', TYPES, 'src/own.ts']);
+    });
+
+    it('a brief line that tells the track to read a file still lists it, one that says never to read it does not', () => {
+      const p = brief('P', ['1. Read docs/rules.md before you build.', '2. Never read src/util.ts.', '3. Never edit README.md.']);
+      expect(readFirstPaths(block({}, 'Do it.', [p]), exists)).toEqual(['docs/rules.md', 'src/own.ts']);
+    });
   });
 
   it('never mistakes a URL, a glob or markdown for a path', () => {
@@ -194,6 +235,8 @@ describe('make-mission.mjs writes the static protocol first, then the read-first
           'BRANCH: queue/T2',
           '',
           '## TRACK T2 (two; class K, estimate 30 min)',
+          '',
+          ...BRIEFS.section([{ file: 'P.md', id: 'P', title: 'p', applies: null, paths: [], always: true, body: ['- Never edit docs/spec.md.'], cutLines: 0 }], {}).lines, // READ-FIRST-1
           '',
           'Change src/missing.ts only.',
           '',
