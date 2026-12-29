@@ -14,6 +14,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On the board, an auto-accept cap that is not a number ("60 min") gives an error and no longer removes the cap, and an answer to a question whose choices changed after the card was drawn is not saved: the card asks you to look again.
 - Packing tasks that are in the focus no longer pauses the queue, a handover.json that does not parse is kept as a copy before the next write, and a finding reported again after it was dropped or fixed shows as new.
 - A merge stops and names the key instead of dropping a translation text the task changed, the newest build round's report counts after a change of client, and a single edited control file is named in the warning.
+- Updating a copied-in install (`node scripts/install.mjs <project> --overwrite`) keeps your own lines in `CLAUDE.queue.md` and `docs/queue/`, and names each file it replaced; `ravenseat machines stop` also works after the time limit when the machine never answers again.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.

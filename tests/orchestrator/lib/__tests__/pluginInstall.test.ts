@@ -13,6 +13,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const PI = require('../../../../plugin/scripts/orchestrator/lib/pluginInstall.js') as any;
@@ -521,6 +522,58 @@ describe('the plugin section is always on (doctor.installCheck retired in SETTIN
     expect(on.map((c) => c.status)).not.toContain('FAIL');
     expect(run({ baseBranch: 'main', doctor: { installCheck: false } }).length).toBeGreaterThan(0);
   }, 60_000);
+});
+
+// The real installer: only it shows what the documented update of a copied-in install does to the user's files.
+describe('an update of a copied-in install (install.mjs --overwrite)', () => {
+  it("keeps the user's own lines, names the replaced files, and leaves a copy alone when the edits conflict", () => {
+    const target = tempDir('pi-vendored-');
+    const install = (...flags: string[]) => {
+      const r = spawnSync(process.execPath, [path.resolve(__dirname, '..', '..', '..', '..', 'scripts', 'install.mjs'), target, ...flags], { encoding: 'utf8', env: cleanEnvNoGit(), timeout: 60_000, windowsHide: true });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    const at = (rel: string) => path.join(target, ...rel.split('/'));
+    const read = (rel: string) => fs.readFileSync(at(rel), 'utf8').replace(/\r\n/g, '\n'); // git may have changed the line endings
+    const RULES = 'CLAUDE.queue.md';
+    const TEMPLATE = 'docs/queue/mission-template.md';
+    const SKILL = '.claude/skills/queue/SKILL.md';
+    const base = (rel: string) => at(`scripts/.queue/setup-base/${rel}`);
+    install();
+    const shipped = { [RULES]: read(RULES), [TEMPLATE]: read(TEMPLATE), [SKILL]: read(SKILL) };
+
+    // As installed from an older version, which had one line less at the end; then the user's own line at the top.
+    for (const rel of [RULES, TEMPLATE]) {
+      const older = `${shipped[rel].trimEnd().split('\n').slice(0, -1).join('\n')}\n`;
+      fs.writeFileSync(base(rel), older);
+      fs.writeFileSync(at(rel), `my own line\n${older}`);
+    }
+    fs.writeFileSync(at(SKILL), 'my skill\n');
+    // The first read of a thousand files that were just written can take most of a minute; without them they are copied again.
+    const noScripts = () => fs.rmSync(at('scripts/orchestrator'), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    noScripts();
+    const dry = install('--overwrite', '--dry');
+    expect(read(SKILL)).toBe('my skill\n');
+    const out = install('--overwrite');
+    for (const rel of [RULES, TEMPLATE]) expect(read(rel)).toBe(`my own line\n${shipped[rel]}`);
+    expect(dry).toContain(`would replace: ${SKILL}\n`); // and none that was the same already
+    expect(out).toContain(`replaced: ${SKILL}\n`);
+    expect(read(SKILL)).toBe(shipped[SKILL]);
+
+    // The same line changed by the user and by the new version, and a copy without a record of what was installed.
+    const [first, ...rest] = shipped[RULES].split('\n');
+    fs.writeFileSync(base(RULES), [`${first} old`, ...rest].join('\n'));
+    const mine = [`${first} mine`, ...rest].join('\n');
+    fs.writeFileSync(at(RULES), mine);
+    fs.rmSync(base(TEMPLATE));
+    noScripts();
+    const again = install('--overwrite');
+    expect(read(RULES)).toBe(mine);
+    expect(read(TEMPLATE)).toBe(`my own line\n${shipped[TEMPLATE]}`);
+    expect(again).toContain(`scripts/.queue/setup-merge/${RULES}`);
+    expect(read(`scripts/.queue/setup-merge/${RULES}`)).toContain('<<<<<<< your copy');
+    expect(again).toMatch(new RegExp(`not merged .*${TEMPLATE}`));
+  }, 120_000);
 });
 
 // FX-3 (FR-43, FR-48): a session keeps the plugin folder it started with, so after an update the running copy can be

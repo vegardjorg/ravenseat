@@ -513,6 +513,7 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   let ended = null; // how the client ended, as the worker says it
   let lost = null; // why the work is not home
   let wanted = null; // why the client is to end: stopped, timed-out, closed
+  let toldAt = 0; // when a stop or a closed attempt took the place of the time limit
   let confirmed = null; // its state after a stop
   let asking = false;
   let over = false; // it wrote more events than we take
@@ -636,8 +637,9 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
         save({ stop: 'confirmed' }); // the client has ended; only its end is not written
         return lose(r.why);
       }
-      // At the time limit it is asked for as long as it takes: the machine can be away, and its own limit ends the client.
-      if (STUCK.has(r.code) || (wanted !== 'timed-out' && Date.now() - since >= times.stopTry)) {
+      // At the time limit it is asked for as long as it takes: the machine can be away, and its own limit ends the client. A stop
+      // or a closed attempt ends that wait too (`look`), for a machine that is gone for good.
+      if (STUCK.has(r.code) || (wanted !== 'timed-out' && Date.now() - Math.max(since, toldAt) >= times.stopTry)) {
         save({ stop: 'unconfirmed' });
         lose(`the stop is not confirmed: ${r.why}`);
       }
@@ -646,13 +648,21 @@ function remoteRun(p, files, link, { times, isOpen, eventsMax }) {
   let lookedAt = Date.now();
   /** Every second: is there a reason to end it? */
   const look = () => {
-    if (wanted) return want(wanted);
-    if (fs.existsSync(files.stop)) return want('stopped');
+    const late = wanted === 'timed-out' && !confirmed; // the machine has not answered since the time limit
+    if (wanted && !late) return want(wanted);
+    const told = (why) => {
+      if (late) {
+        wanted = why;
+        toldAt = Date.now();
+      }
+      want(why);
+    };
+    if (fs.existsSync(files.stop)) return told('stopped');
     const began = Date.parse(state.started_at ?? '');
-    if (Number.isFinite(began) && Date.now() - began > LATE_MS) return want('timed-out');
+    if (late || (Number.isFinite(began) && Date.now() - began > LATE_MS)) want('timed-out');
     if (Date.now() - lookedAt < times.look) return undefined;
     lookedAt = Date.now();
-    return isOpen(p) === false ? want('closed') : undefined;
+    return isOpen(p) === false ? told('closed') : undefined;
   };
 
   // -- The start

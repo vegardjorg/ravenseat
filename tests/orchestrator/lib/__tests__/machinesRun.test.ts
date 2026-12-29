@@ -612,6 +612,29 @@ describe.concurrent('a task on another machine', { timeout: TEST_MS }, () => {
     expect(await w.finished()).toMatchObject({ done: false, outcome: 'timed-out', commits: 1 });
   });
 
+  it.each(['a stop', 'a closed attempt'])('past the time limit the follower of a machine that is away waits on, and %s ends it', async (how) => {
+    const w = world(['commit made.txt', 'say ready', 'wait never']);
+    await w.launch();
+    await contacted(w);
+    await until(() => texts(w).includes('ready'), 'the commit over there');
+    w.mine[0].kill('SIGKILL');
+    await w.gone(w.mine[0]);
+    fs.writeFileSync(w.remote, JSON.stringify({ ...readJson(w.remote), started_at: new Date(Date.now() - 5 * 3_600_000).toISOString() }));
+    w.put('away');
+    const follower = w.startFollower(w.f.start);
+    await until(() => readJson(w.remote)?.stop === 'asked', 'the stop at the time limit');
+    await new Promise((r) => setTimeout(r, 3000)); // twice as long as a stop from the owner is tried
+    expect(follower.exitCode).toBeNull();
+    if (how === 'a closed attempt') w.setQueue('ended');
+    else expect(await C.stop(['T-1'], w.control({ times: { beatWait: 100, stop: 20_000 } }))).toBe(1);
+    expect(await w.finished()).toMatchObject({ done: false, outcome: 'not-home', error_tail: expect.stringContaining('the stop is not confirmed') });
+    if (how === 'a closed attempt') return;
+    w.drop('away');
+    expect(await C.sync([], w.control())).toBe(0);
+    expect(await until(() => readJson(w.f.finish)?.outcome === 'stopped' && readJson(w.f.finish), 'stopped')).toMatchObject({ commits: 1 });
+    await w.free();
+  });
+
   it('work that was not committed after a clean run stays on the worker', async () => {
     const w = world(['write left.txt', 'report', 'success']);
     await w.launch();
