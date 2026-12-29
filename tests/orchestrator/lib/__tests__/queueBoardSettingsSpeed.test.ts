@@ -35,6 +35,32 @@ function routes(o: { statistics?: () => any; statisticsPart?: (...a: unknown[]) 
   return { get: (query = '') => r.getSettings({}, {}, new URL(`http://localhost/api/settings${query}`)), calls };
 }
 
+describe('POST /api/limit asks for the usage only for the daily budget, and never builds the statistics', () => {
+  /** limit() with a fake context: what was read, and the usage the guard rules got. */
+  const limit = async (name: string, last: unknown) => {
+    const calls: string[] = [];
+    const ctx = {
+      guard: (_queue: unknown, _what: unknown, given: { usageToday?: number }) => (calls.push(`usage ${given.usageToday ?? 'none'}`), { info: [] }),
+      statistics: () => (calls.push('statistics'), { data: { keyFigures: { usageToday: 1 } } }),
+      statisticsLast: () => (calls.push('statisticsLast'), last),
+    };
+    const c = { info: [], queueNow: () => ({ tasks: [], limits: {} }), no: (message: string) => ({ message }), run: async (args: string[]) => (calls.push(args.join(' ')), { status: 200, answer: { ok: true } }) };
+    await settingRoutes(ctx).limit({ name, val: '3' }, c);
+    return calls;
+  };
+  const built = (daysAgo: number) => ({ data: { keyFigures: { usageToday: 7 }, costPerDay: [{ day: TK.dayFor(new Date(Date.now() - daysAgo * 36 * 3_600_000).toISOString()), usd: 7 }] } });
+
+  it.each(['maxConcurrent', 'nightRun', 'maxPerDomain'])('%s reads neither', async (name) => {
+    expect(await limit(name, built(0))).toEqual(['usage none', `limit ${name} 3`]);
+  });
+
+  it('dailyBudget takes the last answer; none yet, or one from another day, is no usage', async () => {
+    expect(await limit('dailyBudget', built(0))).toEqual(['statisticsLast', 'usage 7', 'limit dailyBudget 3']);
+    expect(await limit('dailyBudget', built(1))).toEqual(['statisticsLast', 'usage none', 'limit dailyBudget 3']);
+    expect(await limit('dailyBudget', null)).toEqual(['statisticsLast', 'usage none', 'limit dailyBudget 3']);
+  });
+});
+
 describe('GET /api/settings?part=stats and unknown parts (BOARD-SETTINGS-SPEED-2)', () => {
   it("?part=stats sends today's usage and the models alone, after the background build", async () => {
     const r = routes({ statisticsPart: async () => ({ data: {} }) });

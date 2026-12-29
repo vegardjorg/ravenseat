@@ -1,7 +1,8 @@
 // =============================================================
 // explain.js: why one task stands where it stands (`ravenseat explain <ID>`).
 //
-// The answer is built from the SAME rules the queue starts by, never an own copy: blockersWithPause (dependencies,
+// The answer is built from the SAME rules the queue starts by, never an own copy: neverStarts (the owner's hold, another
+// client's task), the triage skip, blockersWithPause (dependencies,
 // owner questions, file and DB conflicts, parking, paused project, focus), uncommittedCollision, startGuard (usage
 // limit, daily quota, night pause, wind-down, load), selectNext (what fill would start now) and the limits in
 // spaceUse (slots, D+, DB, per domain, the review WIP limit maxReview). For a running task: when it started, the round, an open block, and the last
@@ -29,10 +30,11 @@ function ageText(ms) {
  * @param {object} queue
  * @param {string} id
  * @param {{ L: object, now?: number, uncommitted?: string[], dailyUsage?: number, activity?: { ms: number|null,
- *   source: string|null } | null }} io  L = queueLogic (passed in, so this file has no cycle with it)
+ *   source: string|null } | null, skip?: Set<string>|null }} io  L = queueLogic (passed in, so this file has no cycle
+ *   with it); skip: tasks that wait on an intake triage verdict (cli/triage.mjs triageState)
  * @returns {{ id: string, status: string|null, verdict: string, lines: string[] } | null} null for an unknown task
  */
-function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUsage, activity = null }) {
+function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUsage, activity = null, skip = null }) {
   const tasks = queue.tasks ?? [];
   const o = tasks.find((x) => x.id === id);
   if (!o) return null;
@@ -75,8 +77,13 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
     return head(o.status);
   }
 
-  // Waiting: the same checks selectNext makes, in its order.
-  const why = blockersWithPause(o, queue);
+  // Waiting: the same checks selectNext makes. First what never starts by itself: a hold, another client, a triage verdict.
+  const own = require('./select.js').neverStarts(o);
+  const why = [
+    ...(own ? [own.replace(/\.$/, '')] : []),
+    ...(skip?.has(id) ? ['it waits for a triage verdict (ravenseat triage)'] : []),
+    ...blockersWithPause(o, queue),
+  ];
   for (const w of why) lines.push(`Blocked: ${w}.`);
   const hit = uncommittedCollision(o, uncommitted);
   if (hit) lines.push(`Blocked: ${hit.path} is uncommitted in the main tree and the task owns ${hit.file}.`);

@@ -24,6 +24,7 @@ import { countLines, followLines } from './orchestrator.mjs';
 import { findingsLineNow, findingsStateNow } from './finding.mjs';
 import { inboxLineNow } from './planInbox.mjs';
 import { baseHealthLine } from './baseHealth.mjs';
+import { triageState } from './triage.mjs';
 import { installInfo, showUpdateLine } from './update.mjs';
 
 // The checks before a task starts (PS-3): a D or D+ without its own size is marked where the size is shown.
@@ -538,9 +539,11 @@ export function cmdExplain() {
   }
   const EX = require('./lib/logic/explain.js');
   const active = o.status === 'running' || o.status === 'review';
+  const uncommitted = o.status === 'waiting' ? uncommittedPaths() : [];
   const r = EX.explainTask(queue, id, {
     L,
-    uncommitted: o.status === 'waiting' ? uncommittedPaths() : [],
+    uncommitted,
+    skip: o.status === 'waiting' ? triageState(queue, { uncommitted }).skip : null,
     dailyUsage: o.status === 'waiting' ? dailyUsageFor(queue) : undefined,
     activity: active ? activityFor(queue, o) : null,
   });

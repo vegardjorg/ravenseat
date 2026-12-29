@@ -711,24 +711,30 @@ const readIndex = () =>
 const correctKey = (req) => require('./lib/boardKey.js').keyMatches(KEY, req.headers['x-queue-key']);
 
 /**
- * The request body cap. A write is small (a task id, a form), so 16 KB is plenty; the one exception is the focus plan
- * (POST /api/focus), which may carry up to queueLogic.FOCUS_STEPS_MAX steps of up to ~130 characters each (QA-1c Q12):
- * it gets FOCUS_BODY_MAX, so a plan at the step limit is never refused as "too large" before the limit can answer.
+ * The request body cap. A write is small (a task id, a form), so 16 KB is plenty; two get LARGE_BODY_MAX, so their own
+ * limit answers before this one: the focus plan (POST /api/focus), up to queueLogic.FOCUS_STEPS_MAX steps of up to ~130
+ * characters each (QA-1c Q12), and Add task (POST /api/plan-to-task), whose mission may be 20,000 characters of up to
+ * three bytes each (api/planEdits.mjs MISSION_MAX). A body over its cap is read to its end but not kept, so the caller
+ * can answer it (`tooLarge`); over BODY_CUT the connection is dropped.
  */
 const BODY_MAX = 16_384;
-const FOCUS_BODY_MAX = 131_072;
+const LARGE_BODY_MAX = 131_072;
+const LARGE_BODY_PATHS = new Set(['/api/focus', '/api/plan-to-task']);
+const BODY_CUT = 8_388_608;
 function readBody(req, limit = BODY_MAX) {
   return new Promise((resolve, reject) => {
     let n = 0;
     const chunks = [];
+    const tooLarge = () => reject(Object.assign(new Error('request too large'), { tooLarge: true }));
     req.on('data', (b) => {
       n += b.length;
-      if (n > limit) {
-        reject(new Error('request too large'));
+      if (n <= limit) chunks.push(b);
+      else if (n > BODY_CUT) {
+        tooLarge();
         req.destroy();
-      } else chunks.push(b);
+      } else chunks.length = 0;
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => (n > limit ? tooLarge() : resolve(Buffer.concat(chunks).toString('utf8'))));
     req.on('error', reject);
   });
 }
@@ -1107,8 +1113,9 @@ const server = http.createServer(async (req, res) => {
       return json(res, 415, { ok: false, message: 'application/json only' });
     let b;
     try {
-      b = JSON.parse((await readBody(req, filePath === '/api/focus' ? FOCUS_BODY_MAX : BODY_MAX)) || '{}');
-    } catch {
+      b = JSON.parse((await readBody(req, LARGE_BODY_PATHS.has(filePath) ? LARGE_BODY_MAX : BODY_MAX)) || '{}');
+    } catch (e) {
+      if (e?.tooLarge) return json(res, 413, { ok: false, message: 'The text is too long to send from the board. Make it shorter and try again.' });
       return json(res, 400, { ok: false, message: 'invalid JSON' });
     }
     if (!b || typeof b !== 'object' || Array.isArray(b))

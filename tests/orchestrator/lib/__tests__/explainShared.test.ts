@@ -96,6 +96,32 @@ describe('a limit is full and a file is shared: the limit is the cause, so no fi
   });
 });
 
+describe('a task that never takes a slot by itself: the reason is named, not a file or a slot', () => {
+  const free = (top: Any) => {
+    const q = queue({ wants: ['src/TOP.ts'], top });
+    q.limits.maxConcurrent = 6;
+    return q;
+  };
+  it.each([
+    ['the owner holds it', { hold: { reason: 'wait for Bob', at: '2026-12-28T10:00:00.000Z' } }, 'Blocked: HELD by the owner: wait for Bob (clear: ravenseat pulse-check --unhold TOP'],
+    ['it is for another client', { client: 'codex' }, 'Blocked: waiting for codex: not started as an agent here'],
+    ['its client is unknown', { client: 'nobody' }, 'Blocked: unknown client "nobody"'],
+  ])('%s', (_what, top, reason) => {
+    const q = free(top);
+    expect(chosen(q)).toEqual(['X', 'Y']);
+    const r = explain(q);
+    expect(r.verdict).toBe('blocked');
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toContain(reason);
+  });
+
+  it('it waits for a triage verdict', () => {
+    const r = EX.explainTask(free({}), 'TOP', { L, now: NOW, skip: new Set(['TOP']) });
+    expect(r).toMatchObject({ verdict: 'blocked', lines: ['Blocked: it waits for a triage verdict (ravenseat triage).'] });
+    expect(explain(free({})).verdict).toBe('ready: starts at the next fill');
+  });
+});
+
 describe('the text is as before', () => {
   it('when no file is shared', () => {
     const q = queue({ wants: ['src/TOP.ts'], top: { value: 1 } });

@@ -16,6 +16,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge stops and names the key instead of dropping a translation text the task changed, the newest build round's report counts after a change of client, and a single edited control file is named in the warning.
 - Updating a copied-in install (`node scripts/install.mjs <project> --overwrite`) keeps your own lines in `CLAUDE.queue.md` and `docs/queue/`, and names each file it replaced; `ravenseat machines stop` also works after the time limit when the machine never answers again.
 - A finding kept for later or marked COVERED leaves the not triaged list, combining two findings keeps the data of both, `follow close` keeps the assessment written in the report, finished tasks are archived in groups, and older changelog months are no longer removed early because the newest ones are large
+- The board's edit form keeps values changed elsewhere, an undone automatic project stays undone, limits save without building the statistics, long missions are accepted, an answer given between two waiters wakes the next one at once, and explain names a hold or another client as the reason.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
