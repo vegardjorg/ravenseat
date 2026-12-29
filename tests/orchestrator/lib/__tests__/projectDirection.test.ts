@@ -121,7 +121,8 @@ describe('saving', () => {
     expect(p.read().file.fields.now).toBe('Old');
     expect(p.read().file.rest).toContain('Be nice');
     p.change({ fields: { now: 'New\n## Not a part', not: 'A chat' } });
-    expect(p.text()).toBe('\uFEFFMy notes\r\n\r\n## Goals\r\nBe nice\r\n\r\n## what matters most now:\r\n\r\nNew\r\n### Not a part\r\n\r\n## What matters most now\r\nTwice\r\n\r\n## What it is not meant to be\r\n\r\nA chat\r\n\r\n');
+    const saved = ['\uFEFFMy notes', '', '## Goals', 'Be nice', '', '## what matters most now:', '', 'New', '### Not a part', '', '## What matters most now', 'Twice', '', '## What it is not meant to be', '', 'A chat', '', ''];
+    expect(p.text()).toBe(saved.join('\r\n'));
     expect(p.read().file.fields).toMatchObject({ now: 'New\n### Not a part', not: 'A chat' });
   });
 
