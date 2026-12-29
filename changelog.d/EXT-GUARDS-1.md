@@ -1,0 +1,1 @@
+Fixed: a plain yes to a list with an open question in it no longer answers the proposal beside it, a command behind a line break in double quotes is read like any other, and with Codex or Antigravity a yes to a push of a named branch now lets that push, and only that one, go out.

@@ -242,8 +242,9 @@ lets an ordinary push out even after your "no" in the chat, and from a `codex ex
 readable chat at all, so both the hook and the `pre-push` let its ordinary push go on with that line; a normal `codex exec` whose
 file can be read is still refused. One that overwrites or
 deletes something on the remote is refused there with your word too. In the other modes a push that the mode holds stays held, in the hook too. The
-`pre-push` does not compare your word with what is pushed: a push from a script that the hook does not see can go out while your word is
-still fresh, also to another branch. A builder or a reviewer that Ravenseat started, and any session in a linked worktree, has no chat
+`pre-push` compares your word with what is pushed only when it was for a named branch other than the base or `batch/`: it opens that
+branch alone. After any other word a push from a script that the hook does not see can go out while your word is still fresh, also to
+another branch. A builder or a reviewer that Ravenseat started, and any session in a linked worktree, has no chat
 of yours: with `push.mode` `owner` the `pre-push` refuses its push, also after your "push" and also from `codex exec`. So push from the
 main folder, or from your own terminal. In the other modes it still lets out a push that the mode allows.
 

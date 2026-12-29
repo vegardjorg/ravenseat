@@ -222,7 +222,7 @@ function itemIds(text) {
  * and a recommendation ("1. **T-1:** fix the link. Rec: yes."), or null. In the session's own words (ownWords: a list shown
  * as a quote or code is none). null too when the text asks something outside the list: a yes may then answer that. A
  * question on a line of its own, not indented, right under the last item is outside it. A list with no recommendations (a
- * status list) is no proposal.
+ * status list) is no proposal. null as well when an item that is no proposal asks something (EXT-GUARDS-1).
  */
 function proposalList(text) {
   let items = [];
@@ -248,6 +248,11 @@ function proposalList(text) {
   rest.push(items.at(-1)?.under ?? '');
   if (hasQuestionMark(rest.join('\n')) || new Set(items.map((x) => x.n)).size !== items.length) return null;
   const list = items.filter((x) => LIST_ADVICE.test(x.text)).map((x) => ({ n: x.n, ids: itemIds(x.text) })).filter((x) => x.ids.length);
+  // EXT-GUARDS-1: a yes may answer a point left out here when it asks something. Which point a question in quotes or code
+  // stands in is not read, so with any point left out it counts too.
+  const others = items.filter((x) => !list.some((l) => l.n === x.n));
+  const shown = String(text ?? '').match(/`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|^[ \t]*>.*$/gm) ?? [];
+  if (others.some((x) => hasQuestionMark(x.text)) || (others.length && shown.some(hasQuestionMark))) return null;
   return list.length ? list : null;
 }
 

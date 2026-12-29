@@ -2822,6 +2822,60 @@ describe('OWNER-YES-1: approvals.assent loose and rigid', () => {
     });
   });
 
+  // EXT-GUARDS-1 (M4): a point with no recommendation or no id was dropped, also when it was the question the yes answers.
+  describe('EXT-GUARDS-1: a plain yes to a numbered list where one point is a question', () => {
+    const { shortDigest } = require('../../../../plugin/scripts/orchestrator/lib/opsBatch.js');
+    const LINK = '1. **T-1:** fix the link. Rec: ja.';
+    /** The answers of T-1 as one file, given on this yes to this list: { decision, notes }. */
+    const given = (list: string, said: string) => {
+      let got = { decision: '', notes: '' };
+      withDir((dir) => {
+        transcript(dir, [assistant(list, 'm-1', 3), owner(said, 'u-1', 1)]);
+        const file = join(dir, 'a.json').replace(/\\/g, '/');
+        const bytes = JSON.stringify([{ id: 'T-1', answer: 1 }]);
+        writeFileSync(file, bytes);
+        AA.takeOwnerLineNotes();
+        const f = AA.overrideFinding(`${R} decide --apply ${file} --digest ${shortDigest(bytes)} --by owner --owner-said "${said}"`, { ...wired(dir), ownerLineMode: 'log' });
+        got = { decision: f?.decision ?? 'allow', notes: AA.takeOwnerLineNotes().join('\n') };
+      });
+      return got;
+    };
+
+    it.each([
+      ['with no id', '2. Should I delete the old folder?'],
+      ['with an id and no recommendation', '2. **Q-9:** should I delete the old folder?'],
+      ['with a recommendation and no id', '2. Should I delete the old folder? Rec: ja.'],
+      ['on an indented line of its own', '2. The old folder is still there.\n   Should I delete it?'],
+      ['in quotes', '2. The open one: "Should I delete the old folder?"'],
+      ['in code marks', '2. `Should I delete the old folder?`'],
+    ])('the question %s: the yes does not open the proposal beside it', (_, point) => {
+      for (const list of [`${LINK}\n${point}`, `${point.replace('2.', '1.')}\n${LINK.replace('1.', '2.')}`])
+        for (const said of ['Ja', 'yes', 'Som anbefalt']) expect(given(list, said).decision, `${said}: ${list}`).not.toBe('allow');
+    });
+
+    it('an older list of proposals does not take the yes instead', () => {
+      withDir((dir) => {
+        const file = join(dir, 'a.json').replace(/\\/g, '/');
+        const bytes = JSON.stringify([{ id: 'T-1', answer: 1 }]);
+        writeFileSync(file, bytes);
+        for (const question of ['2. Should I delete the old folder?', '2. `Should I delete the old folder?`']) {
+          transcript(dir, [assistant(LINK, 'm-1', 5), assistant(`1. **T-2:** fix the text. Rec: ja.\n${question}`, 'm-2', 3), owner('Ja', 'u-1', 1)]);
+          const f = AA.overrideFinding(`${R} decide --apply ${file} --digest ${shortDigest(bytes)} --by owner --owner-said "Ja"`, { ...wired(dir), ownerLineMode: 'log' });
+          expect(f?.decision, question).toMatch(/^(ask|deny)$/);
+        }
+      });
+    });
+
+    it('a list with only proposals passes as before, also with a point that only tells something or a proposal put as a question', () => {
+      for (const point of ['2. **T-2:** fix the text. Rec: nei.', '2. The report is saved.', '2. **T-2:** delete the old folder? Rec: nei.', '2. See https://example.com/a?b=1 for the log.'])
+        for (const said of ['Ja', 'yes', 'Som anbefalt']) {
+          const got = given(`${LINK}\n${point}`, said);
+          expect(got.decision, `${said}: ${point}`).toBe('allow');
+          expect(got.notes).toContain('Show the owner these answers');
+        }
+    });
+  });
+
   it('ownerAnswerOf adds the loose reading only when there is one', () => {
     const text = [assistant(ASKED, 'm-1', 3), owner(YES, 'u-1', 2)].join('\n');
     const got = AA.ownerAnswerOf(text);

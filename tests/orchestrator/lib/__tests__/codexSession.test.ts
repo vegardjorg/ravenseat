@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { asks, compacted, padding, runs, says, THREAD, waitingGit, writeSession, type Row } from './codexSessionRows';
+import * as AG from './antigravitySessionRows';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/session.js');
@@ -183,6 +184,48 @@ describe('the owner\'s word for a push in a Codex session (SELF-REST-1)', () => 
     }
     // The hook itself lets no second push go on that yes.
     expect(inHook(path.join(HOME, 'data-yes-used'))).toMatchObject({ ok: false, why: expect.stringContaining('already let one push through') });
+  });
+
+  describe('EXT-GUARDS-1: a yes to a push of another branch, used up by the shell hook', () => {
+    const [ZEROS, OTHER] = ['0'.repeat(40), 'c3'.repeat(20)];
+    const chats: [string, (question: string, answer: string) => string][] = [
+      ['Codex', (question, answer) => writeSession(HOME, [asks(question), ...says(answer)])],
+      ['Antigravity', (question, answer) => AG.writeTranscript(HOME, [AG.asks(question), AG.says(answer)])],
+    ];
+    const ref = (name: string, sha = SHA) => ({ sha, ref: name.startsWith('refs/') ? name : `refs/heads/${name}`, was: ZEROS });
+    /** The hook lets feat/x go on this chat and uses the yes up; then git's own check for each of `pushes`. */
+    const afterHook = (transcript: string, pushes: ReturnType<typeof ref>[][]) => {
+      const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+      fs.mkdirSync(folder, { recursive: true });
+      const inHook = () => PB.pushYesCheck({ transcript, folderOf: () => folder, command: 'git push origin feat/x', kind: 'branch', name: 'feat/x', tip: SHA, git });
+      const used = inHook();
+      expect([used.ok, used.ok && used.commit()], used.why).toEqual([true, true]);
+      expect(inHook()).toMatchObject({ ok: false });
+      return pushes.map((refs) => PB.chatLetsPush({ cfg: {}, transcript, folder, git, refs, to: 'origin' }).ok);
+    };
+
+    it.each(chats)('%s: it lets that branch go in git\'s own check, which comes after, and no other push', (_, chat) => {
+      for (const said of ['yes', 'ja', 'yes, push it', 'push']) {
+        const transcript = chat(`Should I push feat/x at ${SHA.slice(0, 7)}?`, said);
+        expect(afterHook(transcript, [[ref('feat/x')]]), said).toEqual([true]);
+        const others = [[ref('feat/y')], [ref('main')], [ref('batch/x')], [ref('refs/tags/feat/x')], [ref('feat/x'), ref('main')], [ref('feat/x'), ref('feat/y')]];
+        // The word "push" is for the branch as it stands, as before; a plain yes is for the commit the question named.
+        if (!/push/.test(said)) others.push([ref('feat/x', OTHER)]);
+        expect(afterHook(transcript, others), said).toEqual(others.map(() => false));
+      }
+    });
+
+    it('a no, an old yes and a yes to another branch open nothing', () => {
+      const lets = (rows: Row[], more = {}) => {
+        const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+        fs.mkdirSync(folder, { recursive: true });
+        return PB.chatLetsPush({ cfg: {}, transcript: writeSession(HOME, rows), folder, git, refs: [ref('feat/x')], to: 'origin', ...more });
+      };
+      expect(lets([ask('feat/x'), ...says('yes')])).toEqual({ ok: true });
+      for (const more of [{ to: 'fork' }, { refs: null }]) expect(lets([ask('feat/x'), ...says('yes')], more), JSON.stringify(more)).toMatchObject({ ok: false });
+      for (const rows of [[ask('feat/x'), ...says('no, wait')], [ask('feat/x'), ...says('yes', { at: Date.now() - 31 * 60_000 })], [ask('feat/y'), ...says('yes')], [ask('feat/x or feat/y'), ...says('yes')]])
+        expect(lets(rows), JSON.stringify(rows)).toMatchObject({ ok: false });
+    });
   });
 
   it('no word, a no, a yes to something else, an agent\'s session or a row nobody knows the writer of let nothing go', () => {

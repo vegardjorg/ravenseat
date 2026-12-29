@@ -510,6 +510,24 @@ describe('a push from the main folder while another client is the recorded orche
     expect(p.onRemote()).toBe(p.tip());
   });
 
+  it('EXT-GUARDS-1: with Codex and with Antigravity as the host a yes to a push of a named branch opens that branch alone', () => {
+    for (const host of ['codex', 'antigravity']) {
+      const p = project();
+      record(p, host);
+      const question = `Should I push feat/x at ${p.g(['rev-parse', '--short=12', 'develop'])}?`;
+      const env = host === 'codex' ? codexChat(p, [asks(question), ...says('yes')]) : agyChat(p, [AG.asks(question), AG.says('yes')]);
+      for (const other of ['feat/y', 'develop']) {
+        const r = p.push(p.repo, other, env);
+        expect(r.code, `${host}: ${other}`).not.toBe(0);
+        expect(r.all).toContain('chat do not let it through');
+        expect(p.remoteHas(other), `${host}: ${other}`).toBe(false);
+      }
+      const named = p.push(p.repo, 'feat/x', env);
+      expect(named.code, named.all).toBe(0);
+      expect(p.remoteHas('feat/x'), host).toBe(true);
+    }
+  });
+
   // SELF-AUTOPUSH-1: push.mode is the owner's standing word in git's own check too, as in Claude Code's push guard.
   const PLACES = { QUEUE_CONFIG: undefined, QUEUE_ROOT: undefined }; // the project's own config file, as in a real project
   /** A project with this push setting and develop on the remote; `merged` makes one commit per task, as a queue merge does. */

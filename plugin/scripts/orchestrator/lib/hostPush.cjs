@@ -23,8 +23,8 @@
 //
 // The words in the chat: the client's reader (clients/codex/session.js, clients/antigravity/session.js) finds the session file by
 // the id the client gives a command, and lib/pushBatch.js chatLetsPush reads it, as the shell hook does. That hook judges the push
-// line itself and uses the yes up; here a yes that lets one push go is not counted a second time, and what is pushed is not
-// compared with it.
+// line itself and uses the yes up; here a yes that lets one push go is not counted a second time, and what is pushed is
+// compared with it only when it was for another branch than the base or batch/ (EXT-GUARDS-1).
 //
 // A session that cannot be read (CDX-OWNER-NOTE-1, owner decision 27.12): with push.mode owner an ordinary push to the configured
 // remote goes on, with uncheckedLine on stderr, unless the base it sends is red (the pre-push run too; a missing one is only said). The shell hook has the
@@ -37,7 +37,7 @@
 // Limits: a layer, not a wall (see lib/hostProcess.js and lib/agentPushBlock.js): `git push --no-verify` skips it, a program
 // can write another session's id in the client's variable, or none (the session then cannot be read), git does not tell a pre-push that
 // the force option was given (only what it would overwrite shows), and a push the shell hook does not see (from a script) goes
-// on an owner's word that is still fresh, also when it was about another branch or tag. Such a push is not scanned for secrets.
+// on an owner's word that is still fresh, also when it was about the base or a tag and another ref is sent. Such a push is not scanned for secrets.
 // Tested in: tests/orchestrator/__tests__/agentPushBlock.test.ts, tests/orchestrator/lib/__tests__/codexSession.test.ts.
 // =============================================================
 'use strict';
@@ -230,7 +230,7 @@ function wordSays({ cursor, host }, { env, home, cwd, refs, remote, onlyWord }) 
       const { why, note } = onlyWord ? unreadSays({ cfg, cwd, refs, remote, git, cursor }) : { why: '' };
       return why === null ? { ok: true, text: uncheckedLine(note, host) } : no(`The ${name} session it runs in cannot be read, so nothing shows your word for it${why && `, and ${why}`}.`);
     }
-    const said = require('./pushBatch.js').chatLetsPush({ cfg, transcript, folder: path.dirname(cursor), git });
+    const said = require('./pushBatch.js').chatLetsPush({ cfg, transcript, folder: path.dirname(cursor), git, refs, to: remote });
     if (!said.ok) return no(`Your newest words in the ${name} chat do not let it through: ${said.why}.`);
     if (refs && !ordinary(refs, git)) return { ok: false, text: `Your word in the ${name} chat does not open this push: ${OVERWRITES}. Push it from your own terminal.` };
     return { ok: true, text: '' };

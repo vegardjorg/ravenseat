@@ -932,6 +932,7 @@ function bashSegments(line) {
         if (word.tail === -1) word.tail = i - word.start;
         for (i++; line[i] !== '"'; i++) {
           if (i >= line.length || line[i] === '`' || (line[i] === '$' && /[([]/.test(line[i + 1] ?? '')) || braceExpansion(line, i)) return done(false);
+          if (line[i] === '\\' && line[i + 1] === '\n') return done(false); // bash joins the lines first, as outside quotes
           if (line[i] === '$' && /[\w{@*#?!$-]/.test(line[i + 1] ?? '')) plain = false;
           if (line[i] === '\\' && /["\\$`]/.test(line[i + 1] ?? '')) i++;
           word.text += line[i];
@@ -1515,8 +1516,16 @@ function powershellEscapes(s) {
   return out;
 }
 
+/**
+ * EXT-GUARDS-1: the line without each backslash and line break inside double quotes, as bash joins them before it reads the
+ * text (`"$\<newline>(…)"` runs a command). Outside quotes segments() joins them; in single quotes they stay.
+ */
+const joinQuotedLines = (s) =>
+  s.includes('\\\n') ? s.replace(/\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"?/g, (m) => (m[0] === '"' ? m.replace(/\\([\s\S])/g, (e, c) => (c === '\n' ? '' : e)) : m)) : s;
+
 /** One reading of commandList, with or without backslash escapes. */
-function readCommands(command, depth, escapes, ps = false, rc = {}) {
+function readCommands(line, depth, escapes, ps = false, rc = {}) {
+  const command = escapes ? joinQuotedLines(line) : line;
   // commands: a nested text's commands once per place (commandList onePerPlace); all: one entry per reading.
   const out = { commands: [], unsure: [], all: [] };
   const root = rc.root ?? command;

@@ -2349,23 +2349,35 @@ function chatSaysPush({ cfg, transcript, folder, command, git, layer, timeLog = 
 
 /**
  * SELF-REST-1: do the owner's newest words in the Codex session `transcript` let a push go? For git's own pre-push
- * (hostPush.cjs), which does not look at what is pushed here: it is enough that they let the base go, or a tag or a batch/ branch that
- * they or the question before them name. The push guard has judged the push itself and used the yes up, so nothing is
- * counted here. Never throws for what it reads in the session (fail closed).
- * @param {{ cfg: object, transcript: string, folder: string, git: (args: string[]) => string|null, now?: number }} x
+ * (hostPush.cjs): it is enough that they let the base go, or a tag or a batch/ branch that they or the question before them
+ * name. What is pushed (`refs`) is looked at for another branch alone: a word for one opens that branch and nothing else
+ * (EXT-GUARDS-1). The push guard has judged the push itself and used the yes up, so nothing is counted here. Never throws
+ * for what it reads in the session (fail closed).
+ * @param {{ cfg: object, transcript: string, folder: string, git: (args: string[]) => string|null, now?: number,
+ *   refs?: { sha: string, ref: string }[]|null, to?: string|null }} x  refs, to: what git says is pushed, and to which remote;
+ *   null: not known
  * @returns {{ ok: true } | { ok: false, why: string }}
  */
-function chatLetsPush({ cfg, transcript, folder, git, now = Date.now() }) {
+function chatLetsPush({ cfg, transcript, folder, git, refs: sent = null, to = null, now = Date.now() }) {
   const base = cfg.baseBranch || 'main';
   const remote = cfg.remote || 'origin';
   const reads = (refs) => chatSaysPush({ cfg, transcript, folder, git, now, layer: 'pre-push', command: `git push ${remote} ${refs}` });
   const first = reads(base);
   const newest = first.ok || require('./approvalAsk.js').setupOf(cfg).ask ? null : newestAnswer(cfg, transcript);
   if (!newest) return first.ok ? { ok: true } : first;
-  // The guard let a tag or another branch go on this very line, and marked its "push" as used for the base.
-  if (isPushWord(newest.answer.text) && [TAG_TOOK_WORD, BRANCH_TOOK_WORD].includes(chatWordCheck({ cfg, transcript, folder, now }).why)) return { ok: true };
   const tags = new Set(String(git(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/tags/']) ?? '').split(/\r?\n/).filter(Boolean));
   const named = new Set([newest.answer.text, ...newest.lately].flatMap(askWords).map((w) => w.replace(`${remote}/`, '')));
+  // The guard let a tag or another branch go on this very line, and marked its "push" as used for the base.
+  const took = isPushWord(newest.answer.text) ? chatWordCheck({ cfg, transcript, folder, now }).why : null;
+  if (took === TAG_TOOK_WORD) return { ok: true };
+  // EXT-GUARDS-1: another branch goes only when it is what is pushed: named, and on a yes alone in the push.
+  const heads = sent?.map((r) => /^refs\/heads\/(.+)$/.exec(r.ref)?.[1] ?? null);
+  if (took === BRANCH_TOOK_WORD && (!heads || heads.every((h) => h !== null && h !== base && named.has(h)))) return { ok: true };
+  if (to === remote && heads?.length === 1 && heads[0] !== null && heads[0] !== base && named.has(heads[0])) {
+    const [name, tip] = [heads[0], sent[0].sha];
+    const src = git(['rev-parse', '-q', '--verify', `refs/heads/${name}^{commit}`])?.trim() === tip ? name : tip;
+    if (pushYesCheck({ cfg, transcript, folderOf: () => folder, command: `git push ${remote} ${src}:${name}`, kind: 'branch', name, tip, git, now, layer: 'pre-push' }).ok) return { ok: true };
+  }
   // A question may say only "batch/": the branch gets its name at the push.
   const refs = [...named].flatMap((w) => (w.startsWith('batch/') ? [`${base}:${w === 'batch/' ? 'batch/proof' : w}`] : tags.has(w) ? [w] : []));
   return refs.some((r) => reads(r).ok) ? { ok: true } : first;

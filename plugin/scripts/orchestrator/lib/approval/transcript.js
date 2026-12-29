@@ -329,9 +329,12 @@ function ownerAnswerOf(jsonlText, o = {}) {
 /** YES-LIST-1: the newest of the session's texts that is a numbered list of proposals (ownerCall.js proposalList), or null when a newer one asks something. */
 function listEntry(list) {
   const { proposalList } = require('./ownerCall.js');
+  // EXT-GUARDS-1: in a numbered list a question in quotes or code counts too (as in askedEntry), so a list that
+  // proposalList turned down for one never leaves the yes to an older list.
+  const quoted = (text) => (/^[ \t]*(?:[-*#]+[ \t]+)?\d{1,2}[.):][ \t]/m.test(text) ? text.replace(/^/gm, '> ') : text);
   for (let i = list.length - 1; i >= 0; i -= 1) {
     if (proposalList(list[i].text)) return list[i].text;
-    if (asksQuestion(list[i].text) || quotesQuestion(list[i].text)) return null;
+    if (asksQuestion(list[i].text) || quotesQuestion(quoted(list[i].text))) return null;
   }
   return null;
 }
