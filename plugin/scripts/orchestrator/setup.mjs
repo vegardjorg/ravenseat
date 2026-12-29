@@ -487,8 +487,11 @@ export function setupProject(o) {
   };
   /** --update: the three-way decision for one existing copy. */
   const mergeCopy = (to, text) => {
-    const r = SM.threeWay({ local: fs.readFileSync(to, 'utf8'), base: SM.readBase(data, rel(to)), upstream: text });
     const name = rel(to);
+    const local = fs.readFileSync(to, 'utf8');
+    const resolved = SM.resolvedBase(data, name, local);
+    if (resolved != null) recordBaseOf(to, resolved);
+    const r = SM.threeWay({ local, base: resolved ?? SM.readBase(data, name), upstream: text });
     if (r.action === 'same') {
       recordBaseOf(to, text);
       return void log.same.push(name);
@@ -497,11 +500,7 @@ export function setupProject(o) {
     if (r.action === 'own-edits') return void log.ownEdits.push(name);
     if (r.action === 'conflict') {
       log.conflicts.push(name);
-      if (!o.dry) {
-        const p = SM.conflictPath(data, name);
-        fs.mkdirSync(path.dirname(p), { recursive: true });
-        fs.writeFileSync(p, r.text);
-      }
+      if (!o.dry) SM.writeConflict(data, name, { merge: r.text, local, upstream: text });
       return;
     }
     (r.action === 'merged' ? log.merged : log.updated).push(name);
@@ -764,12 +763,13 @@ export function fillConfigFromProject(text, target) {
     out = out.replace(/("baseBranch":\s*)"[^"]*"/, (_, key) => `${key}${JSON.stringify(branch)}`);
     notes.push(`queue.config.json: baseBranch ${branch} (the current branch)`);
   }
-  const { checks, lists } = projectGates(target);
+  const { checks, lists, links, leftOutNote } = projectGates(target);
   out = setJsonValue(setJsonValue(out, 'quick', lists.quick), 'full', lists.full);
   notes.push(
     checks.length
       ? `queue.config.json: gates.quick ${lists.quick.join(', ') || 'empty'}; gates.full ${lists.full.join(', ') || 'empty'} (found in the project; change them if they are wrong)`
       : 'queue.config.json: no check commands found, so the gates are empty and agents run no checks. Add your own, or see ravenseat kickstart.',
+    ...leftOutNote,
   );
   // U1 (P0-1): the example's sample name, area and architecture rule are not the project's. The rule went into every
   // mission as a binding rule (lib/missionText.js), so a new config starts with the folder name and none of them.
@@ -777,7 +777,7 @@ export function fillConfigFromProject(text, target) {
   out = setJsonValue(out, 'architectureRules', []);
   out = setJsonValue(out, 'areas', []);
   out = setJsonValue(out, 'projectAreaSuggestion', {});
-  if (!hasPackageJson(target)) out = setJsonValue(out, 'sharedLinks', []);
+  if (!hasPackageJson(target)) out = setJsonValue(out, 'sharedLinks', links);
   return { text: out, notes };
 }
 
@@ -844,8 +844,10 @@ export function fillExampleFields(text, exampleText, target) {
     out = setJsonValue(out, 'projectName', path.basename(path.resolve(target)));
     fields.push('projectName');
   }
+  let leftOutNote = [];
   if (same(own.gates?.quick, ex.gates.quick) && same(own.gates?.full, ex.gates.full)) {
-    const lists = projectGates(target).lists;
+    const { lists, leftOutNote: note } = projectGates(target);
+    leftOutNote = note;
     out = setJsonValue(setJsonValue(out, 'quick', lists.quick), 'full', lists.full);
     fields.push('gates');
   }
@@ -861,11 +863,11 @@ export function fillExampleFields(text, exampleText, target) {
     fields.push('architectureRules');
   }
   if (same(own.sharedLinks, ex.sharedLinks) && !hasPackageJson(target)) {
-    out = setJsonValue(out, 'sharedLinks', []);
+    out = setJsonValue(out, 'sharedLinks', projectGates(target).links);
     fields.push('sharedLinks');
   }
   const notes = fields.length
-    ? [`queue.config.json: still on the example values, filled in: ${fields.join(', ')} (the rest is kept; check them, and ask the owner for the areas)`]
+    ? [`queue.config.json: still on the example values, filled in: ${fields.join(', ')} (the rest is kept; check them, and ask the owner for the areas)`, ...leftOutNote]
     : [];
   return { text: out, fields, notes };
 }
@@ -873,10 +875,12 @@ export function fillExampleFields(text, exampleText, target) {
 /**
  * The gate lists the project's files show (lib/kickstart.js, the same detector as ravenseat kickstart). `list` lets a
  * workspace's package globs (packages/*) expand, as kickstart does (U1: setup left it out, so a monorepo got no checks).
+ * SCAN-SETUP-1: `leftOutNote` is one line about the scripts that are no gate, or none. `links` are the node_modules of the
+ * subfolders with proposed checks: a worktree has only what is linked, so without them those gates are red in every track.
  */
 export function projectGates(target) {
   const K = require('./lib/kickstart.js');
-  const { checks } = K.detectChecks({
+  const { checks, leftOut = [] } = K.detectChecks({
     exists: (f) => fs.existsSync(path.join(target, f)),
     read: (f) => {
       try {
@@ -893,7 +897,11 @@ export function projectGates(target) {
       }
     },
   });
-  return { checks, lists: K.gateLists(checks) };
+  const links = [...new Set(checks.map((c) => /^([^/]+)\/package\.json$/.exec(c.source)?.[1]).filter(Boolean))].map((d) => `${d}/node_modules`);
+  const leftOutNote = leftOut.length
+    ? [`left out of the gates, since they change files or never end: ${leftOut.map((x) => `${x.script} in ${x.source} (${x.text})`).join(', ')}. Add a form that only checks yourself.`]
+    : [];
+  return { checks, lists: K.gateLists(checks), links, leftOutNote };
 }
 
 /**
@@ -1031,8 +1039,25 @@ export function settingsChoice(target) {
 }
 
 /**
- * Writes { pluginVersion, at, settings? } to setupRecordFile(target). Only when the plugin manifest exists (a plugin
- * install). `o.settings` ('local' | 'shared') is the settings file this setup used; without it (`--record`, a plain
+ * Keeps in the setup record which plain settings setup wrote (`written`: per settings file, 'local' or 'shared', names such
+ * as autoCompactWindow and env.X), so an upgrade can tell one the user removed from a new one (mergeSettings). Returns a
+ * note when it could not be written, else null.
+ */
+function recordWritten(target, which, names) {
+  const file = setupRecordFile(target);
+  try {
+    const was = readSetupRecordObject(target);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ ...was, written: { ...was.written, [which]: names } }, null, 2) + '\n');
+    return null;
+  } catch (e) {
+    return `setup record: could not write ${path.basename(file)} (${e.message}), so a setting you remove may come back at the next upgrade`;
+  }
+}
+
+/**
+ * Writes { pluginVersion, at, settings?, written? } to setupRecordFile(target); `written` (recordWritten) is kept.
+ * Only when the plugin manifest exists (a plugin install). `o.settings` ('local' | 'shared') is the settings file this setup used; without it (`--record`, a plain
  * setup) the earlier value is kept. `o.dataFolder`: the data folder of a new config, which --dry has not written yet.
  * Returns a note for the log, or null.
  */
@@ -1048,8 +1073,9 @@ export function recordSetupVersion(target, o = {}) {
   const rel = path.relative(target, file).split(path.sep).join('/');
   if (!o.dry) {
     try {
-      const settings = o.settings ?? readSetupRecordObject(target).settings;
-      const rec = { pluginVersion: version, at: new Date().toISOString(), ...(settings === 'local' || settings === 'shared' ? { settings } : {}) };
+      const was = readSetupRecordObject(target);
+      const settings = o.settings ?? was.settings;
+      const rec = { pluginVersion: version, at: new Date().toISOString(), ...(settings === 'local' || settings === 'shared' ? { settings } : {}), ...(was.written ? { written: was.written } : {}) };
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify(rec, null, 2) + '\n');
     } catch (e) {
@@ -1264,21 +1290,39 @@ export function mergeSettings(target, o = {}) {
   // from the wording of the notes (a guard timeout raise was printed but never written).
   const denyChanged = mergeDeny(target, fresh, existing, sharedFile, o, wanted, changes) === true;
   let hooksChanged = false;
+  // SCAN-SETUP-1 (H3): a plain setting the setup record says setup wrote to this file, and that is gone now, was removed by
+  // the user and stays out. A file that is gone altogether is not that: it is written as new. The deny rules are always
+  // added again (mergeDeny).
+  const recordedNow = o.hooks ? [] : (readSetupRecordObject(target).written?.[inLocal ? 'local' : 'shared'] ?? []);
+  const wrote = new Set(Array.isArray(recordedNow) ? recordedNow : []);
+  const known = wrote.size;
+  const fileThere = fs.existsSync(settingsPath);
+  const removed = [];
+  const isRemoved = (name) => fileThere && wrote.has(name) && removed.push(name) > 0;
+  const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   for (const [key, val] of Object.entries(fresh)) {
     if (key.startsWith('_') || key.startsWith('$') || key === 'hooks' || key === 'statusLine' || key === 'permissions') continue; // comments; hooks below; permissions in mergeDeny
     // A key counts as set when this file or (local mode) the shared file sets it.
     const set = existing[key] !== undefined ? existing[key] : sharedFile[key];
-    if (set === undefined) {
-      wanted.push(`${key}=${JSON.stringify(val)}`);
-      if (o.keys) existing[key] = val;
-    } else if (val !== null && typeof val === 'object' && !Array.isArray(val) && set !== null && typeof set === 'object' && !Array.isArray(set)) {
-      for (const [k, v] of Object.entries(val))
+    if (plain(val) && (set === undefined || plain(set))) {
+      for (const [k, v] of Object.entries(val)) {
+        const name = `${key}.${k}`;
         if (existing[key]?.[k] === undefined && sharedFile[key]?.[k] === undefined) {
-          wanted.push(`${key}.${k}=${JSON.stringify(v)}`);
+          if (isRemoved(name)) continue;
+          wanted.push(`${name}=${JSON.stringify(v)}`);
           if (o.keys) (existing[key] ??= {})[k] = v;
         }
+        // The shipped value in this file counts as written by setup, also from before the record had this list.
+        if (existing[key]?.[k] === v) wrote.add(name);
+      }
+    } else if (set === undefined) {
+      if (isRemoved(key)) continue;
+      wanted.push(`${key}=${JSON.stringify(val)}`);
+      if (o.keys) existing[key] = val;
     }
+    if (!plain(val) && existing[key] === val) wrote.add(key);
   }
+  if (removed.length) changes.push(`left out, since you removed it: ${removed.join(', ')} (add it by hand to have it again)`);
   if (wanted.length) changes.push(o.keys ? `added ${wanted.join(', ')}` : `recommended, not set (use --settings, or --settings local for .claude/settings.local.json): ${wanted.join(', ')}`);
   if (o.hooks) {
     // A hook is identified by the queue script it runs (hook-x.mjs), whether it is written in shell form
@@ -1373,6 +1417,10 @@ export function mergeSettings(target, o = {}) {
     const before = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
     if (before == null || before.replace(/\r\n/g, '\n') !== next)
       fs.writeFileSync(settingsPath, before?.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
+  }
+  if (o.keys && !o.hooks && !o.dry && wrote.size > known) {
+    const note = recordWritten(target, inLocal ? 'local' : 'shared', [...wrote]);
+    if (note) changes.push(note);
   }
   return [`${fileName}: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
 }

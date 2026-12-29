@@ -45,6 +45,13 @@ function nodeRunner(exists) {
   return { name: 'npm', test: 'npm test', run: (s) => `npm run ${s}` };
 }
 
+/**
+ * SCAN-SETUP-1 (H5): a script that changes files or never ends is no gate: --fix, --write, --watch (--watchAll) or -w in its
+ * text. --watch=false turns the watch off, and --fix-dry-run changes nothing.
+ */
+const UNSAFE_SCRIPT = /(?:^|[\s"'])(?:--fix|--write|--watch(?:All)?|-w)(?![\w-]|=false\b)/;
+const isUnsafe = (script) => UNSAFE_SCRIPT.test(String(script));
+
 const TYPE_SCRIPTS = ['typecheck', 'type-check', 'check-types', 'tsc'];
 /** The package.json script each kind of check runs, or null. */
 const SCRIPT_FOR = {
@@ -73,14 +80,25 @@ function workspaceRun(manager, p, script) {
 /**
  * The root's checks, kind by kind. TTM-4: in a workspace, a kind the root has no check for is filled from the packages
  * that have that script (one check per package), so a monorepo with its linter in packages/a is not "no linter". A root
- * check of a kind wins: a root `lint: turbo run lint` already runs every package's lint.
+ * check of a kind wins: a root `lint: turbo run lint` already runs every package's lint. A script that is not safe as a
+ * gate (isUnsafe) counts as not there, and is added to `leftOut`.
  */
-function nodeChecks(exists, read, ws) {
-  const pkg = parseJson(read('package.json') ?? '');
-  const scripts = pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {};
+function nodeChecks(exists, read, ws, leftOut) {
+  const safeScripts = (all, from) => {
+    const safe = {};
+    for (const [name, text] of Object.entries(all)) {
+      if (!CHECK_SCRIPTS.includes(name)) continue;
+      if (isUnsafe(text)) leftOut.push({ script: name, text: String(text), source: from });
+      else safe[name] = text;
+    }
+    return safe;
+  };
+  const source = 'package.json';
+  const pkg = parseJson(read(source) ?? '');
+  const scripts = safeScripts(pkg && typeof pkg.scripts === 'object' && pkg.scripts ? pkg.scripts : {}, source);
+  const packages = (ws?.packages ?? []).map((p) => ({ ...p, scripts: safeScripts(p.scripts ?? {}, `${p.dir}/package.json`) }));
   const run = nodeRunner(exists);
   const out = [];
-  const source = 'package.json';
   for (const kind of ['types', 'lint', 'test', 'build']) {
     const script = SCRIPT_FOR[kind](scripts);
     if (script) {
@@ -91,8 +109,8 @@ function nodeChecks(exists, read, ws) {
       out.push({ kind, command: 'npx tsc --noEmit', source: 'tsconfig.json' });
       continue;
     }
-    for (const p of ws?.packages ?? []) {
-      const own = SCRIPT_FOR[kind](p.scripts ?? {});
+    for (const p of packages) {
+      const own = SCRIPT_FOR[kind](p.scripts);
       if (own) out.push({ kind, command: workspaceRun(run.name, p, own), source: `${p.dir}/package.json` });
     }
   }
@@ -130,16 +148,54 @@ function pythonChecks(exists, read) {
  * TTM-4: with a workspace layout (lib/workspaces.js: pnpm, npm, yarn, Nx, Turborepo), `workspace` lists the packages
  * with their check scripts, and a kind the root lacks is filled from the packages (nodeChecks). `list` (the names in a
  * folder) expands the package globs; without it only plain folder names in the layout are found.
+ * SCAN-SETUP-1: when the root gives no check, the folders one level down are read the same way (subfolderChecks), which
+ * needs `list` too. `leftOut` names the package.json scripts that would change files or never end (isUnsafe).
  * @param {{ exists: (file: string) => boolean, read: (file: string) => string|null, list?: (dir: string) => string[] }} fsLike
- * @returns {{ stacks: string[], checks: { kind: string, command: string, source: string }[], workspace?: object }}
+ * @returns {{ stacks: string[], checks: { kind: string, command: string, source: string }[], workspace?: object,
+ *   leftOut?: { script: string, text: string, source: string }[] }}
  */
-function detectChecks({ exists, read, list }) {
+function detectChecks(fsLike) {
+  const found = folderChecks(fsLike);
+  return found.checks.length ? found : subfolderChecks(fsLike, found);
+}
+
+/** Folders that hold installed, built or sample code, never a part of the project with checks of its own. */
+const NOT_A_PART = new Set(['node_modules', 'vendor', 'third_party', 'dist', 'build', 'out', 'target', 'venv', 'env', 'examples', 'fixtures', 'testdata']);
+
+/** Every folder one level down that has checks: each command as `cd <folder> && <command>`, each source with the folder in front. */
+function subfolderChecks({ exists, read, list }, root) {
+  if (typeof list !== 'function') return root;
+  let names;
+  try {
+    names = list('') ?? [];
+  } catch {
+    return root; // error-ignored: a root that cannot be listed has no folders to look in
+  }
+  const stacks = new Set(root.stacks);
+  const checks = [];
+  const leftOut = [...(root.leftOut ?? [])];
+  for (const dir of [...new Set(names.map(String))].sort()) {
+    // A name the shell would read as more than a name is never put in a command.
+    if (/^[.~-]|["'`$%!\\/;&|<>^\r\n]/.test(dir) || NOT_A_PART.has(dir.toLowerCase())) continue;
+    const at = (f) => (f ? `${dir}/${f}` : dir);
+    const sub = folderChecks({ exists: (f) => exists(at(f)), read: (f) => read(at(f)), list: (d) => list(at(d)) });
+    for (const x of sub.leftOut ?? []) leftOut.push({ ...x, source: at(x.source) });
+    if (!sub.checks.length) continue;
+    for (const s of sub.stacks) stacks.add(s);
+    for (const c of sub.checks) checks.push({ ...c, command: `cd ${shellWord(dir)} && ${c.command}`, source: at(c.source) });
+  }
+  return { ...root, stacks: [...stacks], checks, ...(leftOut.length ? { leftOut } : {}) };
+}
+
+/** The checks of one folder, from the files in it. */
+function folderChecks({ exists, read, list }) {
   const stacks = [];
   const checks = [];
+  const leftOut = [];
   const ws = require('./workspaces.js').readWorkspaces({ exists, read, list });
   if (exists('package.json')) {
     stacks.push(exists('tsconfig.json') ? 'Node/TypeScript' : 'Node');
-    checks.push(...nodeChecks(exists, read, ws));
+    checks.push(...nodeChecks(exists, read, ws, leftOut));
   }
   if (exists('pyproject.toml') || exists('requirements.txt') || exists('setup.py')) {
     stacks.push('Python');
@@ -170,7 +226,7 @@ function detectChecks({ exists, read, list }) {
   const ownKinds = new Set(own.map((c) => c.kind));
   const merged = [...checks.filter((c) => !ownKinds.has(c.kind)), ...own];
   const links = sharedLinkProposals(exists, stacks);
-  return { stacks, checks: merged, ...(ws ? { workspace: workspaceFacts(ws) } : {}), ...(links.length ? { sharedLinks: links } : {}) };
+  return { stacks, checks: merged, ...(ws ? { workspace: workspaceFacts(ws) } : {}), ...(links.length ? { sharedLinks: links } : {}), ...(leftOut.length ? { leftOut } : {}) };
 }
 
 /** ECO-2: the target names a task runner file may hold, and the kind of check each one is. fmt is shown, never a gate. */
@@ -482,25 +538,38 @@ function segments(command) {
  * segment (split at &&, ||, ;, |, &), the first word after env assignments (FOO=1) and an opening "(", quotes removed.
  * Left out: shell builtins, npm and npx (see NOT_LOOKED_UP), and a word the shell expands ($VAR, $(...), backticks,
  * %VAR%, a glob), which cannot be judged without running it. Pure; nothing is run.
+ * SCAN-SETUP-1 (H7): a `cd <folder>` first in the command is followed (`dir`). After any other cd the folder is not known,
+ * so a relative path is left out too.
  * @param {string[]} commands
- * @returns {{ program: string, command: string, path: boolean }[]}  one per distinct program; `path` when the word
- *   names a file (has / or \), which the caller resolves from the repo root
+ * @returns {{ program: string, command: string, path: boolean, dir?: string }[]}  one per distinct program; `path` when the
+ *   word names a file (has / or \), which the caller resolves from the repo root, or from `dir` in it
  */
 function gatePrograms(commands) {
   const out = [];
   const seen = new Set();
   for (const command of commands ?? []) {
     if (typeof command !== 'string') continue;
-    for (const segment of segments(command)) {
+    let dir = ''; // from the repo root; null when it is not known
+    for (const [i, segment] of segments(command).entries()) {
       // Words with their quotes kept together ("C:\Program Files\x.exe" is one word), then the quotes removed.
       const words = (segment.trim().replace(/^\(+\s*/, '').match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []);
       while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words.shift();
       const word = (words[0] ?? '').replace(/["']/g, '');
+      if (/^(?:cd|chdir|pushd|popd)$/i.test(word)) {
+        const to = (words[1] ?? '').replace(/["']/g, '');
+        dir = i === 0 && words.length === 2 && !/^\s*\(/.test(segment) && !/^[~-]|[$`%*?]/.test(to) ? to : null;
+        continue;
+      }
       if (!word || /[$`%*?]/.test(word) || /^[<>]/.test(word)) continue;
       if (BUILTINS.has(word.toLowerCase()) || NOT_LOOKED_UP.has(word.toLowerCase())) continue;
-      if (seen.has(word)) continue;
-      seen.add(word);
-      out.push({ program: word, command: command.trim(), path: /[\\/]/.test(word) });
+      const isPath = /[\\/]/.test(word);
+      const relative = isPath && !/^(?:[\\/]|[A-Za-z]:)/.test(word);
+      if (relative && dir === null) continue;
+      const from = relative && dir ? { dir } : {};
+      const key = JSON.stringify([from.dir ?? '', word]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ program: word, command: command.trim(), path: isPath, ...from });
     }
   }
   return out;
@@ -510,14 +579,14 @@ function gatePrograms(commands) {
  * Is the program found the way a shell finds it? A path (has / or \) is resolved from `root` (an absolute one as is);
  * a bare name is looked for in each folder of `pathValue`. On Windows the PATHEXT endings are tried as well (also the
  * bare name, which Git Bash runs). Pure apart from the injected `isFile`.
- * @param {{ program: string, path: boolean }} p  from gatePrograms
+ * @param {{ program: string, path: boolean, dir?: string }} p  from gatePrograms
  * @param {{ pathValue?: string, pathExt?: string, platform?: string, root: string, isFile: (file: string) => boolean,
  *   join: (...parts: string[]) => string, resolve: (...parts: string[]) => string, delimiter: string }} o
  */
 function programFound(p, { pathValue = '', pathExt = '', platform = process.platform, root, isFile, join, resolve, delimiter }) {
   const endings = platform === 'win32' ? ['', ...String(pathExt || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
   const tryAll = (base) => endings.some((e) => isFile(base + e) || isFile(base + e.toLowerCase()));
-  if (p.path) return tryAll(resolve(root, p.program));
+  if (p.path) return tryAll(resolve(p.dir ? resolve(root, p.dir) : root, p.program));
   return String(pathValue)
     .split(delimiter)
     .filter(Boolean)
