@@ -394,8 +394,8 @@ const PLAIN_NOTES = {
 
 /** What a choice for tasks starts, in the words of the switch clients.<id>.autoLaunch (lib/settings/project.js). */
 const RUNS_ALONE = 'A client chosen for Build, Investigate or Spare runs by itself, with full access to this machine.';
-const UNTRIED = { antigravity: 'With Antigravity that is not tried in a real queue run yet.' };
-const runsNote = (ids) => [RUNS_ALONE, ...ids.flatMap((id) => UNTRIED[id] ?? [])].join(' ');
+/** ROUTE-NOTE-1: `ravenseat route` prints it once; the Routing tab has the same words in its first note (board/routing.js). */
+const ONE_CLIENT = 'One client is enough. Mix them any way you like.';
 
 /**
  * What a reviewer of these clients can read besides the code (`reviewNote` of the adapter), one line per client that has a note.
@@ -407,14 +407,14 @@ function notesOf(ids = null, clients = registry()) {
     const note = clients.runsAsAgent?.(id) ? null : clients.clientFor(id).reviewNote;
     return note ? [PLAIN_NOTES[id] ?? `When ${nameOf(id)} reviews, ${note}`] : [];
   });
-  return ids ? notes : [...notes, runsNote(clients.clientIds())];
+  return ids ? notes : [...notes, RUNS_ALONE];
 }
 
 /** The notes for the one row that was just changed. Tasks of the client that leads start as they always did, so they have none. */
 function rowNotes(row, host) {
   if (!row.takesClient || !row.clients.length) return [];
   if (!row.ofTasks && row.kind !== 'spare') return notesOf(row.clients);
-  return row.clients[0] === host ? [] : [runsNote(row.clients)];
+  return row.clients[0] === host ? [] : [RUNS_ALONE];
 }
 
 /**
@@ -553,4 +553,4 @@ function rowLines(row, refusals, host, out = [], looks = {}) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, OTHER_PROVIDER, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf };
+module.exports = { KINDS, STANDARD, ONE_CLIENT, OTHER_PROVIDER, companies, modelFor, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf };

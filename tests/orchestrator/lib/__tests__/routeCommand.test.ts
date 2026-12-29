@@ -205,16 +205,22 @@ describe('Build and Investigate on another client', () => {
 
   it('says once before a choice, and after it, that the client runs by itself with full access; the client that leads gets no such line', () => {
     const runs = 'A client chosen for Build, Investigate or Spare runs by itself, with full access to this machine.';
-    const untried = 'With Antigravity that is not tried in a real queue run yet.';
-    expect(RT.notesOf().at(-1)).toBe(`${runs} ${untried}`);
+    expect(RT.notesOf().at(-1)).toBe(runs);
     const after = (kind: string, client: string) => RT.rowNotes(rows({ clientRoutes: { [kind]: client } })[kind], host);
     for (const kind of ['build', 'investigate']) {
       expect(after(kind, 'codex')).toEqual([runs]);
-      expect(after(kind, 'antigravity')).toEqual([`${runs} ${untried}`]);
+      expect(after(kind, 'antigravity')).toEqual([runs]);
       expect(RT.rowNotes(rows()[kind], host)).toEqual([]);
     }
     expect(after('review', 'codex')).toEqual(RT.notesOf(['codex']));
     expect(RT.rowNotes(rows().findings, host)).toEqual([]);
+  });
+
+  it('ROUTE-NOTE-1: that one client is enough is a line of its own, never a part of a row or of the other notes', () => {
+    expect(RT.ONE_CLIENT).toBe('One client is enough. Mix them any way you like.');
+    const all = Object.values(rows()) as any[];
+    const texts = [...RT.notesOf(), ...all.flatMap((r) => [...RT.rowLines(r, refusals(), host), ...RT.rowNotes(r, host)])];
+    expect(texts.filter((l: string) => l.includes('One client is enough'))).toEqual([]);
   });
 
   it('refuses a model that is another client\'s alone, since it would never be sent', () => {

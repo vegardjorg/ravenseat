@@ -1,0 +1,1 @@
+Changed: In Codex and Antigravity a branch in `push.allowBranches` can be pushed again after a CI fix without a new "push", and a yes to "fix these, push main to batch/ for CI, then push main when green" covers the CI proof pushes until you write something else. The Routing tab and `ravenseat route` say that one client is enough.

@@ -136,8 +136,7 @@ default) a person runs it in Codex. (When Codex is the orchestrator, `fill` star
   ends with `client <id>`), and `batch pack` refuses parts of different clients. A pack of one other client carries
   that client, so it waits for that client as its parts did.
 
-Codex and Antigravity write code and commit in the task's worktree with full access to your machine, so every class fits. A builder
-of Antigravity has not been tried in a real run through Ravenseat yet.
+Codex and Antigravity write code and commit in the task's worktree with full access to your machine, so every class fits.
 The Codex flags were checked against codex-cli 0.179.0; with another version, check `codex exec --help` first (see
 [clients.md](../clients.md)).
 

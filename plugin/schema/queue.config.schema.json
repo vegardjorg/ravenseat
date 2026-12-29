@@ -480,7 +480,7 @@
           "type": "object",
           "properties": {
             "autoLaunch": {
-              "description": "Launch Antigravity tasks in the background. Off (default): a task that names Antigravity waits for a hand run (ravenseat pick). One that names no client still starts with Antigravity when the Routing tab says so; ravenseat route build standard (and investigate) takes that back. On: fill starts a ready Antigravity task of any class itself, with full access to your machine; clients.antigravity.launch or tracks.launch is used instead when set. Not tried in a real queue run yet.",
+              "description": "Launch Antigravity tasks in the background. Off (default): a task that names Antigravity waits for a hand run (ravenseat pick). One that names no client still starts with Antigravity when the Routing tab says so; ravenseat route build standard (and investigate) takes that back. On: fill starts a ready Antigravity task of any class itself, with full access to your machine; clients.antigravity.launch or tracks.launch is used instead when set.",
               "default": false,
               "type": "boolean"
             },

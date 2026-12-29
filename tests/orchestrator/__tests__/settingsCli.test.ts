@@ -567,6 +567,7 @@ describe('ravenseat route', () => {
     expect(before.code, before.err).toBe(0);
     for (const title of ['Build', 'Investigate', 'Review', 'Security review', 'Plan check', 'External review', 'Check of findings']) expect(before.out).toContain(title);
     expect(before.out.match(/A Codex reviewer can/g)).toHaveLength(1);
+    expect(before.out.match(/One client is enough\. Mix them any way you like\./g)).toHaveLength(1); // no choice yet: once, not per row
 
     const set = await ravenseat(['route', 'review', 'claude', 'haiku']);
     expect(set.code, set.err).toBe(0);

@@ -78,7 +78,7 @@ function routingFill() {
       el('h2', { id: 'routing-title', tabindex: '-1', text: 'Who does what' }),
       el('button', { type: 'button', id: 'routing-reset', class: 'button button-muted', disabled: locked || !changed, text: 'Set everything back', onclick: () => routingReset(d) }),
     ),
-    el('p', { class: 'routing-note', text: `${d.hostName} runs the queue. "Standard" names who does a row that has no choice of its own.` }),
+    el('p', { class: 'routing-note', text: `${d.hostName} runs the queue. "Standard" names who does a row that has no choice of its own. One client is enough. Mix them any way you like.` }),
     el('p', { class: 'routing-note', text: `A choice sends code to the company behind the client: ${d.companies.map((c) => `${c.name} to ${c.company}`).join(', ')}.` }),
     ...d.notes.map((text) => el('p', { class: 'routing-note', text })),
     demoOn() ? el('p', { class: 'routing-note', text: 'Not in demo mode: go back to your own board to change who does what.' }) : null,
