@@ -519,6 +519,8 @@ marked and the heading it sits under. A line under the toolbar says how many the
 
 The **Inbox** tab lists what nobody has sorted, 50 at a time, with the whole title and the summary (**Show more** when it is long). **Group by project** puts the items under a fold per project, the biggest first and **Without project** last. **Drop selected** takes only the ticked items you can see: closing a group unticks what is in it.
 
+The **Issues** tab shows while a source of issues is on; until then the page is under **Tools** and says how to turn GitHub on. See [Issues once a day](queue/tasks.md#issues-once-a-day).
+
 **Inbox proposals**: after `/plans inbox`, each Inbox row on the Roadmap and on its plan page says what Claude suggests ("Claude suggests: App · Now (important) · Investigated · size M"), why, the new summary, the plan it looks like and a folded **Suggested outline**. Nothing is applied until you choose: **Accept** (key `1`, saves at once), **Edit** (key `2`, a small form with the proposal's values, then Accept), **Decline** (key `3`, drops it with an optional reason, or merges it into any other plan) and **Merge into PL-…** (key `4`, when a duplicate was found). The keys work on the row with focus and on the open plan page. Each save goes through the board's write guard, a register changed since you looked answers in words (409), and the toast offers **Undo**. A row without a proposal offers Edit and Drop. `plans.inboxTriage` (`on-request`) and `plans.inboxAutoApply` (off) are in Settings.
 
 The toolbar has the same **Filter** and **Sort** menus as the Tasks room, on the Roadmap and on Plan entries. The
