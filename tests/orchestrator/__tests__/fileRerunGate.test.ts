@@ -306,9 +306,10 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     expect(w.out).toContain('Not flaky: the rerun left uncommitted tracked changes');
   }, 120_000);
 
-  it('fix round 2 (SEC-M1): a rerun that dirties the tree accounts for nothing: every first-run file stays failing', () => {
+  it('fix round 2 (SEC-M1): a rerun that dirties the tree accounts for nothing: the red run is no repair base', () => {
     // a and b pass on the rerun, c is red again and its test writes a tracked file. Before the fix the evidence kept
     // only c as failing, so a later --delta that changed only c proved the push while a and b were never proven.
+    // SCAN-RUN-1: a red run that changed tracked files names no failing files at all, so only a full run proves the next commit.
     const p = project({ [A]: 'flaky', [B]: 'flaky', [C]: 'reddirty' });
     const r = p.gatesRun();
     expect(r.code).toBe(1);
@@ -316,14 +317,15 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     expect(r.out).toContain('Not flaky:');
     expect(r.out).not.toContain('FLAKY:');
     const entry = p.evidence().at(-1);
-    expect(entry).toMatchObject({ kind: 'full', ok: false, failing_files: [A, B, C] });
+    expect(entry).toMatchObject({ kind: 'full', ok: false, clean: true });
+    expect(entry).not.toHaveProperty('failing_files');
     expect(entry).not.toHaveProperty('flaky_files');
     expect(p.findings()).toEqual([]);
   }, 120_000);
 
   it('rf1-L1: in a clean worktree copy, a rerun that dirties a tracked file in the copy accounts for nothing', () => {
     // Before the fix a clean run forced `after.clean = true` and read the main checkout's HEAD, so c's write inside the
-    // copy went unseen and the evidence kept only c as failing.
+    // copy went unseen and the evidence kept only c as failing. SCAN-RUN-1: it names none now, as above.
     const p = project({ [A]: 'flaky', [B]: 'flaky', [C]: 'reddirty' });
     const r = p.gatesRun('--clean');
     expect(r.out).toContain('CLEAN COPY:');
@@ -331,7 +333,8 @@ describe('the file rerun of a red full run (gates.mjs --full)', () => {
     expect(p.calls()).toEqual(['run', `run ${A} ${B} ${C}`]);
     expect(r.out).not.toContain('FLAKY:');
     const entry = p.evidence().at(-1);
-    expect(entry).toMatchObject({ kind: 'full', ok: false, failing_files: [A, B, C] });
+    expect(entry).toMatchObject({ kind: 'full', ok: false, clean: true });
+    expect(entry).not.toHaveProperty('failing_files');
     expect(entry).not.toHaveProperty('flaky_files');
     expect(p.findings()).toEqual([]);
   }, 120_000);

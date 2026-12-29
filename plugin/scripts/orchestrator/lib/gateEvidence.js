@@ -76,7 +76,7 @@
 //   while others stayed red (failing_files); a delta proof on that base names them.
 //   failing_files (dp1 r1 #8, a red full entry only): the test files its vitest output named as failing, when that output
 //   accounted for every failure (lib/deltaClass.js failingTestFiles); deltaPlan accepts such a red base for a delta run
-//   whose change includes every one of them.
+//   whose change includes every one of them. A run that changed tracked files or was tampered with has neither (asStored).
 //   via = "sealed" on an entry that came through a sealed run file (sealedEntries); a solo merge never reuses its green.
 //   legacy entry = the same without id, writer, setup_hash and runner.
 //   done entry (kind "done", doneEntry below): the done command's own evidence; the gate readers never count it.
@@ -909,11 +909,17 @@ function windowTamper(file, win) {
 }
 
 /**
- * The entry of an untampered run whose commands changed tracked files (`changedByRun`): a green one is stored as not
- * clean, so it proves nothing. A red one (and a tampered one, which never comes here) keeps its `clean`: latest() skips
- * an entry that is not clean, and an older green run on the same commit would count again. Pure.
+ * The entry as recordRun stores it. Tampered with (`reason`): red. Its commands changed tracked files (`changedByRun`): a
+ * green one is stored as not clean, so it proves nothing. A red one, tampered or not, keeps its `clean`: latest() skips an
+ * entry that is not clean, and an older green run on the same commit would count again. It loses its failing and flaky
+ * files, so it is no repair base (deltaPlan): what passed in it may have passed only on the changed files. Pure.
  */
-const greenNotClean = (e, changedByRun) => (changedByRun && e.ok === true ? { ...e, clean: false } : e);
+function asStored(e, { reason, changedByRun }) {
+  if (!reason && !changedByRun) return e;
+  if (!reason && e.ok === true) return { ...e, clean: false };
+  const { failing_files: _failing, flaky_files: _flaky, ...red } = e;
+  return reason ? { ...red, ok: false, tampered: true, tamper_reason: reason } : red;
+}
 
 /** recordRun with a window (EVIDENCE-LOCK-1): the lock only for the compare and the write, then the window closes. */
 function recordWindow({ file, win, entry: e, tamperReason, changedByRun, waitMs, pollMs, env, onWait, writeTries = WRITE_TRIES }) {
@@ -924,7 +930,7 @@ function recordWindow({ file, win, entry: e, tamperReason, changedByRun, waitMs,
     const write = () => {
       const found = windowTamper(file, win);
       const reason = [found, tamperReason].filter(Boolean).join('; ');
-      writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : greenNotClean(e, changedByRun), { except: win.id });
+      writeLocked(file, asStored(e, { reason, changedByRun }), { except: win.id });
       closeWindow(win);
       if (!reason) return { recorded: true, tampered: false };
       return { recorded: true, tampered: true, ...(reason === STORE_CHANGED ? {} : { reason }) };
@@ -949,7 +955,7 @@ function recordWindow({ file, win, entry: e, tamperReason, changedByRun, waitMs,
  * `tamper_reason` then names both, and so does `reason` in the result. Never throws.
  * @param {{ file: string, before: string|null|object, entry: object|null, tamperReason?: string|null, waitMs?: number,
  *   changedByRun?: boolean, pollMs?: number, env?: object, onWait?: Function, writeTries?: number }} r
- * `changedByRun`: the commands changed tracked files (greenNotClean).
+ * `changedByRun`: the commands changed tracked files (asStored).
  * `writeTries` (FLAKE-FR-1, a window only): how often the write waits for the lock before the run records nothing.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, gaveUp?: boolean }}
  */
@@ -960,9 +966,9 @@ function recordRun({ file, before, entry: e, tamperReason = null, changedByRun =
     if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, changedByRun, waitMs, pollMs, env, onWait, writeTries });
     const storeChanged = readStoreText(file) !== before;
     // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
-    if (!storeChanged && !tamperReason) return { recorded: append(file, greenNotClean(e, changedByRun), { lockHeld: true }), tampered: false };
+    if (!storeChanged && !tamperReason) return { recorded: append(file, asStored(e, { changedByRun }), { lockHeld: true }), tampered: false };
     const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
-    const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
+    const red = asStored(e, { reason, changedByRun });
     if (storeChanged) {
       // `before` holds every entry a reader saw then (readStoreText), so the run folder goes with the rest of the change.
       writeStore(file, add(parseStore(before), red));

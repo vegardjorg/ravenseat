@@ -8,9 +8,13 @@
 // check names it was recorded with, never for receive's quick gates and never in own or off; (4) the registry rows
 // (Gates, advanced, both modes) weaken for external and off, and the warning text says that a project
 // without gates saves no time with off; (5) doctor: INFO for external, WARN for off, an extra line when the list is
-// empty; (6) the push guard treats the owner log as it treats the evidence store.
+// empty; (6) the push guard treats the owner log as it treats the evidence store; (7) a red run that
+// changed tracked files or was tampered with is no repair base for a delta run (SCAN-RUN-1).
 // =============================================================
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
@@ -108,6 +112,41 @@ describe('an external entry as evidence', () => {
     const e = entryFor(c);
     expect(GE.latest([e], { sha: SHA, kinds: ['quick', 'full'], commands: ['q'], setupHash: GE.setupHash(c.gates), legacy: false })).toBeNull();
     expect(GE.trusted(e)).toBe(false);
+  });
+});
+
+// SCAN-RUN-1 fix round 2: a red run on changed files kept its failing files, so a delta run on the next commit used the
+// rest of it as proof, tests that may have passed only on the changed files.
+describe('a red full run as a repair base', () => {
+  const T = 'x/__tests__/a.test.ts';
+  const cfg = { gates: { quick: ['q'], full: ['f'] } };
+  const git = (args: string[]) => {
+    if (args[0] === 'rev-list') return `${OTHER}\n${SHA}\n`;
+    if (args.includes('--raw')) return `:100644 100644 1111111 2222222 M\t${T}\n`;
+    if (args.includes('diff')) return `diff --git a/${T} b/${T}\n--- a/${T}\n+++ b/${T}\n+ok();\n`;
+    return null;
+  };
+  it.each(['window', 'text'])('only when it changed no tracked file and was not tampered with; else a full run is asked for (%s)', (form) => {
+    const plan = (how: Record<string, unknown>) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-repair-base-'));
+      try {
+        const file = GE.storeFile(dir);
+        const before = form === 'window' ? GE.openWindow(file).window : GE.readStoreText(file);
+        const entry = GE.entry({ kind: 'full', sha: SHA, clean: true, exit: 1, gates: ['f'], failed: ['f'], failingFiles: [T], flakyFiles: ['x/b.test.ts'], setupHash: GE.setupHash(cfg.gates) });
+        expect(GE.recordRun({ file, before, entry, ...how }).recorded).toBe(true);
+        const { entries } = GE.readStore(file);
+        return { plan: GE.deltaPlan(entries, { sha: OTHER, cfg, git }), stored: entries.at(-1) };
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(plan({}).plan).toMatchObject({ ok: true, base: SHA, red: [T] });
+    for (const how of [{ changedByRun: true }, { tamperReason: 'git hooks changed' }]) {
+      const r = plan(how);
+      expect(r.plan, JSON.stringify(how)).toMatchObject({ ok: false, why: expect.stringMatching(/is red and recorded no failing test files; run ravenseat gates --full/) });
+      expect(r.stored).toMatchObject({ ok: false, clean: true, failed: ['f'] });
+      expect(r.stored).not.toHaveProperty('flaky_files');
+    }
   });
 });
 
