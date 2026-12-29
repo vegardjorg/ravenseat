@@ -249,12 +249,12 @@ describe('nextStep (#68)', () => {
     );
     const th = SETUP;
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toBe(
-      'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard asks once); the full gate proof above still applies.',
+      'Next: the orchestrator does not push by itself below minTasks (1 of 10). When the owner has said "push", their word overrides it: push now (the push guard lets it through on that word); the full gate proof above still applies.',
     );
     // With no required pre-push run a missing full gate blocks nothing, so neither line speaks of a gate proof.
     for (const mode of ['owner', 'threshold']) {
       const free = PB.pushSetup({ push: { mode } });
-      expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: free }), batch, setup: free, pushWord: true }), mode).toMatch(/push now(?: \(the push guard asks once\))?\.$/);
+      expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: free }), batch, setup: free, pushWord: true }), mode).toMatch(/push now(?: \(the push guard lets it through on that word\))?\.$/);
     }
   });
 });

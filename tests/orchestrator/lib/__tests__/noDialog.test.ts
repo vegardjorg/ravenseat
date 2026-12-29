@@ -95,6 +95,14 @@ describe('NO-DIALOG-1: an ask becomes a text refusal (acceptance 2)', () => {
     expect(ND.questionFor('push-tag')).toBeNull();
   });
 
+  it('a push that push-check blocks outside push mode owner says what to fix or tell, never to wait for the word or not to ask', () => {
+    const line = (push: object) => ND.held('ask', 'push-check says BLOCKED: 1 commit waits, ask the owner first', { cfg: {}, rule: 'push-verdict', push }).reason;
+    const end = 'Fix what push-check names, or tell the owner in the chat what holds it.';
+    expect(line({ verdict: true })).toBe(`Held (push-verdict): push-check says BLOCKED: 1 commit waits, ask the owner first. ${end}`);
+    expect(line({ verdict: true, waitsForWord: true })).toMatch(new RegExp(`first\\. ${end}$`));
+    expect(line({ verdict: true, way: 'then this.' })).toMatch(new RegExp(`${end} then this\\.$`));
+  });
+
   it('TAG-YES-1: only a push that a yes can let through says which one question may be asked', () => {
     const line = (push: object | undefined) => ND.held('ask', 'main goes out.', { cfg: {}, rule: 'push-questions', push }).reason;
     expect(line({ ask: true })).toBe(`Held (push-questions): main goes out. A push waits for the owner's own word "push". ${ND.PUSH_ASK}`);

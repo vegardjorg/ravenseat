@@ -19,7 +19,7 @@
  * (so `\'` opens no quote). `$'…'` (ANSI-C, where `\'` is a quote) or an unclosed quote returns the line unchanged,
  * which denies as before. The heredoc delimiter keeps its shape: `<<'EOF'` becomes `<<'q'`.
  */
-function withoutSingleQuoted(c) {
+function withoutSingleQuoted(c, padsStay = false) {
   let out = '';
   let dq = false;
   for (let i = 0; i < c.length; i++) {
@@ -44,7 +44,7 @@ function withoutSingleQuoted(c) {
       if (c[i - 1] === '$') return c;
       const end = c.indexOf("'", i + 1);
       if (end < 0) return c;
-      out += "'q'";
+      out += (padsStay && padPath(c.slice(i + 1, end))) || "'q'";
       i = end;
       continue;
     }
@@ -54,8 +54,8 @@ function withoutSingleQuoted(c) {
 }
 
 /** The command with each double-quoted span (after withoutSingleQuoted) replaced by "q": text, not a redirect. */
-function withoutQuoted(u) {
-  return u.replace(/"(?:[^"\\]|\\.)*"/g, '"q"');
+function withoutQuoted(u, padsStay = false) {
+  return u.replace(/"(?:[^"\\]|\\.)*"/g, (q) => (padsStay && padPath(q.slice(1, -1))) || '"q"');
 }
 
 /** Redirect targets that write no file: the null devices, the terminal and the standard streams. */
@@ -66,6 +66,12 @@ const NO_FILE = /^(\/dev\/(null|stdout|stderr|tty)|\$null|nul)$/i;
  * scratchpad (a path with a `scratchpad` folder in it and no `..`), which Claude Code writes without asking.
  */
 const noDialogTarget = (t) => NO_FILE.test(t) || (/(?:^|[\\/])scratchpad[\\/]/i.test(t) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(t));
+
+/**
+ * A quoted span that is one scratchpad path written out (nothing the shell expands), as a plain word: the signs that end a
+ * word or start a redirect become `_`. Null for any other text. For the two readers above, when they look for write targets.
+ */
+const padPath = (t) => (/[$`"'\r\n]/.test(t) || !noDialogTarget(t) ? null : t.replace(/[\s;&|<>()]/g, '_'));
 
 // DIALOG-SHAPE-2: the place a command starts (line start, after ; & | ( or a newline), so a word inside an argument is
 // not read as the command.
@@ -226,11 +232,11 @@ function runsTaskkill(c, ps, nested = false) {
 /**
  * DIALOG-SHAPE-2: true when the line writes a file through a redirect (`>`, `>>`, `2>`, `&>`, PowerShell `*>`) or `tee`,
  * to a target other than a null device or a stream. `2>&1` (a stream copy), `=>`, `->` and anything inside quotes are no
- * file write. `u`: the command without its single-quoted spans (withoutSingleQuoted).
+ * file write; Bash's `>|` and `>& file` are. `c`: the command. A quoted scratchpad path is a target like a plain one.
  */
-function writesByRedirect(u) {
-  const t = withoutQuoted(u);
-  const re = /(^|[^<>=-])[0-9*&]?>>?(?!&)[ \t]*([^\s;&|<>()]*)/g;
+function writesByRedirect(c) {
+  const t = withoutQuoted(withoutSingleQuoted(c, true), true);
+  const re = /(^|[^<>=-])[0-9*&]?>>?(?:\||&(?![ \t]*[\d$-]))?[ \t]*([^\s;&|<>()]*)/g;
   let m;
   while ((m = re.exec(t))) {
     const target = m[2];
@@ -354,7 +360,7 @@ const SHAPES = [
     // DIALOG-SHAPE-2: one dialog from a `>>` redirect into a file.
     kind: 'file write by redirect',
     shells: ['bash', 'powershell'],
-    test: (c, u) => writesByRedirect(u),
+    test: (c) => writesByRedirect(c),
     fix: 'write or append the file with the Write or Edit tool; to read a command\'s output, run it without the redirect (the output comes back to you) or use its own --log or --output option; `> /dev/null`, `2>&1` and `$null` are fine',
   },
   {
@@ -372,6 +378,8 @@ const SHAPES = [
  * @param {{ shell?: 'bash'|'powershell', main?: boolean, root?: string, dataFolder?: string }} [o] shell: the tool (bash
  *   by default); main: the call comes from the main session (the mainOnly shapes are read only then, the agentOnly ones
  *   only otherwise; false by default); root, dataFolder: for isOwnerCopy (the config's by default)
+ * The main session's own shapes that need the words of the line read (a write cmdlet, a variable in a commit message ...)
+ * are lib/orchShellRule.js, asked last, so every shape has one judge, one text and one switch (guards.promptShape).
  */
 function shapeOf(command, o = {}) {
   if (typeof command !== 'string' || !command) return null;
@@ -384,7 +392,7 @@ function shapeOf(command, o = {}) {
     if (s.agentOnly && o.main === true) continue;
     if (s.test(command, unquoted, uq, shell, o)) return { kind: s.kind, fix: (o.main === true && s.mainFix) || s.fix };
   }
-  return null;
+  return o.main === true ? require('./orchShellRule.js').finding(command, { powershell: shell === 'powershell' }) : null;
 }
 
-module.exports = { shapeOf, SHAPES, withoutSingleQuoted, writesByRedirect };
+module.exports = { shapeOf, SHAPES, withoutSingleQuoted, writesByRedirect, noDialogTarget };

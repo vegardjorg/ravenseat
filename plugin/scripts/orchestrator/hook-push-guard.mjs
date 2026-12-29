@@ -617,12 +617,6 @@ function dryPushLine(command, powershell) {
   return reads && pushes > 0;
 }
 
-/** Is the line a git push in any form the guard knows (a dry run,`-c alias.x=push`, inside a wrapper)? */
-function isPushLine(command, powershell) {
-  const SC = require('./lib/shellCommands.js');
-  return SC.looksLikePush(command) || SC.commandList(command, 0, { powershell }).commands.some((c) => SC.isGitPush(SC.gitInvocation(c.t, c.i0)));
-}
-
 /**
  * The secret precheck question for a plain push of baseBranch (lib/secretScan.js), or null. Any error: null. `chat`:
  * answeredSecret above (the main session only). `readGit` and `scan` are the seams the tests run it with.
@@ -966,14 +960,12 @@ export function decideShell(p, ctx = {}) {
   // PUSH-AUTO-SECRET-1: a push line of the main session removes every kept secret answer before anything is assessed, since
   // the owner may have taken it back; answeredSecret writes it again when this run accepts the yes. So a kept answer
   // stands only while the newest guard run on a push accepted it, whatever way out that run takes.
-  if (!agentGuard.subagent && k.push?.mode === 'per-merge' && isPushLine(command, tool === 'PowerShell') && !require('./lib/pushBatch.js').dropSecretYes({ folderOf: () => c.dataFolder() }))
+  if (!agentGuard.subagent && k.push?.mode === 'per-merge' && require('./lib/shellCommands.js').isPushLine(command, tool === 'PowerShell') && !require('./lib/pushBatch.js').dropSecretYes({ folderOf: () => c.dataFolder() }))
     note = 'The answer kept for the background push could not be removed, so it may still push: tell the owner.';
   // Away mode's own record (AUTO-2 r3, lib/awayMode.js shellWritesFile): away.json and queued-asks.json bind the owner's
   // answers to the exact lines, so no session (main or agent) writes them from the shell; `ravenseat away` does.
   const awayFile = require('./lib/awayMode.js').shellWritesFile(command);
   if (awayFile) return out('deny', `push-guard: ${require('./lib/awayMode.js').guardedReason(awayFile)}`, 'away-file');
-  const orchShell = !agentGuard.subagent && !guarded ? require('./lib/orchShellRule.js').finding(command, { powershell: tool === 'PowerShell' }) : null;
-  if (orchShell) return out('deny', `push-guard: ${orchShell.reason}`, orchShell.rule);
   // A host that loads this hook as a library calls every shell Bash (as lib/pushGuard.js bashTool), so its lines are read as before.
   const bash = tool === 'Bash' && globalThis.RAVENSEAT_HOOK_LIBRARY !== true;
   const ownerRecord = require('./lib/approvalAsk.js').ownerRecordShellFinding(command, { transcript: p.transcript, folderOf: () => c.dataFolder(), cwd, bash, tool: globalThis.RAVENSEAT_HOOK_LIBRARY === true ? null : tool });
@@ -1280,7 +1272,12 @@ export function decideShell(p, ctx = {}) {
       : undefined,
     // guards.agentPackages (tc1): the owner's extra npx names; lib/pushGuard.js checks each name.
     agentPackages: guarded ? k.guards?.agentPackages : undefined,
-    batchQuestion: (sent) => Q.batchQuestion(cwd, k, sent),
+    // Push mode threshold, below minTasks: the owner's "push" is the answer, as push-check says (lib/pushBatch.js nextStep).
+    batchQuestion: (sent) => {
+      const asked = Q.batchQuestion(cwd, k, sent);
+      const counts = asked && mainSession && !require('./lib/pushBatch.js').ownerAskOn(k) && unlessWord(asked, sent) === null;
+      return counts ? null : asked;
+    },
     pushVerdict: (info) => Q.pushVerdict(cwd, k, mainSession ? { ...info, red: redAnswered, tell: (line) => facts.add(line) } : info, mainSession),
     // PUSH-DOCS-1: in push mode owner the owner's "push" that names this branch, or their yes to the question that names it, is
     // the answer to the question about a branch that is not the base. On the configured remote, named on the line.
@@ -1404,6 +1401,8 @@ export function decideShell(p, ctx = {}) {
   const held = wordHeld !== null || secretsHeld.length > 0;
   const push = {
     accepted: chatLine != null,
+    // Outside push mode owner no word of the owner opens a push that push-check blocks, so the line does not wait for one.
+    verdict: answer.rule === 'push-verdict' && redHeld === null && !require('./lib/pushBatch.js').ownerAskOn(k),
     // TAG-YES-1: only when the missing word is all that holds it (`git push --tags` on main misses more).
     ask: (answer.rule === 'push-tag' && tagAskable) || (answer.rule === 'push-branch' && branchAskable) || ((answer.rule === 'push-questions' || (answer.rule === 'push-verdict' && redHeld !== null)) && wordHeld?.ask === true),
     release: answer.rule === 'gh-write' && releaseAskable,

@@ -1,22 +1,23 @@
 // =============================================================
-// orchShellRule.test.ts: the main session's dialog-raising shell shapes get an instant deny with a pointer to Write
-// (ORCH-SHELL-1, FR-85 and the addendum shapes FR-84, FR-70, FR-56, FR-32), and plain one-command lines pass.
+// orchShellRule.test.ts: the main session's dialog-raising shell shapes (ORCH-SHELL-1, FR-85 and the addendum shapes FR-84,
+// FR-70, FR-56, FR-32), and plain one-command lines pass.
 //
-// Locks (lib/orchShellRule.js finding):
-//   - RED FIRST: both FR-85 incident lines (11.12, 4 h and 1 h 20 min of a frozen queue) give a finding with the pointer;
-//   - each addendum shape: $(...) pathspec, heredoc + chain, node -e writes, trailer variable, settings + file write
-//     (split hint), cd chains, printf/echo redirects;
+// Locks:
+//   - both FR-85 incident lines (11.12, 4 h and 1 h 20 min of a frozen queue) and every addendum shape are stopped by the
+//     one shape check (lib/promptShape.js shapeOf, main session), whichever of the two files knows the shape;
+//   - lib/orchShellRule.js finding answers only the shapes promptShape.js has no pattern for;
 //   - plain forms pass: `ravenseat add --file C:/x.json`, `git commit -F m.txt -- a b`, reads, pipes, 2>/dev/null,
-//     `$(cat <<'EOF' …)` as a commit message, `node -p` that reads, a settings change alone.
+//     `node -p` that reads, a settings change alone.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const R = require('../../../../plugin/scripts/orchestrator/lib/orchShellRule.js');
+const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
 
-const POINTER =
-  'Write the file with the Write tool (full path), then run one plain command; build no pathspec with $(...). See CLAUDE.queue.md: Write or Edit for files.';
+const kind = (command: string, shell = 'bash') => shapeOf(command, { shell, main: true })?.kind ?? null;
+const own = (command: string, powershell = false) => R.finding(command, { powershell })?.kind ?? null;
 
 // FR-85 line 1 (11.12 01:48, about 4 h): the pathspec comes from files=$(git diff --name-only | grep ...).
 const FR85_LINE1 =
@@ -35,99 +36,73 @@ const FR85_LINE2 =
   'ravenseat edit TEST-HEAVY-1 --add-files tests/orchestrator/lib/__tests__/batchMerge.test.ts --by owner 2>&1 | tail -1 | cut -c1-160; ' +
   'printf -- "- REMIND-LIB done c7c665ea; PC-1 done 0edf94f0 (PC-1b added).\\n" >> scripts/.queue/handover-ongoing.md';
 
-describe('orchShellRule: RED FIRST, the FR-85 incident lines', () => {
-  it('line 1 ($(...) pathspec, printf > file) gets a finding with the Write pointer', () => {
-    const f = R.finding(FR85_LINE1);
-    expect(f).not.toBeNull();
-    expect(f.reason).toContain(POINTER);
+describe('the main session: every shape of the incidents is stopped by the one shape check', () => {
+  it('the FR-85 incident lines', () => {
+    expect(kind(FR85_LINE1)).toBe('command substitution');
+    expect(kind(FR85_LINE2)).not.toBeNull();
   });
 
-  it('line 2 (heredoc into a file, chained queue calls, >> handover) gets a finding with the Write pointer', () => {
-    const f = R.finding(FR85_LINE2);
-    expect(f).not.toBeNull();
-    expect(f.rule).toBe('heredoc-file');
-    expect(f.reason).toContain(POINTER);
+  it('a pathspec or a file list from $(...)', () => {
+    for (const c of [
+      'files=$(git diff --name-only | grep -E "x|y"); git commit -F C:/s/msg.txt --trailer "Queue: orchestrator" -- $files',
+      'git commit -m "wire" -- $(git diff --name-only)',
+      'git add `git ls-files -m`',
+      'ravenseat edit X --add-files $(git diff --name-only)',
+    ])
+      expect(kind(c), c).toBe('command substitution');
+    for (const c of ['git add $(git diff --name-only)', 'git commit -m x -- $(git diff --name-only)', 'ravenseat edit X --add-files $(git diff --name-only)', 'ravenseat edit X --files=$(git diff --name-only)'])
+      expect(kind(c, 'powershell'), c).toBe('file list from a substitution');
+    expect(kind('O=plugin/scripts; ravenseat edit MB-1 --files "$O/a.js,$O/b.js"')).toBeNull();
   });
 
-  it('the pathspec part of line 1 alone is caught too (no file write on the line)', () => {
-    const f = R.finding('files=$(git diff --name-only | grep -E "x|y"); git commit -F C:/s/msg.txt --trailer "Queue: orchestrator" -- $files');
-    expect(f?.rule).toBe('pathspec-subst');
-    expect(f?.reason).toContain(POINTER);
-  });
-});
-
-describe('orchShellRule: the addendum shapes', () => {
-  it('1. $(...) pathspec: a quoted variable, a direct substitution, a backtick and git add', () => {
-    expect(R.finding(`files="a b $(git diff --name-only | grep -E 'x|y')"; git commit -F msg.txt --trailer "Queue: orchestrator" -- $files`)?.rule).toBe('pathspec-subst');
-    expect(R.finding('git commit -m "wire" -- $(git diff --name-only)')?.rule).toBe('pathspec-subst');
-    expect(R.finding('git add `git ls-files -m`')?.rule).toBe('pathspec-subst');
-    expect(R.finding('git add $(git diff --name-only | grep lib)')?.rule).toBe('pathspec-subst');
-  });
-
-  it('2. variable + heredoc + chain (cat >> <<EOF too)', () => {
-    expect(R.finding("S=C:/s; cat >> $S/f.md <<'EOF'\nline\nEOF\nravenseat add --file $S/f.md")?.rule).toBe('heredoc-file');
-    expect(R.finding("cat <<'EOF' > C:/s/x.json\n{}\nEOF")?.rule).toBe('heredoc-file');
-    expect(R.finding("tee C:/s/x.json <<'EOF'\n{}\nEOF")?.rule).toBe('heredoc-file');
+  it('a heredoc, a redirect and tee into a file', () => {
+    for (const c of ["S=C:/s; cat >> $S/f.md <<'EOF'\nline\nEOF\nravenseat add --file $S/f.md", "cat <<'EOF' > C:/s/x.json\n{}\nEOF", "tee C:/s/x.json <<'EOF'\n{}\nEOF"]) expect(kind(c), c).toBe('heredoc');
+    for (const c of [
+      'ravenseat show | tee C:/s/show.txt',
+      'ravenseat show | tee -a C:/s/show.txt',
+      "printf 'FINDING L1 L defer other @ a.js:1 | x.\\n' > $S/f-rc.md",
+      'echo "- note" >> scripts/.queue/handover-ongoing.md',
+      'git log --oneline -3 >> C:/s/log.txt',
+      'ravenseat limit set tracks 3 --by owner; printf "limit 3\\n" > C:/s/note.md',
+      'npm test >> test.log',
+      'echo x >> C:/t/claude/s/scratchpad/../../src/a.js',
+      'echo x >> docs/scratchpads/a.md',
+    ])
+      expect(kind(c), c).toBe('file write by redirect');
   });
 
-  it('3. FR-84: inline node -e that writes a file', () => {
-    const f = R.finding(`node -e "const fs=require('fs');let t=fs.readFileSync('CHANGELOG.md','utf8');fs.writeFileSync('CHANGELOG.md',t+'x')"`);
-    expect(f?.rule).toBe('node-e-write');
-    expect(f?.reason).toContain(POINTER);
-    expect(R.finding(`cd /c/w && node -e "require('fs').appendFileSync('a.md','x')"`)?.rule).toBe('node-e-write');
+  it('FR-84: inline node -e that writes a file, in both shells', () => {
+    for (const shell of ['bash', 'powershell'])
+      for (const c of [
+        `node -e "const fs=require('fs');let t=fs.readFileSync('CHANGELOG.md','utf8');fs.writeFileSync('CHANGELOG.md',t+'x')"`,
+        `cd /c/w && node -e "require('fs').appendFileSync('a.md','x')"`,
+      ])
+        expect(kind(c, shell), `${shell} ${c}`).toBe('inline script that writes files');
   });
 
-  it('4. FR-70: a trailer variable in the commit message', () => {
-    const f = R.finding('T="Co-Authored-By: Claude <noreply@anthropic.com>"; git commit -m "subject\n\n$T" -- a.js b.js');
-    expect(f?.rule).toBe('message-var');
-    expect(f?.reason).toContain('git commit -F');
+  it('FR-70: a trailer variable in the commit message', () => {
+    const f = shapeOf('T="Co-Authored-By: Claude <noreply@anthropic.com>"; git commit -m "subject\n\n$T" -- a.js b.js', { main: true });
+    expect(f?.kind).toBe('commit message from a variable set on the same line');
+    expect(f?.fix).toContain('git commit -F');
   });
 
-  it('5. FR-56: a settings or limit change with a file write says split, and the change alone still passes here', () => {
-    const f = R.finding('ravenseat limit set tracks 3 --by owner; printf "limit 3\\n" > C:/s/note.md');
-    expect(f?.rule).toBe('file-write');
-    expect(f?.reason).toContain('Split: the settings change alone');
-    expect(R.finding('ravenseat settings set approvals.ask off --i-understand --by owner')).toBeNull();
-  });
-
-  it('5b. an owner override with a file write says split too', () => {
-    const f = R.finding('ravenseat resolve Q-1 --choice 1 --by owner; echo "- Q-1 answered" >> scripts/.queue/handover-ongoing.md');
-    expect(f?.reason).toContain('Split:');
-    expect(R.finding('ravenseat edit OF-1 --files a.js,b.js --by owner')).toBeNull();
-  });
-
-  it('6b. a queue file list built with $(...) (the 10.12 prompts around FR-59)', () => {
-    const line =
-      "F=$(ravenseat info LH-T6 --field owned_files 2>&1 | tr -d ' []\"' | tr '\\n' ','); ravenseat edit LH-T6 --files \"$F,plugin/x.js\"";
-    expect(R.finding(line)?.rule).toBe('files-subst');
-    expect(R.finding('ravenseat edit X --add-files $(git diff --name-only)')?.rule).toBe('files-subst');
-    expect(R.finding('O=plugin/scripts; ravenseat edit MB-1 --files "$O/a.js,$O/b.js"')).toBeNull();
-  });
-
-  it('7. FR-32: cd chains (only with cdChain), cat >> and tee', () => {
-    expect(R.finding('cd /c/prosjekter/x && git status', { cdChain: true })?.rule).toBe('cd-chain');
-    expect(R.finding('cd C:/x; ravenseat add --file a.json', { cdChain: true })?.rule).toBe('cd-chain');
-    expect(R.finding('cd /c/prosjekter/x && git status')).toBeNull();
-    expect(R.finding('ravenseat show | tee C:/s/show.txt')?.rule).toBe('file-write');
-    expect(R.finding('ravenseat show | tee -a C:/s/show.txt')?.rule).toBe('file-write');
-  });
-
-  it('8. printf/echo redirects into files', () => {
-    expect(R.finding("printf 'FINDING L1 L defer other @ a.js:1 | x.\\n' > $S/f-rc.md")?.rule).toBe('file-write');
-    expect(R.finding('echo "- note" >> scripts/.queue/handover-ongoing.md')?.rule).toBe('file-write');
-    expect(R.finding('git log --oneline -3 >> C:/s/log.txt')?.rule).toBe('file-write');
-    expect(R.finding("Set-Content -Path C:/s/a.txt -Value 'x'", { powershell: true })?.rule).toBe('file-write');
-    expect(R.finding("'x' | Out-File C:/s/a.txt", { powershell: true })?.rule).toBe('file-write');
+  it('a write cmdlet, and its aliases in PowerShell only (in Bash sc is the service tool)', () => {
+    for (const c of ["Set-Content -Path C:/s/a.txt -Value 'x'", "'x' | Out-File C:/s/a.txt", "sc C:/s/a.txt 'x'", "ac C:/s/a.txt 'x'"]) expect(kind(c, 'powershell'), c).toBe('file write by a cmdlet');
+    for (const c of ['sc query wuauserv', 'sc.exe query state= all | head -5']) expect(kind(c), c).toBeNull();
   });
 });
 
-describe('orchShellRule: plain lines pass unchanged', () => {
+describe('orchShellRule finding: no second judge of what promptShape.js stops', () => {
+  it('a redirect, tee, a heredoc into a file and a cd chain are not its own', () => {
+    for (const c of ['npm test >> test.log', 'echo x > a.txt', 'ravenseat show | tee a.txt', "cat <<'EOF' > a.txt\nx\nEOF", 'cd /c/x && git status']) for (const ps of [false, true]) expect(own(c, ps), c).toBeNull();
+  });
+});
+
+describe('plain lines pass unchanged', () => {
   const plain = [
     'ravenseat add --file C:/x.json',
     'git commit -F m.txt -- a b',
-    'git commit -m "fix: a > b, see $(1)" -- a.js',
-    "git commit -m \"$(cat <<'EOF'\nfix: it's done\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\" -- a.js",
-    "git commit -F - -- a.js <<'EOF'\nmsg\nEOF",
+    "git commit -m 'fix: a > b, see $(1)' -- a.js",
     'git add plugin/a.js plugin/b.js',
     'git diff --name-only | grep lib | head -5',
     'ravenseat merge X --scratchpad C:/s 2>/dev/null | tail -2',
@@ -137,34 +112,21 @@ describe('orchShellRule: plain lines pass unchanged', () => {
     'cat C:/s/a.md',
     "node -p \"require('./lib/queueConfig.js').dataFolder()\"",
     'cd C:/prosjekter/x',
+    'cd /c/prosjekter/x && git status',
     'echo done >&2',
     'git status > NUL',
-    "Get-Content C:/s/a.txt | Select-Object -First 3",
+    'Get-Content C:/s/a.txt | Select-Object -First 3',
+    'ravenseat settings set approvals.ask off --i-understand --by owner',
+    'ravenseat edit OF-1 --files a.js,b.js --by owner',
+    'npm test >> C:/Users/x/AppData/Local/Temp/claude/s/1/scratchpad/test.log 2>&1',
+    'git log --oneline -3 > /tmp/claude/s/1/scratchpad/log.txt',
     '',
   ];
-  for (const line of plain) {
-    it(`passes: ${line.split('\n')[0].slice(0, 60) || '(empty)'}`, () => {
-      expect(R.finding(line, { powershell: /Get-Content/.test(line) })).toBeNull();
-    });
-  }
-
-  it('U3: sc in Bash is the service tool; sc and ac stay writes in PowerShell', () => {
-    expect(R.finding('sc query wuauserv')).toBeNull();
-    expect(R.finding('sc.exe query state= all | head -5')).toBeNull();
-    expect(R.finding("sc C:/s/a.txt 'x'", { powershell: true })?.rule).toBe('file-write');
-    expect(R.finding("ac C:/s/a.txt 'x'", { powershell: true })?.rule).toBe('file-write');
-  });
-
-  it('U3: a redirect into the scratchpad passes; into a project file it is still denied', () => {
-    expect(R.finding('npm test >> C:/Users/x/AppData/Local/Temp/claude/s/1/scratchpad/test.log 2>&1')).toBeNull();
-    expect(R.finding('git log --oneline -3 > /tmp/claude/s/1/scratchpad/log.txt')).toBeNull();
-    expect(R.finding('npm test >> test.log')?.rule).toBe('file-write');
-    expect(R.finding('echo x >> C:/t/claude/s/scratchpad/../../src/a.js')?.rule).toBe('file-write');
-    expect(R.finding('echo x >> src/scratchpad/a.js')?.rule).toBe('file-write');
-    expect(R.finding('echo x >> docs/scratchpads/a.md')?.rule).toBe('file-write');
+  it.each(plain)('passes: %j', (line) => {
+    for (const shell of ['bash', 'powershell']) expect(kind(line, shell), shell).toBeNull();
   });
 
   it('an unreadable line (unclosed quote) is left to the other guards', () => {
-    expect(R.finding('echo "open > C:/s/x')).toBeNull();
+    expect(own('T=x; git commit -m "open $T')).toBeNull();
   });
 });

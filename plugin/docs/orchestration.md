@@ -490,9 +490,10 @@ context size. The system keeps both small:
   agent can Read with offset and limit without a Grep round first (`lib/readOutline.js`). It scans at most 1 MiB for at
   most 200 ms and fails open to the plain denial; `readGuard.outline` false leaves it out.
 - **Dialog guard.** `hook-prompt-shape.mjs` denies Bash commands whose shape makes Claude Code ask for approval
-  (command substitution, a heredoc, an inline script that writes files, a multi-line `sed -i`), with the way around
-  (the Edit or Write tool, or plain separate commands). A dialog waits for the owner; the deny goes straight back to the
-  agent (`lib/promptShape.js`; `QUEUE_PROMPT_SHAPE=off` turns it off).
+  (command substitution, a heredoc, an inline script that writes files, a multi-line `sed -i`, a redirect into a file
+  outside the scratchpad), with the way around (the Edit or Write tool, or plain separate commands). A dialog waits for
+  the owner; the deny goes straight back to the agent (`lib/promptShape.js`, with `lib/orchShellRule.js` for the main
+  session's own shapes; `guards.promptShape` false or `QUEUE_PROMPT_SHAPE=off` turns all of it off).
 - **Push guard.** `hook-push-guard.mjs` asks before force pushes, pushes of other branches than the base, and
   migration pushes to environments not listed as allowed, and denies deleting the base on the remote (`--delete`,
   `:<base>`). It reads the whole command line (`lib/shellCommands.js`): `bash -c`, `sh -c`, `powershell -Command`,
@@ -1353,7 +1354,7 @@ commit. Projects with gates and the harness as their safety net push 20 to 500+ 
   needs no new run. A red or unread check asks once, and after a plain yes the same command goes through. A bare "push"
   sends the local base; another branch, or a commit that is not on the local base, goes when the owner names it. A possible
   secret, a forced or deleting push, a remote that is ahead, and a "wait" from the owner still hold it. In mode `threshold` a push below `push.minTasks` asks first: `4 of 10 merged tasks
-  since the last push ...; push anyway?`; `minTasks: 0` turns that question off. The other modes never ask about the
+  since the last push ...; push anyway?`, and the owner's "push" in the chat lets it through; `minTasks: 0` turns that question off. The other modes never ask about the
   count. Tracks never push, and nothing changes for them.
 - **One feature.** `ravenseat push-check --feature <name>` first says if that feature is done, its open tasks and what else
   goes along. It never changes the verdict or the exit code, and an unknown name stops with the names that exist.

@@ -11,7 +11,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = '../../../../plugin/scripts/orchestrator';
 const WG = require(`${ORCH}/lib/writeGuard.js`) as any;
-const SR = require(`${ORCH}/lib/orchShellRule.js`) as any;
 const PS = require(`${ORCH}/lib/promptShape.js`) as any;
 const SF = require(`${ORCH}/lib/store/families.js`) as any;
 
@@ -272,10 +271,10 @@ describe('the guards treat the new folder as the data folder', () => {
 
   it('a shell write to it is judged as one to the data folder, not as one to a scratchpad', () => {
     const data = '/r/scripts/.queue';
-    const heredoc = (dir: string) => `cat > ${dir}/x.md <<'EOF'\nline\nEOF`;
-    const inData = SR.finding(heredoc(data))?.rule ?? null;
-    expect(inData).not.toBeNull();
-    expect(SR.finding(heredoc(`${data}/mission/tracks`))?.rule).toBe(inData);
+    const cmdlet = (dir: string) => PS.shapeOf(`Set-Content ${dir}/x.md line`, { shell: 'powershell', main: true })?.kind ?? null;
+    expect(cmdlet('/t/claude/s/scratchpad')).toBeNull();
+    expect(cmdlet(data)).toBe('file write by a cmdlet');
+    expect(cmdlet(`${data}/mission/tracks`)).toBe(cmdlet(data));
     const shape = (dir: string) => PS.shapeOf(`echo x > ${dir}/x.md`)?.kind ?? null;
     expect(shape('/t/claude/s/scratchpad')).toBeNull();
     expect(shape(data)).toBe('file write by redirect');

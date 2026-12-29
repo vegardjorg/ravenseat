@@ -354,12 +354,13 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect((await q.hook('git push origin main'))?.permissionDecisionReason).toMatch(/^push-guard: 3 of 10 merged tasks since the last push/);
   }, 240_000);
   // PUSH-FRICTION-1 fix round 1 (tests M1): the hook's own wiring (foldedDenies into decideShell), not a ctx stub. The
-  // owner's "push" has no answer yet, so the owner-first check refuses the push; the word stays unused for the retry.
+  // owner's line with "push" says more than push and has no answer yet, so the owner-first check refuses the push; the word
+  // stays unused for the retry. (A line that is the push order alone refuses nothing: claudeOwnerPending.test.ts.)
   it('PUSH-FRICTION-1 (P0-2): a chat push the owner-first check refuses does not spend the word; the answered retry uses it', async () => {
     const p = project({ minTasks: 0, mode: 'owner' });
     p.queueMerge('A-1');
     const transcript = path.join(p.root, 'session.jsonl');
-    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'push' } };
+    const row = { type: 'user', origin: { kind: 'human' }, uuid: 'u-push', timestamp: new Date(Date.now() - 5 * 60_000).toISOString(), message: { role: 'user', content: 'say what goes out, then push' } };
     fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
     const bash = { transcript_path: transcript, tool_name: 'Bash' };
     const refused = await p.hook('git push origin main', bash);
@@ -373,7 +374,7 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     fs.appendFileSync(transcript, `${JSON.stringify(answer)}\n`);
     const ok = await p.hook('git push origin main', bash);
     expect(ok?.permissionDecision).toBeUndefined();
-    expect(ok?.additionalContext).toMatch(/I pushed on your chat word "push"/);
+    expect(ok?.additionalContext).toMatch(/I pushed on your chat word "say what goes out, then push"/);
     expect(JSON.parse(fs.readFileSync(path.join(p.data, 'push-chat-word.json'), 'utf8')).active).toMatchObject({ key: 'uuid:u-push' });
   }, 240_000);
   it('push.chatWord fix round 6 (tests M1): a green ciWatch row in the time log on the pushed tip spends the word; the next push asks', async () => {

@@ -2874,7 +2874,9 @@ describe('PUSH-PROVEN-SHA-1: a proven commit on the local base goes out when the
   it('mode threshold counts the batch of that commit', async () => {
     const r = one();
     expect((await ask(r, line(r.proven), { push: { mode: 'threshold', minTasks: 1 } })).decision).toBeNull();
-    expect((await ask(r, line(r.proven), { push: { mode: 'threshold', minTasks: 2 } })).reason).toContain('1 of 2 merged tasks');
+    expect((await ask(r, line(r.proven), { word: false, push: { mode: 'threshold', minTasks: 2 } })).reason).toContain('1 of 2 merged tasks');
+    // The owner's "push" in the chat answers the count.
+    expect((await ask(r, line(r.proven), { push: { mode: 'threshold', minTasks: 2 } })).decision).toBeNull();
   });
   /** The other push modes keep their rules (PUSH-DOCS-1 changed push mode owner alone). */
   const THRESHOLD = { push: { mode: 'threshold', minTasks: 1 } };
