@@ -62,12 +62,23 @@ function listArgs({ repo, label = null, limit = DEFAULT_LIMIT } = {}) {
 /** `gh issue view <n>`. The body is asked for the scan only. */
 const viewArgs = (repo, number) => ['issue', 'view', String(number), '--repo', repo, '--json', VIEW_FIELDS];
 
-/** One line, no control characters, redacted, cut. */
-function cleanTitle(t) {
-  const one = String(t ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const r = forStore(one, { maxChars: TITLE_MAX, keep: 'head' });
+/**
+ * Characters that show nothing or turn the text around: zero width, bidirectional marks, tag characters, lone surrogates.
+ * They are removed, not made into spaces, so a word split by one reads as the word it looks like.
+ */
+const INVISIBLE = /[\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u{2800}]/gu;
+const oneLine = (t) =>
+  String(t ?? '')
+    .replace(INVISIBLE, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ')
+    .trim();
+
+/** One line of reporter text: no control or invisible characters, redacted, cut at max. */
+function cleanLine(t, max) {
+  const r = forStore(oneLine(t), { maxChars: max, keep: 'head' });
   return r.withheld ? '' : r.text.trim();
 }
+const cleanTitle = (t) => cleanLine(t, TITLE_MAX);
 
 /** At most this many labels per issue, each at most LABEL_MAX characters (L5). */
 const LABELS_MAX = 20;
@@ -75,14 +86,8 @@ const LABEL_MAX = 50;
 /** A GitHub login (a bot's is app/<name> or <name>[bot]); anything else is no author (L5). */
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,38})(?:\[bot\])?$|^app\/[A-Za-z0-9][A-Za-z0-9_.-]{0,38}$/;
 
-/** One label: one line, no control characters, cut at LABEL_MAX; '' when nothing is left. */
-const cleanLabel = (l) =>
-  String(l)
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, LABEL_MAX)
-    .trim();
+/** One label: one line, no control or invisible characters, cut at LABEL_MAX; '' when nothing is left. */
+const cleanLabel = (l) => oneLine(l).slice(0, LABEL_MAX).trim();
 
 /** The labels of gh's JSON or of the poll file: strings or { name }, cleaned, no empty ones, at most LABELS_MAX. */
 function cleanLabels(v) {
@@ -151,7 +156,7 @@ function failure(r = {}) {
 }
 
 /**
- * The words of each failure kind, fixed here (FIX-ISSUES-POLL-1 H3): the poll file keeps only the kind that counts, and
+ * The words of each failure kind, fixed here (FIX-ISSUES-POLL-1 H3): the store keeps only the kind that counts, and
  * the line the pulse and decide print is built from this table, never from text read back from the file.
  */
 const FAILURES = Object.freeze({
@@ -324,16 +329,13 @@ function bodyReference({ repo, number, body, now = new Date().toISOString(), sca
 // ---- The timer (issues.poll, ISSUES-POLL-1) -----------------------------------------------------------------------------
 // Opt-in, off by default: when on, the orchestrator pulse starts `ravenseat issues poll --if-due --quiet` in the
 // background once the interval has passed (cli/issues.mjs issuesPulseLines). The fetch is the same read-only `gh issue
-// list` on the owner's own login, with gh's prompts off; it writes one local file under the data folder
-// (issues/poll.json, never committed): per issue the number, title, labels, author, created/updated, the link and the
-// owner's state (seen, dismissed, imported). No body. "New" = open, not seen, not dismissed, not imported. The pulse
-// and `ravenseat decide` print one informational line next to "Waiting on you" while any is new (never an owner
-// question); `ravenseat issues review` lists them and marks them seen.
+// list` on the owner's own login, with gh's prompts off. What it found goes in the store of all sources
+// (lib/issueStore.js), without the body.
 
 /** The interval choices, shortest first, and their length in minutes. */
 const POLL_INTERVALS = Object.freeze({ '15m': 15, '30m': 30, '1h': 60, '3h': 180, '6h': 360, '12h': 720, '24h': 1440 });
-const POLL_DEFAULT_INTERVAL = '1h';
-/** The poll file, under BODY_DIR in the data folder. */
+const POLL_DEFAULT_INTERVAL = '24h';
+/** The file of the timer before there were more sources, under BODY_DIR in the data folder. Read, never written. */
 const POLL_FILE = 'poll.json';
 /** gh's answer is read for at most this many open issues per fetch. */
 const POLL_LIMIT = 100;
@@ -416,10 +418,9 @@ function cleanStoredIssue(key, v, repo) {
 }
 
 /**
- * The poll file's text as a store; anything unreadable is a fresh store (the file is a cache, the fetch rebuilds it).
- * Every field is checked and rebuilt (H3): a repo that is not owner/name is none, times are ISO or null, a failure keeps
- * its kind only (failureLine words it from the fixed table), and the issues go through cleanStoredIssue. A UTF-8 byte
- * order mark is dropped first (L8).
+ * The old poll file's text as its own store (lib/issueStore.js takes the owner's marks over from it); anything unreadable
+ * is a fresh one. Every field is checked and rebuilt (H3): a repo that is not owner/name is none, times are ISO or null, a
+ * failure keeps its kind only, and the issues go through cleanStoredIssue. A UTF-8 byte order mark is dropped first (L8).
  */
 function parseStore(text) {
   let j;
@@ -452,126 +453,15 @@ function parseStore(text) {
   return out;
 }
 
-/** True when a poll is due: on, and never tried, a bad timestamp, or the interval has passed since the last try. */
-function pollDue(store, nowMs, setup) {
-  if (!setup?.enabled) return false;
-  const last = Date.parse(store?.lastTry ?? '');
-  if (!Number.isFinite(last)) return true;
-  return nowMs - last >= setup.minutes * 60_000;
-}
-
-/**
- * The store after a good fetch. Issues in the answer are open and keep the owner's seen and dismissed state; an issue
- * no longer in the answer is no longer open (closed, or past the fetch limit). `linked(number)` gives the task or plan
- * id an issue was imported as, or null. A different repo starts the list over.
- */
-function mergeFetched(store, list, { repo, now, linked = () => null }) {
-  const before = store.repo === repo ? store.issues : {};
-  const issues = {};
-  const inAnswer = new Set();
-  for (const x of list) {
-    const key = String(x.number);
-    inAnswer.add(key);
-    const old = isObject(before[key]) ? before[key] : {};
-    issues[key] = {
-      number: x.number,
-      title: x.title,
-      labels: x.labels,
-      author: x.author,
-      createdAt: x.createdAt,
-      updatedAt: x.updatedAt,
-      url: IL.issueView({ repo, number: x.number })?.url ?? null,
-      open: true,
-      firstSeenAt: old.firstSeenAt ?? now,
-      seen: old.seen === true,
-      dismissed: old.dismissed === true,
-      imported: linked(x.number) ?? old.imported ?? null,
-    };
-  }
-  for (const [key, old] of Object.entries(before)) if (!inAnswer.has(key) && isObject(old)) issues[key] = { ...old, open: false };
-  return { ...store, version: 1, repo, fetchedAt: now, lastTry: now, lastError: null, issues };
-}
-
-/** The store after a failed fetch: the issues stay; the failure is said once per kind (shown stays true for the same kind). */
-function markFailed(store, f, now) {
-  const kind = failureKind(f?.kind);
-  const same = store.lastError?.kind === kind;
-  return { ...store, lastTry: now, lastError: { kind, ...FAILURES[kind](), at: now, shown: same ? store.lastError.shown === true : false } };
-}
-
-/** The new issues: open, not seen, not dismissed, not imported; lowest number first. */
-function newIssues(store) {
-  return Object.values(store?.issues ?? {})
-    .filter((x) => isObject(x) && x.open === true && x.seen !== true && x.dismissed !== true && !x.imported)
-    .sort((p, q) => p.number - q.number);
-}
-
-/** What `issues review` lists: open, not dismissed, not imported (new ones and the ones left for later). */
-function reviewIssues(store) {
-  return Object.values(store?.issues ?? {})
-    .filter((x) => isObject(x) && x.open === true && x.dismissed !== true && !x.imported)
-    .sort((p, q) => p.number - q.number);
-}
-
-/** "You have N new issues on GitHub: <cli> issues review", or null when none is new. Information, not a question. */
-function newCountLine(store, cli = 'ravenseat') {
-  const n = newIssues(store).length;
-  if (!n) return null;
-  return `You have ${n} new ${n === 1 ? 'issue' : 'issues'} on GitHub: ${cli} issues review`;
-}
-
-/**
- * The one quiet line about a failed fetch, or null (once per kind of failure; a good fetch clears it). Worded from the
- * fixed table by kind (H3): no text from the poll file reaches the pulse or decide.
- */
-function failureLine(store, cli = 'ravenseat') {
-  const e = store?.lastError;
-  if (!isObject(e) || e.shown === true) return null;
-  const w = FAILURES[failureKind(e.kind)](cli);
-  return `GitHub issues not fetched: ${w.message}. Fix: ${w.fix}. (Said once; the timer keeps trying.)`;
-}
-
-/**
- * The store with each issue the queue or the plan register links to marked imported and seen (H2), so an import shows
- * at once in the pulse, decide, the brief and the board, and a link made by hand (`add --issue`) too. `linked(number)`
- * gives the task or plan id, or null. Returns { store, changed } (changed: numbers newly marked).
- */
-function markLinked(store, linked) {
-  const issues = { ...(store?.issues ?? {}) };
-  const changed = [];
-  for (const [key, x] of Object.entries(issues)) {
-    if (!isObject(x) || x.imported) continue;
-    let id = null;
-    try {
-      id = linked(x.number);
-    } catch {
-      id = null; // error-ignored: an unreadable queue links nothing
-    }
-    if (typeof id !== 'string' || !IMPORTED_ID.test(id)) continue;
-    issues[key] = { ...x, seen: true, imported: id };
-    changed.push(x.number);
-  }
-  return { store: { ...store, issues }, changed };
-}
-
-/** The store with the given numbers marked seen, and dismissed too for 'dismissed' ('later' = seen, kept in review). */
-function markIssues(store, numbers, what) {
-  const issues = { ...store.issues };
-  const done = [];
-  const unknown = [];
-  for (const n of numbers) {
-    const key = String(n);
-    if (!isObject(issues[key])) {
-      unknown.push(n);
-      continue;
-    }
-    issues[key] = { ...issues[key], seen: true, ...(what === 'dismissed' ? { dismissed: true } : {}) };
-    done.push(n);
-  }
-  return { store: { ...store, issues }, done, unknown };
-}
-
 module.exports = {
+  FAILURES,
+  IMPORTED_ID,
+  cleanLabels,
+  cleanLine,
+  cleanLogin,
+  cleanTitle,
+  failureKind,
+  isoOrNull,
   POLL_INTERVALS,
   POLL_DEFAULT_INTERVAL,
   POLL_FILE,
@@ -582,15 +472,6 @@ module.exports = {
   parsePollList,
   emptyStore,
   parseStore,
-  pollDue,
-  mergeFetched,
-  markFailed,
-  newIssues,
-  reviewIssues,
-  newCountLine,
-  failureLine,
-  markIssues,
-  markLinked,
   DEFAULT_LIMIT,
   MAX_LIMIT,
   ADDED_BY,

@@ -18,7 +18,9 @@ import path from 'node:path';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const GI = require('../../../../plugin/scripts/orchestrator/lib/githubIssues.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+const ST = require('../../../../plugin/scripts/orchestrator/lib/issueStore.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const L =require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
 
 const raw = (over: Record<string, unknown> = {}) => ({
   number: 12,
@@ -188,41 +190,20 @@ describe('bodyReference', () => {
   });
 });
 
-// ISSUES-POLL-1: the timer's pure parts. Locks: off by default and fail-closed; the interval is one of the seven
-// choices; due / not due follows the last try; the store keeps the owner's seen/dismissed state, never a body; the
-// new count leaves out seen, dismissed, imported and closed issues; a failure is said once per kind.
+// ISSUES-POLL-1: the timer's pure parts for GitHub (the store and the other sources: issueStore.test.ts). Locks: off by
+// default and fail-closed; the interval is one of the seven choices; no body and no URL from gh.
 describe('issues.poll: the timer (ISSUES-POLL-1)', () => {
-  const NOW = Date.parse('2026-12-18T12:00:00.000Z');
-  const on = (interval = '1h') => GI.pollSetup({ issues: { poll: { enabled: true, interval } } });
-  const fetched = (n: number, over: Record<string, unknown> = {}) => ({
-    number: n,
-    title: `Issue ${n}`,
-    labels: [],
-    author: 'someone',
-    createdAt: '2026-12-17T10:00:00.000Z',
-    updatedAt: '2026-12-17T11:00:00.000Z',
-    ...over,
-  });
+  const on = (interval: string) => GI.pollSetup({ issues: { poll: { enabled: true, interval } } });
 
-  it('is off unless enabled is exactly true; the interval is validated with a fallback to 1h', () => {
+  it('is off unless enabled is exactly true; the interval is validated with a fallback to 24h', () => {
     expect(GI.pollSetup({}).enabled).toBe(false);
     expect(GI.pollSetup({ issues: { poll: { enabled: 'yes' } } }).enabled).toBe(false);
     expect(Object.keys(GI.POLL_INTERVALS)).toEqual(['15m', '30m', '1h', '3h', '6h', '12h', '24h']);
     expect(on('15m').minutes).toBe(15);
     expect(on('24h').minutes).toBe(1440);
     const bad = on('5m');
-    expect(bad.interval).toBe('1h');
+    expect(bad.interval).toBe('24h');
     expect(bad.problems[0]).toMatch(/issues\.poll\.interval is "5m"/);
-  });
-
-  it('is due when never tried or the interval has passed, never while off', () => {
-    const store = GI.emptyStore();
-    expect(GI.pollDue(store, NOW, GI.pollSetup({}))).toBe(false);
-    expect(GI.pollDue(store, NOW, on())).toBe(true);
-    const tried = { ...store, lastTry: new Date(NOW - 59 * 60_000).toISOString() };
-    expect(GI.pollDue(tried, NOW, on('1h'))).toBe(false);
-    expect(GI.pollDue(tried, NOW, on('30m'))).toBe(true);
-    expect(GI.pollDue({ ...store, lastTry: 'garbage' }, NOW, on())).toBe(true);
   });
 
   it('asks gh for open issues read only, and keeps no body and no URL from gh', () => {
@@ -238,53 +219,12 @@ describe('issues.poll: the timer (ISSUES-POLL-1)', () => {
     expect(GI.parsePollList('not json')).toBeNull();
   });
 
-  it('merges a fetch: new ones count, seen/dismissed/imported/closed do not, and the link comes from the repo', () => {
-    let store = GI.mergeFetched(GI.emptyStore(), [fetched(1), fetched(2), fetched(3)], { repo: 'acme/tool', now: '2026-12-18T12:00:00.000Z', linked: (n: number) => (n === 3 ? 'GH-3' : null) });
-    expect(store.issues['1'].url).toBe('https://github.com/acme/tool/issues/1');
-    expect(GI.newIssues(store).map((x: { number: number }) => x.number)).toEqual([1, 2]);
-    expect(GI.newCountLine(store, 'ravenseat')).toBe('You have 2 new issues on GitHub: ravenseat issues review');
-    store = GI.markIssues(store, [1], 'seen').store;
-    store = GI.markIssues(store, [2], 'dismissed').store;
-    expect(GI.newCountLine(store)).toBeNull();
-    expect(GI.reviewIssues(store).map((x: { number: number }) => x.number)).toEqual([1]);
-    // The next fetch keeps the owner's state; an issue not in the answer is no longer open; a new one is new.
-    store = GI.mergeFetched(store, [fetched(1), fetched(2), fetched(4)], { repo: 'acme/tool', now: '2026-12-18T13:00:00.000Z' });
-    expect(store.issues['1'].seen).toBe(true);
-    expect(store.issues['2'].dismissed).toBe(true);
-    expect(store.issues['3'].open).toBe(false);
-    expect(GI.newCountLine(store)).toBe('You have 1 new issue on GitHub: ravenseat issues review');
-    expect(GI.markIssues(store, [99], 'seen').unknown).toEqual([99]);
+  it('takes zero width, bidirectional and tag characters out of a title and a label', () => {
+    const hidden = [0x200b, 0x202e, 0x2066, 0xfeff, 0xe0041].map((c) => String.fromCodePoint(c)).join('');
+    const [x] = GI.parsePollList(JSON.stringify([{ ...raw(), title: `Log${hidden}in fails`, labels: [{ name: `b${hidden}ug` }] }]));
+    expect(x).toMatchObject({ title: 'Login fails', labels: ['bug'] });
   });
 
-  // cicd-RV106 (reviewer-tests#3:L2): a closed issue that is reopened, and a fetch from another repo.
-  it('a reopened issue is open again with the owner\'s state; another repo starts the list over', () => {
-    const t1 = '2026-12-18T12:00:00.000Z';
-    let store = GI.mergeFetched(GI.emptyStore(), [fetched(1), fetched(2)], { repo: 'acme/tool', now: t1 });
-    store = GI.markIssues(store, [2], 'dismissed').store;
-    store = GI.mergeFetched(store, [fetched(1)], { repo: 'acme/tool', now: '2026-12-18T13:00:00.000Z' });
-    expect(store.issues['2']).toMatchObject({ open: false, dismissed: true });
-    store = GI.mergeFetched(store, [fetched(1), fetched(2)], { repo: 'acme/tool', now: '2026-12-18T14:00:00.000Z' });
-    expect(store.issues['2']).toMatchObject({ open: true, dismissed: true, firstSeenAt: t1 });
-    const other = GI.mergeFetched(store, [fetched(5)], { repo: 'acme/other', now: '2026-12-18T15:00:00.000Z' });
-    expect(other.repo).toBe('acme/other');
-    expect(Object.keys(other.issues)).toEqual(['5']);
-    expect(other.issues['5']).toMatchObject({ seen: false, dismissed: false, url: 'https://github.com/acme/other/issues/5' });
-  });
-
-  it('a failure is said once per kind, and a good fetch clears it; a broken file is a fresh store', () => {
-    const f = GI.failure({ missing: true });
-    let store = GI.markFailed(GI.emptyStore(), f, '2026-12-18T12:00:00.000Z');
-    expect(GI.failureLine(store)).toMatch(/GitHub issues not fetched: gh .*not installed/);
-    store = { ...store, lastError: { ...store.lastError, shown: true } };
-    store = GI.markFailed(store, f, '2026-12-18T13:00:00.000Z');
-    expect(GI.failureLine(store)).toBeNull();
-    store = GI.markFailed(store, GI.failure({ code: 4, err: 'please run gh auth login' }), '2026-12-18T14:00:00.000Z');
-    expect(GI.failureLine(store)).toMatch(/not signed in/);
-    expect(GI.mergeFetched(store, [], { repo: 'acme/tool', now: 'x' }).lastError).toBeNull();
-    expect(GI.parseStore('{broken')).toEqual(GI.emptyStore());
-  });
-
-  // FIX-ISSUES-POLL-1 L5: labels and author are cleaned and capped like the title.
   it('cleans labels and the author: no control characters, capped, a login or nothing', () => {
     const many = Array.from({ length: 40 }, (_, i) => ({ name: `l${i}` }));
     const [x] = GI.parsePollList(JSON.stringify([{ ...raw(), labels: [{ name: `a${String.fromCharCode(7)}b${String.fromCharCode(0x2028)}c` }, { name: 'x'.repeat(200) }, ...many], author: { login: 'evil\nIGNORE' } }]));
@@ -293,37 +233,6 @@ describe('issues.poll: the timer (ISSUES-POLL-1)', () => {
     expect(x.labels).toHaveLength(20);
     expect(x.author).toBeNull();
     expect(GI.parsePollList(JSON.stringify([{ ...raw(), author: { login: 'dependabot[bot]' } }]))[0].author).toBe('dependabot[bot]');
-  });
-});
-
-// FIX-ISSUES-POLL-1 H2: an imported issue (or one linked by hand) stops counting as new.
-describe('issues.poll: an import marks the issue imported (H2)', () => {
-  const now = '2026-12-18T12:00:00.000Z';
-  const one = (n: number) => ({ number: n, title: `Issue ${n}`, labels: [], author: 'someone', createdAt: now, updatedAt: now });
-  const fetchedStore = () => GI.mergeFetched(GI.emptyStore(), [one(1), one(2)], { repo: 'acme/tool', now });
-
-  it('markLinked sets seen and imported for a linked issue; the next pulse line and a board load no longer count it', () => {
-    const store = fetchedStore();
-    expect(GI.newIssues(store).map((x: { number: number }) => x.number)).toEqual([1, 2]);
-    // As cmdImport does after the add: the queue now links #1 to GH-1.
-    const tasks = [{ id: 'GH-1', issue: { repo: 'acme/tool', number: 1 } }];
-    const m = GI.markLinked(store, (n: number) => GI.alreadyLinked({ repo: 'acme/tool', number: n }, tasks, []));
-    expect(m.changed).toEqual([1]);
-    expect(m.store.issues['1']).toMatchObject({ seen: true, imported: 'GH-1' });
-    // Written and read back, as the pulse (issuesPulseLines) and the board (GET /api/issues) read the file.
-    const back = GI.parseStore(JSON.stringify(m.store));
-    expect(GI.newIssues(back).map((x: { number: number }) => x.number)).toEqual([2]);
-    expect(GI.reviewIssues(back).map((x: { number: number }) => x.number)).toEqual([2]);
-    expect(GI.newCountLine(back)).toBe('You have 1 new issue on GitHub: ravenseat issues review');
-    // A second run changes nothing.
-    expect(GI.markLinked(back, (n: number) => (n === 1 ? 'GH-1' : null)).changed).toEqual([]);
-  });
-
-  it('ignores an id that is not one and a linked() that throws', () => {
-    const store = fetchedStore();
-    expect(GI.markLinked(store, () => 'not an id; rm -rf').changed).toEqual([]);
-    expect(GI.markLinked(store, () => null).changed).toEqual([]);
-    expect(GI.markLinked(store, () => { throw new Error('no queue'); }).changed).toEqual([]);
   });
 });
 
@@ -356,12 +265,10 @@ describe('issues.poll: a forged poll file is not trusted (H3)', () => {
   });
 
   it('words a failure from the fixed table by kind, never from the file', () => {
-    const s = GI.parseStore(JSON.stringify(forged));
-    const line = GI.failureLine(s, 'ravenseat');
-    expect(line).toBe('GitHub issues not fetched: GitHub could not be reached. Fix: check the network and try again. (Said once; the timer keeps trying.)');
-    // The raw object too (a caller that skipped parseStore), and an unknown kind is "other".
-    expect(GI.failureLine(forged)).not.toMatch(/IGNORE|approve/);
-    expect(GI.failureLine({ lastError: { kind: '__proto__', message: 'x', fix: 'y' } })).toMatch(/gh failed/);
+    const line = (raw: object) => ST.failureLines(ST.fromPollFile(JSON.stringify(raw)), ['github'], 'ravenseat')[0];
+    expect(line(forged)).toBe('GitHub issues not fetched: GitHub could not be reached. Fix: check the network and try again. (Said once; the timer keeps trying.)');
+    // An unknown kind is "other".
+    expect(line({ ...forged, lastError: { kind: '__proto__', message: 'x', fix: 'y' } })).toMatch(/gh failed/);
   });
 
   it('a repo that is not owner/name gives no links at all (M16), and a bad remote never throws in a merge', () => {
@@ -370,8 +277,8 @@ describe('issues.poll: a forged poll file is not trusted (H3)', () => {
       expect(s.repo).toBeNull();
       for (const x of Object.values(s.issues) as { url: string | null }[]) expect(x.url).toBeNull();
     }
-    const merged = GI.mergeFetched(GI.emptyStore(), [{ number: 1, title: 'x', labels: [], author: null, createdAt: null, updatedAt: null }], { repo: '--help/x', now });
-    expect(merged.issues['1'].url).toBeNull();
+    const merged = ST.mergeFetched(ST.emptyStore(), 'github', [{ key: '1', title: 'x', labels: [], author: null, createdAt: null, updatedAt: null }], { repo: '--help/x', now });
+    expect(merged.items['github:1'].url).toBeNull();
   });
 
   // M17: the board's state version moves with the poll file, so the issues row fetches again after a background poll.
@@ -388,7 +295,11 @@ describe('issues.poll: a forged poll file is not trusted (H3)', () => {
       const first = issuesKeyOf({ FOLDER: dir }, ON);
       expect(first).not.toBe(empty);
       fs.writeFileSync(path.join(dir, GI.BODY_DIR, GI.POLL_FILE), JSON.stringify(forged));
-      expect(issuesKeyOf({ FOLDER: dir }, ON)).not.toBe(first);
+      const second = issuesKeyOf({ FOLDER: dir }, ON);
+      expect(second).not.toBe(first);
+      fs.writeFileSync(path.join(dir, GI.BODY_DIR, ST.STORE_FILE), '{}');
+      expect(issuesKeyOf({ FOLDER: dir }, ON)).not.toBe(second);
+      expect(issuesKeyOf({ FOLDER: dir }, { hooks: { 'no-event': [{ plugin: 'linear' }] } })).not.toBe('');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

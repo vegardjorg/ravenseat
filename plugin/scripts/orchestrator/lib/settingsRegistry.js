@@ -279,7 +279,7 @@ const TIPS = Object.freeze({
   guidance: 'guided: advice about CI, gates and checks. quiet: no advice; guards and facts stay. Only for you. Default: guided.',
   'ownerQuestions.mode': 'remind: questions are listed in the chat with a waiting count, never a blocking dialog while work can run. dialog: a dialog as soon as one appears. Default: remind.',
   'issues.poll.enabled': "On: the open GitHub issues are fetched in the background once per interval (read only, your gh login), and new ones are named. Off: nothing is fetched. Default: off.",
-  'issues.poll.interval': 'The time between two GitHub issue fetches while the timer is on, from every 15 minutes to once a day. Default: 1h.',
+  'issues.poll.interval': 'The time between two GitHub issue fetches while the timer is on, from every 15 minutes to once a day. Default: 24h.',
   'cloud.collect': 'When a cloud session finishes. off: you run the steps. ask: the orchestrator asks. auto: it fetches and runs the local gates without asking. Default: ask.',
   'cloud.send': 'auto: ravenseat fill sends suitable tasks to your cloud routine by itself, up to cloud.maxSessions. off: you start cloud sessions yourself. Default: off.',
   'share.queueData': 'On: queue.json and the plan register are in this repo\'s git, for the people in it. Turn it on with ravenseat share on, which explains first. For a copy you can restore: ravenseat backup. Default: off.',

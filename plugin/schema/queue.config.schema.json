@@ -1565,7 +1565,7 @@
             },
             "interval": {
               "description": "How often to fetch GitHub issues. The time between two fetches while issues.poll.enabled is on: from every 15 minutes to once a day.",
-              "default": "1h",
+              "default": "24h",
               "enum": [
                 "15m",
                 "30m",
