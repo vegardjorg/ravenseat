@@ -528,14 +528,14 @@ function gitAt(at) {
     // fu1 review L1: read the copy, not a tree the parent's GIT_* variables name (that would fail open).
     const env = { ...process.env };
     for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[k];
-    const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env, windowsHide: true });
+    const r = spawnSync('git', ['-C', at, '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=off', ...a], { encoding: 'utf8', maxBuffer: 64 << 20, env, windowsHide: true });
     return r.status === 0 ? r.stdout : null;
   };
 }
 
 /** The changed tracked files where the commands run, one status line each; null when git cannot tell. */
 function trackedChanges() {
-  const out = gitAt(runCwd)('-c', 'core.quotepath=off', 'status', '--porcelain', '--untracked-files=no');
+  const out = gitAt(runCwd)('status', '--porcelain', '--untracked-files=no');
   return out == null ? null : out.split(/\r?\n/).filter(Boolean);
 }
 

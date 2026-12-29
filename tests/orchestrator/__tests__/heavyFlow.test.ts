@@ -392,16 +392,22 @@ describe('ravenseat prepush at its time limit', () => {
     copyRepo(repo, { branch: 'main', files: { 'a.txt': 'a\n' }, message: 'start' });
     const alive = path.join(folder, 'alive.txt');
     const job = path.join(folder, 'job.cjs');
-    // Writes at every beat, and ends by itself after 30 s, so a red test leaves nothing behind.
-    fs.writeFileSync(job, `const fs = require('fs'); console.log('job-started'); setInterval(() => fs.appendFileSync(${JSON.stringify(alive)}, 'x'), 50); setTimeout(() => process.exit(0), 30000);\n`);
+    const ended = path.join(folder, 'ended.txt');
+    // Ends by itself after 20 s and says so: a job left running holds the output pipe, so the spawn below lasts that long.
+    fs.writeFileSync(
+      job,
+      `const fs = require('fs'); console.log('job-started'); setInterval(() => fs.appendFileSync(${JSON.stringify(alive)}, 'x'), 50);` +
+        ` setTimeout(() => { fs.writeFileSync(${JSON.stringify(ended)}, 'x'); process.exit(0); }, 20000);\n`,
+    );
     const configFile = path.join(folder, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', push: { prepush: `node "${job}"`, prepushTimeoutSec: 4 } }));
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', push: { prepush: `node "${job}" && echo after`, prepushTimeoutSec: 4 } }));
     const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo });
     const r = spawnSync(process.execPath, [path.join(HERE, 'prepush.mjs')], { encoding: 'utf8', env, cwd: repo, timeout: 60_000, windowsHide: true });
     const out = `${r.stdout}${r.stderr}`;
     expect(out).toContain('job-started'); // still shown as it comes
     expect(out).toContain('timed out after 4 s');
     expect(r.status, out).toBe(1);
+    expect(fs.existsSync(ended), 'the command ran on to its own end').toBe(false);
     const size = fs.statSync(alive).size;
     await new Promise((resolve) => setTimeout(resolve, 1000));
     expect(fs.statSync(alive).size, 'the command still runs').toBe(size);
