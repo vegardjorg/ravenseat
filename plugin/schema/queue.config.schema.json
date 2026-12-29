@@ -933,7 +933,7 @@
       "type": "object",
       "properties": {
         "external": {
-          "description": "External checks that count. The GitHub check names (workflow or job) whose green run on the same commit counts as the full gate in mode external. Empty = none counts, and the full gate runs here.",
+          "description": "External checks that count. The GitHub workflow names whose green push run on the same commit counts as the full gate in mode external. Empty = none counts, and the full gate runs here.",
           "default": [],
           "type": "array"
         },
