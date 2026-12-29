@@ -8,7 +8,8 @@
 // change done with the Edit or Write tool, or as plain separate commands, never asks. So the hook denies these shapes
 // at once with the way around; a deny goes back to the agent and opens no dialog.
 //
-// Pure: shapeOf(command) gives { kind, fix } for the first shape found, or null.
+// shapeOf(command) gives { kind, fix } for the first shape found, or null. Pure, but for a main session's `cp -n`
+// (isOwnerCopy), where it reads the config and the real paths.
 // =============================================================
 
 /**
@@ -250,10 +251,45 @@ const TEMP_READER = new RegExp(
   'i',
 );
 
+const COPY_OR_MOVE = /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:cp|mv)\s/;
+const COPY_FIX = 'use Read and Write, or pass the original path to the agent (a file copy or move by hand is not needed)';
+/** One path a shell reads as written: single quotes, double quotes with nothing to expand, or plain signs. */
+const FIXED_PATH = String.raw`('[^'\r\n]+'|"[^"$\\!\r\n` + '`' + String.raw`]+"|[\w./:@%+,-]+)`;
+const COPY_ONE = new RegExp(String.raw`^\s*cp[ \t]+-n[ \t]+${FIXED_PATH}[ \t]+${FIXED_PATH}\s*$`);
+/** A name on the way to the target that holds such a copy: a dot name (.git, .claude), a hooks folder, a settings file. */
+const GUARDED_NAME = /^(?:\..*|hooks|[^/]*settings[^/]*\.json)$/i;
+
+/**
+ * OWNER-COPY-1 (FR-289): true for one `cp -n` of a file with two full, fixed paths, to a target outside the project and
+ * the data folder with no guarded name in it. `-n` never writes over a file. Read and Write cannot copy a video, so the
+ * main session may run this one form. Anything unread, an error too, is false: held as every other copy.
+ * o.root and o.dataFolder: the project and its data folder (from the config by default).
+ */
+function isOwnerCopy(command, o = {}) {
+  const m = COPY_ONE.exec(command);
+  if (!m) return false;
+  const [from, to] = [m[1], m[2]].map((w) => w.replace(/^(['"])(.*)\1$/, '$2'));
+  const full = process.platform === 'win32' ? /^(?:[a-z]:[\\/]|\/[a-z]\/)(?![\\/])[^:]*$/i : /^\/(?!\/)/;
+  if (![from, to].every((p) => full.test(p) && !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p))) return false;
+  try {
+    const PK = require('./pathKey.js');
+    const QC = require('./queueConfig.js');
+    if (!o.root && QC.config().configError) return false;
+    const roots = [o.root ?? QC.config().root, o.dataFolder ?? QC.dataFolder()];
+    if (!roots.every(Boolean)) return false;
+    // The target may be a folder, which gets the file under its own name.
+    const targets = [to, `${to}/${PK.abs(from).split('/').pop()}`];
+    return targets.every((t) => !roots.some((r) => PK.inside(t, r)) && !PK.keys(t).some((k) => k.split('/').some((n) => GUARDED_NAME.test(n))));
+  } catch {
+    return false; // error-ignored: the copy is held, as before
+  }
+}
+
 // Bash only unless `shells` says so: in PowerShell a backtick is the escape sign and $( a plain subexpression.
 // Single-quoted text is literal in bash and is left out (withoutSingleQuoted); the 11.12 sed with backticks also had
 // escaped \n and is caught as a multi-line sed edit below. `mainOnly`: only in the main session; `agentOnly`: only in
 // an agent (a track may `kill <pid>` its own process in Bash, never taskkill or Stop-Process: those open the dialog).
+// `mainFix`: the way around in the main session, when it is another one.
 const SHAPES = [
   {
     kind: 'command substitution',
@@ -271,8 +307,9 @@ const SHAPES = [
     // command position (line start or after ; & | or a parenthesis), outside single and double quotes (a commit message
     // "a; mv x y" is text); `git mv` is not one.
     kind: 'file copy or move',
-    test: (c, u, uq = withoutQuoted(u)) => /(?:^|[;&|(\n])\s*(?:sudo\s+)?(?:cp|mv)\s/.test(uq),
-    fix: 'use Read and Write, or pass the original path to the agent (a file copy or move by hand is not needed)',
+    test: (c, u, uq = withoutQuoted(u), shell, o = {}) => COPY_OR_MOVE.test(uq) && !(o.main === true && isOwnerCopy(c, o)),
+    fix: COPY_FIX,
+    mainFix: `${COPY_FIX}; for one file the owner asked you to copy (a video too), run \`cp -n '<file>' '<folder>/<file>'\` alone in the call, with full paths written out, to a place outside the project with no dot folder, hooks folder or settings file in its path`,
   },
   {
     kind: 'inline script that writes files',
@@ -332,8 +369,9 @@ const SHAPES = [
 /**
  * The first dialog-prone shape in a shell command, or null.
  * @param {unknown} command
- * @param {{ shell?: 'bash'|'powershell', main?: boolean }} [o] shell: the tool (bash by default); main: the call comes
- *   from the main session (the mainOnly shapes are read only then, the agentOnly ones only otherwise; false by default)
+ * @param {{ shell?: 'bash'|'powershell', main?: boolean, root?: string, dataFolder?: string }} [o] shell: the tool (bash
+ *   by default); main: the call comes from the main session (the mainOnly shapes are read only then, the agentOnly ones
+ *   only otherwise; false by default); root, dataFolder: for isOwnerCopy (the config's by default)
  */
 function shapeOf(command, o = {}) {
   if (typeof command !== 'string' || !command) return null;
@@ -344,7 +382,7 @@ function shapeOf(command, o = {}) {
     if (!(s.shells ?? ['bash']).includes(shell)) continue;
     if (s.mainOnly && o.main !== true) continue;
     if (s.agentOnly && o.main === true) continue;
-    if (s.test(command, unquoted, uq, shell)) return { kind: s.kind, fix: s.fix };
+    if (s.test(command, unquoted, uq, shell, o)) return { kind: s.kind, fix: (o.main === true && s.mainFix) || s.fix };
   }
   return null;
 }

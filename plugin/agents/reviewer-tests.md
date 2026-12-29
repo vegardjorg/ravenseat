@@ -39,6 +39,8 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
    without a real assertion, or a snapshot that accepts anything proves nothing. Is there a test that fails without
    the change (for a bug fix: the reproduction)? A red-first claim in the track's report counts only when it quotes
    the failing assertion or error line from that run; a red claim without that line is not shown.
+   A red that comes only from a missing import or an unknown name shows that the change is needed, not that the test is
+   sharp: name one plausible wrong version of the code that the test would reject.
 3. **What needs a test.** A fault that would lose work, merge or push the wrong thing, leave wrong state, leak a secret
    or stop the queue, and one test for each real bug that happened. Nothing for wording, docs, layout, source code read
    as text, a retired setting, or advice that stops nothing (one test that it appears is enough). Ask for a test only

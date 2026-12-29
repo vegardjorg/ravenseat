@@ -1,8 +1,9 @@
 // LINT-RULES-2 (SHARD-BAL, PHASE-RECURSE-1 73e8e41f): a script that is both a command and a module. A test or another
 // script imports it for one export, and the import runs the command's top-level work too: scripts/test-phases.mjs ran
 // nested vitest runs in the phase child until its entry block ran once per process. A script with exports keeps its
-// run behind an entry guard: `if (import.meta.url === pathToFileURL(process.argv[1]).href) main();` (or a helper named
-// in `guards`, such as isMain(import.meta.url)).
+// run behind an entry guard: `if (startedAs(import.meta.url)) main();` (startedAs: orchestrator/lib/projectRoot.js). Not a
+// text comparison with process.argv[1]: started through a folder link, that is false and the script exits 0 without
+// running.
 //
 // Reported, in a module with an export: a top-level statement (not inside an `if` whose test reads import.meta) that
 // calls a child-process function (spawn, spawnSync, exec, execSync, execFile, execFileSync, fork) or a run function
@@ -48,7 +49,7 @@ module.exports = {
     schema: [{ type: 'object', properties: { runners: { type: 'array', items: { type: 'string' } } }, additionalProperties: false }],
     messages: {
       sideEffect:
-        '{{callee}}() runs at the top of a module with exports: importing it for one export runs the command too. Put it behind `if (import.meta.url === pathToFileURL(process.argv[1]).href)`.',
+        '{{callee}}() runs at the top of a module with exports: importing it for one export runs the command too. Put it behind `if (startedAs(import.meta.url))` (startedAs is in plugin/scripts/orchestrator/lib/projectRoot.js).',
     },
   },
   create(context) {
