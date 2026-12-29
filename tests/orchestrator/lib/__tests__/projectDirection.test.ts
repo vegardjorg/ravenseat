@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { JSDOM } from 'jsdom';
 import { directionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/direction.mjs';
 
 const require = createRequire(import.meta.url);
@@ -175,23 +174,23 @@ describe('POST /api/direction', () => {
   });
 });
 
+/** An element as the page's own el helper makes it, as a plain object: enough to find, type and click. */
+interface El {
+  attr: { id?: string; role?: string; text?: string; onclick?: () => void; oninput?: (e: { target: El }) => void };
+  children: (El | string)[];
+  value: string;
+}
+const all = (n: El | string): El[] => (typeof n === 'string' ? [] : [n, ...n.children.flatMap(all)]);
+
 it('the box keeps what is typed when the file changed on disk, and does not write over it', async () => {
-  const dom = new JSDOM('<main></main>', { runScripts: 'outside-only' });
-  const { document } = dom.window;
-  dom.window.eval(fs.readFileSync(BOX, 'utf8'));
   const p = project({ own: OWN });
-  const sent: { expect?: string }[] = [];
+  const sent: object[] = [];
+  let root: El | null = null;
+  const find = (is: (e: El) => boolean) => all(root!).find(is)!;
   const h = {
-    el(tag: string, attr: Record<string, unknown>, ...children: unknown[]) {
-      const e = document.createElement(tag);
-      for (const [k, v] of Object.entries(attr ?? {})) {
-        if (v == null || v === false) continue;
-        if (k === 'text') e.textContent = String(v);
-        else if (k.startsWith('on')) e.addEventListener(k.slice(2), v as EventListener);
-        else e.setAttribute(k, v === true ? '' : String(v));
-      }
-      for (const c of children.flat()) if (c != null && c !== false) e.append(c as Node);
-      return e;
+    el: (_: string, attr: El['attr'], ...children: unknown[]) => {
+      const e = { attr: attr ?? {}, children: children.flat().filter((c) => c != null && c !== false) as El[], value: '', contains: () => false, focus() {} };
+      return Object.assign(e, { replaceChildren: (...nodes: El[]) => void (e.children = nodes) });
     },
     message() {},
     async call(_: string, body?: { expect: string; fields: object }) {
@@ -202,21 +201,22 @@ it('the box keeps what is typed when the file changed on disk, and does not writ
   };
   const settled = () => new Promise((r) => setTimeout(r, 0));
   const click = async (text: string) => {
-    [...document.querySelectorAll('button')].find((b) => b.textContent === text)!.click();
+    find((e) => !!e.attr.onclick && e.attr.text === text).attr.onclick!();
     await settled();
   };
-  const box = (dom.window as unknown as { QueueProjectDirection: { box: (x: object) => Element } }).QueueProjectDirection.box;
-  document.querySelector('main')!.append(box(h));
+  const page = {} as { QueueProjectDirection: { box: (x: object) => El } };
+  new Function('window', 'document', fs.readFileSync(BOX, 'utf8'))(page, { activeElement: null, getElementById: (id: string) => find((e) => e.attr.id === id) });
+  root = page.QueueProjectDirection.box(h);
   await settled();
   await click('Edit');
-  const area = document.getElementById('direction-now') as HTMLTextAreaElement;
-  area.value = 'Typed';
-  area.dispatchEvent(new dom.window.Event('input'));
+  const area = () => find((e) => e.attr.id === 'direction-now');
+  area().attr.oninput!({ target: { ...area(), value: 'Typed' } });
   fs.writeFileSync(p.file, OWN.replace('Onboarding', 'On disk'));
   await click('Save as draft');
   expect(p.text()).toContain('On disk');
-  expect(document.querySelector('[role=alert]')!.textContent).toContain('changed on disk');
-  expect((document.getElementById('direction-now') as HTMLTextAreaElement).value).toBe('Typed');
+  expect(find((e) => e.attr.role === 'alert').attr.text).toContain('changed on disk');
+  expect(area().value).toBe('Typed');
+  expect(page.QueueProjectDirection.box(h)).toBe(root);
   await click('Keep my text');
   await click('Save as draft');
   expect(sent).toHaveLength(2);
