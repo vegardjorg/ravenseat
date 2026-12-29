@@ -481,9 +481,90 @@ describe('Settings save at once', () => {
     expect(handler).toMatch(/if \(!enabled\.checked\)\s*\{?\s*\n?\s*saveAutoAccept\(\{ enabled, classes, maxEstimate, maxValue \}, error\)/);
     expect(handler).toMatch(/confirmWeaken\(row, 'on'\)/);
   });
+  it.each([
+    ['60', '', { maxEstimateMin: 60, maxValue: null }],
+    ['', ' 4 ', { maxEstimateMin: null, maxValue: 4 }],
+    ['60 min', '', 'Max estimate (minutes): "60 min" is not a number.'],
+    ['1h', '', 'Max estimate (minutes): "1h" is not a number.'],
+    ['30,5', '', 'Max estimate (minutes): "30,5" is not a number.'],
+    ['', '30,5', 'Max value (1-10): "30,5" is not a number.'],
+  ])('an auto-accept cap of "%s" and "%s" is sent as a number, empty as no cap, and anything else saves nothing', async (estimate, value, want) => {
+    const sent: any[] = [];
+    const make = new Function(
+      'writeWithWeaken', 'registryRow', 't', 'messageWithInfo', 'getSettings', '$',
+      `${fn(settings, 'saveAutoAccept')}\nreturn saveAutoAccept;`,
+    );
+    const write = async (_path: string, body: any) => (sent.push(JSON.parse(JSON.stringify(body))), { ok: true });
+    const save = make(write, () => ({ value: true }), {}, () => {}, async () => {}, () => null);
+    const error = { hidden: true, textContent: '' };
+    // The owner switched it off in the same go: when nothing is saved, the switch shows what is stored.
+    const enabled = { checked: false };
+    await save({ enabled, classes: [{ value: 'K', checked: true }], maxEstimate: { value: estimate }, maxValue: { value } }, error);
+    if (typeof want === 'string') {
+      expect(sent).toEqual([]);
+      expect(error.hidden).toBe(false);
+      expect(error.textContent).toContain(want);
+      expect(enabled.checked).toBe(true);
+    } else {
+      expect(error.hidden).toBe(true);
+      expect(sent).toEqual([{ enabled: false, classes: ['K'], ...want }]);
+    }
+  });
   it('Night run (an on/off select) saves on change', () => {
     const body = fn(settings, 'settingField');
     expect(body).toMatch(/f\.type === 'onoff'\)\s*control\.addEventListener\('change', \(\) => saveLimit\(f, control\.value, error\)\)/);
+  });
+});
+
+describe('an answer to a question whose choices changed after the card was drawn', () => {
+  const D = require('../../../../plugin/scripts/orchestrator/lib/queueDecisions.js');
+  const decide = source('decide.js');
+  const inbox = (...labels: string[]) => ({ question: [{ sp: 'Q-1', type: 'question', text: 'Keep it?', choices: labels.map((label) => ({ label })) }] });
+
+  /** The page with the queue's choices as `now`; `writes` = what was sent, `stored` = the answer the server took. */
+  function page(now: string[], left: object | null = null) {
+    const seen = { writes: [] as any[], stored: null as string | null, messages: [] as string[] };
+    const t = { data: { inbox: inbox(...now) }, view: 'queue', decide: { pending: null as any, hidden: new Set(), keep: new Set(), changed: new Set(), focusKey: null } };
+    // The rule of queue-board/api/actions.mjs (tested on the real server in queueBoardServe.test.ts).
+    const write = async (_path: string, body: any) => {
+      seen.writes.push(body);
+      if (body.choiceText != null && now[body.choice - 1] !== body.choiceText)
+        throw Object.assign(new Error('changed'), { status: 409, answer: { ok: false, questionChanged: true } });
+      seen.stored = now[body.choice - 1];
+      return { ok: true };
+    };
+    const names = ['questionChanged', 'commitDecision', 'retryLeftDecision'];
+    const make = new Function(
+      't', 'DV', 'writeWithGuard', 'message', 'leftDecision', 'LEFT_SETTLE_MS', 'LEFT_STORAGE', 'store',
+      'closeDecisionToast', 'messageWithInfo', 'update', 'drawDecisionsTab', 'drawDecisions',
+      `${names.map((n) => fn(decide, n)).join('\n')}\nreturn { ${names.join(', ')} };`,
+    );
+    const nothing = () => {};
+    const run = make(t, () => D, write, (m: string) => seen.messages.push(m), () => left, 15_000, 'left', { removeItem: nothing }, nothing, nothing, async () => {}, nothing, nothing);
+    return { t, seen, run };
+  }
+  const drawn = D.fromInbox(inbox('Keep it', 'Delete it'))[0];
+
+  it.each([
+    ['the undo window has passed', false],
+    ['it is sent again from an earlier visit', true],
+  ])('is not stored, and the card says to look again, when %s', async (_name, fromLastVisit) => {
+    const action = drawn.options[0].action;
+    const left = { key: drawn.key, id: drawn.id, label: 'Q-1: Keep it', action, at: 0 };
+    for (const [now, stored] of [[['Delete it', 'Keep it'], null], [['Keep it', 'Delete it'], 'Keep it']] as const) {
+      const { t, seen, run } = page([...now], left);
+      t.decide.pending = { item: drawn, action, label: left.label, timer: 0 };
+      await (fromLastVisit ? run.retryLeftDecision() : run.commitDecision());
+      expect(seen.writes).toHaveLength(1);
+      expect(seen.stored).toBe(stored);
+      expect(t.decide.changed.has(drawn.key)).toBe(stored === null);
+      if (stored === null) expect(seen.messages.at(-1)).toBe('Q-1: the question has changed, so your answer was not saved. Look at the card again.');
+    }
+  });
+
+  it('the card carries the line, and a kept card is drawn again for it', () => {
+    expect(fn(decide, 'decisionCard')).toMatch(/t\.decide\.changed\.has\(item\.key\)\s*\?\s*el\('p'/);
+    expect(fn(decide, 'cardSignature')).toContain('t.decide.changed.has(item.key)');
   });
 });
 

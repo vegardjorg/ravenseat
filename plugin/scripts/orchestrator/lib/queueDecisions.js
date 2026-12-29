@@ -336,10 +336,11 @@
     const choices = Array.isArray(s.choices) ? s.choices : [];
     // The choices as options in the order they were written, so option n is `ravenseat resolve --choice n` and key n on
     // the board: one order on every surface (B24). The recommended one is marked, not moved.
+    // choiceText = the choice as this card shows it: the server refuses the number when it names another choice by then.
     let options = choices.map((c, i) => ({
       label: c.effect ? `${c.label} (${c.effect})` : c.label,
       recommended: !!c.recommended,
-      action: { type: 'resolve', sp: s.sp, choice: i + 1 },
+      action: { type: 'resolve', sp: s.sp, choice: i + 1, choiceText: c.label },
     }));
     // Without choices, a recommendation is still a one-click answer: "As recommended" sends its text. The same for an
     // old post whose recommendation is not one of its choices word for word (L4): "As recommended" after the choices,
@@ -1069,7 +1070,7 @@
           path: '/api/action',
           body: {
             ...(a.choice != null
-              ? { type: 'resolve', sp: a.sp, choice: a.choice, ...(a.answer ? { answer: a.answer } : {}) }
+              ? { type: 'resolve', sp: a.sp, choice: a.choice, ...(a.choiceText != null ? { choiceText: a.choiceText } : {}), ...(a.answer ? { answer: a.answer } : {}) }
               : { type: 'resolve', sp: a.sp, answer: String(a.answer ?? '') }),
             ...(a.keep === true ? { keep: true } : {}),
           },

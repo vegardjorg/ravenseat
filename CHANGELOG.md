@@ -11,6 +11,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Explain, start and fill name the full limit instead of a shared file when the limit is the cause; undo of the Codex setup works from a shell that writes the drive letter another way; a restore before init compares private paths with the real data folder; the board starts reg.exe less often when it looks for agy; and an & in the PATH of a Windows machine no longer cuts the PATH shown in an error
 - When you ask for a copy of a file, such as a video to your desktop, your main session can now make it with one plain `cp -n` to a place outside the project instead of being told to use Read and Write.
 - A plain yes now opens a merge when the question names the task and `--allow-guard` and gives a reason after it, as in "May X merge with --allow-guard, raising the limit?"; a question that names two tasks holds.
+- On the board, an auto-accept cap that is not a number ("60 min") gives an error and no longer removes the cap, and an answer to a question whose choices changed after the card was drawn is not saved: the card asks you to look again.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.

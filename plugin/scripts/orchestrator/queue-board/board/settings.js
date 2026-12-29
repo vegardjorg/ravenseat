@@ -2643,10 +2643,14 @@ function autoAcceptSection(a, d) {
 
 async function saveAutoAccept(c, errorEl, confirm) {
   errorEl.hidden = true;
-  // Empty = no cap (null); anything else goes as a number, and queue.mjs validates it.
-  const num = (s) => {
+  // Empty = no cap (null). Text that is no number stops here: JSON would turn NaN into null, which removes the cap.
+  // The server checks the number itself (whole, and in range).
+  const num = (s, title) => {
     const v = String(s ?? '').trim();
-    return v === '' ? null : Number(v);
+    if (v === '') return null;
+    if (!Number.isFinite(Number(v)))
+      throw new Error(`${title}: "${v}" is not a number. Write a whole number, or leave it empty for no cap. Nothing was saved.`);
+    return Number(v);
   };
   try {
     const answer = await writeWithWeaken(
@@ -2654,8 +2658,8 @@ async function saveAutoAccept(c, errorEl, confirm) {
       {
         enabled: c.enabled.checked,
         classes: c.classes.filter((b) => b.checked).map((b) => b.value),
-        maxEstimateMin: num(c.maxEstimate.value),
-        maxValue: num(c.maxValue.value),
+        maxEstimateMin: num(c.maxEstimate.value, 'Max estimate (minutes)'),
+        maxValue: num(c.maxValue.value, 'Max value (1-10)'),
         ...(confirm ? { confirm } : {}),
       },
       registryRow(t.setting, 'proposals.autoAccept.enabled'),
@@ -2668,6 +2672,8 @@ async function saveAutoAccept(c, errorEl, confirm) {
     await getSettings();
     $('aa-save')?.focus();
   } catch (e) {
+    // Nothing was saved, so the switch shows what is stored.
+    c.enabled.checked = registryRow(t.setting, 'proposals.autoAccept.enabled')?.value === true;
     errorEl.textContent = e.message;
     errorEl.hidden = false;
   }

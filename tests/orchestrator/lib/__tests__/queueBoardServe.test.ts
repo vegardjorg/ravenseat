@@ -168,7 +168,7 @@ describe('the board server: an owner question answered with a choice button', ()
         headers: { 'content-type': 'application/json', origin: base, 'x-queue-key': key },
         body: JSON.stringify(body),
       });
-      return { status: r.status, body: (await r.json()) as { ok: boolean; message?: string } };
+      return { status: r.status, body: (await r.json()) as { ok: boolean; message?: string; questionChanged?: boolean } };
     };
     const unknown = await post({ type: 'resolve', sp: 'PICK-1', choice: 3 });
     expect(unknown.status).toBe(400);
@@ -176,7 +176,17 @@ describe('the board server: an owner question answered with a choice button', ()
     const queueFile = path.join(root, 'q', 'queue.json');
     expect(JSON.parse(fs.readFileSync(queueFile, 'utf8')).resolutions?.['PICK-1']).toBeUndefined();
 
-    const ok = await post({ type: 'resolve', sp: 'PICK-1', choice: 2, answer: 'from March' });
+    // The card was drawn with the choices the other way round (the clicked text is now number 2), or with one that is gone.
+    for (const [choice, choiceText] of [[1, 'Vendor B'], [2, 'Vendor C'], [3, 'Vendor D']]) {
+      const stale = await post({ type: 'resolve', sp: 'PICK-1', choice, choiceText });
+      expect(stale.status, `${choice} ${choiceText}`).toBe(409);
+      expect(stale.body.questionChanged).toBe(true);
+      expect(stale.body.message).toContain('look again');
+    }
+    expect(JSON.parse(fs.readFileSync(queueFile, 'utf8')).resolutions?.['PICK-1']).toBeUndefined();
+
+    // An answer without the text (an older page) is stored as before: queueBoardDemo.test.ts sends one.
+    const ok = await post({ type: 'resolve', sp: 'PICK-1', choice: 2, choiceText: 'Vendor B', answer: 'from March' });
     expect(ok.status, ok.body.message).toBe(200);
     const queue = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
     expect(queue.resolved).toContain('PICK-1');

@@ -182,9 +182,13 @@ function action(ctx, b, c) {
       return no('catalog.captureAnswers is off: the answer is not kept as a design choice');
     // A choice button ({ choice: <1-based number> }): the server checks that the question has that choice, and
     // queue.mjs resolve --choice stores the choice's text (with the free text field as a note, when filled in).
+    // `choiceText` is what the owner clicked. When that number is another choice now, the question changed after the card
+    // was drawn and nothing is stored. A page from before this field sends only the number.
     if (b.choice != null) {
       const n = Number(b.choice);
       const choices = queue.question?.[sp]?.choices;
+      if (b.choiceText != null && choices?.[n - 1] !== b.choiceText)
+        return { status: 409, answer: { ok: false, questionChanged: true, message: `${sp}: the question has changed, look again. Nothing was saved.` } };
       if (!Number.isInteger(n) || !Array.isArray(choices) || n < 1 || n > choices.length)
         return no('unknown choice');
       const v = guard(queue, { type, sp, text: choices[n - 1] }, {}, b);
