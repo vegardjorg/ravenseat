@@ -17,7 +17,8 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { startedAs } from '../plugin/scripts/orchestrator/lib/projectRoot.js';
 import { newestAttempts } from './ci-shard-coverage.mjs';
 import { SLOW_LIST } from './test-changed.mjs';
 import { isUnitFile } from './test-pools.mjs';
@@ -129,6 +130,6 @@ export function main(argv, { root = ROOT, say = console.log } = {}) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+if (startedAs(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

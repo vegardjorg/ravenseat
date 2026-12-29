@@ -207,6 +207,7 @@ function rowsFromText(text) {
 }
 
 module.exports = {
+  ANSI,
   EXCERPT_MAX,
   TIMEOUT,
   normalize,

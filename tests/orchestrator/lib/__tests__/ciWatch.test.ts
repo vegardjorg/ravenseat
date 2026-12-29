@@ -147,6 +147,26 @@ describe('ciWatch (pure)', () => {
     expect(CW.logDigest('Error: boom', [{ name: 'lint', conclusion: 'failure' }, { name: 'ok', conclusion: 'success' }]).jobs).toEqual(['lint']);
   });
 
+  it.each([['the two characters ^[, as gh run view --log-failed writes them', '^['], ['the escape character', '\u001b']])(
+    'CI-RED-NAMES-1: a coloured log gives the failed test names (%s)',
+    (_, esc) => {
+      // A FAIL line as vitest wrote it in colour (a red run of 29.12), with the prefix gh puts before it.
+      const line = `test (3)\tRun tests\t${STAMP} ^[[41m^[[1m FAIL ^[[22m^[[49m ^[[30m^[[42m unit ^[[49m^[[39m tests/orchestrator/lib/__tests__/planReview.test.ts^[[2m > ^[[22mthe defaults^[[2m > ^[[22madvisory for D+`;
+      const name = 'unit tests/orchestrator/lib/__tests__/planReview.test.ts > the defaults > advisory for D+';
+      const digest = CW.logDigest(line.replaceAll('^[[', `${esc}[`));
+      expect(digest).toMatchObject({ jobs: ['test (3)'], tests: [name] });
+      const text = CW.redFile({ sha: SHA, branch: 'main', verdict: 'check', items: [{ run: run(), kind: 'check', reason: 'a check failed', digest }] });
+      expect(text).toContain('Failed tests (1)');
+      expect(text).toContain(name);
+    },
+  );
+
+  it('a coloured log with no failed test names none', () => {
+    const digest = CW.logDigest(`lint\tRun lint\t${STAMP} ^[[31mError: boom^[[39m`);
+    expect(digest.tests).toEqual([]);
+    expect(CW.redFile({ sha: SHA, branch: 'main', verdict: 'check', items: [{ run: run(), kind: 'check', reason: 'a check failed', digest }] })).toContain('Failed tests (0): none named in the log');
+  });
+
   it('the failure file: ci-red-<sha7>.md with the job, the tests, at most 20 error lines, the gh command, redacted', () => {
     expect(CW.redFileName(SHA)).toBe('ci-red-abcdef1.md');
     const text = CW.redFile({ sha: SHA, branch: 'main', verdict: 'check', items: [{ run: run(), kind: 'check', reason: 'a check failed', digest: CW.logDigest(failedLog) }] });

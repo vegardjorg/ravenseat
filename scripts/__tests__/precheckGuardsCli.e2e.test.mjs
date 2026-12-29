@@ -22,6 +22,9 @@ it('is green on the guard files themselves and fast', () => {
   expect(Date.now() - t0).toBeLessThan(20_000); // 3 s was red on a busy machine (3.3 to 5.7 s measured)
 });
 
+/** The modules behind the script's start guard (startedAs), which every throw-away copy needs too. */
+const START_GUARD = ['projectRoot', 'productNames'].map((n) => `plugin/scripts/orchestrator/lib/${n}.js`);
+
 // The red path through the real command (review M1): a new test that spawns a child with no env fails with exit 1 and
 // the guard message. The script reads the repo it sits in, so it runs from a throw-away copy (the script, its scans
 // and the three baselines), never writing into the live test tree that other guard tests walk.
@@ -36,6 +39,7 @@ it('is red with exit 1 and the guard message on a test that spawns a child with 
     copy('scripts/lib/repoGuardScans.mjs');
     copy('scripts/lib/e2eFiles.mjs');
     copy('scripts/test-pools.mjs');
+    START_GUARD.forEach(copy);
     for (const b of ['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles']) copy(`tests/orchestrator/__tests__/redteam/${b}.baseline.json`);
     const rel = 'tests/orchestrator/__tests__/redProbe.test.ts';
     fs.writeFileSync(path.join(tmp, rel), "import { spawnSync } from 'node:child_process';\nspawnSync('node', ['-v']);\n");
@@ -68,7 +72,7 @@ it('--changed is red on the last file of a list over 24,000 characters and on an
       expect(r.stderr + r.status).toBe('0');
     };
     const run = () => spawnSync(process.execPath, ['scripts/precheck-guards.mjs', '--changed'], { cwd: tmp, encoding: 'utf8', env, timeout: 30000, windowsHide: true });
-    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/guardChangedFiles.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
+    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/guardChangedFiles.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...START_GUARD,...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
 
     // No repo at all: every git call fails, and the check is not green.
     const noGit = run();
@@ -108,7 +112,7 @@ it('--register-cases is red with exit 1, the file and the case on a broken regis
       fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
       fs.writeFileSync(path.join(tmp, rel), text);
     };
-    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
+    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...START_GUARD,...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
     const dir = 'tests/orchestrator/lib/__tests__';
     const head = "import { expect, it } from 'vitest';\n";
     put('register.json', '["a"]');

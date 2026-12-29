@@ -391,7 +391,9 @@ const GH_STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
 function logDigest(log, jobs = null) {
   const names = [];
   const body = [];
-  for (const raw of String(log ?? '').split(/\r?\n/)) {
+  // CI-RED-NAMES-1: gh writes a colour code as the two characters `^[`, which hid every FAIL line from trim below.
+  const { ANSI } = require('./failureSignature.js');
+  for (const raw of String(log ?? '').replace(ANSI, '').split(/\r?\n/)) {
     const m = GH_LOG_LINE.exec(raw);
     if (m) {
       if (m[1].trim() && !names.includes(m[1].trim())) names.push(m[1].trim());

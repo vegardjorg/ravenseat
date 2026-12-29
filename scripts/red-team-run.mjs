@@ -12,7 +12,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { startedAs } from '../plugin/scripts/orchestrator/lib/projectRoot.js';
 import { infraRed, phaseCounts, phaseKind } from './test-phases.mjs';
 import { countTests } from './test-run-reporter.mjs';
 
@@ -124,7 +125,7 @@ export function runRedteam({ args = [], env = process.env, stdio = 'inherit', ru
 
 // Compared without case: a drive letter can be c: in one spelling and C: in the other on Windows, and a missed match
 // would exit 0 having run nothing.
-if (import.meta.url.toLowerCase() === pathToFileURL(process.argv[1] ?? '').href.toLowerCase()) {
+if (startedAs(import.meta.url)) {
   const [mode, ...extra] = process.argv.slice(2);
   const plan = vitestArgs(mode, redteamFiles(ROOT), WEEKLY, extra);
   if (plan.error) {

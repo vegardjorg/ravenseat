@@ -26,7 +26,7 @@
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { startedAs } from '../plugin/scripts/orchestrator/lib/projectRoot.js';
 
 const slash = (p) => String(p).replace(/\\/g, '/');
 
@@ -142,6 +142,6 @@ function main(argv) {
   return r.ok ? 0 : 1;
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+if (startedAs(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }

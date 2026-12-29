@@ -37,7 +37,7 @@ describe('devRepoRefusal: the dev scripts run only in the Ravenseat repo', () =>
 });
 
 describe('a copy of the dev scripts in another project refuses before it runs anything', () => {
-  // The scripts with what they load at start (trackDiff.js is test-changed's only plugin module at load time).
+  // The scripts with what they load at start (the plugin modules: trackDiff.js, and projectRoot.js for the start guard).
   const COPY = [
     'scripts/test-phases.mjs',
     'scripts/test-changed.mjs',
@@ -50,6 +50,8 @@ describe('a copy of the dev scripts in another project refuses before it runs an
     'scripts/test-load.mjs',
     'scripts/lib/testWidth.mjs',
     'plugin/scripts/orchestrator/lib/trackDiff.js',
+    'plugin/scripts/orchestrator/lib/projectRoot.js',
+    'plugin/scripts/orchestrator/lib/productNames.js',
   ];
   function project() {
     const dir = tmp();

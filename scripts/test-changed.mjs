@@ -149,7 +149,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { joinTestRun } from './lib/testWidth.mjs';
 import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, guardFilesAtOnce, loadLine, measurePlan, poolFor, underWidth, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, fileTimesPath, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
@@ -4414,7 +4414,7 @@ export function nothingRan({ explicit, main, alone = [], left = [] }) {
   };
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+if (require('../plugin/scripts/orchestrator/lib/projectRoot.js').startedAs(import.meta.url)) {
   const refused = devRepoRefusal();
   if (refused) {
     console.error(refused);

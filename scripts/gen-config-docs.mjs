@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { startedAs } from '../plugin/scripts/orchestrator/lib/projectRoot.js';
 
 const DOC_NAME = 'plugin/docs/queue/configuration.md';
 const DOC = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), ...DOC_NAME.split('/'));
@@ -245,4 +246,4 @@ export function main(argv, { fsImpl = fs, model = repoModel, say = console.log, 
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (startedAs(import.meta.url)) process.exitCode = main(process.argv.slice(2));

@@ -255,8 +255,7 @@ export function hookOutput(stdin, lines, memory) {
   });
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (require('../plugin/scripts/orchestrator/lib/projectRoot.js').startedAs(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
     const at = args.indexOf('--root');

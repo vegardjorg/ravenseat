@@ -29,6 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { format } from 'node:util';
 import { compileFunction } from 'node:vm';
 
+import { startedAs } from '../plugin/scripts/orchestrator/lib/projectRoot.js';
 import { checkE2eFiles, testPaths } from './lib/e2eFiles.mjs';
 import {
   DRIFT_DIRS,
@@ -772,7 +773,7 @@ export async function readAhead(repo = REPO, { read = fs.promises.readFile } = {
   );
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = startedAs(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
   const files = args.filter((a) => ![STORE_REGISTER_FLAG, REGISTER_CASES_FLAG, CHANGED_FLAG].includes(a));
