@@ -19,3 +19,6 @@ CLAUDE.local.md
 .env
 .env.*
 !.env.example
+
+# Ravenseat (the queue's data, the agents' worktrees and local secrets)
+.ravenseat/hooks/*-sync.json*
