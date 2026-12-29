@@ -908,8 +908,15 @@ function windowTamper(file, win) {
   return reasons.join('; ');
 }
 
+/**
+ * The entry of an untampered run whose commands changed tracked files (`changedByRun`): a green one is stored as not
+ * clean, so it proves nothing. A red one (and a tampered one, which never comes here) keeps its `clean`: latest() skips
+ * an entry that is not clean, and an older green run on the same commit would count again. Pure.
+ */
+const greenNotClean = (e, changedByRun) => (changedByRun && e.ok === true ? { ...e, clean: false } : e);
+
 /** recordRun with a window (EVIDENCE-LOCK-1): the lock only for the compare and the write, then the window closes. */
-function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, onWait, writeTries = WRITE_TRIES }) {
+function recordWindow({ file, win, entry: e, tamperReason, changedByRun, waitMs, pollMs, env, onWait, writeTries = WRITE_TRIES }) {
   let r;
   try {
     // FLAKE-FR-1 (FR-111/FR-113): a write whose wait for the lock ended does not drop the run at once: the window stays
@@ -917,7 +924,7 @@ function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, 
     const write = () => {
       const found = windowTamper(file, win);
       const reason = [found, tamperReason].filter(Boolean).join('; ');
-      writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : e, { except: win.id });
+      writeLocked(file, reason ? { ...e, ok: false, tampered: true, tamper_reason: reason } : greenNotClean(e, changedByRun), { except: win.id });
       closeWindow(win);
       if (!reason) return { recorded: true, tampered: false };
       return { recorded: true, tampered: true, ...(reason === STORE_CHANGED ? {} : { reason }) };
@@ -941,18 +948,19 @@ function recordWindow({ file, win, entry: e, tamperReason, waitMs, pollMs, env, 
  * `tamperReason` from the caller also makes the entry red and tampered (the store stays as it is unless it changed too);
  * `tamper_reason` then names both, and so does `reason` in the result. Never throws.
  * @param {{ file: string, before: string|null|object, entry: object|null, tamperReason?: string|null, waitMs?: number,
- *   pollMs?: number, env?: object, onWait?: Function, writeTries?: number }} r
+ *   changedByRun?: boolean, pollMs?: number, env?: object, onWait?: Function, writeTries?: number }} r
+ * `changedByRun`: the commands changed tracked files (greenNotClean).
  * `writeTries` (FLAKE-FR-1, a window only): how often the write waits for the lock before the run records nothing.
  * @returns {{ recorded: boolean, tampered: boolean, reason?: string, gaveUp?: boolean }}
  */
-function recordRun({ file, before, entry: e, tamperReason = null, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, writeTries = WRITE_TRIES }) {
+function recordRun({ file, before, entry: e, tamperReason = null, changedByRun = false, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, env = process.env, onWait = defaultOnWait, writeTries = WRITE_TRIES }) {
   try {
     if (before?.kind === 'window' && !e) closeWindow(before);
     if (!file || !e) return { recorded: false, tampered: false };
-    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, waitMs, pollMs, env, onWait, writeTries });
+    if (before?.kind === 'window') return recordWindow({ file, win: before, entry: e, tamperReason, changedByRun, waitMs, pollMs, env, onWait, writeTries });
     const storeChanged = readStoreText(file) !== before;
     // The caller holds the evidence lock (gates.mjs), so the appends here never wait for it (withStoreLock).
-    if (!storeChanged && !tamperReason) return { recorded: append(file, e, { lockHeld: true }), tampered: false };
+    if (!storeChanged && !tamperReason) return { recorded: append(file, greenNotClean(e, changedByRun), { lockHeld: true }), tampered: false };
     const reason = [storeChanged ? 'the evidence store changed during the run' : null, tamperReason].filter(Boolean).join('; ');
     const red = { ...e, ok: false, tampered: true, tamper_reason: reason };
     if (storeChanged) {

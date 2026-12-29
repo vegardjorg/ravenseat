@@ -589,7 +589,7 @@ function reuseKeys() {
 }
 // Read again after a wait in the gate queue: the run checks the commit that is there when its commands start.
 let START = startState();
-/** Did tracked files change while the commands ran (set after them)? Then the run is recorded as not clean. */
+/** Did tracked files change while the commands ran (set after them)? Then a green run is recorded as not clean. */
 let changedByRun = false;
 // The gate command running now, for the signal handlers. Up here because --precheck runs before the code further down.
 let runningChild = null;
@@ -752,7 +752,7 @@ function closeOverloaded() {
     mode,
     sha: START.sha,
     tree: START.tree,
-    clean: changedByRun ? false : cleanRun ? true : START.clean,
+    clean: cleanRun ? true : START.clean, // read only for a tampered run, which is red: it must count
     overloaded: [...overloadedGates.keys()],
     gates,
     failed: failedGates,
@@ -2313,7 +2313,7 @@ if (CHANGED_BEFORE) {
   if (!names || names.length) {
     changedByRun = true;
     const what = names ? `tracked files changed while the gates ran: ${names.slice(0, 10).join(', ')}${names.length > 10 ? ` +${names.length - 10} more` : ''}` : 'git status could not be read after the gates';
-    const text = `NOT CLEAN: ${what}. The run is recorded as not clean, so it is no proof for ${String(START.sha).slice(0, 12)}. Commit the changes (or let the gate only check), then run it again.`;
+    const text = `NOT CLEAN: ${what}. The run is no green proof for ${String(START.sha).slice(0, 12)}. Commit the changes (or let the gate only check), then run it again.`;
     console.log(text);
     if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
   }

@@ -49,7 +49,7 @@ export function coverageNow(want, { git, K }) {
 /**
  * Records this run as trusted gate evidence (lib/gateEvidence.js), in this process after every gate command has exited,
  * when the orchestrator's side ran it (evidenceWanted). The entry needs the sha (HEAD did not move during the run) and
- * the cleanliness, at the start and after the commands (`changedByRun`); it carries the setup hash of the configured gates and `writer: "orchestrator"`.
+ * the cleanliness, at the start and (a green run) after the commands (`changedByRun`); it carries the setup hash of the configured gates and `writer: "orchestrator"`.
  * `before` is the store's text from before the run; a change during the run makes the entry red (tampered), and so does
  * `tamperReason` (git hooks or config changed). `coverage` is what the run could see beyond the commit.
  * `run`: the run's state ({ K, start, head, track, cleanRun, timedOutGates, stalledGates, notStarted }).
@@ -75,9 +75,9 @@ export function recordEvidence(
       kind,
       sha,
       setupHash: GE.setupHash(K.gates),
-      // A clean copy holds exactly the commit, whatever the worktree had uncommitted (lib/gateClean.js). Tracked files that
-      // changed while the commands ran (changedByRun): the later commands did not test the commit.
-      clean: changedByRun ? false : cleanRun ? true : start.clean,
+      // A clean copy holds exactly the commit, whatever the worktree had uncommitted (lib/gateClean.js). As at the start:
+      // tracked files that changed while the commands ran (changedByRun) are for recordRun below.
+      clean: cleanRun ? true : start.clean,
       ...(cleanRun ? { runner: 'clean', cleanCopy: cleanRun } : {}),
       exit,
       gates: ran,
@@ -107,7 +107,7 @@ export function recordEvidence(
       ...(deltaFields ?? {}),
     });
     // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
-    const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
+    const result = GE.recordRun({ file, before, entry, tamperReason, changedByRun, waitMs: GE.lockWaitMs(K) });
     // KS-S48 (SPLIT-GATES-1 security L1): recordRun has closed the window, so windowClosed is true from here on even
     // when the coverage line throws (the caller must forget the window either way).
     let covered = '';
