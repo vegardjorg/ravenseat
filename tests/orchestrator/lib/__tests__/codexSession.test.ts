@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { asks, compacted, padding, runs, says, THREAD, waitingGit, writeSession, type Row } from './codexSessionRows';
+import * as AG from './antigravitySessionRows';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/session.js');
@@ -133,7 +134,7 @@ describe('the owner\'s word for a push in a Codex session (SELF-REST-1)', () => 
   const SHA = 'a1'.repeat(20);
   const GIT_DIR = path.join(HOME, 'git');
   const git = (args: string[]) => {
-    if (args[0] === 'for-each-ref') return 'v1.2.3\nnightly\n';
+    if (args[0] === 'for-each-ref') return args.includes('refs/heads/') ? 'main\nfeat/x\nfeat/y\n' : 'v1.2.3\nnightly\n';
     if (args.includes('--git-common-dir')) return GIT_DIR;
     return args.includes('refs/tags/v1.2.3') || args.at(-1)?.endsWith('^{commit}') ? SHA : null;
   };
@@ -183,6 +184,113 @@ describe('the owner\'s word for a push in a Codex session (SELF-REST-1)', () => 
     }
     // The hook itself lets no second push go on that yes.
     expect(inHook(path.join(HOME, 'data-yes-used'))).toMatchObject({ ok: false, why: expect.stringContaining('already let one push through') });
+  });
+
+  describe('EXT-GUARDS-1: a yes to a push of another branch, used up by the shell hook', () => {
+    const [ZEROS, OTHER] = ['0'.repeat(40), 'c3'.repeat(20)];
+    const chats: [string, (question: string, answer: string) => string][] = [
+      ['Codex', (question, answer) => writeSession(HOME, [asks(question), ...says(answer)])],
+      ['Antigravity', (question, answer) => AG.writeTranscript(HOME, [AG.asks(question), AG.says(answer)])],
+    ];
+    const ref = (name: string, sha = SHA) => ({ sha, ref: name.startsWith('refs/') ? name : `refs/heads/${name}`, was: ZEROS });
+    /** The hook lets feat/x go on this chat and uses the yes up; then git's own check for each of `pushes`. */
+    const afterHook = (transcript: string, pushes: ReturnType<typeof ref>[][]) => {
+      const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+      fs.mkdirSync(folder, { recursive: true });
+      const inHook = () => PB.pushYesCheck({ transcript, folderOf: () => folder, command: 'git push origin feat/x', kind: 'branch', name: 'feat/x', tip: SHA, git });
+      const used = inHook();
+      expect([used.ok, used.ok && used.commit()], used.why).toEqual([true, true]);
+      expect(inHook()).toMatchObject({ ok: false });
+      return pushes.map((refs) => PB.chatLetsPush({ cfg: {}, transcript, folder, git, refs, to: 'origin' }).ok);
+    };
+
+    it.each(chats)('%s: it lets that branch go in git\'s own check, which comes after, and no other push', (_, chat) => {
+      for (const said of ['yes', 'ja', 'yes, push it', 'push']) {
+        const transcript = chat(`Should I push feat/x at ${SHA.slice(0, 7)}?`, said);
+        expect(afterHook(transcript, [[ref('feat/x')]]), said).toEqual([true]);
+        const others = [[ref('feat/y')], [ref('main')], [ref('batch/x')], [ref('refs/tags/feat/x')], [ref('feat/x'), ref('main')], [ref('feat/x'), ref('feat/y')]];
+        // The word "push" is for the branch as it stands, as before; a plain yes is for the commit the question named.
+        if (!/push/.test(said)) others.push([ref('feat/x', OTHER)]);
+        expect(afterHook(transcript, others), said).toEqual(others.map(() => false));
+      }
+    });
+
+    it.each(chats)('%s: a "push" for feat/x after a no to feat/y opens feat/x alone, also when the hook has not used it yet', (name, chat) => {
+      const at = `at ${SHA.slice(0, 7)}?`;
+      const two = (said: string) =>
+        name === 'Codex'
+          ? writeSession(HOME, [asks(`Should I push feat/y ${at}`), ...says('no'), asks(`feat/y waits. The tag v1.2.3 is out.\n\nShould I push feat/x ${at}`), ...says(said)])
+          : AG.writeTranscript(HOME, [AG.asks(`Should I push feat/y ${at}`), AG.says('no'), AG.asks(`feat/y waits. The tag v1.2.3 is out.\n\nShould I push feat/x ${at}`), AG.says(said)]);
+      const pushes = [[ref('feat/x')], [ref('feat/y')], [ref('main')], [ref('refs/tags/v1.2.3')], [ref('feat/x'), ref('feat/y')]];
+      const alone = [true, false, false, false, false];
+      for (const said of ['yes', 'push', 'yes, push it']) {
+        expect(afterHook(two(said), pushes), said).toEqual(alone);
+        const unused = path.join(HOME, `data-branch-${(folders += 1)}`);
+        fs.mkdirSync(unused, { recursive: true });
+        expect(pushes.map((refs) => PB.chatLetsPush({ cfg: {}, transcript: two(said), folder: unused, git, refs, to: 'origin' }).ok), `${said}, not used`).toEqual(alone);
+      }
+      // A "push" with no question, one that names the base, and one that names two branches.
+      const opens = (question: string, said: string, own = git) => {
+        const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+        fs.mkdirSync(folder, { recursive: true });
+        return ['feat/x', 'feat/y', 'main'].filter((b) => PB.chatLetsPush({ cfg: {}, transcript: chat(question, said), folder, git: own, refs: [ref(b)], to: 'origin' }).ok);
+      };
+      expect(opens('feat/x is merged.', 'push')).toContain('main');
+      expect(opens(`Should I push feat/x ${at}`, 'push main')).toContain('main');
+      expect(opens('It is ready.', 'push feat/x')).toEqual(['feat/x']);
+      expect(opens(`Should I push feat/x ${at}`, 'push', (args) => (args.includes('refs/heads/') ? null : git(args)))).toEqual([]);
+    });
+
+    it.each(chats)('%s: a yes or a "push" the hook used for the base opens the base, also when the message names a merged branch', (_, chat) => {
+      const at = `at ${SHA.slice(0, 7)}?`;
+      const goes = (transcript: string, folder: string, b: string) => PB.chatLetsPush({ cfg: {}, transcript, folder, git, refs: [ref(b)], to: 'origin' }).ok;
+      const uses: [string, string, (transcript: string, folder: string) => { commit: () => unknown; why?: string }][] = [
+        ['feat/x is merged. Should I push?', 'push', (transcript, folder) => PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA })],
+        [`feat/x is merged.\n\nShould I push main ${at}`, 'push', (transcript, folder) => PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA })],
+        ...['yes', 'ja'].map((said): (typeof uses)[number] => [`feat/x is merged.\n\nShould I push main ${at}`, said, (transcript, folder) => PB.pushYesCheck({ transcript, folderOf: () => folder, command: 'git push origin main', kind: 'base', name: 'main', tip: SHA, git })]),
+        ['feat/x is merged, should I push?', 'push', (transcript, folder) => PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA })],
+      ];
+      for (const [question, said, use] of uses) {
+        const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+        fs.mkdirSync(folder, { recursive: true });
+        const transcript = chat(question, said);
+        const used = use(transcript, folder);
+        expect(used.commit?.(), `${question} ${said}: ${used.why}`).toBe(true);
+        expect(goes(transcript, folder, 'main'), `${question} ${said}`).toBe(true);
+      }
+      // Used for the base, the word opens no branch that it and its question do not name.
+      const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+      fs.mkdirSync(folder, { recursive: true });
+      const transcript = chat('feat/x is merged, should I push?', 'push');
+      expect(goes(transcript, folder, 'main'), 'not used yet').toBe(false);
+      PB.chatWordCheck({ cfg: {}, transcript, folder, tip: SHA }).commit();
+      expect(['main', 'feat/y'].map((b) => goes(transcript, folder, b))).toEqual([true, false]);
+    });
+
+    it('a "push" that names two branches opens each when the hook has let it go', () => {
+      const transcript = writeSession(HOME, says('push feat/x and feat/y'));
+      const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+      fs.mkdirSync(folder, { recursive: true });
+      const goes = (b: string) => PB.chatLetsPush({ cfg: {}, transcript, folder, git, refs: [ref(b)], to: 'origin' }).ok;
+      for (const name of ['feat/x', 'feat/y']) {
+        const used = PB.branchWordCheck({ transcript, folder, name, src: name, tip: SHA, git });
+        expect([used.skip, used.skip && used.commit()], used.why).toEqual([true, true]);
+        expect(goes(name), name).toBe(true);
+      }
+      expect([goes('feat/x'), goes('main')]).toEqual([true, false]);
+    });
+
+    it('a no, an old yes and a yes to another branch open nothing', () => {
+      const lets = (rows: Row[], more = {}) => {
+        const folder = path.join(HOME, `data-branch-${(folders += 1)}`);
+        fs.mkdirSync(folder, { recursive: true });
+        return PB.chatLetsPush({ cfg: {}, transcript: writeSession(HOME, rows), folder, git, refs: [ref('feat/x')], to: 'origin', ...more });
+      };
+      expect(lets([ask('feat/x'), ...says('yes')])).toEqual({ ok: true });
+      for (const more of [{ to: 'fork' }, { refs: null }]) expect(lets([ask('feat/x'), ...says('yes')], more), JSON.stringify(more)).toMatchObject({ ok: false });
+      for (const rows of [[ask('feat/x'), ...says('no, wait')], [ask('feat/x'), ...says('yes', { at: Date.now() - 31 * 60_000 })], [ask('feat/y'), ...says('yes')], [ask('feat/x or feat/y'), ...says('yes')]])
+        expect(lets(rows), JSON.stringify(rows)).toMatchObject({ ok: false });
+    });
   });
 
   it('no word, a no, a yes to something else, an agent\'s session or a row nobody knows the writer of let nothing go', () => {

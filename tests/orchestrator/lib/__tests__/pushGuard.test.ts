@@ -3332,6 +3332,69 @@ describe('GUARD-APOSTROPHE-1: a lone queue CLI or git commit call of the Bash to
   }, 60_000);
 });
 
+// EXT-GUARDS-1 (H1): bash takes a backslash and the line break after it away inside double quotes too, before it reads the
+// `$(` they stood in. Command text only: nothing here is run.
+describe('EXT-GUARDS-1: a command behind a backslash and a line break inside double quotes', () => {
+  const PUSH = ['git', 'push', 'origin', 'main'].join(' ');
+  const MAIN = { mainSession: true, branch: 'main', tool: 'Bash', approvals: { ask: true, boardPort: 2000 }, ownerPushQuestion: () => 'the owner says when' };
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash', trackTaskIds: () => [] };
+  const rule = (c: string, context: object) => {
+    const r = assess(c, { ...STD, ...context });
+    return r ? `${r.decision} ${r.rule}` : null;
+  };
+  const JOIN = '\\\n';
+  const HIDDEN = [`$${JOIN}(${PUSH})`, `a $${JOIN}(${PUSH}) b`, `$${JOIN}${JOIN}(${PUSH})`, `$(git pu${JOIN}sh origin main)`, `\\\\$${JOIN}(${PUSH})`];
+  const PLACES = [
+    (v: string) => `grep "${v}" a.txt`,
+    (v: string) => `grep -e "${v}" a.txt | head -5`,
+    (v: string) => `rg "${v}" src`,
+    (v: string) => `git grep -n "${v}"`,
+    (v: string) => `git log --grep "${v}"`,
+    (v: string) => `echo x; grep "${v}" a.txt`,
+    (v: string) => `echo "${v}"`,
+    (v: string) => `git commit -m "${v}" -- a.txt`,
+    (v: string) => `echo hi # it's\ngrep "${v}" a.txt`,
+  ];
+  const QUEUE = [(v: string) => `ravenseat question T-1 --text "${v}"`, (v: string) => `ravenseat finding "${v}"`, (v: string) => `ravenseat edit T-1 --bonus "${v}"`];
+
+  it('is denied for a queue agent, in a search, a stored text and any other command', () => {
+    for (const place of [...PLACES, ...QUEUE]) for (const v of HIDDEN) expect(rule(place(v), TRACK), place(v)).toMatch(/^deny /);
+  });
+  it('is held in the main session as the same push without the line break', () => {
+    for (const place of [...PLACES, ...QUEUE]) {
+      const plain = rule(place(`$(${PUSH})`), MAIN);
+      expect(plain, place('')).toMatch(/^(ask|deny) /);
+      for (const v of HIDDEN) expect(rule(place(v), MAIN), place(v)).toBe(plain);
+    }
+  });
+  it('is seen behind an apostrophe in a nested echo too, for an agent and in the main session', () => {
+    const split = PUSH.replace('push', `pu${JOIN}sh`);
+    for (const v of [`$(echo "it's") $${JOIN}(${PUSH})`, `$(echo "it's") $(${split})`, `$(echo "it's"; ${split})`, `$(echo "x") $(${split})`, `$(echo "$(echo "it's") $(${split})")`])
+      for (const c of [`grep "${v}" 'a.txt'`, `echo "${v}" b`, `git commit -m "${v}" -- 'a.txt'`, `ravenseat finding "${v}" --detail 'b'`, `echo hi # it's\necho "${v}" 'b'`]) {
+        expect(rule(c, TRACK), c).toMatch(/^deny /);
+        expect(rule(c, MAIN), c).toMatch(/^(ask|deny) /);
+      }
+  });
+  it('text over several lines, in either kind of quotes, and a joined line outside quotes are judged as before', () => {
+    for (const c of [
+      `git commit -m 'fix: it is "one" line${JOIN}and (another) one; git push comes later' -- a.txt`,
+      `git commit -m "fix: it's one line${JOIN}and (another) one" -- a.txt`,
+      `git commit -m 'fix: \`git push\` and $(${PUSH}) are named${JOIN}in "this" text' -- a.txt`,
+      `git commit -m "$(cat <<'EOF'\nfix: it's one line${JOIN}and "another" one\nEOF\n)" -- a.txt`,
+      `grep "one\ntwo" a.txt`,
+      `grep 'the word $${JOIN}(${PUSH})' a.txt`,
+      `git grep -n "a${JOIN}b" -- src`,
+      `git commit -m "fix: one line\n\n- another one${JOIN}that goes on" -- a.txt`,
+      `git commit -m 'fix: one line\n\n- another one${JOIN}that goes on' -- a.txt`,
+      `ravenseat finding "one line\nand another"`,
+      `ravenseat question T-1 --text "one line\nand another"`,
+      `npm test ${JOIN}  -- a.test.ts`,
+      `echo "\\\\\n(as said)"`,
+    ])
+      for (const context of [MAIN, TRACK]) expect(rule(c, context), c).toBeNull();
+  });
+});
+
 // GUARD-CMD-TEXT-1 (PL-FINDING-496): bisect --cmd runs its text at once, and add --done and settings set gates.* store text
 // a later gate run executes. The guard read only the text of `ravenseat heavy --`.
 describe('GUARD-CMD-TEXT-1: the command text of bisect --cmd, add --done and settings set gates.* is read', () => {

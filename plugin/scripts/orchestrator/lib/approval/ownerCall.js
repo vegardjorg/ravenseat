@@ -206,6 +206,8 @@ const saysNo = (words) => NO_PARTS.test(words) || words.split(' ').some((w) => N
 
 /** A numbered list item, an id in it (as assent.js idsIn, with a dotted part), a run of ids it starts with, and its advice. */
 const LIST_ITEM = /^[ \t]*(?:[-*#]+[ \t]+)?(\d{1,2})[.):][ \t]+(.*)$/;
+/** EXT-GUARDS-1: LIST_ITEM as written, also in a block quote, code marks, quotes or bold (`**2.**` and `**2**.`). */
+const RAW_POINT = /^[ \t>`~"“*_#+-]*\d{1,2}[*_`]*[.):](?=[\s*_`"”]|$)/gm;
 const LIST_ID = String.raw`(?<![\w/.-])[A-Za-z]\w*(?:-\w+)+(?:\.\w+)*(?![\w/-])`;
 const LIST_LEAD = new RegExp(String.raw`^\W*${LIST_ID}(?:\s*(?:,|&|\bog\b|\band\b)\s*${LIST_ID})*`);
 const LIST_ADVICE = /\b(?:recommend\w*|rec|anbefal\w*)\b/i;
@@ -222,7 +224,7 @@ function itemIds(text) {
  * and a recommendation ("1. **T-1:** fix the link. Rec: yes."), or null. In the session's own words (ownWords: a list shown
  * as a quote or code is none). null too when the text asks something outside the list: a yes may then answer that. A
  * question on a line of its own, not indented, right under the last item is outside it. A list with no recommendations (a
- * status list) is no proposal.
+ * status list) is no proposal. null as well when an item that is no proposal asks something (EXT-GUARDS-1).
  */
 function proposalList(text) {
   let items = [];
@@ -248,6 +250,11 @@ function proposalList(text) {
   rest.push(items.at(-1)?.under ?? '');
   if (hasQuestionMark(rest.join('\n')) || new Set(items.map((x) => x.n)).size !== items.length) return null;
   const list = items.filter((x) => LIST_ADVICE.test(x.text)).map((x) => ({ n: x.n, ids: itemIds(x.text) })).filter((x) => x.ids.length);
+  // EXT-GUARDS-1: a yes may answer a point left out here when it asks something. A point can stand in a quote or code, which
+  // ownWords drops, so the points are counted in the raw text; with one left out, a question mark on any raw line counts.
+  const others = items.filter((x) => !list.some((l) => l.n === x.n));
+  const points = String(text ?? '').match(RAW_POINT) ?? [];
+  if (others.some((x) => hasQuestionMark(x.text)) || (points.length > list.length && String(text).split(/\r?\n/).some(hasQuestionMark))) return null;
   return list.length ? list : null;
 }
 

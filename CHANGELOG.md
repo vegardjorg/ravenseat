@@ -8,6 +8,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Fixed
 - The list from an external review says "in two reviews" when both found the same place, and names a second place first when there is one; `show` reads the time log once also when it looks for stuck tasks.
 - Other machines: a task sent alone starts from main as it is now, one that failed to start can be started again, a loose file there takes no place, and `start --machine` takes task ids after its options and says so when there are none.
+- A plain yes to a list with an open question in it no longer answers the proposal beside it, a command behind a line break in double quotes is read like any other, and with Codex or Antigravity a yes to a push of a named branch now lets that push, and only that one, go out.
 
 ## 0.37.0 (2026-12-29)
 
