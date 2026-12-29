@@ -868,7 +868,7 @@ function takeTask(queue, id, machine, { usage, uncommitted, load, attemptLog }, 
     const shared = PD.sharedFileHolds(queue, o);
     if (shared.length) refuse(`${id} cannot be started: it ${shared.join('; ')}. Wait, or start --force on the owner's word.`);
     const loadLine = loadSlotsLine(queue, load);
-    const soft = softWaitText(queue, o, { uncommitted, chosen: L.selectNext(queue, Date.now(), { uncommitted, load }).map((v) => v.id) });
+    const soft = softWaitText(queue, o, { uncommitted, load, chosen: L.selectNext(queue, Date.now(), { uncommitted, load }).map((v) => v.id) });
     if (soft) refuse(`${id} cannot be started now: ${soft}. Wait, or start --force on the owner's word.${loadLine ? ` ${loadLine}` : ''}`);
     refuse(
       `${id} is not among those that can start now (the limits for concurrent, D+ or domain are reached). See \`next\`.` +
@@ -1177,7 +1177,7 @@ export async function cmdFill() {
           const loadLine = o.status === 'waiting' ? loadSlotsLine(queue, load) : null;
           const blocks = o.status === 'waiting' ? L.blockers(o, queue.tasks, queue.resolved) : [];
           const shared = o.status === 'waiting' && !blocks.length ? PD.sharedFileHolds(queue, o) : [];
-          const soft = o.status === 'waiting' && !blocks.length && !shared.length ? softWaitText(queue, o, { uncommitted, skip: triage.skip, chosen: can }) : null;
+          const soft = o.status === 'waiting' && !blocks.length && !shared.length ? softWaitText(queue, o, { uncommitted, load, skip: triage.skip, chosen: can }) : null;
           const why = blocks.length
             ? `: ${blocks.join('; ')}`
             : shared.length

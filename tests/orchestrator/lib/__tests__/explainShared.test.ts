@@ -56,6 +56,46 @@ describe('a waiting task that shares a file with a running one (FR-275)', () => 
   });
 });
 
+describe('a limit is full and a file is shared: the limit is the cause, so no file is named (EXT-REST-1)', () => {
+  /** RUN has the class and domain TOP needs; without the shared file TOP is still not chosen. */
+  const full = (limits: Any, over: Any = {}) => {
+    const q = queue({ top: over });
+    Object.assign(q.tasks[0], over);
+    Object.assign(q.limits, limits);
+    return q;
+  };
+  it.each([
+    ['the slots', full({ maxConcurrent: 1 }), 'limit maxConcurrent'],
+    ['the domain', full({ maxPerDomain: 1 }, { domain: 'core' }), 'limit maxPerDomain 1'],
+    ['D+', full({ maxDPlus: 1 }, { class: 'D+' }), 'limit maxDPlus 1'],
+  ])('%s', (_what, q, limit) => {
+    expect(chosen(q)).not.toContain('TOP');
+    const r = explain(q);
+    const text = r.lines.join('\n');
+    expect(text).toContain(limit);
+    expect(text).not.toContain('shares');
+    expect(text).not.toContain('conflicts with it');
+    expect(r.verdict).toBe('waiting for a slot');
+    expect(waits(q)).toEqual([]);
+  });
+
+  it('the load holds every free slot: no file is named', () => {
+    const q = queue();
+    const load = { cpu: 0, memFreeGb: 0, diskFreeGb: 0 };
+    const io = { L: { ...L, selectNext: (x: Any, now: number, o: Any) => (o.load ? [] : L.selectNext(x, now, o)) }, now: NOW };
+    expect(EX.softLockWaits(q, q.tasks[1], io)).toEqual([`shares ${DOC} with RUN (running)`]);
+    expect(EX.softLockWaits(q, q.tasks[1], { ...io, load })).toEqual([]);
+  });
+
+  it('a task ahead of it fills the limit in the same round: said so, not as a conflict', () => {
+    const q = queue({ wants: ['src/TOP.ts'], top: { domain: 'core' } });
+    q.tasks[2] = task('X', { value: 20, domain: 'core' });
+    q.limits.maxPerDomain = 1;
+    expect(chosen(q)).toEqual(['X', 'Y']);
+    expect(explain(q).lines).toEqual(['A task picked ahead of it in the same round fills a limit it needs (maxDPlus, maxDb or maxPerDomain).']);
+  });
+});
+
 describe('the text is as before', () => {
   it('when no file is shared', () => {
     const q = queue({ wants: ['src/TOP.ts'], top: { value: 1 } });

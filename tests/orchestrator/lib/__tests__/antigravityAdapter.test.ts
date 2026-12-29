@@ -438,6 +438,25 @@ describe('antigravity as a builder and a helper (SELF-AGY-1)', () => {
     expect(at({ PATH: '', PATHEXT: '.exe', LOCALAPPDATA: path.join(dir, 'none') })).toBe('agy');
     for (const x of [AG.builder, AG.helper]) expect(x.program).toMatch(/agy(?:\.exe)?$/);
   });
+
+  it('EXT-REST-1: the saved PATH is read once in 30 seconds; agy installed on a new folder is seen after that, a removed one at once', () => {
+    const bin = path.join(folder(), 'agy-bin');
+    fs.mkdirSync(bin);
+    const env = { PATH: '', PATHEXT: '.exe' };
+    let [reads, saved, now] = [0, null as string | null, 1000];
+    const at = (e: object = env) => AG.programPath({ env: e, platform: 'win32', readSaved: () => ((reads += 1), saved), now: () => now });
+    expect([at(), at(), at(), reads]).toEqual(['agy', 'agy', 'agy', 1]);
+    fs.writeFileSync(path.join(bin, 'agy.exe'), '');
+    saved = bin;
+    now += 29_999;
+    expect([at(), reads]).toEqual(['agy', 1]);
+    now += 1;
+    expect([at(), at(), reads]).toEqual([path.join(bin, 'agy.exe'), path.join(bin, 'agy.exe'), 2]);
+    fs.rmSync(path.join(bin, 'agy.exe'));
+    expect([at(), reads]).toEqual(['agy', 2]);
+    at({ ...env }); // another environment has its own answer
+    expect(reads).toBe(3);
+  });
 });
 
 describe('antigravity hooks: a run Ravenseat started is never the orchestrator (SELF-AGY-1)', () => {

@@ -544,7 +544,8 @@ function recordedFiles(record, home, id, projectRoot) {
   };
   return record.files.map((f) => {
     const file = isPlain(f) && Object.hasOwn(places, f.name) ? places[f.name] : null;
-    if (!file || f.file !== file) throw new Error(`The apply record ${id} is for another file than the Codex setup in ${home}`);
+    // samePath: Windows gives C:\ or c:\ depending on how the shell was opened. Only `file`, the pinned place, is used after this.
+    if (!file || typeof f.file !== 'string' || !require('../../projectRoot.js').samePath(f.file, file)) throw new Error(`The apply record ${id} is for another file than the Codex setup in ${home}`);
     return { ...f, file };
   });
 }

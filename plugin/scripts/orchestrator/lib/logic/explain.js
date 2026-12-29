@@ -110,12 +110,17 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
     );
   if (use.available <= 0) lines.push(`All ${g.maxConcurrent} slots are taken (limit maxConcurrent).`);
   if (use.available <= 0) lines.push(...require('../limitHint.js').ceilingLines('maxConcurrent'));
-  for (const t of fullLimits(o, use)) lines.push(`${t}.`);
+  const full = fullLimits(o, use);
+  for (const t of full) lines.push(`${t}.`);
   // Its place: what selectNext would start with every slot free and no review WIP limit.
   const wide = L.selectNext({ ...queue, limits: { ...g, maxConcurrent: tasks.length + 1, maxReview: null } }, now, { uncommitted });
   const place = wide.findIndex((x) => x.id === id);
   if (place >= 0) lines.push(`Place ${place + 1} of ${wide.length} among the tasks that could start (by focus step, then score).`);
-  else lines.push('A task picked ahead of it in the same round conflicts with it (files or DB objects).');
+  else if (!full.length) {
+    // No limit is full before the round: a task ahead of it fills one, or conflicts with it.
+    const byLimit = L.selectNext({ ...queue, limits: noLimits(queue) }, now, { uncommitted }).some((x) => x.id === id);
+    lines.push(`A task picked ahead of it in the same round ${byLimit ? 'fills a limit it needs (maxDPlus, maxDb or maxPerDomain)' : 'conflicts with it (files or DB objects)'}.`);
+  }
   const soft = softLockWaits(queue, o, { L, now, uncommitted, chosen: next.map((x) => x.id) });
   for (const s of soft) lines.push(`It ${s}: the ready tasks that share no file start before it, whatever its score.`);
   if (guard) return head(`waiting, and held by ${guard.stop}`);
@@ -130,14 +135,15 @@ const noLimits = (queue) => ({ ...queue.limits, maxConcurrent: (queue.tasks ?? [
  * FR-275: what puts a ready task behind the others although no limit names it: selectNext tries a task with a soft-locked
  * file after every task without one (select.js `deferred`). One text per task it shares a file with, from the same checks
  * (softLockOverlaps for the active ones, softLockParts for the ones chosen in this round), for explain, start and fill
- * --ids. [] when no file is shared, or when something else holds the task (then the file is not what it waits for).
+ * --ids. [] when no file is shared, or when something else holds the task (then the file is not what it waits for): also a
+ * full limit or the load, which would hold it without its shared files too.
  * @param {object} queue
  * @param {object} o a waiting task selectNext did not choose
- * @param {{ L: object, now?: number, uncommitted?: string[], skip?: Set<string>|null, chosen?: string[] }} io chosen: the
- *   ids selectNext chose
+ * @param {{ L: object, now?: number, uncommitted?: string[], skip?: Set<string>|null, load?: object|null, chosen?: string[] }} io
+ *   chosen: the ids selectNext chose; load: the measurement it chose with
  * @returns {string[]}
  */
-function softLockWaits(queue, o, { L, now = Date.now(), uncommitted = [], skip = null, chosen = [] }) {
+function softLockWaits(queue, o, { L, now = Date.now(), uncommitted = [], skip = null, load = null, chosen = [] }) {
   const RC = require('./conflicts.js');
   const tasks = queue.tasks ?? [];
   const byId = new Map(tasks.map((x) => [x.id, x]));
@@ -150,6 +156,9 @@ function softLockWaits(queue, o, { L, now = Date.now(), uncommitted = [], skip =
   for (const id of chosen) if (id !== o.id && byId.has(id)) for (const s of RC.softLockParts(o, byId.get(id))) add(s, 'starts first');
   if (!files.size) return [];
   if (!L.selectNext({ ...queue, limits: noLimits(queue) }, now, { uncommitted, skip }).some((x) => x.id === o.id)) return [];
+  const shared = new Set([...files.values()].flat());
+  const alone = { ...o, owned_files: o.owned_files.filter((f) => !shared.has(RC.norm(f))) };
+  if (!L.selectNext({ ...queue, tasks: tasks.map((x) => (x.id === o.id ? alone : x)) }, now, { uncommitted, skip, load }).some((x) => x.id === o.id)) return [];
   return [...files].map(([who, names]) => `shares ${names.join(', ')} with ${who}`);
 }
 

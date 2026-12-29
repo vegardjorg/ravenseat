@@ -384,12 +384,14 @@ function placeFor({ found, folder, root, configFile, cfg = {}, env = process.env
   if (typeof rel !== 'string' || !rel || leadsOut(rel)) return folder;
   const place = path.join(root, rel);
   const { isHidden, steers } = keptOut({ cfg, config: found.config });
+  const names = [rel, ...require('./pathKey.js').rels(place, root)].map((f) => f.toLowerCase());
   // .ravenseat/ is protected for its hooks and its config, but .ravenseat/data is the data folder of the one-folder layout.
-  const forms = [rel, ...require('./pathKey.js').rels(place, root)].map((f) => f.toLowerCase().replace(/^\.ravenseat\/data(?=\/|$)/, 'data'));
+  // Only for that check: a private path is compared with the folder's own name.
+  const forms = names.map((f) => f.replace(/^\.ravenseat\/data(?=\/|$)/, 'data'));
   const files = [...(found.files?.keys() ?? [])].filter((f) => f.startsWith('data/')).map((f) => f.slice('data/'.length).toLowerCase());
   // Asked of each folder written in, not of the file names: the default data folder takes those as they are.
   const dirs = new Set(['', ...files.map((f) => f.slice(0, f.lastIndexOf('/') + 1))]);
-  const why = forms.some((f) => isHidden(f) || files.some((x) => isHidden(`${f}/${x}`))) ? 'which is or holds a private path'
+  const why = names.some((f) => isHidden(f) || files.some((x) => isHidden(`${f}/${x}`))) ? 'which is or holds a private path'
     : forms.some((f) => leadsOut(f) || steers(f) || [...dirs].some((d) => steers(`${f}/${d}x`))) ? 'which is a protected place, such as the folders agents read their rules from'
       : null;
   if (why) stop('path', `the settings in the backup put the queue in ${show(rel)}, ${why}. To restore into this project's own data folder, run init here first`);
