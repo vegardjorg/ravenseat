@@ -67,7 +67,7 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
     const ghCalls = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) : []);
     return { folder, sha, setRuns, full, evidence, ghCalls };
   }
-  const green = (sha: string, name = 'ci') => ({ databaseId: 7, workflowName: name, name, status: 'completed', conclusion: 'success', headSha: sha });
+  const green = (sha: string, name = 'ci') => ({ databaseId: 7, workflowName: name, name, status: 'completed', conclusion: 'success', headSha: sha, event: 'push', workflowDatabaseId: 11 });
 
   it('a green listed check on exactly this commit is the full gate: nothing runs here', () => {
     const p = main({ gateEvidence: { mode: 'external', external: ['ci'] } });
@@ -107,6 +107,20 @@ describe('gateEvidence.mode external: gates.mjs --full', () => {
     own.setRuns([green(own.sha)]);
     expect(own.full().ranHere).toBe(true);
     expect(own.ghCalls()).toEqual([]);
+  });
+
+  // SCAN-RUN-1: the cleanliness was read only before the commands, so a fixer's run was proof of a commit it did not test.
+  it('a gate command that changes a tracked file: recorded as not clean, with the file named; untracked output stays clean', () => {
+    const fixer = `node -e "require('fs').writeFileSync('README.md','fixed')"`;
+    const p = main({ gates: { quick: [], full: [fixer] } });
+    const r = p.full();
+    expect(r.out).toMatch(/^NOT CLEAN: tracked files changed while the gates ran: README\.md\./m);
+    expect(p.evidence().at(-1)).toMatchObject({ sha: p.sha, kind: 'full', clean: false });
+    const own = main({});
+    const o = own.full();
+    expect(o.ranHere).toBe(true);
+    expect(o.out).not.toContain('NOT CLEAN');
+    expect(own.evidence().at(-1)).toMatchObject({ sha: own.sha, kind: 'full', ok: true, clean: true });
   });
 });
 

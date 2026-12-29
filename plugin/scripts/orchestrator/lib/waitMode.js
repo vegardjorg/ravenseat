@@ -418,8 +418,8 @@ const creditFileOf = (folder, id) => files(folder, id).wait;
 /**
  * MERGE-REUSE-1 (owner 13.12): a run's hard cap in seconds: hardSec plus the time it waited in the gate queue
  * (creditSec), so the cap counts gate time, not time queued for the slot (BATCH-S19's merge was ended at 6300 s after
- * a green gate). The credit counts up to one more hardSec: every wait has its own end (gateQueue.maxWaitMin), and this
- * keeps the cap a cap even for a run that writes a wrong credit. Pure.
+ * a green gate). The credit counts up to one more hardSec: a gate run's wait has its own end (gateQueue.maxWaitMin) but a
+ * heavy run's has none, and this keeps the cap a cap even for a run that writes a wrong credit. Pure.
  */
 function capSec(hardSec, credit) {
   const hard = Number(hardSec) || 0;
@@ -427,9 +427,33 @@ function capSec(hardSec, credit) {
   return hard + (Number.isFinite(c) && c > 0 ? Math.min(c, hard) : 0);
 }
 
-/** The ms left before a run started at startMs reaches its cap (capSec); 0 or less: it is over. Pure. */
-function capLeftMs({ startMs, hardSec, creditSec, now = Date.now() }) {
-  return startMs + capSec(hardSec, creditSec) * 1000 - now;
+/** The ms left before a run started at startMs reaches its cap (capSec), slept time not counted; 0 or less: it is over. Pure. */
+function capLeftMs({ startMs, hardSec, creditSec, sleptMs = 0, now = Date.now() }) {
+  return startMs + capSec(hardSec, creditSec) * 1000 + sleptMs - now;
+}
+
+/** A timer this late stood still (lib/sleepGap.js BEAT_GAP_MS): the machine may have slept, and its log can lag the wake. */
+const LATE_MS = 5 * 60_000;
+/** After a late timer: how long the wake's record may take before the time counts as time awake. */
+const WAKE_GRACE_MS = 90_000;
+
+/**
+ * How long the machine is proven to have slept in from..to, in ms (lib/sleepGap.js), for the runs folder `folder`. `look`:
+ * the system's record is read first, since nobody else may have done so right after a wake. Nothing readable: 0, so all of
+ * the time counts.
+ */
+function sleptMs(folder, from, to, { look = true } = {}) {
+  const data = path.dirname(folder);
+  try {
+    if (look) require('./stuckPiggyback.js').noteSleep({ folder: data, cfg: require('./queueConfig.js').config(), say: false });
+  } catch {
+    // error-ignored: no new look, the stretches already proven still count
+  }
+  try {
+    return require('./sleepGap.js').sleptIn(require('./stuckSweep.js').readMemory(data), from, to);
+  } catch {
+    return 0; // error-ignored: no record to read, so nothing is taken off
+  }
 }
 
 function readJson(file) {
@@ -454,17 +478,29 @@ function writeJson(file, value) {
 
 /**
  * A run's state: { missing } | { done, exit } | { running } | { lost } (the runner is gone without a result: its pid is
- * gone or reused, lib/pidIdentity.js holderAlive, or the run is past its hard cap plus LOST_MARGIN_MS).
+ * gone or reused, lib/pidIdentity.js holderAlive, or the run is past its hard cap plus LOST_MARGIN_MS). The time the
+ * machine is proven to have slept (`slept`, sleptMs) is added to meta.hardSec of a run past its cap. `pastCap`: lost by the
+ * cap alone, its pid answers.
  */
-function runState(folder, id, { now = Date.now(), alive = PI.holderAlive } = {}) {
+function runState(folder, id, { now = Date.now(), alive = PI.holderAlive, slept = sleptMs } = {}) {
   const f = files(folder, id);
   const planted = readJson(f.meta);
   if (!planted) return { missing: true };
   // MERGE-REUSE-1: the cap with the gate-queue wait credited (capSec), so every reader of meta.hardSec (the lost check
   // below, lib/logic/guards.js runHang) counts gate time, as lib/waitRunner.js does.
   const hard = Number(planted.hardSec);
-  const meta = hard > 0 && fs.existsSync(f.wait) ? { ...planted, hardSec: capSec(hard, require('./gateQueue.js').creditSec(f.wait)) } : planted;
+  let meta = hard > 0 && fs.existsSync(f.wait) ? { ...planted, hardSec: capSec(hard, require('./gateQueue.js').creditSec(f.wait)) } : planted;
   const done = readJson(f.done);
+  const started = Date.parse(meta.startedAt);
+  const capped = meta;
+  /** Past the cap by more than `margin` ms, with the proven sleep taken off. Read only past the cap: this runs at every poll. */
+  const over = (margin, look) => {
+    const past = (m) => Number.isFinite(started) && Number(m.hardSec) > 0 && now - started > m.hardSec * 1000 + margin;
+    if (!past(meta)) return false;
+    meta = { ...capped, hardSec: Number(capped.hardSec) + slept(folder, started, now, { look }) / 1000 };
+    return past(meta);
+  };
+  if (!done) over(0, false);
   // RUN-STOP-1: a run stopped by `ravenseat run stop` (or by a receive on a moved tip) has exit "stopped" and a reason.
   if (done && done.exit === STOPPED) return { meta, done: true, exit: STOPPED, stopped: true, reason: done.reason ?? null, timedOut: false };
   if (done) return { meta, done: true, exit: Number.isInteger(done.exit) ? done.exit : 1, timedOut: done.timedOut === true };
@@ -472,10 +508,10 @@ function runState(folder, id, { now = Date.now(), alive = PI.holderAlive } = {})
   if (pid) {
     if (fs.existsSync(f.done)) return { meta, running: true }; // written just now: the next read has it
     // Past its hard cap and a margin the runner has ended it (waitRunner.js), whatever a reused pid says (LH-4).
-    const started = Date.parse(meta.startedAt);
-    const hardSec = Number(meta.hardSec);
-    if (Number.isFinite(started) && hardSec > 0 && now - started > hardSec * 1000 + LOST_MARGIN_MS) return { meta, lost: true };
-    if (alive({ pid, started: meta.startedAt })) return { meta, running: true };
+    // Right after a wake nobody may have noted the sleep yet, so a pid that answers gets one look at the system's record.
+    const live = alive({ pid, started: meta.startedAt });
+    if (over(LOST_MARGIN_MS, live)) return live ? { meta, lost: true, pastCap: true } : { meta, lost: true };
+    if (live) return { meta, running: true };
     // AUD-B2-2 (3): the runner may have written its result and ended while alive() looked: the next read has it.
     return fs.existsSync(f.done) ? { meta, running: true } : { meta, lost: true };
   }
@@ -855,9 +891,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Shows the run's output from where the earlier calls stopped (or from the start) and waits for at most blockSec.
  * TOKEN-3: `untilDone` waits past blockSec until the run ends, saving the shown offsets as output comes (a restarted
  * wait resumes there); it ends early only when the run printed nothing for `stallSec` (> 0) or `signal.aborted` is set.
+ * Time the machine is proven to have slept is no silence (`slept`, sleptMs; a test passes its own).
  * @returns {Promise<{ done: true, exit: number } | { done: false, stalled?: true, interrupted?: true }>}
  */
-async function waitFor({ folder, id, blockSec, fromStart = false, stdout = process.stdout, stderr = process.stderr, untilDone = false, stallSec = 0, signal = null }) {
+async function waitFor({ folder, id, blockSec, fromStart = false, stdout = process.stdout, stderr = process.stderr, untilDone = false, stallSec = 0, signal = null, slept = sleptMs }) {
   const f = files(folder, id);
   const shown = fromStart ? null : readJson(f.shown);
   let at = { out: Number(shown?.out) || 0, err: Number(shown?.err) || 0 };
@@ -884,12 +921,18 @@ async function waitFor({ folder, id, blockSec, fromStart = false, stdout = proce
   const deadline = untilDone ? Infinity : Date.now() + blockSec * 1000;
   const stallMs = untilDone && Number(stallSec) > 0 ? Number(stallSec) * 1000 : Infinity;
   let lastProgress = Date.now();
+  let sleptOff = 0;
+  let lastLook = Date.now();
+  let wokeAt = 0;
   for (;;) {
+    if (Date.now() - lastLook > LATE_MS) wokeAt = Date.now();
+    lastLook = Date.now();
     const before = at.out + at.err;
     at.out = await pump(f.out, at.out, stdout);
     at.err = await pump(f.err, at.err, stderr);
     if (at.out + at.err !== before) {
       lastProgress = Date.now();
+      sleptOff = 0;
       if (untilDone) save(); // a long wait that is stopped resumes from here, not from the last exit
     }
     const s = runState(folder, id);
@@ -905,7 +948,8 @@ async function waitFor({ folder, id, blockSec, fromStart = false, stdout = proce
       }
       return { done: true, exit: s.exit };
     }
-    if (s.lost) {
+    // Just awake, and the system can log the wake a moment later: the cap alone does not make the run lost yet.
+    if (s.lost && !(s.pastCap && Date.now() - wokeAt < WAKE_GRACE_MS)) {
       save();
       const line = `RED: the run ${id} ended without a result (its process is gone, for example after a restart). Run the command again.\n`;
       await new Promise((resolve) => stderr.write(line, () => resolve()));
@@ -915,9 +959,12 @@ async function waitFor({ folder, id, blockSec, fromStart = false, stdout = proce
       save();
       return { done: false, interrupted: true };
     }
-    if (Date.now() - lastProgress >= stallMs) {
-      save();
-      return { done: false, stalled: true };
+    if (Date.now() - wokeAt >= WAKE_GRACE_MS && Date.now() - lastProgress - sleptOff >= stallMs) {
+      sleptOff = slept(folder, lastProgress, Date.now());
+      if (Date.now() - lastProgress - sleptOff >= stallMs) {
+        save();
+        return { done: false, stalled: true };
+      }
     }
     if (Date.now() >= deadline) {
       save();
@@ -1170,6 +1217,9 @@ module.exports = {
   creditFileOf,
   capSec,
   capLeftMs,
+  sleptMs,
+  LATE_MS,
+  WAKE_GRACE_MS,
   COMMANDS,
   setupFrom,
   bashTimeoutMs,

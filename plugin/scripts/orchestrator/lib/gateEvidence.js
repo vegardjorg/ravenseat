@@ -984,32 +984,15 @@ function externalNames(cfg) {
 }
 
 /**
- * Does the GitHub runs list (`gh run list --commit <sha> --json databaseId,name,workflowName,status,conclusion,headSha`)
- * show every listed check green on exactly `sha`? A run counts for a name when its workflowName or name equals it and
- * its headSha equals the full sha. The newest run of a name (the highest databaseId) decides, and it must be completed
- * with conclusion success (skipped and neutral are not a test run). An empty list counts nothing. Pure.
+ * Does the GitHub runs list (`gh run list --json`, lib/ciWatch.js runListArgs) show every listed workflow green on exactly
+ * `sha`? Which run counts is the CI proof's own rule (ciCheck), so the two can never disagree. An empty list counts
+ * nothing. Pure.
  * @returns {{ ok: boolean, reason: string, checks: { name: string, id: number }[] }}
  */
 function externalCheck(runs, { sha, names }) {
-  const want = commandList(names);
-  if (!want.length)
+  if (!commandList(names).length)
     return { ok: false, reason: 'gateEvidence.external is empty, so no external check counts; the full gate runs here', checks: [] };
-  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) return { ok: false, reason: 'no full commit sha to ask about', checks: [] };
-  const list = (Array.isArray(runs) ? runs : []).filter(
-    (r) => isObject(r) && String(r.headSha ?? '').toLowerCase() === sha.toLowerCase(),
-  );
-  const checks = [];
-  for (const name of want) {
-    const mine = list.filter((r) => r.workflowName === name || r.name === name);
-    if (!mine.length) return { ok: false, reason: `no run of ${name} on ${sha.slice(0, 12)}`, checks: [] };
-    const newest = mine.reduce((a, b) => (Number(b.databaseId) > Number(a.databaseId) ? b : a));
-    if (newest.status !== 'completed')
-      return { ok: false, reason: `${name} on ${sha.slice(0, 12)} is not done (${newest.status})`, checks: [] };
-    if (newest.conclusion !== 'success')
-      return { ok: false, reason: `${name} on ${sha.slice(0, 12)} is ${newest.conclusion || 'without a result'}`, checks: [] };
-    checks.push({ name, id: Number(newest.databaseId) || 0 });
-  }
-  return { ok: true, reason: `${want.join(', ')} green on ${sha.slice(0, 12)}`, checks };
+  return ciCheck(runs, { sha, names });
 }
 
 /**

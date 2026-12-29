@@ -597,6 +597,27 @@ describe('ravenseat merge --allow-partial keeps the rest of the task (MERGE-PART
     expect(p.find('C')?.depends_on).toEqual(['A-REST']);
   });
 
+  // SCAN-RUN-1: a failed fill ended the command before the split.
+  it('a failed fill after a PARTIAL: the rest task is still made', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'from A\n' });
+    const scratch = path.join(p.folder, 'scratch');
+    fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'A', 'track-result.md'), 'RESULT status=PARTIAL branch=queue/A commits=1\n## Done\n- a.txt\n## Not done\n- docs/rest.md\n');
+    patch(p.folder, 'A', (t) => {
+      markPartial(t);
+      t.scratchpad = scratch;
+      t.owned_files = ['a.txt', 'docs/rest.md'];
+    });
+    p.scenario({ fill: { code: 1, out: 'fill broke here' } });
+    const m = p.run('merge', 'A', '--scratchpad', scratch);
+    expect(m.code, m.out + m.error).toBe(1);
+    expect(m.out).toContain('SPLIT A: merged part done; rest is A-REST (waiting)');
+    expect(p.find('A')?.status).toBe('done');
+    expect(p.find('A-REST')).toMatchObject({ status: 'waiting', split_from: 'A' });
+    expect(m.out).toMatch(/only fill did not start new tracks/);
+  });
+
   // MERGE-NEWEST-RESULT-1 (FR-152): the merge ran while the fix round's receive still did, so the task held the first
   // round's PARTIAL although the newest report said DONE. The newest report decides: no rest task.
   it('a newest report that says DONE with no open point: A is done and no A-REST is made, also with delivered_partial still set', () => {
@@ -885,6 +906,22 @@ describe('HF2-GATE B2c: merge states that are over go, a cut-off batch is named 
     expect(m.out).not.toMatch(/RESUME:/);
     expect(p.find('A')?.status).toBe('done');
     expect(fs.existsSync(p.stateFile('A'))).toBe(false);
+  });
+
+  // SCAN-RUN-1: a failed fill ended the command before the record, the rest task and the cleanup.
+  it('a failed fill: the record and the cleanup are done, and the command says that fill failed with exit 1', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'from A\n' });
+    p.scenario({ fill: { code: 1, out: 'fill broke here' } });
+    const m = p.run('merge', 'A', '--scratchpad', path.join(p.folder, 'scratch'));
+    expect(m.code, m.out + m.error).toBe(1);
+    expect(p.find('A')).toMatchObject({ status: 'done', t_merge: expect.any(String), merge_commit: p.g(['rev-parse', 'develop']) });
+    expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).not.toBe(0);
+    expect(fs.existsSync(p.stateFile('A'))).toBe(false);
+    expect(fs.existsSync(p.lockFile)).toBe(false);
+    expect(m.out).toMatch(/STOP in the step fill: /);
+    expect(m.out).toContain('fill broke here');
+    expect(m.out).toMatch(/A is merged and recorded; only fill did not start new tracks\. Next: .*fill/);
   });
 
   it('a batch state whose every landed task is done is removed by the next merge; one with a task left stops it, naming the step', () => {

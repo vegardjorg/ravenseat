@@ -355,7 +355,14 @@ export async function cmdHeavy() {
       slots: lane.fast ? lane.slots : GQ.slotsReader(require('./lib/queueConfig.js').configFile(), lane.slots),
       who: { ...who(), ...GQ.beatFields(setup) },
       order: { cls: GQ.priorityClass({ mainTree, evidence: false }), agingMs: setup.agingMin * 60_000, prio: setup.priority },
-      onWait: (holders, info) => console.error(GQ.waitLine(holders, { slots: setup.slots, ...info, prio: setup.priority }).replace(/ The time budget starts when this check starts\.$/, '')),
+      // heavy gives its wait no deadline, so waitLine's words for a gate run (it ends at gateQueue.maxWaitMin) are not true here.
+      onWait: (holders, info) =>
+        console.error(
+          GQ.waitLine(holders, { slots: lane.slots, ...info, prio: setup.priority }).replace(
+            /The wait counts against the time budget of this run and ends at gateQueue\.maxWaitMin\./,
+            'The wait has no time limit of its own: the command starts when a slot is free, or stop it yourself.',
+          ),
+        ),
     });
     slot = got.slot;
     if (got.failedOpen) console.error(`GATE QUEUE: ${setup.root} cannot be used, so this command runs without the queue.`);

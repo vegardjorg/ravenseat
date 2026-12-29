@@ -21,7 +21,7 @@ const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js'
 
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
-const run = (o: Record<string, unknown>) => ({ databaseId: 1, workflowName: 'ci', name: 'ci', status: 'completed', conclusion: 'success', headSha: SHA, ...o });
+const run = (o: Record<string, unknown>) => ({ databaseId: 1, workflowName: 'ci', name: 'ci', status: 'completed', conclusion: 'success', headSha: SHA, event: 'push', workflowDatabaseId: 11, ...o });
 
 describe('the mode', () => {
   it('own with no external checks by default; an unknown value reads as own', () => {
@@ -49,10 +49,27 @@ describe('an external CI result', () => {
     expect(GE.externalCheck([run({ conclusion: 'skipped' })], { sha: SHA, names: ['ci'] }).ok).toBe(false);
     // Every listed name must be there and green.
     expect(GE.externalCheck([run({})], { sha: SHA, names: ['ci', 'e2e'] })).toMatchObject({ ok: false });
-    expect(GE.externalCheck([run({}), run({ databaseId: 2, workflowName: 'e2e', name: 'e2e' })], { sha: SHA, names: ['ci', 'e2e'] }).ok).toBe(true);
+    expect(GE.externalCheck([run({}), run({ databaseId: 2, workflowName: 'e2e', name: 'e2e', workflowDatabaseId: 12 })], { sha: SHA, names: ['ci', 'e2e'] }).ok).toBe(true);
     // The newest run of a name decides: red after green is red.
     expect(GE.externalCheck([run({ databaseId: 1 }), run({ databaseId: 5, conclusion: 'failure' })], { sha: SHA, names: ['ci'] }).ok).toBe(false);
     expect(GE.externalCheck([run({ databaseId: 5 }), run({ databaseId: 1, conclusion: 'failure' })], { sha: SHA, names: ['ci'] }).ok).toBe(true);
+  });
+
+  // SCAN-RUN-1: the newest run of any event decided, so a green pull request run hid a failed push run of the same commit.
+  it('which run counts is the CI check\'s own rule: a pull request run never proves the push', () => {
+    const push = (o = {}) => run({ databaseId: 1, ...o });
+    const pr = (o = {}) => run({ databaseId: 9, event: 'pull_request', ...o });
+    const cases: [string, Record<string, unknown>[], boolean][] = [
+      ['a failed push run and a newer green pull request run', [push({ conclusion: 'failure' }), pr()], false],
+      ['a pull request run alone', [pr()], false],
+      ['a green push run and a red pull request run', [push(), pr({ conclusion: 'failure' })], false],
+      ['both green', [push(), pr()], true],
+      ['a run started by hand', [run({ event: 'workflow_dispatch' })], false],
+    ];
+    for (const [name, runs, ok] of cases) {
+      expect(GE.externalCheck(runs, { sha: SHA, names: ['ci'] }).ok, name).toBe(ok);
+      expect(GE.ciCheck(runs, { sha: SHA, names: ['ci'] }).ok, name).toBe(ok);
+    }
   });
 
   it('an empty list counts nothing and says so', () => {

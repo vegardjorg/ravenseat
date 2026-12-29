@@ -20,7 +20,7 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { copyRepo, copyRepoWithWorktree } from './fixtures/gitTemplate';
 import { cleanEnv } from './helpers/runNode';
 
 const HERE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -167,6 +167,9 @@ look();
     while (!/GATE QUEUE: waiting/.test(out) && Date.now() - t0 < 20_000) await new Promise((r) => setTimeout(r, 100));
     expect(out).toMatch(/GATE QUEUE: waiting/);
     expect(out).toMatch(/full gates of other/);
+    // SCAN-RUN-1: heavy gives its wait no deadline, so it does not name one.
+    expect(out).toContain('The wait has no time limit of its own');
+    expect(out).not.toContain('gateQueue.maxWaitMin');
     fs.rmSync(dir, { recursive: true, force: true });
     expect(await done).toBe(0);
   }, 60_000);
@@ -378,6 +381,31 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
     expect(r.err).toMatch(/ravenseat heavy --now: only a targeted vitest run .* nothing ran/);
     expect(fs.existsSync(marker)).toBe(false);
   });
+});
+
+// SCAN-RUN-1: the time-out ended only the shell, and the command under it ran on.
+describe('ravenseat prepush at its time limit', () => {
+  it('ends the whole process tree, and records the run red', async () => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prepush-tree-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    copyRepo(repo, { branch: 'main', files: { 'a.txt': 'a\n' }, message: 'start' });
+    const alive = path.join(folder, 'alive.txt');
+    const job = path.join(folder, 'job.cjs');
+    // Writes at every beat, and ends by itself after 30 s, so a red test leaves nothing behind.
+    fs.writeFileSync(job, `const fs = require('fs'); console.log('job-started'); setInterval(() => fs.appendFileSync(${JSON.stringify(alive)}, 'x'), 50); setTimeout(() => process.exit(0), 30000);\n`);
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', push: { prepush: `node "${job}"`, prepushTimeoutSec: 4 } }));
+    const env = cleanEnv({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: repo, QUEUE_GIT: repo });
+    const r = spawnSync(process.execPath, [path.join(HERE, 'prepush.mjs')], { encoding: 'utf8', env, cwd: repo, timeout: 60_000, windowsHide: true });
+    const out = `${r.stdout}${r.stderr}`;
+    expect(out).toContain('job-started'); // still shown as it comes
+    expect(out).toContain('timed out after 4 s');
+    expect(r.status, out).toBe(1);
+    const size = fs.statSync(alive).size;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(fs.statSync(alive).size, 'the command still runs').toBe(size);
+  }, 90_000);
 });
 
 // HEAVY-WAIT-SLICES-1 through the real entry, ravenseat.mjs: a project with a linked worktree, the slice cut to 1 or 2 s by
