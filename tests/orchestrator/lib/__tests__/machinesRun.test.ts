@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cleanGitEnv, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
+import { RESULT, project, registerTempCleanup, task } from '../../__tests__/helpers/queueAttemptProject';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
@@ -204,6 +205,7 @@ beforeAll(async () => {
   C = (await import('../../../../plugin/docs/queue/hooks-examples/machines/control.mjs')) as unknown as Mod;
 });
 
+registerTempCleanup();
 const worlds: ReturnType<typeof world>[] = [];
 afterAll(() => {
   for (const w of worlds) w.endAll(); // here, since the tests run side by side: most of their time is waiting
@@ -1165,6 +1167,40 @@ describe.concurrent('many tasks on one machine (MACH-MANY-1)', { timeout: TEST_M
     expect(began().sort()).toEqual(['T-1', 'T-2', 'T-3']);
   }, 120_000);
 
+  it('one task sent alone starts from main as it is here now: main was taken back, and then main moved on', async () => {
+    const { w, tasks, finish } = manyAtOnce(3);
+    const main = () => w.git(w.root, 'rev-parse', 'main');
+    const [one, two, three] = tasks.map((t) => t.over);
+    const first = main();
+    w.put('g1');
+    await w.launch(one);
+    await finish(1);
+    // Main went to a newer commit, the machine got it, and then main was taken back here.
+    w.git(w.root, 'commit', '-q', '--allow-empty', '-m', 'taken back later');
+    const repos = path.join(w.workerRoot, 'repos');
+    w.git(w.root, 'push', '-q', path.join(repos, fs.readdirSync(repos)[0]), '+main:refs/ravenseat/base');
+    w.git(w.root, 'reset', '-q', '--hard', first);
+
+    w.put('g2');
+    await w.launch(two);
+    expect(await finish(2)).toMatchObject({ outcome: 'done', commits: 1 });
+    expect(w.git(w.root, 'rev-parse', 'queue/T-2~1')).toBe(first);
+
+    w.git(w.root, 'commit', '-q', '--allow-empty', '-m', 'main moved');
+    w.put('g3');
+    await w.launch(three);
+    expect(await finish(3)).toMatchObject({ outcome: 'done', commits: 1 });
+    expect(w.git(w.root, 'rev-parse', 'queue/T-3~1')).toBe(main());
+  });
+
+  it('one task whose start point cannot be sent is not started, and the reason is given', async () => {
+    const { w, tasks } = manyAtOnce(2);
+    w.put('no-fetch');
+    await expect(w.launch(tasks[1].over)).rejects.toThrow('the commits could not be sent to box1');
+    expect(w.calls().filter((c) => c.verb === 'start')).toEqual([]);
+    expect(w.starts()).toEqual([]);
+  });
+
   it('stop on a task that waits takes it off the list, and the others are not touched', async () => {
     const { w, tasks, control, finish, began } = many(3, (n) => [`wait g${n}`, `commit made${n}.txt`, 'report', 'success']);
     for (const t of tasks) await w.launch(t.over);
@@ -1272,6 +1308,66 @@ describe('one command for several machines (MACH-MANY-1), lib/machineShare.js', 
     expect(S.namesOf('a,b,a')).toEqual(['a', 'b']);
     for (const bad of ['a,,b', 'A', '-a', '', undefined, 'a b']) expect(S.namesOf(bad)).toBeNull();
   });
+});
+
+describe('the real command `start --machine`, and receive', () => {
+  const DIR = '.ravenseat/hooks/machines';
+  /** A project whose plugin `machines` takes every list, and writes down the tasks of each. */
+  function withPlugin(ids: string[]) {
+    const p = project(ids.map((id) => task(id)), { hooks: { 'after.merge': [{ cmd: ['node', `${DIR}/index.cjs`] }] } });
+    const dir = path.join(p.folder, ...DIR.split('/'));
+    const seen = path.join(p.folder, 'seen.txt');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'machines', version: '1.0.0', title: 'Machines', run: ['node', 'index.cjs'], events: ['after.merge'], needs: ['decide'] }));
+    fs.writeFileSync(
+      path.join(dir, 'index.cjs'),
+      `const fs = require('node:fs');
+const path = require('node:path');
+const f = JSON.parse(fs.readFileSync(process.env.RAVENSEAT_LAUNCH_FILE, 'utf8'));
+const answers = {};
+for (const p of f.list.map((x) => JSON.parse(fs.readFileSync(x, 'utf8')))) {
+  const beat = path.join(path.dirname(p.report_file), 'run-beat-' + p.attempt_id + '.json');
+  fs.mkdirSync(path.dirname(beat), { recursive: true });
+  fs.writeFileSync(beat, JSON.stringify({ beatAt: new Date().toISOString() }));
+  fs.appendFileSync(${JSON.stringify(seen)}, p.task_id + '\\n');
+  answers[p.task_id] = { heartbeat_file: beat, note: 'on ' + f.machine };
+}
+fs.writeFileSync(f.answers, JSON.stringify(answers));
+`,
+    );
+    return { ...p, sent: () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n').sort() : []) };
+  }
+
+  it('sends all the ids, also those after an option; without an id it says so, exits with an error and changes nothing', () => {
+    const p = withPlugin(['A', 'B', 'C', 'D']);
+    const before = fs.readFileSync(p.file, 'utf8');
+    for (const args of [['--machine', 'box1,box2'], ['--machine', 'box1', '--force'], ['--force', '--machine', 'box1,box2', '--scratchpad', p.scratch]]) {
+      const none = p.run(['start', ...args]);
+      expect(none.code, args.join(' ')).toBe(1);
+      expect(none.error, args.join(' ')).toContain('no task id was given. Nothing was started.');
+    }
+    expect(fs.readFileSync(p.file, 'utf8')).toBe(before);
+
+    const first = p.run(['start', '--machine', 'box1,box2', 'A', 'B']);
+    expect(first.out, first.error).toContain('Sent 2: box1 1, box2 1.');
+    expect(first.code).toBe(0);
+    const mixed = p.run(['start', 'C', '--force', 'D', '--machine', 'box1']);
+    expect(mixed.out, mixed.error).toContain('Sent 2: box1 2.');
+    expect(p.sent()).toEqual(['A', 'B', 'C', 'D']);
+  }, TEST_MS);
+
+  it('a text conflict in work that came home is written down also when the scratchpad folder is not there yet', () => {
+    const p = project([task('A', { status: 'running', attempts: [{ id: 'a1', state: 'running', round: 0, launched: { at: new Date().toISOString(), mode: 'local', machine: 'box1' } }] })]);
+    p.branch('A');
+    fs.writeFileSync(path.join(p.repo, 'A.txt'), 'main has its own\n');
+    p.g(['add', '-A']);
+    p.g(['commit', '-q', '-m', 'main A']);
+    p.worktree('A');
+    const scratch = path.join(p.folder, 'not', 'there');
+    const r = p.run(['receive', 'A', '--scratchpad', scratch, '--result', RESULT('A')]);
+    expect(r.out, r.error).toContain('The work from box1 conflicts with main in 1 file(s):');
+    expect(fs.readFileSync(path.join(scratch, 'conflict-A.md'), 'utf8')).toContain('- A.txt');
+  }, TEST_MS);
 });
 
 describe.concurrent('the launcher', { timeout: TEST_MS }, () => {

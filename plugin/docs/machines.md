@@ -122,6 +122,7 @@ branch when this computer is on again. You merge as before.
 **A task that waits starts from your newest main.** You merge while the list runs, so main moves. While tasks wait on a machine, this computer sends it main
 each time main has changed, and the next task there starts from that one.
 
+- **One task sent alone** also starts from main as it is here when you send it, also after you have taken main back.
 - **With no contact** the next task starts from the last main the machine got. It gets the newest one when there is contact again.
 - **A task that runs is never changed**, and gets nothing new. It is finished on the main it started from.
 - **A task whose branch has commits from an earlier round** starts from its own branch, as it was sent. The same goes for all that wait if you have rewritten main.
