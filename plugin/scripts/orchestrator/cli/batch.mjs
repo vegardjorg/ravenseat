@@ -162,6 +162,7 @@ export function autoPack(queue = read()) {
             const changes = L.bulkDiff(before, q);
             // bulkDiff leaves a new task out; undo cancels it (logic/edit.js undoablePack).
             if (x.new) changes.push({ id: x.new.id, field: 'status', before: 'cancelled', after: x.new.status });
+            changes.push(...(x.focus ?? [])); // the parts' focus steps, which the pack took over
             entry = L.logChange(q, { by: AUTO_PACK_BY, action: 'batch pack', changes });
           },
         });

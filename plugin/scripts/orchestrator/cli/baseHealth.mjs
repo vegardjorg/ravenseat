@@ -776,7 +776,7 @@ export function fileFlaky({ commands, tip, causeId = null, source, row = true, d
             files: [],
             project,
           },
-          { projects, question: queue.question ?? {} },
+          { projects, question: queue.question ?? {}, tasks: queue.tasks ?? [] },
         );
         if (!r.error?.length) first ??= r.entry?.id ?? r.duplicate ?? null;
       }

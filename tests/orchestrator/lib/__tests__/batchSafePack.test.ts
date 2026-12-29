@@ -212,6 +212,43 @@ describe('batch pack owns what its parts own', () => {
   });
 });
 
+describe('SCAN-QUEUE-1: a pack takes the place of its parts in the focus', () => {
+  const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
+  const k = (id: string) => ({
+    id, title: id, status: 'waiting', class: 'K', domain: 'core', value: 2, source: 'test', mission: 'm.md', batched: true, content_min: 50, owned_files: [`${id}.js`],
+  });
+  const at = new Date(NOW).toISOString();
+  const packed = (order: string[], focus: object = {}) => {
+    const q = {
+      projects: { app: { title: 'App', prefixes: ['A-', 'B-', 'C-'] } }, resolved: [],
+      tasks: [k('A-1'), k('A-2'), { ...k('B-1'), batched: false }, { ...k('C-1'), batched: false }],
+      focus: { order, from: at, ...focus },
+    };
+    const r = L.batchPack(q, ['A-1', 'A-2'], { newId: 'A-S1', mission: 'm.md', now: at });
+    expect(r.error).toEqual([]);
+    return { q, r };
+  };
+
+  it('every focus task packed: the pack is the first step, the queue is not paused, and the pack is picked', () => {
+    const { q, r } = packed(['task:A-1', 'task:A-2']);
+    expect(q.focus.order).toEqual(['task:A-S1']);
+    expect(r.focus).toEqual([{ focus: true, field: 'order', before: ['task:A-1', 'task:A-2'], after: ['task:A-S1'] }]);
+    expect(L.cleanFocus(q, { now: at }).end_line).toBeNull();
+    expect(L.selectNext(q, { slots: 1, now: NOW }).map((o: { id: string }) => o.id)).toEqual(['A-S1']);
+  });
+
+  it('failure path: only some steps are packed: the others keep their order, and the "Now" limit follows', () => {
+    const { q } = packed(['task:B-1', 'task:A-2', 'project:app', 'task:A-1', 'task:C-1'], { now_count: 4 });
+    expect(q.focus).toMatchObject({ order: ['task:B-1', 'task:A-S1', 'project:app', 'task:C-1'], now_count: 3 });
+  });
+
+  it('a focus that names no part is left as it is', () => {
+    const { q, r } = packed(['task:B-1']);
+    expect(q.focus.order).toEqual(['task:B-1']);
+    expect(r.focus).toEqual([]);
+  });
+});
+
 describe('BATCH-READY-1: READY and pack --auto agree, and the file cap does not keep small tasks waiting', () => {
   type Pack = { parts: string[]; sum: number; files: number; out: boolean };
   type Left = { parts: string[]; why: string };

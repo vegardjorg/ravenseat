@@ -1,0 +1,1 @@
+Fixed: packing tasks that are in the focus no longer pauses the queue, a handover.json that does not parse is kept as a copy before the next write, and a finding reported again after it was dropped or fixed shows as new.

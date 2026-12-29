@@ -28,8 +28,8 @@ const FI = require('../../../../plugin/scripts/orchestrator/lib/queueFindings') 
   recordFinding: (
     reg: Reg,
     input: { title: string; detail?: string | null; task?: string | null; files?: string[]; project: string },
-    ctx?: { projects?: object; now?: string },
-  ) => { error: string[]; warnings: string[]; entry?: Entry; created?: boolean; duplicate?: string; finding?: boolean };
+    ctx?: { projects?: object; now?: string; tasks?: object[] },
+  ) => { error: string[]; warnings: string[]; entry?: Entry; created?: boolean; duplicate?: string; finding?: boolean; again?: string };
   isNewFinding: (e: Entry, tasks?: object[]) => boolean;
   findingsSummary: (reg: Reg, tasks?: object[]) => { new: number; ids: string[] };
   findingsLine: (s: { new: number; ids: string[] }, ravenseat?: string) => string | null;
@@ -92,6 +92,59 @@ describe('queueFindings (pure)', () => {
     const known = FI.recordFinding(reg, { title: 'export to csv', task: 'A-1', project: 'app' }, { projects: PROJECTS });
     expect(known).toMatchObject({ duplicate: 'PL-X-1', finding: false });
     expect(reg.entries.find((p) => p.id === 'PL-X-1')).not.toHaveProperty('finding');
+  });
+
+  describe('SCAN-QUEUE-1: reported again after it was closed', () => {
+    const T2 = '2026-11-05T12:00:00.000Z';
+    const start = () => {
+      const reg = P.emptyRegister();
+      FI.recordFinding(reg, { title: 'Slow query', detail: 'first', task: 'A-1', project: 'app' }, { projects: PROJECTS });
+      return reg;
+    };
+    const again = (reg: Reg, tasks: object[], detail = 'second') =>
+      FI.recordFinding(reg, { title: 'slow query', detail, task: 'A-2', project: 'app' }, { projects: PROJECTS, tasks, now: T2 });
+    const fix = (id: string, status: string, x: object = {}) => ({ id, status, plan: 'PL-FINDING-1', ...x });
+
+    it('after a drop it is new again, with the new detail and its date, and still a valid entry', () => {
+      const reg = start();
+      const drop = { priority: 'drop', drop_reason: 'Not a problem.', priority_reason: 'Checked.' };
+      expect(P.editEntry(reg, 'PL-FINDING-1', drop, { projects: PROJECTS, role: 'owner' }).error).toEqual([]);
+      expect(again(reg, [])).toMatchObject({ duplicate: 'PL-FINDING-1', finding: true, again: 'it was dropped (Not a problem.)' });
+      expect(FI.findingsSummary(reg, []).ids).toEqual(['PL-FINDING-1']);
+      expect(reg.entries[0].summary).toBe('first\n\nReported again 2026-11-05 by A-2, after it was dropped (Not a problem.): second');
+      expect(reg.entries[0].finding).toMatchObject({ count: 2, tasks: ['A-1', 'A-2'] });
+      expect(P.validateEntry(reg.entries[0], { projects: PROJECTS }).error).toEqual([]);
+    });
+
+    it('after its fix tasks are done it is new again, until a new task is linked, and so on for the next fix', () => {
+      const reg = start();
+      const done = [fix('A-8', 'done'), fix('A-9', 'done')];
+      expect(again(reg, done).again).toBe('A-8, A-9');
+      expect(FI.findingsSummary(reg, done).new).toBe(1);
+      // Still new: the next report only counts.
+      expect(again(reg, done, 'third').again).toBeUndefined();
+      expect(reg.entries[0].summary).not.toContain('third');
+      expect(FI.findingsSummary(reg, [...done, fix('A-10', 'waiting')]).new).toBe(0);
+      expect(again(reg, [...done, fix('A-10', 'done')]).again).toBe('A-10');
+    });
+
+    it('failure path: a fix task still open, also inside a pack: only the counter rises', () => {
+      const open = [
+        [fix('A-8', 'done'), fix('A-9', 'waiting')],
+        [fix('A-9', 'cancelled'), { id: 'A-S1', status: 'running', merged_from: ['A-9', 'A-7'] }],
+      ];
+      for (const tasks of open) {
+        const reg = start();
+        expect(again(reg, tasks).again).toBeUndefined();
+        expect(FI.findingsSummary(reg, tasks).new).toBe(0);
+        expect(reg.entries[0]).toMatchObject({ summary: 'first', finding: { count: 2 } });
+      }
+      const dropped = start();
+      Object.assign(dropped.entries[0], { priority: 'drop', drop_reason: 'x' });
+      expect(again(dropped, open[0]).again).toBeUndefined();
+      const packDone =[fix('A-9', 'cancelled'), { id: 'A-S1', status: 'done', merged_from: ['A-9', 'A-7'] }];
+      expect(again(start(), packDone).again).toBe('A-9');
+    });
   });
 
   it('causes: the merged task(s) a finding is a defect of, kept apart from the reporting task and merged on a duplicate', () => {
@@ -229,7 +282,14 @@ describe('ravenseat finding (against a temporary queue)', () => {
     expect(JSON.parse(run('state').out).findings).toEqual({ new: 0, ids: [] });
     expect(run('finding', 'list').out).toMatch(/^No new findings/m);
     expect(run('finding', 'list', '--all').out).toMatch(/^ {4}PL-FINDING-1\s+drop/m);
-    // The write is in the plan changelog, so plan undo rolls the drop back.
+    // Reported again after the drop: new again, and the answer says after what.
+    expect(run('finding', 'Retry loop has no backoff', '--task', 'A-1', '--detail', 'still there').out).toMatch(
+      /^FINDING PL-FINDING-1 reported again after it was dropped \(.*\): new again, now 3 report\(s\) from A-1, Z-1\./m,
+    );
+    expect(JSON.parse(run('state').out).findings).toEqual({ new: 1, ids: ['PL-FINDING-1'] });
+    // Each write is in the plan changelog, so plan undo rolls back the report, then the drop.
+    expect(run('plan', 'undo').code).toBe(0);
+    expect(JSON.parse(run('state').out).findings.new).toBe(0);
     expect(run('plan', 'undo').code).toBe(0);
     expect(JSON.parse(run('state').out).findings.new).toBe(1);
     // --cause: the merged task(s) the finding is a defect of, saved as finding.causes and shown in the list.

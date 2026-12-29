@@ -19,7 +19,8 @@
 // existing entry and counts it; a title that matches a plan entry that is not a finding changes nothing.
 //
 // A finding is NEW (counted in `orchestrator pulse`, `show` and `state`) until someone triages it: while the derived
-// maturity is still idea, the priority is still later as an agent set it, and no queue task points to it.
+// maturity is still idea, the priority is still later as an agent set it, and no queue task points to it. One that was
+// dropped, or whose linked tasks are all over, is new again when it is reported again (`finding.reopened`).
 //
 // Pure, no I/O: the CLI (cli/finding.mjs) does the lock and the write through cli/planShared.mjs. Tested in
 // lib/__tests__/queueFindings.test.ts.
@@ -71,15 +72,50 @@ function parseFiles(raw) {
   return { files, error };
 }
 
+/** The tasks linked to the entry (plan = its id), without those that were closed when it was last reported again. */
+const linkedTasks = (entry, tasks) =>
+  (tasks ?? []).filter((o) => o?.plan === entry.id && !(entry.finding?.reopened?.after ?? []).includes(o.id));
+
+/** Is the work of a linked task over? A task cancelled into a pack is over when the pack is. */
+function isOver(o, tasks, seen = new Set()) {
+  if (o.status === 'done') return true;
+  if (o.status !== 'cancelled') return false;
+  seen.add(o.id);
+  const pack = tasks.find((t) => !seen.has(t?.id) && (t?.merged_from ?? []).includes(o.id));
+  return pack ? isOver(pack, tasks, seen) : true;
+}
+
+/** What closed the finding, in words ("it was dropped (...)" or the linked task ids), or null while it is new or open. */
+function closedAfter(entry, tasks = []) {
+  const linked = linkedTasks(entry, tasks);
+  if (linked.some((o) => !isOver(o, tasks))) return null;
+  if (entry.priority === 'drop') return `it was dropped${entry.drop_reason ? ` (${entry.drop_reason})` : ''}`;
+  return linked.map((o) => o.id).join(', ') || null;
+}
+
+/** A closed finding that is reported again is new again (isNewFinding), with the new report added to its text. */
+function reopen(entry, { again, task, detail, now, tasks = [] }) {
+  entry.finding.reopened = { at: now, after: tasks.filter((o) => o?.plan === entry.id).map((o) => o.id) };
+  entry.maturity = 'idea';
+  entry.priority = 'later';
+  entry.priority_set_by = 'agent';
+  entry.priority_reason = `Finding reported again by ${task ?? 'an agent'} after it was closed; not triaged yet.`;
+  delete entry.drop_reason;
+  delete entry.now_category;
+  const text = `Reported again ${String(now).slice(0, 10)}${task ? ` by ${task}` : ''}, after ${again}${detail ? `: ${detail}` : ''}`;
+  entry.summary = entry.summary ? `${entry.summary}\n\n${text}` : text;
+}
+
 /**
  * Records a finding in the register (mutates `reg` only when it is valid).
  * @param {object} reg the plan register (normalized)
  * @param {{ title: string, detail?: string|null, task?: string|null, files?: string[], causes?: string[],
  *   project: string }} input  causes = the task(s) whose merge caused it (--cause)
- * @param {{ projects?: object, question?: object, now?: string }} ctx  queue.json projects and question
+ * @param {{ projects?: object, question?: object, tasks?: object[], now?: string }} ctx  queue.json projects, question
+ *   and tasks (with the archived ones)
  * @returns {{ error: string[], warnings: string[], entry?: object, created?: boolean, duplicate?: string,
- *   finding?: boolean }}  created: a new entry; duplicate: the id of the entry it matched (finding false = an entry
- *   that is not a finding, left unchanged)
+ *   finding?: boolean, again?: string }}  created: a new entry; duplicate: the id of the entry it matched (finding
+ *   false = an entry that is not a finding, left unchanged); again: what had closed it, now that it is new again
  */
 function recordFinding(reg, input, ctx = {}) {
   const now = ctx.now ?? new Date().toISOString();
@@ -98,8 +134,10 @@ function recordFinding(reg, input, ctx = {}) {
     for (const c of causes) if (!(fi.causes ??= []).includes(c)) fi.causes.push(c);
     fi.count = (Number(fi.count) || 1) + 1;
     fi.last = now;
-    if (input.detail && !same.summary) same.summary = String(input.detail);
-    return { error: [], warnings: [], entry: same, duplicate: same.id, finding: true };
+    const again = closedAfter(same, ctx.tasks);
+    if (again) reopen(same, { again, task, detail: input.detail, now, tasks: ctx.tasks });
+    else if (input.detail && !same.summary) same.summary = String(input.detail);
+    return { error: [], warnings: [], entry: same, duplicate: same.id, finding: true, ...(again ? { again } : {}) };
   }
   const s = P.newEntry(
     reg,
@@ -123,7 +161,7 @@ function recordFinding(reg, input, ctx = {}) {
 function isNewFinding(entry, tasks = []) {
   if (!entry?.finding) return false;
   if (entry.maturity !== 'idea' || entry.priority !== 'later' || entry.priority_set_by !== 'agent') return false;
-  return !tasks.some((o) => o?.plan === entry.id);
+  return !linkedTasks(entry, tasks).length;
 }
 
 /** The new findings in the register: { new: number, ids: string[] } (oldest first). */

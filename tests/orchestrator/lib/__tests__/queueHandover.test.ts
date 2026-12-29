@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync, spawnSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, utimesSync } from 'fs';
+import * as nodeFs from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { createRequire } from 'module';
@@ -363,6 +364,52 @@ describe('queueHandover: handover.json (HANDOVER-PRUNE-1)', () => {
       expect(typeof r?.updatedMs).toBe('number');
       writeFileSync(join(folder, 'handover.json'), '{broken');
       expect(HJ.readHandover(folder, NOW)?.data).toEqual({ version: 1, rules: [], notes: [] });
+    });
+
+    it('SCAN-QUEUE-1: a byte order mark is read; a file that does not parse is named by show and kept as a copy before the next write', () => {
+      const file = join(folder, 'handover.json');
+      const rules = () => (JSON.parse(readFileSync(file, 'utf8')) as HData).rules.map((x) => x.text);
+      const good = JSON.stringify({ version: 1, rules: [{ date: '2026-10-30', text: 'one' }, { date: '2026-10-30', text: 'two' }], notes: [] });
+      writeFileSync(file, `\uFEFF${good}`);
+      run('note', 'x');
+      expect(rules()).toEqual(['one', 'two']);
+
+      const bad = good.replace(']', ',]');
+      writeFileSync(file, bad);
+      expect(run('show').out).toMatch(/WARNING: handover\.json does not parse/);
+      // A refused write copies nothing.
+      expect(() => run('drop', '1')).toThrow(/No item 1/);
+      expect(readdirSync(folder)).toEqual(['handover.json']);
+      expect(run('rule', 'three').out).toContain('handover.json.broken');
+      expect(readFileSync(`${file}.broken`, 'utf8')).toBe(bad);
+      expect(rules()).toEqual(['three']);
+      expect(run('show').out).toMatch(/handover\.json\.broken is a copy/);
+      // A second broken file never replaces the first copy.
+      writeFileSync(file, '{broken');
+      run('note', 'y');
+      expect(readFileSync(`${file}.broken`, 'utf8')).toBe(bad);
+      expect(readFileSync(`${file}.broken-2`, 'utf8')).toBe('{broken');
+    });
+
+    it('SCAN-QUEUE-1, failure path: the copy cannot be written, or the file cannot be read: the write stops and the file stays', () => {
+      const file = join(folder, 'handover.json');
+      writeFileSync(file, '{broken');
+      const failing = (name: string) => ({
+        ...nodeFs,
+        [name]: () => {
+          throw Object.assign(new Error('EBUSY: locked'), { code: 'EBUSY' });
+        },
+      });
+      const write = (fsx: object) => HJ.handoverJsonCommand(['rule', 'r'], {
+        folder, now: NOW, fsx, withLock: (fn: () => void) => fn(), log: () => {},
+        die: (m: string) => {
+          throw new Error(m);
+        },
+      });
+      expect(() => write(failing('copyFileSync'))).toThrow(/^Nothing written: .*handover\.json does not parse.*EBUSY/);
+      expect(() => write(failing('readFileSync'))).toThrow(/^Nothing written: .*handover\.json could not be read.*EBUSY/);
+      expect(readFileSync(file, 'utf8')).toBe('{broken');
+      expect(readdirSync(folder)).toEqual(['handover.json']);
     });
 
     it('rule, note --until, show and drop through the command; an expired note is removed at the next write', () => {
