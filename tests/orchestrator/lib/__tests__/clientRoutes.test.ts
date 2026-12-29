@@ -238,7 +238,8 @@ describe('ROUTE-RESTART-1: a client that was installed after this session starte
       };
       for (const f of files) put('saved', f);
       if (agy) put('local', 'agy', 'bin', 'agy.exe');
-      const env = { PATH: path.join(root, 'empty'), APPDATA: path.join(root, 'none'), LOCALAPPDATA: path.join(root, 'local') };
+      // PATHEXT in the case of the files here: Windows ignores the case of a file name, the disk of a Linux CI machine does not.
+      const env = { PATHEXT: '.exe;.cmd', PATH: path.join(root, 'empty'), APPDATA: path.join(root, 'none'), LOCALAPPDATA: path.join(root, 'local') };
       const saved = path.join(root, 'saved');
       const programs: Record<string, string> = {};
       const looks = await RT.clientLooks({

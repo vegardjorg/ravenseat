@@ -146,8 +146,8 @@ names the file, so the owner can add it to the task.
 <!-- /when -->
 <!-- when: !fix -->
 - Changelog: write your entry as `changelog.d/<ID>.md` (one line `Added|Changed|Fixed|Hardened: <text>`); never edit
-  CHANGELOG.md: merge folds it in. Only for a user-visible change (not own tests, CI, red team or
-  refactors): user effect first, no task id.
+  CHANGELOG.md: merge folds it in. Only for a user-visible change: user effect first, no task id;
+  internal work (own tests, CI, red team, refactors) writes none.
 <!-- /when -->
 - NEVER push, merge your branch into the base branch, deploy, run a dev server, open a preview or post on GitHub.
 - End a program by its stop command or time limit; still running: leave it, report its pid. NEVER
@@ -212,7 +212,7 @@ Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only unde
 
 <!-- when: tests -->
 <!-- when: fix -->
-**Tests:** (red first) only for a finding that names a real caller or user action that reaches the fault; others are LOW and
+**Tests:** (red first) only for a finding that names a real caller or user action reaching the fault; others are LOW and
 close without one. More test lines than product lines: say why, or name the tests replaced.
 
 **Gates:** NEVER your own check script, `--quick`, `--full` or the whole suite. Before delivery: a green
@@ -249,8 +249,8 @@ again):
 <!-- when: fix -->
 **Report:** after the last commit and green precheck, Write `<folder>/judgement.json` and run `ravenseat draft-result
 <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"`: it writes the long version to
-`<folder>/track-result.md`<CLIENT_REPORT_WITH> (no `--force`), NEVER in the answer. The answer and
-`track-result.md` both START with one line, no spaces in values:
+`<folder>/track-result.md`<CLIENT_REPORT_WITH> (no `--force`), NEVER in the answer. Both
+START with one line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
 The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`.
 `track-result.md` holds each finding fixed (file:line) or why not, **Owner questions** and **Assumptions** ("none" if

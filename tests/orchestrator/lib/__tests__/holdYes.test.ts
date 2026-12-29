@@ -63,7 +63,11 @@ describe('HOLD-YES-1: the text of an edit is one argument (criterion 1)', () => 
 
 describe('HOLD-YES-1: the hold names only a way on that works (criterion 2)', () => {
   it('a held edit is not told to add --owner-said, and the way it names (the text in a file) passes', () => {
-    const held = finding(`${edit(ONE_LINE, SAID[1])} "$(cat x)"`);
+    const tail = '"$(cat x)"';
+    // FRICTION-CUT-1 (point 2): a text that is only stored is not read as commands, also beside a substitution that reads. A
+    // field a later gate run executes (done_when) is still read, so that edit is held.
+    expect(finding(`${edit(ONE_LINE, SAID[1])} ${tail}`)).toBeNull();
+    const held = finding(`${edit(JSON.stringify({ ...TASK, done_when: 'npm test' }), SAID[1])} ${tail}`);
     expect(held).toMatchObject(HELD);
     const { decision, reason } = ND.held(held.decision, held.reason, { cfg: {}, rule: held.rule, env: {} });
     expect(decision).toBe('deny');

@@ -704,7 +704,8 @@ describe('Windows (MACH-WIN-1)', () => {
   it('a client by its name: an .exe as it is, what a .cmd from npm starts, variables in front, and a batch file we cannot read is refused', () => {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'mach me ')));
     temps.push(dir);
-    const js = path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    // Joined as the .cmd file writes it: path.join turns \ into the separator on Windows only, and this test also runs on Linux.
+    const js = path.join(dir, 'node_modules\\@openai\\codex\\bin\\codex.js');
     fs.writeFileSync(path.join(dir, 'claude.exe'), '');
     fs.writeFileSync(path.join(dir, 'codex.cmd'), '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n)\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
     fs.writeFileSync(path.join(dir, 'agy.bat'), '@start something\r\n');
