@@ -1617,11 +1617,14 @@ export function controlFileLines(id, before, others = []) {
     const committed = new Set();
     if (names.length) {
       const tracked = new Set(String(git(['ls-files', '--', ...names]) ?? '').split(/\r?\n/).filter(Boolean));
-      const dirty = String(git(['status', '--porcelain', '--untracked-files=all', '--', ...names]) ?? '')
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((l) => l.slice(3).replace(/^"|"$/g, ''));
-      for (const c of changes) {
+      // Bare names, never `status --porcelain`: git() trims, and its first line " M CLAUDE.md" then loses a letter.
+      const lists = [
+        git(['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', ...names]),
+        git(['ls-files', '--others', '--exclude-standard', '-z', '--', ...names]),
+      ];
+      const dirty = lists.flatMap((l) => String(l ?? '').split('\0').filter(Boolean));
+      // A git that failed says nothing about what is clean, so every change stays in the warning.
+      for (const c of lists.includes(null) ? [] : changes) {
         const g = asGit(c.name);
         if (!g) continue;
         const isTracked = g === scriptsRel ? [...tracked].some((t) => t.startsWith(`${g}/`)) : tracked.has(g);

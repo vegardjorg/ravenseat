@@ -16,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -103,6 +105,40 @@ describe('the Claude folder (issue #6)', () => {
   });
 });
 
+// In this file because receive's check is bound to its project at import, so it needs a child (no new E2E file).
+describe('receive names a changed control file (controlFileLines)', () => {
+  it('one uncommitted edit, an untracked file and a staged rename are named; a committed change is not', () => {
+    const repo = temp();
+    copyRepo(repo, { files: { 'CLAUDE.md': 'rules\n', '.claude/settings.json': '{}\n', '.claude/agents/a.md': 'agent a\n' } });
+    const data = temp();
+    const code = `
+      const c = await import(${JSON.stringify(url('cli/merge/receiveChecks.mjs'))});
+      const t = await import(${JSON.stringify(url('cli/tracks.mjs'))});
+      const { execFileSync } = await import('node:child_process');
+      const fs = await import('node:fs');
+      const before = t.recordControlFp({}).control_fp;
+      const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { windowsHide: true });
+      const lines = () => c.controlFileLines('A', before)[0] ?? '';
+      fs.writeFileSync('CLAUDE.md', 'edited\\n');
+      const one = lines();
+      g('commit', '-q', '-am', 'edit');
+      const committed = lines();
+      fs.writeFileSync('.claude/agents/new.md', 'x');
+      g('mv', '.claude/agents/a.md', '.claude/agents/b.md');
+      console.log(JSON.stringify({ one, committed, more: lines() }));`;
+    const env = cleanEnvNoGit({
+      QUEUE_ROOT: repo, QUEUE_FOLDER: data, QUEUE_TIME_LOG: path.join(data, 'times.jsonl'), QUEUE_CONFIG: path.join(repo, 'queue.config.json'),
+    });
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env, cwd: repo, windowsHide: true });
+    expect(r.status, r.stderr).toBe(0);
+    const out = JSON.parse(r.stdout.trim().split('\n').pop() as string);
+    expect(out.one).toMatch(/^CONTROL FILES CHANGED A: CLAUDE\.md \(changed\)/);
+    expect(out.committed).toBe('');
+    for (const f of ['new.md (added)', 'a.md (removed)', 'b.md (added)']) expect(out.more).toContain(`.claude/agents/${f}`);
+    expect(out.more).not.toContain('CLAUDE.md (changed)');
+  });
+});
+
 // HOST-AUDIT-FIX-2: cli/tracks.mjs and the pulse find and read a transcript with the client of the agent's own row, never
 // the host's (RAVENSEAT_HOST). In this file because tracks.mjs keeps its paths from its import (own module graph here).
 describe('cli/tracks.mjs reads a transcript with its row\'s client', () => {
@@ -163,6 +199,20 @@ describe('cli/tracks.mjs reads a transcript with its row\'s client', () => {
     const [a] = K.taskAgents(task());
     expect([a.path, a.text, a.stat]).toEqual([null, null, null]);
     expect(K.lastTrackReply([a])).toBe(null);
+  });
+
+  it('a newer Codex round: the older Claude answer is never the reply, whether the Codex row has usage or not', () => {
+    transcript('cl3', [user('prompt-T-1.md'), answer('RESULT status=DONE branch=queue/T-1')]);
+    const older = row('cl3', { client: 'claude' });
+    const newer = row('cx3', { client: 'codex', time: iso(10) });
+    writeLog([older, newer]);
+    expect(K.lastTrackReply(K.taskAgents(task()))).toBe(null);
+    // A launched run's row has no tokens (attempt.js agentRow), so only the attempt says there is a newer round.
+    writeLog([older, { ...newer, tokens: undefined }]);
+    const attempt = (client: string) => task({ attempts: [{ id: 'a2', client, round: 1, state: 'running', reserved: iso(20) }] });
+    for (const client of ['codex', 'antigravity']) expect(K.lastTrackReply(K.taskAgents(attempt(client))), client).toBe(null);
+    writeLog([{ ...older, killed: true, time: iso(1) }]);
+    expect(K.lastTrackReply(K.taskAgents(attempt('codex')))).toBe(null);
   });
 
   it('a Claude reviewer\'s report counts under RAVENSEAT_HOST=codex', () => {

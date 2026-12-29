@@ -1,0 +1,1 @@
+Fixed: a merge stops and names the key instead of dropping a translation text the task changed, the newest build round's report counts after a change of client, and a single edited control file is named in the warning.
