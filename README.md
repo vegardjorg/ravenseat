@@ -453,6 +453,13 @@ Ravenseat runs Node.js scripts, Git and your configured checks locally. The opti
 - GitHub features use your own `gh` login. Queue backups go to the repository or folder you choose.
 - Remote tasks copy code to the machine you select. Optional cloud tasks send task text to your configured Anthropic trigger. Plugins can contact the services you connect.
 
+**What Ravenseat stops, and what it asks about**
+
+- **Stopped:** force pushes, every push from a queue agent, and network calls from queue agents.
+- **Waits for you:** pushing your main branch needs your "push" in chat.
+- **Asks first:** `git reset --hard`, `git clean`, `git branch -D` and package installs.
+- **Just runs:** reading the queue, local queue work, `git add` and `git commit`.
+
 **Worktrees separate changes but provide no security sandbox.** Agents and test commands can run with your local permissions. Keep production credentials off the machine. Review the repository and its commands before starting the queue.
 
 Hooks can block recognized pushes and writes to protected files. They can't inspect every effect of a script. On Claude Code 2.1.295 or newer, the push, read and write guards block the call if the guard process crashes or times out. See [client coverage and permissions](plugin/docs/clients.md) for Codex and Antigravity.
