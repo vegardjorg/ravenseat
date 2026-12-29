@@ -2,10 +2,10 @@
 // cli/archive.mjs: `ravenseat archive [--dry-run] [--json]`, the archive pass of done tasks on request (QUEUE-ARCHIVE-2,
 // acceptance criterion 1 of QUEUE-ARCHIVE-1). The rules are in lib/queueArchive.js (history.archiveDoneAfterDays).
 //
-//   ravenseat archive             one queue write (cli/context.mjs edit): the write runs the archive pass as every write
-//                                 does (stamps the newly finished tasks, moves the due ones to this month's file in
-//                                 queue-archive/, under the lock, in the same store transaction as queue.json), then
-//                                 prints what moved and when the next pass moves something
+//   ravenseat archive             one queue write (cli/context.mjs edit): the write runs the archive pass (stamps the newly
+//                                 finished tasks, moves every due one to this month's file in queue-archive/, where another
+//                                 write waits for a group; under the lock, in the same store transaction as queue.json),
+//                                 then prints what moved and when the next pass moves something
 //   ravenseat archive --dry-run   reads only: what a pass would move now, and the next date. Nothing is written, not
 //                                 even the first-seen stamps
 //   --json                        the same as one JSON object

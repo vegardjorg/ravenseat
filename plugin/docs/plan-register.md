@@ -181,7 +181,11 @@ estimate, owned files), while a finding is an observation nobody has looked at y
   The tool-owned field `finding` keeps the reporting tasks, the files, the time and a count.
 - The same title again (case, punctuation and spacing ignored) adds the task and the files to the existing entry.
   A title that matches an entry that is not a finding changes nothing.
-- A finding is new until it is triaged: a new priority or maturity, a drop, or a queue task with `--plan <id>`.
+- A finding is new until it is triaged: a priority given on purpose (`plan prioritize <id> later` keeps it for later), a
+  new maturity, a drop, **Keep** on the board, `plan verify <id> --findings "COVERED: …"` (it is fixed), or a queue task
+  with `--plan <id>`. Reported again, one kept for later only counts up; one that was dropped, covered or fixed is new again.
+- `finding list` ends with the new findings a finished task names in its title or mission: look at them, then close them.
+- `plan combine` keeps the tasks, files, causes and count of both findings, and a report with either title counts on it.
   `orchestrator pulse` and `ravenseat show` print a `FINDINGS:` line with the count, and `ravenseat state` has `findings`.
 
 ## Inbox (quick capture)

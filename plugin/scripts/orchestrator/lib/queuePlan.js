@@ -86,7 +86,8 @@ const FIELD = [
   // Set by the tool:
   'created',
   'agent_boost',
-  // `ravenseat finding` (lib/queueFindings.js): { tasks, files, reported, last, count }, the tracks that reported it.
+  // `ravenseat finding` (lib/queueFindings.js): { tasks, files, reported, last, count, causes?, reopened?, triaged? }, the
+  // tracks that reported it, and whether someone decided on it (triageOf).
   'finding',
   // `ravenseat plan capture` and the board's "+ New plan" (lib/planInbox.js): { at, by }, while the plan waits in the
   // Inbox to be sorted. editEntry removes it when the priority or maturity changes, or with inbox=null.
@@ -652,6 +653,16 @@ function newEntry(reg, input, ctx = {}) {
 }
 
 /**
+ * What a change decides about a finding: 'kept' for a priority given on purpose, also when it stays later, and for the
+ * board's Keep (a verification that starts with Kept); 'covered' for a verification that starts with COVERED; else null.
+ */
+function triageOf(field) {
+  const word = /^\s*(COVERED|KEPT)\b/i.exec(field.verified?.findings ?? '');
+  if (word) return word[1].toLowerCase();
+  return field.priority ? 'kept' : null;
+}
+
+/**
  * Changes the fields of one planEntry (`plan edit`, `plan prioritize`, `plan verify`). `field` is { name: val }, where
  * null removes the field. Mutates only when the result is valid. The priority fields follow the limits for the agent.
  * @returns {{ error: string[], warnings: string[], entry?: object, changed?: string[], boost?: boolean }}
@@ -729,6 +740,10 @@ function editEntry(reg, id, field, ctx = {}) {
       error: [`${id}: priority_reason belongs to the owner's priority, and an agent does not change it`],
       warnings,
     };
+  // A decided finding is no longer new (lib/queueFindings.js isNewFinding); the same decision again changes nothing.
+  const how = isObject(fresh.finding) ? triageOf(field) : null;
+  if (how && fresh.finding.triaged?.how !== how)
+    fresh.finding.triaged = { at: ctx.now ?? new Date().toISOString(), how };
   const v = validateEntry(fresh, {
     projects: ctx.projects,
     entries: reg.entries.filter((p) => p.id !== id),
@@ -895,8 +910,34 @@ function verify(
 }
 
 /**
+ * The `finding` of an entry that takes in another (combineTogether): the tasks, files and causes of both, the count of
+ * both, the first and the last report. `a` is the kept entry's own (null when it is a plan and no finding: taking the
+ * finding in is the decision on it, so the plan does not turn up as a new finding).
+ */
+function joinFinding(a, b, now) {
+  if (!isObject(b)) return a;
+  if (!isObject(a)) return { ...cloneJson(b), triaged: { at: now, how: 'kept' } };
+  const union = (x, y) => [...new Set([...(x ?? []), ...(y ?? [])])];
+  const times = (k) => [a[k], b[k]].filter(Boolean).sort();
+  const causes = union(a.causes, b.causes);
+  const after = union(a.reopened?.after, b.reopened?.after);
+  return {
+    ...a,
+    tasks: union(a.tasks, b.tasks),
+    files: union(a.files, b.files),
+    count: (Number(a.count) || 1) + (Number(b.count) || 1),
+    reported: times('reported')[0] ?? null,
+    last: times('last').at(-1) ?? null,
+    ...(causes.length ? { causes } : {}),
+    ...(a.reopened || b.reopened
+      ? { reopened: { at: [a.reopened?.at, b.reopened?.at].filter(Boolean).sort().at(-1) ?? now, after } }
+      : {}),
+  };
+}
+
+/**
  * Merges the entries `from` into `to` (`plan combine <to> <from…>`). `to` gets the sources, roadmap anchors,
- * dependencies and owner questions of the others (without duplicates) and `merged_from`. The others move to
+ * dependencies, owner questions and finding data (joinFinding) of the others (without duplicates) and `merged_from`. The others move to
  * `archive` with `merged_to`, so the ids stay taken and can be looked up. Dependencies in other entries that
  * pointed to a merged entry point to `to` afterwards. Queue tasks with `plan: <old id>` are counted in `to`
  * (derivedMaturity). The priority of `to` is not changed.
@@ -924,6 +965,7 @@ function combineTogether(reg, to, from, { now = new Date().toISOString() } = {})
     fresh.depends_on = union(fresh.depends_on, p.depends_on);
     fresh.ownerQuestions = union(fresh.ownerQuestions, p.ownerQuestions);
     fresh.merged_from = union(fresh.merged_from, [id, ...(p.merged_from ?? [])]);
+    if (p.finding) fresh.finding = joinFinding(fresh.finding, p.finding, now);
   }
   if (sources.length) fresh.sources = sources;
   const out = new Set([to, ...others]);
@@ -3474,6 +3516,7 @@ module.exports = {
   prioritizeMany,
   verify,
   combineTogether,
+  planIds,
   queueTasksFor,
   isStale,
   derivedMaturity,

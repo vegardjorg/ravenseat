@@ -16,11 +16,14 @@
 // `ravenseat finding --cause <id>`) names the done task(s) whose merge caused it: a post-merge defect of that task in the
 // right-first-time figure (lib/eventStatistics.js); the reporting task is not a cause. Deduplicated on the
 // normalized title (case, punctuation and spacing ignored): the same finding again adds the task and the files to the
-// existing entry and counts it; a title that matches a plan entry that is not a finding changes nothing.
+// existing entry and counts it; a title that matches a plan entry that is not a finding changes nothing. A finding that
+// was combined into another entry (`plan combine`) is found by its old title too, and counts on that entry.
 //
 // A finding is NEW (counted in `orchestrator pulse`, `show` and `state`) until someone triages it: while the derived
-// maturity is still idea, the priority is still later as an agent set it, and no queue task points to it. One that was
-// dropped, or whose linked tasks are all over, is new again when it is reported again (`finding.reopened`).
+// maturity is still idea, the priority is still later as an agent set it, no queue task points to it, and nobody kept it
+// for later or marked it covered (`finding.triaged`, set by queuePlan.js editEntry). One that was dropped or marked
+// covered, or whose linked tasks are all over, is new again when it is reported again (`finding.reopened`); one kept for
+// later is not, there only the count rises.
 //
 // Pure, no I/O: the CLI (cli/finding.mjs) does the lock and the write through cli/planShared.mjs. Tested in
 // lib/__tests__/queueFindings.test.ts.
@@ -72,9 +75,14 @@ function parseFiles(raw) {
   return { files, error };
 }
 
-/** The tasks linked to the entry (plan = its id), without those that were closed when it was last reported again. */
-const linkedTasks = (entry, tasks) =>
-  (tasks ?? []).filter((o) => o?.plan === entry.id && !(entry.finding?.reopened?.after ?? []).includes(o.id));
+/** Every task linked to the entry: plan = its id, or the id of an entry combined into it. */
+function allLinked(entry, tasks) {
+  const ids = P.planIds(entry);
+  return (tasks ?? []).filter((o) => ids.has(o?.plan));
+}
+
+/** The tasks linked to the entry, without those that were closed when it was last reported again. */
+const linkedTasks = (entry, tasks) => allLinked(entry, tasks).filter((o) => !(entry.finding?.reopened?.after ?? []).includes(o.id));
 
 /** Is the work of a linked task over? A task cancelled into a pack is over when the pack is. */
 function isOver(o, tasks, seen = new Set()) {
@@ -90,12 +98,33 @@ function closedAfter(entry, tasks = []) {
   const linked = linkedTasks(entry, tasks);
   if (linked.some((o) => !isOver(o, tasks))) return null;
   if (entry.priority === 'drop') return `it was dropped${entry.drop_reason ? ` (${entry.drop_reason})` : ''}`;
+  if (entry.finding?.triaged?.how === 'covered') return `it was marked covered${entry.verified?.findings ? ` (${entry.verified.findings})` : ''}`;
   return linked.map((o) => o.id).join(', ') || null;
+}
+
+/**
+ * The entry a report with this title belongs to: the live one with the title, or the one a finding with the title was
+ * combined into (undefined when that one carries no finding, as after a combine from before joinFinding).
+ */
+function entryFor(reg, key) {
+  const entries = reg.entries ?? [];
+  const live = entries.find((p) => findingKey(p.title) === key);
+  if (live) return live;
+  let at = Object.values(reg.archive ?? {}).find((p) => p?.finding && p.merged_to && findingKey(p.title) === key);
+  for (const seen = new Set(); at?.merged_to && !seen.has(at.merged_to); at = reg.archive[at.merged_to]) {
+    const to = entries.find((p) => p.id === at.merged_to);
+    if (to) return to.finding ? to : undefined;
+    seen.add(at.merged_to);
+  }
+  return undefined;
 }
 
 /** A closed finding that is reported again is new again (isNewFinding), with the new report added to its text. */
 function reopen(entry, { again, task, detail, now, tasks = [] }) {
-  entry.finding.reopened = { at: now, after: tasks.filter((o) => o?.plan === entry.id).map((o) => o.id) };
+  entry.finding.reopened = { at: now, after: allLinked(entry, tasks).map((o) => o.id) };
+  // The report says the COVERED was wrong, so `plan cleanup` must not go on offering it as "built? close".
+  if (entry.finding.triaged?.how === 'covered') delete entry.verified;
+  delete entry.finding.triaged;
   entry.maturity = 'idea';
   entry.priority = 'later';
   entry.priority_set_by = 'agent';
@@ -125,16 +154,17 @@ function recordFinding(reg, input, ctx = {}) {
   const files = input.files ?? [];
   const task = input.task ?? null;
   const causes = [...new Set((input.causes ?? []).filter(Boolean))];
-  const same = (reg.entries ?? []).find((p) => findingKey(p.title) === key);
+  const same = entryFor(reg, key);
   if (same && !same.finding) return { error: [], warnings: [], entry: same, duplicate: same.id, finding: false };
-  if (same) {
+  const again = same ? closedAfter(same, ctx.tasks) : null;
+  // A plan that took a finding in keeps its own priority and maturity: once it is closed, a new report is a new finding.
+  if (same && !(again && !same.id.startsWith(ID_PREFIX))) {
     const fi = same.finding;
     if (task && !fi.tasks.includes(task)) fi.tasks.push(task);
     for (const f of files) if (!fi.files.includes(f) && fi.files.length < MAX_FILES) fi.files.push(f);
     for (const c of causes) if (!(fi.causes ??= []).includes(c)) fi.causes.push(c);
     fi.count = (Number(fi.count) || 1) + 1;
     fi.last = now;
-    const again = closedAfter(same, ctx.tasks);
     if (again) reopen(same, { again, task, detail: input.detail, now, tasks: ctx.tasks });
     else if (input.detail && !same.summary) same.summary = String(input.detail);
     return { error: [], warnings: [], entry: same, duplicate: same.id, finding: true, ...(again ? { again } : {}) };
@@ -159,7 +189,7 @@ function recordFinding(reg, input, ctx = {}) {
 
 /** Is the entry a finding nobody has triaged yet? `tasks` = queue.json tasks (a task with plan = id triages it). */
 function isNewFinding(entry, tasks = []) {
-  if (!entry?.finding) return false;
+  if (!entry?.finding || entry.finding.triaged) return false;
   if (entry.maturity !== 'idea' || entry.priority !== 'later' || entry.priority_set_by !== 'agent') return false;
   return !linkedTasks(entry, tasks).length;
 }
@@ -178,8 +208,28 @@ function findingsLine(summary, ravenseat = 'ravenseat') {
   return `FINDINGS: ${summary.new} new from the tracks, not triaged (${ids}): ${ravenseat} finding list`;
 }
 
-/** The rows for `ravenseat finding list`: the findings (new ones first unless `all` keeps the triaged ones too). */
+/** The finished tasks whose title or mission names a finding, by finding id: Map of id to task[]. */
+function namedByDone(tasks) {
+  const out = new Map();
+  for (const o of tasks ?? []) {
+    if (o?.status !== 'done') continue;
+    for (const id of new Set(`${o.title ?? ''}\n${o.mission ?? ''}`.match(/\bPL-FINDING-\d+/g))) out.set(id, [...(out.get(id) ?? []), o]);
+  }
+  return out;
+}
+
+/**
+ * The rows for `ravenseat finding list`: the findings (new ones first unless `all` keeps the triaged ones too).
+ * named_by: the finished tasks that name a new finding without a link (candidates to close; being named proves no fix),
+ * without those finished before it was last reported again after a close.
+ */
 function findingRows(reg, tasks = [], { all = false } = {}) {
+  const named = namedByDone(tasks);
+  const namedBy = (p) => {
+    const since = p.finding.reopened?.at ?? '';
+    const list = [...P.planIds(p)].flatMap((id) => named.get(id) ?? []).filter((o) => !(o.done && String(o.done) <= since));
+    return [...new Set(list.map((o) => o.id))];
+  };
   return (reg?.entries ?? [])
     .filter((p) => p.finding && (all || isNewFinding(p, tasks)))
     .map((p) => ({
@@ -194,6 +244,7 @@ function findingRows(reg, tasks = [], { all = false } = {}) {
       causes: p.finding.causes ?? [],
       count: p.finding.count ?? 1,
       reported: p.finding.reported ?? null,
+      named_by: isNewFinding(p, tasks) ? namedBy(p) : [],
     }))
     .sort((x, y) => Number(y.new) - Number(x.new) || String(x.reported).localeCompare(String(y.reported)));
 }

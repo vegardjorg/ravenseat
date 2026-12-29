@@ -33,11 +33,15 @@ const FI = require('../../../../plugin/scripts/orchestrator/lib/queueFindings') 
   isNewFinding: (e: Entry, tasks?: object[]) => boolean;
   findingsSummary: (reg: Reg, tasks?: object[]) => { new: number; ids: string[] };
   findingsLine: (s: { new: number; ids: string[] }, ravenseat?: string) => string | null;
+  findingRows: (reg: Reg, tasks?: object[], o?: { all?: boolean }) => { id: string; causes: string[]; named_by: string[] }[];
 };
 const P = require('../../../../plugin/scripts/orchestrator/lib/queuePlan') as {
   emptyRegister: () => Reg;
   validateEntry: (e: object, ctx: object) => { error: string[] };
   editEntry: (reg: Reg, id: string, field: object, ctx?: object) => { error: string[] };
+  prioritize: (reg: Reg, ids: string[], o: object, ctx?: object) => { error: string[]; changed: string[]; unchanged: string[] };
+  verify: (reg: Reg, id: string, o: object, ctx?: object) => { error: string[] };
+  combineTogether: (reg: Reg, to: string, from: string[]) => { error: string[] };
 };
 
 const PROJECTS = { app: { title: 'App', prefixes: ['A-'] }, web: { title: 'Web', prefixes: ['W-'] } };
@@ -147,6 +151,84 @@ describe('queueFindings (pure)', () => {
     });
   });
 
+  describe('SCAN-HIST-1: kept for later, covered, combined, and named by a finished task', () => {
+    const report = (reg: Reg, title: string, task: string, x: object = {}, tasks: object[] = []) =>
+      FI.recordFinding(reg, { title, task, project: 'app', ...x }, { projects: PROJECTS, tasks });
+    const start = (...titles: string[]) => {
+      const reg = P.emptyRegister();
+      for (const t of titles) report(reg, t, 'A-1');
+      return reg;
+    };
+    const ONE = 'PL-FINDING-1';
+
+    it.each(['agent', 'owner'])('later said by the %s takes it off the list; reported again only the counter rises', (role) => {
+      const reg = start('Slow query');
+      const keep = () => P.prioritize(reg, [ONE], { priority: 'later', reason: 'Rare.' }, { role, projects: PROJECTS });
+      expect(keep()).toMatchObject({ error: [], changed: [ONE] });
+      expect(FI.findingsSummary(reg).new).toBe(0);
+      expect(keep().unchanged).toEqual([ONE]);
+      expect(report(reg, 'slow query', 'A-2').again).toBeUndefined();
+      expect(FI.findingsSummary(reg).new).toBe(0);
+      expect(reg.entries[0].finding?.count).toBe(2);
+    });
+
+    it('COVERED and the board\'s Keep take it off the list, NOT COVERED does not; a covered one reported again is new', () => {
+      const after = (findings: string) => {
+        const reg = start('Slow query');
+        expect(P.verify(reg, ONE, { findings }, { projects: PROJECTS }).error).toEqual([]);
+        return reg;
+      };
+      expect(FI.findingsSummary(after('NOT COVERED: nothing yet')).new).toBe(1);
+      expect(FI.findingsSummary(after('Kept at plan cleanup on the board: ...')).new).toBe(0);
+      const reg = after('COVERED: src/db.js:4');
+      expect(FI.findingsSummary(reg).new).toBe(0);
+      expect(report(reg, 'slow query', 'A-2').again).toBe('it was marked covered (COVERED: src/db.js:4)');
+      expect(FI.findingsSummary(reg).new).toBe(1);
+      expect(reg.entries[0]).not.toHaveProperty('verified');
+    });
+
+    it('combine keeps the tasks, files, causes and count of both; the other title counts on it, and its tasks still link', () => {
+      const reg = P.emptyRegister();
+      report(reg, 'Slow query', 'A-1', { files: ['a.js'], causes: ['A-7'] });
+      report(reg, 'Query is slow', 'A-2', { files: ['a.js', 'b.js'], causes: ['A-8'] });
+      report(reg, 'Query is slow', 'A-3');
+      expect(P.combineTogether(reg, ONE, ['PL-FINDING-2']).error).toEqual([]);
+      const both = { tasks: ['A-1', 'A-2', 'A-3'], files: ['a.js', 'b.js'], causes: ['A-7', 'A-8'] };
+      expect(reg.entries[0].finding).toMatchObject({ ...both, count: 3 });
+      expect(P.validateEntry(reg.entries[0], { projects: PROJECTS }).error).toEqual([]);
+      expect(report(reg, 'query is SLOW', 'A-1')).toMatchObject({ duplicate: ONE, finding: true });
+      expect(reg.entries).toHaveLength(1);
+      expect(reg.entries[0].finding?.count).toBe(4);
+      expect(FI.findingsSummary(reg, [{ id: 'A-9', status: 'waiting', plan: 'PL-FINDING-2' }]).new).toBe(0);
+    });
+
+    it('combined into a plan: the plan is no new finding, and a report after it is built does not reset the plan', () => {
+      const reg = start('Slow query');
+      reg.entries.push({ id: 'PL-X-1', title: 'Faster pages', project: 'app', priority: 'later', priority_set_by: 'agent', maturity: 'idea' });
+      expect(P.combineTogether(reg, 'PL-X-1', [ONE]).error).toEqual([]);
+      expect(reg.entries[0].finding).toMatchObject({ tasks: ['A-1'], count: 1 });
+      expect(FI.findingsSummary(reg).new).toBe(0);
+      expect(report(reg, 'slow query', 'A-2').duplicate).toBe('PL-X-1');
+      const plan = JSON.stringify(reg.entries[0]);
+      expect(report(reg, 'slow query', 'A-3', {}, [{ id: 'A-9', status: 'done', plan: 'PL-X-1' }]).entry?.id).toBe('PL-FINDING-2');
+      expect(JSON.stringify(reg.entries[0])).toBe(plan);
+    });
+
+    it('named_by: the finished tasks that name a new finding in the title or mission, by its whole id', () => {
+      const reg = start('Slow query', 'Lost row');
+      for (let i = 3; i <= 10; i++) report(reg, `Other ${i}`, 'A-1');
+      const tasks = [
+        { id: 'A-8', status: 'done', title: 'Fix PL-FINDING-10', mission: 'm' },
+        { id: 'A-9', status: 'done', title: 't', mission: 'See PL-FINDING-2, then PL-FINDING-2.' },
+        { id: 'A-10', status: 'waiting', title: 'PL-FINDING-1', mission: 'm' },
+      ];
+      const named = () => FI.findingRows(reg, tasks, { all: true }).filter((r) => r.named_by.length).map((r) => [r.id, r.named_by]);
+      expect(named()).toEqual([['PL-FINDING-2', ['A-9']], ['PL-FINDING-10', ['A-8']]]);
+      P.prioritize(reg, ['PL-FINDING-2'], { priority: 'later' }, { role: 'owner', projects: PROJECTS });
+      expect(named()).toEqual([['PL-FINDING-10', ['A-8']]]);
+    });
+  });
+
   it('causes: the merged task(s) a finding is a defect of, kept apart from the reporting task and merged on a duplicate', () => {
     const reg = P.emptyRegister();
     const first = FI.recordFinding(reg, { title: 'Off by one', task: 'W-2', causes: ['A-1', 'A-1'], project: 'app' }, { projects: PROJECTS });
@@ -230,6 +312,8 @@ describe('ravenseat finding (against a temporary queue)', () => {
         tasks: [
           { id: 'A-1', title: 'a', domain: 'x', class: 'K', status: 'running', mission: 'm' },
           { id: 'Z-1', title: 'z', domain: 'x', class: 'K', status: 'waiting', mission: 'm' },
+          { id: 'A-2', title: 'd', domain: 'x', class: 'K', status: 'done', mission: 'Fixes PL-FINDING-1.' },
+          { id: 'A-3', title: 'PL-FINDING-1', domain: 'x', class: 'K', status: 'done', mission: 'm' },
         ],
       }),
     );
@@ -274,7 +358,12 @@ describe('ravenseat finding (against a temporary queue)', () => {
     expect(run('show').out).not.toMatch(/^COUNTS:/m); // the same count in the same session: printed once
     expect(run('show', '--full').out).toMatch(/^FINDINGS: 1 new from the tracks, not triaged \(PL-FINDING-1\): ravenseat finding list$/m);
     expect(JSON.parse(run('state').out).findings).toEqual({ new: 1, ids: ['PL-FINDING-1'] });
-    expect(run('finding', 'list').out).toMatch(/^NEW PL-FINDING-1\s+later\s+Retry loop has no backoff from A-1, Z-1 x2$/m);
+    const listed = run('finding', 'list').out;
+    expect(listed).toMatch(/^NEW PL-FINDING-1\s+later\s+Retry loop has no backoff from A-1, Z-1 x2$/m);
+    // SCAN-HIST-1: once, on one line, also with two finished tasks that name it.
+    expect(listed.match(/^Named by a finished task.*$/gm)).toEqual([
+      'Named by a finished task, so maybe fixed (1; look, then close): PL-FINDING-1 (A-2, A-3)',
+    ]);
 
     // Triage (drop) through the plan register: no longer new, still listed with --all.
     expect(run('plan', 'prioritize', 'PL-FINDING-1', 'drop', '--reason', 'Backoff is in the client.').code).toBe(0);

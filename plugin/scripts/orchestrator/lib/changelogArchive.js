@@ -27,9 +27,10 @@
 // one. Undo is not affected: it reads queue.json and changelog-groups/.
 //
 // PRUNING (LOG-PRUNE-1, owner 17.12, replaces LOG-AUDIT-1-Q2's keep-all): pruneVerdicts says which month files go: those
-// that ended more than ARCHIVE_KEEP_DAYS ago, then the oldest first while the month files and the current file together
-// are over ARCHIVE_CAP_BYTES. The newest month file and the current changelog-archive.jsonl always stay. Nothing here
-// deletes: cli/cleanupSweep.mjs (kind 'changelog-archive') removes what the verdicts drop.
+// that ended more than ARCHIVE_KEEP_DAYS ago, then the oldest first while the older month files together are over
+// ARCHIVE_CAP_BYTES. The newest month file and the current changelog-archive.jsonl always stay and do not count against
+// the cap (SCAN-HIST-1: two busy months alone went over it, and every older month then went, whatever its age). Nothing
+// here deletes: cli/cleanupSweep.mjs (kind 'changelog-archive') removes what the verdicts drop.
 //
 // Pure apart from appendDropped (one append) and the statistics read below (readSince). Used by: cli/context.mjs write;
 // queue-board/data/statistics.mjs and cli/cost.mjs (statisticsQueue, ST-DATA-1). Family: 'changelog-archive'
@@ -125,39 +126,31 @@ function appendDropped(folder, entries, { now = Date.now() } = {}) {
 
 /** Month files that ended longer ago than this go. */
 const ARCHIVE_KEEP_DAYS = 90;
-/** The month files and the current file together stay under this; the oldest month files go first. */
+/** The month files before the newest one together stay under this; the oldest go first. */
 const ARCHIVE_CAP_BYTES = 20 * 1024 * 1024;
 
 /**
- * The month files next to the archive, oldest first ({ file, month, n, endMs, size }, lib/timeLogArchive.js archives),
- * and the current file's size (0 when it is missing).
+ * The month files next to the archive, oldest first ({ file, month, n, endMs, size }, lib/timeLogArchive.js archives).
  * @param {string} folder the data folder
  */
 function archiveMonths(folder) {
-  const file = archiveFile(folder);
-  let currentSize = 0;
-  try {
-    currentSize = require('node:fs').statSync(file).size;
-  } catch {
-    // error-ignored: no current file yet
-  }
-  return { months: require('./timeLogArchive.js').archives(file), currentSize };
+  return { months: require('./timeLogArchive.js').archives(archiveFile(folder)) };
 }
 
 /**
  * The verdict per month file: { file, keep, reason }. Pure. `list` is oldest first; its last entry (the newest month)
- * always stays.
+ * always stays and does not count against the cap.
  * @param {{ file: string, endMs: number, size: number }[]} list
- * @param {{ now?: number, currentSize?: number, keepDays?: number, capBytes?: number }} [o]
+ * @param {{ now?: number, keepDays?: number, capBytes?: number }} [o]
  */
-function pruneVerdicts(list, { now = Date.now(), currentSize = 0, keepDays = ARCHIVE_KEEP_DAYS, capBytes = ARCHIVE_CAP_BYTES } = {}) {
+function pruneVerdicts(list, { now = Date.now(), keepDays = ARCHIVE_KEEP_DAYS, capBytes = ARCHIVE_CAP_BYTES } = {}) {
   const last = list.length - 1;
   const out = list.map((m, i) => {
     if (i === last) return { file: m.file, keep: true, reason: 'the newest month' };
     if (now - m.endMs > keepDays * 86_400_000) return { file: m.file, keep: false, reason: `older than ${keepDays} days` };
     return { file: m.file, keep: true, reason: `under ${keepDays} days and the size cap` };
   });
-  let total = (Number(currentSize) || 0) + list.reduce((s, m, i) => s + (out[i].keep ? Number(m.size) || 0 : 0), 0);
+  let total = list.reduce((s, m, i) => s + (i !== last && out[i].keep ? Number(m.size) || 0 : 0), 0);
   for (let i = 0; i < last && total > capBytes; i += 1) {
     if (!out[i].keep) continue;
     out[i] = { file: list[i].file, keep: false, reason: 'over the size cap (oldest first)' };
