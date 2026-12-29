@@ -19,6 +19,8 @@
 //   3. The project files, through setup.mjs (the same code /ravenseat:setup runs): queue.config.json, docs/queue/,
 //      CLAUDE.queue.md, .gitignore, and plugin/settings.queue.json merged into <target>/.claude/settings.json, here
 //      WITH the hooks (a plugin brings its own hooks/hooks.json; a vendored install needs them in the settings).
+//      With --overwrite, CLAUDE.queue.md and docs/queue/ are merged as setup --update does, never replaced: they are the
+//      user's to edit. The files of step 1 and 2 that are replaced are named in the summary.
 // The Markdown is written for the plugin: `ravenseat <...>` becomes `node scripts/orchestrator/ravenseat.mjs <...>` and
 // ${CLAUDE_PLUGIN_ROOT}/skills/ becomes .claude/skills/ on the way, and the paths to the docs and to the project copies of
 // step 3 follow the same way.
@@ -29,7 +31,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { copyPairs, ownerTarget, setupProject } from '../plugin/scripts/orchestrator/setup.mjs';
+import { copyPairs, ownerTarget, setupProject, setupRecordFile } from '../plugin/scripts/orchestrator/setup.mjs';
 import { userInstall } from './userInstall.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -82,7 +84,7 @@ function refuseUnderClient(target = null) {
 refuseUnderClient(ownerTarget(['--target', TARGET]));
 
 // Counters for the summary at the end.
-const log = { copied: [], skippedOver: [], replaced: [] };
+const log = { copied: [], skippedOver: [], replaced: [], same: 0 };
 
 /** Creates the folder (recursively) when we are not doing a dry run. */
 function makeFolder(dir) {
@@ -108,22 +110,27 @@ function vendoredCommands(text) {
     .replace(/(?<![\w./-])docs\/([\w./-]*\w)/g, (all, doc) => (fs.existsSync(path.join(PLUGIN, 'docs', doc)) ? `${DOCS}/${doc}` : all));
 }
 
-/** Copies one file, but respects existing files unless --overwrite. Markdown goes through vendoredCommands. */
-function copyFile(from, to) {
-  const rel = path.relative(TARGET, to);
-  if (fs.existsSync(to)) {
-    if (!OVERWRITE) {
-      log.skippedOver.push(rel);
-      return;
-    }
-    log.replaced.push(rel);
-  } else {
-    log.copied.push(rel);
-  }
+/**
+ * Writes one file, but respects existing files unless --overwrite. The same content (git may have changed the line endings)
+ * is not a replacement, so the summary names only what really changed.
+ */
+function put(to, data, write = () => fs.writeFileSync(to, data)) {
+  const rel = path.relative(TARGET, to).split(path.sep).join('/');
+  const lf = (bytes) => bytes.toString('latin1').replace(/\r\n/g, '\n');
+  if (!fs.existsSync(to)) log.copied.push(rel);
+  else if (!OVERWRITE) return void log.skippedOver.push(rel);
+  else if (lf(fs.readFileSync(to)) === lf(data)) return void log.same++;
+  else log.replaced.push(rel);
   if (DRY) return;
   makeFolder(path.dirname(to));
-  if (from.endsWith('.md')) fs.writeFileSync(to, vendoredCommands(fs.readFileSync(from, 'utf8')));
-  else fs.copyFileSync(from, to);
+  write();
+}
+
+/** Copies one file. Markdown goes through vendoredCommands. */
+function copyFile(from, to) {
+  const data = fs.readFileSync(from);
+  if (from.endsWith('.md')) put(to, Buffer.from(vendoredCommands(data.toString('utf8'))));
+  else put(to, data, () => fs.copyFileSync(from, to));
 }
 
 /** Copies a folder recursively. `skip(name)` can leave out folders. */
@@ -148,17 +155,8 @@ copyFolder(
 // .claude-plugin/plugin.json, so the version is written next to the scripts. Same rule as the other files: kept
 // unless --overwrite, so it always matches the scripts that are there.
 {
-  const vf = path.join(TARGET, 'scripts', 'orchestrator', 'ravenseat-version.json');
   const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
-  const exists = fs.existsSync(vf);
-  if (exists && !OVERWRITE) log.skippedOver.push(path.relative(TARGET, vf));
-  else {
-    (exists ? log.replaced : log.copied).push(path.relative(TARGET, vf));
-    if (!DRY) {
-      makeFolder(path.dirname(vf));
-      fs.writeFileSync(vf, JSON.stringify({ name: manifest.name, version: manifest.version }, null, 2) + '\n');
-    }
-  }
+  put(path.join(TARGET, 'scripts', 'orchestrator', 'ravenseat-version.json'), Buffer.from(JSON.stringify({ name: manifest.name, version: manifest.version }, null, 2) + '\n'));
 }
 copyFolder(path.join(PLUGIN, 'skills'), path.join(TARGET, '.claude', 'skills'), (name) => name === 'setup');
 copyFolder(path.join(PLUGIN, 'agents'), path.join(TARGET, '.claude', 'agents'));
@@ -168,18 +166,33 @@ copyFolder(path.join(PLUGIN, 'docs'), path.join(TARGET, DOCS));
 const project = setupProject({
   target: TARGET,
   dry: DRY,
-  overwrite: OVERWRITE,
+  update: OVERWRITE,
   settings: true,
   hooks: true,
   transformMd: vendoredCommands,
 });
 log.copied.push(...project.copied);
-log.replaced.push(...project.replaced, ...project.refreshed);
+log.replaced.push(...project.refreshed, ...project.updated);
 log.skippedOver.push(...project.skipped);
+log.same += project.same.length;
+// The skills and agents first: they are what a user may have edited, and the scripts are many.
+const last = (name) => name.startsWith('scripts/');
+log.replaced.sort((a, b) => last(a) - last(b));
 
 // ---- Summary ----
+const would = DRY ? 'would be ' : '';
 console.log(`${DRY ? '[DRY] ' : ''}Installed Ravenseat (vendored) in ${TARGET}`);
-console.log(`  copied: ${log.copied.length}, replaced: ${log.replaced.length}, skipped (already existed): ${log.skippedOver.length}`);
+console.log(`  copied: ${log.copied.length}, replaced: ${log.replaced.length}, already up to date: ${log.same}, skipped (already existed): ${log.skippedOver.length}`);
+if (log.replaced.length) console.log(`  ${DRY ? 'would replace' : 'replaced'}: ${log.replaced.join(', ')}`);
+if (project.merged.length) console.log(`  ${would}merged (your edits and the new version's): ${project.merged.join(', ')}`);
+if (project.ownEdits.length) console.log(`  kept (only your edits; the new version did not change them): ${project.ownEdits.join(', ')}`);
+if (project.conflicts.length) {
+  const where = path.relative(TARGET, path.join(path.dirname(setupRecordFile(TARGET)), 'setup-merge')).split(path.sep).join('/');
+  console.log(`  CONFLICT (your edit and the new version's in the same place; your file is unchanged): ${project.conflicts.join(', ')}`);
+  console.log(`    The merge with markers ${DRY ? 'would be' : 'is'} in ${project.conflicts.map((name) => `${where}/${name}`).join(', ')}. Take what you want from it into your file.`);
+}
+if (project.noBase.length)
+  console.log(`  not merged (no record of what was installed, so your file is unchanged): ${project.noBase.join(', ')}. For the new version: rename your file, run this again, and copy your own lines in.`);
 if (log.skippedOver.length) console.log(`  skipped: ${log.skippedOver.slice(0, 15).join(', ')}${log.skippedOver.length > 15 ? ' ...' : ''}`);
 for (const n of project.notes) console.log(`  ${n}`);
 console.log('');

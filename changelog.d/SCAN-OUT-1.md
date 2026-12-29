@@ -1,0 +1,1 @@
+Fixed: updating a copied-in install (`node scripts/install.mjs <project> --overwrite`) keeps your own lines in `CLAUDE.queue.md` and `docs/queue/`, and names each file it replaced; `ravenseat machines stop` also works after the time limit when the machine never answers again.
