@@ -109,6 +109,7 @@ const ROUTE_CLASS = {
   'GET /api/checks': 'gates', 'POST /api/checks': 'gates', 'GET /api/plan-check': 'gates',
   'POST /api/plan-new': 'project', 'POST /api/plan-source': 'project', 'POST /api/lawyerPackage': 'project',
   'POST /api/plan-capture': 'project', 'POST /api/plan-proposal': 'project',
+  'GET /api/direction': 'project', 'POST /api/direction': 'project',
 };
 const BACK = 'Back to my board to do it for real.';
 const MESSAGES = {

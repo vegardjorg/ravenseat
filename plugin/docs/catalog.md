@@ -635,6 +635,7 @@ Not a design choice:
 avoid) belong in Claude's memory or in `queue.config.json`, not here. The catalog holds code and product choices that
 the tracks and reviewers check against, in the repository, under your accept.
 
+**The project direction** is one page in `docs/queue/direction.md` (in your docs folder), with four fields: what the project is and who it is for, what matters most now, what it is not meant to be, and what it takes to say yes to a wish. Write it on the Issues page or in the file, or let an agent draft it with `ravenseat direction map`, which names a source for each point in `direction-proposal.md` and never touches your text. Only the text you approve (`ravenseat direction approve --by owner`, or Approve on the page) is given to a model; after a later edit the last approved text stays in use until you approve the change. What you chose not to build is read from the decisions above, not copied in.
 ## Sensitive zones
 
 A **zone** is a part of the project where a change is expensive to undo: sign-in and permissions, tenant isolation,
