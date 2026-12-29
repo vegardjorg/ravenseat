@@ -452,7 +452,7 @@ describe('a Windows machine (MACH-WIN-1)', () => {
     const { w, link } = await windows();
     await w.run(link, 'start', RUN, { mission: 'x' });
     expect(w.commands.at(-1)).toBe(
-      `cmd /c "set RVS_SSH=1& cd /d %USERPROFILE%& echo RVS1-PATH %PATH%& (where /q node || (echo RVS1-NO-NODE& exit 1))& node .ravenseat-worker/${link.main}/worker.mjs start ${RUN}"`,
+      `cmd /c "set RVS_SSH=1& cd /d %USERPROFILE%& set PATH& (where /q node || (echo RVS1-NO-NODE& exit 1))& node .ravenseat-worker/${link.main}/worker.mjs start ${RUN}"`,
     );
     const env = gitEnv(link);
     expect(env.GIT_SSH_VARIANT).toBe('simple');
@@ -461,8 +461,9 @@ describe('a Windows machine (MACH-WIN-1)', () => {
 
   it('no node: said by the line we print ourselves, in any language', async () => {
     const { w, link } = await windows();
-    w.reply = () => ({ out: 'RVS1-PATH C:\\Windows;C:\\x\r\nRVS1-NO-NODE\r\n', code: 1 });
-    expect(await w.run(link, 'check')).toMatchObject({ ok: false, code: 'no-node', path: 'C:\\Windows;C:\\x' });
+    // `set PATH` prints every variable whose name starts so. A & in the PATH stays in it (EXT-REST-1).
+    w.reply = () => ({ out: 'Path=C:\\Windows;C:\\Tools\\R&D;C:\\x\r\nPATHEXT=.COM;.EXE\r\nRVS1-NO-NODE\r\n', code: 1 });
+    expect(await w.run(link, 'check')).toMatchObject({ ok: false, code: 'no-node', path: 'C:\\Windows;C:\\Tools\\R&D;C:\\x' });
   });
 
   const OURS = ['restrict ssh-ed25519 ', blobOf('ours'), ' ravenseat:pc-1:mac-mini'].join('');

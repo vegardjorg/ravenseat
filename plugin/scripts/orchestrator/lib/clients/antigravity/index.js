@@ -317,9 +317,24 @@ const READINESS = Object.freeze({
   writingWorkerVerified: true, // SELF-LIVE-AGY: builders Ravenseat started delivered and were merged
 });
 
-/** The program: `agy` on PATH, else the file in the folder its installer puts it in (lib/clientPresence.js), else `agy`. */
-function programPath(o) {
-  const p = require('../../clientPresence.js').presence('antigravity', o); // loaded here: that file reads ./facts.js
+/** How long the saved user PATH is kept: reading it starts reg.exe and blocks, and the board asks for the program often. */
+const SAVED_MS = 30_000;
+/** The last read: { env, platform, at, value }. Only the PATH is kept; its folders are looked in each time. */
+let lastSaved = null;
+
+/**
+ * The program: `agy` on PATH, else the file in the folder its installer puts it in (lib/clientPresence.js), else `agy`.
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, savedPath?: () => string | null, readSaved?: Function, now?: () => number }} [o]
+ *   savedPath: the caller's own answer, never kept; readSaved and now are for tests
+ */
+function programPath({ env = process.env, platform = process.platform, savedPath, readSaved, now = () => performance.now() } = {}) {
+  const CP = require('../../clientPresence.js'); // loaded here: that file reads ./facts.js
+  const kept = () => {
+    const at = now();
+    if (lastSaved?.env !== env || lastSaved.platform !== platform || at - lastSaved.at >= SAVED_MS) lastSaved = { env, platform, at, value: (readSaved ?? CP.savedUserPath)(env, platform) };
+    return lastSaved.value;
+  };
+  const p = CP.presence('antigravity', { env, platform, savedPath: savedPath ?? kept });
   return ['saved', 'folder'].includes(p.where) ? path.join(p.dir, `${p.bin}.exe`) : p.bin;
 }
 

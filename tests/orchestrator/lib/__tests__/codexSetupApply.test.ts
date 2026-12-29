@@ -749,6 +749,20 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(fs.readFileSync(hookFile()).equals(applied)).toBe(true);
   });
 
+  it.each(['through a link', ...(process.platform === 'win32' ? ['with the other case of the drive letter'] : [])])('EXT-REST-1: undo takes the same folders named %s', (how) => {
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(tmp, link, 'junction');
+    const other = (p: string) => (how === 'through a link' ? path.join(link, path.relative(tmp, p)) : p.replace(/^[a-z]/i, (d) => (d === d.toUpperCase() ? d.toLowerCase() : d.toUpperCase())));
+    const before = writeHooks(USER);
+    expect(setup(['--apply']).code).toBe(0);
+    expect(fs.readFileSync(hookFile()).equals(before)).toBe(false);
+    const r = setup(['--undo', ID, '--apply'], { env: { CODEX_HOME: other(home) }, projectRoot: other(project) });
+    expect(r.text).not.toContain('is for another file');
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(hookFile()).equals(before)).toBe(true);
+    fs.unlinkSync(link);
+  });
+
   it('undo takes a plain id only and the hook file from the caller, never from the record', () => {
     writeHooks(USER);
     const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
@@ -757,7 +771,7 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     const record = JSON.parse(fs.readFileSync(rec, 'utf8'));
     fs.writeFileSync(rec, JSON.stringify({ ...record, files: [{ ...record.files[0], file: path.join(tmp, 'other.json') }] }));
     expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/another file/);
-    for (const files of [undefined, [], [{ ...record.files[0], name: 'x' }], [{ ...record.files[0], name: 'constructor' }], [null]]) {
+    for (const files of [undefined, [], [{ ...record.files[0], name: 'x' }], [{ ...record.files[0], name: 'constructor' }], [{ ...record.files[0], file: 7 }], [null]]) {
       fs.writeFileSync(rec, JSON.stringify({ ...record, files }));
       expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true }), JSON.stringify(files)).toThrow(/No apply record|another file/);
     }

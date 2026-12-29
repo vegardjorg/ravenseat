@@ -424,12 +424,15 @@ describe('what changes nothing', () => {
     fs.mkdirSync(path.join(root, '.claude'));
     fs.symlinkSync(path.join(root, '.claude'), path.join(root, 'linked'), 'junction');
     const files = new Map([['data/queue.json', ''], ['data/mission/A.md', '']]);
-    const at = (dataFolder: string) =>
-      R.placeFor({ found: { config: { dataFolder, privatePaths: ['Vault/', 'notes/mission/'], protectedPaths: [] }, files }, folder: path.join(root, 'scripts', '.queue'), root, configFile: path.join(root, 'queue.config.json'), cfg: { privatePaths: ['own/'] }, env: {} });
+    const at = (dataFolder: string, privatePaths = ['Vault/', 'notes/mission/']) =>
+      R.placeFor({ found: { config: { dataFolder, privatePaths, protectedPaths: [] }, files }, folder: path.join(root, 'scripts', '.queue'), root, configFile: path.join(root, 'queue.config.json'), cfg: { privatePaths: ['own/'] }, env: {} });
     const bad = ['.claude', '.Claude/Rules', 'app/.claude/q', 'linked/rules', '.agents/skills', '.github/q', '.ravenseat', '.ravenseat/hooks', 'node_modules', 'app/node_modules/q', 'vault', 'vault/q', 'own/q', 'notes', 'docs/queue/catalog'];
     if (process.platform === 'win32') bad.push('.claude./rules', '.git./hooks');
     for (const d of bad) expect(() => at(d), d).toThrow(/the settings in the backup put the queue in/);
     for (const d of ['.ravenseat/data', 'data/q', 'queue-data']) expect(at(d), d).toBe(path.join(root, d));
+    // EXT-REST-1: a private path is compared with the folder's own name, also for .ravenseat/data.
+    expect(at('.ravenseat/data', ['data'])).toBe(path.join(root, '.ravenseat/data'));
+    for (const p of ['.ravenseat/data', '.ravenseat', '.ravenseat/data/mission']) expect(() => at('.ravenseat/data', [p]), p).toThrow(/which is or holds a private path/);
   });
 
   it('a queue under a track or a helper run is not replaced', () => {

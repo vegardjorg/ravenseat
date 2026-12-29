@@ -362,10 +362,10 @@ const inShell = (command) => `exec "$SHELL" -l -i -c 'echo "RVS1-PATH $PATH"; ${
 /**
  * The same for Windows. The shell there is cmd.exe or PowerShell, and both give cmd the text between the quotes as it is. It says itself when
  * node is missing, since the words for that are in the language of the machine. RVS_SSH tells worker.mjs that a session of the
- * SSH server started it.
+ * SSH server started it. `set PATH` prints the PATH as `Path=...`: with an echo, cmd would run what comes after a & in it.
  */
 const onWindows = (command, first = '') => `cmd /c "set RVS_SSH=1& cd /d %USERPROFILE%& ${first}${command.replace('~/', '')}"`;
-const WINDOWS_FIRST = 'echo RVS1-PATH %PATH%& (where /q node || (echo RVS1-NO-NODE& exit 1))& ';
+const WINDOWS_FIRST = 'set PATH& (where /q node || (echo RVS1-NO-NODE& exit 1))& ';
 const isWindows = (link) => link.system === 'windows';
 
 /** A function of ours as a program for `node -`, with what it needs from node and its arguments in the text. */
@@ -465,6 +465,7 @@ async function talk(link, command, input, { start = spawn, signal, onAnswer = ()
   let [last, bad, seenPath, noNode] = [null, false, null, false];
   const onLine = (line) => {
     noNode ||= line.trim() === 'RVS1-NO-NODE';
+    if (isWindows(link) && /^path=/i.test(line)) seenPath ??= plain(line.slice(5));
     const at = line.indexOf('RVS1-PATH ');
     if (at >= 0) seenPath ??= plain(line.slice(at + 10));
     if (at >= 0 || !line.startsWith('RVS1 ')) return; // the start files of a shell can print too
