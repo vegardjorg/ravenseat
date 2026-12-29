@@ -179,7 +179,8 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
     expect(f!.reason).toContain(NO_WARNING);
     const flag = /--reading "[^"]*"/.exec(f!.reason)![0];
     expect(flag).toBe(`--reading "T-1: merge because '${line}'"`);
-    expect(merge(line, ` ${flag}`)?.decision ?? 'allow').toBe('allow'); // null: the guard has nothing against it
+    // No finding for a line with "start" (a word that can run text): no hold, but the permission rules decide, not this guard.
+    expect(merge(line, ` ${flag}`)?.decision).toBe(words === 'start' ? undefined : 'allow');
   });
 
   it('SCAN-YES-1: a line with a question mark gets the form to fill in, and one without the id keeps "no owner line"', () => {

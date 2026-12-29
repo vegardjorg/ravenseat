@@ -70,7 +70,7 @@ function looseAssentOf(text) {
   if (!head) return null;
   let count = null;
   let verb = HEAD_VERBS[head.join(' ')] ?? null;
-  let picks = false;
+  let picks = /\b(?:all|the)\s*[-–−/]\s*\d/i.test(text); // "yes to all - 2" may take 2 away
   for (let i = head.length; i < words.length; i += 1) {
     const w = words[i];
     picks ||= /^\d{1,2}$/.test(w) && !/^(?:question|point|item)s?$/.test(words[i + 1] ?? '') && !/^(?:all|the)$/.test(words[i - 1]);

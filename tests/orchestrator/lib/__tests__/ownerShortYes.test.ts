@@ -625,7 +625,7 @@ describe('SCAN-YES-1: a plain answer passes the first time', () => {
     ['yes to 2', false, true], ['Approve 2', false, true], ['ok 2', false, true], ['yes to question 2.', false, true], ['Ja: 2', false, true], ['som anbefalt på 2', false, false],
     ['yes to 1', true, false], ['yes to 1 and 2', true, true], ['yes to 1-2', true, true],
     ['yes on 2 questions', true, true], ['yes to all 2', true, true], ['approve both', true, true],
-    ['yes to 3', false, false], ['yes to all but 2', false, false], ['no to 2', false, false],
+    ['yes to 3', false, false], ['yes to all - 2', false, false],['yes to all but 2', false, false], ['no to 2', false, false],
   ])('%j to two numbered questions covers T-1: %s, T-2: %s', (said, one, two) => {
     expect(covers(TWO, said, 'approve T-1', 'approve T-2')).toEqual([one, two]);
   });
@@ -648,7 +648,7 @@ describe('SCAN-YES-1: a plain answer passes the first time', () => {
 
   const answer = (label: string) => `${R} resolve Q-5 --choice "${label}" --by owner`;
   const record = (label: string, recommendation: string) => ({ questionOf: () => ({ choices: [label, 'No'], recommendation, actions: { [label]: { task: 'T-1', addFiles: [HOOKS] } } }) });
-  it.each(['Add it', 'Approve', 'Yes, add it before the merge', 'Add the file, not the folder', 'Yes. Merge or park later', "Don't merge it yet",`Add ${HOOKS}, never the rest`])('a yes to the question the guard dictates passes with the choice %j', (label) => {
+  it.each(['Add it', 'Approve', 'Yes, add it before the merge', 'Add the file, not the folder', 'Yes. Merge or park later', "Don't merge it yet", `Add ${HOOKS}, never the rest`])('a yes to the question the guard dictates passes with the choice %j', (label) => {
     for (const recommendation of [label, 'No']) {
       const held = chat(assistant('Done.'), owner('carry on')).run(answer(label), record(label, recommendation));
       const q = /in chat: "([^"]+)"/.exec(held!.reason)?.[1] ?? '';
