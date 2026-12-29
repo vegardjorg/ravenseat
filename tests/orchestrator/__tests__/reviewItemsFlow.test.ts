@@ -522,6 +522,25 @@ describe('the merge gate and the review items', () => {
     expect(p.find().status).toBe('done');
   }, 180_000);
 
+  // REVIEW-DELTA-1: the reviewers read the whole track again at every PARTIAL delivery.
+  it('a second PARTIAL delivery after a done review holds only the new commit, with the open finding', () => {
+    const p = project();
+    p.report(`${RES.replace('status=DONE', 'status=PARTIAL')}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const pkg = (file: string) => fs.readFileSync(path.join(String(p.find().review_package), file), 'utf8');
+    expect(pkg('diff.patch')).toContain('new file mode');
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round other @ lib/A.ts:1 | the name is unclear', after(new Date().toISOString(), 1));
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = 2;\n');
+    p.g(['commit', '-q', '-am', 'feat: more of it'], p.worktree);
+    const again = p.run(['receive', 'A']);
+    expect(again.code, again.all).toBe(0);
+    expect(again.all).toMatch(/Delta review of the commits after the last \(done\) review.* and the previous findings/);
+    expect(pkg('diff.patch')).toContain('+export const a = 2;');
+    expect(pkg('diff.patch')).not.toContain('new file mode');
+    expect(pkg('previous-findings.md')).toMatch(/reviewer#1:M1 M .*lib\/A\.ts:1: the name is unclear/);
+    expect(pkg('reviewer-reviewer.md')).toContain('previous-findings.md lists 1 open finding');
+  }, 120_000);
+
   it('a pasted prompt binds as well: the prompt file content as the first message counts', () => {
     const p = project();
     p.report(`${RES}\n\n# Report A\n`);

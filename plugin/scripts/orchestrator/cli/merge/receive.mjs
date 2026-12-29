@@ -477,7 +477,8 @@ export function receiveIntake() {
     if (freshDone) return lastReports;
     freshDone = true;
     try {
-      if (o0.review_sha) lastReports = reviewReportsFor(o0);
+      // A PARTIAL delivery records no review_sha, only its commit and round in review_rounds.
+      if (o0.review_sha || o0.review_rounds?.length) lastReports = reviewReportsFor(o0);
     } catch (err) {
       console.log(`WARN ${id}: the review reports could not be read (${String(err?.message ?? err).slice(0, 200)}).`);
     }
@@ -1220,9 +1221,8 @@ export function receivePackage({
     isAncestor: (x, y) => git(['merge-base', '--is-ancestor', x, y]) != null,
     reviewers,
     full: a.includes('--full-review'),
-    partial: result?.status === 'PARTIAL',
     // REVIEW-SHA-1: commits after a done review (merge said "review stale") get a delta of only the new commits.
-    reviewed: () => reports != null && RI.reviewComplete(o0, reports),
+    reviewed: (o) => reports != null && RI.reviewComplete(o, reports),
     // DELTA-UNSEEN-1: a package not every reviewer reported on: the delta starts at the last one they did, or is not made.
     reports,
     forkOf: (sha) => (reviewBase ? git(['merge-base', reviewBase, sha])?.trim() || null : null),
@@ -1257,6 +1257,11 @@ export function receivePackage({
     fs.writeFileSync(path.join(folder, 'diff-full.patch'), require('./lib/worktreeSetup.js').stripCopiedFromDiff(diff));
     // TOKEN-19: the last review's findings (deltaScope never gives a gate brief here); none gives a one-line file, and
     // findings null so the reviewer prompt does not ask to check it. The gate brief of a gate-red round: previous-gate.md.
+    if (delta.open) {
+      // REVIEW-DELTA-1: no fix round came between, so no findings file: the findings still open on the task.
+      fs.writeFileSync(path.join(folder, 'previous-findings.md'), `${DR.openFindingsText(RI.openItems(o0))}\n`);
+      files.previousFindings = true;
+    }
     if (!delta.stale) {
       // PREV-FINDINGS-1: a recorded findings file that is gone is "unavailable" (with the open review items), never
       // the clean "no findings" line; no recorded file keeps that line.

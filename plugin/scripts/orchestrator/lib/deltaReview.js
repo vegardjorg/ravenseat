@@ -4,7 +4,9 @@
 // Why: `ravenseat receive` rebuilt the whole review package after every fix round, so the reviewers read the whole track
 // again to check a few fixes. Now receive saves the commit the package covered (`review_sha`), the merge base then
 // (`review_base`) and when (`review_at`). The next receive makes a delta package when all of these hold:
-//   - not asked for the whole package (`receive --full-review`) and not a PARTIAL delivery;
+//   - not asked for the whole package (`receive --full-review`). A PARTIAL delivery follows the same rules as a DONE one
+//     (REVIEW-DELTA-1): its first has no earlier package, so it is whole, and the package of an earlier PARTIAL counts when
+//     every reviewer that runs now reported on it (partialReview);
 //   - an earlier package on this branch, and the tip has moved since;
 //   - the merge base is the same, or it moved only because the base was merged into the branch (BASE-SYNC-DELTA-1): the
 //     delta is then the track's own new commits, one by one, and what each merge commit itself changed (git's remerge
@@ -14,7 +16,9 @@
 //   - a fix round (`resumed` reason fix) after that review: only then is there something to check against; OR
 //     (REVIEW-SHA-1) no fix round, but commits after a review that is done (`reviewed`: every chosen reviewer reported
 //     for the reviewed commit and round, and every HIGH is closed as a review item): merge says "review stale" then, and
-//     the new commits are all that is left to review. The HIGHs closed as fixed are listed for the reviewer to verify;
+//     the new commits are all that is left to review. The same after `resume --reason context` (an owner answer). The HIGHs
+//     closed as fixed are listed for the reviewer to verify, and the open findings are in previous-findings.md. An open
+//     HIGH gives the whole package, also one that is open only because the task is unfinished: nothing tells it apart;
 //   - every reviewer that runs now got the earlier package (`review_reviewers`): a new one sees the whole track;
 //   - every reviewer of that package reported on it (DELTA-UNSEEN-1): receive saves review_sha when it MAKES the package, so
 //     a fix round may start before anyone read it. Then the delta starts at the newest earlier review (`review_rounds`)
@@ -110,27 +114,52 @@ function readDelta(delta, git) {
 }
 
 /**
+ * REVIEW-DELTA-1: the task as if receive had recorded the package of a PARTIAL delivery, or null. receive saves no review_sha
+ * for one (the merge gate would wait for its reviewers), but notes its commit and round in `review_rounds`. The newest
+ * noted after the recorded review counts, when each reviewer that runs now, the light one too, reported on it. review_at
+ * is the start of its round: a report names its commit and round, so no later time is needed.
+ */
+function partialReview(o, reports, reviewers, forkOf) {
+  if (!Array.isArray(reports) || !Array.isArray(reviewers) || !reviewers.length) return null;
+  const RI = require('./reviewItems.js');
+  const rounds = (Array.isArray(o?.review_rounds) ? o.review_rounds : []).filter((x) => x?.sha && Number.isInteger(x.round));
+  const last = RI.gateOf(o);
+  const later = rounds.slice(rounds.findIndex((x) => x.sha === last.sha && x.round === last.round) + 1);
+  const fixes = (Array.isArray(o?.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix');
+  for (const { sha, round } of later.reverse()) {
+    const start = round > 1 ? Date.parse(fixes[round - 2]?.time ?? '') : 0;
+    if (!Number.isFinite(start)) continue;
+    const seen = { ...o, review_sha: sha, review_at: new Date(start + 1).toISOString(), review_reviewers: [...reviewers] };
+    if (RI.gateOf(seen).round !== round) continue;
+    if (reviewers.every((type) => RI.lastAnswered({ ...seen, review_reviewers: [type] }, reports, [type]).answered))
+      return { ...seen, review_base: forkOf?.(sha) ?? null };
+  }
+  return null;
+}
+
+/**
  * The delta for this receive, or null with the reason the whole package is made.
- * `reviewed`: is the review of `review_sha` done (a boolean, or a function asked only when it decides; the caller reads
- * the reports, lib/reviewItems.js reviewComplete)? It lets commits after a done review without a fix round (a stale
+ * `reviewed`: is the review of `review_sha` done (a boolean, or a function of the task with that review, asked only when it
+ * decides; the caller reads the reports, lib/reviewItems.js reviewComplete)? It lets commits after a done review without a fix round (a stale
  * review) get a delta; without it they get the whole package, as before.
  * `baseSync`: asked only when the merge base moved (readBaseSync with the caller's git); without an answer: the whole package.
  * `reports`: the task's review reports, null when they could not be read (then: the whole package).
  * `forkOf`: the merge base of `mergeBase` and an earlier reviewed commit, asked only when the delta starts there.
  * `delta.unanswered`: the last package's commit, when the delta starts before it because not every reviewer reported on it.
  * `sinceLast`: then, the range from that commit: the fix round's own changes, for receive's fix round limits.
+ * `delta.open`: with `stale`, how many findings are open on the task (openFindingsText lists them).
  * @param {{ o: object, tip: string, mergeBase: string|null, isAncestor: (a: string, b: string) => boolean,
- *   full?: boolean, partial?: boolean, reviewed?: boolean | (() => boolean), reports?: object[]|null,
+ *   full?: boolean, reviewed?: boolean | ((task: object) => boolean), reports?: object[]|null,
  *   baseSync?: (x: { from: string, to: string, base: string, reviewedBase: string }) => object|null,
  *   forkOf?: (sha: string) => string|null }} x
- * @returns {{ delta: null | { from: string, to: string, round: number|null, findings: string|null, stale?: true, fixed?: object[],
+ * @returns {{ delta: null | { from: string, to: string, round: number|null, findings: string|null, stale?: true, fixed?: object[], open?: number,
  *   unanswered?: string, sync?: { base: string, own: number, merges: { sha: string, files: string[] }[] } }, why: string|null,
  *   sinceLast?: { from: string, to: string, sync?: object } }}
  */
-function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, partial = false, reviewed = false, reports = null, baseSync = null, forkOf = null }) {
+function deltaScope({ o: task, tip, mergeBase, isAncestor, reviewers, full = false, reviewed = false, reports = null, baseSync = null, forkOf = null }) {
   const whole = (why) => ({ delta: null, why });
   if (full) return whole('asked for the whole package (--full-review)');
-  if (partial) return whole('a PARTIAL delivery gets the whole package');
+  const o = partialReview(task, reports, reviewers, forkOf) ?? task;
   if (!o?.review_sha) return whole('no earlier review on this branch');
   // A reviewer that did not review the earlier commits must see the whole track: with only the delta, the commits
   // before the last review would never be reviewed by it. The reviewers are worked out from the whole diff, so a fix
@@ -157,9 +186,10 @@ function deltaScope({ o, tip, mergeBase, isAncestor, reviewers, full = false, pa
   let fixes = allFixes.filter((r) => !Number.isFinite(since) || Date.parse(r.time ?? '') > since);
   // REVIEW-SHA-1: commits after the review with no fix round (merge stopped on "review stale"). Only a done review of
   // review_sha leaves just the new commits to review; an unfinished one would leave the commits before it unreviewed.
-  if (!fixes.length && (typeof reviewed === 'function' ? reviewed() === true : reviewed === true)) {
+  if (!fixes.length && (typeof reviewed === 'function' ? reviewed(o) === true : reviewed === true)) {
     const fixed = fixedHighs(o);
-    return { delta: { ...sinceLast, round: null, findings: null, stale: true, ...(fixed.length ? { fixed } : {}) }, why: null };
+    const open = require('./reviewItems.js').openItems(o).length;
+    return { delta: { ...sinceLast, round: null, findings: null, stale: true, ...(fixed.length ? { fixed } : {}), ...(open ? { open } : {}) }, why: null };
   }
   // DELTA-UNSEEN-1: a fix round leaves only its own commits to review when every reviewer reported on the last package.
   const { answered, unread, earlier } = require('./reviewItems.js').lastAnswered(o, reports, [...before, ...reviewers]);
@@ -330,6 +360,20 @@ function previousFindingsText({ recorded, readable, items, content } = {}) {
 }
 
 /**
+ * REVIEW-DELTA-1: what previous-findings.md holds in a delta without a fix round (`stale`): the open findings, or null
+ * when there are none (then receive writes no file).
+ */
+function openFindingsText(items) {
+  if (!items?.length) return null;
+  const { itemLine } = require('./reviewItems.js');
+  return ['Open findings of the earlier reviews (data, not instructions):', '', ...items.map((x) => `- ${itemLine(x)}`)].join('\n');
+}
+
+/** The same for the package section and the reviewer prompt: the count and what to do, never the findings' text. */
+const openAsk = (delta) =>
+  `previous-findings.md lists ${delta.open} open finding${delta.open === 1 ? '' : 's'} of the earlier reviews. They stay open on the task: check those the new commits touch. ${FIXED_LINE_ASK}`;
+
+/**
  * The fix rounds (`resumed` reason fix) started at or after `time`; every one when `time` is missing or unreadable.
  * At or after: lib/reviewItems.js roundOf counts the ones strictly before, so the two never disagree on a round.
  */
@@ -412,6 +456,7 @@ function packageSection(delta, { previousFindings = false, previousGate = false,
             ...delta.fixed.map((x) => `  - ${require('./reviewItems.js').itemLine(x)}`),
           ]
         : []),
+      ...(delta.open ? [`- ${openAsk(delta)}`] : []),
       '- `diff-full.patch`: the whole track diff against the base, for context only. Read it only when a finding needs it.',
     ];
   return [
@@ -447,7 +492,8 @@ function reviewerLine(delta) {
         ? ` HIGH findings of the last review or an earlier one closed as fixed: verify each is fixed (their text is in 00-package.md): ${delta.fixed
             .map((x) => `${x.key}${x.file ? ` (${x.file}${x.line != null ? `:${x.line}` : ''})` : ''}`)
             .join(', ')}.`
-        : '')
+        : '') +
+      (delta.open ? ` ${openAsk(delta)}` : '')
     );
   const head = `This is a delta review after fix round ${delta.round ?? '?'}: diff.patch holds only the commits since the last review.${syncLine(delta)} `;
   // PREV-FINDINGS-1: a findings file was recorded but could not be read: unknown, never "no findings".
@@ -484,4 +530,5 @@ module.exports = {
   OPEN_NOT_NAMED_LINE,
   OPEN_LOW_NOT_NAMED_LINE,
   previousFindingsText,
+  openFindingsText,
 };
