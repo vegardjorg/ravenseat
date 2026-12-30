@@ -297,6 +297,53 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
     }
   });
 
+  describe('ACP-CORE-1: an adapter that names its own transport, here one for an agent that speaks ACP', () => {
+    const FIX = path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'acp');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { acpLines } = require('../../../../plugin/scripts/orchestrator/lib/clients/acp/transport.js') as any;
+    const { readEvent } = require('../../../../plugin/scripts/orchestrator/lib/clients/acp/events.js') as any;
+    const { fakeChild } = require(path.join(FIX, 'fakeAgent.cjs')) as any;
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const say = (text: string) => ({ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+    const config = [{ id: 'model', type: 'select', category: 'model', currentValue: 'a/small', options: [{ value: 'a/small' }, { value: 'a/big' }] }];
+
+    async function acp(script: object, session: object = {}) {
+      const { payload, files } = setup({ client: 'acp' });
+      let child: any;
+      const transport = (o: any) => acpLines({ ...o, platform: 'linux', closeMs: 5, spawn: () => (child = fakeChild(script)), killTree: () => child.die(null, 'SIGKILL') });
+      const adapter = { id: 'acp', builder: { program: 'acp', proves: [], transport, command: (p: any) => ({ args: ['acp'], input: p.prompt_file, access: 'full', ...session }), readEvent } };
+      const record = await CR.runBuilder(payload, { adapter, program: { command: 'fake', pre: [] }, limitMs: 60_000, pollMs: 5, commitWork: () => 0, uncommitted: () => false, tipOf: () => 'a'.repeat(40), newCommits: () => 1 });
+      return { record, payload, child, log: fs.readFileSync(files.events, 'utf8') };
+    }
+
+    it('acceptance 1: it ends as done, with the report from its last message, and the events hold what was answered but no text', async () => {
+      const ask = { toolCall: { toolCallId: 't1', title: 'PRIVATE', kind: 'edit' }, options: [{ optionId: 'o1', kind: 'allow_once', name: 'x' }] };
+      const { record, payload, log } = await acp({ config, turn: [say('PRIVATE'), { ask }, { update: { sessionUpdate: 'tool_call', toolCallId: 't2' } }, { update: { sessionUpdate: 'usage_update', used: 5, size: 10, cost: { amount: 0.5, currency: 'USD' } } }, say(`Done.\n${RESULT}`)] });
+      expect(record).toMatchObject({ done: true, outcome: 'done', exit_code: 0, client: 'acp', model: 'a/small', session_id: 'fake-session', cost_usd: 0.5, usage: null, report_status: 'DONE' });
+      expect(fs.readFileSync(payload.report_file, 'utf8')).toBe(`${RESULT}\n\nDone.\n`);
+      const events = log.trim().split('\n').map((l) => JSON.parse(l));
+      expect(events.find((e) => e.type === 'permission')).toMatchObject({ allow: true, item: 'edit', option: 'allow_once' });
+      const types = events.map((e) => e.type);
+      expect(types.indexOf('client_started')).toBeGreaterThan(-1);
+      expect(types.indexOf('prompt_sent')).toBeGreaterThan(types.indexOf('client_started'));
+      expect(events.find((e) => e.type === 'prompt_sent')).toMatchObject({ prompt_file: payload.prompt_file });
+      expect(log).not.toContain('PRIVATE');
+    });
+
+    it('acceptance 2: a model it does not have ends the run before the prompt, and the finish file says why', async () => {
+      const { record, child, log } = await acp({ config }, { model: 'a/none' });
+      expect(record).toMatchObject({ done: false, outcome: 'unfinished', detail: CR.OUTCOMES.unfinished, model: 'a/small' });
+      expect(record.error_tail).toContain('the agent does not offer the model a/none. It offers: a/small, a/big');
+      expect(child.seen.map((m: any) => m.method)).not.toContain('session/prompt');
+      expect(log).not.toContain('prompt_sent');
+    });
+
+    it('an agent that dies in the middle has crashed, also with a report in its text', async () => {
+      const { record } = await acp({ turn: [say(RESULT), { die: 3 }] });
+      expect(record).toMatchObject({ done: false, outcome: 'crashed', exit_code: 3 });
+    });
+  });
+
   // PL-FINDING-492: the pulse reads only a report whose first line is RESULT as a delivery.
   it.each<[string, string, string]>([
     ['a sentence above it', `All of it is in.\n\n${RESULT}\n\n## Assumptions\n- none`, `${RESULT}\n\nAll of it is in.\n\n\n## Assumptions\n- none\n`],

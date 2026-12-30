@@ -475,6 +475,7 @@ function helperRun(id, kind, prompt, { now, isAlive, clients }) {
     blocked: kept && blockedIn(report), // REVIEW-BLOCKED-1: why it did not review, as the merge says it
     firstBlocked: kept && blockedIn(kept), // the same of its first answer
     marked: mine?.outcome === 'running', // its state was read and says that it runs
+    says: typeof mine?.error_tail === 'string' && mine.error_tail ? besides(prompt, 'state.json') : null, // only where the text is, never the text
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) {
     const takeOver = kind !== 'findings' && HOST_TAKES_OVER.has(mine.outcome) && !run.saved ? hostStart(p, { id, kind, role, prompt, client, clients }) : null;
@@ -602,7 +603,7 @@ function helperItems(runs, { cli, scratch = null, now = Date.now() }) {
       return {
         id: r.id,
         key: `helper ${r.id} ${r.role} ${r.run}${r.limitUntil && UL.waitsUntil(r.limitUntil, now) === null ? ' reset' : ''}`,
-        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${endOf(r)}${second}${where}. Next: ${UL.afterReset(next, r.limitUntil, now)}`,
+        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${endOf(r)}${second}${where}${r.says ? ` (its error text: error_tail in ${r.says})` : ''}. Next: ${UL.afterReset(next, r.limitUntil, now)}`,
       };
     });
 }
@@ -733,10 +734,10 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
   let line = null;
   let giveUp = () => {};
   const timers = [];
-  const end = (why) => {
+  const end = (why, how) => {
     if (ended) return;
     ended = why;
-    line?.stop();
+    line?.stop(how);
     timers.push(setTimeout(() => giveUp({ code: null }), STOP_WAIT_MS));
   };
   const onEvent = (raw) => {
@@ -748,6 +749,8 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
       return;
     }
     for (const [from, to] of [['session', 'session_id'], ['cost', 'cost_usd'], ['usage', 'usage']]) if (e[from] != null) record[to] = e[from];
+    // Only a client with its own transport can go on with another model than the one asked for, so only there it is recorded.
+    if (e.model != null && adapter.helper.transport) record.model = e.model;
     if (e.error != null) seen.error = e.error;
     if (e.agent === false) end('no-agent');
     if (e.readOnly === false) end('not-read-only');
@@ -768,13 +771,13 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
     const h = adapter.helper;
     const found = program === undefined ? require('./advReview.js').findProgram(h.program, { script: h.script }) : program;
     if (found) {
-      const c = h.command(p);
+      const { args, input, ...session } = h.command(p);
       // The mark tells the hooks in that session that its prompt is not the owner's (lib/ownerWait.js inTrackSession).
       const env = { ...h.envDefaults, ...process.env, [require('./ownerWait.js').HELPER_RUN_ENV]: '1' };
       for (const k of without) delete env[k];
-      line = transport({ command: found.command, args: [...found.pre, ...c.args], cwd: p.root, env, onEvent });
+      line = transport({ command: found.command, args: [...found.pre, ...args], cwd: p.root, env, onEvent, session });
       try {
-        await line.start({ input: c.input });
+        await line.start({ input });
       } catch {
         startError = true; // error-ignored: said as the outcome
       }
@@ -786,7 +789,7 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
       ({ code } = await Promise.race([line.finish(), new Promise((r) => (giveUp = r))]));
     }
   } catch {
-    end('runner-error'); // error-ignored: said as the outcome, and the client is stopped
+    end('runner-error', { now: true }); // error-ignored: said as the outcome, and the client is stopped before this process ends
   } finally {
     stop.now = () => {};
     for (const t of timers) clearTimeout(t); // clears intervals too
@@ -800,12 +803,12 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
  * could not run at all hands over to the run file's `fallback`, the host's own, once (ROUTE-HELPERS-1).
  * Never throws for what the client does.
  * @param {string} runFile
- * @param {{ clients?: object, transport?: Function, program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function,
+ * @param {{ clients?: object, transport?: Function (else the adapter's own `helper.transport`, else jsonLines), program?: object|null, limitMs?: number, pollMs?: number, onStop?: Function,
  *   commandPid?: number|null, isAlive?: Function, onQuota?: Function, saveRun?: Function }} [o] commandPid: the command that stays with the run (runPrepared);
  *   when it is gone the run stops. onQuota: as in clientRunner.js runBuilder (main hands it in). The rest: tests
  * @returns {Promise<object>} the state record
  */
-async function runHelper(runFile, { clients = registry(), transport = require('./clientRunner.js').jsonLines, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, commandPid = null, isAlive, onQuota = async () => null, saveRun = writeObject } = {}) {
+async function runHelper(runFile, { clients = registry(), transport, program, limitMs = LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, commandPid = null, isAlive, onQuota = async () => null, saveRun = writeObject } = {}) {
   let p = readObject(runFile);
   if (p?.schema !== SCHEMA || !p.run || p.state_file !== besides(p.prompt_file ?? '', 'state.json')) throw new Error('not a run file of a helper');
   let adapter = clients.clientFor(p.client);
@@ -837,7 +840,9 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
     stop.asked = true;
     stop.now();
   });
-  const once = (q) => runOnce(q, { runFile, adapter, transport, program, until, pollMs, stop, record, without: both.filter((k) => !adapter.helper.envPass?.includes(k)) });
+  // Read for each run: after a takeover the adapter is another one.
+  const transportNow = () => transport ?? adapter.helper.transport ?? require('./clientRunner.js').jsonLines;
+  const once = (q) => runOnce(q, { runFile, adapter, transport: transportNow(), program, until, pollMs, stop, record, without: both.filter((k) => !adapter.helper.envPass?.includes(k)) });
   const until = Date.now() + limitMs;
   const forget = () => ['session_id', 'cost_usd', 'usage', 'asked_again', 'first_run'].forEach((k) => delete record[k]);
 
@@ -911,7 +916,9 @@ async function runHelper(runFile, { clients = registry(), transport = require('.
   }
   // The client that ran last: after a takeover it is the host. Before the state file, as in runBuilder.
   const limitUntil = outcome === 'quota' && isMine() ? await onQuota({ client: adapter.id, text: run.error }) : null;
-  save({ outcome, exit_code: run.code, finished_at: new Date().toISOString(), ...(limitUntil ? { limit_until: limitUntil } : {}) });
+  // Such a client is refused before its prompt for reasons only it knows (a model it does not have), so they are kept.
+  const says = adapter.helper.transport && outcome !== 'done' ? require('./clientRunner.js').errorTail([run.error]) : null;
+  save({ outcome, exit_code: run.code, finished_at: new Date().toISOString(), ...(limitUntil ? { limit_until: limitUntil } : {}), ...(says ? { error_tail: says } : {}) });
   return record;
 }
 

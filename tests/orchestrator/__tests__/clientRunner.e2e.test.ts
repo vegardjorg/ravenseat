@@ -424,6 +424,58 @@ console.log(JSON.stringify({ ok: true, said: 'RESULT status=DONE branch=queue/T1
     expect(clean.line).toMatch(/ Next: ravenseat receive T1$/);
   }, 60_000);
 
+  // e2e-ok: only a real process shows that an agent which stays alive after its answer, or ignores a cancel, is gone afterwards.
+  it('ACP-CORE-1: an agent that speaks ACP builds from the start file and one reviews; neither ends by itself, and none is left', async () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-acp-')));
+    temporary.push(dir);
+    const [repo, worktree] = [path.join(dir, 'repo'), path.join(dir, 'wt')];
+    copyRepoWithWorktree(repo, worktree, { extraBranch: { name: 'queue/T1', files: { 'old.txt': 'old\n' }, message: 'before' } });
+    const agent = path.resolve(__dirname, '..', '..', 'fixtures', 'clients', 'acp', 'fakeAgent.cjs');
+    const { acpLines } = require(`${LIB}/clients/acp/transport.js`) as any; // eslint-disable-line @typescript-eslint/no-require-imports
+    const { readEvent } = require(`${LIB}/clients/acp/events.js`) as any; // eslint-disable-line @typescript-eslint/no-require-imports
+    const transport = (o: object) => acpLines({ ...o, cancelMs: 200, closeMs: 200 });
+    const program = { command: process.execPath, pre: [agent] };
+    const say = (text: string) => ({ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+    const command = (script: object) => (p: { prompt_file: string }) => ({ args: [JSON.stringify(script)], input: p.prompt_file, access: 'full' });
+    const pidIn = (file: string) => Number(fs.readFileSync(path.join(dir, file), 'utf8'));
+
+    const prompt = path.join(dir, 'prompt-T1.md');
+    fs.writeFileSync(prompt, 'the mission\n');
+    const report = path.join(dir, 'T1', 'a1', 'track-result.md');
+    const { start } = CR.runFiles(report, 'a1');
+    fs.mkdirSync(path.dirname(report), { recursive: true });
+    fs.writeFileSync(start, JSON.stringify({ schema: 'ravenseat.launch.v1', mode: 'local', role: 'track', task_id: 'T1', track_id: 'T1', attempt_id: 'a1', client: 'claude', class: 'K', delivery: 'code', branch: 'queue/T1', base_branch: 'main', root: repo, worktree, prompt_file: prompt, report_file: report, scratchpad: dir }));
+    const works = { note: path.join(dir, 'builder.pid'), ignoresEof: true, turn: [{ write: ['new.txt', 'new\n'], commit: 'new.txt' }, say('RESULT status=DONE branch=queue/T1 commits=1')] };
+    const builder = { id: 'claude', builder: { program: 'x', proves: [], transport, command: command(works), readEvent } };
+    const record = await CR.runStarted(start, { adapter: builder, program });
+    expect(record).toMatchObject({ done: true, outcome: 'done', exit_code: 0, commits: 1, report_status: 'DONE' });
+    expect(PI.pidAlive(pidIn('builder.pid'))).toBe(false);
+
+    // The reviewer is stopped in the middle of its prompt.
+    const asked = path.join(dir, 'reviewer-reviewer.md');
+    fs.writeFileSync(asked, 'the review\n');
+    const hangs = { note: path.join(dir, 'reviewer.pid'), ignoresCancel: true, turn: [{ write: [path.join(dir, 'asked.txt'), 'x'] }, { hang: true }] };
+    const reviewer = { id: 'claude', helper: { program: 'x', proves: [], transport, settings: () => ({}), command: command(hangs), readEvent } };
+    const clients = { ...CL, currentHost: () => 'claude', host: () => reviewer, runsAsAgent: () => false, clientFor: () => reviewer };
+    let file = '';
+    const spawnRunner = (f: string) => {
+      file = f;
+      const { run, state_file } = JSON.parse(fs.readFileSync(f, 'utf8'));
+      fs.writeFileSync(state_file, JSON.stringify({ run })); // it says that it runs, as the real process does
+      return { pid: 0 };
+    };
+    RVS.reviewerLines([{ role: 'reviewer', prompt: asked }], { id: 'T1', root: dir }, { clients, spawnRunner, findProgram: () => program });
+    let stop = () => {};
+    const run = RVS.runHelper(file, { clients, program, onStop: (f: () => void) => (stop = f) });
+    try {
+      await until(() => fs.existsSync(path.join(dir, 'asked.txt')));
+    } finally {
+      stop();
+    }
+    expect((await run).outcome).toBe('stopped');
+    expect(PI.pidAlive(pidIn('reviewer.pid'))).toBe(false);
+  }, 60_000);
+
   // e2e-ok: the takeover script and the deliveries command themselves; both must follow the rule of the GONE line.
   it('SELF-REPORT-1: a crashed fix round with uncommitted work is not DELIVERED in the takeover, nor listed by deliveries; a clean one is', async () => {
     const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-takeover-')));

@@ -32,9 +32,10 @@
 // The finish file wakes the orchestrator; it is not evidence. The builder can write in its own scratch folder, so
 // receive, the gates and merge stay the boundary for its work.
 //
-// The transport (start, events, permission, stop, finish) is the seam for other ways to run a client. Only jsonLines is
-// built: a command that takes its prompt on stdin and prints JSON lines. stop ends the process tree the transport itself
-// started, by its pid, and never after that process has exited (its pid can be another program's by then).
+// The transport (start, events, permission, stop, finish) is the seam for other ways to run a client. jsonLines is the one an
+// adapter gets that names none: a command that takes its prompt on stdin and prints JSON lines. clients/acp/transport.js talks
+// both ways with an agent. stop ends the process tree the transport itself started, by its pid, and never after that process has
+// exited (its pid can be another program's by then).
 //
 // Where it starts nothing (checkStart): outside the task's own worktree and branch; in a project Ravenseat is copied into
 // (scripts/orchestrator); and with settings the builder may have changed (settingsWhy). That last check reads .mcp.json and
@@ -48,7 +49,8 @@
 // it `guarded` is demanded (SELF-CORE-1). `place(p, ask)` (optional) puts the client's own files in the worktree before a start and
 // gives what the line that the builder was launched says about them; `placed` (path -> exact text) names the files settingsWhy
 // lets through there though the main checkout has none (AGY-HOST-SETUP-1). `envDefaults` (optional; a `helper` can have it too): variables
-// the client gets when they are not set here (COMPACT-CLIENTS-1).
+// the client gets when they are not set here (COMPACT-CLIENTS-1). `transport` (optional; a `helper` can have it too): the function
+// used in place of jsonLines. What command() gives besides args and input reaches it as `session`.
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
@@ -399,14 +401,23 @@ function checkStart(p, deps = {}) {
 
 // ---- The transport for a command that prints JSON lines ----------------------------------------------------------------
 
+/** A line as a JSON object, or null for anything else. */
+function jsonRow(text) {
+  try {
+    const raw = JSON.parse(text);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null; // error-ignored: a line that is not JSON is no event; a run without a success event is not done
+  }
+}
+
 /**
- * @param {{ command: string, args: string[], cwd: string, env?: object, onEvent: (raw: object) => void, spawn?: Function,
- *   killTree?: (pid: number) => void, platform?: string }} o
- * @returns {{ start: (x: { input: string }) => Promise<number>, permission: Function, stop: () => void,
- *   errorText: () => string, finish: () => Promise<{ code: number|null, signal: string|null }> }} errorText: the end of its
- *   stderr as it was written, so it can hold anything: only errorTail may store it
+ * One program and its output as lines: what jsonLines and clients/acp/transport.js share. `start(opened)` gives the pid, and
+ * `opened` its stdin, as soon as it runs. `onLong` gets the first characters of a line that was dropped for its length.
+ * @param {{ command: string, args: string[], cwd: string, env?: object, onLine: (text: string) => void, onLong?: (head: string) => void,
+ *   spawn?: Function, killTree?: (pid: number) => void, platform?: string }} o
  */
-function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = require('node:child_process').spawn, killTree = require('./treeRun.js').killTree, platform = process.platform }) {
+function lineProcess({ command, args, cwd, env = process.env, onLine, onLong = () => {}, spawn = require('node:child_process').spawn, killTree = require('./treeRun.js').killTree, platform = process.platform }) {
   let child = null;
   let exited = false;
   let resolveEnd;
@@ -418,30 +429,22 @@ function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = req
   let errText = '';
   let rest = '';
   let tooLong = false;
-  const line = (text) => {
-    let raw;
-    try {
-      raw = JSON.parse(text);
-    } catch {
-      return; // error-ignored: a line that is not JSON is no event; a run without a success event is not done
-    }
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) onEvent(raw);
-  };
   const feed = (text) => {
     const parts = (rest + text).split('\n');
     rest = parts.pop();
     for (const p of parts) {
-      if (!tooLong) line(p);
+      if (!tooLong) onLine(p);
       tooLong = false;
     }
     if (rest.length > MAX_LINE) {
+      if (!tooLong) onLong(rest.slice(0, 4000));
       rest = '';
       tooLong = true;
     }
   };
 
   return {
-    start({ input }) {
+    start(opened) {
       return new Promise((resolve, reject) => {
         // Its own process group on POSIX, so stop reaches what it started; on Windows the tree is found by the pid.
         child = spawn(command, args, { cwd, env, shell: false, windowsHide: true, detached: platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
@@ -455,7 +458,7 @@ function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = req
           setTimeout(end, CLOSE_GRACE_MS).unref?.();
           child.on('close', () => {
             feed(decoder.end());
-            if (rest && !tooLong) line(rest);
+            if (rest && !tooLong) onLine(rest);
             rest = '';
             end();
           });
@@ -466,18 +469,39 @@ function jsonLines({ command, args, cwd, env = process.env, onEvent, spawn = req
         child.stderr.on('error', () => {}); // error-ignored: as above
         child.stdin.on('error', () => {}); // error-ignored: a program that ends before it reads; its exit code says it
         child.on('spawn', () => {
-          child.stdin.end(input);
+          opened(child.stdin);
           resolve(child.pid);
         });
       });
     },
-    /** A command has nobody to ask while it runs, so the answer is always no. */
-    permission: () => ({ allow: false, why: 'a command run has nobody to ask' }),
     stop() {
       if (child?.pid > 0 && !exited) killTree(child.pid);
     },
     errorText: () => errText,
     finish: () => ended,
+  };
+}
+
+/**
+ * @param {{ command: string, args: string[], cwd: string, env?: object, onEvent: (raw: object) => void, spawn?: Function,
+ *   killTree?: (pid: number) => void, platform?: string }} o
+ * @returns {{ start: (x: { input: string }) => Promise<number>, permission: Function, stop: () => void,
+ *   errorText: () => string, finish: () => Promise<{ code: number|null, signal: string|null }> }} errorText: the end of its
+ *   stderr as it was written, so it can hold anything: only errorTail may store it
+ */
+function jsonLines({ onEvent, ...o }) {
+  const run = lineProcess({
+    ...o,
+    onLine(text) {
+      const raw = jsonRow(text);
+      if (raw) onEvent(raw);
+    },
+  });
+  return {
+    ...run,
+    start: ({ input }) => run.start((stdin) => stdin.end(input)),
+    /** A command has nobody to ask while it runs, so the answer is always no. */
+    permission: () => ({ allow: false, why: 'a command run has nobody to ask' }),
   };
 }
 
@@ -506,6 +530,7 @@ const FAILURES = Object.freeze({
   quota: 'the client has no quota left',
   'no-final-message': 'the client ended without a final message',
   'denied-tool': 'the client was denied a tool it asked for, so its work may not be whole',
+  unfinished: 'the client did not finish its work, and its error text says why',
 });
 const failureOf = (e) => (e.success !== true && Object.hasOwn(FAILURES, String(e.failure)) ? e.failure : null);
 
@@ -599,6 +624,7 @@ function appendEvent(file, type, more = {}) {
 
 /**
  * Runs the builder of one start file to its end and writes the finish file. Never throws for what the client does.
+ * The transport is the one given (tests, another machine), else the adapter's own (`builder.transport`), else jsonLines.
  * @param {object} p the start file, checked (checkStart)
  * @param {{ adapter: object, program: { command: string, pre: string[] }|null, transport?: Function, limitMs?: number,
  *   pollMs?: number, tipOf?: Function, newCommits?: Function, commitWork?: Function, uncommitted?: Function, onStop?: (stop: () => void) => void,
@@ -606,7 +632,7 @@ function appendEvent(file, type, more = {}) {
  *   queue's pause when the client had no quota left, and gives its end (lib/usageLimit.js pauseAfterRun; runStarted hands it in)
  * @returns {Promise<object>} the result record
  */
-async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, onQuota = async () => null, ...deps }) {
+async function runBuilder(p, { adapter, program, transport = adapter.builder.transport ?? jsonLines, limitMs = RUN_LIMIT_MS, pollMs = POLL_MS, onStop = () => {}, onQuota = async () => null, ...deps }) {
   const d = { tipOf, newCommits, commitWork, uncommitted, ...deps };
   const proves = adapter.builder.proves ?? ['guarded'];
   const files = runFiles(p.report_file, p.attempt_id);
@@ -633,6 +659,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
   let code = null;
   let signal = null;
   let line = null;
+  let prompt = {};
   let before = null;
   let reportBefore = null;
   let giveUp = () => {};
@@ -653,6 +680,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
       return;
     }
     log('client_event', e.log, false);
+    if (e.prompted) log('prompt_sent', prompt);
     for (const k of ['model', 'session', 'cost', 'usage', 'denials', 'error']) if (e[k] != null) seen[k] = e[k];
     if (e.permission) log('permission', line.permission(e.permission));
     // Fails closed: the session must have given its client's proofs before its first own turn, and before any success.
@@ -674,11 +702,13 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     reportBefore = stampOf(p.report_file);
     log('run_started', { pid: process.pid });
     if (!program) throw Object.assign(new Error('not installed'), { startError: true });
-    const c = adapter.builder.command(p);
-    line = transport({ command: program.command, args: [...program.pre, ...c.args], cwd: p.worktree, env: { ...adapter.builder.envDefaults, ...process.env }, onEvent });
+    const { args, input, ...session } = adapter.builder.command(p);
+    prompt = { prompt_file: p.prompt_file, bytes: Buffer.byteLength(input) };
+    line = transport({ command: program.command, args: [...program.pre, ...args], cwd: p.worktree, env: { ...adapter.builder.envDefaults, ...process.env }, onEvent, session });
     try {
-      const pid = await line.start({ input: c.input });
-      log('prompt_sent', { pid, prompt_file: p.prompt_file, bytes: Buffer.byteLength(c.input) });
+      const pid = await line.start({ input });
+      if (line.promptLater) log('client_started', { pid });
+      else log('prompt_sent', { pid, ...prompt });
     } catch (e) {
       throw Object.assign(new Error(String(e?.message ?? 'start')), { startError: true });
     }
@@ -690,7 +720,7 @@ async function runBuilder(p, { adapter, program, transport = jsonLines, limitMs 
     if (e?.startError) startError = true;
     else {
       runnerError = true;
-      line?.stop(); // a runner that cannot follow its client leaves none behind
+      line?.stop({ now: true }); // a runner that cannot follow its client leaves none behind, and it ends right after this
     }
     seen.error ??= str(e?.message);
     log('error', { what: e?.startError ? 'start' : 'runner', code: str(e?.code) });
@@ -1056,7 +1086,10 @@ module.exports = {
   uncommitted,
   checkStart,
   readObject,
+  jsonRow,
+  lineProcess,
   jsonLines,
+  errorTail,
   verdict,
   runBuilder,
   launchRun,

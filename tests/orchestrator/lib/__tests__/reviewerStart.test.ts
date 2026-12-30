@@ -1007,6 +1007,59 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     expect(g.result).toMatchObject({ missing: [], high: [] });
   });
 
+  describe('ACP-CORE-1: a client that names its own transport, here one for an agent that speaks ACP', () => {
+    const FIX = path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'acp');
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { acpLines } = require(`${LIB}/clients/acp/transport.js`) as any;
+    const { readEvent } = require(`${LIB}/clients/acp/events.js`) as any;
+    const { fakeChild } = require(path.join(FIX, 'fakeAgent.cjs')) as any;
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const say = (text: string) => ({ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+    const config = [{ id: 'model', type: 'select', category: 'model', currentValue: 'a/small', options: [{ value: 'a/small' }, { value: 'a/big' }] }];
+
+    /** One review with Codex leading, on the client "claude" of these tests, which speaks ACP here. */
+    async function acp(script: object, session: object = {}, more: object = {}) {
+      let child: any;
+      const transport = (o: any) => acpLines({ ...o, platform: 'linux', closeMs: 5, spawn: () => (child = fakeChild(script)), killTree: () => child.die(null, 'SIGKILL') });
+      const agent = { ...other, helper: { ...other.helper, transport, readEvent, command: (p: any) => ({ args: ['acp'], input: p.input, ...session }), ...more } };
+      const clients = { ...codexLeads, adapters: [agent, codex], clientFor: (x: unknown) => (x === 'codex' ? codex : agent) };
+      const r = await receive(clients, { types: ['reviewer'], setting: { review: 'claude' } });
+      return { r, clients, state: await RS.runHelper(r.started[0].file, { clients, program: PROGRAM }), child };
+    }
+
+    it('acceptance 1 and 3: it ends as done with the review from its last message, and an edit it asked for is refused', async () => {
+      const ask = { toolCall: { toolCallId: 't1', kind: 'edit' }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] };
+      const { r, clients, state, child } = await acp({ config, turn: [say('FINDINGS H=9 M=0 L=0'), { ask }, { update: { sessionUpdate: 'tool_call', toolCallId: 't2' } }, say('FINDINGS H=0 M=0 L=0')] }, { model: 'a/big' });
+      expect(state).toMatchObject({ outcome: 'done', model: 'a/big', session_id: 'fake-session' });
+      expect(state).not.toHaveProperty('error_tail');
+      expect(child.seen.at(-1).result).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect((await gate(r.folder, ['reviewer'], clients)).result).toMatchObject({ missing: [], high: [] });
+    });
+
+    it('acceptance 2: a model it does not have: no prompt, and the wait line says where the reason is, never the reason', async () => {
+      const { r, clients, state, child } = await acp({ config }, { model: 'a/none' });
+      expect(state).toMatchObject({ outcome: 'unfinished', error_tail: expect.stringContaining('does not offer the model a/none') });
+      expect(child.seen.map((m: any) => m.method)).not.toContain('session/prompt');
+      const [line] = wait(r.folder, clients);
+      expect(line).toContain(`${RS.OUTCOMES.unfinished} (its error text: error_tail in ${r.prompts[0].file.replace(/\.md$/, '.state.json')})`);
+      expect(line).not.toContain('a/none');
+    });
+
+    it('after a takeover the host runs with its own transport', async () => {
+      const rows: string[] = [];
+      const own = (t: any) => ({ start: async () => (rows.push(t.args[0]), t.onEvent(good())), stop: () => {}, finish: async () => ({ code: 0 }) });
+      const before = (codex.helper as any).transport;
+      (codex.helper as any).transport = own;
+      try {
+        const { state } = await acp({ needsAuth: true });
+        expect(state).toMatchObject({ outcome: 'done', client: 'codex', fell_back: 'not-signed-in' });
+        expect(rows).toEqual(['codex']);
+      } finally {
+        (codex.helper as any).transport = before;
+      }
+    });
+  });
+
   it('acceptance 3: one task names another client for its reviews than the setting does, also the host itself', async () => {
     const away = await receive(claudeLeads, { types: ['reviewer'], setting: { review: 'claude' }, routes: { review: { client: 'codex', model: 'm-9' } } });
     expect(away.started.map((s) => [s.run.client, s.run.model])).toEqual([['codex', 'm-9']]);
