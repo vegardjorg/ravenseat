@@ -1,6 +1,6 @@
 // =============================================================
 // issues.mjs: the board's issue routes: GET /api/issues (what the sources that are on have fetched) and the actions
-// issues-import, issues-dismiss, issues-later, issues-fetch and issues-every.
+// issues-import, issues-dismiss, issues-later, issues-check, issues-fetch and issues-every.
 //
 // Every action runs the terminal's own `ravenseat issues ...` (cli/issues.mjs): an import only proposes. The board never
 // asks a source itself: when one is due it starts the same detached `issues poll --if-due --quiet` the pulse starts.
@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const GI = require('../../lib/githubIssues.js');
 const HW = require('../../lib/hideWindows.cjs');
+const IC = require('../../lib/issueCheck.js');
 const IS = require('../../lib/issueSources.js');
 const KK = require('../../lib/queueConfig.js');
 const ST = require('../../lib/issueStore.js');
@@ -64,6 +65,11 @@ export function issueAction(type, b, c) {
     if (as !== 'plan' && as !== 'task') return no('import as plan or task');
     return run(['issues', 'import', ...words, '--as', as], `issues import ${names} as ${as}`);
   }
+  if (type === 'issues-check') {
+    // Named issues, or all that wait. In the background: a check takes minutes.
+    const words = b.items === undefined ? [] : issueWords(b);
+    return words ? run(['issues', 'check', ...words, '--background'], `issues check ${words.join(' ')}`.trim()) : no('invalid issue numbers');
+  }
   if (type !== 'issues-fetch' && type !== 'issues-every') return undefined;
   const source = String(b.source ?? '');
   if (!ST.SOURCE.test(source)) return no('invalid source');
@@ -103,8 +109,9 @@ export async function getIssues(ctx, req, res) {
   if (ctx.demoOn) return json(res, 200, { ok: true, page: IS.pageData(ST.emptyStore(), []) });
   let store;
   let sources;
+  let config;
   try {
-    const config = KK.config({ fresh: true });
+    config = KK.config({ fresh: true });
     const plugins = IS.sourcePlugins({ config, root: ctx.MAIN_TREE });
     // With no source on, no file is read.
     store = GI.pollSetup(config).enabled || plugins.length ? ST.readStore(ctx.FOLDER) : ST.emptyStore();
@@ -116,5 +123,6 @@ export async function getIssues(ctx, req, res) {
   const kickedAt = Date.parse(store.kickedAt ?? '');
   const held = now - lastKick < KICK_HOLD_MS || (Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS);
   if (!held && sources.some((s) => IS.isDue(store, s, now)) && kickPoll(ctx)) lastKick = now;
-  return json(res, 200, { ok: true, page: IS.pageData(store, sources) });
+  const checks = sources.length ? IC.pageInfo({ folder: ctx.FOLDER, config, store, sources: sources.map((s) => s.id), now }) : null;
+  return json(res, 200, { ok: true, page: IS.pageData(store, sources, undefined, checks) });
 }

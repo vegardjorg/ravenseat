@@ -69,8 +69,9 @@ function isDue(store, source, nowMs) {
 }
 
 /**
- * What a plugin's script printed, as { list } or { failed, detail }. An answer with items and not one usable is a failure,
- * so nonsense never closes what is stored. text goes to the caller only: the store never keeps it.
+ * What a plugin's script printed, as { list, given } or { failed, detail }. An answer with items and not one usable is a
+ * failure, so nonsense never closes what is stored. given: how many it had, also those left out. text goes to the caller
+ * only: the store never keeps it. cut: the text was longer.
  */
 function readAnswer(stdout, mask = String) {
   const no = (detail) => ({ failed: 'answer', detail });
@@ -85,11 +86,12 @@ function readAnswer(stdout, mask = String) {
   const str = (v) => (typeof v === 'string' ? mask(v) : null);
   const list = new Map();
   for (const x of a.issues.slice(0, ANSWER_ITEMS_MAX)) {
-    if (!isObject(x) || typeof x.key !== 'string' || !ST.KEY.test(x.key) || !GI.cleanTitle(str(x.title))) continue;
-    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: (str(x.text) ?? '').slice(0, TEXT_MAX) });
+    if (!isObject(x) || typeof x.key !== 'string' || !ST.KEY.test(x.key) || typeof x.title !== 'string') continue;
+    const text = str(x.text) ?? '';
+    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { cut: true } : {}) });
   }
   if (a.issues.length && !list.size) return no('no item has both a key and a title');
-  return { list: [...list.values()] };
+  return { list: [...list.values()], given: a.issues.length };
 }
 
 /** Asks one plugin for its open issues: readAnswer's answer, or { failed, detail }. detail is one masked line, never stored. */
@@ -120,10 +122,16 @@ async function fetchPlugin(plugin, { root, env = process.env, run = null }) {
   return readAnswer(r.stdout, mask);
 }
 
-/** What the Issues page shows, from the store and the sources that are on (pure). */
-function pageData(store, sources, cli = 'ravenseat') {
+/** What the Issues page shows, from the store and the sources that are on (pure). checks: issueCheck.js pageInfo. */
+function pageData(store, sources, cli = 'ravenseat', checks = null) {
   const ids = sources.map((s) => s.id);
+  const { states = {}, ...shown } = checks ?? {};
+  const row = (x) => {
+    const id = ST.idOf(x.source, x.key);
+    return { ...x, id, ...(Object.hasOwn(states, id) ? { standing: states[id] } : {}) };
+  };
   return {
+    ...(checks ? { checks: shown } : {}),
     on: sources.length > 0,
     count: ST.newItems(store, ids).length,
     waiting: ST.reviewItems(store, ids).length,
@@ -139,7 +147,7 @@ function pageData(store, sources, cli = 'ravenseat') {
         fault: s.plugin?.paused ? { message: 'the plugin is paused', fix: `run ${cli} plugins enable ${s.id}`, at: null } : fault,
       };
     }),
-    groups: ST.groupItems(store, ids).map((g) => ({ ...g, items: g.items.map((x) => ({ ...x, id: ST.idOf(x.source, x.key) })) })),
+    groups: ST.groupItems(store, ids).map((g) => ({ ...g, items: g.items.map(row) })),
     hidden: ST.hiddenCounts(store, ids),
   };
 }

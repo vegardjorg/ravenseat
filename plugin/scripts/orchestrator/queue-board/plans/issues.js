@@ -16,9 +16,24 @@
   const ROWS = 100;
   const TURN_ON = 'ravenseat settings set issues.poll.enabled on';
 
-  const TYPE = Object.freeze({ security: 'Security', bug: 'Bug', wish: 'Wish', question: 'Question', unchecked: 'Not checked yet' });
+  const TYPE = Object.freeze({ security: 'Security', bug: 'Bug', wish: 'Wish', question: 'Question', unclear: 'Unclear', suspicious: 'Suspicious', unchecked: 'Not checked yet' });
   const STATE = Object.freeze({ new: 'New', later: 'Later', dismissed: 'Dismissed', imported: 'Made into a plan or task' });
-  const STATUS = Object.freeze({ real: 'real', 'already-fixed': 'already fixed', unclear: 'unclear', 'not-ours': 'not ours', suspicious: 'suspicious' });
+  const STATUS = Object.freeze({ real: 'real', 'already-fixed': 'already fixed', unclear: 'unclear', 'not-ours': 'not ours' });
+  /** Where an issue stands with the check (lib/issueCheck.js standing), in the order of the counts. */
+  const KIND = Object.freeze({
+    checked: 'checked',
+    suspicious: 'suspicious',
+    running: 'being checked',
+    waiting: 'waiting for a check',
+    failed: 'not checked, it failed',
+    off: 'not checked',
+    dismissed: 'dismissed',
+    imported: 'made into a plan or task',
+  });
+  /** The words of lib/issueCheck.js SUSPICIOUS: all that is said of such an issue. */
+  const SUSPICIOUS = 'This issue set off the prompt injection filter. Read it yourself.';
+  /** While a check runs, the page is read again this often. */
+  const WATCH_MS = 5_000;
   const VERDICT = Object.freeze({ yes: 'yes', maybe: 'maybe', no: 'no', 'no-direction': 'no project direction to compare with' });
   const FROM = Object.freeze({ you: 'chosen by you', plugin: 'from the plugin', default: 'the default' });
 
@@ -32,15 +47,16 @@
   const post = (h, body) => (h.post ?? window.QueueBoard.write)('/api/action', body);
 
   const allItems = (page) => (page?.groups ?? []).flatMap((g) => g.items);
-  const typeOf = (x) => x.check?.type ?? 'unchecked';
+  const typeOf = (x) => (!x.check ? 'unchecked' : x.check.suspicious ? 'suspicious' : (x.check.type ?? 'unclear'));
 
   /** The chosen source, or 'all' when it is not on any more: the menu has no option for it then. */
   const sourceIn = (page, source) => ((page?.sources ?? []).some((s) => s.id === source) ? source : 'all');
 
   /** The groups with only the items the filters let through; state 'open' is new and later. No empty group. */
-  function filtered(page, { type = 'all', source: chosen = 'all', state = 'open' } = {}) {
+  function filtered(page, { type = 'all', source: chosen = 'all', state = 'open', check = 'all' } = {}) {
     const source = sourceIn(page, chosen);
     const fits = (x) =>
+      (check === 'all' || !page.checks || x.standing?.kind === check) &&
       (type === 'all' || typeOf(x) === type) &&
       (source === 'all' || x.source === source) &&
       (state === 'all' || (state === 'open' ? x.state === 'new' || x.state === 'later' : x.state === state));
@@ -67,6 +83,12 @@
   /** The issues that have a row now, in the order of the page. */
   const drawn = (page, st) => filtered(page, st).flatMap((g) => g.items).slice(0, st.limit);
 
+  /** The buttons a row has for its state. A suspicious issue is made into nothing here: a person reads it first. */
+  const buttonsOf = (x) => {
+    if (x.state === 'imported') return [];
+    return ['task', 'plan', 'later', 'dismiss'].filter((b) => (b === 'later' ? x.state !== 'later' : b === 'dismiss' ? x.state !== 'dismissed' : !x.check?.suspicious));
+  };
+
   /**
    * Where the focus goes after a button of x was pressed, as a function of the new data: the next row (the one before when x
    * was the last), so a long list does not jump to its top. A press that changed nothing keeps its own button.
@@ -78,13 +100,23 @@
       const now = drawn(page, h.issues());
       const same = now.find((y) => y.id === x.id);
       if (same && same.state === x.state) return `issues-${how}:${x.id}`;
-      const rows = new Map(now.filter((y) => y.state !== 'imported').map((y) => [y.id, y]));
+      const rows = new Map(now.filter((y) => buttonsOf(y).length).map((y) => [y.id, y]));
       const id = [...before.slice(at + 1), ...before.slice(0, at).reverse()].find((y) => rows.has(y));
       if (!id) return 'issues-heading';
       // The same button in that row, or its first one when it does not have it.
-      const gone = (how === 'later' && rows.get(id).state === 'later') || (how === 'dismiss' && rows.get(id).state === 'dismissed');
-      return `issues-${gone ? 'task' : how}:${id}`;
+      const has = buttonsOf(rows.get(id));
+      return `issues-${has.includes(how) ? how : has[0]}:${id}`;
     };
+  }
+
+  let timer = null;
+  /** Reads the page again in a moment while a check runs, or when one was just started. */
+  function watch(h, started = false) {
+    if (timer || !window.setTimeout || !(started || h.issues().data?.checks?.busy)) return;
+    timer = window.setTimeout(() => {
+      timer = null;
+      load(h);
+    }, WATCH_MS);
   }
 
   /** Reads the page's data. A read that is on its way is older than the caller, so it is waited for and not used. */
@@ -93,6 +125,7 @@
     const loading = read(h, focus);
     h.setIssues({ loading, at: Date.now() }, { redraw: false });
     await loading;
+    watch(h);
   }
 
   /** Reads the data when there is none, or when it is older than maxAge. */
@@ -141,6 +174,14 @@
   function mark(h, x, how) {
     const text = how === 'later' ? 'left for later' : 'dismissed';
     return write(h, `${how}:${x.id}`, { type: `issues-${how}`, items: [x.id] }, () => `${nameOf(x, h.issues().data)} ${text}.`, focusAfter(h, x, how));
+  }
+
+  /** Starts a check of x, or of all that wait. It runs in the background, so the answer comes later. */
+  async function checkNow(h, x = null) {
+    const focus = x ? `issues-check:${x.id}` : 'issues-check';
+    const said = () => `The check of ${x ? nameOf(x, h.issues().data) : 'the issues that wait'} is started. The answer comes here in a few minutes.`;
+    await write(h, x ? `check:${x.id}` : 'check', { type: 'issues-check', ...(x ? { items: [x.id] } : {}) }, said, focus);
+    watch(h, true);
   }
 
   function fetchNow(h, s) {
@@ -203,11 +244,18 @@
     const el = h.el;
     const c = x.check;
     const a = x.assess;
+    const s = x.standing;
+    if (c?.suspicious) return el('div', { class: 'plans-issues-found' }, el('p', { text: SUSPICIOUS }));
     const out = [];
+    if (s?.kind === 'running') out.push(el('p', { text: 'It is being checked now.' }));
+    // That the check is off, or has no client, is said once for all of them above the list.
+    if (s?.kind === 'failed' || s?.kind === 'waiting') out.push(el('p', { text: `Not checked: ${s.why}.` }));
     if (c) {
       const at = [day(c.at), c.commit ? `at ${c.commit.slice(0, 9)}` : null].filter(Boolean).join(' ');
       out.push(el('p', { text: `Checked ${at}: ${STATUS[c.status] ?? c.status}.${c.summary ? ` ${c.summary}` : ''}` }));
       if (c.places.length) out.push(el('p', { class: 'plans-issues-places' }, c.places.map((p) => el('code', { text: p }))));
+      if (c.readAll === false) out.push(el('p', { text: 'Only the first part of the issue was read.' }));
+      if (s?.changed) out.push(el('p', { text: `The issue was changed after this check.${s.why ? ` Not checked again: ${s.why}.` : ''}` }));
     }
     if (a) {
       const more = [a.size ? `size ${a.size}` : null, a.decision ? `decision ${a.decision}` : null].filter(Boolean).join(', ');
@@ -225,6 +273,8 @@
     const link = { target: '_blank', rel: 'noopener noreferrer' };
     const act = (text, how, title, onclick) =>
       button(h, { text, busy: `${how}:${x.id}`, focus: `issues-${how}:${x.id}`, title, label: `${text}: ${name}`, onclick });
+    const has = buttonsOf(x);
+    const canCheck = page.checks?.on && !page.checks.why && !x.check?.suspicious && (x.state === 'new' || x.state === 'later');
     return el(
       'li',
       { class: 'plans-issues-row', 'data-issue': x.id },
@@ -248,15 +298,16 @@
         ),
         foundEl(h, x),
       ),
-      x.state === 'imported'
+      !has.length
         ? null
         : el(
             'div',
             { class: 'plans-issues-actions' },
-            act('Make task', 'task', 'Proposes it as a task: nothing starts until you approve it', () => propose(h, x, 'task')),
-            act('Make plan', 'plan', 'Proposes it as a plan in the Inbox: nothing starts', () => propose(h, x, 'plan')),
-            x.state === 'later' ? null : act('Later', 'later', 'Stays in the list, no longer counted as new', () => mark(h, x, 'later')),
-            x.state === 'dismissed' ? null : act('Dismiss', 'dismiss', 'Not listed or counted again; the State filter still finds it', () => mark(h, x, 'dismiss')),
+            has.includes('task') ? act('Make task', 'task', 'Proposes it as a task: nothing starts until you approve it', () => propose(h, x, 'task')) : null,
+            has.includes('plan') ? act('Make plan', 'plan', 'Proposes it as a plan in the Inbox: nothing starts', () => propose(h, x, 'plan')) : null,
+            canCheck ? act('Check now', 'check', 'A model reads it against the code; uses your own quota', () => checkNow(h, x)) : null,
+            has.includes('later') ? act('Later', 'later', 'Stays in the list, no longer counted as new', () => mark(h, x, 'later')) : null,
+            has.includes('dismiss') ? act('Dismiss', 'dismiss', 'Not listed or counted again; the State filter still finds it', () => mark(h, x, 'dismiss')) : null,
           ),
     );
   }
@@ -289,7 +340,7 @@
   }
 
   function filtersEl(h, page, shown) {
-    const st = { ...h.issues(), source: sourceIn(page, h.issues().source) };
+    const st = { check: 'all', ...h.issues(), source: sourceIn(page, h.issues().source) };
     const pick = (id, label, options) =>
       select(h, { id: `issues-filter:${id}`, label, value: st[id], options, onchange: (v) => h.setIssues({ [id]: v, limit: ROWS }, { focus: `issues-filter:${id}` }) });
     return h.el(
@@ -298,7 +349,40 @@
       pick('type', 'Type', [['all', 'All types'], ...Object.entries(TYPE)]),
       pick('source', 'Source', [['all', 'All sources'], ...page.sources.map((s) => [s.id, s.title])]),
       pick('state', 'State', [['open', 'New and later'], ...Object.entries(STATE), ['all', 'All']]),
+      page.checks ? pick('check', 'Check', [['all', 'All'], ...Object.entries(KIND)]) : null,
       h.el('span', { class: 'plans-issues-hint', role: 'status', text: `${shown} shown` }),
+    );
+  }
+
+  /**
+   * How it stands with the check: every issue the sources gave is in one of the counts, and each count opens its issues. Those
+   * that could not be read have no row, so they are only counted.
+   */
+  function checksEl(h, page) {
+    const el = h.el;
+    const c = page.checks;
+    if (!c) return null;
+    const show = (kind) => h.setIssues({ type: 'all', source: 'all', state: 'all', check: kind, limit: ROWS }, { focus: 'issues-filter:check' });
+    const counts = Object.keys(KIND)
+      .filter((k) => c.counts[k])
+      .map((k) => el('button', { type: 'button', class: 'link-button', text: `${c.counts[k]} ${KIND[k]}`, 'data-focus': `issues-count:${k}`, onclick: () => show(k) }));
+    const usd = c.cost ? `$${c.cost.usd.toFixed(c.cost.usd < 0.1 ? 3 : 2)}` : null;
+    return el(
+      'section',
+      { class: 'plans-issues-checks', 'aria-label': 'Check of the issues' },
+      !c.on ? el('p', { class: 'plans-issues-hint' }, 'A model can read each issue against the code, with your own quota. To turn it on: ', h.cliChip(c.turnOn)) : null,
+      c.on && c.why ? el('p', { class: 'plans-issues-fault', text: `No issue is checked: ${c.why}.` }) : null,
+      counts.length || c.unread
+        ? el('p', { class: 'plans-issues-meta' }, counts, c.unread ? el('span', { text: `${c.unread} could not be read, so ${c.unread === 1 ? 'it is' : 'they are'} only at the source` }) : null)
+        : null,
+      c.on && !c.why
+        ? el(
+            'p',
+            { class: 'plans-issues-meta' },
+            button(h, { text: 'Check now', busy: 'check', focus: 'issues-check', label: 'Check now: the issues that wait', title: 'At most 20 a day, and 3 a day from one author', onclick: () => checkNow(h) }),
+            usd ? el('span', { text: `One check costs ${usd} (the average of ${c.cost.runs})` }) : null,
+          )
+        : null,
     );
   }
 
@@ -371,6 +455,7 @@
     } else if (!p.on) body.push(el('p', { class: 'plans-issues-off' }, 'No issue source is on. To show GitHub issues here: ', h.cliChip(TURN_ON)), hiddenEl(h, p));
     else
       body.push(
+        checksEl(h, p),
         ...listEl(h, p),
         el(
           'section',

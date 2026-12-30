@@ -1,0 +1,1 @@
+Added: a model can check each fetched issue against the code and say on the Issues page what it is and where, off by default (`issues.check.enabled`). It can only read, in a copy of your tracked files.

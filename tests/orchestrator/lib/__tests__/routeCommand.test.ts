@@ -27,8 +27,12 @@ const change = (own: any, kind: string, client: string, model: string | null = n
 describe('the rows', () => {
   it('acceptance 1: one row per kind of work, with the client and model that does it now; the standard is the leader', () => {
     const all = RT.rowsOf({ cfg: cfgOf(), host });
-    expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Spare', 'Review', 'Security review', 'Plan check', 'External review', 'Check of findings']);
-    for (const r of all.filter((x: any) => x.kind !== 'spare')) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: r.kind === 'adversarial' ? { client: 'claude' } : null, goesTo: 'Anthropic', problem: null });
+    expect(all.map((r: any) => r.title)).toEqual(['Build', 'Investigate', 'Spare', 'Review', 'Security review', 'Plan check', 'External review', 'Check of findings', 'Issue check']);
+    // The issue check has a model of its own, and only a client that is proven to read only can be chosen.
+    expect(rows().issues).toMatchObject({ who: 'Claude', model: 'sonnet', set: null, standard: 'Standard (Claude, sonnet)', goesTo: 'Anthropic' });
+    expect(change({}, 'issues', 'codex')).toMatch(/not proven that Codex can be held to reading only/);
+    expect(change({}, 'issues', 'claude', 'haiku')).toEqual({ clientRoutes: { issues: { client: 'claude', model: 'haiku' } } });
+    for (const r of all.filter((x: any) => x.kind !== 'spare' && x.kind !== 'issues')) expect(r, r.kind).toMatchObject({ who: 'Claude', model: null, set: r.kind === 'adversarial' ? { client: 'claude' } : null, goesTo: 'Anthropic', problem: null });
     expect(rows().review.standard).toBe('Standard (Claude)');
     expect(rows().adversarial.standard).toBe('Standard (another provider than the builder)');
   });
