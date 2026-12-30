@@ -294,7 +294,9 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     ['an indented question that starts with inline code', LIST.replace('Rec: nei.', 'Rec: nei.\n   `npm test` is slow, is it worth a check?')],
     ['an indented question before a reply hint', LIST.replace('Rec: nei.', 'Rec: nei.\n   Is it worth a check? Reply: ja')],
     ['an indented quoted question', LIST.replace('Rec: nei.', 'Rec: nei.\n   > Is it worth a check?')],
-    ['a quoted question before the list', `> Which ones do we take?\n\n${LIST}`],
+    ['an indented quote of two lines', LIST.replace('Rec: nei.', 'Rec: nei.\n   > The check is new.\n   > Is it worth a check?')],
+    ['an indented quoted question between two items', LIST.replace('3. **TESTS-1', '\n   > Is it worth a check?\n\n3. **TESTS-1')],
+    ['a quoted question before the list',`> Which ones do we take?\n\n${LIST}`],
     ['a quoted line that asks nothing after the list', `${LIST}\n\n> The report is saved.`],
   ])('LIST-END-1: %s leaves the list as it is', (_name, text) => {
     const g = given([session(text), owner('Som anbefalt')]);
@@ -340,7 +342,9 @@ describe('YES-LIST-1: a plain yes to a numbered list of proposals', () => {
     // LIST-END-1: the same question as a block quote, or with a start that ownWords blanks out.
     ['a quoted question right under the last item', [session(LIST.replace('Rec: nei.', 'Rec: nei.\n> Shall I push now?')), owner('Ja')], 'Ja', IDS],
     ['a quoted question after a blank line', [session(`${LIST}\n\n> Shall I push now?`), owner('Ja')], 'Ja', IDS],
-    ['a question under the last item that starts with inline code', [session(LIST.replace('Rec: nei.', 'Rec: nei.\n`main` is green, shall I push now?')), owner('Ja')], 'Ja', IDS],
+    ['an indented quoted question after a blank line', [session(`${LIST}\n\n   > Shall I push now?`), owner('Ja')], 'Ja', IDS],
+    ['an indented quoted question a blank line under the last item', [session(LIST.replace('Rec: nei.', 'Rec: nei.\n\n   > The report is saved.\n   > Shall I push now?')), owner('Ja')], 'Ja', IDS],
+    ['a question under the last item that starts with inline code',[session(LIST.replace('Rec: nei.', 'Rec: nei.\n`main` is green, shall I push now?')), owner('Ja')], 'Ja', IDS],
     ['a question under the last item that starts with quoted words', [session(LIST.replace('Rec: nei.', 'Rec: nei.\n"main" is green, shall I push now?')), owner('Ja')], 'Ja', IDS],
     ['a list with no recommendation',[session('Merged today:\n1. LINK-1: the link fault\n2. STOP-1: the stop code'), owner('Ja')], 'Ja', ['LINK-1', 'STOP-1']],
     ['a list shown as a quote', [session(LIST.replace(/^/gm, '> ')), owner('Ja')], 'Ja', IDS],

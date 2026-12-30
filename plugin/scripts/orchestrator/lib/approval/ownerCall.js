@@ -229,23 +229,25 @@ function itemIds(text) {
  * and a recommendation ("1. **T-1:** fix the link. Rec: yes."), or null. In the session's own words (ownWords: a list shown
  * as a quote or code is none). null too when the text asks something outside the list: a yes may then answer that. A
  * question on a line of its own, not indented, right under the last item is outside it, and so is one set as a block quote
- * after the last item (LIST-END-1). A list with no recommendations (a status list) is no proposal. null as well when an
- * item that is no proposal asks something (EXT-GUARDS-1).
+ * after the last item, unless it is indented with no blank line before it (LIST-END-1). A list with no recommendations (a
+ * status list) is no proposal. null as well when an item that is no proposal asks something (EXT-GUARDS-1).
  */
 function proposalList(text) {
   let items = [];
   const rest = [];
   let cur = null;
   let quoted = ''; // '?' when a block quote after the newest item asks something
+  let under = false; // only indented lines since the newest item, so an indented quote is still a part of it
   // LIST-END-1: ownWords blanks out code and quotes, so what the line was is marked on it first: its indent, a quoted question.
   const marked = String(text ?? '')
     .replace(/\*\*/g, '')
-    .replace(/^>.*$/gm, (line) => (hasQuestionMark(line.replace(REPLY_HINT, '')) ? QUOTED_ASK : line))
+    .replace(/^([ \t]*)>.*$/gm, (line, indent) => (indent && INDENTED) + (hasQuestionMark(line.replace(REPLY_HINT, '')) ? QUOTED_ASK : ''))
     .replace(/^[ \t]+\S.*$/gm, `$&${INDENTED}`);
   const own = ownWords(marked).replace(REPLY_HINT, '');
   for (const raw of own.split(/\r?\n/)) {
     const line = raw.replaceAll(INDENTED, '');
     const m = LIST_ITEM.exec(line);
+    under = Boolean(m) || (under && raw.includes(INDENTED));
     if (m) {
       if (Number(m[1]) === 1) {
         rest.push(...items.map((x) => x.text));
@@ -255,7 +257,7 @@ function proposalList(text) {
       quoted = '';
     } else if (line === QUOTED_ASK) {
       cur = null;
-      quoted = '?';
+      if (!under) quoted = '?';
     } else if (cur && line.trim()) {
       cur.text += ` ${line.trim()}`;
       if (!raw.includes(INDENTED)) cur.under = `${cur.under ?? ''}\n${line}`;

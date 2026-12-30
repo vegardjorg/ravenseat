@@ -96,7 +96,7 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
   const guard = L.startGuard(queue, dailyUsage, { now });
   if (guard) lines.push(`The queue starts nothing now: ${guard.summary ?? guard.message ?? guard.stop}.`);
 
-  const next = L.selectNext(queue, now, { uncommitted });
+  const next = L.selectNext(queue, now, { uncommitted, skip });
   if (next.some((x) => x.id === id)) {
     lines.push(guard ? 'Without that stop it is among the ones fill starts now.' : 'It is among the ones fill starts now.');
     return head(guard ? `ready, held by ${guard.stop}` : 'ready: starts at the next fill');
@@ -120,15 +120,15 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
   const full = fullLimits(o, use);
   for (const t of full) lines.push(`${t}.`);
   // Its place: what selectNext would start with every slot free and no review WIP limit.
-  const wide = L.selectNext({ ...queue, limits: { ...g, maxConcurrent: tasks.length + 1, maxReview: null } }, now, { uncommitted });
+  const wide = L.selectNext({ ...queue, limits: { ...g, maxConcurrent: tasks.length + 1, maxReview: null } }, now, { uncommitted, skip });
   const place = wide.findIndex((x) => x.id === id);
   if (place >= 0) lines.push(`Place ${place + 1} of ${wide.length} among the tasks that could start (by focus step, then score).`);
   else if (!full.length) {
     // No limit is full before the round: a task ahead of it fills one, or conflicts with it.
-    const byLimit = L.selectNext({ ...queue, limits: noLimits(queue) }, now, { uncommitted }).some((x) => x.id === id);
+    const byLimit = L.selectNext({ ...queue, limits: noLimits(queue) }, now, { uncommitted, skip }).some((x) => x.id === id);
     lines.push(`A task picked ahead of it in the same round ${byLimit ? 'fills a limit it needs (maxDPlus, maxDb or maxPerDomain)' : 'conflicts with it (files or DB objects)'}.`);
   }
-  const soft = softLockWaits(queue, o, { L, now, uncommitted, chosen: next.map((x) => x.id) });
+  const soft = softLockWaits(queue, o, { L, now, uncommitted, skip, chosen: next.map((x) => x.id) });
   for (const s of soft) lines.push(`It ${s}: the ready tasks that share no file start before it, whatever its score.`);
   if (guard) return head(`waiting, and held by ${guard.stop}`);
   if (heldByReview) return head('waiting: the review column is full (maxReview)');
