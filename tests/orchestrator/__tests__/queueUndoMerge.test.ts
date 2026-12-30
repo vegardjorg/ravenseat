@@ -243,7 +243,8 @@ describe('ravenseat undo <id>: the refusals change nothing', () => {
     const p = project();
     p.merged('A-1', { 'lib/a.js': "exports.name = () => 'A';\n" });
     fs.writeFileSync(path.join(p.repo, 'lib', 'a.js'), 'changed\n');
-    refused(p, ['undo', 'A-1', '--yes'], /uncommitted/);
+    const r = refused(p, ['undo', 'A-1', '--yes'], /uncommitted/);
+    expect(r.out).toContain('lib/a.js'); // the whole name: the first line of git status starts with a space
     expect(p.find('A-1').status).toBe('done');
   });
 

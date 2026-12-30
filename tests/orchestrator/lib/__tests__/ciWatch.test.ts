@@ -132,6 +132,13 @@ describe('ciWatch (pure)', () => {
     expect(mission({ gatesGreen: true })).toContain('The local gates were green on that commit');
   });
 
+  it('the fix task says what the red stops: the push by default, merge too only with push.ciRedBlocksMerge', () => {
+    const mission = (o: object) => String(CW.fixTask({ sha: SHA, branch: 'develop', runs: [run()], reportFile: '/q/r.md', ...o }).mission);
+    expect(mission({})).toContain('The next push of develop stops until this task is merged or CI is green again; ravenseat merge goes on.');
+    expect(mission({})).not.toContain('refuses every other track');
+    expect(mission({ blocksMerge: true })).toContain('ravenseat merge refuses every other track until this task is merged');
+  });
+
   it('the infra question: a strict id, a recommendation and choices', () => {
     expect(CW.questionId(SHA)).toBe('ci-abcdef1-infra');
     const q = CW.infraQuestion({ sha: SHA, branch: 'develop', items: [{ run: run({ conclusion: 'cancelled' }), kind: 'infra', reason: 'cancelled' }], reportFile: '/q/r.md' });

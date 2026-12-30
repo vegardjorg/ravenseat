@@ -767,13 +767,17 @@ function startList(ids, machine, look) {
 
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
 export function cmdStart() {
-  const ids = positional(1, ['--machine', '--scratchpad', '--agent', '--run', '--by']);
+  // Every flag with a value a start reads, also --session and --host (pulseCursor): one left out counts as a task id.
+  const ids = positional(1, ['--machine', '--scratchpad', '--agent', '--run', '--by', '--session', '--host']);
   const [id] = ids;
   if (!id) die('start <id>: no task id was given. Nothing was started.');
   if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));
   const machines = a.includes('--machine') ? require('./lib/machineShare.js').namesOf(val('--machine')) : [];
   if (!machines)
     die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
+  // A start here takes one task (one guard answer, one agent line); fill is the command that starts several.
+  if (!machines.length && ids.length > 1)
+    die(`start takes one task at a time without --machine, and got ${ids.length}: ${ids.join(', ')}. Nothing was started. To start them all: ${CLI} fill --ids ${ids.join(',')}`);
   const oneList = machines.length === 1 && a.includes('--one-list');
   if (!oneList && (machines.length > 1 || (machines.length && ids.length > 1))) return void sendMany(ids, machines).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);

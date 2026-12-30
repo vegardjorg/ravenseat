@@ -29,19 +29,20 @@ const at = (o: { PATH?: string; LOCALAPPDATA?: string }, savedPath: () => string
 });
 
 describe('a client program that is not on this PATH', () => {
-  it('only on the saved user PATH: installed, restart to load PATH', () => {
+  it('only on the saved user PATH: installed, and a restart is only for typing its name', () => {
     const o = at({}, () => [empty, saved].join(path.delimiter));
     expect(CP.presence('antigravity', o)).toEqual({ bin: 'agy', where: 'saved', dir: saved });
     const row = CP.doctorRow('antigravity', o);
     expect(row.status).toBe('INFO');
-    expect(row.message).toContain('installed, restart to load PATH');
-    expect(row.message).toContain(saved);
+    expect(row.message).toContain(`installed, and Ravenseat starts it from ${saved}`);
+    expect(row.message).not.toContain('restart');
+    expect(row.fix).toMatch(/^only needed to type agy in a terminal: restart /);
   });
 
   it('only in the known install folder: installed, also when the saved PATH cannot be read', () => {
     const o = at({ LOCALAPPDATA: local }, () => null);
     expect(CP.presence('antigravity', o)).toEqual({ bin: 'agy', where: 'folder', dir: known });
-    expect(CP.doctorRow('antigravity', o).message).toContain('installed, restart to load PATH');
+    expect(CP.doctorRow('antigravity', o).message).toContain(`installed, and Ravenseat starts it from ${known}`);
   });
 
   it('nowhere, and a saved PATH that cannot be read: not found, as before', () => {

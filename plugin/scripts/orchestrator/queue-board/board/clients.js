@@ -15,7 +15,7 @@
 /** The badge for each state the server gives a client; `checking` until ?part=clients has answered. */
 const CLIENT_STATES = {
   installed: { text: 'Installed', tone: ' tone-ok' },
-  restart: { text: 'Installed, restart needed', tone: ' tone-warn' },
+  restart: { text: 'Installed, not on PATH', tone: ' tone-ok' },
   missing: { text: 'Not installed', tone: '' },
   unknown: { text: 'Status unknown', tone: '' },
   checking: { text: 'Checking …', tone: '' },
@@ -84,7 +84,7 @@ function clientFacts(r, clients) {
       el('span', { class: `badge${CLIENT_STATES[state].tone}`, 'data-state': state, text: CLIENT_STATES[state].text }),
     ),
     state === 'restart'
-      ? el('p', { class: 'setting-explanation', text: `Restart Claude Code, its terminal and this board: ${r.bin} is in ${r.dir}, which they have not loaded.` })
+      ? el('p', { class: 'setting-explanation', text: `Ravenseat starts ${r.bin} from ${r.dir}. A restart of Claude Code and its terminal is only needed to type ${r.bin} in a terminal.` })
       : null,
     // Always in sight, never a tip, until the adapter says otherwise.
     r.facts.status ? el('p', { class: 'setting-meta', 'data-client-status': r.id }, el('strong', { text: r.facts.status })) : null,
