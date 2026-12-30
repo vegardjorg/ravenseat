@@ -216,6 +216,9 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
     ['1 ja', `1. ${ASK}\n2. Shall I start DX-2?`],
     ['yes to 1', `1. ${ASK} Recommend: yes.\n2. Shall I start DX-2? Recommend: no.`],
     ['DX-1: ja', ASK],
+    ['Ja takk', ASK],
+    ['yes please', ASK],
+    ['Ja takk. Som anbefalt.', `${ASK} Recommend: yes.`],
   ])('%j to %j passes', (said, asked) => {
     expect(find(call(said), said, OFF, { asked })?.decision).toBe('allow');
   });

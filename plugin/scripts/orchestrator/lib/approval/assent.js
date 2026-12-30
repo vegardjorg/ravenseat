@@ -669,7 +669,8 @@ const bareAdvice = (t) => t.replace(/[*_]/g, '').replace(NO_BRANCH, ' ').replace
  * Do the owner's words answer "is it a false alarm?"? "Ok" and "do it" may accept another proposal, so they never do. "As
  * recommended" does when every advice in the text, a quoted one too, starts with a yes.
  */
-function answersAlarm({ item, said }, asked) {
+function answersAlarm({ item, said: words }, asked) {
+  const said = words.replace(/ (?:please|thanks|thank you|(?:tusen )?takk)(?= |$)/g, '');
   if (/^(?:yes|ja)(?: (?:to|til))?$/.test(said)) return !adviceStops({ upToNext: bareAdvice(item.upToNext) }, bareAdvice(asked), false);
   const advice = advicesIn(bareAdvice(asked));
   return /^(?:(?:yes|ja) )?(?:as recommended|som anbefalt)$/.test(said) && advice.length > 0 && advice.every((t) => /^(?:yes|ja)\b/i.test(t));
