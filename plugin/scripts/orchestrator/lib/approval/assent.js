@@ -5,7 +5,7 @@
 // =============================================================
 'use strict';
 
-const { ownerLineKey, plainWords, splitSaid } = require('./ownerSaid.js');
+const { ownerLineKey, plainWords, splitSaid, readingOf, SECRET_FLAG, sendsBranch, secretCodes } = require('./ownerSaid.js');
 const { valuesOf } = require('./calls.js');
 const { idWords, callIds, lineTokens, lineNamesCall, allowFlags, commandWordsBeforeIds, namesId, BARE_ASSENTS, LINE_VERBS, askedIds, ownWords, hasQuestionMark, quotesQuestion } = require('./ownerLine.js');
 
@@ -437,6 +437,7 @@ function yesCovers(line, call, { ids = [], files = [], trusted = false, stopped 
       });
     }
     if (!ids.length) return false;
+    if (secretMerge(call)) return yesToFalseAlarm(line, call, ids);
     const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
     const answers = name === 'resolve' || name === 'decide';
     // An edit that does more than give files (a new mission, a class) is named by its command word, as any other step.
@@ -625,12 +626,80 @@ function mergeYesLack(line, call, { stopWhy = null, short = false } = {}) {
     const yes = yesTo(line.text, askedItems(asked), String(call?.name ?? '').toLowerCase());
     const ids = callIds(call).ids;
     if (!yes.length || ids.length !== 1) return null;
+    if (secretMerge(call)) return codeFits(call, asked) ? `does not ask only if the possible secret in ${ids[0].toUpperCase()} is a false alarm` : 'is about other findings than the code in --reading';
     const lack = plainLack(yes, asked, call, ids);
     if (lack) return lack;
     const tokens = lineTokens(yes.map((x) => x.item.text).join('\n'));
     return allowFlags(call).every((f) => tokens.has(f.slice(2))) ? null : stopWhy;
   } catch {
     return null; // error-ignored: the refusal keeps its general text
+  }
+}
+
+// ---- SECRET-YES-1: a yes to "Is the possible secret in T-1 a false alarm?" (merge --allow-secret, pull-request mode) -----
+
+/** A merge past a found secret that sends the branch, with no other override flag (ownerSaid.js secretCall judges the rest). */
+const secretMerge = (call) => sendsBranch(call) && String(call?.name ?? '').toLowerCase() === 'merge' && allowFlags(call).join() === SECRET_FLAG;
+const FALSE_ALARM = /(?<![\p{L}\p{N}])(?:false (?:alarm|positive)s?|falske? (?:alarm(?:er)?|positiv))(?![\p{L}\p{N}])/iu;
+const SECRET_WORD = /(?<![\p{L}\p{N}])(?:secret|key|token|password|credential|hemmelig|nøkkel|nøkler|passord)/iu;
+/** What else a merge can call a false alarm: a text with such a word must name the secret too. */
+const OTHER_ALARM = /(?<![\p{L}\p{N}])(?:gate|guard|review|test|build|check|lint|port|vakt|sjekk)/iu;
+/**
+ * The closed set of questions a plain yes answers; "§" stands for the task's id, "¤" for a path. Any other word may make the
+ * question about something else, and then the refusal gives the one to ask.
+ */
+const ASKS_FALSE_ALARM = new RegExp(
+  [
+    '^(?:§ ?[:,–—-] )?(?:(?:can you confirm|do you confirm|kan du bekrefte) (?:that |at )?)?(?:(?:is|are|er) )?',
+    '(?:it|this|that|den|det|dette|(?:(?:the|this|that|these|den|det|de|denne|dette|disse) )?(?:(?:possible|suspected|reported|flagged|mulige) )?',
+    '(?:secret|key|token|password|credential|finding|hit|hemmelighet(?:en|ene)?|nøkkel(?:en)?|nøklene|passord(?:et)?|token(?:et)?|funn(?:et|ene)?)s?)',
+    String.raw`(?:,? (?:\(?secret [0-9a-f]{12}\)?|(?:(?:found|funnet) )?(?:in|on|for|of|i|på) (?:(?:task|oppgave) )?(?:§|${MERGE_FILE}(?::\d+)?)))*`,
+    String.raw`(?: (?:is|are|er))? (?:(?:a|an|en|et) )?(?:false (?:alarm|positive)s?|falske? (?:alarm(?:er)?|positiv))\?$`,
+  ].join(''),
+  'iu',
+);
+
+/** Is the call about the findings the owner was shown? A question that names codes covers those alone. */
+function codeFits(call, asked) {
+  const shown = secretCodes(asked);
+  const own = secretCodes(readingOf(call));
+  return own.length > 0 && (!shown.length || own.every((c) => shown.includes(c)));
+}
+
+/** Does this item ask if the possible secret in the task `id`, and in no other, is a false alarm? */
+function asksFalseAlarm(item, asked, call, id, advised = false) {
+  const names = askedNames([item], call, [id]);
+  const [text = '', ...more] = sentencesOf(item);
+  if (more.length || names.size !== 1 || !names.has(id) || adviceStops(item, asked, advised)) return false;
+  return ASKS_FALSE_ALARM.test(text.replace(ownId(id), '§')) && (SECRET_WORD.test(item.text) || !OTHER_ALARM.test(item.text));
+}
+
+/** Is the owner's line a plain yes to one such question? */
+function yesToFalseAlarm(line, call, ids) {
+  const asked = line?.loose?.asked ?? line?.asked;
+  if (ids.length !== 1 || !codeFits(call, asked)) return false;
+  const answered = answeredBy(yesTo(line.text, askedItems(asked), 'merge'), call, ids);
+  return answered.length === 1 && !answersSeveral(answered, asked) && asksFalseAlarm(answered[0].item, asked, call, ids[0], answered[0].advised);
+}
+
+/**
+ * May an owner line in other words than a plain yes pass this merge? It holds no known no and no question, and it either
+ * names the task (named) and a false alarm, or answers the one question about it. The rest (its age, its one use, the
+ * --reading that quotes it) findings.js checks as for every override. Never throws.
+ */
+function lineSaysFalseAlarm(line, call, named) {
+  try {
+    const text = String(line?.text ?? '');
+    const asked = line?.loose?.asked ?? line?.asked ?? '';
+    const [id, ...more] = callIds(call).ids.map((x) => String(x).toLowerCase());
+    if (!id || more.length || !codeFits(call, asked) || hasQuestionMark(text)) return false;
+    // Without its id: the t of T-1 is no "don't".
+    if (require('./ownerCall.js').saysNo(plainWords(text.replace(ownId(id), ' ')))) return false;
+    const own = ownWords(text);
+    if (named && FALSE_ALARM.test(own) && (SECRET_WORD.test(own) || !OTHER_ALARM.test(own))) return true;
+    return oneQuestion(asked) && asksFalseAlarm(askedItems(asked)[0], asked, call, id);
+  } catch {
+    return false; // error-ignored: no pass; the refusal gives the question to ask
   }
 }
 
@@ -663,6 +732,7 @@ module.exports = {
   askedItems,
   yesCovers,
   mergeYesLack,
+  lineSaysFalseAlarm,
   choiceAsked,
   trustWords,
   lineMode,

@@ -8,11 +8,11 @@
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral, byValues, builtIn, POWER_TOKEN, pluginPowerOf } = require('./calls.js');
-const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid } = require('./ownerSaid.js');
+const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid, SECRET_FLAG, sendsBranch, secretCall, secretCodes, secretQuestion } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags, otherCommands } = require('./ownerLine.js');
-const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, mergeYesLack, choiceAsked, trustWords, lineMode } = require('./assent.js');
+const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, mergeYesLack, lineSaysFalseAlarm, choiceAsked, trustWords, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, guardStop } = require('./ownerCall.js');
 const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine, SPENT } = require('./ownerCall.js');
@@ -704,6 +704,8 @@ function dataWordsLine(command, platform = process.platform) {
  * ownerAssent (OWNER-YES-1, the hidden row approvals.assent, a value or a reader): 'loose' widens the owner line (a short
  * assent covers the ids its question part named, an older line stays usable 30 min); anything else, a missing option too, is 'rigid' (HF-FLOW-C as before). The push guard passes 'loose'
  * for a missing key, the setting's default.
+ * deliver (SECRET-YES-1, merge.deliver; missing = 'local'): with any other value, null for one that can not be read too, a
+ * merge --allow-secret passes only on the owner's line, whatever ask, queueWork and ownerLineMode say, else it is a deny.
  */
 function overrideFinding(command, o = {}) {
   if (typeof o.ownerLine === 'function') {
@@ -720,6 +722,7 @@ function overrideFinding(command, o = {}) {
     if (clean !== UNREAD) return clean;
   }
   // PLF-29: an alias or shell function next to the CLI word and an override token is one unread queue call.
+  if (mayHideSecret(command, o.deliver) && WRAPPER_DEFS.some((re) => re.test(command)) && !onlyLiteralQueueCalls(command)) return unreadSecretDeny();
   const byGroup = o.outboundOnly && o.queueWork && QUEUE_WORK_TOKEN.test(command);
   if ((!o.outboundOnly || byGroup || POWER_TOKEN.test(command)) && aliasWrapsQueue(command)) {
     return {
@@ -731,6 +734,17 @@ function overrideFinding(command, o = {}) {
   }
   return findingOf(command, o, false);
 }
+
+/**
+ * SECRET-YES-1: can the part of a line the guard cannot read hold a merge --allow-secret that sends a branch? The line names
+ * the CLI anywhere, also right after a "=" (`alias m=ravenseat`), and holds the parts of the flag.
+ */
+const CLI_ANYWHERE = new RegExp(`(?<![\\w-])(?:${NAMES.CLI_PATTERN}|queue|queue-board)\\b`, 'i');
+function mayHideSecret(command, deliver) {
+  const text = String(command ?? '').replace(/['"`\\^]/g, ''); // the shell takes these out of a word
+  return sendsBranch({ deliver }) && /allow-/i.test(text) && /secret/i.test(text) && CLI_ANYWHERE.test(text);
+}
+const unreadSecretDeny = () => ownerFlagLineDeny({ name: 'merge', args: [SECRET_FLAG], deliver: null }, 'unread');
 
 /** PERM-12D: the line text that looks like a push, a deploy or a migration (the critical shapes the time budget keeps asking for). */
 const CRITICAL_SHAPED = [
@@ -822,16 +836,23 @@ function lineIsOld(line, now) {
   return now - at > ASSENT_KEEP_MS || at > now + ASSENT_KEEP_MS;
 }
 
+/** SECRET-YES-1: the question a merge past a found secret needs a yes to, or null for any other call. */
+function secretAsk(call) {
+  const [id, ...more] = callIds(call).ids;
+  return sendsBranch(call) && allowFlags(call).includes(SECRET_FLAG) && id && !more.length ? secretQuestion(String(id).toUpperCase(), readingOf(call)) : null;
+}
+
 /** LOCK-GUARD-1 (owner 17.12 freshness rule): the deny for owner calls whose newest owner line is over 30 min old. */
 function ownerLineOldDeny(found, now) {
   const shown = [...new Set(found.map(({ call }) => callShown(call)))].join(', ');
   const mins = Math.max(...found.map(({ at }) => Math.floor((now - at) / 60000)));
+  const asks = found.map(({ call }) => secretAsk(call)).filter(Boolean);
   return {
     decision: 'deny', // refusal: owner-line-old
     rule: 'owner-line-old',
     reason:
       `OWNER LINE GUARD: ${shown} runs on the owner's word, and the owner's newest chat line is ${mins} minutes old (over 30). ` +
-      'An old line never approves a later step: ask the owner in chat, then run the call on their fresh answer.',
+      `An old line never approves a later step: ask the owner in chat${asks.length ? ` "${asks.join(' ')}"` : ''}, then run the call on their fresh answer.`,
   };
 }
 
@@ -871,7 +892,8 @@ function shortAsk(call, ids, files = []) {
   const upper = (s) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
   // An answer that grants files names its choice too: else choiceAsked holds the yes to one that is not recommended.
   const choice = name === 'resolve' && /^choice /.test(answerShown(call)) ? ` with ${answerShown(call)}` : '';
-  const step = files.length
+  const secret = secretAsk(call);
+  const step = secret ? secret : files.length
     ? `May ${what} change ${files.join(', ')}${choice}?`
     : name === 'resolve' || name === 'decide'
       ? `${what}: go with ${answerShown(call)}?`
@@ -1155,6 +1177,7 @@ function findingOf(
     tool = undefined,
     pluginMay = () => [],
     sameProject = () => false,
+    deliver = 'local',
   } = {},
   cleanOnly = false,
 ) {
@@ -1240,10 +1263,19 @@ function findingOf(
     // PUSH-FRICTION-1 (P1-5): the line the call was read from, so a single-quoted word is read as the literal it is.
     call.line = String(command ?? '');
     call.knownId = knownId; // OWNER-LINE-PLAIN-1: ids are read as the queue wrote them (ownerLine.js queueKnows)
-    if (outboundOnly && !ALWAYS_RULES.has(o.rule)) {
+    call.deliver = elsewhere ? null : deliver; // the merge of another project may send its branch
+    const secret = !inText && secretCall(call, o);
+    const alone = secret && flagOwnerCall(call, o) && callIds(call).ids.length === 1 && !unsafeBeside(c);
+    // No code: the merge itself would refuse, after the owner's one yes was used up here.
+    if (secret && (!alone || secretCodes(readingOf(call)).length !== 1)) {
+      flagDenies.push(ownerFlagLineDeny(call, alone ? 'nocode' : 'alone'));
+      continue;
+    }
+    if ((outboundOnly || secret) && !ALWAYS_RULES.has(o.rule)) {
       const covering = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
       const group = covering ?? (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o) ? answerGroup(call.name, groups) : null);
-      if (!group) continue;
+      if (!group && !secret) continue;
+      const dialogMode = modeOf(ownerLineMode) === 'ask' && !secret;
       // LOCK-GUARD-1 (owner 17.12, item 3): an owner call with no --owner-said is read as if it quoted the owner's newest
       // chat line (autoSaid); the hook takes the line itself and records it with the call (recordAutoSaid, a note).
       const ownerCall = OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''));
@@ -1321,6 +1353,7 @@ function findingOf(
         if (!recordedOwnerAnswer(c2, o, cand.text, protectedPaths, grantDialog)) continue;
         quotedReal = true;
         const named = lineNamesCall(cand.text, c2);
+        if (secret && !lineSaysFalseAlarm(cand, c2, named)) continue;
         // r7 (security H2): a trust-setting call passes only on the owner's own line, never on the --reading.
         if (!named && (trusted || !readingCovers(c2))) continue;
         // READING-BIND-1 (review H4): a merge override passes on a reading only when it names the merge's task ids and
@@ -1345,10 +1378,10 @@ function findingOf(
       const files = filesOf(call, qFiles);
       const itsChoice = String(call.name ?? '') !== 'resolve' || typeof questionOf !== 'function' || choiceAsked(newest, call, questionOf(yesIds[0]));
       // MERGE-YES-PLAIN-1 (FR-268): the merge guard's own stop of this merge, so a plain question about it needs no flag.
-      const stop = flagCall && newest && !byLine && !byReading ? guardStop(call, newest, { taskOf, tipOf }) : null;
+      const stop = flagCall && !secret && newest && !byLine && !byReading ? guardStop(call, newest, { taskOf, tipOf }) : null;
       const stopped = stop?.open === true;
       const onNewest =
-        loose && itsChoice && !byLine && newest != null && !lineIsOld(newest, now) &&
+        (loose || secret) && itsChoice && !byLine && newest != null && !lineIsOld(newest, now) &&
         (autoSaid || sameOwnerLine(raw, newest.text) || answerLines(newest.text).some((l) => sameOwnerLine(raw, l))) &&
         lineOwnerCall(said(newest.text), o, protectedPaths, false);
       const byYes = onNewest && !isBulk && yesCovers(newest, call, { ids: yesIds, files, trusted, stopped });
@@ -1379,7 +1412,7 @@ function findingOf(
       // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
       // spend key is the owner message alone, so a second call on the same "yes" is spent.
       // OWNER-ASK-FIX-1: with loose, yesCovers alone reads a short yes to a merge override (its flag, its advice).
-      const short = matches && itsChoice && !byYes && !byList && !byLine && !byReading && !(loose && flagCall);
+      const short = matches && itsChoice && !byYes && !byList && !byLine && !byReading && !((loose || secret) && flagCall);
       const byAssent = short && assentNamesCall(line, call, { stopped });
       // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
       const byLoose = loose && short && !byAssent && looseAssentNamesCall(line, call);
@@ -1396,8 +1429,8 @@ function findingOf(
         ? null
         : byAssent
           ? `${line.key}\u0000assent`
-          : byLoose || (byYes && !isGrant)
-            ? looseKey()
+          : byLoose || secret || (byYes && !isGrant)
+            ? looseKey() // for a secret too: one owner line sends one commit, whatever else the call or its --reading says
             : isGrant
               ? // Two questions of one round may grant one task two files, so a short yes spends per task and files.
                 `${grantKey()}${byYes ? `\u0000${[...files].sort().join(',')}` : ''}`
@@ -1438,7 +1471,7 @@ function findingOf(
       // a second call on a key an earlier call of the same command took (used) is spent too. A spend that could not be
       // recorded is a deny that says so (spendWhy).
       const spentWhy = !line ? null : keysSpentWhy(spent, used, keys);
-      if (named && line && spentWhy && modeOf(ownerLineMode) !== 'ask') {
+      if (named && line && spentWhy && !dialogMode) {
         spentCalls.push({ call, why: spentWhy, ids: yesIds, files });
         spentLine = spentLine ?? line;
         continue;
@@ -1450,14 +1483,14 @@ function findingOf(
         continue;
       }
       // OWNER-LINE-PLAIN-1 r2: a merge override on a part of the owner's line: run it again on the whole line.
-      if (flagCall && partLine && !mixed && modeOf(ownerLineMode) !== 'ask') {
+      if (flagCall && partLine && !mixed && !dialogMode) {
         partCalls.push({ call, line: partLine });
         continue;
       }
       // OWNER-GUARD-NODIALOG-1: no line passes the merge override (no --owner-said, no owner line, a quote that is none
       // of the owner's lines, a line that does not name the task): a deny with a pointer. A mixed line keeps its dialog,
       // and so does approvals.ownerLine ask.
-      if (flagCall && !mixed && modeOf(ownerLineMode) !== 'ask') {
+      if (flagCall && !mixed && !dialogMode) {
         const why = !hasSaid ? 'missing' : !line ? 'noline' : needsQuotes ? 'quotes' : !matches && !quotedReal ? 'stale' : 'unnamed';
         // SHORT-YES-ANY-1: with no --owner-said the owner's fresh line is read for the text only (the ready flags), never for a pass.
         const known = quotedLine ?? newest ?? (hasSaid ? null : ownerLineFrom(ownerLine, memo));
@@ -1466,7 +1499,7 @@ function findingOf(
           continue;
         }
         // A short yes to a known question: the refusal says what the question lacked.
-        const lack = why === 'unnamed' && matches && line === newest ? mergeYesLack(newest, call, { stopWhy: stop?.why, short: !loose }) : null;
+        const lack = why === 'unnamed' && matches && line === newest ? mergeYesLack(newest, call, { stopWhy: stop?.why, short: !loose && !secret }) : null;
         flagDenies.push(ownerFlagLineDeny(call, why, lineIsOld(known, now) ? null : known, lack));
         continue;
       }
@@ -1596,6 +1629,7 @@ function findingOf(
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
+  if (unread.length && mayHideSecret(text, deliver)) return unreadSecretDeny();
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text) || POWER_TOKEN.test(text);
   const hidden = texts.length ? null : powerUnread(text, read);
   if (hidden) {

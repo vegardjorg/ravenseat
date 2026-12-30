@@ -485,6 +485,15 @@ describe("SELF-ACCESS-1: the owner's yes in the chat, and no more limits than Cl
     }
   });
 
+  it('SECRET-YES-1: with pull requests a yes to the false-alarm question opens merge --allow-secret, and an invented one does not', async () => {
+    settings.merge = { deliver: 'pull-request' };
+    const asked = asks('Is the possible secret in A-1 (secret 0123456789ab) a false alarm?');
+    const merge = (said: string) => `ravenseat merge A-1 --allow${'-secret'} ${byOwner} --owner-said "${said}" --reading "A-1, secret 0123456789ab: a false alarm"`;
+    expect(await answers(merge('yes'), chat([asked, ...says('yes')]))).toEqual([null, null]);
+    for (const [said, file] of [['made up', chat([asked, ...says('start B-1')])], ['yes', null]] as const)
+      for (const text of await answers(merge(said), file)) expect(text).toMatch(/Is the possible secret in A-1 \(secret 0123456789ab\) a false alarm\?/);
+  });
+
   it('CLIENT-GH-POST-1: a yes to the GitHub post opens it on both events, once, and never for an agent or a marked run', async () => {
     const post = ['ravenseat pr --po', 'st'].join('');
     const session = () => chat([asks(`May I run \`${post}\`?`), ...says('yes')]);

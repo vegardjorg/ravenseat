@@ -8,7 +8,7 @@
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
-const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
+const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall, SECRET_FLAG, sendsBranch, secretCodes, secretQuestion } = require('./ownerSaid.js');
 const { applyFileIds, applyFileNamed, unnamedFileIds, otherCommands, commandLeadsIds, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, URL_WORD, hasQuestionMark } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
@@ -1025,7 +1025,8 @@ function guardStop(call, line, { taskOf = null, tipOf = null } = {}) {
  * lines, or a line that does not name the task. The call does not run and no dialog is raised. why: 'missing',
  * 'noline', 'stale', 'unnamed' or 'quotes' (saidNeedsSingleQuotes). line: the owner line a ready --reading quotes
  * (readyFlagStep). lack: what the question of a short yes lacked (assent.js mergeYesLack): said as the reason, and then no
- * --reading is offered, since the question to ask is known. Never throws.
+ * --reading is offered, since the question to ask is known. SECRET-YES-1: a merge past a found secret (ownerSaid.js
+ * secretCall) has its own question and two more whys: 'alone' (its line or flags) and 'unread'. Never throws.
  */
 function ownerFlagLineDeny(call, why, line = null, lack = null) {
   let ids = [];
@@ -1038,6 +1039,7 @@ function ownerFlagLineDeny(call, why, line = null, lack = null) {
   const shown = ids.length ? ids.join(', ') : 'the task';
   const flags = (call?.args ?? []).map(String).filter((x) => /^--allow-/.test(x)).map((x) => x.split('=')[0]);
   const flag = [...new Set(flags)].join(' ') || 'the override flag';
+  if (sendsBranch(call) && flags.includes(SECRET_FLAG)) return secretLineDeny(call, why, ids, flag, lack);
   const other = otherCommands(line?.text, call);
   const what = lack ? `their short yes does not cover it: the question it answers ${lack}` : {
     missing: 'it has no --owner-said',
@@ -1062,7 +1064,37 @@ function ownerFlagLineDeny(call, why, line = null, lack = null) {
   };
 }
 
+/** SECRET-YES-1: ownerFlagLineDeny for a merge past a found secret: what is missing, and the one question to ask. */
+function secretLineDeny(call, why, ids, flag, lack) {
+  const id = ids.length === 1 ? ids[0] : '<task id>';
+  const [code, ...more] = secretCodes(readingOf(call));
+  const what = lack ? `their short yes does not cover it: the question it answers ${lack}` : {
+    alone: 'it runs alone on its line, for one task, with --by owner and no other override flag (the yes is kept for that commit, so a second merge can take another flag)',
+    nocode: 'its --reading does not name the one code of what the merge found',
+    unread: 'the guard cannot read this line: write the merge out in plain words, alone on its line',
+    missing: 'it has no --owner-said',
+    noline: 'no owner chat line is known',
+    stale: "its --owner-said is not one of the owner's chat lines of the last 30 minutes",
+    quotes: SINGLE_QUOTES_WHY,
+  }[why] ?? `no owner line of the last 30 minutes says that the finding in ${id} is a false alarm`;
+  const next =
+    !code || more.length
+      ? `First run merge ${id} without the flag: it prints what it found and the code (secret ...) that goes in --reading. Then show the owner that and ask in chat "${secretQuestion(id)}"`
+      : why === 'quotes'
+        ? `I${SINGLE_QUOTES_FIX.slice(1)}. Else ask the owner in chat "${secretQuestion(id, code)}"`
+        : `Show the owner what the merge found and ask in chat "${secretQuestion(id, code)}"`;
+  // refusal: owner-flag-line
+  return {
+    decision: 'deny',
+    rule: 'owner-flag-line',
+    reason:
+      `OWNER LINE: merge ${id} ${flag} sends the branch to GitHub only on the owner's word, and ${what}; the call did not run and no dialog was raised. ` +
+      `${next} (a plain yes to it is enough). Then run the merge once with --owner-said "<their line, word for word>". An answer in other words counts when --reading quotes it: "${id}, ${code ?? '<the code>'}: a false alarm because '<their words>'". On a no, do not run it.`,
+  };
+}
+
 module.exports = {
+  saysNo,
   ownerLineSpentDeny,
   ownerLineLateDeny,
   ownerLineIdsDeny,

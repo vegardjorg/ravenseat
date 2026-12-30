@@ -1,0 +1,1 @@
+Hardened: when tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a plain yes to "is it a false alarm?" is enough.

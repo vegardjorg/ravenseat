@@ -724,7 +724,8 @@ function createHost({
       // a loop is no push there. AS_USER is not that session to it, so that session's own answer to this rule counts.
       if (r?.rule === 'unread-push' && answerOf(ask(settings, null, []), 'push').kind === 'pass') continue;
       if (main.kind === 'pass') continue;
-      if (!input.transcript || main.kind !== 'force_ask') return main;
+      // owner-flag-line: a merge past a found secret is refused, not asked, and the owner's yes opens that too (saidYes below).
+      if (!input.transcript || (main.kind !== 'force_ask' && main.rule !== 'owner-flag-line')) return main;
       // A held step alone on its line: the owner's yes to it opens it. Beside another command, that one could be what is held.
       if (!SC.commandList(command).readings.every((commands) => commands.length === 1)) return main;
       const line = withoutEscapes(command);

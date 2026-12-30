@@ -108,8 +108,8 @@ function guardsOrStop({ id, branch, tip, allowGuard }) {
 
 /**
  * Takes the owner's yes that these findings are a false alarm, given on this very call: --allow-secret --by owner, their
- * line in --owner-said, and in --reading the code of what was shown, so it never covers a finding nobody saw. An agent is
- * denied the flag (lib/pushGuard.js). True when it was given and is kept for this commit.
+ * line in --owner-said, and in --reading the code of what was shown, so it never covers a finding nobody saw. The push
+ * guard has checked that the line is the owner's and answers this (lib/approval/findings.js); an agent is denied the flag. True when it was given and is kept for this commit.
  */
 function takeSecretYes({ id, scan, tip, code }) {
   const { raw, reading } = require('./lib/approval/ownerSaid.js').splitSaid(process.argv.slice(2));
@@ -168,7 +168,8 @@ function outboundOrStop({ id, tip, from, ask = false, items = null }) {
       `Take it out of the commits: ${CLI} resume ${id} --reason fix; a real key must be changed too. ` +
       (found === null
         ? 'There are too many to answer as one false alarm.'
-        : `A false alarm, on the owner's word only and for this commit only: ${CLI} merge ${id} --allow-secret --by owner ` +
+        : `If you think it is a false alarm, show the owner that and ask in chat "${require('./lib/approval/ownerSaid.js').secretQuestion(id, code)}" ` +
+          `A plain yes is enough and counts for this commit only. Then run ${CLI} merge ${id} --allow-secret --by owner ` +
           `--owner-said "<their line, word for word>" --reading "${code}: a false alarm" (logged as "secret-overridden").`),
   );
 }
