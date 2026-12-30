@@ -211,12 +211,12 @@ function isOrder(text, cfg) {
 }
 
 /**
- * Is the owner's message the override word for this held push, with no stop word in it (lib/ownerOverride.js answersHold)?
- * The held line says to run the same call again after it. A reading that fails is no: the push waits.
+ * Is the owner's message the override word alone, for this held push (lib/ownerOverride.js answersHold)? The held line says
+ * to run the same call again after it. With more text, or a reading that fails, it is no: the push waits.
  */
 function isOverride(p, text, project, cfg) {
   try {
-    return stopWordIn(text) === null && require('./lib/ownerOverride.js').answersHold(p, { cfg, folder: dataFolderOf(project, cfg) });
+    return require('./lib/ownerOverride.js').answersHold(p, { text, cfg, folder: dataFolderOf(project, cfg) });
   } catch {
     return false; // error-ignored: the push waits for the answer, as for any message
   }

@@ -65,6 +65,12 @@ describe('the word', () => {
     expect(OO.saysWord(text, 'override')).toBe(false);
   });
 
+  it('alone: case, spaces and end punctuation do not matter; anything more does', () => {
+    for (const text of ['override', ' Override. ', 'OVERRIDE !', 'override...\n', '<ide_selection>line 3</ide_selection> override']) expect(OO.isWordAlone(text, 'override'), text).toBe(true);
+    for (const text of ['override, go ahead', 'override. 1', 'override!\nvent på CI', 'override: 🙂', 'override [image]', 'override. [image]', 'override?', '', null]) expect(OO.isWordAlone(text, 'override'), String(text)).toBe(false);
+    expect(OO.isWordAlone('override', null)).toBe(false);
+  });
+
   it("an IDE's blocks before the text are left out, and a word inside one opens nothing", () => {
     const ide = '<ide_opened_file>The user opened a.ts</ide_opened_file> <ide_selection>line 3</ide_selection>';
     expect(OO.saysWord(`${ide} override`, 'override')).toBe(true);
@@ -305,16 +311,18 @@ const CREATE = 'gh repo create team-test --private';
 const PUSH = 'git push origin main';
 
 describe('the word as the newest row, with no reply after it', () => {
-  it('opens the held push on the first retry, once; without a hold for this call, or with a stop word, it opens nothing', async () => {
+  it('opens the held push on the first retry, once; without a hold for this call, or with more text, it opens nothing', async () => {
     const s = live({}, { inside: true });
     s.commit('one.txt');
     s.types('override');
     expect((await s.bash(PUSH)).reason).toMatch(/OWNER FIRST/); // no hold yet
     write(s.transcript, reply(Date.now()));
     expect((await s.bash(PUSH)).reason).toMatch(/^Held \(push-questions\)/);
-    s.types('override, but wait for CI');
-    expect((await s.bash(PUSH)).reason).toMatch(/OWNER FIRST \(stop word "wait"\)/);
-    s.types('override');
+    for (const text of ['override, men ikke før CI er grønn', 'override, but only after CI is green']) {
+      s.types(text);
+      expect((await s.bash(PUSH)).reason, text).toMatch(/OWNER FIRST/);
+    }
+    s.types(' Override! ');
     expect((await s.bash('git push origin HEAD:main')).reason).toMatch(/OWNER FIRST/); // the hold is for another call
     const config = fs.readFileSync(s.ownConfig, 'utf8');
     fs.writeFileSync(s.ownConfig, '{ broken');

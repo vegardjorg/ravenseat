@@ -59,13 +59,19 @@ function wordOf(cfg) {
   return typeof v === 'string' && wordError(v) === null ? v.normalize('NFC') : null;
 }
 
+/** A message's text without what an IDE put before it. */
+const typedText = (text) => text.replace(IDE_BLOCKS, '').normalize('NFKC').trim();
+
 /** Is `text` the word alone, or the word, then a comma, colon, period or exclamation mark, then more? A text with a question mark never is. */
 function saysWord(text, word) {
   if (!isText(text) || !isText(word)) return false;
-  const s = text.replace(IDE_BLOCKS, '').normalize('NFKC').trim();
+  const s = typedText(text);
   const [, first] = /^([\p{L}\p{N}\p{M}]+)(?:\s*[,:.!]+(?:\s|$)|$)/u.exec(s) ?? [];
   return !!first && fold(first) === fold(word) && !/[?؟]/.test(s);
 }
+
+/** Is `text` the word and nothing more? Case, spaces and the end punctuation saysWord takes do not matter. */
+const isWordAlone = (text, word) => saysWord(text, word) && /^[\p{L}\p{N}\p{M}]+[\s,:.!]*$/u.test(typedText(text));
 
 /** JSON with sorted keys, so the same input always gives the same text. */
 function stable(v) {
@@ -171,13 +177,14 @@ function open(folder, call, { rule, word, transcript, now, spend }) {
 }
 
 /**
- * Is the owner's newest message the word for an unused hold of this push? For hook-owner-first.mjs, which then does not wait
- * for a reply. Nothing is used up or opened: the push guard's judge() still decides, with the rule and the commits, which
- * are not known here. Never throws.
+ * Is the owner's newest message the word alone, for an unused hold of this push? For hook-owner-first.mjs, which then does
+ * not wait for a reply. Any more text can be a condition, in any language, so the session answers it first. `text`: the
+ * waiting message as that hook reads it, with a mark for an image. Nothing is used up or opened: the push guard's judge()
+ * still decides, with the rule and the commits, which are not known here. Never throws.
  */
-function answersHold(p, { cfg, folder, env = process.env, now = Date.now() }) {
+function answersHold(p, { text, cfg, folder, env = process.env, now = Date.now() }) {
   try {
-    const call = canUse(p, { cfg, rule: 'push', env }) ? callOf(p) : null;
+    const call = isWordAlone(text, wordOf(cfg)) && canUse(p, { cfg, rule: 'push', env }) ? callOf(p) : null;
     const rec = call && readRecord(folder, call.session, now);
     return !!rec && sameInput(rec, call) && wordAfter(rec, { word: wordOf(cfg), transcript: p.transcript, now }) !== null && isUnused(folder, rec);
   } catch {
@@ -214,4 +221,4 @@ const openedNote = (rule, word) => `The owner answered "${word}", so this one he
 /** The rule name of the guard log row for an opened call (lib/guardLog.js keeps 40 characters). */
 const logRule = (rule) => `override-${rule}`.slice(0, 40);
 
-module.exports = { KEY, DEFAULT_WORD, WINDOW_MS, wordError, wordOf, saysWord, callOf, canUse, recordFile, judge, answersHold, openedNote, logRule };
+module.exports = { KEY, DEFAULT_WORD, WINDOW_MS, wordError, wordOf, saysWord, isWordAlone, callOf, canUse, recordFile, judge, answersHold, openedNote, logRule };
