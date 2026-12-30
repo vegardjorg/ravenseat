@@ -62,7 +62,8 @@
   /**
    * The body for POST /api/plan-to-task without a plan (the dry run adds dry: true, the save adds expect). The
    * description is the mission; without one the title is. The project is also the domain (general without one).
-   * The class is K, unless another client than the default is chosen: that one may only take some classes.
+   * The class is K, unless another client than the default is chosen: that one may only take some classes. With a task type
+   * no class is sent: the type brings its own.
    */
   function body(field, taken = [], extra = {}) {
     const title = String(field?.title ?? '').trim();
@@ -75,7 +76,7 @@
       form: {
         id,
         title,
-        class: client ? String(field.class || 'K') : 'K',
+        ...(field?.type ? { type: String(field.type) } : { class: client ? String(field.class || 'K') : 'K' }),
         domain: project || 'general',
         ...(project ? { project } : {}),
         ...(client ? { client } : {}),
@@ -103,7 +104,8 @@
    * The form. `o.post(path, body)` resolves the server's answer or throws an Error with `.answer` (board/api.js api()).
    * `o.ids()` and `o.projects()` give the queue's task ids (for a free id) and projects (the suggestions). `o.done(answer)`
    * runs after a save. `o.clientField(options)` makes the client choice (board/clients.js) and `o.classes` are the
-   * classes offered with another client; without them the form has neither. Returns { el, state(), submit(), field }.
+   * classes offered with another client; without them the form has neither. `o.typeField(options)` makes the choice of a
+   * task type (board/taskTypes.js), null when there is none to choose. Returns { el, state(), submit(), field }.
    */
   function create(o = {}) {
     const doc = o.document ?? root.document;
@@ -139,11 +141,23 @@
     );
     const klassRow = row('Class', klass);
     klassRow.hidden = true;
+    let typed = ''; // the chosen task type: it brings the class, so the class is not asked for
+    const type = o.typeField?.({
+      id: 'add-task-type',
+      none: 'None, or the one that fits its files and labels',
+      changed: (value, base) => {
+        typed = value;
+        if (base) klass.value = base; // what the client is asked if it can take
+        klassRow.hidden = Boolean(typed) || !client?.value();
+        client?.explain();
+        fromInputs();
+      },
+    });
     const client = o.clientField?.({
       id: 'add-task-client',
       klass: () => klass.value,
       changed: (value) => {
-        klassRow.hidden = !value;
+        klassRow.hidden = Boolean(typed) || !value;
         fromInputs();
       },
     });
@@ -165,6 +179,7 @@
       row('Description (optional)', description),
       row('Project (optional)', project, 'One short word; empty is no project.'),
       list,
+      type?.field,
       ...(client ? [client.field, klassRow] : []),
       errorBox,
       hint,
@@ -180,6 +195,7 @@
       shown = f.state().phase;
       for (const c of [title, description, project, klass]) c.disabled = v.locked;
       client?.lock(v.locked);
+      if (type) type.select.disabled = v.locked;
       add.disabled = v.addDisabled;
       add.textContent = v.addText;
       el.setAttribute('aria-busy', v.busy ? 'true' : 'false');
@@ -204,7 +220,7 @@
     }
 
     const fromInputs = () =>
-      f.input({ title: title.value, description: description.value, project: project.value, client: client?.value(), class: klass.value });
+      f.input({ title: title.value, description: description.value, project: project.value, client: client?.value(), class: klass.value, type: typed });
     for (const c of [title, description, project]) c.addEventListener('input', fromInputs);
 
     const submit = () => {
@@ -259,7 +275,7 @@
    */
   function flow(o = {}) {
     const ids = () => (typeof o.ids === 'function' ? o.ids() : []);
-    const s = { phase: 'empty', error: [], field: { title: '', description: '', project: '', client: '', class: '' } };
+    const s = { phase: 'empty', error: [], field: { title: '', description: '', project: '', client: '', class: '', type: '' } };
     const changed = () => o.changed?.();
     const state = () => ({ phase: s.phase, error: [...s.error], field: { ...s.field } });
 
@@ -361,6 +377,7 @@
       post: (p, b) => api(p, b),
       ids: () => tasks().map((k) => k?.id).filter(Boolean),
       projects: () => tasks().map((k) => k?.project).filter(Boolean),
+      typeField, // board/taskTypes.js
       clientField, // board/clients.js; the classes are board/edit.js's
       classes: TASK_CLASSES.map((c) => ({ value: c, text: `${c} ${TASK_CLASS_NAMES[c]}` })),
       cancel: close,

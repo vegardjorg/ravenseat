@@ -3260,7 +3260,7 @@
       }
     },
     "taskTypes": {
-      "description": "Task types. Your own task types, each on top of a class: { \"payments\": { \"base\": \"D+\", \"label\": \"Payments\" } }. A task names one in its field type, or gets the first whose `match` fits when it is added. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+.",
+      "description": "Task types. Your own task types, each on top of a class: { \"payments\": { \"base\": \"D+\", \"label\": \"Payments\" } }. A task names one in its field type, or gets the first whose `match` fits when it is added. `ravenseat types` lists them. Make and change them in Settings > Task types on the board. Empty = only K, U, D and D+.",
       "default": {},
       "type": "object",
       "patternProperties": {

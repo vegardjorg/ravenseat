@@ -35,39 +35,39 @@ const oneLine = (s) => s.replace(/[\p{C}\s]+/gu, ' ').trim();
 /** The four classes under the name a person may write them with, `d+` too. */
 const shippedName = (name) => BASES.find((b) => b === String(name).trim().toUpperCase()) ?? null;
 
-// ---- Reading one value: (value, where it stands, bad) gives the value to use, or undefined after bad(text) ----
+// ---- Reading one value: (value, where it stands, bad) gives the value to use, or undefined after bad(text, where) ----
 
 const text = (max) => (v, at, bad) =>
-  typeof v === 'string' && v.trim() && v.trim().length <= max ? v.trim() : bad(`${at} must be text of 1 to ${max} characters`);
-const onOff = (v, at, bad) => (typeof v === 'boolean' ? v : bad(`${at} must be true or false`));
-const oneOf = (list) => (v, at, bad) => (list.includes(v) ? v : bad(`${at} is ${quote(v)}, not one of ${list.join(', ')}`));
-const pattern = (re, what) => (v, at, bad) => (typeof v === 'string' && re.test(v.trim()) ? v.trim() : bad(`${at} must be ${what}`));
+  typeof v === 'string' && v.trim() && v.trim().length <= max ? v.trim() : bad(`${at} must be text of 1 to ${max} characters`, at);
+const onOff = (v, at, bad) => (typeof v === 'boolean' ? v : bad(`${at} must be true or false`, at));
+const oneOf = (list) => (v, at, bad) => (list.includes(v) ? v : bad(`${at} is ${quote(v)}, not one of ${list.join(', ')}`, at));
+const pattern = (re, what) => (v, at, bad) => (typeof v === 'string' && re.test(v.trim()) ? v.trim() : bad(`${at} must be ${what}`, at));
 const textList = (v, at, bad) =>
-  Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.trim()) ? v.map((x) => x.trim()) : bad(`${at} must be a list of texts`);
+  Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.trim()) ? v.map((x) => x.trim()) : bad(`${at} must be a list of texts`, at);
 
 function client(v, at, bad) {
   const known = require('./clients/index.js').clientIds();
   const id = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return known.includes(id) ? id : bad(`${at} names the unknown client ${quote(v)} (known: ${known.join(', ')})`);
+  return known.includes(id) ? id : bad(`${at} names the unknown client ${quote(v)} (known: ${known.join(', ')})`, at);
 }
 
 /** Model and effort by the rules a task's own have (lib/modelRouting.js); their text starts with the field's name. */
 const routed = (key) => (v, at, bad) => {
   const MR = require('./modelRouting.js');
   const [wrong] = MR[`${key}Errors`]({ [key]: v });
-  if (wrong) return bad(`${at}${wrong.slice(key.length)}`);
+  if (wrong) return bad(`${at}${wrong.slice(key.length)}`, at);
   return MR.normalizeModelAndEffort({ [key]: v })[key];
 };
 
 /** An object with these fields, each read on its own. One without a field in `required` is left out as a whole. */
 const fields = (spec, required = []) => (v, at, bad) => {
-  if (!isObject(v)) return bad(`${at} must be an object`);
+  if (!isObject(v)) return bad(`${at} must be an object`, at);
   const out = {};
   for (const [key, value] of Object.entries(v)) {
     if (COMMENT.test(key) || value === null) continue;
     const where = at ? `${at}.${key}` : key;
     if (!Object.hasOwn(spec, key)) {
-      bad(`the field ${at ? `${at}.` : ''}${NAME.test(key.toLowerCase()) ? key : quote(key)} is unknown`);
+      bad(`the field ${at ? `${at}.` : ''}${NAME.test(key.toLowerCase()) ? key : quote(key)} is unknown`, where);
       continue;
     }
     const read = spec[key](value, where, bad);
@@ -75,12 +75,12 @@ const fields = (spec, required = []) => (v, at, bad) => {
   }
   const missing = required.find((key) => !Object.hasOwn(out, key));
   if (!missing) return out;
-  return isObject(v) && v[missing] != null ? undefined : bad(`${at} needs ${missing}`);
+  return isObject(v) && v[missing] != null ? undefined : bad(`${at} needs ${missing}`, `${at}.${missing}`);
 };
 
 /** A list of such objects. One that is wrong is left out; a list where all are wrong counts as not set. */
 const listOf = (item) => (v, at, bad) => {
-  if (!Array.isArray(v)) return bad(`${at} must be a list`);
+  if (!Array.isArray(v)) return bad(`${at} must be a list`, at);
   const read = v.map((x, i) => item(x, `${at}[${i}]`, bad)).filter((x) => x !== undefined);
   return read.length || !v.length ? read : undefined;
 };
@@ -99,7 +99,7 @@ const readType = fields({
   match: fields({ labels: textList, paths: textList }),
   triggers: listOf((v, at, bad) => {
     const t = trigger(v, at, bad);
-    return t?.on === 'schedule' && !t.every ? (v.every == null ? bad(`${at} needs every`) : undefined) : t;
+    return t?.on === 'schedule' && !t.every ? (v.every == null ? bad(`${at} needs every`, `${at}.every`) : undefined) : t;
   }),
 });
 const readOverride = fields({ off: onOff, ...run });
@@ -141,6 +141,37 @@ function schema() {
   }, ['base']);
 }
 
+/** Why a type cannot have this name, or null. */
+function nameFault(name) {
+  if (shippedName(name)) return 'the name is one of the built-in types';
+  if (name.trim().toLowerCase() === NONE) return 'the name none means a task without a type';
+  return NAME.test(name) ? null : 'the name must be 1 to 40 lower case letters, digits and dashes';
+}
+
+/** Why the type cannot be used without its base, or null. `base`: what was read of it. */
+const baseFault = (raw, base) => (base ? null : raw.base == null ? 'it has no base (K, U, D or D+)' : `base is ${quote(raw.base)}, not one of ${BASES.join(', ')}`);
+
+/**
+ * Every fault in a type that a person is about to save, as { at, text }: `at` is the field (`name`, `build.model`,
+ * `reviews[1].role`). A saved type with a fault is used without the wrong value (typesOf); here the person can put it right.
+ */
+function checkType(name, raw) {
+  const faults = [];
+  const bad = (t, at) => void faults.push({ at, text: t });
+  const wrongName = nameFault(String(name ?? ''));
+  if (wrongName) bad(wrongName, 'name');
+  if (!isObject(raw)) return [...faults, { at: 'base', text: 'it must be an object with a base' }];
+  readType(raw, '', bad);
+  if (raw.base == null) bad(baseFault(raw, null), 'base');
+  const seen = new Map();
+  for (const [i, step] of (Array.isArray(raw.reviews) ? raw.reviews : []).entries()) {
+    const key = isObject(step) && typeof step.role === 'string' ? stepKey({ ...step, role: step.role.trim() }) : null;
+    if (key && seen.has(key)) bad(`reviews[${i}].role is the same reviewer as step ${seen.get(key) + 1}, and a reviewer runs once`, `reviews[${i}].role`);
+    else if (key) seen.set(key, i);
+  }
+  return faults;
+}
+
 /**
  * The project's types, checked, with the override of queue.json on top. A name whose type cannot be used has `type`
  * null and says why in `broken`. `from` says which file each of client, model and effort is from.
@@ -156,16 +187,13 @@ function typesOf({ cfg, queue = null }) {
     if (COMMENT.test(name)) continue;
     const at = problems.length;
     const bad = (t) => void problems.push({ name, text: `${t}, so it is left out` });
-    const row = { type: null, base: null, off: false, broken: null, from: {} };
-    if (shippedName(name)) row.broken = 'the name is one of the built-in types';
-    else if (name.trim().toLowerCase() === NONE) row.broken = 'the name none means a task without a type';
-    else if (!NAME.test(name)) row.broken = 'the name must be 1 to 40 lower case letters, digits and dashes';
-    else if (!isObject(raw)) row.broken = 'it must be an object with a base';
-    else {
+    const row = { type: null, base: null, off: false, broken: nameFault(name), from: {} };
+    if (!row.broken && !isObject(raw)) row.broken = 'it must be an object with a base';
+    if (!row.broken) {
       const read = readType(raw, '', bad);
       row.base = read.base ?? null;
+      row.broken = baseFault(raw, row.base);
       if (row.base) row.type = { name, ...read };
-      else row.broken = raw.base == null ? 'it has no base (K, U, D or D+)' : `base is ${quote(raw.base)}, not one of ${BASES.join(', ')}`;
     }
     // One line for a type that cannot be used: what else is wrong in it changes nothing.
     if (row.broken) problems.splice(at, Infinity, { name, text: `${row.broken}, so its tasks run as their class` });
@@ -486,8 +514,8 @@ function infoLine(task, { cfg, queue = null, hostId = null }) {
 const valueText = (v) => oneLine(typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 160);
 const listed = (rows) => rows.map(([key, value, from]) => `    ${key}: ${value} (${from})`);
 
-/** One of the four, with the values of today's settings; they are not copied into taskTypes. */
-function shippedLines(base, cfg, hostId) {
+/** What one of the four uses with today's settings, as [what, value, where it is from]; it is not copied into taskTypes. */
+function shippedValues(base, cfg, hostId) {
   const { STANDARD } = require('./queueConfig.js');
   const task = { class: base, status: 'waiting' };
   const choice = require('./taskFields.js').clientChoice(task, { cfg, hostId });
@@ -498,20 +526,17 @@ function shippedLines(base, cfg, hostId) {
   const reviewers = Array.isArray(cfg?.reviewers?.[base]) ? cfg.reviewers[base] : [];
   const changed = JSON.stringify(reviewers) !== JSON.stringify(STANDARD.reviewers[base]);
   return [
-    `  ${base}: built in`,
-    ...listed([
-      ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
-      ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
-      ['effort', effort, from(explicitEffort, effortFrom ? `clientRoutes.${kind}` : 'models')],
-      ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
-    ]),
+    ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
+    ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
+    ['effort', effort, from(explicitEffort, effortFrom ? `clientRoutes.${kind}` : 'models')],
+    ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
   ];
 }
 
 /** What `ravenseat types` prints: the four, then the project's own, each value with where it comes from. `hostId`: who leads. */
 function listLines({ cfg, queue = null, hostId = null }) {
   const { types } = typesOf({ cfg, queue });
-  const out = ['Task types:', ...BASES.flatMap((b) => shippedLines(b, cfg, hostId))];
+  const out = ['Task types:', ...BASES.flatMap((b) => [`  ${b}: built in`, ...listed(shippedValues(b, cfg, hostId))])];
   for (const [name, row] of types) {
     if (!row.type) {
       out.push(`  ${nameText(name)}: not in use`);
@@ -559,4 +584,7 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
+/** The types a task can be given now, for the forms of the board: { name, label, base }. Empty without types of the user's own. */
+const choices = (o) => [...typesOf(o).types].filter(([, row]) => row.type && !row.off).map(([name, { type }]) => ({ name, label: type.label ?? name, base: type.base }));
+
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, checkType, choices, shippedValues, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };

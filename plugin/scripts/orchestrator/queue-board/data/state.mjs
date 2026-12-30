@@ -58,6 +58,7 @@ const DL = require('../../lib/decideLines.js');
 const QACT = require('../../lib/questionActions.js');
 const PGLANCE = require('../../lib/projectsGlance.js');
 const SLEEP = require('../../lib/sleepGap.js');
+const TT = require('../../lib/taskTypes.js');
 
 
 /**
@@ -661,6 +662,8 @@ export function stateData(ctx) {
     // ROUTE-BOARD-1: who does what, from the config alone: a change made in the chat shows on the next poll.
     const routing = routingNow(fresh);
     const routingKey = JSON.stringify(routing);
+    // The user's own task types, in the key from the config in the same way (their switches are in queue.json).
+    const typesKey = JSON.stringify(fresh.taskTypes ?? null);
     // AU-4: the last security audit, in the key and in the data in the same way.
     const securityAudit = securityAuditNow({ folder: ctx.FOLDER, demo: ctx.demoOn === true });
     const securityAuditKey = JSON.stringify(securityAudit);
@@ -697,6 +700,7 @@ export function stateData(ctx) {
       quick.issuesKey === issuesKey &&
       quick.advReviewKey === advReviewKey &&
       quick.routingKey === routingKey &&
+      quick.typesKey === typesKey &&
       quick.securityAuditKey === securityAuditKey &&
       quick.backupKey === backupKey &&
       quick.otherProjectsKey === otherProjectsKey &&
@@ -858,6 +862,8 @@ export function stateData(ctx) {
     data.issuesKey = issuesKey;
     data.advReview = advReview;
     data.routing = routing;
+    // Only with types of the user's own: what the task forms offer, and the names on the cards and in the filter.
+    if (typesKey !== 'null') data.taskTypes = TT.choices({ cfg: fresh, queue });
     data.securityAudit = securityAudit;
     data.backup = backup;
     data.otherProjects = otherProjects;
@@ -874,6 +880,7 @@ export function stateData(ctx) {
       issuesKey,
       advReviewKey,
       routingKey,
+      typesKey,
       securityAuditKey,
       backupKey,
       otherProjectsKey,

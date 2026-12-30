@@ -26,7 +26,7 @@ const P = require('../../lib/queuePlan.js');
 const PRIVACY = require('../../lib/queuePlanView.js');
 const PROPOSALS = require('../../lib/planProposal.js');
 const QARCH = require('../../lib/queueArchive.js');
-const { clientValue } = require('../../lib/queueTaskEdit.js');
+const { clientValue, TYPE_NAME } = require('../../lib/queueTaskEdit.js');
 
 // ---- Quick capture ("+ New plan", P6 of the Plans rework) ----------------------------------------------------
 // POST /api/plan-capture { title, text? }. Saved at once, without a preview: a capture only adds an entry to the Inbox
@@ -283,9 +283,12 @@ export function planToTaskCall(b) {
   error.push(...f.error);
   const client = clientValue(form.client);
   error.push(...client.error);
+  // A task with a type (lib/taskTypes.js) gets its class from the type when the form sends none; `add` settles it.
+  const type = String(form.type ?? '').trim();
+  if (type && !TYPE_NAME.test(type)) error.push('Task type: the name of a type (Settings > Task types)');
   if (b?.dry !== true && !expectValid(b?.expect)) error.push('invalid expect');
   if (error.length) return { error };
-  const task = { id, title, class: cls, domain, mission, owned_files: f.files, ...(project ? { project } : {}), ...(client.value ? { client: client.value } : {}) };
+  const task = { id, title, ...(type ? { type } : {}), ...(type && form.class == null ? {} : { class: cls }), domain, mission, owned_files: f.files, ...(project ? { project } : {}), ...(client.value ? { client: client.value } : {}) };
   const expect = b.dry === true || b.expect == null ? null : String(b.expect);
   const args = (file) => [
     'add',

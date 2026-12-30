@@ -94,6 +94,7 @@ function taskFormDirty() {
     differs(v.value, k.value) ||
     differs(v.content_min, k.content_min) ||
     differs(v.class, k.class ?? 'K') ||
+    differs(v.type, k.type) ||
     differs(v.description, startDescription) ||
     differs(v.model, d?.run?.model) ||
     differs(v.effort, d?.run?.effort) ||
@@ -115,7 +116,7 @@ function escapeCloses(form, text) {
     closeTaskForm(text);
   });
 }
-/** The "Edit" form: value (1-10), content minutes, class, client, model, effort and description, from the task as it is. */
+/** The "Edit" form: value (1-10), content minutes, class, type, client, model, effort and description, from the task as it is. */
 function editForm(k, f) {
   const v = f.values;
   const keep = (name) => (e) => (v[name] = e.target.value);
@@ -150,6 +151,18 @@ function editForm(k, f) {
   );
   klass.value = v.class ?? k.class ?? 'K';
   klass.addEventListener('change', keepChanged('class', k.class ?? 'K'));
+  // A type brings the class it is built on, which can then be changed (as `ravenseat edit --type`).
+  const type = typeField({
+    id: 'edit-type',
+    now: v.type ?? k.type ?? '',
+    none: 'None',
+    changed: (value, base) => {
+      v.type = value;
+      if (!base) return;
+      klass.value = base;
+      klass.dispatchEvent(new Event('change'));
+    },
+  });
   // The description (2c4, lib/taskDescription.js): the short human summary at the top of the panel. It starts from
   // the task's description as /api/task gave it (the card data does not carry it), so the field waits, disabled,
   // until the details are fetched: saving an empty field before then would remove a description the owner never saw.
@@ -212,6 +225,7 @@ function editForm(k, f) {
         content,
       ),
       el('div', { class: 'field' }, el('label', { for: 'edit-class', text: 'Class' }), klass),
+      type?.field,
       client.field,
       el('div', { class: 'field' }, el('label', { for: 'edit-model', text: 'Model' }), model),
       el(
@@ -258,6 +272,7 @@ function editForm(k, f) {
     e.preventDefault();
     const fields = {};
     for (const name of ['value', 'content_min', 'class']) if (v[name] != null) fields[name] = v[name];
+    if (v.type != null && v.type !== (k.type ?? '')) fields.type = v.type;
     // Only a description the owner changed is sent, so an unchanged one is never rewritten.
     if (loaded && description.value !== startDescription) fields.description = description.value;
     if (run && model.value !== (run.model ?? '')) fields.model = model.value;
@@ -348,6 +363,7 @@ function cardWith(k, body) {
   const f = body.form;
   const out = { ...k };
   if (f.class) out.class = f.class;
+  if (f.type != null) out.type = f.type || undefined;
   if (f.value) out.value = Number(f.value);
   if (f.content_min) {
     out.content_min = Number(f.content_min);
