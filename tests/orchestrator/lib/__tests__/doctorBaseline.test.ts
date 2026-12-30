@@ -437,6 +437,24 @@ describe('ravenseat doctor: the instruction size rows', () => {
     expect(quiet).toEqual([expect.objectContaining({ name: 'instructions-cut', status: 'WARN' })]);
   }, 60_000);
 
+  it('a memory index too long to load WARNs here and in ravenseat instructions, also in quiet; a short one says nothing', () => {
+    const p = bare;
+    const dir = path.join(p.env.RAVENSEAT_CLAUDE_DIR as string, 'projects', path.resolve(p.root).replace(/[^A-Za-z0-9]/g, '-'), 'memory');
+    const index = path.join(dir, 'MEMORY.md');
+    try {
+      p.reset({ queue: { tasks: [], projects: {}, guidance: 'quiet' } }); // empties the Claude folder too
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(index, lines(20));
+      expect(p.lines('instructions-memory')).toEqual([]);
+      fs.writeFileSync(index, lines(201));
+      expect(p.lines('instructions-memory')).toEqual([expect.objectContaining({ status: 'WARN', message: expect.stringContaining('nothing after line 200 loads') })]);
+      const shown = spawnSync(process.execPath, [QUEUE, 'instructions'], { encoding: 'utf8', env: p.env, cwd: p.root, windowsHide: true });
+      expect(shown.stdout).toMatch(/WARNING: MEMORY\.md has 201 lines/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   // INSTR-LINK-2: the same finding as `ravenseat instructions` (lib/instructionAdvice.js missingImports), as one line.
   it('an @ import whose file is missing gives one line of advice, and the exit code stays the same', () => {
     const p = bare;

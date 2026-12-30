@@ -534,6 +534,8 @@ An `@` import saves nothing: the imported file loads with the one that names it.
   the Claude Code docs) or the total is over 40,000 characters, where Claude Code itself warns. Quiet guidance hides it.
 - An `instructions-cut` row says when a file that loads on demand (a rule with `paths:`, a `CLAUDE.md` in a subfolder) is
   over 40,000 characters: Claude sees only the start of it. That is a fact, so quiet does not hide it.
+- An `instructions-memory` row says when Claude's own memory index (`MEMORY.md`) is over, or nearly at, the first 200 lines
+  or 25 KB that Claude Code loads, and which line is the last to load. `ravenseat instructions` says the same.
 - An `instructions-import` row says when an `@` import loads nothing, because its file is missing or cannot be read. It
   names the first one, and `ravenseat instructions` lists them all. Quiet guidance hides it.
 - The first time the total passes the limit you get one message in the chat, and again only when it has grown by more

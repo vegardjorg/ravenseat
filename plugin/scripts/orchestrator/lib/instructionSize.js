@@ -382,14 +382,45 @@ function measureDisk(root, { env = process.env, nested = false, keepText = false
   });
 }
 
-/** The auto memory index of the main session (not loaded in tracks): its first 200 lines or 25 KB, or null. */
+/** What Claude Code loads of the auto memory index: this much from the top, whichever limit comes first (the memory docs). */
+const MEMORY_LINES = 200;
+const MEMORY_BYTES = 25 * 1024;
+
+/**
+ * How full an index text is: { fullLines, fullBytes, cutAt, near }. cutAt is the first line that does not load in full
+ * (null: all of it loads); near: it all loads, but over 90 % of a limit is used.
+ */
+function memoryRoom(raw) {
+  const lines = raw.replace(/\r?\n$/, '').split('\n');
+  const fullBytes = Buffer.byteLength(raw);
+  let cutAt = lines.length > MEMORY_LINES ? MEMORY_LINES + 1 : null;
+  for (let i = 0, bytes = 0; i < Math.min(lines.length, MEMORY_LINES); i++) {
+    bytes += Buffer.byteLength(lines[i]);
+    if (bytes > MEMORY_BYTES) {
+      cutAt = i + 1;
+      break;
+    }
+    bytes += 1; // the line break
+  }
+  const near = cutAt == null && (lines.length > MEMORY_LINES * 0.9 || fullBytes > MEMORY_BYTES * 0.9);
+  return { fullLines: lines.length, fullBytes, cutAt, near };
+}
+
+/** One sentence when the index is cut or nearly full, else null. The line number only, never the text of a note. */
+function memoryNote(memory) {
+  if (!memory || (memory.cutAt == null && !memory.near)) return null;
+  const size = `MEMORY.md has ${n(memory.fullLines)} lines and ${n(memory.fullBytes)} bytes; Claude Code loads the first ${MEMORY_LINES} lines or ${n(MEMORY_BYTES)} bytes`;
+  return memory.cutAt == null ? `${size}, so it is nearly full` : `${size}, so nothing after line ${memory.cutAt - 1} loads in full`;
+}
+
+/** The auto memory index of the main session (not loaded in tracks): the size of the part that loads, and memoryRoom; or null. */
 function memoryOf(root, claudeDir) {
   const file = path.join(claudeDir, 'projects', path.resolve(root).replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'MEMORY.md');
   const raw = DISK.read(file);
   if (raw == null) return null;
-  let text = raw.split('\n').slice(0, 200).join('\n');
-  if (Buffer.byteLength(text) > 25 * 1024) text = Buffer.from(text).subarray(0, 25 * 1024).toString('utf8');
-  return { path: file, chars: letters(text), lines: lineCount(text) };
+  let text = raw.split('\n').slice(0, MEMORY_LINES).join('\n');
+  if (Buffer.byteLength(text) > MEMORY_BYTES) text = Buffer.from(text).subarray(0, MEMORY_BYTES).toString('utf8');
+  return { path: file, chars: letters(text), lines: lineCount(text), ...memoryRoom(raw) };
 }
 
 /** 62400 -> "62,400" (the same in every locale, so tests and docs match). */
@@ -412,6 +443,8 @@ module.exports = {
   measureDisk,
   nestedFiles,
   memoryOf,
+  memoryRoom,
+  memoryNote,
   assess,
   n,
 };

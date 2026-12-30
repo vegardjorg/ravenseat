@@ -857,6 +857,9 @@ export function checkInstructions() {
         `split it into smaller files, or move a procedure in it to a skill; ${CLI} instructions shows the sections`,
       ),
     );
+  // Claude Code tells only Claude when the index is cut, so the user hears it here.
+  const full = IS.memoryNote(IS.memoryOf(MAIN_TREE, require('./lib/claudeFingerprint.js').claudeDir()));
+  if (full) out.push(warn('instructions-memory', full, 'merge or remove old lines in it; the detail can stay in the files they point to'));
   // INSTR-LINK-2: one line for all of them, never FAIL. `advice: true` is what quiet guidance hides (lib/guidance.js).
   const gone = require('./lib/instructionAdvice.js').missingImports(m);
   if (gone.length)

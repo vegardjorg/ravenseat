@@ -90,6 +90,8 @@ function printText(p) {
     for (const i of p.missingImports) console.log(`  ${i.rel}: ${i.import}`);
   }
   if (memory) console.log(`\nAuto memory (the main session only, not tracks): ${IS.n(memory.chars)} chars of MEMORY.md`);
+  const full = IS.memoryNote(memory);
+  if (full) console.log(`  WARNING: ${full}. Merge or remove old lines; the detail can stay in the files they point to.`);
   console.log('\nSuggestions per section (rules of thumb; nothing is changed):');
   if (!p.sections.length) console.log('  none: the project has no instruction file of its own');
   let last = null;
@@ -176,7 +178,7 @@ export function cmdInstructions() {
           byScope: m.byScope,
           always: m.always.map(strip),
           onDemand: m.onDemand.map(strip),
-          memory: memory && { chars: memory.chars, lines: memory.lines },
+          memory: memory && { chars: memory.chars, lines: memory.lines, fullLines: memory.fullLines, fullBytes: memory.fullBytes, cutAt: memory.cutAt },
           limits,
           assessment: { overLines: x.overLines.map((f) => f.rel), overTotal: x.overTotal, cut: x.cut.map((f) => f.rel) },
           sections,

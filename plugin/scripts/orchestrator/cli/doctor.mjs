@@ -1512,7 +1512,7 @@ export async function cmdDoctor() {
     mcp: 'checkMcpSecrets', permissions: 'checkBroadPermissions', gitignore: 'checkGitignore', share: 'checkShare',
     gates: 'checkGates', ci: 'checkCi', lockfile: 'checkLockfile', dockerignore: 'checkDockerignore',
     prod: 'checkProductionBranch', largefile: 'checkLargeFiles', instructions: 'checkInstructions',
-    'instructions-cut': 'checkInstructions', 'agents-md': 'checkAgentsMd',
+    'instructions-cut': 'checkInstructions', 'instructions-memory': 'checkInstructions', 'agents-md': 'checkAgentsMd',
     merge: 'checkMergeHead', 'hooks-off': 'checkDisableAllHooks', 'permission-hook': 'checkPermissionHooks', 'in-base': 'checkDoneInBase',
     'away-mode': 'checkAwayMode', managed: 'checkManagedSettings',
   };

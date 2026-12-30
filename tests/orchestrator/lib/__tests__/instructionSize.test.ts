@@ -173,6 +173,27 @@ describe('instructionSize: what loads at start', () => {
   });
 });
 
+describe('instructionSize: how much of the memory index loads', () => {
+  const text = (count: number, width = 10) => `${'x'.repeat(width)}\n`.repeat(count);
+  it('200 lines all load; line 201 does not, and the note names the last line that does', () => {
+    expect(IS.memoryRoom(text(200))).toMatchObject({ fullLines: 200, cutAt: null, near: true });
+    expect(IS.memoryRoom(text(201))).toMatchObject({ fullLines: 201, cutAt: 201, near: false });
+    expect(IS.memoryNote(IS.memoryRoom(text(201)))).toMatch(/201 lines.*nothing after line 200 loads in full/);
+  });
+
+  it('few but long lines are cut by bytes, counted as bytes and not letters', () => {
+    expect(IS.memoryRoom(text(100, 255))).toMatchObject({ fullBytes: 25600, cutAt: null, near: true });
+    expect(IS.memoryRoom(text(101, 255))).toMatchObject({ fullLines: 101, cutAt: 101 });
+    expect(IS.memoryRoom(`${'ø'.repeat(255)}\n`.repeat(60)).cutAt).toBe(51);
+  });
+
+  it('an index with room, and no index, say nothing', () => {
+    expect(IS.memoryNote(IS.memoryRoom(text(180)))).toBeNull();
+    expect(IS.memoryNote(null)).toBeNull();
+    expect(IS.memoryNote(IS.memoryRoom(text(181)))).toMatch(/nearly full/);
+  });
+});
+
 describe('instructionSize: assess against the limits', () => {
   const file = (rel: string, chars: number, lines: number) => ({ rel, chars, lines, scope: 'project' });
   it('a file of 201 lines is over 200; 200 is not', () => {
