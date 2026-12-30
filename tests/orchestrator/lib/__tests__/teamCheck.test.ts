@@ -295,6 +295,47 @@ describe('when it is free again', () => {
     expect(of('LOGIN-1')).toMatchObject({ status: 'working', startedBy: 'kari' });
   });
 
+  it('a task I had started, parked and could not start again is let go like any other', async () => {
+    const { kari, ola, of } = await two();
+    await ola.start('RESET-1', { owned_files: ['b.ts'] });
+    Object.assign(ola.queue['RESET-1'], { status: 'waiting', parked: { by: 'ola', at: AT.toISOString() } });
+    await ola.look();
+    delete ola.queue['RESET-1'].parked;
+    await kari.start('PAY-1', { owned_files: ['b.ts'] });
+    await ola.look();
+    ola.queue['C-1'] = {};
+    const tasks = ['RESET-1', 'C-1'].map((id) => ({ id, ready: true }));
+    expect.soft((await ola.event('decide', { point: 'order', tasks })).answer).toEqual({ order: ['C-1', 'RESET-1'] });
+    expect((await ola.start('RESET-1')).answer).toHaveProperty('block');
+    expect(of('RESET-1')!.waitsFor).toMatchObject({ name: 'kari' });
+    await kari.team('drop', of('PAY-1')!.id);
+    await ola.look();
+    expect(ola.ran).toEqual([['unblock', 'RESET-1']]);
+    expect(of('RESET-1')!.waitsFor).toBeNull();
+    expect((await ola.start('RESET-1')).out).toBe('');
+  });
+
+  it.each([
+    ['in a newer format', (t: Obj) => JSON.stringify({ ...t, format: 2 })],
+    ['unreadable', () => '{'],
+  ])('a stop stays while hers is %s, and a new start says that it was not compared with it', async (_, broken) => {
+    const { w, ola, of } = await stopped();
+    const hers = of('LOGIN-1')!;
+    const file = `tasks/${hers.id}.json`;
+    const reset = `tasks/${of('RESET-1')!.id}.json`;
+    w.put({ [file]: broken(hers) });
+    await ola.look();
+    expect(ola.ran).toEqual([]);
+    expect(JSON.parse(w.files()[reset]).waitsFor).toMatchObject({ id: hers.id });
+    expect((await ola.status()).overlaps).toMatchObject([{ localId: 'RESET-1', freeAgain: false }]);
+    const NOT_READ = '1 task on the list could not be read, so it was not compared with this one';
+    expect((await ola.start('B-1', { owned_files: ['b.ts'] })).answer).toEqual({ note: NOT_READ });
+    expect((await ola.event('before.merge', { task: { id: 'B-1' } })).answer!.note).toContain(NOT_READ);
+    w.put({ [file]: JSON.stringify({ ...hers, status: 'dropped' }) });
+    await ola.look();
+    expect(ola.ran).toEqual([['unblock', 'RESET-1']]);
+  });
+
   it('without the power status says "free again" with the command, until I have run it', async () => {
     const { clock, kari, ola, of } = await stopped();
     ola.power = false;

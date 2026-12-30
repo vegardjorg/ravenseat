@@ -73,6 +73,11 @@ function holders(c, view, here, m, localId, facts) {
   }
   return rows;
 }
+/** The line about tasks this version cannot read, whoever has them, as a list: they are in no row of holders(). */
+function unreadLines({ tasks }) {
+  const n = tasks.filter((t) => t.state !== 'ok').length;
+  return n ? [`${n} task${n === 1 ? '' : 's'} on the list could not be read, so ${n === 1 ? 'it was' : 'they were'} not compared with this one`] : [];
+}
 const stopOf = (rows) => rows.find((r) => !r.old && (r.own || r.files.length || r.db.length)) ?? null;
 
 /** "kari has src/a.ts in "Login form" since 10:20". max: how long it may be; the task's title is cut first, then the path's start. */
@@ -123,6 +128,8 @@ export async function start(c, localId, { late = null } = {}) {
           // Mine from before, such as a send that was cut off but did arrive: the others see it, so it goes on.
           const has = old && isStarted(old) && !rows.some((x) => x.own);
           stop = late || has || m.allowed[localId] ? null : stopOf(rows);
+          // One that was parked is kept in here.json. Stopped now, it must be let go by the timer like any other.
+          if (stop && share.here()[m.ids[localId]] === localId) share.notHere(m.ids[localId]);
           if (stop?.own) return null;
           // Dropped before, or another person's: that record is left as it is, and my work gets one of its own.
           if (old && (isEnded(old) || rows.some((x) => x.own))) return AGAIN;
@@ -141,7 +148,7 @@ export async function start(c, localId, { late = null } = {}) {
     share.memory((x) => (x.late[localId] = `it was not checked against the team at start: ${e.message}`));
     return { note: `not checked against the team: ${e.message}` };
   }
-  const lines = [...(late ? [late] : []), ...rows.filter((x) => x !== stop && (x.old || (!x.own && !x.files.length && !x.db.length))).map((x) => lineOf(c, x))];
+  const lines = [...(late ? [late] : []), ...rows.filter((x) => x !== stop && (x.old || (!x.own && !x.files.length && !x.db.length))).map((x) => lineOf(c, x)), ...unreadLines(view)];
   share.memory((x) => {
     x.seen = seenNow(x.seen, view.people, iso(c));
     for (const k of ['stops', 'lines', 'late']) delete x[k][localId];
@@ -253,9 +260,11 @@ export async function look(c) {
       Object.entries(facts).flatMap(([localId, f]) => {
         const ended = isEnded(f);
         const stop = ended || f.local.parked || m.allowed[localId] ? null : stopOf(holders(c, list, share.here(), m, localId, f));
-        found[localId] = { ended, stop };
+        // What stopped it cannot be read now, so nobody knows that it is free: the stop stays as it is.
+        const unread = !ended && list.tasks.some((t) => t.id === m.stops[localId]?.with.id && t.state !== 'ok');
+        found[localId] = { ended, stop, unread };
         const r = list.tasks.find((t) => t.id === m.ids[localId]);
-        if (r?.state !== 'ok' || r.status !== 'open' || r.responsible !== share.me() || r.localId !== localId) return [];
+        if (unread || r?.state !== 'ok' || r.status !== 'open' || r.responsible !== share.me() || r.localId !== localId) return [];
         // One that a colleague added stays on the list when I do not do it.
         const next = stop && m.stops[localId] ? waiting(c, r, stop) : { ...r, waitsFor: null, status: ended && r.addedBy === share.me() ? f.status : r.status };
         return JSON.stringify(recordOf(next)) === JSON.stringify(recordOf(r)) ? [] : [next];
@@ -266,9 +275,9 @@ export async function look(c) {
   const runs = new Set(live.filter((t) => ['picked', 'running', 'review'].includes(t.status)).map((t) => t.id));
   const after = share.memory((x) => {
     x.seen = seenNow(x.seen, view.people, iso(c));
-    for (const [id, { ended, stop }] of Object.entries(found)) {
+    for (const [id, { ended, stop, unread }] of Object.entries(found)) {
       if (ended) for (const k of ['ids', 'stops', 'allowed']) delete x[k][id];
-      else if (x.stops[id] && x.stops[id].at === m.stops[id]?.at) Object.assign(x.stops[id], stop ? stopNote(c, stop) : {}, { free: !stop });
+      else if (!unread && x.stops[id] && x.stops[id].at === m.stops[id]?.at) Object.assign(x.stops[id], stop ? stopNote(c, stop) : {}, { free: !stop });
     }
     for (const id of Object.keys(x.lines)) if (!mine.has(id)) delete x.lines[id];
     for (const id of Object.keys(x.late)) if (mine.has(id) || !runs.has(id)) delete x.late[id];
@@ -294,8 +303,9 @@ export async function look(c) {
 export async function order(c, ids) {
   const { share } = c;
   const [view, m] = [await share.picture(), share.memory()];
+  const started = new Set(view.tasks.filter(isStarted).map((t) => view.here[t.id])); // not one that was parked: its start is checked again
   const held = ids.filter((id) => {
-    const facts = m.allowed[id] || Object.values(view.here).includes(id) ? null : c.ask(id);
+    const facts = m.allowed[id] || started.has(id) ? null : c.ask(id);
     return facts && stopOf(holders(c, view, view.here, m, id, facts));
   });
   return held.length ? [...ids.filter((id) => !held.includes(id)), ...held] : [];
@@ -308,7 +318,8 @@ export async function beforeMerge(c, { id, files }) {
     const view = await share.picture();
     const facts = { ...c.ask(id), ...(files?.length ? { files } : {}) };
     const rows = holders(c, view, view.here, share.memory(), id, facts).filter((r) => !r.own);
-    return rows.length ? cut(`by the team's list from ${view.lastExchange ? when(view.lastExchange, c.now()) : 'before'}: ${rows.map((r) => lineOf(c, r)).join('. ')}`, 300) : null;
+    const lines = [...rows.map((r) => lineOf(c, r)), ...unreadLines(view)];
+    return lines.length ? cut(`by the team's list from ${view.lastExchange ? when(view.lastExchange, c.now()) : 'before'}: ${lines.join('. ')}`, 300) : null;
   } catch (e) {
     if (!(e instanceof Fault)) throw e;
     return cut(`not compared with the team's list: ${e.message}`, 300);

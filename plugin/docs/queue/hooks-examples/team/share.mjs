@@ -345,6 +345,11 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   const sealed = (r) => recordOf({ ...r, updatedAt: stamp(), mark: randomBytes(5).toString('hex') });
   /** The tasks started on this computer, { shared id: local id }: the same name can be used on two of them. */
   const here = () => readJson('here.json') ?? {};
+  /** This task is not started here after all. Only from a rule inside change(), whose lock guards the file. */
+  const notHere = (id) => {
+    const { [id]: was, ...rest } = here();
+    if (was !== undefined) writeJson('here.json', rest);
+  };
 
   /**
    * What the checks (check.mjs) remember on this computer. Never sent. fn changes it while no other process can; without fn it
@@ -381,8 +386,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     const { value, earlier } = await exchange((view, before) => {
       if (claimed) {
         // The send of my start was refused, and this newer list may say no.
-        const { [made]: _, ...rest } = here();
-        writeJson('here.json', rest);
+        notHere(made);
         claimed = false;
       }
       const old = view.tasks.find((t) => t.id === made) ?? null;
@@ -534,6 +538,6 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     me: () => joined?.name ?? null,
     /** The newest list: { people, tasks }. */
     list: async () => (await exchange((view) => ({ value: { people: view.people, tasks: view.tasks } }), { retried: true })).value,
-    here, memory, newId, draft, change, add, picture, checkRepo, join, leave, tick,
+    here, notHere, memory, newId, draft, change, add, picture, checkRepo, join, leave, tick,
   };
 }

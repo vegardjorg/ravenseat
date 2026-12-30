@@ -130,6 +130,7 @@ Without `"may": ["queue"]`, `ravenseat team status` says "is free again" with th
 - a file in the project's `hotspots`, since many tasks change it
 - a colleague's task when that person has shown no sign of life for a day
 - a file you began to change after the start: it is compared with the last list right before your merge
+- a task on the list that your version cannot read, such as one from a newer Ravenseat. If it had stopped a task of yours, that stop stays
 
 The line of a start is in `ravenseat team status` and in `hooks.log`. The agent does not get it.
 
