@@ -411,9 +411,10 @@ value in the gear reaches an open board on its next refresh, also while the pane
 (value 1-10, content minutes and class, checked like `ravenseat add` / `ravenseat edit`) and **Cancel task**; for a proposal it has
 **Edit** and **Decline**. Cancel and decline ask first, with an optional one-line reason, and run `ravenseat cancel <id>
 --remark "cancelled: …"` or `"declined: …"` (the same result as `ravenseat set <id> cancelled --remark …`, but logged).
-Edit runs `ravenseat edit <id> --json '{…}'`. All three go through `/api/task-edit` and give **Undo** for 30 seconds. A
-running, picked or review task is never cancelled from the board, since an agent or a person may be working on it:
-the panel shows `ravenseat set <id> cancelled --remark "<why>"` instead. In **Decisions** each proposal has
+Edit runs `ravenseat edit <id> --json '{…}'`. All three go through `/api/task-edit` and give **Undo** for 30 seconds. The
+new value shows at once, with "Saving …" on the card and in the panel until the save is done. A refused save puts the old
+value back, says why, and keeps what you wrote for the form. A running, picked or
+review task is never cancelled from the board, since an agent or a person may be working on it: the panel shows `ravenseat set <id> cancelled --remark "<why>"` instead. In **Decisions** each proposal has
 **Decline** next to **Approve**; it asks for an optional reason first.
 
 **Select several cards.** Every card in In queue, proposed and the batch queue has a checkbox at its top left.

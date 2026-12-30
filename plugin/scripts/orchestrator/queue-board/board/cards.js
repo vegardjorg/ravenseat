@@ -355,8 +355,9 @@ function progressBars(k, col) {
   );
 }
 
-/** The card footer: the one status signal, or nothing. */
+/** The card footer: a save that waits (edit.js cardNow), else the one status signal, or nothing. */
 function footerFor(k, col) {
+  if (k.saving) return [el('span', { class: 'saving-mark', text: k.saving })];
   const signal = statusSignal(k, col);
   return signal ? [signal] : [];
 }
