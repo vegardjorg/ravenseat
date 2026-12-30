@@ -694,6 +694,8 @@ function openQuestionText(o, queue, questionId, ownerCall) {
 
 /** The short plain yeses, as the whole line. A list of what lasts, not of what ends a yes: any other word asks again. */
 const PLAIN_YES = /^(?:(?:yes|ja)[.!]?(?: (?:as recommended|som anbefalt))?|as recommended|som anbefalt)[.!]?$/i;
+/** Is the whole answer a short plain yes, also "ja, som anbefalt"? What it says yes to is the caller's to check. */
+const plainYes = (text) => PLAIN_YES.test(String(text ?? '').trim().split(/[\s,]+/).join(' '));
 
 /** FIXCAP-APPLY-1: the words an answer behind question numbers starts with ("1 ja, 2 nei"). No unit: "2 runder" is no answer. */
 const ANSWER_START = '(?:ja|jo|yes|ok|okay|greit|som anbefalt|as recommended|nei|no)(?![\\p{L}\\p{N}])';
@@ -1787,6 +1789,7 @@ module.exports = {
   uncommittedFiles,
   textOnlyCauses,
   askedAbout,
+  plainYes,
   roundQuestionIds,
   STUCK_CHOICES,
   stuckLines,

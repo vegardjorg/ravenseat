@@ -11,6 +11,7 @@
 const OWNER_CODES = new Set(['track-question', 'owner-question']);
 const RH = require('./logic/reviewHold.js');
 const AT = require('./logic/attempt.js');
+const C = require('./logic/conflicts.js');
 
 function lastTouch(o) {
   const times = [o.review_at, o.report_received, o.started];
@@ -125,18 +126,27 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
       if (round && !open && Array.isArray(display)) display.push(`OPEN ${o.id}: ${roundText}.`);
       continue;
     }
+    // HOLD-ANSWER-1: an answer that holds the merge ("Change it") gives its own next step in place of the merge. A fix
+    // round, or an answer to read, is the orchestrator's step, so its line stays an item; the owner's word is not.
+    const holds = C.mergeWaits(o, queue);
+    const fixFirst = holds.some((w) => w.why === 'change' || w.why === 'read');
+    const heldText = holds.map((w) => C.mergeWaitText(w, o, queue, { cli })).join('; ');
     const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
     // An owner-question block (fix-round cap or plateau, a gate that could not run) asked before the next fix round or
     // receive, not about the mission: the step its question named comes next (U2, audit P0-4.1).
     if (answered && block.code === 'owner-question')
       out.push(`RESUME ${o.id}${since}: the owner answered ${reg.join(', ')}. Next: the step the question named (${cli} resume ${o.id} --reason fix, or ${cli} receive ${o.id} for a gate that could not run).`);
     else if (answered)
-      out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason context, and start the agent line it prints.`);
+      out.push(`RESUME ${o.id}${since}: every question it asked is answered (${reg.join(', ')}). Next: ${cli} resume ${o.id} --reason ${fixFirst ? 'fix' : 'context'}, and start the agent line it prints.`);
     else if (open)
-      out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix)${holdOf(o) ? `. ${holdSentence(holdOf(o))}` : ` or ${cli} unblock ${o.id} and merge`}.`);
+      out.push(`STUCK ${o.id}${since}: in review with block ${block.code}${block.note ? ` (${String(block.note).slice(0, 80)})` : ''}. Next: ${cli} show ${o.id}, then a fix round (${cli} resume ${o.id} --reason fix)${holdOf(o) ? `. ${holdSentence(holdOf(o))}` : heldText ? `. It is held from merging: ${heldText}` : ` or ${cli} unblock ${o.id} and merge`}.`);
     else if (round)
       out.push(`STALE ROUND ${o.id}${since}: ${roundText}. Next: check that its agent still works; if it is gone, ${cli} resume ${o.id} --reason fix --new-agent.`);
-    else if (holdOf(o)) {
+    else if (heldText) {
+      const line = `IDLE ${o.id}${since}: in review, held from merging: ${heldText}.`;
+      if (fixFirst) out.push(line);
+      else if (Array.isArray(display)) display.push(line);
+    } else if (holdOf(o)) {
       if (Array.isArray(display)) display.push(`IDLE ${o.id}${since}: in review, nothing open on it; ${holdOf(o)}. ${cli} review-item ${o.id} meanwhile.`);
     } else if (mergeHeld) {
       if (Array.isArray(display))

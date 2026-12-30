@@ -46,6 +46,16 @@ function mergeConflictRow(mc) {
   return { files };
 }
 
+/** The questions on merge_waiting_on; one whose answer still holds the merge has `held`, why and what ends it. */
+function mergeWaitRows(o, queue) {
+  const C = require('./logic/conflicts.js');
+  const waits = new Map(C.mergeWaits(o, queue).map((w) => [w.id, w]));
+  return o.merge_waiting_on.map((sp) => {
+    const w = waits.get(sp);
+    return { sp, resolved: !w, ...(w && w.why !== 'open' ? { held: C.mergeWaitText(w, o, queue) } : {}) };
+  });
+}
+
 /** G-10: the gate kinds a card shows (board/cards.js gateActivityText); heavy runs and others are left out. */
 const CARD_GATE_KINDS = new Set(['quick', 'full']);
 
@@ -401,7 +411,7 @@ function flowCounts(queue, columns, inboxNow) {
   const canMerge = (k) => {
     const o = perId.get(k.id);
     const ready = require('./batchMerge.js').mergeReady(o, { tip: o.gate_check?.tip ?? null, blockCode: k.open_block });
-    return ready.ok && !k.merge_conflict && !(k.reviews && (k.reviews.high || k.reviews.done < k.reviews.total));
+    return ready.ok && !k.merge_conflict && !(k.merge_waiting_on ?? []).some((x) => x.held) && !(k.reviews && (k.reviews.high || k.reviews.done < k.reviews.total));
   };
   const n = { building: 0, tests: 0, merge: 0, review: 0, you: 0, start: 0 };
   for (const k of [...columns.inProgress, ...columns.review]) {
@@ -572,7 +582,7 @@ function buildBoard(
         resolved: (queue.resolved ?? []).includes(sp),
       })),
       ...(Array.isArray(o.merge_waiting_on) && o.merge_waiting_on.length
-        ? { merge_waiting_on: o.merge_waiting_on.map((sp) => ({ sp, resolved: (queue.resolved ?? []).includes(sp) })) }
+        ? { merge_waiting_on: mergeWaitRows(o, queue) }
         : {}),
       owned_files: o.owned_files ?? [],
       owner_db: o.owner_db ?? [],
