@@ -318,6 +318,15 @@ function pluginFacts(p, env, every = null) {
   };
 }
 
+/** The time between two fetches of issues that the user chose for a plugin, or null. */
+function chosenEvery(folder, name) {
+  try {
+    return require('../../lib/issueStore.js').readStore(folder).sources[name]?.every ?? null;
+  } catch {
+    return null; // error-ignored: a store that cannot be read must not take the whole tab down; the plugin's own interval is shown
+  }
+}
+
 /**
  * The tab's list: what is installed (plugins and samples), the lines of the folders that could not be read, and the catalog.
  * @param {{ root: string, configFile: string, folder: string, env?: object }} o
@@ -334,7 +343,7 @@ export function pluginsList({ root, configFile, folder, env = process.env, sampl
     // Before noticeLines puts it inside a sentence. Its time says if the manifest is newer, as for a row of the log.
     const paused = p.paused === null ? null : mask(p.paused, hook, require('../../lib/pluginPump.js').pausedBy(folder, p.name)?.at);
     return {
-      ...pluginFacts(p, env, p.issues ? (require('../../lib/issueStore.js').readStore(folder).sources[p.name]?.every ?? null) : null),
+      ...pluginFacts(p, env, p.issues ? chosenEvery(folder, p.name) : null),
       source: p.source,
       on: p.on,
       blocking: p.on.some((ev) => cfg.hooks[ev].some((e) => (p.source === 'sample' ? HC.runsSample : HC.runsPlugin)(root, p.name)(e) && e.cmd.includes('--block'))),
@@ -480,7 +489,7 @@ const PLUGIN_ACTIONS = {
     const changes = plan.changes.map((c) => ({ ...c, rel: PF.shown(c.rel), diff: c.diff.map(mask) }));
     return {
       status: 200,
-      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, events: look.plugin.events, laterEvents: look.plugin.laterEvents, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on },
+      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, events: look.plugin.events, laterEvents: look.plugin.laterEvents, issues: plan.hadIssues ? null : pluginFacts(look.plugin, o.env).issues, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on },
     };
   },
   async update(b, o) {

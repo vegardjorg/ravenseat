@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { cmdHooks, hooksMain } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
+import { pluginAction } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -665,6 +666,21 @@ describe('update (acceptance 4)', () => {
     expect(same.text).not.toMatch(/New events|whole rows of the time log/);
     const other = project();
     expect((await cli(other, ['add', LINK, '--yes'], oneCommit({ ...base, events: ['after.merge', 'task.*'] }))).text).toMatch(ROWS);
+  });
+
+  it('says that it now fetches issues only when it did not before, in the terminal and to the board', async () => {
+    const LINE = '  New: fetches issues: node issues.mjs, by itself every 3h while it is on';
+    const m = { ...base, version: '2.0.0', needs: ['issues'], issues: { run: ['node', 'issues.mjs'], every: '3h' } };
+    const gh = next(m, { 'issues.mjs': '// issues\n' });
+    const p = project();
+    const look = async (from: Any) => ((await pluginAction({ do: 'update-look', name: NAME }, { ...p, env: {}, io: { fetchImpl: from.fetchImpl } })) as Any).answer;
+    await cli(p, ['add', LINK, '--yes'], oneCommit());
+    expect((await look(gh)).issues).toEqual({ run: 'node issues.mjs', every: '3h' });
+    expect((await cli(p, ['update', NAME], gh, ['y'])).lines).toContain(LINE);
+    const SHA3 = '3'.repeat(40);
+    const later = github({ refs: { HEAD: SHA3 }, trees: { [SHA3]: treeOf({ ...m, version: '3.0.0' }, { 'issues.mjs': '// two\n' }) } });
+    expect(await look(later)).toMatchObject({ version: '3.0.0', issues: null });
+    expect((await cli(p, ['update', NAME], later, ['n'])).text).not.toContain('fetches issues');
   });
 
   it('shows the diff of a panel script and of an issues script, also when it looks like a picture', async () => {
