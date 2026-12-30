@@ -61,10 +61,10 @@ const item = (n: number) => items()[`github:${n}`];
 const stored = () => fs.readdirSync(path.join(dir, 'issues')).map((f) => fs.readFileSync(path.join(dir, 'issues', f), 'utf8')).join('\n');
 
 // ---- The fake model: the rows of a session ----
-const init = (over: Any = {}) => ({ type: 'system', subtype: 'init', tools: [], mcp_servers: [], ...over });
+const init = (over: Any = {}) => ({ type: 'system', subtype: 'init', tools: ['StructuredOutput'], mcp_servers: [], ...over });
 const call = (name: string) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input: {} }] } });
-const said = (result: unknown) => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', total_cost_usd: 0.01, result: typeof result === 'string' ? result : JSON.stringify(result) });
-const answer = (...rows: Any[]) => [init(), said({ items: rows })];
+const said = (result: unknown) => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', total_cost_usd: 0.01, ...(typeof result === 'string' ? { result } : { result: JSON.stringify(result), structured_output: result }) });
+const answer = (...rows: Any[]) => [init(), call('StructuredOutput'), said({ items: rows })];
 
 /** A client that sends these rows. during: what happens to the store while it works. */
 function model(rows: Any[], { code = 0, during = () => {} }: Any = {}) {
@@ -94,7 +94,7 @@ describe('the text of an issue goes no further than its check (acceptance 1)', (
     seed({ 1: null, 2: null });
     const tree = { dir, commit: COMMIT, files: new Set(['a.js']), remove: () => {} };
     fs.writeFileSync(path.join(dir, 'a.js'), 'one\n');
-    const reader = model([init({ tools: ['Read', 'Grep', 'Glob'] }), said({ type: 'wish', severity: null, suspicious: false, status: 'real', places: ['a.js:1'], summary: 'A dark theme.', task: 'TASK-WORDS' })]);
+    const reader = model([init({ tools: ['Read', 'Grep', 'Glob', 'StructuredOutput'] }), said({ type: 'wish', severity: null, suspicious: false, status: 'real', places: ['a.js:1'], summary: 'A dark theme.', task: 'TASK-WORDS' })]);
     await IC.checkItem({ folder: dir, tree, item: item(1), fetchText: async () => ({ text: BODY }), transport: reader.transport, now: () => now, found });
     expect(reader.started[0].input).toContain('BODY-WORDS');
 
@@ -121,6 +121,12 @@ describe('the text of an issue goes no further than its check (acceptance 1)', (
     const [s] = m.started;
     expect(s.args[s.args.indexOf('--tools') + 1]).toBe('');
     expect(s.args[s.args.indexOf('--disallowed-tools') + 1].split(',')).toEqual(expect.arrayContaining(['Bash', 'Write', 'Read', 'Grep', 'Glob']));
+    const fieldsOf = (x: Any) => JSON.parse(x.args[x.args.indexOf('--json-schema') + 1]).properties.items.items;
+    expect(fieldsOf(s)).toMatchObject({ additionalProperties: false, required: ['id', 'duplicateOf'], properties: { verdict: { enum: ['yes', 'maybe', 'no', null] } } });
+    // With no direction the form has no place for a verdict.
+    now += 2 * DAY;
+    await run(m, { project: () => ({ direction: null, decisions: [] }) });
+    expect(Object.keys(fieldsOf(m.started[1]).properties).sort()).toEqual(['decision', 'duplicateOf', 'id', 'size']);
     expect(s.files).toEqual([]);
     expect(fs.existsSync(s.cwd)).toBe(false);
   });
@@ -144,6 +150,24 @@ describe('the text of an issue goes no further than its check (acceptance 1)', (
     // No check, a suspicious one, or one with nothing to do: imported as before, not from the check.
     seed({ 2: null, 3: { at: iso(now), suspicious: true }, 4: check({ task: '' }) });
     expect([2, 3, 4].map((n) => IA.proposalFor(item(n)))).toEqual([null, null, null]);
+  });
+});
+
+describe('the files of a proposal', () => {
+  it.each(['unclear', 'not-ours', 'already-fixed'])('are none when the status is %s: the places stay in the text, and a change of their code still holds the task back', (status) => {
+    seed({ 1: check({ status, places: ['.github/workflows/test.yml:4', 'package.json:2'] }) });
+    const t = IA.proposalFor(item(1));
+    expect(t).not.toHaveProperty('owned_files');
+    expect(t.mission).toContain('Places: .github/workflows/test.yml:4, package.json:2');
+    expect(t.description).toContain('does not say that the problem is real, so the places it names are not files of the task: .github/workflows/test.yml, package.json.');
+    expect(IA.stopBefore(item(1), { got: null, git: () => 'package.json\n', base: 'main' })?.kinds).toEqual(['no-text', 'code']);
+  });
+
+  it('are none, in other words, when the check names no place', () => {
+    seed({ 1: check({ places: [] }) });
+    const t = IA.proposalFor(item(1));
+    expect(t).not.toHaveProperty('owned_files');
+    expect(t.description).toContain('The check names no place in the code, so the task has no files yet.');
   });
 });
 
@@ -210,10 +234,13 @@ describe('no verdict of a model hides or closes an item (acceptance 2)', () => {
 describe('a run that fails', () => {
   it.each([
     ['the session has a tool', [init({ tools: ['Read'] }), said({ items: [] })], 'not-read-only', 0],
+    ['the session has a tool beside the one for the answer', [init({ tools: ['Read', 'StructuredOutput'] }), said({ items: [] })], 'not-read-only', 0],
+    ['the session has no tool for the answer', [init({ tools: [] }), said({ items: [] })], 'not-read-only', 0],
     ['the session has an MCP server', [init({ mcp_servers: [{ name: 'x' }] }), said({ items: [] })], 'not-read-only', 0],
     ['there is no list of tools', [init({ tools: undefined }), said({ items: [] })], 'not-read-only', 0],
     ['the model asks for a tool', [init(), call('Read'), said({ items: [] })], 'tool', 0],
     ['the answer is not in the form', [init(), said('no')], 'answer', 0],
+    ['the answer is right but only text', [init(), said(JSON.stringify({ items: [{ id: 'github:1', verdict: 'yes', duplicateOf: null }] }))], 'answer', 0],
     ['the client ends with an error', [init()], 'error', 1],
   ])('%s: the items keep their check and are not assessed; one new try the next day, and then they wait for something new', async (_what, rows, outcome, code) => {
     seed({ 1: check(WISH) });
@@ -306,7 +333,7 @@ describe('when', () => {
     expect(item(1).assess.verdict).toBe('no');
     now += 2 * DAY;
     const tree = { dir, commit: COMMIT, files: new Set(), remove: () => {} };
-    const again = model([init({ tools: ['Read', 'Grep', 'Glob'] }), said({ type: 'wish', severity: null, suspicious: false, status: 'real', places: [], summary: 's', task: 't' })]);
+    const again = model([init({ tools: ['Read', 'Grep', 'Glob', 'StructuredOutput'] }), said({ type: 'wish', severity: null, suspicious: false, status: 'real', places: [], summary: 's', task: 't' })]);
     expect((await IC.checkItem({ folder: dir, tree, item: item(1), fetchText: async () => ({ text: 'x' }), transport: again.transport, now: () => now, found })).outcome).toBe('checked');
     expect(item(1).assess).toBeNull();
   });
@@ -369,6 +396,7 @@ describe('before a task is made', () => {
     ['the same text and code', same, () => '', null, undefined],
     ['the text has changed', { ...same, text: `${text} More.` }, () => '', ['changed'], false],
     ['the title has changed', { ...same, title: 'Other' }, () => '', ['changed'], false],
+    ['the title has got something nobody can see', { ...same, title: `Issue 1${String.fromCodePoint(0xe0041)}` }, () => '', ['changed'], false],
     ['the text could not be fetched', null, () => '', ['no-text'], true],
     ['the code has changed', same, () => 'src/sum.js\n', ['code'], true],
     ['git cannot say', same, () => { throw new Error('bad object'); }, ['code-unknown'], true],

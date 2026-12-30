@@ -27,6 +27,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The morning brief tells when nothing ran for 30 minutes or more and why, such as "waiting on you" with the questions, and says "not known" when the log cannot tell.
 - A plain search for a text such as "function gh" no longer stops with a question about a GitHub write
 - The morning brief shows a stop also when an agent was cut off earlier the same night.
+- The check of an issue uses Claude Code's structured answer, so a judged issue no longer stays unchecked because of the form; a task from an issue gets files only when the check says the problem is real, and a title that changed while it was read is marked as changed.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.

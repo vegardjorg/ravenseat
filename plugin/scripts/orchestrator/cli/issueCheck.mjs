@@ -52,7 +52,7 @@ export function checkAfterFetch(sources) {
   return kickCheck();
 }
 
-/** The text of an issue from its source, read again for this run and stored nowhere: { text, cut } or null (also with its title from a plugin). */
+/** The text and the title of an issue from its source, as they came, read again for this run and stored nowhere: { title, text, cut } or null. */
 export function textFetcher(plugins) {
   const asked = new Map();
   return async (item) => {
@@ -60,8 +60,8 @@ export function textFetcher(plugins) {
       const { repo } = ST.readStore(FOLDER).sources[ST.GITHUB] ?? {};
       if (!repo) return null;
       const r = (await ghRunner())(GI.viewArgs(repo, Number(item.key)), { env: { ...process.env, ...GI.POLL_ENV }, timeoutMs: GI.POLL_TIMEOUT_MS });
-      const body = r.code === 0 ? parseJson(r.out)?.body : null;
-      return typeof body === 'string' ? { text: body } : null;
+      const x = r.code === 0 ? parseJson(r.out) : null;
+      return typeof x?.body === 'string' ? { title: x.title, text: x.body } : null;
     }
     const plugin = plugins.find((p) => p.name === item.source);
     if (!plugin || plugin.paused) return null;

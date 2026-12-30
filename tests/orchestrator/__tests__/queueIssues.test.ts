@@ -436,6 +436,15 @@ describe('the check of issues (issues.check)', () => {
     const bad = run('check', '--background', 'abc');
     expect(bad.code).toBe(2);
     expect(bad.out).toContain('abc is not an issue number');
+
+    // What nobody can see in the title at the source is found before a client starts: the one here is an empty file.
+    const bin = path.join(p.folder, 'bin');
+    fs.mkdirSync(bin);
+    for (const name of ['claude', 'claude.exe']) fs.writeFileSync(path.join(bin, name), '', { mode: 0o755 });
+    const PATH = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    p.setGh({ issues: [issue(1, { title: `Issue 1${String.fromCodePoint(0xe0041)}`, body: 'Hello' })] });
+    const hidden = p.rs(['issues', 'check', '1'], { [PATH]: `${bin}${path.delimiter}${process.env[PATH]}` });
+    expect(hidden.out).toContain(`GitHub #1: ${IC.SUSPICIOUS}`);
   });
 });
 
@@ -463,6 +472,8 @@ describe('a task from a checked issue', () => {
     p.setGh({ issues: [issue(1, { body: `${body} and more` })] });
     held(make(), /the text of the issue has changed since the check\. Check it again/, false);
     held(make('--anyway'), /the text of the issue has changed/, false);
+    p.setGh({ issues: [issue(1, { body, title: `Issue number 1${String.fromCodePoint(0xe0041)}` })] });
+    held(make(), /the text of the issue has changed/, false);
     p.setGh({ mode: 'missing' });
     held(make(), /could not be fetched, so it could not be compared/, true);
     p.setGh({ issues: [issue(1, { body })] });

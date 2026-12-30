@@ -398,7 +398,7 @@ async function cmdImport(json) {
     const route = GI().routeFor(x, setup, as);
     const checked = route.as === 'task' ? checkedOf(x.number) : null;
     if (checked) {
-      const r = heldBack(ST().idOf(ST().GITHUB, x.number), checked, x.unread ? null : { title: x.title, text: x.body });
+      const r = heldBack(ST().idOf(ST().GITHUB, x.number), checked, x.unread ? null : { title: x.rawTitle, text: x.body });
       if (r.held) held.push(r.held);
       else {
         taskOnes.push({ x, link, route, body: null, checked, anyway: r.anyway });

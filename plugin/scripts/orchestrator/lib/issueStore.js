@@ -53,6 +53,9 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const oneOf = (v, list) => (list.includes(v) ? v : null);
 const idOf = (source, key) => `${source}:${key}`;
 
+/** A title as it is stored, never empty. Cleaned twice: a cut through an emoji leaves half of it, which only the next cleaning takes. */
+const titleOf = (t) => GI.cleanTitle(GI.cleanTitle(t)) || NO_TITLE;
+
 /** One line of someone else's text: no control or invisible characters, no secrets, cut at max. */
 const text = (v, max) => (typeof v === 'string' ? GI.cleanLine(v, max) : '');
 
@@ -71,7 +74,8 @@ function cleanUrl(v) {
 /**
  * What a check found (lib/issueCheck.js), or null for no check. Each value is measured before it is cleaned: one that is too
  * long, unknown or of another kind is left out and makes the item unclear, never cut without a word. A suspicious one keeps
- * nothing the model wrote, and what is not a plain true or false there counts as suspicious.
+ * nothing the model wrote, and what is not a plain true or false there counts as suspicious. titleChanged: the issue had another
+ * title at its source when it was read; a check without the word has none.
  */
 function cleanCheck(v) {
   if (!isObject(v)) return null;
@@ -80,6 +84,7 @@ function cleanCheck(v) {
     commit: typeof v.commit === 'string' && COMMIT.test(v.commit) ? v.commit : null,
     readAll: v.readAll === true,
     textHash: typeof v.textHash === 'string' && HASH.test(v.textHash) ? v.textHash : null,
+    ...(v.titleChanged === true ? { titleChanged: true } : {}),
   };
   if (v.suspicious !== undefined && v.suspicious !== false) return { ...read, type: null, severity: null, suspicious: true, status: 'unclear', places: [], summary: '', task: '' };
   let ok = read.at !== null;
@@ -129,7 +134,7 @@ function cleanItem(v, repo = null) {
   const github = v.source === GITHUB;
   if (github && !/^[1-9]\d{0,8}$/.test(v.key)) return null;
   if (typeof v.title !== 'string') return null;
-  const title = GI.cleanTitle(v.title) || NO_TITLE;
+  const title = titleOf(v.title);
   const importedAs = typeof v.importedAs === 'string' && GI.IMPORTED_ID.test(v.importedAs) ? v.importedAs : null;
   const state = oneOf(v.state, STATES) ?? 'new';
   const check = cleanCheck(v.check);
@@ -440,9 +445,12 @@ module.exports = {
   GITHUB,
   SOURCE,
   KEY,
-  NO_TITLE,
   TYPES,
+  SEVERITIES,
+  STATUSES,
+  SIZES,
   idOf,
+  titleOf,
   text,
   byDate,
   cleanCheck,

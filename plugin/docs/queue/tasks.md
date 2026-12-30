@@ -331,7 +331,8 @@ once a day. It gets the title and what the check stored of each issue, never the
 - **What it changes:** nothing but words on the page. The title of a group counts what would have been closed ("3 look already fixed"), and every issue
   stays in the list. When the run fails, the page says why. An issue that got no answer is tried once more, and then waits for a new check.
 
-**Make task from a checked issue.** The task is built from the check, not from the issue, and the places the check found become its files.
+**Make task from a checked issue.** The task is built from the check, not from the issue. The places the check found become its files only
+when the check says that the problem is real. With any other status they stand in the text, and the task has no files until you give it some.
 
 - **Before it is made**, the text of the issue is fetched and compared with what was checked. If it has changed, no task is made: check it again. If it
   could not be fetched, or the code has changed since the check, you choose: a new check, or the task anyway (`--anyway` in the terminal).
