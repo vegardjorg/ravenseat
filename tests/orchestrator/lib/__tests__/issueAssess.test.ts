@@ -371,6 +371,7 @@ describe('a track whose task came from an issue does not read issues (acceptance
     'gh issue view 4 --comments',
     'gh issue list',
     'gh search issues total',
+    'gh "" issue view 4',
     'gh -R acme/tool issue view 4',
     'gh issue -R acme/tool view 4',
     'GH_REPO=acme/tool gh issue view 4',

@@ -1003,17 +1003,19 @@ describe('hook-push-guard.mjs (network guard per agent type)', () => {
       expect(curl()).toBeNull(); // the orchestrator: no agent_type
       expect(curl('general-purpose')).toBeNull();
       // The live issue: the hook finds the branch and the origin of its task by itself (the forms: issueAssess.test.ts).
-      const view = (task: object) => {
+      const view = (task: object, agent_type = 'track') => {
         fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [{ id: 'GH-1', status: 'running', ...task }] }));
-        return run(env, { agent_type: 'track', tool_name: 'Bash', tool_input: { command: 'git status && gh issue view 1' }, cwd: root });
+        return run(env, { agent_type, tool_name: 'Bash', tool_input: { command: 'gh issue view 1' }, cwd: root });
       };
       expect(view({})).toBe('deny'); // no git here, so no branch and no origin
       const head = path.join(root, '.git', 'refs', 'heads', 'queue');
       for (const d of [head, path.join(root, '.git', 'objects')]) fs.mkdirSync(d, { recursive: true });
       fs.writeFileSync(path.join(head, 'GH-1'), `${'a'.repeat(40)}\n`);
       fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/queue/GH-1\n');
-      expect(view({ added_by: 'issue import agent' })).toBe('deny');
-      expect(view({})).toBeNull();
+      for (const type of ['track', 'general-purpose']) {
+        expect(view({ added_by: 'issue import agent' }, type), type).toBe('deny');
+        expect(view({}, type), type).toBeNull();
+      }
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

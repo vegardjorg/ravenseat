@@ -1120,7 +1120,9 @@ export function decideShell(p, ctx = {}) {
     let v;
     return () => (done ? v : ((done = true), (v = f())));
   };
-  const branchOf = once(() => (gitContext || (guarded && /\badd\b/.test(command)) ? c.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null));
+  // And for a gh line of a subagent: the rule live-issue asks where the task of its branch came from, and refuses without one.
+  const ghOfAgent = (Boolean(agentType) || agentGuard.subagent) && /\bgh\b/i.test(command);
+  const branchOf = once(() => (gitContext || ghOfAgent || (guarded && /\badd\b/.test(command)) ? c.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null));
   const environmentOf = once(() => {
     // AUD-B3-7 (C1): no environment file, no toplevel spawn (readEnvironment answers null for it anyway).
     if (!gitContext || !k.migrations?.environmentFile) return null;

@@ -323,8 +323,7 @@ new, and when you press **Check now** (`ravenseat issues check [<n>]`). It uses 
   kept, and the terminal names it once. No new version of the text takes that mark away.
 - **An issue with no check** says why, and the counts above the list open each kind.
 
-**A look at all of them together.** With the check on, a round that checked something new ends with one more model run, at most once a day
-(`issues.check.assessEvery` in `queue.config.json`, for example `"12h"`, changes how often). It gets the title and what the check stored of
+**A look at all of them together.** With the check on, a round that checked something new ends with one more model run, at most once a day. It gets the title and what the check stored of
 each issue, never the issue's text, and it has no tools. The page shows what it costs.
 
 - **What it says:** for a wish, if it fits the project direction you approved and what you chose not to build, and how large it is. With no approved

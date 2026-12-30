@@ -515,10 +515,11 @@ function ghHidden(command, read) {
 
 // The live issue (ISSUE-CHECK-2). A task that came from an issue is built from the text the owner saw before the yes. The issue can
 // be changed by a stranger at any time after that, so its track never reads it. An allow-list: the gh groups that show no issue.
-const GH_NO_ISSUE = new Set(['', 'run', 'pr', 'repo', 'release', 'workflow', 'auth', 'version', 'help', '--version', '--help', '-h']);
+const GH_NO_ISSUE = new Set(['run', 'pr', 'repo', 'release', 'workflow', 'auth', 'version', 'help', '--version', '--help', '-h']);
 const GH_NO_ISSUE_SEARCH = GH_READ.search.filter((x) => x !== 'issues');
-/** May this gh command (its words after gh) show an issue? A flag before the group, or an unknown group, counts as yes. */
+/** May this gh command (its words after gh) show an issue? A flag before the group, or an unknown or empty group, counts as yes. */
 const mayShowIssue = (args) => {
+  if (!args.length) return false;
   const [group, sub] = [args[0], args[1]].map((x) => String(x ?? '').toLowerCase());
   return group === 'search' ? !GH_NO_ISSUE_SEARCH.includes(sub) : !GH_NO_ISSUE.has(group);
 };
