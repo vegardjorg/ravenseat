@@ -1,5 +1,6 @@
-// linear 1.0.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Linear issue with a chosen label becomes a proposed
-// task, and the issue then follows the task: in progress, done, cancelled.
+// linear 1.1.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Linear issue with a chosen label becomes a proposed
+// task, and the issue then follows the task: in progress, done, cancelled. issues.mjs gives the Issues page the open issues,
+// and shares the calls and the link files here. An issue made into a task or a plan on that page gives no proposal here.
 //
 // A LOOK (every 5 minutes) asks Linear for the issues with the label that changed since the last look. Linear does not
 // promise that a new label changes updatedAt, so once an hour it asks for all of them. An issue it does not know gives
@@ -21,13 +22,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const NAME = 'linear';
-const ENV_KEY = 'LINEAR_API_KEY';
+export const NAME = 'linear';
+export const ENV_KEY = 'LINEAR_API_KEY';
 const ENV_LABEL = 'LINEAR_LABEL';
-const ENV_TEAM = 'LINEAR_TEAM_ID';
+export const ENV_TEAM = 'LINEAR_TEAM_ID';
 const LABEL = 'ravenseat-import';
 const API = 'https://api.linear.app/graphql';
-const REQUEST_MS = 10_000;
+export const REQUEST_MS = 10_000;
 const COMMAND_MS = 30_000;
 const BUDGET_MS = 80_000; // nothing new is started after this; the run is stopped at 120 s (timeoutSec)
 const ALL_MS = 55 * 60_000; // all labelled issues once an hour, with a look every 5 minutes
@@ -40,21 +41,21 @@ const TELL_MAX = 40; // lines for the user per look: Ravenseat reads at most 100
 
 /** The type of Linear state for a task's status. Any other status moves nothing. */
 const TYPES = { picked: 'started', running: 'started', review: 'started', done: 'completed', cancelled: 'canceled' };
-const ENDED = ['completed', 'canceled', 'duplicate'];
+export const ENDED = ['completed', 'canceled', 'duplicate'];
 
 /**
  * A failure whose message is safe to print. stop: other work would fail too; one: when the call was for one issue, the next
  * issue may still work; wait: no failure, only the limit of this run.
  */
-class Quiet extends Error {
+export class Quiet extends Error {
   constructor(message, { stop = false, one = false, wait = false } = {}) {
     super(message);
     Object.assign(this, { stop, one, wait });
   }
 }
-const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
+export const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
 
-const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export const isMap =(v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** One line of text without control, format or invisible characters. */
 export function clean(v, max = 200) {
@@ -118,14 +119,23 @@ async function writeJson(file, o) {
   }
 }
 
+/** The link file of the plugin. dir: .ravenseat/hooks. */
+export const linkFile = (dir) => path.join(path.dirname(dir), NAME, `${NAME}.json`);
+
+/** The link file's object: with no links when it is not there, null when it is damaged. */
+export const readLinks = (dir) => readJson(linkFile(dir), { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap) && (o.page === undefined || isMap(o.page)));
+
 /** What the sample linear-sync holds: issue ids and issue keys. */
-function syncedIssues(dir) {
+export function syncedIssues(dir) {
   const o = readJson(path.join(dir, 'linear-sync.json'), { tasks: {} }, (x) => isMap(x.tasks) && (x.waiting === undefined || isMap(x.waiting)));
   if (!o) throw new Quiet('linear-sync.json is damaged, so it is not known which issues are its own: nothing is imported or moved', { stop: true });
   const [made, waiting] = [Object.values(o.tasks), Object.values(o.waiting ?? {})];
   const named = waiting.map((w) => /\[([A-Z][A-Z0-9]{0,9}-\d{1,9})\]/.exec(String(w?.title ?? ''))?.[1]);
   return new Set([...made.flatMap((l) => [l?.issueId, l?.issue]), ...waiting.map((w) => w?.uuid), ...named].filter(Boolean));
 }
+
+/** Did linear-sync make or link this issue? Also by the text it writes in an issue it makes. synced: syncedIssues. */
+export const fromSync = (n, synced) => synced.has(n.id) || synced.has(n.identifier) || /^Ravenseat task \S+ \(class /.test(String(n.description ?? ''));
 
 // ---- Linear ----
 
@@ -134,7 +144,10 @@ const Q_ISSUES =
 const Q_STATES = (type) => `query($id: String!) { issue(id: $id) { id state { type } team { states(filter: { type: { eq: "${type}" } }, first: 50) { nodes { id position } } } } }`;
 const M_MOVE = 'mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }';
 
-/** One GraphQL call, not tried again here: the next look does that. Never gives the key or the answer's text in an error. */
+/**
+ * One GraphQL call, not tried again here: the next look does that. Never gives the key or the answer's text in an error.
+ * ctx: { key, send, requestMs? }, requestMs(): the milliseconds this call may take.
+ */
 async function gql(ctx, query, variables) {
   let res;
   let body = null;
@@ -144,7 +157,7 @@ async function gql(ctx, query, variables) {
       headers: { 'Content-Type': 'application/json', Authorization: ctx.key },
       body: JSON.stringify({ query, variables }),
       redirect: 'error',
-      signal: AbortSignal.timeout(REQUEST_MS),
+      signal: AbortSignal.timeout(ctx.requestMs?.() ?? REQUEST_MS),
     });
     body = await res.json().catch((e) => {
       if (e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e;
@@ -167,6 +180,27 @@ async function gql(ctx, query, variables) {
   return body.data;
 }
 
+/**
+ * The issues of every page, as Linear gave them. Never a short list: a page without a list, or one that does not say if there
+ * are more or where they start, is a failure. ctx.left(): the milliseconds left for the run.
+ */
+export async function readPages(ctx, query, filter) {
+  const all = [];
+  const seen = new Set();
+  for (let after = null; ; ) {
+    if (ctx.left() <= 0) throw new Quiet('Linear was too slow: the time for this look is used up', { stop: true });
+    const page = (await gql(ctx, query, { filter, after })).issues;
+    if (!Array.isArray(page?.nodes)) throw new Quiet('Linear answered without a list of issues', { stop: true });
+    all.push(...page.nodes);
+    const { hasNextPage, endCursor } = page.pageInfo ?? {};
+    if (hasNextPage === false) return all;
+    if (hasNextPage !== true || !endCursor) throw new Quiet('Linear did not say if there are more issues', { stop: true });
+    if (seen.has(endCursor)) throw new Quiet('Linear gave the same page twice', { stop: true });
+    seen.add(endCursor);
+    after = endCursor;
+  }
+}
+
 /** The labelled issues, every page; since: only those changed from then on. */
 async function readIssues(ctx, since) {
   const filter = {
@@ -174,17 +208,8 @@ async function readIssues(ctx, since) {
     ...(since === null ? {} : { updatedAt: { gte: new Date(since).toISOString() } }),
     ...(ctx.team ? { team: { id: { eq: ctx.team } } } : {}),
   };
-  const all = [];
-  for (let after = null; ; ) {
-    if (ctx.left() <= 0) throw new Quiet('Linear was too slow: the time for this look is used up', { stop: true });
-    const page = (await gql(ctx, Q_ISSUES, { filter, after })).issues;
-    if (!Array.isArray(page?.nodes)) throw new Quiet('Linear answered without a list of issues', { stop: true });
-    all.push(...page.nodes.filter((n) => /^[0-9a-f-]{36}$/i.test(n?.id ?? '') && /^[A-Za-z0-9_]{1,12}-\d{1,9}$/.test(n.identifier ?? '')));
-    const next = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
-    if (!next) return all;
-    if (next === after) throw new Quiet('Linear gave the same page twice', { stop: true });
-    after = next;
-  }
+  const all = await readPages(ctx, Q_ISSUES, filter);
+  return all.filter((n) => /^[0-9a-f-]{36}$/i.test(n?.id ?? '') && /^[A-Za-z0-9_]{1,12}-\d{1,9}$/.test(n.identifier ?? ''));
 }
 
 /**
@@ -224,7 +249,7 @@ function askCli(env) {
   };
 }
 
-/** The task as `info --json` gives it, or null when the queue has none with this id. */
+/** The task, or the issue of the Issues page (linear:ENG-12), as `info --json` gives it. Null when there is none with this id. */
 async function taskOf(id, ctx) {
   const r = await ctx.ask(['info', id, '--json']);
   if (r.code !== 0) {
@@ -362,6 +387,15 @@ async function importOne(issue, ctx) {
   const { links } = ctx.data;
   const link = (links[issue.id] ??= { issue: issue.identifier, task: `LIN-${issue.identifier}`, pending: true });
   await ctx.save();
+  // The task or plan it was made into on the Issues page. That also finds the task of an import that was cut off here: ours.
+  const made = (await taskOf(`${NAME}:${issue.identifier}`, ctx))?.importedAs;
+  if (made && made !== link.task) {
+    delete links[issue.id];
+    (ctx.data.page ??= {})[issue.id] = made;
+    ctx.tell(`${issue.identifier} was made into ${made} on the Issues page, so its label gives no second task`);
+    await ctx.save();
+    return;
+  }
   const task = taskFor(issue, link.task);
   const r = await ctx.ask(['add', '--json', JSON.stringify(task), '--proposed']);
   if (r.code !== 0) {
@@ -380,12 +414,7 @@ async function importOne(issue, ctx) {
 async function importNew(ctx, place) {
   const issues = await readIssues(ctx, place.all ? null : place.since);
   const { links } = ctx.data;
-  const isNew = (n) =>
-    (!links[n.id] || links[n.id].pending) &&
-    !ENDED.includes(n.state?.type) &&
-    !ctx.synced.has(n.id) &&
-    !ctx.synced.has(n.identifier) &&
-    !/^Ravenseat task \S+ \(class /.test(String(n.description ?? '')); // what linear-sync writes in an issue it makes
+  const isNew = (n) => (!links[n.id] || links[n.id].pending) && !ctx.data.page?.[n.id] && !ENDED.includes(n.state?.type) && !fromSync(n, ctx.synced);
   const open = issues.filter(isNew).reverse(); // the one that waited longest first
   const gaveUp = (n) => links[n.id]?.gaveUp;
   const fresh = open.filter((n) => !gaveUp(n));
@@ -470,7 +499,7 @@ export async function main({
     return isLook ? 1 : 0;
   }
 
-  const file = path.join(path.dirname(dir), NAME, `${NAME}.json`);
+  const file = linkFile(dir);
   const end = now() + BUDGET_MS;
   const problems = [];
   const ctx = {
@@ -501,7 +530,7 @@ export async function main({
   let cursor = null;
   let kept = false; // is what the event says in the link file
   try {
-    ctx.data = readJson(file, { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap));
+    ctx.data = readLinks(dir);
     if (!ctx.data) {
       say(`${NAME}.json is damaged, so nothing is imported or moved. Repair it or delete it: a task that is already in the queue is found again by its id`);
       return isLook ? 1 : 0;
@@ -520,7 +549,7 @@ export async function main({
     await ctx.save();
     kept = true;
     ctx.synced = syncedIssues(dir);
-    // The import first: it takes at most 20 of the commands, and many open tasks to look up could take them all.
+    // The import first: it takes at most 30 of the commands, and many open tasks to look up could take them all.
     let works = true;
     if (isLook)
       try {

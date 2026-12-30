@@ -17,6 +17,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { copyRepo } from './fixtures/gitTemplate';
 import { seedQueue } from './helpers/seedQueue';
@@ -148,7 +149,7 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
       return [];
     }
   };
-  return { folder, repo, rs, setGh, queue, plansText, ghCalls, ghEnv, configFile, git: g };
+  return { folder, repo, env, rs, setGh, queue, plansText, ghCalls, ghEnv, configFile, git: g };
 }
 
 // ISSUES-POLL-1: the timer's command and its line next to Waiting on you (smoke tests; the pure parts are in
@@ -342,6 +343,90 @@ console.log(JSON.stringify({ issues: [{ key: 'ENG-1', title: 'Stale' }] }));
     );
     expect(p.rs(['issues', 'poll', '--source', 'linear']).out).toMatch(/a newer fetch of Linear is running or done/);
     expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).items).toMatchObject({ 'github:7': { state: 'later' }, 'linear:ENG-1': { title: 'Export is empty', state: 'imported' } });
+  });
+
+  // e2e-ok: what a plugin may ask the command line, and what the page and the label each leave for the other, show only in the real scripts
+  it('the shipped linear plugin: its open issues are on the page, and the page and the label never both make a task from one', () => {
+    const p = project({ hooks: { 'no-event': [{ plugin: 'linear', cmd: ['node', '.ravenseat/hooks/linear/index.mjs'], required: false }] } });
+    const dir = path.join(p.repo, '.ravenseat', 'hooks', 'linear');
+    fs.cpSync(path.join(ROOT, 'docs', 'queue', 'hooks-examples', 'linear'), dir, { recursive: true });
+    const KEY = 'fake-lin-key-4711';
+    const world = path.join(p.folder, 'linear-world.json');
+    type Node = Record<string, unknown> & { identifier: string };
+    const w = { nodes: [] as Node[], label: [] as string[], failsFrom: null as string | null };
+    const put = () => fs.writeFileSync(world, JSON.stringify(w));
+    const node = (n: number, title: string): Node => ({ id: `00000000-0000-4000-8000-00000000000${n}`, identifier: `ENG-${n}`, title, description: 'BODY-MUST-NOT-BE-STORED', url: `https://linear.example/ENG-${n}`, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', creator: { name: 'Ada' }, state: { type: 'backlog' } });
+    // Loaded in front of every node process: Linear with two issues on a page.
+    const fake = path.join(p.folder, 'fake-linear.mjs');
+    fs.writeFileSync(
+      fake,
+      `import fs from 'node:fs';
+globalThis.fetch = async (url, init) => {
+  const w = JSON.parse(fs.readFileSync(${JSON.stringify(world)}, 'utf8'));
+  const { filter, after } = JSON.parse(init.body).variables;
+  const reply = (status, body) => ({ ok: status === 200, status, json: async () => body });
+  if (url !== 'https://api.linear.app/graphql' || init.headers.Authorization !== 'fake-lin-key-' + 4711) return reply(401, {});
+  if (after === w.failsFrom && after) return reply(503, {});
+  const all = filter.labels ? w.nodes.filter((n) => w.label.includes(n.identifier)) : w.nodes;
+  const end = Number(after ?? 0) + 2;
+  return reply(200, { data: { issues: { nodes: all.slice(end - 2, end), pageInfo: { hasNextPage: end < all.length, endCursor: String(end) } } } });
+};
+`,
+    );
+    const env = { NODE_OPTIONS: `--import=${pathToFileURL(fake).href}`, LINEAR_API_KEY: KEY, LINEAR_LABEL: '', LINEAR_TEAM_ID: '' };
+    const said: string[] = [];
+    const rs = (...args: string[]) => {
+      const r = p.rs(args, env);
+      said.push(r.out);
+      return r;
+    };
+    const look = () => {
+      const input = JSON.stringify({ schema: 'ravenseat.events.v1', plugin: 'linear', dropped: 0, events: [], poll: { cursor: null } });
+      const r = spawnSync(process.execPath, [path.join(dir, 'index.mjs')], { encoding: 'utf8', cwd: p.repo, input, timeout: 60_000, windowsHide: true, env: { ...p.env, ...env, RAVENSEAT_PLUGIN: 'linear', RAVENSEAT_PLUGIN_DIR: dir, RAVENSEAT_CLI: path.join(ROOT, 'scripts', 'orchestrator', 'ravenseat.mjs') } });
+      said.push(`${r.stdout}${r.stderr}`);
+      return { code: r.status, err: r.stderr };
+    };
+    const store = () => JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
+    const madeInto = () => Object.fromEntries(Object.values(store().items as Record<string, { key: string; importedAs: string | null }>).map((x) => [x.key, x.importedAs]));
+
+    w.nodes = [node(1, 'Export is empty'), node(2, 'Slow start'), node(3, 'Wrong total'), node(4, `Login with ${KEY} fails`)];
+    put();
+    const got = rs('issues', 'poll', '--if-due');
+    expect(got.out).toMatch(/4 open from linear, 4 new/);
+    expect(store().items['linear:ENG-1']).toMatchObject({ title: 'Export is empty', url: 'https://linear.example/ENG-1', author: 'Ada', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', state: 'new' });
+
+    // The page first: ENG-2 a plan, ENG-3 a task. Then all get the label, also ENG-5, which the page has not seen.
+    expect(rs('issues', 'import', 'linear:ENG-2').out).toMatch(/as plan \S+ in the Inbox/);
+    expect(rs('issues', 'import', 'linear:ENG-3', '--as', 'task').code).toBe(0);
+    const plan = madeInto()['ENG-2'];
+    w.nodes.push(node(5, 'New one'));
+    w.label = ['ENG-1', 'ENG-2', 'ENG-3', 'ENG-5'];
+    put();
+    const label = look();
+    expect(label.code, label.err).toBe(0);
+    expect(label.err).toContain(`ENG-2 was made into ${plan} on the Issues page`);
+    expect(label.err).toContain('ENG-3 was made into LINEAR-ENG-3 on the Issues page');
+    expect(p.queue().tasks.map((t) => [t.id, t.status]).sort()).toEqual([['LIN-ENG-1', 'proposed'], ['LIN-ENG-5', 'proposed'], ['LINEAR-ENG-3', 'proposed']]);
+
+    // The label first: the page shows the task, also for an issue it sees for the first time, and makes no second one.
+    expect(rs('issues', 'import', 'linear:ENG-1', '--as', 'task').out).toMatch(/Skipped linear:ENG-1: already imported as LIN-ENG-1/);
+    expect(rs('issues', 'poll').out).toMatch(/5 open from linear, 1 new/);
+    expect(madeInto()).toEqual({ 'ENG-1': 'LIN-ENG-1', 'ENG-2': plan, 'ENG-3': 'LINEAR-ENG-3', 'ENG-4': null, 'ENG-5': 'LIN-ENG-5' });
+    expect(rs('info', 'linear:ENG-5').out.trim()).toBe('linear:ENG-5 was made into LIN-ENG-5.');
+    expect(rs('info', 'linear:ENG-9').code).toBe(1);
+
+    // The second page fails: nothing is closed, and the source says so.
+    const before = store().items;
+    w.failsFrom = '2';
+    put();
+    expect(rs('issues', 'poll').out).toMatch(/not fetched: linear: exit 1: linear: Linear answered HTTP 503/);
+    expect(store().items).toEqual(before);
+    expect(ST.faultOf(store(), 'linear')).toMatchObject({ message: 'its script stopped with an error' });
+
+    const files = [pollFile(p.folder), path.join(p.folder, 'queue.json'), path.join(p.folder, 'plans.json'), path.join(p.repo, '.ravenseat', 'linear', 'linear.json')];
+    const written = [...said, ...files.map((f) => fs.readFileSync(f, 'utf8'))].join('\n');
+    expect(written).not.toContain(KEY);
+    expect(written).not.toContain('MUST-NOT-BE-STORED');
   });
 
   // Review M1: the pulse itself (cli/orchestrator.mjs) starts the background fetch once, with gh prompts off.

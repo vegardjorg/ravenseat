@@ -1,0 +1,1 @@
+Added: the `linear` plugin also lists your open Linear issues on the Issues page, once a day and with no label needed. An issue never becomes two tasks, whether you label it or pick it on the page first. If you have the plugin on already, the guide says how to update your copy.

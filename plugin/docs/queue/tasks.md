@@ -285,7 +285,8 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
 Ravenseat can also fetch the open issues by itself and show them on one page. It is off until you turn a source on:
 
 - **GitHub:** `ravenseat settings set issues.poll.enabled on`. It reads with your own `gh` login and writes nothing there.
-- **A plugin** that is on and says that it is [a source of issues](plugins.md#a-source-of-issues).
+- **A plugin** that is on and says that it is [a source of issues](plugins.md#a-source-of-issues). `linear` comes with Ravenseat and is one:
+  `ravenseat plugins enable linear` ([what it needs](plugins.md#linear-issues-as-proposals)).
 
 Then **Plans > Issues** on the board lists the issues of every source by date, with what a check found to be about security or of high
 severity on top. **Make task** and **Make plan** only propose, and nothing starts until you approve it. When a plan with the same title
@@ -296,6 +297,7 @@ the list without counting it as new, and **Dismiss** takes it out (the State fil
 ravenseat issues poll [--source linear]      # fetch now
 ravenseat issues review                      # the issues to go through
 ravenseat issues later 12 linear:ENG-1       # or: dismiss, import
+ravenseat info linear:ENG-1                  # the task or plan it was made into
 ravenseat issues every linear 3h             # how often a plugin's source is fetched; "default" takes your choice back
 ```
 
@@ -418,7 +420,8 @@ One comment on a linked issue, from start to finish:
 For GitHub, two-way sync, issues as the source of truth and webhooks are not built (catalog D-0004, status proposed).
 
 Linear and Jira are not part of these commands. They come as bundled plugins, off until you enable them: `linear` and
-`jira` turn a labelled issue into a proposed task and move the issue when the task's status changes, and `linear-sync` and
+`jira` turn a labelled issue into a proposed task and move the issue when the task's status changes (`linear` also lists your
+open issues on the Issues page), and `linear-sync` and
 `jira-sync` make or link an issue per task and update it at merge and push. The queue stays the source of truth, and an
 imported issue is only a proposal until you approve it. Enabling one is your yes to what it sends: it then updates the
 tracker when those events happen, without the preview the GitHub commands have. See [the plugin catalog](plugins.md#the-catalog).

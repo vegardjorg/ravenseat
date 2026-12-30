@@ -107,7 +107,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
 | `jira` | `task.status-changed` | turns a Jira Cloud issue with a label into a proposed task, and the issue follows the task, see [below](#jira-issues-as-proposals) | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_LABEL` (optional) | no |
-| `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
+| `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task. Also lists your open issues on the Issues page, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
 | `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
@@ -187,6 +187,21 @@ label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same 
   on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
   version 1.2.0 `linear-sync` makes no issue for an imported task.
 - What is imported is in `.ravenseat/linear/linear.json`, which git ignores. It is kept when you turn the plugin off.
+
+**Your open issues on the Issues page.** From version 1.1.0 the plugin is also [a source of issues](#a-source-of-issues): **Plans > Issues** on
+the board lists every open issue the key can read, with no label. `LINEAR_TEAM_ID` limits it to one team. Open means not completed,
+cancelled or marked as a duplicate. They are fetched once a day until you choose another interval (`ravenseat issues every linear 3h`).
+
+- **It only reads.** A task or plan you make on the page moves nothing in Linear. Only the label does that.
+- **One issue, one task.** An issue that is a task by its label is shown as made into that task. One you made into a task or a plan on
+  the page gives no second task when it gets the label later: `hooks.log` says so once. What `linear-sync` made or linked is not listed. An
+  issue you move to another team in Linear gets a new key: one made into something on the page is then listed as new.
+- **When the fetch fails**, also half way, the list stays as it was, and the source's line on the page shows the fault.
+  `ravenseat issues poll --source linear` says why.
+- **With many issues**, the page takes the first 200 that Linear gives and counts the rest. About 1 MB of descriptions is read: an issue
+  after that is listed without its text. A check then says that it read only the first part, and with the security check off no task is made from it.
+- **You have 1.0.0 on already?** Your copy is kept, and is no source of issues. Move `.ravenseat/hooks/linear/` out of
+  `.ravenseat/hooks/`, then run `ravenseat plugins enable linear`. What is imported is kept, as it is in another folder.
 
 ### Jira issues as proposals
 
@@ -887,7 +902,7 @@ and prints one JSON object with all the open issues, each time:
   fetch stay, and the fault shows on the source's line. An answer with items where none is good is a fault too.
 - Everything printed is data. Ravenseat cleans it and does not store `text`, with one exception: when the user has turned the
   security check of the source off and makes a task from an issue, the text is stored in that task. An issue printed without
-  `text` then becomes no task, so print `"text": ""` for one that is empty at the service. The plugin gets no way to write the list or
+  `text` then becomes no task, and a check of it says that not all was read, so print `"text": ""` for one that is empty at the service. The plugin gets no way to write the list or
   to add a task this way: an issue becomes a proposal only when the user picks it.
 - `every` is how often it wants to be fetched: `"30m"`, `"3h"` or `"1d"`, at most 30 days. Less than 5 minutes counts as 5. Without
   it, once a day. The user's own choice goes first, also after an update of the plugin.
