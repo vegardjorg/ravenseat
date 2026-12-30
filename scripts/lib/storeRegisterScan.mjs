@@ -155,7 +155,7 @@ export const ELSEWHERE = {
   'MEMORY.md': "Claude Code's auto-memory index", 'SKILL.md': 'a skill folder of the plugin', 'mission-template.md': 'docs/queue in the tree',
   'stack.md': 'docs/queue/catalog in the tree', 'reuse.md': 'docs/queue/catalog in the tree',
   // A track's scratchpad and a review package folder: generic names, so each is excused only in the scripts that use it.
-  'track-result.md': ['a track scratchpad, or its copy inside mission/tracks/<id>/ (family missions, lib/scratchRoots.js)', ['cli/ask.mjs', 'cli/draftResult.mjs', 'lib/clients/antigravity/index.js', 'lib/clients/codex/index.js', 'lib/clients/shared.js', 'lib/logic/attempt.js', 'lib/logic/resume.js', 'lib/scratchRoots.js', 'lib/tidy.js', 'lib/trackLauncher.js']],
+  'track-result.md': ['a track scratchpad, or its copy inside mission/tracks/<id>/ (family missions, lib/scratchRoots.js)', ['cli/ask.mjs', 'cli/draftResult.mjs', 'lib/clients/antigravity/index.js', 'lib/clients/shared.js','lib/logic/attempt.js', 'lib/logic/resume.js', 'lib/scratchRoots.js', 'lib/tidy.js', 'lib/trackLauncher.js']],
   'manifest.json': ["in the owner's backup repo and its clone, backup-repo/ (family backup-repo, lib/backup.js)", ['lib/backup.js']],
   'gates.log': ['a track scratchpad (cli/draftResult.mjs --log default)', ['cli/draftResult.mjs']],
   'judgement.json': ["a track scratchpad, read beside the track's report (cli/merge/receive.mjs)", ['cli/merge/receive.mjs']],
@@ -181,6 +181,7 @@ export const ELSEWHERE = {
   // CODEX-HOST-SETUP-1 r1: inside the codex/ folder (family codex-setup, dir only, so a project apply.json stays free).
   'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
   'sandbox.json': ['inside codex/ (family codex-setup): does the Codex sandbox start here', ['lib/clients/codex/index.js']],
+  'opencode.json': ["OpenCode's settings file in the project, only named (a protected path)", ['lib/clients/opencode/index.js', 'lib/clients/table.js']],
   // AGY-OWNER-APP-1: read only, Antigravity's own conversation files under .gemini in the user's home folder.
   'transcript_full.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']], 'transcript.jsonl': ["Antigravity's conversation folder in the user's home", ['lib/clients/antigravity/session.js']],
   'limit.json': ["read only: a machine's folder in the user's home, ~/.ravenseat/machines/<name>/ (the plugin machines writes it)", ['lib/machineShare.js']],
