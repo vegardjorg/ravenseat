@@ -591,6 +591,8 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       // A merge on top, its own base gate green: the quick gates are still red under it.
       tip = SYNCED;
       expect(withCopy({ status: 1 })).toMatchObject({ last: { status: 'blocked', reason: 'sync-gate' }, ran: ['gates.mjs'] });
+      const unclean = { out: `CLEAN COPY: ${tip.slice(0, 12)} in /copy\nNOT CLEAN: tracked files changed while the gates ran: src/a.js.\n` };
+      expect(withCopy(unclean)).toMatchObject({ last: { status: 'failed', reason: 'gate', error: expect.stringContaining('src/a.js') }, ran: ['gates.mjs'], asked: [] });
       expect(g.seen).toEqual([]);
       expect(withCopy({})).toMatchObject({ last: { status: 'ok', sha: SYNCED }, ran: ['gates.mjs', 'queue.mjs'] });
       expect(g.seen).toEqual(['push']);
@@ -744,6 +746,15 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
       it('another commit, or none named, is never green', () => {
         expect(gate(QUICK, { clean: { out: COPY.replace(SYNCED.slice(0, 12), HEAD.slice(0, 12)) } }).answer).toEqual({ ok: false, moved: true });
         expect(gate(QUICK, { clean: { out: 'no gates set up' } }).answer).toEqual({ ok: false, error: expect.stringContaining('did not say') });
+      });
+
+      it('a green run that changed tracked files is never green, and no recheck makes it so', () => {
+        const line = 'NOT CLEAN: tracked files changed while the gates ran: src/a.js. The run is no green proof.';
+        const clean = { out: `${COPY}${line}\nALL GREEN: 1 gate(s) --quick in 2 s\n` };
+        const no = { answer: { ok: false, error: line }, ran: [CLEAN_RUN] };
+        expect(gate(QUICK, { clean, verdict: 'green' })).toEqual(no);
+        expect(gate({ ...QUICK, baseGate: { enabled: false } }, { clean })).toEqual(no);
+        expect(gate({ ...QUICK, baseGate: { commands: ['npm run check'] } }, { clean, verdict: 'green' })).toEqual(no);
       });
 
       it('the main checkout on another branch or commit: no gate runs there at all', () => {

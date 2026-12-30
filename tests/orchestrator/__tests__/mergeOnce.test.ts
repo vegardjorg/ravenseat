@@ -381,6 +381,31 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(p.find().status).toBe('review');
   }, 180_000);
 
+  it('a gate that rewrites a tracked file only on the merged tree is no proof: the merge and a resume stop and name the file', () => {
+    // Exit 0 everywhere; it writes only where the track's file and the base's new README meet.
+    const REWRITES = `node -e "const fs=require('fs');if(fs.existsSync('lib/OK.ts')&&fs.readFileSync('README.md','utf8').includes('base moved'))fs.appendFileSync('README.md','x')"`;
+    const p = stagedProject({ gates: { quick: [REWRITES] } });
+    p.commitOk();
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    p.toReview();
+    const before = p.head();
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(p.head()).toBe(before);
+    expect(m.code, m.out + m.error).toBe(3);
+    expect(m.error).toContain('GATE NOT CLEAN: A is not merged');
+    expect(m.error).toContain('tracked files changed while the gates ran: README.md');
+    expect(m.error).toContain(`develop is untouched at ${before.slice(0, 12)}`);
+    expect(m.error).not.toContain('never completed');
+    expect(p.entries().at(-1)).toMatchObject({ kind: 'quick', ok: true, clean: false });
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates']);
+    expect(p.find().status).toBe('review');
+    const r = p.run('merge', 'A', '--resume', '--without-fill');
+    expect(p.head()).toBe(before);
+    expect(r.code).not.toBe(0);
+    expect(r.error).toContain('tracked files changed while the gates ran: README.md');
+    expect(p.stepsRun()).not.toContain('done');
+  }, 180_000);
+
   it('a gate run that reaches its cap is not run: exit 3, no fast-forward, no done', () => {
     const { p, before } = ready('capped');
     const m = p.run('merge', 'A', '--without-fill');

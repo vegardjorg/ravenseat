@@ -920,10 +920,13 @@ const STOP_BESIDE_RED = /^RED: ([1-9]\d*) of \d+ gate\(s\) --\w+ failed,? and /;
 /** gates.mjs's result line of a red command (lib/orchestratorHelp.js resultLine): its name. */
 const RED_COMMAND_LINE = /^(\S.*?) +RED \d+ s(?::|$)/;
 
+/** gates.mjs's own line, with exit 0, for a run whose commands changed tracked files (it names them), or null. Pure. */
+const notCleanLine = (out) => /^NOT CLEAN: .*$/m.exec(String(out ?? ''))?.[0].trim() ?? null;
+
 /**
  * The verdict of one batch gate run (RV-BM2), from its exit code and the gate's OWN output (gates.mjs's stdout, which
- * never holds a command's output: that goes to the log). Green on exit 0. No verdict (notRun: nothing lands, nothing is
- * blamed, no culprit search) on a run cut off by its bound (no exit code), on exit 3, 4 or 7, on a stall, and on a run
+ * never holds a command's output: that goes to the log). Green on exit 0 without a NOT CLEAN line. No verdict
+ * (notRun: nothing lands, nothing is blamed, no culprit search) on that line, on a run cut off by its bound (no exit code), on exit 3, 4 or 7, on a stall, and on a run
  * that only stopped at its time budget (`timeout`: a time limit ended it, so the same run would end the same way).
  * BATCH-LOCK-TIDY-1: nor on a red overload stop: no red file is known, so the search would run the whole gate per step on
  * the overloaded machine. The tasks are held out of a new batch on this base head (batchHold), and their single merges tell.
@@ -933,7 +936,7 @@ const RED_COMMAND_LINE = /^(\S.*?) +RED \d+ s(?::|$)/;
  * @returns {{ ok: true } | { ok: false, notRun: string, timeout?: true } | { ok: false, failed?: string[], files: string[], complete: boolean, commands: string[] }}
  */
 function gateVerdict({ code, out }) {
-  if (code === 0) return { ok: true };
+  if (code === 0) return notCleanLine(out) ? { ok: false, notRun: notCleanLine(out) } : { ok: true };
   if (code == null) return { ok: false, notRun: 'gates.mjs was cut off by its time bound (no exit code, no verdict)', timeout: true };
   const lines = String(out ?? '').split(/\r?\n/);
   if (NO_VERDICT_EXITS[code]) {
@@ -2960,6 +2963,7 @@ module.exports = {
   NO_VERDICT_EXITS,
   FILES_NO_VERDICT_EXITS,
   gateVerdict,
+  notCleanLine,
   filesVerdict,
   teeArgs,
   GATE_LOG_DIR,

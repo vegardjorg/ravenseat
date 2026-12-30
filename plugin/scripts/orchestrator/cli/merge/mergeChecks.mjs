@@ -473,6 +473,25 @@ export function fastForward(sha) {
   return { ok: false, why };
 }
 
+/** The text of a gates log, or '' when there is none. */
+function logText(file) {
+  try {
+    return file ? fs.readFileSync(file, 'utf8') : '';
+  } catch {
+    return ''; // error-ignored: the log only adds the file names to a stop that stands without them
+  }
+}
+
+/**
+ * Why a quick gate run that ended green is no proof, or null: its commands changed tracked files (gates.mjs's NOT CLEAN
+ * line in `out` names them), or its evidence `entry` has `clean` false (also when the checkout had uncommitted changes
+ * from the start). An entry without the field says nothing.
+ */
+export function notCleanWhy(entry, out) {
+  const line = require('./lib/batchMerge.js').notCleanLine(out);
+  return line ?? (entry?.clean === false ? 'NOT CLEAN: the checkout had uncommitted changes in tracked files, or the gates made them.' : null);
+}
+
 /**
  * FIXUSER-6 (FR-115): `merge <id> --resume` after a staged merge whose gates on the merged tree were green but whose
  * fast-forward failed (the base did not move, the merge state was cleared). The tested merge commit is found in the
@@ -483,9 +502,10 @@ export function fastForward(sha) {
  * changelog.d/<id>.md into CHANGELOG.md in the merge commit; foldedTreeMatches redoes that fold and compares). The main
  * checkout must be on the base branch (git merge --ff-only moves whatever HEAD is), and the user's own work there is
  * checked first (lib/mergeUserWork.js), as the staged merge does; either gives a reason instead of a fast-forward.
+ * A run that changed tracked files (`clean` false) lands nothing; `gatesLog` is that run's log, which names them.
  * @returns {{ landed: true, sha: string } | { landed: false, why: string|null }} why null: no such tested commit
  */
-export function retryStagedFastForward({ id, tip, branch = null }) {
+export function retryStagedFastForward({ id, tip, branch = null, gatesLog = null }) {
   const before = git(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
   if (!before || !tip) return { landed: false, why: null };
   const rows = gateRowsNow().filter((e) => e && e.track === id && e.kind === 'quick' && e.ok === true && /^[0-9a-f]{40}$/.test(String(e.sha ?? '')));
@@ -493,6 +513,7 @@ export function retryStagedFastForward({ id, tip, branch = null }) {
   for (const e of rows.reverse()) {
     if (git(['rev-parse', '-q', '--verify', `${e.sha}^1`]) !== before) continue;
     if (!require('./lib/batchMerge.js').mergeOfTip(git, e.sha, tip)) continue;
+    if (e.clean === false) return { landed: false, why: `the gate run on the tested merge commit ${short(e.sha)} is no proof: ${notCleanWhy(e, logText(gatesLog)).replace(/\.$/, '')}` };
     // EVIDENCE-SIMPLIFY-2: a sealed green counts only in the merge that ran it, and this is a new process.
     if (!require('./lib/gateEvidence.js').mergeMayUse(e))
       return { landed: false, why: `the green run on the tested merge commit ${short(e.sha)} was recorded while another gate run was open, so the gates run again` };
@@ -889,7 +910,8 @@ export async function mergeChecks() {
     const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
     if (waits.length)
       die(`STOP: ${id} waits on owner question(s) ${waits.join(', ')} before its merge lands. Resolve first, then ${CLI} merge ${id} --resume. Nothing was done.`);
-    const ff = retryStagedFastForward({ id, tip: trackTip, branch });
+    const gatesLog = path.join(scratchpadFor(o.scratchpad ?? null) ?? FOLDER, `merge-${id}-gates`); // as mergeSteps names it
+    const ff = retryStagedFastForward({ id, tip: trackTip, branch, gatesLog });
     if (!ff.landed)
       die(
         `${branch} at ${String(trackTip).slice(0, 12)} is not in ${BASE}, so there is nothing to resume: the merge itself ` +
