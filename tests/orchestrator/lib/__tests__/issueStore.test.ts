@@ -284,6 +284,19 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
     expect(words(tree)).not.toMatch(/\bsafe\b|danger/i);
   });
 
+  it('a failed assessment says that it is tried once more only while it is', async () => {
+    const shown = async (tried: string[]) => {
+      const p = open(CHECK_ON, fetchGh(ST.emptyStore(), [gh(1)]));
+      put(IC.RUNS_FILE, { runs: [], assess: { at: T1, outcome: 'answer', seen: [], tried } });
+      await p.load();
+      return words(p.draw());
+    };
+    expect(await shown(['github:1 x'])).toMatch(/were not compared with the project: .*It is tried once more the next day\./);
+    const last = await shown([]);
+    expect(last).toContain('were not compared with the project: ');
+    expect(last).not.toContain('tried once more');
+  });
+
   it('a task that is held back says why, with a new check in one click; going on anyway is offered only when it may be', async () => {
     const store = fetchGh(ST.emptyStore(), [gh(1)]);
     store.items['github:1'].check = check('bug');

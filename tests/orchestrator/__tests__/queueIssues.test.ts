@@ -289,9 +289,23 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     expect(p.rs(['plan', 'capture', 'Export is empty']).code).toBe(0);
     expect(p.rs(['issues', 'import', 'linear:ENG-1']).out).toMatch(/Not imported linear:ENG-1: the same title waits in the Inbox as \S+\. The issue stays open/);
     expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).items['linear:ENG-1']).toMatchObject({ state: 'new', importedAs: null });
-    const made = p.rs(['issues', 'import', 'linear:ENG-1', '--as', 'task']);
+    // It was checked (ISSUE-CHECK-2): the plugin is asked for its text again, a changed text gives no task, the same text one from the check.
+    const checked = (text: string) =>
+      ST.updateStore(p.folder, (s: { items: Record<string, Record<string, unknown>> }) => {
+        const { textHash } = IC.preparedText({ title: 'Export is empty', text });
+        s.items['linear:ENG-1'].check = { at: new Date().toISOString(), commit: p.git(['rev-parse', 'HEAD']), type: 'bug', severity: 'low', suspicious: false, status: 'real', readAll: true, textHash, places: ['README.md:1'], summary: 'The first line is wrong.', task: 'Write the first line again.' };
+        return s;
+      });
+    const make = (...more: string[]) => p.rs(['issues', 'import', 'linear:ENG-1', '--as', 'task', ...more]);
+    checked('Another text.');
+    const held = make('--anyway');
+    expect([held.code, p.queue().tasks], held.out).toEqual([1, []]);
+    expect(held.out).toContain('No task is made from linear:ENG-1: the text of the issue has changed since the check. Check it again: ravenseat issues check linear:ENG-1.');
+    checked('BODY-MUST-NOT-BE-STORED');
+    const made = make();
     expect(made.out).toMatch(/Proposed linear:ENG-1 as task LINEAR-ENG-1, class K/);
-    expect(p.queue().tasks).toEqual([expect.objectContaining({ id: 'LINEAR-ENG-1', status: 'proposed', class: 'K' })]);
+    expect(p.queue().tasks).toEqual([expect.objectContaining({ id: 'LINEAR-ENG-1', status: 'proposed', class: 'K', owned_files: ['README.md'], mission: expect.stringContaining('Write the first line again.') })]);
+    expect(JSON.stringify(p.queue())).not.toContain('MUST-NOT-BE-STORED');
     expect(p.rs(['issues', 'import', 'linear:ENG-1']).out).toMatch(/Skipped linear:ENG-1: already imported as LINEAR-ENG-1/);
     expect(p.rs(['issues', 'review']).out).toMatch(/No issues to go through/);
 
@@ -606,6 +620,17 @@ describe('the issue link through a plan and the archive', () => {
     expect(r.code, r.out).toBe(0);
     expect([issueOf(p, 'A-1'), issueOf(p, 'A-2')]).toEqual([undefined, undefined]);
     expect(r.out.split('\n').filter((l) => l.includes('acme/tool#12'))).toHaveLength(1);
+
+    // ISSUE-CHECK-2: they are from the issue, so a triage note on one is marked; a task of an own plan, linked by hand, is not.
+    expect(p.rs(['plan', 'capture', 'Own idea']).code).toBe(0);
+    const own = JSON.parse(p.plansText()).entries.find((x: { title: string }) => x.title === 'Own idea').id as string;
+    expect(add(p, [task('A-3')], ['--plan', own, '--issue', '12']).code).toBe(0);
+    const marked = (id: string) => {
+      const t = p.rs(['triage', id, '--verdict', 'adjust', '--note', 'The file is src/a.js.']);
+      expect(t.code, t.out).toBe(0);
+      return JSON.stringify(p.queue().tasks.find((x) => x.id === id)?.bonus).includes("not the owner's word");
+    };
+    expect([issueOf(p, 'A-3'), marked('A-1'), marked('A-3')]).toEqual([{ repo: 'acme/tool', number: 12 }, true, false]);
   });
 
   it('a link of its own wins over the plan, and --issue none keeps the task without one', () => {

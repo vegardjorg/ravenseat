@@ -435,7 +435,7 @@
             c.assess?.usd ? el('span', { text: `Comparing the checked ones with the project, once a day: $${c.assess.usd.toFixed(c.assess.usd < 0.1 ? 3 : 2)}` }) : null,
           )
         : null,
-      c.on && !c.why && c.assess?.why ? el('p', { class: 'plans-issues-hint', text: `The checked issues were not compared with the project: ${c.assess.why}. It is tried once more the next day.` }) : null,
+      c.on && !c.why && c.assess?.why ? el('p', { class: 'plans-issues-hint', text: `The checked issues were not compared with the project: ${c.assess.why}.${c.assess.again ? ' It is tried once more the next day.' : ''}` }) : null,
     );
   }
 

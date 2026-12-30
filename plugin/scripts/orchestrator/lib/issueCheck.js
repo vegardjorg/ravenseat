@@ -214,14 +214,14 @@ function dropOldCopies({ tmp = os.tmpdir(), isAlive = (pid) => require('./pidIde
 const emptyRuns = () => ({ version: 1, round: null, noCopy: false, down: false, runs: [], told: [], cost: { runs: 0, usd: 0 }, assess: null });
 const costOf = (v) => (Number.isInteger(v?.runs) && Number.isFinite(v?.usd) ? { runs: v.runs, usd: v.usd } : { runs: 0, usd: 0 });
 /**
- * The last assessment (lib/issueAssess.js), rebuilt, or null. again: the next one is the one new try after a failure. seen:
- * "<id> <time of its check>" of each item an assessment is done with. A time that cannot be read is one of now.
+ * The last assessment (lib/issueAssess.js), rebuilt, or null. seen: "<id> <time of its check>" of each item an assessment is done
+ * with. tried: the same of each that was sent once and has no answer, so it gets one more try. A time that cannot be read is one of now.
  */
 function cleanAssessRun(v) {
   if (!isObject(v)) return null;
   const outcome = ['started', 'done'].includes(v.outcome) || Object.hasOwn(WHY, String(v.outcome)) ? v.outcome : 'error';
-  const seen = (Array.isArray(v.seen) ? v.seen : []).filter((x) => typeof x === 'string');
-  return { at: GI.isoOrNull(v.at) ?? new Date().toISOString(), outcome, again: v.again === true, seen, cost: costOf(v.cost) };
+  const marks = (list) => (Array.isArray(list) ? list : []).filter((x) => typeof x === 'string');
+  return { at: GI.isoOrNull(v.at) ?? new Date().toISOString(), outcome, seen: marks(v.seen), tried: marks(v.tried), cost: costOf(v.cost) };
 }
 const authorOf = (item) => String(item.author ?? '').toLowerCase();
 
@@ -611,12 +611,12 @@ function standing(x, { data, now, on, why }) {
   return { kind: 'waiting', why: limit ? WHY[limit] : data.noCopy ? WHY['no-copy'] : data.down ? DOWN_WHY : 'it waits for the next round', changed };
 }
 
-/** The last assessment for the page: { why, usd }: why it failed, or null, and the average cost of one, or null. */
+/** The last assessment for the page: { why, again, usd }: why it failed, or null, is an issue tried once more, and the average cost of one, or null. */
 function assessFacts(run, now) {
-  if (!run) return { why: null, usd: null };
+  if (!run) return { why: null, again: false, usd: null };
   const gone = run.outcome === 'started' && now - msOf(run.at) >= GONE_MS;
   const why = gone ? WHY.gone : run.outcome === 'not-read-only' ? 'the session had a tool, and this needs none, so it was stopped' : (WHY[run.outcome] ?? null);
-  return { why, usd: run.cost.runs ? run.cost.usd / run.cost.runs : null };
+  return { why, again: run.tried.length > 0, usd: run.cost.runs ? run.cost.usd / run.cost.runs : null };
 }
 
 /**

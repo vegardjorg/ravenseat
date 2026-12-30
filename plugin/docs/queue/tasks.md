@@ -329,7 +329,7 @@ once a day. It gets the title and what the check stored of each issue, never the
 - **What it says:** for a wish, if it fits the project direction you approved and what you chose not to build, and how large it is. With no approved
   direction it does not say yes or no. For any issue, which other one it may be the same as, when code sees something the two share.
 - **What it changes:** nothing but words on the page. The title of a group counts what would have been closed ("3 look already fixed"), and every issue
-  stays in the list. When the run fails, the page says why, and it is tried once more the next day.
+  stays in the list. When the run fails, the page says why. An issue that got no answer is tried once more, and then waits for a new check.
 
 **Make task from a checked issue.** The task is built from the check, not from the issue, and the places the check found become its files.
 
@@ -338,7 +338,8 @@ once a day. It gets the title and what the check stored of each issue, never the
 - **Before your yes**, the card shows the whole task text and a list of what it names: a new package, an address, a command, CI files, install
   scripts, rule files for agents, a test that is changed or turned off, letters of mixed alphabets. Code makes the list, and it can miss things.
 - **While it is built**, the agent works from that text. The guard refuses to read issues with `gh` in that track, so nobody can change the
-  task by editing the issue. When the text is unclear, the agent asks you.
+  task by editing the issue. When the text is unclear, the agent asks you. The same goes for every task of a plan that was imported from an
+  issue. A task you made yourself and linked to an issue (`--issue 12`) can still read it.
 - **What it cannot do:** see through a believable issue that asks for a harmful change. The review of the diff and your push are the last stops.
 
 #### When your list of work is on GitHub

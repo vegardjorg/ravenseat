@@ -1007,6 +1007,7 @@ describe('hook-push-guard.mjs (network guard per agent type)', () => {
         seedQueue(folder, { tasks: [{ id: 'EX-1', title: 'A task', domain: 'app', class: 'K', mission: 'Do it.', owned_files: ['a.js'], status: 'running', ...task }] });
         return run(env, { agent_type, tool_name: 'Bash', tool_input: { command }, cwd: root });
       };
+      fs.writeFileSync(path.join(folder, 'plans.json'), JSON.stringify({ entries: [{ id: 'PL-1', title: 'A', issue: { repo: 'acme/tool', number: 1 } }, { id: 'PL-OWN', title: 'B' }] }));
       expect(view({})).toBe('deny'); // no git here, so no branch and no origin
       const head = path.join(root, '.git', 'refs', 'heads', 'queue');
       for (const d of [head, path.join(root, '.git', 'objects')]) fs.mkdirSync(d, { recursive: true });
@@ -1014,8 +1015,11 @@ describe('hook-push-guard.mjs (network guard per agent type)', () => {
       fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/queue/EX-1\n');
       for (const type of ['track', 'general-purpose']) {
         expect(view({ added_by: 'issue import agent' }, type), type).toBe('deny');
-        expect(view({ added_by: 'issue import agent' }, type, "g''h issue view 1"), type).toBe('deny');
+        for (const line of ["g''h issue view 1", 'g\\\nh issue view 1']) expect(view({ added_by: 'issue import agent' }, type, line), `${type}: ${line}`).toBe('deny');
         expect(view({}, type), type).toBeNull();
+        // A plan imported from an issue, and a task the owner linked by hand.
+        expect(view({ plan: 'PL-1' }, type), type).toBe('deny');
+        expect(view({ plan: 'PL-OWN', issue: { repo: 'acme/tool', number: 1 } }, type), type).toBeNull();
       }
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

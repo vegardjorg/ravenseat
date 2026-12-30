@@ -19,6 +19,8 @@ const GI = require(`${LIB}/githubIssues.js`);
 const PG = require(`${LIB}/pushGuard.js`);
 const QP = require(`${LIB}/queueProposals.js`);
 const T = require(`${LIB}/queueTriage.js`);
+const P = require(`${LIB}/queuePlan.js`);
+const I = require(`${LIB}/planInbox.js`);
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -268,11 +270,34 @@ describe('when', () => {
     expect(due()).toEqual([]);
     seed({ 2: check() });
     expect(due()).toEqual(['2']);
-    await run(model(answer()), { items: [item(2)] });
+    await run(model(answer({ id: 'github:2' })), { items: [item(2)] });
     now += HOUR;
     seed({ 4: check() });
     expect(due()).toEqual([]);
     expect(due({ issues: { check: { enabled: true, assessEvery: '1h' } } })).toEqual(['4']);
+  });
+
+  it('what a finished run gave no usable answer for is tried once more, each issue for itself, and then waits for a new check', async () => {
+    const again = () => IC.pageInfo({ folder: dir, config: ON, store: ST.readStore(dir), sources: ['github'], now, find: () => ({ command: 'claude', pre: [] }) }).assess.again;
+    const checked = (n: number) => change((all) => (all[`github:${n}`].check = check(WISH)));
+    seed({ 1: check(WISH), 2: check(WISH), 3: check(WISH), 4: null });
+    expect((await run(model(answer({ id: 'github:1', verdict: 'yes' }, { id: 'github:2', verdict: 'close' })))).assessed).toEqual(['github:1']);
+    now += DAY;
+    expect(due()).toEqual(['2', '3']);
+    // A new one comes along in the run that is the second try of the others: it gets a second try of its own.
+    checked(4);
+    const left = () => ({ items: due().map((n: string) => item(Number(n))) });
+    expect((await run(model(answer({ id: 'github:3', verdict: 'no' })), left())).assessed).toEqual(['github:3']);
+    now += DAY;
+    expect(due()).toEqual(['4']);
+    expect((await run(model([init(), said('no')]), left())).outcome).toBe('answer');
+    expect(again()).toBe(false);
+    now += DAY;
+    expect(due()).toEqual([]);
+    checked(2);
+    expect(due()).toEqual(['2']);
+    await run(model([init(), said('no')]), { items: [item(2)] });
+    expect(again()).toBe(true);
   });
 
   it('a new check takes the old assessment away', async () => {
@@ -399,6 +424,29 @@ describe('a track whose task came from an issue does not read issues (acceptance
           for (const line of lines) expect(said3(line, track(origin, { agentNetwork, tool }))?.decision, `${origin} ${agentNetwork} ${tool}: ${line}`).toBe('deny');
   });
 
+  it('also when other words of the line make up for the hidden gh, or a program carries it; a gh line that is read whole passes', () => {
+    const hidden = [
+      'type jq; x=gh; $x issue view 4',
+      'which node && echo 4 | xargs gh issue view',
+      "g''h run list; x=gh; $x issue view 4",
+      'gh run list; x="g\'\'h"; $x issue view 4',
+      'watch "gh issue view 4"',
+      'some-runner gh issue view 4',
+      "git -c alias.z='!gh issue view 4' z",
+      "git -c core.editor='gh issue view 4' commit",
+      ["cat > a.sh <<'EOF'", 'gh issue view 4', 'EOF', 'bash a.sh'].join('\n'),
+      ["git commit -F - ; bash <<'EOF'", "echo it's", 'gh issue view 4', 'EOF'].join('\n'),
+    ];
+    // With the other rules that could stop these lines off, so it is this one that does.
+    const off = { agentNetwork: 'off', unreadCommand: 'off' };
+    for (const line of hidden) expect(said3(line, track('issue', { ...off, tool: 'Bash' }))?.rule, line).toBe('live-issue');
+    expect(said3('Get-Command jq; $x = "gh"; & $x issue view 4', track('issue', { ...off, tool: 'PowerShell' }))?.rule).toBe('live-issue');
+    const open = ['which gh', 'type gh', 'gh run view 1 | head -20', 'git log --grep "gh issue"', 'grep -rn "gh issue view" src', 'git commit -m "gh issue view 4 is refused; $x" -- a.js', ["git commit -F - <<'EOF'", "gh issue view: it's refused", 'EOF'].join('\n')];
+    for (const line of open) expect(said3(line, track('issue', { agentNetwork: 'off', tool: 'Bash' })), line).toBeNull();
+    // The same line in a track that may read issues.
+    for (const line of hidden.slice(0, 2)) expect(said3(line, track('other', { agentNetwork: 'off', tool: 'Bash' }))?.rule, line).not.toBe('live-issue');
+  });
+
   it('says why in one line, and to ask instead', () => {
     const r = said3(VIEW, track('issue'));
     expect(r.rule).toBe('live-issue');
@@ -429,10 +477,12 @@ describe('a track whose task came from an issue does not read issues (acceptance
     const a = { id: 'A', status: 'running' };
     const done = { id: 'B', status: 'done' };
     expect(origin([{ ...a, added_by: 'issue import agent' }])).toBe('issue');
-    expect(origin([{ ...a, issue: { repo: 'acme/tool', number: 1 } }])).toBe('issue');
     expect(origin([{ ...a, id: 'C', branch: 'queue/A', source: 'GitHub issue #1' }])).toBe('issue');
-    expect(origin([{ ...a, merged_from: ['B'] }, { ...done, split_from: 'D' }, { id: 'D', issue: { number: 1 } }])).toBe('issue');
+    expect(origin([{ ...a, merged_from: ['B'] }, { ...done, split_from: 'D' }, { id: 'D', source: 'GitHub issue #1' }])).toBe('issue');
     expect(origin([{ ...a, added_by: 'hook:linear' }])).toBe('plugin');
+    // A part that cannot be found counts before the plugin.
+    expect(origin([{ ...a, added_by: 'hook:linear', merged_from: ['GONE'] }])).toBe('unknown');
+    expect(origin([{ ...a, merged_from: ['GONE', 'B'] }, { ...done, added_by: 'hook:linear' }])).toBe('unknown');
     expect(origin([a])).toBe('other');
     expect(origin([{ ...a, merged_from: ['GONE'] }])).toBe('unknown');
     expect(origin([{ ...a, status: 'waiting' }])).toBe('unknown');
@@ -441,6 +491,50 @@ describe('a track whose task came from an issue does not read issues (acceptance
     expect(origin('{ not json')).toBe('unknown');
     fs.rmSync(file);
     expect(PG.taskOriginOn('queue/A', 'queue/', { file })).toBe('unknown');
+  });
+
+  // The owner's answer of 2026-12-30: a task of an imported plan is from the issue, a task the owner linked by hand is not.
+  const LINK = { issue: { repo: 'acme/tool', number: 1 } };
+  /** The register after an import of a plan, of GitHub or of a plugin, as the owner may have changed it since. */
+  const imported = (over: Any = {}, from: Any = { ...LINK }) => {
+    const reg: Any = P.emptyRegister();
+    const note = from.issue ? 'Imported from GitHub issue #1 in acme/tool with ravenseat issues import. The issue\'s own text is reporter text, not the owner\'s word; read it on GitHub.' : IS.importNote({ source: 'linear', key: 'ENG-1', title: 'T', url: null });
+    const { entry } = I.capturePlan(reg, { title: 'The plan', text: note }, { projects: { general: {} }, by: 'issue import', ...from });
+    Object.assign(entry, { id: 'PL-1', ...over });
+    return reg;
+  };
+
+  it('every task of a plan that was imported from an issue is from the issue, also after the plan was sorted or merged', () => {
+    const origin = (task: Any, plans: Any) => {
+      fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A', status: 'running', ...task }, { id: 'B', status: 'waiting', plan: 'PL-1' }] }));
+      fs.rmSync(path.join(dir, 'plans.json'), { force: true });
+      if (plans) fs.writeFileSync(path.join(dir, 'plans.json'), typeof plans === 'string' ? plans : JSON.stringify(plans));
+      return PG.taskOriginOn('queue/A', 'queue/', { file: path.join(dir, 'queue.json') });
+    };
+    const mine = { plan: 'PL-1' };
+    expect(origin(mine, imported())).toBe('issue');
+    expect(origin(mine, imported({ inbox: undefined, summary: 'My words.' }))).toBe('issue');
+    // A plan from a plugin has no link: its marker, then its note, also when a proposal gave it a new text.
+    expect(origin(mine, imported({ summary: 'My words.' }, {}))).toBe('issue');
+    expect(origin(mine, imported({ inbox: undefined }, {}))).toBe('issue');
+    const [{ summary }] = imported({}, {}).entries;
+    expect(origin(mine, imported({ inbox: undefined, summary: 'New.', original_text: summary }, {}))).toBe('issue');
+    expect(origin({ merged_from: ['B'] }, imported())).toBe('issue');
+    // Merged into a plan of the owner.
+    const merged = imported();
+    merged.entries.push({ id: 'PL-OWN', title: 'Own' });
+    expect(P.combineTogether(merged, 'PL-OWN', ['PL-1']).error).toEqual([]);
+    expect(origin({ plan: 'PL-OWN' }, merged)).toBe('issue');
+    expect(origin(mine, merged)).toBe('issue');
+    // An own plan, and one that cannot be read.
+    expect(origin(mine, { entries: [{ id: 'PL-1', title: 'Own', summary: 'My words.', inbox: { at: iso(T0), by: 'owner' } }] })).toBe('other');
+    for (const plans of [null, '{ not json', { entries: [] }, {}]) expect(origin(mine, plans), JSON.stringify(plans)).toBe('unknown');
+  });
+
+  it('a task the owner made and linked by hand is not from the issue; one an agent or a plugin made with a link is not the owner\'s', () => {
+    const tasks = [{ id: 'T-1' }];
+    for (const added_by of [undefined, 'owner', 'orchestrator']) expect(GI.originOf({ id: 'A', added_by, ...LINK }, tasks), String(added_by)).toBe('other');
+    for (const added_by of ['T-1', 'review agent', 'hook:linear', 'owner in chat (slack, message 1)', 'issue import agent']) expect(GI.originOf({ id: 'A', added_by, ...LINK }, tasks), added_by).toBe('issue');
   });
 });
 
@@ -462,11 +556,14 @@ describe('a proposal from an issue is never accepted by itself (acceptance 4)', 
   });
 
   it('the note of a triage is marked by where the task came from', () => {
-    const note = (over: Any) => {
+    const note = (over: Any, plans?: Any) => {
       const q: Any = { tasks: [{ id: 'A', title: 'A', class: 'K', status: 'waiting', ...over }] };
-      T.recordVerdict(q, 'A', { verdict: 'adjust', note: 'the words', now: iso(now) });
+      T.recordVerdict(q, 'A', { verdict: 'adjust', note: 'the words', now: iso(now), plans });
       return q.tasks[0].bonus[0].text.includes("not the owner's word");
     };
+    const link = { issue: { repo: 'acme/tool', number: 1 } };
+    const reg = { entries: [{ id: 'PL-1', ...link }, { id: 'PL-OWN' }] };
+    expect([note(link), note({ ...link, plan: 'PL-OWN' }, () => reg), note({ plan: 'PL-1' }, () => reg), note({ plan: 'PL-OWN' })]).toEqual([false, false, true, true]);
     expect([note({ added_by: 'issue import agent' }), note({ added_by: 'hook:linear' }), note({ merged_from: ['GONE'] }), note({}), note({ added_by: 'owner' })]).toEqual([true, true, true, false, false]);
   });
 

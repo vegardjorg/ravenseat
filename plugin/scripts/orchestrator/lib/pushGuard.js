@@ -537,24 +537,55 @@ function taskOriginOn(branch, prefix, { file } = {}) {
     if (!mine.length) return 'unknown';
     const { originOf } = require('./githubIssues.js');
     const tasks = [...queue.tasks, ...require('./queueArchive.js').notInQueue(queue, path.dirname(f))];
-    const from = mine.map((t) => originOf(t, tasks));
+    const plans = () => require('./stateFile.js').parseJson(fs.readFileSync(path.join(path.dirname(f), 'plans.json'), 'utf8'));
+    const from = mine.map((t) => originOf(t, tasks, plans));
     return ['issue', 'unknown', 'plugin'].find((x) => from.includes(x)) ?? 'other';
   } catch {
     return 'unknown'; // error-ignored: the caller refuses then
   }
 }
 
+/** gh as a word of the line, also after a character GH_WORD does not know (`!gh` in a git alias). */
+const GH_NAMED = /(?<![\w.-])gh(?:\.(?:exe|cmd|bat))?(?![\w./\\-])/i;
+/** A word that is gh, or a command line in one word with gh as one of its commands (`watch "gh issue view 4"`). */
+const GH_CARRIED = /(?:^|[;&|(!\n])\s*(?:[^\s"'`;&|]*[\\/])?gh(?:\.(?:exe|cmd|bat))?(?=$|\s)/i;
+/** Does this program, which is not gh, get gh to run? One that only reads or looks up does not, nor git with a message or a search. */
+function carriesGh(c) {
+  if (c.word === 'gh' || READ_WORDS.has(c.word) || LOOKUP_WORDS.has(c.word)) return false;
+  let words = c.t.slice(c.i0 + 1).map(String);
+  if (c.word === 'git') {
+    const sub = SC.gitInvocation(c.t, c.i0)?.sub;
+    const at = words.indexOf(String(sub));
+    // The options before the subcommand can set a program (`-c alias.x='!gh …'`), whatever the subcommand is.
+    if (at >= 0 && (sub === 'commit' || READ_GIT.has(sub))) words = words.slice(0, at);
+  }
+  return words.some((x) => GH_CARRIED.test(x.replace(/^[\w.-]+=/, '')));
+}
+/**
+ * Does the line name gh in a way that may run it unseen: a program carries it, or the line cannot be read in full? Nothing is
+ * counted, so no other word of the line can make up for a hidden gh. A commit message is left out only in a line of git alone.
+ */
+function ghUnseen(command, read) {
+  const commands = read.all ?? read.commands;
+  if (commands.some(carriesGh)) return true;
+  if (SC.fullyRead(command, read)) return false;
+  const text = commands.every((c) => c.word === 'git' || c.word === 'cd') ? withoutCommitText(command) : String(command);
+  return GH_NAMED.test(text) || GH_NAMED.test(text.replace(/[\\`^]\r?\n|['"`\\^]/g, ''));
+}
+
 /** The finding for a track whose task came from an issue, or whose origin cannot be read, and that may read an issue; else null. */
 function liveIssueFinding(command, read, lost, context) {
   const args = [...read.commands.filter((c) => c.word === 'gh'), ...lost].map((c) => c.t.slice(c.i0 + 1).map(String));
-  if (!args.some(mayShowIssue) && !ghHidden(command, read)) return null;
+  const shown = args.some(mayShowIssue);
+  if (!shown && !ghUnseen(command, read)) return null;
   const prefix = context.branchPrefix ?? 'queue/';
   // Read after the line is: each read of the branch is a git call in the hook.
   if (!isTrackAgent(context.agentType) && !String(context.branch ?? '').startsWith(prefix)) return null;
   const from = (context.taskOrigin ?? (() => taskOriginOn(context.branch, prefix)))();
   if (from === 'other' || from === 'plugin') return null;
   const why = from === 'issue' ? 'This task came from an issue' : 'The guard cannot read if this task came from an issue';
-  return { decision: 'deny', rule: 'live-issue', reason: withNext(`${why}, so its track does not read issues with gh: the task text is what the owner said yes to. Ask instead.`, askNext(context)) };
+  const unseen = shown ? '' : ' The guard cannot see what gh does in this line: write a gh command that shows no issue (`gh run view 1`) alone, word for word.';
+  return { decision: 'deny', rule: 'live-issue', reason: withNext(`${why}, so its track does not read issues with gh: the task text is what the owner said yes to.${unseen} Ask instead.`, askNext(context)) };
 }
 
 /** The name in an npm package spec: "@scope/name@1.2" gives "@scope/name", "name@^1" gives "name". null = path/URL/git. */

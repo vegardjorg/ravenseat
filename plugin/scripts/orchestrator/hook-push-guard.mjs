@@ -1087,7 +1087,7 @@ export function decideShell(p, ctx = {}) {
     !guarded &&
     ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command) || powerShaped(command));
   // A gh line of any subagent, also with quotes or escapes inside the word, which the shell takes out (rule live-issue).
-  const ghOfAgent = (Boolean(agentType) || agentGuard.subagent) && (/\bgh\b/i.test(command) || /\bgh\b/i.test(command.replace(/['"`\\^]/g, '')));
+  const ghOfAgent = (Boolean(agentType) || agentGuard.subagent) && (/\bgh\b/i.test(command) || /\bgh\b/i.test(command.replace(/[\\`^]\r?\n|['"`\\^]/g, '')));
   if (!gitContext && !guarded && !maybeOverride && !ghOfAgent) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.

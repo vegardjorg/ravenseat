@@ -268,28 +268,71 @@ function taskFor(issue, { repo, id, project = null, klass = 'K', bodyFile = null
   };
 }
 
+/** The start of the note of an import (cli/issues.mjs importNote, issueSources.js importNote), which is the summary of its plan. */
+const IMPORT_NOTE = /^Imported from [^\n]* issues import\. The issue's own text is reporter text\b/;
+
 /**
- * Where a task came from: 'issue', 'plugin', 'other', or 'unknown' when it or a task it was made of is not in `tasks`. A pack
- * and a rest task are from an issue when a task they were made of is. Any mark counts, so one that was edited away is not enough.
+ * Was this plan, or one that was merged into it, imported from an issue? 'issue', 'other', or 'unknown' when one is not in the
+ * register. The marker goes when the plan is sorted, so its link and its note count too.
  */
-function originOf(task, tasks = []) {
-  const byId = new Map(tasks.filter(isObject).map((t) => [t.id, t]));
+function planOriginOf(id, reg) {
+  const seen = new Set();
+  const left = [id];
+  let found = 'other';
+  while (left.length) {
+    const at = left.pop();
+    if (seen.has(at)) continue;
+    seen.add(at);
+    const p = (Array.isArray(reg?.entries) ? reg.entries : []).find((x) => x?.id === at) ?? (isObject(reg?.archive) && Object.hasOwn(reg.archive, at) ? reg.archive[at] : null);
+    if (!isObject(p)) {
+      found = 'unknown';
+      continue;
+    }
+    if (/^issue import\b/.test(p.inbox?.by ?? '') || isObject(p.issue) || [p.summary, p.original_text].some((s) => IMPORT_NOTE.test(s ?? ''))) return 'issue';
+    if (Array.isArray(p.merged_from)) left.push(...p.merged_from);
+  }
+  return found;
+}
+
+/**
+ * Where a task came from: 'issue', 'unknown', 'plugin' or 'other', the first of them that fits. A pack and a rest task are from an
+ * issue when a task they were made of is, and so is every task of an imported plan. A link alone says only what a task is about: one
+ * the owner made and linked by hand is not from the issue (owner, 2026-12-30), one an agent, a plugin or a chat made with a link is.
+ * 'unknown': the task, a task it was made of or its plan cannot be found.
+ * @param {() => object|null} [plans] gives the plan register, asked only for a task with a plan; one that throws cannot be read
+ */
+function originOf(task, tasks = [], plans = () => null) {
+  const { isAgentSource } = require('./logic/questions.js');
+  const all = tasks.filter(isObject);
+  const byId = new Map(all.map((t) => [t.id, t]));
+  const planFrom = (id) => {
+    try {
+      return planOriginOf(id, plans());
+    } catch {
+      return 'unknown'; // error-ignored: the caller takes it as one that may be from an issue
+    }
+  };
   const seen = new Set();
   const left = [task];
-  let found = 'other';
+  const found = new Set();
   while (left.length) {
     const t = left.pop();
     if (!isObject(t)) {
-      if (found === 'other') found = 'unknown';
+      found.add('unknown');
       continue;
     }
     if (seen.has(t.id)) continue;
     seen.add(t.id);
-    if (/^issue import\b/.test(t.added_by ?? '') || isObject(t.issue) || /\bGitHub issue #\d|^Issue [a-z0-9-]+:/.test(t.source ?? '')) return 'issue';
-    if (/^hook:/.test(t.added_by ?? '')) found = 'plugin';
+    const by = String(t.added_by ?? '');
+    const fromPlugin = /^hook:/.test(by);
+    const linkedByOther = isObject(t.issue) && (fromPlugin || /^owner in chat\b/i.test(by) || isAgentSource(by, all));
+    if (/^issue import\b/.test(by) || linkedByOther || /\bGitHub issue #\d|^Issue [a-z0-9-]+:/.test(t.source ?? '')) return 'issue';
+    if (fromPlugin) found.add('plugin');
+    if (t.plan) found.add(planFrom(t.plan));
+    if (found.has('issue')) return 'issue';
     for (const id of [...(Array.isArray(t.merged_from) ? t.merged_from : []), ...(t.split_from ? [t.split_from] : [])]) left.push(byId.get(id) ?? null);
   }
-  return found;
+  return ['unknown', 'plugin'].find((x) => found.has(x)) ?? 'other';
 }
 
 /** The task or plan entry that already links to this issue, or null. */

@@ -62,27 +62,35 @@ function dueItems({ folder, config, sources, now = Date.now() }) {
 }
 
 /**
- * Writes the run down before the model starts, as one that failed, so a crash costs a day and not a run at every fetch. The
- * second failure in a row is done with its items: one new try, and then they wait for something new. False: not now.
+ * Writes the run down before the model starts, as one that gave no answer, so a crash costs a day and not a run at every fetch.
+ * An item sent for the first time is noted as tried, one sent for the second as seen: one new try, and then it waits for a new
+ * check. False: not now.
  */
 function claim(folder, items, { now, config, store }) {
   const marks = items.map(markOf);
-  const kept = new Set(Object.values(store.items).filter((x) => x.check).map(markOf));
+  const all = Object.values(store.items);
+  const kept = new Set(all.filter((x) => x.check).map(markOf));
+  const open = new Set(all.filter(fits).map(markOf));
   return IC.changeRuns(folder, (data) => {
     const run = data.assess;
     if (!isTime(run, { now, config })) return false;
-    const seen = (run?.seen ?? []).filter((m) => kept.has(m));
-    const again = run?.again === true;
-    data.assess = { at: new Date(now).toISOString(), outcome: 'started', again: !again, seen: again ? [...seen, ...marks] : seen, cost: run?.cost ?? { runs: 0, usd: 0 } };
+    const before = new Set((run?.tried ?? []).filter((m) => open.has(m)));
+    const seen = [...(run?.seen ?? []).filter((m) => kept.has(m)), ...marks.filter((m) => before.has(m))];
+    const done = new Set(seen);
+    const tried = [...new Set([...before, ...marks])].filter((m) => !done.has(m));
+    data.assess = { at: new Date(now).toISOString(), outcome: 'started', seen, tried, cost: run?.cost ?? { runs: 0, usd: 0 } };
     return true;
   });
 }
 
+/** items: those that got an answer. The rest of the run stays as claim wrote it. */
 function endRun(folder, items, outcome, cost) {
+  const marks = items.map(markOf);
   IC.changeRuns(folder, ({ assess: run }) => {
     if (!run) return;
     run.outcome = outcome;
-    if (outcome === 'done') Object.assign(run, { again: false, seen: [...new Set([...run.seen, ...items.map(markOf)])] });
+    run.seen = [...new Set([...run.seen, ...marks])];
+    run.tried = run.tried.filter((m) => !marks.includes(m));
     if (Number.isFinite(cost)) run.cost = { runs: run.cost.runs + 1, usd: run.cost.usd + cost };
   });
 }
@@ -204,7 +212,7 @@ async function assessItems({ folder, tree, items, transport = require('./clientR
   }
   const rows = r.why ? null : IC.readAnswer(r.text)?.items;
   if (!Array.isArray(rows)) {
-    endRun(folder, mine, r.why ?? 'answer', r.cost);
+    endRun(folder, [], r.why ?? 'answer', r.cost);
     return no(r.why ?? 'answer');
   }
   const sent = new Map(mine.map((x) => [idOf(x), x]));
@@ -222,7 +230,7 @@ async function assessItems({ folder, tree, items, transport = require('./clientR
     }
     return { ...s, items: next };
   });
-  endRun(folder, mine, 'done', r.cost);
+  endRun(folder, assessed.map((id) => sent.get(id)), 'done', r.cost);
   return { outcome: 'done', assessed };
 }
 
