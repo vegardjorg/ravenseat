@@ -46,6 +46,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - You are asked before a part of what you approved is left out. A serious scope-drift finding stays open with one ordinary question (keep it as delivered, or fix it), and only the merge of that task waits for your answer.
 - Each issue source on the Issues page has a Security check switch. Turn it off for a source you trust, such as a private repo with only your team, and its issues are read directly: no check, no mark, and Make task puts the issue's whole text in the proposed task.
 - The `linear` plugin also lists your open Linear issues on the Issues page, once a day and with no label needed. An issue never becomes two tasks, whether you label it or pick it on the page first. If you have the plugin on already, the guide says how to update your copy.
+- You can give tasks types of your own, each on top of K, U, D or D+ (`taskTypes`, `ravenseat types`, `--type` on `add` and `edit`). For now a type is stored, checked and shown and gives a new task its class; a mistake in one is a single line and never stops the queue.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

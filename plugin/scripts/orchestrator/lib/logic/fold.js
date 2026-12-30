@@ -126,6 +126,8 @@ function foldBlockers(item, host, tasks = [], { resolved = [], scoreOf = null, d
     if (!ri || !rh) add('class', `unknown class (${item.class} into ${host.class})`);
     else if (ri > rh) add('class', `class ${item.class} into ${host.class} would lower the review the item gets`);
   }
+  const [ti, th] = [item, host].map(require('../taskTypes.js').typeName);
+  if (ti !== th) add('type', `type ${ti ?? '(none)'} against ${th ?? '(none)'}`);
   // Dependencies: no cycle.
   const via = foldCycle(item, host, tasks);
   if (via) add('cycle', `folding makes a dependency cycle through ${via}`);

@@ -19,6 +19,7 @@ const { clientOf, namedClient, deliveryOf } = require('../taskFields.js');
 const { fixesList } = require('../fixLinks.js');
 const { maxFixRoundsFor } = require('../doneCheck.js');
 const { EFFORT_LEVELS } = require('../modelRouting.js');
+const { typeName } = require('../taskTypes.js');
 
 /** The default client id (the host's), loaded on use. */
 const DEFAULT_CLIENT = () => require('../clients/index.js').currentHost();
@@ -33,9 +34,10 @@ const handsInReport = (o) => deliveryOf(o) === 'report';
 const modelOf = (o) => String(o?.model ?? '').trim().toLowerCase();
 /**
  * The kinds the suggestions never put in one package: a report hands in no commit (batchPack refuses that mix too), a
- * fix task passes a full review column and the intake triage, and a named model is meant for that task only.
+ * fix task passes a full review column and the intake triage, a named model is meant for that task only, and a type
+ * (lib/taskTypes.js) for the tasks that name it (batchPack refuses that mix too).
  */
-const packKind = (o) => JSON.stringify([handsInReport(o), fixesOf(o).length > 0, modelOf(o)]);
+const packKind = (o) => JSON.stringify([handsInReport(o), fixesOf(o).length > 0, modelOf(o), typeName(o)]);
 /**
  * Why the task cannot be a part of any pack, or null: a pack would lift the hold, park or block, lose its branch, or
  * send another part's code to the client this one names for its reviews (client_routes).
@@ -615,6 +617,8 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
   const classes = [...new Set(parts.map((o) => o.class))];
   if (classes.length > 1)
     error.push(`different classes (${classes.join(', ')}); K and D (and U) are never packed together`);
+  if (new Set(parts.map(typeName)).size > 1)
+    error.push(`different types (${parts.map((o) => `${o.id}: ${typeName(o) ?? 'none'}`).join(', ')}); such tasks are never packed together`);
   const spSet = [...new Set(parts.map((o) => openQuestion(o, queue.resolved).join(',')))];
   if (spSet.length > 1)
     error.push(
@@ -719,6 +723,7 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     domain: commonOrFirst(parts.map((o) => o.domain)),
     project: pids[0],
     class: first.class,
+    ...(typeName(first) ? { type: typeName(first) } : {}),
     mission,
     ...(sources.length ? { source: sources.join(' | ') } : {}),
     added_by: by ?? 'ravenseat batch pack',

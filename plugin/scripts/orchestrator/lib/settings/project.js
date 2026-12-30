@@ -206,6 +206,10 @@ const ROWS = Object.freeze([
   row('issues.labelMap', 'project', 'object', 'Issue label map',
     'Routes `ravenseat issues import` by label, for example { "ready-for-agent": "task", "bug": "K" }. Empty = off: ' +
     'every import is a plan in the Inbox. An imported task is always proposed, never accepted for you.'),
+  // Friction (TYPE-DATA-1): none. Empty by default; a fault in a type is one line and its tasks run as their class.
+  row('taskTypes', 'project', 'object', 'Task types',
+    'Your own task types, each on top of a class: { "payments": { "base": "D+", "label": "Payments" } }. A task names one ' +
+    'in its field type. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+.'),
   // Friction (GH-3): none while off. On, two commands after a push (the preview, then --post) and one y/N, with the
   // approval dialog in a Claude Code session. Off by default: it posts on GitHub under your login, often in public, and a
   // post stays. Not a weakening: it opens no guard, it adds an outbound write behind the outbound guard (lib/ghOutbound.js).

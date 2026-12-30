@@ -536,6 +536,20 @@ function fieldsFromFile(id) {
   }
 }
 
+/**
+ * An edit of a task's type (changes `field`): another type brings its class along, unless the edit names a class. A type
+ * without a usable base leaves the class as it is, and so does taking the type away. Returns settleType's note.
+ */
+function editType(o, field, queue) {
+  const TT = require('./lib/taskTypes.js');
+  const same = TT.typeName(field) === TT.typeName(o);
+  const next = { type: field.type, class: field.class ?? (same ? o.class : null) };
+  const note = TT.settleType(next, { cfg: CONFIG, queue, fallback: false });
+  field.type = next.type ?? null;
+  if (next.class != null && next.class !== o.class) field.class = next.class;
+  return note;
+}
+
 /** `ravenseat edit` (the usage is at the top of queue.mjs). */
 export function cmdEdit() {
   const [, id] = a;
@@ -578,9 +592,10 @@ export function cmdEdit() {
   // "" removes it, and the missing-criteria warning comes back.
   if (a.includes('--no-criteria-reason'))
     field.no_criteria_reason = String(val('--no-criteria-reason') ?? '').trim() || null;
-  // --model <name> and --effort <level> set what the task runs with (lib/modelRouting.js; validate below checks them);
-  // "" removes the choice, so the task type's setting or the default applies again (flagText says what counts as empty).
-  for (const k of ['model', 'effort'])
+  // --model <name>, --effort <level> and --type <name> set what the task runs with (lib/modelRouting.js, checked by
+  // validate below, and lib/taskTypes.js); "" removes the choice, so the setting or the default applies again (flagText
+  // says what counts as empty).
+  for (const k of ['model', 'effort', 'type'])
     if (a.includes(`--${k}`)) field[k] = require('./lib/queueTaskEdit.js').flagText(val(`--${k}`)) || null;
   // --bonus "<text>" adds text to the mission (the track block) and the remarks, with a timestamp.
   const bonus = a.includes('--bonus') ? (val('--bonus') ?? '') : null;
@@ -599,7 +614,7 @@ export function cmdEdit() {
   if (PLUGIN_BY && Object.hasOwn(field, 'added_by')) die(`Not changed: ${PLUGIN_BY} cannot set added_by of ${id}: it says who added the task.`);
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
   const unknownFlags = a.filter(
-    (x) => x.startsWith('--') && !['--json', '--file', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--unhold', '--by', '--reason'].includes(x),
+    (x) => x.startsWith('--') && !['--json', '--file', '--files', '--accept', '--bonus', '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--type', '--unhold', '--by', '--reason'].includes(x),
   );
   if (!Object.keys(field).length && bonus == null && !read().tasks.some((x) => x.id === id)) die(`Unknown task ${id}`);
   if (!Object.keys(field).length && bonus == null)
@@ -614,12 +629,14 @@ export function cmdEdit() {
   let ownerNotNeeded = false;
   // FRICTION-SMALL-1: the WARNING lines for a new dependency on a parked task (the change is saved either way).
   let parkWarnings = [];
+  let typeNote = null;
   editLogged('edit', (queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
     // For the owner-edit stamp at the end: the task as it was, to tell a real change from a no-op.
     const taskBefore = JSON.stringify(o);
     const fixesBefore = FX.fixesList(o.fixes) ?? [];
+    if ('type' in field) typeNote = editType(o, field, queue);
     // The finish line is fixed once the task has started (only the owner moves it, never a track).
     const locked = lockError(o, field);
     const taken = locked ? takesUnchangedFiles(o, field, queue) : null;
@@ -724,7 +741,7 @@ export function cmdEdit() {
     if (o.batched === false) delete o.batched;
     // null removes the done command, the criteria and the task's own fix-round cap (the config cap applies again).
     // And null (--risk-first "") removes the riskiest assumption, null (--no-criteria-reason "") the PS-7 reason.
-    for (const k of ['done_when', 'acceptance', 'max_fix_rounds', 'risk_first', 'no_criteria_reason', 'model', 'effort', 'hold'])
+    for (const k of ['done_when', 'acceptance', 'max_fix_rounds', 'risk_first', 'no_criteria_reason', 'model', 'effort', 'type', 'hold'])
       if (k in field && field[k] == null) delete o[k];
     if ('model' in field || 'effort' in field) require('./lib/modelRouting.js').normalizeModelAndEffort(o);
     if ('merge_waiting_on' in field && !(Array.isArray(field.merge_waiting_on) && field.merge_waiting_on.length)) delete o.merge_waiting_on;
@@ -800,6 +817,11 @@ export function cmdEdit() {
     if ('description' in field) warned.description = [descriptionLine];
     // CX-0a fix round 1 (L4): an edit that set the client or the class warns when a read-only client gets writing work.
     if (['client', 'runner', 'class'].some((k) => k in field)) warned.client = [TF.clientWarning(read().tasks.find((x) => x.id === id))];
+    if (typeNote) console.log(`WARNING: ${id}: ${typeNote}.`);
+    if ('type' in field) {
+      const queue = read();
+      for (const x of require('./lib/taskTypes.js').taskLines(queue.tasks.find((t) => t.id === id), { cfg: CONFIG, queue })) console.log(x);
+    }
     const news = rememberWarnings(id, warned);
     for (const x of news.show.checks ?? []) console.log(x);
     for (const x of parkWarnings) console.log(x);

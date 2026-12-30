@@ -314,6 +314,29 @@ leads the queue:
   of `capacity.providerCommand` still counts for all.
 - The spare runs by itself with full access to your machine, and the mission and the code go to the company behind it.
 
+#### Your own task types
+
+`taskTypes` (default `{}`, written in queue.config.json by hand) gives names of your own to kinds of tasks, each on top of one of the
+four classes. **So far a type is stored, checked and shown, and it gives a new task its class. Its client, model, reviewers, gates
+and triggers do not change a run yet, and it is not yet on the board.**
+
+```json
+"taskTypes": { "payments": { "base": "D+", "label": "Payments", "build": { "model": "opus", "effort": "high" } } }
+```
+
+- Only `base` is required (`K`, `U`, `D` or `D+`). The name is 1 to 40 lower case letters, digits and dashes. The other fields are
+  `label`, `mission`, `build`, `reviews`, `gates`, `match` and `triggers`; the JSON schema of the config file describes each one.
+- A task names its type in the [field](tasks.md#a-task) `type`: `ravenseat add … --type payments` or `ravenseat edit <id> --type payments`.
+  The task keeps a class of its own, and one without a class gets the base. Without a type nothing is different.
+- `ravenseat types` lists the four built-in types and yours, each value with where it comes from. `types off|on <name>` and
+  `types set <name> client|model|effort <value>` change yours in queue.json, and `types reset <name>` takes the changes away.
+- queue.json is normally outside git, so such a change is only for you. With `share.queueData` on it is shared with the queue.
+- **A mistake never stops the queue.** `add`, `show` and `doctor` each say it in one line with the type and the field:
+  - A type that is unknown or deleted, or that has no valid `base`: the class of the task decides, as when you turn a type off.
+  - An unknown field or a wrong value: that value is left out, and the rest of the type holds.
+  - A review or trigger that is wrong is left out alone. When all the reviews are wrong, the reviewers of the base apply, never none.
+  - A damaged change in queue.json: the type is as queue.config.json has it.
+
 ### Board and advice
 
 <!-- settings-table:public-board:start -->
@@ -468,6 +491,7 @@ with `ravenseat helpers on|off triage`.
 | `issues.labelMap` | `{}` | Routes `ravenseat issues import` by label (`task`, `plan`, `K`, `U`, `D`, `D+`). Empty = off: every import is a plan in the Inbox; an imported task is still proposed. A wrong shape is a `doctor` WARN with the fix | Advanced |
 | `issues.onPush` | `off` | What `ravenseat issues report --post` does to linked issues after a push: `off`, `comment` or `close`, with a fixed template, after a preview and your yes. Off by default: it posts on GitHub, often in public | Advanced |
 | `resume.saveUncommitted` | `true` | When `resume <id>` ends an attempt whose agent is gone (quiet for `limits.silentMin` and its session ended or replaced: the `GONE` line), it first commits what that agent left uncommitted in its worktree as one WIP commit on the branch (the paths git status lists there, never ignored files) and says how many files. Friction: it changes the branch; on, because otherwise the new agent starts without that work. `false` = the attempt is still ended, the work stays in the old worktree and resume names it | Advanced |
+| `taskTypes` | `{}` | Your own task types, each on top of a class: { "payments": { "base": "D+", "label": "Payments" } }. A task names one in its field type. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+. | Advanced |
 
 <!-- settings-table:internal-project:end -->
 

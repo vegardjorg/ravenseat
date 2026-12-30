@@ -309,7 +309,7 @@ function checkConfig() {
     own = KK.parseConfigText(text);
   } catch (e) {
     if (e?.code === 'ENOENT')
-      return [warn('config', `no ${path.basename(file)}: the defaults apply and the hooks stay off`, `run ${CLI} setup`)];
+      return [warn('config', `no ${path.basename(file)}: the defaults apply and the hooks stay off`, `run ${CLI} setup`), ...taskTypeRows({})];
     // The same reading as config() (lib/queueConfig.js readConfigFile): the queue commands stop on it, and the push
     // guard asks (main session) or denies (queue agents) every push, migration and deploy command until it is fixed.
     const at = KK.parseErrorPosition(e?.message, text);
@@ -343,6 +343,7 @@ function checkConfig() {
       else for (const n of Object.keys(v)) if (!skip(n) && !retired.includes(`${k}.${n}`) && !['wait.cacheTtlSec', 'wait.stallSec'].includes(`${k}.${n}`)) unknown.push(`${k}.${n}`);
       continue;
     }
+    if (k === 'taskTypes') continue; // a fault in one stops nothing: a WARN row each below (lib/taskTypes.js)
     // protectedPaths: a list, or { add: [...], remove: [...] } (lib/mergeGuard.js resolveProtectedPaths).
     if (k === 'protectedPaths' && kind(v) === 'object') {
       if (MG.resolveProtectedPaths(v, S.protectedPaths).invalid)
@@ -403,6 +404,7 @@ function checkConfig() {
   if (wrong.length) out.push(fail('config', `wrong type in ${path.basename(file)}: ${wrong.join('; ')}`, 'compare with queue.config.example.json'));
   if (unknown.length)
     out.push(warn('config', `unknown key(s) ignored: ${unknown.join(', ')}`, 'check the spelling against queue.config.example.json'));
+  out.push(...taskTypeRows(own));
   // IN-12 #1: a top-level key written twice. JSON keeps the last one in silence, so an edit to the first did nothing.
   for (const d of KK.duplicateTopLevelKeys(text)) {
     const lines = d.lines.length === 2 ? `${d.lines[0]} and ${d.lines[1]}` : `${d.lines.slice(0, -1).join(', ')} and ${d.lines.at(-1)}`;
@@ -453,6 +455,12 @@ function checkConfig() {
     );
   return out;
 }
+
+/** The faults of the project's task types (lib/taskTypes.js), one WARN row each. A queue that does not parse has its own row. */
+const taskTypeRows = (own) =>
+  require('./lib/taskTypes.js')
+    .setupLines({ cfg: own, queue: readJson(FILE)?.value })
+    .map((line) => warn('config', line, `${CLI} types shows every type and what is wrong`));
 
 /**
  * issues.labelMap (lib/githubIssues.js labelMapSetup): an object of label to task, plan, K, U, D or D+. A wrong shape

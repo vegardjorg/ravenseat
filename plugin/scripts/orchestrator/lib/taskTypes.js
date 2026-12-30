@@ -1,0 +1,362 @@
+// =============================================================
+// taskTypes.js: the project's own task types (TYPE-DATA-1): a name on top of one of the four classes.
+//
+// The types are the setting `taskTypes`; queue.json `taskTypes` can turn one off or change its client, model and effort.
+// A task names one in `type` and keeps its class, so code that reads the class is not touched. A fault never stops
+// anything: a wrong value is left out, and a type that cannot be used leaves the task to its class. Each gives one line.
+//
+// Pure. Used by cli/tasks.mjs, cli/taskEdit.mjs, cli/types.mjs, cli/view.mjs and cli/doctor.mjs. Tested in
+// lib/__tests__/taskTypes.test.ts.
+// =============================================================
+'use strict';
+
+const BASES = Object.freeze(['K', 'U', 'D', 'D+']);
+const TRIGGERS = Object.freeze(['merge', 'schedule', 'red-ci', 'issue']);
+/** What the override in queue.json can change; `off` comes on top. */
+const OVERRIDES = Object.freeze(['client', 'model', 'effort']);
+const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** A role is a reviewer's name, with the same limits as in lib/clientRoutes.js. */
+const ROLE = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const EVERY = /^[1-9]\d{0,3}[hd]$/;
+/** A key that is a comment, as everywhere in the config; doctor reads the raw file, so it is skipped here too. */
+const COMMENT = /^[$_]/;
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** A value from the file as it is safe to print: quoted, on one line, cut. */
+const quote = (v) => JSON.stringify(typeof v === 'string' ? v.slice(0, 40) : v)?.slice(0, 60) ?? String(v);
+const oneLine = (s) => s.replace(/[\p{C}\s]+/gu, ' ').trim();
+/** The four classes under the name a person may write them with, `d+` too. */
+const shippedName = (name) => BASES.find((b) => b === String(name).trim().toUpperCase()) ?? null;
+
+// ---- Reading one value: (value, where it stands, bad) gives the value to use, or undefined after bad(text) ----
+
+const text = (max) => (v, at, bad) =>
+  typeof v === 'string' && v.trim() && v.trim().length <= max ? v.trim() : bad(`${at} must be text of 1 to ${max} characters`);
+const onOff = (v, at, bad) => (typeof v === 'boolean' ? v : bad(`${at} must be true or false`));
+const oneOf = (list) => (v, at, bad) => (list.includes(v) ? v : bad(`${at} is ${quote(v)}, not one of ${list.join(', ')}`));
+const pattern = (re, what) => (v, at, bad) => (typeof v === 'string' && re.test(v.trim()) ? v.trim() : bad(`${at} must be ${what}`));
+const textList = (v, at, bad) =>
+  Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.trim()) ? v.map((x) => x.trim()) : bad(`${at} must be a list of texts`);
+
+function client(v, at, bad) {
+  const known = require('./clients/index.js').clientIds();
+  const id = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return known.includes(id) ? id : bad(`${at} names the unknown client ${quote(v)} (known: ${known.join(', ')})`);
+}
+
+/** Model and effort by the rules a task's own have (lib/modelRouting.js); their text starts with the field's name. */
+const routed = (key) => (v, at, bad) => {
+  const MR = require('./modelRouting.js');
+  const [wrong] = MR[`${key}Errors`]({ [key]: v });
+  if (wrong) return bad(`${at}${wrong.slice(key.length)}`);
+  return MR.normalizeModelAndEffort({ [key]: v })[key];
+};
+
+/** An object with these fields, each read on its own. One without a field in `required` is left out as a whole. */
+const fields = (spec, required = []) => (v, at, bad) => {
+  if (!isObject(v)) return bad(`${at} must be an object`);
+  const out = {};
+  for (const [key, value] of Object.entries(v)) {
+    if (COMMENT.test(key) || value === null) continue;
+    const where = at ? `${at}.${key}` : key;
+    if (!Object.hasOwn(spec, key)) {
+      bad(`the field ${at ? `${at}.` : ''}${NAME.test(key.toLowerCase()) ? key : quote(key)} is unknown`);
+      continue;
+    }
+    const read = spec[key](value, where, bad);
+    if (read !== undefined) out[key] = read;
+  }
+  const missing = required.find((key) => !Object.hasOwn(out, key));
+  if (!missing) return out;
+  return isObject(v) && v[missing] != null ? undefined : bad(`${at} needs ${missing}`);
+};
+
+/** A list of such objects. One that is wrong is left out; a list where all are wrong counts as not set. */
+const listOf = (item) => (v, at, bad) => {
+  if (!Array.isArray(v)) return bad(`${at} must be a list`);
+  const read = v.map((x, i) => item(x, `${at}[${i}]`, bad)).filter((x) => x !== undefined);
+  return read.length || !v.length ? read : undefined;
+};
+
+const run = { client, model: routed('model'), effort: routed('effort') };
+const role = pattern(ROLE, 'a name of lower case letters, digits and dashes');
+const trigger = fields({ on: oneOf(TRIGGERS), paths: textList, every: pattern(EVERY, 'a time such as 12h or 7d'), start: onOff }, ['on']);
+
+const readType = fields({
+  label: text(60),
+  base: oneOf(BASES),
+  mission: text(4000),
+  build: fields(run),
+  reviews: listOf(fields({ role, name: role, ...run, labels: textList, paths: textList, mostlyPaths: textList, blocks: onOff }, ['role'])),
+  gates: textList,
+  match: fields({ labels: textList, paths: textList }),
+  triggers: listOf((v, at, bad) => {
+    const t = trigger(v, at, bad);
+    return t?.on === 'schedule' && !t.every ? (v.every == null ? bad(`${at} needs every`) : undefined) : t;
+  }),
+});
+const readOverride = fields({ off: onOff, ...run });
+
+/** The shape of one type for the config file's JSON Schema (lib/configSchema.js); the readers above check the values. */
+function schema() {
+  const shape = (properties, required) => ({ type: 'object', properties, patternProperties: { '^[_$]': {} }, additionalProperties: false, ...(required ? { required } : {}) });
+  const said = (type, description) => ({ type, description });
+  const texts = (description) => ({ type: 'array', items: { type: 'string' }, description });
+  const who = {
+    client: said('string', 'The client that runs it, such as claude or codex. It gets the code.'),
+    model: said('string', "The model, by the client's own name for it."),
+    effort: { enum: [...require('./modelRouting.js').EFFORT_LEVELS] },
+  };
+  const review = {
+    role: said('string', 'The reviewer: the name of its agent file.'),
+    name: said('string', 'A name for the step, so one role can run twice.'),
+    ...who,
+    labels: texts('Only for a task with one of these labels.'),
+    paths: texts('Only when a changed file matches.'),
+    mostlyPaths: texts('Only when most changed files match.'),
+    blocks: said('boolean', 'false: its findings do not stop the merge.'),
+  };
+  const start = {
+    on: { enum: [...TRIGGERS] },
+    paths: texts('Only when a changed file matches.'),
+    every: said('string', 'How often, for a schedule: 12h or 7d.'),
+    start: said('boolean', 'true: the task starts at once. Otherwise it is a proposal.'),
+  };
+  return shape({
+    label: said('string', 'The name people see.'),
+    base: { enum: [...BASES], description: 'The class it builds on.' },
+    mission: said('string', 'Text added to the mission of each task.'),
+    build: shape(who),
+    reviews: { type: 'array', items: shape(review, ['role']), description: 'The reviewers, instead of those of the base.' },
+    gates: texts('Extra commands that must pass.'),
+    match: shape({ labels: texts('Labels that choose this type.'), paths: texts('Files that choose this type.') }),
+    triggers: { type: 'array', items: shape(start, ['on']), description: 'When a task of this type is made by itself.' },
+  }, ['base']);
+}
+
+/**
+ * The project's types, checked, with the override of queue.json on top. A name whose type cannot be used has `type`
+ * null and says why in `broken`. `from` says which file each of client, model and effort is from.
+ * @param {{ cfg: object, queue?: object|null }} o
+ * @returns {{ types: Map<string, { type: object|null, base: string|null, off: boolean, broken: string|null, from: object }>, problems: { name: string|null, text: string }[] }}
+ */
+function typesOf({ cfg, queue = null }) {
+  const types = new Map();
+  const problems = [];
+  const own = cfg?.taskTypes;
+  if (own != null && !isObject(own)) problems.push({ name: null, text: 'the setting taskTypes must be an object, so no type is read' });
+  for (const [name, raw] of Object.entries(isObject(own) ? own : {})) {
+    if (COMMENT.test(name)) continue;
+    const at = problems.length;
+    const bad = (t) => void problems.push({ name, text: `${t}, so it is left out` });
+    const row = { type: null, base: null, off: false, broken: null, from: {} };
+    if (shippedName(name)) row.broken = 'the name is one of the built-in types';
+    else if (!NAME.test(name)) row.broken = 'the name must be 1 to 40 lower case letters, digits and dashes';
+    else if (!isObject(raw)) row.broken = 'it must be an object with a base';
+    else {
+      const read = readType(raw, '', bad);
+      row.base = read.base ?? null;
+      if (row.base) row.type = { name, ...read };
+      else row.broken = raw.base == null ? 'it has no base (K, U, D or D+)' : `base is ${quote(raw.base)}, not one of ${BASES.join(', ')}`;
+    }
+    // One line for a type that cannot be used: what else is wrong in it changes nothing.
+    if (row.broken) problems.splice(at, Infinity, { name, text: `${row.broken}, so its tasks run as their class` });
+    for (const key of OVERRIDES) if (row.type?.build && Object.hasOwn(row.type.build, key)) row.from[key] = 'queue.config.json';
+    types.set(name, row);
+  }
+  override(queue?.taskTypes, types, problems);
+  return { types, problems };
+}
+
+/** Puts the override of queue.json on the types (changes `types` and `problems`). */
+function override(own, types, problems) {
+  if (own == null) return;
+  if (!isObject(own)) return void problems.push({ name: null, text: 'taskTypes in queue.json must be an object, so no override is read' });
+  for (const [name, raw] of Object.entries(own)) {
+    if (COMMENT.test(name)) continue;
+    const row = types.get(name);
+    if (!row) {
+      problems.push({ name, text: 'queue.json changes it, but it is not in taskTypes, so the change does nothing' });
+      continue;
+    }
+    const { off = false, ...build } = readOverride(raw, 'queue.json', (t) => void problems.push({ name, text: `${t}, so it is left out` })) ?? {};
+    row.off = off;
+    if (!row.type || !Object.keys(build).length) continue;
+    row.type = { ...row.type, build: { ...row.type.build, ...build } };
+    for (const key of Object.keys(build)) row.from[key] = 'queue.json';
+  }
+}
+
+/** The type a task names, or null: none, or a value that is no text. */
+const typeName = (task) => (typeof task?.type === 'string' && task.type.trim() ? task.type.trim().toLowerCase() : null);
+
+/**
+ * The checked type of a task, or null: it names none, or one that is unknown, turned off or cannot be used. The class
+ * then decides alone. Pass the queue too, or the override in queue.json does not count.
+ */
+function typeOf(task, { cfg = require('./queueConfig.js').config(), queue = null } = {}) {
+  const name = typeName(task);
+  if (!name) return null;
+  const row = typesOf({ cfg, queue }).types.get(name);
+  return row?.type && !row.off ? row.type : null;
+}
+
+const nameText = (name) => (NAME.test(name) ? name : quote(name));
+const problemLine = ({ name, text: t }) => `${name === null ? 'Task types' : `Task type ${nameText(name)}`}: ${t}.`;
+
+/** Why the type a task names does not count, or null. */
+function whyNot(row) {
+  if (!row) return 'is not in taskTypes';
+  if (row.broken) return `cannot be used (${row.broken})`;
+  return row.off ? 'is turned off' : null;
+}
+
+/**
+ * Makes `type` and `class` of a new or edited task agree (changes `task`): the name is stored trimmed in lower case, a
+ * task without a class gets the base, and one of the four names is the class itself. A task whose type gives no base gets
+ * D, the class with a review. `fallback` false leaves the class out instead (lite fills it in).
+ * @returns {string|null} what was left out, in one line
+ */
+function settleType(task, { cfg, queue = null, fallback = true }) {
+  if (!isObject(task) || !Object.hasOwn(task, 'type')) return null;
+  const given = task.type;
+  const name = typeName(task);
+  if (!name) {
+    delete task.type;
+    return given == null || given === '' || typeof given === 'string' ? null : `type must be text, so it is left out`;
+  }
+  const shipped = shippedName(name);
+  if (shipped) {
+    delete task.type;
+    if (task.class == null) task.class = shipped;
+    return task.class === shipped ? null : `type ${shipped} is left out: the task has class ${task.class}`;
+  }
+  task.type = name;
+  if (task.class == null) {
+    const base = typesOf({ cfg, queue }).types.get(name)?.base ?? (fallback ? 'D' : null);
+    if (base) task.class = base;
+  }
+  return null;
+}
+
+/**
+ * The lines add and edit say about one task's type: why it does not count, else what is wrong inside it. No colon after
+ * the type's name: `add` cuts a warning there when it folds several into one (lib/startChecks.js shortWarning).
+ */
+function taskLines(task, { cfg, queue = null }) {
+  const name = typeName(task);
+  if (!name) return [];
+  const { types, problems } = typesOf({ cfg, queue });
+  const why = whyNot(types.get(name));
+  if (why) return [`WARNING: ${task.id}: type ${nameText(name)} ${why}, so it runs as class ${task.class}.`];
+  return problems
+    .filter((p) => p.name === name || p.name === null)
+    .map((p) => `WARNING: ${task.id}: ${p.name === null ? p.text : `in type ${name}, ${p.text}`}.`);
+}
+
+/** The lines show and doctor say: every fault in the setting and the override, and the open tasks with an unknown type. */
+function setupLines({ cfg, queue = null }) {
+  const { types, problems } = typesOf({ cfg, queue });
+  const unknown = new Map();
+  for (const o of queue?.tasks ?? []) {
+    const name = ['done', 'cancelled'].includes(o?.status) ? null : typeName(o);
+    if (name && !types.has(name)) unknown.set(name, [...(unknown.get(name) ?? []), o.id]);
+  }
+  return [
+    ...problems.map(problemLine),
+    ...[...unknown].map(([name, ids]) => `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}: type ${nameText(name)} ${whyNot()}, so the class decides.`),
+  ];
+}
+
+/** The same lines for show, which has room for three. */
+function showLines(o, cli = 'ravenseat') {
+  const lines = setupLines(o);
+  return lines.length > 3 ? [...lines.slice(0, 3), `${lines.length - 3} more about task types: ${cli} types`] : lines;
+}
+
+/** The type as `info` shows it, or null for a task without one. */
+function infoLine(task, { cfg, queue = null }) {
+  const name = typeName(task);
+  if (!name) return null;
+  const row = typesOf({ cfg, queue }).types.get(name);
+  const why = whyNot(row);
+  return why ? `type: ${nameText(name)} (${why}, so class ${task.class} decides)` : `type: ${name} (base ${row.base})`;
+}
+
+const valueText = (v) => oneLine(typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 160);
+const listed = (rows) => rows.map(([key, value, from]) => `    ${key}: ${value} (${from})`);
+
+/** One of the four, with the values of today's settings; they are not copied into taskTypes. */
+function shippedLines(base, cfg) {
+  const { STANDARD } = require('./queueConfig.js');
+  const task = { class: base, status: 'waiting' };
+  const choice = require('./taskFields.js').clientChoice(task, { cfg });
+  const kind = base === 'U' ? 'investigate' : 'build';
+  // The same function a start uses, so a model the client does not take is not shown.
+  const { model, effort, explicitEffort, from: modelFrom } = require('./routeTable.js').modelFor(task, { cfg });
+  const from = (set, key) => (set ? key : 'built in');
+  const reviewers = Array.isArray(cfg?.reviewers?.[base]) ? cfg.reviewers[base] : [];
+  const changed = JSON.stringify(reviewers) !== JSON.stringify(STANDARD.reviewers[base]);
+  return [
+    `  ${base}: built in`,
+    ...listed([
+      ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
+      ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
+      ['effort', effort, from(explicitEffort, 'models')],
+      ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
+    ]),
+  ];
+}
+
+/** What `ravenseat types` prints: the four, then the project's own, each value with where it comes from. */
+function listLines({ cfg, queue = null }) {
+  const { types } = typesOf({ cfg, queue });
+  const out = ['Task types:', ...BASES.flatMap((b) => shippedLines(b, cfg))];
+  for (const [name, row] of types) {
+    if (!row.type) {
+      out.push(`  ${nameText(name)}: not in use`);
+      continue;
+    }
+    const { name: _name, base, build = {}, ...rest } = row.type;
+    out.push(`  ${name}: on top of ${base}${row.off ? ', turned off (queue.json)' : ''}`);
+    out.push(...listed(OVERRIDES.filter((k) => Object.hasOwn(build, k)).map((k) => [k, build[k], row.from[k]])));
+    out.push(...listed(Object.entries(rest).map(([k, v]) => [k, valueText(v), 'queue.config.json'])));
+  }
+  if (!types.size) out.push('No types of your own (taskTypes in queue.config.json).');
+  return [...out, ...setupLines({ cfg, queue })];
+}
+
+/**
+ * Changes the override of one type in `queue` (the caller writes it under the lock): `off`, `on`, `reset`, or `set` with a
+ * field and a value (`standard` takes the value away). A damaged override is replaced.
+ * @returns {{ error: string }|{ text: string }}
+ */
+function changeOverride(queue, { cfg, action, name, field = null, value = null }) {
+  const id = String(name ?? '').trim().toLowerCase();
+  const all = isObject(queue.taskTypes) ? { ...queue.taskTypes } : {};
+  if (shippedName(id)) return { error: `${shippedName(id)} is built in: its client, model and effort are on the Routing tab and in models` };
+  // A leftover from a deleted type can always be taken away.
+  if (!typesOf({ cfg }).types.has(id) && !(action === 'reset' && Object.hasOwn(all, id))) return { error: `there is no type ${nameText(id)} in taskTypes` };
+  const now = isObject(all[id]) ? { ...all[id] } : {};
+  if (action === 'reset') delete all[id];
+  else if (action === 'off') all[id] = { ...now, off: true };
+  else if (action === 'on') {
+    delete now.off;
+    all[id] = now;
+  } else {
+    if (!OVERRIDES.includes(field)) return { error: `the field is one of ${OVERRIDES.join(', ')}` };
+    let wrong = null;
+    const read = value === 'standard' ? null : run[field](value, field, (t) => void (wrong = t));
+    if (wrong) return { error: wrong };
+    if (read == null) delete now[field];
+    else now[field] = read;
+    all[id] = now;
+  }
+  if (isObject(all[id]) && !Object.keys(all[id]).length) delete all[id];
+  if (Object.keys(all).length) queue.taskTypes = all;
+  else delete queue.taskTypes;
+  const said = { off: 'turned off; its tasks run as their class', on: 'on', reset: 'as queue.config.json has it' }[action];
+  return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
+}
+
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, settleType, taskLines, setupLines, showLines, infoLine, listLines, changeOverride };

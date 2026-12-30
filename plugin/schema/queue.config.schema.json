@@ -3223,6 +3223,202 @@
         }
       }
     },
+    "taskTypes": {
+      "description": "Task types. Your own task types, each on top of a class: { \"payments\": { \"base\": \"D+\", \"label\": \"Payments\" } }. A task names one in its field type. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+.",
+      "default": {},
+      "type": "object",
+      "patternProperties": {
+        "^[_$]": {}
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The name people see."
+          },
+          "base": {
+            "enum": [
+              "K",
+              "U",
+              "D",
+              "D+"
+            ],
+            "description": "The class it builds on."
+          },
+          "mission": {
+            "type": "string",
+            "description": "Text added to the mission of each task."
+          },
+          "build": {
+            "type": "object",
+            "properties": {
+              "client": {
+                "type": "string",
+                "description": "The client that runs it, such as claude or codex. It gets the code."
+              },
+              "model": {
+                "type": "string",
+                "description": "The model, by the client's own name for it."
+              },
+              "effort": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ]
+              }
+            },
+            "patternProperties": {
+              "^[_$]": {}
+            },
+            "additionalProperties": false
+          },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "description": "The reviewer: the name of its agent file."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "A name for the step, so one role can run twice."
+                },
+                "client": {
+                  "type": "string",
+                  "description": "The client that runs it, such as claude or codex. It gets the code."
+                },
+                "model": {
+                  "type": "string",
+                  "description": "The model, by the client's own name for it."
+                },
+                "effort": {
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "max"
+                  ]
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Only for a task with one of these labels."
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Only when a changed file matches."
+                },
+                "mostlyPaths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Only when most changed files match."
+                },
+                "blocks": {
+                  "type": "boolean",
+                  "description": "false: its findings do not stop the merge."
+                }
+              },
+              "patternProperties": {
+                "^[_$]": {}
+              },
+              "additionalProperties": false,
+              "required": [
+                "role"
+              ]
+            },
+            "description": "The reviewers, instead of those of the base."
+          },
+          "gates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra commands that must pass."
+          },
+          "match": {
+            "type": "object",
+            "properties": {
+              "labels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Labels that choose this type."
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Files that choose this type."
+              }
+            },
+            "patternProperties": {
+              "^[_$]": {}
+            },
+            "additionalProperties": false
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "on": {
+                  "enum": [
+                    "merge",
+                    "schedule",
+                    "red-ci",
+                    "issue"
+                  ]
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Only when a changed file matches."
+                },
+                "every": {
+                  "type": "string",
+                  "description": "How often, for a schedule: 12h or 7d."
+                },
+                "start": {
+                  "type": "boolean",
+                  "description": "true: the task starts at once. Otherwise it is a proposal."
+                }
+              },
+              "patternProperties": {
+                "^[_$]": {}
+              },
+              "additionalProperties": false,
+              "required": [
+                "on"
+              ]
+            },
+            "description": "When a task of this type is made by itself."
+          }
+        },
+        "patternProperties": {
+          "^[_$]": {}
+        },
+        "additionalProperties": false,
+        "required": [
+          "base"
+        ]
+      }
+    },
     "testChanged": {
       "type": "object",
       "properties": {

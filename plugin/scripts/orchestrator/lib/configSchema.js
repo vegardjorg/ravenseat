@@ -76,6 +76,9 @@ function jsonType(v) {
 /** Shapes the code takes beyond the row type (protectedPaths: { add, remove }, lib/mergeGuard.js resolveProtectedPaths). */
 const ALSO_ACCEPTS = Object.freeze({ protectedPaths: ['object'] });
 
+/** The shape of a value in an open map, for the settings that have one. */
+const MAP_OF = Object.freeze({ taskTypes: () => require('./taskTypes.js').schema() });
+
 const ROW_TYPE = { onoff: 'boolean', integer: 'integer', number: 'number', text: 'string', list: 'array', object: 'object' };
 
 /** The leaf schema of one key: help text, default, type and choices. */
@@ -105,6 +108,10 @@ function leafSchema(row, def) {
   const list = [...types].sort();
   if (list.length === 1) out.type = list[0];
   else if (list.length > 1) out.type = list;
+  if (Object.hasOwn(MAP_OF, row?.key ?? '')) {
+    out.patternProperties = { '^[_$]': {} };
+    out.additionalProperties = MAP_OF[row.key]();
+  }
   return out;
 }
 

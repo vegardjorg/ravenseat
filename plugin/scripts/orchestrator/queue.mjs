@@ -251,6 +251,8 @@ if (command === 'init') {
   (await import('./cli/settings.mjs')).cmdSettings();
 } else if (command === 'route') {
   await (await import('./cli/route.mjs')).cmdRoute();
+} else if (command === 'types') {
+  (await import('./cli/types.mjs')).cmdTypes();
 } else if (command === 'share') {
   await (await import('./cli/share.mjs')).cmdShare();
 } else if (command === 'private') {

@@ -713,7 +713,7 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
         'added_at', 'added_by', 'merged_from'],
       strictest: ['max_fix_rounds', 'effort'],
       // Never mixed: the automatic packing makes a package of each kind.
-      separate: ['delivery', 'model', 'fixes'],
+      separate: ['delivery', 'model', 'fixes', 'type'],
       // A task that has one is left out of a pack: it is held, blocked, or has run before (a branch, spent fix rounds).
       leftOut: ['hold', 'parked', 'blocks', 'started', 'branch', 'resumed', 'fix_rounds', 'cloud', 'external', 'external_name', 'area', 'picked_at', 'picked_by', 'pack_undone', 'folded_into', 'client_routes'],
       // Read from the parts by the intake triage (lib/queueTriage.js needsTriage), never copied: an approval or a verdict of one part is none for the pack.
@@ -728,7 +728,7 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
         'split_from', 'auto_park_skip', 'hook_notes', 'briefs', 'secret_found', 'merge_danger', 'review_signals', 'decision_signals', 'catalog_checks', 'merge_batch', 't_review',
         'lines_per_content_min', 'control_fp', 'grant_resume', 'reentry', 'qa_auto', 'xreview', 'archived', 'updated', 'withdrawn_questions',
         // Written when a run starts or is received (trackLauncher.js, pluginDecide.js): the pack gets its own.
-        'launcher_started', 'machine', 'plugin_model', 'review_choice'],
+        'launcher_started', 'machine', 'plugin_model', 'review_choice', 'pr'],
     };
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { KNOWN } = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js') as { KNOWN: string[] };
@@ -770,7 +770,7 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
     expect(packTwo({ fixes: ['VA-8'] }, {}).pack).not.toHaveProperty('fixes');
     expect(packTwo({ fixes: ['VA-8'] }, { fixes: ['VA-7'] }).pack?.fixes).toEqual(['VA-8', 'VA-7']);
     const four = (field: Extra) => ['VA-1', 'VA-2', 'VA-3', 'VA-4'].map((id, i) => small(id, { content_min: 45, ...(i % 2 ? field : {}) }));
-    for (const field of [{ delivery: 'report' }, { fixes: ['VA-8'] }, { model: 'opus' }] as Extra[])
+    for (const field of [{ delivery: 'report' }, { fixes: ['VA-8'] }, { model: 'opus' }, { type: 'payments' }] as Extra[])
       expect(plan(four(field)).map((p) => p.parts), JSON.stringify(field)).toEqual([['VA-1', 'VA-3'], ['VA-2', 'VA-4']]);
   });
 
