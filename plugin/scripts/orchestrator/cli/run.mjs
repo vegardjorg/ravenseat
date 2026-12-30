@@ -143,6 +143,13 @@ function pausedAccountsNow() {
   }
 }
 
+/** Takes TL.markStarted back: the mark from before it stands again (marked.was), or none. marked null: nothing was marked. */
+function unmarkStarted(t, marked) {
+  if (!marked) return;
+  if (marked.was) t.launcher_started = marked.was;
+  else delete t.launcher_started;
+}
+
 function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollbackOnFail = true, stays = false } = {}) {
   const plan = CLN.plan(descriptors, CONFIG, { noLaunch: a.includes('--no-launch') });
   CLN.releaseHeld(plan.held, edit);
@@ -241,11 +248,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     // Marked before the launcher runs: a queue process that is killed before it stores the result leaves a task the
     // automatic merges hold (TL.launcherHold). Taken back when the launcher never ran, or its attempt says `launched`.
     let marked = null;
-    const unmark = (t) => {
-      if (!marked) return;
-      if (marked.was) t.launcher_started = marked.was;
-      else delete t.launcher_started;
-    };
+    const unmark = (t) => unmarkStarted(t, marked);
     try {
       payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: work, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts }));
       if (stays) payload.command_pid = process.pid; // the runner stops when this command is gone (lib/clientRunner.js)
@@ -656,11 +659,13 @@ function startList(ids, machine, look) {
   const no = (id, why) => void (answers[id] = { ok: false, error: why });
   const time = () => new Date().toISOString();
   const taskIn = (queue, id) => queue.tasks.find((x) => x.id === id);
+  // Every save here reads the queue again, and a task can be removed between two of them.
+  const giveUp = (o) => o && CLN.applyLaunchFailed(o, { attemptId: AT.current(o)?.id, now: time() });
   const queue = read();
   const again = ids.filter((id) => taskIn(queue, id)?.status === 'running' && taskIn(queue, id).machine === machine && sentWhere(taskIn(queue, id)) !== 'there');
   // Given up before the machine was asked: that attempt is over, and the task starts afresh.
   const never = again.filter((id) => sentWhere(taskIn(queue, id)) === 'never');
-  if (never.length) edit((q) => never.forEach((id) => CLN.applyLaunchFailed(taskIn(q, id), { attemptId: AT.current(taskIn(q, id))?.id, now: time() })));
+  if (never.length) edit((q) => never.forEach((id) => giveUp(taskIn(q, id))));
   const resend = again.filter((id) => !never.includes(id));
 
   inList = true;
@@ -717,6 +722,7 @@ function startList(ids, machine, look) {
         const o = taskIn(q, x.d.task_id);
         o.scratchpad = path.dirname(x.file); // where the same command finds the launch file
         o.attempts = CLN.markMachine(o.attempts, { attemptId: x.d.attempt_id, machine, now: time() });
+        x.marked = { was: o.launcher_started };
         TL.markStarted(o, { now: time(), mode: 'local' });
       }
     });
@@ -737,8 +743,8 @@ function startList(ids, machine, look) {
       for (const x of list) {
         const o = taskIn(q, x.d.task_id);
         const r = said[x.d.task_id] ?? { error: old ?? res.error ?? 'the plugin machines did not answer for it' };
-        if (r.error) no(o.id, r.error);
-        else answers[o.id] = { ok: true, note: r.note.slice(`on ${machine}`.length) };
+        if (r.error) no(x.d.task_id, r.error);
+        else answers[x.d.task_id] = { ok: true, note: r.note.slice(`on ${machine}`.length) };
         if (!attemptIn(q, x)) continue;
         if (!r.error) {
           o.attempts = AT.markLaunched(o.attempts, { attemptId: x.d.attempt_id, now: at, pid: r.pid, mode: 'local', role: 'track', heartbeatFile: r.heartbeat_file, ...CLN.launchFacts(x.p, r) });
@@ -748,6 +754,7 @@ function startList(ids, machine, look) {
         const run = runOf(o);
         // It can be on its way when nobody knows how far it came: it stays, and the same command takes it up again.
         if (run.start && run.remote?.home !== 'none') continue;
+        if (res.ran !== true) unmarkStarted(o, x.marked);
         o.attempts = CLN.markMachine(o.attempts, { attemptId: x.d.attempt_id });
         CLN.applyLaunchFailed(o, { attemptId: x.d.attempt_id, now: at, ran: res.ran === true });
       }
@@ -760,20 +767,24 @@ function startList(ids, machine, look) {
   }
   // Those that got no launch file at all.
   const left = fresh.filter((id) => answers[id] && !list.some((x) => x.d.task_id === id));
-  if (left.length) edit((q) => left.forEach((id) => CLN.applyLaunchFailed(taskIn(q, id), { attemptId: AT.current(taskIn(q, id))?.id, now: time() })));
+  if (left.length) edit((q) => left.forEach((id) => giveUp(taskIn(q, id))));
   pulseCursor(`start ${ids.length} tasks`);
   console.log(`RESULTS ${JSON.stringify(answers)}`);
 }
 
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
 export function cmdStart() {
-  const ids = positional(1, ['--machine', '--scratchpad', '--agent', '--run', '--by']);
+  // Every flag with a value a start reads, also --session and --host (pulseCursor): one left out counts as a task id.
+  const ids = positional(1, ['--machine', '--scratchpad', '--agent', '--run', '--by', '--session', '--host']);
   const [id] = ids;
   if (!id) die('start <id>: no task id was given. Nothing was started.');
   if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));
   const machines = a.includes('--machine') ? require('./lib/machineShare.js').namesOf(val('--machine')) : [];
   if (!machines)
     die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
+  // A start here takes one task (one guard answer, one agent line); fill is the command that starts several.
+  if (!machines.length && ids.length > 1)
+    die(`start takes one task at a time without --machine, and got ${ids.length}: ${ids.join(', ')}. Nothing was started. To start them all: ${CLI} fill --ids ${ids.join(',')}`);
   const oneList = machines.length === 1 && a.includes('--one-list');
   if (!oneList && (machines.length > 1 || (machines.length && ids.length > 1))) return void sendMany(ids, machines).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);

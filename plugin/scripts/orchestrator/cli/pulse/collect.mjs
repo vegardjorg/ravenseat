@@ -17,7 +17,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { autoAcceptIn, BASE, branchFor, CLI, CONFIG, FOLDER, G, gitRead, L, PREFIX, readCursor, require, TIME_LOG, TK, uncommittedPaths } from '../context.mjs';
+import { autoAcceptIn, BASE, branchFor, CLI, CONFIG, FOLDER, G, gitRead, HERE, L, PREFIX, readCursor, require, TIME_LOG, TK, uncommittedPaths } from '../context.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from '../merge.mjs';
 import { taskMergeHold } from '../projects.mjs';
 import { receiveRunningStop } from '../merge/mergeChecks.mjs';
@@ -742,6 +742,34 @@ export function gateQueueLine() {
     return V.pulseLine(GQ.machineSnapshot(setup, V.snapshot, { evidenceLock: PR.evidenceLockRoot() }), { slots: setup.slots });
   } catch {
     return null; // error-ignored: a line that cannot be read is no line
+  }
+}
+
+/**
+ * CI-SCHEDULED-1: the notices of red scheduled CI runs on the base branch not told yet, as { items, mark }; mark() once they
+ * are printed. Asks GitHub at most every few hours (lib/ciWatch.js SCHEDULED_EVERY_MS), in its own process with a time
+ * limit. Nothing with push.ciWatch off, and nothing on a run --once tick, which nobody reads. Never throws.
+ */
+export function scheduledCi() {
+  try {
+    const CW = require('./lib/ciWatch.js');
+    if (process.env.QUEUE_TICK === 'run-once' || !CW.ciWatchSetup(CONFIG).enabled) return { items: [], mark: () => {} };
+    const store = CW.scheduledStore(FOLDER);
+    if (CW.scheduledDue(store.load(), Date.now()))
+      spawnSync(process.execPath, [path.join(HERE, 'cli', 'ciWatch.mjs'), '--scheduled'], { stdio: 'ignore', timeout: 90_000, windowsHide: true });
+    const { items, mark } = CW.scheduledNews({ ...store, base: BASE });
+    return {
+      items,
+      mark: () => {
+        try {
+          mark();
+        } catch {
+          // error-ignored: not marked, so it is told again
+        }
+      },
+    };
+  } catch {
+    return { items: [], mark: () => {} }; // error-ignored: the rest of the pulse; the next read tries again
   }
 }
 

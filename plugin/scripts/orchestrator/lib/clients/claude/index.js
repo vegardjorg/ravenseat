@@ -309,6 +309,42 @@ const helper = Object.freeze({
 });
 
 /**
+ * The start for a text a stranger wrote (lib/issueCheck.js). `proven`: it was run on the installed program (2.1.358): the
+ * session had the three tools and no other, and a file outside its folder was refused to each of them. Only an adapter with
+ * `proven: true` may hold such a reader. What holds it: --restricted keeps the file tools in the folder it starts in and
+ * reads no user or project settings, --safe-mode loads no CLAUDE.md, skills, hooks, plugins or agents, and nothing is saved.
+ * A program too old to know one of the flags does not start. No --add-dir, ever: it would widen the folder.
+ */
+const reader = Object.freeze({
+  proven: true,
+  title: 'Claude Code',
+  program: builder.program,
+  script: builder.script,
+  envPass: builder.envPass,
+  command({ model }) {
+    return [
+      '-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
+      '--restricted', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
+      '--permission-mode', 'dontAsk', '--effort', 'medium', '--model', model,
+      '--tools', READ_TOOLS.join(','), '--disallowed-tools', NOT_READ_ONLY.join(','),
+    ];
+  },
+  /**
+   * One stream-json row: as the helper's, with `readOnly` on the session's first row (no other tool, and no MCP server),
+   * `calls` (the tools an assistant turn asks for), `strange` (one of them is not a reading tool) and `cut` (the answer hit its limit).
+   */
+  readEvent(raw) {
+    const e = helper.readEvent(raw, {});
+    if (raw.type === 'system' && raw.subtype === 'init') return { ...e, readOnly: e.readOnly && raw.tools.length > 0 && Array.isArray(raw.mcp_servers) && !raw.mcp_servers.length };
+    const calls = e.log?.tools ?? [];
+    const content = raw.type === 'assistant' && Array.isArray(raw.message?.content) ? raw.message.content : [];
+    // A tool that runs at Anthropic (a web search) comes as a block of its own kind.
+    const strange = calls.some((t) => !READ_TOOLS.includes(t)) || content.some((c) => !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(c?.type));
+    return { ...e, calls: calls.length, strange, cut: raw.stop_reason === 'max_tokens' };
+  },
+});
+
+/**
  * XREVIEW-OTHER-MODEL-1: the adversarial review (lib/advReview.js) when another client leads the queue; when Claude Code leads,
  * the session starts its own agent instead. The tools are the helper's, and so are the model and effort (those of the
  * reviewer's agent file). It names no agent: it starts in the package folder, where the project's own agents are not known.
@@ -318,11 +354,19 @@ const helper = Object.freeze({
 const reviewNote = 'the code is sent to Anthropic. Its tools can only read, and it is started with rules that keep it out of .env files, key files and privatePaths in the project (Codex and Antigravity are only told to stay out). These rules are not tested with a real Claude Code, and neither is that it cannot reach other files on this machine, so count on it that it can.';
 const reviewReady = () => ({ ok: true, reason: null });
 
-/** Files with secrets by their names, closed wherever they are in the project (lib/ownedFilesAdd.js TRACK_SECRET_FILE; board.key is one of them). */
+/**
+ * Files with secrets by their names, closed wherever they are in the project (lib/ownedFilesAdd.js TRACK_SECRET_FILE; board.key is one of them).
+ * Exported as secretNames: the copy a reader gets (lib/issueCheck.js) is made without them. A data file is one when secret(s) or
+ * credential(s) stands as a word anywhere in its name; secretStore.js and secretary.json are not.
+ */
+const SEP = '[-_. ]';
+const DATA_FILES = ['json', 'yml', 'yaml', 'toml', 'ini', 'properties'];
+const wordIn = (word, ext) => [`${word}.${ext}`, `${word}${SEP}*.${ext}`, `*${SEP}${word}.${ext}`, `*${SEP}${word}${SEP}*.${ext}`];
 const SECRET_NAMES = [
   '.env', '.env.*', '*.env', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
   '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.pgpass', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs',
-  'credentials', ...['json', 'yml', 'yaml', 'toml', 'ini'].flatMap((x) => [`secret.${x}`, `secrets*.${x}`, `credentials*.${x}`]),
+  'credentials',
+  ...DATA_FILES.flatMap((x) => ['secret', 'credential'].flatMap((w) => [...wordIn(w, x), `${w}s*.${x}`, `*${w}s.${x}`, `*${SEP}${w}s${SEP}*.${x}`])),
 ];
 
 /**
@@ -393,6 +437,8 @@ module.exports = {
   id: 'claude',
   builder,
   helper,
+  reader,
+  secretNames: SECRET_NAMES,
   reviewReady,
   reviewNote,
   reviewRun,

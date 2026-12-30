@@ -75,6 +75,14 @@ describe('the allow-list (lib/demoMode.js refusal)', () => {
       ok('GET', route);
   });
 
+  it('the Issues page opens and shows none of the project\'s issues; its buttons are refused', async () => {
+    ok('GET', '/api/issues');
+    const { getIssues } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/issues.mjs');
+    const sent = await getIssues({ demoOn: true, json: (_res: unknown, status: number, answer: object) => ({ status, answer }) }, null, null);
+    expect(sent).toMatchObject({ status: 200, answer: { ok: true, page: { on: false, groups: [], sources: [] } } });
+    for (const type of ['issues-import', 'issues-dismiss', 'issues-later', 'issues-fetch', 'issues-every']) no('POST', '/api/action', { type });
+  });
+
   it('refuses starting work and the tracks: pick, release, requeue, a track answer, the cloud', () => {
     for (const type of ['pick', 'release', 'requeue', 'track-answer', 'cloud-start', 'cloud-done', 'cloud-cancel'])
       expect(no('POST', '/api/action', { type, id: 'UI-6' }).refused).toBe('start');

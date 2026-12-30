@@ -80,7 +80,7 @@ function writeDismissed(dataFolder, { now = Date.now() } = {}) {
 /** Read views that only read the (demo) paths. */
 const GET_OK = new Set([
   '/api/state', '/api/since', '/api/schedule', '/api/statistics', '/api/plans', '/api/plan-search', '/api/doc',
-  '/api/settings', '/api/task', '/api/archive', '/api/follow',
+  '/api/settings', '/api/task', '/api/archive', '/api/follow', '/api/issues',
 ]);
 /** Writes that run queue.mjs on the demo folder only (edit, edit-many, rank, project, area, focus, undo, plan edits). */
 const POST_OK = new Set([
@@ -109,6 +109,7 @@ const ROUTE_CLASS = {
   'GET /api/checks': 'gates', 'POST /api/checks': 'gates', 'GET /api/plan-check': 'gates',
   'POST /api/plan-new': 'project', 'POST /api/plan-source': 'project', 'POST /api/lawyerPackage': 'project',
   'POST /api/plan-capture': 'project', 'POST /api/plan-proposal': 'project',
+  'GET /api/direction': 'project', 'POST /api/direction': 'project',
 };
 const BACK = 'Back to my board to do it for real.';
 const MESSAGES = {

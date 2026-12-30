@@ -237,7 +237,7 @@ describe('the Routing tab', () => {
     it$('show-routing').click();
     await wait();
     expect(it$('show-routing').getAttribute('aria-selected')).toBe('true');
-    expect([...main().querySelectorAll<HTMLElement>('tbody tr')].map((r) => r.dataset.kind)).toEqual(['build', 'investigate', 'spare', 'review', 'security', 'plan', 'adversarial', 'findings']);
+    expect([...main().querySelectorAll<HTMLElement>('tbody tr')].map((r) => r.dataset.kind)).toEqual(['build', 'investigate', 'spare', 'review', 'security', 'plan', 'adversarial', 'findings', 'issues']);
     expect(text(it$('routing-client-review').selectedOptions[0])).toBe('Standard (Claude)');
     expect(options('routing-client-adversarial').map(([name]) => name).slice(0, 2)).toEqual(['Standard (another provider than the builder)', 'Claude']);
     // No spare until one is named (SPARE-CLIENT-1); the client that leads can be the spare of another one.
@@ -1045,6 +1045,42 @@ describe('the page Machines of the plugin machines (MACH-BOARD-2)', () => {
   });
 });
 
+// The states and the commands of this page are in teamPage.test.ts, on a stand-in page. Here is what only a real one can show.
+describe('the page Team of the plugin team (TEAM-2)', () => {
+  it('markup from a colleague is text, a new picture keeps the focus, and a command that cannot be copied is selected', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/hooks-examples/team/team.html'), 'utf8');
+    const { window: win } = new JSDOM(html, { runScripts: 'dangerously', beforeParse: (x: any) => void Object.assign(x, { postMessage: () => {} }) }) as any;
+    try {
+      const doc = win.document as Document;
+      const tag = ['im', 'g'].join('');
+      const markup = `<${tag} src=x><b>bold</b>`;
+      const give = (title: string) => {
+        const rows = [['team', '', 'ola', 'joined: yes | rows: 5', markup, ''], ['waits t-aaaaaaaa', markup, markup, '', '', ''], ['person', '', 'ola', 'me: yes', '', ''], ['person', '', 'kari', '', '', ''], ['task t-aaaaaaaa', title, '', 'status: open', markup, `file: ${markup}`]];
+        const data = [{ name: 'team', title: 'Team', data: { kind: 'table', columns: ['', '', '', '', '', ''], rows }, ageSec: 0, error: null, running: false }];
+        win.dispatchEvent(new win.MessageEvent('message', { source: win, data: { ravenseat: 1, get: 'panels', id: null, data } }));
+      };
+      give(markup);
+      expect(text(doc.getElementById('view'))).toContain(`${markup} waits for ${markup}.`);
+      expect(text(doc.getElementById('state'))).toContain(markup);
+      expect(doc.body.querySelector(`${tag}, b`)).toBeNull();
+      const who = doc.getElementById('t-aaaaaaaa-who') as HTMLSelectElement;
+      who.value = 'kari';
+      who.dispatchEvent(new win.Event('change'));
+      who.focus();
+      give('Another title');
+      expect(text(doc.getElementById('view'))).toContain('Another title');
+      expect(doc.activeElement).not.toBe(who);
+      expect(doc.activeElement).toBe(doc.getElementById('t-aaaaaaaa-who'));
+      (doc.getElementById('t-aaaaaaaa-assign-copy') as HTMLElement).click(); // this page has no execCommand
+      const field = doc.activeElement as HTMLInputElement;
+      expect(field.value.slice(field.selectionStart!, field.selectionEnd!)).toBe('ravenseat team assign t-aaaaaaaa kari');
+      expect(text(doc.getElementById('said'))).toContain('Not copied');
+    } finally {
+      win.close();
+    }
+  });
+});
+
 describe('the tab in the main menu', () => {
   it('is there by default and opens the page, which says these are not Claude Code plugins', async () => {
     expect(QC.FEATURES.plugins).toBe(true);
@@ -1446,6 +1482,15 @@ describe('installed plugins', () => {
     const fact = [...dialog().querySelectorAll('dt')].find((d) => text(d) === 'New: also runs when');
     expect([...(fact?.nextElementSibling?.querySelectorAll('code') ?? [])].map(text)).toEqual(shown);
     expect(text(dialog()).includes('whole rows of the time log')).toBe(warned);
+  });
+
+  it.each([[{ run: 'node issues.mjs', every: '3h' }, 'node issues.mjs by itself every 3h while it is on'], [null, undefined]])('an update that starts to fetch issues says so before the yes (%j)', async (issues, said) => {
+    onPlugin = () => ({ body: { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false, events: [], laterEvents: [], issues } });
+    await board();
+    button('Update', main()).click();
+    await settle();
+    const fact = [...dialog().querySelectorAll('dt')].find((d) => text(d) === 'New: also fetches issues');
+    expect(fact && text(fact.nextElementSibling)).toBe(said);
   });
 
   it('a power kept for a plugin that is off is shown as coming back, and can be taken away', async () => {

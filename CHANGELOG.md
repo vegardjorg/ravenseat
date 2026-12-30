@@ -20,11 +20,22 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A plain answer passes the first time: "yes to 2" is for question 2 only, "yes, merge it", "approved" and "ja gjør det" open the merge you were asked about, "as recommended" counts the advice above the one question, and a line with two commands in it is no longer said to name no task.
 - An update no longer brings back a setting you removed or a conflict you resolved, setup proposes the checks of projects in subfolders and leaves out scripts that change files or never end, and a new round of a task starts on a machine where the last one left files.
 - Your "push" now lets a push through in `push.mode` threshold below `push.minTasks`, a commit message or a search that only mentions `git push` no longer waits for your answer, `guards.promptShape` off now turns off every shell shape stop, and a read or an edit starts one hook process less.
+- The Issues page opens in demo mode and keeps your dismissed issues when the repo name changes capitals, a plugin update says when it starts to fetch issues, and the board's state no longer holds hook commands.
+- After a held push, your override word alone lets the same push through on the first retry; with more text in the message, the session answers you first. It opens a push that push-check blocks only when that was the reason you answered, and for the base branch it uses up the "push" you wrote before it.
+- A yes with a number taken away ("yes to all - 2") approves nothing by itself, a quoted question after a list is seen, `explain` agrees with `fill` when a task waits for triage, and a failed start on another machine leaves no wrong mark.
+- A gate run whose commands changed tracked files no longer lets a merge, a batch merge or the background push through, and never marks the base green; the message names the files.
+- The morning brief tells when nothing ran for 30 minutes or more and why, such as "waiting on you" with the questions, and says "not known" when the log cannot tell.
+- A plain search for a text such as "function gh" no longer stops with a question about a GitHub write
+- The morning brief shows a stop also when an agent was cut off earlier the same night.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
 - An Issues page under Plans on the board, off until you turn a source on: open issues from GitHub and from plugins in one list, where Make task and Make plan only propose, each source with its own fetch interval; the GitHub timer now fetches once a day by default instead of every hour, and plugins can be a source of issues.
 - When a guard holds a step, answer `override` in the chat and that one step goes through, once; pick your own word on the board (`approvals.overrideWord`).
+- A short project direction in `docs/queue/direction.md`, drafted by an agent or written by hand on the Issues page; only the text you approve is used when wishes are assessed (`ravenseat direction`).
+- The plugin `team`, one shared list of tasks for a small team, with who is responsible for each, kept in a private git repo you share. It is off until you turn it on, and it is new and tried by few.
+- The page Team on the board, for the new plugin `team`: who waits for you, overlaps, and the shared tasks by responsible person. The guide for two people is in `plugin/docs/team.md`.
+- A model can check each fetched issue against the code and say on the Issues page what it is and where, off by default (`issues.check.enabled`). It can only read, in a copy of your tracked files.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

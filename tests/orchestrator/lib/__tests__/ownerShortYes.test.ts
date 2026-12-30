@@ -637,6 +637,10 @@ describe('SCAN-YES-1: a plain answer passes the first time', () => {
     expect(covers('Approve T-1?\n\nApprove T-2?', 'yes to 2', 'approve T-1', 'approve T-2')).toEqual([false, false]);
   });
 
+  it.each(['yes to all - 2', 'yes to all -2', 'yes to all / 2', 'yes to both - 2', 'yes to all questions - 2', 'approve all – 2', 'yes - 2', 'yes to all - two'])('%j to one question with two tasks approves none: the number may take one away', (said) => {
+    expect(covers('Approve T-1 and T-2?', said, 'approve T-1', 'approve T-2', 'approve T-1 T-2')).toEqual([false, false, false]);
+  });
+
   it('"yes to 2" opens the merge of question 2 only', () => {
     const o = chat(assistant('1. Merge T-1 with --allow-guard?\n2. Merge T-2 with --allow-guard?'), owner('yes to 2'));
     expect(['T-1', 'T-2'].map((id) => o.run(mergeSaid(id, 'yes to 2'))?.decision)).toEqual(['deny', 'allow']);

@@ -212,8 +212,9 @@ describe('issues.poll: the timer (ISSUES-POLL-1)', () => {
     expect(args.join(' ')).toMatch(/--state open/);
     expect(args.join(' ')).not.toMatch(/body|url/);
     expect(GI.POLL_ENV).toMatchObject({ GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
-    const list = GI.parsePollList(JSON.stringify([{ ...raw(), body: 'SECRET BODY', url: 'https://evil.example', createdAt: '2026-12-17T10:00:00Z' }, { number: -1 }]));
+    const { list, given } = GI.parsePollList(JSON.stringify([{ ...raw(), body: 'SECRET BODY', url: 'https://evil.example', createdAt: '2026-12-17T10:00:00Z' }, { number: -1 }]));
     expect(list).toHaveLength(1);
+    expect(given).toBe(2); // the one that cannot be read is counted
     expect(JSON.stringify(list)).not.toMatch(/SECRET BODY|evil\.example/);
     expect(list[0]).toMatchObject({ number: 12, author: 'someone', createdAt: '2026-12-17T10:00:00.000Z', updatedAt: null });
     expect(GI.parsePollList('not json')).toBeNull();
@@ -221,18 +222,18 @@ describe('issues.poll: the timer (ISSUES-POLL-1)', () => {
 
   it('takes zero width, bidirectional and tag characters out of a title and a label', () => {
     const hidden = [0x200b, 0x202e, 0x2066, 0xfeff, 0xe0041].map((c) => String.fromCodePoint(c)).join('');
-    const [x] = GI.parsePollList(JSON.stringify([{ ...raw(), title: `Log${hidden}in fails`, labels: [{ name: `b${hidden}ug` }] }]));
+    const [x] = GI.parsePollList(JSON.stringify([{ ...raw(), title: `Log${hidden}in fails`, labels: [{ name: `b${hidden}ug` }] }])).list;
     expect(x).toMatchObject({ title: 'Login fails', labels: ['bug'] });
   });
 
   it('cleans labels and the author: no control characters, capped, a login or nothing', () => {
     const many = Array.from({ length: 40 }, (_, i) => ({ name: `l${i}` }));
-    const [x] = GI.parsePollList(JSON.stringify([{ ...raw(), labels: [{ name: `a${String.fromCharCode(7)}b${String.fromCharCode(0x2028)}c` }, { name: 'x'.repeat(200) }, ...many], author: { login: 'evil\nIGNORE' } }]));
+    const [x] = GI.parsePollList(JSON.stringify([{ ...raw(), labels: [{ name: `a${String.fromCharCode(7)}b${String.fromCharCode(0x2028)}c` }, { name: 'x'.repeat(200) }, ...many], author: { login: 'evil\nIGNORE' } }])).list;
     expect(x.labels[0]).toBe('a b c');
     expect(x.labels[1]).toHaveLength(50);
     expect(x.labels).toHaveLength(20);
     expect(x.author).toBeNull();
-    expect(GI.parsePollList(JSON.stringify([{ ...raw(), author: { login: 'dependabot[bot]' } }]))[0].author).toBe('dependabot[bot]');
+    expect(GI.parsePollList(JSON.stringify([{ ...raw(), author: { login: 'dependabot[bot]' } }])).list[0].author).toBe('dependabot[bot]');
   });
 });
 
@@ -301,6 +302,39 @@ describe('issues.poll: a forged poll file is not trusted (H3)', () => {
       expect(issuesKeyOf({ FOLDER: dir }, ON)).not.toBe(second);
       expect(issuesKeyOf({ FOLDER: dir }, { hooks: { 'no-event': [{ plugin: 'linear' }] } })).not.toBe('');
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /api/state follows a changed hook, and has no text of a hook command in it', async () => {
+    const { stateData } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/state.mjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issues-hooks-'));
+    const config = path.join(dir, 'queue.config.json');
+    const setHook = (secret: string) => fs.writeFileSync(config, JSON.stringify({ hooks: { 'after.merge': [{ cmd: ['curl', `https://chat.example/${secret}`] }] } }));
+    // Put back in the finally below: nothing after this line is awaited.
+    const env = ['QUEUE_CONFIG', 'QUEUE_ROOT'].map((k) => [k, process.env[k]] as const);
+    try {
+      process.env.QUEUE_CONFIG = config;
+      process.env.QUEUE_ROOT = dir;
+      setHook('fake-one');
+      const known: Record<string, unknown> = {
+        CONFIG: {}, FEATURES: {}, MAIN_TREE: dir, ROOT: dir, FOLDER: dir, FILE: path.join(dir, 'queue.json'), BASE: 'main', TITLE: 'test', MASCOT_MODE: 'off',
+        MASCOT_FILE: path.join(dir, 'none.json'), machineDir: dir, demoOn: false, BRANCH_PREFIX: 'queue/', isFile: () => false, usage: () => [],
+        uncommitted: () => ({ time: 1, uncommitted: [], sincePush: [], pushedHead: null, error: false }), timeLogRows: () => ({ events: [], gates: [] }), branchFor: () => 'queue/x',
+        ...Object.fromEntries(['silentNow', 'spinningNow', 'reviewsNow', 'withoutAgentNow', 'approvalNow', 'toolTroubleNow'].map((k) => [k, () => []])),
+        queueMjs: () => Promise.resolve({ ok: false, out: '' }),
+      };
+      const s = stateData(new Proxy(known, { get: (o, k: string) => (k in o ? o[k] : () => null) }));
+      const first = s.state();
+      expect(first.data.issuesKey).not.toBe('');
+      expect(JSON.stringify(first.data)).not.toMatch(/chat\.example|fake-one|curl/);
+      setHook('fake-two');
+      expect(s.state().data.issuesKey).not.toBe(first.data.issuesKey);
+    } finally {
+      for (const [k, v] of env) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -123,7 +123,11 @@ describe('the board actions (issues-import, issues-dismiss, issues-later)', () =
     expect(args({ type: 'issues-every', source: 'linear', every: '1m' })).toEqual(['issues', 'every', 'linear', '1m']);
     expect(args({ type: 'issues-every', source: 'linear', every: 'default' })).toEqual(['issues', 'every', 'linear', 'default']);
     expect(args({ type: 'issues-every', source: 'github', every: 'default' })).toEqual(['settings', 'set', 'issues.poll.interval', '24h']);
+    expect(args({ type: 'issues-check' })).toEqual(['issues', 'check', '--background']);
+    expect(args({ type: 'issues-check', items: ['github:3', 'linear:ENG-1'] })).toEqual(['issues', 'check', '3', 'linear:ENG-1', '--background']);
     for (const bad of [
+      { type: 'issues-check', items: [] },
+      { type: 'issues-check', items: ['linear:--quiet'] },
       { type: 'issues-later', items: ['--all'] },
       { type: 'issues-later', items: ['github:x'] },
       { type: 'issues-later', items: ['linear:-rf'] },

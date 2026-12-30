@@ -1236,6 +1236,61 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(p.queue().tasks).toEqual([]);
   });
 
+  it('quick gates after the merge that changed a tracked file leave the base unverified, never green, and name the file', async () => {
+    const REWRITES = `node -e "const fs=require('fs');if(fs.existsSync('lib/b.js'))fs.appendFileSync('lib/a.js','//x')"`;
+    const p = project({ gates: { quick: [REWRITES] } });
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(p.stepsRun()).toContain('gates');
+    expect(p.health().current).toMatchObject({ tip: p.tip(), status: 'unverified', not_completed: true });
+    expect(m.out).not.toContain('BASE GREEN');
+    expect(m.out).toContain('tracked files changed while the gates ran: lib/a.js');
+    expect(m.out).toContain('NOT VERIFIED');
+    // Not red: no fix task, and the merge goes on to done.
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.queue().tasks.map((t) => [t.id, t.status])).toEqual([['A', 'done']]);
+  });
+
+  it.each([
+    ['red stays red, with its fix task', "require('./a.js').gone();\n", 9, { status: 'red', fix_task: 'A-BASE1', failed: CHECK }, 'base gate: RED, the base fix task is added'],
+    ['green is only unverified', 'exports.b = 1;\n', 0, { status: 'unverified', not_completed: true }, 'base gate: UNVERIFIED'],
+  ])('own base gate commands after quick gates that changed a tracked file: %s', async (_name, b, code, current, line) => {
+    const REWRITES = `node -e "const fs=require('fs');if(fs.existsSync('lib/b.js'))fs.appendFileSync('lib/a.js','//x')"`;
+    const p = project({ gates: { quick: [REWRITES] }, baseGate: { commands: [CHECK] } });
+    p.track('A', { 'lib/b.js': b });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(p.health().current, m.out + m.error).toMatchObject({ tip: p.tip(), ...current });
+    expect(m.code).toBe(code);
+    expect(m.out).toContain(line);
+    expect(m.out).not.toContain('BASE GREEN');
+    expect(m.out).toContain('tracked files changed while the gates ran: lib/a.js');
+    expect(p.find('A')?.status).toBe('done');
+    expect(p.find('A-BASE1')?.status).toBe(code ? 'waiting' : undefined);
+  });
+
+  it.each([
+    ['a fixer that writes and exits 1 is red, with no rerun on the files it wrote', true, 'red'],
+    ['a red gate whose green rerun writes is unverified', false, 'unverified'],
+  ])('red quick gates after the merge and a changed tracked file: %s', async (_name, writesFirst, status) => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const script = path.join(p.folder, 'fixer.cjs');
+    const marker = JSON.stringify(path.join(p.folder, 'fixer.marker'));
+    fs.writeFileSync(
+      script,
+      `const fs = require('fs'); if (!fs.existsSync('lib/b.js')) process.exit(0);\nconst again = fs.existsSync(${marker}); fs.writeFileSync(${marker}, '1');\n` +
+        `if (again !== ${writesFirst}) fs.appendFileSync('lib/a.js', '//x');\nprocess.exit(again ? 0 : 1);\n`,
+    );
+    const config = { baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [`node "${script.split(path.sep).join('/')}"`] } };
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify(config));
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(p.health().current, m.out + m.error).toMatchObject({ tip: p.tip(), status });
+    expect(m.out).not.toContain('BASE GREEN');
+    expect(m.out.includes('once more on the same sha')).toBe(!writesFirst);
+    expect(m.code).toBe(writesFirst ? 1 : 0);
+    expect(p.find('A-BASE1')?.status).toBe(writesFirst ? 'waiting' : undefined);
+  });
+
   // V2 (review P0-4): the recheck of a red base whose fix task is done that never completed (a slot wait ran out) wrote
   // status unverified, and BH.mergeAllowed then let merges onto the still-red base.
   it('a not-completed recheck of a red base whose fix task is done keeps it red, never unverified', async () => {
@@ -1294,21 +1349,21 @@ describe('AUD-B6-4: staged fast-forward retry, pre-gate range, reused tip base',
   };
 
   /** retryStagedFastForward for A, with one green quick evidence row (trusted, this setup) on `sha`. */
-  const retry = async (p: ReturnType<typeof project>, sha: string, tip: string) => {
+  const retry = async (p: ReturnType<typeof project>, sha: string, tip: string, over: object = {}) => {
     const script = [
       `const M = await import(${cli('merge/mergeChecks.mjs')});`,
       `const C = await import(${cli('context.mjs')});`,
       "const fs = await import('node:fs'); const path = await import('node:path');",
       "const GE = C.require('./lib/gateEvidence.js');",
       'const [sha, tip] = process.argv.slice(2);',
-      "const row = { writer: 'orchestrator', track: 'A', kind: 'quick', ok: true, sha, setup_hash: GE.setupHash(C.CONFIG.gates) };",
+      "const row = { writer: 'orchestrator', track: 'A', kind: 'quick', ok: true, sha, setup_hash: GE.setupHash(C.CONFIG.gates), ...JSON.parse(process.argv[4]) };",
       "fs.writeFileSync(path.join(C.FOLDER, 'gate-evidence.json'), JSON.stringify({ version: 1, entries: [row] }));",
       "console.log('RESULT ' + JSON.stringify(M.retryStagedFastForward({ id: 'A', tip })));",
       '',
     ].join('\n');
     const file = path.join(p.folder, 'retry.mjs');
     fs.writeFileSync(file, script);
-    const r = await spawnAsync(process.execPath, [file, sha, tip], { cwd: p.repo, env: p.env });
+    const r = await spawnAsync(process.execPath, [file, sha, tip, JSON.stringify(over)], { cwd: p.repo, env: p.env });
     const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '));
     expect(line, r.stdout + r.stderr).toBeTruthy();
     return JSON.parse(String(line).slice(7)) as { landed: boolean; sha?: string; why?: string | null };
@@ -1321,6 +1376,10 @@ describe('AUD-B6-4: staged fast-forward retry, pre-gate range, reused tip base',
     expect(refused.why).toContain('does not hold git\'s own merge');
     expect(bad.p.tip()).toBe(bad.before);
     const good = staged();
+    // A run that changed tracked files is no proof; a row without the clean field counts as before.
+    const unclean = await retry(good.p, good.sha, good.tip, { clean: false });
+    expect(unclean).toEqual({ landed: false, why: expect.stringContaining('NOT CLEAN') });
+    expect(good.p.tip()).toBe(good.before);
     const landed = await retry(good.p, good.sha, good.tip);
     expect(landed).toEqual({ landed: true, sha: good.sha });
     expect(good.p.tip()).toBe(good.sha);

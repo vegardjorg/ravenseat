@@ -1546,6 +1546,16 @@
     "issues": {
       "type": "object",
       "properties": {
+        "check": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Check each issue against the code. On: after a fetch, a model reads each new issue against the code and says on the Issues page what it is and where. It can only read, in a copy of the tracked files, at most 20 issues a day. It uses your own Claude quota. Off (the default): no model reads an issue.",
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        },
         "labelMap": {
           "description": "Issue label map. Routes `ravenseat issues import` by label, for example { \"ready-for-agent\": \"task\", \"bug\": \"K\" }. Empty = off: every import is a plan in the Inbox. An imported task is always proposed, never accepted for you.",
           "default": {},

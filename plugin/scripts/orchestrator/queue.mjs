@@ -243,6 +243,8 @@ if (command === 'init') {
   (await import('./cli/surface.mjs')).cmdSurface();
 } else if (command === 'catalog') {
   await (await import('./cli/catalog.mjs')).cmdCatalog();
+} else if (command === 'direction') {
+  (await import('./cli/direction.mjs')).cmdDirection();
 } else if (command === 'owner-log') {
   (await import('./cli/ownerLog.mjs')).cmdOwnerLog();
 } else if (command === 'settings') {

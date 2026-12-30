@@ -10,8 +10,8 @@
 // The verdict (cli/ciWatch.mjs acts on it):
 //   green  every run completed with success, skipped or neutral.
 //   check  a run failed because a check failed: one fix task CI-<sha7> (value 10, class K, added_by "ci watch", so
-//          waiting, as the base fix task), and the base is marked red at that tip the way the base gate does it (with
-//          CI-<sha7> as its fix task), so ravenseat merge refuses other tracks until it is fixed.
+//          waiting, as the base fix task), and the next push of the base stops until it is fixed. With
+//          push.ciRedBlocksMerge the base is also marked red at that tip, so ravenseat merge refuses other tracks too.
 //   infra  every red run failed for a reason outside the code (cancelled, timed out, a runner that never started or
 //          went away, billing): an owner question ci-<sha7>-infra (rerun or ignore). Nothing is frozen.
 // Never twice: the task id and the question id are derived from the sha, so a rerun that is red again finds them.
@@ -23,7 +23,7 @@
 // DP-5 reuses the run list call (runListArgs, ciProofSetup, ghProblem) for the CI proof before a push
 // (lib/gateEvidence.js pushProof, push.ciProof): one read of runs that already finished, never a wait.
 //
-// Pure, no I/O. Tested in lib/__tests__/ciWatch.test.ts; the loop in __tests__/queueCiWatch.test.ts.
+// Pure, no I/O, except scheduledStore (the state of the scheduled runs, CI-SCHEDULED-1). Tested in lib/__tests__/ciWatch.test.ts; the loop in __tests__/queueCiWatch.test.ts.
 // =============================================================
 'use strict';
 
@@ -311,8 +311,9 @@ function earlierLine(shas) {
  * The fix task for a failed CI check (not yet validated or added): K, value 10 (as the base fix task: the queue waits on
  * it), `added_by` "ci watch" (so waiting, not proposed), a mission that names the commit, the red runs and the report
  * file, and never the log. `earlier`: earlierSame's commits. `gatesGreen`: a green full run on this commit is recorded.
+ * `blocksMerge`: this red also marks the base red (push.ciRedBlocksMerge), so merge refuses too and not only the push.
  */
-function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], gatesGreen = false }) {
+function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], gatesGreen = false, blocksMerge = false }) {
   const names = (runs ?? []).map(runName).join(', ') || 'the CI run';
   return {
     id: taskId(sha),
@@ -326,7 +327,10 @@ function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], 
       `\n\n${earlierLine(earlier)}` +
       `The tail of the failed jobs' log (redacted) is in ${reportFile} (read it first; the runs are linked there).\n\n` +
       `Make CI green on top of ${branch} as it is now with the smallest change. When the cause is the CI setup and not ` +
-      'the code, say so in the report. ravenseat merge refuses every other track until this task is merged and the base is green.',
+      'the code, say so in the report. ' +
+      (blocksMerge
+        ? 'ravenseat merge refuses every other track until this task is merged and the base is green.'
+        : `The next push of ${branch} stops until this task is merged or CI is green again; ravenseat merge goes on.`),
     value: 10,
     content_min: 30,
     migr_tens: 0,
@@ -449,7 +453,153 @@ function redFile({ sha, branch, verdict, items }) {
   return redact(out.join('\n')).text;
 }
 
+// ---- The scheduled runs of the base branch (CI-SCHEDULED-1) ----
+//
+// The watch reads runs by the commit that was pushed, so a scheduled run that goes red was never seen. This state is its own
+// file and never CI_FILE (lib/baseHealth.js): a red there stops the push, and a scheduled red is only told.
+
+/** { askedAt, red: [{ workflow, id, conclusion, reason, at, url, count, tests, said? }] }; tests null: the log could not be read. */
+const SCHEDULED_FILE = 'ci-scheduled.json';
+/** How long the pulse waits between two reads, also after one that failed. */
+const SCHEDULED_EVERY_MS = 4 * 3_600_000;
+const SCHEDULED_NAMES = 10;
+/** One page of GitHub's API: enough for a weekly run unless other schedules run more than about 100 times in between. */
+const SCHEDULED_LIMIT = 100;
+const SCHEDULED_WHY = {
+  cancelled: 'it was cancelled (a run stopped by its time limit ends this way too)',
+  timed_out: 'it ran out of time',
+  startup_failure: 'it could not start',
+};
+
+/** Text from GitHub as one short line without secrets: the notice goes into the session. */
+const plainLine = (s, max = 200) => redact(String(s ?? '').replace(/\p{Cc}+/gu, ' ').trim()).text.slice(0, max);
+
+/** The state from the file's text; missing or unreadable gives an empty one, so the runs are read again. */
+function parseScheduled(text) {
+  const { parseJson } = require('./stateFile.js');
+  let v = null;
+  try {
+    v = parseJson(text);
+  } catch {
+    v = null; // error-ignored: read again from GitHub
+  }
+  const red = Array.isArray(v?.red) ? v.red.filter((x) => isObject(x) && typeof x.workflow === 'string' && Number.isFinite(x.id)) : [];
+  return { askedAt: typeof v?.askedAt === 'string' ? v.askedAt : null, red };
+}
+
+/** Is it time to ask GitHub again? A time that cannot be read, or one in the future, counts as never asked. */
+function scheduledDue(state, now) {
+  const at = Date.parse(state?.askedAt ?? '');
+  return !Number.isFinite(at) || at > now || now - at >= SCHEDULED_EVERY_MS;
+}
+
+/** The recorded reds against a run list: `kept` stay, `fresh` are red runs not recorded yet. A run list without a workflow changes nothing for it. */
+function scheduledStep({ red, runs, base }) {
+  const { newestPerWorkflow } = require('./baseHealth.js');
+  const mine = (runs ?? []).filter((r) => isObject(r) && r.event === 'schedule' && r.headBranch === base && r.status === 'completed' && Number.isFinite(r.databaseId));
+  let kept = [...(red ?? [])];
+  const fresh = [];
+  for (const run of newestPerWorkflow(mine)) {
+    const workflow = plainLine(run.workflowName ?? run.name);
+    const had = kept.find((x) => x.workflow === workflow);
+    const green = GREEN.has(String(run.conclusion ?? ''));
+    // An older run than the recorded one (that one was deleted) says nothing about it.
+    if (had && (run.databaseId < had.id || (run.databaseId === had.id && !green))) continue;
+    kept = kept.filter((x) => x !== had);
+    if (!green) fresh.push(run);
+  }
+  return { kept, fresh };
+}
+
+/** The record of one red scheduled run. `log`: its failed log, or null when it could not be read. */
+function scheduledEntry(run, log) {
+  const names = log === null ? null : logDigest(log).tests;
+  const c = classify({ run, log: log ?? '' });
+  const reason = SCHEDULED_WHY[run.conclusion] ?? (c.kind === 'check' || log === null ? 'it failed' : `it failed outside the code (${c.reason})`);
+  return {
+    workflow: plainLine(run.workflowName ?? run.name),
+    id: run.databaseId,
+    conclusion: plainLine(run.conclusion, 40),
+    reason,
+    at: plainLine(run.createdAt, 40),
+    url: plainLine(run.url),
+    count: names?.length ?? 0,
+    tests: names?.slice(0, SCHEDULED_NAMES).map((t) => plainLine(t)) ?? null,
+  };
+}
+
+/** The one notice of a red scheduled run, on one line. */
+function scheduledLine(x, base) {
+  const when = /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(x.at ?? '') ? ` of ${x.at.slice(0, 16).replace('T', ' ')} UTC` : '';
+  const more = x.count > (x.tests?.length ?? 0) ? `; and ${x.count - x.tests.length} more` : '';
+  let tests = 'The names of the failing tests are not known: the log could not be read.';
+  if (x.tests) tests = x.tests.length ? `Failing tests (${x.count}): ${x.tests.join('; ')}${more}.` : 'The log names no failing test.';
+  return (
+    `SCHEDULED CI RED: ${x.workflow} on ${base}, the run${when}: ${x.reason}. ${tests} ${x.url} ` +
+    'It stops no merge and no push. Next: tell the owner, and propose a task for the fix.'
+  );
+}
+
+/**
+ * Reads the newest finished scheduled run of each workflow with `gh` (args => { code, out }) and records the red ones; a
+ * newer green run takes its red away. Only `gh run list` and `gh run view`. An answer that cannot be read changes nothing.
+ * `load` and `save`: the state. The time is saved first, so a read that is cut off is not repeated on every pulse.
+ */
+async function readScheduled({ makeGh, base, repoArgs = [], load, save, now = Date.now() }) {
+  const askedAt = new Date(now).toISOString();
+  save({ ...load(), askedAt });
+  const gh = await makeGh();
+  if (!gh) return;
+  const r = gh([
+    'run', 'list', '--branch', base, '--event', 'schedule', '--status', 'completed',
+    '--json', `${WATCH_FIELDS},createdAt`, '--limit', String(SCHEDULED_LIMIT), ...repoArgs,
+  ]);
+  const runs = r?.code === 0 ? readRuns(r.out) : null;
+  if (!runs) return;
+  const found = scheduledStep({ red: load().red, runs, base }).fresh.map((run) => {
+    const log = gh(['run', 'view', String(run.databaseId), '--log-failed', ...repoArgs]);
+    return scheduledEntry(run, log?.code === 0 ? String(log.out ?? '') : null);
+  });
+  // The state is read again: a pulse may have marked a notice as told while the logs were read.
+  const { kept, fresh } = scheduledStep({ red: load().red, runs, base });
+  save({ askedAt, red: [...kept, ...found.filter((x) => fresh.some((run) => run.databaseId === x.id))] });
+}
+
+/** The notices not told yet, and `mark`, which the caller runs once they are printed. */
+function scheduledNews({ load, save, base, now = Date.now() }) {
+  const news = load().red.filter((x) => !x.said);
+  const mark = () => {
+    if (!news.length) return;
+    const state = load();
+    const said = new Date(now).toISOString();
+    save({ ...state, red: state.red.map((x) => (news.some((n) => n.workflow === x.workflow && n.id === x.id) ? { ...x, said } : x)) });
+  };
+  return { items: news.map((x) => scheduledLine(x, base)), mark };
+}
+
+/** load and save for the state file in the data folder. */
+function scheduledStore(folder) {
+  const file = require('node:path').join(folder, SCHEDULED_FILE);
+  return {
+    load: () => {
+      try {
+        return parseScheduled(require('node:fs').readFileSync(file, 'utf8'));
+      } catch {
+        return parseScheduled(''); // error-ignored: no file yet
+      }
+    },
+    save: (state) => require('./store/fileBackend.js').writeJson(file, state),
+  };
+}
+
 module.exports = {
+  SCHEDULED_FILE,
+  SCHEDULED_EVERY_MS,
+  parseScheduled,
+  scheduledDue,
+  readScheduled,
+  scheduledNews,
+  scheduledStore,
   DEFAULTS,
   RED_FILE_ERRORS,
   redFileName,

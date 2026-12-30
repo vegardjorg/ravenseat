@@ -116,10 +116,14 @@ const LIST = [
   { name: 'board-key', trust: 'track-denied', file: 'board.key', kind: 'cache', onCorrupt: 'skip', writers: ['board'], share: 'never', owner: 'lib/boardKey.js', note: "the board's access key with board.key persistent (lib/boardKey.js); a written key would give its writer the owner's actions on the board" },
   // ---- Catalog, ids and guards ---------------------------------------------------------------------------------------
   { name: 'ledger', trust: 'track-denied', offsite: true, file: 'catalog-accepted.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, decisions: {} }, commitFirst: true, note: "the owner's record of accepted design choices (cli/catalog.mjs)" },
+  { name: 'direction-approved', trust: 'track-denied', file: 'direction-approved.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, approved: null, settled: {} }, share: 'never', owner: 'lib/projectDirection.js', note: "the project direction the owner approved, the text itself, and the proposed changes already answered; unreadable: nothing is approved (lib/projectDirection.js)" },
   { name: 'catalog-index', trust: 'track-denied', file: 'catalog-index.json', kind: 'cache', writers: ['main', 'track'], note: 'the code index (lib/catalogIndex.js)' },
   { name: 'claim-cache', trust: 'track-denied', file: 'claim-cache.json', kind: 'cache', writers: ['main', 'track', 'hook'], share: 'never', owner: 'lib/logic/conflicts.js', note: "the claim readers' disk cache of git answers (lib/logic/conflicts.js, CLAIM-SSOT-1)" },
   { name: 'id-reservations', trust: 'public', offsite: true, file: 'id-reservations.json', writers: ['main', 'track'], backup: 'prev', onCorrupt: 'restorePrev', empty: { version: 1, ids: {} }, note: 'the highest id each scheme handed out (store.nextId), so a deleted record never frees its id' },
   { name: 'decisions', root: 'tree', dir: 'docs/queue/catalog/decisions', kind: 'collection', backend: 'file-only', idScheme: 'D', onCorrupt: 'skip', note: 'design choices D-NNNN-<slug>.md, git-tracked' },
+  // The default places; lib/projectDirection.js puts them in the docs folder the project uses.
+  { name: 'direction', root: 'tree', file: 'docs/queue/direction.md', writers: ['main', 'board'], backend: 'file-only', onCorrupt: 'fail', owner: 'lib/projectDirection.js', note: "the project direction, the owner's text, git-tracked" },
+  { name: 'direction-proposal', root: 'tree', file: 'docs/queue/direction-proposal.md', writers: ['track'], backend: 'file-only', onCorrupt: 'skip', owner: 'lib/projectDirection.js', note: 'the changes a mapping task proposes to it, git-tracked' },
   // The default place; inspection.registryFile moves it (treeFileOf). lib/guardRegistry.js and lib/queueConfig.js read it.
   { name: 'guards', root: 'tree', file: '.ravenseat/guards.json', writers: ['main', 'track'], backend: 'file-only', idScheme: 'G', onCorrupt: 'fail', owner: 'lib/guardRegistry.js', pathSetting: 'inspection.registryFile', note: 'the guard registry, git-tracked (lib/guardRegistry.js)' },
   // ---- Gates, merge and receive -----------------------------------------------------------------------------------
@@ -247,6 +251,8 @@ const LIST = [
       'antigravity-takeover.json',
       // CLIENT-QUOTA-1: the last answer of agy's usage command, percentages and times (lib/clients/antigravity/quota.js FILE).
       'antigravity-quota.json',
+      // CI-SCHEDULED-1: the red scheduled CI runs and which were told; it stops nothing (lib/ciWatch.js SCHEDULED_FILE).
+      'ci-scheduled.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },

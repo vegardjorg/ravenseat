@@ -166,6 +166,16 @@ export async function mergeSteps({
     mstate.gate_no_verdict = why;
     saveState();
   };
+  const { notCleanWhy } = require('./lib/batchMerge.js');
+  // Why the quick gates after the merge (or their rerun) are no green proof: they changed tracked files in the main
+  // checkout. In the merge state too: every green recorded for the base after it, also by a --resume, is unverified
+  // (settleBase), since it ran on those files. A red stays red.
+  if (resume && state0?.gate_not_clean) mstate.gate_not_clean = state0.gate_not_clean;
+  const markNotClean = (why) => {
+    mstate.gate_not_clean = why;
+    setNoVerdict('they changed tracked files, or the checkout had uncommitted ones');
+  };
+  const notCleanText = () => `the quick gates after the merge are no proof: ${mstate.gate_not_clean} See git status in ${GIT_ROOT}`;
   lockCtl.onSignal = (sig) => {
     mstate.interrupted = { step: mstate.current, by: sig, at: new Date().toISOString() };
     saveState();
@@ -311,6 +321,13 @@ export async function mergeSteps({
   const short = (sha) => String(sha ?? '').slice(0, 12);
   const settleBase = ({ ok, check = null, file = null, skipped = null, stayedInReview = false, unverified: timedOut = false, note = null, line = null }) => {
     if (baseSettled || !mergeCommit) return null;
+    if (ok && mstate.gate_not_clean) {
+      const run = {
+        ok: false, failed: null, exit: 0, timedOut: false, unverified: true, notCompleted: mstate.gate_not_clean, durationSec: null, tail: [mstate.gate_not_clean],
+      };
+      const text = `BASE UNVERIFIED: ${BASE} at ${short(mergeCommit)}: ${notCleanText()}. Not red: no fix task, merges go on. The next gate run decides.`;
+      return settleBase({ ok: false, check: run, unverified: true, stayedInReview, note: `unverified: ${notCleanText()}`, line: text });
+    }
     baseSettled = true;
     const v = recordVerdict({ tip: mergeCommit, ok, run: check, file, causeId: id, wasRed, skipped, unverified: timedOut, note });
     // JAM-1: stopped only by the time budget: one line, nothing frozen (recordVerdict keeps a base already red, red, and
@@ -336,10 +353,9 @@ export async function mergeSteps({
       newTip: mergeCommit, trackTip, treeOf, rows: gateRowsNow(),
       ...trackEvidenceQuery({ rows: BASE_SETUP.rows }, trackTip, { base: resume ? null : separator }),
     });
-  const skipped = (reason) => {
-    settleBase({ ok: true, skipped: reason });
-    return { code: 0, out: `skipped, recorded green: ${reason}` };
-  };
+  /** The base-gate step's result when its green was not recorded as green (settleBase, gate_not_clean), else null. */
+  const greenNoProof = (v) => (!v || v.entry.status === 'green' ? null : { code: 0, out: `UNVERIFIED: ${notCleanText()}${v.entry.status === 'red' ? '; the base stays red' : ''}` });
+  const skipped = (reason) => greenNoProof(settleBase({ ok: true, skipped: reason })) ?? { code: 0, out: `skipped, recorded green: ${reason}` };
   /**
    * A run after the merge changed what runs at the next git command: the owner's decision, not a base fix task for an
    * agent. No verdict is recorded (the next merge checks the base first) and no blocker opened; the merge state stays,
@@ -361,6 +377,8 @@ export async function mergeSteps({
     const check = runCheckNow({ tip: mergeCommit, folder: logFolder, cause: { task: id, merge_commit: mergeCommit } });
     if (check.run.tampered) ownerStop('base-gate', 'the base check after the merge', check.run.tampered);
     const v = settleBase({ ok: check.run.ok, check: check.run, file: check.file, unverified: check.run.unverified === true });
+    const noProof = check.run.ok ? greenNoProof(v) : null;
+    if (noProof) return noProof;
     if (check.run.unverified && v?.entry.status === 'unverified')
       return { code: 0, out: `UNVERIFIED: \`${check.run.failed}\` stopped at the time budget with no failed test (${check.run.durationSec} s)` };
     return {
@@ -444,18 +462,20 @@ export async function mergeSteps({
   };
   /**
    * The verdict of the one quick gate run on the merged tree: green, red, unverified (JAM-1: stopped only by the time
-   * budget, with no failed test, and not on the same command as the run before), notrun (NOT COMPLETED, exit 3, or the
-   * child cap: neither green nor red) or tampered (the evidence store or the git surface changed during the run).
+   * budget, with no failed test, and not on the same command as the run before), notrun (NOT COMPLETED, exit 3, the
+   * child cap, or `notClean`: it was green or stopped at the budget, but changed tracked files; neither green nor red)
+   * or tampered (the evidence store or the git surface changed during the run). A red run that changed files is red.
    */
   const stagedVerdict = (g, since, merged) => {
     if (g.timedOut) return { kind: 'notrun', why: 'the run reached its cap' };
     // This run's own trusted entry for the merge commit (as receiveGates reads it, evidence.mjs): written by THIS run,
     // with a second of slack for the clock's resolution.
     const ownEntry = () => gateRowsNow().filter((e) => e?.sha === merged && e.kind === 'quick' && Date.parse(e.time) >= since - 1000).at(-1) ?? null;
+    const unclean = notCleanWhy(g.out, ownEntry());
     if (g.code === 0) {
       // MERGE-ONCE-1 r2 (M1): exit 0 alone is not green. gates.mjs exits 0 with "NOT recorded" when the store could not
       // be written; the base moves only on a green run that left its evidence for exactly this merge commit.
-      if (ownEntry()?.ok === true) return { kind: 'green' };
+      if (ownEntry()?.ok === true) return unclean ? { kind: 'notrun', notClean: true, why: unclean } : { kind: 'green' };
       const tamperedGreen = gatesTamperReason({ id, since });
       if (tamperedGreen) return { kind: 'tampered', reason: tamperedGreen };
       return {
@@ -481,7 +501,7 @@ export async function mergeSteps({
       const prev = BH.previousEntry(rows, entry, (e) => e.sha !== entry.sha && (e.track === id || e.branch === BASE));
       // P1-3 (review 13.12): the stopped commands go on to base-health (timed_out_gates), so JAM-1 M1 can compare the next stop.
       if (!BH.repeatedTimeout({ commands: t.commands, previous: prev }))
-        return { kind: 'unverified', budgetSec: t.budgetSec ?? BASE_SETUP.timeoutSec, commands: t.commands };
+        return unclean ? { kind: 'notrun', notClean: true, why: unclean } : { kind: 'unverified', budgetSec: t.budgetSec ?? BASE_SETUP.timeoutSec, commands: t.commands };
     }
     return { kind: 'red', text };
   };
@@ -607,6 +627,13 @@ export async function mergeSteps({
     };
     if (v.kind === 'tampered')
       stopHere(GB.tamperedMessage({ what: 'the quick gates on the merged tree', reason: v.gate.reason, ravenseat: CLI, again: `${CLI} merge ${id}` }), 1);
+    if (v.kind === 'notrun' && v.gate.notClean)
+      stopHere(
+        `GATE NOT CLEAN: ${id} is not merged. Its quick gates on the merged tree were not red, but the run is no proof: ${v.gate.why} ` +
+          `Nothing landed: ${untouched}. Let the gate command only check, or commit what it writes on ${branch} and run ` +
+          `${CLI} receive ${id}, then ${CLI} merge ${id}. Log: ${gatesLog}`,
+        3,
+      );
     if (v.kind === 'notrun')
       stopHere(
         `GATE NOT RUN: ${id} is not merged. Its quick gates on the merged tree never completed: ${v.gate.why}. That is ` +
@@ -654,7 +681,7 @@ export async function mergeSteps({
     // The steps before this one have succeeded (executeMerge stops at the first error): recorded before it starts.
     mstate.steps_done = ML.markBefore(plan.step, mstate.steps_done, x.step);
     mstate.current = x.step;
-    if (x.step === 'gates') delete mstate.gate_no_verdict;
+    if (x.step === 'gates') for (const k of ['gate_no_verdict', 'gate_not_clean']) delete mstate[k];
     saveState();
     // MERGE-LOCK-SHORT-1: nothing from fill on writes to the base, so other merges need not wait for it (afterMerge.mjs).
     if (x.step === 'fill') releaseBeforeFill({ lockCtl, mstate, saveState });
@@ -868,6 +895,16 @@ export async function mergeSteps({
       // Said now and not at the end: a later step can stop the merge, and the warning is about what is already in.
       if (r.code === 0) for (const note of require('./lib/mergeGuard.js').ownerNotes(r.out)) console.log(note);
     }
+    if (x.step === 'gates') {
+      const head = git(['rev-parse', '--verify', 'HEAD']);
+      const own = gateRowsNow().filter((e) => {
+        const at = Date.parse(e?.time);
+        // A row with an unreadable time counts as this run's, so its clean false is heard.
+        return e?.sha === head && e.kind === 'quick' && (!Number.isFinite(at) || at >= stepStarted - 1000);
+      }).at(-1);
+      const unclean = notCleanWhy(r.out, own);
+      if (unclean) markNotClean(unclean);
+    }
     if (x.step === 'gates' && r.code !== 0) {
       const tampered = gatesTamperReason({ id, since: stepStarted });
       if (tampered) ownerStop('gates', 'the quick gates after the merge', tampered);
@@ -914,15 +951,30 @@ export async function mergeSteps({
     }
     if (x.step === 'gates' && BASE_SETUP.enabled && mergeCommit) {
       // The flaky check (lib/baseHealth.js): the failed quick gates once more on the same sha before the base freezes.
-      const flaky = r.code !== 0 ? flakyRecheck({ tip: mergeCommit, causeId: id }) : null;
+      // Never after a red run that changed tracked files: the rerun would test those files (a fixer that writes and exits
+      // 1 is green the second time), so its red stands.
+      const tracked = () => git(['status', '--porcelain', '--untracked-files=no']);
+      const before = tracked();
+      const flaky = r.code !== 0 && !notCleanWhy(r.out) ? flakyRecheck({ tip: mergeCommit, causeId: id }) : null;
       if (flaky?.tampered) ownerStop('gates', 'the rerun of the quick gates after the merge', flaky.tampered);
       if (flaky) {
+        const after = tracked();
+        if (after == null || after !== before) markNotClean('NOT CLEAN: tracked files changed while the red quick gates ran once more.');
         const list = flaky.run.flaky.join(' ; ');
         r = { code: 0, out: `${r.out}\nflaky: green on a rerun of ${list}` };
         writeLog(`===== gates: flaky, green on a rerun of ${list} =====`);
         if (BASE_SETUP.sameAsQuick) settleBase({ ok: true, check: flaky.run });
       } else if (r.code !== 0) gatesRed(r);
       else if (BASE_SETUP.sameAsQuick) settleBase({ ok: true });
+    }
+    if (x.step === 'gates' && r.code === 0 && mstate.gate_not_clean) {
+      // The merge is in, so it goes on; settleBase recorded the base unverified, or the base-gate step still decides:
+      // its red is red, its green is unverified.
+      const what = notCleanText();
+      writeLog(`===== gates: unverified, ${what} =====`);
+      if (!baseSettled) console.log(`UNVERIFIED: ${what}.`);
+      const red = BASE_SETUP.enabled && mergeCommit && BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) === 'red';
+      return { code: red ? 1 : 0, out: `${r.out}\nunverified: ${what}${red ? '; the base stays red' : ''}` };
     }
     return r;
   };

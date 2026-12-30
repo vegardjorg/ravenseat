@@ -172,6 +172,8 @@ const LINE_COMMANDS = [
   'resolve', 'decide', 'plan', 'catalog', 'approve', 'continue', 'edit', 'limit',
   'focus', 'park', 'pause', 'resume', 'rank', 'set', 'start', 'block', 'unblock', 'triage', 'qa', 'review-item', 'wiring',
   'relay', 'add',
+  // ISSUE-DIRECTION-1: the owner's chat line approves the project direction as it accepts a design choice (catalog).
+  'direction',
   // PHONE-PATH-1 (owner 17.12, "never remote desktop again"): the owner-only commands get the chat path too.
   'owner-log', 'surface', 'unlock', 'helpers',
   // PUSH-FRICTION-1 (P1-6): cancel --by owner (the queue's own fix line for a declined proposal) is local and

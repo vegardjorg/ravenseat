@@ -73,6 +73,13 @@ const oneLine = (t) =>
     .replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ')
     .trim();
 
+/** Reporter text with its lines, for a reader: no control or invisible characters. Not redacted, so never for a file. */
+const cleanText = (t) =>
+  String(t ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(INVISIBLE, '')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+
 /** One line of reporter text: no control or invisible characters, redacted, cut at max. */
 function cleanLine(t, max) {
   const r = forStore(oneLine(t), { maxChars: max, keep: 'head' });
@@ -368,7 +375,10 @@ const pollArgs = (repo) => ['issue', 'list', '--repo', repo, '--state', 'open', 
 
 const isoOrNull = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : null);
 
-/** gh's poll answer as [{ number, title, labels, author, createdAt, updatedAt }], or null when it is not a list. */
+/**
+ * gh's poll answer as { given, list: [{ number, title, labels, author, createdAt, updatedAt }] }, or null when it is not a
+ * list. given: how many issues it had, also those that cannot be read. A title with nothing to show is kept (issueStore.js NO_TITLE).
+ */
 function parsePollList(stdout) {
   let j;
   try {
@@ -379,11 +389,11 @@ function parsePollList(stdout) {
   if (!Array.isArray(j)) return null;
   const out = [];
   for (const x of j) {
-    const n = normalize(x);
+    const n = normalize(isObject(x) && typeof x.title === 'string' && !cleanTitle(x.title) ? { ...x, title: '-' } : x);
     if (!n) continue;
-    out.push({ number: n.number, title: n.title, labels: n.labels, author: n.author, createdAt: isoOrNull(x.createdAt), updatedAt: isoOrNull(x.updatedAt) });
+    out.push({ number: n.number, title: cleanTitle(x.title), labels: n.labels, author: n.author, createdAt: isoOrNull(x.createdAt), updatedAt: isoOrNull(x.updatedAt) });
   }
-  return out;
+  return { given: j.length, list: out };
 }
 
 /** A fresh store (no file yet). */
@@ -462,6 +472,7 @@ module.exports = {
   cleanLabels,
   cleanLine,
   cleanLogin,
+  cleanText,
   cleanTitle,
   failureKind,
   isoOrNull,

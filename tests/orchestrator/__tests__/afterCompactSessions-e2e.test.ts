@@ -526,6 +526,11 @@ describe('autonomi-RV14: the morning brief as printed, and who the hook counts a
       }).stdout;
     expect(compacted({ RAVENSEAT_HELPER_RUN: '1' })).toBe('');
     expect(compacted({})).toContain('a rule of the owner');
+    // A file that cannot be read is said, so missing rules never look like no rules.
+    fs.writeFileSync(path.join(p.folder, 'handover.json'), '{ broken');
+    const text = JSON.parse(compacted({})).hookSpecificOutput.additionalContext as string;
+    expect(text.split('\n').filter((l) => l.startsWith('WARNING: the owner rules and notes are missing here: ') && l.includes(path.join(p.folder, 'handover.json')))).toHaveLength(1);
+    expect(text).not.toContain('No owner rules or notes.');
   }, 60_000);
 });
 

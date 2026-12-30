@@ -49,6 +49,8 @@ const ASSENT_FILLER = new Set([
 ]);
 /** OWNER-YES-1: count words ("both" is two). */
 const ASSENT_COUNTS = { both: 2, two: 2, three: 3, four: 4, five: 5 };
+/** A mark before a number may take it away ("yes to all - 2"), so what the yes covers is not known. */
+const MINUS_NUMBER = /[\p{Pd}−/\\]\s*(?:\d|(?:two|three|four|five)\b)/iu;
 /** LANG-WORDS-1: the assent word lists, read-only copies for the tests. */
 const ASSENT_WORDS = Object.freeze({
   bare: [...BARE_ASSENTS],
@@ -61,16 +63,16 @@ const ASSENT_WORDS = Object.freeze({
 /**
  * OWNER-YES-1: a loose assent line: a known head plus only filler, head words and counts. Gives { count, verb } (count
  * null when the line gives none, verb the head's command word or null), or null for any other content word (fail
- * closed) or two different counts. A digit is a count before "questions" or after "all" or "the"; any other ("yes to 2")
- * gives picks: true, since beside several questions it is the number of one (yesLine reads it).
+ * closed), two different counts or MINUS_NUMBER. A digit is a count before "questions" or after "all" or "the"; any other
+ * ("yes to 2") gives picks: true, since beside several questions it is the number of one (yesLine reads it).
  */
 function looseAssentOf(text) {
   const words = wordsOf(ownerLineKey(text));
   const head = ASSENT_HEADS.find((h) => h.every((w, i) => words[i] === w));
-  if (!head || GO_TO.test(text)) return null;
+  if (!head || GO_TO.test(text) || MINUS_NUMBER.test(text)) return null;
   let count = null;
   let verb = HEAD_VERBS[head.join(' ')] ?? null;
-  let picks = /\b(?:all|the)\s*[-–−/]\s*\d/i.test(text); // "yes to all - 2" may take 2 away
+  let picks = false;
   for (let i = head.length; i < words.length; i += 1) {
     const w = words[i];
     picks ||= /^\d{1,2}$/.test(w) && !/^(?:question|point|item)s?$/.test(words[i + 1] ?? '') && !/^(?:all|the)$/.test(words[i - 1]);

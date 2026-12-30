@@ -11,7 +11,7 @@
 //   - gate-evidence.json and its temporary files (gate-evidence.json.<n>.tmp), and every file under a gate-evidence.d
 //     folder (the run files and their sealed list, EVIDENCE-LOCK-1), ANYWHERE: no track needs such a file.
 //   - prepush-evidence.json and its temporary files, ANYWHERE (PREPUSH-1: only `ravenseat prepush` writes the record).
-//   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
+//   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json, direction-approved.json,
 //     catalog-index.json, claim-cache.json, permissions-managed.json, permissions-deny-managed.json, owner-mark.key,
 //     board.key, plugin-inbox.json, gate-budget-runs.jsonl, quarantine.json and secret-scan-ignore.json in the data folder only (a project may have its
 //     own queue.json elsewhere); catalog-accepted.json also its .prev copy.
@@ -70,6 +70,11 @@ const PROTECTED = Object.freeze([
   {
     re: /^catalog-accepted\.json(?:\.prev|\..*\.tmp)?$/i, anywhere: false, what: "the owner's record of the accepted design choices", how: 'only the owner accepts one (ravenseat catalog accept <id> --by owner)',
     next: 'propose the choice in track-result.md, or ask with ravenseat question',
+  },
+  // The approved project direction (lib/projectDirection.js): a written one would be the text wishes are assessed against.
+  {
+    re: /^direction-approved\.json(?:\.prev|\..*\.tmp)?$/i, anywhere: false, what: "the owner's record of the approved project direction", how: 'only the owner approves one (on the Issues page, or ravenseat direction approve --by owner)',
+    next: 'propose the text in track-result.md, or ask with ravenseat question',
   },
   // The code index cache (lib/catalogIndex.js): a forged entry would put rows in other missions and review packages.
   {

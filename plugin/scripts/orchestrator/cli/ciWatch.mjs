@@ -351,7 +351,7 @@ async function watch() {
       return { id, existed: true };
     }
     const projects = Object.keys(queue.projects ?? {});
-    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null, ...history });
+    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null, blocksMerge: BLOCKS_MERGE && BASE_SETUP.enabled, ...history });
     const errors = L.validate(task, tasks);
     if (errors.length) return { id, error: errors };
     task.status = L.statusAtAdd(task, tasks);
@@ -407,7 +407,18 @@ async function watch() {
   process.exit(EXIT_RED);
 }
 
-if (process.argv.includes('--watch-ci')) await watch();
+/** `--scheduled`, started by the pulse (cli/pulse/collect.mjs scheduledCi): the scheduled runs into their state file. Reads only. */
+async function scheduled() {
+  if (!SETUP.enabled) return;
+  try {
+    await CW.readScheduled({ makeGh: () => makeGh({ required: false }), base: BASE, repoArgs: ghRepoArgs(), ...CW.scheduledStore(FOLDER) });
+  } catch (e) {
+    console.log(`CI SCHEDULED: the scheduled runs could not be read (${e?.message ?? e}); the next read tries again.`);
+  }
+}
+
+if (process.argv.includes('--scheduled')) await scheduled();
+else if (process.argv.includes('--watch-ci')) await watch();
 else if (process.argv.includes('--ci-recheck')) {
   const r = await recheckCiRed();
   const said = {

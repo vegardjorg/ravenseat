@@ -1,7 +1,7 @@
 // =============================================================
 // issueStore.test.ts: the one store of issues from every source (lib/issueStore.js) and the sources (lib/issueSources.js).
 //
-// Locks: (1) items from GitHub and from a plugin are on one page, security and bugs first; (2) the interval is the user's
+// Locks: (1) items from GitHub and from a plugin are on one page by date, and a check can only lift one; (2) the interval is the user's
 // choice, else the plugin's (at least 5 minutes), else 24h; (3) the owner's marks from the old poll file are kept, also
 // when the new file is broken; (4) one source that fails keeps its items and does not touch the others; (5) the file is
 // data: every field is cleaned, and an item's text is never in it. No process is started here.
@@ -18,6 +18,7 @@ import { pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board
 const require = createRequire(import.meta.url);
 const ST = require('../../../../plugin/scripts/orchestrator/lib/issueStore.js');
 const IS = require('../../../../plugin/scripts/orchestrator/lib/issueSources.js');
+const IC = require('../../../../plugin/scripts/orchestrator/lib/issueCheck.js');
 const GI = require('../../../../plugin/scripts/orchestrator/lib/githubIssues.js');
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js');
 
@@ -32,6 +33,12 @@ const li = (key: string, over: Any = {}) => ({ key, title: `Item ${key}`, url: `
 const fetchGh = (store: Any, list: Any[], now = T1, more: Any = {}) => ST.mergeFetched(store, 'github', list, { repo: REPO, now, ...more });
 const fetchLi = (store: Any, list: Any[], now = T1) => ST.mergeFetched(store, 'linear', list, { now });
 const keys = (list: Any[]) => list.map((x) => ST.idOf(x.source, x.key));
+it('a place of a check is a relative path of a real file name and a line; one that leads out, or could break the line it is shown in, is left out', () => {
+  const kept = (p: string) => ST.cleanCheck({ at: T1, type: 'bug', status: 'real', suspicious: false, places: [p] }).places.length === 1;
+  for (const p of ['src/a.js:3', 'routes/+page.svelte:12', 'app/[...slug]/$id.tsx:1', 'a..b/c#.md:2', 'docs/bl\u00e5b\u00e6r.md:7']) expect(kept(p), p).toBe(true);
+  for (const p of ['/etc/x:1', '../x:1', 'a/../x:1', '..:1', 'C:/x:1', 'a\\b:1', 'a\nb:1', 'a\u202eb:1', 'a\u2028b:1', 'a`b:1', 'src/a.js']) expect(kept(p), JSON.stringify(p)).toBe(false);
+});
+
 const check = (type: string, severity: string | null = null) => ({ at: T1, type, severity, status: 'real', places: ['src/a.js:3'], summary: 's', task: 't' });
 
 let dir: string;
@@ -60,17 +67,17 @@ const GITHUB_ON = { issues: { poll: { enabled: true, interval: '24h' } } };
 const on = (config: Any, store: Any = ST.emptyStore()) => IS.sourcesOn({ config, store, plugins: IS.sourcePlugins({ config, root: dir, env: {} }) });
 
 describe('one page for every source (acceptance 1)', () => {
-  it('shows items from GitHub and from a plugin together, security and bugs first', () => {
+  it('shows items from GitHub and from a plugin together by date, with only security and high severity on top', () => {
     const config = { ...GITHUB_ON, ...plugin() };
-    let store = fetchLi(fetchGh(ST.emptyStore(), [gh(1), gh(2), gh(3)]), [li('ENG-1'), li('ENG-2')]);
-    const checks: Any = { 'github:1': check('wish'), 'github:2': check('bug', 'low'), 'linear:ENG-1': check('security', 'high'), 'linear:ENG-2': check('question') };
+    const day = (n: number) => ({ createdAt: `2026-12-${n}T08:00:00.000Z` });
+    let store = fetchLi(fetchGh(ST.emptyStore(), [gh(1, day(21)), gh(2, day(22)), gh(3, day(23)), gh(4, day(10))]), [li('ENG-1', day(11)), li('ENG-2', day(24))]);
+    // What a check says of the others moves none of them, whatever it says.
+    const checks: Any = { 'github:1': check('bug', 'medium'), 'github:2': { ...check('wish', 'low'), status: 'not-ours' }, 'github:4': check('wish', 'high'), 'linear:ENG-1': check('security'), 'linear:ENG-2': { ...check('security', 'high'), suspicious: true } };
     store = ST.parseStore(JSON.stringify({ ...store, items: Object.fromEntries(Object.entries(store.items).map(([id, x]: Any) => [id, { ...x, check: checks[id] ?? null }])) }));
     const page = IS.pageData(store, on(config, store));
     expect(page.groups.map((g: Any) => [g.title, g.items.map((x: Any) => x.id)])).toEqual([
-      ['Security and bugs', ['linear:ENG-1', 'github:2']],
-      ['Wishes', ['github:1']],
-      ['Questions', ['linear:ENG-2']],
-      ['Not checked yet', ['github:3']],
+      ['Security and high severity', ['linear:ENG-1', 'github:4']],
+      ['By date', ['linear:ENG-2', 'github:3', 'github:2', 'github:1']],
     ]);
     expect(page.sources.map((s: Any) => s.id)).toEqual(['github', 'linear']);
     expect(page.groups[0].items[0]).toMatchObject({ url: 'https://linear.example/ENG-1', author: 'Ada L', check: { places: ['src/a.js:3'] } });
@@ -122,7 +129,9 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
       },
       get: async () => {
         if (board.down) throw new Error(board.down);
-        return { ok: true, page: IS.pageData(board.store, on(config, board.store)) };
+        const sources = on(config, board.store);
+        const checks = config.issues?.check ? IC.pageInfo({ folder: dir, config, store: board.store, sources: sources.map((s: Any) => s.id), now: Date.parse(T2), find: () => ({ command: 'claude', pre: [] }) }) : null;
+        return { ok: true, page: IS.pageData(board.store, sources, undefined, checks) };
       },
       post: async (_path: string, body: Any) => {
         board.posts.push(body);
@@ -154,6 +163,16 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
     expect(words(tree)).not.toMatch(/\bsafe\b/i);
     p.state.state = 'dismissed';
     expect(rows(p.draw())).toEqual(['github:2']);
+  });
+
+  it('a source filter whose source is gone shows every source, as its menu does', async () => {
+    const p = open(GITHUB_ON, fetchGh(ST.emptyStore(), [gh(1)]));
+    await p.load();
+    p.state.source = 'linear';
+    const tree = p.draw();
+    const menu = all(tree, (n) => n.attrs['data-focus'] === 'issues-filter:source')[0];
+    expect(menu.kids.map((o: Any) => [o.attrs.value, o.attrs.selected])).toEqual([['all', true], ['github', false]]);
+    expect(rows(tree)).toEqual(['github:1']);
   });
 
   it('Make task sends the item and says what it became; a fetch that failed says why and the items stay', async () => {
@@ -197,6 +216,47 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
     expect(p.board.focus).toBe('issues-heading');
   });
 
+  const CHECK_ON = { issues: { ...GITHUB_ON.issues, check: { enabled: true } } };
+
+  it('a suspicious issue has its title, its link and one line, and can only be left for later or dismissed', async () => {
+    const store = fetchGh(ST.emptyStore(), [gh(1), gh(2)]);
+    store.items['github:1'].check = { at: T1, suspicious: true, summary: 'fake-summary' };
+    const p = open(CHECK_ON, ST.parseStore(JSON.stringify(store)));
+    await p.load();
+    const row = () => all(p.draw(), (n) => n.attrs['data-issue'] === 'github:1')[0];
+    expect(words(row())).toMatch(/Issue 1.*This issue set off the prompt injection filter\. Read it yourself\./);
+    expect(words(row())).not.toMatch(/fake-|Checked|severity|unclear/);
+    expect(all(row(), (n) => n.tag === 'a').map((n) => n.attrs.href)).toEqual(['https://github.com/acme/tool/issues/1']);
+    expect(all(row(), (n) => n.tag === 'button').map((n) => n.attrs.text)).toEqual(['Later', 'Dismiss']);
+    // A press on the row before it moves the focus to a button it has.
+    p.board.onPost = ({ items }: Any) => ((p.board.store = ST.markLinked(p.board.store, (x: Any) => (items.includes(`github:${x.key}`) ? 'GH-2' : null)).store), { ok: true });
+    await p.press('Make task: GitHub #2');
+    expect(p.board.focus).toBe('issues-later:github:1');
+  });
+
+  it('counts every issue by how it stands with the check, and each count opens its issues', async () => {
+    let store = fetchGh(ST.emptyStore(), [gh(1), gh(2), gh(3)], T1, { given: 4 });
+    store.items['github:1'].check = { ...check('bug'), readAll: false };
+    store.items['github:1'].updatedAt = T2;
+    store = ST.markItems(ST.parseStore(JSON.stringify(store)), ['github:3'], 'dismissed').store;
+    const p = open(CHECK_ON, store);
+    await p.load();
+    expect(words(p.draw())).toMatch(/1 checked.*1 waiting for a check.*1 dismissed.*1 could not be read, so it is only at the source/);
+    expect(words(p.draw())).toMatch(/Only the first part of the issue was read\..*The issue was changed after this check\./);
+    expect(words(p.draw())).toContain('Not checked: it waits for the next round.');
+    all(p.draw(), (n) => n.attrs['data-focus'] === 'issues-count:dismissed')[0].attrs.onclick();
+    expect(rows(p.draw())).toEqual(['github:3']);
+    p.state.check = 'all';
+    await p.press('Check now: GitHub #2');
+    await p.press('Check now: the issues that wait');
+    expect(p.board.posts).toEqual([{ type: 'issues-check', items: ['github:2'] }, { type: 'issues-check' }]);
+    // Off: how to turn it on, and no button that would do nothing.
+    const off = open({ issues: { ...GITHUB_ON.issues, check: { enabled: false } } }, store);
+    await off.load();
+    expect(words(off.draw())).toContain('ravenseat settings set issues.check.enabled on');
+    expect(words(off.draw())).not.toContain('Check now');
+  });
+
   it('a read that fails keeps the list and offers Try again; with no source on it says how to turn GitHub on', async () => {
     const p = open(GITHUB_ON, fetchGh(ST.emptyStore(), [gh(1)]));
     await p.load();
@@ -238,6 +298,10 @@ describe('the interval of a source (acceptance 2)', () => {
     expect(listed()).toEqual({ run: 'node issues.mjs', every: '15m' });
     put('issue-store.json', chosen);
     expect(listed()).toEqual({ run: 'node issues.mjs', every: '12h' });
+    // A store that cannot be read (here a folder) does not take the tab down: the plugin's own interval is shown.
+    fs.rmSync(file('issue-store.json'));
+    fs.mkdirSync(file('issue-store.json'));
+    expect(listed()).toEqual({ run: 'node issues.mjs', every: '15m' });
   });
 
   it('takes issues.poll.interval for GitHub, 24h by default', () => {
@@ -314,6 +378,13 @@ describe('a fetch', () => {
     expect(Object.values(other.items).map((x: Any) => x.url)).toEqual(['https://github.com/acme/other/issues/5']);
   });
 
+  it('of the same repo spelled with other capitals keeps the marks', () => {
+    const store = ST.markItems(fetchGh(ST.emptyStore(), [gh(1)]), ['github:1'], 'dismissed').store;
+    const next = ST.mergeFetched(store, 'github', [gh(1)], { repo: 'Acme/Tool', now: T2 });
+    expect(next.items['github:1']).toMatchObject({ state: 'dismissed', firstSeenAt: T1 });
+    expect(next.sources.github.repo).toBe('Acme/Tool');
+  });
+
   it('that fails keeps the items, is said once per kind, and does not touch another source', () => {
     const good = fetchLi(fetchGh(ST.emptyStore(), [gh(1)]), [li('ENG-1')]);
     let store = ST.markFailed(good, 'linear', 'answer', T2);
@@ -363,7 +434,10 @@ describe('the file is data', () => {
     ]);
     expect(store.items['linear:ENG-1']).toMatchObject({ title: 'Login fails', author: 'Ada', labels: ['bug'] });
     expect(JSON.stringify(store)).not.toContain('THE TEXT');
-    expect(Object.keys(store.items)).toEqual(['linear:ENG-1', 'linear:ENG-2', 'linear:ENG-3']);
+    // A title with nothing to show keeps its row; a key that is not one is counted.
+    expect(Object.keys(store.items)).toEqual(['linear:ENG-1', 'linear:ENG-2', 'linear:ENG-3', 'linear:ENG-4']);
+    expect(store.items['linear:ENG-4'].title).toBe('(a title that cannot be shown)');
+    expect(store.sources.linear.unread).toBe(1);
     expect(store.items['linear:ENG-2'].url).toBeNull();
     expect(store.items['linear:ENG-3'].url).toBeNull();
   });
@@ -389,7 +463,7 @@ describe('the file is data', () => {
       }),
     );
     expect(Object.keys(store.items)).toEqual(['github:1']);
-    expect(store.items['github:1']).toMatchObject({ url: 'https://github.com/acme/tool/issues/1', state: 'later', importedAs: null, check: null });
+    expect(store.items['github:1']).toMatchObject({ url: 'https://github.com/acme/tool/issues/1', state: 'later', importedAs: null, check: { type: 'bug', status: 'unclear' } });
     expect(Object.keys(store.sources)).toEqual(['github']);
     expect(store.sources.github.every).toBeNull();
     expect(JSON.stringify([store, ST.failureLines(store, ['github'])])).not.toMatch(/evil|IGNORE|rm -rf/);
@@ -405,6 +479,7 @@ describe('asking a plugin', () => {
     const run = async (o: Any) => (seen.push(o), { exit: 0, stdout: JSON.stringify({ issues: [{ ...li('ENG-1'), text: 'Steps' }, { key: 'x' }, 7] }), stderr: '' });
     const r = await IS.fetchPlugin(row(plugin()), { root: dir, env: {}, run });
     expect(r.list).toHaveLength(1);
+    expect(r.given).toBe(3);
     expect(r.list[0]).toMatchObject({ key: 'ENG-1', title: 'Item ENG-1', text: 'Steps' });
     expect(seen).toHaveLength(1);
     expect(JSON.stringify(seen[0])).toContain('.ravenseat/hooks/linear/issues.mjs');
@@ -436,7 +511,7 @@ describe('asking a plugin', () => {
 
   it('an empty list is a good answer; a script that is gone is a failure', async () => {
     const p = row(plugin());
-    expect(await IS.fetchPlugin(p, { root: dir, env: {}, run: answer({ stdout: '{"issues":[]}' }) })).toEqual({ list: [] });
+    expect(await IS.fetchPlugin(p, { root: dir, env: {}, run: answer({ stdout: '{"issues":[]}' }) })).toEqual({ list: [], given: 0 });
     fs.rmSync(path.join(dir, '.ravenseat', 'hooks', 'linear', 'issues.mjs'));
     expect(await IS.fetchPlugin(p, { root: dir, env: {}, run: answer({}) })).toMatchObject({ failed: 'script' });
   });

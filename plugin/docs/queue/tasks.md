@@ -287,8 +287,8 @@ Ravenseat can also fetch the open issues by itself and show them on one page. It
 - **GitHub:** `ravenseat settings set issues.poll.enabled on`. It reads with your own `gh` login and writes nothing there.
 - **A plugin** that is on and says that it is [a source of issues](plugins.md#a-source-of-issues).
 
-Then **Plans > Issues** on the board lists the issues of every source: security and bugs first, then wishes, questions, and those
-not checked yet. **Make task** and **Make plan** only propose, and nothing starts until you approve it. When a plan with the same title
+Then **Plans > Issues** on the board lists the issues of every source by date, with what a check found to be about security or of high
+severity on top. **Make task** and **Make plan** only propose, and nothing starts until you approve it. When a plan with the same title
 already waits in the Inbox, no plan is made: a line names that plan, and the issue stays open in the list. **Later** keeps an issue in
 the list without counting it as new, and **Dismiss** takes it out (the State filter still finds it). The commands do the same:
 
@@ -305,7 +305,23 @@ ravenseat issues every linear 3h             # how often a plugin's source is fe
 - **A source that fails** keeps its issues, and the others go on. The issues of a source you turn off keep their marks: the page
   only counts them until it is on again.
 - **What is kept:** titles, links, names, dates, labels and your marks, in `issues/issue-store.json` in the data folder. Never the text of an
-  issue. No model is started.
+  issue. No model is started, unless you turn on the check below.
+
+**A check of each issue.** `ravenseat settings set issues.check.enabled on` lets a model read each fetched issue against the code. The page
+then says what kind it is, how severe, if it is real or already fixed, and where in the code. It runs after a fetch that brought something
+new, and when you press **Check now** (`ravenseat issues check [<n>]`). It uses your own Claude quota, and the page shows what one check costs.
+
+- **What it can do:** read, in a copy of the files git tracks on your main branch, and nothing else. Paths in `privatePaths`, key files, data
+  files (such as `.yaml` or `.json`) with secret or credential as a word in the name, and the settings and rule files of Claude Code and other clients are not in the copy. No git filter runs
+  for it, so a file under git-crypt or Git LFS is there only as git stores it. It needs Claude Code; no other client is proven to be held to reading only.
+- **How often:** at most 20 a day, 3 a day from one author and one a day per issue. **Check now** on one issue goes past the last two.
+  An issue whose text cannot be fetched is none of the 20. After three failures in a row the round ends, and the rest wait for the next one.
+  When it is the client that fails, they must be from at least two authors, so that one alone cannot hold up the others.
+- **What it changes:** nothing but what the page says. It can lift an issue to the top, and never hides, closes or moves one down. A stranger
+  can write an issue that fools a model, so read an issue yourself before you act on it.
+- **An issue that tries to steer the model** stays in its place with a link and one line that says so. Nothing the model wrote about it is
+  kept, and the terminal names it once. No new version of the text takes that mark away.
+- **An issue with no check** says why, and the counts above the list open each kind.
 
 #### When your list of work is on GitHub
 

@@ -525,6 +525,21 @@ describe('GitHub CLI guard (gh-cli, guarded agents only)', () => {
     for (const k of ['grep -n "gh api" lib/x.js', 'git commit -m "gh gist create is denied" -- a.js', 'echo gh auth token'])
       expect(decision(k, track), k).toBeNull();
   });
+  it('SEARCH-WORD-1: a plain search for a definition of gh passes in the main session; a real one asks', () => {
+    const rule = (k: string, tool: string) => assess(k, { ...STD, tool })?.rule ?? null;
+    for (const k of [
+      'grep -rn "function gh" plugin > out.txt',
+      'rg -n "function gh" plugin',
+      `git grep -n -p 'gh pr|function' -- plugin`,
+      'git log --oneline --grep "function gh"',
+      'rg -n "function gh" plugin | grep -v test | head -n 5',
+      'Select-String -Path a.js -Pattern "function gh" | Select-Object -First 5',
+    ])
+      for (const tool of ['Bash', 'PowerShell']) expect(rule(k, tool), `${tool}: ${k}`).toBeNull();
+    const write = ['gh', 'pr', 'merge', '1'].join(' ');
+    for (const k of [`function m { ${write} }; m`, `rg "function gh" a.js; function m { ${write} }; m`, `bash -c "function m { ${write}; }; m"`, `rg "function m { ${write} }" a.js | pwsh -Command -`])
+      for (const tool of ['Bash', 'PowerShell']) expect(rule(k, tool), `${tool}: ${k}`).toBe('gh-write');
+  });
 });
 
 // RELEASE-YES-1: the reading of the one line a chat yes can let through; the yes itself is in pushYes.test.ts.

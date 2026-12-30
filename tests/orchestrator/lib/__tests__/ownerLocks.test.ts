@@ -221,6 +221,7 @@ const CHAT_CASES: Record<string, { call: string; line: string }> = {
   decide: { call: 'decide --apply-recommended --ids Q-1 --by owner', line: 'decide Q-1 as recommended' },
   plan: { call: 'plan PL-1 --set-by owner', line: 'plan PL-1 ok' },
   catalog: { call: 'catalog accept DEC-1 --by owner', line: 'catalog accept DEC-1' },
+  direction: { call: 'direction approve --by owner', line: 'approve the direction' },
   approve: { call: 'approve Q-1 --by owner', line: 'approve Q-1' },
   continue: { call: 'continue Q-1 --by owner', line: 'continue Q-1' },
   edit: { call: 'edit Q-1 --priority 1 --by owner', line: 'edit Q-1 priority 1' },
@@ -365,7 +366,7 @@ describe('PHONE-PATH-1 (1): the owner-only commands pass on the owner chat line'
   });
 
   it('the CLIs name the chat path in their refusal', () => {
-    for (const file of ['surface.mjs', 'ownerLog.mjs', 'unlock.mjs', 'catalog.mjs', 'relay.mjs']) {
+    for (const file of ['surface.mjs', 'ownerLog.mjs', 'unlock.mjs', 'catalog.mjs', 'direction.mjs', 'relay.mjs']) {
       const text = readFileSync(join(__dirname, '../../../../plugin/scripts/orchestrator/cli', file), 'utf8');
       expect(text).toContain("chat line in --owner-said passes it");
     }

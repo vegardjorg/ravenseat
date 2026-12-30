@@ -1363,16 +1363,17 @@ describe('one command for several machines (MACH-MANY-1), lib/machineShare.js', 
 describe('the real command `start --machine`, and receive', () => {
   const DIR = '.ravenseat/hooks/machines';
   /** A project whose plugin `machines` takes every list, and writes down the tasks of each. */
-  function withPlugin(ids: string[]) {
-    const p = project(ids.map((id) => task(id)), { hooks: { 'after.merge': [{ cmd: ['node', `${DIR}/index.cjs`] }] } });
+  function withPlugin(ids: string[], { program = 'node', first = (_queue: string) => '', over = {} as Record<string, Obj> } = {}) {
+    const p = project(ids.map((id) => task(id, over[id])), { hooks: { 'after.merge': [{ cmd: [program, `${DIR}/index.cjs`] }] } });
     const dir = path.join(p.folder, ...DIR.split('/'));
     const seen = path.join(p.folder, 'seen.txt');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'machines', version: '1.0.0', title: 'Machines', run: ['node', 'index.cjs'], events: ['after.merge'], needs: ['decide'] }));
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'machines', version: '1.0.0', title: 'Machines', run: [program, 'index.cjs'], events: ['after.merge'], needs: ['decide'] }));
     fs.writeFileSync(
       path.join(dir, 'index.cjs'),
       `const fs = require('node:fs');
 const path = require('node:path');
+${first(p.file)}
 const f = JSON.parse(fs.readFileSync(process.env.RAVENSEAT_LAUNCH_FILE, 'utf8'));
 const answers = {};
 for (const p of f.list.map((x) => JSON.parse(fs.readFileSync(x, 'utf8')))) {
@@ -1404,6 +1405,24 @@ fs.writeFileSync(f.answers, JSON.stringify(answers));
     const mixed = p.run(['start', 'C', '--force', 'D', '--machine', 'box1']);
     expect(mixed.out, mixed.error).toContain('Sent 2: box1 2.');
     expect(p.sent()).toEqual(['A', 'B', 'C', 'D']);
+  }, TEST_MS);
+
+  it('a list that is not sent: the launcher mark goes back when the plugin never ran, stays when it did, and a task removed meanwhile stops no save', () => {
+    const earlier = { at: '2026-12-01T10:00:00.000Z', mode: 'cloud' };
+    const never = withPlugin(['A', 'B'], { program: 'no-such-program', over: { A: { launcher_started: earlier } } });
+    const none = never.run(['start', 'A', 'B', '--machine', 'box1', '--one-list']);
+    expect(none.out, none.error).toContain('failed to start no-such-program');
+    expect(['A', 'B'].map((id) => [never.find(id).status, never.find(id).launcher_started])).toEqual([['waiting', earlier], ['waiting', undefined]]);
+
+    const first = (queue: string) => `const file = ${JSON.stringify(queue)};
+const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+q.tasks = q.tasks.filter((t) => t.id !== 'A');
+fs.writeFileSync(file, JSON.stringify(q));
+process.exit(1);`;
+    const ran = withPlugin(['A', 'B'], { first });
+    const gone = ran.run(['start', 'A', 'B', '--machine', 'box1', '--one-list']);
+    expect(gone.out, gone.error).toMatch(/^RESULTS .*"A":\{"ok":false.*"B":\{"ok":false/m);
+    expect(ran.queue().tasks.map((t) => [t.id, t.status, Boolean(t.launcher_started)])).toEqual([['B', 'waiting', true]]);
   }, TEST_MS);
 
   it('a text conflict in work that came home is written down also when the scratchpad folder is not there yet', () => {

@@ -132,6 +132,13 @@ describe('ciWatch (pure)', () => {
     expect(mission({ gatesGreen: true })).toContain('The local gates were green on that commit');
   });
 
+  it('the fix task says what the red stops: the push by default, merge too only with push.ciRedBlocksMerge', () => {
+    const mission = (o: object) => String(CW.fixTask({ sha: SHA, branch: 'develop', runs: [run()], reportFile: '/q/r.md', ...o }).mission);
+    expect(mission({})).toContain('The next push of develop stops until this task is merged or CI is green again; ravenseat merge goes on.');
+    expect(mission({})).not.toContain('refuses every other track');
+    expect(mission({ blocksMerge: true })).toContain('ravenseat merge refuses every other track until this task is merged');
+  });
+
   it('the infra question: a strict id, a recommendation and choices', () => {
     expect(CW.questionId(SHA)).toBe('ci-abcdef1-infra');
     const q = CW.infraQuestion({ sha: SHA, branch: 'develop', items: [{ run: run({ conclusion: 'cancelled' }), kind: 'infra', reason: 'cancelled' }], reportFile: '/q/r.md' });
@@ -210,6 +217,100 @@ describe('ciWatch (pure)', () => {
   it('a green run has no red items, so the watch writes no failure file (the CLI writes it only after summary.red)', () => {
     const green = CW.summarize([run({ conclusion: 'success' })]);
     expect(green.red).toEqual([]);
+  });
+});
+
+describe('CI-SCHEDULED-1: a red scheduled run on the base branch is told once', () => {
+  type State = { askedAt: string | null; red: Run[] };
+  const S = CW as unknown as {
+    SCHEDULED_FILE: string;
+    SCHEDULED_EVERY_MS: number;
+    parseScheduled: (text: string) => State;
+    scheduledDue: (s: State, now: number) => boolean;
+    readScheduled: (x: object) => Promise<void>;
+    scheduledNews: (x: object) => { items: string[]; mark: () => void };
+  };
+  const weekly = (over: Run = {}) =>
+    run({ databaseId: 50, name: 'CI weekly', workflowName: 'CI weekly', event: 'schedule', headBranch: 'main', createdAt: '2026-12-28T03:17:09Z', url: 'https://github.com/o/r/actions/runs/50', ...over });
+  const LOG = 'test\tRun tests\t2026-12-28T04:00:00.1234567Z ^[[41m FAIL ^[[49m tests/a.test.ts > adds';
+  /** A queue with its state in memory; `pulse` reads GitHub and gives what is told, `calls` is every gh call. */
+  const queue = () => {
+    let text = '';
+    const calls: string[][] = [];
+    const store = { load: () => S.parseScheduled(text), save: (s: State) => void (text = JSON.stringify(s)) };
+    const pulse = async (list: Run[] | string | null, log: string | null = LOG) => {
+      const gh = (args: string[]) => {
+        calls.push(args);
+        if (args[1] === 'list') return { code: 0, out: typeof list === 'string' ? list : JSON.stringify(list) };
+        return log === null ? { code: 1, out: '' } : { code: 0, out: log };
+      };
+      await S.readScheduled({ makeGh: async () => (list === null ? null : gh), base: 'main', repoArgs: ['--repo', 'github.com/o/r'], ...store });
+      const news = S.scheduledNews({ ...store, base: 'main' });
+      news.mark();
+      return news.items;
+    };
+    return { pulse, calls, store };
+  };
+
+  it('the newest run is red and an older one green: one notice with the workflow, the date, the link and the tests, then none', async () => {
+    const q = queue();
+    const list = [weekly(), weekly({ databaseId: 40, conclusion: 'success', createdAt: '2026-12-21T03:17:09Z' })];
+    const told = await q.pulse(list);
+    expect(told).toHaveLength(1);
+    for (const part of ['CI weekly on main', '2026-12-28 03:17 UTC', 'https://github.com/o/r/actions/runs/50', 'Failing tests (1): tests/a.test.ts > adds.']) expect(told[0]).toContain(part);
+    expect(await q.pulse(list)).toEqual([]);
+    // The log is read once per run, and nothing but reads is asked of GitHub.
+    expect(q.calls.filter((c) => c[1] === 'view')).toEqual([['run', 'view', '50', '--log-failed', '--repo', 'github.com/o/r']]);
+    expect(q.calls.every((c) => c[0] === 'run' && ['list', 'view'].includes(c[1]))).toBe(true);
+  });
+
+  it('a later green run ends it, and the next red run is told again', async () => {
+    const q = queue();
+    await q.pulse([weekly()]);
+    expect(await q.pulse([weekly({ databaseId: 60, conclusion: 'success', createdAt: '2027-01-04T03:17:09Z' }), weekly()])).toEqual([]);
+    expect(q.store.load().red).toEqual([]);
+    expect(await q.pulse([weekly({ databaseId: 70, createdAt: '2027-01-11T03:17:09Z' })])).toHaveLength(1);
+  });
+
+  it('a log that cannot be read: the notice has the link and says that the names are not known', async () => {
+    const [line] = await queue().pulse([weekly()], null);
+    expect(line).toContain('https://github.com/o/r/actions/runs/50');
+    expect(line).toContain('The names of the failing tests are not known');
+  });
+
+  it.each([['cancelled', 'it was cancelled (a run stopped by its time limit'], ['timed_out', 'it ran out of time']])('%s is red and named as that', async (conclusion, words) => {
+    expect((await queue().pulse([weekly({ conclusion })], ''))[0]).toContain(words);
+  });
+
+  it('a red run on another branch, started by a push, or not finished is not told', async () => {
+    for (const over of [{ headBranch: 'feature' }, { event: 'push' }, { event: 'workflow_dispatch' }, { status: 'in_progress', conclusion: '' }]) expect(await queue().pulse([weekly(over)])).toEqual([]);
+  });
+
+  it('no gh, an unreadable answer or an empty list is no green: the red stays, and the next read tries again', async () => {
+    const q = queue();
+    await q.pulse([weekly()]);
+    for (const answer of [null, 'not json', []]) {
+      expect(await q.pulse(answer)).toEqual([]);
+      expect(q.store.load().red).toHaveLength(1);
+    }
+    const first = queue();
+    expect(await first.pulse(null)).toEqual([]);
+    expect(await first.pulse([weekly()])).toHaveLength(1);
+  });
+
+  it('GitHub is asked again only after some hours', () => {
+    const now = Date.parse('2026-12-30T12:00:00Z');
+    const at = (ms: number) => ({ askedAt: new Date(now - ms).toISOString(), red: [] });
+    expect(S.scheduledDue({ askedAt: null, red: [] }, now)).toBe(true);
+    expect(S.scheduledDue(at(S.SCHEDULED_EVERY_MS - 1), now)).toBe(false);
+    expect(S.scheduledDue(at(S.SCHEDULED_EVERY_MS), now)).toBe(true);
+  });
+
+  it('its record is not the one that stops a push or a merge, and the notice is one line without secrets', async () => {
+    const BH = require('../../../../plugin/scripts/orchestrator/lib/baseHealth.js') as { CI_FILE: string };
+    expect([BH.CI_FILE, 'base-health.json']).not.toContain(S.SCHEDULED_FILE);
+    const [line] = await queue().pulse([weekly({ workflowName: `CI\nweekly ghp_${'c'.repeat(40)}` })]);
+    expect(line).not.toMatch(/\n|ghp_c/);
   });
 });
 

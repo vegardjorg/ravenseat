@@ -540,6 +540,7 @@ async function updatePlugin(p) {
         pluginFact('Version', `${l.from.version ?? 'unknown'} to ${l.version}`),
         pluginFact('Commit', l.commit ? el('code', { text: l.commit }) : 'None: a folder on this machine'),
         events.length + later.length ? pluginFact('New: also runs when', eventList(events, later)) : null,
+        l.issues ? pluginFact('New: also fetches issues', issuesRun(l.issues)) : null,
       ),
       timeLogWarning(events),
       forkWarning(l),

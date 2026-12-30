@@ -225,7 +225,7 @@ function isDefinitionOf(name, text) {
 
 /** The braces a line opens minus those it closes, with string contents taken out first. */
 function braceDelta(text) {
-  const s = String(text).replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*$/, '');
+  const s = String(text).replace(/(['"`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""').replace(/\/\/.*$/, '');
   return (s.match(/\{/g) ?? []).length - (s.match(/\}/g) ?? []).length;
 }
 

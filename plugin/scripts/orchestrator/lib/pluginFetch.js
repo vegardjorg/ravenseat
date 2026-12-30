@@ -910,7 +910,8 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
  * @returns {Promise<object>} upToDate (with look, given and edited), or look, changes ([{ rel, change, diff }]), given
  *   (every power it keeps on any entry: heldPowers), fresh (the powers to ask about: every one the user has not answered, also one an older version could not give),
  *   later (the ones that cannot be given now), asked (what is answered after a yes), leftOut, edited, on, from
- *   ({ version, commit }) and had (the events in the copy that is there now, [] when it cannot be read)
+ *   ({ version, commit }), had and hadIssues (the events in the copy that is there now, and if it fetches issues; [] and
+ *   false when it cannot be read)
  */
 const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   if (HC.sampleFor(name)) refuse(`${name} is a sample that ships with Ravenseat, so a new version comes with Ravenseat itself`);
@@ -954,6 +955,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
     on: entriesOf(obj, name, root).length > 0,
     from: { version: was?.version ?? null, commit: record.commit ?? null },
     had: was ? [...was.events, ...was.laterEvents] : [],
+    hadIssues: Boolean(was?.issues),
   };
 });
 
@@ -1169,6 +1171,9 @@ const eventText = (events, later) => [...events, ...later.map((e) => `${e} (need
 const timeLogLines = (events) =>
   events.some(require('./pluginEvents.js').isWatch) ? ['  It gets whole rows of the time log, which can hold your decisions and answers, setting values and reasons.'] : [];
 
+/** What an issue source runs by itself, and how often. */
+const issuesText = (issues) => `${issues.run.join(' ')}, by itself every ${require('./issueSources.js').intervalOf({ plugin: issues.every }).every} while it is on`;
+
 /** The trusted-source dialog as text. The board shows the same facts. */
 function dialogLines(l, { env = process.env } = {}) {
   const p = l.plugin;
@@ -1180,7 +1185,7 @@ function dialogLines(l, { env = process.env } = {}) {
   const events = eventText(p.events, p.laterEvents);
   // An issue source runs by itself, so "Events: none" alone would say that it never does.
   if (events || !p.issues) lines.push(`  Events: ${events || 'none'}`, ...timeLogLines(p.events));
-  if (p.issues) lines.push(`  Fetches issues: ${p.issues.run.join(' ')}, by itself every ${require('./issueSources.js').intervalOf({ plugin: p.issues.every }).every} while it is on`);
+  if (p.issues) lines.push(`  Fetches issues: ${issuesText(p.issues)}`);
   if (p.poll) lines.push(`  On a timer: every ${p.poll} seconds while it is on`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
@@ -1197,6 +1202,7 @@ function updateLines(plan) {
   // Only what is new: the user has said yes to the events it has.
   const [events, later] = [l.plugin.events, l.plugin.laterEvents].map((list) => list.filter((e) => !plan.had.includes(e)));
   if (events.length + later.length) lines.push(`  New events: ${eventText(events, later)}`, ...timeLogLines(events));
+  if (l.plugin.issues && !plan.hadIssues) lines.push(`  New: fetches issues: ${issuesText(l.plugin.issues)}`);
   if (!plan.changes.length) lines.push('No file is different.');
   for (const c of plan.changes) lines.push(`  ${c.change} ${shown(c.rel)}`);
   for (const c of plan.changes) lines.push('', `--- ${shown(c.rel)} (${c.change})`, ...c.diff);

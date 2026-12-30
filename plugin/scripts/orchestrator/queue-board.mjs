@@ -154,6 +154,7 @@ import { focusRoutes } from './queue-board/api/focus.mjs';
 import { planRoutes, resetPlanCheck } from './queue-board/api/plans.mjs';
 import { planEditRoutes } from './queue-board/api/planEdits.mjs';
 import { actionRoutes } from './queue-board/api/actions.mjs';
+import { directionRoutes } from './queue-board/api/direction.mjs';
 import { settingRoutes } from './queue-board/api/settings.mjs';
 import { hookRoutes } from './queue-board/api/hooks.mjs';
 import { PAGE_ROUTE } from './queue-board/api/pluginPages.mjs';
@@ -511,6 +512,7 @@ async function write(filePath, b) {
   if (filePath === '/api/plan-bulk') return planBulk(b);
   if (filePath === '/api/plan-undo') return planUndo(b);
   if (filePath === '/api/plan-keep') return planKeep(b);
+  if (filePath === '/api/direction') return direction(b, c);
   if (filePath === '/api/plan-to-task') return planToTask(b); // PC-3: "Add to queue" on a plan entry, always a proposed task
   // The lawyer package (local draft, never sent).
   if (filePath === '/api/lawyerPackage') return lawyerPackageWrite(b);
@@ -688,6 +690,7 @@ const STATIC = {
   '/plans/roadmap.js': [path.join('plans', 'roadmap.js'), 'text/javascript; charset=utf-8'],
   '/plans/filter.js': [path.join('plans', 'filter.js'), 'text/javascript; charset=utf-8'],
   '/plans/capture.js': [path.join('plans', 'capture.js'), 'text/javascript; charset=utf-8'],
+  '/plans/direction.js': [path.join('plans', 'direction.js'), 'text/javascript; charset=utf-8'],
   // P7: Accept, Edit, Decline and Merge on an Inbox row.
   '/plans/triage.js': [path.join('plans', 'triage.js'), 'text/javascript; charset=utf-8'],
   '/plans/cleanup.js': [path.join('plans', 'cleanup.js'), 'text/javascript; charset=utf-8'],
@@ -938,6 +941,7 @@ const { focus, area } = focusRoutes(ctx);
 const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck, getPlanCleanup, planKeep } = planRoutes(ctx);
 const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planToTask } = planEditRoutes(ctx);
 const { action, getCloudPackage, getCloudBundles, getIssues, getRouting } = actionRoutes(ctx);
+const { direction, getDirection } = directionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
 const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin, pluginPage, stopPanelsAtExit } = hookRoutes(ctx);
@@ -1087,6 +1091,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && filePath === '/api/cloudPackage') return await getCloudPackage(req, res, url);
     if (req.method === 'GET' && filePath === '/api/cloud-bundles') return await getCloudBundles(req, res, url);
     if (req.method === 'GET' && filePath === '/api/issues') return await getIssues(req, res, url);
+    if (req.method === 'GET' && filePath === '/api/direction') return await getDirection(req, res);
     if (req.method === 'GET' && filePath === '/api/routing') return await getRouting(req, res);
     if (req.method === 'GET' && filePath === '/api/hooks') return getHooks(req, res);
     if (req.method === 'GET' && filePath === '/api/plugins') return await getPlugins(req, res, url);
