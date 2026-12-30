@@ -406,6 +406,7 @@ describe('the weakening rows from the design', () => {
     ['testWeakening.focusStop', false],
     ['baseGate.enabled', false],
     ['push.mode', 'threshold'],
+    ['merge.deliver', 'pull-request'],
     ['push.controlsWarning', false],
     ['claudeFingerprint', false],
     ['controlFiles.guard', false],
