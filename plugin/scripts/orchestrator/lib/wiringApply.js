@@ -806,7 +806,7 @@ function gateRun({ id, folder, preSha, sha, log, timeoutMs }) {
 /**
  * autoWire's effects in a staging copy `dir` at `preSha`, for the step below and for the wiring of a pull request
  * (cli/merge/pullRequest.mjs); each brings its own gate, headNow and fastForward. `isTracked(file)`: a target git does
- * not track in the copy is no target (cli/wiring.mjs apply refuses it too).
+ * not track in the copy is no target (cli/wiring.mjs apply refuses it too), and nor is a link: the write would follow it.
  */
 function copyIo({ git, dir, preSha, config }) {
   const fs = require('node:fs');
@@ -814,8 +814,8 @@ function copyIo({ git, dir, preSha, config }) {
   const tracked = new Map();
   const isTracked = (file) => {
     if (!tracked.has(file)) {
-      const t = git(['ls-files', '-z', '--', file], { cwd: dir });
-      tracked.set(file, t.code === 0 && Boolean(t.out));
+      const t = git(['ls-files', '-s', '-z', '--', file], { cwd: dir });
+      tracked.set(file, t.code === 0 && /^100(644|755) /.test(t.out));
     }
     return tracked.get(file);
   };

@@ -418,6 +418,16 @@ describe('batchWiring and receiveLines (WIRE-BATCH-1)', () => {
   });
 });
 
+describe('copyIo', () => {
+  it('takes only a plain file git tracks: a link in the branch could point the write outside the copy', () => {
+    const targetOf = (row: string) => WA.copyIo({ git: () => ({ code: 0, out: row }), dir: '.', preSha: '', config: {} }).isTracked('src/a.ts');
+    expect(targetOf(`100644 ${'a'.repeat(40)} 0\tsrc/a.ts\0`)).toBe(true);
+    expect(targetOf(`100755 ${'a'.repeat(40)} 0\tsrc/a.ts\0`)).toBe(true);
+    expect(targetOf(`120000 ${'a'.repeat(40)} 0\tsrc/a.ts\0`)).toBe(false);
+    expect(targetOf('')).toBe(false);
+  });
+});
+
 describe('secretFiles', () => {
   /* eslint-disable-next-line @typescript-eslint/no-require-imports */
   const { redact } = require('../../../../plugin/scripts/orchestrator/lib/askBundle.js');
