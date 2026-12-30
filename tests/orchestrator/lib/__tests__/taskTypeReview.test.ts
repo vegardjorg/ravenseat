@@ -80,6 +80,13 @@ describe('a reviewer that does not block', () => {
   });
 });
 
+it('a type has no field that reaches a merge guard: each is left out and said', () => {
+  const cfg = cfgOf({ gates: ['npm run site'], mergeGuard: { stopAll: false }, protectedPaths: [], testWeakening: { enabled: false } });
+  const { types, problems } = TT.typesOf({ cfg, queue: null });
+  expect(types.get('site').type).toEqual({ name: 'site', base: 'D', gates: ['npm run site'] });
+  expect(problems).toHaveLength(3);
+});
+
 describe('the reviewers of a type', () => {
   type Row = { type: string; blocks?: boolean; client?: string; model?: string; effort?: string };
   const pick = (reviews: unknown, { files = ['src/a.ts'], task = {}, more = {}, ...c }: any = {}) => {
@@ -127,6 +134,14 @@ describe('the reviewers of a type', () => {
     const diff = ['diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -0,0 +1 @@', `+el.inner${'HTML'} = name;`, ''].join('\n');
     const { rows } = pick([{ role: 'reviewer-security', blocks: false }], { diff });
     expect(rows).toMatchObject([{ type: 'reviewer-security', signal: true }]);
+    expect(quiet(rows)).toEqual([]);
+  });
+
+  it('a file granted without the owner makes the security reviewer block', async () => {
+    const { reviewGrantReviewer } = await import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+    const { rows } = pick([{ role: 'reviewer-security', blocks: false }]);
+    expect(quiet(rows)).toEqual(['reviewer-security']);
+    expect(reviewGrantReviewer(rows as any, () => [{ path: 'a.mjs', reason: 'review-grant: a hook' }])).toContain('a.mjs');
     expect(quiet(rows)).toEqual([]);
   });
 
