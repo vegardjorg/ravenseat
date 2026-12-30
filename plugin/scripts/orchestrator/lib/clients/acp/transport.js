@@ -47,6 +47,8 @@ const offered = (list) => `It offers: ${list.slice(0, NAMED).map(plain).join(', 
 
 /** An error with a reason for the user and, when it has one, a word of lib/clientRunner.js FAILURES. */
 const refused = (text, failure = 'unfinished') => Object.assign(new Error(text), { failure });
+/** The same for a model or effort the agent does not have. `about` is on the end event, so an adapter can say it in a word of its own. */
+const noChoice = (what, text) => Object.assign(refused(text), { about: what });
 
 /**
  * What a JSON-RPC error says. Agents often put the real reason in `data`. Secrets are taken out before the cut: one the cut had
@@ -72,7 +74,7 @@ const valuesOf = (option) => (Array.isArray(option.options) ? option.options : [
  */
 function decide({ toolCall, options }, { access, kindOf, ending }) {
   const kinds = [toolCall?.kind, kindOf(toolCall?.toolCallId)];
-  const edits = kinds.some((k) => E.EDITS.has(k)) || [toolCall?.content].flat().some((c) => c?.type === 'diff');
+  const edits = kinds.some((k) => E.EDITS.has(k)) || E.showsDiff(toolCall?.content);
   const allow = access === 'full' || !edits;
   const want = allow ? 'allow_once' : 'reject_once';
   const option = ending ? null : (Array.isArray(options) ? options : []).find((o) => o?.kind === want && o.optionId != null);
@@ -88,13 +90,14 @@ function decide({ toolCall, options }, { access, kindOf, ending }) {
  *   stepMs?: number, cancelMs?: number, closeMs?: number, killMs?: number, spawn?: Function, killTree?: Function, platform?: string }} o
  *   session: what the adapter's command() gave besides args and input: `auth` { methodId, _meta } to sign in with before the
  *   session, `model` and `effort` as the agent names them, `modelOption` and `effortOption` (the option ids, when they are not
- *   the usual ones), `access` ('full'; anything else reads only) and `meta` (_meta of session/new). The times and the rest: tests
+ *   the usual ones), `effortIfOffered` (an effort the agent does not offer is left out, and the run goes on with the agent's own),
+ *   `access` ('full'; anything else reads only) and `meta` (_meta of session/new). The times and the rest: tests
  * @returns {object} as jsonLines. start gives the pid at once and the talk goes on behind it, so `promptLater`: an event says
  *   when the prompt was sent. stop({ now: true }) kills without asking first.
  */
 function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_MS, closeMs = CLOSE_MS, killMs = KILL_MS, ...o }) {
   const { lineProcess, jsonRow } = require('../../clientRunner.js');
-  const { auth = null, model = null, effort = null, modelOption = null, effortOption = null, access = 'read-only', meta = null } = session;
+  const { auth = null, model = null, effort = null, effortIfOffered = false, modelOption = null, effortOption = null, access = 'read-only', meta = null } = session;
   const said = E.collect();
   const pending = new Map();
   const timers = new Set();
@@ -162,7 +165,11 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
       if (to === from) continue;
       using[what] = to;
       const known = from !== null || changed.some((c) => c.what === what);
-      if (known && changed.length < MAX_CHANGES) changed.push({ what, from: from && plain(from), to: to && plain(to) });
+      if (known) changed.push({ what, from: from && plain(from), to: to && plain(to) });
+    }
+    // Over the cap one in the middle goes: the first and the latest of each kind say where it began and where it ended.
+    while (changed.length > MAX_CHANGES) {
+      changed.splice(changed.findIndex((c, i) => changed.findIndex((x) => x.what === c.what) < i && changed.findLastIndex((x) => x.what === c.what) > i), 1);
     }
   };
 
@@ -183,7 +190,7 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
   };
   const fail = (e) => {
     if (over) return;
-    conclude({ error: e.message, failure: e.failure ?? 'unfinished' });
+    conclude({ error: e.message, failure: e.failure ?? 'unfinished', ...(e.about ? { about: e.about } : {}) });
     letGo();
   };
 
@@ -249,10 +256,10 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
   /** Sets one option and reads it back. Throws why it is not as asked for. */
   const choose = async (what, value, id) => {
     const option = E.optionOf(options, what, id);
-    if (!option) throw refused(`the agent offers no choice of ${what}, so ${plain(value)} cannot be set`);
+    if (!option) throw noChoice(what, `the agent offers no choice of ${what}, so ${plain(value)} cannot be set`);
     if (option.currentValue === value) return;
     const offers = valuesOf(option);
-    if (!offers.includes(value)) throw refused(`the agent does not offer the ${what} ${plain(value)}. ${offered(offers)}`);
+    if (!offers.includes(value)) throw noChoice(what, `the agent does not offer the ${what} ${plain(value)}. ${offered(offers)}`);
     try {
       await step('session/set_config_option', { sessionId, configId: option.id, value }, (r) => (options = Array.isArray(r?.configOptions) ? r.configOptions : []));
     } catch (e) {
@@ -262,6 +269,11 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
   const check = (what, value, id) => {
     const now = E.optionOf(options, what, id)?.currentValue;
     if (now !== value) throw refused(`the ${what} ${plain(value)} was asked for, and the agent says it uses ${plain(now) || 'an unknown one'}`);
+  };
+
+  const offersEffort = () => {
+    const option = E.optionOf(options, 'effort', effortOption);
+    return option !== null && (option.currentValue === effort || valuesOf(option).includes(effort));
   };
 
   /** From the first message to the sent prompt. Throws why it cannot be sent. */
@@ -299,10 +311,11 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
 
     // The model first: it can change which efforts there are. Both are read back last, since one can change the other.
     if (model) await choose('model', model, modelOption);
-    if (effort) await choose('effort', effort, effortOption);
+    const level = effortIfOffered && !offersEffort() ? null : effort;
+    if (level) await choose('effort', level, effortOption);
     if (model) check('model', model, modelOption);
-    if (effort) check('effort', effort, effortOption);
-    if (model || effort) onEvent({ type: 'config', inUse: inUse() });
+    if (level) check('effort', level, effortOption);
+    if (model || level) onEvent({ type: 'config', inUse: inUse() });
 
     if (stopping || over) return;
     prompting = true;

@@ -930,6 +930,38 @@ if (!CL.execution('${id}').host) CL.host = (x) => ((x || CL.currentHost()) === '
     await breathe();
   }, 240_000);
 
+  // e2e-ok: resume writes the mission file and start --run looks for it; only the two real commands show that they agree on where.
+  it('ACP-CLIENT-1: a round for OpenCode made with another scratchpad: the command resume prints finds its mission file', async () => {
+    const t = launched('do the work');
+    expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: /m);
+    await breathe();
+    const received = t.cli('receive', 'T1', '--scratchpad', t.scratch);
+    expect(received.code, received.out).toBe(0);
+    await breathe();
+    const file = path.join(t.dir, 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8'));
+    queue.tasks[0].client = 'opencode';
+    fs.writeFileSync(file, JSON.stringify(queue, null, 2));
+    const other = path.join(t.dir, 'other');
+    fs.mkdirSync(other);
+    const resumed = t.cli('resume', 'T1', '--reason', 'context', '--scratchpad', other);
+    expect(resumed.code, resumed.out).toBe(0);
+    expect(resumed.out).toMatch(/ start T1 --run a2$/m);
+    await breathe();
+    // A stand-in that cannot run comes first on PATH, so a real OpenCode on the machine is never started.
+    const bin = path.join(t.dir, 'bin');
+    const program = path.join(bin, 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe');
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    for (const f of [program, path.join(bin, 'opencode.cmd')]) fs.writeFileSync(f, '');
+    fs.writeFileSync(path.join(bin, 'opencode'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const { code, out } = t.cli('start', 'T1', '--run', 'a2');
+    expect(out).toMatch(/^BUILDER NOT DONE T1: /m);
+    expect(code).toBe(1);
+    const task = JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0];
+    expect(task.scratchpad).toBe(t.scratch);
+    expect(fs.existsSync(path.join(other, 'prompt-T1-r1.md'))).toBe(true);
+  }, 240_000);
+
   it('stopping a run stops only the process the runner started, wait says it is not done, and its next command starts a new run', async () => {
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanGitEnv() });
     try {

@@ -51,42 +51,7 @@ function missionPrompt(d, { worktree, report, inline = false }) {
  * context: a Codex track never runs as a cloud session here (capabilities.cloud false).
  */
 function missionAddendum() {
-  // The one list of what a track may run (lib/pushGuard.js AGENT_QUEUE_COMMANDS), as words.
-  const commands = require('../claude/mission.js').allowedQueueCommands().join(', ');
-  return {
-    template: {
-      SCRIPTS: ' Write files and scripts with apply_patch.',
-      AUTOLOAD: '',
-      READING: [
-        '- Read in excerpts: search first (`rg -n`), then only the lines you need. Never whole large files twice.',
-        '- Keep command output short. At most one slow command (`heavy`, `gates`, `test`) at a time; no sleep or poll loops.',
-        '- Run `ravenseat gates` and `heavy` to their end. On a `RUNNING` line, run its `Next:` command; never end the run',
-        '  while a test of yours still runs.',
-      ].join('\n'),
-      CONTEXT_CAP: '**When your context is nearly full**',
-      GUARDS: [
-        '- Never `git push`, and never download or install (`curl`, `wget`, `npm install`, `npx` of a package that is not',
-        '  here): use "Tools here" or name it in the report.',
-        `- The queue commands you may run: \`${commands}\`.`,
-        '  Never `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`.',
-        '  Need a file: `--add-files` first, ask only for the refused (`--category technical --action`).',
-        '- Never write `queue.json`, `gate-evidence.json` or another file of the queue, and never read a private path.',
-        '- A `ravenseat` call stands alone with literal arguments: no `$VAR`, `cd`, `#`, `&&` or `>`.',
-      ].join('\n'),
-      ASK_BLOCKING: '; a question that blocks the whole track goes in the report too,\n  then stop with status=PARTIAL',
-      EVIDENCE_GUARD: '',
-      REPORT_WITH: ', which your final message repeats in full: codex saves that message as the report',
-      INSTRUCTIONS_FILE: '',
-    },
-    readExcerpts: '',
-    newWorkWrite: '',
-    reportOutside: 'if you need to, say it in the report instead of editing it.',
-    // The other lines of the end checklist (missionText.js missionChecklist) are the ones every track gets.
-    checklist: {
-      result:
-        '- [ ] Your final message is the whole track-result.md, the RESULT line first (codex saves it as the report); owner questions registered with `ravenseat question`.',
-    },
-  };
+  return require('../shared.js').missionAddendum({ scripts: 'Write files and scripts with apply_patch.', saver: 'codex' });
 }
 
 module.exports = { missionPrompt, missionAddendum };

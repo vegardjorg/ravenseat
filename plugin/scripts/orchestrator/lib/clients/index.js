@@ -18,7 +18,8 @@
 // dispatch(descriptor), fillEntry(descriptor), agentLabel(descriptor), startLine(descriptor),
 // resumeLine(descriptor), sameTurnBlock(agents), missionAddendum(ctx) }, and optionally continueLine({ agent, message })
 // when a fix round can continue the agent that delivered (lib/fixRound.js), events (its events.js, for lib/trackActivity.js launchedRows),
-// hooksSetUp({ env, home, projectRoot, platform }) and sandboxFault(o) (lib/clientPresence.js). lib/__tests__/clientContract.test.ts checks each one.
+// hooksSetUp({ env, home, projectRoot, platform }) and sandboxFault(o) (lib/clientPresence.js), notFound(o) (why its program cannot be
+// started) and startsByCommand (its hand run is `ravenseat start <id> --run <attempt>`). lib/__tests__/clientContract.test.ts checks each one.
 // The default client also exports transcripts (lib/clients/claude/transcript.js): where its transcripts live and how
 // the core finds and reads them; the core asks clientFor().transcripts instead of building a Claude path itself, and
 // transcriptsOf(rowOrAttempt) (HN-2) for a stored row or attempt, null when that client keeps no transcript.
@@ -66,6 +67,8 @@ const ENTRIES = Object.freeze([
   // AG-INT-1: Antigravity adapter, like Codex never an agent of the orchestrator (agentOf empty). A host since its live round
   // (SELF-LIVE-AGY, agy 1.6.4): takeover to merge and a restart, with no other client on the machine's PATH.
   entry(lazyAdapter('antigravity', () => require('./antigravity/index.js')), { host: true, agentOf: [], legacySource: false }),
+  // ACP-CLIENT-1: an agent that speaks ACP, made from a description (./acp/adapter.js). It cannot lead a queue.
+  entry(lazyAdapter('opencode', () => require('./opencode/index.js')), { host: false, agentOf: [], legacySource: false }),
 ]);
 
 /** The adapters, in registry order. */

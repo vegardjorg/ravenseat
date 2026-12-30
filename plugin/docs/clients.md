@@ -14,6 +14,9 @@ machine without Claude Code, see [Start with only Codex](#start-with-only-codex)
 | Review with `ravenseat xreview` (the external review; runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | yes, tried twice; told to change nothing, an instruction and not a block |
 | What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | one live round on Windows with codex-cli 0.179.0 as the only client: small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#codex)) | one live round on Windows with agy 1.6.4 as the only client: three small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#antigravity)) |
 
+OpenCode can also build, review and do triage when you choose it, but it has not been tried with a real OpenCode yet: see
+[OpenCode and other ACP agents](#opencode-and-other-acp-agents).
+
 macOS is not tested. Codex and Antigravity have each led one small queue, not a long day of work. An adapter in the
 code is no promise that a client works for you: start with one small task.
 
@@ -116,6 +119,7 @@ Other coding clients run tracks or reviews through the same deliver and receive 
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
 | Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only where its sandbox starts; tried in one live round ([Codex](#codex)) |
 | Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on; when Antigravity leads the queue, `fill` prints a start command for the session to run | writes with full access; tried in one live round ([Antigravity](#antigravity)) |
+| OpenCode | `opencode` | by hand: `ravenseat pick <id>` prints a `ravenseat start` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.opencode.autoLaunch` on | full access; not yet tried live ([OpenCode](#opencode-and-other-acp-agents)) |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).
@@ -372,3 +376,35 @@ that opens a push, and a compaction that a long session reaches by its own size 
   line above), `usage` no, `hooks` no, `cloud` no.
 
 **To be checked:** what is still unverified is listed in the adapter's `readiness` and the facts in `lib/clients/antigravity/facts.js`.
+
+## OpenCode and other ACP agents
+
+**Not yet tried live.** This part is built from OpenCode's documentation and tested with a made-up agent. Start with one small task.
+
+Some coding agents speak a shared protocol, the Agent Client Protocol (ACP). Ravenseat can make a client from a short description of
+such an agent (`lib/clients/acp/adapter.js`). OpenCode is the first one, and the only one so far.
+
+**To use it:** install it (`npm install -g @opencode/cli`) and sign in with `opencode auth login` in your own terminal. If you use a key in
+a variable instead, name that variable in `tracks.launchEnvPass`, or OpenCode does not get it. There is no setup step. Nothing goes to
+OpenCode before you choose it:
+
+- one task: `"client": "opencode"`, with `"model": "provider/model"` and an effort if you like;
+- a kind of work, all reviews, the security review or triage: the Routing tab on the board, or `ravenseat route`;
+- its own tasks started by `fill`: `clients.opencode.autoLaunch`.
+
+**What works:** it builds, reviews and does triage as a run of its own. The model and effort are set before the mission is sent. A model it
+does not have ends the run with a reason that names the ones it offers. An effort is used only when the model has a choice of it.
+When it is not installed, not signed in, lacks the model or is out of quota, the run says so. A review then goes to the client
+that leads the queue, and a task waits for you.
+
+**What differs from Codex and Antigravity:**
+
+- It cannot lead the queue, and it cannot do the external review (`ravenseat xreview`).
+- No count of tokens. The cost is there only when the agent tells it.
+- A reviewer has no sandbox. It is told to change nothing, and Ravenseat refuses an edit it asks to make, but nothing stops it from
+  writing without asking. OpenCode allows every tool by itself unless your own OpenCode settings say otherwise.
+- Ravenseat's hooks do not run in it, so no file is closed to it and only git's own check stops a push.
+- What it reads goes to the provider of the model you choose.
+- Ravenseat cannot tell if it is signed in, and says so in `ravenseat doctor`. It never reads a sign-in file.
+- The line for a hand run is a Ravenseat command (`ravenseat start <id> --run <attempt>`), since nobody can type the protocol by hand.
+- On Windows, Ravenseat needs `opencode.exe`, or `opencode.cmd` with its npm package beside it. When neither can be started, it says so.

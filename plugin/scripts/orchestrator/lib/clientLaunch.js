@@ -16,7 +16,8 @@
 //      tasks), else tracks.launch. No adapter has launch() today, so lib/clients/index.js launchThroughClient falls
 //      back to trackLauncher.launchTrack and the launch file carries the client.
 // HOST-WORK-1, SELF-CORE-1: a client with a `builder` is launched for all classes, tracks only (buildHost), so step 3 falls
-// away. A launcher of the user's own (step 4) comes first, else Ravenseat's own, client-runner.mjs (lib/clientRunner.js).
+// away for it, unless it is a read-only one. A launcher of the user's own (step 4) comes first, else Ravenseat's own,
+// client-runner.mjs (lib/clientRunner.js).
 // Step 2 (buildsHere): the host's own client needs no setting and no setting stops it, since it is who the queue runs on.
 // Another client on a host without agents of its own needs none either (the task would wait for ever), but autoLaunch false
 // turns it off. A host with agents of its own (Claude Code) keeps step 2 for every other client, and step 1 for its own.
@@ -156,7 +157,8 @@ function launchable(o, cfg, { clients = registry(), hostId = null, asked = false
   if (!chosen && !buildsHere(cfg, id, builds, clients)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
   if (builds) {
     if ((o?.role ?? 'track') !== 'track') return { ok: false, why: `${id} is started as a builder only here` };
-  } else {
+  }
+  if (!builds || adapter.readOnlyOnly === true) {
     const ready = readyFor(adapter, o?.class, o?.delivery);
     if (!ready.ok) return { ok: false, why: ready.why };
   }
@@ -280,18 +282,56 @@ const markPrepared = (attempts, { d, now, reason, rollback }) =>
   (attempts ?? []).map((x) => (x.id === d.attempt_id && x.state === 'reserved' && !x.prepared?.taken ? { ...x, prepared: { at: now, d, reason, rollback } } : x));
 
 /**
+ * The run of an attempt that waits for a person, when its client is one that only Ravenseat can start (the adapter's
+ * `startsByCommand`), else null. The person typed the command, so it needs no switch: that is the choice (`routed`).
+ * @returns {{ d: object, reason: string, rollback: boolean }|{ error: string }|null}
+ */
+function handPrepared(t, x, { cfg = require('./queueConfig.js').config(), clients = registry(), hostId = null } = {}) {
+  const client = require('./taskFields.js').clientOf(t);
+  // The attempt knows its own scratchpad: resume does not save another one on the task.
+  const scratch = x.work_root ?? t.scratchpad;
+  if (!client || clients.source(client)?.startsByCommand !== true || !scratch) return null;
+  const { round } = x; // 0: the first start
+  const trackId = round ? `${t.id}-r${round}` : t.id;
+  const [folder] = require('./scratchRoots.js').promptRoots(scratch, t.scratchpad, { folder: require('./queueConfig.js').dataFolder() });
+  const promptFile = require('node:path').join(folder, `prompt-${trackId}.md`);
+  const name = `${t.id} ${x.id}`;
+  if (!require('node:fs').existsSync(promptFile)) return { error: `${name} cannot be started: its mission file ${promptFile} is not there` };
+  const { model, effort, explicitEffort } = require('./routeTable.js').modelFor(t, { cfg });
+  const d = {
+    ...require('./logic/missionDescriptor.js').missionDescriptor(t, {
+      client, trackId, promptFile, baseSha: x.base_sha ?? null, attemptId: x.id, reportFile: x.artifacts?.report ?? null, model, effort, explicitEffort, isNew: !round,
+    }),
+    routed: true,
+  };
+  const can = launchable(d, cfg, { clients, hostId, asked: true });
+  return can.ok ? { d, reason: 'start', rollback: !round } : { error: `${name} cannot be started: ${can.why}` };
+}
+
+/**
  * Takes a prepared run for the command that will run it (under the queue lock): only the first command gets it.
+ * One that pick or resume reserved for a client no person can run by hand (`startsByCommand`) is prepared here (handPrepared).
  * @param {object} t the queue task (changed in place)
+ * @param {{ now: string, cfg?: object, clients?: object, hostId?: string|null }} o all but now: tests
  * @returns {{ prepared: { d: object, reason: string, rollback: boolean } } | { said: string } | { error: string }} said: one
  *   line why nothing starts, which is no error
  */
-function takePrepared(t, attemptId, { now }) {
+function takePrepared(t, attemptId, { now, ...deps }) {
   const x = (t.attempts ?? []).find((y) => y.id === attemptId);
   if (!x) return { error: `${t.id} has no attempt ${attemptId}` };
   const name = `${t.id} ${attemptId}`;
   if (x.state === 'ended') return { said: `${name} has ended${x.outcome ? ` (${x.outcome})` : ''}. Nothing new was started.` };
   const taken = x.launched?.at ?? x.prepared?.taken;
   if (taken) return { said: `${name} was started before (${taken}). Nothing new was started.` };
+  const byHand = !x.prepared && x.state === 'reserved' && ['picked', 'running', 'review'].includes(t.status) ? handPrepared(t, x, deps) : null;
+  if (byHand?.error) return byHand;
+  if (byHand) {
+    if (t.status === 'picked') Object.assign(t, { status: 'running', started: now });
+    // From here it is a run of the queue's: with picked_by left on, the pulse and the slot count would skip it.
+    delete t.picked_by;
+    delete t.picked_at;
+    x.prepared = { at: now, ...byHand };
+  }
   if (!x.prepared?.d || x.state !== 'reserved') return { error: `${name} is not prepared to run in a command: fill, start and resume print the command when it is` };
   if (!['running', 'review'].includes(t.status)) return { said: `${t.id} is ${t.status}, so ${attemptId} is not started.` };
   const { d, reason, rollback } = x.prepared;

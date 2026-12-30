@@ -1715,11 +1715,18 @@ function projectFiles(root, onTips = () => {}) {
  * `setup --client codex|antigravity`: the client's own setup, a dry run unless --apply (CODEX-HOST-SETUP-1: Codex gets
  * its hook file in the user's Codex folder, and a new project its queue files, projectFiles; AGY-HOST-SETUP-1: Antigravity gets
  * its plugin in the project's .agents). No setting comes first. An --apply is the owner's: the command line asks
- * lib/approval/hostOwner.js first. An --apply that went well asks the same question as a plain setup about what is off, the
+ * lib/approval/hostOwner.js first. A client with nothing to set up (`install` in clients/table.js) gets one line. An --apply that went well asks the same question as a plain setup about what is off, the
  * backup first (setupTips, once), above the client's closing lines: the next step stays last. Returns the exit code.
  */
 export function clientSetup({ args, out = console.log, err = console.error, ...o }) {
   const CXS = require('./lib/clients/codex/setupApply.js');
+  const { CLIENTS } = require('./lib/clients/table.js');
+  const asked = String(args[args.indexOf('--client') + 1] ?? '').toLowerCase();
+  if (Object.hasOwn(CLIENTS, asked) && CLIENTS[asked].install) {
+    const { name, install, signInWith } = CLIENTS[asked];
+    out(`${name} needs no setup, and it cannot lead the queue. Install it with ${install}, sign in with ${signInWith}, then choose it: ravenseat route.`);
+    return 0;
+  }
   let tips = null; // the ones setupProject gave (and recorded) for a new project
   const files = (root) => projectFiles(root, (t) => (tips = t));
   const closing = []; // from the approval in Codex or the next step on

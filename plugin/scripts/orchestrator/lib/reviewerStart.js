@@ -94,7 +94,7 @@ const OUTCOMES = Object.freeze({
 });
 
 /** The outcomes that say the client could not run at all, so the host does a helper that was sent to another client. */
-const HOST_TAKES_OVER = new Set(['not-signed-in', 'quota', 'failed-start']);
+const HOST_TAKES_OVER = new Set(['not-signed-in', 'quota', 'no-model', 'failed-start']);
 
 /** What a helper is told about its session, unless its adapter says it otherwise (`helper.note`). */
 const NOTE = 'You run as a command with Read, Grep and Glob only: there is no shell, so no git. Your last message is your whole answer.';
@@ -209,7 +209,7 @@ function startOne(x, { adapter, host = null, root, cfg, review, clients, inComma
   for (const f of [report, besides(x.prompt, 'answer.md'), files.run, files.state, besides(x.prompt, 'stop.json')]) fs.rmSync(f, { force: true });
   const bound = RI().bindingOf(x.message);
   const program = d.findProgram(h.program, { script: h.script });
-  if (!program) throw new Error(`${adapter.id} is not installed (no ${h.program} to start on PATH)`);
+  if (!program) throw new Error(adapter.notFound?.() ?? `${adapter.id} is not installed (no ${h.program} to start on PATH)`);
   const access = accessOf(h, program, root, d);
   const fallback = host && fallbackOf(x, host, { root, review }, d);
   if (fallback) fs.rmSync(fallback.report_file, { force: true });
@@ -756,7 +756,8 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
     }
     for (const [from, to] of [['session', 'session_id'], ['cost', 'cost_usd'], ['usage', 'usage']]) if (e[from] != null) record[to] = e[from];
     // Only a client with its own transport can go on with another model than the one asked for, so only there it is recorded.
-    if (adapter.helper.transport) for (const k of ['model', 'effort', 'changed']) if (e[k] != null) record[k] = e[k];
+    // An effort of null is said too: the model in use has no choice of effort.
+    if (adapter.helper.transport) for (const k of ['model', 'effort', 'changed']) if (e[k] != null || (k === 'effort' && e[k] === null)) record[k] = e[k];
     if (e.error != null) seen.error = e.error;
     if (e.agent === false) end('no-agent');
     if (e.readOnly === false) end('not-read-only');

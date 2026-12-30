@@ -50,6 +50,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The core can follow an agent that speaks the open Agent Client Protocol (ACP) as a builder or a reviewer, with its model and effort set before the prompt and a later change said when it ends; no client uses it yet.
 - A task type of your own now decides which client, model and effort build its tasks, and can add text to their mission; what a task says itself still comes first, and `fill`, `start` and `info` say what came from the type.
 - Choose the effort for each kind of work, reviews too, beside its client and model, on the Routing tab or with `ravenseat route <kind> <client> --effort <level>`.
+- OpenCode can build, review and do triage when you choose it, for one task or for a kind of work. Not yet tried with a real OpenCode.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

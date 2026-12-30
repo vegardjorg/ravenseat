@@ -561,6 +561,7 @@ function changesText(list, file) {
 const FAILURES = Object.freeze({
   'not-signed-in': 'the client is not signed in (if it signs in through an environment variable, name that variable in tracks.launchEnvPass)',
   quota: 'the client has no quota left',
+  'no-model': 'the client does not have the model it was given',
   'no-final-message': 'the client ended without a final message',
   'denied-tool': 'the client was denied a tool it asked for, so its work may not be whole',
   unfinished: 'the client did not finish its work, and its error text says why',
@@ -715,6 +716,7 @@ async function runBuilder(p, { adapter, program, transport = adapter.builder.tra
     log('client_event', e.log, false);
     if (e.prompted) log('prompt_sent', prompt);
     for (const k of ['model', 'effort', 'changed', 'session', 'cost', 'usage', 'denials', 'error']) if (e[k] != null) seen[k] = e[k];
+    if (e.effort === null) seen.effort = null; // it went over to a model with no choice of effort
     if (e.permission) log('permission', line.permission(e.permission));
     // Fails closed: the session must have given its client's proofs before its first own turn, and before any success.
     if (proves.every((x) => e[x] === true)) seen.shown = true;
@@ -847,7 +849,7 @@ async function launchRun(launchFile) {
   const place = checkPlace(p);
   if (place) throw new Error(place);
   const { adapter, program } = programFor(p);
-  if (!program) throw new Error(`${adapter.id} is not installed (no ${adapter.builder.program} to start on PATH)`);
+  if (!program) throw new Error(adapter.notFound?.() ?? `${adapter.id} is not installed (no ${adapter.builder.program} to start on PATH)`);
   const detached = takeBranch(p);
   if (detached) throw new Error(detached);
   const note = placeFiles(p, adapter); // before checkStart, which judges what it placed too

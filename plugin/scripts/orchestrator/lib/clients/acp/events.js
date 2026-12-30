@@ -17,6 +17,9 @@ const MAX_TEXT = 4 * 1024 * 1024;
 
 const word = (v) => String(v ?? 'unknown').slice(0, 40);
 
+/** Does the content of a tool call show a change to a file? */
+const showsDiff = (content) => [content].flat().some((c) => c?.type === 'diff');
+
 /**
  * What must be remembered of one session: the kind of each tool call, and the text. The final text is what the agent said
  * after its last tool call, or the last text before it when it said nothing more. Thoughts are never in it.
@@ -27,10 +30,11 @@ function collect() {
   let last = '';
   let message = null;
   return {
-    /** Notes a tool call or an update of one. A call that was once said to change files stays one that does. */
+    /** Notes a tool call or an update of one. A call that was once said to change files, or showed a diff, stays one that does. */
     tool(u) {
       const isNew = !kinds.has(u.toolCallId);
-      if (isNew || (typeof u.kind === 'string' && !EDITS.has(kinds.get(u.toolCallId)))) kinds.set(u.toolCallId, u.kind ?? null);
+      const kind = showsDiff(u.content) && !EDITS.has(u.kind) ? 'edit' : u.kind;
+      if (isNew || (typeof kind === 'string' && !EDITS.has(kinds.get(u.toolCallId)))) kinds.set(u.toolCallId, kind ?? null);
       return isNew;
     },
     kindOf: (id) => kinds.get(id) ?? null,
@@ -134,4 +138,4 @@ function readEvent(raw) {
   }
 }
 
-module.exports = { EDITS, collect, optionOf, valueIn, readEvent };
+module.exports = { EDITS, showsDiff, collect, optionOf, valueIn, readEvent };

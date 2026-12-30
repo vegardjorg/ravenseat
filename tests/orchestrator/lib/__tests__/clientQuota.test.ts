@@ -340,6 +340,6 @@ describe('one line per installed client', () => {
       });
     expect(await look({ codex: 'installed', antigravity: 'restart' }, 'claude', false)).toEqual(['claude', 'codex', 'antigravity']);
     expect(await look({ codex: 'missing', antigravity: 'unknown' }, 'codex', false)).toEqual(['codex']);
-    expect(await look({ codex: 'missing', antigravity: 'missing' }, 'codex', true)).toEqual(['claude', 'codex']);
+    expect(await look({ codex: 'missing', antigravity: 'missing', opencode: 'missing' }, 'codex', true)).toEqual(['claude', 'codex']);
   });
 });

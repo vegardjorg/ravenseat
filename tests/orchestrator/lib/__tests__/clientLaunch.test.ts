@@ -613,6 +613,15 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
     });
   });
 
+  it('ACP-CLIENT-1: a read-only client gets no writing work, also when it has a builder and the user chose it', () => {
+    const only = { id: 'codex', builder: CL.clientFor('codex').builder, readOnlyOnly: true };
+    const clients = { ...CL, currentHost: () => 'claude', clientFor: (id: string) => (id === 'codex' ? only : CL.clientFor(id)) };
+    const can = (o: object) => CLN.launchable({ client: 'codex', ...o }, {}, { clients, asked: true });
+    expect(can({ class: 'K' })).toMatchObject({ ok: false, why: expect.stringContaining('only') });
+    expect(can({ class: 'U' }).ok).toBe(true);
+    expect(can({ class: 'U', delivery: 'code' }).ok).toBe(false);
+  });
+
   it('readyFor: read-only takes U only; unknown readiness is refused', () => {
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U')).toEqual({ ok: true, why: null });
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'K').ok).toBe(false);
