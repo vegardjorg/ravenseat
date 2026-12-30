@@ -122,7 +122,11 @@ describe('a change', () => {
     expect(change({ clientRoutes: { adversarial: 'codex' } }, 'adversarial', 'standard')).toEqual({});
     // A choice for another row, and one that is refused, leave it.
     expect(change(own, 'review', 'standard').clientRoutes).toEqual({ adversarial: { client: 'codex', model: 'gpt-5' } });
-    expect(change(own, 'adversarial', 'claude', 'opus')).toMatch(/no setting for a model/);
+    expect(change(own, 'adversarial', 'claude,codex', 'opus')).toMatch(/^two agents take no model or effort/);
+    // With a model or an effort the choice is the route, and the list goes: there is one choice in one place.
+    const withModel = change(own, 'adversarial', 'claude', 'opus');
+    expect(withModel).toEqual({ clientRoutes: { adversarial: { client: 'claude', model: 'opus' }, review: 'codex' }, adversarialReview: { enabled: true } });
+    expect(used(withModel)).toMatchObject({ agents: ['claude'], model: 'opus', effort: null });
   });
 
   it('reset sets every row back, also a role without a row, and leaves the other settings', () => {
@@ -142,7 +146,7 @@ describe('a change', () => {
     expect(change({}, 'reviews', 'codex')).toMatch(/unknown kind of work/);
     expect(change({}, 'review', 'claude', 'gpt-5')).toMatch(/does not take the model/);
     expect(change({}, 'review', 'codex', 'a b')).toMatch(/no spaces/);
-    expect(change({}, 'adversarial', 'codex', 'x')).toMatch(/no setting for a model/);
+    expect(change({}, 'adversarial', 'claude', 'gpt-5')).toMatch(/does not take the model/);
     expect(change({}, 'adversarial', 'codex,codex')).toMatch(/one or two different/);
     expect(change({}, 'review', 'claude,codex')).toMatch(/one client/);
   });
@@ -158,7 +162,7 @@ describe('a change', () => {
     expect(RT.waitingWhy(review, refusals(), host, [])).toBeNull();
     // The code goes where the work is done now, not where the setting points.
     expect(RT.rowLines(review, no, host, out)[0]).toBe('Review (review): Codex, its usual model. Code goes to Anthropic: Claude does it now.');
-    expect(RT.rowLines(adversarial, no, host, out)[0]).toBe('External review (adversarial): Codex. Code goes to no company: nobody does it now.');
+    expect(RT.rowLines(adversarial, no, host, out)[0]).toBe('External review (adversarial): Codex, its usual model. Code goes to no company: nobody does it now.');
     const two = rows({ adversarialReview: { agents: ['claude', 'codex'] } }).adversarial;
     expect(RT.rowLines(two, no, host, out)[0]).toContain('Code goes to Anthropic: Claude does it now.');
   });
@@ -214,7 +218,9 @@ describe('the effort of a choice', () => {
   it('a level nobody knows, one for `standard` and one for a row that has none to choose are refused', () => {
     expect(withEffort({}, 'review', 'codex', null, 'huge')).toBe('effort must be one of low, medium, high, max');
     expect(withEffort({}, 'review', 'standard', null, 'low')).toBe('standard takes no effort');
-    for (const kind of ['adversarial', 'issues']) expect(withEffort({}, kind, 'claude', null, 'low'), kind).toMatch(/^the effort of .* cannot be chosen$/);
+    expect(withEffort({}, 'issues', 'claude', null, 'low')).toMatch(/^the effort of .* cannot be chosen$/);
+    expect(withEffort({}, 'adversarial', 'claude,codex', null, 'low')).toMatch(/^two agents take no model or effort/);
+    expect(withEffort({}, 'adversarial', 'codex', null, 'low')).toEqual({ clientRoutes: { adversarial: { client: 'codex', effort: 'low' } } });
   });
 
   it('one in the file that is not used is said on its row: a wrong level, and one for a row that has none', () => {

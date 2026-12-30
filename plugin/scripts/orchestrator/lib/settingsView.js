@@ -154,7 +154,12 @@ function valueOf(row, { config, queue }) {
   if (row.key.startsWith('proposals.autoAccept.'))
     return PR.rulesFor(config?.proposals?.autoAccept, q)[row.key.slice('proposals.autoAccept.'.length)];
   if (row.key === 'helpers') return isObject(q.helpers) ? q.helpers : {};
-  if (row.key === REVIEW_AGENTS_KEY) return require('./advReview.js').reviewAgentsOf(config);
+  if (row.key === REVIEW_AGENTS_KEY) {
+    // One agent with a model or an effort of its own stands in clientRoutes, and comes before the list.
+    const AR = require('./advReview.js');
+    const { agents } = AR.settingsOf(config);
+    return agents.length ? agents : AR.reviewAgentsOf(config);
+  }
   // B7-SETTINGS-PRUNE-PERMS (audit 1.6): the permission switches are stored per person in queue.json, over the project's
   // file field by field (the same merge as lib/permissionSync.js switchesFor). With the master off no rule is written,
   // so every sub-row is off too.

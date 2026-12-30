@@ -412,11 +412,14 @@ function closedReads(root, closed) {
   return rules.map((r) => `Read(/${r})`);
 }
 
-/** `root` with `closed`: the project folder it may read around in, and the paths there it may not (lib/advReview.js aroundOf). */
-function reviewRun({ prompt, model, root = null, closed = null }) {
+/**
+ * `root` with `closed`: the project folder it may read around in, and the paths there it may not (lib/advReview.js aroundOf).
+ * `effort`: the user's own choice, before the one in the agent file.
+ */
+function reviewRun({ prompt, model, effort: chosen = null, root = null, closed = null }) {
   const deny = root ? closedReads(root, closed) : null;
   const own = helper.settings({ role: require('../../advReview.js').REVIEWER });
-  const effort = own.effort === 'low' ? 'medium' : own.effort;
+  const effort = chosen ?? (own.effort === 'low' ? 'medium' : own.effort);
   return {
     command: helper.program,
     script: helper.script,

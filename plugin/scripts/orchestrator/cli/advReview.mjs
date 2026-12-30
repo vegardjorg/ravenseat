@@ -38,6 +38,8 @@ const AR = () => require('./lib/advReview.js');
 
 /** How much of a run's output is kept, to say why it failed. */
 const TAIL = 4_000;
+/** How long an agent that is talked to may take to end after its time is up, before this process goes on without it. */
+const STOP_WAIT_MS = 20_000;
 
 /** AGY-WAIT-REST-1: does the host end what a command started when the command ends (lib/waitMode.js)? Then launch starts nothing. */
 const endsHere = () => require('./lib/waitMode.js').endsWithCommand(FOLDER);
@@ -100,15 +102,65 @@ export function gitText(args, { timeoutMs } = {}) {
 }
 
 /**
+ * The environment of an agent outside the session: an allowlist. The mark tells the hooks in that program that its prompt is not
+ * the owner's (lib/ownerWait.js isHelperRun).
+ */
+const agentEnv = (envPass) =>
+  HW.hiddenWindowsEnv(require('./lib/outsideEnv.js').outsideEnv({ extra: { [require('./lib/ownerWait.js').HELPER_RUN_ENV]: '1' }, allowPass: envPass }));
+
+/**
+ * Runs an agent that talks both ways (clients/acp/adapter.js reviewRun `talk`) to its end or the time limit: { code, tail,
+ * timedOut } as exec, with `read` { text, failure, error } as an adapter's reviewAnswer, `used` { model, effort } as the agent
+ * says them, and `prompted`: whether the prompt was sent. The sign-in of its provider can be a variable that only the user can
+ * name, so tracks.launchEnvPass is passed too. `transport`, `pass` and `stopWaitMs`: the tests' own.
+ */
+export async function talk(command, args, { cwd, timeoutMs, envPass, talk: t, transport = t.transport, pass = CONFIG.tracks?.launchEnvPass, stopWaitMs = STOP_WAIT_MS }) {
+  const read = { text: '', failure: null, error: null };
+  const used = {};
+  let prompted = false;
+  let finished = false;
+  let timedOut = false;
+  let giveUp;
+  const gone = new Promise((r) => (giveUp = r));
+  const onEvent = (raw) => {
+    const e = t.readEvent(raw);
+    for (const k of ['model', 'effort']) if (e[k] !== undefined) used[k] = e[k];
+    if (e.prompted) prompted = true;
+    if (e.error != null) read.error = e.error;
+    if (!e.finished) return;
+    finished = true;
+    Object.assign(read, { text: e.text ?? '', failure: e.failure ?? null });
+  };
+  const env = { ...t.envDefaults, ...agentEnv([...envPass, ...(Array.isArray(pass) ? pass : [])]) };
+  const run = transport({ command, args, cwd, env, onEvent, session: t.session });
+  const result = (code, tail) => ({ code, tail: String(tail ?? '').slice(-TAIL), timedOut, read, used, prompted });
+  const timers = [setTimeout(() => {
+    timedOut = !finished; // an answer that is whole counts, also when the agent is slow to end
+    run.stop();
+    timers.push(setTimeout(() => {
+      run.stop({ now: true });
+      giveUp({ code: finished && !read.failure ? 0 : null });
+    }, stopWaitMs));
+  }, timeoutMs)];
+  try {
+    await run.start({ input: t.input });
+    const { code } = await Promise.race([run.finish(), gone]);
+    return result(code, run.errorText());
+  } catch (e) {
+    return result(null, e?.message ?? e);
+  } finally {
+    timers.forEach(clearTimeout);
+  }
+}
+
+/**
  * Runs a program to its end or the time limit: { code, tail, timedOut }. `outFile`: a file that gets all of its stdout, which is then
  * not in the tail. Throws only when that file cannot be opened. `start` and `kill`: the tests' own.
  */
 export function exec(command, args, { cwd, timeoutMs, envPass, outFile = null, start = spawn, kill = require('./lib/treeRun.js').killTree }) {
   return new Promise((resolve) => {
     const out = outFile ? fs.openSync(outFile, 'w') : null;
-    // The mark tells the hooks in that program that its prompt is not the owner's (lib/ownerWait.js isHelperRun).
-    const extra = { [require('./lib/ownerWait.js').HELPER_RUN_ENV]: '1' };
-    const env = HW.hiddenWindowsEnv(require('./lib/outsideEnv.js').outsideEnv({ extra, allowPass: envPass }));
+    const env = agentEnv(envPass);
     let tail = '';
     let timedOut = false;
     let timer = null;
@@ -181,6 +233,7 @@ function deps() {
     logged: (since) => require('./lib/findingLog.js').read(null, { since }).rows,
     resolve: (bin, script) => AR().findProgram(bin, { script }),
     exec,
+    talk,
     probe: { root: MAIN_TREE },
     // ADV-VERIFY-1 (lib/advVerify.js): the helper that checks the findings, their verdicts and their tasks.
     startCheck: (x, o) => require('./lib/reviewerStart.js').startCheck(x, { root: MAIN_TREE, cfg: CONFIG, ...o }),
@@ -288,7 +341,7 @@ export function xreviewNow({ agents, from }) {
   const claude = require('./lib/clients/index.js').runsAsAgent('claude') ? '' : '; claude sends it to Anthropic, with tools that can only read';
   if (!named && !set.enabled)
     die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. ${AR().goesWhere()}${claude}.`);
-  const { model, problem } = named ? { model: null, problem: null } : set; // --agents comes before the route
+  const { model, effort, problem } = named ? { model: null, effort: null, problem: null } : set; // --agents comes before the route
   let list = named ?? set.agents;
   if (!named && !set.chosen) {
     const reads = AR().withReader(d, set, { from: startAfter(d, from) ?? stateHere().last, to: AR().tipOf(d) });
@@ -302,7 +355,7 @@ export function xreviewNow({ agents, from }) {
   // A start that waits stays in line behind this one, and the count starts none (next: false).
   keepUnrun();
   AR().tick({ ...d, show: false, next: false });
-  const r = AR().start(d, { by: 'command', agents: list, model, problem, from: startAfter(d, from) });
+  const r = AR().start(d, { by: 'command', agents: list, model, effort, problem, from: startAfter(d, from) });
   if (!r.ok) die(`Nothing was started: ${r.reason.replace(/\.$/, '')}.`);
   const { running } = AR().readState(FOLDER);
   console.log(`${r.id}: ${Object.keys(running?.agents ?? {}).join(' and ')} on ${String(running?.from).slice(0, 12)}..${String(running?.to).slice(0, 12)}. The joint list comes in a pulse (XREVIEW IN).`);

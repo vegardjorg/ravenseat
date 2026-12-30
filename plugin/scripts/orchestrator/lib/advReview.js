@@ -1,7 +1,7 @@
 // =============================================================
 // advReview.js: the external review of the base branch that starts by itself every N commits, or on command (ADV-REVIEW-1). It was
-// called adversarial review before XREVIEW-FRESH-EYES-1; setting keys, file names and saved data keep that name. One or two agents (claude, codex, antigravity) read the same package, and the orchestrator gets one
-// joint list to judge.
+// called adversarial review before XREVIEW-FRESH-EYES-1; setting keys, file names and saved data keep that name. One or two agents
+// (a client in clients/table.js each) read the same package, and the orchestrator gets one joint list to judge.
 //
 // OFF BY DEFAULT (adversarialReview.enabled). Off, with no review started by a command, a tick reads no git, writes
 // nothing and says nothing.
@@ -44,7 +44,8 @@
 // project folder, for the private check of a plan or report), forStore (lib/storeText.js when left out), clients
 // (lib/clients/index.js when left out), resolve(bin, script) (findProgram; left out, begin does not ask if a program is
 // installed), builders({ from, to, what }) (buildersOf; left out, the leader built it all), quota(name) -> 'low', 'ok' or
-// 'unknown' (left out: unknown) }; for runAgent also exec(command, args, o) (o.outFile: the file that gets all of its stdout), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
+// 'unknown' (left out: unknown) }; for runAgent also exec(command, args, o) (o.outFile: the file that gets all of its stdout) and
+// talk(command, args, o) (an agent that is talked to: cli/advReview.mjs), for runAgent and noteOf probe (accessOf; left out, nothing is asked), and for the check of the findings what lib/advVerify.js names.
 //
 // Used by: cli/advReview.mjs, push-check.mjs, cli/plans.mjs, cli/merge/receive.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
@@ -60,7 +61,7 @@ const AV = () => require('./advVerify.js');
 const FAMILY = require('./store/families.js').family('adv-review');
 
 /** The agents that can be chosen, and the reviewer a Claude Code session starts. */
-const AGENTS = Object.freeze(Object.keys(CLIENTS).filter((id) => !CLIENTS[id].noReview));
+const AGENTS = Object.freeze(Object.keys(CLIENTS));
 const REVIEWER = 'reviewer-challenger';
 const MAX_AGENTS = 2;
 /** The starts besides the count of commits (adversarialReview.starts), and how each names what it reviews. */
@@ -138,8 +139,8 @@ const reviewAgentsOf = (config) => (noneChosen(config) ? [] : listOf(config.adve
 
 /**
  * The settings, with the default for a value that cannot be used (`badEvery`: that value, which status names). `agents`: who
- * gets the code (reviewAgentsOf); `chosen`: the user named them. A route for the adversarial review (clientRoutes.adversarial) comes before the list, with its `model`; one
- * that is wrong names nobody (`problem`), so nothing is sent.
+ * gets the code (reviewAgentsOf); `chosen`: the user named them. A route for the adversarial review (clientRoutes.adversarial) comes
+ * before the list, with its `model` and `effort`; one that is wrong names nobody (`problem`), so nothing is sent.
  */
 function settingsOf(config) {
   const c = config?.adversarialReview ?? {};
@@ -156,12 +157,17 @@ function settingsOf(config) {
     agents: route ? [route.client].filter(Boolean) : reviewAgentsOf(config),
     chosen: Boolean(route) || !noneChosen(config),
     model: (used ? used(route.model) : route?.model) ?? null,
+    effort: route?.effort ?? null,
     problem: route?.problem ?? null,
+    effortProblem: route?.effortProblem ?? null,
   };
 }
 
-/** An agent with its model: as a line names it, and as `sent` does. */
-const withModel = (name, model) => (model ? `${name} (${model})` : name);
+/** An agent with its model and effort as a line names it, and with its model as `sent` does. */
+const withModel = (name, model, effort = null) => {
+  const has = [model, effort && `effort ${effort}`].filter(Boolean).join(', ');
+  return has ? `${name} (${has})` : name;
+};
 const who = (name, model) => (model ? `${name}:${model}` : name);
 
 /**
@@ -169,7 +175,6 @@ const who = (name, model) => (model ? `${name}:${model}` : name);
  * background run) always; else its adapter must have a review run of its own, and is asked if it is ready.
  */
 function agentCheck(name, CL) {
-  if (CLIENTS[name].noReview) return { ok: false, reason: `${name} has no review run yet` };
   if (CL.runsAsAgent(name)) return { ok: true, reason: null, session: true };
   const adapter = CL.clientFor(name);
   if (!adapter.reviewReady) return { ok: false, reason: `${name} reviews only in a queue it leads, and ${CL.currentHost()} leads this one` };
@@ -180,7 +185,7 @@ function agentCheck(name, CL) {
 /** The chosen agents: { agents, session (those of them this session starts), refused: [{ name, reason }] } or { error }. */
 function chooseAgents(names, clients = clientsOf()) {
   const list = [...new Set(listOf(names))];
-  const unknown = list.filter((n) => !Object.hasOwn(CLIENTS, n)); // one with no review run is known, and refused below with that reason
+  const unknown = list.filter((n) => !Object.hasOwn(CLIENTS, n));
   if (unknown.length) return { error: `unknown review agent ${unknown.join(', ')}; choose from ${AGENTS.join(', ')}` };
   if (!list.length || list.length > MAX_AGENTS) return { error: `choose one or two review agents: ${AGENTS.join(', ')}` };
   const checked = list.map((name) => ({ name, ...agentCheck(name, clients) }));
@@ -199,16 +204,34 @@ const PREFER = Object.freeze([...AGENTS].sort((a, b) => orderOf(a) - orderOf(b))
 /** What `xreview now` says before one is named: which company each client that runs as a command sends the code to, and what it can reach. */
 const goesWhere = () =>
   Object.entries(CLIENTS)
-    .filter(([, c]) => c.program && !c.noReview)
+    .filter(([, c]) => c.program)
     .map(([id, c], i) => `${id} sends ${i ? 'it' : 'the code'} to ${c.company}${c.reviewAccess ? `, and ${c.reviewAccess}` : ''}`)
     .join('; ');
-const company = (name) => require('./routeTable.js').companyOf(name);
+const company = (name, model) => require('./routeTable.js').companyOf(name, model);
+
+// A client that runs models of many companies (`providerModels`) is of the provider in its model's name, "provider/model". So
+// a builder that is one is named with its model, as `who` does: "opencode:anthropic/claude-x".
+
+const clientOf = (builder) => String(builder).split(':', 1)[0];
+const modelIn = (builder) => String(builder).slice(clientOf(builder).length + 1) || null;
+const runsMany = (builder) => CLIENTS[clientOf(builder)]?.providerModels === true;
+/** The company behind a builder, or behind an agent with its model; null when it cannot be told. */
+const providerOf = (builder, model = modelIn(builder)) => require('./routeTable.js').providerOf(clientOf(builder), model);
+/** Is this agent of the same provider as a builder? One that cannot be told counts as no: sameNote says it. */
+function sameAs(built, name, model = null) {
+  const own = providerOf(name, model);
+  return listOf(built).some((b) => (!runsMany(name) && b === name) || (own !== null && own === providerOf(b)));
+}
+const buildersText = (built) => built.map((b) => withModel(clientOf(b), modelIn(b))).join(' and ');
+/** May this client be picked with nobody naming it? One whose company hangs on the model never is. */
+const canPick = (d, name) => clientsOf(d).clientFor(name).reviewOnlyNamed !== true;
 /** Ravenseat knows no list of a client's models that is sure to hold its strongest, so none is named. */
 const OWN_MODEL = 'its own default model, since Ravenseat cannot tell for sure which of its models is the strongest';
 
 /**
  * The clients that built the commits after `from` up to `to`, or null when git gave no answer. By the task each commit on the
- * first-parent line carries and the clients of that task's attempts. One the queue does not know counts as built by the leader.
+ * first-parent line carries and the clients of that task's attempts, one of many companies with its model. One the queue does not
+ * know counts as built by the leader.
  * @param {{ git: Function, task: (id: string) => object|null, clients?: object }} o @param {{ from?: string, to?: string, what?: object }} range
  *   what: the subject of another start; a plan has no builder that is known
  */
@@ -216,9 +239,9 @@ function buildersOf({ git, task, clients = clientsOf() }, { from, to, what = nul
   const leader = clients.currentHost();
   const of = (id) => {
     const t = id ? task(id) : null;
-    const ran = listOf(t?.attempts).map((a) => clients.source(a)?.id);
-    const all = ran.length ? ran : [t?.client];
-    return all.map((x) => x || leader);
+    const named = (client, model) => (client && runsMany(client) ? who(client, model) : client || leader);
+    const ran = listOf(t?.attempts).map((a) => named(clients.source(a)?.id, a.routed?.model ?? t.model));
+    return ran.length ? ran : [named(t?.client, t?.model)];
   };
   if (what?.kind === 'plan') return [leader];
   if (what && what.kind !== 'push') return [...new Set(of(what.id))];
@@ -238,7 +261,7 @@ const builtBy = (d, range) => (d.builders && range ? d.builders(range) : [client
 /** The clients of another provider than `built` that can run here, in the order they are tried. */
 function others(d, built) {
   const CL = clientsOf(d);
-  return PREFER.filter((n) => !built.includes(n)).filter((n) => {
+  return PREFER.filter((n) => !sameAs(built, n) && canPick(d, n)).filter((n) => {
     const { ok, session } = agentCheck(n, CL);
     return ok && (session || installed(d, n) !== false);
   });
@@ -257,7 +280,7 @@ function isLow(d, name) {
 }
 
 const NAME_IT = (d) => `To use one anyway, name it: ${d.cli} settings set adversarialReview.agents <${AGENTS.join('|')}>`;
-const noOther = (d, built) => `the review needs a second provider, and no client of another one than the builder (${built.join(' and ')}) can run here, so nothing is sent. The normal reviews go on. ${NAME_IT(d)}`;
+const noOther = (d, built) => `the review needs a second provider, and no client of another one than the builder (${buildersText(built)}) can run here, so nothing is sent. The normal reviews go on. ${NAME_IT(d)}`;
 
 /**
  * Who reads this range when no agent is chosen: { name }, or { why } when nobody does now. Only the client that was shown when the
@@ -271,7 +294,7 @@ function readerFor(d, set, range) {
   const shown = readState(d.folder).reader?.name;
   const on = `${d.cli} settings set ${set.enabled || !set.starts.length ? 'adversarialReview.enabled on' : `adversarialReview.starts ${set.starts.join(',')}`}`;
   if (!shown) return { why: `${can[0]} can read the code, which then goes to ${company(can[0])}. You were not shown that when the review was turned on, so nothing is sent. To say yes to it: ${on}` };
-  const out = built.includes(shown) ? 'built some of this code itself' : can.includes(shown) ? null : 'cannot run here now';
+  const out = built.includes(shown) ? 'built some of this code itself' : sameAs(built, shown) ? 'is of the same provider as one that built some of this code' : can.includes(shown) ? null : 'cannot run here now';
   if (out || isLow(d, shown)) return { why: `${shown} ${out ?? 'is almost out of quota'}, and no other company gets the code by itself, so nothing is sent. The normal reviews go on. ${NAME_IT(d)}` };
   return { name: shown };
 }
@@ -303,10 +326,20 @@ function rangeNow(d, s) {
   return tip && s.last && (s.base ?? d.base) === d.base ? { from: s.last, to: tip } : null;
 }
 
-/** The chosen agents of the same provider as a builder of this range, in a few words, or null. It is no reason to stop. */
-function sameNote(names, built) {
-  const same = names.filter((n) => listOf(built).includes(n));
-  return same.length ? `${same.join(' and ')} is of the same provider as the one that built the code.` : null;
+/**
+ * The chosen agents of the same provider as a builder of this range, in a few words, or null. It is no reason to stop. A company
+ * that cannot be told, of an agent or a builder, is said too and never guessed.
+ */
+function sameNote(names, built, model = null) {
+  const same = names.filter((n) => sameAs(built, n, model));
+  const unknown = [
+    ...names.filter((n) => runsMany(n) && !providerOf(n, model)).map((n) => withModel(n, model)),
+    ...(same.length === names.length ? [] : listOf(built).filter((b) => runsMany(b) && !providerOf(b)).map((b) => `the builder ${buildersText([b])}`)),
+  ];
+  return [
+    same.length ? `${same.join(' and ')} is of the same provider as the one that built the code.` : null,
+    unknown.length ? `The company of the model cannot be told for ${unknown.join(' and ')}, so it is unknown if another provider than the builder's reads the code.` : null,
+  ].filter(Boolean).join(' ') || null;
 }
 
 /**
@@ -322,7 +355,7 @@ function whoReads(d, s = readState(d.folder)) {
   const built = builtBy(d, range);
   const look = { ...d, quota: null, builders: () => built }; // git is asked once
   const [best] = others(d, built ?? [clientsOf(d).currentHost()]);
-  const why = set.chosen ? sameNote(set.agents, built) : on ? (readerFor(look, set, {}).why ?? null) : null;
+  const why = set.chosen ? sameNote(set.agents, built, set.model) : on ? (readerFor(look, set, {}).why ?? null) : null;
   return {
     on,
     chosen: set.chosen,
@@ -341,10 +374,10 @@ function turnedOn(d) {
   const set = settingsOf(d.config);
   forgetReader(d, set);
   if (set.problem) return [`${set.problem}, so nothing is sent.`];
-  const goes = (n) => `${n} reads the code for the external review: it goes to ${company(n)}.`;
+  const goes = (n) => `${n} reads the code for the external review: it goes to ${company(n, set.model)}.`;
   const s = readState(d.folder);
   const built = builtBy(d, rangeNow(d, s)) ?? [clientsOf(d).currentHost()];
-  if (set.chosen) return [...set.agents.map(goes), sameNote(set.agents, built)].filter(Boolean);
+  if (set.chosen) return [...set.agents.map(goes), sameNote(set.agents, built, set.model)].filter(Boolean);
   const can = others(d, built);
   const name = can.find((n) => d.quota?.(n) !== 'low') ?? can[0];
   const why = name ? null : noOther(d, built);
@@ -1055,10 +1088,24 @@ function leftFor(d, s, what, { name, model, tip }) {
 }
 
 /**
+ * The builders of this run, for what its result says of the providers (finish), or null when every company is known by the client
+ * alone: then the settings have said it. [] when git could not tell them.
+ */
+function buildersToName(d, run, agents) {
+  let built = null;
+  try {
+    built = builtBy(d, { from: run.from, to: run.to, what: run.what ?? null });
+  } catch {
+    // error-ignored: as when git gives no answer, and the review goes on
+  }
+  return [...agents, ...listOf(built)].some(runsMany) ? listOf(built) : null;
+}
+
+/**
  * Prepares the claimed `run` and starts its agents outside this session; Claude is started by the orchestrator (claimStart).
  * `text`: the plan or report. One that cannot be prepared frees the place again.
  */
-function go(d, run, pick, { model = null, text = null } = {}) {
+function go(d, run, pick, { model = null, effort = null, text = null } = {}) {
   let made;
   try {
     made = prepare(d, { ...run, agents: pick.agents, text });
@@ -1072,10 +1119,11 @@ function go(d, run, pick, { model = null, text = null } = {}) {
     return { ok: false, id: run.id, reason: made.reason };
   }
   const states = Object.fromEntries([
-    ...pick.agents.map((n) => [n, { state: 'waiting', at: iso(d.now()), ...(model ? { model } : {}), ...(pick.session.includes(n) ? { session: true } : {}) }]),
+    ...pick.agents.map((n) => [n, { state: 'waiting', at: iso(d.now()), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(pick.session.includes(n) ? { session: true } : {}) }]),
     ...pick.refused.map((r) => [r.name, { state: 'missing', reason: r.reason }]),
   ]);
-  update(d.folder, (s) => (s.running?.id === run.id ? { ...s, running: { ...s.running, status: 'running', agents: states, left: made.left } } : null));
+  const built = buildersToName(d, run, pick.agents);
+  update(d.folder, (s) => (s.running?.id === run.id ? { ...s, running: { ...s.running, status: 'running', agents: states, left: made.left, ...(built ? { built } : {}) } } : null));
   for (const name of pick.agents.filter((n) => !pick.session.includes(n))) {
     try {
       d.launch(run.id, name);
@@ -1088,11 +1136,11 @@ function go(d, run, pick, { model = null, text = null } = {}) {
 
 /**
  * Starts one review of the base branch: the claim, the package, then the agents.
- * @param {{ by: 'auto'|'command', agents: string[], model?: string|null, problem?: string|null, from?: string|null,
- *   every?: number }} o problem: why the route for the review names nobody
+ * @param {{ by: 'auto'|'command', agents: string[], model?: string|null, effort?: string|null, problem?: string|null,
+ *   from?: string|null, every?: number }} o problem: why the route for the review names nobody
  * @returns {{ ok: boolean, id?: string, reason?: string, refused?: { name: string, reason: string }[], left?: string[] }}
  */
-function start(d, { by, agents: names, model = null, problem = null, from = null, every = 0 }) {
+function start(d, { by, agents: names, model = null, effort = null, problem = null, from = null, every = 0 }) {
   const tip = tipOf(d);
   if (!tip) return { ok: false, reason: `git cannot read ${d.base}` };
   const pick = readyAgents(d, { agents: names, problem });
@@ -1113,7 +1161,7 @@ function start(d, { by, agents: names, model = null, problem = null, from = null
     return { ...s, seq, running: run };
   });
   if (!run) return { ok: false, reason: why };
-  return go(d, run, pick, { model });
+  return go(d, run, pick, { model, effort });
 }
 
 // ---- The other starts (ADV-TRIGGERS-1) ---------------------------------------------------------------------------------
@@ -1168,7 +1216,7 @@ function installed(d, name) {
 
 /** The end of a refusal: another agent that can read the code here, the company that gets it and the command, or ''. It is only named. */
 function anotherOne(d, names) {
-  const other = AGENTS.filter((n) => !names.includes(n)).find((n) => {
+  const other = AGENTS.filter((n) => !names.includes(n) && canPick(d, n)).find((n) => {
     const { ok, session } = agentCheck(n, clientsOf(d));
     return ok && (session || installed(d, n));
   });
@@ -1226,11 +1274,11 @@ function open(d, ask, asked, { queued = false } = {}) {
     return { ...x, seq, running: run, waiting: waiting.filter((_, i) => i !== at), leftOut: null };
   });
   if (!run) return { state: 'waiting', text: `waits for ${behind} to end` };
-  const r = go(d, run, { ...pick, agents }, { model: set.model, text });
+  const r = go(d, run, { ...pick, agents }, { model: set.model, effort: set.effort, text });
   if (!r.ok) return { state: 'not-possible', text: r.reason };
   const without = r.refused.map((x) => ` Not started: ${x.name} (${x.reason}).`).join('');
   const goes = set.chosen ? '' : ` The code goes to ${agents.map(company).join(' and ')}.`;
-  return { state: 'started', id: r.id, text: `${r.id} started with ${agents.map((n) => withModel(n, set.model)).join(' and ')}.${goes}${without}` };
+  return { state: 'started', id: r.id, text: `${r.id} started with ${agents.map((n) => withModel(n, set.model, set.effort)).join(' and ')}.${goes}${without}` };
 }
 
 /**
@@ -1429,7 +1477,7 @@ const ofSession = (run) => Object.entries(run?.agents ?? {}).find(([, a]) => a.s
 function startLine(d, run) {
   const [name, a] = ofSession(run) ?? [];
   if (a?.state !== 'waiting' || a.told || d.now() - msOf(a.shown) < SHOW_MS) return null;
-  const [, agent] = require('./clients/index.js').clientFor(name).sameTurnBlock([{ role: REVIEWER, prompt: '', ...(a.model ? { model: a.model } : {}), message: messageFor(d, run.id, name) }]);
+  const [, agent] = require('./clients/index.js').clientFor(name).sameTurnBlock([{ role: REVIEWER, prompt: '', ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}), message: messageFor(d, run.id, name) }]);
   return `XREVIEW START ${run.id}: start this agent now, in the background; it is read-only and takes no track slot: ${agent.trim()}`;
 }
 
@@ -1553,6 +1601,23 @@ function noteOf(d, name) {
   return accessOf(d, adapter, d.resolve(program, script)).unsandboxed ? adapter.openReviewNote : adapter.reviewNote;
 }
 
+/** A model or effort as an agent names one: a single word. Anything else could be a sentence meant for whoever reads the line. */
+const VALUE_NAME = /^[A-Za-z0-9][\w.:/@+[\]-]{0,79}$/;
+const NO_NAME = '(a name that is not shown)';
+/** What the agent says it ran with, as it may be kept and printed: { model, effort }, null for one it did not say. */
+function usedOf(used) {
+  const plain = (v) => (v == null || v === '' ? null : typeof v === 'string' && VALUE_NAME.test(v) && require('./storeText.js').storeText(v) === v ? v : NO_NAME);
+  return { model: plain(used.model), effort: plain(used.effort) };
+}
+
+/** What the result says of a run with another model or effort than the user chose, or null. */
+function otherThanChosen(name, { model = null, effort = null, used = null }) {
+  if (!used) return null;
+  const says = (what, chosen, now) =>
+    chosen && chosen !== now ? `${name} was asked for the ${what} ${chosen}, and ${now ? `says it used ${now}` : 'does not say which it used'}.` : null;
+  return [says('model', model, used.model), says('effort', effort, used.effort)].filter(Boolean).join(' ') || null;
+}
+
 /**
  * The background process of one agent (`xreview run <id> <agent>`, started by d.launch). It claims the agent's place
  * first, so a second start of the same agent does nothing. The adapter gives the program and its argument list.
@@ -1560,6 +1625,7 @@ function noteOf(d, name) {
 async function runAgent(d, id, name) {
   let mine = false;
   let model = null;
+  let effort = null;
   let what = null;
   update(d.folder, (s) => {
     const a = s.running?.id === id && s.running.status === 'running' ? s.running.agents[name] : null;
@@ -1567,6 +1633,7 @@ async function runAgent(d, id, name) {
     Object.assign(a, { pid: process.pid, at: iso(d.now()) });
     mine = true;
     model = a.model ?? null;
+    effort = a.effort ?? null;
     what = s.running.what ?? null;
     return s;
   });
@@ -1577,7 +1644,7 @@ async function runAgent(d, id, name) {
   try {
     const cwd = path.join(dirOf(d.folder), id);
     const adapter = (d.clients ?? require('./clients/index.js')).clientFor(name);
-    const ask = { cwd, report, prompt: messageFor(d, id, name), model, ...aroundOf(d, what) };
+    const ask = { cwd, report, prompt: messageFor(d, id, name), model, ...(effort ? { effort } : {}), ...aroundOf(d, what) };
     let cmd = adapter.reviewRun(ask);
     const program = d.resolve(cmd.command, cmd.script);
     const { access, note, unsandboxed } = accessOf(d, adapter, program);
@@ -1586,7 +1653,12 @@ async function runAgent(d, id, name) {
       cmd = adapter.reviewRun({ ...ask, access, note });
     }
     if (!program) result = { state: 'missing', unsent: true, reason: `${name} is not installed (no ${cmd.command} to start on PATH)` };
-    else {
+    else if (cmd.talk) {
+      const r = await d.talk(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN, envPass: cmd.envPass ?? [], talk: cmd.talk });
+      const read = r.read ?? {};
+      result = r.code === 0 && !r.timedOut && !read.failure ? saveAnswer(d, id, name, read.text) : noAnswer(name, r, read, adapter.signIn);
+      result = { ...result, used: usedOf(r.used ?? {}), ...(result.state === 'missing' && !r.prompted ? { unsent: true } : {}) };
+    } else {
       // A client that writes no answer file gives its events on stdout: all of them are kept there, and its adapter reads them.
       const events = Boolean(adapter.reviewAnswer);
       const r = await d.exec(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN, envPass: cmd.envPass ?? [], ...(events ? { outFile: report } : {}) });
@@ -1740,7 +1812,12 @@ function finish(d, s) {
   }
   const groups = joinRows(rows);
   const file = path.join(dirOf(d.folder), `${run.id}-list.md`);
-  const how = answered.filter(([, a]) => a.unsandboxed).map(([n, a]) => `${n} ran ${a.unsandboxed}, and was told to change nothing.`).join(' ');
+  const how = [
+    ...answered.filter(([, a]) => a.unsandboxed).map(([n, a]) => `${n} ran ${a.unsandboxed}, and was told to change nothing.`),
+    ...answered.map(([n, a]) => otherThanChosen(n, a)),
+    // By the model the agent says it used, when it says one: it can be the agent's own default.
+    ...(run.built ? new Set(answered.map(([n, a]) => sameNote([n], run.built, a.used?.model ?? a.model ?? null))) : []),
+  ].filter(Boolean).join(' ');
   fs.writeFileSync(file, listText({ cli: d.cli, run, groups, raw, missing, how, verdicts }));
   const n = (sev) => groups.filter((g) => g[0].row.severity === sev).length;
   const count = `${groups.length} finding(s) (H ${n('H')}, M ${n('M')}, L ${n('L')})`;
@@ -1844,13 +1921,13 @@ function count(d, s, set) {
     return;
   }
   const { agents } = reads.set;
-  const r = start(d, { by: 'auto', agents, model: set.model, problem: set.problem, every: set.every });
+  const r = start(d, { by: 'auto', agents, model: set.model, effort: set.effort, problem: set.problem, every: set.every });
   if (r.ok && !set.chosen) update(d.folder, (x) => ({ ...x, leftOut: null, notice: withNotice(x, `XREVIEW ${r.id}: ${agents[0]} reads the code, and it goes to ${company(agents[0])}.`) }));
 }
 
 /** Who reads the code, for status. With none chosen: the one that was shown. */
 function readersText(set, s) {
-  if (set.chosen) return set.agents.map((a) => withModel(a, set.model)).join(', ') || 'none';
+  if (set.chosen) return set.agents.map((a) => withModel(a, set.model, set.effort)).join(', ') || 'none';
   return s.reader ? `${s.reader.name} (the code goes to ${company(s.reader.name)})` : 'none yet';
 }
 
@@ -1944,9 +2021,10 @@ function statusLines(d) {
   const { on, note } = whoReads(d, s);
   if (on && note) out.push(set.chosen ? note : `No review starts now: ${note}.`);
   if (set.problem && (set.enabled || set.starts.length)) out.push(`${set.problem}, so nothing is sent.`);
+  if (set.effortProblem) out.push(`${set.effortProblem.replace(/\.$/, '')}. Its usual effort is used.`);
   if (set.badEvery) out.push(`adversarialReview.everyCommits is ${set.badEvery}, not a whole number from 1 to 500, so ${set.every} is used.`);
   if (s.running) {
-    const agents = Object.entries(s.running.agents).map(([a, x]) => `${withModel(a, x.model)}: ${x.state}${x.reason ? ` (${x.reason})` : ''}`);
+    const agents = Object.entries(s.running.agents).map(([a, x]) => `${withModel(a, x.model, x.effort)}: ${x.state}${x.reason ? ` (${x.reason})` : ''}`);
     out.push(`Running: ${s.running.id} since ${s.running.at}, ${aboutOf(s.running)}. ${agents.join('; ') || s.running.status}`);
   } else out.push('Running: none.');
   if (listOf(s.waiting).length) out.push(`Waiting: ${s.waiting.map(titleOf).join(', ')}.`);

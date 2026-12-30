@@ -431,11 +431,11 @@ const helper = Object.freeze({
  */
 const reviewReady = () => ({ ok: true, reason: null });
 const reviewNote = 'the code is sent to Google. It runs with full access and is told to change nothing, but nothing stops it from writing, and it can also read other files on this machine, .env files and privatePaths too.';
-const reviewRun = ({ prompt, model }) => ({
+const reviewRun = ({ prompt, model, effort }) => ({
   command: programPath(),
   script: PROGRAM.script,
   envPass: [], // one short package: agy's own compaction limit does
-  args: cliArgs({ folders: [], model, message: `${prompt}\n\n${helper.note}` }),
+  args: cliArgs({ folders: [], model, effort, message: `${prompt}\n\n${helper.note}` }),
 });
 
 /**
