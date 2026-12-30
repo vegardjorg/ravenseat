@@ -1,0 +1,1 @@
+Added: the same reviewer can review a delivery twice, for example on two providers. Give a review step of a task type a `name`; the merge waits for both reports, and each finding says which of the two it is from.

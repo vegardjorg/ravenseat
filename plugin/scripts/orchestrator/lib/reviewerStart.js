@@ -110,6 +110,8 @@ const writeObject = (file, value) => require('./store/fileBackend.js').writeJson
 const besides = (prompt, ext) => path.join(path.dirname(prompt), `${path.basename(prompt, '.md')}.${ext}`);
 
 const roleOf = (x) => x.role ?? x.subagent_type;
+/** What the files and the lines of a run call it: the name of its review step, else its role. Its client gets the role. */
+const nameOf = (x) => x.name ?? roleOf(x);
 
 /** The client that leads the queue, or null for one that cannot. */
 function hostOf({ clients = registry(), hostId = null } = {}) {
@@ -159,10 +161,10 @@ function endRunner(child, kill = require('./treeRun.js').killTree) {
   if (child?.pid > 0 && child.exitCode == null && child.signalCode == null) kill(child.pid);
 }
 
-/** The report file of a reviewer, by the name reviewReportsFor reads. Throws for a type such a name cannot hold. */
-function reviewFile(prompt, role, client) {
-  const name = `review-${role}-${client}.md`;
-  if (RI().fileReportName(name, [client])?.type !== role) throw new Error('a report file cannot carry this reviewer name (use lower case letters, digits and dashes)');
+/** The report file of a reviewer (nameOf), by the name reviewReportsFor reads. Throws for one such a name cannot hold. */
+function reviewFile(prompt, reviewer, client) {
+  const name = `review-${reviewer}-${client}.md`;
+  if (RI().fileReportName(name, [client])?.type !== reviewer) throw new Error('a report file cannot carry this reviewer name (use lower case letters, digits and dashes)');
   return path.join(path.dirname(prompt), name);
 }
 
@@ -185,7 +187,7 @@ function fallbackOf(x, host, { root, review }, d) {
 /** What the adapter says is different about its runs on this machine: { access, note, unsandboxed }, or {} (nothing is). */
 const accessOf = (h, program, root, d) => h.accessFor?.(program, { root, ...d.probe }) ?? {};
 const inputOf = (x, h, note = h.note ?? NOTE) => `${x.message ?? fs.readFileSync(x.prompt, 'utf8')}\n\n${note}`;
-const reportOf = (x, client, review) => (review ? reviewFile(x.prompt, roleOf(x), client) : besides(x.prompt, 'answer.md'));
+const reportOf = (x, client, review) => (review ? reviewFile(x.prompt, nameOf(x), client) : besides(x.prompt, 'answer.md'));
 
 /** The environment of a run: the allowlist, with the sign-in names of its client and of the one that takes over. */
 function envOf(p, cfg, clients) {
@@ -243,7 +245,7 @@ function startOne(x, { adapter, host = null, root, cfg, review, clients, inComma
  */
 function startAll(list, { root, cfg, review, clients, inCommand }, d) {
   const runs = list.map(({ x, adapter, host = null, instead = null }) => {
-    const run = { x, client: adapter.id, role: roleOf(x), id: x.id ?? null, report: null, state: null, why: null, instead };
+    const run = { x, client: adapter.id, role: nameOf(x), id: x.id ?? null, report: null, state: null, why: null, instead };
     // `host` is there only when it takes over in the same run, so its access counts for the start line too.
     if ([adapter, host].some((a) => a?.helper?.fullAccess === true)) run.fullAccess = true;
     try {
@@ -266,8 +268,8 @@ function startAll(list, { root, cfg, review, clients, inCommand }, d) {
 
 /**
  * Starts the helpers the host does not start itself, and says which are left for it.
- * @param {{ role?: string, subagent_type?: string, prompt: string, message?: string|null, bare?: boolean, routes?: object }[]} agents
- *   the neutral descriptors concurrentBlock takes; routes: the task's client_routes
+ * @param {{ role?: string, name?: string, subagent_type?: string, prompt: string, message?: string|null, bare?: boolean, routes?: object }[]} agents
+ *   the neutral descriptors concurrentBlock takes; routes: the task's client_routes; name: of a review step that has one
  * @param {{ root: string, cfg?: object, review?: boolean, kind?: string }} ctx root: the main checkout; kind: whose route in
  *   lib/clientRoutes.js counts (left out: review or triage)
  * @param {{ clients?: object, hostId?: string, spawnRunner?: Function, findProgram?: Function, readyMs?: number, kill?: Function }} [deps] tests
@@ -305,10 +307,10 @@ function startHelpers(agents, { root, cfg = {}, review = true, kind }, deps = {}
   start(plan.filter((p) => p.again && p.adapter));
 
   // A wrong effort is no reason for another client. One that runs elsewhere after all has its own line.
-  const notes = plan.filter((p) => p.wrongEffort && !p.instead).map((p) => `ROUTE ${p.x.id ?? roleOf(p.x)}: ${p.wrongEffort}, so it runs on ${p.adapter?.id ?? host.id} with its usual effort.`);
+  const notes = plan.filter((p) => p.wrongEffort && !p.instead).map((p) => `ROUTE ${p.x.id ?? nameOf(p.x)}:${p.wrongEffort}, so it runs on ${p.adapter?.id ?? host.id} with its usual effort.`);
   const own = [];
   for (const p of plan.filter((q) => !q.adapter)) {
-    const name = p.x.id ?? roleOf(p.x);
+    const name = p.x.id ?? nameOf(p.x);
     let x = p.x;
     if (p.instead) notes.push(`ROUTE ${name}: ${p.instead}, so it runs on ${host.id} instead.`);
     // The host's adapter says which model names its agents take: it keeps one of those and drops any other.
@@ -452,7 +454,9 @@ function hostStart(p, { id, kind, role, prompt, client, clients }) {
     const asked = require('./triageImport.js').parseRequest(p.input); // the commit and mission version it judges
     message = require('./queueTriage.js').triageMessage(id, prompt, { planReview: p.asks?.plan === true ? { zones: [] } : null, judged: asked && { head: asked.base, mission: asked.mission } });
   }
-  const line = clients.sameTurnLines([], [{ role, prompt, bare: p.bare === true, ...(message ? { message } : {}) }], { hostAdapter: host }).at(-1);
+  // `role` is the name in the prompt's file name; the binding knows whose agent a named step runs as.
+  const agent = bound?.step === role ? bound.role : role;
+  const line = clients.sameTurnLines([], [{ role: agent, prompt, bare: p.bare === true, ...(message ? { message } : {}) }], { hostAdapter: host }).at(-1);
   return { host: host.id, line: line.trim() };
 }
 
