@@ -284,7 +284,7 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
       if (e) return fail(refused(`the agent answered the prompt with an error: ${e.message}`, e.failure));
       const { stopReason } = r ?? {};
       good = stopReason === 'end_turn';
-      conclude(good ? { stopReason, text: said.text() } : { stopReason, error: STOPS[stopReason] ?? `the agent stopped for an unknown reason: ${plain(stopReason) || 'none given'}`, failure: 'unfinished' });
+      conclude(good ? { stopReason, text: said.text() } : { stopReason, error: Object.hasOwn(STOPS, String(stopReason)) ? STOPS[stopReason] : `the agent stopped for an unknown reason: ${plain(stopReason) || 'none given'}`, failure: 'unfinished' });
       letGo();
     });
     onEvent({ type: 'prompt' });

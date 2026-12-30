@@ -222,7 +222,7 @@ describe('failure paths: each one ends, and leaves no process', () => {
     ['max_turn_requests', { turn: text, stop: 'max_turn_requests' }, {}, 'unfinished', /limit of requests/],
     ['refusal', { turn: text, stop: 'refusal' }, {}, 'unfinished', /refused/],
     ['cancelled by the agent', { turn: text, stop: 'cancelled' }, {}, 'unfinished', /cancelled/],
-    ['an unknown stop reason', { turn: text, stop: 'tired' }, {}, 'unfinished', /unknown reason: tired/],
+    ['an unknown stop reason', { turn: text, stop: 'constructor' }, {}, 'unfinished', /unknown reason: constructor/],
   ])('%s', async (_name, script, { session, ...more }: any, failure, why) => {
     const r = await run(script, session, more);
     expect(r.end).toMatchObject({ ...dead, failure });
