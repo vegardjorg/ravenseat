@@ -198,7 +198,7 @@ import { sweepPulseLines } from './sweep.mjs';
 import { cloudPulseItems } from './cloudParts.mjs';
 import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, REMOTE, require, TIME_LOG } from './context.mjs';
+import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, readMission, readPlans, REMOTE, require, TIME_LOG } from './context.mjs';
 import { containsCommit, evidenceReader, ML, stillFinishing } from './merge.mjs';
 import { taskMergeHold } from './projects.mjs';
 import { pulseRetry } from './autoPush.mjs';
@@ -318,6 +318,26 @@ export function cmdPulseCheck() {
 }
 
 /**
+ * What lib/typeTriggers.js may have to read besides the queue, each only when a task needs it: the config as the file is now, the
+ * plans and a mission. One that cannot be read says nothing about where a task comes from; its own commands say what is wrong.
+ */
+function triggerReads() {
+  const orElse = (fn, other) => {
+    try {
+      return fn() ?? other;
+    } catch {
+      return other;
+    }
+  };
+  let plans = null;
+  return {
+    cfgNow: () => require('./lib/queueConfig.js').config({ root: CONFIG.root }),
+    plans: () => (plans ??= orElse(() => readPlans().entries, [])),
+    missionOf: (o) => orElse(() => readMission(o).text, ''),
+  };
+}
+
+/**
  * WAKE-ONCE-1: the reads and the automatic steps every pulse runs, pulse-check and the event pulse (wakeRound) alike, in
  * one place so neither lacks a step: the end of an automatic receive (its reviewer lines or READY TO MERGE), auto
  * receive, the stuck sweep, auto defer, auto fix, the auto batch and merge of one, the HUNG blocks, auto unblock, auto
@@ -395,7 +415,7 @@ function automaticSteps(queue, args, scratch) {
   const pack = steps.hold ? autoPackStep(afterReentry) : { lines: [], changed: false };
   const afterPack = pack.changed ? read() : afterReentry;
   // TYPE-TRIGGER-1: a task type's own task after a merge or on its schedule, before START so that an approved one is named.
-  const typeTriggers = fromTrackWorktree() ? { lines: [], made: false } : require('./lib/typeTriggers.js').tick({ folder: FOLDER, cfg: CONFIG, queue: afterPack, edit });
+  const typeTriggers = fromTrackWorktree() ? { lines: [], made: false } : require('./lib/typeTriggers.js').tick({ folder: FOLDER, cfg: CONFIG, queue: afterPack, edit, ...triggerReads() });
   const live = typeTriggers.made ? read() : afterPack;
   if (unblock.changed || hold.changed || reentryAuto.changed || pack.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
   // AUTO-MERGE-ONE-1: a READY TO MERGE wake whose task the auto merge took this pulse is left out (its AUTO MERGE line says it).

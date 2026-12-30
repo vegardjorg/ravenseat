@@ -129,17 +129,40 @@ const everyMs = (every) => Number(every.slice(0, -1)) * (every.endsWith('h') ? H
 /** The merges the queue has a finished record of. A merge that still runs has its commit on the task, but not the record. */
 const mergesOf = (tasks) => tasks.filter((o) => typeof o?.merge_commit === 'string' && o.t_merge && (o.verification?.sha == null || o.verification.sha === o.merge_commit));
 
-/** Is the task from a trigger, or from a task that is: a proposal of its track, a fix, a rest or a pack of it? */
-function fromTrigger(task, byId, family) {
+/** The words of a line that can be an id. */
+const wordsOf = (text) => String(text ?? '').split(/[\s,;:()]+/).map((x) => x.replace(/\.$/, '')).filter(Boolean);
+
+/**
+ * The ids of the tasks a task was made from, as each place that makes one says it: a proposal of a track (added_by), a rest, a fix,
+ * a pack, a review rest (source), a red check on a merge (the commit in source), a gate or a Low review fix (only in its mission),
+ * and a plan a track reported. Only there: a task that just names another one is not made from it. The table in the test has them all.
+ * @param {object} o
+ * @param {{ tasks: object[], plans: () => object[], missionOf: (o: object) => string }} ctx
+ */
+function originsOf(o, { tasks, plans, missionOf }) {
+  const by = String(o.added_by ?? '');
+  const out = [by, by.replace(/-(?:r|round)\d+$/i, ''), o.split_from, o.qa_original, ...listOf(o.fixes), ...listOf(o.merged_from), ...wordsOf(o.source)];
+  const sha = /^(?:base gate|ci watch|auto push) ([0-9a-f]{7,40})$/.exec(o.source ?? '')?.[1];
+  if (sha) out.push(...tasks.filter((x) => String(x.merge_commit ?? '').startsWith(sha)).map((x) => x.id));
+  if (/^(?:gate|inspection) agent\b/.test(by)) {
+    const mission = missionOf(o);
+    for (const [, seenIn] of mission.matchAll(/^(?:Seen|Also seen) in: (.+)$/gm)) out.push(...wordsOf(seenIn)); // lib/knownBugGate.js
+    for (const [, id] of mission.matchAll(/^- \S+ (\S+) \S+ .+?:\d+: /gm)) out.push(id); // lib/lowsReview.js
+  }
+  if (o.plan) out.push(...plans().filter((p) => p?.id === o.plan || listOf(p?.merged_from).includes(o.plan)).flatMap((p) => listOf(p.finding?.tasks)));
+  return out;
+}
+
+/** Is the task from a trigger, or made from a task that is? */
+function fromTrigger(task, byId, family, ctx) {
   const seen = new Set();
   const left = [task];
   while (left.length) {
     const o = left.pop();
     if (!o || seen.has(o.id)) continue;
     seen.add(o.id);
-    const by = String(o.added_by ?? '');
-    if (by.startsWith(BY) || family.has(o.id)) return true;
-    for (const id of [by, by.replace(/-(?:r|round)\d+$/i, ''), o.split_from, o.qa_original, ...listOf(o.fixes), ...listOf(o.merged_from)]) {
+    if (String(o.added_by ?? '').startsWith(BY) || family.has(o.id)) return true;
+    for (const id of originsOf(o, ctx)) {
       if (family.has(id)) return true;
       if (byId.has(id)) left.push(byId.get(id));
     }
@@ -187,13 +210,25 @@ function taskFor(x, { row, byId, used, now }) {
   };
 }
 
+/** The list with more in it. Only what has left the queue is capped: what is still there must never look new. */
+function remember(list, more, inQueue) {
+  const all = [...new Set([...list, ...more])];
+  const old = new Set(all.filter((x) => !inQueue.has(x)).slice(0, -KEEP));
+  return all.filter((x) => !old.has(x));
+}
+
+/** The types with a yes that is not for the type as the config has it now. */
+const oldYes = (state, cfg) => Object.keys(state.yes).filter((name) => state.yes[name] !== hashOf(entryOf(cfg, name)));
+
 /**
  * What one look gives: { state, changed, tasks: [{ task, start }], lines }. Pure; `state` is a changed copy. A trigger or a merge seen for the
- * first time is only noted, so a new trigger never runs for what is past.
- * @param {{ state: object, triggers: object[], queue: object, now: number, dayOf: (iso: string) => string }} o
+ * first time is only noted, so a new trigger never runs for what is past. `drop`: the types whose yes is over (oldYes); the same
+ * text put back in the file later does not bring it back.
+ * @param {{ state: object, triggers: object[], queue: object, now: number, dayOf: (iso: string) => string, drop?: string[], plans?: () => object[], missionOf?: (o: object) => string }} o
  */
-function plan({ state: before, triggers, queue, now, dayOf }) {
+function plan({ state: before, triggers, queue, now, dayOf, drop = [], plans = () => [], missionOf = (o) => String(o.mission ?? '') }) {
   const state = structuredClone(before);
+  for (const name of drop) delete state.yes[name];
   const at = new Date(now).toISOString();
   const today = dayOf(at);
   const tasks = (Array.isArray(queue?.tasks) ? queue.tasks : []).filter(isObject);
@@ -203,14 +238,14 @@ function plan({ state: before, triggers, queue, now, dayOf }) {
   // The merges that are new since the last look, and which of them come from a trigger.
   let news = [];
   if (triggers.some((x) => x.trigger.on === 'merge')) {
+    // Every task in the queue and not only the merged ones: what is made from one can be merged after it has left.
     const family = new Set(state.family);
+    for (const o of tasks) if (!family.has(o.id) && fromTrigger(o, byId, family, { tasks, plans, missionOf })) family.add(o.id);
+    state.family = remember(state.family, family, byId);
     const known = new Set(state.seen ?? []);
-    const all = mergesOf(tasks);
-    news = state.seen === null ? [] : all.filter((o) => !known.has(o.merge_commit));
-    const ours = news.filter((o) => fromTrigger(o, byId, family));
-    state.family = [...new Set([...state.family, ...ours.map((o) => o.id)])].slice(-KEEP);
-    news = news.filter((o) => !ours.includes(o));
-    state.seen = [...new Set([...(state.seen ?? []), ...all.map((o) => o.merge_commit)])].slice(-KEEP);
+    const commits = new Set(mergesOf(tasks).map((o) => o.merge_commit));
+    news = state.seen === null ? [] : mergesOf(tasks).filter((o) => !known.has(o.merge_commit) && !family.has(o.id));
+    state.seen = remember(state.seen ?? [], commits, commits);
   } else state.seen = null; // the first merge trigger after this starts from what is merged then
 
   const { matchesAny } = require('./queueHelpers.js');
@@ -257,7 +292,7 @@ function plan({ state: before, triggers, queue, now, dayOf }) {
     ids.add(task.id);
     made.push({ task, start: x.start });
     state.made = [...state.made, { at, id: task.id }].slice(-50);
-    state.family = [...state.family, task.id].slice(-KEEP);
+    state.family = remember(state.family, [task.id], byId);
     Object.assign(row, { at, last: { at, id: task.id }, waiting: [] });
     const unsaved = !x.unsaved ? '' : x.plugin ? ' A type from a plugin never starts a task by itself.' : ` It does not start by itself: save the type ${x.type} in Settings > Task types on the board to say yes to that.`;
     lines.push(`TRIGGER ${x.type}: made ${task.id} ${why}, ${x.start ? 'approved, as you set for this type' : 'a proposal'}.${unsaved}`);
@@ -272,16 +307,20 @@ function plan({ state: before, triggers, queue, now, dayOf }) {
 /**
  * One look, for the pulse: { lines, made, fault? } where `made` says that the queue was changed. Never throws. The state is written
  * before the queue, so a stop in between loses one run and never makes the same task again and again.
- * @param {{ folder: string, cfg: object, queue: object, edit: (fn: (queue: object) => any) => any, now?: number, dayOf?: Function }} o
+ * `cfgNow` reads the config again: a yes is only dropped for what the file has now, since the board may save while the pulse runs.
+ * @param {{ folder: string, cfg: object, queue: object, edit: (fn: (queue: object) => any) => any, now?: number, dayOf?: Function,
+ *   cfgNow?: () => object, plans?: () => object[], missionOf?: (o: object) => string }} o
  */
-function tick({ folder, cfg, queue, edit, now = Date.now(), dayOf = require('./timeCost.js').dayFor }) {
+function tick({ folder, cfg, queue, edit, now = Date.now(), dayOf = require('./timeCost.js').dayFor, cfgNow = () => cfg, plans, missionOf }) {
   try {
     const TT = require('./taskTypes.js');
     if (!TT.hasTypes(cfg) && !fs.existsSync(path.join(folder, FILE))) return { lines: [], made: false };
     if (!triggersOf({ cfg, queue, state: fresh() }).length && !fs.existsSync(path.join(folder, FILE))) return { lines: [], made: false };
     const look = (q) => {
       const state = readState(folder);
-      return { before: state, ...plan({ state, triggers: triggersOf({ cfg, queue: q, state }), queue: q, now, dayOf }) };
+      const saved = oldYes(state, cfg).length ? cfgNow() : cfg;
+      const drop = saved.configError ? [] : oldYes(state, saved);
+      return { before: state, ...plan({ state, triggers: triggersOf({ cfg, queue: q, state }), queue: q, now, dayOf, drop, plans, missionOf }) };
     };
     const first = look(queue);
     if (!first.changed) return { lines: [], made: false };
@@ -304,7 +343,10 @@ function tick({ folder, cfg, queue, edit, now = Date.now(), dayOf = require('./t
           back = r.before;
           for (const { task, start } of r.tasks) {
             all.push({ ...task, status: 'proposed' });
-            if (start) L.approve(q, [task.id], task.added_at);
+            if (!start || L.approve(q, [task.id], task.added_at).error.length) continue;
+            const reason = `the type ${task.type} starts its own tasks, as the owner saved it`;
+            all.at(-1).remarks = [`${task.added_at} approved by itself: ${reason}`];
+            require('./queueProposals.js').logAccepted(q, [{ id: task.id, reason }], task.added_at);
           }
           return { lines: r.lines, made: r.tasks.length > 0 };
         });

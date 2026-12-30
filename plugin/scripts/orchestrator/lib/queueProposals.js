@@ -261,12 +261,16 @@ function applyAutoAccept(queue, rules, ctx = {}, { ids = null, now = new Date().
     o.remarks = [...(o.remarks ?? []), `${now} auto-accepted by the owner's rules: ${d.reason}`];
     accepted.push({ id: o.id, reason: d.reason });
   }
-  if (accepted.length)
-    queue.auto_accepted = [
-      ...(queue.auto_accepted ?? []),
-      ...accepted.map((x) => ({ id: x.id, at: now, reason: x.reason })),
-    ].slice(-LOG_CAP);
+  if (accepted.length) logAccepted(queue, accepted, now);
   return accepted;
+}
+
+/**
+ * Writes the tasks that were approved without a click in the log, the last LOG_CAP. `now` is the time of the approval: the readers
+ * tell these from the owner's own by id and time. Also for a task type that starts its own task (lib/typeTriggers.js).
+ */
+function logAccepted(queue, accepted, now) {
+  queue.auto_accepted = [...(queue.auto_accepted ?? []), ...accepted.map((x) => ({ id: x.id, at: now, reason: x.reason }))].slice(-LOG_CAP);
 }
 
 /**
@@ -379,6 +383,7 @@ module.exports = {
   ALLOWED_CLASSES,
   LEGAL_LABELS,
   LOG_CAP,
+  logAccepted,
   rulesFor,
   rulesError,
   ownsProtected,

@@ -40,11 +40,11 @@ const task = (id: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-function project() {
+function project(more: object[] = []) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-hold-'));
   temporary.push(folder);
   const { file: queueFile } = seedQueue(folder, {
-    tasks: [task('H-1'), task('H-2', { status: 'review', branch: 'queue/H-2', started: OLD_ISO, migr_block: null })],
+    tasks: [task('H-1'), task('H-2', { status: 'review', branch: 'queue/H-2', started: OLD_ISO, migr_block: null }), ...more],
     projects: {},
     now: OLD_ISO,
     extra: { limits: {}, next_migr: 3600 },
@@ -82,6 +82,21 @@ describe('a task type with a schedule', () => {
     expect(made()).toEqual([expect.objectContaining({ id: 'DEPS-AUTO-1', status: 'proposed', title: 'Look at the dependencies', class: 'K' })]);
     expect(p.run('pulse-check').out).not.toContain('TRIGGER');
     expect(made()).toHaveLength(1);
+  });
+
+  it('the pulse reads the plans, a mission in a file and the config for it: what comes from its own task sets off nothing', () => {
+    const merged = (id: string, more: object) => task(id, { status: 'done', merge_commit: `c-${id}`, t_merge: OLD_ISO, ...more });
+    const p = project([merged('M-1', { plan: 'PL-1' }), merged('M-2', { added_by: 'gate agent', mission: 'mission/M-2.md' }), merged('M-3', {})]);
+    fs.writeFileSync(p.configFile, JSON.stringify({ baseBranch: 'main', taskTypes: { docs: { base: 'K', triggers: [{ on: 'merge' }] } } }));
+    fs.mkdirSync(path.join(p.folder, 'mission'));
+    fs.writeFileSync(path.join(p.folder, 'mission', 'M-2.md'), 'A gate.\nSeen in: task DOCS-AUTO-1.\n');
+    const finding = { tasks: ['DOCS-AUTO-1'], files: [], reported: OLD_ISO, last: OLD_ISO, count: 1 };
+    fs.writeFileSync(path.join(p.folder, 'plans.json'), JSON.stringify({ version: 1, entries: [{ id: 'PL-1', title: 'A plan', finding }], archive: [] }));
+    const state = path.join(p.folder, 'type-triggers.json');
+    fs.writeFileSync(state, JSON.stringify({ version: 1, yes: { docs: 'old' }, seen: [], rows: { 'docs/merge/1': { at: OLD_ISO, last: null, waiting: [] } }, made: [], family: ['DOCS-AUTO-1'], capSaid: null }));
+    const r = p.run('pulse-check');
+    expect(r.out, r.err).toContain('TRIGGER docs: made DOCS-AUTO-2 after the merge of M-3 (c-M-3), a proposal.');
+    expect(JSON.parse(fs.readFileSync(state, 'utf8'))).toMatchObject({ yes: {}, family: ['DOCS-AUTO-1', 'M-1', 'M-2', 'DOCS-AUTO-2'] });
   });
 });
 

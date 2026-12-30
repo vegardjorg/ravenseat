@@ -43,9 +43,12 @@ A type can make a task of its own after a merge or on a schedule. It makes none 
 - After a merge means one that Ravenseat made. Merges from before the trigger was added do not count.
 - Each trigger has at most one open task. Merges that come meanwhile are named together in the next one.
 - All triggers together make at most 3 tasks a day. The rest is made the next day.
-- A task that a trigger made, and what comes from it, sets off no trigger.
+- A task that a trigger made, and what comes from it, sets off no trigger. What comes from it is a proposal, a fix, a rest, a pack, a
+  review rest, a gate, a fix of a red check on its merge, or a task of a plan it reported.
 - **Start it by itself** counts only when you save the type here. Written in the file by hand or by an agent, or when anything in the type
   is changed there later, the task is a proposal until you choose **Change** and **Save**. A type from a plugin only makes proposals.
+- A task that started by itself is in `ravenseat proposals log`. `ravenseat proposals undo <id>` makes it a proposal again if no agent has
+  started it.
 - The type shows when each trigger made a task last, which one, and if it is still open.
 - A type that is turned off makes no task. Turned on again, it counts from then.
 - What is remembered is in `type-triggers.json` in the data folder. If that file is damaged, no task is made and the pulse says so.

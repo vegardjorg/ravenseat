@@ -11,7 +11,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
 const TG = require(`${LIB}/typeTriggers.js`) as any;
-const PR = require(`${LIB}/queueProposals.js`) as any;
+const [PR, RI, BH, CI, AP, KBG, FR, LR] = ['queueProposals', 'reviewItems', 'baseHealth', 'ciWatch', 'autoPush', 'knownBugGate', 'findingRepeats', 'lowsReview'].map((f) => require(`${LIB}/${f}.js`) as any);
+
+const GL = require(`${LIB}/guardLog.js`) as any;
 
 const temps: string[] = [];
 afterAll(() => temps.forEach((d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 })));
@@ -27,7 +29,7 @@ function project(taskTypes: object) {
   const cfg: any = { taskTypes };
   const queue: any = { tasks: [] };
   const p = {
-    folder, cfg, queue, now: T0, writes: 0, breakWrite: false,
+    folder, cfg, queue, now: T0, writes: 0, breakWrite: false, plans: [] as object[], missions: {} as Record<string, string>, cfgNow: null as any,
     file: path.join(folder, TG.FILE),
     state: () => JSON.parse(fs.readFileSync(p.file, 'utf8')),
     merge: (id: string, more: object = {}) => queue.tasks.push({ id, status: 'done', class: 'K', merge_commit: `c-${id}`, t_merge: new Date(p.now).toISOString(), changed_files: ['src/a.js'], ...more }),
@@ -43,7 +45,10 @@ function project(taskTypes: object) {
         p.writes += 1;
         return answer;
       };
-      return TG.tick({ folder, cfg, queue, edit, now: p.now, dayOf: (iso: string) => String(iso).slice(0, 10) }).lines;
+      return TG.tick({
+        folder, cfg, queue, edit, now: p.now, dayOf: (iso: string) => String(iso).slice(0, 10),
+        plans: () => p.plans, missionOf: (o: any) => p.missions[o.mission] ?? o.mission ?? '', cfgNow: () => p.cfgNow ?? cfg,
+      }).lines;
     },
     made: () => queue.tasks.filter((o: any) => String(o.added_by ?? '').startsWith(TG.BY)),
     close: (id: string) => { queue.tasks.find((o: any) => o.id === id).status = 'done'; },
@@ -150,27 +155,112 @@ describe('criterion 2: the limits', () => {
     expect(p.made()).toHaveLength(6);
   });
 
-  it.each([
-    ['the task itself', {}],
-    ['a proposal of its track', { added_by: 'DOCS-AUTO-1' }],
-    ['a proposal of a later round of its track', { added_by: 'DOCS-AUTO-1-r2' }],
-    ['a fix of it', { fixes: ['DOCS-AUTO-1'] }],
-    ['a rest of it', { split_from: 'DOCS-AUTO-1' }],
-    ['a pack with it', { merged_from: ['X', 'DOCS-AUTO-1'] }],
-    ['a fix of a proposal of it', { fixes: 'CHILD' }],
-  ])('never set off by a task from a trigger: %s', (_what, from) => {
+  // Every place that makes a task from another one, with the function that writes the task where there is one: a new wording there
+  // is red here. `of` is the id of the task it is made from, `sha` its merge commit.
+  const [SHA, OTHER] = ['abcdef0123456789abcdef0123456789abcdef01', 'fedcba9876543210fedcba9876543210fedcba98']; // DOCS-AUTO-1 and A-1
+  const item = { reviewer: 'reviewer', round: 1, code: 'L1', severity: 'L', status: 'open', text: 'src/a.js:3: a name' };
+  const lowRow = (of: string) => ({ id: 'F-7', from: of, item: 'reviewer#1:L1', file: 'src/a.js', line: 3, text: 'a name', why: 'seen' });
+  const low = (of: string, gateTask: object | null = null) => LR.proposal({ id: 'LOWS-1', run: 'LR-1', plan: { rows: [lowRow('Z-9'), lowRow(of)], files: ['src/a.js'] }, gateTask });
+  const logged = (of: string) => ({ key: 'x@src', class: 'unchecked-error', area: 'src', incidents: 3, tasks: ['Z-9', of], files: ['src/a.js'], line: 3, firstSeen: '2026-01-01', lastSeen: '2026-02-01' });
+  const ORIGINS: [string, (of: string, sha: string) => object][] = [
+    ['a proposal of its track', (of) => ({ added_by: of })],
+    ['a proposal of a later round of its track', (of) => ({ added_by: `${of}-r2` })],
+    ['a fix of it', (of) => ({ fixes: [of] })],
+    ['a fix after QA', (of) => ({ added_by: 'owner', qa_original: of, source: `qa deviation ${of}` })],
+    ['a rest of it', (of) => ({ split_from: of })],
+    ['a pack with it', (of) => ({ merged_from: ['X', of] })],
+    ['a review rest', (of) => RI.batchTask({ source: { id: of }, items: [item], id: 'R', lite: false })],
+    ['a review rest of more tasks', (of) => {
+      const rest = RI.batchTask({ source: { id: 'Z-9' }, items: [item], id: 'R', lite: false });
+      RI.addRestSource(rest, of);
+      return rest;
+    }],
+    ['a base fix with a task to blame', (of, sha) => BH.fixTask({ tasks: [], causeTask: { id: of }, tip: sha, branch: 'main', commands: ['npm test'], tailFile: 'x' })],
+    ['a base fix that knows only the commit', (_of, sha) => BH.fixTask({ tasks: [], tip: sha, branch: 'main', commands: ['npm test'], tailFile: 'x' })],
+    ['a CI fix', (_of, sha) => CI.fixTask({ sha, branch: 'main', runs: [], reportFile: 'x' })],
+    ['a fix before the push', (_of, sha) => AP.gateTask({ base: 'main', head: sha })],
+    ['a gate for a bug in it', (of) => KBG.gateTask({ id: 'GATE-1', title: 'a bug', from: of, where: 'src/a.js:3' })],
+    ['a gate that got one more place', (of) => {
+      const gate = KBG.gateTask({ id: 'GATE-1', title: 'a bug', from: 'Z-9', where: 'src/a.js:3' });
+      return { ...gate, mission: KBG.extendedMission(gate, { from: of, where: 'src/b.js:4' }) };
+    }],
+    ['a gate from the finding log', (of) => FR.proposalTask(logged(of), { id: 'GATE-1' })],
+    ['a mission line from the finding log', (of) => FR.instructionTask(logged(of), { id: 'GATE-1' })],
+    ['a fix from the Low review', (of) => low(of)],
+    ['a gate from the Low review', (of) => low(of, KBG.gateTask({ id: 'LOWS-1', title: 'a bug', from: 'Z-9' }))],
+    ['a plan its track reported', () => ({ plan: 'PL-1' })],
+    ['a plan that was put together with it', () => ({ plan: 'PL-OLD' })],
+  ];
+  /** A project where DOCS-AUTO-1 is made and merged. */
+  const afterOwn = () => {
     const p = project({ docs: onMerge() });
+    p.plans.push({ id: 'PL-0' }, { id: 'PL-1', merged_from: ['PL-OLD'], finding: { tasks: ['Z-9', 'DOCS-AUTO-1'] } });
     p.pulse();
-    p.merge('A-1');
+    p.merge('A-1', { merge_commit: OTHER });
     p.pulse(HOUR);
-    const [own] = p.made();
-    if (Object.keys(from).length) {
-      own.status = 'done';
-      p.queue.tasks.push({ id: 'CHILD', status: 'cancelled', added_by: 'DOCS-AUTO-1' });
-      p.merge('NEXT', from);
-    } else Object.assign(own, { status: 'done', merge_commit: 'c-own', t_merge: new Date(p.now).toISOString(), changed_files: ['src/b.js'] });
+    Object.assign(p.made()[0], { status: 'done', merge_commit: SHA, t_merge: new Date(p.now).toISOString(), changed_files: ['src/b.js'] });
+    return p;
+  };
+
+  it('never set off by a task from a trigger: the task itself', () => {
+    const p = afterOwn();
     expect(p.pulse(DAY)).toEqual([]);
     expect(p.made()).toHaveLength(1);
+  });
+
+  it.each(ORIGINS)('never set off by a task from a trigger: %s, alone, packed, and a fix of it', (_what, from) => {
+    const p = afterOwn();
+    const { id: _id, ...made } = from('DOCS-AUTO-1', SHA) as { id?: string };
+    p.merge('NEXT', made);
+    p.queue.tasks.push({ ...made, id: 'PART', status: 'cancelled' });
+    p.merge('PACK', { merged_from: ['PART'] });
+    p.merge('FIX', { fixes: 'NEXT' });
+    expect(p.pulse(DAY)).toEqual([]);
+    expect(p.made()).toHaveLength(1);
+  });
+
+  it.each(ORIGINS.filter(([, from]) => from.length))('a task from an ordinary task still sets it off: %s', (_what, from) => {
+    const p = afterOwn();
+    p.pulse(HOUR);
+    const { id: _id, ...made } = from('A-1', OTHER) as { id?: string };
+    p.merge('NEXT', made);
+    expect(p.pulse(DAY)).toEqual([expect.stringContaining('after the merge of NEXT ')]);
+  });
+
+  it('a plan and a commit that have nothing to do with it still set it off, and so does a task that only names it', () => {
+    const p = afterOwn();
+    p.pulse(HOUR);
+    p.merge('B-1', { plan: 'PL-0' });
+    p.merge('B-2', { source: 'ci watch 0123456' });
+    p.merge('B-3', { mission: 'As DOCS-AUTO-1 did.\n\nSeen in: task DOCS-AUTO-1: src/a.js:3.' });
+    expect(p.pulse(DAY)).toEqual([expect.stringContaining('after the merge of B-1 (c-B-1), B-2 (c-B-2), B-3 (c-B-3),')]);
+  });
+
+  it('a mission that was moved to a file is read there', () => {
+    const p = afterOwn();
+    p.missions['data/mission/NEXT.md'] = KBG.gateTask({ id: 'NEXT', title: 'a bug', from: 'DOCS-AUTO-1' }).mission;
+    p.merge('NEXT', { added_by: 'gate agent', mission: 'data/mission/NEXT.md' });
+    expect(p.pulse(DAY)).toEqual([]);
+  });
+
+  it('a proposal of it that left the queue unmerged is still known', () => {
+    const p = afterOwn();
+    p.queue.tasks.push({ id: 'CHILD', status: 'cancelled', added_by: 'DOCS-AUTO-1' });
+    p.pulse(HOUR);
+    p.queue.tasks = [];
+    p.merge('NEXT', { fixes: ['CHILD'] });
+    expect(p.pulse(DAY)).toEqual([]);
+  });
+
+  it('more merges in the queue than are remembered: none of them is new again, and what left the queue is capped', () => {
+    const p = project({ docs: onMerge() });
+    for (let i = 0; i < 2100; i += 1) p.merge(`M-${i}`);
+    expect([p.pulse(), p.pulse(HOUR)]).toEqual([[], []]);
+    expect(p.state().seen).toHaveLength(2100);
+    p.queue.tasks = [];
+    p.merge('NEXT');
+    p.pulse(HOUR);
+    expect(p.state().seen).toHaveLength(2001);
   });
 
   it('a task from a trigger that has left the queue is still known', () => {
@@ -213,6 +303,74 @@ describe('criterion 3: a task starts by itself only when the owner set it for th
     p.pulse();
     p.pulse(DAY);
     expect(p.made()[0].status).toBe('proposed');
+  });
+
+  it('a task that starts by itself is in the log of what was accepted without a click, and can be put back there', () => {
+    const p = project({ deps: starts() });
+    TG.keepStart(p.folder, 'deps', p.cfg.taskTypes.deps);
+    p.queue.auto_accepted = Array.from({ length: PR.LOG_CAP }, (_, i) => ({ id: `O-${i}`, at: 'x', reason: 'old' }));
+    p.pulse();
+    p.pulse(DAY);
+    const at = new Date(p.now).toISOString();
+    expect(p.queue.auto_accepted).toHaveLength(PR.LOG_CAP);
+    expect(p.queue.auto_accepted.at(-1)).toEqual({ id: 'DEPS-AUTO-1', at, reason: 'the type deps starts its own tasks, as the owner saved it' });
+    expect(p.made()[0]).toMatchObject({ approved: at, remarks: [`${at} approved by itself: the type deps starts its own tasks, as the owner saved it`] });
+    expect(PR.undoAutoAccept(p.queue, 'DEPS-AUTO-1')).toBeNull();
+    expect(p.made()[0].status).toBe('proposed');
+  });
+
+  it('a proposal is not in that log', () => {
+    const p = project({ deps: starts() });
+    p.pulse();
+    p.pulse(DAY);
+    expect(p.queue.auto_accepted).toBeUndefined();
+  });
+
+  it('the old text put back in the file after a change or a delete does not bring the yes back', () => {
+    for (const other of [{ deps: { ...starts(), mission: 'Also do this.' } }, { other: { base: 'K' } }]) {
+      const p = project({ deps: starts() });
+      TG.keepStart(p.folder, 'deps', p.cfg.taskTypes.deps);
+      p.pulse();
+      p.cfg.taskTypes = other;
+      p.pulse(HOUR);
+      expect(p.state().yes).toEqual({});
+      p.cfg.taskTypes = { deps: starts() };
+      p.pulse(HOUR);
+      p.pulse(DAY);
+      expect(p.made()[0].status).toBe('proposed');
+    }
+  });
+
+  it('a save on the board while the pulse runs keeps its yes, and so does a config that cannot be read now', () => {
+    const p = project({ deps: starts() });
+    const saved = { deps: { ...starts(), mission: 'New.' } };
+    TG.keepStart(p.folder, 'deps', saved.deps);
+    p.cfgNow = { taskTypes: saved }; // the pulse still has the config from before the save
+    p.pulse();
+    expect(Object.keys(p.state().yes)).toEqual(['deps']);
+    p.cfgNow = { taskTypes: {}, configError: { message: 'a comma' } };
+    p.pulse(DAY);
+    expect(Object.keys(p.state().yes)).toEqual(['deps']);
+    expect(p.made()[0].status).toBe('proposed');
+  });
+
+  it('a type from a plugin never starts a task, also with start in its manifest and a yes in the memory', () => {
+    const p = project({});
+    const dir = path.join(p.folder, '.ravenseat', 'hooks', 'mine');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: [], needs: ['types'], types: { deps: starts() } }));
+    Object.assign(p.cfg, { root: p.folder, hooks: { 'no-event': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] } });
+    p.pulse();
+    // Both the hash of the plugin's own entry and the hash of no entry in the project's config, which is what is compared.
+    for (const entry of [starts(), undefined]) {
+      const state = { ...p.state(), yes: { deps: GL.valueHash(entry) } };
+      expect(TG.triggersOf({ cfg: p.cfg, queue: p.queue, state })).toEqual([expect.objectContaining({ plugin: 'mine', start: false, unsaved: true })]);
+      fs.writeFileSync(p.file, JSON.stringify(state));
+      expect(p.pulse(DAY)).toEqual([expect.stringMatching(/a proposal\. A type from a plugin never starts a task by itself\.$/)]);
+      expect(p.made().at(-1).status).toBe('proposed');
+      p.close(p.made().at(-1).id);
+    }
   });
 
   it('the rules that accept proposals by themselves leave it to the owner', () => {
