@@ -154,6 +154,8 @@ async function api(filePath, body) {
   }
   if (body && OWNER_ACTIONS.has(filePath) && !body.dry && !body.show)
     window.QueueMascotView?.ownerAction();
+  // Details read while a save of that task waits get its new values on (edit.js).
+  if (!body && filePath.startsWith('/api/task?')) return detailsNow(new URLSearchParams(filePath.split('?')[1]).get('id'), answer);
   return answer;
 }
 
@@ -499,6 +501,7 @@ async function update(force) {
   if (fetching && force) forceAfter = true; // otherwise the row would stay until the next poll
   if (fetching || !t.key || (t.keyInvalid && !force)) return;
   fetching = true;
+  const asked = ++stateAsks;
   try {
     const q = t.version && !force ? `?version=${encodeURIComponent(t.version)}` : '';
     const answer = await stateAnswer(api, t, q);
@@ -510,7 +513,7 @@ async function update(force) {
       t.data = answer.data;
       t.version = answer.version;
       applyFeatures();
-      indexes();
+      indexes(asked);
       // The open card's details follow the state, in every view (panel.js getDetails).
       if (changed && t.selected && t.perId.has(t.selected)) getDetails(t.selected);
       drawLogo();
@@ -551,7 +554,16 @@ async function update(force) {
   }
 }
 
-function indexes() {
+// A save still waits: the browser asks before the page is closed or reloaded, as for a plan draft (plans/map.js).
+window.addEventListener('beforeunload', (e) => {
+  if (![...taskSaves.keys()].some((id) => waitingSaves(id).length)) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+
+/** The cards by id, with the saves that wait on them (edit.js). `asked`: the ask that gave a new state, else nothing. */
+function indexes(asked) {
+  putSavesOnCards(asked);
   t.perId = new Map();
   for (const [col, list] of Object.entries(t.data.columns))
     for (const k of list) t.perId.set(k.id, { k, col });

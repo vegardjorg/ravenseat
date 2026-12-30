@@ -243,7 +243,8 @@ describe('the Edit form on the board (board/edit.js)', () => {
     expect(b.sent[0].form).toEqual({ effort: '' });
   });
 
-  it('a value, size or class the CLI set while the form was open is not put back; only what the owner changed is sent', () => {
+  it('a value, size or class the CLI set while the form was open is not put back; only what the owner changed is sent', async () => {
+    const saved = () => new Promise((done) => setTimeout(done, 0)); // saves of one card are sent one at a time
     const k = card();
     const b = board(k, details({}));
     const type = (id: string, value: string) => {
@@ -254,12 +255,14 @@ describe('the Edit form on the board (board/edit.js)', () => {
     Object.assign(k, { value: 9, content_min: 30, class: 'U' }); // a poll, while the form keeps what it was drawn with
     b.save();
     expect(b.sent[0].form).toEqual({ description: 'Mine' });
+    await saved();
     // A changed field is sent; one put back to what it was is not, and then the form has nothing unsaved.
     type('edit-value', '7');
     type('edit-content', '40');
     b.pick('edit-class', 'D');
     b.save();
     expect(b.sent[1].form).toEqual({ value: '7', content_min: '40', class: 'D', description: 'Mine' });
+    await saved();
     type('edit-value', '5');
     type('edit-content', '90');
     b.pick('edit-class', 'K');

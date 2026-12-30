@@ -1920,6 +1920,15 @@ a.issue-link:hover {
   transition: opacity 0.15s;
 }
 
+/* A task saved in the background: "Saving …" on its card and in the panel's action row. */
+.saving-mark {
+  font-weight: 600;
+}
+
+.actions .task-saving {
+  flex: 1 1 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .button,
   .saves {

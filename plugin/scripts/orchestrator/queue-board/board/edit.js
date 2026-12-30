@@ -30,11 +30,17 @@ function taskEditActions(k) {
       'An agent or a person may be working on this task, so it is not cancelled from the board. ',
       cliChip(`ravenseat set ${k.id} cancelled --remark "<why>"`),
     );
-  if (!TASK_EDIT_STATUSES.has(k.status)) return null;
+  const mark = k.saving ? el('p', { class: 'none task-saving saving-mark', text: k.saving }) : null;
+  if (!TASK_EDIT_STATUSES.has(k.status)) return mark;
   const f = t.taskForm?.id === k.id ? t.taskForm : null;
   const stop = k.status === 'proposed' ? 'decline' : 'cancel';
   const open = (mode) => {
-    t.taskForm = f?.mode === mode ? null : { id: k.id, mode, values: {} };
+    const draft = `${k.id}|${mode}`; // what a refused save left (saveRefused)
+    if (f?.mode === mode) t.taskForm = null;
+    else {
+      t.taskForm = { id: k.id, mode, values: { ...taskDrafts.get(draft) } };
+      taskDrafts.delete(draft);
+    }
     drawPanel(true);
     // The form can open far down under a long text: its top goes to the top of the panel, with the focus in its field.
     const field = panel.querySelector(mode === 'edit' ? '#edit-value' : '#cancel-reason');
@@ -65,6 +71,7 @@ function taskEditActions(k) {
   ];
   if (f?.mode === 'edit') parts.push(editForm(k, f));
   else if (f) parts.push(cancelForm(k, f));
+  if (mark) parts.push(mark);
   return parts;
 }
 /**
@@ -321,28 +328,162 @@ function cancelForm(k, f) {
   escapeCloses(form, opener);
   return form;
 }
-/** Sends a cancel, decline or edit and offers "Undo" for exactly that change (the changelog no. in the answer). */
+
+// ---- Saving in the background ----
+// The server needs a second or more per save (it checks who is asking), so the page shows the new values at once and
+// puts them on every state and every details answer until the save has ended (api.js indexes and api).
+const taskSaves = new Map(); // task id → its saves, oldest first: { body, savedAt, ended }; savedAt is null while it waits
+const taskDrafts = new Map(); // `<id>|<mode>` → what the owner wrote in a refused save, for the next time that form opens
+let stateAsks = 0; // how many states were asked for: only one asked for after a save is sure to have it
+const AS_SENT = Symbol('as the server sent it'); // on a card or details with waiting values: the object without them
+let lastRefusal = null; // the message of the last refused save, kept when the next one comes while it is still shown
+
+const waitingSaves = (id) => (taskSaves.get(id) ?? []).filter((s) => s.savedAt === null);
+/** What the owner wrote in a save: the form's fields, or the reason. */
+const savedValues = (body) => (body.type === 'edit' ? body.form : body.reason ? { reason: body.reason } : {});
+
+/** The card with one save on it. The minutes follow the size; a new class's weight comes with the server's answer. */
+function cardWith(k, body) {
+  if (body.type !== 'edit') return { ...k, status: 'cancelled' };
+  const f = body.form;
+  const out = { ...k };
+  if (f.class) out.class = f.class;
+  if (f.value) out.value = Number(f.value);
+  if (f.content_min) {
+    out.content_min = Number(f.content_min);
+    out.estimate = Math.round((k.estimate / (k.content_min || 30)) * out.content_min);
+  }
+  return out;
+}
+/** The details with one save on them. "Runs with" is the server's sentence, so it is left out until the server has it. */
+function detailsWith(d, body) {
+  if (body.type !== 'edit') return d;
+  const f = body.form;
+  const out = { ...d };
+  if (f.description != null) out.description = f.description.trim() || null;
+  const run = ['model', 'effort', 'client'].filter((name) => f[name] != null);
+  if (d.run && run.length) out.run = { ...d.run, text: null, ...Object.fromEntries(run.map((name) => [name, f[name] || null])) };
+  return out;
+}
+/** The card as the page shows it: with its saves, and `saving`, the words of the mark. */
+function cardNow(k) {
+  const sent = k[AS_SENT] ?? k;
+  const saves = taskSaves.get(k.id);
+  if (!saves) return sent;
+  const stop = saves.find((s) => s.body.type !== 'edit')?.body.type;
+  const words = [stop && (stop === 'decline' ? 'Declined' : 'Cancelled'), waitingSaves(k.id).length ? 'Saving …' : null];
+  return { ...saves.reduce((x, s) => cardWith(x, s.body), sent), saving: words.filter(Boolean).join('. ') || null, [AS_SENT]: sent };
+}
+/** The details as the page shows them: with the saves that still wait. */
+function detailsNow(id, d) {
+  const sent = d?.[AS_SENT] ?? d;
+  const saves = waitingSaves(id);
+  return sent && saves.length ? { ...saves.reduce((x, s) => detailsWith(x, s.body), sent), [AS_SENT]: sent } : sent;
+}
+/** Puts the saves on the cards of the state. `asked`: the number of the ask that gave a new state; it ends the saves it has. */
+function putSavesOnCards(asked) {
+  if (asked)
+    for (const [id, saves] of taskSaves) {
+      const left = saves.filter((s) => s.savedAt === null || s.savedAt >= asked);
+      if (left.length) taskSaves.set(id, left);
+      else taskSaves.delete(id);
+    }
+  for (const list of Object.values(t.data.columns)) list.forEach((k, i) => (list[i] = cardNow(k)));
+}
+/** A save started or ended: the board again from the state it has (never under a drag, as in api.js update). */
+function drawSaves(id) {
+  if (t.details.has(id)) t.details.set(id, detailsNow(id, t.details.get(id)));
+  if (!t.data) return;
+  indexes();
+  if (drag || boosted || t.busy || window.QueuePlan?.busy() || tlHeld()) t.pending = true;
+  else if (!['cloud', 'timeline', 'statistics'].includes(t.view)) draw();
+}
+/** Draws the panel also while the owner writes in it: the field gets the focus and the place in the text back. */
+function drawPanelInForm() {
+  const had = panel.contains(document.activeElement) ? document.activeElement : null;
+  const at = had?.tagName === 'TEXTAREA' ? had.selectionStart : null;
+  drawPanel(true);
+  const field = had?.id ? panel.querySelector(`#${had.id}`) : null;
+  field?.focus({ preventScroll: true });
+  if (field && at !== null) field.setSelectionRange(at, at);
+}
+/** A refused save: the old values come back, and what the owner wrote goes to its form (open on that card) or is kept. */
+function saveRefused(save, e) {
+  const { body } = save;
+  const { id, type: mode } = body;
+  const saves = taskSaves.get(id) ?? [];
+  const later = saves.slice(saves.indexOf(save) + 1);
+  const left = saves.filter((s) => s !== save);
+  if (left.length) taskSaves.set(id, left);
+  else taskSaves.delete(id);
+  // A later save of the same field has the owner's newer value.
+  const newer = new Set(later.flatMap((s) => Object.keys(savedValues(s.body))));
+  const wrote = Object.fromEntries(Object.entries(savedValues(body)).filter(([name]) => !newer.has(name)));
+  let kept = '';
+  if (Object.keys(wrote).length) {
+    const open = t.taskForm?.id === id ? t.taskForm : null;
+    if (t.selected === id && (!open || open.mode === mode)) {
+      t.taskForm = { id, mode, values: { ...wrote, ...open?.values } };
+      kept = '\nWhat you wrote is still in the form.';
+    } else {
+      const key = `${id}|${mode}`;
+      taskDrafts.set(key, { ...taskDrafts.get(key), ...wrote });
+      kept = `\nWhat you wrote is kept: open ${id} and press ${{ edit: 'Edit', decline: 'Decline' }[mode] ?? 'Cancel task'}.`;
+    }
+  }
+  drawSaves(id);
+  if (t.selected === id) drawPanelInForm();
+  const text = `${id} was not ${{ edit: 'changed', decline: 'declined' }[mode] ?? 'cancelled'}: ${e.message}${kept}`;
+  const box = $('message');
+  lastRefusal = lastRefusal && !box.hidden && box.textContent === lastRefusal ? `${lastRefusal}\n${text}` : text;
+  message(lastRefusal, true);
+}
+/**
+ * Shows a cancel, decline or edit at once, sends it in the background and offers "Undo" for exactly that change (the
+ * changelog no. in the answer). Saves of one card are sent one at a time, so the last one also wins on the server.
+ */
 async function taskWrite(body, ok) {
-  const release = busyButton(lastButton);
   lastButton = null;
+  const { id } = body;
+  const previous = waitingSaves(id).at(-1)?.ended;
+  let end;
+  const save = { body, savedAt: null, ended: new Promise((done) => (end = done)) };
+  taskSaves.set(id, [...(taskSaves.get(id) ?? []), save]);
+  const draft = taskDrafts.get(`${id}|${body.type}`);
+  if (draft) for (const name of Object.keys(savedValues(body))) delete draft[name];
+  t.taskForm = null;
+  drawSaves(id);
+  if (t.data && t.selected === id) {
+    closeTaskForm('Edit');
+    // A cancelled card has no Edit button.
+    if (!panel.contains(document.activeElement)) panel.querySelector('.panel-header .button-icon')?.focus();
+  }
+  let details; // what the panel has after a save, until the server's own details are in
   try {
+    if (previous) await previous;
     const answer = await api('/api/task-edit', body);
-    t.taskForm = null;
-    t.details.delete(body.id);
-    detailsAsked.delete(body.id); // a fetch on its way was read before the write
+    save.savedAt = stateAsks;
+    detailsAsked.delete(id); // a fetch on its way was read before the write
+    const d = t.details.get(id);
+    if (d) t.details.set(id, detailsWith(d[AS_SENT] ?? d, body));
+    drawSaves(id);
+    details = t.details.get(id);
     // The server's warning (a description over the soft limit, saved anyway) goes with the confirmation.
     const said = answer?.warning ? `${ok}. ${answer.warning}` : ok;
     if (answer?.log) undoToast(answer.log, said);
     else message(said);
   } catch (e) {
-    message(e.message, true);
+    saveRefused(save, e);
+  } finally {
+    end();
   }
-  release();
   await update(true);
   if (!t.selected || !t.perId.has(t.selected)) return;
-  drawPanel(true);
+  // Not while the owner writes in the panel: then only the mark goes.
+  drawPanel();
+  if (!t.perId.get(t.selected).k.saving) panel?.querySelector('.task-saving')?.remove();
   // The new state version has usually asked already (api.js update); this is for a state that could not be fetched.
-  if (!t.details.has(t.selected)) getDetails(t.selected);
+  if (t.selected === id && t.details.get(id) === details) getDetails(id);
 }
 
 /**
