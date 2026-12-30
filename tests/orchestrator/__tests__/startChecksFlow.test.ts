@@ -308,6 +308,10 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.error).toContain('Nothing was started.');
     expect(r.code).toBe(1);
     expect(p.tasks().map((x) => x.status)).toEqual(['waiting', 'waiting']);
+    // The value of a flag is no task id: the orchestrator marker reads --session and --host on every start.
+    const one = p.run('start', 'D1', '--force', '--session', 'orch 2', '--host', 'claude');
+    expect(one.code, one.error).toBe(0);
+    expect(p.tasks().map((x) => x.status)).toEqual(['running', 'waiting']);
   });
 
   // e2e-ok: only the real start writes the prompt file, and only git itself says what it ignores

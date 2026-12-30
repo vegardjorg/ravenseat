@@ -530,6 +530,7 @@ describe('autonomi-RV14: the morning brief as printed, and who the hook counts a
     fs.writeFileSync(path.join(p.folder, 'handover.json'), '{ broken');
     const text = JSON.parse(compacted({})).hookSpecificOutput.additionalContext as string;
     expect(text.split('\n').filter((l) => l.startsWith('WARNING: the owner rules and notes are missing here: ') && l.includes(path.join(p.folder, 'handover.json')))).toHaveLength(1);
+    expect(text).not.toContain('No owner rules or notes.');
   }, 60_000);
 });
 

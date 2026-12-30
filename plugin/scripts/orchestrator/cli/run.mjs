@@ -767,7 +767,8 @@ function startList(ids, machine, look) {
 
 /** `ravenseat start` (the usage is at the top of queue.mjs). */
 export function cmdStart() {
-  const ids = positional(1, ['--machine', '--scratchpad', '--agent', '--run', '--by']);
+  // Every flag with a value a start reads, also --session and --host (pulseCursor): one left out counts as a task id.
+  const ids = positional(1, ['--machine', '--scratchpad', '--agent', '--run', '--by', '--session', '--host']);
   const [id] = ids;
   if (!id) die('start <id>: no task id was given. Nothing was started.');
   if (a.includes('--run')) return void runInCommand(id, val('--run')).catch((e) => die(e?.message ?? String(e)));

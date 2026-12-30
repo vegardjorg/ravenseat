@@ -191,7 +191,7 @@ function handoverBlockFor({ queue, round, questions = [], unpushed: behind = nul
     const warning = file?.broken
       ? `WARNING: the owner rules and notes are missing here: ${file.broken.why.replace(/\s+/g, ' ').slice(0, 400)}. Tell the owner.\n`
       : '';
-    return warning + HO.handoverBlock({
+    const block = HO.handoverBlock({
       max: HO.BLOCK_MAX - warning.length,
       data: file?.data ?? null,
       updatedMs: file?.updatedMs ?? null,
@@ -200,6 +200,8 @@ function handoverBlockFor({ queue, round, questions = [], unpushed: behind = nul
       now,
       cli: require('./lib/projectRoot.js').cliCommand(),
     });
+    // A file that cannot be read is given as empty data, so the block's last line would say there are none.
+    return file?.broken ? warning + block.replace(/\nNo owner rules or notes\.$/, '') : block;
   } catch {
     return '';
   }
