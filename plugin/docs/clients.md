@@ -461,7 +461,8 @@ Routing tab, or turn on `clients.<id>.autoLaunch` ("Start its ready tasks by its
 sandbox when it reviews, no leading of the queue and no external review.
 
 - **You add a program that runs on your machine**, with full access when it builds. So only you can do it: a task cannot, `ravenseat
-  settings set` refuses it, and `ravenseat receive` tells you once about an entry that did not come from the board.
+  settings set` refuses it, and `ravenseat receive` tells you once about an entry that did not come from the board. It also tells you
+  about a changed `clients.<id>.launch`, for every client.
 - **An entry that cannot be used is left out**, and the queue runs on without it. The board and `ravenseat doctor` say what is wrong. The id
   of a client Ravenseat has is taken.
 - **When you remove one**, a task that still names it waits, and says so.

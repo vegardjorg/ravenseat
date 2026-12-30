@@ -143,6 +143,16 @@ describe('outsideCliFindings: what receive and doctor report as changed outside 
     expect(GL.outsideCliFindings({ weakened: [], cfg: { push: { prepush: null } }, own: {}, rows: [] })).toEqual([]);
   });
 
+  it('a hand edit of a client\'s launcher command is reported for every client, the user\'s own too, without its value', () => {
+    const launch = ['node', 'launch.mjs', '--token', 'fake-token-789'];
+    const cfg = { clients: { codex: { autoLaunch: true, launch }, goose: { launch }, antigravity: { launch: null }, opencode: { launch: [] } } };
+    const rows: unknown[] = [];
+    const report = () => GL.outsideCliReport({ load: () => ({ weakened: [], cfg, own: cfg, rows }), append: (r: unknown) => rows.push(r) });
+    expect(report().join()).toContain('clients.codex.launch, clients.goose.launch were changed');
+    expect(JSON.stringify(rows)).not.toContain('fake-token-789');
+    expect(report()).toEqual([]);
+  });
+
   it('a new standard protected path gives no config-changed-outside-cli', () => {
     const own = { protectedPaths: ['hooks/', 'queue.config.json'] };
     // Logged once as the file writes it; the plugin then adds a default path, so the resolved list changes.

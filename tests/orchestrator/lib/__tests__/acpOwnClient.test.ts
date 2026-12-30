@@ -229,6 +229,15 @@ describe('acceptance 2: it is added, changed and removed on the board', () => {
     expect(b.sent.map((x) => x.key)).toEqual(Array(3).fill('clients.goose.acp'));
   });
 
+  it('its start steps point to its own field for a key, never to the setting that every client gets', async () => {
+    const b = board(project({ clients: { goose: { acp: { command: 'goose' } } } }));
+    const section = await b.draw();
+    const steps = (id: string) => words(all(section).find((x) => x.attr['data-client'] === id)!.kids.find((x) => x.textContent.startsWith('How to start with'))!);
+    expect(steps('goose')).toContain('"Environment variables it may read"');
+    expect(steps('goose')).not.toContain('tracks.launchEnvPass');
+    expect(steps('opencode')).toContain('tracks.launchEnvPass');
+  });
+
   it.each([
     ['codex', 'goose', 'clients.codex.acp was not saved: Codex has that id already, so choose another'],
     ['My-Agent', 'goose', 'clients.My-Agent.acp was not saved: the id can only have small letters a-z and digits, at most 30'],

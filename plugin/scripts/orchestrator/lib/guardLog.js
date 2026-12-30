@@ -419,8 +419,9 @@ const COMMAND_CONFIG_KEYS = Object.freeze([
   'events.onEventCommand',
   // The shell command `ravenseat prepush` runs (B7-SETTINGS-PRUNE-PERMS made it a known key).
   'push.prepush',
-  // The program of an agent the user added, for every id (isCommandKey).
+  // The program of an agent the user added, and the launcher command of any client, for every id (isCommandKey).
   'clients.*.acp',
+  'clients.*.launch',
 ]);
 
 /** Is this a key of COMMAND_CONFIG_KEYS? A "*" there stands for any one name, also one with a dot in it. */

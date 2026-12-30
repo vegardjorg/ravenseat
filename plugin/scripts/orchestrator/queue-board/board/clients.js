@@ -257,7 +257,10 @@ function clientSteps(r) {
       r.own
         ? el('li', { text: 'Install it and sign in to it in your own terminal, as its own guide says.' })
         : [el('li', null, 'Install it, in your own terminal: ', el('code', { text: r.install })), el('li', null, 'Sign in, in your own terminal: ', el('code', { text: r.signInWith }))],
-      el('li', { text: 'Or name the variable with your provider\'s key in the setting tracks.launchEnvPass. Ravenseat cannot tell if it is signed in, and reads no sign-in file.' }),
+      // tracks.launchEnvPass gives a variable to every client that is launched, so an own agent's key goes in its own field.
+      el('li', {
+        text: `Or name the variable with your provider's key in ${r.own ? `the field "Environment variables it may read" below, in "Change or remove ${r.name}"` : 'the setting tracks.launchEnvPass'}. Ravenseat cannot tell if it is signed in, and reads no sign-in file.`,
+      }),
     );
   return el(
     'ol',
