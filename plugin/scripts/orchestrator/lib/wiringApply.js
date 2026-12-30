@@ -808,20 +808,20 @@ function gateRun({ id, folder, preSha, sha, log, timeoutMs }) {
  * (cli/merge/pullRequest.mjs); each brings its own gate, headNow and fastForward. `isTracked(file)`: a target git does
  * not track in the copy is no target (cli/wiring.mjs apply refuses it too), and nor is a link: the write would follow it.
  */
-function copyIo({ git, dir, preSha, config }) {
+function copyIo({ git, dir, preSha, config, lstat = require('node:fs').lstatSync }) {
   const fs = require('node:fs');
   const inCopy = (file) => require('node:path').join(dir, file);
   const tracked = new Map();
   const isTracked = (file) => {
     if (!tracked.has(file)) {
-      const t = git(['ls-files', '-s', '-z', '--', file], { cwd: dir });
-      tracked.set(file, t.code === 0 && /^100(644|755) /.test(t.out));
+      const t = git(['ls-files', '-z', '--', file], { cwd: dir });
+      tracked.set(file, t.code === 0 && Boolean(t.out));
     }
     return tracked.get(file);
   };
   return {
     isTracked,
-    readFile: (file) => (isTracked(file) && fs.existsSync(inCopy(file)) ? fs.readFileSync(inCopy(file), 'utf8') : null),
+    readFile: (file) => (isTracked(file) && lstat(inCopy(file), { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(inCopy(file), 'utf8') : null),
     writeFile: (file, text) => fs.writeFileSync(inCopy(file), text),
     commit: (files, message) => {
       const m = git(['commit', '-q', '-m', require('./commitSign.js').withTrailers(message, config), '--', ...files], { cwd: dir });
