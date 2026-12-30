@@ -400,7 +400,7 @@
     );
   }
 
-  function sourceEl(h, s) {
+  function sourceEl(h, s, page) {
     const el = h.el;
     const busy = Boolean(h.issues().busy);
     const choices = s.choices.includes(s.every) ? s.choices : [...s.choices, s.every];
@@ -421,7 +421,7 @@
         { class: 'plans-issues-pick' },
         el('span', { text: 'Security check' }),
         el('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !s.trusted, disabled: busy, 'aria-label': `Security check: ${s.title}`, 'data-focus': `issues-security:${s.id}`, onchange: (e) => setSecurityCheck(h, s, e.target) }),
-        s.trusted ? el('span', { text: 'Off: its issues are read directly' }) : null,
+        s.trusted ? el('span', { text: 'Off: its issues are read directly' }) : page.checks && !page.checks.on ? el('span', { text: 'No issue is checked: the check is off for the whole project' }) : null,
       ),
       el('span', { class: 'plans-issues-hint', text: s.fetchedAt ? `Last fetched ${clock(s.fetchedAt)}` : 'Not fetched yet' }),
       button(h, { text: 'Fetch now', busy: `fetch:${s.id}`, focus: `issues-fetch:${s.id}`, label: `Fetch now: ${s.title}`, onclick: () => fetchNow(h, s) }),
@@ -573,7 +573,7 @@
           'section',
           { 'aria-label': 'Sources' },
           el('h3', { class: 'plans-issues-group', text: 'Sources' }),
-          el('ul', { class: 'plans-issues-list' }, p.sources.map((s) => sourceEl(h, s))),
+          el('ul', { class: 'plans-issues-list' }, p.sources.map((s) => sourceEl(h, s, p))),
         ),
         hiddenEl(h, p),
       );

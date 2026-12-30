@@ -265,6 +265,19 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
       expect([p.board.posts, p.board.said]).toEqual([[], []]);
     });
 
+    it('says that nothing is checked while the check is off for the whole project', async () => {
+      const note = 'No issue is checked: the check is off for the whole project';
+      const c = config();
+      const p = open(c, both());
+      await p.load();
+      expect(words(p.draw())).not.toContain(note);
+      c.issues.check = { enabled: false, trusted: ['github'] };
+      await p.load();
+      const source = (id: string) => words(all(p.draw(), (n) => n.attrs['data-source'] === id)[0]);
+      expect(source('linear')).toContain(note);
+      expect(source('github')).not.toContain(note);
+    });
+
     it('for GitHub the question says who can write there when that is known, and nothing when it is not', async () => {
       const p = open(config(), both());
       await p.load();
