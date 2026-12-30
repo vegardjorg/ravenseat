@@ -224,16 +224,18 @@ function plan({ state: before, triggers, queue, now, dayOf }) {
     }
     const isNew = row.at === null;
     // A time that is still to come: the clock was set back. The count starts again, so it neither runs at once nor stands still.
-    if (isNew || Date.parse(row.at) > now) row.at = at;
+    const stored = Date.parse(row.at ?? '');
+    const since = Number.isFinite(stored) && stored <= now ? stored : now;
+    if (since !== stored) row.at = at;
     const open = openTask(x.key, tasks, byId);
     if (x.trigger.on === 'merge') {
       const { paths } = x.trigger;
       const fits = isNew ? [] : news.filter((o) => !paths || listOf(o.changed_files ?? o.owned_files).some((f) => matchesAny(f, paths)));
       row.waiting = [...row.waiting, ...fits.map((o) => ({ id: o.id, commit: o.merge_commit }))].slice(-KEEP_WAITING);
-      if (row.waiting.length && !open) due.push({ x, row });
-    } else if (now - Date.parse(row.at) >= everyMs(x.trigger.every)) {
+      if (row.waiting.length && !open) due.push({ x, row, since });
+    } else if (now - since >= everyMs(x.trigger.every)) {
       if (open) row.at = at; // the run that is due is the task that is still open
-      else due.push({ x, row });
+      else due.push({ x, row, since });
     }
   }
   const keys = new Set(triggers.map((x) => x.key));
@@ -245,7 +247,7 @@ function plan({ state: before, triggers, queue, now, dayOf }) {
   const made = [];
   const left = [];
   // The one that ran longest ago first, so a busy trigger does not take the whole day from the others.
-  for (const { x, row } of due.sort((a, b) => Date.parse(a.row.at) - Date.parse(b.row.at))) {
+  for (const { x, row } of due.sort((a, b) => a.since - b.since)) {
     if (ids.size >= PER_DAY) {
       left.push(x.key);
       continue;
