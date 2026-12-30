@@ -258,7 +258,7 @@ const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
  * CLIENT-EVENTS-1: a launched attempt's output file read through its client's adapter (readOutput, which runs the
  * client's events.js). Null when there is nothing to read: no attempt, no output_file recorded, a client without
  * readOutput, or no file (the launcher wrote none). A file that is there but cannot be read, or is over
- * MAX_OUTPUT_BYTES, gives `unread` with the reason, never an empty reading. Never throws.
+ * MAX_OUTPUT_BYTES, or is from a client this version does not know, gives `unread` with the reason, never an empty reading. Never throws.
  * @param {object|null} attempt the task's current attempt
  * @param {{ clients?: object, readText?: (file: string) => string, sizeOf?: (file: string) => number|null }} [o]
  * @returns {null | { client: string, attempt: string|null, file: string, unread?: string, state?: string,
@@ -271,10 +271,10 @@ function launchedOutput(attempt, { clients = null, readText = (f) => fs.readFile
   try {
     adapter = (clients ?? require('./clients/index.js')).clientFor(attempt.client ?? null);
   } catch {
-    return null; // error-ignored: an unknown client has no reader; the launch recorded a file for a known one only
+    adapter = null; // error-ignored: an unknown client, which is said below when it wrote a file
   }
-  if (typeof adapter?.readOutput !== 'function') return null;
-  const head = { client: adapter.id, attempt: attempt.id ?? null, file };
+  if (adapter && typeof adapter.readOutput !== 'function') return null;
+  const head = { client: adapter?.id ?? String(attempt.client).slice(0, 40), attempt: attempt.id ?? null, file };
   let size;
   try {
     size = sizeOf(file);
@@ -282,6 +282,7 @@ function launchedOutput(attempt, { clients = null, readText = (f) => fs.readFile
     if (e?.code === 'ENOENT') return null; // no output written: nothing to say
     return { ...head, unread: String(e?.code ?? e?.message ?? e) };
   }
+  if (!adapter) return { ...head, unread: 'this version of Ravenseat does not know that client' };
   if (size > MAX_OUTPUT_BYTES) return { ...head, unread: `${size} bytes, over the ${MAX_OUTPUT_BYTES} byte limit` };
   try {
     return { ...head, ...adapter.readOutput(readText(file), { attemptId: attempt.id ?? 'a0' }) };
@@ -372,12 +373,6 @@ function msOf(time) {
   return Number.isFinite(ms) ? ms : -Infinity;
 }
 
-/** The event readers of the clients whose launched runs write an output file (static paths, so test-changed follows them). */
-const EVENT_READERS = {
-  codex: () => require('./clients/codex/events.js'),
-  antigravity: () => require('./clients/antigravity/events.js'),
-};
-
 /**
  * HN-8b: the time log rows the launched runs of `tasks` still miss, read from their output files: a start row once the
  * stream named its id (Codex thread_id, Antigravity conversation_id), and a done and a session end row once the stream
@@ -387,10 +382,10 @@ const EVENT_READERS = {
  * and two readers at once write equal rows. A row is missing when `rows` has none with this attempt's label, id, client
  * and event since the reservation (a fix round may continue the same thread, so the id alone is not enough).
  * Reads only; the caller appends (cli/tracks.mjs withLaunchedRows). A file that cannot be read gives no rows; receive
- * names it (launchedOutput). Never throws.
+ * names it (launchedOutput), and so it does a client this version does not know. The reader is the adapter's `events`. Never throws.
  * @param {object[]} tasks
  * @param {object[]} rows the time log rows from the oldest open reservation
- * @param {{ clients?: object, eventsOf?: (clientId: string) => object, readText?: (file: string) => string,
+ * @param {{ clients?: object, readText?: (file: string) => string,
  *   statOf?: (file: string) => { size: number, mtimeMs: number } }} [o]
  * @returns {object[]}
  */
@@ -399,7 +394,6 @@ function launchedRows(
   rows,
   {
     clients = null,
-    eventsOf = (id) => EVENT_READERS[id](),
     readText = (f) => fs.readFileSync(f, 'utf8'),
     statOf = (f) => fs.statSync(f),
   } = {},
@@ -412,10 +406,10 @@ function launchedRows(
     if (!x || x.state === 'ended' || typeof file !== 'string' || !file) continue;
     try {
       const adapter = (clients ?? require('./clients/index.js')).clientFor(x.client ?? null);
-      if (typeof adapter?.readOutput !== 'function') continue;
+      const events = adapter?.events;
+      if (typeof adapter?.readOutput !== 'function' || !events) continue;
       const st = statOf(file);
       if (st.size > MAX_OUTPUT_BYTES) continue;
-      const events = eventsOf(adapter.id);
       const { state } = require('./clientLaunch.js').foldEvents(events, readText(file), x.id ?? 'a0');
       if (!state.session) continue;
       const from = msOf(x.reserved);

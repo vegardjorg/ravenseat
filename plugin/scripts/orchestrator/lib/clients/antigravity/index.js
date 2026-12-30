@@ -350,6 +350,12 @@ const PROGRAM = {
 /** Said with the command of a builder that is started by hand (commandLine): nobody places the hooks there. */
 const HAND_NOTE = 'started by hand, it has the Ravenseat hooks only when that folder has .agents';
 
+/** Is Ravenseat's plugin, with its hook file, in one of the two folders the Antigravity setup installs to? */
+function hooksSetUp({ home, projectRoot }) {
+  const bases = Object.values(require('./packageBuild.js').installBases({ projectRoot, home }));
+  return bases.some((base) => require('node:fs').existsSync(path.join(base, 'ravenseat', facts.PLUGIN_LAYOUT.hooks)));
+}
+
 /**
  * Said once when an Antigravity session takes over the queue (cli/orchestrator.mjs hostTakeoverLines): which guards it and its
  * builders have. Information only, nothing is refused for it.
@@ -587,6 +593,8 @@ function forExecution(execution) {
     missionAddendum,
     hooks,
     cliEvents,
+    events: cliEvents,
+    hooksSetUp,
     work,
     readiness: READINESS,
     forExecution,

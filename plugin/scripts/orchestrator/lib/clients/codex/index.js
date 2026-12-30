@@ -698,11 +698,37 @@ function readOutput(text, { attemptId = 'a0' } = {}) {
   };
 }
 
+/** The commands in the user's Codex hook file that run Ravenseat's bridge. */
+function bridgeCommands({ env, home }) {
+  const fs = require('node:fs');
+  const file = require('node:path').join(require('./setupApply.js').codexHome({ env, home }), require('./facts.js').HOOKS.file);
+  if (!fs.existsSync(file)) return [];
+  const list = (x) => (Array.isArray(x) ? x : []);
+  return Object.values(require('../../stateFile.js').parseJson(fs.readFileSync(file, 'utf8'))?.hooks ?? {})
+    .flatMap(list)
+    .flatMap((group) => list(group?.hooks))
+    .map((h) => String(h?.command ?? ''))
+    .filter((c) => c.replace(/\\+/g, '/').includes('/clients/codex/bridge.cjs'));
+}
+
+/**
+ * Does the user's Codex hook file run Ravenseat's bridge? On Windows a line that starts with a quoted path is a text in
+ * PowerShell and starts nothing (./setupPlan.js buildHookPlan), so one such line means the guards are not set up.
+ */
+function hooksSetUp({ env, home, platform = process.platform }) {
+  const commands = bridgeCommands({ env, home });
+  return commands.length > 0 && !(platform === 'win32' && commands.some((c) => /^\s*["']/.test(c)));
+}
+
 module.exports = {
   id: 'codex',
   builder,
   helper,
   sandboxFault,
+  hooksSetUp,
+  get events() {
+    return require('./events.js');
+  },
   capabilities,
   facts: SOURCE,
   dispatch,

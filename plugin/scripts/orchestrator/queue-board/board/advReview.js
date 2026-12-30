@@ -12,13 +12,6 @@
 'use strict';
 
 const ADV_TITLE = 'External review';
-/** builtIn: it runs in the session itself, so there is no client to install. */
-const ADV_AGENTS = {
-  claude: { name: 'Claude', builtIn: true, where: 'The code stays with the provider of your session when Claude leads the queue, and is sent to Anthropic when another client does.' },
-  codex: { name: 'Codex', where: 'The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine, .env files and privatePaths too. Where that sandbox does not start, Codex runs without it and is told to change nothing.' },
-  antigravity: { name: 'Antigravity', where: 'The code is sent to Google. It runs with full access to this machine, .env files and privatePaths too, and is told to change nothing.' },
-};
-const ADV_ORDER = Object.keys(ADV_AGENTS);
 const ADV_NOT_KNOWN = '- means not known: these findings are not in the finding log.';
 /** How many files left out are named. */
 const ADV_LEFT_MAX = 5;
@@ -34,7 +27,9 @@ const ADV_CLIENT_WHY = {
 
 /** The id of the control for a settings key (settings.js OWN_PARTS at). */
 const advControlId = (key) => `adv-review-${String(key).split('.')[1]}`;
-const advName = (id) => ADV_AGENTS[id]?.name ?? id;
+/** What the server says of an agent (data/advReview.mjs agentChoices), or undefined for one it does not know. */
+const advChoice = (id, v = t.data?.advReview) => v?.choices.find((c) => c.name === id);
+const advName = (id) => advChoice(id)?.title ?? id;
 
 // ---- What is said, as text ----
 /**
@@ -65,9 +60,9 @@ const advFindings = (r) => (r.unformed.length ? `${r.findings} in the asked form
 
 /** Where the code goes when this chosen agent is started. */
 function advWhere(id, v) {
-  const choice = v.choices.find((c) => c.name === id);
+  const choice = advChoice(id, v);
   if (!choice?.ok) return `gets no code now (${choice?.reason ?? 'this version does not know it'}).`;
-  return ADV_AGENTS[id].where;
+  return choice.where;
 }
 
 /** What is said of who reads the code (`who` of the state, lib/advReview.js whoReads), or null. */
@@ -100,9 +95,9 @@ function advRunBlock(v) {
 
 /** May this agent be chosen: null, or the reason. */
 function advAgentWhy(id, v, clients) {
-  const choice = v.choices.find((c) => c.name === id);
+  const choice = advChoice(id, v);
   if (!choice?.ok) return choice?.reason ?? 'this version does not know it';
-  if (ADV_AGENTS[id].builtIn) return null;
+  if (choice.builtIn) return null;
   const row = clients?.list?.find((r) => r.id === id);
   const state = row ? clientState(row, clients) : 'unknown';
   return ['installed', 'restart'].includes(state) ? null : ADV_CLIENT_WHY[state];
@@ -177,7 +172,8 @@ function advSettingField(row) {
 function advAgentsField(row, d, problem = '') {
   const v = t.data.advReview;
   const inForce = [v.agents, row.value].find(Array.isArray) ?? [];
-  const chosen = ADV_ORDER.filter((x) => inForce.includes(x));
+  const order = v.choices.map((c) => c.name);
+  const chosen = order.filter((x) => inForce.includes(x));
   const one = (id) => {
     const on = chosen.includes(id);
     const why = advAgentWhy(id, v, d.clients);
@@ -191,7 +187,7 @@ function advAgentsField(row, d, problem = '') {
           ? `Cannot be chosen: ${why}.`
           : chosen.length >= 2 ? 'Two agents are chosen: take one away first.' : null;
     const box = el('input', { id: `adv-agent-${id}`, type: 'checkbox', checked: on, disabled: stop !== null || advSaving, 'aria-describedby': `adv-agent-${id}-help` });
-    box.addEventListener('change', () => advSaveAgents(ADV_ORDER.filter((x) => (x === id ? box.checked : chosen.includes(x))), box.id));
+    box.addEventListener('change', () => advSaveAgents(order.filter((x) => (x === id ? box.checked : chosen.includes(x))), box.id));
     return el(
       'div',
       { class: 'adv-review-agent', 'data-adv-agent': id },
@@ -207,7 +203,7 @@ function advAgentsField(row, d, problem = '') {
         'div',
         { id: `adv-agent-${id}-help` },
         best ? el('p', { class: 'setting-explanation', text: v.who.recommended.why }) : null,
-        el('p', { class: 'setting-explanation', 'data-adv-where': id, text: ADV_AGENTS[id].where }),
+        el('p', { class: 'setting-explanation', 'data-adv-where': id, text: advChoice(id, v).where }),
         on && why && !checking ? el('p', { class: 'setting-meta', text: `Chosen, but it gives no answer now: ${why}.` }) : null,
         stop ? el('p', { class: 'setting-meta', text: stop }) : null,
       ),
@@ -218,7 +214,7 @@ function advAgentsField(row, d, problem = '') {
     { id: advControlId(row.key), class: 'setting-field', role: 'group', tabindex: '-1', 'aria-labelledby': 'adv-review-agents-title', 'data-adv-agents': '' },
     el('p', { id: 'adv-review-agents-title', class: 'registry-title', text: row.title }),
     advWhoText(v) ? el('p', { class: 'setting-meta', 'data-adv-who': '', text: advWhoText(v) }) : null,
-    ADV_ORDER.map(one),
+    order.map(one),
     row.changed ? changedLine(row, null) : null,
     el('p', { class: 'setting-error', role: 'alert', hidden: !problem, text: problem }),
   );

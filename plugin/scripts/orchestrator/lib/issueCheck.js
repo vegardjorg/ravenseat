@@ -111,8 +111,20 @@ function readerFor({ config = {}, clients = require('./clients/index.js'), find 
 
 // ---- The copy of the code ------------------------------------------------------------------------------------------------------
 
-/** Settings, skills and rule files of a client, wherever they are: a reader gets none of them. */
-const CLIENT_FILES = /(^|\/)(\.claude|\.claude-plugin|\.agents?|\.codex|\.gemini|\.cursor|\.ravenseat)\/|(^|\/)(claude(\.local)?\.md|agents(\.override)?\.md|gemini\.md|\.mcp\.json|\.cursorrules|copilot-instructions\.md)$/i;
+/**
+ * Settings, skills and rule files of a client, wherever they are: a reader gets none of them. By hand are Claude Code's own, those
+ * that several tools share and those of tools that are no client here; the rest is `settingsPaths` in clients/table.js.
+ */
+const CLIENT_FILES = (() => {
+  const paths = Object.values(require('./clients/table.js').CLIENTS).flatMap((c) => c.settingsPaths ?? []);
+  const names = (list) => list.map((p) => `|${p.replace(/^\*\*\/|\/$/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).join('');
+  const folders = names(paths.filter((p) => p.endsWith('/')));
+  const files = names(paths.filter((p) => !p.endsWith('/')));
+  return new RegExp(
+    String.raw`(^|/)(\.claude|\.claude-plugin|\.agents?|\.cursor|\.ravenseat${folders})/|(^|/)(claude(\.local)?\.md|agents(\.override)?\.md|\.mcp\.json|\.cursorrules|copilot-instructions\.md${files})$`,
+    'i',
+  );
+})();
 
 /**
  * Does this path name a file with secrets? By the names the clients themselves keep closed (secretNames of an adapter, the one

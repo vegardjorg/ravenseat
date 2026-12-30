@@ -22,61 +22,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
-const { parseJson } = require('./stateFile.js');
 const { onPath } = require('./userHooks.js');
+const { CLIENTS } = require('./clients/table.js');
 
-/** The commands in the user's Codex hook file that run Ravenseat's bridge. */
-function bridgeCommands({ env, home }) {
-  const file = path.join(require('./clients/codex/setupApply.js').codexHome({ env, home }), require('./clients/codex/facts.js').HOOKS.file);
-  if (!fs.existsSync(file)) return [];
-  const list = (x) => (Array.isArray(x) ? x : []);
-  return Object.values(parseJson(fs.readFileSync(file, 'utf8'))?.hooks ?? {})
-    .flatMap(list)
-    .flatMap((group) => list(group?.hooks))
-    .map((h) => String(h?.command ?? ''))
-    .filter((c) => c.replace(/\\+/g, '/').includes('/clients/codex/bridge.cjs'));
-}
+/** The clients whose program is looked for (clients/table.js `program`), each with its bin and folder beside its other facts. */
+const PROGRAMS = Object.fromEntries(
+  Object.entries(CLIENTS)
+    .filter(([, c]) => c.program)
+    .map(([id, c]) => [id, { ...c, ...c.program }]),
+);
 
-/**
- * Does the user's Codex hook file run Ravenseat's bridge? On Windows a line that starts with a quoted path is a text in
- * PowerShell and starts nothing (clients/codex/setupPlan.js buildHookPlan), so one such line means the guards are not set up.
- */
-function codexHooks({ env, home, platform = process.platform }) {
-  const commands = bridgeCommands({ env, home });
-  return commands.length > 0 && !(platform === 'win32' && commands.some((c) => /^\s*["']/.test(c)));
-}
-
-/** Is Ravenseat's plugin, with its hook file, in one of the two folders the Antigravity setup installs to? */
-function antigravityHooks({ home, projectRoot }) {
-  const bases = Object.values(require('./clients/antigravity/packageBuild.js').installBases({ projectRoot, home }));
-  const { hooks } = require('./clients/antigravity/facts.js').PLUGIN_LAYOUT;
-  return bases.some((base) => fs.existsSync(path.join(base, 'ravenseat', hooks)));
-}
-
-/**
- * Per hand-run client: its program, and where its installer puts it on Windows (an environment variable and a folder).
- * For the board: its name, the provider its work is sent to, and whether Ravenseat's hooks are set up. `start`: how a session
- * that leads the queue is started (setupNext, initNext).
- */
-const PROGRAMS = {
-  codex: {
-    bin: require('./clients/codex/facts.js').FLAGS.bin,
-    folder: ['APPDATA', 'npm'],
-    name: 'Codex',
-    start: 'start Codex with ravenseat open-codex',
-    provider: 'OpenAI',
-    hooks: codexHooks,
-    fault: (o) => require('./clients/codex/index.js').sandboxFault(o),
-  },
-  antigravity: {
-    bin: require('./clients/antigravity/facts.js').CLI_FLAGS.bin,
-    folder: ['LOCALAPPDATA', 'agy', 'bin'],
-    name: 'Antigravity',
-    start: 'start agy in the project',
-    provider: 'Google',
-    hooks: antigravityHooks,
-  },
-};
+const adapterOf = (client) => require('./clients/index.js').clientFor(client);
+/** What the client's adapter says is wrong with an installed one, or nothing. It can start the program. */
+const faultOf = (client, o) => adapterOf(client).sandboxFault?.(o);
 
 /** An environment variable by its name in any case (Windows). */
 const envOf = (env, name) => env[name] ?? env[Object.keys(env).find((k) => k.toUpperCase() === name.toUpperCase())];
@@ -139,7 +97,7 @@ function foldersOutsidePath(bin, { env = process.env, platform = process.platfor
 /**
  * Where a client's program is: `path` (this session's PATH), `saved` (only the saved user PATH), `folder` (only the known
  * install folder) or `missing`.
- * @param {'codex'|'antigravity'} client
+ * @param {string} client one of PROGRAMS
  * @param {{ env?: NodeJS.ProcessEnv, platform?: string, savedPath?: () => string | null }} [o]
  * @returns {{ bin: string, where: 'path'|'saved'|'folder'|'missing', dir: string | null }}
  */
@@ -164,7 +122,7 @@ function doctorRow(client, o = {}) {
   const row = (status, message, fix = null) => ({ status, name: 'clients', message, fix });
   if (p.where === 'path') {
     const on = `${p.bin} is on PATH (client ${client})`;
-    const fault = o.fault ?? PROGRAMS[client].fault?.(o);
+    const fault = o.fault ?? faultOf(client, o);
     return fault ? row('INFO', `${on}, but ${fault}`) : row('OK', on);
   }
   if (p.dir) {
@@ -193,9 +151,6 @@ function routedClients(tasks, config) {
   return maps.flatMap((m) => Object.values(m ?? {})).map((v) => String(v?.client ?? v).trim().toLowerCase());
 }
 
-/** The command that signs each client in, and its name in doctor's sign-in row. */
-const SIGN_IN_WITH = { claude: ['Claude Code', 'claude auth login'], codex: ['Codex', 'codex login'], antigravity: ['Antigravity', 'agy login'] };
-
 /**
  * doctor's sign-in rows (CLIENT-SIGNIN-1): one per client in use, one a route names, and the one that leads (`host`), asked
  * with Routing's own check (lib/routeTable.js askSignedIn). WARN only for a client that leads or has an open task. The row
@@ -210,7 +165,8 @@ async function signInRows(tasks, config, {
   const needed = (id) => id === host || openTasks(id, tasks) > 0;
   const used = new Set([...clientsInUse(tasks, config), ...routedClients(tasks, config)]);
   const rowOf = async (id) => {
-    const [name, command] = SIGN_IN_WITH[id];
+    const { command } = CLIENTS[id].signIn;
+    const name = CLIENTS[id].fullName ?? CLIENTS[id].name;
     const row = (status, message, fix = null) => ({ status, name: 'sign-in', message, fix });
     const unsure = (why) => row('INFO', `cannot tell if ${name} is signed in: ${why}`);
     let answer = null;
@@ -226,7 +182,7 @@ async function signInRows(tasks, config, {
     if (answer === false) return row(needed(id) ? 'WARN' : 'INFO', `${name} is not signed in, so work it is given stops at once`, `run this in your own terminal: ${command}`);
     return { ...unsure('it gave no clear answer in time, or a key in a variable is set'), fix: `if its work stops at once, run this in your own terminal: ${command}` };
   };
-  return Promise.all(Object.keys(SIGN_IN_WITH).filter((id) => needed(id) || used.has(id)).map(rowOf));
+  return Promise.all(Object.keys(CLIENTS).filter((id) => CLIENTS[id].signIn && (needed(id) || used.has(id))).map(rowOf));
 }
 
 /**
@@ -238,7 +194,7 @@ function doctorRows(tasks, config, { host = require('./clients/index.js').curren
   const routed = new Set([host, ...routedClients(tasks, config)]);
   const only = Object.keys(PROGRAMS)
     .filter((c) => routed.has(c) && !used.includes(c))
-    .map((c) => [c, PROGRAMS[c].fault?.(o)])
+    .map((c) => [c, faultOf(c, o)])
     .filter(([, fault]) => fault);
   return [...used.map((c) => doctorRow(c, o)), ...only.map(([c, fault]) => doctorRow(c, { ...o, fault }))];
 }
@@ -306,17 +262,20 @@ function refusalsOf(client) {
   };
 }
 
-/** Are Ravenseat's hooks set up for the client: true, false, or null when that cannot be read. */
+/**
+ * Are Ravenseat's hooks set up for the client: true, false, or null when that cannot be read. False for one whose adapter has no
+ * hooksSetUp: Ravenseat sets up no hooks for it.
+ */
 function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoot, platform }) {
   try {
-    return PROGRAMS[client].hooks({ env, home, projectRoot, platform });
+    return adapterOf(client).hooksSetUp?.({ env, home, projectRoot, platform }) ?? false;
   } catch {
     return null; // error-ignored: a broken hook file; the board says it could not be read
   }
 }
 
 /** "start Codex with ..., or start agy ..., and ask it to take over the queue", for the clients given. */
-const startWith = (clients) => `${clients.map((c) => PROGRAMS[c].start).join(', or ')}${clients.length > 1 ? ',' : ''} and ask it to take over the queue.`;
+const startWith = (clients) => `${clients.map((c) => PROGRAMS[c].start ?? `start ${PROGRAMS[c].name}`).join(', or ')}${clients.length > 1 ? ',' : ''} and ask it to take over the queue.`;
 
 /**
  * The last line of a `setup --client <client> --apply` that worked. `files`: it wrote the project's queue files; `data`: the
@@ -372,7 +331,7 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
     return {
       id,
       name: p.name,
-      provider: p.provider,
+      provider: p.company,
       bin: p.bin,
       state: states?.[id]?.state ?? null,
       dir: states?.[id]?.dir ?? null,

@@ -14,6 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { roots } = require('./projectRoot.js');
+const { CLIENTS } = require('./clients/table.js');
 
 /**
  * The modules that can be switched off (`features` in queue.config.json). One line per module: the key and its
@@ -669,12 +670,9 @@ const STANDARD = Object.freeze({
     '**/.agents/',
     '.cursor/', // Cursor rules and settings (nested .cursor/rules are read too)
     '**/.cursor/',
-    '.codex/', // Codex project config
-    // Antigravity (AG-SEC-1): GEMINI.md in any folder and .gemini/ (hooks, plugins, settings); also on the floor
-    // (lib/mergeGuard.js CORE_PROTECTED).
-    'GEMINI.md',
-    '.gemini/',
-    '**/.gemini/',
+    // Each client's own (clients/table.js settingsPaths): .codex/ of Codex, and GEMINI.md and .gemini/ of Antigravity, which are
+    // also on the floor (lib/mergeGuard.js CORE_PROTECTED).
+    ...Object.values(CLIENTS).flatMap((c) => c.settingsPaths ?? []),
     '.github/copilot-instructions.md',
     '.npmrc', // npm config (any folder): script-shell, registries and tokens
     '.yarnrc', // yarn 1 config (yarn-path runs a file)
@@ -936,7 +934,7 @@ const STANDARD = Object.freeze({
     launchPrepareWorktree: true,
     autoMerge: false,
   },
-  clients: { codex: { autoLaunch: false, launch: null }, antigravity: { autoLaunch: false, launch: null } }, // CLIENT-LAUNCH-1 (lib/clientLaunch.js): autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch)
+  clients: Object.fromEntries(Object.keys(CLIENTS).filter((id) => CLIENTS[id].program).map((id) => [id, { autoLaunch: false, launch: null }])), // CLIENT-LAUNCH-1 (lib/clientLaunch.js), for each client with a program in clients/table.js: autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch)
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
   // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
   // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
