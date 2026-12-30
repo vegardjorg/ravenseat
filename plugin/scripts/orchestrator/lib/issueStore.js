@@ -27,7 +27,11 @@ const PLACES_MAX = 5;
 const STATES = Object.freeze(['new', 'later', 'dismissed', 'imported']);
 const TYPES = Object.freeze(['security', 'bug', 'wish', 'question']);
 const SEVERITIES = Object.freeze(['high', 'medium', 'low']);
-const STATUSES = Object.freeze(['real', 'already-fixed', 'unclear', 'not-ours', 'suspicious']);
+const STATUSES = Object.freeze(['real', 'already-fixed', 'unclear', 'not-ours']);
+const SUMMARY_MAX = 200;
+const TASK_MAX = 600;
+/** The title of an issue whose own title has nothing that can be shown: it is listed, not left out. */
+const NO_TITLE = '(a title that cannot be shown)';
 const VERDICTS = Object.freeze(['yes', 'maybe', 'no', 'no-direction']);
 const SIZES = Object.freeze(['small', 'medium', 'large']);
 
@@ -35,10 +39,15 @@ const SIZES = Object.freeze(['small', 'medium', 'large']);
 const SOURCE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** An item's key at its source. It is an argument on the command line, so it never starts with "-". */
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._#/-]{0,79}$/;
-/** A place in the code: a relative path and a line. */
-const PLACE = /^(?!\/)(?!.*\.\.)[A-Za-z0-9_.@()[\]/ -]{1,200}:\d{1,7}$/;
+/**
+ * A place in the code: a relative path and a line. The path has what real file names have (routes/+page.svelte, [...slug].ts, letters
+ * of any language), no step up, and nothing that Windows refuses in a name, that shows nothing, or that ends a code span.
+ */
+const PLACE = /^(?!\/)(?!(?:[^:]*\/)?\.\.[/:])[^\p{C}\p{Zl}\p{Zp}\\:*?"<>|`]{1,200}:\d{1,7}$/u;
 /** The main commit a check read the code at. */
 const COMMIT = /^[0-9a-f]{7,40}$/i;
+/** The sha256 of the text a check read. */
+const HASH = /^[0-9a-f]{64}$/;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const oneOf = (v, list) => (list.includes(v) ? v : null);
@@ -59,15 +68,41 @@ function cleanUrl(v) {
   return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password && u.href.length <= URL_MAX ? u.href : null;
 }
 
-/** What a check found (written by the check step), or null when a field that decides is not one of its values. */
+/**
+ * What a check found (lib/issueCheck.js), or null for no check. Each value is measured before it is cleaned: one that is too
+ * long, unknown or of another kind is left out and makes the item unclear, never cut without a word. A suspicious one keeps
+ * nothing the model wrote, and what is not a plain true or false there counts as suspicious.
+ */
 function cleanCheck(v) {
   if (!isObject(v)) return null;
-  const at = GI.isoOrNull(v.at);
-  const type = oneOf(v.type, TYPES);
-  const status = oneOf(v.status, STATUSES);
-  if (!at || !type || !status) return null;
-  const places = (Array.isArray(v.places) ? v.places : []).filter((p) => typeof p === 'string' && PLACE.test(p)).slice(0, PLACES_MAX);
-  return { at, type, severity: oneOf(v.severity, SEVERITIES), status, places, summary: text(v.summary, 200), task: text(v.task, 600), commit: typeof v.commit === 'string' && COMMIT.test(v.commit) ? v.commit : null };
+  const read = {
+    at: GI.isoOrNull(v.at),
+    commit: typeof v.commit === 'string' && COMMIT.test(v.commit) ? v.commit : null,
+    readAll: v.readAll === true,
+    textHash: typeof v.textHash === 'string' && HASH.test(v.textHash) ? v.textHash : null,
+  };
+  if (v.suspicious !== undefined && v.suspicious !== false) return { ...read, type: null, severity: null, suspicious: true, status: 'unclear', places: [], summary: '', task: '' };
+  let ok = read.at !== null;
+  const take = (good, value, none) => {
+    if (good) return value;
+    ok = false;
+    return none;
+  };
+  const short = (t, max) => take(t === undefined || (typeof t === 'string' && t.length <= max), text(t, max), '');
+  const all = Array.isArray(v.places) ? v.places : [];
+  const places = all.filter((p) => typeof p === 'string' && PLACE.test(p)).slice(0, PLACES_MAX);
+  take((v.places === undefined || Array.isArray(v.places)) && places.length === all.length);
+  const out = {
+    ...read,
+    type: take(TYPES.includes(v.type), v.type, null),
+    severity: take(v.severity == null || SEVERITIES.includes(v.severity), v.severity ?? null, null),
+    suspicious: false,
+    status: take(STATUSES.includes(v.status), v.status, 'unclear'),
+    places,
+    summary: short(v.summary, SUMMARY_MAX),
+    task: short(v.task, TASK_MAX),
+  };
+  return ok && !(out.status === 'already-fixed' && !places.length) ? out : { ...out, status: 'unclear' };
 }
 
 /** What an assessment said, or null when its verdict is not one of its values. */
@@ -84,8 +119,8 @@ function cleanItem(v, repo = null) {
   if (!isObject(v) || !SOURCE.test(v.source ?? '') || typeof v.key !== 'string' || !KEY.test(v.key)) return null;
   const github = v.source === GITHUB;
   if (github && !/^[1-9]\d{0,8}$/.test(v.key)) return null;
-  const title = GI.cleanTitle(v.title);
-  if (!title) return null;
+  if (typeof v.title !== 'string') return null;
+  const title = GI.cleanTitle(v.title) || NO_TITLE;
   const importedAs = typeof v.importedAs === 'string' && GI.IMPORTED_ID.test(v.importedAs) ? v.importedAs : null;
   const state = oneOf(v.state, STATES) ?? 'new';
   return {
@@ -107,7 +142,7 @@ function cleanItem(v, repo = null) {
 }
 
 const emptyStore = () => ({ version: VERSION, kickedAt: null, sources: {}, items: {} });
-const emptySource = () => ({ repo: null, fetchedAt: null, lastTry: null, lastError: null, every: null });
+const emptySource = () => ({ repo: null, fetchedAt: null, lastTry: null, lastError: null, every: null, unread: 0 });
 
 /** One source's row rebuilt. every: the interval the user chose for a plugin, or null. */
 function cleanSource(id, v) {
@@ -118,6 +153,7 @@ function cleanSource(id, v) {
     lastTry: GI.isoOrNull(v?.lastTry),
     lastError: e ? { kind: failureKind(id, e.kind), at: GI.isoOrNull(e.at), shown: e.shown === true } : null,
     every: id !== GITHUB && everyMinutes(v?.every) ? v.every : null,
+    unread: Number.isInteger(v?.unread) && v.unread > 0 ? v.unread : 0,
   };
 }
 
@@ -263,9 +299,10 @@ function capped(list) {
 /**
  * The store after a good fetch of one source. An item in the answer is open and keeps the owner's mark, its check and its
  * assessment; one that is not there any more is closed, not removed. linked(key): the task or plan it was imported as.
- * Another GitHub repo starts GitHub's list over; the same one spelled with other capitals does not.
+ * Another GitHub repo starts GitHub's list over; the same one spelled with other capitals does not. given: how many issues
+ * the source's answer had; those that could not be read are counted on the source (`unread`), so none is gone without a word.
  */
-function mergeFetched(store, id, list, { now, repo = null, linked = () => null }) {
+function mergeFetched(store, id, list, { now, repo = null, linked = () => null, given = list.length }) {
   const lower = (v) => String(v ?? '').toLowerCase();
   const sameRepo = id !== GITHUB || lower(store.sources[id]?.repo) === lower(repo);
   const mine = Object.values(store.items).filter((x) => x.source === id);
@@ -293,7 +330,7 @@ function mergeFetched(store, id, list, { now, repo = null, linked = () => null }
   const closed = [...before.values()].filter((x) => !fresh.has(x.key)).map((x) => ({ ...x, open: false }));
   const items = Object.fromEntries(Object.entries(store.items).filter(([, x]) => x.source !== id));
   for (const x of capped([...fresh.values(), ...closed])) items[idOf(id, x.key)] = x;
-  return { ...withSource(store, id, { repo, fetchedAt: now, lastTry: now, lastError: null }), items };
+  return { ...withSource(store, id, { repo, fetchedAt: now, lastTry: now, lastError: null, unread: Math.max(0, given - fresh.size) }), items };
 }
 
 /** The items with these ids set to later or dismissed. An imported one stays imported. Returns { store, done, unknown }. */
@@ -355,24 +392,25 @@ function countLine(store, ids, cli = 'ravenseat') {
   return `You have ${fresh.length} new ${fresh.length === 1 ? 'issue' : 'issues'}${where}: ${cli} issues review`;
 }
 
-/** The groups of the page, in their order. An item with no check is in the last one: a label is not a check. */
+/** An item a check may lift to the top: nothing else a model says moves one. */
+const isUrgent = (x) => x.check?.type === 'security' || x.check?.severity === 'high';
+
+/** The groups of the page, in their order. */
 const GROUPS = Object.freeze([
-  { id: 'urgent', title: 'Security and bugs', types: ['security', 'bug'] },
-  { id: 'wish', title: 'Wishes', types: ['wish'] },
-  { id: 'question', title: 'Questions', types: ['question'] },
-  { id: 'unchecked', title: 'Not checked yet', types: [null] },
+  { id: 'urgent', title: 'Security and high severity', has: isUrgent },
+  { id: 'rest', title: 'By date', has: (x) => !isUrgent(x) },
 ]);
 
-/** The open items of these sources in GROUPS: security before bugs, then by severity, then the newest. No empty group. */
+/** Newest first. */
+const byDate = (a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || byKey(a, b);
+
+/**
+ * The open items of these sources in GROUPS, each by date. A check can lift an item, and never puts one below its date
+ * place: the text of an issue can steer the answer about it. No empty group.
+ */
 function groupItems(store, ids) {
-  const open = Object.values(store.items).filter((x) => x.open && ids.includes(x.source));
-  const rank = (list, v) => (list.includes(v) ? list.indexOf(v) : list.length);
-  const order = (a, b) =>
-    rank(TYPES, a.check?.type) - rank(TYPES, b.check?.type) ||
-    rank(SEVERITIES, a.check?.severity) - rank(SEVERITIES, b.check?.severity) ||
-    String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) ||
-    byKey(a, b);
-  return GROUPS.map((g) => ({ id: g.id, title: g.title, items: open.filter((x) => g.types.includes(x.check?.type ?? null)).sort(order) })).filter((g) => g.items.length);
+  const open = Object.values(store.items).filter((x) => x.open && ids.includes(x.source)).sort(byDate);
+  return GROUPS.map((g) => ({ id: g.id, title: g.title, items: open.filter(g.has) })).filter((g) => g.items.length);
 }
 
 /** How many open items each source that is not on has: [{ source, count }]. They keep their marks and are not listed. */
@@ -390,6 +428,8 @@ module.exports = {
   TYPES,
   idOf,
   text,
+  byDate,
+  cleanCheck,
   cleanItem,
   emptyStore,
   parseStore,

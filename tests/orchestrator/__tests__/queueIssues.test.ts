@@ -18,8 +18,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { copyRepo } from './fixtures/gitTemplate';
 import { seedQueue } from './helpers/seedQueue';
 import * as GI from '../../../plugin/scripts/orchestrator/lib/githubIssues.js';
+import * as IC from '../../../plugin/scripts/orchestrator/lib/issueCheck.js';
 import * as ST from '../../../plugin/scripts/orchestrator/lib/issueStore.js';
 
 type Task = Record<string, unknown> & { id: string; status: string };
@@ -335,6 +337,92 @@ console.log(JSON.stringify({ issues: [{ key: 'ENG-1', title: 'Stale' }] }));
     expect(p.rs(['orchestrator', 'pulse']).out).toMatch(/You have 2 new issues on GitHub/);
     expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
   }, 90_000);
+});
+
+// ISSUE-CHECK-1: what only the real programs show of the check of issues. The limits are in lib/__tests__/issueCheck.test.ts. No model runs here.
+describe('the check of issues (issues.check)', () => {
+  // e2e-ok: which filters git runs, and what it writes from an index of its own, only git itself can say
+  it('the copy for the reader has the tracked files as git stores them: no filter runs, and the checkout is not touched', () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-issues-')));
+    temporary.push(dir);
+    const repo = path.join(dir, 'repo');
+    copyRepo(repo, {
+      files: {
+        '.gitattributes': '*.locked filter=crypt\n*.big filter=two.parts\n',
+        'src/a.js': 'one\n',
+        'b\u00e6r/with space.md': 'two\n',
+        'data.locked': 'stored form\n',
+        'data.big': 'pointer\n',
+        'private/plan.md': 'fake-private\n',
+        'config/secrets-prod.yml': 'key: fake-secret\n',
+      },
+      // As git-crypt and Git LFS are set up: a command, and a process, that must run.
+      gitConfig: { 'filter.crypt.smudge': 'echo fake-decrypted', 'filter.crypt.required': 'true', 'filter.two.parts.process': 'exit 1', 'filter.two.parts.required': 'true' },
+    });
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'fake-untracked\n');
+    fs.writeFileSync(path.join(repo, 'src', 'a.js'), 'changed and not committed\n');
+    const own = () => [fs.readFileSync(path.join(repo, '.git', 'index'), 'latin1'), fs.readFileSync(path.join(repo, 'src', 'a.js'), 'utf8')];
+    const before = own();
+
+    const make = () => IC.makeTree({ root: repo, base: 'main', config: { privatePaths: ['private/'] } });
+    const copy = make();
+    try {
+      const files = fs.readdirSync(copy.dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(copy.dir, path.join(e.parentPath, e.name)).replace(/\\/g, '/'));
+      expect(files.sort()).toEqual(['.gitattributes', 'b\u00e6r/with space.md', 'data.big', 'data.locked', 'src/a.js']);
+      expect([...copy.files].sort()).toEqual(files);
+      const text = (f: string) => fs.readFileSync(path.join(copy.dir, f), 'utf8').trim();
+      expect([text('data.locked'), text('data.big'), text('src/a.js')]).toEqual(['stored form', 'pointer', 'one']);
+    } finally {
+      copy.remove();
+    }
+    expect(fs.existsSync(copy.dir)).toBe(false);
+    expect(own()).toEqual(before);
+
+    // One that cannot be turned off: no copy, so no check.
+    fs.appendFileSync(path.join(repo, '.git', 'config'), '[filter "a=b"]\n\tsmudge = cat\n');
+    expect(make).toThrow(/cannot be turned off/);
+  });
+
+  // e2e-ok: an agent reads what the terminal prints, so the real output is what counts
+  it('review, review --json and check never print the sentences of the model; an issue named after a flag is used or refused', () => {
+    const p = project({ issues: { poll: { enabled: true } } });
+    const now = new Date().toISOString();
+    const row = (n: number) => ({ key: String(n), title: `Issue ${n}`, labels: [], author: 'someone', createdAt: now, updatedAt: now });
+    ST.updateStore(p.folder, () => {
+      const s = ST.mergeFetched(ST.emptyStore(), 'github', [row(1), row(2)], { repo: 'acme/tool', now } as Parameters<typeof ST.mergeFetched>[3]);
+      const items = s.items as Record<string, Record<string, unknown>>;
+      items['github:1'].check = { at: now, type: 'bug', severity: 'low', suspicious: false, status: 'real', places: ['src/a.js:1'], summary: 'MODEL-SUMMARY', task: 'MODEL-TASK' };
+      items['github:2'].check = { at: now, suspicious: true };
+      return s;
+    });
+    const run = (...args: string[]) => {
+      const r = p.rs(['issues', ...args]);
+      expect(r.out, args.join(' ')).not.toMatch(/MODEL-/);
+      return r;
+    };
+    const shown = run('review');
+    expect(shown.code, shown.out).toBe(0);
+    expect(shown.out).toContain('checked: bug, low severity, real. What it found is on the board: Plans > Issues.');
+    expect(shown.out).toContain(IC.SUSPICIOUS);
+    const { issues } = JSON.parse(run('review', '--json').out) as { issues: { id: string; check: unknown }[] };
+    expect(issues.map((x) => [x.id, x.check])).toEqual([
+      ['github:1', { at: now, type: 'bug', severity: 'low', suspicious: false, status: 'real' }],
+      ['github:2', { at: now, type: null, severity: null, suspicious: true, status: 'unclear' }],
+    ]);
+
+    const off = run('check');
+    expect(off.code).toBe(1);
+    expect(off.out).toContain('settings set issues.check.enabled on');
+    fs.writeFileSync(p.configFile, JSON.stringify({ baseBranch: 'main', issues: { poll: { enabled: true }, check: { enabled: true } } }));
+    for (const flag of ['--background', '--json']) {
+      const r = run('check', flag, '99');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('not in the fetched list: #99');
+    }
+    const bad = run('check', '--background', 'abc');
+    expect(bad.code).toBe(2);
+    expect(bad.out).toContain('abc is not an issue number');
+  });
 });
 
 describe('ravenseat issues list', () => {

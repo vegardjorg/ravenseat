@@ -30,6 +30,8 @@
 //   ravenseat issues review [--json] | dismiss <n...> | later <n...>
 //        the fetched issues not imported or dismissed, with where an import would put them; review leaves the new ones
 //        for later (no owner mark needed), so the "You have N new issues" line goes away.
+//   ravenseat issues check [<n...>] [--background] [--quiet] [--json]
+//        a model reads the fetched issues against the code (cli/issueCheck.mjs; issues.check.enabled, off by default).
 // list and import run only on command, never at start. Read only: GitHub on the owner's own gh login, a plugin through its
 // own script. In the main session only: refused on a queue branch (a track's worktree). gh missing or not signed in: one
 // clear line and exit 1, nothing written.
@@ -65,6 +67,7 @@ const usage = () =>
   `     ${CLI} issues every <source> <30m|3h|1d|default>   (how often a plugin's issues are fetched)\n` +
   `     ${CLI} issues review [--json]   (the fetched issues not handled yet; the new ones are left for later)\n` +
   `     ${CLI} issues dismiss|later <n> [<n> ...]\n` +
+  `     ${CLI} issues check [<n> ...] [--background] [--json]   (a model reads them against the code; issues.check.enabled)\n` +
   `     <n>: a GitHub issue number, or <source>:<key> for one a plugin fetched`;
 
 /** owner/name of the origin remote, or a stop: the issues live in that repo. */
@@ -441,9 +444,9 @@ const sourcesOn = (store, plugins = pluginsOn()) => IS().sourcesOn({ config: CON
 const nameOf = (id) => (id.startsWith(`${ST().GITHUB}:`) ? `#${id.slice(ST().GITHUB.length + 1)}` : id);
 
 /** The items named on the command line (12, #12, github:12 or <source>:<key>) as ids. Anything else stops the command. */
-function idsFromArgs() {
+function idsFromArgs(words = a.slice(2)) {
   const ids = [];
-  for (const x of a.slice(2)) {
+  for (const x of words) {
     if (x.startsWith('--')) break;
     const n = /^(?:#|github:)?([1-9]\d{0,8})$/.exec(x);
     const [source, ...rest] = x.split(':');
@@ -454,6 +457,12 @@ function idsFromArgs() {
   }
   if (!ids.length) die(usage(), 2);
   return ids;
+}
+
+/** The items `issues check` names, before or after its flags (none of them takes a value), or null for all that wait. */
+function checkIds() {
+  const words = a.slice(2).filter((x) => !x.startsWith('--'));
+  return words.length ? idsFromArgs(words) : null;
 }
 
 /** The task or plan id an item is linked to now (H2), as linked(item). A plugin's item is found by the task's `source`. */
@@ -554,6 +563,11 @@ export function issuesPulseLines({ kick = false, now = Date.now() } = {}) {
     if (doKick) kickPoll();
     const count = ST().countLine(store, ids, CLI);
     if (count) lines.unshift(count);
+    try {
+      if (Object.values(store.items).some((x) => x.check?.suspicious)) lines.push(...require('./lib/issueCheck.js').suspiciousNews(FOLDER, { sources: ids, lockWaitMs: PULSE_LOCK_WAIT_MS }));
+    } catch {
+      // error-ignored: what was said is not known now, so the next pulse says it; the other lines stand
+    }
     return lines;
   } catch {
     // error-ignored: the issue line is information; a broken cache never stops the pulse or decide
@@ -570,9 +584,9 @@ async function fetchGithub() {
   const r = run(GI().pollArgs(repo), { env: { ...process.env, ...GI().POLL_ENV }, timeoutMs: GI().POLL_TIMEOUT_MS });
   if (r.timedOut) return { failed: { kind: 'network', message: 'gh did not answer in time', fix: 'check the network; the timer tries again' } };
   if (r.missing || r.code !== 0) return { failed: GI().failure(r) };
-  const list = GI().parsePollList(r.out);
-  if (!list) return { failed: { kind: 'other', message: 'gh answered something that is not an issue list', fix: `run ${CLI} issues list to see it` } };
-  return { list: list.map((x) => ({ ...x, key: String(x.number) })), repo, from: `in ${repo}` };
+  const got = GI().parsePollList(r.out);
+  if (!got) return { failed: { kind: 'other', message: 'gh answered something that is not an issue list', fix: `run ${CLI} issues list to see it` } };
+  return { list: got.list.map((x) => ({ ...x, key: String(x.number) })), given: got.given, repo, from: `in ${repo}` };
 }
 
 /** One source fetched. Never rejects: whatever goes wrong with one is its own failure, and the others go on. */
@@ -581,7 +595,7 @@ async function fetchSource(source) {
     if (!source.plugin) return await fetchGithub();
     const r = await IS().fetchPlugin(source.plugin, { root: path.resolve(MAIN_TREE) });
     if (r.failed) return { failed: { kind: r.failed, message: `${source.id}: ${r.detail}`, fix: "see the plugin's own settings and script" } };
-    return { list: r.list, repo: null, from: `from ${source.id}` };
+    return { list: r.list, given: r.given, repo: null, from: `from ${source.id}` };
   } catch (e) {
     return { failed: { kind: 'other', message: `${source.id} could not be run (${e?.code ?? 'error'})`, fix: 'try again' } };
   }
@@ -638,7 +652,7 @@ async function cmdPoll(json) {
         overtaken = s.sources[x.id]?.lastTry !== iso;
         if (overtaken) return null;
         if (r.failed) return ST().markFailed(s, x.id, r.failed.kind, iso);
-        return ST().mergeFetched(s, x.id, r.list, { repo: r.repo, now: iso, linked: (key) => linked({ source: x.id, key }) });
+        return ST().mergeFetched(s, x.id, r.list, { repo: r.repo, now: iso, given: r.given, linked: (key) => linked({ source: x.id, key }) });
       });
       if (overtaken) {
         say(`ISSUES: a newer fetch of ${x.title} is running or done, so this one was not used.`);
@@ -649,10 +663,13 @@ async function cmdPoll(json) {
         return { id: x.id, ok: false, failure: r.failed.kind };
       }
       const fresh = ST().newItems(next, [x.id]).length;
-      say(`ISSUES: ${r.list.length} open ${r.from}, ${fresh} new.${fresh ? ` See them: ${CLI} issues review` : ''}`);
+      const { unread } = next.sources[x.id];
+      say(`ISSUES: ${r.list.length} open ${r.from}, ${fresh} new.${unread ? ` ${unread} more could not be read.` : ''}${fresh ? ` See them: ${CLI} issues review` : ''}`);
       return { id: x.id, ok: true, open: r.list.length, new: fresh };
     }),
   );
+  const fetched = results.filter((x) => x.ok && !x.overtaken).map((x) => x.id);
+  if (CONFIG.issues?.check?.enabled === true && fetched.length) (await import('./issueCheck.mjs')).checkAfterFetch(fetched);
   answer({ ok: results.every((x) => x.ok), enabled: true, fetched: results.some((x) => x.ok && !x.overtaken), sources: results });
 }
 
@@ -668,6 +685,12 @@ function cmdEvery() {
   const now = sourcesOn(next, plugins).find((x) => x.id === source);
   console.log(`${source} is fetched every ${now.every} (${{ you: 'chosen by you', plugin: 'from the plugin', default: 'the default' }[now.from]}).`);
 }
+
+/**
+ * A check in words from our own lists. An agent often reads this output, and a stranger's issue can steer what the model
+ * wrote, so its sentences are only on the board.
+ */
+export const checkWords = (c) => `checked: ${[c.type, c.severity ? `${c.severity} severity` : null, c.status].filter(Boolean).join(', ')}. What it found is on the board: Plans > Issues.`;
 
 /** `ravenseat issues review [--json]`: the fetched issues not handled yet; the new ones become seen. */
 function cmdReview(json) {
@@ -691,7 +714,8 @@ function cmdReview(json) {
     .map((x) => {
       const id = ST().idOf(x.source, x.key);
       const github = x.source === ST().GITHUB;
-      return { ...x, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
+      const check = x.check && { at: x.check.at, type: x.check.type, severity: x.check.severity, suspicious: x.check.suspicious, status: x.check.status };
+      return { ...x, check, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
     });
   const suspicious = rows.flatMap((x) => GI().suspiciousLines(x.number ?? x.id, { title: x.title }));
   const fetched = sources.filter((x) => store.sources[x.id]?.fetchedAt).map((x) => `${x.id === ST().GITHUB ? store.sources[x.id].repo : x.id} ${store.sources[x.id].fetchedAt}`);
@@ -711,6 +735,8 @@ function cmdReview(json) {
   for (const x of rows) {
     const labels = x.labels.length ? `  [${x.labels.join(', ')}]` : '';
     console.log(`  ${x.new ? 'NEW ' : '    '}${nameOf(x.id).padEnd(6)} ${x.title}${labels}\n         by ${x.author ?? '?'}; would be a ${where(x.would)}; ${x.url ?? 'no link'}`);
+    if (x.check?.suspicious) console.log(`         ${require('./lib/issueCheck.js').SUSPICIOUS}`);
+    else if (x.check) console.log(`         ${checkWords(x.check)}`);
   }
   for (const l of suspicious) console.log(l);
   console.log(
@@ -750,12 +776,13 @@ export async function cmdIssues() {
   const json = a.includes('--json');
   // GH-3: the report after a push writes to GitHub, so it lives with the other writes (cli/ghWrite.mjs).
   if (sub === 'report') return (await import('./ghWrite.mjs')).cmdIssuesReport();
-  if (!['list', 'import', 'poll', 'review', 'dismiss', 'later', 'every'].includes(sub)) die(usage(), sub ? 2 : 0);
+  if (!['list', 'import', 'poll', 'review', 'dismiss', 'later', 'every', 'check'].includes(sub)) die(usage(), sub ? 2 : 0);
   const track = queueBranchId();
   if (track) die(`ISSUES: runs in the main session, not on ${track}'s queue branch. Nothing read.`);
   if (sub === 'list') await cmdList(json);
   else if (sub === 'poll') await cmdPoll(json);
   else if (sub === 'every') cmdEvery();
+  else if (sub === 'check') await (await import('./issueCheck.mjs')).cmdCheck(checkIds(), { json });
   else if (sub === 'review') cmdReview(json);
   else if (sub === 'dismiss' || sub === 'later') cmdMark(sub);
   else await cmdImport(json);

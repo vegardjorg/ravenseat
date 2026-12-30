@@ -10,6 +10,7 @@
 //   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model.
 //                            clientRoutes.adversarial, written by hand, comes before it, so a change takes it away
 //   findings                 clientRoutes.findings (lib/advVerify.js, ADV-VERIFY-1)
+//   issues                   clientRoutes.issues (lib/issueCheck.js); without it a proven reader and its model, whoever leads
 //
 // A choice sends code to a company, so each row names the company, and a client that is not installed, not signed in or not
 // ready is shown with the reason and cannot be chosen. One that is in the file already stays there and is marked.
@@ -35,7 +36,11 @@ const KINDS = Object.freeze([
   { kind: 'plan', title: 'Plan check', what: 'Reads a plan before work starts. The same helper sorts new tasks, so both follow this choice.', role: 'triage' },
   { kind: 'adversarial', title: 'External review', what: 'Reads what was merged lately with fresh eyes. One or two agents can do it.', agents: true },
   { kind: 'findings', title: 'Check of findings', what: 'Decides if a finding is real before it becomes work.', role: 'findings' },
+  { kind: 'issues', title: 'Issue check', what: 'Reads a fetched issue against the code. Only a client that is proven to be held to reading can do it.', role: 'issues' },
 ]);
+
+/** The clients that may check an issue (`reader` of the adapter, lib/issueCheck.js). */
+const issueReaders = (clients) => clients.clientIds().filter((id) => clients.clientFor(id).reader?.proven === true);
 
 /** The name of a row in clientRoutes: its role, or for tasks the kind itself; undefined for a row that is not in that map. */
 const routeName = (k) => k.role ?? (k.classes ? k.kind : undefined);
@@ -309,6 +314,7 @@ function neverWhy(k, client, { host, clients = registry() }) {
     return client === host || clients.canDeliver(client, deliveryOf({ class: k.classes[0] })) ? null : `${name} only writes reports here, so it cannot build`;
   }
   if (k.kind === 'spare') return null; // it takes tasks and reviews nothing; one it cannot do stays where it was (clientChoice)
+  if (k.kind === 'issues') return issueReaders(clients).includes(client) ? null : `it is not proven that ${name} can be held to reading only`;
   if (k.agents) return require('./advReview.js').chooseAgents([client]).refused?.[0]?.reason ?? null;
   if (!k.role) return client === host ? null : `${nameOf(host)} runs the queue and checks the findings itself, and no setting changes that`;
   const adapter = clients.clientFor(client);
@@ -364,7 +370,8 @@ function nowOf(k, { cfg, host, clients }) {
     return agents.length ? { ...leader, clients: agents, set: { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;
-  const at = CR.routeFor(k.role, { kind: ['triage', 'findings', 'spare'].includes(k.role) ? k.role : 'review', cfg, clients });
+  const at = CR.routeFor(k.role, { kind: ['triage', 'findings', 'spare', 'issues'].includes(k.role) ? k.role : 'review', cfg, clients });
+  if (!at && k.kind === 'issues') return { ...leader, clients: issueReaders(clients).slice(0, 1), model: require('./issueCheck.js').MODEL };
   if (!at) return k.kind === 'spare' ? { ...leader, clients: [] } : leader;
   const map = cfg.clientRoutes;
   const own = Object.hasOwn(map, k.role);
@@ -379,6 +386,7 @@ const SHOWN_COMPANY = 'The company that was named when the review was turned on 
 /** What a row does without a choice of its own. */
 function standardOf(k, { cfg, host, clients }) {
   if (k.kind === 'spare') return 'None';
+  if (k.kind === 'issues') return `Standard (${issueReaders(clients).slice(0, 1).map(nameOf).join('') || 'none'}, ${require('./issueCheck.js').MODEL})`;
   if (k.agents) return `Standard (${OTHER_PROVIDER})`;
   if (k.kind === 'security') {
     const r = CR.routeFor('review', { cfg, clients });
