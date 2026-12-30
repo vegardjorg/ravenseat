@@ -248,6 +248,55 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     nothingSent(t, base);
   });
 
+  it('sends nothing when the branch changes a hotspot or a file another active task owns', () => {
+    const t = team({ hotspots: ['src/routes.ts'] });
+    t.commitOk();
+    const base = t.remote().develop;
+    const start = t.tip();
+    t.commit('src/routes.ts', 'export const routes = [];\n');
+    t.receive(3);
+    const hot = t.merge1();
+    expect(hot.code).not.toBe(0);
+    expect(hot.out).toContain('HOTSPOT: queue/A changes shared config that was not agreed');
+    expect(hot.out).toContain('the merge guards stopped it');
+    nothingSent(t, base);
+
+    t.g(['reset', '-q', '--hard', start], t.worktree);
+    const q = t.queue();
+    q.tasks.push({ ...q.tasks[0], id: 'B', title: 'Task B', domain: 'dom-B', status: 'running', branch: 'queue/B', owned_files: ['lib/B.ts'] });
+    t.setQueue(q);
+    t.commit('lib/B.ts', 'export const b = 1;\n');
+    t.receive(3);
+    const owned = t.merge1();
+    expect(owned.code).not.toBe(0);
+    expect(owned.out).toContain('lib/B.ts  (owned by B)');
+    expect(owned.out).toContain('the merge guards stopped it');
+    nothingSent(t, base);
+  });
+
+  it('settings set refuses the pair with an automatic push, both ways, and a remote that is not on GitHub', () => {
+    const t = team({}, { deliver: 'local' });
+    const file = path.join(t.folder, 'queue.config.json');
+    /** Refused with `words`, and the config file is byte for byte as it was. */
+    const refused = (args: string[], words: string) => {
+      const before = fs.readFileSync(file, 'utf8');
+      const r = t.run('settings', 'set', ...args);
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain(words);
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    };
+    t.configure({ push: { mode: 'threshold' } });
+    refused(['merge.deliver', 'pull-request'], 'does not go with push.mode threshold');
+    t.configure({});
+    t.g(['remote', 'set-url', 'origin', 'https://gitlab.com/acme/tool.git']);
+    refused(['merge.deliver', 'pull-request'], 'needs a GitHub repo as the remote "origin"');
+    t.g(['remote', 'set-url', 'origin', 'git@github.com:acme/tool.git']);
+    const on = t.run('settings', 'set', 'merge.deliver', 'pull-request');
+    expect(on.code, on.out).toBe(0);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).merge.deliver).toBe('pull-request');
+    refused(['push.mode', 'per-merge', '--by', 'owner', '--owner-said', 'push after each merge'], 'does not go with push.mode per-merge');
+  });
+
   it("shows the remote's own words when it refuses the branch", () => {
     const t = team();
     t.commitOk();
