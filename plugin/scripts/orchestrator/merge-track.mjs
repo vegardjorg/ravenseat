@@ -436,10 +436,25 @@ function newNames(nameStatusZ) {
       console.error(`  (could not log guard-overridden: ${e.message})`);
     }
   }
+  // A pull request that comes back from a fix round carries the wiring ravenseat put in the shared files itself, for the
+  // two checks below. The protected paths above get no such pass: that wiring never touches one.
+  const wired = require('./lib/pullRequest.js').wiredOnly({
+    wired: CHECK_ONLY ? task?.pr?.wired : [],
+    against: AGAINST,
+    tip: TIP,
+    git: (a) => {
+      const r = gitOk(...a);
+      return r.status === 0 ? r.stdout : null;
+    },
+  });
+  if (wired.size) console.log(`NOTE ${taskName ?? branch}: only ravenseat's own wiring changes ${[...wired].join(', ')}.`);
+  const changedPaths = G.readDiff(diff.stdout)
+    .flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths))
+    .filter((p) => !wired.has(p));
   // A file another active task owns (running, in review or picked): that task is building on it now, so the merge stops
   // here instead of going in with a warning. Same exit code and override as the protected paths.
   const foreign = G.foreignOwners(
-    G.readDiff(diff.stdout).flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)),
+    changedPaths,
     task,
     allTasks,
     // HF-6: a task in review holds only what its branch changed (diff from this HEAD, the base before the merge).
@@ -497,7 +512,7 @@ function newNames(nameStatusZ) {
   // changed without the task's hotspot_patch: the change was not agreed, so the merge stops. Same exit code and override.
   const H = require('./lib/hotspots.js');
   const hot = H.unagreed(
-    G.readDiff(diff.stdout).flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)),
+    changedPaths,
     task,
     H.hotspotsOf(K),
   );

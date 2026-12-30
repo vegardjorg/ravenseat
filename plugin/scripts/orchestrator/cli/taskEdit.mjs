@@ -396,7 +396,8 @@ export function cmdSet() {
     );
   if (wiringOff) console.error(wiringOff);
   if (reviewOff) console.error(reviewOff);
-  if (unproven) {
+  // Merged on GitHub is proof enough: a squash or a local base that is behind would read as "nothing of it was merged".
+  if (unproven && r.pr?.state !== 'merged') {
     const info = branchInfo(unproven.branch);
     const uncounted = info.exists && info.commits === null; // git could not count: the branch may hold work
     const why = uncounted
@@ -415,6 +416,8 @@ export function cmdSet() {
     }
   }
   if (status === 'cancelled') {
+    const stillOpen = require('./lib/pullRequest.js').cancelLine(r);
+    if (stillOpen) console.log(stillOpen);
     // Nothing is deleted on its own, since the work may be wanted. Said here, so it does not stay unnoticed.
     const branch = r.branch ?? branchFor(id);
     // TIDY-CANCEL-SAFE-1: a branch outside the prefix, a protected one or one another open task names is kept, in one line.
@@ -468,6 +471,7 @@ export function cmdCancel() {
   const keep = a.includes('--keep');
   if (keep) keepRefused('cancel');
   let title = null;
+  let stillOpen = null;
   const RQ = require('./lib/doneCheck.js');
   let roundsClosed = [];
   // A proposal before the cancel: a decline is the owner's answer to an Approve card, so it gets a decision row.
@@ -484,6 +488,7 @@ export function cmdCancel() {
       process.exit(1);
     }
     title = o.title ?? id;
+    stillOpen = require('./lib/pullRequest.js').cancelLine(o);
     roundsClosed = RQ.closeRoundQuestions(queue, o, { now });
     // As set does: the parts folded into a cancelled host unfold back (lib/logic/foldParts.js hostClosed).
     require('./lib/logic/foldParts.js').hostClosed(queue, o, { now });
@@ -507,6 +512,7 @@ export function cmdCancel() {
   if (json) console.log(JSON.stringify({ ok: true, id, log: lastEntry?.nr ?? null, ...(kept ? { keep: kept } : {}) }));
   else {
     console.log(`${id}: cancelled`);
+    if (stillOpen) console.log(stillOpen);
     if (roundsClosed.length) console.log(RQ.closedRoundLine(roundsClosed, 'cancelled'));
     if (kept) console.log(kept.line);
     focusCleanOut();

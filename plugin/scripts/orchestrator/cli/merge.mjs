@@ -102,6 +102,8 @@ export async function cmdMerge() {
   if (parsed.batch && PRF.isOn(CONFIG) && !a.includes('--resume'))
     die(`merge --batch merges locally, and merge.deliver is pull-request here: deliver each task with ${CLI} merge <id>. Nothing was done.`);
   if (parsed.batch) return cmdMergeBatch();
+  // A task that has a pull request: what GitHub says about it comes before any check on the branch.
+  if (PRF.isOn(CONFIG) && !a.includes('--resume') && !a.includes('--dry') && (await (await import('./merge/pullRequestFinish.mjs')).finishPullRequest())) return;
   const checked = await mergeChecks();
   if (!checked) return;
   if (checked.deliver) {

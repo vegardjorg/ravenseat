@@ -21,7 +21,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 
-import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, HERE, L, moveLongMission, read, require, TK } from '../context.mjs';
+import { a, BASE, branchFor, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, HERE, L, moveLongMission, read, require, TK } from '../context.mjs';
 
 /** The cloud branch delete talks to the remote: a time limit, so a remote that does not answer ends (the merge lock is back by then). */
 const DELETE_TIMEOUT_MS = 60_000;
@@ -486,14 +486,31 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
     console.log(`Branch: ${branch} kept (the rest of the task is continued on it).`);
     return;
   }
+  // A pull request merged on GitHub is the proof, not ancestry: a squash or a rebase leaves the branch's commits outside
+  // the base. What GitHub merged is the head it names, so a branch anywhere else may hold work the merge lacks.
+  const pr = read().tasks.find((o) => (o.branch || branchFor(o.id)) === branch)?.pr;
+  const mergedHead = pr?.state === 'merged' ? pr.head : null;
+  const tip = mergedHead ? git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) : null;
+  if (tip && tip !== mergedHead) {
+    const n = git(['rev-list', '--count', tip, `^${mergedHead}`]);
+    console.log(
+      `Branch: ${branch} and its worktree kept: ` +
+        (n === '0' // GitHub's "Update branch" put a commit on top of it
+          ? 'its tip is older than the commit that was merged, and all its work is in it. It is safe to delete.'
+          : `${n === null ? 'its tip is not the commit that was merged' : `it has ${n} commit(s) that are not in the pull request`}. ` +
+            `Look before you delete it: git log ${BASE}..${branch}`),
+    );
+    return;
+  }
+  const against = mergedHead && tip ? mergedHead : BASE;
   try {
-    for (const r of cleanupDetachedOf(branch, { start, against: BASE, main: GIT_ROOT, squashConfig: CONFIG }))console.log(`Worktree: ${r.status}: ${r.message}`);
+    for (const r of cleanupDetachedOf(branch, { start, against, main: GIT_ROOT, squashConfig: CONFIG }))console.log(`Worktree: ${r.status}: ${r.message}`);
   } catch (e) {
     console.log(`Worktree: the cleanup failed, the merge stands: ${e?.message ?? e}`);
   }
   if (resume) {
     try {
-      const r = cleanupWorktree(branch, { against: BASE, main: GIT_ROOT, squashConfig: CONFIG });
+      const r = cleanupWorktree(branch, { against, main: GIT_ROOT, squashConfig: CONFIG });
       console.log(`Worktree: ${r.status}: ${r.message}`);
     } catch (e) {
       console.log(`Worktree: the cleanup failed, the merge stands: ${e?.message ?? e}`);
@@ -519,9 +536,14 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
   // Claude Code leaves a worktree-agent-* branch per agent; once merged with no worktree, nothing is on it that the base lacks.
   const gone = G.mergedAgentBranches(git, BASE).filter((b) => git(['branch', '-d', b]) != null);
   if (gone.length) console.log(`Agent branches: ${gone.length} merged one(s) deleted.`);
-  deleteCloudBranch(branch);
-  if (!branch.startsWith(CONFIG.branchPrefix ?? 'queue/')) return;
+  // The remote's branch of a pull request is the Git host's to delete (its own setting).
+  if (!mergedHead) deleteCloudBranch(branch);
+  if (!branch.startsWith(CONFIG.branchPrefix ?? 'queue/') || (mergedHead && !tip)) return;
+  // The worktree's cleanup can take the branch along, and one that is still checked out somewhere is kept.
+  if (mergedHead && git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) === null) return;
+  const held = mergedHead && require('./lib/queueGit.js').readWorktrees(git).find((w) => w.branch === branch);
+  if (held) return void console.log(`Branch: ${branch} kept (checked out in ${held.path}).`);
   // GITFLOW-2B: a squash-merged branch (merge.strategy squash, Queue-Tip on the base) goes with -D (lib/tidy.js).
-  const d = require('./lib/tidy.js').deleteMergedBranch(git, branch, { base: BASE, cfg: CONFIG });
-  console.log(d.deleted ? `Branch: ${branch} deleted (${d.squash ? 'squash-merged' : 'merged'}).` : `Branch: ${branch} kept (git branch -d refused).`);
+  const d = require('./lib/tidy.js').deleteMergedBranch(git, branch, { base: BASE, cfg: CONFIG, mergedHead });
+  console.log(d.deleted ? `Branch: ${branch} deleted (${d.squash ? 'squash-merged' : 'merged'}).` : `Branch: ${branch} kept (git ${mergedHead ? 'update-ref' : 'branch'} -d refused).`);
 }
