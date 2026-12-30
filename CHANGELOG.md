@@ -25,6 +25,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A yes with a number taken away ("yes to all - 2") approves nothing by itself, a quoted question after a list is seen, `explain` agrees with `fill` when a task waits for triage, and a failed start on another machine leaves no wrong mark.
 - A gate run whose commands changed tracked files no longer lets a merge, a batch merge or the background push through, and never marks the base green; the message names the files.
 - The morning brief tells when nothing ran for 30 minutes or more and why, such as "waiting on you" with the questions, and says "not known" when the log cannot tell.
+- A plain search for a text such as "function gh" no longer stops with a question about a GitHub write
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.

@@ -220,7 +220,7 @@ Notes on some rows:
   ask too. Since pg2 (2026-12-04, fail closed by owner decision) the main session narrows only a line the reading saw
   in full (shellCommands.js fullyRead: no variable or built command word, no opaque part, no shell, eval, xargs,
   Start-Process, source, `.` or call operator word, no `$` in an interpreter's words, no pipe into an interpreter or
-  awk, no here-string, no awk system(, no alias, Set-Alias, New-Alias, function or trap, no glob in a command word, and
+  awk, no here-string, no awk system(, no alias, Set-Alias, New-Alias, function or trap but in the quoted pattern of a line of plain searches, no glob in a command word, and
   no heredoc but `cat >` a literal path named nowhere else in any case; a PowerShell string with `$(` is no
   expression). On such a line an override must share a quote-aware segment with the CLI word, and git
   must be within 40 characters of the push word; every other line keeps the earlier rule (CLI word and override, or git

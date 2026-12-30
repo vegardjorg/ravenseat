@@ -1479,11 +1479,47 @@ const DOT_SOURCE = /(?:^|[\s;&|({])\.\s+\S/;
 // into another segment (`alias m='ravenseat merge 3'` then `m --allow-guard`, `Set-Alias m ravenseat; m merge 3 …`),
 // and a function or a trap body runs when called or on exit.
 const DEFINES_COMMAND = /(?:^|[\s;&|({`'"])(?:alias|unalias|set-alias|new-alias|sal|nal|function|filter|trap|declare\s+-f|typeset\s+-f)(?=$|[\s;&|(){}`'"])|^\s*[A-Za-z_][\w-]*\s*\(\s*\)/im;
+
+/**
+ * A line whose quotes begin and end at the same place in bash and in PowerShell: no `$`, backtick, bracket or `,` outside single
+ * quotes, one quoted text at the end of a word, and in it nothing Windows PowerShell passes on as more words (`"`, `\\`, empty).
+ */
+const SAME_QUOTES = /^(?:'(?:[^'"\\\r\n]|\\[^'"\\\r\n])+'(?=[\s;|&]|$)|"(?:[^"$`\\\r\n]|\\[^"$`\\\r\n])+"(?=[\s;|&]|$)|\\(?=[\w.])|&&|[^'"\\`$#(){}<>@%&,\r\n])*$/;
+/** Output that goes nowhere, and a text file at the end of the line: never a script or a profile a shell runs later. */
+const DROPPED_OUTPUT = /(?<=\s)2>(?:&1|[ \t]*(?:\/dev\/null|\$null))(?=[\s;|]|$)|(?<=\s)>>?[ \t]*(?:[\w./\\:-]*\w\.(?:txt|log|md)|\/dev\/null|\$null)[ \t]*$/gi;
+const SEARCH_CALL = /^(?:[ef]?grep|rg|git (?:-C \S+ |--no-pager )*(?:grep|log))(?= |$)/;
+const PLAIN_READERS = new Set([...SEARCH_READERS, 'select-object', 'select', 'measure-object', 'out-string']);
+/** Only short flags and numbers: no file, and no sort -o or --compress-program. */
+const PLAIN_READER_ARG = /^(?:-[A-Za-np-z\d]+|\d+)$/;
+
+/**
+ * The line without the quoted patterns of its searches, when it holds nothing but plain searches and readers of their output; any
+ * other line as it is. For fullyRead, which does not know the shell, so stricter than withoutSearchText: both must read it alike.
+ */
+function withoutPlainSearchText(line) {
+  const bare = line.replace(DROPPED_OUTPUT, (m) => ' '.repeat(m.length)); // the same length: the words keep their places
+  if (!SAME_QUOTES.test(bare) || /[\u2018-\u201f]/.test(line)) return line;
+  const { segments, sure } = bashSegments(bare);
+  if (!sure) return line;
+  const found = [];
+  for (const { words } of segments) {
+    const name = words[0]?.raw.toLowerCase();
+    if (name === 'select-string' || name === 'sls') found.push(...words.filter((w) => w.tail === 0));
+    else if (SEARCH_CALL.test(words.map((w) => w.raw).join(' '))) {
+      const patterns = searchPatterns(words);
+      if (!patterns) return line;
+      found.push(...patterns);
+    } else if (!PLAIN_READERS.has(name) || !words.slice(1).every((w) => PLAIN_READER_ARG.test(w.raw))) return line;
+  }
+  return withoutWords(line, found);
+}
+
 function fullyRead(command, read) {
   const s = String(command || '');
   if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return false;
   if (read.commands.some((c) => c.opaque || c.built)) return false;
-  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s) || DOT_SOURCE.test(s) || /<<</.test(s) || DEFINES_COMMAND.test(s)) return false;
+  if (RUNS_TEXT_WORD.test(s) || CALL_OPERATOR.test(s) || DOT_SOURCE.test(s) || /<<</.test(s)) return false;
+  if (DEFINES_COMMAND.test(s) && DEFINES_COMMAND.test(withoutPlainSearchText(s))) return false;
   if (read.commands.some((c) => INTERPRETERS.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /[$`]/.test(x)))) return false;
   if (read.commands.some((c) => c.afterPipe && STDIN_RUNNERS.has(c.word))) return false;
   if (read.commands.some((c) => AWK.has(c.word) && c.t.slice(c.i0 + 1).some((x) => /system\s*\(|getline|\|/.test(x)))) return false;

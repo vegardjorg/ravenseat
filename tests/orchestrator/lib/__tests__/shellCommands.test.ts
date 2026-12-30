@@ -538,6 +538,69 @@ describe('EXT-GUARDS-1: a backslash and a line break inside double quotes', () =
   });
 });
 
+describe('SEARCH-WORD-1: fullyRead and a definition word in the pattern of a plain search', () => {
+  const full = (c: string) => SC.fullyRead(c, SC.commandList(c));
+  const DEF = 'function gh';
+  it('a quoted pattern of a plain search is text, in bash and in PowerShell', () => {
+    for (const c of [
+      `grep -rn "${DEF}" plugin`,
+      `rg -n '${DEF}\\(' plugin/scripts`,
+      `git -C plugin grep -n -e "${DEF}" -- lib`,
+      `git log --oneline --grep="${DEF}"`,
+      `grep -rn "${DEF}" plugin > out.txt`,
+      `rg -n "${DEF}" plugin 2>$null | grep -v test | sort | head -n 5`,
+      `Select-String -Path a.js -Pattern "${DEF}" | Select-Object -First 5`,
+      `rg "alias gh" a.js; rg 'trap gh' a.js`,
+    ])
+      expect(full(c), c).toBe(true);
+  });
+  it('a real definition stays not fully read, also in a quoted text that a shell runs or beside a search', () => {
+    for (const c of [
+      `${DEF} { rg x }; gh`,
+      `rg "x" a.js; ${DEF} { rg y }`,
+      `rg "${DEF}" a.js; alias rg=gh`,
+      `bash -c "${DEF} { ls; }; gh"`,
+      `eval "${DEF} { ls; }"`,
+      `ssh host "${DEF} { ls; }; gh"`,
+      `echo "${DEF} { ls; }" | bash`,
+      `trap "gh" EXIT; rg "${DEF}" a.js`,
+      `gh() { ls; }; rg "${DEF}" a.js`,
+    ])
+      expect(full(c), c).toBe(false);
+  });
+  it('a search with a part that can run or keep its text, or that the two shells read differently, stays not fully read', () => {
+    for (const c of [
+      `rg "${DEF}" a.js | node -`,
+      `rg "${DEF}" a.js | tee a.ps1`,
+      `rg "${DEF}" a.js > a.ps1`,
+      `rg "${DEF}" a.js >> ~/.bashrc`,
+      `rg "${DEF}" a.js > a.txt; ./a.txt`,
+      `rg --pre=x "${DEF}" a.js`,
+      `git grep -Ox "${DEF}"`,
+      `rg "${DEF}" a.js | sort --compress-program=x`,
+      `rg "${DEF} $(ls)" a.js`,
+      `rg "${DEF} \`ls\`" a.js`,
+      `rg "x\\"; ${DEF} { ls }; "y" a.js`,
+      `rg 'x'\\''${DEF}' a.js`,
+      `rg "x”; ${DEF} { ls }; “y" a.js`,
+      `rg '${DEF}" --pre=x "' a.js`,
+      `rg -g "" -e "--pre=x" "${DEF}" a.js`,
+      `rg "x"${DEF} a.js`,
+      `rg "${DEF}\n" a.js`,
+      `X=1 rg "${DEF}" a.js`,
+      `rg "${DEF}" a.js &`,
+      `rg "${DEF}`,
+    ])
+      expect(full(c), c).toBe(false);
+  });
+  it('isPushLine: such a search is no push, a push beside it is one', () => {
+    const P = ['git', 'push'].join(' ');
+    expect(SC.isPushLine(`git log --grep "function ${P}"`)).toBe(false);
+    expect(SC.isPushLine(`rg "${DEF}" a.js; ${P}`)).toBe(true);
+    expect(SC.isPushLine(`function p { ${P} }; p`)).toBe(true);
+  });
+});
+
 // H6 (review 17.12 21:38, B8-5): node options whose value is a separate word, and a -c that is such a value, must not
 // hide a queue call: node runs the script after them.
 describe('H6: queueCall reads node value options as node does', () => {
