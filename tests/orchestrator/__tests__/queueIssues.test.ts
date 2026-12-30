@@ -423,6 +423,19 @@ globalThis.fetch = async (url, init) => {
     expect(store().items).toEqual(before);
     expect(ST.faultOf(store(), 'linear')).toMatchObject({ message: 'its script stopped with an error' });
 
+    // The check reads it as any other: what nobody can see in the title is found before a client starts (an empty file here).
+    w.failsFrom = null;
+    w.nodes[3].title = `Login${String.fromCodePoint(0xe0041)} fails`;
+    put();
+    fs.writeFileSync(p.configFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(p.configFile, 'utf8')), issues: { check: { enabled: true } } }));
+    const bin = path.join(p.folder, 'bin');
+    fs.mkdirSync(bin);
+    for (const name of ['claude', 'claude.exe']) fs.writeFileSync(path.join(bin, name), '', { mode: 0o755 });
+    const PATH = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const checked = p.rs(['issues', 'check', 'linear:ENG-4'], { ...env, [PATH]: `${bin}${path.delimiter}${process.env[PATH]}` });
+    said.push(checked.out);
+    expect(checked.out).toContain(IC.SUSPICIOUS);
+
     const files = [pollFile(p.folder), path.join(p.folder, 'queue.json'), path.join(p.folder, 'plans.json'), path.join(p.repo, '.ravenseat', 'linear', 'linear.json')];
     const written = [...said, ...files.map((f) => fs.readFileSync(f, 'utf8'))].join('\n');
     expect(written).not.toContain(KEY);

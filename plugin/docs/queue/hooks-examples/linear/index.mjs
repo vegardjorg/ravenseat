@@ -55,7 +55,7 @@ export class Quiet extends Error {
 }
 export const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
 
-export const isMap =(v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** One line of text without control, format or invisible characters. */
 export function clean(v, max = 200) {
