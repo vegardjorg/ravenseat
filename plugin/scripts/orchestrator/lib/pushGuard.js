@@ -549,6 +549,8 @@ function taskOriginOn(branch, prefix, { file } = {}) {
 const GH_NAMED = /(?<![\w.-])gh(?:\.(?:exe|cmd|bat))?(?![\w./\\-])/i;
 /** A word that is gh, or a command line in one word with gh as one of its commands (`watch "gh issue view 4"`). */
 const GH_CARRIED = /(?:^|[;&|(!\n])\s*(?:[^\s"'`;&|]*[\\/])?gh(?:\.(?:exe|cmd|bat))?(?=$|\s)/i;
+/** The queue commands that run the words they are given. What add --done and bisect --cmd are given is read as a command of its own. */
+const QUEUE_RUNS_WORDS = new Set(['heavy', 'run']);
 /** Does this program, which is not gh, get gh to run? One that only reads or looks up does not, nor git with a message or a search. */
 function carriesGh(c) {
   if (c.word === 'gh' || READ_WORDS.has(c.word) || LOOKUP_WORDS.has(c.word)) return false;
@@ -559,6 +561,9 @@ function carriesGh(c) {
     // The options before the subcommand can set a program (`-c alias.x='!gh …'`), whatever the subcommand is.
     if (at >= 0 && (sub === 'commit' || READ_GIT.has(sub))) words = words.slice(0, at);
   }
+  // A queue call only stores or shows its text (a question that names the refused command). The words before its arguments stay.
+  const call = SC.queueCall(c.t, c.i0);
+  if (call && !QUEUE_RUNS_WORDS.has(call.name)) words = words.slice(0, words.length - call.args.length);
   return words.some((x) => GH_CARRIED.test(x.replace(/^[\w.-]+=/, '')));
 }
 /**

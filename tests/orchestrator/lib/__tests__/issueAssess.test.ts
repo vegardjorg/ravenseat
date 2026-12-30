@@ -447,6 +447,30 @@ describe('a track whose task came from an issue does not read issues (acceptance
     for (const line of hidden.slice(0, 2)) expect(said3(line, track('other', { agentNetwork: 'off', tool: 'Bash' }))?.rule, line).not.toBe('live-issue');
   });
 
+  it('the question that names the refused command passes; the same words as a command are refused, also through the queue', () => {
+    const at = (line: string, tool = 'Bash', agentType = 'track') => said3(line, track('issue', { agentNetwork: 'off', unreadCommand: 'off', tool, agentType }));
+    const ask = (text: string) => `ravenseat question GH-1 --text "${text}" --category technical --recommendation "gh issue view 4"`;
+    for (const tool of ['Bash', 'PowerShell'])
+      for (const line of [ask('gh issue view 4 is refused, what does the issue say?'), ask('I need the issue (gh issue view 4)'), 'ravenseat finding "gh issue view 4 is refused"'])
+        expect(at(line, tool), `${tool}: ${line}`).toBeNull();
+    // In Bash the text of a call that starts the line is taken out before any rule; here the call comes second.
+    expect(at(`git status && ${ask('gh issue view 4 is refused')}`)).toBeNull();
+    for (const line of [
+      `${ask('it is refused')} && gh issue view 4`,
+      ask('$(gh issue view 4)'),
+      ask('`gh issue view 4`'),
+      `${ask('gh issue view 4')} | xargs gh issue view`,
+      'ravenseat heavy -- gh issue view 4',
+      'ravenseat heavy -- "gh issue view 4"',
+      'ravenseat heavy --now -- watch "gh issue view 4"',
+      'ravenseat heavy "gh issue view 4"',
+      'ravenseat add --title "x" --done "gh issue view 4"',
+      'some-runner "gh issue view 4" ravenseat question GH-1',
+    ])
+      // As another subagent on the branch: the rules for a track's queue calls do not answer first there.
+      expect(at(line, 'Bash', 'general-purpose')?.rule, line).toBe('live-issue');
+  });
+
   it('says why in one line, and to ask instead', () => {
     const r = said3(VIEW, track('issue'));
     expect(r.rule).toBe('live-issue');
