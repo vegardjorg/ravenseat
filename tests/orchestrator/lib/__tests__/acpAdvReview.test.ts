@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 // @ts-expect-error: a plain .mjs module without types
 import { talk } from '../../../../plugin/scripts/orchestrator/cli/advReview.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { CONFIG } from '../../../../plugin/scripts/orchestrator/cli/context.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const load = (f: string) => require(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib', f)) as any;
@@ -111,6 +113,50 @@ describe('acceptance 1: a review by an ACP agent, with the chosen model and effo
     expect(w.run.state).toBe('answered');
   });
 
+  it('a variable nobody named does not reach the agent, and one named in tracks.launchEnvPass does', async () => {
+    const { tracks } = CONFIG;
+    let child: any;
+    let env: Record<string, string> = {};
+    const spawn = (_command: string, _args: string[], o: any) => {
+      env = o.env;
+      return (child = fakeChild({ turn: [say(FOUND)] }));
+    };
+    try {
+      Object.assign(process.env, { ACP_TEST_UNNAMED: 'fake-unnamed', ACP_TEST_NAMED: 'fake-named' });
+      CONFIG.tracks = { ...tracks, launchEnvPass: ['ACP_TEST_NAMED'] };
+      const run = CL.clientFor('opencode').reviewRun({ prompt: 'p', model: null });
+      const transport = (o: any) => acpLines({ ...o, platform: 'linux', closeMs: 5, spawn, killTree: () => child.die(null, 'SIGKILL') });
+      const r = await talk('opencode', run.args, { cwd: os.tmpdir(), timeoutMs: 60_000, envPass: run.envPass, talk: run.talk, transport, stopWaitMs: 50 });
+      expect(r.read.text).toBe(FOUND);
+    } finally {
+      CONFIG.tracks = tracks;
+      for (const k of ['ACP_TEST_UNNAMED', 'ACP_TEST_NAMED']) delete process.env[k];
+    }
+    expect(env.ACP_TEST_NAMED).toBe('fake-named');
+    expect(Object.keys(env)).not.toContain('ACP_TEST_UNNAMED');
+  });
+
+  it('named on the command line, the agent of the route keeps its model and effort, and no other agent gets them', () => {
+    const named = (own: object, ...names: string[]) => AR.namedSet(QC.merge(QC.STANDARD, own), names);
+    const own = { model: null, effort: null, problem: null };
+    expect(named(route('openai/gpt-x', 'high'), 'opencode')).toMatchObject({ agents: ['opencode'], model: 'openai/gpt-x', effort: 'high', problem: null });
+    expect(named(route('openai/gpt-x', 'high'), 'codex')).toEqual({ agents: ['codex'], ...own });
+    expect(named(route('openai/gpt-x', 'high'), 'opencode', 'codex')).toEqual({ agents: ['opencode', 'codex'], ...own });
+    expect(named({ adversarialReview: { agents: ['opencode'] } }, 'opencode')).toEqual({ agents: ['opencode'], ...own });
+    // A route that is wrong: its agent is not started with another model than the user wrote.
+    expect(named(route('two words'), 'opencode').problem).toMatch(/^clientRoutes\.adversarial: /);
+    expect(named(route('two words'), 'codex')).toEqual({ agents: ['codex'], ...own });
+  });
+
+  it.each([
+    ['opencode', { model: 'openai/gpt-x', effort: 'high' }, 'opencode (openai/gpt-x, effort high)'],
+    ['opencode', { model: 'acme/big' }, 'opencode (acme/big, company unknown)'],
+    ['opencode', {}, 'opencode (its default model, company unknown)'],
+    ['codex', {}, 'codex'],
+  ])('the line of its start names the model, or says that it is its own: %s %o', (name, run, line) => {
+    expect(AR.startText(name, run)).toBe(line);
+  });
+
   it('Grok signs in with a key only when the agent is given that variable, and never runs with its full access here', () => {
     const run = CL.clientFor('grok').reviewRun({ prompt: 'p', model: 'grok-x', effort: 'high' });
     expect(run.args).not.toContain('--always-approve');
@@ -174,11 +220,24 @@ describe('acceptance 2: the company is the provider in provider/model', () => {
   });
 
   it('a builder is named with the model of its attempt, else of its task', () => {
-    const clients = { currentHost: () => 'claude', source: (a: any) => ({ id: a.client }) };
-    const of = (task: object) => AR.buildersOf({ git: () => null, task: () => task, clients }, { what: { kind: 'dplus', id: 'T1' } });
+    const clients = { ...CL, currentHost: () => 'claude' };
+    const of = (task: object) => AR.buildersOf({ git: () => null, task: () => task, clients, cfg: QC.STANDARD }, { what: { kind: 'dplus', id: 'T1' } });
     expect(of({ attempts: [{ client: 'opencode', routed: { model: 'anthropic/claude-x' } }, { client: 'codex', routed: { model: 'gpt-x' } }] })).toEqual(['opencode:anthropic/claude-x', 'codex']);
     expect(of({ client: 'opencode', model: 'openai/gpt-x' })).toEqual(['opencode:openai/gpt-x']);
     expect(of({ client: 'opencode' })).toEqual(['opencode']);
+  });
+
+  it.each([
+    ['its own model comes before the one of Routing', { model: 'openai/gpt-x' }, {}, 'openai/gpt-x'],
+    ['the model of its type comes before the one of Routing', {}, { typed: { type: 'ui', client: 'opencode', model: 'google/gemini-x' } }, 'google/gemini-x'],
+    ['its own model comes before the one of its type', { model: 'openai/gpt-x' }, { typed: { type: 'ui', client: 'opencode', model: 'google/gemini-x' } }, 'openai/gpt-x'],
+    ['a model of its own that the start leaves out', { model: 'opus' }, {}, 'anthropic/claude-x'],
+  ])('a builder is named with the model its start used: %s', (_what, own, attempt, model) => {
+    const clients = { ...CL, currentHost: () => 'claude' };
+    const task = { id: 'T1', class: 'D', status: 'done', ...own, attempts: [{ client: 'opencode', routed: { model: 'anthropic/claude-x' }, ...attempt }, { client: 'claude' }] };
+    expect(AR.buildersOf({ git: () => null, task: () => task, clients, cfg: QC.STANDARD }, { what: { kind: 'dplus', id: 'T1' } })).toEqual([`opencode:${model}`, 'claude']);
+    // The same as the start itself says, while that attempt was the last one.
+    expect(RT.modelFor({ ...task, status: 'running', attempts: task.attempts.slice(0, 1) }, { cfg: QC.STANDARD, clients }).model).toBe(model);
   });
 
   it('the client picked by itself is of another company than the model that built it', () => {

@@ -247,13 +247,13 @@ function parseReviewStarts(s) {
 }
 
 const REVIEW_AGENTS_KEY = 'adversarialReview.agents';
-const reviewAgentValues = () => `one or two of ${require('./advReview.js').AGENTS.join(', ')}, with a comma between them`;
+const reviewAgentValues = () => `one or two of ${require('./advReview.js').agentIds().join(', ')}, with a comma between them`;
 
 /** Parses it: known names, each once, one or two. Whether an agent is ready is said when a review starts. */
 function parseReviewAgents(s) {
   const names = s.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
-  const { AGENTS } = require('./advReview.js');
-  const ok = names.length >= 1 && names.length <= 2 && new Set(names).size === names.length && names.every((n) => AGENTS.includes(n));
+  const known = require('./advReview.js').agentIds();
+  const ok = names.length >= 1 && names.length <= 2 && new Set(names).size === names.length && names.every((n) => known.includes(n));
   return ok ? { value: names } : { error: `${REVIEW_AGENTS_KEY} takes ${reviewAgentValues()}.` };
 }
 

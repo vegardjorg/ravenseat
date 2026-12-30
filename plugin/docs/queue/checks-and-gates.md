@@ -296,7 +296,8 @@ Three settings are all you need: on or off, every how many commits, and who revi
   another one that can and the company that gets the code.
   - A model and an effort: choose them on the Routing tab, or with `ravenseat route adversarial codex <model> --effort high`. They belong to one
     agent and are stored with it, in `clientRoutes.adversarial` in place of the list. Two agents take neither: each uses its own usual model and
-    effort. To set one, choose one agent.
+    effort. To set one, choose one agent. `xreview now --agents` with that one agent uses its saved model and effort too; another agent, or two,
+    use their own. The first line it prints names the model.
   - OpenCode and Grok are only used when you name them, never picked or suggested. OpenCode runs models of many companies, so its company is the
     provider in the model's name: `anthropic/claude-x` is Anthropic. The same goes for code that OpenCode built. For a provider that is not Anthropic,
     OpenAI, Google or xAI, or a model with no provider in its name, the result says that the company cannot be told. It is never guessed.

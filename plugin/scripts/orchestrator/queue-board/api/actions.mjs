@@ -82,7 +82,7 @@ async function advReviewAction(ctx, type, b, { no, run }) {
   if (type === 'adv-review-agents') {
     const names = Array.isArray(b.agents) ? b.agents.map(String) : [];
     const pick = AR.chooseAgents(names);
-    if (pick.error || new Set(names).size !== names.length) return no(`Choose one or two agents: ${AR.AGENTS.join(', ')}.`);
+    if (pick.error || new Set(names).size !== names.length) return no(`Choose one or two agents: ${AR.agentIds().join(', ')}.`);
     const refused = pick.refused.find((r) => !now.includes(r.name));
     if (refused) return no(`${refused.name} cannot be chosen: ${refused.reason}.`);
     // An agent this session starts itself has no program to look for.

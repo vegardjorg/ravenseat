@@ -214,7 +214,7 @@ function deps() {
     builders: (range) => {
       const queue = read();
       const task = (id) => queue.tasks.find((t) => t.id === id) ?? require('./lib/queueArchive.js').lookup(FOLDER, id);
-      return AR().buildersOf({ git: gitText, task }, range);
+      return AR().buildersOf({ git: gitText, task, cfg: CONFIG }, range);
     },
     quota: quotaState,
     scan: (from, to) => require('./lib/secretScan.js').scanRange({
@@ -341,8 +341,8 @@ export function xreviewNow({ agents, from }) {
   const claude = require('./lib/clients/index.js').runsAsAgent('claude') ? '' : '; claude sends it to Anthropic, with tools that can only read';
   if (!named && !set.enabled)
     die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().agentIds().join('|')}>, one or two with a comma. ${AR().goesWhere()}${claude}.`);
-  const { model, effort, problem } = named ? { model: null, effort: null, problem: null } : set; // --agents comes before the route
-  let list = named ?? set.agents;
+  const { agents: chosen, model, effort, problem } = named ? AR().namedSet(CONFIG, named) : set;
+  let list = chosen;
   if (!named && !set.chosen) {
     const reads = AR().withReader(d, set, { from: startAfter(d, from) ?? stateHere().last, to: AR().tipOf(d) });
     if (reads.why) die(`Nothing was started: ${reads.why}.`);
@@ -358,7 +358,7 @@ export function xreviewNow({ agents, from }) {
   const r = AR().start(d, { by: 'command', agents: list, model, effort, problem, from: startAfter(d, from) });
   if (!r.ok) die(`Nothing was started: ${r.reason.replace(/\.$/, '')}.`);
   const { running } = AR().readState(FOLDER);
-  console.log(`${r.id}: ${Object.keys(running?.agents ?? {}).join(' and ')} on ${String(running?.from).slice(0, 12)}..${String(running?.to).slice(0, 12)}. The joint list comes in a pulse (XREVIEW IN).`);
+  console.log(`${r.id}: ${Object.entries(running?.agents ?? {}).map(([name, a]) => AR().startText(name, a)).join(' and ')} on ${String(running?.from).slice(0, 12)}..${String(running?.to).slice(0, 12)}. The joint list comes in a pulse (XREVIEW IN).`);
   for (const x of r.refused) console.log(`Not started: ${x.name} (${x.reason}).`);
   if (r.left.length) console.log(`Not in it, for size: ${r.left.map((x) => JSON.stringify(x)).join(', ')}.`);
   for (const name of Object.keys(running?.agents ?? {})) {

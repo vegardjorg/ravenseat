@@ -186,7 +186,7 @@ export function advReviewReader() {
       value = AR.whoReads({
         folder: o.folder, config: o.config, base: o.base, git: o.git, cli: 'ravenseat', now: () => o.now,
         resolve: o.resolve ?? ((bin, script) => AR.findProgram(bin, { script })),
-        builders: (range) => AR.buildersOf({ git: o.git, task: o.task ?? (() => null) }, range),
+        builders: (range) => AR.buildersOf({ git: o.git, task: o.task ?? (() => null), cfg: o.config }, range),
       }, s);
     } catch {
       value = null; // error-ignored: the board then shows only what is chosen, as before

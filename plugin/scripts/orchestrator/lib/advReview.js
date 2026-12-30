@@ -165,6 +165,20 @@ function settingsOf(config) {
   };
 }
 
+/**
+ * What `xreview now --agents` starts: { agents, model, effort, problem }. The agent of the route, named alone, keeps its model and
+ * effort, so the code goes to the company the Routing tab names, and a route that is wrong stops it. Any other choice has neither.
+ */
+function namedSet(config, names) {
+  const route = config?.clientRoutes?.adversarial;
+  const routed = String(route?.client ?? route ?? '').trim().toLowerCase();
+  if (routed && names.length && names.every((n) => n === routed)) {
+    const { model, effort, problem } = settingsOf(config);
+    return { agents: names, model, effort, problem };
+  }
+  return { agents: names, model: null, effort: null, problem: null };
+}
+
 /** An agent with its model and effort as a line names it, and with its model as `sent` does. */
 const withModel = (name, model, effort = null) => {
   const has = [model, effort && `effort ${effort}`].filter(Boolean).join(', ');
@@ -224,6 +238,11 @@ function sameAs(built, name, model = null) {
   const own = providerOf(name, model);
   return listOf(built).some((b) => (!runsMany(name) && b === name) || (own !== null && own === providerOf(b)));
 }
+/** An agent in the line of its start. One that runs models of many companies also says when its model is its own, or its company cannot be told. */
+function startText(name, { model = null, effort = null }) {
+  const many = runsMany(name);
+  return withModel(name, [model ?? (many && 'its default model'), many && !providerOf(name, model) && 'company unknown'].filter(Boolean).join(', '), effort);
+}
 const buildersText = (built) => built.map((b) => withModel(clientOf(b), modelIn(b))).join(' and ');
 /** May this client be picked with nobody naming it? One whose company hangs on the model never is. */
 const canPick = (d, name) => clientsOf(d).clientFor(name).reviewOnlyNamed !== true;
@@ -232,18 +251,18 @@ const OWN_MODEL = 'its own default model, since Ravenseat cannot tell for sure w
 
 /**
  * The clients that built the commits after `from` up to `to`, or null when git gave no answer. By the task each commit on the
- * first-parent line carries and the clients of that task's attempts, one of many companies with its model. One the queue does not
- * know counts as built by the leader.
- * @param {{ git: Function, task: (id: string) => object|null, clients?: object }} o @param {{ from?: string, to?: string, what?: object }} range
+ * first-parent line carries and the clients of that task's attempts, one of many companies with the model its start used. One the
+ * queue does not know counts as built by the leader.
+ * @param {{ git: Function, task: (id: string) => object|null, clients?: object, cfg?: object }} o @param {{ from?: string, to?: string, what?: object }} range
  *   what: the subject of another start; a plan has no builder that is known
  */
-function buildersOf({ git, task, clients = clientsOf() }, { from, to, what = null }) {
+function buildersOf({ git, task, clients = clientsOf(), cfg }, { from, to, what = null }) {
   const leader = clients.currentHost();
   const of = (id) => {
     const t = id ? task(id) : null;
-    const named = (client, model) => (client && runsMany(client) ? who(client, model) : client || leader);
-    const ran = listOf(t?.attempts).map((a) => named(clients.source(a)?.id, a.routed?.model ?? t.model));
-    return ran.length ? ran : [named(t?.client, t?.model)];
+    const named = (client, a) => (client && runsMany(client) ? who(client, require('./routeTable.js').modelOfAttempt(t, { ...a, client }, { cfg, clients })) : client || leader);
+    const ran = listOf(t?.attempts).map((a) => named(clients.source(a)?.id, a));
+    return ran.length ? ran : [named(t?.client)];
   };
   if (what?.kind === 'plan') return [leader];
   if (what && what.kind !== 'push') return [...new Set(of(what.id))];
@@ -2127,6 +2146,6 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, agentIds, STARTS, REVIEWER, goesWhere, clientOf, modelIn,reviewAgentsOf, settingsOf, buildersOf, withReader, whoReads, turnedOn, forgetReader, splitVerdict, verdictsOf, verdictBlock, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, agentIds, STARTS, REVIEWER, goesWhere, clientOf, modelIn, reviewAgentsOf, settingsOf, namedSet, startText, buildersOf, withReader, whoReads, turnedOn, forgetReader, splitVerdict, verdictsOf, verdictBlock, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun, noteOf, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

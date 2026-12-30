@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
+import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
+// @ts-expect-error: a plain .mjs module without types
 import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
 // @ts-expect-error: a plain .mjs module without types
 import { agentChoices, readList } from '../../../../plugin/scripts/orchestrator/queue-board/data/advReview.mjs';
@@ -151,6 +153,21 @@ describe('acceptance 1: an agent added in settings runs a task and a review, wit
     expect(AR.goesWhere()).toContain(`; gemini sends it to Google, and ${open}`);
     for (const id of ['opencode', 'grok', 'gemini']) expect(agentChoices().find((c: any) => c.name === id), id).toMatchObject({ ok: true, where: expect.stringMatching(new RegExp(`^The code is sent to .+\\. It ${open}\\.$`)) });
     expect(RT.notesOf(['gemini'], clients)).toEqual([expect.stringMatching(/told to change nothing, but nothing stops it\..*\.env files.*sent to Google\.$/)]);
+  });
+
+  it('ACP-ADV-1: it can be named with settings set and on the board, which take the same ids', async () => {
+    const set = (v: string) => load('settingsView.js').parseValue(load('settingsRegistry.js').rowFor('adversarialReview.agents'), v);
+    expect(set('gemini')).toEqual({ value: ['gemini'] });
+    expect(set('Codex, gemini')).toEqual({ value: ['codex', 'gemini'] });
+    expect(set('nosuch').error).toMatch(/one or two of claude, .*, gemini, with a comma/);
+    const post = async (...agents: string[]) => {
+      const ran: string[][] = [];
+      const run = async (args: string[]) => ({ status: 200, answer: { ok: true, message: String(ran.push(args)), info: [] } });
+      const routes = actionRoutes({ FOLDER: temp(), clientStates: async () => ({ gemini: { state: 'installed' } }) });
+      return { ...(await routes.action({ type: 'adv-review-agents', agents }, { no: (message: string) => ({ status: 400, message }), queueNow: () => ({ tasks: [] }), run })), ran };
+    };
+    expect(await post('gemini')).toMatchObject({ status: 200, ran: [['settings', 'set', 'adversarialReview.agents', 'gemini']] });
+    expect(await post('nosuch')).toMatchObject({ status: 400, ran: [], message: expect.stringMatching(/^Choose one or two agents: claude, .*, gemini\.$/) });
   });
 
   it('an id with a digit is read back from the list of a review, and a word the review uses is no id', () => {

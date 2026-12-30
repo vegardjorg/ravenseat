@@ -547,6 +547,24 @@ M._load = function (name, ...rest) {
     expect(second.error + second.out).toMatch(/AR-1 is still running/);
   });
 
+  it('ACP-ADV-1: --agents with the agent of the route starts it with the saved model and effort, and the first line names them', () => {
+    const p = withCommits();
+    // Antigravity leads, so nothing is started here: only the program must be there.
+    const only = putAgy(p.folder, '');
+    fs.writeFileSync(path.join(p.folder, 'agy-bin', process.platform === 'win32' ? 'opencode.exe' : 'opencode'), '', { mode: 0o755 });
+    const now = (own: object) => {
+      fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', ...own }));
+      fs.rmSync(path.join(p.folder, 'adv-review.json'), { force: true });
+      const r = p.runWith(only, 'xreview', 'now', '--agents', 'opencode', '--from', 'develop~1');
+      expect(r.code, r.error + r.out).toBe(0);
+      return { out: r.out, agent: JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8')).running.agents.opencode };
+    };
+    const routed = now({ clientRoutes: { adversarial: { client: 'opencode', model: 'openai/gpt-x', effort: 'high' } } });
+    expect(routed.out).toMatch(/^AR-1: opencode \(openai\/gpt-x, effort high\) on /);
+    expect(routed.agent).toMatchObject({ model: 'openai/gpt-x', effort: 'high' });
+    expect(now({}).out).toMatch(/^AR-1: opencode \(its default model, company unknown\) on /);
+  });
+
   it('an agent outside the session is started by itself, and the next pulse brings its list; judge keeps the reason', async () => {
     const p = withCommits();
     // A stand-in for the program: it writes one finding where it was told to, and its environment has no QUEUE_ name.

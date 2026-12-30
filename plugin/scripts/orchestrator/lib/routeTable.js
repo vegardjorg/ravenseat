@@ -180,6 +180,15 @@ function modelFor(task, { cfg, clients = registry(), hostId = null }) {
   return { ...routing, effort: own ?? chosen, explicitEffort: own ?? chosen, effortFrom: own ? 'task' : ofType ? typeText(choice.typed.type) : 'Routing' };
 }
 
+/**
+ * The model this attempt of a task was started with, by the order of modelFor, or null for the client's own default. For who built
+ * the code (lib/advReview.js buildersOf). A task or class model that was changed after the start is read as it is now.
+ */
+function modelOfAttempt(task, attempt, { cfg, clients = registry() }) {
+  const then = { ...task, status: 'running', picked_by: null, runner: null, client: attempt.routed ? null : attempt.client, attempts: [attempt] };
+  return modelFor(then, { cfg, clients }).model;
+}
+
 /** What a task takes from its own type, in words: { type, gives, notes }, the lists empty for a task without one. */
 function typeUse(task, { cfg, clients = registry(), hostId = null }) {
   const { ownType: t } = modelFor(task, { cfg, clients, hostId });
@@ -693,4 +702,4 @@ function rowLines(row, refusals, host, out = [], looks = {}) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, ONE_CLIENT, OTHER_PROVIDER, companies, modelFor, routedOf, typeUse, typeLine, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf, providerOf };
+module.exports = { KINDS, STANDARD, ONE_CLIENT, OTHER_PROVIDER, companies, modelFor, modelOfAttempt, routedOf, typeUse, typeLine, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf, providerOf };
