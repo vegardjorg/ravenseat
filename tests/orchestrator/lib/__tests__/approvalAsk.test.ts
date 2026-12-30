@@ -3895,6 +3895,7 @@ describe('issues security-check: only the owner\'s own line turns the check of a
   it.each([
     ['the request', LINE],
     ['the request, the other way round', 'please switch the security check for github off'],
+    ['the request with set', 'set the security check for github to off'],
     ['the request in Norwegian', 'slå av sikkerhetssjekken for github'],
     ['a yes', 'ja', ASKED],
     ['a yes with thanks', 'ja takk', ADVISED],
@@ -3922,6 +3923,11 @@ describe('issues security-check: only the owner\'s own line turns the check of a
     const f = guard(at(said)).finding(off(said));
     expect(f?.decision).toBe('ask');
     expect(f?.reason).toContain(ASKED);
+  });
+
+  it('a call without --owner-said does not use up the owner line', () => {
+    const g = guard(at(LINE));
+    expect([g('security-check github off --by owner'), g(off(LINE))]).toEqual(['ask', 'allow']);
   });
 
   it('a call with no owner message in the chat asks; a request with a newer message after it does not count', () => {

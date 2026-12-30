@@ -1283,7 +1283,8 @@ function findingOf(
       const ownerCall = OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''));
       const hasSaid = (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
       // SEC-EASE-1: decide --apply-recommended with one literal --ids list and no --by is read the same way (FR-136).
-      const autoSaid = ownerCall && !hasSaid && (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o));
+      // Not issues: the command takes no line from here, so the owner's one yes would be used up on a refusal.
+      const autoSaid = ownerCall && call.name !== 'issues' && !hasSaid && (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o));
       const mayPass = ownerCall && (hasSaid || autoSaid);
       const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
       const said = (text) => (autoSaid ? { ...call, args: [...(call.args ?? []), OWNER_SAID_FLAG, text] } : call);

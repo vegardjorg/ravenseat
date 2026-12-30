@@ -388,12 +388,13 @@ function lineNamesCall(text, call, { question = false } = {}) {
   if (c.unreadable) return false;
   // PREPUSH-CLEAN-1 (2): a digest-bound decide --apply file is named when the line names every id the file answers.
   const fileIds = c.name === 'decide' ? applyFileIds(call) : null;
+  // Before the command words: the closed forms hold one of them ("set").
+  if (c.name === 'issues') return !question && asksCheckOff(text, call);
   const tokens = lineTokens(text, call, fileIds ?? c.ids);
   const answers = c.name === 'resolve' && c.ids.length > 0;
   const verbs = lineVerbs(text, call, c, tokens);
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (fileIds) return fileIds.every((id) => namesId(tokens, id));
-  if (c.name === 'issues') return !question && asksCheckOff(text, call);
   if (c.ids.length) {
     if (!c.ids.every((id) => namesId(tokens, id))) return false;
     // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
