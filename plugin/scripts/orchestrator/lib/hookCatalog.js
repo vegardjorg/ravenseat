@@ -641,7 +641,7 @@ function noticeLines(p) {
   for (const [name, t] of Object.entries(p.types ?? {}))
     lines.push([`Task type it brings while it is on: ${name}, on top of ${PM.clean(t.base)}`, ...require('./taskTypes.js').changeLines(t)].join('. '));
   // Turning a plugin on is no yes to its agent files: only the add dialog, which names them, and helpers approve are.
-  for (const r of p.reviewers) lines.push(`Brings the reviewer ${r.name}, which runs only when you have approved it. See ravenseat helpers; when it is not there: ravenseat helpers add ${HOOK_DIR}/${p.name}/${r.file}, then ravenseat helpers approve ${r.name}`);
+  for (const r of p.reviewers ?? []) lines.push(`Brings the reviewer ${r.name}, which runs only when you have approved it. See ravenseat helpers; when it is not there: ravenseat helpers add ${HOOK_DIR}/${p.name}/${r.file}, then ravenseat helpers approve ${r.name}`);
   if (p.older) lines.push(p.older);
   lines.push(...clashLines(p.name, p.clash), ...unsetLines(p.missingEnv));
   if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
