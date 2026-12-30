@@ -409,22 +409,26 @@ function planConfigKey() {
   return JSON.stringify([CONFIG.gates ?? null, CONFIG.protectedPaths ?? null, CONFIG.migrations ?? null, CONFIG.receiveChecks ?? null, BASE ?? null]);
 }
 
+/** The type and its gates for a memo key: a type that is changed or turned off gives another list for the same commit. */
+const typeGatesKey = (type) => (type?.gates ? JSON.stringify([type.name, type.gates]) : '');
+
 /**
  * GL-6: the quick gate commands for one track at `tip` (lib/gateClass.js gatesForTask), the ONE list receive, merge,
  * merge --batch and the gate evidence match use. The protected-path raise reads the real git diff of the branch tip
- * against the base (BASE...tip), never owned_files. Without gates.byClass: gates.quick, and no git call.
+ * against the base (BASE...tip), never owned_files. Without gates.byClass and a type with gates: gates.quick, and no git call.
  * @returns {{ asked: string|null, cls: string|null, commands: string[], from: string, rule: string|null }}
  */
 export function trackGates(o, { tip }) {
   const GC = require('./lib/gateClass.js');
-  if (!GC.byClassOn(CONFIG.gates)) return GC.gatesForTask(o, [], { gates: CONFIG.gates });
-  const key = [o?.id, o?.class, tip, planConfigKey()].join('\u0000');
+  const type = require('./lib/taskTypes.js').typeOf(o, { cfg: CONFIG });
+  if (!type?.gates && !GC.byClassOn(CONFIG.gates)) return GC.gatesForTask(o, [], { gates: CONFIG.gates });
+  const key = [o?.id, o?.class, typeGatesKey(type), tip, planConfigKey()].join('\u0000');
   if (trackGatesMemo.has(key)) return trackGatesMemo.get(key);
   // The full ref, never the bare name: a tag named like the base would win over the branch (KS-S26, review gap#3 L1).
   const out = tip ? git(['diff', '--name-only', '--no-renames', `refs/heads/${BASE}...${tip}`]) : null;
   const files = out == null ? null : out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   // FINDINGS-PARSE-1 (AUD-B1-5 low a): the project's own migrations.folder raises a migration file to D+ as well.
-  const pick = GC.gatesForTask(o, files, { gates: CONFIG.gates, protectedPaths: CONFIG.protectedPaths, migrations: CONFIG.migrations });
+  const pick = GC.gatesForTask(o, files, { gates: CONFIG.gates, protectedPaths: CONFIG.protectedPaths, migrations: CONFIG.migrations, type });
   trackGatesMemo.set(key, pick);
   return pick;
 }
@@ -553,7 +557,8 @@ const trackPlanMemo = new Map();
 export function trackPlan(o, { tip, cwd = null }) {
   // TEST-EFF-2 review (security L2): `reviewed` comes from the gate store, so with a review_sha the store's state is in
   // the key too (its size and time): a red entry recorded later in the same process makes the plan again.
-  const key = [o?.id, o?.class, tip, o?.review_sha ?? '', cwd ?? '', planConfigKey(), o?.review_sha ? storeStamp() : ''].join('\u0000');
+  const typed = typeGatesKey(require('./lib/taskTypes.js').typeOf(o, { cfg: CONFIG }));
+  const key = [o?.id, o?.class, typed, tip, o?.review_sha ?? '', cwd ?? '', planConfigKey(), o?.review_sha ? storeStamp() : ''].join('\u0000');
   if (trackPlanMemo.has(key)) return trackPlanMemo.get(key);
   const GC = require('./lib/gateClass.js');
   const TD = require('./lib/trackDiff.js');
@@ -712,10 +717,11 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
   const plan = trackPlan(o, { tip, cwd });
   const reviewed = plan.reviewed;
   const deltaArgs = reviewed ? ['--track-base', reviewed, '--track-tip', tip] : [];
-  const classed = require('./lib/gateClass.js').byClassOn(CONFIG.gates);
+  const classed = Boolean(pick.type) || require('./lib/gateClass.js').byClassOn(CONFIG.gates);
   const planned = planPhrase(plan);
   console.log(`GATES (${step}) for ${o.id} in ${cwd}: ${commands.join(' ; ')}  (the quick gates, ravenseat's own run${classed ? `; ${require('./lib/gateClass.js').line(pick)}` : ''}${reviewed ? `; only the changes since the last review at ${reviewed.slice(0, 12)}` : ''}${planned ? `; ${planned}` : ''})`);
-  const classArgs = classed && pick.cls ? ['--class', pick.cls] : [];
+  // gates.mjs reads the lists from the config itself, so a type goes by its name (lib/gateClass.js readArg).
+  const classArgs = classed && pick.cls ? ['--class', pick.type ? require('./lib/gateClass.js').classArg(pick, CONFIG.gates) : pick.cls] : [];
   const t0 = Date.now();
   const capMs = gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec));
   const r = spawnCapped(

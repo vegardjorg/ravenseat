@@ -6,7 +6,8 @@
 // anything: a wrong value is left out, and a type that cannot be used leaves the task to its class. Each gives one line.
 //
 // Pure, except that a caller with only a task gets the override read from queue.json (savedQueue). What a start takes from
-// a type: lib/taskFields.js clientChoice and lib/routeTable.js modelFor. Also used by cli/tasks.mjs, cli/taskEdit.mjs,
+// a type: lib/taskFields.js clientChoice and lib/routeTable.js modelFor; its reviews: lib/queueHelpers.js reviewersForTask; its
+// gates: lib/gateClass.js gatesForTask. Also used by cli/tasks.mjs, cli/taskEdit.mjs,
 // cli/types.mjs, cli/view.mjs, cli/doctor.mjs, cli/ciWatch.mjs and lib/githubIssues.js. Tested in lib/__tests__/
 // taskTypes.test.ts, taskTypeBuild.test.ts and taskTypeMatch.test.ts.
 // =============================================================
@@ -231,6 +232,31 @@ function typeOf(task, o) {
 function buildOf(task, o) {
   const type = typeOf(task, o);
   return type && { type: type.name, ...type.build };
+}
+
+/** What tells two review steps of a type apart. One place, since a step's `name` is to count here too when a role may run twice. */
+const stepKey = (step) => step.role;
+
+/**
+ * The review steps of a task's type for review round `round`: { type, steps }, or null when its type sets none that can be
+ * read, so the class decides. A round that has started keeps the steps it started with (lib/reviewItems.js noteSteps), also
+ * when the type was changed or turned off since. `lines` gets what was left out and what was kept, as text without a period.
+ */
+function reviewsOf(task, { cfg, queue, round = null, lines = [] }) {
+  const name = typeName(task);
+  const started = require('./reviewItems.js').stepsOf(task, round);
+  if (!name && !started) return null;
+  const { types, problems } = typesOf({ cfg, queue: queue === undefined ? savedQueue(cfg) : queue });
+  const row = types.get(name);
+  const type = row?.type && !row.off ? row.type : null;
+  if (started) {
+    if (JSON.stringify([type?.name, type?.reviews]) !== JSON.stringify([started.type, started.steps]))
+      lines.push(`it changed after review round ${round} started, so this round keeps the reviews it had`);
+    return { type: started.type, steps: started.steps };
+  }
+  if (!type) return null;
+  lines.push(...problems.filter((p) => p.name === name && p.text.startsWith('reviews')).map((p) => p.text));
+  return type.reviews ? { type: name, steps: type.reviews } : null;
 }
 
 /** The type's text for the mission, or null. A task that started with the type keeps the text when the type is turned off. */
@@ -501,4 +527,4 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, stepKey, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };

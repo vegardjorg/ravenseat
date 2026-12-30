@@ -454,12 +454,15 @@ export function fixCommitsOf(o, { run = git, facts = factsOf } = {}) {
  * that could not be read, or one found again in this round. Pure: `commits` is fixCommitsOf's answer.
  * @returns {{ key: string, ref: string, note: string }[]}
  */
-export function commitDeltaCloses(o, reports, commits) {
-  const { required, round } = RI.gateOf(o);
+export function commitDeltaCloses(o, given, commits) {
+  const { required, round, advisory = RI.ADVISORY_REVIEWERS } = RI.gateOf(o);
   if (!commits?.length || !(round > 1)) return [];
+  // A reviewer whose step does not block keeps nothing open either (the light one still does, as it always has).
+  const quiet = advisory.filter((t) => !RI.ADVISORY_REVIEWERS.includes(t));
+  const reports = given.filter((r) => !quiet.includes(r?.type));
   const green = closingReports(o, reports).filter(RI.isGreen);
   const asked = [
-    ...(required ?? []).filter((t) => !RI.ADVISORY_REVIEWERS.includes(t)),
+    ...(required ?? []).filter((t) => !advisory.includes(t)),
     ...reports.filter((r) => r?.type && RI.reportRound(o, r) >= round).map((r) => r.type),
   ];
   if (!green.length || !asked.every((t) => green.some((r) => r.type === t))) return [];

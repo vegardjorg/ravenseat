@@ -260,6 +260,8 @@ function reviewersDoubt(task, reports) {
   if (!Array.isArray(reports)) return `the reviewer reports could not be read (${chosen.join(', ')})`;
   const RI = require('./reviewItems.js');
   const g = RI.gateOf(task);
+  // One whose step does not block is never waited for. The light one is: it is on the list because checks are missing.
+  const quiet = (g.advisory ?? []).filter((t) => !RI.ADVISORY_REVIEWERS.includes(t));
   const since = Date.parse(g.since ?? '');
   const missing = [];
   const doubts = [];
@@ -268,7 +270,7 @@ function reviewersDoubt(task, reports) {
     const t = Date.parse(r?.time ?? '');
     return Number.isFinite(t) && t > since;
   };
-  for (const type of chosen) {
+  for (const type of chosen.filter((t) => !quiet.includes(t))) {
     const counted = reports
       .filter((r) => r?.type === type && r.report && afterReceive(r) && r.bound?.sha === g.sha && r.bound.round === g.round)
       .sort((p, q) => Date.parse(p.time) - Date.parse(q.time)); // node-safety-ok: afterReceive let only readable times through

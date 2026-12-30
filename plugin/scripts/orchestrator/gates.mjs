@@ -147,6 +147,7 @@
 // a worktree run that saw ignored files or a shared folder from another lockfile gets one hint about gates.runner clean.
 //
 //   --class <U|K|D|D+>  (GL-6, --quick only) run gates.byClass's list for that class (lib/gateClass.js), else gates.quick.
+//                       type:<name> runs the gates of that task type instead; D,type:<name> or --full with it runs both.
 // Use: node scripts/orchestrator/gates.mjs --quick|--full [--track <id>] [--log <file>] [--timeout-sec <n> [--dynamic-budget]] [--evidence] [--cwd <folder> | --in <task-id>] [--clean]
 //      node scripts/orchestrator/gates.mjs --precheck [--json] [--base <ref>] [--track <id>] [--log <file>] [--in <task-id>]
 //      node scripts/orchestrator/gates.mjs --health [--json]
@@ -983,18 +984,23 @@ const mode = quick ? 'quick' : full ? 'full' : 'delta';
 const gateList = mode === 'delta' ? 'quick' : mode;
 // GL-6: --class <U|K|D|D+> (a --quick run that receive or merge starts for one track): gates.byClass's list for that
 // class (lib/gateClass.js; the caller already raised it to D+ on a protected path), else gates.quick.
+// `type:<name>` is the gates of a task type: instead of the class's list, or beside it for a batch, which may add them to
+// --full too. A name that is not known stops the run: what must pass is then not known either.
 const GATE_CLASS = option('--class');
-if (GATE_CLASS != null && (mode !== 'quick' || !require('./lib/gateClass.js').CLASSES.includes(GATE_CLASS))) {
-  console.error(`gates: --class needs --quick and one of ${require('./lib/gateClass.js').CLASSES.join(', ')}.`);
+const GATE_PICK = GATE_CLASS == null ? null : require('./lib/gateClass.js').readArg(GATE_CLASS, K);
+if (GATE_CLASS != null && !(GATE_PICK && (mode === 'quick' || (mode === 'full' && !GATE_PICK.cls)))) {
+  console.error(`gates: --class needs --quick and one of ${require('./lib/gateClass.js').CLASSES.join(', ')}, or type:<name> for a task type with gates.`);
   process.exit(2);
 }
 // ECO-4 (lib/gatePaths.js): a row may be { cmd, paths } beside the plain string. The list's rows are read here (with
 // --class from the list classList picks), so an object row is never dropped.
-const GATE_SOURCE = GATE_CLASS ? require('./lib/gateClass.js').classList(K.gates, GATE_CLASS).from : `gates.${gateList}`;
+const GATE_SOURCE = GATE_PICK?.cls ? require('./lib/gateClass.js').classList(K.gates, GATE_PICK.cls).from : `gates.${gateList}`;
 const GATE_ROWS = require('./lib/gatePaths.js').rowsOf(
-  GATE_SOURCE === 'gates.quick' ? K.gates?.quick : GATE_CLASS ? K.gates?.byClass?.[GATE_CLASS] : K.gates?.[gateList],
+  GATE_PICK && !GATE_PICK.cls && mode === 'quick' ? [] // only types: their lists stand instead of the quick one
+    : GATE_SOURCE === 'gates.quick' ? K.gates?.quick : GATE_PICK?.cls ? K.gates?.byClass?.[GATE_PICK.cls] : K.gates?.[gateList],
   GATE_SOURCE,
 );
+if (GATE_PICK?.types.length) GATE_ROWS.rows = require('./lib/gateClass.js').withLists(GATE_ROWS.rows, GATE_PICK.types);
 if (GATE_ROWS.errors.length) {
   for (const e of GATE_ROWS.errors) console.error(`gates: config error in queue.config.json: ${e}.`);
   process.exit(2);
