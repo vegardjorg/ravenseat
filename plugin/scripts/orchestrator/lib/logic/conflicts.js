@@ -549,7 +549,8 @@ function fixedSince(o, at, now) {
 
 /**
  * Why an answered question still holds the merge, or null. A question with neither a merge nor a change choice takes any
- * answer. Else only a clear yes passes: the picked or typed plain merge, or a short plain yes when that is recommended.
+ * answer. Else only a clear yes passes: the picked or typed plain merge (a note on it must be a short plain yes too), or
+ * a short plain yes when that is recommended.
  * Every other answer holds until a fix round begun after it has delivered another commit than the one it was given for
  * (`tips`, from questions.js resolve); a picked refusal ("Do not merge") holds until the owner says merge.
  * @returns {{ why: 'change'|'read'|'no'|'unreadable', choice: string|null }|null} choice: the pick, or the words to read
@@ -563,17 +564,20 @@ function answerHold(o, sp, queue, tip) {
   if (q && !asksMerge && !choices.some((c) => CHANGE_CHOICE.test(c))) return null;
   const r = queue?.resolutions?.[sp];
   const said = typeof r?.answer === 'string' ? r.answer.trim() : '';
-  // The form a pick with a note is stored in (questions.js choiceAnswer): the pick decides.
-  const main = said.replace(/ \(note: .*\)$/s, '');
-  if (!q) return PLAIN_MERGE.test(main) ? null : { why: 'unreadable', choice: null };
+  // The form a pick with a note is stored in (questions.js choiceAnswer). A note may take the yes back, so a pick passes
+  // only without one or with a plain yes in it.
+  const { plainYes } = require('../doneCheck.js');
+  const [, main, note] = /^(.+?) \(note: (.*)\)$/s.exec(said) ?? [null, said, null];
+  const clear = note === null || plainYes(note);
+  if (!q) return clear && PLAIN_MERGE.test(main) ? null : { why: 'unreadable', choice: null };
   if (!said) return { why: 'unreadable', choice: null };
   const { pickChoice, isRecommendedChoice } = require('./questions.js');
   const picked = pickChoice({ choices }, main).choice;
-  const meant = picked ?? (require('../doneCheck.js').plainYes(said) ? choices.find((c) => isRecommendedChoice(q, c)) : null) ?? main;
-  if (PLAIN_MERGE.test(meant)) return null;
-  if (!asksMerge && choices.includes(meant) && !ASKS_CHANGE.test(meant)) return null;
-  const choice = cutText((picked ?? said).replace(/\s+/g, ' '), 80);
-  if (picked && !MERGE_WORD.test(picked) && !ASKS_CHANGE.test(picked)) return { why: 'no', choice };
+  const meant = picked ?? (plainYes(said) ? choices.find((c) => isRecommendedChoice(q, c)) : null) ?? main;
+  const passes = PLAIN_MERGE.test(meant) || (!asksMerge && choices.includes(meant) && !ASKS_CHANGE.test(meant));
+  if (passes && clear) return null;
+  const choice = cutText((passes ? said : (picked ?? said)).replace(/\s+/g, ' '), 80);
+  if (!passes && picked && !MERGE_WORD.test(picked) && !ASKS_CHANGE.test(picked)) return { why: 'no', choice };
   const asked = r.tips?.[o.id];
   const at = msOf(r.time);
   if (typeof asked !== 'string' || !asked || !Number.isFinite(at)) return { why: 'unreadable', choice };

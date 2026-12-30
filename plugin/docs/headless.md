@@ -343,9 +343,10 @@ ravenseat edit T42 --json '{"merge_waiting_on":["REL-1"]}'
 
 With the choices "Merge it" and "Change it", only a clear yes lets the merge through: the choice "Merge it", its number
 or its exact text, or a short "yes" or "as recommended" (also "ja", "som anbefalt") when "Merge it" is the
-recommendation. After any other answer, also "Merge it, but ...", the task waits until a fix round (`resume --reason
-fix`) started after the answer has delivered a new commit, or until "Merge it" is recorded as the answer. The hold line
-shows the answer to read and both commands. A question with no such choices takes any answer.
+recommendation. After any other answer, also "Merge it, but ..." or "Merge it" with a note that is more than such a short
+yes, the task waits until a fix round (`resume --reason fix`) started after the answer has delivered a new commit, or
+until "Merge it" is recorded as the answer. The hold line shows the answer to read and both commands. A question with no
+such choices takes any answer.
 
 The question must be registered first. A task held by an open question counts as waiting on the owner, so `run --once`
 exits 14 when nothing else can move. An answer that holds is work left, so it exits 0.

@@ -471,7 +471,7 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const maxReview = maxReviewFor(own);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
   const takesSlot = g.reviewTakesSlot !== false;
-  const asideOpt = { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue) };
+  const asideOpt = { now, queue, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue) };
   let setAside = takesSlot ? RH.setAsideList(tasks, { ...asideOpt, busy: busy ?? null }) : [];
   // Review fix M1: a task under merge keeps its slot. Read only when something would be set aside; the same reading
   // names the hung runs (SLOT-FREE-2 A4). SLOT-FREE-3 (owner 13.12): a receive (its run and its gate) and a running

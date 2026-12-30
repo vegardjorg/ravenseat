@@ -22,6 +22,7 @@ const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
 const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
 const D = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js');
 const RH = require('../../../../plugin/scripts/orchestrator/lib/logic/reviewHold.js');
+const GU = require('../../../../plugin/scripts/orchestrator/lib/logic/guards.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
@@ -77,7 +78,20 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
       expect(merges(answered({ choice: '2' }))).toBe(false);
       expect(merges(answered({ choice: '2', answer: 'a blue button (not green)' }))).toBe(false);
       expect(merges(answered({ choice: '1' }))).toBe(true);
-      expect(merges(answered({ choice: '1', answer: 'thanks' }))).toBe(true);
+    });
+
+    it('a note on the picked merge is read like typed words: only a short plain yes lets it through', () => {
+      for (const answer of ['ja', 'Yes.', 'som anbefalt']) expect(merges(answered({ choice: '1', answer })), answer).toBe(true);
+      for (const answer of ['but change the label first', 'yes, but change the label first', 'ja\nnot yet', 'thanks', 'ja) (note: not yet']) {
+        const q = answered({ choice: '1', answer });
+        expect(C.mergeWaits(q.tasks[0], q), answer).toEqual([{ id: 'Q', why: 'read', choice: `Merge it (note: ${answer.replace('\n', ' ')})` }]);
+        expect(merges(round(q, T2)), answer).toBe(true);
+      }
+      // The same beside a change when the other choice is no merge, and when the question is gone.
+      expect(merges(answered({ choice: '1', answer: 'but in blue' }, ['Approve', 'Change it']))).toBe(false);
+      const gone = answered({ choice: '1', answer: 'but in blue' });
+      gone.question = {};
+      expect(merges(gone)).toBe(false);
     });
 
     // The owner's words typed as the answer instead of picked: why it holds, or null when it merges.
@@ -212,6 +226,8 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
       expect(b.columns.review[0].merge_waiting_on).toEqual([{ sp: 'Q', resolved: false, held: expect.stringContaining('fix round') }]);
       const now = Date.parse('2026-12-29T12:00:00.000Z');
       expect(RH.reviewWaitReason(q.tasks[0], { now, resolved: q.resolved, queue: q })).toMatch(/^waits on an owner card \(Q \(answered "Change it"/);
+      const { setAside } = GU.spaceUse({ ...q, limits: { maxConcurrent: 1 } }, { now, busy: null });
+      expect(setAside).toEqual([{ id: 'T', why: expect.stringContaining('Q (answered "Change it"') }]);
       const yes = answered({ choice: '1' });
       expect(RH.reviewWaitReason(yes.tasks[0], { now, resolved: yes.resolved, queue: yes })).toBe('ready, waits for merge');
     });
@@ -402,10 +418,12 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
     const change = run(['merge', 'MW1', '--without-fill']);
     expect(change.code).not.toBe(0);
     expect(`${change.out}\n${change.err}`).toMatch(/held from merging: .*"Change it".* resume MW1 --reason fix/);
+    expect(run(['merge', '--batch', '--plan', 'MW1']).out).toContain('held by owner question(s) Q-APPROVE-MW1 (answered "Change it": a fix round first)');
     expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(false);
 
     // 4. "Merge it" -> merge succeeds, though Q-FORCE-MW1 (plain waiting_on) is still open
     expect(run(['resolve', 'Q-APPROVE-MW1', '--choice', '1', '--by', 'owner']).code).toBe(0);
+    expect(run(['merge', '--batch', '--plan', 'MW1']).out).toMatch(/^No batch: 1 task\(s\) may go in one.* Merge MW1 with /m); // the batch plan takes the yes
     const merged = run(['merge', 'MW1', '--without-fill']);
     expect(merged.code, `${merged.out}\n${merged.err}`).toBe(0);
     expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(true);

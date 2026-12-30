@@ -120,9 +120,10 @@ Three different things can be taken, and freeing one does not free the others:
     give the path again (a new agent has a new worktree). "Merge it": `ravenseat merge <id>`, which ends the hold. A
     question on `merge_waiting_on` with the choices "Merge it" and "Change it" holds too, and only a clear yes ends it:
     the choice, its number or its exact text, or a short "yes" or "as recommended" (also "ja", "som anbefalt") when
-    "Merge it" is the recommendation. Any other answer ("Change it", "Merge it, but ...", free text) keeps the task from
-    merging: read it, then start a fix round (`--reason fix`), whose new commit ends the hold, or record "Merge it" when
-    that is what the owner means. A question without such choices is released by any answer, whatever it says.
+    "Merge it" is the recommendation. Any other answer ("Change it", "Merge it, but ...", free text, or "Merge it" with
+    a note that is more than such a short yes, also a "thanks") keeps the task from merging: read it, then start a fix
+    round (`--reason fix`), whose new commit ends the hold, or record "Merge it" when that is what the owner means. A
+    question without such choices is released by any answer, whatever it says.
   - "build it in three ways, I will pick": one task that owns one file per version plus the final file, held the same
     way. The pick is one fix round that keeps the chosen version under the final name and deletes the others. Only when
     the versions must change the same existing files: one task per version, each held the same way, and `ravenseat park
