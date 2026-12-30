@@ -224,5 +224,6 @@ module.exports = {
   splitSaid,
   readingOf,
   readingBindsLine,
+  quotesWholeLine,
   ownerSaidSplit,
 };

@@ -206,11 +206,11 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
   it.each([
     ['yes', ASK],
     ['som anbefalt', `${ASK} Recommend: yes, because it is a test value.`],
-    ['Ja', 'Er den mulige hemmeligheten i DX-1 en falsk alarm?'],
-    ['ja', 'DX-1: is the finding a false alarm?'],
-    ['ok', 'The scan found a key in lib/a.ts in DX-1. Is it a false alarm?'],
+    ['Ja', `Er den mulige hemmeligheten i DX-1 (${CODE}) en falsk alarm?`],
+    ['ja', `DX-1: is the finding (${CODE}) a false alarm?`],
+    ['ok', `The scan found a key in lib/a.ts. Is the key in DX-1 (${CODE}) a false alarm?`],
     ['1 ja', `1. ${ASK}\n2. Shall I start DX-2?`],
-    ['DX-1 er falsk alarm', 'Shall I start DX-2?'],
+    ['DX-1: ja', ASK],
   ])('%j to %j passes', (said, asked) => {
     expect(find(call(said), said, OFF, { asked })?.decision).toBe('allow');
   });
@@ -222,16 +222,46 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
     expect(find(call(said, { reading }), said, OFF)?.decision).toBe('allow');
     // The same reading on a line that answers something else is no answer to this.
     expect(find(call(said, { reading }), said, OFF, { asked: 'What is DX-2?' })?.decision).toBe('deny');
+    // Nor is a reading that quotes a part of the line, or none of it.
+    for (const part of [`DX-1, ${CODE}: a false alarm because 'a test value'`, `${CODE}: a false alarm because '${said}'`, `DX-1, ${CODE}: a false alarm`])
+      expect(find(call(said, { reading: part }), said, OFF), part).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+  });
+
+  it.each(['find out if DX-1 is a false alarm', 'DX-1 is a real key', 'DX-1 isnt a false alarm', 'DX-1 is a false alarm'])(
+    'no words of the owner are read for a yes without a --reading that quotes them: %j',
+    (said) => {
+      const f = find(call(said), said, OFF);
+      expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+      expect(f!.reason).toContain(`"${ASK}"`);
+    },
+  );
+
+  it.each([
+    ['yes', 'nei'],
+    ['yes', 'wait, DX-1 is a real key'],
+    ['DX-1 is a false alarm', 'DX-1 is a real key'],
+    ['yes', 'start DX-2'],
+  ])('only the newest line counts: %j and then %j is a deny, whichever line is quoted', (first, then) => {
+    const w = { ...wired(first, 'u-1', { asked: ASK }), ...OFF };
+    const row = J({ type: 'user', uuid: 'u-2', timestamp: ago(0.25), origin: { kind: 'human' }, message: { role: 'user', content: then } });
+    appendFileSync(join(dirs.at(-1)!, 'session.jsonl'), `${row}\n`);
+    for (const c of [call(first), call(first, { reading: `DX-1, ${CODE}: a false alarm because '${first}'` }), call(then)])
+      expect(AA.overrideFinding(c, w), c).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
   });
 
   it.each([
     ['another task', 'ja', ASK.replace('DX-1', 'DX-2')],
     ['two tasks', 'ja', ASK.replace('DX-1', 'DX-1 and DX-2')],
     ['another finding', 'ja', ASK.replace('0123', '9999')],
+    ['no finding by its code', 'ja', 'Is the possible secret in DX-1 a false alarm?'],
+    ['the code beside the question alone', 'ja', `The scan of DX-1 gave ${CODE}. Is it a false alarm?`],
+    ['two findings', 'ja', ASK.replace(')', ', secret 9999456789ab)')],
+    ['a question back', 'is it a test value?', ASK],
+    ['as recommended with no plain yes as the advice', 'som anbefalt', `${ASK} Recommend: look at the file first.`],
     ['the merge alone', 'ja', 'Merge DX-1?'],
-    ['another false alarm', 'ja', 'Is the red gate in DX-1 a false alarm?'],
-    ['a false alarm or a real key', 'ja', 'Is the possible secret in DX-1 a false alarm or a real key?'],
-    ['a step about it', 'ja', 'Is it ok to write a rule for the secret in DX-1 as a false alarm?'],
+    ['another false alarm', 'ja', `Is the red gate in DX-1 (${CODE}) a false alarm?`],
+    ['a false alarm or a real key', 'ja', `Is the possible secret in DX-1 (${CODE}) a false alarm or a real key?`],
+    ['a step about it', 'ja', `Is it ok to write a rule for the secret in DX-1 (${CODE}) as a false alarm?`],
     ['more than one question', 'ja', `${ASK} Shall I start DX-2?`],
     ['a no as the advice', 'ja', `${ASK} Recommend: no, it is a real key.`],
     ['a no', 'nei', ASK],

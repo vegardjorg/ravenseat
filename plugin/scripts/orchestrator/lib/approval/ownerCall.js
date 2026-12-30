@@ -1074,9 +1074,9 @@ function secretLineDeny(call, why, ids, flag, lack) {
     unread: 'the guard cannot read this line: write the merge out in plain words, alone on its line',
     missing: 'it has no --owner-said',
     noline: 'no owner chat line is known',
-    stale: "its --owner-said is not one of the owner's chat lines of the last 30 minutes",
+    stale: "its --owner-said is not the owner's newest chat line",
     quotes: SINGLE_QUOTES_WHY,
-  }[why] ?? `no owner line of the last 30 minutes says that the finding in ${id} is a false alarm`;
+  }[why] ?? `the owner's newest chat line is no plain yes to a question that names ${id} and the code of the finding`;
   const next =
     !code || more.length
       ? `First run merge ${id} without the flag: it prints what it found and the code (secret ...) that goes in --reading. Then show the owner that and ask in chat "${secretQuestion(id)}"`
@@ -1089,7 +1089,7 @@ function secretLineDeny(call, why, ids, flag, lack) {
     rule: 'owner-flag-line',
     reason:
       `OWNER LINE: merge ${id} ${flag} sends the branch to GitHub only on the owner's word, and ${what}; the call did not run and no dialog was raised. ` +
-      `${next} (a plain yes to it is enough). Then run the merge once with --owner-said "<their line, word for word>". An answer in other words counts when --reading quotes it: "${id}, ${code ?? '<the code>'}: a false alarm because '<their words>'". On a no, do not run it.`,
+      `${next} (a plain yes to it is enough). Then run the merge once with --owner-said "<their line, word for word>". Another answer to that question counts only when --reading quotes all of it, and never with a no or a question in it: "${id}, ${code ?? '<the code>'}: a false alarm because '<their words>'". On a no, do not run it.`,
   };
 }
 
