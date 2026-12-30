@@ -170,7 +170,8 @@ export async function cmdUndoMerge() {
   const dirty = status
     .split(/\r?\n/)
     .filter((l) => l.trim())
-    .map((l) => l.slice(3));
+    // git() trims its output, so the first line can have lost the space its two-letter state starts with.
+    .map((l) => l.replace(/^[ A-Z]{1,2} /, ''));
   // A log git could not give is said as such, never read as an empty history ("merge not found"; ARK-1 T2).
   const log = git(['log', '--first-parent', `--format=${UM.LOG_FORMAT}`, `refs/heads/${BASE}`]);
   if (log == null)
