@@ -388,7 +388,7 @@ export function runView(o) {
     delivery: o.delivery ?? null,
     models: client === CL.clientIds()[0] ? [...L.AGENT_MODELS] : [],
     efforts: [...MR.EFFORT_LEVELS],
-    text: TE.runsWith(o, config.models, start, choice.by === 'route' ? modelFor(o, { cfg: config }) : null),
+    text: TE.runsWith(o, config.models, start, choice.by === 'route' || choice.typed ? modelFor(o, { cfg: config }) : null),
   };
 }
 

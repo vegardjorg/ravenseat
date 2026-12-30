@@ -289,11 +289,11 @@ leads the queue:
 "clientRoutes": { "build": "codex", "investigate": { "client": "codex", "model": "<model>" } }
 ```
 
-- **Order:** `client` on the task, then this choice, then the client that leads the queue. It is read when a task starts and not
+- **Order:** `client` on the task, then the one of [its own type](#your-own-task-types), then this choice, then the client that leads the queue. It is read when a task starts and not
   written on the task, so a changed setting moves the tasks that wait, never one that has started.
 - The choice is the yes to start that client: `clients.<id>.autoLaunch` is not needed for these tasks. It runs by itself, with full
   access to your machine. Tried with Codex and with Antigravity in a small project on Windows (28 December 2026).
-- **Model:** the task's own, then the one in this choice, then `models.byClass` when that client knows the name, else the client's own
+- **Model:** the task's own, then the one of its own type, then the one in this choice, then `models.byClass` when that client knows the name, else the client's own
   default. A Claude model name is never sent to another client.
 - When that client is not installed, not signed in or cannot build, the client that leads the queue does the task, and `fill` and
   `start` say why in one line.
@@ -317,8 +317,8 @@ leads the queue:
 #### Your own task types
 
 `taskTypes` (default `{}`, written in queue.config.json by hand) gives names of your own to kinds of tasks, each on top of one of the
-four classes. **So far a type is stored, checked, chosen and shown, and it gives a new task its class. Its client, model, reviewers, gates
-and triggers do not change a run yet, and it is not yet on the board.**
+four classes. A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
+It can be chosen for you by label or file. **Its reviewers, gates and triggers do not change a run yet, and it is not yet on the board.**
 
 ```json
 "taskTypes": { "payments": { "base": "D+", "label": "Payments", "build": { "model": "opus", "effort": "high" } } }
@@ -328,6 +328,14 @@ and triggers do not change a run yet, and it is not yet on the board.**
   `label`, `mission`, `build`, `reviews`, `gates`, `match` and `triggers`; the JSON schema of the config file describes each one.
 - A task names its type in the [field](tasks.md#a-task) `type`: `ravenseat add … --type payments` or `ravenseat edit <id> --type payments`.
   The task keeps a class of its own, and one without a class gets the base. Without a type nothing is different.
+- **Order:** what the task says itself, then `build` of its type (`client`, `model`, `effort`), then your other settings, value by
+  value. A client named here is started as one [chosen for `build`](#tasks-on-another-client) is: by itself, with full access to your
+  machine, and the mission and the code go to the company behind it.
+- `mission` is put in the mission of every task of the type, before the task's own text, also in a fix round.
+- A task that has started keeps its client, model and effort in later rounds, also when you change the type or turn it off.
+- `fill`, `start` and `ravenseat info <id>` say what comes from the type. When its client cannot be used, the client that leads the
+  queue does the task. A model that client does not know, or an effort it does not take, is left out. The line names the type.
+  The same goes for a model on the task itself that the client of the type does not take: the model of the type is used then.
 - **A type can be chosen for you.** With `"match": { "labels": ["billing"], "paths": ["src/pay/**"] }` in a type, a new task without a
   type gets it when one of its labels or files fits. Labels come before files, and among several the first in the file wins. `add` says
   in one line which type and why, and names the others that fit. A type you choose always wins, and `--type none` means no type.
