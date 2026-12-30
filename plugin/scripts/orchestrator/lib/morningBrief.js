@@ -122,6 +122,29 @@ const timeOf = (r) => msOf(r?.time);
 const hadFixRound = (o) => (Array.isArray(o?.resumed) ? o.resumed : []).some((r) => r?.reason === 'fix');
 
 /**
+ * Done rows for the agents that were cut off: a start row, no done row, and a task attempt the queue closed. The close
+ * comes when somebody finds the agent gone, so it is never too early. An agent the queue does not know (a reviewer, a
+ * helper) or one that wrote a row after the close gets none: it may still work.
+ */
+function cutOffRows(rows, queue) {
+  const open = new Set();
+  const last = new Map(); // agent_id -> the time of its last row of any kind
+  for (const r of rows) {
+    if (!r.agent_id) continue;
+    last.set(r.agent_id, timeOf(r));
+    if (r.event === 'start') open.add(r.agent_id);
+    else if (r.event === 'done') open.delete(r.agent_id);
+  }
+  const out = [];
+  for (const a of (Array.isArray(queue?.tasks) ? queue.tasks : []).flatMap((o) => (Array.isArray(o?.attempts) ? o.attempts : []))) {
+    const id = a?.session_id; // the agent's id
+    const ended = msOf(a?.ended);
+    if (ended != null && open.has(id) && ended >= last.get(id)) out.push({ time: a.ended, event: 'done', agent_id: id });
+  }
+  return out;
+}
+
+/**
  * The rows that show a run (and the sleep rows), for lib/timeGaps.js findGaps. `rows` is sorted by time. Three agent rows
  * would hide a stop or make one up, so they are changed here:
  *   - an unnamed helper of the client has only an end, with no length: left out,
@@ -160,14 +183,15 @@ function runRows(rows) {
 /**
  * The stops in the window: each stretch of at least 30 min in which nothing ran, worked out from the runs themselves (no
  * row has to be written when a stop begins). Null when no run touches the window: then nothing is known. An agent
- * without an end counts as running (at most 12 h), so one that died unseen can hide a stop.
+ * without an end counts as running until the queue closed its attempt (cutOffRows), else for at most 12 h, so a reviewer
+ * or helper that died unseen can still hide a stop.
  * @returns {{ start: number, ms: number, cause: string }[] | null}
  */
 function findStops(rows, from, to, queue = null) {
   const list = rows.filter((r) => r && typeof r === 'object' && timeOf(r) != null).sort((a, b) => timeOf(a) - timeOf(b));
   // findGaps knows nothing before its first row and after its last one: a mark on each side of the window opens it.
   const mark = (ms) => ({ time: new Date(ms).toISOString(), event: 'mark' });
-  const gaps = require('./timeGaps.js').findGaps([...runRows(list), mark(from - H), mark(to + H)]);
+  const gaps = require('./timeGaps.js').findGaps([...runRows(list), ...cutOffRows(list, queue), mark(from - H), mark(to + H)]);
   if (gaps.some((g) => g.from <= from && g.to >= to)) return null;
   return gaps
     .map((g) => ({ start: Math.max(g.from, from), end: Math.min(g.to, to) }))

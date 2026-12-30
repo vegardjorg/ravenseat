@@ -132,11 +132,12 @@ describe('the brief lines', () => {
       [],
       'waiting on you: T-1.q',
     ],
+    ['a question open for less than half of the stop', [wait('T-2', 'T-2.q')], [], '1 open task nobody picked up'],
     ['a red base', [], [{ time: at(4.05), event: 'baseGate', ok: false }], 'the base branch was red'],
     ['a dialog', [], [{ time: at(1), event: 'dialog-wait', who: 'main', start: at(3.9), end: at(1) }], 'a dialog waited for your click'],
     ['a sleep', [], [{ time: at(0.5), event: 'sleep', from: at(3.8), to: at(0.6) }], 'the computer slept'],
   ])('the cause in plain words: %s', (_name, tasks, extra, cause) => {
-    const q = { limits: {}, tasks, question: { 'T-1.q': asked(4) } };
+    const q = { limits: {}, tasks, question: { 'T-1.q': asked(4), 'T-2.q': asked(1.5) } };
     const stops = brief(q as Row, [...stopNight(), ...(extra as Row[])]).filter((l: string) => /^ {2}\d\d:\d\d /.test(l));
     expect(stops).toHaveLength(1);
     expect(stops[0].slice(8)).toBe(`4 h, ${cause}`);
@@ -151,6 +152,45 @@ describe('the brief lines', () => {
     // An agent that was woken again has no new start row: only its active time since its last end is a run.
     const woken = [agent('a1', 'start', 9), agent('a1', 'done', 5, { active_s: 14_000 }), agent('a1', 'done', 0, { active_s: 17_600 })];
     expect(brief(queue(), woken)).toContain('Stops: 1 over 30 min, ran 5 h');
+  });
+
+  // The night of 30.12: the session was stopped, so its two agents never got a done row. Only the queue knows they ended.
+  const attempt = (agentId: string, hoursAgo: number, ended: number | null): Row => ({
+    id: `T-${agentId}`,
+    status: 'running',
+    added_at: at(12),
+    attempts: [{ id: 'a1', state: ended == null ? 'running' : 'ended', session_id: agentId, started: at(hoursAgo), ...(ended == null ? {} : { ended: at(ended) }) }],
+  });
+  const stopLines = (tasks: Row[], rows: Row[]) => brief({ limits: {}, tasks }, rows).filter((l: string) => l.startsWith('Stops:') || /^ {2}\d\d:\d\d /.test(l));
+
+  it('two agents that were cut off do not hide a later stop of four hours', () => {
+    const rows = [
+      ...['c1', 'c2'].map((id) => agent(id, 'start', 8.9)),
+      agent('a1', 'start', 8.8),
+      agent('a1', 'done', 4.5),
+      agent('a2', 'start', 0.5),
+    ];
+    const lines = stopLines([attempt('c1', 8.9, 7.7), attempt('c2', 8.9, 7.7)], rows);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe('Stops: 1 over 30 min, ran 5 h');
+    expect(lines[1]).toMatch(/^ {2}\d\d:\d\d 4 h, /);
+  });
+
+  it.each([
+    ['its attempt is still open', [attempt('b1', 1.34, null)], []],
+    ['the queue does not know it', [], []],
+    ['its attempt was closed, but it wrote a row after that', [attempt('b1', 1.34, 1.2)], [agent('b1', 'done', 1.1, { event: 'guard-deny' })]],
+  ])('an agent that has worked quietly for 80 minutes is no stop: %s', (_name, tasks, extra) => {
+    const rows = [agent('a1', 'start', 9.2), agent('a1', 'done', 1.3), agent('b1', 'start', 1.34), ...(extra as Row[])];
+    expect(stopLines(tasks as Row[], rows)).toEqual(['Stops: none, ran 9 h']);
+  });
+
+  it.each([
+    ['a gate row', [quick(2, 60)], ['1 h 59 min', '2 h']],
+    ['a cloud run', [{ time: at(3), event: 'cloud-start', track: 'C-1' }, { time: at(2), event: 'cloud-done', track: 'C-1' }], ['1 h', '2 h']],
+  ])('%s in the middle of a quiet night splits the stop', (_name, extra, lengths) => {
+    const lines = stopLines([], [...stopNight(), ...(extra as Row[])]);
+    expect(lines.slice(1).map((l: string) => l.slice(8).split(',')[0])).toEqual(lengths);
   });
 
   it('no row about a run in the window: "not known", never "none"', () => {
