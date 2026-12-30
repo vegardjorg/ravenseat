@@ -1086,7 +1086,9 @@ export function decideShell(p, ctx = {}) {
   const maybeOverride =
     !guarded &&
     ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command) || powerShaped(command));
-  if (!gitContext && !guarded && !maybeOverride) return quiet();
+  // A gh line of any subagent, also with quotes or escapes inside the word, which the shell takes out (rule live-issue).
+  const ghOfAgent = (Boolean(agentType) || agentGuard.subagent) && (/\bgh\b/i.test(command) || /\bgh\b/i.test(command.replace(/['"`\\^]/g, '')));
+  if (!gitContext && !guarded && !maybeOverride && !ghOfAgent) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.
   // BATCH-S5 fix round 2 (review M1): the gate budget history (lib/gateBudget.js BUDGET_LOG) the same way.
@@ -1121,7 +1123,6 @@ export function decideShell(p, ctx = {}) {
     return () => (done ? v : ((done = true), (v = f())));
   };
   // And for a gh line of a subagent: the rule live-issue asks where the task of its branch came from, and refuses without one.
-  const ghOfAgent = (Boolean(agentType) || agentGuard.subagent) && /\bgh\b/i.test(command);
   const branchOf = once(() => (gitContext || ghOfAgent || (guarded && /\badd\b/.test(command)) ? c.git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : null));
   const environmentOf = once(() => {
     // AUD-B3-7 (C1): no environment file, no toplevel spawn (readEnvironment answers null for it anyway).
@@ -1131,7 +1132,7 @@ export function decideShell(p, ctx = {}) {
   });
   // HOLE-1 kept: where the branch was asked before, a budget that is already spent still marks the step, so such a run
   // gets the same time-budget answer as before. Only a git call that no rule reads is skipped, never the budget.
-  if (gitContext || (guarded && /\badd\b/.test(command))) c.budgetDue('git rev-parse');
+  if (gitContext || ghOfAgent || (guarded && /\badd\b/.test(command))) c.budgetDue('git rev-parse');
   const Q = c.questions;
   let chatLine = null;
   let chatCommit = null;
