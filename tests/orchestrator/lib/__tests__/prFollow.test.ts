@@ -59,7 +59,10 @@ describe('one fix round per head commit', () => {
     expect(again.saved).toEqual([]);
     // The round was made: also when it sent nothing, the same commit is not asked about again.
     const made = { ...first.o, pr: PRF.roundMade(first.o.pr) };
-    expect(round(made, answer(red('unit'))).o.pr.ask).toBeNull();
+    const quiet = round(made, answer(red('unit')));
+    expect([quiet.o.pr.ask, quiet.saved]).toEqual([null, []]);
+    // A review that comes then is a round of its own, without the checks.
+    expect(round(made, answer({ ...red('unit'), reviews: [review()] })).o.pr.ask.words).toBe('changes requested');
     // A new commit that is red is a new round.
     expect(round(sentAgain(first.o, NEXT), answer({ ...red('unit'), headRefOid: NEXT })).o.pr.ask.words).toBe('1 check red');
   });
