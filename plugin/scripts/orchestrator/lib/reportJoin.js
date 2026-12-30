@@ -407,25 +407,30 @@ function handBacks(tail, now) {
  * Who works on this round now, from the time log: `alive` = the chosen types with an agent that runs (logic/reviewHold.js
  * reviewerRuns, at most 30 min after its start, and not one whose mission names another task), that ended within
  * ON_ITS_WAY_MIN, or whose hand-back waits behind a busy turn; `delivered` = agents of this round whose hand-back the
- * session already has.
+ * session already has. TYPE-REVIEW-NAME-1: a row has only the agent's role, so for the role of a step with a name the
+ * agent's mission says which of them it is; with no mission yet a running one counts as its role, as before.
  */
 function roundFacts({ task, rows, queue, now, tail, fileOf }) {
+  const RI = require('./reviewItems.js');
+  const roles = RI.stepRoles(task);
+  const nameOf = (role, mission) => RI.reporterOf(role, RI.bindingOf(mission)).type;
   const { reviewerRuns } = require('./logic/reviewHold.js');
   const { bareAgentType } = require('./projectRoot.js');
   const TK = require('./timeCost.js');
   const alive = new Set();
   for (const r of reviewerRuns(task, rows, { now }).running) {
     const mission = missionOf(fileOf(r.agent));
-    if (!mission || taskOfMission(mission, queue)?.id === task.id) alive.add(r.type);
+    if (!mission || taskOfMission(mission, queue)?.id === task.id) alive.add(nameOf(r.type, mission));
   }
   const delivered = [];
   const sent = handBacks(tail, now);
   const from = msOf(task.review_at ?? task.t_receive);
   for (const r of rows) {
-    const type = bareAgentType(r?.agent_type);
+    const role = bareAgentType(r?.agent_type);
     const t = msOf(r?.time);
-    if (r?.event !== 'done' || !task.review_reviewers.includes(type) || !(t >= from)) continue;
+    if (r?.event !== 'done' || !(task.review_reviewers.includes(role) || roles.has(role)) || !(t >= from)) continue;
     if (TK.taskIdFor(String(r.track ?? ''), (s) => s === task.id) !== task.id) continue;
+    const type = roles.has(role) ? nameOf(role, missionOf(fileOf(r.agent_id))) : role;
     if (sent.delivered.has(r.agent_id)) delivered.push({ agent: r.agent_id, type });
     else if (now - t <= ON_ITS_WAY_MIN * MIN || sent.waiting.has(r.agent_id)) alive.add(type);
   }
@@ -441,9 +446,9 @@ const START_MAX = 500;
  * PLANREV-FILES-1: the line for a report of the current round without a FINDINGS line, which the merge does not count.
  * Said when it comes in, not first at the merge. The start line is the message the reviewer itself was started with. Pure.
  */
-function noFindingsNote({ type, task, mission }) {
+function noFindingsNote({ type, role = type, task, mission }) {
   const start = String(mission ?? '').trim();
-  const again = start && start.length <= START_MAX && !/[\r\n]/.test(start) ? `. Start a new ${type} with: "${start}"` : '';
+  const again = start && start.length <= START_MAX && !/[\r\n]/.test(start) ? `. Start a new ${role} with: "${start}"` : '';
   return `${type}'s report for ${task} has no FINDINGS line and does not count: run it again${again}`;
 }
 
@@ -482,18 +487,20 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
     const unread = !own || own.incomplete || unclear(own.report);
     // The agent's answer is fine but this message is not it (the separate note that it finished): not a report.
     if (!unread && (unclear(said) || ['H', 'M', 'L'].some((k) => own.report.counts[k] !== said.counts[k]))) return NONE;
-    const bound = own?.bound;
+    // From the mission itself: `own` was read as chosen[0], which is not this agent's role when its step has a name.
+    const bound = RI.bindingOf(mission);
     if (!bound) return NONE;
     const gate = RI.gateOf(task);
     const since = msOf(gate.since);
     if (!Number.isFinite(since)) return NONE;
     const rows = rowsOf(since);
     const mine = rows.filter((r) => r?.agent_id === agent && r.agent_type);
-    const type = require('./projectRoot.js').bareAgentType(mine[0]?.agent_type);
-    if (!type || !chosen.includes(type) || mine.some((r) => r.client && r.client !== adapterOf().id)) return NONE;
+    const role = require('./projectRoot.js').bareAgentType(mine[0]?.agent_type);
+    const { type, bound: fits } = RI.reporterOf(role, bound); // a step with a name goes by it, as in review_reviewers
+    if (!type || !fits || !chosen.includes(type) || mine.some((r) => r.client && r.client !== adapterOf().id)) return NONE;
     const current = task.status === 'review' && gate.sha === bound.sha && gate.round === bound.round;
     // PLANREV-FILES-1: from here on every way out brings the note; `unread` is true with it, so the report is never held.
-    if (current && !own.report?.line && !said?.line && require('./findingLine.js').blockedReason(answer) === null) note = noFindingsNote({ type, task: task.id, mission });
+    if (current && !own.report?.line && !said?.line && require('./findingLine.js').blockedReason(answer) === null) note = noFindingsNote({ type, role, task: task.id, mission });
     withoutState = () => noted(NONE);
     const facts = current ? roundFacts({ task, rows, queue, now, tail, fileOf: (id) => transcriptOf(transcript, id) }) : { alive: [], delivered: [] };
     // Stored in the state file, so redacted first (lib/storeText.js); the full text is never stored here.
@@ -514,8 +521,9 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
       const refused = { ...h, refused: true };
       try {
         const theirs = rowsFor(h.agent);
-        const known = chosen.includes(h.type) || L.REVIEWER_TYPES.includes(h.type);
-        if (!known || !theirs.length || theirs.some((x) => require('./projectRoot.js').bareAgentType(x.agent_type) !== h.type)) return refused;
+        const as = RI.stepBinding(task, bound.round, h.type).role ?? h.type;
+        const known = chosen.includes(h.type) || L.REVIEWER_TYPES.includes(as);
+        if (!known || !theirs.length || theirs.some((x) => require('./projectRoot.js').bareAgentType(x.agent_type) !== as)) return refused;
         let read = null;
         const f = transcriptOf(transcript, h.agent);
         try {
@@ -525,7 +533,7 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
         }
         if (!read) return { ...h, text: null };
         const theirBound = RI.bindingOf(read.mission);
-        if (taskOfMission(read.mission, queue)?.id !== task.id || theirBound?.sha !== bound.sha || theirBound.round !== bound.round) return refused;
+        if (taskOfMission(read.mission, queue)?.id !== task.id || theirBound?.sha !== bound.sha || theirBound.round !== bound.round || RI.reporterOf(as, theirBound).type !== h.type) return refused;
         return { ...h, path: f, lines: linesOf(read.answer), text: read.answer };
       } catch {
         return refused; // error-ignored: what cannot be checked is not quoted

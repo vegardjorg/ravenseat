@@ -70,11 +70,12 @@ function cutOffMerge(o, { state, running = false, branchTip = null, inBase, cli 
 function readReports(o, { rows, find, files = [], clients = [], digest = digestOf }) {
   const L = require('./queueLogic.js');
   const chosen = o.review_reviewers ?? [];
+  const roles = RI.stepRoles(o); // which step such an agent answered for is in its text (reportsOf)
   const { secure, uncertainOnes } = L.agentsForTask(rows, o.id, { from: o.started ?? o.picked_at ?? o.added_at ?? null });
   const agents = [];
   for (const [list, sure] of [[secure, true], [uncertainOnes, false]])
     for (const a of list) {
-      if (!chosen.includes(a.type)) continue;
+      if (!chosen.includes(a.type) && !roles.has(a.type)) continue;
       const file = find(a.agent, a.row);
       const text = file ? digest(file, a.row) : null;
       if (text && (sure || L.missionNamesTask(text, o.id))) agents.push({ ...a, text });
@@ -121,14 +122,15 @@ function missingReviewers(o, { reports, rows = [], runsOf, tipOf = () => null, e
   if (!p?.missing.length) return null;
   const path = require('node:path');
   const live = new Set([...require('./logic/reviewHold.js').reviewerRuns(o, rows, { now }).running.map((r) => r.type), ...liveRuns(o, runsOf, now)]);
-  const maybe = p.missing.filter((t) => live.has(t));
+  const stepOf = (t) => RI.stepBinding(o, gate.round, t);
+  const maybe = p.missing.filter((t) => live.has(t) || live.has(stepOf(t).role));
   const fileOf = (t) => path.join(o.review_package, `reviewer-${t}.md`);
   const tip = tipOf();
   // Commits after the review, or a package that is gone: receive makes the start lines again.
   const ready = gate.sha && (!tip || tip === gate.sha) && p.missing.every((t) => exists(fileOf(t)));
   const next = ready
     ? `start only the missing one(s) again, with this first message: ${p.missing
-        .map((t) => `${t}: "${RI.reviewerMessage(fileOf(t), RI.bindingLine({ sha: gate.sha, round: gate.round }))}"`)
+        .map((t) => `${stepOf(t).step ? `${t} (agent ${stepOf(t).role})` : t}: "${RI.reviewerMessage(fileOf(t), RI.bindingLine({ sha: gate.sha, round: gate.round, ...stepOf(t) }))}"`)
         .join('; ')}`
     : `${cli} receive ${o.id}, then start the reviewers it names`;
   const names = p.missing.join(', ');

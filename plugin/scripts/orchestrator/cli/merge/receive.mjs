@@ -1183,14 +1183,14 @@ export function receivePackage({
     if (changedText == null) throw new Error('git could not list the changed files');
     return require('./lib/grantDecision.js').reviewGrants(o0, changedNames, { tasks: read().tasks ?? [], protectedPaths: ownedProtected, autoGrant: autoGrantOf() });
   });
-  const reviewers = reviewerList.map((x) => x.type);
+  const reviewers = reviewerList.map(require('./lib/reviewItems.js').reviewerName);
   // LR-1 #3: the light review is on and its class matches, but nothing is missing: one line says why it was skipped (the
   // added case prints lightReviewLine with its reasons in receiveRecord.mjs).
   // MERGE-RECEIVE-RUNNING-1 (FR-165): not printed here. The regression check below can still add a reviewer, and this
   // line mid-run read as the final review decision; cmdReceive prints it when the record is written.
   const light = checked.setup['reviewer-light'];
   let lightSkipped =
-    !lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light')
+    !lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewerList.some((x) => x.type === 'reviewer-light')
       ? CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen, gateCheck.record)
       : null;
   // The hit rate per signal is measured from this record (the latest receive of the task): `ravenseat helpers`.
@@ -1553,8 +1553,9 @@ export function receivePackage({
   const catchable = require('./lib/findingLine.js').catchableOn(CONFIG);
   // REVIEW-SHA-1: the commit and review round this package covers, as one line in each prompt (RI.bindingLine). The
   // merge gate counts a report only when its prompt carried the task's review_sha and round. The round is the one the
-  // record gets (lib/deltaReview.js reviewRecord keeps review_at only while no fix round came since).
-  const binding = reviewTip ? RI.bindingLine({ sha: reviewTip, round: reviewRound }) : null;
+  // record gets (lib/deltaReview.js reviewRecord keeps review_at only while no fix round came since). A step with a name
+  // has it in its line: its agent has only the role, which another reviewer of this round can have too.
+  const bindingFor = ({ type, name }) => (reviewTip ? RI.bindingLine({ sha: reviewTip, round: reviewRound, ...(name ? { step: name, role: type } : {}) }) : null);
   // RESUME-NAMES-1: the same commit and round again: who has reported, so only the rest is started. Read after the package
   // folder was made anew (a report file it held no longer counts). A reading that fails says nothing: every reviewer starts.
   if (result?.status !== 'PARTIAL') {
@@ -1567,13 +1568,16 @@ export function receivePackage({
   }
   noteGivenReview(o0, reviewTip); // REVIEW-GATE-GRANT-1: a late HIGH of this review still stops after the next one
   const worktree = reviewers.length ? reviewerWorktree(branch, reviewTip) : null;
-  const prompts = reviewers.map((type) => {
-    const file = path.join(folder, `reviewer-${type}.md`);
-    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type), worktree, reviewers });
+  const roles = reviewerList.map((x) => x.type);
+  const prompts = reviewerList.map((x) => {
+    const { type, name } = x;
+    const file = path.join(folder, `reviewer-${RI.reviewerName(x)}.md`);
+    const binding = bindingFor(x);
+    const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type), worktree, reviewers: roles });
     fs.writeFileSync(file, `${text}${grantBrief && type === 'reviewer-security' ? `\n${grantBrief}` : ''}${binding ? `\n${binding}` : ''}\n`);
     // The binding goes in the dispatch message too (receiveRecord): a reviewer started with a pointer message reads the
     // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
-    return { type, file, binding };
+    return { type, ...(name ? { name } : {}), file, binding };
   });
   // ADV-TRIGGERS-2: the adversarial review of a class U report or a class D+ task, when adversarialReview.starts has it. The
   // start comes after receiveRecord, which runs before this promise goes on: a receive that stops there starts none.

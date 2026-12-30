@@ -24,6 +24,11 @@ const OVERRIDES = Object.freeze(['client', 'model', 'effort']);
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** A role is a reviewer's name, with the same limits as in lib/clientRoutes.js. */
 const ROLE = /^[a-z0-9][a-z0-9-]{0,79}$/;
+/**
+ * A review step's name stands in the name of its report file (lib/reviewItems.js fileReportName) and first in the id of each
+ * finding, which starts with a letter where a person or a commit names one (cli/reviewItem.mjs KEY).
+ */
+const STEP_NAME = /^(?=.{1,40}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const EVERY = /^[1-9]\d{0,3}[hd]$/;
 /** A key that is a comment, as everywhere in the config; doctor reads the raw file, so it is skipped here too. */
 const COMMENT = /^[$_]/;
@@ -87,6 +92,7 @@ const listOf = (item) => (v, at, bad) => {
 
 const run = { client, model: routed('model'), effort: routed('effort') };
 const role = pattern(ROLE, 'a name of lower case letters, digits and dashes');
+const stepName = pattern(STEP_NAME, '1 to 40 lower case letters and digits, a letter first, with single dashes between them');
 const trigger = fields({ on: oneOf(TRIGGERS), paths: textList, every: pattern(EVERY, 'a time such as 12h or 7d'), start: onOff }, ['on']);
 
 const readType = fields({
@@ -94,7 +100,7 @@ const readType = fields({
   base: oneOf(BASES),
   mission: text(4000),
   build: fields(run),
-  reviews: listOf(fields({ role, name: role, ...run, labels: textList, paths: textList, mostlyPaths: textList, blocks: onOff }, ['role'])),
+  reviews: listOf(fields({ role, name: stepName, ...run, labels: textList, paths: textList, mostlyPaths: textList, blocks: onOff }, ['role'])),
   gates: textList,
   match: fields({ labels: textList, paths: textList }),
   triggers: listOf((v, at, bad) => {
@@ -141,6 +147,31 @@ function schema() {
   }, ['base']);
 }
 
+/** A reviewer's name as a finding's short key has it, without `reviewer-` (lib/reviewItems.js namesOf): two may not share it. */
+const shortName = (name) => name.replace(/^reviewer-/, '');
+
+/**
+ * The steps whose name can tell them apart: reports, findings and the merge go by it. One with a name an earlier step has,
+ * or that is also a reviewer, is left out with a line to `say`. A step named as its own role has no name.
+ */
+function namedSteps(steps, { cfg, queue, say }) {
+  if (!steps?.some((s) => s.name)) return steps;
+  const roles = new Set([...require('./queueHelpers.js').knownReviewers(cfg, queue), ...steps.map((s) => s.role)].map(shortName));
+  const seen = new Set();
+  const out = [];
+  for (const step of steps) {
+    const { name, ...unnamed } = step;
+    if (!name || name === step.role) out.push(unnamed);
+    else if (roles.has(shortName(name))) say(`reviews: the name ${name} is also a reviewer, so that step is left out`);
+    else if (seen.has(shortName(name))) say(`reviews: two steps have the name ${name}, so the later one is left out`);
+    else {
+      seen.add(shortName(name));
+      out.push(step);
+    }
+  }
+  return out.length ? out : undefined;
+}
+
 /**
  * The project's types, checked, with the override of queue.json on top. A name whose type cannot be used has `type`
  * null and says why in `broken`. `from` says which file each of client, model and effort is from.
@@ -163,6 +194,8 @@ function typesOf({ cfg, queue = null }) {
     else if (!isObject(raw)) row.broken = 'it must be an object with a base';
     else {
       const read = readType(raw, '', bad);
+      if (read.reviews) read.reviews = namedSteps(read.reviews, { cfg, queue, say: (t) => void problems.push({ name, text: t }) });
+      if (!read.reviews) delete read.reviews;
       row.base = read.base ?? null;
       if (row.base) row.type = { name, ...read };
       else row.broken = raw.base == null ? 'it has no base (K, U, D or D+)' : `base is ${quote(raw.base)}, not one of ${BASES.join(', ')}`;
@@ -234,8 +267,8 @@ function buildOf(task, o) {
   return type && { type: type.name, ...type.build };
 }
 
-/** What tells two review steps of a type apart. One place, since a step's `name` is to count here too when a role may run twice. */
-const stepKey = (step) => step.role;
+/** What tells two review steps of a type apart: the name, so one role can run twice, else the role. */
+const stepKey = (step) => step.name ?? step.role;
 
 /**
  * The review steps of a task's type for review round `round`: { type, steps }, or null when its type sets none that can be
@@ -270,6 +303,7 @@ function setsReviews(task, { cfg, queue, round = null }) {
  * The map lib/reviewerStart.js reads the client, model and effort of each reviewer from: the task's own `routes`
  * (client_routes) first, then the step of its type (`reviewers`: reviewersForTask's rows), then the setting. What a step
  * leaves out comes from the setting, or from the client that leads. The task's routes as they are when no step says anything.
+ * The map is by role, so a step with a name is asked for alone (cli/merge/receiveRecord.mjs stepRoutes).
  */
 function reviewRoutes(reviewers, { routes, cfg, hostId }) {
   const { routeFor } = require('./clientRoutes.js');
@@ -286,8 +320,8 @@ function reviewRoutes(reviewers, { routes, cfg, hostId }) {
 
 /** The line receive prints for the reviews a type gave a delivery: who runs with what, and which do not stop the merge. */
 function reviewLine(type, reviewers) {
-  const says = (x) => [x.client && `on ${x.client}`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`, x.blocks === false && 'does not stop the merge'].filter(Boolean).join(', ');
-  const steps = reviewers.filter((x) => x.step).map((x) => (says(x) ? `${x.type} (${says(x)})` : x.type));
+  const says = (x) => [x.name && x.type, x.client && `on ${x.client}`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`, x.blocks === false && 'does not stop the merge'].filter(Boolean).join(', ');
+  const steps = reviewers.filter((x) => x.step).map((x) => (says(x) ? `${x.name ?? x.type} (${says(x)})` : x.type));
   return steps.length ? `Reviews of task type ${type}: ${steps.join('; ')}.` : null;
 }
 
