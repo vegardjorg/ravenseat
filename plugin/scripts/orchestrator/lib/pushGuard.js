@@ -589,7 +589,7 @@ function liveIssueFinding(command, read, lost, context) {
   const from = (context.taskOrigin ?? (() => taskOriginOn(context.branch, prefix)))();
   if (from === 'other' || from === 'plugin') return null;
   const why = from === 'issue' ? 'This task came from an issue' : 'The guard cannot read if this task came from an issue';
-  const unseen = shown ? '' : ' The guard cannot see what gh does in this line: write a gh command that shows no issue (`gh run view 1`) alone, word for word.';
+  const unseen = shown ? '' : ' The guard cannot see what gh does in this line: write a gh command that shows no issue (`gh run view 1`) alone, word for word, and a commit message that names gh in a file (`git commit -F <file>`).';
   return { decision: 'deny', rule: 'live-issue', reason: withNext(`${why}, so its track does not read issues with gh: the task text is what the owner said yes to.${unseen} Ask instead.`, askNext(context)) };
 }
 
@@ -1478,6 +1478,11 @@ function agentQueueReason(call, where = {}) {
   // plain, and so must any flag once those characters are gone; --by takes only a plain name.
   if (name && !/^[A-Za-z0-9-]+$/.test(name))
     return withNext(`\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`, plainCall(call.args));
+  // OWNER-SAID (lib/approval/ownerSaid.js): the owner's line and how it was read are the main session's to record. Before the
+  // help check, on every word after the program: the CLI takes the flag and its value out, so `--reading -h` is no call for help.
+  const said = where.words.map((x) => String(x).split('=')[0]).find((x) => x === '--owner-said' || x === '--reading');
+  if (said)
+    return withNext(`A queue agent never speaks for the owner: leave \`${said}\` out (\`${shown}\`); ask the owner with ravenseat question.`, askNext(where));
   if (onlyHelp(call, where)) return null;
   const escaped = call.args.find((x) => {
     const flagName = String(x).split('=')[0];
@@ -1499,19 +1504,12 @@ function agentQueueReason(call, where = {}) {
       `\`${flag}\` is the orchestrator's and the owner's override; a queue agent never passes it (\`${shown}\`).`,
       `${plainCall(call.args.filter((x) => x !== flag))} If it still stops, put the blocker in track-result.md.`,
     );
-  // From here on the words the CLI reads: it takes --reading and its value out, wherever they stand (`plan --reading get approve`).
-  const { args: given } = call;
-  call = { ...call, args: require('./approval/ownerSaid.js').ownerSaidSplit(given).args };
   const by = call.args.findIndex((x) => x === '--by' || x.startsWith('--by='));
   if (by >= 0) {
     const who = call.args[by].startsWith('--by=') ? call.args[by].slice(5) : call.args[by + 1];
     if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()) || !PLAIN.test(String(who ?? '')))
       return withNext(`A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`, askNext(where));
   }
-  // OWNER-SAID (lib/approvalAsk.js ownerSaidSplit): the owner's confirming chat line is the main session's to record; a
-  // queue agent never quotes the owner, even on a command where the change log would not keep it.
-  if (given.some((x) => x === '--owner-said' || String(x).startsWith('--owner-said=')))
-    return withNext('A queue agent never records the owner\'s word (`--owner-said`); ask the owner with ravenseat question.', askNext(where));
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed) {
@@ -2302,7 +2300,7 @@ function assess(line, context = {}) {
 
     if (guarded) {
       const call = SC.queueCall(t, i0);
-      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules, viaCli: viaCli(t, i0, moved ? null : context.cwd || process.cwd()) }) : null;
+      const reason = call ? agentQueueReason(call, { words: t.slice(i0 + 1), branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules, viaCli: viaCli(t, i0, moved ? null : context.cwd || process.cwd()) }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
       // FR-86: a script the name check did not find, read by its place and content (queueRules off: relaxed, no check).

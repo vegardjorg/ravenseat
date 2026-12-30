@@ -443,6 +443,11 @@ describe('a track whose task came from an issue does not read issues (acceptance
     expect(said3('Get-Command jq; $x = "gh"; & $x issue view 4', track('issue', { ...off, tool: 'PowerShell' }))?.rule).toBe('live-issue');
     const open = ['which gh', 'type gh', 'gh run view 1 | head -20', 'git log --grep "gh issue"', 'grep -rn "gh issue view" src', 'git commit -m "gh issue view 4 is refused; $x" -- a.js', ["git commit -F - <<'EOF'", "gh issue view: it's refused", 'EOF'].join('\n')];
     for (const line of open) expect(said3(line, track('issue', { agentNetwork: 'off', tool: 'Bash' })), line).toBeNull();
+    // A message built by the shell cannot be read in full: refused, and the text names the form that passes.
+    const built = ['git commit -m "$(cat <<\'EOF\'', 'fix: gh issue view is refused', 'EOF', ')" -- a.js'].join('\n');
+    const refused = said3(built, track('issue', { ...off, tool: 'Bash' }));
+    expect([refused?.rule, refused?.reason]).toEqual(['live-issue', expect.stringContaining('`git commit -F <file>`')]);
+    for (const [line, origin] of [[built, 'other'], ['git commit -F msg.txt -- a.js', 'issue']]) expect(said3(line, track(origin, { ...off, tool: 'Bash' })), line).toBeNull();
     // The same line in a track that may read issues.
     for (const line of hidden.slice(0, 2)) expect(said3(line, track('other', { agentNetwork: 'off', tool: 'Bash' }))?.rule, line).not.toBe('live-issue');
   });

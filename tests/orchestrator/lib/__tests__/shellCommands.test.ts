@@ -603,7 +603,8 @@ describe('queueCall reads the command name after the owner flags, as the CLI doe
     each((cli, flags) => expect(main(`${cli} ${flags} heavy -- git push --force origin main`)?.decision, `${cli} ${flags}`).toBe('deny'));
     for (const line of ['ravenseat --reading x approve T-1', 'ravenseat --reading x merge T-1', 'ravenseat --reading get plan approve PL-1', 'ravenseat plan --reading get approve PL-1', 'ravenseat finding "a" --by --reading x owner', 'ravenseat --reading x heavy -- git push origin main'])
       expect(agent(line)?.decision, line).toBe('deny');
-    for (const line of ['ravenseat --reading x show', 'ravenseat plan get PL-1 --reading x', 'ravenseat show T-1']) expect(agent(line), line).toBeNull();
+    // The flags themselves are refused for a queue agent on every command (pushGuard.test.ts).
+    for (const line of ['ravenseat plan get PL-1', 'ravenseat show T-1']) expect(agent(line), line).toBeNull();
   });
 
   it('an owner call passes on the line of the owner and asks without it, with the flags first as with them last', () => {

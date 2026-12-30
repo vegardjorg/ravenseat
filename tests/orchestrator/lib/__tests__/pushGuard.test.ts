@@ -1951,6 +1951,35 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} question T-1 --text x --owner-said "yes"`, `${R} deliver T-1 --owner-said=ok`, `${R} show --owner-said yes`])
       for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
   });
+  it('a queue agent never speaks for the owner: --owner-said and --reading are refused in any place, also when their value looks like a call for help', () => {
+    const forms = ['--reading', '--owner-said'].flatMap((f) => [
+      `${f} -h approve T-1`,
+      `${f} --help approve T-1`,
+      `queue ${f} -h merge T-1 --force`,
+      `"${f}" -h set T-1 done`,
+      `merge T-1 --allow-guard ${f} -h`,
+      `${f} x merge T-1 --force ${f}=y -h`,
+      `approve T-1 ${f} -h`,
+      // On a command the agent may run, and with none.
+      `show ${f} x`,
+      `${f}=x show`,
+      `plan ${f} get approve PL-1`,
+      `question T-1 --text x ${f}`,
+      `${f} x`,
+    ]);
+    for (const form of forms)
+      for (const ctx of [TRACK, RELAXED]) {
+        const a = assess(`${R} ${form}`, { ...STD, ...ctx });
+        expect(`${a?.decision} ${a?.rule}`, form).toBe('deny queue-command');
+        expect(a?.reason, form).toMatch(/never speaks for the owner: leave `--(reading|owner-said)` out/);
+      }
+    // Help without the flags, and a text that only names one, pass as before.
+    for (const c of ['approve --help', 'merge T-1 -h', 'help approve', 'question T-1 --text "what is --reading for?"', 'show T-1'])
+      expect(answer(`${R} ${c}`), c).toBeNull();
+    // The main session is not touched.
+    const mine = ['show --reading x', '--reading x show'].map((c) => assess(`${R} ${c}`, STD));
+    expect(mine).toEqual([null, null]);
+  });
   it('FR-6: the unread-queue deny names the way out', () => {
     // The unread part in its own segment (a `$` in the queue call itself is denied first, fix round 2).
     const a = assess(`$P x; ${R} show`, { ...STD, ...TRACK });
