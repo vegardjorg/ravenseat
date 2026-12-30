@@ -96,7 +96,7 @@ describe('the state the board shows (presenceStates)', () => {
     const s = await states({}, async () => saved);
     expect(s.antigravity).toEqual({ state: 'restart', dir: saved });
     expect(s.codex).toEqual({ state: 'missing', dir: null });
-    expect(['claude', 'codex', 'antigravity', 'opencode'].filter(CP.looksFor)).toEqual(Object.keys(s));
+    expect(['claude', 'codex', 'antigravity', 'opencode', 'grok'].filter(CP.looksFor)).toEqual(Object.keys(s));
   });
 
   it('a saved PATH that cannot be read: what is found still counts, the rest is unknown', async () => {
@@ -125,7 +125,7 @@ describe('what the board says about a client (factsOf, clientRows)', () => {
   it('hooks: not set up without the files, set up with them, unknown when the file is broken', () => {
     const home = dirWith('home');
     const hooks = () => CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home }).map((r) => r.hooks);
-    expect(hooks()).toEqual([false, false, false]);
+    expect(hooks()).toEqual([false, false, false, false]);
     const file = path.join(dirWith(path.join('home', '.codex')), 'hooks.json');
     fs.writeFileSync(file, JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node "C:\\p\\clients\\codex\\bridge.cjs"' }] }] } }));
     expect(hooks()[0]).toBe(true);

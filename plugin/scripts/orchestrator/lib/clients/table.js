@@ -79,6 +79,17 @@ const CLIENTS = Object.freeze({
     providerModels: true,
     reviewerNote: 'When OpenCode reviews, it is told to change nothing, but nothing stops it. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to the provider of the model you choose.',
   },
+  grok: {
+    name: 'Grok',
+    fullName: 'Grok Build',
+    company: 'xAI',
+    program: { bin: 'grok', folder: ['USERPROFILE', '.grok', 'bin'] },
+    install: 'npm install -g @xai-official/grok',
+    signInWith: 'grok login',
+    settingsPaths: ['.grok/'],
+    noReview: true,
+    reviewerNote: 'When Grok reviews, it is told to change nothing, but nothing stops it. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to xAI.',
+  },
 });
 
 module.exports = { CLIENTS };

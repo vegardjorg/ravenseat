@@ -14,8 +14,8 @@ machine without Claude Code, see [Start with only Codex](#start-with-only-codex)
 | Review with `ravenseat xreview` (the external review; runs only when asked, unless `adversarialReview.enabled` is on) | yes | yes | yes, tried twice; told to change nothing, an instruction and not a block |
 | What has been tried | used day to day on Windows; the test suite runs on Windows and Ubuntu | one live round on Windows with codex-cli 0.179.0 as the only client: small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#codex)) | one live round on Windows with agy 1.6.4 as the only client: three small tasks built, reviewed and merged, with one fix round and one restart ([what was tried](#antigravity)) |
 
-OpenCode can also build, review and do triage when you choose it, but it has not been tried with a real OpenCode yet: see
-[OpenCode and other ACP agents](#opencode-and-other-acp-agents).
+OpenCode and Grok can also build, review and do triage when you choose them, but neither has been tried with the real program yet:
+see [OpenCode and other ACP agents](#opencode-and-other-acp-agents) and [Grok](#grok).
 
 macOS is not tested. Codex and Antigravity have each led one small queue, not a long day of work. An adapter in the
 code is no promise that a client works for you: start with one small task.
@@ -120,6 +120,7 @@ Other coding clients run tracks or reviews through the same deliver and receive 
 | Codex CLI | `codex` | `fill` starts it when Codex leads the queue, when `clientRoutes.build` or `.investigate` names it, or when `clients.codex.autoLaunch` is on; else by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | writes with full access, reviews read-only where its sandbox starts; tried in one live round ([Codex](#codex)) |
 | Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `agy` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.antigravity.autoLaunch` on; when Antigravity leads the queue, `fill` prints a start command for the session to run | writes with full access; tried in one live round ([Antigravity](#antigravity)) |
 | OpenCode | `opencode` | by hand: `ravenseat pick <id>` prints a `ravenseat start` command; `fill` starts it when `clientRoutes.build` or `.investigate` names it, or with `clients.opencode.autoLaunch` on | full access; not yet tried live ([OpenCode](#opencode-and-other-acp-agents)) |
+| Grok | `grok` | as OpenCode, with `clients.grok.autoLaunch` | full access; not yet tried live ([Grok](#grok)) |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).
@@ -382,7 +383,7 @@ that opens a push, and a compaction that a long session reaches by its own size 
 **Not yet tried live.** This part is built from OpenCode's documentation and tested with a made-up agent. Start with one small task.
 
 Some coding agents speak a shared protocol, the Agent Client Protocol (ACP). Ravenseat can make a client from a short description of
-such an agent (`lib/clients/acp/adapter.js`). OpenCode is the first one, and the only one so far.
+such an agent (`lib/clients/acp/adapter.js`). OpenCode is the first one, and [Grok](#grok) the second.
 
 **To use it:** install it (`npm install -g @opencode/cli`) and sign in with `opencode auth login` in your own terminal. If you use a key in
 a variable instead, name that variable in `tracks.launchEnvPass`, or OpenCode does not get it. There is no setup step. Nothing goes to
@@ -408,3 +409,20 @@ that leads the queue, and a task waits for you.
 - Ravenseat cannot tell if it is signed in, and says so in `ravenseat doctor`. It never reads a sign-in file.
 - The line for a hand run is a Ravenseat command (`ravenseat start <id> --run <attempt>`), since nobody can type the protocol by hand.
 - On Windows, Ravenseat needs `opencode.exe`, or `opencode.cmd` with its npm package beside it. When neither can be started, it says so.
+
+### Grok
+
+**Not yet tried live.** Grok Build, xAI's coding agent, is described from its documentation and its npm package and tested with a
+made-up agent. What is said of OpenCode above holds for Grok too, with these differences:
+
+- **Install:** `npm install -g @xai-official/grok`. On Windows, Ravenseat needs `grok.exe`, or `grok.cmd` with its npm package beside it.
+- **Sign in:** run `grok login` in your own terminal. To use a key instead, put it in `XAI_API_KEY` and name that variable in
+  `tracks.launchEnvPass`. The key then comes before the saved sign-in, so what Grok does is billed to the key. A key that is not named there is not used.
+- **Choose it:** `"client": "grok"` on a task, with a model name as Grok shows it; the Routing tab or `ravenseat route`; or
+  `clients.grok.autoLaunch`.
+- **Access:** Grok asks before it edits or runs a command. As a builder it runs with `--always-approve`, so it does not ask. As a
+  reviewer it runs without it: Ravenseat refuses its edits and allows its shell commands, which can also change files.
+- **Folder trust:** Grok can want a folder to be trusted before it works there. Its documentation does not say what happens in the
+  way Ravenseat runs it, and a task always runs in a new folder. If a run stops at once or ignores the project's rules, look there first.
+- What it reads goes to xAI.
+- Its project settings in `.grok/` are a protected path, as those of the other clients.
