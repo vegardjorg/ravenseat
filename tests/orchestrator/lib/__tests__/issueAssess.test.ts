@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
+
 const require = createRequire(import.meta.url);
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
 const IA = require(`${LIB}/issueAssess.js`);
@@ -506,7 +508,8 @@ describe('a track whose task came from an issue does not read issues (acceptance
 
   it('every task of a plan that was imported from an issue is from the issue, also after the plan was sorted or merged', () => {
     const origin = (task: Any, plans: Any) => {
-      fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify({ tasks: [{ id: 'A', status: 'running', ...task }, { id: 'B', status: 'waiting', plan: 'PL-1' }] }));
+      const base = { domain: 'app', class: 'K', mission: 'Do it.' };
+      seedQueue(dir, { tasks: [{ ...base, id: 'A', title: 'A', owned_files: ['a.js'], status: 'running', ...task }, { ...base, id: 'B', title: 'B', owned_files: ['b.js'], status: 'waiting', plan: 'PL-1' }] });
       fs.rmSync(path.join(dir, 'plans.json'), { force: true });
       if (plans) fs.writeFileSync(path.join(dir, 'plans.json'), typeof plans === 'string' ? plans : JSON.stringify(plans));
       return PG.taskOriginOn('queue/A', 'queue/', { file: path.join(dir, 'queue.json') });
