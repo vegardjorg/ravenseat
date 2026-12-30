@@ -12,7 +12,7 @@ const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKe
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags, otherCommands } = require('./ownerLine.js');
-const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, mergeYesLack, readingAnswersFalseAlarm, choiceAsked, trustWords, lineMode } = require('./assent.js');
+const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, mergeYesLack, choiceAsked, trustWords, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, guardStop } = require('./ownerCall.js');
 const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny, quotesPart, sameOwnerLine, SPENT } = require('./ownerCall.js');
@@ -1090,11 +1090,12 @@ const PART_NEXT =
 function ownerLinePartDeny(parts) {
   const shown = [...new Set(parts.map(({ call }) => callShown(call)))].join(', ');
   const whole = [...new Set(parts.map(({ line }) => wholeMessageText(line)))].join('. ');
+  const asks = parts.map(({ call }) => secretAsk(call)).filter(Boolean);
   // refusal: owner-line-one-pass
   return {
     decision: 'deny',
     rule: 'owner-line-one-pass',
-    reason: `OWNER LINE: the --owner-said of ${shown} is ${PART_WHY}, so the call did not run. ${whole}. ${PART_NEXT}.`,
+    reason: `OWNER LINE: the --owner-said of ${shown} is ${PART_WHY}, so the call did not run. ${whole}. ${PART_NEXT}.${asks.length ? ` Only a plain yes passes this step; if it is none, ask the owner in chat "${asks.join(' ')}"` : ''}`,
   };
 }
 
@@ -1353,8 +1354,8 @@ function findingOf(
         const c2 = said(cand.text);
         if (!recordedOwnerAnswer(c2, o, cand.text, protectedPaths, grantDialog)) continue;
         quotedReal = true;
-        if (secret && !readingAnswersFalseAlarm(cand, c2)) continue;
-        const named = !secret && lineNamesCall(cand.text, c2);
+        if (secret) continue; // only a plain yes to its question passes it (yesCovers below)
+        const named = lineNamesCall(cand.text, c2);
         // r7 (security H2): a trust-setting call passes only on the owner's own line, never on the --reading.
         if (!named && (trusted || !readingCovers(c2))) continue;
         // READING-BIND-1 (review H4): a merge override passes on a reading only when it names the merge's task ids and

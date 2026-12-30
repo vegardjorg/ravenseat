@@ -188,8 +188,14 @@ function secretCall(call, o) {
 
 /** The codes of findings (lib/secretScan.js holdCode) a text names, each once. */
 const secretCodes = (text) => [...new Set(String(text ?? '').toLowerCase().match(/\bsecret [0-9a-f]{12}\b/g) ?? [])];
-/** The question to put to the owner about the findings in one task: a plain yes to it is enough (assent.js yesCovers). */
-const secretQuestion = (id, text) => `Is the possible secret in ${id} ${secretCodes(text).length === 1 ? `(${secretCodes(text)[0]}) ` : ''}a false alarm?`;
+/**
+ * The question to put to the owner about the findings in one task: a plain yes to it is enough (assent.js yesCovers). null when
+ * the text does not name the one code: a yes to a question without it does not count.
+ */
+function secretQuestion(id, text) {
+  const [code, ...more] = secretCodes(text);
+  return code && !more.length ? `Is the possible secret in ${id} (${code}) a false alarm?` : null;
+}
 
 /**
  * OWNER-GUARD-NODIALOG-1: true when this override-flag call (calls.js overrideOf rule override-flag) is a merge whose
@@ -224,6 +230,5 @@ module.exports = {
   splitSaid,
   readingOf,
   readingBindsLine,
-  quotesWholeLine,
   ownerSaidSplit,
 };

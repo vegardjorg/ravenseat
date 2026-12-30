@@ -5,7 +5,7 @@
 // =============================================================
 'use strict';
 
-const { ownerLineKey, plainWords, splitSaid, readingOf, readingBindsLine, quotesWholeLine, SECRET_FLAG, sendsBranch, secretCodes } = require('./ownerSaid.js');
+const { ownerLineKey, plainWords, splitSaid, readingOf, SECRET_FLAG, sendsBranch, secretCodes } = require('./ownerSaid.js');
 const { valuesOf } = require('./calls.js');
 const { idWords, callIds, lineTokens, lineNamesCall, allowFlags, commandWordsBeforeIds, namesId, BARE_ASSENTS, LINE_VERBS, askedIds, ownWords, hasQuestionMark, quotesQuestion } = require('./ownerLine.js');
 
@@ -627,8 +627,10 @@ function mergeYesLack(line, call, { stopWhy = null, short = false } = {}) {
     const ids = callIds(call).ids;
     if (!yes.length || ids.length !== 1) return null;
     if (secretMerge(call)) {
-      const text = yes.map((x) => x.item.text).join('\n');
+      const text = answeredBy(yes, call, ids).map((x) => x.item.text).join('\n');
+      if (!text) return null; // a yes for another task: the general text
       if (!secretCodes(text).length) return 'does not name the code of what was found';
+      if (advisesOther(asked)) return 'does not count, since an advice beside it is no plain yes';
       return codeFits(call, text) ? `does not ask only if the possible secret in ${ids[0].toUpperCase()} is a false alarm` : 'is about other findings than the code in --reading';
     }
     const lack = plainLack(yes, asked, call, ids);
@@ -666,44 +668,23 @@ function codeFits(call, text) {
 }
 
 /**
- * Does this item ask if the possible secret in the task `id`, and in no other, is a false alarm? Its question sentence holds
- * both the id and the finding's code, so a yes covers one commit and the findings shown (secretScan.js holdCode).
+ * Does the text hold an advice, anywhere in it and quoted too, that is no plain yes? Then an "ok" may be to that advice, and
+ * what is sent can not be taken back. Each sentence is read alone, so a reply hint hides no advice after it, nor do italics ("_").
  */
-function asksFalseAlarm(item, asked, call, id, advised = false) {
-  const names = askedNames([item], call, [id]);
-  const [text = '', ...more] = sentencesOf(item);
-  if (more.length || names.size !== 1 || !names.has(id) || !codeFits(call, text) || adviceStops(item, asked, advised)) return false;
-  const own = text.replace(ownId(id), '§');
-  return own !== text && ASKS_FALSE_ALARM.test(own);
-}
-
-/** Is the owner's line a plain yes to one such question? */
-function yesToFalseAlarm(line, call, ids) {
-  const asked = line?.loose?.asked ?? line?.asked;
-  if (ids.length !== 1) return false;
-  const answered = answeredBy(yesTo(line.text, askedItems(asked), 'merge'), call, ids);
-  return answered.length === 1 && !answersSeveral(answered, asked) && asksFalseAlarm(answered[0].item, asked, call, ids[0], answered[0].advised);
-}
+const advisesOther = (asked) => advicesIn(asked.replace(/_|(?<=\.) /g, '\n')).some((t) => !PLAIN_YES.test(t));
 
 /**
- * May the owner's newest line, in other words than a plain yes, pass this merge? Only as the answer to the one such question,
- * with a --reading that names the task and quotes the whole line, and never with a known no or a question mark in it. What
- * the words mean is not guessed here: the reading says it, and is logged with the line. Never throws.
+ * Is the owner's line a plain yes to one question, if the possible secret in this task, and in no other, is a false alarm? The
+ * question sentence holds both the id and the finding's code, so a yes covers one commit and the findings shown (secretScan.js holdCode).
  */
-function readingAnswersFalseAlarm(line, call) {
-  try {
-    const text = String(line?.text ?? '');
-    const asked = line?.loose?.asked ?? line?.asked ?? '';
-    const ids = callIds(call).ids.map((x) => String(x).toLowerCase());
-    const reading = readingOf(call);
-    if (ids.length !== 1 || hasQuestionMark(text) || !quotesWholeLine(reading, text) || !readingBindsLine(reading, text, ids)) return false;
-    // Without its id: the t of T-1 is no "don't".
-    if (require('./ownerCall.js').saysNo(plainWords(text.replace(ownId(ids[0]), ' ')))) return false;
-    // "As recommended" in any wording needs an advice that is a plain yes, as in yesToFalseAlarm.
-    return oneQuestion(asked) && asksFalseAlarm(askedItems(asked)[0], asked, call, ids[0], /recommend|anbefal/i.test(text));
-  } catch {
-    return false; // error-ignored: no pass; the refusal gives the question to ask
-  }
+function yesToFalseAlarm(line, call, ids) {
+  const asked = line?.loose?.asked ?? line?.asked;
+  const [hit, ...more] = answeredBy(yesTo(line.text, askedItems(asked), 'merge'), call, ids);
+  if (ids.length !== 1 || !hit || more.length || answersSeveral([hit], asked) || adviceStops(hit.item, asked, hit.advised) || advisesOther(asked)) return false;
+  const [text = ''] = sentencesOf(hit.item);
+  const names = askedNames([hit.item], call, ids);
+  const own = text.replace(ownId(ids[0]), '§');
+  return names.size === 1 && names.has(ids[0]) && codeFits(call, text) && own !== text && ASKS_FALSE_ALARM.test(own);
 }
 
 // OWNER-LINE-LLM-1 (owner 17.12): the hold-back reading (lineHoldsBack: "wait with X-1", "not T-2") is gone. Meaning is
@@ -735,7 +716,6 @@ module.exports = {
   askedItems,
   yesCovers,
   mergeYesLack,
-  readingAnswersFalseAlarm,
   choiceAsked,
   trustWords,
   lineMode,

@@ -211,30 +211,35 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
     ['ok', `The scan found a key in lib/a.ts. Is the key in DX-1 (${CODE}) a false alarm?`],
     ['1 ja', `1. ${ASK}\n2. Shall I start DX-2?`],
     ['DX-1: ja', ASK],
+    ['ok', `Recommend: yes, because it is a test value. ${ASK} Reply: yes / no`],
   ])('%j to %j passes', (said, asked) => {
     expect(find(call(said), said, OFF, { asked })?.decision).toBe('allow');
   });
 
-  it('a yes in the rigid mode, and an answer in other words with a --reading that quotes it, pass too', () => {
+  it('a yes in the rigid mode passes too', () => {
     expect(find(call('yes'), 'yes', { ...OFF, ownerAssent: 'rigid' })?.decision).toBe('allow');
-    const said = 'it is a test value';
-    const reading = `DX-1, ${CODE}: a false alarm because '${said}'`;
-    expect(find(call(said, { reading }), said, OFF)?.decision).toBe('allow');
-    // The same reading on a line that answers something else is no answer to this.
-    expect(find(call(said, { reading }), said, OFF, { asked: 'What is DX-2?' })?.decision).toBe('deny');
-    // Nor is a reading that quotes a part of the line, or none of it.
-    for (const part of [`DX-1, ${CODE}: a false alarm because 'a test value'`, `${CODE}: a false alarm because '${said}'`, `DX-1, ${CODE}: a false alarm`])
-      expect(find(call(said, { reading: part }), said, OFF), part).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
   });
 
-  it.each(['find out if DX-1 is a false alarm', 'DX-1 is a real key', 'DX-1 isnt a false alarm', 'DX-1 is a false alarm'])(
-    'no words of the owner are read for a yes without a --reading that quotes them: %j',
-    (said) => {
-      const f = find(call(said), said, OFF);
-      expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
-      expect(f!.reason).toContain(`"${ASK}"`);
-    },
-  );
+  it.each([
+    ['none', 'a false alarm'],
+    ['two', `${CODE}, secret 9999456789ab: a false alarm`],
+  ])('with %s of the codes in --reading, the refusal sends the session to the question the stop prints', (_name, reading) => {
+    const f = find(call('ja', { reading }), 'ja', OFF);
+    expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(f!.reason).toContain('ask the owner that question word for word');
+    // A question without the code would get a yes that is refused.
+    expect(f!.reason).not.toContain('Is the possible secret');
+  });
+
+  it('a part of a longer answer is refused, with the question to ask', () => {
+    const f = find(call('yes'), 'yes, but look at DX-1 first', OFF);
+    expect(f?.decision).toBe('deny');
+    expect(f!.reason).toContain(`"${ASK}"`);
+  });
+
+  it('a refusal for the advice says so, so that the same text is not asked again', () => {
+    expect(find(call('ok'), 'ok', OFF, { asked: `${ASK} Recommend: take it out.` })!.reason).toContain('an advice beside it is no plain yes');
+  });
 
   it.each([
     ['yes', 'nei'],
@@ -264,6 +269,18 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
     ['a step about it', 'ja', `Is it ok to write a rule for the secret in DX-1 (${CODE}) as a false alarm?`],
     ['more than one question', 'ja', `${ASK} Shall I start DX-2?`],
     ['a no as the advice', 'ja', `${ASK} Recommend: no, it is a real key.`],
+    ...['ok', 'agreed', 'gjør det'].map((said) => ['another step as the advice', said, `${ASK} Recommend: take it out of the commits.`]),
+    ['the advice above the question', 'ok', `Recommend: take it out of the commits.\n\n${ASK}`],
+    ['the advice in italics', 'ok', `${ASK}\n_Recommend: take it out of the commits._`],
+    ['the advice after a reply hint', 'ok', `${ASK} Reply: ja / nei. Rec: take it out.`],
+    ['the advice in a block quote', 'ok', `> Recommend: take it out of the commits.\n\n${ASK}`],
+    ['a yes and another advice', 'ok', `Recommend: take it out.\n\n${ASK} Recommend: yes.`],
+    ['a yes for another task', 'DX-2: ja', ASK],
+    ['an order for another task', 'start DX-2', ASK],
+    ['other words than a yes', 'it is a test value', ASK],
+    ['the finding in the owner\'s own words', 'DX-1 is a false alarm', ASK],
+    ['an order to check', 'find out if DX-1 is a false alarm', ASK],
+    ['a real key', 'DX-1 is a real key', ASK],
     ['a no', 'nei', ASK],
     ['a no that names the task', 'DX-1: nei, ekte nøkkel', ASK],
     ['a line about the task and not the finding', 'DX-1 looks good', 'Shall I start DX-2?'],
@@ -271,7 +288,7 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
     for (const reading of [`${CODE}: a false alarm`, `DX-1, ${CODE}: a false alarm because '${said}'`]) {
       const f = find(call(said, { reading }), said, OFF, { asked });
       expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
-      expect(f!.reason).toContain('a false alarm?"');
+      expect(f!.reason).toContain(`"${ASK}"`);
     }
   });
 

@@ -417,8 +417,8 @@ Code's own permission dialog before the main session:
 
 - runs `merge` with an `--allow-*` or `--force*` flag (`--allow-guard`, `--allow-secret`, `--allow-unreviewed`,
   `--force-red-base`, `--force-red-gate`, `--force` on a running task and the others). When tasks are
-  delivered as pull requests, a possible secret is not asked about here: it passes only on your newest line in the chat,
-  as an answer to the question about that finding, else it is refused;
+  delivered as pull requests, a possible secret is not asked about here: it passes only when your newest line in the
+  chat is a plain yes to the question about that finding, else it is refused;
 - passes `--i-understand` (a confirmed weakening with `settings set`), `--by owner` or `--by theBoard` (`resolve`,
   `approve`, `qa ok`, `resume --answer`, `edit` of a locked field, `cancel`, `unlock`), or `--set-by owner`;
 - runs `surface accept`, `owner-log accept` or `helpers approve`, whose `--by` is free text;

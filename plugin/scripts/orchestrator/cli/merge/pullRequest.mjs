@@ -169,7 +169,7 @@ function outboundOrStop({ id, tip, from, ask = false, items = null }) {
       (found === null
         ? 'There are too many to answer as one false alarm.'
         : `If you think it is a false alarm, show the owner that and ask in chat "${require('./lib/approval/ownerSaid.js').secretQuestion(id, code)}" ` +
-          `A plain yes is enough and counts for this commit only. Then run ${CLI} merge ${id} --allow-secret --by owner ` +
+          `(an advice beside it: "Recommend: yes, because ..." or none). Only a plain yes passes, for this commit only. Then run ${CLI} merge ${id} --allow-secret --by owner ` +
           `--owner-said "<their line, word for word>" --reading "${code}: a false alarm" (logged as "secret-overridden").`),
   );
 }
