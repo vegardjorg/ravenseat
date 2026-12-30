@@ -351,9 +351,10 @@ and it is not yet on the board.**
     you name gets the code. One that cannot run is replaced by the one that leads the queue, as [for any reviewer](#reviews-and-triage-on-another-client).
   - With `labels`, `paths` or `mostlyPaths` the review runs only when one of them fits.
   - `"blocks": false`: the merge does not wait for this reviewer. Its findings are kept on the task and shown at the merge.
-  - `"reviews": []` means nobody. `receive` and `merge` then say that nobody reviewed the task.
-  - Reviewers that a helper, a signal in the diff or acceptance criteria ask for still come. A security path or fix always brings
-    `reviewer-security`, and it always blocks.
+  - `"reviews": []` means nobody. `receive` and `merge` then say that nobody reviewed the task. Commits made after
+    `receive` still stop the merge until you receive again.
+  - Reviewers that a helper, a signal in the diff or acceptance criteria ask for still come. A security path or fix, or a file in
+    `protectedPaths`, always brings `reviewer-security`, and it always blocks.
   - A step that is wrong is left out with a line. When none can be used, the reviewers of the class come. A review round that has
     started keeps its reviews when you change the type.
 - **`gates` replaces the quick gates of the class** with your list of commands. A change to a protected file still gets the gates of D+

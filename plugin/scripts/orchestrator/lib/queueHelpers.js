@@ -417,6 +417,8 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   const blocked = (type) => neverChosen(setup, type);
   const own = typedReviewers(o, { config, queue, setup, round, changedPaths, notes });
   if (own) Object.assign(typed, { type: own.type, steps: own.steps });
+  // Also a type with no usable step: it was to choose, so the security paths below count although the class decides.
+  const byType = Boolean(own) || require('./taskTypes.js').setsReviews(o, { cfg: config, queue: queue ?? undefined, round });
   const out = own?.rows ?? fixedFor(config, o?.class)
     .filter((type) => !blocked(type))
     .map((type) => ({ type, fixed: true, reasons: [`class ${o?.class}`], ...(setup[type]?.source === 'custom' ? { custom: true } : {}) }));
@@ -433,9 +435,10 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
   // reviewer-security (avoids broad recoil on plain scripts/ or package.json; tests are excluded). REVIEW-MIX-1: a large
   // packed batch alone lifts reviewer only. The pack's own id does not say what is in it, so an audit or security fix
   // among its parts still lifts both, in a small pack too (the parts' labels are on the pack already, logic/batch.js and
-  // foldParts.js). TYPE-REVIEW-1: on every class when a type chose the reviewers, since it can leave the security one out.
+  // foldParts.js). TYPE-REVIEW-1: on every class when a type chose the reviewers, since it can leave the security one out;
+  // then a protected path brings reviewer-security too, tests and pictures on the project's list as well.
   const light = o?.class === 'K' || o?.class === 'U';
-  if (light || own) {
+  if (light || byType) {
     const RS = require('./reviewSignals.js');
     const prodPaths = list(changedPaths).filter((p) => !RS.isTestPath(p));
     const readPaths = prodPaths.filter((p) => !PICTURE.test(p));
@@ -448,17 +451,19 @@ function reviewersForTask(o, { config, queue = null, changedPaths = [], missionT
         (Array.isArray(o?.labels) && o.labels.some((l) => /^(?:security|audit)$/i.test(String(l)))));
     const batchReasons = largeBatch ? [`large batch (${o.merged_from.length} tasks, ${readPaths.length} files)`] : [];
     const securityReasons = [...(secHit ? [`security path ${norm(secHit)}`] : []), ...(auditFix ? ['audit/security fix'] : [])];
-    needsSecurity = securityReasons.length > 0;
+    const guarded = byType ? require('./gateClass.js').protectedHit(list(changedPaths), config?.protectedPaths) : null;
+    const guardReasons = guarded ? [`protected path ${norm(guarded.path)}`] : [];
+    needsSecurity = securityReasons.length > 0 || guardReasons.length > 0;
     for (const [type, reasons] of [
       ['reviewer', [...securityReasons, ...batchReasons]],
-      ['reviewer-security', securityReasons],
+      ['reviewer-security', [...securityReasons, ...guardReasons]],
     ]) {
       if (blocked(type)) blockedAsked.push(...reasons.map((reason) => ({ type, reason })));
       if (!reasons.length || blocked(type)) continue;
       const there = out.find((x) => x.type === type);
       if (there) {
         there.reasons.push(...reasons.filter((r) => !there.reasons.includes(r)));
-        if (securityReasons.length) makeBlock(there);
+        if (type === 'reviewer-security' || securityReasons.length) makeBlock(there);
       } else out.push({ type, fixed: false, raised: true, reasons: [...reasons] });
     }
   }
@@ -585,8 +590,8 @@ function reviewerNames(reviewers, { config, queue = null, hashes = null }) {
 }
 
 /**
- * Those of the reviewers the merge gate waits for (reviewItems.js reviewGate): never reviewer-light. `advisory`: the list of
- * the task's own review (gateOf), when its type has reviewers that do not block.
+ * Those of the reviewers the merge gate waits for (reviewItems.js reviewGate): not reviewer-light. `advisory`: the list of
+ * the task's own review (gateOf), when its type says which ones block.
  */
 const gateWaitsFor = (types, advisory) => require('./reviewItems.js').reviewGate({ required: types, since: null, reports: [], ...(advisory ? { advisory } : {}) }).missing;
 
@@ -613,18 +618,18 @@ function withPluginChoice(reviewers, { add, remove }, { by, config, queue = null
 }
 
 /**
- * Whether an agent reviewed what is merged. When a plugin changed the reviewers (review_choice), findings of an earlier round
- * say nothing: a reviewer the merge gate waits for must have reported on the merged commit itself (its review binding), also
- * for a PARTIAL delivery. Without a plugin's choice any findings count, as before.
+ * Whether an agent reviewed what is merged. When a plugin or a task type chose the reviewers (review_choice, review_steps),
+ * findings of an earlier round say nothing: a reviewer the merge gate waits for must have reported on the merged commit itself
+ * (its review binding), also for a PARTIAL delivery. Without such a choice any findings count, as before.
  * @param {object} o the task @param {string[]} findings tracks.mjs reviewerFindingsLines
  * @param {{ tip?: string|null, reports?: () => object[] }} [c] tip: the branch tip that is merged; reports: tracks.mjs
- *   reviewReportsFor, read only when a plugin chose
+ *   reviewReportsFor, read only when a plugin or a type chose
  */
 function agentReviewed(o, findings, { tip = null, reports = () => [] } = {}) {
   const RI = require('./reviewItems.js');
   if (RI.nobodyLine(o)) return false; // its type asked for nobody: the findings are of an earlier round
-  if (!o?.review_choice) return findings.length > 0;
-  if (o.review_choice.none || !tip) return false;
+  if (!o?.review_choice && !o?.review_steps?.length) return findings.length > 0;
+  if (o.review_choice?.none || !tip) return false;
   const { advisory } = RI.gateOf(o);
   return reports().some((r) => r?.report && !r.incomplete && r.bound?.sha === tip && gateWaitsFor([r.type], advisory).length > 0);
 }

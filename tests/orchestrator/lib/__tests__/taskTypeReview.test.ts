@@ -80,6 +80,47 @@ describe('a reviewer that does not block', () => {
   });
 });
 
+describe('what the merge asks after a round with the reviews of a type', () => {
+  const [TIP, LATER] = ['a'.repeat(40), 'b'.repeat(40)];
+  type Row = { type: string; step?: boolean; blocks?: boolean };
+  /** The task as receive leaves it: without a reviewer it saves no review (lib/deltaReview.js reviewRecord). */
+  const received = (rows: Row[], typed: object = { type: 'site', steps: [] }) => {
+    const review = { review_sha: TIP, review_at: '2026-12-15T10:00:00.000Z', review_reviewers: rows.map((x) => x.type) };
+    const o: any = { id: 'T-1', class: 'D', status: 'review', resumed: [], review_items: [], ...(rows.length ? review : {}) }; // eslint-disable-line @typescript-eslint/no-explicit-any
+    RI.noteSteps(o, 1, typed, rows, { sha: TIP });
+    return o;
+  };
+  const report = (type: string, sha = TIP) => ({ type, time: '2026-12-15T10:05:00.000Z', report: RS.reportFindings('FINDINGS H=0 M=0 L=0'), bound: { sha, round: 1 } });
+  const DOCS = { type: 'reviewer-docs', step: true, blocks: false };
+  const LIGHT = { type: 'reviewer-light', step: true };
+
+  it.each([['nobody', []], ['only one that does not block', [DOCS]]])('commits after the receive stop it with %s', (_name, rows) => {
+    const o = received(rows);
+    expect(RI.mergeGate(o, { tip: TIP, reports: [] })).toMatchObject({ stale: null, missing: [] });
+    expect(RI.mergeGate(o, { tip: LATER, reports: [] }).stale).toEqual({ sha: TIP, tip: LATER });
+    expect(RI.mergeGate(o, { tip: null, reports: [] }).stale).toEqual({ sha: TIP, tip: null });
+  });
+
+  it('a task whose class has no reviewer is as before', () => {
+    expect(RI.mergeGate(received([], {}), { tip: LATER, reports: [] }).stale).toBeNull();
+  });
+
+  it('a light review that is a step is waited for, but not one that does not block or that a helper asked for', () => {
+    const o = received([LIGHT]);
+    expect(RI.mergeGate(o, { tip: TIP, reports: [] }).missing).toEqual(['reviewer-light']);
+    expect(RI.mergeGate(o, { tip: TIP, reports: [report('reviewer-light')] }).missing).toEqual([]);
+    expect(RI.progress({ ...RI.gateOf(o), reports: [] })).toMatchObject({ done: 0, total: 1, missing: ['reviewer-light'] });
+    for (const row of [{ ...LIGHT, blocks: false }, { type: 'reviewer-light' }]) expect(RI.mergeGate(received([row]), { tip: TIP, reports: [] }).missing).toEqual([]);
+  });
+
+  it('only a report on the merged commit from one that blocks makes it reviewed', () => {
+    const reviewed = (rows: Row[], reports: object[]) => HELP.agentReviewed(received(rows), ['reviewer: FINDINGS H=0 M=0 L=0'], { tip: TIP, reports: () => reports });
+    expect(reviewed([DOCS], [])).toBe(false);
+    expect(reviewed([{ type: 'reviewer', step: true }], [report('reviewer', LATER)])).toBe(false);
+    expect(reviewed([{ type: 'reviewer', step: true }], [report('reviewer')])).toBe(true);
+  });
+});
+
 it('a type has no field that reaches a merge guard: each is left out and said', () => {
   const cfg = cfgOf({ gates: ['npm run site'], mergeGuard: { stopAll: false }, protectedPaths: [], testWeakening: { enabled: false } });
   const { types, problems } = TT.typesOf({ cfg, queue: null });
@@ -123,11 +164,23 @@ describe('the reviewers of a type', () => {
   });
 
   it.each(['K', 'U', 'D', 'D+'])('never leave a security path without the security reviewer, on class %s', (cls) => {
-    for (const reviews of [[], [DOCS], [{ role: 'reviewer-security', blocks: false }]]) {
+    // The last two have no step that can be used: a name nobody has, and one the config reader leaves out.
+    for (const reviews of [[], [DOCS], [{ role: 'reviewer-security', blocks: false }], [{ role: 'reviewer-nobody' }], [{ client: 'codex' }]]) {
       const { rows, names } = pick(reviews, { files: ['db/migrations/001.sql'], task: { class: cls }, more: { review: { classK: false } }, tested: true, diff: '' });
       expect(names).toContain('reviewer-security');
       expect(quiet(rows)).not.toContain('reviewer-security');
     }
+  });
+
+  it.each([['the project lists', 'billing/a.ts'], ['of the core floor', 'CLAUDE.md']])('a protected path %s brings the security reviewer, and it blocks', (_name, file) => {
+    const more = { protectedPaths: ['billing/'] };
+    for (const reviews of [[], [DOCS], [{ role: 'reviewer-security', blocks: false }], [{ role: 'reviewer-nobody' }]]) {
+      const { rows, names } = pick(reviews, { files: [file], more });
+      expect(names).toContain('reviewer-security');
+      expect(quiet(rows)).not.toContain('reviewer-security');
+    }
+    expect(pick([DOCS], { files: ['src/a.ts'], more }).names).toEqual(['reviewer-docs']);
+    expect(pick(undefined, { files: [file], more }).names).toEqual(['reviewer']);
   });
 
   it('a signal in the diff makes its reviewer block', () => {

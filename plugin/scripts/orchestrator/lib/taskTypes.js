@@ -259,6 +259,13 @@ function reviewsOf(task, { cfg, queue, round = null, lines = [] }) {
   return type.reviews ? { type: name, steps: type.reviews } : null;
 }
 
+/** Does the task's type decide the reviews of round `round`, also when none of them can be used (reviewsOf is then null)? */
+function setsReviews(task, { cfg, queue, round = null }) {
+  if (require('./reviewItems.js').stepsOf(task, round)) return true;
+  const type = typeOf(task, { cfg, queue });
+  return Boolean(type) && cfg?.taskTypes?.[type.name]?.reviews != null;
+}
+
 /**
  * The map lib/reviewerStart.js reads the client, model and effort of each reviewer from: the task's own `routes`
  * (client_routes) first, then the step of its type (`reviewers`: reviewersForTask's rows), then the setting. What a step
@@ -552,4 +559,4 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };

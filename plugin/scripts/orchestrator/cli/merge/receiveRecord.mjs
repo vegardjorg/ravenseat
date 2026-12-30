@@ -272,7 +272,7 @@ export function receiveRecord({
     // an earlier round must not count as its review.
     PD.recordReviewers(o, reviewChoice, { partial: result?.status === 'PARTIAL' });
     // TYPE-REVIEW-1: the steps this round runs with, and which of them do not block. A PARTIAL delivery starts the round too.
-    RI.noteSteps(o, reviewRound, typed, reviewerList);
+    RI.noteSteps(o, reviewRound, typed, reviewerList, { sha: reviewTip });
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).

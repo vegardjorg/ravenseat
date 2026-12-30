@@ -267,19 +267,29 @@ describe('receive and merge', () => {
   });
 
   // TYPE-REVIEW-1, e2e-ok: that receive starts the reviewers of the type and merge asks what it saved is in the two commands.
-  it('a task type: its reviewer is started, and a HIGH from one that does not block is shown and stops nothing', () => {
-    const p = project({ gates: { quick: [OK_GATE] }, taskTypes: { site: { base: 'D', reviews: [{ role: 'reviewer-docs', effort: 'low', blocks: false }] } } });
+  it('a task type: its gates run instead of the quick ones, its reviewer is started, and a HIGH from one that does not block is shown and stops nothing', () => {
+    const site = { base: 'D', gates: ['echo the-gate-of-site'], reviews: [{ role: 'reviewer-docs', effort: 'low', blocks: false }] };
+    const p = project({ gates: { quick: [OK_GATE] }, taskTypes: { site } });
     const file = path.join(p.folder, 'queue.json');
     const q = JSON.parse(fs.readFileSync(file, 'utf8'));
     Object.assign(q.tasks[0], { class: 'D', type: 'site' });
     fs.writeFileSync(file, JSON.stringify(q));
     const r = p.run('receive', 'A');
     expect(r.code, r.all).toBe(0);
+    const ran = JSON.parse(fs.readFileSync(path.join(p.folder, 'gate-evidence.json'), 'utf8')).entries.map((e: { ok: boolean; gates: string[] }) => [e.ok, e.gates]);
+    expect(ran).toEqual([[true, ['echo the-gate-of-site']]]);
     expect(r.all).toContain('Reviews of task type site: reviewer-docs (effort low, does not stop the merge).');
     expect(p.task()).toMatchObject({ review_reviewers: ['reviewer-docs'], review_steps: [{ round: 1, type: 'site', quiet: ['reviewer-docs'] }] });
     const review = path.join(p.folder, 'scratch', 'rev-A');
     const binding = fs.readFileSync(path.join(review, 'reviewer-reviewer-docs.md'), 'utf8').trim().split('\n').at(-1);
     fs.writeFileSync(path.join(review, 'review-reviewer-docs-codex.md'), `FINDINGS H=1 M=0 L=0\nFINDING H1 H before-merge other @ a.txt:1 | the page is wrong\n\n${binding}\n`);
+    // A commit after the receive: nobody has seen it, so the merge stops though no reviewer blocks.
+    fs.writeFileSync(path.join(p.worktree, 'a.txt'), 'later\n');
+    p.g(['commit', '-q', '-am', 'feat: later'], p.worktree);
+    const late = p.run('merge', 'A', '--without-fill');
+    expect(late.code, late.all).not.toBe(0);
+    expect(late.all).toContain('review stale, receive again');
+    p.g(['reset', '-q', '--hard', 'HEAD~1'], p.worktree);
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code, m.all).toBe(0);
     expect(m.all).toMatch(/REVIEW NOTES A: 1 finding[^]*the page is wrong/);

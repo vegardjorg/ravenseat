@@ -997,13 +997,14 @@ function roundOf(resumed, time) {
   return fixes.length + 1;
 }
 
-/** Reviewers the merge gate never waits for: the light review is a helper for missing checks, not a class reviewer. */
+/** Reviewers the merge gate does not wait for: the light review is a helper for missing checks. As a type's step it is (gateOf). */
 const ADVISORY_REVIEWERS = ['reviewer-light'];
 
 // ---- The reviews a task type chose (TYPE-REVIEW-1) -------------------------------------------------------------------
 // `review_steps` on the task has one entry per review round that ran with a type's reviews, written by receive:
-// { round, type, steps, quiet?, none? }. `steps` is what the type said when the round started, which a later receive of
-// that round uses again. `quiet`: the reviewers of the round that do not block. `none`: the type asked for nobody.
+// { round, type, steps, sha?, quiet?, waits?, none? }. `steps` is what the type said when the round started, which a later
+// receive of that round uses again. `sha`: the commit of the round's newest receive. `quiet`: the reviewers of the round that
+// do not block. `waits`: those of ADVISORY_REVIEWERS that do, as steps of the type. `none`: the type asked for nobody.
 
 const stepRounds = (o) => (Array.isArray(o?.review_steps) ? o.review_steps : []);
 /** The entry of one review round, or null. */
@@ -1016,14 +1017,19 @@ const quietIn = (o, round) => {
 
 /**
  * Notes what a delivery's reviewers came from (changes `o`): `typed` is reviewersForTask's ({ type, steps }, empty without
- * a type's reviews) and `reviewers` the final list. A round whose type sets none any more loses its entry.
+ * a type's reviews), `reviewers` the final list and `sha` the commit received. A round whose type sets none any more loses its
+ * entry.
  */
-function noteSteps(o, round, typed, reviewers) {
+function noteSteps(o, round, typed, reviewers, { sha = null } = {}) {
   // `none` is about the newest delivery only (nobodyLine).
   const rest = stepRounds(o).filter((x) => x && x.round !== round).map(({ none: _none, ...x }) => x);
   const quiet = reviewers.filter((x) => x.blocks === false).map((x) => x.type);
+  const waits = reviewers.filter((x) => x.step && x.blocks !== false && ADVISORY_REVIEWERS.includes(x.type)).map((x) => x.type);
   const entry = typed?.type
-    ? [{ round, type: typed.type, steps: typed.steps, ...(quiet.length ? { quiet } : {}), ...(reviewers.length ? {} : { none: true }) }]
+    ? [{
+        round, type: typed.type, steps: typed.steps, ...(sha ? { sha } : {}), ...(quiet.length ? { quiet } : {}),
+        ...(waits.length ? { waits } : {}), ...(reviewers.length ? {} : { none: true }),
+      }]
     : [];
   if (rest.length || entry.length) o.review_steps = [...rest, ...entry];
   else delete o.review_steps;
@@ -1098,17 +1104,18 @@ function reportRound(o, r) {
  * The review the task's last receive recorded, as the gate reads it: the chosen reviewers, the receive's time, the
  * commit the package covered and the round. Shared by solo merge (cli/merge/mergeChecks.mjs), batch merge
  * (cli/merge.mjs batchFacts) and receive (reviewComplete), so all read the same review.
- * `advisory`: the reviewers nothing waits for, only there when the round has some that do not block (quietIn).
+ * `advisory`: the reviewers nothing waits for, only there when the round's type says which ones block (quietIn, `waits`).
  */
 function gateOf(o) {
   const round = Number.isFinite(Date.parse(o?.review_at ?? '')) ? roundOf(o?.resumed, o.review_at) : null;
   const quiet = quietIn(o, round);
+  const waits = stepsOf(o, round)?.waits ?? [];
   return {
     required: o?.review_reviewers,
     since: o?.review_at ?? o?.t_receive ?? null,
     sha: typeof o?.review_sha === 'string' && o.review_sha ? o.review_sha : null,
     round,
-    ...(quiet.length ? { advisory: [...ADVISORY_REVIEWERS, ...quiet] } : {}),
+    ...(quiet.length || waits.length ? { advisory: [...ADVISORY_REVIEWERS.filter((t) => !waits.includes(t)), ...quiet] } : {}),
   };
 }
 
@@ -1123,7 +1130,7 @@ const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?
  * and `round`; `tip` (the branch tip about to merge) other than `sha` is a stale review (commits after it), and an
  * invalid or missing `since` with reviewers required is every reviewer missing (fail closed, B4 of 14.12). Without
  * `sha` (the board badge until it passes gateOf), the time rule alone, as before.
- * reviewer-light is never required (ADVISORY_REVIEWERS): its findings still become items, but it stands in for the
+ * reviewer-light is not required (ADVISORY_REVIEWERS) unless `advisory` leaves it out: its findings still become items, but it stands in for the
  * checks a K project lacks, so a stop on it would block every K task in a project without gates.
  * A missing type whose latest report after `since` is bound elsewhere (or not at all) is in `unbound` too (only then).
  * @returns {{ missing: string[], high: { type: string, H: number }[], stale: null | { sha: string|null, tip: string|null },
@@ -1222,9 +1229,17 @@ function stillHigh(o, gate, reports) {
  * FILL-MSG-1B: a HIGH of reviewer T no longer stops the merge once each of T's H items of the gate's round is closed
  * (fixed in a commit, placed or rejected with `ravenseat review-item`): the stop asked for exactly that. No items
  * keeps the stop (fail closed).
+ * TYPE-REVIEW-1: in a round with the reviews of a type, commits after the receive are stale also when it waits for nobody:
+ * what they change can bring reviewers the type left out.
  */
 function mergeGate(o, { tip, reports }) {
   const g = reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
+  // The round a receive now would have, as receive counts it: with nobody chosen there is no review_at to read it from.
+  const steps = stepsOf(o, roundOf(o?.resumed, new Date().toISOString()));
+  if (steps && !g.stale) {
+    const sha = steps.sha ?? g.sha;
+    if (!tip || tip !== sha) g.stale = { sha, tip: tip || null };
+  }
   if (g.high.length) g.high = stillHigh(o, g, reports);
   return g;
 }
@@ -1335,7 +1350,7 @@ function lastAnswered(o, reports, required) {
 function progress({ required, since, reports, sha, round, advisory = ADVISORY_REVIEWERS }) {
   const types = (Array.isArray(required) ? required : []).filter((t) => !advisory.includes(t));
   if (!types.length) return null;
-  const g = reviewGate({ required: types, since, reports, ...(sha !== undefined ? { sha, round } : {}) });
+  const g = reviewGate({ required: types, since, reports, advisory: [], ...(sha !== undefined ? { sha, round } : {}) });
   return { done: types.length - g.missing.length, total: types.length, missing: g.missing, high: g.high };
 }
 
