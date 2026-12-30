@@ -181,7 +181,7 @@ function importNote(item, cli = 'ravenseat') {
 /**
  * The task an import of a plugin's item proposes, framed as githubIssues.js frames GitHub's: the title is quoted as
  * reporter text, and the class is the owner's (the words of an item never set class, files, priority or a done command).
- * For an item that was checked lib/issueAssess.js proposalFor puts its own mission in, and the places of the check as files.
+ * For an item that was checked lib/issueAssess.js proposalFor puts its own mission in, and the files when the check says it is real.
  */
 function taskFor(item, { id, project = null }) {
   return {

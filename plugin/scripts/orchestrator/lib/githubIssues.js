@@ -113,7 +113,7 @@ function cleanLabels(v) {
 /** A login as GitHub writes it, or null. */
 const cleanLogin = (v) => (typeof v === 'string' && LOGIN.test(v) ? v : null);
 
-/** One issue from gh's JSON as { number, title, labels, state, author, body? }, or null. */
+/** One issue from gh's JSON as { number, title, labels, state, author, body?, rawTitle? }, or null. rawTitle: not cleaned, for the scan only. */
 function normalize(x, { withBody = false } = {}) {
   if (!isObject(x) || !Number.isInteger(x.number) || x.number <= 0) return null;
   const title = cleanTitle(x.title);
@@ -125,7 +125,7 @@ function normalize(x, { withBody = false } = {}) {
     state: String(x.state ?? '').toLowerCase().replace(/[^a-z_]/g, '').slice(0, 20) || null,
     author: isObject(x.author) ? cleanLogin(x.author.login) : null,
   };
-  if (withBody) out.body = typeof x.body === 'string' ? x.body : '';
+  if (withBody) Object.assign(out, { body: typeof x.body === 'string' ? x.body : '', rawTitle: String(x.title) });
   return out;
 }
 

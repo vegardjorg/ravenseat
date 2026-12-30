@@ -115,6 +115,33 @@ function readProject({ tree, folder }) {
 /** The fields of an item that go to the model. Not the task text, the author or the link, and never the text of the issue: it is stored nowhere. */
 const rowOf = (x) => ({ id: idOf(x), type: x.check.type, severity: x.check.severity, status: x.check.status, places: x.check.places, title: x.title, summary: x.check.summary });
 
+/**
+ * The form of the answer (issueCheck.js SCHEMA says what it is for). A verdict and its why have a place only when there is a direction to
+ * hold a wish against. null is let through where the prompt asks for nothing: a refused form would cost the answer for every item.
+ */
+const schemaFor = ({ direction }) => ({
+  type: 'object',
+  additionalProperties: false,
+  required: ['items'],
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'duplicateOf'],
+        properties: {
+          id: { type: 'string' },
+          duplicateOf: { type: ['string', 'null'] },
+          ...(direction ? { verdict: { type: ['string', 'null'], enum: ['yes', 'maybe', 'no', null] }, why: { type: ['string', 'null'] } } : {}),
+          size: { type: ['string', 'null'], enum: [...ST.SIZES, null] },
+          decision: { type: ['string', 'null'] },
+        },
+      },
+    },
+  },
+});
+
 function promptFor({ items, older, direction, decisions }, word = crypto.randomBytes(12).toString('hex')) {
   const block = (name, rows) => [`${name}:`, word, ...rows.map((r) => JSON.stringify(r)), word, ''];
   return [
@@ -126,13 +153,14 @@ function promptFor({ items, older, direction, decisions }, word = crypto.randomB
     ...(older.length ? block('Older issues, only to see if a new one is the same as one of them', older.map(rowOf)) : []),
     ...(direction ? ['What the project wants, by its owner:', direction, ''] : []),
     ...(decisions.length ? block('What the owner chose not to build', decisions) : []),
-    'Answer with one JSON object and nothing before or after it: { "items": [ one object for each new issue ] }. Each has:',
-    '  "id": the id of the new issue,',
-    '  "duplicateOf": the id of another issue in the lists that is about the same thing, or null,',
-    ...(direction ? ['  and for a wish only: "verdict": "yes" | "maybe" | "no", does it fit what the project wants,', '  "why": one short sentence of at most 200 characters,'] : ['  and for a wish only:']),
-    '  "size": "small" | "medium" | "large",',
-    '  "decision": the id of the choice not to build that it goes against, or null.',
-    'A bug, a question or a security issue gets only "id" and "duplicateOf". When you are not sure, the verdict is "maybe" and duplicateOf is null.',
+    'Answer once, with one item for each new issue:',
+    '- id: the id of the new issue.',
+    '- duplicateOf: the id of another issue in the lists that is about the same thing. null when there is none or you are not sure.',
+    'And for a wish only:',
+    ...(direction ? ['- verdict: does it fit what the project wants. "maybe" when you are not sure.', '- why: one short sentence of at most 200 characters.'] : []),
+    '- size: how much work it is.',
+    '- decision: the id of the choice not to build that it goes against, or null.',
+    'A bug, a question or a security issue gets only id and duplicateOf.',
   ].join('\n').replaceAll('@', IC.AT);
 }
 
@@ -202,7 +230,7 @@ async function assessItems({ folder, tree, items, transport = require('./clientR
   try {
     const pass = Array.isArray(config.tracks?.launchEnvPass) ? config.tracks.launchEnvPass : [];
     const env = require('./outsideEnv.js').outsideEnv({ allowPass: [...pass, ...reader.envPass] });
-    r = await IC.readOnce({ ...found, reader, prompt: promptFor({ items: mine, older, ...wants }), cwd, env, transport, runMs, stopWaitMs });
+    r = await IC.readOnce({ ...found, reader, schema: schemaFor(wants), prompt: promptFor({ items: mine, older, ...wants }), cwd, env, transport, runMs, stopWaitMs });
   } finally {
     try {
       fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
@@ -210,7 +238,7 @@ async function assessItems({ folder, tree, items, transport = require('./clientR
       /* error-ignored: another program holds it; dropOldCopies takes it at the next round */
     }
   }
-  const rows = r.why ? null : IC.readAnswer(r.text)?.items;
+  const rows = r.answer?.items;
   if (!Array.isArray(rows)) {
     endRun(folder, [], r.why ?? 'answer', r.cost);
     return no(r.why ?? 'answer');
@@ -381,22 +409,31 @@ function missionFor(item) {
   ].join('\n');
 }
 
+/** The files of the task: the places of a check that says the problem is real. In any other the text of a stranger may have picked them. */
+const taskFilesOf = (item) => (item.check.status === 'real' ? filesOf(item) : []);
+
 /** What stands on the proposal: where it is from, the list made by code, the files and the whole task text. */
-function noteFor(item, { flags, files, cli, anyway }) {
+function noteFor(item, { flags, cli, anyway }) {
+  const named = filesOf(item);
+  const filesLine = taskFilesOf(item).length
+    ? `Files: ${named.join(', ')}.`
+    : named.length
+      ? `The check does not say that the problem is real, so the places it names are not files of the task: ${named.join(', ')}.`
+      : 'The check names no place in the code, so the task has no files yet.';
   return [
     `Imported from ${nameOf(item)} with ${cli} issues import. The task text is written by a check that read a stranger's text, and is not the owner's word. ` +
       'The builder works from it, and asks instead of reading the issue.',
     ...(anyway ? [`Made anyway, although ${anyway}.`] : []),
     flags.length ? `Look at this before the yes: ${flags.join('; ')}.` : 'The list made by code found nothing to point out. It is a help, not a proof.',
-    files.length ? `Files: ${files.join(', ')}.` : 'The check names no place in the code, so the task has no files yet.',
+    filesLine,
     `The task text: ${item.check.task}`,
   ].join('\n');
 }
 
 /**
  * The task a checked item is proposed as, or null when there is no check to build it from. Only fields that are on the card are
- * used; the class is the owner's, the files are the places of the check, and added_by, issue and source stay as for any import,
- * so nothing accepts it by itself (lib/queueProposals.js).
+ * used; the class is the owner's, the files are those of taskFilesOf, and added_by, issue and source stay as for any import, so
+ * nothing accepts it by itself (lib/queueProposals.js).
  * @param {object} item one item of the store
  * @param {{ id?: string, project?: string|null, klass?: string, packages?: Set<string>|null, cli?: string, anyway?: string|null }} [o]
  *   anyway: what the owner chose to go past (stopBefore), for the note
@@ -410,8 +447,8 @@ function proposalFor(item, { id = null, project = null, klass = 'K', packages = 
   const base = repo
     ? GI.taskFor({ number, title: item.title }, { repo, id: id ?? GI.taskIdFor(number, new Set()), project, klass })
     : { ...IS.taskFor(item, { id: id ?? IS.taskIdFor(item, new Set()), project }), class: klass };
-  const files = filesOf(item);
-  return { ...base, mission: missionFor(item), description: noteFor(item, { flags: flagsOf(item, { packages }), files, cli, anyway }), ...(files.length ? { owned_files: files } : {}) };
+  const files = taskFilesOf(item);
+  return { ...base, mission: missionFor(item), description: noteFor(item, { flags: flagsOf(item, { packages }), cli, anyway }), ...(files.length ? { owned_files: files } : {}) };
 }
 
 /** Why no task is made now, in our own words. */
@@ -423,17 +460,18 @@ const STOPS = Object.freeze({
 });
 
 /**
- * What stands between a checked item and its task: { kinds, why, choose } or null. got: { title, text } as the source has it now,
- * or null when it could not be fetched. choose: the owner may go on anyway; a text that has changed always needs a new check.
+ * What stands between a checked item and its task: { kinds, why, choose } or null. got: { title, text } as the source has it now, the
+ * title not cleaned, or null when it could not be fetched. choose: the owner may go on anyway; a text that has changed always needs a new check.
  */
 function stopBefore(item, { got, git, base }) {
   const kinds = [];
   if (typeof got?.text !== 'string') kinds.push('no-text');
   else {
     // As the check prepared it, so the same text gives the same hash.
-    const now = IC.preparedText({ title: GI.cleanTitle(got.title) || ST.NO_TITLE, text: got.text });
+    const now = IC.preparedText({ title: ST.titleOf(got.title), rawTitle: got.title, text: got.text });
     if (now.suspicious || now.textHash !== item.check.textHash) return { kinds: ['changed'], why: STOPS.changed, choose: false };
   }
+  // Every place, also when the task gets none of them as its files: the check read that code.
   const files = filesOf(item);
   if (files.length) {
     try {
