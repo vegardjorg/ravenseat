@@ -4,9 +4,10 @@
 // Locks: (1) a labelled issue gives one proposal, also after a restart or a crash, and one without the label gives none; (2)
 // the import is always a proposal framed as reporter text, and no comment is ever read; (3) the issue follows the task, also
 // into a batch; (4) Linear down: the newest state is kept and sent later; (5) a team without a state of the type gives one
-// line and nothing is guessed; (6) an issue of linear-sync is left alone. Unit level: a fake Linear, a fake command line and a
-// fake clock, no child process and no network. The real script with the real command line is one test in
-// queueProposals.test.ts.
+// line and nothing is guessed; (6) an issue of linear-sync is left alone; (7) issues.mjs prints all the open issues for the
+// Issues page or fails, and one made into something there gives no second task. Unit level: a fake Linear, a fake command line
+// and a fake clock, no child process and no network. The real scripts with the real command line are one test in
+// queueProposals.test.ts and one in queueIssues.test.ts.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -15,7 +16,9 @@ import path from 'node:path';
 
 const EX = '../../../../plugin/docs/queue/hooks-examples';
 const LP = await import(`${EX}/linear/index.mjs`);
+const LI = await import(`${EX}/linear/issues.mjs`);
 /* eslint-disable @typescript-eslint/no-require-imports */
+const IS = require('../../../../plugin/scripts/orchestrator/lib/issueSources.js');
 const PM = require('../../../../plugin/scripts/orchestrator/lib/pluginManifest.js');
 const PP = require('../../../../plugin/scripts/orchestrator/lib/pluginPump.js');
 const UH = require('../../../../plugin/scripts/orchestrator/lib/userHooks.js');
@@ -737,6 +740,152 @@ describe('when Linear does not do what is asked', () => {
     expect(fs.readFileSync(s.file, 'utf8')).toBe('{ half');
     expect(s.requests).toEqual([]);
     expect(s.tasks).toEqual([]);
+  });
+});
+
+describe('an issue made into a task or a plan on the Issues page and labelled later', () => {
+  /** What `ravenseat info linear:ENG-<n> --json` gives. */
+  const onPage = (s: { tasks: Task[] }, n: number, importedAs: string | null) => s.tasks.push({ id: `linear:ENG-${n}`, status: '', importedAs });
+
+  it('gives no second task, is said once, and is not asked about again', async () => {
+    const s = setup();
+    s.issue(1);
+    s.issue(2);
+    onPage(s, 1, 'PLAN-export');
+    onPage(s, 2, null);
+    const first = await s.look();
+    expect([first.code, first.err]).toEqual([0, 'linear: ENG-1 was made into PLAN-export on the Issues page, so its label gives no second task']);
+    expect(s.adds().map((c) => JSON.parse(c[2]).id)).toEqual(['LIN-ENG-2']);
+    expect(Object.keys(s.links())).toEqual([uuid(2)]);
+    s.commands.length = 0;
+    expect((await s.look(60)).err).toBe('');
+    expect(s.commands).toEqual([['info', 'LIN-ENG-2', '--json']]);
+    expect(s.moves).toEqual([]);
+  });
+
+  it('does not hold up the others, also when there are more of them than one look takes', async () => {
+    const s = setup();
+    for (let n = 1; n <= 12; n++) s.issue(n);
+    for (let n = 1; n <= 11; n++) onPage(s, n, `PLAN-${n}`);
+    await s.look();
+    await s.look();
+    expect(s.adds().map((c) => JSON.parse(c[2]).id)).toEqual(['LIN-ENG-12']);
+  });
+
+  it('when the page cannot be asked, no task is added, and the next look asks again', async () => {
+    const s = setup();
+    s.issue(1);
+    onPage(s, 1, 'PLAN-1');
+    Object.assign(s.tasks[0], { toJSON: () => undefined }); // info answers no JSON
+    const r = await s.look();
+    expect([r.code, s.adds()]).toEqual([1, []]);
+    expect(r.err).toBe('linear: ENG-1 was not imported: ravenseat info linear:ENG-1 gave no JSON');
+    delete s.tasks[0].toJSON;
+    expect((await s.look()).code).toBe(0);
+    expect(s.adds()).toEqual([]);
+  });
+
+  it('an import that was cut off is finished, though the page names its task', async () => {
+    const s = setup();
+    s.issue(1);
+    s.dieAfterAdd = true;
+    await s.look();
+    s.dieAfterAdd = false;
+    onPage(s, 1, 'LIN-ENG-1');
+    expect(await s.look()).toMatchObject({ code: 0, err: '' });
+    expect(s.links()[uuid(1)]).toMatchObject({ task: 'LIN-ENG-1' });
+    expect(s.links()[uuid(1)].pending).toBeUndefined();
+  });
+});
+
+describe('the open issues for the Issues page (issues.mjs)', () => {
+  type Node = Record<string, unknown>;
+  const node = (n: number, more: Node = {}): Node => ({ id: uuid(n), identifier: `ENG-${n}`, title: `Issue ${n}`, description: `Text ${n}`, url: `https://linear.example/ENG-${n}`, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', creator: { name: 'Ada' }, state: { type: 'backlog' }, ...more });
+  const page = (nodes: unknown, hasNextPage: unknown = false, endCursor: unknown = null) => ({ data: { issues: { nodes, pageInfo: { hasNextPage, endCursor } } } });
+  type Answer = { status?: number; body?: unknown; throws?: string; tookMs?: number };
+
+  /** One fetch, with these answers from Linear in turn (the last one again and again). files: in .ravenseat/, by path. */
+  async function fetchOpen(answers: Answer[], { env = { LINEAR_API_KEY: KEY } as Record<string, string>, files = {} as Record<string, unknown> } = {}) {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-linear-open-')));
+    temps.push(root);
+    const dir = path.join(root, 'hooks');
+    fs.mkdirSync(dir);
+    for (const [rel, o] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), typeof o === 'string' ? o : JSON.stringify(o));
+    }
+    const [sent, out, err] = [[] as { url: string; init: Record<string, any>; req: Req }[], [] as string[], [] as string[]]; // eslint-disable-line @typescript-eslint/no-explicit-any
+    let t = START;
+    const send = async (url: string, init: { body: string }) => {
+      const a = answers[Math.min(sent.length, answers.length - 1)];
+      sent.push({ url, init, req: JSON.parse(init.body) });
+      t += a.tookMs ?? 0;
+      if (a.throws) throw Object.assign(new Error(`failed with ${KEY}`), { name: a.throws });
+      const status = a.status ?? 200;
+      return { ok: status === 200, status, json: async () => a.body };
+    };
+    const code = await LI.main({ env, send, dir, now: () => t, out: (l: string) => out.push(l), err: (l: string) => err.push(l) });
+    return { code, out: out.join('\n'), err, sent, issues: code === 0 ? (JSON.parse(out.join('')).issues as Node[]) : null };
+  }
+
+  it('prints every open issue of every page, asks for no label and no comment, and sends the key to Linear only', async () => {
+    const r = await fetchOpen([{ body: page([node(1), node(2, { description: null, creator: null })], true, 'c1') }, { body: page([node(2), node(3, { state: { type: 'duplicate' } }), node(4, { state: { type: 'triage' } })]) }], { env: { LINEAR_API_KEY: KEY, LINEAR_TEAM_ID: 'team-1' } });
+    expect(r.issues!.map((x) => x.key)).toEqual(['ENG-1', 'ENG-2', 'ENG-4']);
+    expect(r.issues![0]).toEqual({ key: 'ENG-1', title: 'Issue 1', url: 'https://linear.example/ENG-1', author: 'Ada', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', text: 'Text 1' });
+    expect(r.issues![1].text).toBe('');
+    expect(r.sent.map((x) => x.req.variables)).toEqual([null, 'c1'].map((after) => ({ filter: { state: { type: { nin: ['completed', 'canceled', 'duplicate'] } }, team: { id: { eq: 'team-1' } } }, after })));
+    for (const { url, init, req } of r.sent) {
+      expect([url, init.headers.Authorization, init.redirect]).toEqual(['https://api.linear.app/graphql', KEY, 'error']);
+      expect(req.query).not.toMatch(/comment|mutation/i);
+    }
+    expect(r.out + r.err).not.toContain(KEY);
+  });
+
+  it('counts the issues past the 200 the page takes, marks a long text as cut, and stays under 2 MB with a text left out, never an issue', async () => {
+    const many = await fetchOpen([{ body: page(Array.from({ length: 250 }, (_, i) => node(i + 1, { description: '\u00e5'.repeat(30_000) }))) }]);
+    const got = IS.readAnswer(many.out);
+    expect([got.failed, got.list.length, got.given]).toEqual([undefined, 200, 250]);
+    expect(got.list[0]).toMatchObject({ cut: true });
+    expect(got.list[0].text).toHaveLength(20_000);
+    // Without its text the item says so, and a check of it says that it did not read all.
+    expect(got.list[199]).toMatchObject({ key: 'ENG-200', noText: true, cut: true });
+    const whole = IS.readAnswer((await fetchOpen([{ body: page([node(1)]) }])).out);
+    expect(whole.list[0]).not.toHaveProperty('cut');
+  });
+
+  it('leaves out what linear-sync made, and an issue moved to another team keeps the key its task has', async () => {
+    const files = { 'hooks/linear-sync.json': { tasks: { 'T-1': { issue: 'ENG-1', issueId: uuid(1) } } }, 'linear/linear.json': { links: { [uuid(3)]: { issue: 'OPS-7', task: 'LIN-OPS-7' } } } };
+    const r = await fetchOpen([{ body: page([node(1), node(2, { description: 'Ravenseat task T-2 (class K).' }), node(3)]) }], { files });
+    expect(r.issues!.map((x) => x.key)).toEqual(['OPS-7']);
+  });
+
+  const first = { body: page([node(1)], true, 'c1') };
+  it.each<[string, Answer[], RegExp, { env?: Record<string, string>; files?: Record<string, unknown> }?]>([
+    ['no key', [first], /LINEAR_API_KEY is not set/, { env: {} }],
+    ['a wrong key', [{ status: 401, body: {} }], /refused the key/],
+    ['the rate limit', [{ status: 400, body: { errors: [{ extensions: { code: 'RATELIMITED' } }] } }], /rate limit/],
+    ['no answer', [{ throws: 'TimeoutError' }], /no answer from Linear \(TimeoutError\)/],
+    ['a second page that fails', [first, { status: 503, body: {} }], /HTTP 503/],
+    ['an answer without a list', [first, { body: page(null) }], /without a list of issues/],
+    ['a page that does not say if there are more', [{ body: { data: { issues: { nodes: [node(1)] } } } }], /did not say if there are more/],
+    ['more pages, but not where', [{ body: page([node(1)], true) }], /did not say if there are more/],
+    ['the same page twice', [first], /same page twice/],
+    ['too little time', [{ ...first, tookMs: 26_000 }], /too slow/],
+    ['a damaged linear.json', [first], /linear\.json is damaged/, { files: { 'linear/linear.json': '{ half' } }],
+    ['a damaged linear-sync.json', [first], /linear-sync\.json is damaged/, { files: { 'hooks/linear-sync.json': '{ half' } }],
+  ])('%s: exit 1 and one plain line, never a short list', async (_name, answers, why, more = {}) => {
+    const r = await fetchOpen(answers, more);
+    expect([r.code, r.out, r.err]).toEqual([1, '', [expect.stringMatching(why)]]);
+    expect(r.err[0]).toMatch(/^linear: /);
+    expect(r.err[0]).not.toContain(KEY);
+  });
+
+  it('is a source of issues with no interval of its own, and only a task the plugin itself added counts as made by the label', () => {
+    const { plugin, error } = PM.checkManifest(JSON.parse(fs.readFileSync(path.join(__dirname, EX, 'linear', 'ravenseat-plugin.json'), 'utf8')));
+    expect([error, IS.isSource(plugin), plugin.issues.every]).toEqual([null, true, null]);
+    const { source } = LP.taskFor({ id: uuid(1), identifier: 'ENG-1', title: 'x' }, 'LIN-ENG-1');
+    expect(IS.labelSourceLine({ source, added_by: 'hook:linear' })).toBe('Issue linear:ENG-1');
+    for (const added_by of ['hook:other', 'owner', undefined]) expect(IS.labelSourceLine({ source, added_by })).toBeNull();
   });
 });
 

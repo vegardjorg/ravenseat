@@ -577,14 +577,35 @@ function checkIds() {
   return words.length ? idsFromArgs(words) : null;
 }
 
-/** The task or plan id an item is linked to now (H2), as linked(item). A plugin's item is found by the task's `source`. */
+/**
+ * The task or plan id an item is linked to now (H2), as linked(item). A plugin's item is found by the task's `source`: that of
+ * an import here, else that of the plugin's own import by a label.
+ */
 function linkedIn(repo) {
   const { tasks, entries } = linkedNow();
-  const bySource = new Map(tasks.map((t) => [t.source, t.id]));
+  const bySource = new Map([...tasks.map((t) => [IS().labelSourceLine(t), t.id]), ...tasks.map((t) => [t.source, t.id])]);
   return (x) => {
     if (x.source !== ST().GITHUB) return bySource.get(IS().sourceLine(x)) ?? null;
     return repo ? GI().alreadyLinked({ repo, number: Number(x.key) }, tasks, entries) : null;
   };
+}
+
+/**
+ * `ravenseat info <source>:<key> [--json]`: the task or plan a fetched issue was made into. Returns false for an id that is no
+ * such issue. Never a word of the issue itself: agents and plugins may run this. The plugin linear asks it before it adds a task.
+ */
+export function infoIssue(id) {
+  const [source, ...rest] = id.split(':');
+  const key = rest.join(':');
+  if (!ST().SOURCE.test(source) || !ST().KEY.test(key)) return false;
+  const store = readStore();
+  const known = Object.hasOwn(store.items, id) ? store.items[id] : null;
+  // Also without an item: the task stays when the store starts over.
+  const importedAs = known?.importedAs ?? linkedIn(store.sources[ST().GITHUB]?.repo ?? null)({ source, key });
+  if (!known && !importedAs) return false;
+  if (a.includes('--json')) console.log(JSON.stringify({ id, importedAs }));
+  else console.log(importedAs ? `${id} was made into ${importedAs}.` : `${id} is not made into a task or a plan: ${CLI} issues review`);
+  return true;
 }
 
 /** The pulse waits at most this long for the store lock; then it says nothing this time (information only). */

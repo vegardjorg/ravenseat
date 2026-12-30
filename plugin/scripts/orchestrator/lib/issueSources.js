@@ -72,7 +72,8 @@ function isDue(store, source, nowMs) {
 /**
  * What a plugin's script printed, as { list, given } or { failed, detail }. An answer with items and not one usable is a
  * failure, so nonsense never closes what is stored. given: how many it had, also those left out. text goes to the caller
- * only: the store never keeps it. cut: the text was longer. noText: it had none, not even an empty one.
+ * only: the store never keeps it. cut: this is not the whole text, so a check says it did not read all. noText: it had
+ * none, not even an empty one.
  */
 function readAnswer(stdout, mask = String) {
   const no = (detail) => ({ failed: 'answer', detail });
@@ -90,7 +91,7 @@ function readAnswer(stdout, mask = String) {
     if (!isObject(x) || typeof x.key !== 'string' || !ST.KEY.test(x.key) || typeof x.title !== 'string') continue;
     const given = str(x.text);
     const text = given ?? '';
-    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { cut: true } : {}), ...(given === null ? { noText: true } : {}) });
+    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX || given === null ? { cut: true } : {}), ...(given === null ? { noText: true } : {}) });
   }
   if (a.issues.length && !list.size) return no('no item has both a key and a title');
   return { list: [...list.values()], given: a.issues.length };
@@ -178,6 +179,15 @@ function taskIdFor(item, used) {
 const sourceLine = (item) => `Issue ${ST.idOf(item.source, item.key)}`;
 
 /**
+ * The sourceLine of the issue that the plugin linear made this task from by its label, or null. The plugin writes
+ * "Linear issue ENG-12 (<uuid>)" and looks for the uuid there, so its tasks keep that form.
+ */
+function labelSourceLine(task) {
+  const key = task.added_by === 'hook:linear' ? /^Linear issue (\S+) \([0-9a-f-]{36}\)$/i.exec(task.source ?? '')?.[1] : null;
+  return key ? sourceLine({ source: 'linear', key }) : null;
+}
+
+/**
  * The text of the plan or task an item becomes. Only the title can be looked at for claims: the store has no other text. From a
  * trusted source it is not looked at.
  */
@@ -219,4 +229,4 @@ function taskFor(item, { id, project = null, direct = null }) {
   };
 }
 
-module.exports = { FEATURE, DEFAULT_EVERY, intervalOf, isSource, anyHooks, sourcePlugins, sourcesOn, isDue, readAnswer, fetchPlugin, pageData, taskIdFor, sourceLine, importNote, taskFor };
+module.exports = { FEATURE, DEFAULT_EVERY, intervalOf, isSource, anyHooks, sourcePlugins, sourcesOn, isDue, readAnswer, fetchPlugin, pageData, taskIdFor, sourceLine, labelSourceLine, importNote, taskFor };

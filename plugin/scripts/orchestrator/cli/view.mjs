@@ -478,8 +478,12 @@ export function cmdInfo() {
   const o = infoQueue.tasks.find((x) => x.id === id);
   if (!o && a.includes('--discussion')) die(`--discussion is for tasks, and ${id} is not a task.`);
   // No task: a plan entry or a finding is shown as `plan get` shows it, any other id is unknown (cli/plans.mjs, loaded
-  // only here so show and state do not pay for it). The caller need not wait: nothing else runs after it.
-  if (!o) return import('./plans.mjs').then((m) => m.infoPlanEntry(id));
+  // only here so show and state do not pay for it). An id with a ":" is first looked up as a fetched issue, linear:ENG-12
+  // (cli/issues.mjs). The caller need not wait: nothing else runs after it.
+  if (!o) {
+    const isIssue = id.includes(':') ? import('./issues.mjs').then((m) => m.infoIssue(id)) : Promise.resolve(false);
+    return isIssue.then((shown) => shown || import('./plans.mjs').then((m) => m.infoPlanEntry(id)));
+  }
   if (a.includes('--discussion')) {
     // What was said about the task and what came of it (lib/taskDiscussion.js), the same list as the board's Discussion.
     const TD = require('./lib/taskDiscussion.js');
