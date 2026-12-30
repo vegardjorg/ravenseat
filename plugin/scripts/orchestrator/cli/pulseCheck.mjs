@@ -550,7 +550,7 @@ function wakeRound(args) {
   }
   // This caller's own keys; a STUCK display line of the sweep is not printed here, so its memory is only kept.
   const display = new Set(s.sweep.lines.map((l) => PS.describe(l)?.key));
-  const prs = prFollowStep(s.live, { heldIds: s.heldIds, cursor: readCursor(), offline: false });
+  const prs = prFollowStep(s.live, { heldIds: s.heldIds, cursor: readCursor(), offline: false, remindMin: Infinity });
   const keep = (key) => display.has(key) || key.startsWith(HELPER_KEY) || key.startsWith(PR_SAID_KEY) || !(key.startsWith('wake ') || key.startsWith('stuck '));
   const scheduled = scheduledCi();
   const all = [

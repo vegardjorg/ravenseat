@@ -25,6 +25,8 @@ const PRF = require('./lib/pullRequest.js');
 const GI = require('./lib/githubIssues.js');
 const PS = require('./lib/pulseSaid.js');
 const SF = require('./lib/stateFile.js');
+const PR = require('./lib/parkReentry.js');
+const { makeRunner } = require('./lib/conflictPredict.js');
 const { MERGED_ACTION_EXIT } = require('./lib/mergedExit.js');
 
 const DUE_MS = 5 * 60_000;
@@ -73,6 +75,25 @@ function lineComments(run, reviewId) {
 }
 
 /**
+ * Who of those that ask for changes can write to the repo: review id to true or false. One call however many ask; a
+ * failed one gives an empty map, and unknown is never taken as access. `gh pr view` does not have it.
+ */
+function writeAccess(run, pr) {
+  const [owner, name] = String(pr.repo).split('/');
+  const query =
+    'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { ' +
+    'reviews(last: 100, states: [CHANGES_REQUESTED]) { nodes { id authorCanPushToRepository } } } } }';
+  const r = run(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]);
+  try {
+    const nodes = r.code === 0 ? JSON.parse(r.out)?.data?.repository?.pullRequest?.reviews?.nodes : null;
+    const known = (Array.isArray(nodes) ? nodes : []).filter((n) => typeof n?.authorCanPushToRepository === 'boolean');
+    return new Map(known.map((n) => [String(n.id), n.authorCanPushToRepository]));
+  } catch {
+    return new Map(); // error-ignored: unknown for all of them, which gives a line and no round
+  }
+}
+
+/**
  * Asks about each pull request and says what follows. Everything it touches is passed in.
  * @param {{ tasks: object[], run: Function, now: string, base: string, isLive: (o: object) => boolean,
  *   isSent: (o: object) => boolean, save: (id: string, text: string) => string, scan?: Function }} x
@@ -84,7 +105,7 @@ export function followRound({ tasks, run, now, base, isLive, isSent, save, scan 
   const out = { seen: [], merged: [], trouble: null };
   for (const o of tasks) {
     const r = run(['pr', 'view', String(o.pr.number), '--repo', o.pr.repo, '--json', PRF.VIEW_FIELDS]);
-    const view = r.code === 0 ? PRF.viewOf(r.out, o.pr.number) : null;
+    let view = r.code === 0 ? PRF.viewOf(r.out, o.pr.number) : null;
     if (!view) {
       out.trouble ??= r.code === 0 ? `the answer about ${o.pr.url} could not be read` : ghTrouble(r, o.pr.repo);
       if (r.missing || r.timedOut) break; // the next one would wait just as long
@@ -96,6 +117,7 @@ export function followRound({ tasks, run, now, base, isLive, isSent, save, scan 
       if (!live) out.merged.push(o.id);
       continue;
     }
+    view = PRF.withAccess(view, view.state === 'open' && PRF.asksOf(view).length ? writeAccess(run, o.pr) : new Map());
     const needs = live || !isSent(o) ? [] : PRF.needsOf(o.pr, view);
     const keys = needs.map((n) => n.key);
     let ask = null;
@@ -178,7 +200,8 @@ export function nextState(was, { trouble, finished, now }) {
 const branchOf = (o) => o.branch || branchFor(o.id);
 const tipOf = (o) => git(['rev-parse', '-q', '--verify', `refs/heads/${branchOf(o)}`]);
 const isSentHere = (o) => PRF.isSent(o, tipOf(o));
-const isLiveHere = (o) => Boolean(runningAttempt(o, attemptRows([o])));
+/** An agent works on it. A round that continues the agent that delivered opens no attempt: idleReview knows of it. */
+export const isLiveHere = (o) => Boolean(runningAttempt(o, attemptRows([o]))) || !require('./lib/logic/conflicts.js').idleReview(o);
 
 function saveFindings(id, text) {
   const dir = path.join(FOLDER, FINDINGS_DIR);
@@ -214,6 +237,7 @@ export async function cmdPrFollow() {
   for (const f of finished) say(f.out.trim());
   for (const s of r.seen) {
     const o = read().tasks.find((x) => x.id === s.id);
+    if (o && PRF.unclearLine(o)) say(PRF.unclearLine(o));
     if (o?.pr) say(PRF.askLine(o, CLI) ?? `${o.id}: PR #${o.pr.number}: ${PRF.boardView(o.pr)?.words ?? o.pr.state} (${o.pr.url})`);
   }
   if (r.trouble) say(`GitHub gave no answer: ${r.trouble}. What was seen last stands.`);
@@ -245,6 +269,7 @@ export function pulseLines({ tasks, state, now, isLive }) {
   const items = [
     ...news.map((n) => ({ id: n.id, line: n.line, once: { key: `${SAID_KEY}news ${n.id}`, sig: n.line, kind: 'owner' } })),
     ...open.filter((o) => o.pr.state === 'closed').map((o) => ({ id: o.id, line: PRF.closedLine(o, CLI), once: { key: `${SAID_KEY}closed ${o.id}`, sig: `${o.pr.url} ${o.pr.head}`, kind: 'owner' } })),
+    ...open.filter((o) => PRF.unclearLine(o)).map((o) => ({ id: o.id, line: PRF.unclearLine(o), once: { key: `${SAID_KEY}unclear ${o.id}`, sig: o.pr.unclear.join(), kind: 'owner' } })),
     ...open.filter((o) => PRF.askLine(o) && !isLive(o)).map((o) => ({ id: o.id, line: PRF.askLine(o, CLI), once: { key: `${SAID_KEY}ask ${o.id}`, sig: o.pr.ask.keys.join(), kind: 'pr' } })),
   ];
   const silent = open.length && state.failing_since && older(state.failing_since, HOUR_MS, now);
@@ -254,11 +279,12 @@ export function pulseLines({ tasks, state, now, isLive }) {
 
 /**
  * The pull requests in one pulse: starts a round when one is due, and gives what is new to tell. Nothing at all with the
- * setting off. `offline` false: the caller prints no display line, so none is marked as said. Never throws.
+ * setting off. `offline` false: the caller prints no display line, so none is marked as said. `remindMin`: when an
+ * unhandled item is said again (default: pulseSaid's hour). Never throws.
  * @returns {{ items: { id: string, line: string }[], lines: string[], waits: Set<string> }} waits: the tasks that wait
  *   for people on GitHub, so no other line should ask for their merge
  */
-export function prFollowStep(queue, { heldIds = new Set(), cursor = null, full = false, skip = false, offline = true, now = Date.now(), start = kick } = {}) {
+export function prFollowStep(queue, { heldIds = new Set(), cursor = null, full = false, skip = false, offline = true, remindMin, now = Date.now(), start = kick } = {}) {
   const out = { items: [], lines: [], waits: new Set() };
   try {
     if (!PRF.isOn(CONFIG) || queueBranchId()) return out;
@@ -273,7 +299,7 @@ export function prFollowStep(queue, { heldIds = new Set(), cursor = null, full =
     const items = l.items.filter((x) => !heldIds.has(x.id));
     const once = new Map(items.map((x) => [x.line, x.once]));
     if (offline && l.offline) once.set(l.offline, { key: OFFLINE_KEY, sig: String(readState().failing_since), kind: 'owner' });
-    const said = PS.apply(FOLDER, [...once.keys()], { cursor, full, skip, cli: CLI, once, keep: (key) => !key.startsWith(SAID_KEY) || (!offline && key === OFFLINE_KEY) });
+    const said = PS.apply(FOLDER, [...once.keys()], { cursor, full, skip, cli: CLI, once, remindMin, keep: (key) => !key.startsWith(SAID_KEY) || (!offline && key === OFFLINE_KEY) });
     out.items = items.filter((x) => !said.hidden.has(x.line));
     if (offline && l.offline && !said.hidden.has(l.offline)) out.lines.push(l.offline);
   } catch (e) {
@@ -284,13 +310,19 @@ export function prFollowStep(queue, { heldIds = new Set(), cursor = null, full =
 
 // ---- Before a fix round --------------------------------------------------------------------------------------------------
 
+/** A linked worktree has a git folder of its own; the main checkout's is the common one. No answer counts as the main one. */
+function isLinked({ ok, out }) {
+  const [own, common] = String(out ?? '').split(/\r?\n/);
+  return ok && !!common && own !== common;
+}
+
 /**
  * The base and the task's branch as GitHub has them, before a round builds on them: commits someone else sent to the
- * branch are taken in when nothing here has parted from them, never by force. `folder`: the worktree that has the
- * branch, or null.
- * @returns {{ stop: string|null, lines: string[] }} stop: they have parted, so a person must bring them together
+ * branch are taken in when nothing here has parted from them, never by force. `holder` gives the worktree that has the
+ * branch, or null, and throws when that is unknown: a branch is never moved under a worktree, nor in the main checkout.
+ * @returns {{ stop: string|null, lines: string[] }} stop: a person must do something first
  */
-export function branchForRound({ o, branch, folder, root = GIT_ROOT, cfg = CONFIG, dataFolder = FOLDER, git: g = gitIn, base = fetchBase }) {
+export function branchForRound({ o, branch, holder = (b) => PR.holderOf(makeRunner(root), b), root = GIT_ROOT, cfg = CONFIG, dataFolder = FOLDER, git: g = gitIn, base = fetchBase }) {
   if (!PRF.isOpen(o)) return { stop: null, lines: [] };
   const remote = cfg.remote || 'origin';
   const there = `refs/remotes/${remote}/${branch}`;
@@ -303,9 +335,18 @@ export function branchForRound({ o, branch, folder, root = GIT_ROOT, cfg = CONFI
   const theirs = g(root, ['rev-parse', '-q', '--verify', there]).out;
   const holds = (ancestor, of) => g(root, ['merge-base', '--is-ancestor', ancestor, of]).ok;
   if (!tip || !theirs || holds(theirs, tip)) return { stop: null, lines: [] };
+  const newer = `STOP: ${o.id}: someone sent commits to ${branch} on GitHub`;
+  let folder;
+  try {
+    folder = holder(branch);
+  } catch (e) {
+    return { stop: `${newer}, and they were not taken in: ${e?.message ?? e}. Nothing was changed. Run this again.`, lines: [] };
+  }
   if (!holds(tip, theirs))
     return { stop: `STOP: ${o.id}: ${branch} here and on GitHub have parted: both have commits the other has not. Nothing was changed. Merge ${remote}/${branch} into ${branch} in ${folder ?? 'a worktree of it'}, then run this again.`, lines: [] };
+  if (folder && !isLinked(g(folder, ['rev-parse', '--git-dir', '--git-common-dir'])))
+    return { stop: `${newer}, and they were not taken in: the main checkout (${folder}) has that branch. Nothing was changed. Switch it to another branch, then run this again.`, lines: [] };
   const moved = folder ? g(folder, ['merge', '--ff-only', theirs]) : g(root, ['update-ref', `refs/heads/${branch}`, theirs, tip]);
-  if (!moved.ok) return { stop: `STOP: ${o.id}: someone sent commits to ${branch} on GitHub, and they could not be taken in here: ${cleanError(moved.err)}. Nothing was changed.`, lines: [] };
+  if (!moved.ok) return { stop: `${newer}, and they could not be taken in here: ${cleanError(moved.err)}. Nothing was changed.`, lines: [] };
   return { stop: null, lines: [`${o.id}: took in the commits others sent to ${branch} on GitHub (${tip.slice(0, 7)} to ${theirs.slice(0, 7)}).`] };
 }

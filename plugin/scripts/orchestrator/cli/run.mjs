@@ -2558,7 +2558,7 @@ export function cmdResume() {
       console.log(`Saved ${saved.files} uncommitted file(s) in ${deadWorktree} as one WIP commit on ${branch} (${saved.sha.slice(0, 12)}).`);
   }
   // An open pull request (merge.deliver pull-request): the round builds on what GitHub has now, also others' commits.
-  const onGitHub = branchForRound({ o, branch, folder: holderPath });
+  const onGitHub = branchForRound({ o, branch });
   if (onGitHub.stop) die(onGitHub.stop);
   for (const l of onGitHub.lines) console.log(l);
   const pullRequest = reason === 'fix' && !!roundFindings && PRF.isFindings(readText(roundFindings));

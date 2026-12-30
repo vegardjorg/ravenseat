@@ -182,11 +182,10 @@ function mergeStateOf(x) {
   return x.mergeStateStatus === 'BEHIND' ? 'behind' : null;
 }
 
-/** One review as gh gives it; `by` is what GitHub says the author is to the repo. */
+/** One review as gh gives it. If its author can write to the repo is not in there (withAccess). */
 const reviewOf = (r) => ({
   id: String(r?.id ?? ''),
   author: String(r?.author?.login ?? ''),
-  by: String(r?.authorAssociation ?? ''),
   state: String(r?.state ?? ''),
   at: String(r?.submittedAt ?? ''),
   commit: r?.commit?.oid ?? null,
@@ -226,9 +225,13 @@ function viewOf(out, number) {
 /**
  * task.pr after GitHub answered. The head is taken over only when it was merged: until then it is what was sent, and
  * `remote_head` is what the branch holds on GitHub. `wants_changes`: people wait for us, and no round has answered them.
+ * `unclear`: the asks that get a line and no round (unclearAsks). A view without access (`merge <id>`) leaves both as
+ * they were.
  */
 function seenRecord(pr, view, now) {
   const handled = new Set(pr.handled ?? []);
+  const unclear = view.access ? unclearAsks(pr, view) : [];
+  const waits = unclear.length > 0 || wantedReviews(view).some((r) => r.commit === view.head || !handled.has(reviewKey(r)));
   return {
     ...pr,
     state: view.state,
@@ -236,7 +239,7 @@ function seenRecord(pr, view, now) {
     decision: view.decision,
     merge: view.merge,
     remote_head: view.head,
-    wants_changes: wantedReviews(view).some((r) => r.commit === view.head || !handled.has(reviewKey(r))),
+    ...(view.access ? { wants_changes: waits, unclear } : {}),
     checked_at: now,
     ...(view.state === 'merged' ? { merge_commit: view.mergeCommit, head: view.head } : {}),
   };
@@ -269,24 +272,39 @@ const undoStop = (o, cli = 'ravenseat') =>
 
 // ---- What an open one needs from us --------------------------------------------------------------------------------------
 
-/** Who can hold a merge back with a review. On a public repo anyone can press "Request changes". */
-const TEAM = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const reviewKey = (r) => `review:${r.id}`;
 const HANDLED_MAX = 50;
 
 /**
- * The reviews that ask for changes now: each person's last word (a comment takes none back), from people with access. A
- * review GitHub itself counts is taken also when it does not say who the author is.
+ * The view with what GitHub says about each review's author: `canPush` true, false, or null when it did not say.
+ * @param {Map<string, boolean>} access  review id to write access
  */
-function wantedReviews(view) {
+const withAccess = (view, access) => ({ ...view, access: true, reviews: view.reviews.map((r) => ({ ...r, canPush: access.get(r.id) ?? null })) });
+
+/** The reviews that ask for changes now, from anyone: each person's last word (a comment takes none back). */
+function asksOf(view) {
   const last = new Map();
   for (const r of view.reviews) {
     if (['COMMENTED', 'PENDING'].includes(r.state)) continue;
     if (!last.has(r.author) || r.at >= last.get(r.author).at) last.set(r.author, r);
   }
-  const asks = [...last.values()].filter((r) => r.state === 'CHANGES_REQUESTED');
-  const team = asks.filter((r) => TEAM.has(r.by));
-  return team.length || view.decision !== 'CHANGES_REQUESTED' ? team : asks;
+  return [...last.values()].filter((r) => r.state === 'CHANGES_REQUESTED');
+}
+
+/** The asks a round may act on. On a public repo anyone can press "Request changes", so only a known write access counts. */
+const wantedReviews = (view) => asksOf(view).filter((r) => r.canPush === true);
+
+/**
+ * The keys of the asks that get a line and no round, so none disappears quietly: GitHub did not say if the author can
+ * write, or it counts a request while no one known to have write access asks. A stranger's ask that GitHub does not count
+ * holds nothing back, and gets no line.
+ */
+function unclearAsks(pr, view) {
+  const handled = new Set(pr.handled ?? []);
+  const asks = asksOf(view);
+  const open = asks.filter((r) => r.canPush !== true && !handled.has(reviewKey(r)));
+  if (view.decision === 'CHANGES_REQUESTED' && open.length === asks.length) return open.length ? open.map(reviewKey) : ['review:unknown'];
+  return open.filter((r) => r.canPush === null).map(reviewKey);
 }
 
 /**
@@ -327,6 +345,12 @@ const askLine = (o, cli = 'ravenseat') =>
     ? `PR FIX ${o.id}: ${o.pr.ask.words} on ${String(o.pr.ask.head).slice(0, 7)}, ${o.pr.url}. Next: ${cli} resume ${o.id} --reason fix --findings-file "${o.pr.ask.file}"`
     : null;
 
+/** The pulse's line for an ask that gets no round (unclearAsks), or null. Nothing of what was written is in it. */
+const unclearLine = (o) =>
+  isOpen(o) && o.pr.unclear?.length
+    ? `PR REVIEW ${o.id}: someone asked for changes on ${o.pr.url}, but GitHub does not show that they can write to the repository, so there is no fix round for it. Read it there.`
+    : null;
+
 /** What the board says beside "PR #7". */
 function boardWords(pr) {
   if (pr.state !== 'open') return pr.state === 'merged' ? 'merged' : 'closed without a merge';
@@ -351,16 +375,15 @@ const FINDINGS_MARK = '<!-- ravenseat: what a pull request needs -->';
 const isFindings = (text) => String(text ?? '').startsWith(FINDINGS_MARK);
 /** The most of other people's text in one file, in bytes, as for an imported issue (lib/githubIssues.js). */
 const TEXT_MAX_BYTES = 20 * 1024;
-/** Control and direction characters: they can hide or reorder text for the one who reads it. */
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g; // eslint-disable-line no-control-regex
 
 /**
- * Text from GitHub as quoted data: cut to `max` bytes, in a fence longer than any backtick run in it, so it cannot close
- * the fence and write after it. With a secret in it only the rules are named. A scan that fails counts as a secret.
+ * Text from GitHub as quoted data, without characters that show nothing (they hide text, and split a secret past the
+ * scan): cut to `max` bytes, in a fence longer than any backtick run in it, so it cannot close the fence and write after
+ * it. With a secret in it only the rules are named. A scan that fails counts as a secret.
  * @returns {{ lines: string[], bytes: number }}
  */
 function quoted(text, { max, scan }) {
-  const raw = String(text ?? '').replace(/\r\n?/g, '\n').replace(HIDDEN, '');
+  const raw = require('./githubIssues.js').cleanText(text);
   let rules;
   try {
     rules = scan(raw);
@@ -460,5 +483,5 @@ function wiredOnly({ wired, against, tip, git }) {
 module.exports = {
   KEY, MODES, ON_LINE, isOn, trackBaseOf, baseName, conflictText, configStop, settingRefusal, turnsOn, ownerLineRefusal, isOpen, isSent, taskStop,
   openPrOf, createdPrOf, prRecord, VIEW_FIELDS, checksOf, viewOf, seenRecord, openLine, closedLine, lastKnown, cancelLine, undoStop, wiredOnly,
-  wantedReviews, needsOf, needWords, roundMade, askLine, boardView, findingsText, isFindings,
+  withAccess, asksOf, needsOf, needWords, roundMade, askLine, unclearLine, boardView, findingsText, isFindings,
 };

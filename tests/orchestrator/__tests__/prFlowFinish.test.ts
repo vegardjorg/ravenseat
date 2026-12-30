@@ -111,6 +111,17 @@ describe('a pull request merged on GitHub finishes the task (E2E: a local bare r
     expect(pulse.out).not.toMatch(/IDLE A|JAMMED A/);
     expect(t.run('pulse-check', '--agent').out).not.toContain('PR FIX A');
     await loopTurn();
+    // With the branch in the main checkout nothing is moved there.
+    const sent = t.tip();
+    t.g(['switch', '-q', '--detach'], t.worktree);
+    t.g(['switch', '-q', 'queue/A'], t.repo);
+    const main = t.run('resume', 'A', '--reason', 'fix', '--findings-file', ask.file);
+    expect(main.code).toBe(1);
+    expect(main.out).toMatch(/STOP: A: .*the main checkout \(.*\) has that branch\. Nothing was changed/);
+    expect(t.tip()).toBe(sent);
+    t.g(['switch', '-q', 'develop'], t.repo);
+    t.g(['switch', '-q', 'queue/A'], t.worktree);
+    await loopTurn();
     const r = t.run('resume', 'A', '--reason', 'fix', '--findings-file', ask.file);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('took in the commits others sent to queue/A');

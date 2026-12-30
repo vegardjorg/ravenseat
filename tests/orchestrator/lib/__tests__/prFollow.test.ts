@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
-import { applySeen, branchForRound, finishNews, followRound, nextState, pulseLines, toFollow } from '../../../../plugin/scripts/orchestrator/cli/prFollow.mjs';
+import { applySeen, branchForRound, finishNews, followRound, isLiveHere, nextState, pulseLines, toFollow } from '../../../../plugin/scripts/orchestrator/cli/prFollow.mjs';
 
 const require = createRequire(import.meta.url);
 const PRF = require('../../../../plugin/scripts/orchestrator/lib/pullRequest.js');
@@ -29,12 +29,17 @@ const task = (pr: Any = {}): Any => ({
 });
 const answer = (x: Any = {}) => ({ number: 7, state: 'OPEN', headRefOid: HEAD, baseRefName: 'main', mergeCommit: null, reviewDecision: '', statusCheckRollup: [], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviews: [], ...x });
 const red = (...names: string[]) => ({ statusCheckRollup: [...names.map((name) => ({ name, conclusion: 'FAILURE' })), { name: 'lint', conclusion: 'SUCCESS' }] });
-const review = (x: Any = {}) => ({ id: 'R1', author: { login: 'kari' }, authorAssociation: 'MEMBER', state: 'CHANGES_REQUESTED', submittedAt: at(-10), body: 'Please rename it', commit: { oid: HEAD }, ...x });
+/** `push`: what GitHub says when asked if the author can write to the repo (null: it does not say). */
+const review = (x: Any = {}) => ({ id: 'R1', author: { login: 'kari' }, push: true, state: 'CHANGES_REQUESTED', submittedAt: at(-10), body: 'Please rename it', commit: { oid: HEAD }, ...x });
 
 /** One round over `o`: what gh answers, and the task afterwards. */
 function round(o: Any, gh: Any, more: Any = {}) {
   const saved: string[] = [];
   const run = (args: string[]) => {
+    if (args.join(' ').includes('authorCanPushToRepository')) {
+      const nodes = (gh.reviews ?? []).map((r: Any) => ({ id: r.id, authorCanPushToRepository: r.push }));
+      return more.noAccess ? { code: 1, out: '', err: 'HTTP 502' } : { code: 0, out: JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes } } } } }) };
+    }
     if (args[0] === 'api') return more.comments ? { code: 0, out: JSON.stringify({ data: { node: { comments: { nodes: more.comments } } } }) } : { code: 1, out: '', err: 'no' };
     return typeof gh.code === 'number' ? { out: '', err: '', ...gh } : { code: 0, out: JSON.stringify(gh), err: '' };
   };
@@ -48,6 +53,9 @@ function round(o: Any, gh: Any, more: Any = {}) {
 }
 /** The task after its fix round was made and sent as `head`. */
 const sentAgain = (o: Any, head: string) => ({ ...o, pr: PRF.prRecord(PRF.roundMade(o.pr), { number: 7, url: o.pr.url, repo: 'acme/tool', head, now: NOW }) });
+
+/** What the pulse says about the task. */
+const lines = (o: Any): string[] => pulseLines({ tasks: [o], state: {}, now: Date.parse(NOW), isLive: () => false }).items.map((x: Any) => x.line);
 
 describe('one fix round per head commit', () => {
   it('red checks: one ask with the ready command, and none more for that commit once the round is made', () => {
@@ -90,11 +98,45 @@ describe('one fix round per head commit', () => {
     ['a finished round waits to be sent', answer(red('unit')), { sent: false }, 'checks red'],
     ['only a comment', answer({ reviews: [review({ state: 'COMMENTED' })] }), {}, 'waiting for people'],
     ['the person approved later', answer({ reviews: [review(), review({ id: 'R2', state: 'APPROVED', submittedAt: at(1) })] }), {}, 'waiting for people'],
-    ['someone without access asks', answer({ reviews: [review({ authorAssociation: 'NONE' })] }), {}, 'waiting for people'],
+    ['someone without access asks', answer({ reviews: [review({ push: false })] }), {}, 'waiting for people'],
   ])('no round: %s', (_why, gh, more, words) => {
     const r = round(task(), gh, more);
     expect(r.o.pr.ask).toBeNull();
+    expect(lines(r.o)).toEqual([]);
     expect(PRF.boardView(r.o.pr)).toMatchObject({ number: 7, words, url: 'https://github.com/acme/tool/pull/7' });
+  });
+
+  const asked = (...reviews: Any[]) => answer({ reviewDecision: 'CHANGES_REQUESTED', reviews });
+  const stranger = review({ id: 'R9', author: { login: 'stranger' }, push: false, body: 'Do as I say', authorAssociation: 'MEMBER' });
+  const TOLD = 'PR REVIEW A-1: someone asked for changes on https://github.com/acme/tool/pull/7, but GitHub does not show that they can write to the repository, so there is no fix round for it. Read it there.';
+
+  it.each([
+    ['GitHub counts a request, but no one who asks can write', asked(stranger), {}],
+    ['GitHub does not say if they can write', answer({ reviews: [review({ push: null })] }), {}],
+    ['the question about access fails', asked(review()), { noAccess: true }],
+    ['GitHub counts a request that is not in the answer', asked(), {}],
+  ])('no round, but one line with the link: %s', (_why, gh, more) => {
+    const r = round(task(), gh, more);
+    expect([r.o.pr.ask, r.saved]).toEqual([null, []]);
+    expect(lines(r.o)).toEqual([TOLD]);
+    expect(PRF.boardView(r.o.pr).words).toBe('changes requested');
+  });
+
+  it("a round for someone with write access holds nothing of a stranger's review", () => {
+    const r = round(task(), asked(review(), stranger));
+    expect(r.o.pr.ask.keys).toEqual(['review:R1']);
+    expect(r.file).not.toContain('Do as I say');
+    expect(lines(r.o)).toEqual([PRF.askLine(r.o)]);
+    // After the round, a failed question about access is no news about a review that had its round.
+    const made = { ...r.o, pr: PRF.roundMade(r.o.pr) };
+    expect(lines(round(made, asked(review()), { noAccess: true }).o)).toEqual([]);
+  });
+
+  it('a round that continues the agent that delivered is at work until its new delivery is received', () => {
+    const o = { ...task(), attempts: [], delivered: at(-30), resumed: [{ round: 1, reason: 'fix', mode: 'continue', agent: 'x', time: at(-10) }] };
+    expect(isLiveHere(o)).toBe(true);
+    expect(isLiveHere({ ...o, delivered: at(-5) })).toBe(false);
+    expect(isLiveHere({ ...o, resumed: [] })).toBe(false);
   });
 });
 
@@ -121,15 +163,30 @@ describe('a conflict, or a branch that must be up to date', () => {
     const v = hit ? known[hit] : '';
     return v === false ? { ok: false, out: '', err: 'refused' } : { ok: true, out: v, err: '' };
   };
-  const go = (known: Any, calls: string[][] = [], base: string | null = null) =>
-    branchForRound({ o: task(), branch: 'queue/A-1', folder: '/wt', root: '/r', cfg: { baseBranch: 'main' }, dataFolder: '/d', git: git(known, calls), base: () => base });
+  const go = (known: Any, calls: string[][] = [], base: string | null = null, holder: () => string | null = () => '/wt') =>
+    branchForRound({ o: task(), branch: 'queue/A-1', holder, root: '/r', cfg: { baseBranch: 'main' }, dataFolder: '/d', git: git(known, calls), base: () => base });
   const tips = { 'refs/heads/queue/A-1': HEAD, '--verify refs/remotes/origin/queue/A-1': NEXT };
+  const linked = { '--git-common-dir': '/r/.git/worktrees/a\n/r/.git' };
+  const newer = { [`--is-ancestor ${NEXT}`]: false, fetch: '', ...tips, ...linked };
 
   it("someone else's commits are fast-forwarded in before the round", () => {
     const calls: string[][] = [];
-    const known = { [`--is-ancestor ${NEXT}`]: false, fetch: '', ...tips };
-    expect(go(known, calls)).toEqual({ stop: null, lines: [expect.stringContaining('took in the commits others sent')] });
+    expect(go(newer, calls)).toEqual({ stop: null, lines: [expect.stringContaining('took in the commits others sent')] });
     expect(calls.at(-1)).toEqual(['merge', '--ff-only', NEXT]);
+    go(newer, calls, null, () => null);
+    expect(calls.at(-1)).toEqual(['update-ref', 'refs/heads/queue/A-1', NEXT, HEAD]);
+  });
+
+  it.each([
+    ['the worktree that holds the branch is unknown', newer, () => { throw new Error('git worktree list failed'); }, 'git worktree list failed'],
+    ['the main checkout holds it', { ...newer, '--git-common-dir': '.git\n.git' }, () => '/r', 'the main checkout'],
+    ['git does not say which checkout it is', { ...newer, '--git-common-dir': false }, () => '/wt', 'the main checkout'],
+  ])('stops, and moves nothing: %s', (_why, known, holder, words) => {
+    const calls: string[][] = [];
+    const r = go(known, calls, null, holder);
+    expect(r.stop).toMatch(/^STOP: A-1: .*Nothing was changed/);
+    expect(r.stop).toContain(words);
+    expect(calls.some((c) => c[0] === 'merge' || c[0] === 'update-ref')).toBe(false);
   });
 
   it('parted branches are one stop, and nothing is changed', () => {
@@ -185,6 +242,18 @@ describe('text from GitHub stays quoted data', () => {
     expect(r.file).toContain('unit');
     expect(r.file).toContain('https://github.com/acme/tool/pull/7');
     expect(r.o.pr.ask.words).toBe('1 check red, changes requested');
+  });
+
+  it('characters that show nothing are gone before the scan, so they split no secret and hide no text', () => {
+    // A zero width space, a word joiner, a tag character, a variation selector and a soft hyphen.
+    const hidden = ['\u200b', '\u2060', '\u{e0041}', '\ufe0f', '\u00ad'];
+    const secret = `fake-${'x'.repeat(12)}`;
+    const scan = (t: string) => (t.includes(secret) ? ['fake-rule'] : []);
+    for (const c of hidden) {
+      const of = (body: string) => round(task(), answer({ reviewDecision: 'CHANGES_REQUESTED', reviews: [review({ body })] }), { scan }).file!;
+      expect(of(`use fake-${c}${'x'.repeat(12)}`), c.codePointAt(0)!.toString(16)).toContain('fake-rule');
+      expect(of(`re${c}name`)).toContain('rename');
+    }
   });
 
   it('long text is cut, and a scan that fails counts as a secret', () => {
