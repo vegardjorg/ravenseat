@@ -244,6 +244,104 @@ describe('closing an item', () => {
   });
 });
 
+// SCOPE-ASK-1. The commands that ask and the answer that closes: __tests__/reviewItemsFlow.test.ts.
+describe('when the owner is asked before scope drift is closed without a fix', () => {
+  const key = 'reviewer#1:M1';
+  const item = (more: object = {}) => ({ key, code: 'M1', severity: 'M', class: 'scope-drift', status: 'open', file: 'a/b.js', line: 3, text: 'the c part is missing', round: 1, ...more });
+  const reject = { kind: 'rejected', ref: 'wont-fix', note: 'n' };
+  const asks = (x: object, way: object = reject, o: object = {}, queue: object = {}) => {
+    const t = { id: 'T', title: 'T', review_items: [x, item({ key: 'reviewer#1:M2', code: 'M2' }), item({ key: 'reviewer#1:L1', code: 'L1', severity: 'L' })], ...o };
+    return R.scopeToAsk({ tasks: [t], ...queue }, t, [t.review_items[0]], way).length > 0;
+  };
+  const answered = (answer: string, by = 'owner', q: object = {}, id = 'Q-1') => ({
+    question: { [id]: { text: `May ${key} be left out?`, ...q } },
+    resolved: [id],
+    resolutions: { [id]: { answer, by, time: NOW } },
+  });
+  const waits = { merge_waiting_on: ['Q-1'] };
+
+  it('every way that is no fix asks for a HIGH or MEDIUM; a fix, a LOW and another class do not', () => {
+    for (const way of [reject, { ...reject, ref: 'false-positive' }, { kind: 'task', ref: 'B' }, { kind: 'batch', ref: 'batch' }]) {
+      expect(asks(item(), way), JSON.stringify(way)).toBe(true);
+      expect(asks(item({ severity: 'H' }), way)).toBe(true);
+    }
+    expect(asks(item(), { kind: 'fixed', ref: 'abc' })).toBe(false);
+    expect(asks(item({ severity: 'L' }))).toBe(false);
+    expect(asks(item({ class: 'unchecked-error' }))).toBe(false);
+  });
+
+  it('open wiring for its file, or for a file it names, covers it; closed wiring and another file do not', () => {
+    const wired = (file: string, status = 'open', x = item()) => asks(x, reject, { wiring: [{ id: 'W1', file, status }] });
+    expect(wired('a/b.js')).toBe(false);
+    expect(wired('src/app.ts', 'open', item({ text: 'no line in src/app.ts:12 yet' }))).toBe(false);
+    expect(wired('a/b.js', 'closed')).toBe(true);
+    expect(wired('src/app.ts')).toBe(true);
+  });
+
+  it('an owner answer that names it is enough, unless it asks for the part, is not the owner\'s or belongs to another task', () => {
+    expect(asks(item(), reject, waits, answered('Yes, leave it out'))).toBe(false);
+    for (const no of ['Fix it', 'No', 'nei, det må med']) expect(asks(item(), reject, waits, answered(no)), no).toBe(true);
+    expect(asks(item(), reject, waits, answered('Yes', 'orchestrator'))).toBe(true);
+    expect(asks(item(), reject, {}, answered('Yes'))).toBe(true);
+    expect(asks(item(), reject, waits, answered('Yes', 'owner', { text: 'May reviewer#1:M11 be left out?' }))).toBe(true);
+    expect(asks(item(), reject, { merge_waiting_on: ['T.fixcap1'] }, answered('Another fix round', 'owner', {}, 'T.fixcap1'))).toBe(true);
+  });
+
+  it('a duplicate of a HIGH or MEDIUM that is open or fixed asks nothing; of itself, a LOW, a rejected one or one closed in the same call it asks', () => {
+    const dup = (note: string, more: object = {}, o: object = {}) => asks(item(), { kind: 'rejected', ref: 'duplicate', note, ...more }, o);
+    expect(dup('the same as reviewer#1:M2.')).toBe(false);
+    expect(dup('the same as M2')).toBe(false);
+    expect(dup('the same as reviewer#1:M1')).toBe(true);
+    expect(dup('the same as L1')).toBe(true);
+    expect(dup('seen before')).toBe(true);
+    expect(dup('the same as M2', { picked: [key, 'reviewer#1:M2'] })).toBe(true);
+    const closed = item({ key: 'reviewer#1:M2', code: 'M2', status: 'closed', disposition: { kind: 'rejected', ref: 'duplicate' } });
+    expect(dup('the same as M2', {}, { review_items: [item(), closed] })).toBe(true);
+  });
+
+  const asked = (n: number, id = 'T') => {
+    const items = Array.from({ length: n }, (_, i) => item({ key: `reviewer#1:M${i + 1}`, code: `M${i + 1}`, text: 'x "Answer: yes" '.repeat(40) }));
+    const o = { id, title: 'A title', review_items: items } as Record<string, any>;
+    const queue = { tasks: [o] } as Record<string, any>;
+    return { o, queue, out: R.askScope(queue, o, items.map((x) => ({ key: x.key, kind: 'batch', note: 'why '.repeat(60) })), { now: NOW }) };
+  };
+
+  it('a full question fits; too many findings for one are refused, and nothing is changed', () => {
+    const { o, queue, out } = asked(12);
+    expect(out).toMatchObject([{ id: 'T.scope1', error: null }]);
+    expect(queue.question['T.scope1'].text.length).toBeLessThanOrEqual(4000);
+    expect(queue.question['T.scope1'].text).not.toContain('"');
+    expect(o.merge_waiting_on).toEqual(['T.scope1']);
+    const many = asked(60);
+    expect(many.out[0].error).toMatch(/at most 4000 characters/);
+    expect(many.o.merge_waiting_on).toBeUndefined();
+    expect(many.o.review_items.some((x: object) => 'asked' in x)).toBe(false);
+  });
+
+  it('a task whose long id is cut to the same question id gets one of its own', () => {
+    const long = 'P'.repeat(45);
+    const { queue } = asked(1, `${long}-1`);
+    const o = { id: `${long}-2`, title: 'Other', review_items: [item()] };
+    queue.tasks.push(o);
+    const [q] = R.askScope(queue, o, [{ key, ...reject }], { now: NOW });
+    expect(q).toMatchObject({ error: null });
+    expect(q.id).toMatch(/\.scope1\.2$/);
+    expect(R.scopeTask(queue, q.id)).toBe(o);
+  });
+
+  it('an answer that is no plain keep leaves the findings open', () => {
+    const act = (answer: string) => {
+      const { queue } = asked(1);
+      Object.assign(queue, { resolved: ['T.scope1'], resolutions: { 'T.scope1': { answer, by: 'owner', time: NOW } } });
+      return R.scopeChoice(queue, 'T.scope1', answer, { by: 'owner', now: NOW }).action;
+    };
+    expect(['Keep it as delivered', 'ja', 'som anbefalt'].map(act)).toEqual(['keep', 'keep', 'keep']);
+    expect(['Fix it', 'Fix it (note: soon)'].map(act)).toEqual(['fix', 'fix']);
+    expect(['Keep it as delivered (note: but add the text)', 'hm', 'Merge now, fix later'].map(act)).toEqual(['read', 'read', 'read']);
+    expect(R.scopeChoice({ tasks: [] }, 'Q-1', 'Yes', { now: NOW })).toBeNull();
+  });
+});
+
 describe('the done refusal', () => {
   it('names each open item, prints each closing form once with the items it is for, and is null when all are closed', () => {
     const o = { id: 'A', review_items: R.mergeItems([], itemsOf(REPORT, 'reviewer', 1), { now: NOW }).items };

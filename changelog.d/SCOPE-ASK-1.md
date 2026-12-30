@@ -1,0 +1,1 @@
+Added: You are asked before a part of what you approved is left out. A serious scope-drift finding stays open with one ordinary question (keep it as delivered, or fix it), and only the merge of that task waits for your answer.

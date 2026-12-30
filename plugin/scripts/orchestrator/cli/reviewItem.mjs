@@ -34,7 +34,11 @@
 // away, or closes it without an answer when the owner has seen it (settleRoundQuestions, FIXCAP-MOOT-1); a MEDIUM or HIGH
 // closed any other way than fixed keeps a seen one open.
 //
+// SCOPE-ASK-1: a HIGH or MEDIUM of class scope-drift is never closed without a fix, or moved, by --reject, --task, --batch
+// or --map alone: it stays open and one owner question is asked (askOwnerScope); resolve does what the owner answers.
+//
 // Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers),
+// cli/owner.mjs (logClosed),
 // cli/merge/receive.mjs (registerBeforeReceive, noteGivenReview), hook-time.mjs (askCapEarly, after a reviewer stops).
 // Tested in: __tests__/reviewItemsFlow.test.ts.
 // =============================================================
@@ -692,15 +696,17 @@ export function askCapEarly(id, { registered = false } = {}) {
  * The task's round questions after its findings changed. One nobody has seen, or whose findings are all fixed, is taken
  * away (doneCheck.js capNotNeeded). FIXCAP-MOOT-1: any other one is closed by the system when every finding it names is
  * closed as fixed or is a closed LOW (closeMootRounds), and opened again when one of them is open again. A MEDIUM or HIGH
- * closed any other way keeps it, and its hold, until the owner answers. Mutates `queue`.
+ * closed any other way keeps it, and its hold, until the owner answers. SCOPE-ASK-1: a question about left-out parts whose
+ * findings are all closed is closed the same way (lib/reviewItems.js closeMootScope). Mutates `queue`.
  * @returns {{ withdrawn: string[], closed: string[], opened: string[] }} the ids
  */
 export function settleRoundQuestions(queue, id) {
   const o = queue.tasks.find((x) => x.id === id);
   const none = { withdrawn: [], closed: [], opened: [] };
   if (!o) return none;
-  if (DC.capNotNeeded(queue, o)) return { ...none, withdrawn: DC.withdrawRoundQuestions(queue, o) };
-  return { ...none, opened: DC.reopenRoundQuestions(queue, o), closed: DC.closeMootRounds(queue, o) };
+  const scope = RI.closeMootScope(queue, o);
+  if (DC.capNotNeeded(queue, o)) return { ...none, withdrawn: DC.withdrawRoundQuestions(queue, o), closed: scope };
+  return { ...none, opened: DC.reopenRoundQuestions(queue, o), closed: [...DC.closeMootRounds(queue, o), ...scope] };
 }
 
 /** Settles the round questions (settleRoundQuestions) in the queue: an open blocker for one that asks nothing would hold the merge. Never stops the caller. */
@@ -718,8 +724,24 @@ function dropCapQuestion(id) {
   }
 }
 
+/**
+ * SCOPE-ASK-1: asks the owner about the items of `steps` instead of closing them (lib/reviewItems.js askScope), and says so.
+ * Run after the other items of the call are closed, so a call that is refused asks nothing.
+ */
+function askOwnerScope(id, steps) {
+  if (!steps.length) return;
+  const asked = editLogged('review-item', (queue) =>
+    RI.askScope(queue, queue.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`), steps, { now: new Date().toISOString() }),
+  );
+  for (const q of asked) {
+    const keys = `${id} ${q.keys.join(', ')} ${q.keys.length === 1 ? 'stays' : 'stay'} open`;
+    if (q.error) console.log(`${keys}: a part of what was approved is left out, and the owner question ${q.id} could not be written (${q.error}). Nothing was closed or moved; ask the owner in the chat.`);
+    else console.log(`${keys}: a part of what was approved is left out, so the owner is asked (${q.id}). Only the merge of ${id} waits. Show it once, as ${CLI} decide prints it.`);
+  }
+}
+
 /** One finding log row per closed item; a failure is said, never a stop (the item on the task is the record). */
-function logClosed(o, items) {
+export function logClosed(o, items) {
   // Which reviewer each review signal lifts in (the project's setup and packs), so a rule reads only the signals that
   // brought this item's reviewer (lib/failureRules.js). No map is no signal, never a stop.
   let signalReviewers = null;
@@ -1494,10 +1516,20 @@ function close(id, refs) {
     const missing = rejectMissing(val('--reject'), val('--note'));
     if (missing) die(`Not closed: --reject needs ${missing}: ${rejectLine(id, { key: items.map((x) => x.key).join(' ') })}`);
   }
+  /** SCOPE-ASK-1: takes the items the owner is asked about out of `items`, before anything goes to another task. */
+  const takeAsked = (ref) => {
+    const keys = RI.scopeToAsk(read(), o0, items, { kind, ref, note });
+    items.splice(0, items.length, ...items.filter((x) => !keys.includes(x.key)));
+    return keys.map((key) => ({ key, kind, ref, note }));
+  };
   if (kind === 'batch') {
-    const r = toBatch(id, items.map((x) => x.key));
-    logClosed(o0, r.closed);
-    for (const x of r.closed) console.log(`${id} ${x.key} placed in ${r.target}${r.made ? ' (new review-rest task)' : ''}.`);
+    const asked = takeAsked('batch');
+    if (items.length) {
+      const r = toBatch(id, items.map((x) => x.key));
+      logClosed(o0, r.closed);
+      for (const x of r.closed) console.log(`${id} ${x.key} placed in ${r.target}${r.made ? ' (new review-rest task)' : ''}.`);
+    }
+    askOwnerScope(id, asked);
     return after(id);
   }
   let refValue = null;
@@ -1525,6 +1557,11 @@ function close(id, refs) {
     if (no) die(`Not closed: ${no}.`);
   }
   if (kind === 'rejected') refValue = String(val('--reject') ?? '');
+  const asked = takeAsked(refValue);
+  if (!items.length) {
+    askOwnerScope(id, asked);
+    return after(id);
+  }
   let warnings = [];
   const closed = editLogged('review-item', (queue) => {
     const o = queue.tasks.find((y) => y.id === id) ?? die(`Unknown task ${id}`);
@@ -1545,6 +1582,7 @@ function close(id, refs) {
     const d = x.disposition;
     console.log(`${id} ${x.key} closed: ${d.kind} ${d.kind === 'fixed' ? d.ref.slice(0, 12) : d.ref}${d.note ? ` (${d.note})` : ''}.`);
   }
+  askOwnerScope(id, asked);
   after(id);
 }
 
@@ -1717,8 +1755,11 @@ function closeMap(id) {
     else plan.push(step);
   }
   if (errors.length) die(`Nothing changed: the map has ${errors.length} problem(s):\n  ${errors.join('\n  ')}`);
-  const batchKeys = plan.filter((s) => s.kind === 'batch').map((s) => s.key);
-  const rest = plan.filter((s) => s.kind !== 'batch');
+  // SCOPE-ASK-1: what the owner is asked about is taken out before anything goes to another task.
+  const asked = plan.filter((s) => RI.scopeToAsk(q0, o0, [RI.findItem(o0, s.key).item], s).length);
+  const go = plan.filter((s) => !asked.includes(s));
+  const batchKeys = go.filter((s) => s.kind === 'batch').map((s) => s.key);
+  const rest = go.filter((s) => s.kind !== 'batch');
   const lines = [];
   let closed = [];
   if (batchKeys.length) {
@@ -1749,6 +1790,7 @@ function closeMap(id) {
   for (const w of warnings) console.log(w);
   logClosed(o0, closed);
   for (const l of lines) console.log(l);
+  askOwnerScope(id, asked);
   after(id);
 }
 

@@ -16,7 +16,8 @@
 //     batch task, or rejected with a fixed reason code and one sentence. `mechanical` and `before-merge` can only be fixed
 //     or rejected, since the reviewer said they belong to this merge (owner decision 15.11, question 5), or, below HIGH,
 //     placed in a task with a reason (movesWithNote; a before-merge MEDIUM not). An item that
-//     could not be parsed can only be rejected, after reading the report;
+//     could not be parsed can only be rejected, after reading the report. A serious scope-drift item is closed without a
+//     fix only after the owner has answered (SCOPE-ASK-1, scopeToAsk);
 //   - each closed item gives one row in the finding log (logInput, lib/findingLog.js), with its disposition.
 //
 // THE MERGE GATE (reviewGate, owner decision 16.11 on proposal 4 of the external review): receive records which
@@ -709,7 +710,8 @@ function itemLine(x) {
   const also = x.also?.length ? ` (also ${x.also.join(', ')})` : '';
   const claim = x.status === 'open' && x.claimed_fixed?.sha ? ` (track claims fixed in ${String(x.claimed_fixed.sha).slice(0, 12)}, unverified)` : '';
   const stray = x.stray?.high ? ` (HIGH in a report ${x.stray.why})` : '';
-  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''}${claim}${stray} ${where}: ${x.text}`;
+  const asked = x.status === 'open' && x.asked?.question ? ` (owner question ${x.asked.question})` : '';
+  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''}${claim}${stray}${asked} ${where}: ${x.text}`;
 }
 
 /**
@@ -1774,6 +1776,191 @@ function markRestOfRest(t) {
   t.labels = [...new Set([...(t.labels ?? []), REST_OF_REST_LABEL])];
 }
 
+// ---- SCOPE-ASK-1: a left-out part of approved work is the owner's call --------------------------------------
+//
+// A HIGH or MEDIUM of class scope-drift says a part of what was approved is missing or different. Closed without a fix, or
+// moved to another task, it stays open instead, with `asked` = { question, how, note, time } naming one owner question. The
+// answer closes it or leaves it for a fix round (scopeChoice, from resolve). Only the merge of the task waits.
+
+/** The first is recommended. "Fix it" is read as an ask for a change, so it holds the merge (logic/conflicts.js answerHold). */
+const SCOPE_CHOICES = Object.freeze(['Keep it as delivered', 'Fix it']);
+/** What the text of a question may hold (logic/questions.js QUESTION_MAX_TEXT). */
+const SCOPE_TEXT_MAX = 4000;
+/** An owner answer that starts like this did not agree to leave the part out, so a later close asks again. */
+const SCOPE_NOT_AGREED = /^(?:no|nei|not|do not|don't|change|fix|make the change)\b/i;
+
+const seriousDrift = (x) => x?.status === 'open' && !x.invalid && x.class === 'scope-drift' && ['H', 'M'].includes(x.severity);
+/** The names an owner question can have for the item: each key, also without `reviewer-` in front. */
+const namesOf = (x) => [x.key, ...(x.also ?? [])].flatMap((k) => [String(k), String(k).replace(/^reviewer-/, '')]).map((k) => k.toLowerCase());
+const wordsOf = (...texts) => new Set(texts.flatMap((t) => String(t ?? '').toLowerCase().split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, '')).filter(Boolean)));
+/** The newest review round that found the item (a repeat joins the first item, mergeItems). */
+const lastRound = (x) => Math.max(1, ...[x.key, ...(x.also ?? [])].map((k) => Number(/#(\d+):/.exec(String(k))?.[1] ?? 0)));
+
+/** Has the owner answered a question of this task that names the item, without asking for the part? A round question asks something else. */
+function scopeAnswered(queue, o, x) {
+  const rounds = new Set(require('./doneCheck.js').roundQuestionIds(queue, o.id));
+  const { isOwnerAnswerBy } = require('./autoUnblock.js');
+  const tied = new Set([x.asked?.question, ...(o.waiting_on ?? []), ...(o.merge_waiting_on ?? []), ...(o.blocks ?? []).flatMap((b) => b?.registered ?? [])]);
+  return Object.entries(queue?.resolutions ?? {}).some(([id, r]) => {
+    const q = queue.question?.[id];
+    if (!q || rounds.has(id) || !(tied.has(id) || q.track === o.id)) return false;
+    const answer = String(r?.answer ?? '').trim();
+    if (!answer || SCOPE_NOT_AGREED.test(answer) || !isOwnerAnswerBy(r.by)) return false;
+    const words = wordsOf(q.text, q.context);
+    return namesOf(x).some((k) => words.has(k));
+  });
+}
+
+/** Does an open wiring item of the task cover the finding: a line for its file, or for a file its text names? */
+function scopeWired(o, x) {
+  const words = wordsOf(String(x.text ?? '').replace(/\\/g, '/').replace(/:\d+(?=\W|$)/g, ' '));
+  return require('./wiringItems.js')
+    .openItems(o)
+    .some((w) => w.file && (normPath(w.file) === normPath(itemFile(x)) || words.has(normPath(w.file))));
+}
+
+/**
+ * Does the note of a `duplicate` name another finding of the task that decides this one? It is no LOW, is open or fixed,
+ * and is not closed in the same call (`picked`): else two findings could close each other with nobody asked.
+ */
+function scopeDuplicate(o, x, note, picked) {
+  return [...wordsOf(note)].some((w) => {
+    const y = findItem(o, w).item;
+    return !!y && y !== x && ['H', 'M'].includes(y.severity) && !picked.includes(y.key) && (y.status === 'open' || y.disposition?.kind === 'fixed');
+  });
+}
+
+/**
+ * The items the owner is asked about before this close: serious scope drift closed without a fix. Not one that open wiring
+ * covers, that the owner has answered about, or that is a duplicate of a finding that decides it. Pure.
+ * @param {object} queue @param {object} o the task @param {object[]} items the items this call closes one way
+ * @param {{ kind: string, ref?: string|null, note?: string|null, picked?: string[] }} way picked: every key the call closes
+ * @returns {string[]} their keys
+ */
+function scopeToAsk(queue, o, items, { kind, ref = null, note = null, picked = items.map((x) => x.key) }) {
+  if (kind === 'fixed') return [];
+  return items
+    .filter((x) => seriousDrift(x) && !scopeWired(o, x) && !scopeAnswered(queue, o, x))
+    .filter((x) => !(kind === 'rejected' && ref === 'duplicate' && scopeDuplicate(o, x, note, picked)))
+    .map((x) => x.key);
+}
+
+/** What the call asked for, in the words of the question. */
+const scopeHow = ({ kind, ref }) => (kind === 'rejected' ? `rejected as ${ref}` : kind === 'batch' ? 'moved to a review-rest task' : `moved to task ${ref}`);
+
+/** The id of the question for a round: the open one of this task, else the first free. An answered text is frozen, so that id is spent. */
+function scopeQuestionId(queue, o, round) {
+  for (let part = 1; ; part += 1) {
+    const end = `.scope${round}${part > 1 ? `.${part}` : ''}`;
+    const id = `${String(o.id).slice(0, 40 - end.length)}${end}`;
+    const q = queue.question?.[id];
+    const answered = (queue.resolved ?? []).includes(id) || Object.hasOwn(queue.resolutions ?? {}, id);
+    // The text starts with the whole task id: a long id is cut here, so another task may have this one.
+    if (!answered && (!q || String(q.text ?? '').startsWith(`${o.id} (`))) return id;
+  }
+}
+
+/** The owner question for these findings. Reviewer and caller text is quoted without double quotes, so it never imitates an answer. */
+function scopeCard(o, round, list) {
+  const said = (t, max) => plain(String(t ?? '').replace(/["“-‟«»＂]/g, "'"), max);
+  const one = list.length === 1;
+  const approved = require('./doneCheck.js').acceptanceList(o).map((c, i) => `${i + 1}. ${c}`).join(' ') || 'the task as its title says.';
+  const head =
+    `${o.id} (${said(o.title, 100)}): a reviewer says that a part of what was approved is missing or different, and ` +
+    `${one ? 'the finding was' : `${list.length} such findings were`} about to be closed without a fix. Keep it as delivered, or fix it? Approved: ${said(approved, 900)}`;
+  const place = (x) => (x.file ? ` (${said(x.file, 80)}${x.line != null ? `:${x.line}` : ''})` : '');
+  const room = Math.floor((SCOPE_TEXT_MAX - head.length) / list.length);
+  const line = ({ x, asked }) => {
+    const parts = [` Missing or different, ${x.key}${place(x)}: `, `. Reason given (${asked.how}): `];
+    const left = Math.max(80, room - parts.join('').length - 1);
+    return `${parts[0]}${said(x.text, Math.min(320, Math.floor(left * 0.6)))}${parts[1]}${said(asked.note ?? 'none', Math.min(200, Math.floor(left * 0.4)))}.`;
+  };
+  return {
+    text: `${head}${list.map(line).join('')}`,
+    category: 'product',
+    context:
+      `Review round ${round} compared the delivery with what you approved. Approved work is not left out without your word. ` +
+      `Only the merge of ${o.id} waits; everything else goes on. The reason for the recommendation: ${said(list.at(-1).asked.note ?? 'none given', 250)}`,
+    recommendation: SCOPE_CHOICES[0],
+    choices: [...SCOPE_CHOICES],
+    if_yes: `The finding${one ? ' is' : 's are'} closed with your answer as the note, nothing is moved to another task, and the merge goes on.`,
+    if_no: `The finding${one ? ' stays' : 's stay'} open, and the merge waits until a fix round has delivered.`,
+  };
+}
+
+/**
+ * Puts the findings on one owner question per review round instead of closing them, and holds the merge of the task on it.
+ * They join the round's question while it is open. A question that cannot be written changes nothing for its findings.
+ * @param {object} queue mutated @param {object} o its task
+ * @param {{ key: string, kind: string, ref?: string|null, note?: string|null }[]} steps what the call asked for
+ * @returns {{ id: string, keys: string[], error: string|null }[]} one per question
+ */
+function askScope(queue, o, steps, { now }) {
+  const rounds = new Map();
+  for (const s of steps) {
+    const x = findItem(o, s.key).item;
+    if (!seriousDrift(x)) continue; // closed since the call read the queue
+    const note = plain(s.note ?? '', 300);
+    const round = lastRound(x);
+    rounds.set(round, [...(rounds.get(round) ?? []), { x, asked: { how: scopeHow(s), ...(note ? { note } : {}), time: now } }]);
+  }
+  return [...rounds].map(([round, fresh]) => {
+    const id = scopeQuestionId(queue, o, round);
+    const before = openItems(o).filter((x) => x.asked?.question === id && !fresh.some((f) => f.x === x));
+    const card = scopeCard(o, round, [...before.map((x) => ({ x, asked: x.asked })), ...fresh]);
+    const keys = fresh.map((f) => f.x.key);
+    const error = require('./logic/questions.js').setQuestion(queue, { [id]: card }, now, { strict: true }).error.join('; ') || null;
+    if (error) return { id, keys, error };
+    const moved = fresh.map((f) => f.x.asked?.question).filter(Boolean);
+    for (const f of fresh) f.x.asked = { question: id, ...f.asked };
+    // An earlier "Fix it" whose findings are all asked about again holds the merge no more: this question does.
+    const over = moved.filter((q) => q !== id && !openItems(o).some((x) => x.asked?.question === q));
+    o.merge_waiting_on = [...new Set([...(o.merge_waiting_on ?? []), id])].filter((q) => !over.includes(q));
+    return { id, keys, error: null };
+  });
+}
+
+/** The task whose findings question `id` asks about (askScope), or null. */
+const scopeTask = (queue, id) =>
+  (queue?.tasks ?? []).find((o) => (Array.isArray(o?.review_items) ? o.review_items : []).some((x) => x?.asked?.question === id)) ?? null;
+
+/**
+ * The owner's answer to a question from askScope, after resolve stored it: `keep` closes its open findings with the answer
+ * as the note, `fix` leaves them open. Any other answer (a note with a new wish) is `read`: they stay open. Keep is read by
+ * the rule that frees the merge (logic/conflicts.js answerHold), so the two never disagree. Mutates the task.
+ * @returns {{ id: string, question: string, action: 'keep'|'fix'|'read', items: object[] }|null} null: another question
+ */
+function scopeChoice(queue, id, answer, { by = null, now }) {
+  const o = scopeTask(queue, id);
+  if (!o) return null;
+  const open = openItems(o).filter((x) => x.asked?.question === id);
+  const said = String(answer ?? '').trim();
+  const holds = require('./logic/conflicts.js').mergeWaits({ ...o, merge_waiting_on: [id] }, queue).length > 0;
+  const action = /^fix\b/i.test(said) ? 'fix' : holds || /\bfix\b/i.test(said) ? 'read' : 'keep';
+  if (action !== 'keep') return { id: o.id, question: id, action, items: open.map((x) => ({ ...x })) };
+  const note = `owner answered ${id}: ${said}`;
+  const items = open.map((x) => ({ ...closeItem(o, x.key, { kind: 'rejected', ref: 'wont-fix', note, now, by }).item }));
+  return { id: o.id, question: id, action, items };
+}
+
+/**
+ * Closes the task's open questions from askScope whose findings are all closed another way (a fix round fixed them): nobody
+ * needs to answer, and the merge waits no more. Mutates `queue` and `o`.
+ * @returns {string[]} the ids closed
+ */
+function closeMootScope(queue, o, { now = new Date().toISOString() } = {}) {
+  const open = new Set(openItems(o).map((x) => x.asked?.question));
+  const asked = new Set((Array.isArray(o?.review_items) ? o.review_items : []).map((x) => x?.asked?.question).filter(Boolean));
+  const ids = [...asked].filter((id) => !open.has(id) && queue.question?.[id] && !(queue.resolved ?? []).includes(id));
+  if (!ids.length) return ids;
+  const { SYSTEM_BY } = require('./doneCheck.js');
+  queue.resolved = [...(queue.resolved ?? []), ...ids];
+  queue.resolutions = { ...(queue.resolutions ?? {}) };
+  for (const id of ids) queue.resolutions[id] = { time: now, answer: 'no answer needed: every finding it names is closed', by: SYSTEM_BY, logged: true };
+  o.merge_waiting_on = (o.merge_waiting_on ?? []).filter((id) => !ids.includes(id));
+  return ids;
+}
+
 /** The item lines for `ravenseat review-item <task>`. */
 function itemLines(o) {
   return (Array.isArray(o?.review_items) ? o.review_items : []).map((x) => {
@@ -1855,4 +2042,10 @@ module.exports = {
   addRestSource,
   openRestTask,
   restClosed,
+  SCOPE_CHOICES,
+  scopeToAsk,
+  askScope,
+  scopeTask,
+  scopeChoice,
+  closeMootScope,
 };
